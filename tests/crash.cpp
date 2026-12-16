@@ -48,7 +48,7 @@ struct ReactorMedia final : Media, AsyncReader, AsyncCommit {
         throw std::logic_error("unexpected read completion");
     }
     void submit_flush() override { pending.clear(); }
-    void submit_descriptor(uint64_t block, View data) override {
+    void submit_write(uint64_t block, View data) override {
         slot = block;
         pending = data;
     }
@@ -56,7 +56,7 @@ struct ReactorMedia final : Media, AsyncReader, AsyncCommit {
         if (pending.empty())
             sync();
         else
-            transfer(slot, pending.data(), 1, true);
+            transfer(slot, pending.data(), pending.size() / page, true);
         return true;
     }
 };

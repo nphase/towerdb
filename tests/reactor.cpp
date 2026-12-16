@@ -25,7 +25,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
     void service() override { ++services; }
     int fault = -1;
     std::string sequence;
-    std::string descriptor;
+    std::string submitted_bytes;
     uint64_t slot = 0;
     bool submitted = false, polled = false;
     ReplyTarget* observe = nullptr;
@@ -40,11 +40,14 @@ struct Media final : Device, AsyncReader, AsyncCommit {
         submitted = true;
     }
     void submit_flush() override { submit_step('F'); }
-    void submit_descriptor(uint64_t block, View data) override {
-        require(block < 2 && data.size() == page);
+    void submit_write(uint64_t block, View data) override {
+        require(data.size() && data.size() % page == 0 && data.size() <= 3 * page);
+        require(block + data.size() / page <= blocks);
+        if (block < 2)
+            require(data.size() == page);
         slot = block;
-        descriptor = data;
-        submit_step('W');
+        submitted_bytes = data;
+        submit_step(block < 2 ? 'W' : 'D');
     }
     bool step_done() override {
         require(submitted);
@@ -56,8 +59,8 @@ struct Media final : Device, AsyncReader, AsyncCommit {
         }
         if (fault == int(sequence.size()) * 2 - 1)
             throw Fault{};
-        if (sequence.back() == 'W')
-            bytes.replace(slot * page, page, descriptor);
+        if (sequence.back() != 'F')
+            bytes.replace(slot * page, submitted_bytes.size(), submitted_bytes);
         submitted = false;
         return true;
     }
@@ -269,9 +272,14 @@ void churn(View mode, bool overlap = false) {
     require(db.cleaned > 2 && r.peak == 2 && r.full && io.cache_hits && io.cache_misses);
     if (overlap) {
         require(r.commits && r.overlapped && r.completed_during_commit && r.deferred);
-        require(io.sequence.size() == 3 * r.commits);
-        for (size_t i = 0; i < io.sequence.size(); i += 3)
+        require(io.sequence.size() == r.data_writes + 3 * r.commits);
+        for (size_t i = 0; i < io.sequence.size();) {
+            require(io.sequence[i] == 'D');
+            while (i < io.sequence.size() && io.sequence[i] == 'D')
+                ++i;
             require(io.sequence.substr(i, 3) == "FWF");
+            i += 3;
+        }
     }
     io.configure_cache(0);
     Engine recovered(io, 32);
@@ -298,15 +306,15 @@ void publication(int fault) {
     io.fault = fault;
     bool failed = false;
     try {
-        send(r, writer, {"MSET", "changed", "new", "pair", "second"});
-        require(io.sequence == "F" && db.epoch() == epoch && r.timeout_ms() == 0);
+        send(r, writer, {"MSET", "changed", std::string(8192, 'n'), "pair", "second"});
+        require(io.sequence == "D" && db.epoch() == epoch && r.timeout_ms() == 0);
         require(!db.unchanged("changed") && !db.unchanged("pair"));
         send(r, hot, {"GET", "other"});
         send(r, cold, {"GET", "cold"});
         require(hot.output == bulk("safe") && cold.awaiting_reply && writer.output.empty());
         send(r, dependent, {"GET", "pair"});
         require(dependent.awaiting_reply && dependent.output.empty() && r.waiting() == 1);
-        require(writer.awaiting_reply && io.sequence == "F");
+        require(writer.awaiting_reply && io.sequence == "D");
         while (dependent.awaiting_reply)
             r.advance();
     } catch (const Fault&) {
@@ -318,10 +326,11 @@ void publication(int fault) {
         require(!r.commits && db.epoch() == epoch && !db.unchanged("pair"));
         return;
     }
-    require(io.sequence == "FWF" && io.slot == (epoch + 1) % 2);
+    require(io.sequence == "DDFWF" && io.slot == (epoch + 1) % 2);
     require(db.epoch() == epoch + 1 && io.barriers == barriers + 2 && db.unchanged("pair"));
     require(writer.output == "+OK\r\n" && dependent.output == bulk("second"));
     require(cold.output == bulk(std::string(8192, 'x')));
+    require(r.data_writes == 2 && r.data_pages == 4 && r.completed_during_data == 2);
     require(r.commits == 1 && r.overlapped == 2 && r.completed_during_commit == 2 &&
             r.deferred == 1);
     io.observe = nullptr;
@@ -344,6 +353,44 @@ void publication(int fault) {
     require(!recovered.get("pair", 0) && recovered.get("last", 0)->value == "value");
 }
 
+void staged_collision(bool cache) {
+    // These keys have the same home slot in a five-slot index and the
+    // same high 32 bits. Their low 12 bits select different mutation bits.
+    std::string first = "88274", other = "45500";
+    auto a = hash_key(first), b = hash_key(other);
+    require(a % 5 == b % 5 && a >> 32 == b >> 32 && a % 4096 != b % 4096);
+    Media io;
+    Engine db(io, 4, true);
+    io.configure_cache(cache ? 16 : 0);
+    db.batch({{first, "old"}, {other, "safe"}});
+    db.commit();
+    auto writes = io.writes;
+    auto pages = db.pages();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true);
+    ReplyTarget writer, reader, dependent;
+    std::string v(8192, 'v');
+    send(r, writer, {"MSET", first, std::string(8192, 'x'), first, v});
+    require(db.size() == 2 && db.pages() == pages + 6 && io.writes == writes);
+    require(io.sequence == "D" && db.unchanged(other) && !db.unchanged(first));
+    require(!db.plan_get(other) && !io.cached_read(2 + pages, 3));
+    send(r, dependent, {"GET", first});
+    send(r, reader, {"GET", other});
+    require(reader.output == bulk("safe") && !r.submitted && r.completed_during_data == 1);
+    // Data completion alone must not publish the cache entry or either reply.
+    for (int i = 0; i < 10 && io.sequence != "DDF"; ++i)
+        r.advance();
+    require(io.sequence == "DDF");
+    require(!io.cached_read(2 + pages + 3, 3) && dependent.output.empty() && writer.output.empty());
+    r.shutdown();
+    require(io.sequence == "DDFWF" && io.writes == writes + 7);
+    require(writer.output == "+OK\r\n" && dependent.output == bulk(v));
+    require(r.data_writes == 2 && r.data_pages == 6);
+    io.configure_cache(0);
+    Engine recovered(io, 4);
+    require(recovered.size() == 2 && recovered.get(first, 0)->value == v);
+    require(recovered.get(other, 0)->value == "safe");
+}
+
 void deferred_maintenance() {
     Media io;
     Engine db(io, 64, true);
@@ -363,7 +410,7 @@ void deferred_maintenance() {
     while (writer.awaiting_reply)
         r.advance();
     require(writer.output == "+OK\r\n" && second.awaiting_reply && io.services == 1);
-    require(r.waiting() == 1 && io.sequence == "FWF");
+    require(r.waiting() == 1 && io.sequence == "DFWF");
     while (db.copying())
         r.advance();
     r.shutdown();
@@ -518,10 +565,12 @@ int main() {
     churn("buffered");
     churn("durable", true);
     publication_filter();
+    staged_collision(false);
+    staged_collision(true);
     deferred_maintenance();
     waiting_commands();
     saturation();
-    for (int i = -1; i < 6; ++i)
+    for (int i = -1; i < 10; ++i)
         publication(i);
     for (int i = 0; i < 4; ++i)
         failure(i);

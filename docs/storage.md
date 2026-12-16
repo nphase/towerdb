@@ -44,13 +44,18 @@ With the opt-in [file publisher](../src/overlap.hpp), the shard owner first drai
 
 For each mutation appended to the active bank, the owner sets a bit selected by the low 12 bits of the full key hash in a 512-byte bitmap. This covers deletions, expiry maintenance and every member of a multi-key write. The bitmap resets on successful publication. While the helper is busy, the owner can execute a single-key GET at the queue head only when the corresponding bit is clear. A collision delays an independent read. A set bit, a write or any other command stops overlap for the remainder of that publication. Commands already in the committing batch wait for it. No client has multiple pending worker requests.
 
-The [SPDK reactor](server.md#overlapping-durable-spdk-commits) uses the same bitmap before any index lookup. It owns the state machine, connection state and queue pair on a single thread. For a dirty foreground command it drains the in-memory data tail and seals the descriptor, then starts the [three asynchronous operations](../src/io.hpp) in sequence.
+The [SPDK reactor](server.md#overlapping-durable-spdk-commits) uses the same bitmap before any index lookup. It owns the state machine, connection state and queue pair on a single thread. For a foreground command the engine retains each sealed extent in memory, including extents produced by large values, multi-key commands and foreground appends to a checkpoint bank. Staging is limited to one command. Background maintenance continues to write synchronously.
 
-1. Flush all data for the command. Wait for successful completion before issuing the commit write.
-2. Write the checksummed descriptor to the alternating generation slot using its own DMA page. Wait for successful completion.
-3. Flush again. Only after success may the engine advance its generation, clear the mutation bitmap and release the pending reply.
+The [publication state machine](../src/io.hpp) proceeds in order.
 
-The reactor can service unrelated GETs between these steps. The descriptor DMA buffer and completion are separate from synchronous probes and asynchronous read slots. The queue pair can deliver a commit completion while polling for reads. The owner checks that completion before advancing the state machine. An error fences the server and withholds the pending acknowledgment. After an interrupted publication, recovery may still find the complete unacknowledged version. The format and recovery algorithm are unchanged.
+1. Submit each data extent in append order. Wait for successful completion of each before reusing the 12 KiB write DMA buffer. The socket thread can serve unrelated GETs during these waits.
+2. Flush the data. Wait for success before writing the commit record.
+3. Write the checksummed descriptor to the alternating generation slot using the same DMA buffer. Wait for successful completion.
+4. Flush again. Only after success does the engine install the staged pages in the cache, advance its generation, clear the mutation bitmap and release the pending reply.
+
+The staged bytes stay valid through step 4. A duplicate key in the same MSET may already point at a staged record. A different key with the same index fingerprint may encounter that record during probing. In both cases the engine compares the full key using staged bytes before consulting the device for that candidate. This avoids reading stale bytes at a reused block address. The mutation bitmap still prevents a changed key from being returned to another connection.
+
+The write DMA buffer and completion are separate from synchronous probes and asynchronous read slots. The queue pair can deliver a write completion while polling for reads. The owner checks that completion before advancing the state machine. An error fences the server and withholds the pending acknowledgment. After an interrupted publication, recovery may still find the complete unacknowledged version. The format and recovery algorithm are unchanged.
 
 The owner may be performing a synchronous data read when the helper finishes. The commit acknowledgment can then wait for that read as well. This option targets read queueing delay and adds scheduling overhead. It does not shorten a drive flush or change the crash guarantees. The SPDK backend uses its original single-owner publication path.
 

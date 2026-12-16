@@ -55,15 +55,15 @@ When `--profile-get` is enabled, queue time includes waiting for a deferred comm
 
 ### Overlapping durable SPDK commits
 
-Add `--reactor --read-depth 8 --durability durable --overlap-reads` to a single-shard [SPDK server](nvme.md). The optional page cache works with this mode. One additional 4 KiB DMA page holds the pending commit record. A 512-byte bitmap tracks the keys changed by the command. Only one publication can be pending.
+Add `--reactor --read-depth 8 --durability durable --overlap-reads` to a single-shard [SPDK server](nvme.md). The optional page cache works with this mode. One additional 12 KiB DMA buffer serves the data writes and commit record in sequence. A 512-byte bitmap tracks the keys changed by the command. Only one publication can be pending.
 
-The write still waits for outstanding reads and writes its data synchronously. During the two flushes and commit-page write, other connections can issue independent GETs, including cache hits, misses and reads of unchanged keys from the device. A GET for any changed key waits for publication, even if the command deleted that key or put its new value in the cache. An unrelated key can also wait if its hash selects the same bit. Subsequent engine commands, INFO, DBSIZE, timers that change state and shutdown wait for publication. When maintenance becomes due during publication, the reactor continues servicing sockets. It runs the deferred work after publication and before the next mutation. The issuing connection stays busy until its reply is ready. A disconnect drops the reply and leaves publication running.
+The write still waits for outstanding reads before changing the index. The engine stages the command’s data pages in memory. During the data writes, two flushes and commit-page write, other connections can issue independent GETs, including cache hits, misses and reads of unchanged keys from the device. A GET for any changed key waits for publication, even if the command deleted that key or an old value is still cached. An unrelated key can also wait if its hash selects the same bit. Subsequent engine commands, INFO, DBSIZE, timers that change state and shutdown wait for publication. When maintenance becomes due during publication, the reactor continues servicing sockets. It runs the deferred work after publication and before the next mutation. The issuing connection stays busy until its reply is ready. A disconnect drops the reply and leaves publication running.
 
 When a command needs the pending write, the reactor queues the command and keeps servicing other sockets. The queue holds up to **512 commands**, each bounded by the 64 KiB frame limit. A full queue rejects further commands that need a place with `-BUSY shard queue full` and increments `rejected_commands`. Independent GETs can still proceed. A connection with a queued command cannot start another command. The queue owns the arguments, so an accepted mutation runs even after the client disconnects. Shutdown drains accepted work.
 
 Only an independent single-key GET can bypass queued engine work. Before looking in the cache or index, the reactor checks both the pending write bitmap and a table of 4,096 two-byte counters for queued commands. Each queued engine command other than a valid GET contributes every argument after the verb small enough to be a key. This covers all keys of an MSET, DEL or UNLINK. A short value, an option or a hash collision can delay an unrelated read. Counts are decremented as commands leave the queue. INFO and DBSIZE take their snapshots in queue order.
 
-Each pass resumes up to 16 queued commands in order, stopping when another publication starts. The socket loop has a chance to send the previous acknowledgment before the next queued write. The initial data write, a saturated read queue, maintenance and draining outstanding reads can still delay sockets. See [the eight-connection test](operations.md#queued-commands-and-socket-progress).
+Each pass resumes up to 16 queued commands in order, stopping when another publication starts. The socket loop has a chance to send the previous acknowledgment before the next queued write. Synchronous index probes, a saturated read queue, maintenance and draining outstanding reads can still delay sockets. See [the eight-connection test](operations.md#queued-commands-and-socket-progress).
 
 See [the publication sequence](storage.md#durable-read-overlap) and [failure and recovery tests](operations.md#asynchronous-commit-tests). Periodic and buffered modes reject `--overlap-reads`.
 
@@ -117,6 +117,9 @@ With `--overlap-reads`, INFO reports `overlap_reads:1`. The counters accumulate 
 | `reactor_queue_depth` | Commands still waiting when INFO runs, excluding INFO itself and the active publication. |
 | `reactor_queue_peak` | Largest observed number of commands waiting since startup. |
 | `async_commits` | Successful asynchronous reactor publications, including writes whose clients disconnected. Excludes synchronous maintenance. |
+| `async_data_writes` | Foreground data extents in asynchronous commits, including full extents written to the checkpoint bank. Excludes commit records and background work. |
+| `async_data_pages` | Number of 4 KiB pages in those extents. Each extent has one to three pages. |
+| `reactor_gets_completed_during_data` | Subset of GET replies prepared during a commit while the reactor was still waiting for a data extent to complete. |
 | `reactor_gets_completed_during_commit` | GET replies prepared for a connected client before the reactor observed the final commit completion. Socket delivery can happen later. |
 
 ## Testing

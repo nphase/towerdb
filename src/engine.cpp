@@ -85,6 +85,15 @@ Engine::Engine(Device& device, size_t max_keys, bool initialize)
     replay();
 }
 
+// Appends may probe an earlier record of the same MSET. Fingerprint
+// collisions can also select a staged extent during an independent GET.
+View Engine::staged_at(uint64_t block) const {
+    for (auto it = staged.rbegin(); it != staged.rend(); ++it)
+        if (it->block == block)
+            return it->data;
+    return {};
+}
+
 Record Engine::load(const Bank& b, size_t addr, View first) {
     size_t pos = position(addr), block = pos / page, off = pos % page;
     if (block == b.used)
@@ -93,6 +102,8 @@ Record Engine::load(const Bank& b, size_t addr, View first) {
     if (block + count > b.used)
         throw std::runtime_error("record past committed extent");
     std::string owned;
+    if (first.empty() && !staged.empty())
+        first = staged_at(offset(b) + block);
     if (first.empty()) {
         owned = io.read(offset(b) + block, count);
         first = owned;
@@ -150,7 +161,10 @@ void Engine::drain(Bank& b) {
         return;
     size_t n = (b.pending.size() + page - 1) / page;
     b.pending.resize(n * page, 0);
-    io.write(offset(b) + b.used, std::move(b.pending));
+    if (collecting)
+        staged.push_back({offset(b) + b.used, std::move(b.pending)});
+    else
+        io.write(offset(b) + b.used, std::move(b.pending));
     b.pending.clear();
     b.used += n;
 }
@@ -173,18 +187,30 @@ void Engine::finish_commit() {
     ++io.writes;
     io.barriers += 2;
 }
+void Engine::begin_command() {
+    if (!pending_keys || dirty || collecting || !staged.empty() || pending_commit.valid())
+        throw std::logic_error("invalid publication mode");
+    collecting = true;
+}
 bool Engine::begin_publication(AsyncCommit& writer) {
+    if (!collecting)
+        throw std::logic_error("missing command");
+    if (dirty)
+        drain(active);
+    collecting = false;
     if (!dirty)
         return false;
-    if (!pending_keys || pending_commit.valid())
-        throw std::logic_error("invalid publication mode");
-    drain(active);
-    writer.start((generation + 1) % 2, descriptor(active));
+    writer.start((generation + 1) % 2, descriptor(active), staged);
     return true;
 }
 bool Engine::poll_publication(AsyncCommit& writer) {
     if (!writer.poll_commit())
         return false;
+    for (const auto& extent : staged) {
+        io.cache_fill(extent.block, extent.data);
+        io.writes += extent.data.size() / page;
+    }
+    staged.clear();
     ++generation;
     ++io.writes;
     io.barriers += 2;
@@ -315,8 +341,8 @@ std::optional<Engine::ReadPlan> Engine::plan_get(View key) const {
         return {};
     auto address = active.index.address(p);
     auto block = position(address) / page;
-    if (block == active.used)
-        return {}; // In the pending page. Use the normal in-memory lookup.
+    if (block == active.used || (!staged.empty() && !staged_at(offset(active) + block).empty()))
+        return {}; // Probe in memory until the extent is published.
     auto count = extent(address);
     if (block + count > active.used)
         throw std::runtime_error("read plan outside active records");

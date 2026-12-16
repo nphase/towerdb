@@ -47,14 +47,14 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
     std::array<Completion, depth> completions{};
     char* dma = nullptr;
 
-    // Keep the descriptor DMA and completion independent of both read
+    // Keep write DMA and completion independent of both read
     // paths. Synchronous probes can process this completion on the same qpair.
     char* commit_dma = nullptr;
     Completion publication;
     AsyncCommit* async_commit() override {
         if (commit_dma)
             throw std::logic_error("duplicate async publisher");
-        commit_dma = static_cast<char*>(spdk_dma_zmalloc(page, page, nullptr));
+        commit_dma = static_cast<char*>(spdk_dma_zmalloc(3 * page, page, nullptr));
         if (!commit_dma)
             throw std::runtime_error("NVMe commit DMA allocation");
         return this;
@@ -64,11 +64,14 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         if (spdk_nvme_ns_cmd_flush(ns, queue, callback, &publication))
             throw std::runtime_error("NVMe commit flush submission failed");
     }
-    void submit_descriptor(uint64_t block, std::string_view data) override {
+    void submit_write(uint64_t block, std::string_view data) override {
+        size_t count = data.size() / page;
+        if (!count || count > 3 || data.size() % page || block >= blocks || count > blocks - block)
+            throw std::logic_error("invalid NVMe publication extent");
         publication = {};
-        std::memcpy(commit_dma, data.data(), page);
-        if (spdk_nvme_ns_cmd_write(ns, queue, commit_dma, block * factor, factor, callback,
-                                   &publication, 0))
+        std::memcpy(commit_dma, data.data(), data.size());
+        if (spdk_nvme_ns_cmd_write(ns, queue, commit_dma, block * factor, count * factor,
+                                   callback, &publication, 0))
             throw std::runtime_error("NVMe commit write submission failed");
     }
     bool step_done() override {

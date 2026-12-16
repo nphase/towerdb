@@ -85,8 +85,11 @@ class Reactor {
             profile->record(*trace, trace->published);
         }
         // The only replies allowed during publication are independent GETs.
-        if (writing)
+        if (writing) {
             ++completed_during_commit;
+            if (writer->writing_data())
+                ++completed_during_data;
+        }
         target.append(std::move(reply));
     }
     void complete(const Engine::ReadPlan& plan, View key, uint64_t now, View data,
@@ -149,6 +152,7 @@ class Reactor {
     size_t submitted = 0, peak = 0, full = 0;
     size_t commits = 0, overlapped = 0, completed_during_commit = 0, deferred = 0;
     size_t queued = 0, queue_peak = 0;
+    size_t data_writes = 0, data_pages = 0, completed_during_data = 0;
     size_t waiting() const { return queue.size(); }
     Reactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
             size_t depth, bool overlap = false)
@@ -219,8 +223,7 @@ class Reactor {
     void resume() {
         // Bound each pass even when many cheap commands become eligible.
         for (size_t n = 0; n < 16 && !writing && !queue.empty(); ++n) {
-            // Give the socket loop a turn before a synchronous data write
-            // can hold up the replies just prepared for other clients.
+            // Give the socket loop a turn before another engine command.
             if (n && !queue.front().get && !queue.front().query)
                 break;
             auto command = std::move(queue.front());
@@ -287,6 +290,8 @@ class Reactor {
             // or cleaning when an earlier publication crossed a deadline.
             if (maintenance_due)
                 maintain(Clock::now());
+            if (writer)
+                db.begin_command();
         }
         if (trace && !reader)
             trace->started = Clock::now();
@@ -303,6 +308,9 @@ class Reactor {
             if (writer && db.begin_publication(*writer)) {
                 target.awaiting_reply = true;
                 writing.emplace(&target, std::move(reply));
+                data_writes += db.staged.size();
+                for (const auto& extent : db.staged)
+                    data_pages += extent.data.size() / page;
                 return;
             }
             db.commit();

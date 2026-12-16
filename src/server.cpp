@@ -316,6 +316,9 @@ struct Server {
         field("overlap_reads", cfg.overlap);
         field("gets_during_commit", overlapped);
         field("async_commits", reactor ? reactor->commits : 0);
+        field("async_data_writes", reactor ? reactor->data_writes : 0);
+        field("async_data_pages", reactor ? reactor->data_pages : 0);
+        field("reactor_gets_completed_during_data", reactor ? reactor->completed_during_data : 0);
         field("reactor_gets_completed_during_commit",
               reactor ? reactor->completed_during_commit : 0);
         field("commit_queue_stops", deferred);

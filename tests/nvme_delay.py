@@ -74,6 +74,8 @@ for trial in (1, 2, 3):
         assert b"async_gets:2" in info
         if overlap:
             assert b"reactor_gets_completed_during_commit:2" in info
+            assert b"reactor_gets_completed_during_data:2" in info
+            assert b"async_data_writes:1" in info and b"async_data_pages:1" in info
             assert b"commit_queue_stops:1" in info
         print("SPDK delayed commit socket ordering passed, overlap =", overlap)
 
@@ -95,7 +97,11 @@ with serve("--reactor", "--read-depth", "8", "--cache-mib", "1",
     os.kill(proc.pid, signal.SIGSTOP)
     try:
         assert os.WIFSTOPPED(os.waitpid(proc.pid, os.WUNTRACED)[1])
-        writer.socket.sendall(encode("MSET", "a", 4, "b", 4))
+        # Keep the whole MSET inside one 16 KiB receive. A larger frame
+        # can let later sockets execute before the writer is parsed.
+        frame = encode("MSET", "a", 4, "b", 4, "wide", b"x" * 8192, "wide", b"y" * 4096)
+        assert len(frame) <= 16384
+        writer.socket.sendall(frame)
         changed.socket.sendall(encode("GET", "b") + encode("GET", "a"))
         size.socket.sendall(encode("DBSIZE"))
         stats.socket.sendall(encode("INFO"))
@@ -113,14 +119,20 @@ with serve("--reactor", "--read-depth", "8", "--cache-mib", "1",
     assert not ready, "a dependent command stalled unrelated sockets"
     assert reply(writer.stream) == b"+OK"
     assert reply(changed.stream) == b"4" and reply(changed.stream) == b"4"
-    assert reply(size.stream) == b":4"
+    assert reply(size.stream) == b":5"
     snapshot = reply(stats.stream).splitlines()
-    assert b"keys:4" in snapshot and b"async_commits:1" in snapshot
+    assert b"keys:5" in snapshot and b"async_commits:1" in snapshot
+    assert b"reactor_gets_completed_during_data:2" in snapshot
+    assert b"async_data_writes:2" in snapshot and b"async_data_pages:5" in snapshot
     assert b"reactor_queue_peak:5" in snapshot and b"reactor_queue_depth:2" in snapshot
     assert b"reactor_commands_deferred:5" in snapshot
     assert reply(second.stream) == b"+OK" and reply(second.stream) == b"5"
     assert reply(later.stream) == b"5"
     info = writer("INFO").splitlines()
-    assert b"async_commits:2" in info and b"keys:5" in info
+    assert b"async_commits:2" in info and b"keys:6" in info
     assert b"reactor_queue_depth:0" in info
     print("SPDK dependent commands and independent sockets passed")
+
+with serve() as (_, clients):
+    assert clients[0]("MGET", "a", "b", "wide", "later") == [b"4", b"4", b"y" * 4096, b"5"]
+    print("SPDK multi-extent recovery passed")

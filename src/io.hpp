@@ -2,6 +2,7 @@
 #include "page_cache.hpp"
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <cstdint>
@@ -22,36 +23,59 @@ struct AsyncReader {
     virtual void poll_reads() = 0;
     virtual std::optional<std::string> take(size_t slot) = 0;
 };
-// One sealed descriptor at a time. The owner polls until the final flush
+// The engine owns each sealed extent until the final flush completes.
+struct DataWrite {
+    uint64_t block;
+    std::string data;
+};
+// One command at a time. The owner polls until the final flush
 // completes. A submission or completion error is fatal at every stage.
 class AsyncCommit {
-    enum class Stage { idle, data_flush, descriptor, final_flush };
+    enum class Stage { idle, data, data_flush, descriptor, final_flush };
     Stage stage = Stage::idle;
     uint64_t slot = 0;
     std::string bytes;
 
+    std::span<const DataWrite> unissued;
+    void next_extent() {
+        if (unissued.empty()) {
+            stage = Stage::data_flush;
+            submit_flush();
+        } else {
+            stage = Stage::data;
+            const auto& extent = unissued.front();
+            unissued = unissued.subspan(1);
+            submit_write(extent.block, extent.data);
+        }
+    }
+
     virtual void submit_flush() = 0;
-    virtual void submit_descriptor(uint64_t block, std::string_view data) = 0;
+    virtual void submit_write(uint64_t block, std::string_view data) = 0;
     virtual bool step_done() = 0;
 
   public:
     virtual ~AsyncCommit() = default;
-    void start(uint64_t block, std::string data) {
-        if (stage != Stage::idle || block > 1 || data.size() != page)
+    bool writing_data() const { return stage == Stage::data; }
+    void start(uint64_t block, std::string data, std::span<const DataWrite> extents) {
+        if (stage != Stage::idle || block > 1 || data.size() != page || extents.empty())
             throw std::logic_error("invalid async commit");
         bytes = std::move(data);
         slot = block;
-        stage = Stage::data_flush;
-        submit_flush();
+        unissued = extents;
+        next_extent();
     }
     bool poll_commit() {
         if (stage == Stage::idle)
             throw std::logic_error("no active commit");
         if (!step_done())
             return false;
+        if (stage == Stage::data) {
+            next_extent();
+            return false;
+        }
         if (stage == Stage::data_flush) {
             stage = Stage::descriptor;
-            submit_descriptor(slot, bytes);
+            submit_write(slot, bytes);
             return false;
         }
         if (stage == Stage::descriptor) {

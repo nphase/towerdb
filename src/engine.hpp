@@ -55,6 +55,11 @@ class Engine {
     void finish_commit();
     // Only the reactor may interleave unchanged GETs between these calls.
     friend class Reactor;
+    // Only foreground commands on the overlap reactor collect data writes.
+    bool collecting = false;
+    std::vector<DataWrite> staged;
+    View staged_at(uint64_t block) const;
+    void begin_command();
     bool begin_publication(AsyncCommit& writer);
     bool poll_publication(AsyncCommit& writer);
     void replay();
