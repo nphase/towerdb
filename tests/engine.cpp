@@ -112,7 +112,7 @@ int main(int argc, char**) {
     std::map<std::string, std::string> model;
     std::mt19937 rng(44);
     for (int i = 0; i < 12; ++i) {
-        auto disk = open_file(file, 2048, argc > 1);
+        auto disk = open_file(file, 2049, argc > 1, OpenMode::regular, true);
         Engine e(*disk, 128, i == 0);
         CHECK(e.size() == model.size());
         for (auto& [k, v] : model)

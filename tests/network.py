@@ -53,11 +53,15 @@ def free_port():
 
 
 @contextlib.contextmanager
-def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=False, cache_mib=None):
+def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=False, cache_mib=None, overlap=False, prefill=False):
     port = free_port()
     extra = [] if flush_ms is None else ["--flush-ms", str(flush_ms)]
     if cache_mib is not None:
         extra += ["--cache-mib", str(cache_mib)]
+    if prefill:
+        extra.append("--prefill")
+    if overlap:
+        extra.append("--overlap-reads")
     if direct:
         extra.append("--direct")
     p = subprocess.Popen([sys.argv[1], "--file", path, "--port", str(port),

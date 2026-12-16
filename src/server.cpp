@@ -1,4 +1,4 @@
-#include "resp.hpp"
+#include "overlap.hpp"
 #include "crc32c.hpp"
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -38,12 +38,20 @@ size_t number(View v, size_t maximum) {
 struct Config {
     std::string file, mode = "durable", tcp, pci;
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
-    bool direct = false, initialize = false;
+    bool direct = false, initialize = false, overlap = false, prefill = false;
 };
 Config options(int argc, char** argv) {
     Config c;
     for (int i = 1; i < argc; ++i) {
         View k = argv[i];
+        if (k == "--prefill") {
+            c.prefill = true;
+            continue;
+        }
+        if (k == "--overlap-reads") {
+            c.overlap = true;
+            continue;
+        }
         if (k == "--direct") {
             c.direct = true;
             continue;
@@ -83,8 +91,10 @@ Config options(int argc, char** argv) {
     if (c.mode != "durable" && c.mode != "periodic" && c.mode != "buffered")
         throw std::invalid_argument("unknown durability");
     if ((!c.file.empty() + !c.tcp.empty() + !c.pci.empty()) != 1 ||
-        (c.file.empty() && (c.direct || c.shards != 1)))
+        (c.file.empty() && (c.direct || c.prefill || c.shards != 1)))
         throw std::invalid_argument("choose --file PATH or one explicit single-shard NVMe target");
+    if (c.overlap && (c.mode != "durable" || c.file.empty()))
+        throw std::invalid_argument("--overlap-reads requires --file and durable mode");
     return c;
 }
 void pin(size_t id) {
@@ -106,16 +116,7 @@ void pin(size_t id) {
     (void)id;
 #endif
 }
-struct Job {
-    Args args;
-    bool resp3;
-    std::promise<std::string> result;
-};
-struct Worker {
-    std::mutex mutex;
-    std::condition_variable cv;
-    std::deque<Job> jobs;
-    std::atomic<bool> waiting{false};
+struct Worker : JobQueue {
     std::promise<void> ready;
     std::atomic<size_t> count = 0, reads = 0, writes = 0, commits = 0, gc = 0, logical = 0;
     std::atomic<size_t> hits = 0, misses = 0;
@@ -128,7 +129,7 @@ struct Worker {
                 if (!cfg.file.empty()) {
                     auto path =
                         cfg.file + "." + std::to_string(cfg.shards) + "." + std::to_string(id);
-                    io = open_file(path, cfg.pages, cfg.direct);
+                    io = open_file(path, cfg.pages, cfg.direct, OpenMode::regular, cfg.prefill);
                 }
 #ifdef TOWER_SPDK
                 else
@@ -136,6 +137,9 @@ struct Worker {
 #endif
                 Engine db(*io, cfg.keys, io->created || (cfg.file.empty() && cfg.initialize));
                 io->configure_cache(cfg.cache_mib * (1048576 / page));
+                std::unique_ptr<OverlapPublisher> helper;
+                if (cfg.overlap)
+                    helper = std::make_unique<OverlapPublisher>(db, *this, *io, wake);
                 count = db.size();
                 reads = io->reads;
                 writes = io->writes;
@@ -169,7 +173,7 @@ struct Worker {
                     }
                     bool due = steady_clock::now() >= tick;
                     if (cfg.mode == "durable")
-                        db.commit();
+                        db.commit(helper.get());
                     else if (steady_clock::now() >= next_flush) {
                         db.periodic();
                         next_flush = steady_clock::now() + milliseconds(cfg.flush_ms);
@@ -202,15 +206,6 @@ struct Worker {
         });
         ready.get_future().get();
     }
-    std::future<std::string> submit(Args args, bool resp3) {
-        std::lock_guard lock(mutex);
-        if (jobs.size() >= 256)
-            return {};
-        jobs.push_back({std::move(args), resp3, {}});
-        waiting.store(true, std::memory_order_relaxed);
-        cv.notify_one();
-        return jobs.back().result.get_future();
-    }
 };
 struct Client {
     std::string input, output;
@@ -230,7 +225,7 @@ struct Server {
     size_t shard(View key) const { return (hash_key(key) >> 48) % cfg.shards; }
     std::string info(bool size_only) {
         size_t keys = 0, r = 0, w = 0, c = 0, g = 0, l = 0;
-        size_t hits = 0, misses = 0;
+        size_t hits = 0, misses = 0, overlapped = 0, deferred = 0;
         for (auto& worker : workers) {
             keys += worker->count;
             r += worker->reads;
@@ -240,6 +235,8 @@ struct Server {
             l += worker->logical;
             hits += worker->hits;
             misses += worker->misses;
+            overlapped += worker->overlapped;
+            deferred += worker->deferred;
         }
         if (size_only)
             return integer(keys);
@@ -252,6 +249,9 @@ struct Server {
         field("rejected_commands", rejected);
         field("keys", keys);
         field("shards", workers.size());
+        field("overlap_reads", cfg.overlap);
+        field("gets_during_commit", overlapped);
+        field("commit_queue_stops", deferred);
         field("hardware_crc32c", crc32c::available());
         field("cache_mib", cfg.cache_mib * cfg.shards);
         field("cache_page_hits", hits);

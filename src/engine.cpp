@@ -170,6 +170,8 @@ void Engine::finish_commit() {
     io.barriers += 2;
 }
 void Engine::periodic() {
+    if (pending_keys)
+        throw std::logic_error("durable read overlap requires synchronous group completion");
     if (pending_commit.valid() &&
         pending_commit.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
         return;
@@ -186,25 +188,30 @@ void Engine::periodic() {
     auto slot = (generation + 1) % 2;
     pending_commit = std::async(
         std::launch::async, [disk = std::move(writer), slot, data = descriptor(active)]() mutable {
-            disk->sync();
-            disk->write(slot, std::move(data));
-            disk->sync();
+            disk->publish(slot, std::move(data));
         });
     dirty = false;
 }
-void Engine::publish(Bank& b) {
+void Engine::publish(Bank& b, CommitPublisher* helper) {
     finish_commit();
     drain(b);
-    io.sync();
-    io.write((generation + 1) % 2, descriptor(b));
-    io.sync();
+    auto slot = (generation + 1) % 2;
+    if (helper) {
+        helper->publish(slot, descriptor(b));
+        ++io.writes;
+        io.barriers += 2;
+    } else {
+        io.publish(slot, descriptor(b));
+    }
+    if (pending_keys)
+        pending_keys->reset();
     ++generation;
     dirty = false;
 }
-void Engine::commit() {
+void Engine::commit(CommitPublisher* helper) {
     finish_commit();
     if (dirty)
-        publish(active);
+        publish(active, helper);
 }
 
 void Engine::append(Bank& b, const Record& r, Index::Probe p) {
@@ -217,6 +224,8 @@ void Engine::append(Bank& b, const Record& r, Index::Probe p) {
     if (b.used + (b.pending.size() + data.size() + page - 1) / page + reserve > span)
         throw Full("bank full");
     auto addr = location(b.used * page + b.pending.size(), data.size(), r.expires);
+    if (pending_keys && &b == &active)
+        pending_keys->set(hash_key(r.key) % pending_keys->size());
     b.pending += data;
     if (r.deleted) {
         if (p.found)

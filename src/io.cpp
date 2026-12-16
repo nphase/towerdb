@@ -1,4 +1,5 @@
 #include "io.hpp"
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -136,7 +137,7 @@ struct File final : Device {
 };
 } // namespace
 std::unique_ptr<Device> open_file(const std::string& path, uint64_t blocks, bool direct,
-                                  OpenMode mode) {
+                                  OpenMode mode, bool prefill) {
     if (blocks < 32 || blocks > (1ULL << 40))
         throw std::invalid_argument("file geometry");
     auto f = std::make_unique<File>();
@@ -164,6 +165,25 @@ std::unique_ptr<Device> open_file(const std::string& path, uint64_t blocks, bool
     if (created) {
         if (ftruncate(f->fd, blocks * page))
             fail("size database");
+        if (prefill) {
+            // Only a freshly O_EXCL-created file reaches here. Force data
+            // allocation before accepting clients, including the final tail.
+            struct alignas(page) Chunk {
+                char bytes[256 * page]{};
+            };
+            auto zeros = std::make_unique<Chunk>();
+            for (uint64_t block = 0; block < blocks; block += 256) {
+                size_t len = std::min<uint64_t>(256, blocks - block) * page;
+                ssize_t rc;
+                do {
+                    rc = pwrite(f->fd, zeros->bytes, len, block * page);
+                } while (rc < 0 && errno == EINTR);
+                if (rc < 0)
+                    fail("prefill database");
+                if (size_t(rc) != len)
+                    throw std::runtime_error("short prefill");
+            }
+        }
         f->sync();
         auto slash = path.rfind('/');
         auto dir = slash == std::string::npos ? "." : path.substr(0, slash + 1);

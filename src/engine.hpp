@@ -4,6 +4,7 @@
 #include <memory>
 #include <future>
 #include <atomic>
+#include <bitset>
 
 namespace tower {
 struct Record {
@@ -43,10 +44,13 @@ class Engine {
     std::unique_ptr<Bank> shadow;
     size_t cursor = 0, sweep = 0, retry_after = 0;
     bool dirty = false;
+    // Collisions can only postpone an unrelated GET. No key bytes retained.
+    using Pending = std::bitset<4096>;
+    std::unique_ptr<Pending> pending_keys;
     size_t offset(const Bank& b) const { return 2 + b.id * span; }
     void drain(Bank& b);
     std::string descriptor(const Bank& b) const;
-    void publish(Bank& b);
+    void publish(Bank& b, CommitPublisher* helper = nullptr);
     std::future<void> pending_commit;
     void finish_commit();
     void replay();
@@ -60,7 +64,15 @@ class Engine {
     std::vector<std::optional<Record>> multi_get(const std::vector<View>& keys, uint64_t now);
     void put(Record r);
     void batch(std::vector<Record> records);
-    void commit();
+    void commit(CommitPublisher* helper = nullptr);
+    void track_mutations() {
+        if (dirty || pending_commit.valid())
+            throw std::logic_error("cannot start tracking an uncommitted group");
+        pending_keys = std::make_unique<Pending>();
+    }
+    bool unchanged(View key) const {
+        return pending_keys && !pending_keys->test(hash_key(key) % pending_keys->size());
+    }
     void periodic();
     void checkpoint();
     template <class Visitor> void visit(Visitor visitor) {
