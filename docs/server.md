@@ -59,6 +59,8 @@ Add `--reactor --read-depth 8 --durability durable --overlap-reads` to a single-
 
 The write still waits for outstanding reads and writes its data synchronously. During the two flushes and commit-page write, other connections can issue independent GETs, including cache hits, misses and reads of unchanged keys from the device. A GET for any changed key waits for publication, even if the command deleted that key or put its new value in the cache. An unrelated key can also wait if its hash selects the same bit. Subsequent engine commands, INFO, DBSIZE, timers that change state and shutdown wait for publication. When maintenance becomes due during publication, the reactor continues servicing sockets. It runs the deferred work after publication and before the next mutation. The issuing connection stays busy until its reply is ready. A disconnect drops the reply and leaves publication running.
 
+A dependent command can still delay other clients. Once the reactor reaches a command that needs the pending commit, it polls the device until that commit completes. It can finish reads already submitted, but it does not service more sockets during that wait. `commit_queue_stops` counts these waits. Use [the delayed socket test](operations.md#delayed-write-completion-and-socket-ordering) to check when replies actually arrive.
+
 See [the publication sequence](storage.md#durable-read-overlap) and [failure and recovery tests](operations.md#asynchronous-commit-tests). Periodic and buffered modes reject `--overlap-reads`.
 
 ## GET timing and polling

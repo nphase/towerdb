@@ -1,10 +1,12 @@
 """Reproduce the published cache and commit trials and reject inconsistent measurements."""
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import sys
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
-from reactor_report import parse, SKEW, PUBLICATION
+from reactor_report import parse, report_publication, report_skew, SKEW, PUBLICATION
 
 
 def verify(path, modes, initial=1):
@@ -38,9 +40,22 @@ def verify(path, modes, initial=1):
         except ValueError:
             continue
         raise AssertionError(f"accepted inconsistent {original}")
+    return rows
+
+
+def check_tables(report, rows):
+    output = StringIO()
+    with redirect_stdout(output):
+        report(rows)
+    assert output.getvalue().strip() in (root / "docs/performance.md").read_text()
 
 
 for source in ("docker", "gce"):
-    verify(root / f"docs/results/{source}-reactor-skew.txt", SKEW)
+    rows = verify(root / f"docs/results/{source}-reactor-skew.txt", SKEW)
+    if source == "gce":
+        check_tables(report_skew, rows)
 
 verify(root / "docs/results/docker-reactor-publication.txt", PUBLICATION)
+verify(root / "docs/results/gce-reactor-publication-before.txt", PUBLICATION)
+rows = verify(root / "docs/results/gce-reactor-publication.txt", PUBLICATION, 117786)
+check_tables(report_publication, rows)

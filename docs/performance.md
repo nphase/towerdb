@@ -1,6 +1,6 @@
 # Capacity model and benchmark protocol
 
-All numbers below are planning assumptions or arithmetic, except where linked to vendor documentation. Use decimal GB/TB for hardware capacity and binary KiB for payloads. See [local measurements](prototype.md#first-measurement) separately.
+The sizing tables use planning assumptions and arithmetic. The benchmark sections report measured results for specific configurations. Use decimal GB/TB for hardware capacity and binary KiB for payloads. See [local measurements](prototype.md#first-measurement) separately.
 
 ## Cost per billion records
 
@@ -34,6 +34,20 @@ Each extra byte costs 100 GB at full scale. Account for all per-key side structu
 | 8 KiB | 824.8 | 1099.73 | 72 |
 
 Single-node feasibility depends heavily on average size. The maximum key and value together would require 1129.6 TB provisioned before alignment. Start development with 16–32 physical cores, 128–256 GB ECC, 2–4 enterprise drives with power-loss protection, separate boot storage and 100 GbE. Evaluate a dual-socket EPYC system with 2–3 TB RAM, 12–24 drives and dual 100/200 GbE for scale tests. Verify PCIe topology, lanes and NUMA placement first.
+
+### Capacity with one durable SET per commit
+
+The [current engine](../src/engine.cpp) uses a 20-byte record overhead and seals the last 4 KiB page of each commit. In the [SPDK publication experiment](#durable-spdk-publication-comparison) each SET has its own commit. For a first load of unique keys, each SET consumes `ceil((20 + key_bytes + value_bytes) / 4096)` data pages. The [cleaner](../src/engine.hpp) starts copying at 75% bank utilization. To estimate capacity through that threshold, multiply live data by two for the banks and divide by 0.75.
+
+For **100 billion 256-byte keys**, assuming every value falls in the indicated range, this gives the following storage estimates.
+
+| Value size | Pages per SET | Active data TB | Both banks TB with headroom | 15.36 TB drive equivalents |
+|---:|---:|---:|---:|---:|
+| 0–3,820 B | 1 | 409.6 | 1,092.27 | 72 |
+| 3,821–7,916 B | 2 | 819.2 | 2,184.53 | 143 |
+| 7,917–8,192 B | 3 | 1,228.8 | 3,276.80 | 214 |
+
+An 8 KiB value takes three pages even with a short key. That puts the initial load at **3.28 PB** including both banks and headroom. The two fixed commit pages per shard are reused. The [engine test](../tests/engine.cpp) checks both endpoints of each range, reopens after each commit and verifies the 75% cleaning threshold on a small simulated disk. The estimates exclude replication, stale versions, tombstones and writes arriving during cleaning. Smaller records can share pages when grouped or copied during a checkpoint. These are capacity equivalents only. The current SPDK reactor serves one namespace and has not been tested with a 100-billion-key population.
 
 ## Throughput and wear
 
@@ -461,3 +475,49 @@ For the isolated [NVMe/TCP alternative](nvme.md#nvmetcp-keep-alives) replace `--
 ### Local transport check
 
 The [local RAM target results](results/docker-reactor-publication.txt) validate the protocol and all 352,000 verified replies. They also show large scheduling variation. At 4,500 requests/s with the cache and overlap enabled, GET P99 was 48.37 ms and 1.05 ms. In the first of those runs GET dispatch P99 was 45.29 ms and round-trip P99 was 3.50 ms. The two percentiles need not describe the same request. Keep these results separate from the PCIe measurements. To print the tables run `python3 ci/reactor_report.py --publication docs/results/docker-reactor-publication.txt`.
+
+### First virtual PCIe run
+
+A single Google Cloud N2-standard-8 VM used Ubuntu 24.04, SPDK 25.05 and a new 375 GiB NVMe Local SSD through a virtual PCIe controller. A single-shard reactor ran on CPU 0 with GET profiling, durable writes, a read depth of eight and no extra socket polling. Loopback clients ran on CPUs 6–7. The [first run](results/gce-reactor-publication-before.txt) used [1dc26db](https://github.com/nphase/towerdb/commit/1dc26db54edb9b354928a0486d7ad0cd12ed24b6), starting with an empty database at generation 1.
+
+Without a cache at 4,500 requests/s, overlap brought GET P99 from 1,841 and 3,195 µs to 529 and 1,264 µs. With 64 MiB the two passes moved in opposite directions. The first fell from 1,395 to 375 µs and the second rose from 1,266 to 1,681 µs. The second cached overlap pass had GET round-trip P99 of 639 µs, a scheduled GET maximum of 34.18 ms and SET P99 of 3,367 µs. Both passes are included. Run `python3 ci/reactor_report.py --publication docs/results/gce-reactor-publication-before.txt` for the tables.
+
+The [delayed completion test](operations.md#delayed-write-completion-and-socket-ordering) exposed a maintenance wait between preparing a reply and sending it. This test isolated a scheduling problem. The cloud measurements alone cannot attribute a specific outlier to that wait.
+
+### Repeat after the maintenance fix
+
+We rebuilt the [corrected server](https://github.com/nphase/towerdb/commit/c3d85fd5237b1af7fb8ceb8956f261c8e2c77723) on the same VM and reused the same NVMe namespace. The server recovered all 4,096 keys at generation 117,785. One checkpoint outside the timed workloads advanced it to 117,786. Compare overlap on and off within this repeat. The two builds began with different database contents and active banks, so changes between experiments cannot be attributed to the fix alone.
+
+To reproduce the tables from the [recorded measurements](results/gce-reactor-publication.txt), run the following from the repository root.
+
+```sh
+python3 ci/reactor_report.py --publication --initial-generation 117786 docs/results/gce-reactor-publication.txt
+```
+
+### 1,000 scheduled requests per second
+
+| Cache | Overlap | GET P99 (µs) | Hot GET P99 (µs) | Cold GET P99 (µs) | SET P99 (µs) | GETs started during commits | GETs completed during commits |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Off | Off | 359.9 / 368.1 | 356.4 / 368.1 | 384.0 / 363.5 | 1,945.6 / 1,452.0 | 0 / 0 | 0 / 0 |
+| Off | On | 370.2 / 361.0 | 366.1 / 356.9 | 395.8 / 381.4 | 1,433.6 / 1,861.6 | 17 / 23 | 14 / 18 |
+| 64 MiB | Off | 338.9 / 354.3 | 284.7 / 298.0 | 366.6 / 409.1 | 1,740.8 / 2,408.4 | 0 / 0 | 0 / 0 |
+| 64 MiB | On | 314.9 / 314.9 | 268.3 / 268.3 | 393.2 / 371.2 | 976.9 / 1,349.6 | 19 / 16 | 19 / 16 |
+
+### 4,500 scheduled requests per second
+
+| Cache | Overlap | GET P99 (µs) | Hot GET P99 (µs) | Cold GET P99 (µs) | SET P99 (µs) | GETs started during commits | GETs completed during commits |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Off | Off | 1,873.9 / 2,146.3 | 1,888.3 / 2,170.9 | 1,730.6 / 1,839.1 | 2,613.2 / 2,908.2 | 0 / 0 | 0 / 0 |
+| Off | On | 2,601.0 / 2,392.1 | 2,564.1 / 2,289.7 | 3,444.7 / 4,104.2 | 3,973.1 / 3,694.6 | 4,640 / 4,726 | 1,557 / 1,577 |
+| 64 MiB | Off | 1,249.3 / 2,215.9 | 1,108.0 / 2,179.1 | 2,461.7 / 2,519.0 | 2,523.1 / 3,235.8 | 0 / 0 | 0 / 0 |
+| 64 MiB | On | 289.8 / 314.4 | 227.1 / 240.4 | 379.4 / 413.2 | 2,154.5 / 2,621.4 | 939 / 1,141 | 899 / 1,095 |
+
+### What the repeat showed
+
+The clients verified 352,000 timed responses. The server recorded 117,784 durable SETs including preloads and finished at generation 235,570. The counters showed no rejected commands or checkpoints during these workloads.
+
+At 4,500 requests/s **with the 64 MiB cache**, overlap reduced scheduled GET P99 by **76.8% and 85.8%** and SET P99 by **14.6% and 19.0%** against the corresponding passes. Hot GETs reached 227 and 240 µs. Cold GETs remained at 379 and 413 µs. The reactor prepared 899 of 939 and 1,095 of 1,141 admitted GET replies during commits. A dependent command stalled socket processing 151 and 200 times. At 1,000 requests/s the corresponding improvements in overall GET P99 were smaller, 7.1% and 11.1%.
+
+At 4,500 requests/s **without a cache**, overlap increased GET P99 by **38.8% and 11.5%** and SET P99 by **52.0% and 27.0%**. The reactor prepared about a third of admitted GET replies during commits, with 780 and 812 waits for dependent commands. GET round-trip P99 fell in both passes even as scheduled GET P99 rose. The maximum scheduled GET latency reached 36 ms in both overlap passes. Separate P99s cannot identify which requests experienced both dispatch lag and a long round trip.
+
+**Overall GET P99 exceeded 250 µs in all 16 trials.** These short loopback trials on one virtual controller do not establish a general advantage for overlap. It remains disabled by default. A longer test should record the joint distribution of scheduling delay and round-trip time and measure how long [dependent commands block other sockets](server.md#overlapping-durable-spdk-commits).

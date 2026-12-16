@@ -35,7 +35,31 @@ struct Disk : Device {
         stable = cache;
     }
 };
+// One durable SET per commit, as in the capacity model in docs/performance.md.
+void durable_page_boundaries() {
+    Disk disk;
+    disk.blocks = 34; // Two commit pages and two banks of 16 pages.
+    Engine db(disk, 8, true);
+    CHECK(db.bank_pages() == 16);
+    size_t used = 0;
+    for (size_t bytes : {0, 3820, 3821, 7916, 7917, 8192}) {
+        CHECK(!db.needs_cleaning());
+        std::string key(256, char(db.size()));
+        std::string value(bytes, 'v');
+        db.put({key, value});
+        db.commit();
+        used += bytes <= 3820 ? 1 : bytes <= 7916 ? 2 : 3;
+        CHECK(db.pages() == used);
+        Engine reopened(disk, 8);
+        CHECK(reopened.pages() == used);
+        auto record = reopened.get(key, 0);
+        CHECK(record && record->value == value);
+    }
+    CHECK(used == 12 && db.needs_cleaning());
+}
+
 int main(int argc, char**) {
+    durable_page_boundaries();
     Disk d;
     Engine db(d, 100, true);
     db.put({"key", "old"});
