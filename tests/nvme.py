@@ -132,50 +132,82 @@ finally:
     p.terminate()
     assert p.wait(15)==0
 
-# Acknowledged, versioned updates must be present after an abrupt teardown.
-# The RAM target remains live across the server process crash.
-p, c = server("--reactor", "--read-depth", "8")
+# Cold, pipelined reads must populate the same page cache used by MGET.
+p, c = server("--reactor", "--profile-get", "--read-depth", "8", "--cache-mib", "1")
 peers = []
 try:
     port = c.socket.getpeername()[1]
-    peers = [Client(port) for _ in range(12)]
-    for peer in peers:
-        assert peer("PING") == b"+PONG"
-    # Race one hot 8 KiB key with all of its readers. A GET submitted
-    # before the write may see either complete version. Any GET issued
-    # after the acknowledgment must see exactly the new version.
-    previous = bytes(8192)
-    assert c("SET", "hot", previous) == b"+OK"
-    for version in range(1, 21):
-        current = bytes([version]) * 8192
-        for peer in peers:
-            peer.socket.sendall(encode("GET", "hot"))
-        assert c("MSET", "v", version, "mirror", version, "hot", current) == b"+OK"
-        for peer in peers:
-            assert reply(peer.stream) in (previous, current)
-            peer.socket.sendall(encode("GET", "hot"))
-        for peer in peers:
-            assert reply(peer.stream) == current
-        previous = current
-    for peer in peers:
-        peer.socket.sendall(encode("GET", "value-0") * 256)
-    assert reply(peers[0].stream) == wide["value-0"]
-    p.kill()
-    assert p.wait(15) == -signal.SIGKILL
+    peers = [Client(port) for _ in wide]
+    before = page_count(c)
+    for peer, key in zip(peers, wide):
+        peer.socket.sendall(encode("GET", key) * 2)
+    for peer, value in zip(peers, wide.values()):
+        assert reply(peer.stream) == reply(peer.stream) == value
+    assert page_count(c) == before + 51
+    info = c("INFO")
+    assert b"async_gets:17\r\n" in info and b"cache_page_hits:51\r\n" in info
+    assert b"cache_page_misses:51\r\n" in info
+    assert c("MGET", *order) == [wide.get(k) for k in order]
+    assert page_count(c) == before + 51
+    timing = info.split(b"get_storage_sum_ns:")[1].splitlines()[0]
+    assert c("GET", "value-0") == wide["value-0"]
+    assert c("INFO").split(b"get_storage_sum_ns:")[1].splitlines()[0] == timing
+    print("SPDK concurrent cold fills and warm GET/MGET passed")
 finally:
     for peer in peers:
         peer.close()
     c.close()
-    if p.poll() is None:
-        p.kill()
-        p.wait(15)
-
-p, c = server()
-try:
-    assert c("MGET", "v", "mirror", "wide", "hot") == [b"20", b"20", None, previous]
-    verify_gather(c)
-    print("SPDK reactor crash and worker recovery passed")
-finally:
-    c.close()
     p.terminate()
     assert p.wait(15) == 0
+
+# Acknowledged, versioned updates must be present after an abrupt teardown.
+# The RAM target remains live across the server process crash.
+for cache in (0, 1):
+    p, c = server("--reactor", "--read-depth", "8", "--cache-mib", str(cache))
+    peers = []
+    try:
+        port = c.socket.getpeername()[1]
+        peers = [Client(port) for _ in range(12)]
+        for peer in peers:
+            assert peer("PING") == b"+PONG"
+        # Race one hot 8 KiB key with all of its readers. A GET submitted
+        # before the write may see either complete version. Any GET issued
+        # after the acknowledgment must see exactly the new version.
+        previous = bytes([cache * 20]) * 8192
+        assert c("SET", "hot", previous) == b"+OK"
+        for version in range(1 + cache * 20, 21 + cache * 20):
+            current = bytes([version]) * 8192
+            for peer in peers:
+                peer.socket.sendall(encode("GET", "hot"))
+            assert c("MSET", "v", version, "mirror", version, "hot", current) == b"+OK"
+            for peer in peers:
+                assert reply(peer.stream) in (previous, current)
+                peer.socket.sendall(encode("GET", "hot"))
+            for peer in peers:
+                assert reply(peer.stream) == current
+            previous = current
+        info = c("INFO")
+        assert (b"async_gets:0\r\n" in info) == bool(cache)
+        for peer in peers:
+            peer.socket.sendall(encode("GET", "value-0") * 256)
+        assert reply(peers[0].stream) == wide["value-0"]
+        p.kill()
+        assert p.wait(15) == -signal.SIGKILL
+    finally:
+        for peer in peers:
+            peer.close()
+        c.close()
+        if p.poll() is None:
+            p.kill()
+            p.wait(15)
+
+    p, c = server()
+    try:
+        expected = str(version).encode()
+        assert c("MGET", "v", "mirror", "wide", "hot") == [expected, expected, None, previous]
+        verify_gather(c)
+        print("SPDK reactor crash and worker recovery passed, cache MiB", cache)
+    finally:
+        c.close()
+        p.terminate()
+        assert p.wait(15) == 0

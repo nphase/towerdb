@@ -12,25 +12,40 @@
 #include <unistd.h>
 
 namespace tower {
-std::string Device::read(uint64_t block, size_t count) {
+std::optional<std::string> Device::cached_read(uint64_t block, size_t count) {
     if (!count || count > 3 || block >= blocks || count > blocks - block)
         throw std::out_of_range("invalid read extent");
-    std::string data(count * page, 0);
-    if (pool.enabled() && block >= 2) {
-        size_t i = 0;
-        for (; i < count; ++i) {
-            auto hit = pool.find(block + i);
-            if (!hit)
-                break;
-            std::memcpy(data.data() + i * page, hit, page);
+    if (!pool.enabled() || block < 2)
+        return {};
+    std::array<const char*, 3> pages;
+    for (size_t i = 0; i < count; ++i) {
+        pages[i] = pool.find(block + i);
+        if (!pages[i]) {
+            // Keep one contiguous transfer even on a partial hit.
+            cache_misses += count;
+            return {};
         }
-        if (i == count) {
-            cache_hits += count;
-            return data;
-        }
-        // Keep one contiguous transfer even on a partial hit.
-        cache_misses += count;
     }
+    cache_hits += count;
+    std::string data;
+    data.reserve(count * page);
+    for (size_t i = 0; i < count; ++i)
+        data.append(pages[i], page);
+    return data;
+}
+void Device::cache_fill(uint64_t block, std::string_view data) {
+    if (!pool.enabled())
+        return;
+    size_t count = data.size() / page;
+    if (!count || count > 3 || data.size() % page || block >= blocks || count > blocks - block)
+        throw std::out_of_range("invalid cache extent");
+    for (size_t i = 0; i < count; ++i)
+        pool.install(block + i, data.data() + i * page);
+}
+std::string Device::read(uint64_t block, size_t count) {
+    if (auto hit = cached_read(block, count))
+        return std::move(*hit);
+    std::string data(count * page, 0);
     if (profile_reads) {
         using namespace std::chrono;
         auto start = steady_clock::now();
@@ -39,9 +54,7 @@ std::string Device::read(uint64_t block, size_t count) {
     } else {
         transfer(block, data.data(), count, false);
     }
-    if (pool.enabled())
-        for (size_t i = 0; i < count; ++i)
-            pool.install(block + i, data.data() + i * page);
+    cache_fill(block, data);
     reads += count;
     return data;
 }
@@ -51,9 +64,7 @@ void Device::write(uint64_t block, std::string data) {
         throw std::out_of_range("invalid write extent");
     transfer(block, data.data(), count, true);
     writes += count;
-    if (pool.enabled())
-        for (size_t i = 0; i < count; ++i)
-            pool.install(block + i, data.data() + i * page);
+    cache_fill(block, data);
 }
 
 std::vector<std::string> Device::gather_uncached(const std::vector<uint64_t>& addresses) {

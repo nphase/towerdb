@@ -85,15 +85,19 @@ Engine::Engine(Device& device, size_t max_keys, bool initialize)
     replay();
 }
 
-Record Engine::load(const Bank& b, size_t addr, std::string first) {
+Record Engine::load(const Bank& b, size_t addr, View first) {
     size_t pos = position(addr), block = pos / page, off = pos % page;
     if (block == b.used)
         return decode(View(b.pending).substr(off));
     const auto count = extent(addr);
     if (block + count > b.used)
         throw std::runtime_error("record past committed extent");
-    auto data = first.empty() ? io.read(offset(b) + block, count) : std::move(first);
-    auto record = View(data).substr(off);
+    std::string owned;
+    if (first.empty()) {
+        owned = io.read(offset(b) + block, count);
+        first = owned;
+    }
+    auto record = first.substr(off);
     if ((off + length(record) + page - 1) / page != count)
         throw std::runtime_error("record extent mismatch");
     return decode(record);
@@ -300,11 +304,10 @@ std::optional<Engine::ReadPlan> Engine::plan_get(View key) const {
     return ReadPlan{address, offset(active) + block, count};
 }
 
-std::optional<Record> Engine::finish_get(const ReadPlan& plan, View key, uint64_t now,
-                                         std::string data) {
+std::optional<Record> Engine::finish_get(const ReadPlan& plan, View key, uint64_t now, View data) {
     if (data.size() != plan.pages * page)
         throw std::runtime_error("short planned read");
-    auto r = load(active, plan.address, std::move(data));
+    auto r = load(active, plan.address, data);
     if (r.key != key)
         return get(key, now);
     if (r.expires && r.expires <= now)
@@ -443,7 +446,7 @@ std::vector<std::optional<tower::Record>> tower::Engine::multi_get(const std::ve
             for (size_t j = 0; j < extent(addresses[i]); ++j)
                 first += pages.at((start - blocks.begin()) + j);
         }
-        auto r = load(active, addresses[i], std::move(first));
+        auto r = load(active, addresses[i], first);
         if (r.key != keys[i])
             result[i] = get(keys[i], now);
         else if (!r.expires || r.expires > now)

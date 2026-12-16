@@ -113,8 +113,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--overlap-reads requires --file and durable mode");
     if (c.reactor && (c.shards != 1 || c.overlap))
         throw std::invalid_argument("--reactor requires one shard without --overlap-reads");
-    if (c.read_depth > 1 && (!c.reactor || !c.file.empty() || c.cache_mib))
-        throw std::invalid_argument("concurrent reads require --reactor, SPDK and no cache");
+    if (c.read_depth > 1 && (!c.reactor || !c.file.empty()))
+        throw std::invalid_argument("concurrent reads require --reactor and SPDK");
     return c;
 }
 void pin(size_t id) {

@@ -54,7 +54,7 @@ class Engine {
     std::future<void> pending_commit;
     void finish_commit();
     void replay();
-    Record load(const Bank& b, size_t addr, std::string first = {});
+    Record load(const Bank& b, size_t addr, View first = {});
     Index::Probe probe(const Bank& b, View key, Record* out = nullptr);
     void append(Bank& b, const Record& r, Index::Probe p);
 
@@ -67,8 +67,7 @@ class Engine {
         size_t pages;
     };
     std::optional<ReadPlan> plan_get(View key) const;
-    std::optional<Record> finish_get(const ReadPlan& plan, View key, uint64_t now,
-                                     std::string data);
+    std::optional<Record> finish_get(const ReadPlan& plan, View key, uint64_t now, View data);
     std::vector<std::optional<Record>> multi_get(const std::vector<View>& keys, uint64_t now);
     void put(Record r);
     void batch(std::vector<Record> records);

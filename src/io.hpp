@@ -3,6 +3,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <cstdint>
 #include <vector>
 
@@ -42,6 +43,10 @@ struct Device : CommitPublisher {
         cache_hits = cache_misses = 0;
     }
     std::vector<std::string> gather(const std::vector<uint64_t>& addresses);
+    // Check an entire extent before reserving a device slot. The owner must
+    // prevent block reuse until completion and install only complete pages.
+    std::optional<std::string> cached_read(uint64_t block, size_t count);
+    void cache_fill(uint64_t block, std::string_view data);
     std::string read(uint64_t block, size_t count = 1);
     void write(uint64_t block, std::string data);
 

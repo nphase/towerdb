@@ -22,6 +22,8 @@ The [eight-way set-associative cache](../src/page_cache.hpp) uses a physical blo
 
 A multi-page read needs a complete hit to avoid device I/O. Any missing page causes one transfer for the full extent. An MGET gathers just the distinct missing pages and merges them with hits. Every decoded record still passes CRC32C and full-key checks. A cache hit can delay detection of latent storage damage until a later physical read. Keep offline checks and backup drills in place.
 
+The [single-shard reactor](server.md#single-shard-reactor) shares this cache between GET, MGET and writes. Concurrent GETs keep an owned copy of the complete extent while validating it. The reactor installs a completed device read after the record passes decoding and integrity checks, including when a client disconnected before completion. Writes and bank switches wait for outstanding reads to drain, so an old completion cannot overwrite a newer page. Independent misses for the same block can issue duplicate reads. The cache holds no pointers into DMA memory.
+
 ### Checksum compatibility
 
 [CRC32C](../src/crc32c.hpp) uses SSE4.2 when available at runtime on supported x86-64 builds or ARM CRC instructions on little-endian AArch64 builds targeting that extension. Other builds use the original table algorithm. The [checksum test](../tests/checksum.cpp) checks known vectors and compares all lengths from 0 through the 8,468-byte maximum record at varying offsets. Run `./build/checksum_tests bench` for the CPU timing comparison. Format 1 and both durable commit barriers are unchanged.

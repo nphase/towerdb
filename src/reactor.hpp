@@ -33,6 +33,7 @@ class Reactor {
         std::optional<ReadTrace> trace;
         Time issued;
     };
+    Device& device;
     Engine& db;
     ReadProfile* profile;
     AsyncReader* reader = nullptr;
@@ -53,6 +54,19 @@ class Reactor {
         }
         target.append(std::move(reply));
     }
+    void complete(const Engine::ReadPlan& plan, View key, uint64_t now, View data,
+                  ReplyTarget* target, bool resp3, std::optional<ReadTrace>& trace, bool fill) {
+        auto before = db.read_ns();
+        auto record = db.finish_get(plan, key, now, data);
+        if (fill)
+            device.cache_fill(plan.block, data);
+        if (trace)
+            trace->storage_ns += db.read_ns() - before;
+        if (target) {
+            target->reading = false;
+            publish(*target, record ? bulk(record->value) : resp3 ? "_\r\n" : "$-1\r\n", trace);
+        }
+    }
     void progress() {
         if (!pending)
             return;
@@ -68,18 +82,7 @@ class Reactor {
                 s.trace->storage_ns =
                     std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - s.issued)
                         .count();
-            auto before = db.read_ns();
-            auto record = db.finish_get(s.plan, s.key, s.now, std::move(*data));
-            if (s.trace)
-                s.trace->storage_ns += db.read_ns() - before;
-            if (s.target) {
-                s.target->reading = false;
-                publish(*s.target,
-                        record    ? bulk(record->value)
-                        : s.resp3 ? "_\r\n"
-                                  : "$-1\r\n",
-                        s.trace);
-            }
+            complete(s.plan, s.key, s.now, *data, s.target, s.resp3, s.trace, true);
             s = {};
             --pending;
         }
@@ -93,7 +96,7 @@ class Reactor {
     size_t submitted = 0, peak = 0, full = 0;
     Reactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
             size_t depth)
-        : db(engine), profile(timing), durable(mode == "durable"), interval(flush_ms),
+        : device(io), db(engine), profile(timing), durable(mode == "durable"), interval(flush_ms),
           flush(mode == "periodic" ? Clock::now() + interval : Time::max()) {
         if (!depth || depth > AsyncReader::limit)
             throw std::invalid_argument("invalid read depth");
@@ -117,16 +120,27 @@ class Reactor {
         if (profile && get)
             trace.emplace();
         if (reader && get) {
-            if (pending == slots.size()) {
-                ++full;
-                do {
-                    progress();
-                } while (pending == slots.size());
-            }
             if (trace)
                 trace->started = Clock::now();
             auto now = wall_ms();
             if (auto plan = db.plan_get(args[1])) {
+                if (auto hit = device.cached_read(plan->block, plan->pages)) {
+                    complete(*plan, args[1], now, *hit, &target, resp3, trace, false);
+                    return;
+                }
+                if (pending == slots.size()) {
+                    ++full;
+                    Time waiting;
+                    if (trace)
+                        waiting = Clock::now();
+                    do {
+                        progress();
+                    } while (pending == slots.size());
+                    // Attribute only slot wait to queue time, keeping the
+                    // preceding lookup in the execution interval.
+                    if (trace)
+                        trace->started += Clock::now() - waiting;
+                }
                 auto i =
                     std::find_if(slots.begin(), slots.end(), [](auto& s) { return !s.active; }) -
                     slots.begin();

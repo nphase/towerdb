@@ -129,6 +129,57 @@ void exercise() {
     require(recovered.get(key, 0)->value == "new");
 }
 
+void cached() {
+    Media io;
+    Engine db(io, 64, true);
+    std::string key(256, '\0'), value(8192, 'v');
+    db.put({key, value});
+    db.put({"packed", "hello"});
+    db.put({"expired", "gone", 1});
+    db.put({"cold", std::string(8192, 'x')});
+    db.commit();
+    io.configure_cache(16);
+    auto profile = std::make_unique<ReadProfile>();
+    Reactor r(io, db, profile.get(), "durable", 10, 2);
+    ReplyTarget a, b, hot, writer;
+    auto plan = db.plan_get(key).value();
+    require(plan.pages == 3);
+    io.read(plan.block); // Only the first page is resident.
+    send(r, a, {"GET", key});
+    require(a.reading && io.data[0].size() == 3 * page && io.cache_misses == 4);
+    r.advance();
+    require(a.output == bulk(value) && io.cache_hits == 0);
+    auto storage = profile->storage.samples.sum;
+    send(r, a, {"GET", "packed"});
+    send(r, b, {"GET", "cold"});
+    send(r, hot, {"GET", key});
+    send(r, hot, {"GET", "missing"}, true);
+    require(hot.output == bulk(value) + "_\r\n" && !hot.reading && a.reading && b.reading);
+    require(io.cache_hits == 3 && io.cache_misses == 8 && io.order.size() == 2);
+    require(r.full == 0 && r.submitted == 3 && profile->storage.samples.sum == storage);
+    r.disconnect(b);
+    send(r, writer, {"SET", key, "new"});
+    require(a.output == bulk(value) + bulk("hello") && b.output.empty());
+    send(r, b, {"GET", "cold"});
+    send(r, b, {"GET", "expired"});
+    send(r, b, {"GET", key});
+    require(b.output == bulk(std::string(8192, 'x')) + "$-1\r\n" + bulk("new"));
+    require(r.submitted == 3 && profile->total.samples.count == 7);
+    // Rotate through both banks and reuse the original block addresses.
+    for (int pass = 0; pass < 2; ++pass) {
+        value[0] = char(pass);
+        send(r, writer, {"SET", key, value});
+        send(r, writer, {"TOWER.CHECKPOINT"});
+        while (db.copying())
+            r.advance();
+        ReplyTarget fresh;
+        send(r, fresh, {"GET", key});
+        r.shutdown();
+        require(fresh.output == bulk(value));
+    }
+    require(db.cleaned == 2);
+}
+
 void failure(int fault) {
     Media io;
     Engine db(io, 64, true);
@@ -136,6 +187,7 @@ void failure(int fault) {
     db.commit();
     Reactor r(io, db, nullptr, "durable", 10, 2);
     ReplyTarget a, b;
+    io.configure_cache(8);
     io.fail_read = fault == 2;
     io.corrupt = fault == 3;
     if (fault < 2)
@@ -150,6 +202,8 @@ void failure(int fault) {
         failed = fault == 3 && View(e.what()) == "invalid record";
     }
     require(failed && b.output.empty());
+    if (fault >= 2)
+        require(!io.cached_read(db.plan_get("key")->block, 1));
     require(a.output == (fault < 2 ? bulk("old") : ""));
 }
 
@@ -169,6 +223,7 @@ void buffered() {
 } // namespace
 int main() {
     exercise();
+    cached();
     for (int i = 0; i < 4; ++i)
         failure(i);
     buffered();
