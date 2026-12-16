@@ -336,6 +336,28 @@ At 1,000 scheduled requests/s, the [single-shard reactor](server.md#single-shard
 
 These are comparisons of complete server modes. The worker can group writes, while the reactor publishes each durable command separately. The short tests omit remote networking, TLS, large working sets, checkpointing and host power interruption.
 
+### Independent repeat
+
+A fresh N2-standard-8 VM with a new Local SSD ran a shorter [paired comparison](results/gce-reactor-pair.txt) after the first VM's worker stall. The repetition used binaries rebuilt from the same C++ sources, the same SPDK release, and identical load settings. The order was async, worker, worker, async. This places the worker in the middle so it never starts with an empty database or with the longest replay. Each pair below still lists pass one then pass two. The repeat added 176,000 timed requests.
+
+#### 1,000 scheduled requests per second
+
+| Mode | GET P99 (µs) | GET RTT P99 (µs) | Dispatch P99 (µs, GET) | SET P99 (µs) | Server vCPU |
+|---|---:|---:|---:|---:|---:|
+| async | 302.6 / 309.2 | 281.6 / 287.2 | 34.8 / 34.8 | 467.5 / 470.5 | 0.24 / 0.29 |
+| worker | 377.9 / 371.2 | 358.9 / 347.6 | 32.8 / 34.7 | 536.6 / 534.5 | 0.33 / 0.33 |
+
+#### 4,500 scheduled requests per second
+
+| Mode | GET P99 (µs) | GET RTT P99 (µs) | Dispatch P99 (µs, GET) | SET P99 (µs) | Server vCPU |
+|---|---:|---:|---:|---:|---:|
+| async | 601.1 / 592.9 | 594.9 / 584.7 | 31.9 / 30.5 | 618.5 / 559.1 | 0.80 / 0.80 |
+| worker | 1,583.1 / 1,495.0 | 1,531.9 / 1,437.7 | 30.7 / 30.9 | 1,914.9 / 2,187.3 | 0.92 / 0.92 |
+
+At the higher load, async GET P99 fell by **62.0% and 60.3%** relative to the worker in the corresponding passes. It used all eight read slots in both passes. Client GET dispatch P99 stayed below 32 µs in all four high-load runs here. Average server CPU over each invocation was about 0.80 vCPU for async and 0.92 for the worker. The lower-load GET P99 reductions were 19.9% and 16.7%.
+
+Across both VMs, async GET P99 ranged from 303 to 395 µs at 1,000 scheduled requests/s and from 593 to 806 µs at 4,500. The first VM's large stall did not recur. Its cause is still unknown. The repeat supports trying `--reactor --read-depth 8` on an isolated uncached SPDK shard under load. It gives no evidence that one depth is optimal for every workload. The worker remains the default. The 250 µs client target is still open.
+
 ### Reproduce the reactor comparison
 
 [Raw measurements](results/gce-reactor.txt) include the client histograms and cumulative server INFO counters. Each process produces two snapshots. The higher-load server percentiles include both workloads. The tables above use the client results for each individual load. [The validator](../ci/reactor_report.py) checks run order, the fixture, commit progression, concurrency limits, counter differences, request counts and timing sums.
@@ -352,3 +374,12 @@ set -o pipefail
 bash ../ci/reactor.sh "$transport" | tee reactor.log
 python3 ../ci/reactor_report.py reactor.log
 ```
+
+The narrower two-mode repeat uses the same requirements on a new scratch fixture. Use the script from `e9466f0` or later and run the following commands in the build directory.
+
+```sh
+bash ../ci/reactor.sh "$transport" pair | tee repeat.log
+python3 ../ci/reactor_report.py --pair repeat.log
+```
+
+To regenerate the independent repeat tables without accessing any storage device, run `python3 ci/reactor_report.py --pair docs/results/gce-reactor-pair.txt` from the checkout root.
