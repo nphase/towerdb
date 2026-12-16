@@ -14,16 +14,22 @@ METRICS = PROFILE | {"keys", "rejected_commands", "shards", "checkpoints", "cach
                      "server_millicpu"}
 PAIR = ("async", "worker")
 SKEW = ("async", "cache4", "cache64")
-CACHE = {"cache4": 4, "cache64": 64}
+PUBLICATION = ("async", "overlap", "cache64", "overlap64")
+OVERLAP = {"overlap", "overlap64"}
+COMMIT_STATS = {"overlap_reads", "async_commits", "commit_queue_stops",
+                "gets_during_commit", "reactor_gets_completed_during_commit"}
+CACHE = {"cache4": 4, "cache64": 64, "overlap64": 64}
 HOT_GETS = {1000: 6197, 4500: 27630}
 CACHE_STATS = {"cache_page_hits", "cache_page_misses"}
 GROUPS = {"GET_HOT", "GET_COLD", "GET_HOT_SUM", "GET_COLD_SUM"}
 
 
-def validate(mode, rate, row, previous, skew):
+def validate(mode, rate, row, previous, skew, publication):
     required = METRICS | {"GET", "SET", "GET_SUM", "SET_SUM"}
     if skew:
         required |= GROUPS | CACHE_STATS
+    if publication:
+        required |= COMMIT_STATS
     check(row.keys() == required, "incomplete trial")
     check(row["profile_get"] == row["shards"] == 1 and row["keys"] == 4096, "fixture")
     check(row["cache_mib"] == CACHE.get(mode, 0) and row["checkpoints"] == row["rejected_commands"] == 0,
@@ -50,7 +56,16 @@ def validate(mode, rate, row, previous, skew):
     def delta(k):
         return row[k] - previous.get(k, 0)
 
-    concurrent = mode in ("async", "poll") or mode in CACHE
+    if publication:
+        enabled = mode in OVERLAP
+        check(row["overlap_reads"] == enabled, "overlap setting")
+        commits = delta("async_commits")
+        check(commits == (4096 + sets if enabled else 0), "async publication count")
+        check(0 <= delta("commit_queue_stops") <= commits, "commit waits")
+        check(0 <= delta("reactor_gets_completed_during_commit") <=
+              delta("gets_during_commit") <= (gets if enabled else 0), "overlap counts")
+
+    concurrent = mode in ("async", "poll", "overlap") or mode in CACHE
     check(row["read_depth"] == (8 if concurrent else 1), "read depth")
     if concurrent:
         issued = delta("async_gets")
@@ -85,8 +100,11 @@ def validate(mode, rate, row, previous, skew):
 def parse(text, modes=MODES):
     expected = [(mode, n, rate) for n, order in ((1, modes), (2, reversed(modes)))
                 for mode in order for rate in LOADS]
-    skew = modes == SKEW
+    publication = modes == PUBLICATION
+    skew = modes == SKEW or publication
     metrics = METRICS | CACHE_STATS if skew else METRICS
+    if publication:
+        metrics = metrics | COMMIT_STATS
     workload = r"keys=4096 value_bytes=8192 clients=(\d+) rate=(\d+) seconds=8"
     if skew:
         workload += " hot_keys=128 hot_percent=90"
@@ -130,7 +148,7 @@ def parse(text, modes=MODES):
     check(list(rows) == expected, "missing or out-of-order measurements")
     last = 0
     for (mode, n, rate), row in rows.items():
-        validate(mode, rate, row, rows[mode, n, 1000] if rate == 4500 else {}, skew)
+        validate(mode, rate, row, rows[mode, n, 1000] if rate == 4500 else {}, skew, publication)
         check(row["commit_generations"] > last, "fixture reset")
         if skew:
             # One generation for initial creation, then one per durable SET.
@@ -174,17 +192,40 @@ def report_skew(rows):
         print()
 
 
+def report_publication(rows):
+    for rate in LOADS:
+        print(f"### {rate:,} scheduled requests per second\n")
+        print("| Cache | Overlap | GET P99 (µs) | Hot GET P99 (µs) | Cold GET P99 (µs) | "
+              "SET P99 (µs) | GETs started during commits | GETs completed during commits |")
+        print("|---|---|---:|---:|---:|---:|---:|---:|")
+        for mode in PUBLICATION:
+            pair = [rows[mode, n, rate] for n in (1, 2)]
+            cells = [" / ".join(f'{r[op]["p99_ns"] / 1000:,.1f}' for r in pair)
+                     for op in ("GET", "GET_HOT", "GET_COLD", "SET")]
+            for k in ("gets_during_commit", "reactor_gets_completed_during_commit"):
+                counts = [r[k] - (rows[mode, n, 1000][k] if rate == 4500 else 0)
+                          for n, r in enumerate(pair, 1)]
+                cells.append(" / ".join(f"{n:,}" for n in counts))
+            cache = f"{CACHE[mode]} MiB" if mode in CACHE else "Off"
+            enabled = "On" if mode in OVERLAP else "Off"
+            print(f"| {cache} | {enabled} | " + " | ".join(cells) + " |")
+        print()
+
+
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
     parser.add_argument("--save", type=Path, help="export validated measurements only")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--publication", action="store_true", help="check durable overlap")
     group.add_argument("--skew", action="store_true", help="check the cache comparison")
     group.add_argument("--pair", action="store_true", help="check the async/worker repeat")
     args = parser.parse_args()
-    modes = SKEW if args.skew else PAIR if args.pair else MODES
+    modes = PUBLICATION if args.publication else SKEW if args.skew else PAIR if args.pair else MODES
     runs, records = parse(args.log.read_text(), modes)
-    if args.skew:
+    if args.publication:
+        report_publication(runs)
+    elif args.skew:
         report_skew(runs)
     else:
         report(runs, modes)

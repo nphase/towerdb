@@ -7,6 +7,7 @@ size=128
 case "${1:-}" in
   "") ;;
   --skew) memory=4096; size=3072 ;;
+  --publication) memory=5120; size=4096 ;;
   *) exit 2 ;;
 esac
 /opt/spdk/build/bin/nvmf_tgt --no-pci --no-huge -s "$memory" -m 0x2 > /tmp/target.log 2>&1 &
@@ -18,7 +19,7 @@ rpc.py bdev_malloc_create -b scratch "$size" 4096
 rpc.py nvmf_create_subsystem "$nqn" -a -s TOWER0001
 rpc.py nvmf_subsystem_add_ns "$nqn" scratch
 rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
-if [[ ${1:-} == --skew ]]; then
+if [[ -n ${1:-} ]]; then
   transport="trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:$nqn"
   (
     ./towerd --nvme-tcp "$transport" --keys 8192 --initialize &
@@ -35,7 +36,7 @@ if [[ ${1:-} == --skew ]]; then
     wait "$server"
     trap - EXIT
   )
-  bash /src/ci/reactor.sh "$transport" skew
+  bash /src/ci/reactor.sh "$transport" "${1#--}"
   exit
 fi
 ./disk_bench tcp "trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:$nqn"
