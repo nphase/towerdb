@@ -6,6 +6,22 @@
 namespace tower {
 namespace {
 constexpr size_t header = 20;
+// A bank occupies at most 2^51 bytes. The two reserved index sentinels
+// fit alongside the offset in 52 bits. These hints never go on disk.
+constexpr uint64_t address_mask = (1ULL << 52) - 1;
+constexpr uint64_t has_ttl = 1ULL << 54;
+size_t position(uint64_t entry) {
+    return (entry & address_mask) - 2;
+}
+size_t extent(uint64_t entry) {
+    return 1 + ((entry >> 52) & 3);
+}
+uint64_t location(size_t pos, size_t bytes, uint64_t expires) {
+    const uint64_t extra = (pos % page + bytes - 1) / page;
+    if (extra > 2 || pos + 2 > address_mask)
+        throw std::runtime_error("invalid record extent");
+    return (pos + 2) | (extra << 52) | (expires ? has_ttl : 0);
+}
 constexpr auto crc_table = [] {
     std::array<uint32_t, 256> entries{};
     for (unsigned i = 0; i < 256; ++i) {
@@ -85,16 +101,17 @@ Engine::Engine(Device& device, size_t max_keys, bool initialize)
 }
 
 Record Engine::load(const Bank& b, size_t addr, std::string first) {
-    size_t pos = addr - 2, block = pos / page, off = pos % page;
+    size_t pos = position(addr), block = pos / page, off = pos % page;
     if (block == b.used)
         return decode(View(b.pending).substr(off));
-    auto data = first.empty() ? io.read(offset(b) + block) : std::move(first);
-    auto pages = (off + length(View(data).substr(off)) + page - 1) / page;
-    if (block + pages > b.used)
+    const auto count = extent(addr);
+    if (block + count > b.used)
         throw std::runtime_error("record past committed extent");
-    if (pages > 1)
-        data += io.read(offset(b) + block + 1, pages - 1);
-    return decode(View(data).substr(off));
+    auto data = first.empty() ? io.read(offset(b) + block, count) : std::move(first);
+    auto record = View(data).substr(off);
+    if ((off + length(record) + page - 1) / page != count)
+        throw std::runtime_error("record extent mismatch");
+    return decode(record);
 }
 
 Index::Probe Engine::probe(const Bank& b, View key, Record* out) {
@@ -128,7 +145,7 @@ void Engine::replay() {
             } else {
                 if (!p.found && ++active.count > capacity)
                     throw Full("increase recovery capacity");
-                active.index.set(p, block * page + pos + 2);
+                active.index.set(p, location(block * page + pos, n, r.expires));
             }
             pos += n;
         }
@@ -213,7 +230,7 @@ void Engine::append(Bank& b, const Record& r, Index::Probe p) {
     const size_t reserve = (&b == &active && !r.deleted) ? 1 : 0;
     if (b.used + (b.pending.size() + data.size() + page - 1) / page + reserve > span)
         throw Full("bank full");
-    auto addr = b.used * page + b.pending.size() + 2;
+    auto addr = location(b.used * page + b.pending.size(), data.size(), r.expires);
     b.pending += data;
     if (r.deleted) {
         if (p.found)
@@ -286,7 +303,7 @@ void Engine::maintain(uint64_t now, size_t budget) try {
         auto n = active.index.slots();
         auto i = shadow ? cursor++ : sweep++ % n;
         auto addr = active.index.at(i);
-        if (addr >= 2) {
+        if (addr >= 2 && (shadow || (addr & has_ttl))) {
             auto r = load(active, addr);
             if (r.expires && r.expires <= now) {
                 if (shadow) {
@@ -351,19 +368,30 @@ std::vector<std::optional<tower::Record>> tower::Engine::multi_get(const std::ve
         if (!p.found)
             continue;
         addresses[i] = active.index.address(p);
-        auto block = (addresses[i] - 2) / page;
-        if (block < active.used)
-            blocks.push_back(offset(active) + block);
+        auto block = position(addresses[i]) / page;
+        if (block < active.used) {
+            for (size_t j = 0; j < extent(addresses[i]); ++j)
+                blocks.push_back(offset(active) + block + j);
+        }
     }
+    // Packed keys and duplicate requests frequently share pages. Read each
+    // page once and reconstruct replies in original request order.
+    std::sort(blocks.begin(), blocks.end());
+    blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
     auto pages = io.gather(blocks);
     std::vector<std::optional<Record>> result(keys.size());
-    size_t next = 0;
     for (size_t i = 0; i < keys.size(); ++i) {
         if (!addresses[i])
             continue;
         std::string first;
-        if ((addresses[i] - 2) / page < active.used)
-            first = std::move(pages.at(next++));
+        auto block = position(addresses[i]) / page;
+        if (block < active.used) {
+            const auto start =
+                std::lower_bound(blocks.begin(), blocks.end(), offset(active) + block);
+            first.reserve(page * extent(addresses[i]));
+            for (size_t j = 0; j < extent(addresses[i]); ++j)
+                first += pages.at((start - blocks.begin()) + j);
+        }
         auto r = load(active, addresses[i], std::move(first));
         if (r.key != keys[i])
             result[i] = get(keys[i], now);

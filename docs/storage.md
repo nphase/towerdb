@@ -2,6 +2,12 @@
 
 Each single-owner Engine uses a fixed-size device with 4096-byte pages. The portable backend uses a locked sparse file with aligned pread/pwrite and fdatasync (F_FULLFSYNC on macOS). Linux also supports O_DIRECT. Device errors fence the process. Reopen with the same geometry after investigating. Never truncate a live database.
 
+## In-memory read hints
+
+Each 12-byte index slot holds a 32-bit fingerprint and a 64-bit locator. Values 0 and 1 mark empty and deleted slots. For a live slot, bits 0–51 encode the bank-relative byte offset plus two, bits 52–53 encode the number of additional pages (0–2) and bit 54 indicates a TTL. The 2⁴⁰-page device limit leaves room for the hints. Append, replay and checkpoint copy all build the same locator. Existing files need no migration.
+
+A GET reads the complete extent of a committed candidate in one transfer, checks its length and CRC, then compares the full key. MGET gathers distinct pages across candidates, assembles each record in request order and retries full probes on fingerprint collisions. Unsealed records remain readable in memory. Expiry sweeps skip persistent keys. Checkpoint copies still inspect every live slot. [Read-path tests](../tests/read_path.cpp) count transfers and pages independently, including shared pages, duplicates, replay and TTL handling.
+
 ## Commit and recovery
 
 Pages 0 and 1 alternate. Each starts with ASCII TOWER001, then little-endian uint64 generation, bank ID, committed page count and device page count. Padding is zero. The last four bytes hold CRC32C over the preceding 4092 bytes. The two equal-sized banks begin at page 2 and page 2 + floor((blocks - 2)/2).
@@ -27,7 +33,7 @@ docker run --rm -v "$PWD:/src:ro" towerdb-spdk bash -ec '
   bash /src/ci/nvme.sh'
 ```
 
-This disposable test uses an SPDK 25.05 NVMe/TCP target on loopback with a 128 MiB malloc namespace. No host devices are passed through. The optional PCIe driver accepts only an explicit PCI address and uses a 32-page DMA pool and one queue pair. MGET gathers up to 32 first pages concurrently, validates full keys, and falls back to complete probes on collisions. Individual operations poll for completion before returning. The integration test also starts towerd over SPDK, verifies a 100-key batch, kills the server and checks an 8 KiB value and a deletion on restart. Hardware PCIe operation, real power cuts and parallel queue depth require further validation. See [SPDK NVMe](https://spdk.io/doc/nvme.html) and [NVMe-oF](https://spdk.io/doc/nvmf.html).
+This disposable test uses an SPDK 25.05 NVMe/TCP target on loopback with a 128 MiB malloc namespace. No host devices are passed through. The optional PCIe driver accepts only an explicit PCI address and uses a 32-page DMA pool and one queue pair. MGET gathers up to 32 distinct pages concurrently, validates full keys, and falls back to complete probes on collisions. Individual operations poll for completion before returning. The integration test also starts towerd over SPDK, verifies a 100-key batch and checks a 51-page MGET across two batches with duplicate and missing keys. After a process kill it repeats the page-count and value checks and verifies a deletion. Hardware PCIe operation, real power cuts and parallel queue depth require further validation. See [SPDK NVMe](https://spdk.io/doc/nvme.html) and [NVMe-oF](https://spdk.io/doc/nvmf.html).
 
 In one ARM64 Docker run both backends recovered 10,000 keys after 16,993 reads and 3,007 overwrites. GET P99 was 473,599 ns on a container file with O_DIRECT and 39,103 ns on a RAM-backed TCP target. The backing devices differ, so no speedup can be attributed to bypass. A group flush every 128 operations is charged to whichever operation closes the group.
 

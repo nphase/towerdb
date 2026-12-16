@@ -113,19 +113,7 @@ std::string execute(Engine& db, const Args& a, uint64_t now, bool resp3) {
         for (size_t i = 1; i < n; ++i) {
             auto r = db.get(a[i], now);
             count += bool(r);
-            if (op == "MSET" && n >= 3 && n % 2 == 1) {
-                std::vector<Record> changes;
-                for (size_t i = 1; i < n; i += 2) {
-                    if (a[i].size() > 256)
-                        return syntax;
-                    changes.push_back({a[i], a[i + 1]});
-                }
-                db.batch(std::move(changes));
-                return "+OK\r\n";
-            }
-            if (op == "MGET")
-                reply += r ? bulk(r->value) : nil;
-            else if (r && op != "EXISTS") {
+            if (r && op != "EXISTS") {
                 if (std::find(a.begin() + 1, a.begin() + i, a[i]) == a.begin() + i)
                     changes.push_back({a[i], "", 0, true});
                 else

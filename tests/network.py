@@ -53,9 +53,11 @@ def free_port():
 
 
 @contextlib.contextmanager
-def serve(path, shards=1, mode="durable", password="", flush_ms=None):
+def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=False):
     port = free_port()
     extra = [] if flush_ms is None else ["--flush-ms", str(flush_ms)]
+    if direct:
+        extra.append("--direct")
     p = subprocess.Popen([sys.argv[1], "--file", path, "--port", str(port),
                           "--shards", str(shards), "--keys", "1024", "--pages", "4096",
                           "--durability", mode, *extra], env=dict(os.environ, TOWER_PASSWORD=password),

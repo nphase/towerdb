@@ -41,7 +41,9 @@ struct Connection {
     }
     ~Connection() { close(fd); }
     void request(const std::string& data, const std::string& expected) {
-        char buf[256];
+        char buf[8192 + 64];
+        if (expected.size() > sizeof(buf))
+            throw std::length_error("reply too large");
         size_t pos = 0;
         while (pos < data.size()) {
             auto n = send(fd, data.data() + pos, data.size() - pos, 0);
@@ -66,24 +68,31 @@ static auto ns(Clock::duration d) {
     return duration_cast<nanoseconds>(d).count();
 }
 int main(int argc, char** argv) {
-    if (argc != 5) {
-        std::cerr << "latency PORT CLIENTS RATE SECONDS\n";
+    if (argc < 5 || argc > 7) {
+        std::cerr << "latency PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES]]\n";
         return 2;
     }
     int port = std::stoi(argv[1]), clients = std::stoi(argv[2]), rate = std::stoi(argv[3]),
         seconds = std::stoi(argv[4]);
-    if (port < 1 || port > 65535 || clients < 1 || clients > 64 || rate < 1 || rate > 10000000 ||
-        seconds < 1 || seconds > 604800)
+    const auto keys = argc > 5 ? std::stoll(argv[5]) : 1000;
+    const auto bytes = argc > 6 ? std::stoi(argv[6]) : 128;
+    if (keys < 1 || keys > 100000000000LL || bytes < 0 || bytes > 8192 || port < 1 ||
+        port > 65535 || clients < 1 || clients > 64 || rate < 1 || rate > 10000000 || seconds < 1 ||
+        seconds > 604800)
         return 2;
-    std::vector<std::string> get, set;
-    std::string data = bulk(std::string(128, 'x')), ok = "+OK\r\n";
+    std::cout << "keys=" << keys << " value_bytes=" << bytes << " clients=" << clients
+              << " rate=" << rate << " seconds=" << seconds << std::endl;
+    const std::string get = "*2\r\n$3\r\nGET\r\n", set = "*3\r\n$3\r\nSET\r\n", ok = "+OK\r\n";
+    const auto key = [](int64_t id) { return bulk("bench:" + std::to_string(id)); };
+    const auto value = [bytes](uint64_t id) {
+        std::string payload(bytes, 'x');
+        for (size_t j = 0; j < std::min(payload.size(), sizeof(id)); ++j)
+            payload[j] = static_cast<char>(id >> (8 * j));
+        return bulk(payload);
+    };
     Connection preload(port);
-    for (int i = 0; i < 1000; ++i) {
-        auto key = bulk("bench:" + std::to_string(i));
-        get.push_back("*2\r\n$3\r\nGET\r\n" + key);
-        set.push_back("*3\r\n$3\r\nSET\r\n" + key + data);
-        preload.request(set.back(), ok);
-    }
+    for (int64_t i = 0; i < keys; ++i)
+        preload.request(set + key(i) + value(i), ok);
     std::vector<Pair> stats(clients);
     std::vector<std::jthread> pool;
     auto start = Clock::now() + milliseconds(300);
@@ -94,13 +103,18 @@ int main(int argc, char** argv) {
             for (int64_t j = i; j < int64_t(rate) * seconds; j += clients) {
                 auto target = start + nanoseconds((j / rate) * 1000000000LL +
                                                   (j % rate) * 1000000000LL / rate);
-                auto k = rng() % get.size();
+                uint64_t k = rng();
+                if (keys > UINT32_MAX)
+                    k = (k << 32) | rng();
+                k %= keys;
                 bool read = rng() % 100 < 85;
+                auto data = value(k);
+                auto command = read ? get + key(k) : set + key(k) + data;
                 std::this_thread::sleep_until(target - microseconds(60));
                 while (Clock::now() < target) {
                 }
                 auto sent = Clock::now();
-                c.request(read ? get[k] : set[k], read ? data : ok);
+                c.request(command, read ? data : ok);
                 auto finish = Clock::now();
                 auto& m = read ? stats[i].gets : stats[i].puts;
                 m.schedule.add(ns(sent - target));

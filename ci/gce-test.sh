@@ -16,6 +16,11 @@ test -z "$(wipefs --noheadings --output TYPE "$disk")"
 mkfs.ext4 -q "$disk"
 mkdir /mnt/tower
 mount -o noatime "$disk" /mnt/tower
+if [[ "${TOWER_COMPARE:-0}" == 1 ]]; then
+  bash ../ci/readpath.sh /mnt/tower
+  umount /mnt/tower
+  exit 0
+fi
 ./disk_bench direct /mnt/tower/baseline
 for mode in buffered periodic durable; do
   taskset -c 0-5 ./towerd --file /mnt/tower/test-$mode --pages 131072 --keys 8192 --shards 4 --durability "$mode" &

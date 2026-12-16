@@ -12,6 +12,21 @@ def server():
     return p,Client(port)
 
 
+# Cross the 32-page gather limit in the middle of a three-page record.
+wide = {f"value-{i}": bytes([i]) * 8192 for i in range(17)}
+order = [*reversed(wide), "value-0", "value-12", "missing"]
+
+
+def page_count(client):
+    return int(client("INFO").split(b"pages_read:")[1].splitlines()[0])
+
+
+def verify_gather(client):
+    before = page_count(client)
+    assert client("MGET", *order) == [wide.get(k) for k in order]
+    assert page_count(client) - before == 3 * len(wide)
+
+
 keys=list(range(100))
 p,c=server()
 try:
@@ -19,6 +34,9 @@ try:
     assert c("MGET",*keys)==[b"x"*256]*100
     assert c("MSET","a",b"\x00","b","middle","c","last")==b"+OK"
     assert c("SET","wide",b"#"*8192)==b"+OK"
+    for key, value in wide.items():
+        assert c("SET", key, value) == b"+OK"
+    verify_gather(c)
     assert c("GETDEL","b")==b"middle"
     assert c("MGET","wide","a","b","c")==[b"#"*8192,b"\x00",None,b"last"]
 finally:
@@ -28,6 +46,7 @@ finally:
 p,c=server()
 try:
     assert c("MGET","wide","a","b","c")==[b"#"*8192,b"\x00",None,b"last"]
+    verify_gather(c)
     print("SPDK network restart and multi-page recovery passed")
 finally:
     c.close()

@@ -42,10 +42,11 @@ docker run --rm -v "$PWD:/src:ro" towerdb-linux bash /src/ci/linux.sh
 docker run --rm -v "$PWD:/src:ro" towerdb-linux bash /src/ci/compare.sh
 ```
 
-Use a dedicated empty test server for the load generators. They overwrite bench:0 through bench:999. The native tool takes port, client count, total requests/sec and seconds. The command below uses 128-byte values, a seeded 85/15 mix and one request in flight per client.
+Use a dedicated empty test server for the load generators. The native tool takes port, client count, total requests/sec and seconds. Optional final arguments select key count (default 1,000) and value length (default 128, range 0–8,192 bytes). It overwrites the numbered keys starting at `bench:0`. Values include the low bytes of the key number so a wrong-key reply can be detected when those bytes differ. Requests are generated on demand. Set the server capacity high enough for the preload and shard imbalance. Both examples use a seeded 85/15 mix and one request in flight per client.
 
 ```sh
 ./build/latency 6380 4 5000 10
+./build/latency 6380 4 1000 12 4096 8192
 ```
 
 Scheduled latency starts at the intended arrival, including waiting behind earlier calls. Dispatch lag measures time until send. RTT measures send through receipt. Percentiles cannot be subtracted to decompose a request. Timing includes client overhead. The test stops on reply mismatch or timeout. Python tools/load.py offers a configurable payload and reports errors. Do not compare these short closed-connection tests to production SLOs without controlled hardware and sustained load.
