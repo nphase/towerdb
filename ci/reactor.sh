@@ -17,7 +17,7 @@ load() {
   cpu=$(( $(ticks) - cpu ))
   elapsed=$(( $(date +%s%N) - start ))
   awk -v t="$cpu" -v hz="$hz" -v ns="$elapsed" 'BEGIN { printf "server_millicpu:%.0f\n", t * 1e12 / (hz * ns) }'
-  redis-cli -p 6380 INFO | grep -E '^(keys|rejected_commands|shards|checkpoints|overlap_reads|gets_during_commit|reactor_gets_completed_during_commit|commit_queue_stops|async_commits|cache_mib|cache_page_hits|cache_page_misses|commit_generations|reactor|read_depth|poll_us|async_read_full|async_gets|async_read_peak|profile_get|get_[a-z0-9_]+):'
+  redis-cli -p 6380 INFO | grep -E '^(keys|rejected_commands|shards|checkpoints|overlap_reads|gets_during_commit|reactor_gets_completed_during_commit|commit_queue_stops|reactor_commands_deferred|reactor_queue_depth|reactor_queue_peak|async_commits|cache_mib|cache_page_hits|cache_page_misses|commit_generations|reactor|read_depth|poll_us|async_read_full|async_gets|async_read_peak|profile_get|get_[a-z0-9_]+):'
 }
 
 run() {

@@ -521,3 +521,22 @@ At 4,500 requests/s **with the 64 MiB cache**, overlap reduced scheduled GET P99
 At 4,500 requests/s **without a cache**, overlap increased GET P99 by **38.8% and 11.5%** and SET P99 by **52.0% and 27.0%**. The reactor prepared about a third of admitted GET replies during commits, with 780 and 812 waits for dependent commands. GET round-trip P99 fell in both passes even as scheduled GET P99 rose. The maximum scheduled GET latency reached 36 ms in both overlap passes. Separate P99s cannot identify which requests experienced both dispatch lag and a long round trip.
 
 **Overall GET P99 exceeded 250 µs in all 16 trials.** These short loopback trials on one virtual controller do not establish a general advantage for overlap. It remains disabled by default. A longer test should record the joint distribution of scheduling delay and round-trip time and measure socket delays when commands wait for publication. The [subsequent queue change](operations.md#queued-commands-and-socket-progress) addresses this wait. The virtual PCIe results above predate that change.
+
+## Local NVMe/TCP run with queued commands
+
+The [updated reactor](https://github.com/nphase/towerdb/commit/834c650cde4961c3124ad2c9c5606122f143a5e8) queues dependent commands and lets unrelated GETs pass them. We repeated the [durable publication comparison](#durable-spdk-publication-comparison) on a fresh 4 GiB SPDK RAM namespace inside a local Linux container. The driver, target and loopback clients shared the same host. Local build and sanitizer work overlapped some of the first pass. The [eight-connection regression test](operations.md#queued-commands-and-socket-progress) isolates the change in socket ordering.
+
+The [measurements](results/docker-reactor-queue.txt) include both passes in full. Each pair below gives the forward and reverse pass. Only the overlap runs use the queue. Deferred commands include multiple requests that arrive during the same commit. A publication counts once if at least one new waiter arrived during it. Peak depth is cumulative over the process lifetime, including the preceding lower load.
+
+| Requests/s | Cache | Deferred commands | Publications with new waiters | Peak queue since startup |
+|---:|---|---:|---:|---:|
+| 1,000 | Off | 3 / 5 | 3 / 5 | 1 / 1 |
+| 1,000 | 64 MiB | 3 / 0 | 3 / 0 | 1 / 0 |
+| 4,500 | Off | 113 / 166 | 111 / 124 | 2 / 5 |
+| 4,500 | 64 MiB | 56 / 80 | 55 / 72 | 2 / 5 |
+
+All 352,000 timed requests passed response checks. Including preloads, 117,784 SETs advanced the generation to 117,785. No requests were rejected, no checkpoints ran and all 16 end-of-load snapshots showed an empty queue. At 4,500 requests/s with the cache, GET P99 was 241.9 and 250.4 µs with overlap versus 249.3 and 233.5 µs without it. SET P99 increased in both cached passes, from 397.3 to 398.8 µs and from 369.7 to 461.8 µs.
+
+The first uncached control had a scheduled GET P99 of 70.91 ms, dispatch P99 of 67.24 ms and round-trip P99 of 2.49 ms. The same control in reverse order had a scheduled GET P99 of 2.25 ms. The three percentiles can describe different requests. The variation and the use of a software target limit this run to checking behavior under load. It gives no reliable estimate for physical NVMe or the effect of queueing alone.
+
+Regenerate the latency and queue tables with `python3 ci/reactor_report.py --publication docs/results/docker-reactor-queue.txt`. The [report test](../tests/skew_report.py) checks for missing counters, impossible queue peaks, outstanding work at the end of a trial and deferred commands with overlap disabled.

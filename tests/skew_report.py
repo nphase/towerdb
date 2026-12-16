@@ -6,7 +6,7 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
-from reactor_report import parse, report_publication, report_skew, SKEW, PUBLICATION
+from reactor_report import parse, report_publication, report_queue, report_skew, SKEW, PUBLICATION
 
 
 def verify(path, modes, initial=1):
@@ -23,6 +23,13 @@ def verify(path, modes, initial=1):
             ("reactor_gets_completed_during_commit:0", "reactor_gets_completed_during_commit:1"),
             ("commit_queue_stops:0", "commit_queue_stops:1"),
             ("gets_during_commit:0", "gets_during_commit:1"),
+        ]
+    if "reactor_queue_peak" in next(iter(rows.values())):
+        errors += [
+            ("reactor_queue_depth:0", "reactor_queue_depth:1"),
+            ("reactor_queue_peak:0", "reactor_queue_peak:17"),
+            ("reactor_commands_deferred:0", "reactor_commands_deferred:1"),
+            ("reactor_queue_depth:0\n", ""),
         ]
     for original, incorrect in (
         ("GET_HOT samples=6197", "GET_HOT samples=6198"),
@@ -59,3 +66,5 @@ verify(root / "docs/results/docker-reactor-publication.txt", PUBLICATION)
 verify(root / "docs/results/gce-reactor-publication-before.txt", PUBLICATION)
 rows = verify(root / "docs/results/gce-reactor-publication.txt", PUBLICATION, 117786)
 check_tables(report_publication, rows)
+rows = verify(root / "docs/results/docker-reactor-queue.txt", PUBLICATION)
+check_tables(report_queue, rows)

@@ -18,18 +18,21 @@ PUBLICATION = ("async", "overlap", "cache64", "overlap64")
 OVERLAP = {"overlap", "overlap64"}
 COMMIT_STATS = {"overlap_reads", "async_commits", "commit_queue_stops",
                 "gets_during_commit", "reactor_gets_completed_during_commit"}
+QUEUE_STATS = {"reactor_commands_deferred", "reactor_queue_depth", "reactor_queue_peak"}
 CACHE = {"cache4": 4, "cache64": 64, "overlap64": 64}
 HOT_GETS = {1000: 6197, 4500: 27630}
 CACHE_STATS = {"cache_page_hits", "cache_page_misses"}
 GROUPS = {"GET_HOT", "GET_COLD", "GET_HOT_SUM", "GET_COLD_SUM"}
 
 
-def validate(mode, rate, row, previous, skew, publication):
+def validate(mode, rate, row, previous, skew, publication, queue):
     required = METRICS | {"GET", "SET", "GET_SUM", "SET_SUM"}
     if skew:
         required |= GROUPS | CACHE_STATS
     if publication:
         required |= COMMIT_STATS
+    if queue:
+        required |= QUEUE_STATS
     check(row.keys() == required, "incomplete trial")
     check(row["profile_get"] == row["shards"] == 1 and row["keys"] == 4096, "fixture")
     check(row["cache_mib"] == CACHE.get(mode, 0) and row["checkpoints"] == row["rejected_commands"] == 0,
@@ -61,7 +64,19 @@ def validate(mode, rate, row, previous, skew, publication):
         check(row["overlap_reads"] == enabled, "overlap setting")
         commits = delta("async_commits")
         check(commits == (4096 + sets if enabled else 0), "async publication count")
-        check(0 <= delta("commit_queue_stops") <= commits, "commit waits")
+        stops = delta("commit_queue_stops")
+        check(0 <= stops <= commits, "commit waits")
+        if queue:
+            # One request per connection. Serial preload and the INFO snapshot
+            # after all clients exit cannot contribute to the backlog.
+            count = delta("reactor_commands_deferred")
+            peak = row["reactor_queue_peak"]
+            check(row["reactor_queue_depth"] == 0, "queue did not drain")
+            check(stops <= count <= (gets + sets if enabled else 0), "deferred commands")
+            check(previous.get("reactor_queue_peak", 0) <= peak <= LOADS[rate][0],
+                  "invalid queue peak")
+            check(peak <= row["reactor_commands_deferred"] and
+                  bool(peak) == bool(row["reactor_commands_deferred"]), "missing queue activity")
         check(0 <= delta("reactor_gets_completed_during_commit") <=
               delta("gets_during_commit") <= (gets if enabled else 0), "overlap counts")
 
@@ -105,7 +120,7 @@ def parse(text, modes=MODES, initial_generation=1):
     skew = modes == SKEW or publication
     metrics = METRICS | CACHE_STATS if skew else METRICS
     if publication:
-        metrics = metrics | COMMIT_STATS
+        metrics = metrics | COMMIT_STATS | QUEUE_STATS
     workload = r"keys=4096 value_bytes=8192 clients=(\d+) rate=(\d+) seconds=8"
     if skew:
         workload += " hot_keys=128 hot_percent=90"
@@ -148,8 +163,11 @@ def parse(text, modes=MODES, initial_generation=1):
         clean.append(line)
     check(list(rows) == expected, "missing or out-of-order measurements")
     last = initial_generation
+    # Historical publication logs predate the queue. Require all three
+    # counters on every snapshot once any of them appears.
+    queue = any(QUEUE_STATS.intersection(row) for row in rows.values())
     for (mode, n, rate), row in rows.items():
-        validate(mode, rate, row, rows[mode, n, 1000] if rate == 4500 else {}, skew, publication)
+        validate(mode, rate, row, rows[mode, n, 1000] if rate == 4500 else {}, skew, publication, queue)
         check(row["commit_generations"] > last, "fixture reset")
         if skew:
             # One generation per durable SET after the starting snapshot.
@@ -213,6 +231,26 @@ def report_publication(rows):
         print()
 
 
+def report_queue(rows):
+    print("| Requests/s | Cache | Deferred commands | Publications with new waiters | "
+          "Peak queue since startup |")
+    print("|---:|---|---:|---:|---:|")
+    for rate in LOADS:
+        for mode in ("overlap", "overlap64"):
+            cells = []
+            for field in ("reactor_commands_deferred", "commit_queue_stops", "reactor_queue_peak"):
+                pair = []
+                for n in (1, 2):
+                    value = rows[mode, n, rate][field]
+                    if rate == 4500 and field != "reactor_queue_peak":
+                        value -= rows[mode, n, 1000][field]
+                    pair.append(f"{value:,}")
+                cells.append(" / ".join(pair))
+            cache = f"{CACHE[mode]} MiB" if mode in CACHE else "Off"
+            print(f"| {rate:,} | {cache} | " + " | ".join(cells) + " |")
+    print()
+
+
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
@@ -228,6 +266,8 @@ if __name__ == "__main__":
     runs, records = parse(args.log.read_text(), modes, args.initial_generation)
     if args.publication:
         report_publication(runs)
+        if "reactor_queue_peak" in runs["async", 1, 1000]:
+            report_queue(runs)
     elif args.skew:
         report_skew(runs)
     else:
