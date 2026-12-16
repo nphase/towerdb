@@ -1,5 +1,6 @@
 #include "engine.hpp"
 #include <array>
+#include <set>
 #include <algorithm>
 
 namespace tower {
@@ -161,6 +162,18 @@ void Engine::append(Bank& b,const Record& r,Index::Probe p) {
         if(!p.found) ++b.count;
     }
     if(b.pending.size()>=page) drain(b);
+}
+void Engine::batch(std::vector<Record> records) {
+    // All command validations precede writes. An I/O error fences the worker.
+    std::set<std::string> added;
+    size_t reserve=pages();
+    for(const auto& r:records) {
+        if(r.key.size()>256 || r.value.size()>8192) throw std::length_error("key/value limit");
+        if(!r.deleted && !probe(active,r.key).found) added.insert(r.key);
+        reserve+=(header+r.key.size()+r.value.size()+page-1)/page;
+    }
+    if(reserve>span || added.size()>capacity-active.count) throw Full("batch too large");
+    for(auto& r:records) put(std::move(r));
 }
 void Engine::put(Record r) {
     if(r.key.size()>256 || r.value.size()>8192) throw std::length_error("key/value limit");

@@ -1,0 +1,51 @@
+# Single-node server
+
+Run from the root after a release build. Use a new private data directory. Each shard creates a file named PREFIX.SHARD_COUNT.SHARD_ID. Keep the same prefix, page count, shard count and hash implementation on restart. A different shard count selects a different set of files. This is experimental storage. Keep an independent copy of valuable data.
+
+```sh
+mkdir -p build/demo
+./build/towerd --file build/demo/db --port 6380 --keys 100000 --pages 65536 --shards 1 --durability durable
+```
+
+From another shell:
+
+```sh
+redis-cli -p 6380 SET profile:42 active EX 60
+redis-cli -p 6380 GET profile:42
+redis-cli -p 6380 INCR impressions:42
+redis-cli -p 6380 INFO
+```
+
+Only IPv4 loopback is bound. Optional TOWER_PASSWORD enables AUTH with a password or default username plus password. There is no TLS, ACL isolation or remote access hardening. Keep it on a trusted host. SIGTERM and SIGINT drain admitted worker jobs and commit buffered data. Startup locks each file. A device error immediately fences the process.
+
+## Options and semantics
+
+- --keys sets maximum indexed keys per shard. Expired records may count until swept. --pages sets capacity in 4096-byte pages per file. Two banks each hold just under half. See [storage](storage.md).
+- --direct requests Linux O_DIRECT. The optional SPDK build supports one explicit --nvme-tcp transport string or --nvme-pcie transport string, namespace 1. Opening a blank NVMe namespace requires --initialize and reserves the entire device. Never target a drive containing data. These paths bypass file locks and require exclusive ownership.
+- --durability durable replies after the current group passes both barriers. periodic targets a 10 ms timer that can slip. buffered waits for an explicit commit, checkpoint or graceful shutdown. Both relaxed settings can lose acknowledged writes. Group size is at most 64 admitted operations per worker iteration.
+- --shards starts independent storage threads, pinned on Linux. A single poll loop handles up to 512 clients. Each connection has at most one outstanding command, preserving pipeline order. A full 256-job shard queue returns BUSY. A client must retry explicitly. The current scheduler uses mutexes, futures, copying and synchronous storage calls per shard. Multiple commands in a pipeline can span commits.
+- Limits include 128 arguments, 256-byte keys, 8192-byte values and a roughly 64 KiB input budget. Commands must use RESP bulk-string arrays. Binary data and empty values work. Unrecognized syntax returns errors.
+
+## Supported subset
+
+PING, HELLO 2/3, AUTH, SELECT 0, QUIT, INFO, DBSIZE, GET, GETDEL, SET with EX/PX and NX/XX, MGET, MSET, EXISTS, DEL, UNLINK, TTL, PTTL, EXPIRE, PEXPIRE, PERSIST, INCR, INCRBY, DECR and DECRBY. HELLO switches reply encoding. This is a partial Redis interface. There is no transaction, scripting, data structure, RESP3 push or Redis Cluster support. Multi-key operations require one owner or return CROSSSLOT. Conservative space reservation can reject a batch near capacity. UNLINK uses the same logical tombstone as DEL. The absolute expiry clock is Unix milliseconds.
+
+INFO aggregates worker counters, including logical mutation bytes, written 4 KiB pages, checkpoint counts, commit generations and rejected jobs. DBSIZE is an approximate count across shards. Single-shard TOWER.COMMIT forces a commit. TOWER.CHECKPOINT queues a bank copy and returns before completion.
+
+## Testing
+
+[Network tests](../tests/network.py) cover fragmented and pipelined binary frames, abrupt process loss, auth, conditional writes, expiry, integer overflow and contended increments. [Redis differential tests](../tests/redis_compat.py) compare 1,200 commands using redis-py and Redis 7 in disposable processes. Run the Linux suite inside Docker:
+
+```sh
+docker build --target linux -t towerdb-linux - < ci/Dockerfile
+docker run --rm -v "$PWD:/src:ro" towerdb-linux bash /src/ci/linux.sh
+docker run --rm -v "$PWD:/src:ro" towerdb-linux bash /src/ci/compare.sh
+```
+
+Use a dedicated empty test server for the load generators. They overwrite bench:0 through bench:999. The native tool takes port, client count, total requests/sec and seconds. The command below uses 128-byte values, a seeded 85/15 mix and one request in flight per client.
+
+```sh
+./build/latency 6380 4 5000 10
+```
+
+Scheduled latency starts at the intended arrival, including waiting behind earlier calls. Dispatch lag measures time until send. RTT measures send through receipt. Percentiles cannot be subtracted to decompose a request. Timing includes client overhead. The test stops on reply mismatch or timeout. Python tools/load.py offers a configurable payload and reports errors. Do not compare these short closed-connection tests to production SLOs without controlled hardware and sustained load.

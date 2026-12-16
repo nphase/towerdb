@@ -2,7 +2,7 @@
 
 TowerDB is an experimental Apache-2.0 key-value store for latency-sensitive adtech workloads. The goal is a Redis-compatible network service that competes with Aerospike on **cost per billion live records at a fixed client P99**.
 
-**Current status — in-memory research prototype.** You can exercise a compact index, simulate crashes and run a repeatable mixed workload. All bytes disappear when the process exits. There is no network listener, real persistence, SPDK backend, TTL or clustering yet.
+**Experimental server.** Run a [loopback Redis-compatible service](docs/server.md) backed by checksummed files. Linux builds optionally use [SPDK](docs/storage.md). Recovery and TTL are implemented. The simulator remains a separate in-memory test model. Do not use this prototype as the only copy of production data.
 
 ## Run locally
 
@@ -17,7 +17,10 @@ ctest --test-dir build --output-on-failure
 
 Arguments are live keys, measured operations and value bytes. Start small. Both the entire log and all overwritten versions live in RAM.
 
-## Latest experiment
+## Latest experiments
+
+[One billion resident index keys](docs/experiments.md#fully-resident-linux-run) used 15 GB of slots on Linux. Uniform P99 was 650 ns for linear probing. This measures the index alone. [Raw CSV](docs/results/resident-1b.csv)
+
 
 [Compare the two index layouts and reproduce the fault tests](docs/experiments.md). The partitioned benchmark processed one billion distinct keys per layout with up to 62.5 million resident at once. [Raw CSV](docs/results/partitioned-1b.csv)
 
@@ -41,6 +44,6 @@ Arguments are live keys, measured operations and value bytes. Start small. Both 
 | Proposed index budget | ≤16 bytes per live key including slack |
 | Proposed client GET P99 | <250 µs on a local datacenter network |
 
-These are goals. Measurements so far cover only local in-memory experiments.
+These are goals. See the experiment and storage guides for measured results and their limits.
 
 [Apache License 2.0](LICENSE)

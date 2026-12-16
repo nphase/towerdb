@@ -38,6 +38,7 @@ public:
     Engine(Device& device, size_t max_keys, bool initialize = false);
     std::optional<Record> get(View key, uint64_t now);
     void put(Record r);
+    void batch(std::vector<Record> records);
     void commit();
     void checkpoint();
     void maintain(uint64_t now, size_t budget);

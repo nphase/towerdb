@@ -1,0 +1,136 @@
+"""Exercise the actual TCP server. Supply the executable as argv[1]."""
+import concurrent.futures
+import contextlib
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def encode(*args):
+    fields = [x if isinstance(x, bytes) else str(x).encode() for x in args]
+    return b"*%d\r\n" % len(fields) + b"".join(
+        b"$%d\r\n" % len(s) + s + b"\r\n" for s in fields)
+
+
+def reply(f):
+    line = f.readline()
+    assert line.endswith(b"\r\n"), line
+    body = line[1:-2]
+    if line.startswith(b"$"):
+        if body == b"-1":
+            return None
+        data = f.read(int(body))
+        assert f.read(2) == b"\r\n"
+        return data
+    if line.startswith(b"*"):
+        return [reply(f) for _ in range(int(body))]
+    if line.startswith(b"%"):
+        return {reply(f): reply(f) for _ in range(int(body))}
+    return line[:-2]
+
+
+class Client:
+    def __init__(self, port):
+        self.socket = socket.create_connection(("127.0.0.1", port), timeout=10)
+        self.stream = self.socket.makefile("rb")
+
+    def __call__(self, *args):
+        self.socket.sendall(encode(*args))
+        return reply(self.stream)
+
+    def close(self):
+        self.stream.close()
+        self.socket.close()
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@contextlib.contextmanager
+def serve(path, shards=1, mode="durable", password=""):
+    port = free_port()
+    p = subprocess.Popen([sys.argv[1], "--file", path, "--port", str(port),
+                          "--shards", str(shards), "--keys", "1024", "--pages", "4096",
+                          "--durability", mode], env=dict(os.environ, TOWER_PASSWORD=password),
+                         stdout=subprocess.PIPE)
+    try:
+        assert b"ready" in p.stdout.readline()
+        yield port, p
+    finally:
+        if p.poll() is None:
+            p.terminate()
+            assert p.wait(10) == 0
+
+
+def main():
+    with tempfile.TemporaryDirectory() as d:
+        path = d + "/store"
+        with serve(path) as (port, p):
+            c = Client(port)
+            assert c("PING") == b"+PONG"
+            assert c("MSET","a","v","b","w","a","x") == b"+OK"
+            assert c("MGET","a","b") == [b"x",b"w"]
+            assert c("DEL","a","a","b") == b":2"
+            key, value = bytes(range(256)), b"a\r\n\x00"*2048
+            request = encode("SET", key, value) + encode("GET", key)
+            for i in range(0, len(request), 17):
+                c.socket.sendall(request[i:i+17])
+            assert reply(c.stream) == b"+OK" and reply(c.stream) == value
+            assert c("SET", key, "x", "NX") is None
+            assert c("SET", "missing", "x", "XX") is None
+            assert c("SET", "t", "1", "PX", 10000) == b"+OK"
+            assert c("INCR", "t") == b":2"
+            assert int(c("PTTL", "t")[1:]) > 0
+            assert c("PERSIST", "t") == b":1"
+            assert c("MGET", "t", "absent") == [b"2", None]
+            assert c("PEXPIRE", "t", "1") == b":1"
+            time.sleep(.02)
+            assert c("GET", "t") is None
+            assert c("SET", "n", 2**63-1) == b"+OK"
+            assert c("INCR", "n").startswith(b"-ERR")
+            assert c("GETDEL", "n") == str(2**63-1).encode()
+            assert c("HELLO", 3)[b"proto"] == b":3"
+            assert c("GET", "t") == b"_"
+            assert c("TOWER.CHECKPOINT") == b"+QUEUED"
+            assert c("SET", "after", "checkpoint") == b"+OK"
+            c.close()
+            p.kill()
+            p.wait()
+        with serve(path) as (port, _):
+            c = Client(port)
+            assert c("GET", key) == value
+            assert c("GET", "after") == b"checkpoint"
+            assert c("GET", "n") is None
+            c.socket.sendall(b"*1\r\n$99999999\r\n")
+            assert reply(c.stream).startswith(b"-ERR")
+            c.close()
+        with serve(d+"/parallel", 2, "periodic") as (port, _):
+            def increment(i):
+                s = Client(port)
+                s.socket.sendall((encode("INCR", "counter")+encode("SET", i, i))*100)
+                for _ in range(100):
+                    assert reply(s.stream).startswith(b":")
+                    assert reply(s.stream) == b"+OK"
+                s.close()
+            with concurrent.futures.ThreadPoolExecutor(6) as pool:
+                list(pool.map(increment, range(6)))
+            c = Client(port)
+            assert c("GET", "counter") == b"600"
+            assert b"shards:2" in c("INFO")
+            c.close()
+        with serve(d+"/auth", password="example") as (port, _):
+            c = Client(port)
+            assert c("GET","k").startswith(b"-NOAUTH")
+            assert c("AUTH","example") == b"+OK"
+            assert c("PING") == b"+PONG"
+            c.close()
+
+
+if __name__ == "__main__":
+    main()

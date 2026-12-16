@@ -48,3 +48,16 @@ Store::image copies the current logical log, including buffered records. Store::
 Keep linear as the default for now. Bucket4 reduced P99 slots in every phase and won miss-heavy P99. Fewer probes did not reliably lower time. Investigate stride cost and cache behavior before selecting a production layout. This was one shared-host run with linear first, no CPU isolation, other build activity during the run, timer quantization and large outliers. Repeat with randomized layout order on isolated Linux hardware before drawing conclusions about small differences. The P99.99 results favor Bucket4 here and deserve repeat testing.
 
 Separately, one local run of tower_bench with 1M keys, 1M operations and 128-byte values reported GET P99 of 1,251 ns and PUT P99 of 1,959 ns. The longest PUT took 23,917,958 ns. Profile allocation and scheduling before attributing the stall. Neither test includes real storage or network traffic.
+
+## Fully resident Linux run
+
+[Raw resident results](results/resident-1b.csv) and [higher-turnover run](results/churn-10m.csv). GCC 13.3, Ubuntu 24.04, x86-64 n2-standard-8, one thread and one partition. Built index_bench at 9fdbe16 with -O3 -DNDEBUG. Run arguments were 1000000000 1 8000000 1 and 10000000 1 10000000 1. Both completed and verified replacement IDs. The billion-key process peaked at 14,653,876 KiB RSS. Each layout held 15,000,000,000 bytes of slots. Integer IDs stand in for storage offsets. No payloads were resident.
+
+| Billion-key P99 | Linear | Bucket4 |
+|---|---:|---:|
+| Uniform | 650 ns | 1,101 ns |
+| Miss-heavy | 807 ns | 1,315 ns |
+| Hot | 643 ns | 1,121 ns |
+| Churn | 752 ns | 1,281 ns |
+
+Linear probing won each P99 measurement on this VM, including misses. Bucket4 still visited fewer slots. The smaller second run turned over about 15% of its population. Neither trial characterizes unlimited tombstone accumulation or establishes full database capacity.
