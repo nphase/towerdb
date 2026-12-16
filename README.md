@@ -6,21 +6,29 @@ TowerDB is an experimental Apache-2.0 key-value store for latency-sensitive adte
 
 ## Run locally
 
-Use CMake 3.20+ and a C++23 compiler. No external libraries or devices are required.
+Use CMake 3.20+, a C++23 compiler and Python 3 for the network tests. The default build targets Linux and macOS. SPDK and Raft are optional.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
-./build/tower_bench 1000000 1000000 128
+mkdir -p build/demo
+./build/towerd --file build/demo/db --port 6380 --durability durable
 ```
 
-Arguments are live keys, measured operations and value bytes. Start small. Both the entire log and all overwritten versions live in RAM.
+Try these commands from a second shell with redis-cli installed.
+
+```sh
+redis-cli -p 6380 SET profile:42 active EX 60
+redis-cli -p 6380 GET profile:42
+redis-cli -p 6380 INFO
+```
+
+See the [validation register](docs/validation.md) for all eight engineering phases and their remaining limits. The in-memory microbenchmark is available separately as `./build/tower_bench 1000000 1000000 128` (keys, operations and value bytes).
 
 ## Latest experiments
 
 [One billion resident index keys](docs/experiments.md#fully-resident-linux-run) used 15 GB of slots on Linux. Uniform P99 was 650 ns for linear probing. This measures the index alone. [Raw CSV](docs/results/resident-1b.csv)
-
 
 [Compare the two index layouts and reproduce the fault tests](docs/experiments.md). The partitioned benchmark processed one billion distinct keys per layout with up to 62.5 million resident at once. [Raw CSV](docs/results/partitioned-1b.csv)
 
@@ -32,11 +40,10 @@ Arguments are live keys, measured operations and value bytes. Start small. Both 
 - [Persistent storage](docs/storage.md) covers the commit protocol, file format and optional NVMe backend.
 - [Replicated service](docs/cluster.md) covers three Linux voters, elections, snapshot transfer and network isolation tests.
 - [Verification and recovery](docs/operations.md) covers offline verification, copy, fuzzing and upgrade drills.
-
 - [Prototype and recovery model](docs/prototype.md) covers the API, binary layout, invariants, tests and a reproducible measurement.
 - [Architecture](docs/architecture.md) covers NVMe bypass, partitions, indexing alternatives, durability, expiry, scheduling and recovery.
 - [Capacity and performance](docs/performance.md) sizes 100 billion records and defines the benchmark against Aerospike.
-- [Protocol and roadmap](docs/roadmap.md) describes the Redis subset, deployment, future clustering, engineering estimates and open decisions.
+- [Protocol and roadmap](docs/roadmap.md) describes the Redis subset, deployment, cluster scope, engineering estimates and open decisions.
 - [Contributing](CONTRIBUTING.md) explains how to test changes.
 
 ## Target workload

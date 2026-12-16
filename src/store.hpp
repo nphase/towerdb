@@ -14,7 +14,7 @@ enum class Ack { buffered, durable };
 
 // Single-owner model. The disk is simulated by a byte string and a flush boundary.
 class Store {
-public:
+  public:
     explicit Store(size_t max_keys, Hash hash = hash_key, Layout layout = Layout::linear);
     void put(View key, View value, Ack ack = Ack::buffered);
     bool erase(View key, Ack ack = Ack::buffered);
@@ -29,7 +29,7 @@ public:
     size_t log_bytes() const { return log_.size(); }
     size_t index_bytes() const { return index_.bytes(); }
 
-private:
+  private:
     using Probe = Index::Probe;
     Probe find(View key) const;
     void apply(Probe p, size_t offset, bool deleted);
@@ -40,4 +40,4 @@ private:
     Index index_;
     std::string log_;
 };
-}
+} // namespace tower

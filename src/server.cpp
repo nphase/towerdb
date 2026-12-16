@@ -15,64 +15,88 @@
 #include <map>
 #include <atomic>
 #include <cstdlib>
+#include <filesystem>
 
 using namespace tower;
 using namespace std::chrono;
 namespace {
-volatile sig_atomic_t stopping=0;
-void stop(int) { stopping=1; }
-uint64_t now_ms() { return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count(); }
-size_t number(View v,size_t maximum) {
+volatile sig_atomic_t stopping = 0;
+void stop(int) {
+    stopping = 1;
+}
+uint64_t now_ms() {
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+size_t number(View v, size_t maximum) {
     size_t i;
-    auto r=std::from_chars(v.data(),v.data()+v.size(),i);
-    if(r.ec!=std::errc{}||r.ptr!=v.data()+v.size()||!i||i>maximum)
+    auto r = std::from_chars(v.data(), v.data() + v.size(), i);
+    if (r.ec != std::errc{} || r.ptr != v.data() + v.size() || !i || i > maximum)
         throw std::invalid_argument("invalid numeric option");
     return i;
 }
 struct Config {
-    std::string file,mode="durable",tcp,pci;
-    size_t port=6380,shards=1,keys=100000,pages=65536;
-    bool direct=false,initialize=false;
+    std::string file, mode = "durable", tcp, pci;
+    size_t port = 6380, shards = 1, keys = 100000, pages = 65536;
+    bool direct = false, initialize = false;
 };
-Config options(int argc,char** argv) {
+Config options(int argc, char** argv) {
     Config c;
-    for(int i=1;i<argc;++i) {
-        View k=argv[i];
-        if(k=="--direct") { c.direct=true; continue; }
-        if(k=="--initialize") { c.initialize=true; continue; }
-        if(++i==argc) throw std::invalid_argument("missing option value");
-        View v=argv[i];
-        if(k=="--file") c.file=v;
-        else if(k=="--port") c.port=number(v,65535);
-        else if(k=="--shards") c.shards=number(v,64);
-        else if(k=="--keys") c.keys=number(v,100000000000ULL);
-        else if(k=="--pages") c.pages=number(v,1ULL<<40);
-        else if(k=="--durability") c.mode=v;
+    for (int i = 1; i < argc; ++i) {
+        View k = argv[i];
+        if (k == "--direct") {
+            c.direct = true;
+            continue;
+        }
+        if (k == "--initialize") {
+            c.initialize = true;
+            continue;
+        }
+        if (++i == argc)
+            throw std::invalid_argument("missing option value");
+        View v = argv[i];
+        if (k == "--file")
+            c.file = v;
+        else if (k == "--port")
+            c.port = number(v, 65535);
+        else if (k == "--shards")
+            c.shards = number(v, 64);
+        else if (k == "--keys")
+            c.keys = number(v, 100000000000ULL);
+        else if (k == "--pages")
+            c.pages = number(v, 1ULL << 40);
+        else if (k == "--durability")
+            c.mode = v;
 #ifdef TOWER_SPDK
-        else if(k=="--nvme-tcp") c.tcp=v;
-        else if(k=="--nvme-pcie") c.pci=v;
+        else if (k == "--nvme-tcp")
+            c.tcp = v;
+        else if (k == "--nvme-pcie")
+            c.pci = v;
 #endif
-        else throw std::invalid_argument("unknown option");
+        else
+            throw std::invalid_argument("unknown option");
     }
-    if(c.mode!="durable"&&c.mode!="periodic"&&c.mode!="buffered")
+    if (c.mode != "durable" && c.mode != "periodic" && c.mode != "buffered")
         throw std::invalid_argument("unknown durability");
-    if((!c.file.empty()+!c.tcp.empty()+!c.pci.empty())!=1 ||
-        (c.file.empty() && (c.direct||c.shards!=1)))
+    if ((!c.file.empty() + !c.tcp.empty() + !c.pci.empty()) != 1 ||
+        (c.file.empty() && (c.direct || c.shards != 1)))
         throw std::invalid_argument("choose --file PATH or one explicit single-shard NVMe target");
     return c;
 }
 void pin(size_t id) {
 #ifdef __linux__
     cpu_set_t allowed;
-    if(sched_getaffinity(0,sizeof(allowed),&allowed)) throw std::runtime_error("get affinity");
-    auto nth=id%CPU_COUNT(&allowed);
-    for(int i=0;i<CPU_SETSIZE;++i) if(CPU_ISSET(i,&allowed)&&nth--==0) {
-        cpu_set_t cpu;
-        CPU_ZERO(&cpu);
-        CPU_SET(i,&cpu);
-        if(sched_setaffinity(0,sizeof(cpu),&cpu)) throw std::runtime_error("pin worker");
-        break;
-    }
+    if (sched_getaffinity(0, sizeof(allowed), &allowed))
+        throw std::runtime_error("get affinity");
+    auto nth = id % CPU_COUNT(&allowed);
+    for (int i = 0; i < CPU_SETSIZE; ++i)
+        if (CPU_ISSET(i, &allowed) && nth-- == 0) {
+            cpu_set_t cpu;
+            CPU_ZERO(&cpu);
+            CPU_SET(i, &cpu);
+            if (sched_setaffinity(0, sizeof(cpu), &cpu))
+                throw std::runtime_error("pin worker");
+            break;
+        }
 #else
     (void)id;
 #endif
@@ -87,232 +111,341 @@ struct Worker {
     std::condition_variable cv;
     std::deque<Job> jobs;
     std::promise<void> ready;
-    std::atomic<size_t> count=0,reads=0,writes=0,commits=0,gc=0,logical=0;
+    std::atomic<size_t> count = 0, reads = 0, writes = 0, commits = 0, gc = 0, logical = 0;
     std::jthread thread;
-    Worker(const Config& cfg,size_t id,int wake) {
-        thread=std::jthread([&,id,wake](std::stop_token token) {
+    Worker(const Config& cfg, size_t id, int wake) {
+        thread = std::jthread([&, id, wake](std::stop_token token) {
             try {
                 pin(id);
                 std::unique_ptr<Device> io;
-                if(!cfg.file.empty()) {
-                    auto path=cfg.file+"."+std::to_string(cfg.shards)+"."+std::to_string(id);
-                    io=open_file(path,cfg.pages,cfg.direct);
+                if (!cfg.file.empty()) {
+                    auto path =
+                        cfg.file + "." + std::to_string(cfg.shards) + "." + std::to_string(id);
+                    io = open_file(path, cfg.pages, cfg.direct);
                 }
 #ifdef TOWER_SPDK
-                else io=open_nvme(cfg.tcp.empty()?cfg.pci:cfg.tcp,1,!cfg.tcp.empty());
+                else
+                    io = open_nvme(cfg.tcp.empty() ? cfg.pci : cfg.tcp, 1, !cfg.tcp.empty());
 #endif
-                Engine db(*io,cfg.keys,!cfg.file.empty()||cfg.initialize);
-                count=db.size();
+                Engine db(*io, cfg.keys, io->created || (cfg.file.empty() && cfg.initialize));
+                count = db.size();
                 ready.set_value();
-                auto tick=steady_clock::now()+milliseconds(10);
-                for(;;) {
+                auto tick = steady_clock::now() + milliseconds(10);
+                for (;;) {
                     std::deque<Job> batch;
                     {
                         std::unique_lock lock(mutex);
-                        if(!db.copying()) cv.wait_until(lock,tick,[&]{return token.stop_requested()||!jobs.empty();});
-                        if(token.stop_requested()&&jobs.empty()) break;
-                        while(!jobs.empty() && batch.size()<64) {
+                        if (!db.copying())
+                            cv.wait_until(lock, tick,
+                                          [&] { return token.stop_requested() || !jobs.empty(); });
+                        if (token.stop_requested() && jobs.empty())
+                            break;
+                        while (!jobs.empty() && batch.size() < 64) {
                             batch.push_back(std::move(jobs.front()));
                             jobs.pop_front();
                         }
                     }
                     std::vector<std::string> replies;
-                    for(auto& job:batch) {
-                        try { replies.push_back(execute(db,job.args,now_ms(),job.resp3)); }
-                        catch(const Full&) { replies.push_back("-OOM storage capacity reached\r\n"); }
+                    for (auto& job : batch) {
+                        try {
+                            replies.push_back(execute(db, job.args, now_ms(), job.resp3));
+                        } catch (const Full&) {
+                            replies.push_back("-OOM storage capacity reached\r\n");
+                        }
                     }
-                    bool due=steady_clock::now()>=tick;
-                    if(cfg.mode=="durable") db.commit();
-                    else if(due&&cfg.mode=="periodic") db.periodic();
-                    count=db.size();
-                    reads=io->reads;
-                    writes=io->writes;
-                    commits=db.epoch();
-                    gc=db.cleaned;
-                    logical=db.logical_bytes;
-                    for(size_t j=0;j<batch.size();++j) batch[j].result.set_value(std::move(replies[j]));
-                    if(!batch.empty()) {
-                        char c=0;
-                        (void)!write(wake,&c,1);
+                    bool due = steady_clock::now() >= tick;
+                    if (cfg.mode == "durable")
+                        db.commit();
+                    else if (due && cfg.mode == "periodic")
+                        db.periodic();
+                    count = db.size();
+                    reads = io->reads;
+                    writes = io->writes;
+                    commits = db.epoch();
+                    gc = db.cleaned;
+                    logical = db.logical_bytes;
+                    for (size_t j = 0; j < batch.size(); ++j)
+                        batch[j].result.set_value(std::move(replies[j]));
+                    if (!batch.empty()) {
+                        char c = 0;
+                        (void)!write(wake, &c, 1);
                     }
-                    if(due||db.copying()||db.pages()*4>=db.bank_pages()*3) {
-                        if(due) tick=steady_clock::now()+milliseconds(10);
-                        db.maintain(now_ms(),db.copying()?128:32);
+                    if (due || db.copying() || db.needs_cleaning()) {
+                        if (due)
+                            tick = steady_clock::now() + milliseconds(10);
+                        db.maintain(now_ms(), db.copying() ? 128 : 32);
                     }
                 }
                 db.commit();
-            } catch(const std::exception& e) {
-                std::cerr<<"storage worker fenced: "<<e.what()<<std::endl;
+            } catch (const std::exception& e) {
+                std::cerr << "storage worker fenced: " << e.what() << std::endl;
                 std::_Exit(2);
             }
         });
         ready.get_future().get();
     }
-    std::future<std::string> submit(Args args,bool resp3) {
+    std::future<std::string> submit(Args args, bool resp3) {
         std::lock_guard lock(mutex);
-        if(jobs.size()>=256) return {};
-        jobs.push_back({std::move(args),resp3,{}});
+        if (jobs.size() >= 256)
+            return {};
+        jobs.push_back({std::move(args), resp3, {}});
         cv.notify_one();
         return jobs.back().result.get_future();
     }
 };
 struct Client {
-    std::string input,output;
-    bool resp3=false,auth=false,quit=false;
+    std::string input, output;
+    bool resp3 = false, auth = false, quit = false, eof = false, needs_parse = false;
     std::future<std::string> pending;
 };
 void nonblocking(int fd) {
-    if(fd<0||fcntl(fd,F_SETFL,O_NONBLOCK)<0) throw std::runtime_error("nonblocking socket");
+    if (fd < 0 || fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
+        throw std::runtime_error("nonblocking socket");
 }
 struct Server {
     const Config& cfg;
     std::vector<std::unique_ptr<Worker>> workers;
-    std::map<int,Client> clients;
+    std::map<int, Client> clients;
     std::string password;
-    size_t commands=0,rejected=0;
-    size_t shard(View key) const { return (hash_key(key)>>48)%cfg.shards; }
+    size_t commands = 0, rejected = 0;
+    size_t shard(View key) const { return (hash_key(key) >> 48) % cfg.shards; }
     std::string info(bool size_only) {
-        size_t keys=0,r=0,w=0,c=0,g=0,l=0;
-        for(auto& worker:workers) {
-            keys+=worker->count; r+=worker->reads; w+=worker->writes;
-            c+=worker->commits; g+=worker->gc; l+=worker->logical;
+        size_t keys = 0, r = 0, w = 0, c = 0, g = 0, l = 0;
+        for (auto& worker : workers) {
+            keys += worker->count;
+            r += worker->reads;
+            w += worker->writes;
+            c += worker->commits;
+            g += worker->gc;
+            l += worker->logical;
         }
-        if(size_only) return integer(keys);
-        std::string s="# Server\r\ntowerdb_version:0.1\r\ndurability:"+cfg.mode+"\r\n";
-        auto field=[&](View name,size_t value){s+=std::string(name)+":"+std::to_string(value)+"\r\n";};
-        field("connected_clients",clients.size());
-        field("total_commands_processed",commands);
-        field("rejected_commands",rejected);
-        field("keys",keys); field("shards",workers.size());
-        field("pages_read",r); field("pages_written",w); field("commit_generations",c);
-        field("checkpoints",g); field("logical_bytes",l);
+        if (size_only)
+            return integer(keys);
+        std::string s = "# Server\r\ntowerdb_version:0.1\r\ndurability:" + cfg.mode + "\r\n";
+        auto field = [&](View name, size_t value) {
+            s += std::string(name) + ":" + std::to_string(value) + "\r\n";
+        };
+        field("connected_clients", clients.size());
+        field("total_commands_processed", commands);
+        field("rejected_commands", rejected);
+        field("keys", keys);
+        field("shards", workers.size());
+        field("pages_read", r);
+        field("pages_written", w);
+        field("commit_generations", c);
+        field("checkpoints", g);
+        field("logical_bytes", l);
         return bulk(s);
     }
-    void dispatch(Client& client,Args a) {
-        auto op=upper(a[0]);
-        auto& out=client.output;
+    void dispatch(Client& client, Args a) {
+        auto op = upper(a[0]);
+        auto& out = client.output;
         ++commands;
-        if(op=="AUTH") {
-            if(password.empty()) out+="-ERR password not configured\r\n";
-            else if((a.size()==2||(a.size()==3&&a[1]=="default"))&&a.back()==password) {
-                client.auth=true;
-                out+="+OK\r\n";
-            } else out+="-WRONGPASS invalid credentials\r\n";
+        if (op == "AUTH") {
+            if (password.empty())
+                out += "-ERR password not configured\r\n";
+            else if ((a.size() == 2 || (a.size() == 3 && a[1] == "default")) &&
+                     a.back() == password) {
+                client.auth = true;
+                out += "+OK\r\n";
+            } else
+                out += "-WRONGPASS invalid credentials\r\n";
             return;
         }
-        if(!password.empty()&&!client.auth) {out+="-NOAUTH Authentication required\r\n";return;}
-        if(op=="HELLO" && a.size()<=2) {
-            if(a.size()==2 && a[1]!="2"&&a[1]!="3") {out+="-NOPROTO unsupported protocol\r\n";return;}
-            if(a.size()==2) client.resp3=a[1]=="3";
-            out+=client.resp3?"%4\r\n":"*8\r\n";
-            out+=bulk("server")+bulk("towerdb")+bulk("version")+bulk("0.1.0")+
-                 bulk("proto")+integer(client.resp3?3:2)+bulk("mode")+bulk("standalone");
+        if (!password.empty() && !client.auth) {
+            out += "-NOAUTH Authentication required\r\n";
             return;
         }
-        if(op=="QUIT") {out+="+OK\r\n";client.quit=true;return;}
-        if(op=="INFO"||op=="DBSIZE") {out+=info(op=="DBSIZE");return;}
-        if(cfg.shards>1 && op.starts_with("TOWER.")) {
-            out+="-ERR maintenance commands require one shard\r\n";return;
+        if (op == "CONFIG" && a.size() == 3 && upper(a[1]) == "GET") {
+            std::string fields;
+            int n = 0;
+            for (auto& [key, value] :
+                 std::map<std::string, std::string>{{"port", std::to_string(cfg.port)},
+                                                    {"databases", "1"},
+                                                    {"maxclients", "512"},
+                                                    {"tower-durability", cfg.mode},
+                                                    {"tower-shards", std::to_string(cfg.shards)}}) {
+                if (a[2] == "*" || upper(a[2]) == upper(key)) {
+                    fields += bulk(key) + bulk(value);
+                    ++n;
+                }
+            }
+            out += (client.resp3 ? "%" : "*") + std::to_string(client.resp3 ? n : n * 2) + "\r\n" +
+                   fields;
+            return;
         }
-        size_t id=a.size()>1?shard(a[1]):0;
-        if(op=="MSET"||op=="MGET"||op=="EXISTS"||op=="DEL"||op=="UNLINK") {
-            for(size_t i=1;i<a.size();i+=(op=="MSET"?2:1)) if(shard(a[i])!=id) {
-                out+="-CROSSSLOT keys in different shards\r\n";return;
+        if (op == "HELLO" && a.size() <= 2) {
+            if (a.size() == 2 && a[1] != "2" && a[1] != "3") {
+                out += "-NOPROTO unsupported protocol\r\n";
+                return;
+            }
+            if (a.size() == 2)
+                client.resp3 = a[1] == "3";
+            out += client.resp3 ? "%4\r\n" : "*8\r\n";
+            out += bulk("server") + bulk("towerdb") + bulk("version") + bulk("0.1.0") +
+                   bulk("proto") + integer(client.resp3 ? 3 : 2) + bulk("mode") +
+                   bulk("standalone");
+            return;
+        }
+        if (op == "QUIT") {
+            out += "+OK\r\n";
+            client.quit = true;
+            return;
+        }
+        if (op == "INFO" || op == "DBSIZE") {
+            out += info(op == "DBSIZE");
+            return;
+        }
+        if (cfg.shards > 1 && op.starts_with("TOWER.")) {
+            out += "-ERR maintenance commands require one shard\r\n";
+            return;
+        }
+        size_t id = a.size() > 1 ? shard(a[1]) : 0;
+        if (op == "MSET" || op == "MGET" || op == "EXISTS" || op == "DEL" || op == "UNLINK") {
+            for (size_t i = 1; i < a.size(); i += (op == "MSET" ? 2 : 1))
+                if (shard(a[i]) != id) {
+                    out += "-CROSSSLOT keys in different shards\r\n";
+                    return;
+                }
+        }
+        client.pending = workers[id]->submit(std::move(a), client.resp3);
+        if (!client.pending.valid()) {
+            ++rejected;
+            out += "-BUSY shard queue full\r\n";
+        }
+    }
+    bool service(int fd, Client& c, short events) {
+        if (events & (POLLERR | POLLNVAL))
+            return false;
+        if (!c.eof && c.input.size() < 65536 && (events & (POLLIN | POLLHUP))) {
+            char buffer[16384];
+            auto n = recv(fd, buffer, sizeof(buffer), 0);
+            if (n < 0 && errno != EAGAIN && errno != EINTR)
+                return false;
+            if (!n)
+                c.eof = true;
+            if (n > 0) {
+                c.input.append(buffer, n);
+                c.needs_parse = true;
             }
         }
-        client.pending=workers[id]->submit(std::move(a),client.resp3);
-        if(!client.pending.valid()) {++rejected;out+="-BUSY shard queue full\r\n";}
-    }
-    bool service(int fd,Client& c,short events) {
-        if(events&(POLLERR|POLLNVAL)) return false;
-        if(events&POLLIN) {
-            char buffer[16384];
-            auto n=recv(fd,buffer,sizeof(buffer),0);
-            if(!n || (n<0&&errno!=EAGAIN&&errno!=EINTR)) return false;
-            if(n>0) c.input.append(buffer,n);
-        }
-        if(c.pending.valid() && c.pending.wait_for(seconds(0))==std::future_status::ready)
-            c.output+=c.pending.get();
-        if(!c.pending.valid()&&!c.quit&&!c.input.empty()&&c.output.size()<65536) {
+        if (c.pending.valid() && c.pending.wait_for(seconds(0)) == std::future_status::ready)
+            c.output += c.pending.get();
+        if (!c.pending.valid() && !c.quit && c.needs_parse && c.output.size() < 65536) {
             try {
                 Args a;
-                size_t used=parse(c.input,a);
-                if(used) { c.input.erase(0,used); dispatch(c,std::move(a)); }
-                else if(c.input.size()>=65536) throw ProtocolError("frame too large");
-            } catch(const ProtocolError&) {
-                c.output+="-ERR protocol error\r\n"; c.quit=true;
+                size_t used = parse(c.input, a);
+                if (used) {
+                    c.input.erase(0, used);
+                    dispatch(c, std::move(a));
+                } else if (c.input.size() >= 65536)
+                    throw ProtocolError("frame too large");
+                c.needs_parse = used && !c.input.empty();
+            } catch (const ProtocolError&) {
+                c.output += "-ERR protocol error\r\n";
+                c.quit = true;
             }
         }
-        if(!c.output.empty()) {
-            auto n=send(fd,c.output.data(),c.output.size(),0);
-            if(n<0 && errno!=EAGAIN && errno!=EINTR) return false;
-            if(n>0) c.output.erase(0,n);
+        if (!c.output.empty()) {
+            auto n = send(fd, c.output.data(), c.output.size(), 0);
+            if (n < 0 && errno != EAGAIN && errno != EINTR)
+                return false;
+            if (n > 0)
+                c.output.erase(0, n);
         }
-        return !(events&POLLHUP) && (!c.quit||!c.output.empty());
+        if (c.eof && !c.pending.valid() && !c.needs_parse)
+            c.quit = true;
+        return !c.quit || !c.output.empty();
     }
     void run() {
         int wake[2];
-        if(pipe(wake)) throw std::runtime_error("pipe");
-        nonblocking(wake[0]); nonblocking(wake[1]);
-        if(auto p=getenv("TOWER_PASSWORD")) password=p;
-        int listener=socket(AF_INET,SOCK_STREAM,0),one=1;
+        if (pipe(wake))
+            throw std::runtime_error("pipe");
+        nonblocking(wake[0]);
+        nonblocking(wake[1]);
+        if (auto p = getenv("TOWER_PASSWORD"))
+            password = p;
+        int listener = socket(AF_INET, SOCK_STREAM, 0), one = 1;
         nonblocking(listener);
-        setsockopt(listener,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));
+        setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
         sockaddr_in addr{};
-        addr.sin_family=AF_INET;
-        addr.sin_port=htons(cfg.port);
-        addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-        if(bind(listener,reinterpret_cast<sockaddr*>(&addr),sizeof(addr)))
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(cfg.port);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)))
             throw std::runtime_error("bind loopback failed");
-        for(size_t i=0;i<cfg.shards;++i) workers.emplace_back(std::make_unique<Worker>(cfg,i,wake[1]));
-        if(listen(listener,128)) throw std::runtime_error("listen failed");
-        std::cout<<"TowerDB ready 127.0.0.1:"<<cfg.port<<" shards="<<cfg.shards<<std::endl;
-        while(!stopping) {
-            std::vector<pollfd> fds{{listener,POLLIN,0},{wake[0],POLLIN,0}};
-            bool buffered=false;
-            for(auto& [fd,c]:clients) {
-                short mask=c.input.size()<65536&&!c.quit?POLLIN:0;
-                if(!c.output.empty()) mask|=POLLOUT;
-                if(!c.pending.valid()&&!c.quit&&c.output.size()<65536&&!c.input.empty()
-                    &&c.input.find("\r\n")!=std::string::npos) {
-                    Args a;
-                    try { buffered|=parse(c.input,a)>0; } catch(const ProtocolError&) {buffered=true;}
-                }
-                fds.push_back({fd,mask,0});
+        if (!cfg.file.empty()) {
+            size_t existing = 0;
+            for (size_t i = 0; i < cfg.shards; ++i)
+                existing += std::filesystem::exists(cfg.file + "." + std::to_string(cfg.shards) +
+                                                    "." + std::to_string(i));
+            if (existing && existing != cfg.shards)
+                throw std::runtime_error("incomplete shard set");
+        }
+        for (size_t i = 0; i < cfg.shards; ++i)
+            workers.emplace_back(std::make_unique<Worker>(cfg, i, wake[1]));
+        if (listen(listener, 128))
+            throw std::runtime_error("listen failed");
+        std::cout << "TowerDB ready 127.0.0.1:" << cfg.port << " shards=" << cfg.shards
+                  << std::endl;
+        while (!stopping) {
+            std::vector<pollfd> fds{{listener, POLLIN, 0}, {wake[0], POLLIN, 0}};
+            bool buffered = false;
+            for (auto& [fd, c] : clients) {
+                short mask = c.input.size() < 65536 && !c.quit && !c.eof ? POLLIN : 0;
+                if (!c.output.empty())
+                    mask |= POLLOUT;
+                if (!c.pending.valid() && !c.quit && c.output.size() < 65536 && c.needs_parse)
+                    buffered = true;
+                fds.push_back({fd, mask, 0});
             }
-            if(poll(fds.data(),fds.size(),buffered?0:100)<0) {
-                if(errno==EINTR) continue;
+            if (poll(fds.data(), fds.size(), buffered ? 0 : 100) < 0) {
+                if (errno == EINTR)
+                    continue;
                 throw std::runtime_error("poll failed");
             }
-            if(fds[1].revents&POLLIN) {
-                char buf[512]; while(read(wake[0],buf,sizeof(buf))>0) {}
+            if (fds[1].revents & POLLIN) {
+                char buf[512];
+                while (read(wake[0], buf, sizeof(buf)) > 0) {
+                }
             }
-            if(fds[0].revents&POLLIN) {
-                int fd=accept(listener,nullptr,nullptr);
-                if(fd>=0) {
-                    if(clients.size()>=512) close(fd);
+            if (fds[0].revents & POLLIN) {
+                int fd = accept(listener, nullptr, nullptr);
+                if (fd >= 0) {
+                    if (clients.size() >= 512)
+                        close(fd);
                     else {
                         nonblocking(fd);
-                        setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&one,sizeof(one));
+                        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
                         clients.try_emplace(fd);
                     }
                 }
             }
-            for(size_t i=2;i<fds.size();++i) {
-                auto fd=fds[i].fd;
-                if(!service(fd,clients.at(fd),fds[i].revents)) {close(fd);clients.erase(fd);}
+            for (size_t i = 2; i < fds.size(); ++i) {
+                auto fd = fds[i].fd;
+                if (!service(fd, clients.at(fd), fds[i].revents)) {
+                    close(fd);
+                    clients.erase(fd);
+                }
             }
         }
         close(listener);
-        for(auto& [fd,c]:clients) close(fd);
+        for (auto& [fd, c] : clients)
+            close(fd);
         workers.clear();
-        close(wake[0]);close(wake[1]);
+        close(wake[0]);
+        close(wake[1]);
     }
 };
-}
-int main(int argc,char** argv) try {
-    signal(SIGPIPE,SIG_IGN); signal(SIGINT,stop); signal(SIGTERM,stop);
-    auto cfg=options(argc,argv);
+} // namespace
+int main(int argc, char** argv) try {
+    signal(SIGPIPE, SIG_IGN);
+    signal(SIGINT, stop);
+    signal(SIGTERM, stop);
+    auto cfg = options(argc, argv);
     Server server{cfg};
     server.run();
-} catch(const std::exception& e) {std::cerr<<e.what()<<std::endl;return 1;}
+} catch (const std::exception& e) {
+    std::cerr << e.what() << std::endl;
+    return 1;
+}

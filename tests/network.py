@@ -74,6 +74,12 @@ def main():
         with serve(path) as (port, p):
             c = Client(port)
             assert c("PING") == b"+PONG"
+            assert c("CONFIG","GET","tower-durability")==[b"tower-durability",b"durable"]
+            half=Client(port)
+            half.socket.sendall(encode("SET","half","ok")+encode("GET","half"))
+            half.socket.shutdown(socket.SHUT_WR)
+            assert reply(half.stream)==b"+OK" and reply(half.stream)==b"ok"
+            half.close()
             assert c("MSET","a","v","b","w","a","x") == b"+OK"
             assert c("MGET","a","b") == [b"x",b"w"]
             assert c("DEL","a","a","b") == b":2"

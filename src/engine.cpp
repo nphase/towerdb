@@ -6,295 +6,369 @@
 namespace tower {
 namespace {
 constexpr size_t header = 20;
-constexpr auto crc_table = []{
-    std::array<uint32_t,256> entries{};
-    for (unsigned i=0;i<256;++i) {
-        uint32_t v=i;
-        for (int j=0;j<8;++j) v=(v>>1)^((v&1)?0x82f63b78u:0);
-        entries[i]=v;
+constexpr auto crc_table = [] {
+    std::array<uint32_t, 256> entries{};
+    for (unsigned i = 0; i < 256; ++i) {
+        uint32_t v = i;
+        for (int j = 0; j < 8; ++j)
+            v = (v >> 1) ^ ((v & 1) ? 0x82f63b78u : 0);
+        entries[i] = v;
     }
     return entries;
 }();
 uint32_t crc(View s) {
-    uint32_t v=~0u;
-    for (unsigned char c:s) v=crc_table[(v^c)&255]^(v>>8);
+    uint32_t v = ~0u;
+    for (unsigned char c : s)
+        v = crc_table[(v ^ c) & 255] ^ (v >> 8);
     return ~v;
 }
-void add(std::string& s,uint64_t v,int n) {
-    for (int i=0;i<n;++i) s.push_back(char(v>>(8*i)));
+void add(std::string& s, uint64_t v, int n) {
+    for (int i = 0; i < n; ++i)
+        s.push_back(char(v >> (8 * i)));
 }
-uint64_t number(View s,size_t pos,int n) {
-    uint64_t v=0;
-    for(int i=0;i<n;++i) v|=uint64_t((unsigned char)s.at(pos+i))<<(8*i);
+uint64_t number(View s, size_t pos, int n) {
+    uint64_t v = 0;
+    for (int i = 0; i < n; ++i)
+        v |= uint64_t((unsigned char)s.at(pos + i)) << (8 * i);
     return v;
 }
 std::string encode(const Record& r) {
     std::string out("TDR1");
-    add(out,r.key.size(),2);
-    add(out,r.deleted?65535:r.value.size(),2);
-    add(out,r.expires,8);
-    out+=r.key;
-    if (!r.deleted) out+=r.value;
-    add(out,crc(out),4);
+    add(out, r.key.size(), 2);
+    add(out, r.deleted ? 65535 : r.value.size(), 2);
+    add(out, r.expires, 8);
+    out += r.key;
+    if (!r.deleted)
+        out += r.value;
+    add(out, crc(out), 4);
     return out;
 }
 size_t length(View s) {
-    if(s.size()<16 || !s.starts_with("TDR1")) throw std::runtime_error("invalid record");
-    size_t k=number(s,4,2),v=number(s,6,2);
-    if(k>256 || (v>8192 && v!=65535)) throw std::runtime_error("invalid lengths");
-    return header+k+(v==65535?0:v);
+    if (s.size() < 16 || !s.starts_with("TDR1"))
+        throw std::runtime_error("invalid record");
+    size_t k = number(s, 4, 2), v = number(s, 6, 2);
+    if (k > 256 || (v > 8192 && v != 65535))
+        throw std::runtime_error("invalid lengths");
+    return header + k + (v == 65535 ? 0 : v);
 }
 Record decode(View s) {
-    size_t n=length(s),k=number(s,4,2);
-    if(n>s.size() || crc(s.substr(0,n-4))!=number(s,n-4,4))
+    size_t n = length(s), k = number(s, 4, 2);
+    if (n > s.size() || crc(s.substr(0, n - 4)) != number(s, n - 4, 4))
         throw std::runtime_error("record CRC32C");
-    return {std::string(s.substr(16,k)),std::string(s.substr(16+k,n-header-k)),
-            number(s,8,8),number(s,6,2)==65535};
+    return {std::string(s.substr(16, k)), std::string(s.substr(16 + k, n - header - k)),
+            number(s, 8, 8), number(s, 6, 2) == 65535};
 }
 bool valid(View s) {
-    return s.starts_with("TOWER001") && crc(s.substr(0,page-4))==number(s,page-4,4);
+    return s.starts_with("TOWER001") && crc(s.substr(0, page - 4)) == number(s, page - 4, 4);
 }
-}
+} // namespace
 
-Engine::Engine(Device& device,size_t max_keys,bool initialize)
-    :io(device),capacity(max_keys),span((io.blocks-2)/2),active(max_keys,0) {
-    if(io.blocks<32 || io.blocks>(1ULL<<40)) throw std::invalid_argument("device size");
-    auto a=io.read(0),b=io.read(1);
-    if(!valid(a)&&!valid(b)) {
-        if(!initialize || a!=std::string(page,0) || b!=a)
+Engine::Engine(Device& device, size_t max_keys, bool initialize)
+    : io(device), capacity(max_keys), span((io.blocks - 2) / 2), active(max_keys, 0) {
+    if (io.blocks < 32 || io.blocks > (1ULL << 40))
+        throw std::invalid_argument("device size");
+    auto a = io.read(0), b = io.read(1);
+    if (!valid(a) && !valid(b)) {
+        if (!initialize || a != std::string(page, 0) || b != a)
             throw std::runtime_error("no valid commit page");
         publish(active);
         return;
     }
-    View s=(!valid(a)||(valid(b)&&number(b,8,8)>number(a,8,8)))?b:a;
-    generation=number(s,8,8);
-    auto id=number(s,16,8);
-    active.used=number(s,24,8);
-    if(id>1 || active.used>span || number(s,32,8)!=io.blocks || !generation)
+    View s = (!valid(a) || (valid(b) && number(b, 8, 8) > number(a, 8, 8))) ? b : a;
+    generation = number(s, 8, 8);
+    auto id = number(s, 16, 8);
+    active.used = number(s, 24, 8);
+    if (id > 1 || active.used > span || number(s, 32, 8) != io.blocks || !generation)
         throw std::runtime_error("commit geometry");
-    active.id=id;
+    active.id = id;
     replay();
 }
 
-Record Engine::load(const Bank& b,size_t addr,std::string first) {
-    size_t pos=addr-2,block=pos/page,off=pos%page;
-    if(block==b.used) return decode(View(b.pending).substr(off));
-    auto data=first.empty()?io.read(offset(b)+block):std::move(first);
-    auto pages=(off+length(View(data).substr(off))+page-1)/page;
-    if(block+pages>b.used) throw std::runtime_error("record past committed extent");
-    if(pages>1) data+=io.read(offset(b)+block+1,pages-1);
+Record Engine::load(const Bank& b, size_t addr, std::string first) {
+    size_t pos = addr - 2, block = pos / page, off = pos % page;
+    if (block == b.used)
+        return decode(View(b.pending).substr(off));
+    auto data = first.empty() ? io.read(offset(b) + block) : std::move(first);
+    auto pages = (off + length(View(data).substr(off)) + page - 1) / page;
+    if (block + pages > b.used)
+        throw std::runtime_error("record past committed extent");
+    if (pages > 1)
+        data += io.read(offset(b) + block + 1, pages - 1);
     return decode(View(data).substr(off));
 }
 
-Index::Probe Engine::probe(const Bank& b,View key,Record* out) {
-    return b.index.find(hash_key(key),[&](uint64_t addr) {
-        auto r=load(b,addr);
-        if(r.key!=key) return false;
-        if(out) *out=std::move(r);
+Index::Probe Engine::probe(const Bank& b, View key, Record* out) {
+    return b.index.find(hash_key(key), [&](uint64_t addr) {
+        auto r = load(b, addr);
+        if (r.key != key)
+            return false;
+        if (out)
+            *out = std::move(r);
         return true;
     });
 }
 
 void Engine::replay() {
-    for(size_t block=0;block<active.used;) {
-        auto data=io.read(offset(active)+block);
-        size_t pos=0;
-        while(pos<page && data[pos]) {
-            auto n=length(View(data).substr(pos));
-            auto pages=(pos+n+page-1)/page;
-            if(block+pages>active.used) throw std::runtime_error("torn record");
-            if(pages>1) data+=io.read(offset(active)+block+1,pages-1);
-            auto r=decode(View(data).substr(pos));
-            auto p=probe(active,r.key);
-            if(r.deleted) {
-                if(p.found) --active.count;
+    for (size_t block = 0; block < active.used;) {
+        auto data = io.read(offset(active) + block);
+        size_t pos = 0;
+        while (pos < page && data[pos]) {
+            auto n = length(View(data).substr(pos));
+            auto pages = (pos + n + page - 1) / page;
+            if (block + pages > active.used)
+                throw std::runtime_error("torn record");
+            if (pages > 1)
+                data += io.read(offset(active) + block + 1, pages - 1);
+            auto r = decode(View(data).substr(pos));
+            auto p = probe(active, r.key);
+            if (r.deleted) {
+                if (p.found)
+                    --active.count;
                 active.index.erase(p);
             } else {
-                if(!p.found && ++active.count>capacity) throw Full("increase recovery capacity");
-                active.index.set(p,block*page+pos+2);
+                if (!p.found && ++active.count > capacity)
+                    throw Full("increase recovery capacity");
+                active.index.set(p, block * page + pos + 2);
             }
-            pos+=n;
+            pos += n;
         }
-        if(!pos || View(data).substr(pos).find_first_not_of('\0')!=View::npos)
+        if (!pos || View(data).substr(pos).find_first_not_of('\0') != View::npos)
             throw std::runtime_error("invalid page padding");
-        block+=data.size()/page;
+        block += data.size() / page;
     }
 }
 
 void Engine::drain(Bank& b) {
-    if(b.pending.empty()) return;
-    size_t n=(b.pending.size()+page-1)/page;
-    b.pending.resize(n*page,0);
-    io.write(offset(b)+b.used,std::move(b.pending));
+    if (b.pending.empty())
+        return;
+    size_t n = (b.pending.size() + page - 1) / page;
+    b.pending.resize(n * page, 0);
+    io.write(offset(b) + b.used, std::move(b.pending));
     b.pending.clear();
-    b.used+=n;
+    b.used += n;
 }
 
 std::string Engine::descriptor(const Bank& b) const {
     std::string s("TOWER001");
-    add(s,generation+1,8);
-    add(s,b.id,8);
-    add(s,b.used,8);
-    add(s,io.blocks,8);
-    s.resize(page-4,0);
-    add(s,crc(s),4);
+    add(s, generation + 1, 8);
+    add(s, b.id, 8);
+    add(s, b.used, 8);
+    add(s, io.blocks, 8);
+    s.resize(page - 4, 0);
+    add(s, crc(s), 4);
     return s;
 }
 void Engine::finish_commit() {
-    if(!pending_commit.valid()) return;
+    if (!pending_commit.valid())
+        return;
     pending_commit.get();
     ++generation;
     ++io.writes;
-    io.barriers+=2;
+    io.barriers += 2;
 }
 void Engine::periodic() {
-    if(pending_commit.valid() && pending_commit.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
+    if (pending_commit.valid() &&
+        pending_commit.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
         return;
     finish_commit();
-    if(!dirty) return;
-    auto writer=io.publisher();
-    if(!writer) { commit(); return; }
+    if (!dirty)
+        return;
+    auto writer = io.publisher();
+    if (!writer) {
+        commit();
+        return;
+    }
     // Seal before handing off. Later appends can only touch higher addresses.
     drain(active);
-    auto slot=(generation+1)%2;
-    pending_commit=std::async(std::launch::async,
-        [disk=std::move(writer),slot,data=descriptor(active)]() mutable {
+    auto slot = (generation + 1) % 2;
+    pending_commit = std::async(
+        std::launch::async, [disk = std::move(writer), slot, data = descriptor(active)]() mutable {
             disk->sync();
-            disk->write(slot,std::move(data));
+            disk->write(slot, std::move(data));
             disk->sync();
         });
-    dirty=false;
+    dirty = false;
 }
 void Engine::publish(Bank& b) {
     finish_commit();
     drain(b);
     io.sync();
-    io.write((generation+1)%2,descriptor(b));
+    io.write((generation + 1) % 2, descriptor(b));
     io.sync();
     ++generation;
-    dirty=false;
+    dirty = false;
 }
-void Engine::commit() { finish_commit(); if(dirty) publish(active); }
+void Engine::commit() {
+    finish_commit();
+    if (dirty)
+        publish(active);
+}
 
-void Engine::append(Bank& b,const Record& r,Index::Probe p) {
-    auto data=encode(r);
+void Engine::append(Bank& b, const Record& r, Index::Probe p) {
+    auto data = encode(r);
     // Keep every record header in its first page and extents within three pages.
-    if(b.pending.size()+16>page || b.pending.size()+data.size()>3*page) drain(b);
-    if(b.used+(b.pending.size()+data.size()+page-1)/page>span) throw Full("bank full");
-    auto addr=b.used*page+b.pending.size()+2;
-    b.pending+=data;
-    if(r.deleted) {
-        if(p.found) --b.count;
+    if (b.pending.size() + 16 > page || b.pending.size() + data.size() > 3 * page)
+        drain(b);
+    // Reserve room for a tombstone so a full bank can still reclaim a key.
+    const size_t reserve = (&b == &active && !r.deleted) ? 1 : 0;
+    if (b.used + (b.pending.size() + data.size() + page - 1) / page + reserve > span)
+        throw Full("bank full");
+    auto addr = b.used * page + b.pending.size() + 2;
+    b.pending += data;
+    if (r.deleted) {
+        if (p.found)
+            --b.count;
         b.index.erase(p);
     } else {
-        b.index.set(p,addr);
-        if(!p.found) ++b.count;
+        b.index.set(p, addr);
+        if (!p.found)
+            ++b.count;
     }
-    if(b.pending.size()>=page) drain(b);
+    if (b.pending.size() >= page)
+        drain(b);
 }
 void Engine::batch(std::vector<Record> records) {
     // All command validations precede writes. An I/O error fences the worker.
     std::set<std::string> added;
-    size_t reserve=pages();
-    for(const auto& r:records) {
-        if(r.key.size()>256 || r.value.size()>8192) throw std::length_error("key/value limit");
-        if(!r.deleted && !probe(active,r.key).found) added.insert(r.key);
-        reserve+=(header+r.key.size()+r.value.size()+page-1)/page;
+    size_t reserve = pages();
+    if (std::any_of(records.begin(), records.end(), [](auto& r) { return !r.deleted; }))
+        ++reserve;
+    for (const auto& r : records) {
+        if (r.key.size() > 256 || r.value.size() > 8192)
+            throw std::length_error("key/value limit");
+        if (!r.deleted && !probe(active, r.key).found)
+            added.insert(r.key);
+        reserve += (header + r.key.size() + r.value.size() + page - 1) / page;
     }
-    if(reserve>span || added.size()>capacity-active.count) throw Full("batch too large");
-    for(auto& r:records) put(std::move(r));
+    if (reserve > span || added.size() > capacity - active.count)
+        throw Full("batch too large");
+    for (auto& r : records)
+        put(std::move(r));
 }
 void Engine::put(Record r) {
-    if(r.key.size()>256 || r.value.size()>8192) throw std::length_error("key/value limit");
-    auto p=probe(active,r.key);
-    if(!p.found && r.deleted) return;
-    if(!p.found && active.count==capacity) throw Full("key limit");
-    append(active,r,p);
-    dirty=true;
-    logical_bytes+=header+r.key.size()+r.value.size();
-    if(shadow) {
-        try { append(*shadow,r,probe(*shadow,r.key)); }
-        catch(const Full&) { shadow.reset(); }
+    if (r.key.size() > 256 || r.value.size() > 8192)
+        throw std::length_error("key/value limit");
+    auto p = probe(active, r.key);
+    if (!p.found && r.deleted)
+        return;
+    if (!p.found && active.count == capacity)
+        throw Full("key limit");
+    append(active, r, p);
+    dirty = true;
+    logical_bytes += header + r.key.size() + r.value.size();
+    if (shadow) {
+        try {
+            append(*shadow, r, probe(*shadow, r.key));
+        } catch (const Full&) {
+            shadow.reset();
+            retry_after = 0;
+        }
     }
 }
 
-std::optional<Record> Engine::get(View key,uint64_t now) {
+std::optional<Record> Engine::get(View key, uint64_t now) {
     Record r;
-    if(!probe(active,key,&r).found || (r.expires && r.expires<=now)) return {};
+    if (!probe(active, key, &r).found || (r.expires && r.expires <= now))
+        return {};
     return r;
 }
 
 void Engine::checkpoint() {
-    if(!shadow) {
-        shadow=std::make_unique<Bank>(capacity,1-active.id);
-        cursor=0;
+    if (!shadow) {
+        shadow = std::make_unique<Bank>(capacity, 1 - active.id);
+        cursor = 0;
     }
 }
-void Engine::maintain(uint64_t now,size_t budget) {
-    if(!shadow && pages()*4>=span*3) checkpoint();
-    while(budget--) {
-        auto n=active.index.slots();
-        auto i=shadow?cursor++:sweep++%n;
-        auto addr=active.index.at(i);
-        if(addr>=2) {
-            auto r=load(active,addr);
-            if(r.expires && r.expires<=now) {
-                if(shadow) {
-                    auto p=probe(*shadow,r.key);
-                    if(p.found) {
-                        r.deleted=true;
-                        append(*shadow,r,p);
+void Engine::maintain(uint64_t now, size_t budget) try {
+    if (needs_cleaning())
+        checkpoint();
+    while (budget--) {
+        auto n = active.index.slots();
+        auto i = shadow ? cursor++ : sweep++ % n;
+        auto addr = active.index.at(i);
+        if (addr >= 2) {
+            auto r = load(active, addr);
+            if (r.expires && r.expires <= now) {
+                if (shadow) {
+                    auto p = probe(*shadow, r.key);
+                    if (p.found) {
+                        r.deleted = true;
+                        append(*shadow, r, p);
                     }
                 } else {
-                    r.deleted=true;
+                    r.deleted = true;
                     put(std::move(r));
                 }
                 ++expired;
-            } else if(shadow) {
-                auto p=probe(*shadow,r.key);
-                if(!p.found) append(*shadow,r,p);
+                if (needs_cleaning())
+                    break;
+            } else if (shadow) {
+                auto p = probe(*shadow, r.key);
+                if (!p.found)
+                    append(*shadow, r, p);
             }
         }
-        if(shadow && cursor==n) {
+        if (shadow && cursor == n) {
             publish(*shadow);
-            active=std::move(*shadow);
+            active = std::move(*shadow);
             shadow.reset();
+            // A mostly-live bank can remain above the high-water mark.
+            // Avoid copying it again on every idle tick until more data arrives.
+            retry_after = active.used * 4 >= span * 3
+                              ? active.used + std::max<size_t>(1, (span - active.used) / 2)
+                              : 0;
             ++cleaned;
             break;
         }
     }
+} catch (const Full&) {
+    // Packing order and foreground updates may exhaust the destination.
+    // The authoritative bank remains intact until publication succeeds.
+    if (!shadow) {
+        checkpoint();
+    } else {
+        shadow.reset();
+        retry_after = pages() + 1;
+    }
 }
-}
+} // namespace tower
 
 std::vector<tower::Record> tower::Engine::records() {
     std::vector<Record> result;
     result.reserve(size());
-    visit([&](Record r){result.push_back(std::move(r));});
+    visit([&](Record r) { result.push_back(std::move(r)); });
     return result;
 }
 
-std::vector<std::optional<tower::Record>> tower::Engine::multi_get(const std::vector<View>& keys,uint64_t now) {
+std::vector<std::optional<tower::Record>> tower::Engine::multi_get(const std::vector<View>& keys,
+                                                                   uint64_t now) {
     // Collect first candidates without touching disk. A fingerprint collision
     // falls back to the full probe chain after the parallel read.
-    std::vector<size_t> addresses(keys.size(),0);
+    std::vector<size_t> addresses(keys.size(), 0);
     std::vector<uint64_t> blocks;
-    for(size_t i=0;i<keys.size();++i) {
-        auto p=active.index.find(hash_key(keys[i]),[](uint64_t){return true;});
-        if(!p.found) continue;
-        addresses[i]=active.index.address(p);
-        auto block=(addresses[i]-2)/page;
-        if(block<active.used) blocks.push_back(offset(active)+block);
+    for (size_t i = 0; i < keys.size(); ++i) {
+        auto p = active.index.find(hash_key(keys[i]), [](uint64_t) { return true; });
+        if (!p.found)
+            continue;
+        addresses[i] = active.index.address(p);
+        auto block = (addresses[i] - 2) / page;
+        if (block < active.used)
+            blocks.push_back(offset(active) + block);
     }
-    auto pages=io.gather(blocks);
+    auto pages = io.gather(blocks);
     std::vector<std::optional<Record>> result(keys.size());
-    size_t next=0;
-    for(size_t i=0;i<keys.size();++i) {
-        if(!addresses[i]) continue;
+    size_t next = 0;
+    for (size_t i = 0; i < keys.size(); ++i) {
+        if (!addresses[i])
+            continue;
         std::string first;
-        if((addresses[i]-2)/page<active.used) first=std::move(pages.at(next++));
-        auto r=load(active,addresses[i],std::move(first));
-        if(r.key!=keys[i]) result[i]=get(keys[i],now);
-        else if(!r.expires||r.expires>now) result[i]=std::move(r);
+        if ((addresses[i] - 2) / page < active.used)
+            first = std::move(pages.at(next++));
+        auto r = load(active, addresses[i], std::move(first));
+        if (r.key != keys[i])
+            result[i] = get(keys[i], now);
+        else if (!r.expires || r.expires > now)
+            result[i] = std::move(r);
     }
     return result;
 }

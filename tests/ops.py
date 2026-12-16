@@ -35,3 +35,15 @@ with tempfile.TemporaryDirectory() as d:
         f.seek(8192+16)
         f.write(b"!")
     run("verify",dst,"1024",ok=False)
+    # Existing zeroed commit pages indicate damage, never a request to initialize.
+    with dst.open("r+b") as f:
+        f.write(bytes(8192))
+    def startup_fails(prefix,shards):
+        p=subprocess.run([sys.argv[1],"--file",prefix,"--pages","4096","--keys","1024",
+                          "--port","16514","--shards",str(shards)],capture_output=True,timeout=5)
+        assert p.returncode!=0
+        return p.stderr
+    assert b"no valid commit page" in startup_fails(d+"/copy",1)
+    (Path(d)/"partial.2.0").touch()
+    assert b"incomplete shard set" in startup_fails(d+"/partial",2)
+    assert not (Path(d)/"partial.2.1").exists()

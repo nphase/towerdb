@@ -44,7 +44,25 @@ def leader(candidates):
     raise RuntimeError("no leader")
 
 
-base = min(free_port(),65000)
+def cluster_port():
+    for _ in range(100):
+        base=min(free_port(),65000)
+        held=[]
+        try:
+            for delta in [1,2,3,11,12,13]:
+                sock=socket.socket()
+                held.append(sock)
+                sock.bind(("127.0.0.1",base+delta))
+            return base
+        except OSError:
+            pass
+        finally:
+            for sock in held:
+                sock.close()
+    raise RuntimeError("no loopback port set available")
+
+
+base = cluster_port()
 nodes = {}
 with tempfile.TemporaryDirectory() as root:
     try:
@@ -70,6 +88,9 @@ with tempfile.TemporaryDirectory() as root:
         print("leader replacement passed",flush=True)
         lagging = next(i for i in nodes if i!=current)
         kill(lagging)
+        mismatch=subprocess.run([sys.argv[1],str(lagging),str(base+1),f"{root}/{lagging}"],
+                                timeout=5,capture_output=True)
+        assert mismatch.returncode!=0 and b"identity" in mismatch.stderr
         for i in range(145):
             assert command(current,"INCR","counter")==b":%d"%(i+1)
         start(lagging)

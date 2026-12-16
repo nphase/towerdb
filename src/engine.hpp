@@ -10,7 +10,9 @@ struct Record {
     uint64_t expires = 0;
     bool deleted = false;
 };
-struct Full : std::runtime_error { using std::runtime_error::runtime_error; };
+struct Full : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 // One reactor owns the engine. Device errors are fatal and must fence the owner.
 class Engine {
@@ -26,38 +28,44 @@ class Engine {
     uint64_t generation = 0;
     Bank active;
     std::unique_ptr<Bank> shadow;
-    size_t cursor = 0, sweep = 0;
+    size_t cursor = 0, sweep = 0, retry_after = 0;
     bool dirty = false;
-    size_t offset(const Bank& b) const { return 2+b.id*span; }
+    size_t offset(const Bank& b) const { return 2 + b.id * span; }
     void drain(Bank& b);
     std::string descriptor(const Bank& b) const;
     void publish(Bank& b);
     std::future<void> pending_commit;
     void finish_commit();
     void replay();
-    Record load(const Bank& b, size_t addr, std::string first={});
+    Record load(const Bank& b, size_t addr, std::string first = {});
     Index::Probe probe(const Bank& b, View key, Record* out = nullptr);
     void append(Bank& b, const Record& r, Index::Probe p);
-public:
+
+  public:
     Engine(Device& device, size_t max_keys, bool initialize = false);
     std::optional<Record> get(View key, uint64_t now);
-    std::vector<std::optional<Record>> multi_get(const std::vector<View>& keys,uint64_t now);
+    std::vector<std::optional<Record>> multi_get(const std::vector<View>& keys, uint64_t now);
     void put(Record r);
     void batch(std::vector<Record> records);
     void commit();
     void periodic();
     void checkpoint();
-    template<class Visitor> void visit(Visitor visitor) {
-        for(size_t i=0;i<active.index.slots();++i)
-            if(auto addr=active.index.at(i); addr>=2) visitor(load(active,addr));
+    template <class Visitor> void visit(Visitor visitor) {
+        for (size_t i = 0; i < active.index.slots(); ++i)
+            if (auto addr = active.index.at(i); addr >= 2)
+                visitor(load(active, addr));
     }
     std::vector<Record> records();
     void maintain(uint64_t now, size_t budget);
+    bool needs_cleaning() const {
+        return !shadow && pages() >= retry_after &&
+               (pages() * 4 >= span * 3 || active.index.deleted() * 8 > active.index.slots());
+    }
     bool copying() const { return bool(shadow); }
     size_t size() const { return active.count; }
-    size_t pages() const { return active.used + (active.pending.size()+page-1)/page; }
+    size_t pages() const { return active.used + (active.pending.size() + page - 1) / page; }
     size_t bank_pages() const { return span; }
     uint64_t epoch() const { return generation; }
     uint64_t expired = 0, cleaned = 0, logical_bytes = 0;
 };
-}
+} // namespace tower

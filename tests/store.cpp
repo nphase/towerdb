@@ -4,10 +4,18 @@
 #include <unordered_map>
 
 using namespace tower;
-#define CHECK(expr) do { if (!(expr)) throw std::runtime_error(#expr); } while (0)
+#define CHECK(expr)                                                                                \
+    do {                                                                                           \
+        if (!(expr))                                                                               \
+            throw std::runtime_error(#expr);                                                       \
+    } while (0)
 
-template<class F> void rejects(F f) {
-    try { f(); } catch (const std::length_error&) { return; }
+template <class F> void rejects(F f) {
+    try {
+        f();
+    } catch (const std::length_error&) {
+        return;
+    }
     throw std::runtime_error("expected length_error");
 }
 
@@ -16,9 +24,9 @@ void exercise(Layout layout) {
     std::string k(256, '\0'), v(8192, '\xff');
     s.put("", "");
     s.put(k, v);
-    rejects([&]{ s.put(k+"!", ""); });
-    rejects([&]{ s.put(k, v+"!"); });
-    rejects([&]{ s.put("third", ""); });
+    rejects([&] { s.put(k + "!", ""); });
+    rejects([&] { s.put(k, v + "!"); });
+    rejects([&] { s.put("third", ""); });
     CHECK(s.get("") == "" && s.get(k) == v);
     CHECK(s.erase("") && !s.erase(""));
     s.put(k, "replacement");
@@ -47,20 +55,21 @@ void exercise(Layout layout) {
 
     Store db(64, hash_key, layout);
     std::mt19937 rng(42);
-    std::unordered_map<std::string,std::string> model;
+    std::unordered_map<std::string, std::string> model;
     for (int i = 0; i < 20000; ++i) {
-        auto key = std::to_string(rng()%64);
-        if (rng()%3) {
+        auto key = std::to_string(rng() % 64);
+        if (rng() % 3) {
             model[key] = std::to_string(i);
             db.put(key, model.at(key));
         } else {
             CHECK(db.erase(key) == bool(model.erase(key)));
         }
-        if (i%1000 == 999) {
+        if (i % 1000 == 999) {
             db.flush();
             db.crash();
             CHECK(db.size() == model.size());
-            for (auto& [id, value] : model) CHECK(db.get(id) == value);
+            for (auto& [id, value] : model)
+                CHECK(db.get(id) == value);
         }
     }
 }
@@ -69,12 +78,16 @@ int main() {
     for (auto layout : {Layout::linear, Layout::bucket4}) {
         exercise(layout);
         Store collisions(100, [](View) -> uint64_t { return 0x300000001ULL; }, layout);
-        for (int i = 0; i < 100; ++i) collisions.put(std::to_string(i), "first");
-        for (int i = 0; i < 50; ++i) collisions.erase(std::to_string(i));
-        for (int i = 50; i < 150; ++i) collisions.put(std::to_string(i), "last");
+        for (int i = 0; i < 100; ++i)
+            collisions.put(std::to_string(i), "first");
+        for (int i = 0; i < 50; ++i)
+            collisions.erase(std::to_string(i));
+        for (int i = 50; i < 150; ++i)
+            collisions.put(std::to_string(i), "last");
         collisions.flush();
         collisions.crash();
         CHECK(collisions.size() == 100);
-        for (int i = 50; i < 150; ++i) CHECK(collisions.get(std::to_string(i)) == "last");
+        for (int i = 50; i < 150; ++i)
+            CHECK(collisions.get(std::to_string(i)) == "last");
     }
 }
