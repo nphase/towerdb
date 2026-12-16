@@ -19,6 +19,7 @@ def verify(path):
         ("async_gets:6830", "async_gets:6829"),
         ("cache_mib:4", "cache_mib:0"),
         ("hot_percent=90", "hot_percent=91"),
+        (" p50_ns=", " p50_ns=999999999"),
         ("CASE cache64 2", "CASE cache4 2"),
     ):
         assert original in log
@@ -30,3 +31,4 @@ def verify(path):
 
 
 verify(root / "docs/results/docker-reactor-skew.txt")
+verify(root / "docs/results/gce-reactor-skew.txt")

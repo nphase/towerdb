@@ -41,6 +41,8 @@ def validate(mode, rate, row, previous, skew):
                   "hot and cold totals")
     for op, count in samples.items():
         check(row[op]["samples"] == count, "client sample count")
+        quantiles = [row[op][k] for k in ("p50_ns", "p99_ns", "p999_ns", "p9999_ns", "max_ns")]
+        check(0 < quantiles[0] and quantiles == sorted(quantiles), "inconsistent latency")
         sums = row[op + "_SUM"]
         check(sums["rtt_ns"] + sums["dispatch_ns"] == sums["elapsed_ns"], "client totals")
     check(row["get_samples"] - previous.get("get_samples", 0) == gets, "server sample count")
@@ -53,7 +55,8 @@ def validate(mode, rate, row, previous, skew):
     if concurrent:
         issued = delta("async_gets")
         check(0 <= issued <= gets, "unexpected asynchronous GET count")
-        check(int(row["async_gets"] > 0) <= row["async_read_peak"] <= 8, "queue depth")
+        check(0 <= row["async_read_peak"] <= min(8, row["async_gets"]), "queue depth")
+        check(bool(row["async_gets"]) == bool(row["async_read_peak"]), "missing peak")
         if mode in CACHE:
             # SET probes also contribute to these page counters. Each GET
             # here touches three pages and every request names an existing key.

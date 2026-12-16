@@ -409,3 +409,33 @@ python3 ../ci/reactor_report.py --skew skew.log
 ```
 
 A [local RAM-backed NVMe/TCP alternative](nvme.md#nvmetcp-keep-alives) exercises the same protocol without a physical controller.
+
+## Virtual PCIe cache comparison
+
+[Raw measurements](results/gce-reactor-skew.txt) cover two passes of the [hot and cold workload](#hot-and-cold-get-workload). The server and client sources match [f29a540](https://github.com/nphase/towerdb/commit/f29a5403aa5b424b06c02e437a8475b04809569e). One Google Cloud N2-standard-8 VM ran Ubuntu 24.04 and SPDK 25.05 on a fresh 375 GiB NVMe Local SSD through the guest's virtual PCIe controller. Each server used a single shard, eight asynchronous slots, durable acknowledgments, GET profiling and no extra socket polling. Server CPUs were restricted to 0–3 and the TCP loopback clients to 6–7.
+
+The two numbers in each cell are pass one and pass two. The second pass reversed cache-size order. All P99 latencies include client dispatch lag. Each process began with an empty TowerDB page cache after replay. Preloading writes populated the cache before timed traffic. No commands were rejected and no checkpoints ran. The run completed 88,338 individual durable SETs including preloads. These short trials exclude physical power cuts, remote networking, TLS and large working sets.
+
+### 1,000 scheduled requests per second
+
+| Cache | GET P99 (µs) | Hot GET P99 (µs) | Cold GET P99 (µs) | SET P99 (µs) | GETs sent to NVMe |
+|---|---:|---:|---:|---:|---:|
+| Off | 353.3 / 328.7 | 347.6 / 323.6 | 403.5 / 345.1 | 544.8 / 485.4 | 100.00% / 100.00% |
+| 4 MiB | 319.0 / 329.2 | 270.3 / 294.9 | 372.2 / 391.7 | 491.0 / 499.7 | 12.06% / 12.06% |
+| 64 MiB | 305.2 / 311.8 | 265.7 / 270.3 | 388.1 / 403.5 | 485.4 / 480.8 | 5.53% / 5.53% |
+
+### 4,500 scheduled requests per second
+
+| Cache | GET P99 (µs) | Hot GET P99 (µs) | Cold GET P99 (µs) | SET P99 (µs) | GETs sent to NVMe |
+|---|---:|---:|---:|---:|---:|
+| Off | 546.8 / 537.6 | 524.3 / 516.1 | 606.2 / 627.7 | 757.8 / 1,118.2 | 100.00% / 100.00% |
+| 4 MiB | 316.4 / 315.9 | 249.9 / 254.0 | 497.7 / 521.2 | 1,077.2 / 964.6 | 11.81% / 11.81% |
+| 64 MiB | 287.7 / 277.5 | 235.0 / 201.0 | 457.7 / 424.4 | 1,126.4 / 487.4 | 5.43% / 5.43% |
+
+At 4,500 scheduled requests/s the 4 MiB cache reduced GET P99 by **42.1% and 41.2%** from the corresponding uncached passes. The 64 MiB cache reduced it by **47.4% and 48.4%**. The larger cache sent 1,664 of 30,639 GETs to NVMe in each pass. It brought the hot group under 250 µs in both passes. Cold GET P99 remained above 420 µs. **Overall client GET P99 still exceeded 250 µs in every trial.**
+
+At 1,000 requests/s the 4 MiB cache brought median GET latency down from 182 µs to 78–81 µs, while GET P99 improved in only one pass. Across the two rates, GET dispatch lag P99 ranged from 55–62 µs at the lower load and 31–35 µs at the higher load. These measurements do not establish why some percentiles were lower at the higher rate.
+
+SET P99 at the higher load was inconsistent. Both cache sizes were slower than the uncached run in the first pass and faster in the second. The 64 MiB runs ranged from 487 to 1,126 µs. Writes still wait for outstanding reads and both durability barriers. The tests do not isolate the cause of the variation. The cache and concurrent reactor remain opt-in.
+
+To regenerate both tables from the repository root, run `python3 ci/reactor_report.py --skew docs/results/gce-reactor-skew.txt`. The [report test](../tests/skew_report.py) also checks the independent [NVMe/TCP fixture](nvme.md#nvmetcp-keep-alives) and rejects intentionally altered counts, timing data, settings and case order.
