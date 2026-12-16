@@ -16,7 +16,7 @@ redis-cli -p 6380 INCR impressions:42
 redis-cli -p 6380 INFO
 ```
 
-Only IPv4 loopback is bound. Optional TOWER_PASSWORD enables AUTH with a password or default username plus password. There is no TLS, ACL isolation or remote access hardening. Keep it on a trusted host. SIGTERM and SIGINT drain admitted worker jobs and commit buffered data. Startup locks each file. A device error immediately fences the process.
+Only IPv4 loopback is bound. Optional TOWER_PASSWORD enables AUTH with a password or default username plus password. For private clients on other hosts, see the [tested mutual TLS proxy](network.md). The server itself has no native TLS or ACL isolation. Keep it on a trusted host. SIGTERM and SIGINT drain admitted worker jobs and commit buffered data. Startup locks each file. A device error immediately fences the process.
 
 ## Options and semantics
 

@@ -1,0 +1,117 @@
+"""HAProxy and redis-py with ephemeral credentials. No host ports required."""
+import os
+from pathlib import Path
+import secrets
+import socket
+import sys
+import shutil
+import ssl
+import subprocess
+import tempfile
+import time
+
+import redis
+from network import free_port, serve
+
+config = Path(__file__).resolve().parents[1] / "deploy/haproxy.cfg"
+
+
+def certificates(root):
+    def openssl(*args):
+        subprocess.run(["openssl", *args], cwd=root, check=True, stdout=subprocess.DEVNULL)
+
+    for name in ("server", "client", "untrusted"):
+        ca = name + "-ca"
+        openssl("req", "-x509", "-nodes", "-newkey", "ec", "-pkeyopt",
+                "ec_paramgen_curve:prime256v1", "-days", "1", "-subj", "/CN=" + ca,
+                "-keyout", ca + ".key", "-out", ca + ".crt",
+                "-addext", "basicConstraints=critical,CA:TRUE")
+        openssl("req", "-new", "-nodes", "-newkey", "ec", "-pkeyopt",
+                "ec_paramgen_curve:prime256v1", "-subj", "/CN=" + name,
+                "-keyout", name + ".key", "-out", name + ".csr")
+        usages = "serverAuth\nsubjectAltName=IP:127.0.0.1,DNS:tower-test" if name == "server" else "clientAuth"
+        (root / "extensions").write_text("extendedKeyUsage=" + usages + "\n")
+        openssl("x509", "-req", "-days", "1", "-in", name + ".csr", "-CA", ca + ".crt",
+                "-CAkey", ca + ".key", "-CAcreateserial", "-out", name + ".crt",
+                "-extfile", "extensions")
+    (root / "server.pem").write_bytes((root / "server.crt").read_bytes() +
+                                      (root / "server.key").read_bytes())
+
+
+def check(root, port, password, host="127.0.0.1"):
+    for name in (None, "untrusted"):
+        context = ssl.create_default_context(cafile=root / "server-ca.crt")
+        if name:
+            context.load_cert_chain(root / (name + ".crt"), root / (name + ".key"))
+        with socket.create_connection((host, port), timeout=3) as raw:
+            try:
+                with context.wrap_socket(raw, server_hostname=host) as conn:
+                    conn.sendall(b"*1\r\n$4\r\nPING\r\n")
+                    assert not conn.recv(64), "unauthorized TLS connection received a reply"
+            except (ssl.SSLError, ConnectionResetError):
+                pass
+    options = dict(host=host, port=port, ssl=True, ssl_check_hostname=True,
+                   ssl_ca_certs=str(root / "server-ca.crt"), ssl_certfile=str(root / "client.crt"),
+                   ssl_keyfile=str(root / "client.key"), socket_timeout=5)
+    try:
+        redis.Redis(**options).ping()
+    except redis.AuthenticationError:
+        pass
+    else:
+        raise AssertionError("AUTH was bypassed")
+    client = redis.Redis(password=password, **options)
+    key, data = bytes(range(256)), bytes(range(256)) * 32
+    assert client.ping()
+    with client.pipeline(transaction=False) as pipe:
+        assert pipe.set(key, data).get(key).delete(key).get(key).execute() == [True, data, 1, None]
+    client.close()
+    print("mutual TLS, AUTH and binary pipeline passed")
+
+
+def main():
+    shared = Path("/exchange")
+    if sys.argv[1:] == ["--client"]:
+        for _ in range(600):
+            if (shared / "ready").exists():
+                break
+            time.sleep(.1)
+        backend, port, password = (shared / "ready").read_text().split()
+        with socket.socket() as sock:
+            sock.settimeout(3)
+            assert sock.connect_ex(("tower-test", int(backend))) != 0, "plaintext exposed"
+        check(shared, int(port), password, "tower-test")
+        return
+    peer = sys.argv[2:] == ["--peer"]
+    host = socket.gethostbyname("tower-test") if peer else "127.0.0.1"
+    password = secrets.token_hex(24)
+    with tempfile.TemporaryDirectory() as d, serve(d + "/db", password=password) as (backend, _):
+        root = Path(d)
+        certificates(root)
+        port = free_port()
+        env = dict(os.environ, TOWER_TLS_LISTEN=f"{host}:{port}", TOWER_LOCAL_PORT=str(backend),
+                   TOWER_CLIENT_CA=d + "/client-ca.crt", TOWER_SERVER_PEM=d + "/server.pem")
+        proxy = subprocess.Popen(["haproxy", "-db", "-f", config], env=env)
+        try:
+            for _ in range(100):
+                assert proxy.poll() is None
+                try:
+                    socket.create_connection((host, port), timeout=1).close()
+                    break
+                except ConnectionRefusedError:
+                    time.sleep(.025)
+            if peer:
+                for name in ("server-ca.crt", "client.crt", "client.key",
+                             "untrusted.crt", "untrusted.key"):
+                    shutil.copy(root / name, shared / name)
+                (shared / "pending").write_text(f"{backend} {port} {password}")
+                (shared / "pending").rename(shared / "ready")
+                proxy.wait(90)
+            else:
+                check(root, port, password)
+        finally:
+            proxy.terminate()
+            proxy.wait(10)
+
+
+if __name__ == "__main__":
+    main()

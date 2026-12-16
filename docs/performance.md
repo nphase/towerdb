@@ -115,3 +115,33 @@ The short periodic result improved over the synchronous run. Variation in the co
 | 100 ms | 880 | 2.72× | 463 µs |
 
 For 1,326,124 logical bytes in each run, the longer interval saved about 87% of host page writes. It also exposes more acknowledged data to loss. These are separate short runs on Docker. Use them to evaluate packing efficiency. The scheduler and backing device differ from the cloud test.
+
+## Direct I/O with 8 KiB values
+
+[Client percentiles and INFO counters](results/gce-readpath.txt) from eight short trials on one Google Compute Engine N2-standard-8 with a fresh ext4 Local SSD, Ubuntu 24.04 and Linux O_DIRECT. Both server builds used the same client from 1b8bc66. Each mode ran d2e988d, 1b8bc66, 1b8bc66, d2e988d in that order. Each trial used fresh files, four shards on CPUs 0–5, four loopback clients on CPUs 6–7, 4,096 preloaded keys and 8,192-byte values. A seeded 85/15 mix scheduled 1,000 requests/s for 12 seconds per trial. Each trial completed 10,245 GETs and 1,755 SETs. No commands were rejected and no checkpoints ran.
+
+| Mode | Server | GET P99, runs 1 / 2 (µs) | SET P99, runs 1 / 2 (µs) | Pages read during 2 s idle, runs 1 / 2 |
+|---|---|---:|---:|---:|
+| Periodic 10 ms | d2e988d | 2,081 / 1,987 | 2,257 / 2,220 | 7,776 / 7,776 |
+| Periodic 10 ms | 1b8bc66 | 675 / 426 | 1,067 / 577 | 0 / 0 |
+| Durable | d2e988d | 65,470 / 1,788 | 76,677 / 3,228 | 7,752 / 7,587 |
+| Durable | 1b8bc66 | 414 / 411 | 3,301 / 3,232 | 0 / 0 |
+
+P99 includes client scheduling delay. The first baseline durable run had a GET dispatch P99 of 61.67 ms and an RTT P99 of 4.86 ms. The second had 24 µs and 1.78 ms respectively. The high variability makes a single speedup ratio misleading. The 250 µs GET P99 target remains open in both modes. These trials exclude TLS, remote networking, physical PCIe bypass and sustained reclamation.
+
+The updated server counted 36,008 pages read in each trial through the first INFO, including preload. Eight startup pages plus three pages per operation account for the total. An overwrite reads its previous record to check the full key. Subsequent INFO after two idle seconds showed zero extra reads for this TTL-free workload. The [locator changes](storage.md#in-memory-read-hints) combine the three pages in a single GET transfer and skip persistent keys in expiry sweeps. Engine counters measure pages requested by TowerDB, independently of physical drive traffic.
+
+### Reproduce
+
+On an isolated eight-vCPU Linux host with CMake, g++, Python 3, redis-cli and a fresh empty scratch directory on an O_DIRECT-capable filesystem, run from a clean checkout of 1b8bc66. Use a new directory for every run. The server binds to loopback port 6380.
+
+```sh
+mkdir previous
+git archive d2e988d -- src tools CMakeLists.txt tests | tar -xf - -C previous
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 4
+cd build
+bash ../ci/readpath.sh /path/to/empty/scratch
+```
+
+The [comparison script](../ci/readpath.sh) also runs a separate direct I/O durable restart test. All 768 acknowledged mutations were verified across three SIGKILLs on this VM. The OS and SSD remained powered throughout. The GCE wrapper accepts `TOWER_COMPARE=1` on a disposable VM and formats its blank local scratch device with explicit opt-in. The manual steps above use an existing mounted filesystem.

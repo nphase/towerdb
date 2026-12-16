@@ -2,7 +2,7 @@
 
 TowerDB is an experimental Apache-2.0 key-value store for latency-sensitive adtech workloads. The goal is a Redis-compatible network service that competes with Aerospike on **cost per billion live records at a fixed client P99**.
 
-**Experimental server.** Run a [loopback Redis-compatible service](docs/server.md) backed by checksummed files. Linux builds optionally use [SPDK](docs/storage.md). Recovery and TTL are implemented. The simulator remains a separate in-memory test model. Do not use this prototype as the only copy of production data.
+**Experimental server.** Run a [loopback Redis-compatible service](docs/server.md) backed by checksummed files. [Private network clients](docs/network.md) can connect through HAProxy with mutual TLS and Redis AUTH. Linux builds optionally use [SPDK](docs/storage.md). Recovery and TTL are implemented. The simulator remains a separate in-memory test model. Do not use this prototype as the only copy of production data.
 
 ## Run locally
 
@@ -27,6 +27,8 @@ redis-cli -p 6380 INFO
 See the [validation register](docs/validation.md) for all eight engineering phases and their remaining limits. The in-memory microbenchmark is available separately as `./build/tower_bench 1000000 1000000 128` (keys, operations and value bytes).
 
 ## Latest experiments
+
+[8 KiB direct I/O trials](docs/performance.md#direct-io-with-8-kib-values) on a Google Cloud Local SSD produced durable GET P99s of 414 and 411 µs at 1,000 scheduled operations/sec. Both exceed the 250 µs target. The server read zero pages in the two-second idle windows with no TTLs. The same VM recovered 768 acknowledged mutations across three process kills.
 
 [Three million loopback requests](docs/performance.md#background-periodic-publication) at 5,000 ops/sec produced a 143 µs GET P99 over ten minutes in periodic mode. The test used 1,000 hot keys and included 32 checkpoints. Durable mode measured 3.13 ms GET P99 in a separate short run. Periodic replies can precede persistence. See the [flush interval comparison](docs/performance.md#small-writes-and-flush-intervals) for the corresponding wear tradeoff.
 
