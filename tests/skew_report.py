@@ -7,6 +7,7 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
+from get_report import parse as parse_get, report as report_get
 from reactor_report import (DATA, PUBLICATION, SKEW, parse, report_data, report_publication,
                             report_queue, report_skew, report_stalls)
 
@@ -93,3 +94,53 @@ verify(root / "docs/results/docker-reactor-stalls.txt", DATA)
 rows = verify(root / "docs/results/docker-reactor-stalls-repeat.txt", DATA)
 check_tables(report_data, rows)
 check_tables(report_stalls, rows)
+
+# Preserve LOAD rows when present and reject partial historical conversions.
+base = (root / "docs/results/docker-reactor-stalls-repeat.txt").read_text()
+annotated = []
+for line in base.splitlines():
+    annotated.append(line)
+    if line.startswith("keys="):
+        total = 8000 if " rate=1000 " in line else 36000
+        annotated.append(f"LOAD completed={total} in_window={total} drain_ns=0")
+log = "\n".join(annotated) + "\n"
+rows, clean = parse(log, DATA)
+assert clean == annotated and all("LOAD" in r for r in rows.values())
+load = "LOAD completed=8000 in_window=8000 drain_ns=0\n"
+for incorrect in ("", load * 2, load.replace("8000", "8001"), load.replace("ns=0", "ns=7")):
+    try:
+        parse(log.replace(load, incorrect, 1), DATA)
+    except ValueError:
+        continue
+    raise AssertionError("accepted inconsistent LOAD row")
+
+# Compare the unprofiled GET trials against the tables, including the
+# initial log recorded before the latency client emitted a LOAD row.
+
+for suffix, rates in [("initial", [4500]), ("repeat", [4500]), ("final", [4500, 1000])]:
+    log = (root / f"docs/results/docker-get-{suffix}.txt").read_text()
+    trials, clean = parse_get(log, rates, suffix == "initial", suffix == "initial")
+    assert clean == log.splitlines()
+    for pos in range(0, len(trials), 8):
+        out = StringIO()
+        with redirect_stdout(out):
+            report_get(trials[pos:pos + 8])
+        assert out.getvalue().strip() in (root / "docs/get.md").read_text()
+
+for original, bad in [
+    ("CASE src uniform", "CASE before uniform"),
+    ("LOAD completed=36000", "LOAD completed=35999"),
+    ("rejected_commands:0", "rejected_commands:1"),
+    ("profile_get:0", "profile_get:1"),
+    ("async_commits:9457", "async_commits:9456"),
+    ("GET samples=30639", "GET samples=30638"),
+    ("cache_page_hits:", "cache_page_hits:99999"),
+    ("GET_SUM dispatch_ns=", "GET_SUM dispatch_ns=99999"),
+    ("checkpoints:0\n", ""),
+]:
+    assert original in log
+    try:
+        parse_get(log.replace(original, bad, 1), rates)
+    except ValueError:
+        continue
+    raise AssertionError(f"accepted inconsistent GET trial {original}")

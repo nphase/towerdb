@@ -94,6 +94,8 @@ Component percentiles do not add. Measure scheduled arrival through complete rep
 
 ### Reading the client load counters
 
+See the [GET comparison](get.md#client-measurements) for examples with uniform and hot-set traffic.
+
 The [latency client](../tools/latency.cpp) prints a `LOAD` row after the last verified response. Divide `in_window` by the requested duration in seconds for achieved operations/s within the schedule. Subtract it from `completed` to count operations still outstanding or undispatched at the deadline. The `drain_ns` field measures the delay from that deadline until the last reply, or zero when every reply arrived in time. Preloading, startup lead time and thread teardown are excluded. All verified operations count toward the latency distributions, including late completions. A run can catch up by the end and still have poor P99. Check dispatch delay alongside round-trip time.
 
 ## Initial client measurements

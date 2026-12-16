@@ -33,6 +33,15 @@ CACHE_STATS = {"cache_page_hits", "cache_page_misses"}
 GROUPS = {"GET_HOT", "GET_COLD", "GET_HOT_SUM", "GET_COLD_SUM"}
 
 
+def parse_load(line, total):
+    match = re.fullmatch(r"LOAD completed=(\d+) in_window=(\d+) drain_ns=(\d+)", line)
+    check(match, "invalid LOAD fields")
+    completed, within, drain = map(int, match.groups())
+    check(completed == total and within <= total, "inconsistent LOAD totals")
+    check((within == total) == (drain == 0), "inconsistent drain time")
+    return {"completed": completed, "in_window": within, "drain_ns": drain}
+
+
 def validate_timing(row, previous, gets):
     late = row["GET_LATE"]
     count = sum(late[k] for k in ("dispatch_only", "rtt_only", "both", "combined"))
@@ -71,6 +80,8 @@ def validate(mode, rate, row, previous, skew, publication, queue, data, timed):
         required |= DATA_STATS
     if timed:
         required |= STALL_STATS | {"GET_LATE", "async_writes"}
+    if "LOAD" in row:
+        required.add("LOAD")
     check(row.keys() == required, "incomplete trial")
     if timed:
         check(row["async_writes"] == data, "async write option")
@@ -196,6 +207,9 @@ def parse(text, modes=MODES, initial_generation=1):
             row = rows[key] = {}
         elif row is None:
             continue
+        elif line.startswith("LOAD"):
+            check("LOAD" not in row, "duplicate LOAD")
+            row["LOAD"] = parse_load(line, rate * 8)
         elif publication and line.startswith("GET_LATE "):
             check("GET_LATE" not in row and re.fullmatch(r"GET_LATE( [a-z_]+=[0-9]+)+", line),
                   "invalid paired timings")
@@ -218,6 +232,7 @@ def parse(text, modes=MODES, initial_generation=1):
             continue
         clean.append(line)
     check(list(rows) == expected, "missing or out-of-order measurements")
+    check(sum("LOAD" in r for r in rows.values()) in (0, len(rows)), "partial LOAD data")
     last = initial_generation
     # Historical publication logs predate the queue. Require all three
     # counters on every snapshot once any of them appears.

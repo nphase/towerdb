@@ -30,6 +30,8 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
+[Borrowing GET pages](docs/get.md) reduced ordinary heap allocations from three to zero per warmed lookup in an isolated benchmark with short keys. The 8 KiB dispatch and encoding P99 fell from 2.46–2.54 µs to 1.67–1.79 µs. The [network trials](docs/get.md#client-measurements) showed no repeatable client P99 improvement. The latency client now reports how many replies arrived within the schedule and how long the rest took to drain.
+
 [Asynchronous SPDK data writes](docs/performance.md#asynchronous-data-writes-and-reactor-stalls) let unrelated GETs finish during the initial write. The [delayed device test](docs/operations.md#asynchronous-data-writes) confirmed reply ordering and recovery. Three local NVMe/TCP comparisons showed inconsistent P99 effects, so `--async-writes` stays off by default. The [paired client timings](docs/performance.md#where-late-gets-spent-time) show how dispatch and round-trip time combine on individual late GETs.
 
 [Queued SPDK commands](docs/operations.md#queued-commands-and-socket-progress) let independent reads pass a waiting writer and dependent reads on other sockets. With an artificial 500 ms completion delay per write, two unrelated reads arrived after **500 ms** instead of **2,001 ms** in an eight-client ordering test. The [bounded queue](docs/server.md#overlapping-durable-spdk-commits) is part of the opt-in reactor with durable read overlap. The [local NVMe/TCP comparison](docs/performance.md#local-nvmetcp-run-with-queued-commands) verified 352,000 timed responses and saw mixed P99 results. The virtual PCIe measurements below predate this change.

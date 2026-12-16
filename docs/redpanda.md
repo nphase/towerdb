@@ -26,7 +26,7 @@ Choose the smallest depth that meets the tail target at the required rate. If no
 
 ### 3. Remove intermediate copies on GET
 
-[Redpanda's iobuf](https://www.redpanda.com/blog/tpc-buffers) shares views of owned buffer fragments. TowerDB now borrows [NVMe completions](../src/nvme.cpp) and cache pages during [record validation](../src/engine.cpp). The reactor copies each value fragment directly into the [connection’s RESP output](../src/resp.cpp). The slot is free before the socket send. [Boundary and reuse tests](../tests/reactor.cpp) overwrite released buffers and check split keys, split CRCs, empty values, collisions, disconnects and cache eviction. [Socket tests](../tests/nvme.py) stall a reader while other clients reuse the slots. Measure the effect on client tails separately from [dispatch and encoding](../tools/get_bench.cpp).
+[Redpanda's iobuf](https://www.redpanda.com/blog/tpc-buffers) shares views of owned buffer fragments. TowerDB now borrows [NVMe completions](../src/nvme.cpp) and cache pages during [record validation](../src/engine.cpp). The reactor copies each value fragment directly into the [connection’s RESP output](../src/resp.cpp). The slot is free before the socket send. [Boundary and reuse tests](../tests/reactor.cpp) overwrite released buffers and check split keys, split CRCs, empty values, collisions, disconnects and cache eviction. [Socket tests](../tests/nvme.py) stall a reader while other clients reuse the slots. The [comparison](get.md) found lower allocation counts and encoding latency. Client P99 varied across trials, including when the build order changed.
 
 ### 4. Batch only if writers actually queue
 
