@@ -28,6 +28,8 @@ See the [validation register](docs/validation.md) for all eight engineering phas
 
 ## Latest experiments
 
+[SPDK on a virtual PCIe NVMe controller](docs/nvme.md#google-cloud-virtual-pcie-results) measured **229 and 232 µs engine GET P99** for 8 KiB values. Linux O_DIRECT measured 251 and 254 µs against the same raw namespace. With concurrent durable writes and four TCP loopback clients, SPDK measured **399–412 µs client GET P99** at 1,000 scheduled operations/sec. The end-to-end target remains 250 µs. This Google Cloud test verified guest kernel bypass on a Local SSD. Physical power-loss behavior remains untested.
+
 [Sixteen uncached trials](docs/performance.md#uncached-get-latency-breakdown) traced the GET path on a Google Cloud Local SSD. Backend reads alone took at least 250 µs on **7.1% of profiled 8 KiB GETs**. With profiling off, a 5 ms polling window used about 14–15 times as much server CPU and improved GET P99 in only one of two passes. Both [GET profiling and polling](docs/server.md#get-timing-and-polling) default to off. [Raw measurements](docs/results/gce-profile.txt)
 
 [Uncached durable file trials](docs/performance.md#uncached-durable-reads-and-writes) measured **408–420 µs GET P99 and 768–791 µs SET P99** at 3,000 scheduled operations/sec with 8 KiB values. Both `--prefill` and `--overlap-reads` were enabled. These short Linux O_DIRECT tests used a Google Cloud Local SSD, four loopback clients and a 4,096-key population. The 250 µs uncached GET target remains open. Both options are off by default. See the [startup and scheduling tradeoffs](docs/server.md#options-and-semantics).

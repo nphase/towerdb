@@ -250,7 +250,7 @@ Polling also pins the network thread. The measurements combine those effects. Co
 
 ### Where slow GETs spent time
 
-In **every** profiled 8 KiB run, over 1% of GETs spent at least 250 µs in the backend transfer alone. Across all six runs that was 13,039 of 183,780 GETs (7.1%). Transfer time includes the direct read, the copy into the caller's buffer and scheduling delays during that interval. This limits what further socket tuning can achieve on this setup. A useful next test would compare SPDK PCIe and Linux direct I/O on the same physical NVMe drive with a dedicated client.
+In **every** profiled 8 KiB run, over 1% of GETs spent at least 250 µs in the backend transfer alone. Across all six runs that was 13,039 of 183,780 GETs (7.1%). Transfer time includes the direct read, the copy into the caller's buffer and scheduling delays during that interval. This limits what further socket tuning can achieve on this setup. A [follow-up comparison](nvme.md#google-cloud-virtual-pcie-results) tested SPDK and Linux direct I/O on the same virtual NVMe namespace. A physical NVMe drive and a separate client host remain to be tested.
 
 The following percentiles show each pass separately. Counts, shares and means pool both passes per row (61,260 GETs). A slow GET here means at least 250 µs from submission to reply pickup on the server. The final column includes both client and server work outside that span plus TCP over loopback, averaged across **all** GETs. See [timing definitions](server.md#get-timing-and-polling).
 

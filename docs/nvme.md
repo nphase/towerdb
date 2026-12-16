@@ -42,3 +42,46 @@ taskset -c 0 ./build/read_bench pcie "$transport" 4096 8192 50000
 ```
 
 Collect the four READ lines in order. Run `python3 ci/nvme_report.py measurements.log` to validate the paired runs. The [report](../ci/nvme_report.py) checks matching generation, workload, page counts, sample count and percentile order. For 8 KiB values it expects three pages per timed GET. A generation match cannot establish physical device identity. Verify the device independently. The over_budget counter includes every timed GET taking at least 250 µs.
+
+## Google Cloud virtual PCIe results
+
+On December 16, 2026 TowerDB used SPDK 25.05 to drive the NVMe controller presented to an Ubuntu 24.04 N2-standard-8 VM. The test used a single fresh 375 GiB [Google Cloud Local SSD](https://cloud.google.com/compute/docs/disks/add-local-ssd) and a separate SCSI boot disk. The guest handed the scratch controller to `uio_pci_generic` for SPDK and returned it to `nvme` for Linux direct I/O. Both paths accessed the same raw namespace. This exercises guest kernel bypass. The physical controller and host storage stack were outside the experiment.
+
+### Engine GET
+
+The benchmark ran the [four read steps](#same-device-comparison) on CPU 0 with the code from `efef367`. Each process reopened generation 5,852, checked the full 4,096-key population, then performed 50,000 seeded GETs for 8 KiB values. Each run fetched 150,000 pages for those timed GETs. No intervening writes occurred. The reported percentiles are histogram estimates.
+
+| Run | Backend | P50 (µs) | P99 (µs) | P99.9 (µs) | Max (µs) | GETs ≥250 µs |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | pcie | 150.0 | 228.9 | 253.2 | 543.0 | 62 |
+| 2 | direct | 159.2 | 250.9 | 290.8 | 1267.5 | 538 |
+| 3 | direct | 160.0 | 254.0 | 299.5 | 1093.0 | 686 |
+| 4 | pcie | 151.8 | 232.2 | 294.4 | 661.8 | 142 |
+
+In these two pairs, SPDK reduced engine P99 by 22.0 and 21.8 µs (8.8% and 8.6%). The 250 µs threshold was reached or exceeded on 204 of 100,000 SPDK GETs and 1,224 of 100,000 direct GETs. SPDK actively polls for completions. CPU cost was not measured. Two pairs on one VM are insufficient to predict an advantage on other hardware. [Raw engine results](results/gce-pcie.txt) can be checked with `python3 ci/nvme_report.py docs/results/gce-pcie.txt`.
+
+### TCP with durable writes
+
+The [client runs](results/gce-pcie-client.txt) bracketed the four read tests. The first populated the raw scratch namespace. The second reopened that namespace after both driver changes and repeated the preload and workload. Both used one SPDK shard, no TowerDB cache, durable acknowledgments, GET timing enabled and optional thread polling disabled. The SPDK driver still polled for I/O completions. The client scheduled 1,000 requests/s for 12 seconds over four loopback connections with the seeded 85/15 mix. Each run verified 10,245 GET and 1,755 SET responses. There were no rejected commands or checkpoints.
+
+| Pass | GET P99 (µs) | SET P99 (µs) | GET RTT P99 (µs) | GET server P99 (µs) | GET transfer P99 (µs) |
+|---|---:|---:|---:|---:|---:|
+| Initial | 412.2 | 578.6 | 387.1 | 292.9 | 248.1 |
+| Reopened | 398.8 | 575.5 | 375.3 | 293.4 | 245.5 |
+
+The **250 µs client GET P99 target remains open**. Across all GETs, mean RTT outside the [measured server interval](server.md#get-timing-and-polling) was 60.4 and 63.7 µs, computed from the matched sums. The server interval alone reached 250 µs on 1,396 and 1,318 requests. These counts include waits for command processing and reply pickup. Percentiles from separate columns cannot be added or subtracted.
+
+To repeat the mixed runs, use the same empty, isolated scratch setup as above. Supply `--initialize` on first creation only. In the first shell run the following command for the reopened server.
+
+```sh
+taskset -c 0-3 ./build/towerd --nvme-pcie "$transport" --durability durable --profile-get --keys 8192
+```
+
+In another shell run the client, capture INFO and stop the server cleanly before changing controller ownership.
+
+```sh
+taskset -c 6-7 ./build/latency 6380 4 1000 12 4096 8192
+redis-cli -p 6380 INFO
+```
+
+The client runs used SPDK only. The Linux comparison above covers synchronous engine GETs. The earlier four-shard file tests differ in concurrency, load and server settings. The VM test cannot qualify host power-loss behavior, long-term durability, remote networking or performance at 100 billion keys.
