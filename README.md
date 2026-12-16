@@ -28,6 +28,8 @@ See the [validation register](docs/validation.md) for all eight engineering phas
 
 ## Latest experiments
 
+[Hardware CRC32C and optional page cache](docs/performance.md#hardware-checksums-and-the-page-cache) produced durable GET P99s of 176 and 193 µs with a fully warm 24 MiB cache per shard. With caching disabled the same build measured 409 and 431 µs. The trials used 4,096 keys, 8 KiB values and 1,000 scheduled operations/sec on loopback. Durable SET P99 remained around 3 ms. See [TTL sweep and endurance results](docs/operations.md#cache-and-expiration-regression-tests) for separate checks on idle reads and recovery.
+
 [8 KiB direct I/O trials](docs/performance.md#direct-io-with-8-kib-values) on a Google Cloud Local SSD produced durable GET P99s of 414 and 411 µs at 1,000 scheduled operations/sec. Both exceed the 250 µs target. The server read zero pages in the two-second idle windows with no TTLs. The same VM recovered 768 acknowledged mutations across three process kills.
 
 [Three million loopback requests](docs/performance.md#background-periodic-publication) at 5,000 ops/sec produced a 143 µs GET P99 over ten minutes in periodic mode. The test used 1,000 hot keys and included 32 checkpoints. Durable mode measured 3.13 ms GET P99 in a separate short run. Periodic replies can precede persistence. See the [flush interval comparison](docs/performance.md#small-writes-and-flush-intervals) for the corresponding wear tradeoff.

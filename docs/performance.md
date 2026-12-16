@@ -16,7 +16,7 @@ All numbers below are planning assumptions or arithmetic, except where linked to
 | 12 | 12 GB | 120 GB | 1.2 TB |
 | 8 | 8 GB | 80 GB | 800 GB |
 
-Each extra byte costs 100 GB at full scale. Account for all per-key side structures, memory fragmentation, checkpoint buffers, cache and DMA pools. The prototype only measures allocated slots at maximum population.
+Each extra byte costs 100 GB at full scale. Account for all per-key side structures, memory fragmentation, checkpoint buffers, cache and DMA pools. The index-only benchmark measures allocated slots at maximum population. The server additionally reserves [expiry metadata](storage.md#expiration-and-foreground-requests) and can allocate a bounded page cache.
 
 ## SSD sizing
 
@@ -145,3 +145,26 @@ bash ../ci/readpath.sh /path/to/empty/scratch
 ```
 
 The [comparison script](../ci/readpath.sh) also runs a separate direct I/O durable restart test. All 768 acknowledged mutations were verified across three SIGKILLs on this VM. The OS and SSD remained powered throughout. The GCE wrapper accepts `TOWER_COMPARE=1` on a disposable VM and formats its blank local scratch device with explicit opt-in. The manual steps above use an existing mounted filesystem.
+
+## Hardware checksums and the page cache
+
+**Only the fully warm cache reached the 250 µs GET P99 target in these trials.** Direct I/O remained enabled in every case. The largest cache served all 36,000 requested data pages per run from RAM, including overwrite checks. The eight backend reads were the two startup pages on each of four shards. With the smaller cache, 9,012 pages hit RAM (25.03%) and the rest required storage. The server still wrote all mutations and waited for both flushes in durable mode.
+
+[Client percentiles, CPU timings and page counters](results/gce-cache.txt) cover 16 trials on a fresh n2-standard-8 with one Google Cloud Local SSD. The [8 KiB direct I/O protocol](#direct-io-with-8-kib-values) was repeated with the same four-client, four-shard setup, 4,096 preloaded keys and 1,000 scheduled operations per second. Each trial used fresh files and ran for 12 seconds. In each mode the order was baseline, new without cache, 4 MiB, 24 MiB, then the reverse. All 192,000 measured requests completed with zero rejections and zero checkpoints. The baseline was 0df7e00. All other cases and the client used 9b568b9. The subsequent TTL scheduling change in bb00d95 was tested separately with [expiring records](operations.md#cache-and-expiration-regression-tests).
+
+| Mode | Build and cache per shard | GET P99 in µs, runs 1 / 2 | SET P99 in µs, runs 1 / 2 | Backend pages read per run |
+|---|---|---:|---:|---:|
+| Periodic | Baseline, off | 642.0 / 425.5 | 859.1 / 597.0 | 36,008 |
+| Periodic | New, off | 452.6 / 398.3 | 704.5 / 538.6 | 36,008 |
+| Periodic | New, 4 MiB | 422.9 / 409.6 | 589.8 / 571.4 | 26,996 |
+| Periodic | New, 24 MiB | 170.2 / 173.3 | 421.9 / 368.6 | 8 |
+| Durable | Baseline, off | 446.5 / 425.0 | 3,346.4 / 3,334.1 | 36,008 |
+| Durable | New, off | 430.6 / 409.1 | 3,239.9 / 3,285.0 | 36,008 |
+| Durable | New, 4 MiB | 400.9 / 421.9 | 2,969.6 / 3,117.1 | 26,996 |
+| Durable | New, 24 MiB | 193.3 / 175.6 | 3,244.0 / 2,998.3 | 8 |
+
+The checksum microbenchmark applied a varying XOR to one input byte per iteration for 20,000 iterations. CRC32C over 8,192 bytes took a mean of 19.829 µs using the portable table and 0.903 µs using the accelerated implementation. Both produced the same digest. Client P99 varied across repeat trials, so the checksum microbenchmark alone cannot predict client latency.
+
+The 24 MiB configuration uses 96 MiB of cache data across the server for a 32 MiB logical value set. Preload writes populated that cache. The trials used unencrypted loopback traffic, a small working set, low offered load and no physical PCIe bypass. Test misses, remote clients, sustained cleaning, higher offered rates and a realistic popularity distribution before extrapolating. The [durability tradeoffs](server.md#options-and-semantics) still apply.
+
+To reproduce, use the [direct I/O setup](#reproduce) from a checkout of 9b568b9 with 0df7e00 as the archived baseline and run `TOWER_COMPARE=cache bash ../ci/readpath.sh /path/to/empty/scratch` from the build directory. This variant also checks cached durable recovery over three process kills.
