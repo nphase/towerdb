@@ -13,25 +13,32 @@
 #include <unistd.h>
 
 namespace tower {
-std::optional<std::string> Device::cached_read(uint64_t block, size_t count) {
+std::optional<PageViews> Device::cached_pages(uint64_t block, size_t count) {
     if (!count || count > 3 || block >= blocks || count > blocks - block)
         throw std::out_of_range("invalid read extent");
     if (!pool.enabled() || block < 2)
         return {};
-    std::array<const char*, 3> pages;
+    PageViews pages{};
     for (size_t i = 0; i < count; ++i) {
-        pages[i] = pool.find(block + i);
-        if (!pages[i]) {
+        auto data = pool.find(block + i);
+        if (!data) {
             // Keep one contiguous transfer even on a partial hit.
             cache_misses += count;
             return {};
         }
+        pages[i] = std::string_view(data, page);
     }
     cache_hits += count;
+    return pages;
+}
+std::optional<std::string> Device::cached_read(uint64_t block, size_t count) {
+    auto pages = cached_pages(block, count);
+    if (!pages)
+        return {};
     std::string data;
     data.reserve(count * page);
     for (size_t i = 0; i < count; ++i)
-        data.append(pages[i], page);
+        data.append((*pages)[i]);
     return data;
 }
 void Device::cache_fill(uint64_t block, std::string_view data) {

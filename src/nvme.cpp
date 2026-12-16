@@ -113,17 +113,18 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         if (spdk_nvme_qpair_process_completions(queue, limit) < 0)
             throw std::runtime_error("NVMe disconnected during read");
     }
-    std::optional<std::string> take(size_t slot) override {
+    std::optional<std::string_view> completed(size_t slot) override {
         if (slot >= slots || !lengths[slot])
             throw std::logic_error("inactive NVMe read slot");
         if (!pending[slot].done)
             return {};
         if (pending[slot].error)
             throw std::runtime_error("NVMe read completion failed");
-        std::string bytes(async_dma + slot * 3 * page, lengths[slot] * page);
+        return std::string_view(async_dma + slot * 3 * page, lengths[slot] * page);
+    }
+    void release(size_t slot) noexcept override {
         reads += lengths[slot];
         lengths[slot] = 0;
-        return bytes;
     }
     std::vector<std::string> gather_uncached(const std::vector<uint64_t>& addresses) override {
         for (auto a : addresses)

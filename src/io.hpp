@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "page_cache.hpp"
+#include <array>
 #include <memory>
 #include <optional>
 #include <span>
@@ -15,14 +16,32 @@ struct CommitPublisher {
     // Return only after both durability barriers. Errors fence the owner.
     virtual void publish(uint64_t slot, std::string data) = 0;
 };
-// Single owner. A submitted slot remains occupied until take() returns data.
-// Polling or taking a failed completion throws and fences the owner.
+// A record spans at most three pages. Cached pages may be discontiguous.
+using PageViews = std::array<std::string_view, 3>;
+
+// A completion may be borrowed only inside consume(). The reactor must copy
+// any bytes needed for socket output before releasing the slot.
 struct AsyncReader {
     static constexpr size_t limit = 32;
     virtual ~AsyncReader() = default;
     virtual void submit(size_t slot, uint64_t block, size_t count) = 0;
     virtual void poll_reads() = 0;
-    virtual std::optional<std::string> take(size_t slot) = 0;
+    template <class Visitor> bool consume(size_t slot, Visitor visit) {
+        auto data = completed(slot);
+        if (!data)
+            return false;
+        struct Release {
+            AsyncReader& reader;
+            size_t slot;
+            ~Release() { reader.release(slot); }
+        } guard{*this, slot};
+        visit(*data);
+        return true;
+    }
+
+  private:
+    virtual std::optional<std::string_view> completed(size_t slot) = 0;
+    virtual void release(size_t slot) noexcept = 0;
 };
 // The engine owns each sealed extent until the final flush completes.
 struct DataWrite {
@@ -114,6 +133,8 @@ struct Device : CommitPublisher {
     std::vector<std::string> gather(const std::vector<uint64_t>& addresses);
     // Check an entire extent before reserving a device slot. The owner must
     // prevent block reuse until completion and install only complete pages.
+    // Borrowed only until the next cache installation or reconfiguration.
+    std::optional<PageViews> cached_pages(uint64_t block, size_t count);
     std::optional<std::string> cached_read(uint64_t block, size_t count);
     void cache_fill(uint64_t block, std::string_view data);
     std::string read(uint64_t block, size_t count = 1);

@@ -80,7 +80,7 @@ class Reactor {
         return std::chrono::duration_cast<Ms>(std::chrono::system_clock::now().time_since_epoch())
             .count();
     }
-    void publish(ReplyTarget& target, std::string reply, std::optional<ReadTrace>& trace) {
+    void reply_ready(std::optional<ReadTrace>& trace) {
         if (trace) {
             trace->published = trace->executed = Clock::now();
             profile->record(*trace, trace->published);
@@ -91,20 +91,33 @@ class Reactor {
             if (writer->writing_data())
                 ++completed_during_data;
         }
-        target.append(std::move(reply));
     }
-    void complete(const Engine::ReadPlan& plan, View key, uint64_t now, View data,
-                  ReplyTarget* target, bool resp3, std::optional<ReadTrace>& trace, bool fill) {
+    void complete(const Engine::ReadPlan& plan, View key, uint64_t now, const PageViews& pages,
+                  ReplyTarget* target, bool resp3, std::optional<ReadTrace>& trace, View dma = {}) {
         auto before = db.read_ns();
-        auto record = db.finish_get(plan, key, now, data);
-        if (fill)
-            device.cache_fill(plan.block, data);
+        auto candidate = db.inspect_get(plan, key, now, pages);
+        if (!dma.empty())
+            device.cache_fill(plan.block, dma);
+        if (!target)
+            return;
+        // A probe can evict the cache pages. Only a collision (no borrowed
+        // value) needs a probe, and its owned result lives through encoding.
+        std::optional<Record> fallback;
+        if (candidate.state == Engine::Candidate::collision) {
+            fallback = db.get(key, now);
+            if (fallback) {
+                candidate.state = Engine::Candidate::hit;
+                candidate.value[0] = fallback->value;
+            }
+        }
         if (trace)
             trace->storage_ns += db.read_ns() - before;
-        if (target) {
-            target->awaiting_reply = false;
-            publish(*target, record ? bulk(record->value) : resp3 ? "_\r\n" : "$-1\r\n", trace);
-        }
+        target->awaiting_reply = false;
+        if (candidate.state == Engine::Candidate::hit)
+            append_bulk(target->output, candidate.value);
+        else
+            target->output += resp3 ? "_\r\n" : "$-1\r\n";
+        reply_ready(trace);
     }
     void progress() {
         if (writing && db.poll_publication(*writer)) {
@@ -122,14 +135,20 @@ class Reactor {
             auto& s = slots[i];
             if (!s.active)
                 continue;
-            auto data = reader->take(i);
-            if (!data)
+            bool done = reader->consume(i, [&](View data) {
+                if (s.trace)
+                    s.trace->storage_ns =
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - s.issued)
+                            .count();
+                if (data.size() != s.plan.pages * page)
+                    throw std::runtime_error("invalid DMA read size");
+                PageViews pages{};
+                for (size_t n = 0; n < s.plan.pages; ++n)
+                    pages[n] = data.substr(n * page, page);
+                complete(s.plan, s.key, s.now, pages, s.target, s.resp3, s.trace, data);
+            });
+            if (!done)
                 continue;
-            if (s.trace)
-                s.trace->storage_ns =
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - s.issued)
-                        .count();
-            complete(s.plan, s.key, s.now, *data, s.target, s.resp3, s.trace, true);
             s = {};
             --pending;
         }
@@ -261,8 +280,8 @@ class Reactor {
                 trace->started = Clock::now();
             auto now = wall_ms();
             if (auto plan = db.plan_get(args[1])) {
-                if (auto hit = device.cached_read(plan->block, plan->pages)) {
-                    complete(*plan, args[1], now, *hit, &target, resp3, trace, false);
+                if (auto hit = device.cached_pages(plan->block, plan->pages)) {
+                    complete(*plan, args[1], now, *hit, &target, resp3, trace);
                     return;
                 }
                 if (pending == slots.size()) {
@@ -340,7 +359,8 @@ class Reactor {
         }
         if (profile && !get)
             timing.command.add(Clock::now() - started);
-        publish(target, std::move(reply), trace);
+        target.append(std::move(reply));
+        reply_ready(trace);
     }
 
   public:

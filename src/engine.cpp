@@ -348,15 +348,51 @@ std::optional<Engine::ReadPlan> Engine::plan_get(View key) const {
     return ReadPlan{address, offset(active) + block, count};
 }
 
-std::optional<Record> Engine::finish_get(const ReadPlan& plan, View key, uint64_t now, View data) {
-    if (data.size() != plan.pages * page)
-        throw std::runtime_error("short planned read");
-    auto r = load(active, plan.address, data);
-    if (r.key != key)
-        return get(key, now);
-    if (r.expires && r.expires <= now)
-        return {};
-    return r;
+Engine::Candidate Engine::inspect_get(const ReadPlan& plan, View key, uint64_t now,
+                                      const PageViews& pages) const {
+    if (!plan.pages || plan.pages > pages.size() || extent(plan.address) != plan.pages)
+        throw std::runtime_error("invalid planned extent");
+    for (size_t i = 0; i < plan.pages; ++i)
+        if (pages[i].size() != page)
+            throw std::runtime_error("short planned read");
+    size_t off = position(plan.address) % page;
+    // The encoder keeps the 16-byte header on the first page. Everything
+    // after it, including the key and the CRC itself, may cross a boundary.
+    View first = pages[0].substr(off);
+    size_t n = length(first);
+    if ((off + n + page - 1) / page != plan.pages)
+        throw std::runtime_error("record extent mismatch");
+    auto visit = [&](size_t pos, size_t count, auto fn) {
+        pos += off;
+        while (count) {
+            View part = pages[pos / page].substr(pos % page, count);
+            fn(part);
+            pos += part.size();
+            count -= part.size();
+        }
+    };
+    uint32_t crc = 0;
+    visit(0, n - 4, [&](View part) { crc = crc32c::extend(crc, part); });
+    size_t end = off + n - 4;
+    for (size_t i = 0; i < 4; ++i, ++end)
+        if (uint8_t(pages[end / page][end % page]) != uint8_t(crc >> (8 * i)))
+            throw std::runtime_error("record CRC32C");
+    size_t k = number(first, 4, 2);
+    bool match = key.size() == k;
+    if (match)
+        visit(16, k, [&](View part) {
+            match &= key.starts_with(part);
+            key.remove_prefix(part.size());
+        });
+    if (!match)
+        return {Candidate::collision};
+    auto expires = number(first, 8, 8);
+    if (expires && expires <= now)
+        return {Candidate::expired};
+    Candidate result{Candidate::hit};
+    size_t i = 0;
+    visit(16 + k, n - header - k, [&](View part) { result.value[i++] = part; });
+    return result;
 }
 
 void Engine::checkpoint() {

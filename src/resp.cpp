@@ -56,14 +56,23 @@ std::string upper(View v) {
             c -= 32;
     return s;
 }
+void append_bulk(std::string& out, std::span<const View> pieces) {
+    size_t bytes = 0;
+    for (auto part : pieces)
+        bytes += part.size();
+    char digits[24];
+    auto end = std::to_chars(digits, digits + sizeof(digits), bytes).ptr;
+    out.reserve(out.size() + bytes + (end - digits) + 5);
+    out += '$';
+    out.append(digits, end);
+    out += "\r\n";
+    for (auto part : pieces)
+        out += part;
+    out += "\r\n";
+}
 std::string bulk(View s) {
     std::string out;
-    out.reserve(s.size() + 16);
-    out += '$';
-    out += std::to_string(s.size());
-    out += "\r\n";
-    out += s;
-    out += "\r\n";
+    append_bulk(out, {&s, 1});
     return out;
 }
 std::string integer(int64_t v) {

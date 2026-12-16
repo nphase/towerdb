@@ -15,7 +15,7 @@ namespace tower {
 namespace crc32c {
 using Bytes = std::string_view;
 
-inline uint32_t portable(Bytes s) {
+inline uint32_t portable_extend(uint32_t crc, Bytes s) {
     static constexpr auto table = [] {
         std::array<uint32_t, 256> entries{};
         for (unsigned i = 0; i < entries.size(); ++i) {
@@ -26,15 +26,15 @@ inline uint32_t portable(Bytes s) {
         }
         return entries;
     }();
-    uint32_t v = ~0u;
+    uint32_t v = ~crc;
     for (unsigned char c : s)
         v = table[(v ^ c) & 255] ^ (v >> 8);
     return ~v;
 }
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-__attribute__((target("sse4.2"))) inline uint32_t accelerated(Bytes s) {
-    uint64_t v = ~0u;
+__attribute__((target("sse4.2"))) inline uint32_t accelerated_extend(uint32_t crc, Bytes s) {
+    uint64_t v = ~crc;
     while (s.size() >= 8) {
         uint64_t word;
         std::memcpy(&word, s.data(), sizeof(word));
@@ -49,8 +49,8 @@ inline bool available() {
     return __builtin_cpu_supports("sse4.2");
 }
 #elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && defined(__AARCH64EL__)
-inline uint32_t accelerated(Bytes s) {
-    uint32_t v = ~0u;
+inline uint32_t accelerated_extend(uint32_t crc, Bytes s) {
+    uint32_t v = ~crc;
     while (s.size() >= 8) {
         uint64_t word;
         std::memcpy(&word, s.data(), sizeof(word));
@@ -68,13 +68,19 @@ inline bool available() {
 inline bool available() {
     return false;
 }
-inline uint32_t accelerated(Bytes s) {
-    return portable(s);
+inline uint32_t accelerated_extend(uint32_t crc, Bytes s) {
+    return portable_extend(crc, s);
 }
 #endif
 
+inline uint32_t portable(Bytes s) {
+    return portable_extend(0, s);
+}
+inline uint32_t extend(uint32_t crc, Bytes s) {
+    return available() ? accelerated_extend(crc, s) : portable_extend(crc, s);
+}
 inline uint32_t compute(Bytes s) {
-    return available() ? accelerated(s) : portable(s);
+    return extend(0, s);
 }
 } // namespace crc32c
 } // namespace tower

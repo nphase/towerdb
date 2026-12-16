@@ -113,6 +113,20 @@ try:
     assert 1 < int(info[b"async_read_peak"]) <= 8
     assert int(info[b"async_gets"]) == 96 and int(info[b"get_samples"]) == 192
     assert int(info[b"get_storage_sum_ns"]) > 0
+    # Leave 4 MiB of replies unread while other clients reuse the DMA slots.
+    slow = Client(port)
+    try:
+        slow.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32768)
+        pipeline = [f"value-{i % len(wide)}" for i in range(512)]
+        slow.socket.sendall(b"".join(encode("GET", key) for key in pipeline))
+        time.sleep(.05)
+        for key in reversed(wide):
+            assert c("GET", key) == wide[key]
+        for key in pipeline:
+            assert reply(slow.stream) == wide[key]
+        print("SPDK slow reader and concurrent slot reuse passed")
+    finally:
+        slow.close()
     for peer in peers:
         peer.socket.sendall(encode("GET", "value-0") * 3)
         peer.close()

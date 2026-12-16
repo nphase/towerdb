@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "engine.hpp"
+#include <span>
 #include <vector>
 namespace tower {
 inline constexpr size_t max_arguments = 128;
@@ -10,6 +11,7 @@ struct ProtocolError : std::runtime_error {
 };
 size_t parse(View input, Args& args);
 std::string upper(View v);
+void append_bulk(std::string& out, std::span<const View> pieces);
 std::string bulk(View s);
 std::string integer(int64_t v);
 std::string execute(Engine& db, const Args& args, uint64_t now, bool resp3);

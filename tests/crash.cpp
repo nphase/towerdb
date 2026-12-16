@@ -45,7 +45,8 @@ struct ReactorMedia final : Media, AsyncReader, AsyncCommit {
         throw std::logic_error("unexpected cold read");
     }
     void poll_reads() override { throw std::logic_error("unexpected read poll"); }
-    std::optional<std::string> take(size_t) override {
+    void release(size_t) noexcept override { std::terminate(); }
+    std::optional<View> completed(size_t) override {
         throw std::logic_error("unexpected read completion");
     }
     void submit_flush() override { pending.clear(); }

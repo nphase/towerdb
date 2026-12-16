@@ -29,7 +29,11 @@ int main(int argc, char**) {
         c = char(rng());
     for (size_t n = 0; n <= 8468; ++n) {
         auto view = std::string_view(data).substr(n % 17, n);
-        if (crc32c::compute(view) != crc32c::portable(view))
+        auto a = view.substr(0, n / 2), b = view.substr(n / 2);
+        auto expected = crc32c::portable(view);
+        if (crc32c::compute(view) != expected ||
+            crc32c::extend(crc32c::compute(a), b) != expected ||
+            crc32c::portable_extend(crc32c::portable(a), b) != expected)
             throw std::runtime_error("CRC32C parity");
     }
     std::cout << "hardware_crc32c=" << crc32c::available() << std::endl;

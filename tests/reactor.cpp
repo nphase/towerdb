@@ -100,17 +100,21 @@ struct Media final : Device, AsyncReader, AsyncCommit {
         require(!order.empty());
         ready = int(order.back());
     }
-    std::optional<std::string> take(size_t slot) override {
+    size_t released = 0;
+    std::optional<View> completed(size_t slot) override {
         require(!data[slot].empty());
         if (int(slot) != ready)
             return {};
         if (fail_read)
             throw Fault{};
+        return data[slot];
+    }
+    void release(size_t slot) noexcept override {
         ready = -1;
         order.pop_back();
-        std::string result;
-        result.swap(data[slot]);
-        return result;
+        std::fill(data[slot].begin(), data[slot].end(), char(0xdb));
+        data[slot].clear();
+        ++released;
     }
 };
 void send(Reactor& r, ReplyTarget& target, Args args, bool resp3 = false) {
@@ -160,11 +164,14 @@ void exercise() {
     // A mismatched candidate must fall back to probing the full key.
     auto plan = db.plan_get(key).value();
     auto data = io.read(plan.block, plan.pages);
-    require(db.finish_get(plan, "next", 0, data)->value == "here");
-    require(!db.finish_get(plan, "absent", 0, data));
+    PageViews pages{};
+    for (size_t i = 0; i < plan.pages; ++i)
+        pages[i] = View(data).substr(i * page, page);
+    require(db.inspect_get(plan, "next", 0, pages).state == Engine::Candidate::collision);
     bool failed = false;
     try {
-        db.finish_get(plan, key, 0, data.substr(1));
+        pages[0].remove_suffix(1);
+        db.inspect_get(plan, key, 0, pages);
     } catch (const std::runtime_error&) {
         failed = true;
     }
@@ -174,6 +181,59 @@ void exercise() {
     require(!b.awaiting_reply && io.order.empty() && b.output == bulk("hello") + bulk("new"));
     Engine recovered(io, 64);
     require(recovered.get(key, 0)->value == "new");
+}
+
+void page_boundaries() {
+    struct Case {
+        size_t offset, key, value;
+    };
+    for (auto [off, k, v] : {Case{4080, 256, 4096}, Case{3977, 256, 4096},
+                             Case{4000, 256, 0}, Case{0, 256, 8192}, Case{0, 1, 4076},
+                             Case{0, 1, 4077}, Case{0, 1, 4078}, Case{0, 1, 4079}}) {
+        Media io;
+        Engine db(io, 64, true);
+        std::string key(k, '\0'), value(v, '\0');
+        key.back() = char(0xff);
+        for (size_t i = 0; i < v; ++i)
+            value[i] = char(i % 251);
+        if (off)
+            db.put({"p", std::string(off - 21, 'p')});
+        db.put({key, value});
+        db.commit();
+        io.configure_cache(16);
+        Reactor r(io, db, nullptr, "durable", 10, 2);
+        ReplyTarget t;
+        t.output = "prior\r\n";
+        std::string expected = "$" + std::to_string(v) + "\r\n" + value + "\r\n";
+        send(r, t, {"GET", key});
+        require(t.awaiting_reply);
+        r.advance();
+        require(!t.awaiting_reply && io.released == 1 && t.output == "prior\r\n" + expected);
+        send(r, t, {"GET", key}, true);
+        require(!t.awaiting_reply && r.submitted == 1 && t.output == "prior\r\n" + expected + expected);
+        io.configure_cache(0);
+        require(t.output == "prior\r\n" + expected + expected);
+    }
+    // A bad payload or either half of a split CRC must release the DMA
+    // slot without publishing any bytes to the socket or the page cache.
+    for (size_t byte : {32ul, page - 1, page}) {
+        Media io;
+        Engine db(io, 64, true);
+        db.put({"k", std::string(4077, 'x')});
+        db.commit();
+        io.configure_cache(16);
+        Reactor r(io, db, nullptr, "durable", 10, 2);
+        ReplyTarget t;
+        send(r, t, {"GET", "k"});
+        io.data[0].at(byte) ^= 1;
+        bool failed = false;
+        try {
+            r.advance();
+        } catch (const std::runtime_error& e) {
+            failed = View(e.what()) == "record CRC32C";
+        }
+        require(failed && io.released == 1 && t.output.empty() && !io.cached_pages(2, 1));
+    }
 }
 
 void cached() {
@@ -386,6 +446,14 @@ void staged_collision(bool cache) {
     require(io.sequence == "DDFWF" && io.writes == writes + 7);
     require(writer.output == "+OK\r\n" && dependent.output == bulk(v));
     require(r.data_writes == 2 && r.data_pages == 6);
+    // The first fingerprint now names a published three-page record.
+    // Probe past it on both a cache hit and an async completion.
+    require(db.plan_get(other)->pages == 3);
+    ReplyTarget probe;
+    auto issued = r.submitted;
+    send(r, probe, {"GET", other});
+    r.shutdown();
+    require(probe.output == bulk("safe") && r.submitted == issued + !cache);
     io.configure_cache(0);
     Engine recovered(io, 4);
     require(recovered.size() == 2 && recovered.get(first, 0)->value == v);
@@ -561,6 +629,7 @@ void buffered() {
 } // namespace
 int main() {
     exercise();
+    page_boundaries();
     cached();
     churn("durable");
     churn("buffered");

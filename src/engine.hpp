@@ -77,7 +77,13 @@ class Engine {
         size_t pages;
     };
     std::optional<ReadPlan> plan_get(View key) const;
-    std::optional<Record> finish_get(const ReadPlan& plan, View key, uint64_t now, View data);
+    // Value pieces borrow the supplied pages. A collision requires a fresh
+    // full-key lookup, which may evict the cache pages supplied here.
+    struct Candidate {
+        enum State { hit, expired, collision } state;
+        PageViews value{};
+    };
+    Candidate inspect_get(const ReadPlan& plan, View key, uint64_t now, const PageViews& pages) const;
     std::vector<std::optional<Record>> multi_get(const std::vector<View>& keys, uint64_t now);
     void put(Record r);
     void batch(std::vector<Record> records);
