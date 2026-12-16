@@ -13,28 +13,56 @@ METRICS = PROFILE | {"keys", "rejected_commands", "shards", "checkpoints", "cach
                      "async_read_full", "async_gets", "async_read_peak", "profile_get",
                      "server_millicpu"}
 PAIR = ("async", "worker")
+SKEW = ("async", "cache4", "cache64")
+CACHE = {"cache4": 4, "cache64": 64}
+HOT_GETS = {1000: 6197, 4500: 27630}
+CACHE_STATS = {"cache_page_hits", "cache_page_misses"}
+GROUPS = {"GET_HOT", "GET_COLD", "GET_HOT_SUM", "GET_COLD_SUM"}
 
 
-def validate(mode, rate, row, previous):
-    check(row.keys() == METRICS | {"GET", "SET", "GET_SUM", "SET_SUM"}, "incomplete trial")
+def validate(mode, rate, row, previous, skew):
+    required = METRICS | {"GET", "SET", "GET_SUM", "SET_SUM"}
+    if skew:
+        required |= GROUPS | CACHE_STATS
+    check(row.keys() == required, "incomplete trial")
     check(row["profile_get"] == row["shards"] == 1 and row["keys"] == 4096, "fixture")
-    check(row["cache_mib"] == row["checkpoints"] == row["rejected_commands"] == 0,
+    check(row["cache_mib"] == CACHE.get(mode, 0) and row["checkpoints"] == row["rejected_commands"] == 0,
           "unexpected cache, checkpoint or rejected operation")
     check(row["reactor"] == (mode != "worker"), "reactor setting")
     check(row["poll_us"] == (1500 if mode == "poll" else 0), "poll setting")
     check(row["server_millicpu"] > 0, "missing CPU usage")
     check(row["commit_generations"] > previous.get("commit_generations", 0), "missing commit")
     _, gets, sets = LOADS[rate]
-    for op, count in (("GET", gets), ("SET", sets)):
+    samples = {"GET": gets, "SET": sets}
+    if skew:
+        samples.update(GET_HOT=HOT_GETS[rate], GET_COLD=gets - HOT_GETS[rate])
+        for k in SUMS:
+            check(row["GET_SUM"][k] == row["GET_HOT_SUM"][k] + row["GET_COLD_SUM"][k],
+                  "hot and cold totals")
+    for op, count in samples.items():
         check(row[op]["samples"] == count, "client sample count")
         sums = row[op + "_SUM"]
         check(sums["rtt_ns"] + sums["dispatch_ns"] == sums["elapsed_ns"], "client totals")
     check(row["get_samples"] - previous.get("get_samples", 0) == gets, "server sample count")
-    concurrent = mode in ("async", "poll")
+
+    def delta(k):
+        return row[k] - previous.get(k, 0)
+
+    concurrent = mode in ("async", "poll") or mode in CACHE
     check(row["read_depth"] == (8 if concurrent else 1), "read depth")
     if concurrent:
-        check(1 <= row["async_read_peak"] <= 8, "queue depth")
-        check(row["async_gets"] == row["get_samples"], "unexpected synchronous GET")
+        issued = delta("async_gets")
+        check(0 <= issued <= gets, "unexpected asynchronous GET count")
+        check(int(row["async_gets"] > 0) <= row["async_read_peak"] <= 8, "queue depth")
+        if mode in CACHE:
+            # SET probes also contribute to these page counters. Each GET
+            # here touches three pages and every request names an existing key.
+            check(delta("cache_page_hits") >= 3 * (gets - issued), "missing cache hits")
+            check(delta("cache_page_misses") >= 3 * issued, "missing cache misses")
+        else:
+            check(issued == gets, "unexpected synchronous GET")
+            if skew:
+                check(all(row[k] == 0 for k in CACHE_STATS), "cache disabled")
     else:
         check(row["async_read_peak"] == row["async_gets"] == row["async_read_full"] == 0,
               "unexpected async activity")
@@ -42,8 +70,6 @@ def validate(mode, rate, row, previous):
     check(row["async_read_full"] >= previous.get("async_read_full", 0), "slot counter regression")
     # The second INFO snapshot contains both runs. Only additive counters
     # can be differenced. Keep the histograms as raw cumulative observations.
-    def delta(k):
-        return row[k] - previous.get(k, 0)
     check(0 <= delta("get_storage_over_budget") <= delta("get_slow_count") <= gets, "slow counts")
     for suffix in ("sum_ns", "slow_sum_ns"):
         check(delta("get_total_" + suffix) == sum(delta(f"get_{s}_{suffix}") for s in PARTS),
@@ -56,6 +82,11 @@ def validate(mode, rate, row, previous):
 def parse(text, modes=MODES):
     expected = [(mode, n, rate) for n, order in ((1, modes), (2, reversed(modes)))
                 for mode in order for rate in LOADS]
+    skew = modes == SKEW
+    metrics = METRICS | CACHE_STATS if skew else METRICS
+    workload = r"keys=4096 value_bytes=8192 clients=(\d+) rate=(\d+) seconds=8"
+    if skew:
+        workload += " hot_keys=128 hot_percent=90"
     rows, clean = {}, []
     active = row = None
     seen = set()
@@ -69,7 +100,7 @@ def parse(text, modes=MODES):
             seen.add(active)
             row = None
         elif active and line.startswith("keys="):
-            match = re.fullmatch(r"keys=4096 value_bytes=8192 clients=(\d+) rate=(\d+) seconds=8", line)
+            match = re.fullmatch(workload, line)
             check(match, "workload")
             clients, rate = map(int, match.groups())
             check(rate in LOADS and clients == LOADS[rate][0], "load")
@@ -78,7 +109,7 @@ def parse(text, modes=MODES):
             row = rows[key] = {}
         elif row is None:
             continue
-        elif re.fullmatch(r"(GET|SET)(_SUM)?( [a-z0-9_]+=[0-9]+)+", line):
+        elif re.fullmatch(r"(GET|SET|GET_HOT|GET_COLD)(_SUM)?( [a-z0-9_]+=[0-9]+)+", line):
             op, *items = line.split()
             values = {k: int(v) for k, v in (x.split("=") for x in items)}
             check(op not in row and len(items) == len(values), "duplicate field")
@@ -86,7 +117,7 @@ def parse(text, modes=MODES):
             row[op] = values
         elif re.fullmatch(r"[a-z0-9_]+:[0-9]+", line):
             k, val = line.split(":")
-            if k not in METRICS:
+            if k not in metrics:
                 continue
             check(k not in row, "duplicate metric")
             row[k] = int(val)
@@ -96,8 +127,12 @@ def parse(text, modes=MODES):
     check(list(rows) == expected, "missing or out-of-order measurements")
     last = 0
     for (mode, n, rate), row in rows.items():
-        validate(mode, rate, row, rows[mode, n, 1000] if rate == 4500 else {})
+        validate(mode, rate, row, rows[mode, n, 1000] if rate == 4500 else {}, skew)
         check(row["commit_generations"] > last, "fixture reset")
+        if skew:
+            # One generation for initial creation, then one per durable SET.
+            check(row["commit_generations"] - (last or 1) == 4096 + LOADS[rate][2],
+                  "unexpected durable commit count")
         last = row["commit_generations"]
     return rows, clean
 
@@ -118,15 +153,38 @@ def report(rows, modes=MODES):
         print()
 
 
+def report_skew(rows):
+    for rate, (_, gets, _) in LOADS.items():
+        print(f"### {rate:,} scheduled requests per second\n")
+        print("| Cache | GET P99 (µs) | Hot GET P99 (µs) | Cold GET P99 (µs) | "
+              "SET P99 (µs) | GETs sent to NVMe |")
+        print("|---|---:|---:|---:|---:|---:|")
+        for mode in SKEW:
+            pair = [rows[mode, n, rate] for n in (1, 2)]
+            cells = [" / ".join(f'{r[op]["p99_ns"] / 1000:,.1f}' for r in pair)
+                     for op in ("GET", "GET_HOT", "GET_COLD", "SET")]
+            issued = [r["async_gets"] - (rows[mode, n, 1000]["async_gets"] if rate == 4500 else 0)
+                      for n, r in enumerate(pair, 1)]
+            cells.append(" / ".join(f"{n / gets:.2%}" for n in issued))
+            name = f"{CACHE[mode]} MiB" if mode in CACHE else "Off"
+            print(f"| {name} | " + " | ".join(cells) + " |")
+        print()
+
+
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
     parser.add_argument("--save", type=Path, help="export validated measurements only")
-    parser.add_argument("--pair", action="store_true", help="check the async/worker repeat")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--skew", action="store_true", help="check the cache comparison")
+    group.add_argument("--pair", action="store_true", help="check the async/worker repeat")
     args = parser.parse_args()
-    modes = PAIR if args.pair else MODES
+    modes = SKEW if args.skew else PAIR if args.pair else MODES
     runs, records = parse(args.log.read_text(), modes)
-    report(runs, modes)
+    if args.skew:
+        report_skew(runs)
+    else:
+        report(runs, modes)
     if args.save:
         with args.save.open("x") as output:
             output.write("\n".join(records) + "\n")

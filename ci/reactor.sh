@@ -4,17 +4,18 @@
 set -euo pipefail
 transport=${1:?supply the SPDK PCIe transport for a disposable TowerDB namespace}
 hz=$(getconf CLK_TCK)
+workload=()
 ticks() { awk '{print $14 + $15}' "/proc/$pid/stat"; }
 
 load() {
   local start cpu elapsed
   start=$(date +%s%N)
   cpu=$(ticks)
-  taskset -c 6-7 timeout 90 ./latency 6380 "$1" "$2" 8 4096 8192
+  taskset -c 6-7 timeout 90 ./latency 6380 "$1" "$2" 8 4096 8192 "${workload[@]}"
   cpu=$(( $(ticks) - cpu ))
   elapsed=$(( $(date +%s%N) - start ))
   awk -v t="$cpu" -v hz="$hz" -v ns="$elapsed" 'BEGIN { printf "server_millicpu:%.0f\n", t * 1e12 / (hz * ns) }'
-  redis-cli -p 6380 INFO | grep -E '^(keys|rejected_commands|shards|checkpoints|cache_mib|commit_generations|reactor|read_depth|poll_us|async_read_full|async_gets|async_read_peak|profile_get|get_[a-z0-9_]+):'
+  redis-cli -p 6380 INFO | grep -E '^(keys|rejected_commands|shards|checkpoints|cache_mib|cache_page_hits|cache_page_misses|commit_generations|reactor|read_depth|poll_us|async_read_full|async_gets|async_read_peak|profile_get|get_[a-z0-9_]+):'
 }
 
 run() {
@@ -23,6 +24,8 @@ run() {
     worker) ;;
     inline) options=(--reactor) ;;
     async) options=(--reactor --read-depth 8) ;;
+    cache4) options=(--reactor --read-depth 8 --cache-mib 4) ;;
+    cache64) options=(--reactor --read-depth 8 --cache-mib 64) ;;
     poll) options=(--reactor --read-depth 8 --poll-us 1500) ;;
     *) exit 2 ;;
   esac
@@ -46,6 +49,7 @@ run() {
 case "${2:-full}" in
   full) modes=(worker inline async poll) ;;
   pair) modes=(async worker) ;;
+  skew) modes=(async cache4 cache64); workload=(128 90) ;;
   *) exit 2 ;;
 esac
 for mode in "${modes[@]}"; do run "$mode" 1; done
