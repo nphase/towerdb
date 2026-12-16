@@ -29,6 +29,38 @@ Only IPv4 loopback is bound. Optional TOWER_PASSWORD enables AUTH with a passwor
 - --shards starts independent storage threads, pinned on Linux. A single poll loop handles up to 512 clients. Each connection has at most one outstanding command, preserving pipeline order. A full 256-job shard queue returns BUSY. A client must retry explicitly. The current scheduler uses mutexes, futures, copying and synchronous storage calls per shard. Multiple commands in a pipeline can span commits.
 - Limits include 128 arguments, 256-byte keys, 8192-byte values and a 64 KiB per-frame limit. Commands must use RESP bulk-string arrays. Binary data and empty values work. Unrecognized syntax returns errors.
 
+## GET timing and polling
+
+Both options are off by default. INFO always reports `profile_get` and `poll_us`. Neither option changes the durability setting.
+
+- `--profile-get` records valid single-key GET hits and misses whose replies reach the socket thread. It excludes MGET, authentication failures, queue rejections and work abandoned before pickup. It allocates about 1.3 MiB of histograms per process plus a shared trace per in-flight GET. Timing and allocation have overhead. Compare against an uninstrumented run.
+- `--poll-us N` accepts 0 through 10,000 microseconds. The network thread uses nonblocking poll after events. Each shard briefly spins after a batch outside the queue lock. A new job, maintenance deadline, periodic flush deadline or shutdown ends the shard wait early. During checkpoint copying the worker proceeds directly to more work. Once idle, threads resume blocking. Repeated work can keep threads busy continuously. On Linux this option also pins the network thread to the next CPU in the allowed set after the shard workers, wrapping if needed. Leave CPU capacity for the client and other work.
+
+Use a separate server for each measurement. The counters and histograms accumulate from process startup. This example overwrites numbered benchmark keys.
+
+```sh
+mkdir -p build/profile
+./build/towerd --file build/profile/db --shards 4 --pages 32768 --keys 8192 --profile-get
+# In another terminal
+./build/latency 6380 4 3000 12 4096 8192
+redis-cli -p 6380 INFO | grep '^get_'
+```
+
+Each stage has `get_STAGE_sum_ns`, `get_STAGE_slow_sum_ns`, `get_STAGE_p50_ns`, `get_STAGE_p99_ns` and `get_STAGE_p999_ns`. Histogram percentiles use approximate upper bounds. The sums use individual measurements in nanoseconds.
+
+| Stage | Interval |
+|---|---|
+| queue | Before submission through the start of execution, including the shard lock, wakeup and earlier jobs |
+| storage | Elapsed time in backend read transfers, including copies and any descheduling inside the call. A cache hit or index miss can take zero transfer time |
+| execution | Other command work including record checks and RESP construction |
+| batch | End of execution until the worker starts to publish the reply, including any remaining group work and commit wait |
+| pickup | Start of reply publication until the socket thread retrieves the result |
+| total | Sum of all five intervals for this GET. Request parsing and socket writes fall outside this interval |
+
+`get_samples` counts observations. `get_slow_count` counts server totals at least 250 µs. The slow sums include all five intervals for just those requests, so their ratios describe where those requests spent time. `get_storage_over_budget` counts requests whose backend transfers alone took at least 250 µs. A client can miss its latency target even when the server total is lower.
+
+The load generator prints GET_SUM and SET_SUM in nanoseconds. For each operation type, dispatch time plus RTT equals scheduled elapsed time. With exactly matching GET samples, subtract the server total **sum** from the GET RTT **sum** and divide by the count to obtain mean time outside the server span. That includes client processing, TCP, parsing, response transmission and scheduling. It cannot isolate network transit. Percentiles from separate distributions do not add.
+
 ## Supported subset
 
 PING, HELLO 2/3, AUTH, SELECT 0, QUIT, INFO, DBSIZE, CONFIG GET, GET, GETDEL, SET with EX/PX and NX/XX, MGET, MSET, EXISTS, DEL, UNLINK, TTL, PTTL, EXPIRE, PEXPIRE, PERSIST, INCR, INCRBY, DECR and DECRBY. HELLO switches reply encoding. This is a partial Redis interface. There is no transaction, scripting, data structure, RESP3 push or Redis Cluster support. Multi-key operations require one owner or return CROSSSLOT. Conservative space reservation can reject a batch near capacity. UNLINK uses the same logical tombstone as DEL. The absolute expiry clock is Unix milliseconds.

@@ -69,8 +69,11 @@ void exercise(int fail, bool cached, const Args& blocked) {
             !db.unchanged("wide") && db.unchanged("other"));
     auto ack = std::async(std::launch::async, [&] { db.commit(&helper); });
     disk.paused[0].get_future().wait();
-    auto first = jobs.submit({"get", "other"}, false);
+    auto trace = std::make_shared<ReadTrace>();
+    auto first = jobs.submit({"get", "other"}, false, trace);
     require(first.get() == "$4\r\nsafe\r\n");
+    require(trace->submitted <= trace->started && trace->started <= trace->executed &&
+            trace->executed <= trace->published && trace->published <= ReadTrace::Clock::now());
     require(ack.wait_for(0s) == std::future_status::timeout);
     disk.release[0].set_value();
     if (fail == 0 || fail == 2) {

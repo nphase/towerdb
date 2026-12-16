@@ -1,4 +1,6 @@
 #include "engine.hpp"
+#include "read_profile.hpp"
+#include <memory>
 #include <cstring>
 #include <stdexcept>
 #include <source_location>
@@ -9,6 +11,29 @@ void require(bool ok, std::source_location loc = std::source_location::current()
     if (!ok)
         throw std::runtime_error("unexpected read or response on line " +
                                  std::to_string(loc.line()));
+}
+void profile_boundaries() {
+    using namespace std::chrono_literals;
+    auto p = std::make_unique<ReadProfile>();
+    ReadTrace t;
+    t.started = t.submitted + 10us;
+    t.executed = t.started + 205us;
+    t.storage_ns = 200000;
+    t.published = t.executed + 20us;
+    p->record(t, t.published + 14999ns);
+    require(!p->slow_count);
+    p->record(t, t.published + 15us);
+    require(p->slow_count == 1 && p->storage_over_budget == 0);
+    require(p->queue.slow_sum == 10000 && p->storage.slow_sum == 200000);
+    require(p->execution.slow_sum == 5000 && p->batch.slow_sum == 20000);
+    require(p->pickup.slow_sum == 15000 && p->total.slow_sum == 250000);
+    t.started = t.submitted;
+    t.executed = t.published = t.started + 250us;
+    t.storage_ns = 250000;
+    p->record(t, t.published);
+    require(p->slow_count == 2 && p->storage_over_budget == 1);
+    require(p->total.samples.count == 3 && p->total.samples.sum == 749999);
+    require(p->storage.samples.sum == 650000 && p->storage.slow_sum == 450000);
 }
 struct Counted : Device {
     std::string data;
@@ -134,6 +159,7 @@ void ttl_test() {
 } // namespace
 
 int main() {
+    profile_boundaries();
     ttl_test();
     cache_test();
     Counted disk;
