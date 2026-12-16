@@ -97,6 +97,7 @@ try:
     # Queue work together so that even a fast RAM target exercises depth > 1.
     os.kill(p.pid, signal.SIGSTOP)
     try:
+        assert os.WIFSTOPPED(os.waitpid(p.pid, os.WUNTRACED)[1])
         for index, peer in enumerate(peers):
             key = f"value-{index % len(wide)}"
             peer.socket.sendall((encode("GET", key) + encode("GET", "missing")) * 4)
@@ -160,10 +161,54 @@ finally:
     p.terminate()
     assert p.wait(15) == 0
 
+# Invalid overlap combinations must fail before attempting to open a target.
+for flags in ([], ["--reactor"], ["--read-depth", "8"],
+              ["--reactor", "--read-depth", "8", "--durability", "periodic"],
+              ["--reactor", "--read-depth", "8", "--durability", "buffered"]):
+    result = subprocess.run([sys.argv[1], "--nvme-tcp", "invalid", "--overlap-reads", *flags],
+                            capture_output=True, timeout=5)
+    assert result.returncode == 1 and b"--overlap-reads requires" in result.stderr
+
+# Dispatch a writer, cached reader, cold reader and dependent reader in
+# descriptor order in a single socket pass. The writer also pipelines a GET.
+p, c = server("--reactor", "--read-depth", "8", "--cache-mib", "1", "--overlap-reads")
+peers = []
+try:
+    port = c.socket.getpeername()[1]
+    peers = [Client(port) for _ in range(3)]
+    for peer in peers:
+        assert peer("PING") == b"+PONG"
+    assert c("GET", "value-0") == wide["value-0"]
+    os.kill(p.pid, signal.SIGSTOP)
+    try:
+        assert os.WIFSTOPPED(os.waitpid(p.pid, os.WUNTRACED)[1])
+        c.socket.sendall(encode("MSET", "marker", "new", "partner", "also-new") +
+                         encode("GET", "partner"))
+        for peer, key in zip(peers, ("value-0", "value-1", "marker")):
+            peer.socket.sendall(encode("GET", key))
+    finally:
+        os.kill(p.pid, signal.SIGCONT)
+    assert [reply(peer.stream) for peer in peers] == [wide["value-0"], wide["value-1"], b"new"]
+    assert reply(c.stream) == b"+OK" and reply(c.stream) == b"also-new"
+    info = c("INFO")
+    for field in (b"async_commits:1", b"gets_during_commit:2", b"commit_queue_stops:1"):
+        assert field in info.splitlines(), info
+    completed = int(info.split(b"reactor_gets_completed_during_commit:")[1].splitlines()[0])
+    assert 1 <= completed <= 2
+    print("SPDK commit overlap, cached/cold GETs and dependent pipeline passed")
+finally:
+    for peer in peers:
+        peer.close()
+    c.close()
+    p.terminate()
+    assert p.wait(15) == 0
+
 # Acknowledged, versioned updates must be present after an abrupt teardown.
 # The RAM target remains live across the server process crash.
-for cache in (0, 1):
-    p, c = server("--reactor", "--read-depth", "8", "--cache-mib", str(cache))
+for trial in range(4):
+    cache = trial % 2
+    options = ["--overlap-reads"] if trial >= 2 else []
+    p, c = server("--reactor", "--read-depth", "8", "--cache-mib", str(cache), *options)
     peers = []
     try:
         port = c.socket.getpeername()[1]
@@ -173,9 +218,9 @@ for cache in (0, 1):
         # Race one hot 8 KiB key with all of its readers. A GET submitted
         # before the write may see either complete version. Any GET issued
         # after the acknowledgment must see exactly the new version.
-        previous = bytes([cache * 20]) * 8192
+        previous = bytes([trial * 20]) * 8192
         assert c("SET", "hot", previous) == b"+OK"
-        for version in range(1 + cache * 20, 21 + cache * 20):
+        for version in range(1 + trial * 20, 21 + trial * 20):
             current = bytes([version]) * 8192
             for peer in peers:
                 peer.socket.sendall(encode("GET", "hot"))
@@ -187,6 +232,7 @@ for cache in (0, 1):
                 assert reply(peer.stream) == current
             previous = current
         info = c("INFO")
+        assert (b"async_commits:21" in info.splitlines()) == bool(options)
         assert (b"async_gets:0\r\n" in info) == bool(cache)
         for peer in peers:
             peer.socket.sendall(encode("GET", "value-0") * 256)
@@ -206,7 +252,7 @@ for cache in (0, 1):
         expected = str(version).encode()
         assert c("MGET", "v", "mirror", "wide", "hot") == [expected, expected, None, previous]
         verify_gather(c)
-        print("SPDK reactor crash and worker recovery passed, cache MiB", cache)
+        print("SPDK reactor crash and worker recovery passed, cache MiB", cache, options)
     finally:
         c.close()
         p.terminate()

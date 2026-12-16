@@ -173,6 +173,25 @@ void Engine::finish_commit() {
     ++io.writes;
     io.barriers += 2;
 }
+bool Engine::begin_publication(AsyncCommit& writer) {
+    if (!dirty)
+        return false;
+    if (!pending_keys || pending_commit.valid())
+        throw std::logic_error("invalid publication mode");
+    drain(active);
+    writer.start((generation + 1) % 2, descriptor(active));
+    return true;
+}
+bool Engine::poll_publication(AsyncCommit& writer) {
+    if (!writer.poll_commit())
+        return false;
+    ++generation;
+    ++io.writes;
+    io.barriers += 2;
+    pending_keys->reset();
+    dirty = false;
+    return true;
+}
 void Engine::periodic() {
     if (pending_keys)
         throw std::logic_error("durable read overlap requires synchronous group completion");

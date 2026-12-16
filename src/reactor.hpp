@@ -10,7 +10,7 @@ namespace tower {
 // destination, but never returns an in-flight DMA buffer to the free list.
 struct ReplyTarget {
     std::string output;
-    bool reading = false;
+    bool awaiting_reply = false;
     void append(std::string reply) {
         if (output.empty())
             output = std::move(reply);
@@ -37,6 +37,12 @@ class Reactor {
     Engine& db;
     ReadProfile* profile;
     AsyncReader* reader = nullptr;
+    struct Write {
+        ReplyTarget* target;
+        std::string reply;
+    };
+    AsyncCommit* writer = nullptr;
+    std::optional<Write> writing;
     bool durable;
     Ms interval;
     Time tick = Clock::now() + Ms(10), flush;
@@ -52,6 +58,9 @@ class Reactor {
             trace->published = trace->executed = Clock::now();
             profile->record(*trace, trace->published);
         }
+        // The only replies allowed during publication are independent GETs.
+        if (writing)
+            ++completed_during_commit;
         target.append(std::move(reply));
     }
     void complete(const Engine::ReadPlan& plan, View key, uint64_t now, View data,
@@ -63,11 +72,19 @@ class Reactor {
         if (trace)
             trace->storage_ns += db.read_ns() - before;
         if (target) {
-            target->reading = false;
+            target->awaiting_reply = false;
             publish(*target, record ? bulk(record->value) : resp3 ? "_\r\n" : "$-1\r\n", trace);
         }
     }
     void progress() {
+        if (writing && db.poll_publication(*writer)) {
+            if (auto* target = writing->target) {
+                target->awaiting_reply = false;
+                target->append(std::move(writing->reply));
+            }
+            writing.reset();
+            ++commits;
+        }
         if (!pending)
             return;
         reader->poll_reads();
@@ -88,14 +105,24 @@ class Reactor {
         }
     }
     void drain() {
-        while (pending)
+        while (pending || writing)
             progress();
     }
 
   public:
     size_t submitted = 0, peak = 0, full = 0;
+    size_t commits = 0, overlapped = 0, completed_during_commit = 0, deferred = 0;
+    // INFO and DBSIZE inspect engine state directly on the socket thread.
+    void wait_for_commit() {
+        if (writing) {
+            ++deferred;
+            do {
+                progress();
+            } while (writing);
+        }
+    }
     Reactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
-            size_t depth)
+            size_t depth, bool overlap = false)
         : device(io), db(engine), profile(timing), durable(mode == "durable"), interval(flush_ms),
           flush(mode == "periodic" ? Clock::now() + interval : Time::max()) {
         if (!depth || depth > AsyncReader::limit)
@@ -106,19 +133,34 @@ class Reactor {
                 throw std::invalid_argument("async reads unavailable");
             slots.resize(depth);
         }
+        if (overlap) {
+            if (!durable || !reader || !(writer = io.async_commit()))
+                throw std::invalid_argument("async publication unavailable");
+            db.track_mutations();
+        }
     }
     void disconnect(ReplyTarget& target) {
-        if (target.reading) {
+        if (target.awaiting_reply) {
+            if (writing && writing->target == &target)
+                writing->target = nullptr;
             for (auto& s : slots)
                 if (s.target == &target)
                     s.target = nullptr;
-            target.reading = false;
+            target.awaiting_reply = false;
         }
     }
     void dispatch(ReplyTarget& target, Args& args, bool resp3, bool get) {
         std::optional<ReadTrace> trace;
         if (profile && get)
             trace.emplace();
+        // Check before planning, including misses, deletes and cache hits.
+        // The mutation filter can conservatively delay a hash collision.
+        if (writing) {
+            if (get && db.unchanged(args[1]))
+                ++overlapped;
+            else
+                wait_for_commit();
+        }
         if (reader && get) {
             if (trace)
                 trace->started = Clock::now();
@@ -149,7 +191,7 @@ class Reactor {
                 if (trace)
                     s.issued = Clock::now();
                 reader->submit(i, plan->block, plan->pages);
-                target.reading = true;
+                target.awaiting_reply = true;
                 ++submitted;
                 peak = std::max(peak, ++pending);
                 return;
@@ -170,8 +212,14 @@ class Reactor {
         }
         if (trace)
             trace->storage_ns = db.read_ns() - before;
-        if (durable && !get)
+        if (durable && !get) {
+            if (writer && db.begin_publication(*writer)) {
+                target.awaiting_reply = true;
+                writing.emplace(&target, std::move(reply));
+                return;
+            }
             db.commit();
+        }
         publish(target, std::move(reply), trace);
     }
     // Called even when sockets stay busy. Timers never depend on an idle poll.
@@ -193,7 +241,7 @@ class Reactor {
         }
     }
     int timeout_ms() const {
-        if (pending || db.copying())
+        if (pending || writing || db.copying())
             return 0;
         return std::max<int>(0,
                              std::chrono::ceil<Ms>(std::min(tick, flush) - Clock::now()).count());

@@ -13,13 +13,52 @@ void require(bool ok, std::source_location loc = std::source_location::current()
 struct Fault {};
 // Deterministic two-slot device. Poll releases only the newest issued slot.
 // Synchronous writes or barriers while any slot is occupied are test failures.
-struct Media final : Device, AsyncReader {
+struct Media final : Device, AsyncReader, AsyncCommit {
     std::string bytes;
     std::array<std::string, 2> data;
     std::vector<size_t> order;
     int ready = -1;
     bool fail_read = false, corrupt = false;
     int fail_barrier = -1;
+
+    int fault = -1;
+    std::string sequence;
+    std::string descriptor;
+    uint64_t slot = 0;
+    bool submitted = false, polled = false;
+    ReplyTarget* observe = nullptr;
+
+    AsyncCommit* async_commit() override { return this; }
+    void submit_step(char kind) {
+        require(!submitted);
+        if (fault == int(sequence.size()) * 2)
+            throw Fault{};
+        sequence += kind;
+        polled = false;
+        submitted = true;
+    }
+    void submit_flush() override { submit_step('F'); }
+    void submit_descriptor(uint64_t block, View data) override {
+        require(block < 2 && data.size() == page);
+        slot = block;
+        descriptor = data;
+        submit_step('W');
+    }
+    bool step_done() override {
+        require(submitted);
+        if (observe)
+            require(observe->awaiting_reply && observe->output.empty());
+        if (!polled) {
+            polled = true;
+            return false;
+        }
+        if (fault == int(sequence.size()) * 2 - 1)
+            throw Fault{};
+        if (sequence.back() == 'W')
+            bytes.replace(slot * page, page, descriptor);
+        submitted = false;
+        return true;
+    }
 
     Media() {
         blocks = 256;
@@ -69,7 +108,7 @@ struct Media final : Device, AsyncReader {
     }
 };
 void send(Reactor& r, ReplyTarget& target, Args args, bool resp3 = false) {
-    require(!target.reading);
+    require(!target.awaiting_reply);
     bool get = upper(args[0]) == "GET";
     r.dispatch(target, args, resp3, get);
 }
@@ -88,16 +127,17 @@ void exercise() {
     ReplyTarget a, b, writer;
     send(r, a, {"get", key});
     send(r, b, {"GET", "packed"});
-    require(a.reading && b.reading && r.timeout_ms() == 0);
+    require(a.awaiting_reply && b.awaiting_reply && r.timeout_ms() == 0);
     // Saturation completes the second read before the first and reuses only
     // that slot. Expiry is evaluated at admission and observes RESP3.
     ReplyTarget third;
     send(r, third, {"GET", "expired"}, true);
-    require(!b.reading && b.output == bulk("hello") && a.reading && third.reading);
+    require(!b.awaiting_reply && b.output == bulk("hello") && a.awaiting_reply &&
+            third.awaiting_reply);
     require(r.full == 1 && r.peak == 2 && r.submitted == 3);
     auto before = io.barriers;
     send(r, writer, {"SET", key, "new"});
-    require(!a.reading && a.output == bulk(value) && third.output == "_\r\n");
+    require(!a.awaiting_reply && a.output == bulk(value) && third.output == "_\r\n");
     require(writer.output == "+OK\r\n" && io.barriers == before + 2 && io.order.empty());
     require(profile->total.samples.count == 3);
     // Detach and reuse the exact same target address before the first DMA completes.
@@ -106,7 +146,7 @@ void exercise() {
     r.disconnect(a);
     send(r, a, {"GET", "next"});
     send(r, writer, {"TOWER.CHECKPOINT"});
-    require(!a.reading && a.output == bulk("here") && profile->total.samples.count == 4);
+    require(!a.awaiting_reply && a.output == bulk("here") && profile->total.samples.count == 4);
     send(r, a, {"GET", key});
     for (int i = 0; i < 100 && db.copying(); ++i)
         r.advance();
@@ -125,7 +165,7 @@ void exercise() {
     require(failed);
     send(r, b, {"GET", key});
     r.shutdown();
-    require(!b.reading && io.order.empty() && b.output == bulk("hello") + bulk("new"));
+    require(!b.awaiting_reply && io.order.empty() && b.output == bulk("hello") + bulk("new"));
     Engine recovered(io, 64);
     require(recovered.get(key, 0)->value == "new");
 }
@@ -147,7 +187,7 @@ void cached() {
     require(plan.pages == 3);
     io.read(plan.block); // Only the first page is resident.
     send(r, a, {"GET", key});
-    require(a.reading && io.data[0].size() == 3 * page && io.cache_misses == 4);
+    require(a.awaiting_reply && io.data[0].size() == 3 * page && io.cache_misses == 4);
     r.advance();
     require(a.output == bulk(value) && io.cache_hits == 0);
     auto storage = profile->storage.samples.sum;
@@ -155,7 +195,8 @@ void cached() {
     send(r, b, {"GET", "cold"});
     send(r, hot, {"GET", key});
     send(r, hot, {"GET", "missing"}, true);
-    require(hot.output == bulk(value) + "_\r\n" && !hot.reading && a.reading && b.reading);
+    require(hot.output == bulk(value) + "_\r\n" && !hot.awaiting_reply && a.awaiting_reply &&
+            b.awaiting_reply);
     require(io.cache_hits == 3 && io.cache_misses == 8 && io.order.size() == 2);
     require(r.full == 0 && r.submitted == 3 && profile->storage.samples.sum == storage);
     r.disconnect(b);
@@ -183,11 +224,11 @@ void cached() {
 
 // A cache smaller than the live set forces eviction during overwrites and
 // bank reuse. Check replies against an independent per-key version history.
-void churn(View mode) {
+void churn(View mode, bool overlap = false) {
     Media io;
     Engine db(io, 32, true);
     io.configure_cache(8);
-    Reactor r(io, db, nullptr, mode, 10, 2);
+    Reactor r(io, db, nullptr, mode, 10, 2, overlap);
     std::mt19937 rng(704);
     std::array<std::optional<std::string>, 16> values;
     std::array<ReplyTarget, 8> clients;
@@ -196,7 +237,7 @@ void churn(View mode) {
     for (size_t op = 0; op < 10000; ++op) {
         size_t id = rng() % values.size(), index = op % clients.size();
         auto& client = clients[index];
-        while (client.reading)
+        while (client.awaiting_reply)
             r.advance();
         require(client.output == expected[index]);
         client.output.clear();
@@ -222,8 +263,14 @@ void churn(View mode) {
     }
     r.shutdown();
     for (size_t i = 0; i < clients.size(); ++i)
-        require(!clients[i].reading && clients[i].output == expected[i]);
+        require(!clients[i].awaiting_reply && clients[i].output == expected[i]);
     require(db.cleaned > 2 && r.peak == 2 && r.full && io.cache_hits && io.cache_misses);
+    if (overlap) {
+        require(r.commits && r.overlapped && r.completed_during_commit && r.deferred);
+        require(io.sequence.size() == 3 * r.commits);
+        for (size_t i = 0; i < io.sequence.size(); i += 3)
+            require(io.sequence.substr(i, 3) == "FWF");
+    }
     io.configure_cache(0);
     Engine recovered(io, 32);
     for (size_t i = 0; i < values.size(); ++i) {
@@ -232,6 +279,91 @@ void churn(View mode) {
         if (record)
             require(record->value == *values[i]);
     }
+}
+
+void publication(int fault) {
+    Media io;
+    Engine db(io, 64, true);
+    db.put({"other", "safe"});
+    db.put({"cold", std::string(8192, 'x')});
+    db.commit();
+    io.configure_cache(16);
+    require(db.get("other", 0)->value == "safe");
+    auto epoch = db.epoch(), barriers = io.barriers;
+    Reactor r(io, db, nullptr, "durable", 10, 2, true);
+    ReplyTarget writer, hot, cold, dependent;
+    io.observe = &writer;
+    io.fault = fault;
+    bool failed = false;
+    try {
+        send(r, writer, {"MSET", "changed", "new", "pair", "second"});
+        require(io.sequence == "F" && db.epoch() == epoch && r.timeout_ms() == 0);
+        require(!db.unchanged("changed") && !db.unchanged("pair"));
+        send(r, hot, {"GET", "other"});
+        send(r, cold, {"GET", "cold"});
+        require(hot.output == bulk("safe") && cold.awaiting_reply && writer.output.empty());
+        send(r, dependent, {"GET", "pair"});
+    } catch (const Fault&) {
+        failed = true;
+    }
+    require(failed == (fault >= 0));
+    if (failed) {
+        require(writer.output.empty() && dependent.output.empty());
+        require(!r.commits && db.epoch() == epoch && !db.unchanged("pair"));
+        return;
+    }
+    require(io.sequence == "FWF" && io.slot == (epoch + 1) % 2);
+    require(db.epoch() == epoch + 1 && io.barriers == barriers + 2 && db.unchanged("pair"));
+    require(writer.output == "+OK\r\n" && dependent.output == bulk("second"));
+    require(cold.output == bulk(std::string(8192, 'x')));
+    require(r.commits == 1 && r.overlapped == 2 && r.completed_during_commit == 2 &&
+            r.deferred == 1);
+    io.observe = nullptr;
+    // Remove the writer, reuse its memory and verify deletion is fenced
+    // even though the affected key has already disappeared from the index.
+    writer.output.clear();
+    send(r, writer, {"DEL", "pair"});
+    r.disconnect(writer);
+    send(r, writer, {"GET", "pair"}, true);
+    require(writer.output == "_\r\n" && r.commits == 2 && r.deferred == 2);
+    ReplyTarget final;
+    send(r, final, {"SET", "last", "value"});
+    r.shutdown();
+    require(final.output == "+OK\r\n" && r.commits == 3);
+    io.configure_cache(0);
+    Engine recovered(io, 64);
+    require(!recovered.get("pair", 0) && recovered.get("last", 0)->value == "value");
+}
+
+void publication_filter() {
+    Media io;
+    Engine db(io, 32, true);
+    std::string alias;
+    for (size_t i = 0; i < 1000000; ++i) {
+        alias = std::to_string(i);
+        if ((hash_key(alias) % 4096) == (hash_key("ttl") % 4096))
+            break;
+    }
+    require(hash_key(alias) % 4096 == hash_key("ttl") % 4096);
+    io.configure_cache(16);
+    db.put({alias, "unrelated"});
+    db.put({"ttl", "keep"});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true);
+    ReplyTarget writer, reader;
+    send(r, writer, {"PEXPIRE", "ttl", "60000"});
+    require(!db.unchanged(alias) && !db.unchanged("ttl"));
+    send(r, reader, {"GET", alias});
+    require(writer.output == ":1\r\n" && reader.output == bulk("unrelated"));
+    require(r.deferred == 1 && !r.overlapped && r.commits == 1);
+    writer.output.clear();
+    send(r, writer, {"SET", "ttl", "other", "NX"});
+    require(writer.output == "$-1\r\n" && !writer.awaiting_reply && r.commits == 1);
+    writer.output.clear();
+    send(r, writer, {"SET", "ttl", "next"});
+    send(r, reader, {"TOWER.CHECKPOINT"});
+    require(r.commits == 2 && r.deferred == 2 && db.copying() && writer.output == "+OK\r\n");
+    r.shutdown();
 }
 
 void failure(int fault) {
@@ -269,7 +401,7 @@ void buffered() {
     auto before = db.epoch();
     send(r, a, {"SET", "k", "pending"});
     send(r, a, {"GET", "k"});
-    require(!a.reading && a.output == "+OK\r\n" + bulk("pending") && r.submitted == 0);
+    require(!a.awaiting_reply && a.output == "+OK\r\n" + bulk("pending") && r.submitted == 0);
     require(db.epoch() == before);
     r.shutdown();
     require(db.epoch() == before + 1);
@@ -280,6 +412,10 @@ int main() {
     cached();
     churn("durable");
     churn("buffered");
+    churn("durable", true);
+    publication_filter();
+    for (int i = -1; i < 6; ++i)
+        publication(i);
     for (int i = 0; i < 4; ++i)
         failure(i);
     buffered();

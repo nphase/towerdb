@@ -22,7 +22,49 @@ struct AsyncReader {
     virtual void poll_reads() = 0;
     virtual std::optional<std::string> take(size_t slot) = 0;
 };
+// One sealed descriptor at a time. The owner polls until the final flush
+// completes. A submission or completion error is fatal at every stage.
+class AsyncCommit {
+    enum class Stage { idle, data_flush, descriptor, final_flush };
+    Stage stage = Stage::idle;
+    uint64_t slot = 0;
+    std::string bytes;
+
+    virtual void submit_flush() = 0;
+    virtual void submit_descriptor(uint64_t block, std::string_view data) = 0;
+    virtual bool step_done() = 0;
+
+  public:
+    virtual ~AsyncCommit() = default;
+    void start(uint64_t block, std::string data) {
+        if (stage != Stage::idle || block > 1 || data.size() != page)
+            throw std::logic_error("invalid async commit");
+        bytes = std::move(data);
+        slot = block;
+        stage = Stage::data_flush;
+        submit_flush();
+    }
+    bool poll_commit() {
+        if (stage == Stage::idle)
+            throw std::logic_error("no active commit");
+        if (!step_done())
+            return false;
+        if (stage == Stage::data_flush) {
+            stage = Stage::descriptor;
+            submit_descriptor(slot, bytes);
+            return false;
+        }
+        if (stage == Stage::descriptor) {
+            stage = Stage::final_flush;
+            submit_flush();
+            return false;
+        }
+        stage = Stage::idle;
+        return true;
+    }
+};
 struct Device : CommitPublisher {
+    virtual AsyncCommit* async_commit() { return nullptr; }
     virtual AsyncReader* async_reader(size_t) { return nullptr; }
     bool created = false, profile_reads = false;
     uint64_t read_ns = 0;

@@ -7,7 +7,7 @@
 
 namespace tower {
 namespace {
-struct Nvme final : Device, AsyncReader {
+struct Nvme final : Device, AsyncReader, AsyncCommit {
     spdk_nvme_ctrlr* controller = nullptr;
     spdk_nvme_ns* ns = nullptr;
     spdk_nvme_qpair* queue = nullptr;
@@ -46,6 +46,38 @@ struct Nvme final : Device, AsyncReader {
     static constexpr size_t depth = 32;
     std::array<Completion, depth> completions{};
     char* dma = nullptr;
+
+    // Keep the descriptor DMA and completion independent of both read
+    // paths. Synchronous probes can process this completion on the same qpair.
+    char* commit_dma = nullptr;
+    Completion publication;
+    AsyncCommit* async_commit() override {
+        if (commit_dma)
+            throw std::logic_error("duplicate async publisher");
+        commit_dma = static_cast<char*>(spdk_dma_zmalloc(page, page, nullptr));
+        if (!commit_dma)
+            throw std::runtime_error("NVMe commit DMA allocation");
+        return this;
+    }
+    void submit_flush() override {
+        publication = {};
+        if (spdk_nvme_ns_cmd_flush(ns, queue, callback, &publication))
+            throw std::runtime_error("NVMe commit flush submission failed");
+    }
+    void submit_descriptor(uint64_t block, std::string_view data) override {
+        publication = {};
+        std::memcpy(commit_dma, data.data(), page);
+        if (spdk_nvme_ns_cmd_write(ns, queue, commit_dma, block * factor, factor, callback,
+                                   &publication, 0))
+            throw std::runtime_error("NVMe commit write submission failed");
+    }
+    bool step_done() override {
+        if (!publication.done)
+            poll_reads();
+        if (publication.error)
+            throw std::runtime_error("NVMe commit completion failed");
+        return publication.done;
+    }
 
     // Separate from the normal scratch area so a fingerprint collision can
     // use a synchronous probe without touching any outstanding read.
@@ -126,6 +158,8 @@ struct Nvme final : Device, AsyncReader {
     ~Nvme() override {
         if (queue)
             spdk_nvme_ctrlr_free_io_qpair(queue);
+        if (commit_dma)
+            spdk_dma_free(commit_dma);
         if (async_dma)
             spdk_dma_free(async_dma);
         if (dma)

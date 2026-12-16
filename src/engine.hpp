@@ -53,6 +53,10 @@ class Engine {
     void publish(Bank& b, CommitPublisher* helper = nullptr);
     std::future<void> pending_commit;
     void finish_commit();
+    // Only the reactor may interleave unchanged GETs between these calls.
+    friend class Reactor;
+    bool begin_publication(AsyncCommit& writer);
+    bool poll_publication(AsyncCommit& writer);
     void replay();
     Record load(const Bank& b, size_t addr, View first = {});
     Index::Probe probe(const Bank& b, View key, Record* out = nullptr);

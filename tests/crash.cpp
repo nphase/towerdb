@@ -1,5 +1,5 @@
 // Sweep all pre-operation crash boundaries and tear each commit-page write.
-#include "engine.hpp"
+#include "reactor.hpp"
 #include <cstring>
 #include <iostream>
 using namespace tower;
@@ -33,6 +33,78 @@ struct Media : Device {
     }
 };
 
+// Use the same volatile/stable image model for asynchronous publication.
+// Only a warm independent GET is allowed to bypass the committing MSET.
+struct ReactorMedia final : Media, AsyncReader, AsyncCommit {
+    std::string pending;
+    uint64_t slot = 0;
+    AsyncCommit* async_commit() override { return this; }
+    AsyncReader* async_reader(size_t) override { return this; }
+    void submit(size_t, uint64_t, size_t) override {
+        throw std::logic_error("unexpected cold read");
+    }
+    void poll_reads() override { throw std::logic_error("unexpected read poll"); }
+    std::optional<std::string> take(size_t) override {
+        throw std::logic_error("unexpected read completion");
+    }
+    void submit_flush() override { pending.clear(); }
+    void submit_descriptor(uint64_t block, View data) override {
+        slot = block;
+        pending = data;
+    }
+    bool step_done() override {
+        if (pending.empty())
+            sync();
+        else
+            transfer(slot, pending.data(), 1, true);
+        return true;
+    }
+};
+
+static void reactor_cuts() {
+    size_t traces = 0;
+    for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288}) {
+        for (int boundary = 0; boundary <= 5; ++boundary) {
+            ReactorMedia media;
+            ReplyTarget writer, reader;
+            std::string value(8192, 'n');
+            {
+                Engine db(media, 32, true);
+                media.configure_cache(16);
+                db.batch({{"left", "old"}, {"right", "old"}, {"other", "safe"}});
+                db.commit();
+                Reactor reactor(media, db, nullptr, "durable", 10, 2, true);
+                media.tear = tear;
+                media.remaining = boundary;
+                Args set{"MSET", "left", value, "right", "new"}, get{"GET", "other"};
+                try {
+                    reactor.dispatch(writer, set, false, false);
+                    reactor.dispatch(reader, get, false, true);
+                    if (reader.output != bulk("safe") || !writer.output.empty())
+                        throw std::runtime_error("reactor publication order");
+                    reactor.shutdown();
+                } catch (const Loss&) {
+                }
+            }
+            // Drop volatile writes and the entire page cache before replay.
+            media.cache = media.stable;
+            media.configure_cache(0);
+            media.remaining = -1;
+            Engine reopened(media, 32);
+            auto left = reopened.get("left", 0), right = reopened.get("right", 0);
+            bool before = left && right && left->value == "old" && right->value == "old";
+            bool after = left && right && left->value == value && right->value == "new";
+            // Two data transfers and three publication steps.
+            bool ack = boundary == 5;
+            if (writer.output != (ack ? "+OK\r\n" : "") || !(after || (!ack && before)) ||
+                reopened.get("other", 0).value().value != "safe")
+                throw std::runtime_error("reactor torn publication");
+            ++traces;
+        }
+    }
+    std::cout << traces << " reactor publication fault traces passed" << std::endl;
+}
+
 // Pause the first barrier after the owner has sealed the data extent.
 // Promises order all access to Media, even on a single-core runner.
 struct PausedMedia : Media {
@@ -51,9 +123,7 @@ struct PausedMedia : Media {
             media.sync();
         }
     };
-    std::unique_ptr<Device> publisher() override {
-        return std::make_unique<Writer>(*this);
-    }
+    std::unique_ptr<Device> publisher() override { return std::make_unique<Writer>(*this); }
 };
 
 static void periodic_cut(bool failure) {
@@ -89,6 +159,7 @@ static void periodic_cut(bool failure) {
 }
 
 int main() {
+    reactor_cuts();
     periodic_cut(false);
     periodic_cut(true);
     Media baseline;

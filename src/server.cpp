@@ -109,10 +109,12 @@ Config options(int argc, char** argv) {
     if ((!c.file.empty() + !c.tcp.empty() + !c.pci.empty()) != 1 ||
         (c.file.empty() && (c.direct || c.prefill || c.shards != 1)))
         throw std::invalid_argument("choose --file PATH or one explicit single-shard NVMe target");
-    if (c.overlap && (c.mode != "durable" || c.file.empty()))
-        throw std::invalid_argument("--overlap-reads requires --file and durable mode");
-    if (c.reactor && (c.shards != 1 || c.overlap))
-        throw std::invalid_argument("--reactor requires one shard without --overlap-reads");
+    if (c.overlap &&
+        (c.mode != "durable" || (c.file.empty() ? !c.reactor || c.read_depth < 2 : c.reactor)))
+        throw std::invalid_argument(
+            "--overlap-reads requires durable mode and a file worker or concurrent SPDK reactor");
+    if (c.reactor && c.shards != 1)
+        throw std::invalid_argument("--reactor requires one shard");
     if (c.read_depth > 1 && (!c.reactor || !c.file.empty()))
         throw std::invalid_argument("concurrent reads require --reactor and SPDK");
     return c;
@@ -245,7 +247,7 @@ struct Worker : JobQueue {
     }
 };
 struct Client : ReplyTarget {
-    bool busy() const { return reading || pending.valid(); }
+    bool busy() const { return awaiting_reply || pending.valid(); }
     std::string input;
     bool resp3 = false, auth = false, quit = false, eof = false, needs_parse = false;
     std::future<std::string> pending;
@@ -282,6 +284,9 @@ struct Server {
             deferred += worker->deferred;
         }
         if (reactor) {
+            reactor->wait_for_commit();
+            overlapped = reactor->overlapped;
+            deferred = reactor->deferred;
             keys = engine->size();
             r = device->reads;
             w = device->writes;
@@ -311,6 +316,9 @@ struct Server {
         field("profile_get", cfg.profile_get);
         field("overlap_reads", cfg.overlap);
         field("gets_during_commit", overlapped);
+        field("async_commits", reactor ? reactor->commits : 0);
+        field("reactor_gets_completed_during_commit",
+              reactor ? reactor->completed_during_commit : 0);
         field("commit_queue_stops", deferred);
         field("hardware_crc32c", crc32c::available());
         field("cache_mib", cfg.cache_mib * cfg.shards);
@@ -499,7 +507,7 @@ struct Server {
             device->profile_reads = cfg.profile_get;
             device->configure_cache(cfg.cache_mib * (1048576 / page));
             reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), cfg.mode,
-                                                cfg.flush_ms, cfg.read_depth);
+                                                cfg.flush_ms, cfg.read_depth, cfg.overlap);
         } else {
             for (size_t i = 0; i < cfg.shards; ++i)
                 workers.emplace_back(std::make_unique<Worker>(cfg, i, wake[1]));

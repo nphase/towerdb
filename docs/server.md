@@ -23,7 +23,7 @@ Only IPv4 loopback is bound. Optional TOWER_PASSWORD enables AUTH with a passwor
 - --keys sets maximum indexed keys per shard. Expired records may count until swept. --pages sets capacity in 4096-byte pages per file. Two banks each hold just under half. See [storage](storage.md).
 - `--cache-mib N` reserves N MiB of data pages **per shard** after recovery. Omit it or use zero to disable the cache. Four shards with `--cache-mib 24` use 96 MiB of data plus 384 KiB of tags and allocation overhead. Account for the index, checkpoint copy and other process memory separately. The [page cache](storage.md#optional-page-cache) works with the file and SPDK backends. Durability mode still controls acknowledgment.
 - `--prefill` writes zeros to every page of a newly created shard file before startup completes. It skips existing files. Size the filesystem for the full allocation of `4096 × pages × shards` bytes and allow for extra startup time and write wear. If prefill fails, inspect the files before retrying. An incomplete shard set or an existing file without a valid commit page fails startup. This file-only option is off by default.
-- `--overlap-reads` enables [independent GETs during publication](storage.md#durable-read-overlap) with one additional thread per shard. Requires `--file` and durable mode. This experiment is off by default. Write acknowledgments still wait for both barriers.
+- `--overlap-reads` enables [independent GETs during publication](storage.md#durable-read-overlap) in durable mode. A file worker uses one additional thread per shard. A single-shard SPDK reactor uses its own queue pair with `--read-depth` from 2 to 32. This experiment is off by default. Write acknowledgments still wait for both barriers.
 - --direct requests Linux O_DIRECT. The optional SPDK build supports one explicit --nvme-tcp transport string or --nvme-pcie transport string, namespace 1. Opening a blank NVMe namespace requires --initialize and reserves the entire device. Never target a drive containing data. These paths bypass file locks and require exclusive ownership.
 - --durability durable replies after the current group passes both barriers. periodic defaults to a 10 ms timer that can slip. Set --flush-ms to an integer from 1 through 60000 for periodic mode. A larger interval increases the exposure to lost acknowledgements. This option has no effect in durable and buffered modes. A file-backed shard seals the current extent and publishes it asynchronously using a separate handle. Only one publication per shard can be pending. Later appends occupy fresh pages. A checkpoint, explicit commit or graceful shutdown waits for publication. Non-file devices currently flush on their owner thread. buffered waits for an explicit commit, checkpoint or graceful shutdown. Both relaxed settings can lose acknowledged writes. Group size is at most 64 admitted operations per worker iteration.
 - --shards starts independent storage threads, pinned on Linux. A single poll loop handles up to 512 clients. Each connection has at most one outstanding command, preserving pipeline order. A full 256-job shard queue returns BUSY. A client must retry explicitly. The default scheduler uses mutexes, futures, copying and synchronous storage calls per shard. The [single-shard reactor](#single-shard-reactor) supports concurrent SPDK reads. Multiple commands in a pipeline can span commits.
@@ -31,7 +31,7 @@ Only IPv4 loopback is bound. Optional TOWER_PASSWORD enables AUTH with a passwor
 
 ## Single-shard reactor
 
-`--reactor` runs the socket loop and one storage shard on the same thread. On Linux it pins that thread to the first CPU in its allowed set. Dispatch, command execution and reply handling share a thread, eliminating the worker queue, future and wakeup pipe. Only one command per connection can execute at a time. This mode is off by default. It requires one shard and cannot be combined with `--overlap-reads`.
+`--reactor` runs the socket loop and one storage shard on the same thread. On Linux it pins that thread to the first CPU in its allowed set. Dispatch, command execution and reply handling share a thread, eliminating the worker queue, future and wakeup pipe. Only one command per connection can execute at a time. This mode is off by default. It requires one shard. The file reactor uses synchronous commits.
 
 A depth of one uses synchronous I/O with either files or SPDK and supports the optional cache. For a local file experiment in a fresh directory, run the following command.
 
@@ -44,7 +44,7 @@ With SPDK, `--reactor --read-depth 8` allows up to eight independent GETs in fli
 
 - The reactor checks whether all pages of an indexed GET candidate are cached before reserving a slot. A complete hit can return immediately even with every slot occupied. Any missing page results in one contiguous read for the full candidate. Missing keys and records still in the pending buffer use the regular lookup. The server verifies the record length, checksum and full key. A fingerprint collision triggers a full lookup. Expiry uses the time when the reactor began that lookup.
 - A cache miss with all slots occupied waits for a completion before scheduling the read. It can complete reads from different connections out of order. A disconnect detaches the destination, while the DMA slot stays occupied until the read finishes.
-- The reactor drains outstanding reads before mutations, MGET, maintenance, periodic flushes, explicit commits, checkpoint work and shutdown. An admitted write in durable mode waits for both barriers before the server makes its reply available. Each durable command commits separately. Synchronous writes, flushes or checkpoints can delay other clients sharing the thread. Periodic and buffered replies still carry the [documented loss risk](#options-and-semantics).
+- The reactor drains outstanding reads before mutations, MGET, maintenance, periodic flushes, explicit commits, checkpoint work and shutdown. An admitted write in durable mode waits for both barriers before the server makes its reply available. Each durable command commits separately. The default path waits synchronously for publication. Writes and checkpoints can delay other clients sharing the thread. Periodic and buffered replies still carry the [documented loss risk](#options-and-semantics).
 - While I/O is outstanding the reactor polls for completions and checks sockets without sleeping. When idle it blocks until socket activity or the next maintenance or flush deadline. `--poll-us` optionally extends active polling after socket events.
 
 INFO reports `reactor`, `read_depth`, `async_gets` (submitted asynchronous reads), `async_read_peak` (maximum occupied slots) and `async_read_full` (device reads that had to wait for a slot). These counts measure server activity. Device queue occupancy can differ. The counters and histograms accumulate for the server process lifetime.
@@ -52,6 +52,14 @@ INFO reports `reactor`, `read_depth`, `async_gets` (submitted asynchronous reads
 When `--profile-get` is enabled, queue time includes waiting for a free slot. For async GETs the storage interval runs from submission through observing completion and copying the data. It can include work on other sockets and requests. A complete cache hit has zero transfer time. Synchronous collision reads add to the storage interval. Batch and pickup intervals are zero because the socket thread constructs the reply directly. Time waiting for the next socket send is outside this span. Measure client latency independently.
 
 [Deterministic tests](../tests/reactor.cpp) force reverse completion order, slot saturation, disconnect and reuse, expirations, checkpoint changes, invalid data and failures during completion and publication. [SPDK integration tests](../tests/nvme.py) run pipelined binary commands from 24 clients, exercise half-closed sockets and reopen acknowledged writes through the original worker after a process kill. See the [SPDK test instructions](storage.md#reproduce-the-linux-integration-test).
+
+### Overlapping durable SPDK commits
+
+Add `--reactor --read-depth 8 --durability durable --overlap-reads` to a single-shard [SPDK server](nvme.md). The optional page cache works with this mode. One additional 4 KiB DMA page holds the pending commit record. A 512-byte bitmap tracks the keys changed by the command. Only one publication can be pending.
+
+The write still waits for outstanding reads and writes its data synchronously. During the two flushes and commit-page write, other connections can issue independent GETs, including cache hits, misses and reads of unchanged keys from the device. A GET for any changed key waits for publication, even if the command deleted that key or put its new value in the cache. An unrelated key can also wait if its hash selects the same bit. Subsequent engine commands, INFO, DBSIZE, timers that change state and shutdown wait for publication. The issuing connection stays busy until its reply is ready. A disconnect drops the reply and leaves publication running.
+
+See [the publication sequence](storage.md#durable-read-overlap) and [failure and recovery tests](operations.md#asynchronous-commit-tests). Periodic and buffered modes reject `--overlap-reads`.
 
 ## GET timing and polling
 
@@ -93,7 +101,14 @@ INFO aggregates worker counters, including logical mutation bytes, written 4 KiB
 
 INFO reports `hardware_crc32c`, total `cache_mib`, `cache_page_hits` and `cache_page_misses`. The counters refer to data pages, including reads for overwrite checks and maintenance. They exclude replay, metadata and pending records. A partial extent miss charges every page in that transfer as a miss. With the cache disabled, both cache counters remain zero. `pages_read` includes startup and counts pages fetched from the backend. CONFIG GET tower-cache-mib reports the per-shard setting.
 
-With `--overlap-reads`, INFO reports `overlap_reads:1`. The counter `gets_during_commit` counts GETs started by a shard while the commit helper was busy, even if the flush completed before the GET. `commit_queue_stops` counts groups where an ineligible command at the head of the queue blocked further overlap. The counter covers every kind of ineligible command, including writes.
+With `--overlap-reads`, INFO reports `overlap_reads:1`. The counters accumulate over the server process lifetime.
+
+| Field | Meaning |
+|---|---|
+| `gets_during_commit` | Independent GETs admitted while publication was pending. A GET may finish afterward. |
+| `commit_queue_stops` | File worker groups blocked by an ineligible command, or reactor publications that an incoming dependent command or state query had to wait for. |
+| `async_commits` | Successful asynchronous reactor publications, including writes whose clients disconnected. Excludes synchronous maintenance. |
+| `reactor_gets_completed_during_commit` | GET replies prepared for a connected client before the reactor observed the final commit completion. Socket delivery can happen later. |
 
 ## Testing
 

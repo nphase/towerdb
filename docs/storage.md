@@ -44,6 +44,14 @@ With the opt-in [file publisher](../src/overlap.hpp), the shard owner first drai
 
 For each mutation appended to the active bank, the owner sets a bit selected by the low 12 bits of the full key hash in a 512-byte bitmap. This covers deletions, expiry maintenance and every member of a multi-key write. The bitmap resets on successful publication. While the helper is busy, the owner can execute a single-key GET at the queue head only when the corresponding bit is clear. A collision delays an independent read. A set bit, a write or any other command stops overlap for the remainder of that publication. Commands already in the committing batch wait for it. No client has multiple pending worker requests.
 
+The [SPDK reactor](server.md#overlapping-durable-spdk-commits) uses the same bitmap before any index lookup. It owns the state machine, connection state and queue pair on a single thread. For a dirty foreground command it drains the in-memory data tail and seals the descriptor, then starts the [three asynchronous operations](../src/io.hpp) in sequence.
+
+1. Flush all data for the command. Wait for successful completion before issuing the commit write.
+2. Write the checksummed descriptor to the alternating generation slot using its own DMA page. Wait for successful completion.
+3. Flush again. Only after success may the engine advance its generation, clear the mutation bitmap and release the pending reply.
+
+The reactor can service unrelated GETs between these steps. The descriptor DMA buffer and completion are separate from synchronous probes and asynchronous read slots. The queue pair can deliver a commit completion while polling for reads. The owner checks that completion before advancing the state machine. An error fences the server and withholds the pending acknowledgment. After an interrupted publication, recovery may still find the complete unacknowledged version. The format and recovery algorithm are unchanged.
+
 The owner may be performing a synchronous data read when the helper finishes. The commit acknowledgment can then wait for that read as well. This option targets read queueing delay and adds scheduling overhead. It does not shorten a drive flush or change the crash guarantees. The SPDK backend uses its original single-owner publication path.
 
 ## Reproduce the Linux integration test
