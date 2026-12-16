@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Create three private containers, cut replication traffic and test both sides."""
 import json
 import secrets

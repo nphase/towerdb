@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Check an A/B/B/A read_bench comparison on one unchanged latency fixture."""
 import argparse
 from pathlib import Path

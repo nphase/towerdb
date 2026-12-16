@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Requires redis-py and redis-server. Runs only on loopback with temporary data."""
 import subprocess
 import tempfile

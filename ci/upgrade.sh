@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: BUSL-1.1
 set -euo pipefail
 # First network-capable server release. The original Store simulator has no disk format.
 dir="${1:-build-upgrade}"

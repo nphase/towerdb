@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: BUSL-1.1
 # Benchmark an existing dedicated SPDK fixture. Run from the Release build directory.
 # The caller owns initialization on blank scratch space. This overwrites bench:* keys.
 set -euo pipefail

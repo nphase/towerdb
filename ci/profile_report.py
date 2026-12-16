@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Validate the paired GET trials. Export only recognized measurement fields."""
 import argparse
 from pathlib import Path

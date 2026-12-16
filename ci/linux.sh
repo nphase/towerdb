@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: BUSL-1.1
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 cmake -S /src -B . -G Ninja -DCMAKE_BUILD_TYPE=Release "$@"

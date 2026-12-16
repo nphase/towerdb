@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BUSL-1.1
 #include "histogram.hpp"
 #include "index.hpp"
 #include <charconv>

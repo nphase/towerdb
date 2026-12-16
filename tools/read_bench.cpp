@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BUSL-1.1
 // Reopen a latency-client fixture without initializing, writing or committing it.
 #include "engine.hpp"
 #include "histogram.hpp"

@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: BUSL-1.1
 set -euo pipefail
 mkdir -p corpus
 printf '*2\r\n$3\r\nGET\r\n$1\r\nk\r\n' > corpus/get

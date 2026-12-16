@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Verify the deterministic split, request mix and both per-group timing totals."""
 from network import serve
 import subprocess

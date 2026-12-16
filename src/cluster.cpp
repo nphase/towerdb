@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BUSL-1.1
 // Experimental three-voter cluster with loopback clients. The Raft log is authoritative.
 #include "resp.hpp"
 #include "consensus.h"

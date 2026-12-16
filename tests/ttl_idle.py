@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Measure TTL sweep page reads on an otherwise idle Linux O_DIRECT server."""
 from network import Client, serve
 import sys

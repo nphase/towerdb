@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: BUSL-1.1
 # Called in the Release build directory on a disposable eight-vCPU Linux host.
 set -euo pipefail
 scratch=$(mktemp -d "$1/durable.XXXXXXXX")

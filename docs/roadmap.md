@@ -1,6 +1,6 @@
 # Product scope and engineering roadmap
 
-TowerDB aims to compete with Aerospike for adtech profile lookups, audience membership, attribution and frequency caps. The intended distribution model is Apache 2.0 for the engine and future clustering, with no edition-based scale limits. [Aerospike Community Edition](https://github.com/aerospike/aerospike-server/blob/master/LICENSE) is available under AGPLv3. Compare operational cost and latency at equivalent guarantees.
+TowerDB aims to compete with Aerospike for adtech profile lookups, audience membership, attribution and frequency caps. The engine and clustering code share the [Business Source License 1.1](../LICENSE). The [license summary](../README.md#license) describes production use and the four-year conversion to Apache 2.0. [Aerospike Community Edition](https://github.com/aerospike/aerospike-server/blob/master/LICENSE) is available under AGPLv3. Compare operational cost and latency at equivalent guarantees.
 
 ## Proposed Redis interface
 

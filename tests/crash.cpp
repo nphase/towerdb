@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BUSL-1.1
 // Sweep all pre-operation crash boundaries and tear each commit-page write.
 #include "reactor.hpp"
 #include <cstring>

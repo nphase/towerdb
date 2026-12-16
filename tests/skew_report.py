@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Reproduce the published cache and commit trials and reject inconsistent measurements."""
 from contextlib import redirect_stdout
 from io import StringIO

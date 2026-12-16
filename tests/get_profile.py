@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Exercise GET timing, pipelining, periodic deadlines and cached reads."""
 import subprocess
 import sys

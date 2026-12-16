@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: BUSL-1.1
 set -euo pipefail
 export PATH="/opt/spdk/scripts:$PATH"
 nqn=nqn.2025-01.io.towerdb:test

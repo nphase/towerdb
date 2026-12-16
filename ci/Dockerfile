@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 FROM ubuntu:24.04 AS linux
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \

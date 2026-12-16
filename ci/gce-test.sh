@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: BUSL-1.1
 # Test only on a fresh isolated VM with a new scratch local SSD.
 set -euo pipefail
 test "${TOWER_NEW_GCE_SCRATCH:-}" = format-new-ephemeral-ssd || exit 2

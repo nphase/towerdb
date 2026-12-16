@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Check forward and backward compatibility using two independent binaries."""
 from network import Client,serve
 import sys

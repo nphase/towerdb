@@ -1,6 +1,6 @@
 # TowerDB
 
-TowerDB is an experimental Apache-2.0 key-value store for latency-sensitive adtech workloads. The goal is a Redis-compatible network service that competes with Aerospike on **cost per billion live records at a fixed client P99**.
+TowerDB is an experimental, [source-available](#license) key-value store for latency-sensitive adtech workloads. The goal is a Redis-compatible network service that competes with Aerospike on **cost per billion live records at a fixed client P99**.
 
 **Experimental server.** Run a [loopback Redis-compatible service](docs/server.md) backed by checksummed files. [Private network clients](docs/network.md) can connect through HAProxy with mutual TLS and Redis AUTH. Linux builds optionally use [SPDK](docs/storage.md). Recovery and TTL are implemented. The simulator remains a separate in-memory test model. Do not use this prototype as the only copy of production data.
 
@@ -80,4 +80,8 @@ See the [validation register](docs/validation.md) for all eight engineering phas
 
 These are goals. See the experiment and storage guides for measured results and their limits.
 
-[Apache License 2.0](LICENSE)
+## License
+
+Wilfried Schobeiri licenses TowerDB under the [Business Source License 1.1](LICENSE) (SPDX `BUSL-1.1`). You can use TowerDB in production, including as the database behind your application. The additional grant excludes offering TowerDB or a modified version as a managed database service to third parties.
+
+Each version becomes available under the [Apache License 2.0](LICENSES/Apache-2.0.txt) four years after its first public distribution under BUSL-1.1. Until then, that version is source-available. The [full license](LICENSE) governs. Earlier versions distributed under Apache 2.0 retain their original terms. Third-party dependencies retain their own licenses.

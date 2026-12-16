@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "io.hpp"
 #include "store.hpp"

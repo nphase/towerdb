@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """HAProxy and redis-py with ephemeral credentials. No host ports required."""
 import os
 from pathlib import Path

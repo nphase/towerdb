@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: BUSL-1.1
 set -euo pipefail
 for mode in buffered periodic durable; do
   ./towerd --file /tmp/bench-$mode --pages 65536 --keys 8192 --shards 2 --durability "$mode" &

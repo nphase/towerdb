@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BUSL-1.1
 // libraft 0.22's ABI assertions use C-only anonymous structs in sizeof.
 #include "consensus.h"
 #include <uv.h>

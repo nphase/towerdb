@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Exercise the actual TCP server. Supply the executable as argv[1]."""
 import concurrent.futures
 import contextlib

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BUSL-1.1
 #include "sim_device.hpp"
 #include <stdexcept>
 #include <utility>

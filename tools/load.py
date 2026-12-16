@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Rate-controlled RESP loopback workload. Latency starts at intended arrival."""
 import argparse
 import asyncio

@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: BUSL-1.1
 # Called from the current build directory with a fresh scratch mount.
 # Supply the baseline checkout at ../previous. See docs/performance.md for revisions.
 set -euo pipefail

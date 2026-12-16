@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Validate the paired single-shard PCIe server trials and print Markdown."""
 from argparse import ArgumentParser
 from pathlib import Path

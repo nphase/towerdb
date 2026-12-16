@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Check durable version bounds and atomic pairs after a kill under TCP load."""
 from concurrent.futures import ThreadPoolExecutor
 import sys

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Run after disk_bench seeded this disposable SPDK target with 10k keys."""
 from network import Client, encode, free_port, reply
 import os

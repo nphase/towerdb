@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Reopen a latency fixture and check that all reads leave the image intact."""
 import hashlib
 from pathlib import Path

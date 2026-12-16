@@ -1,5 +1,7 @@
 # Contributing to TowerDB
 
+Review the [TowerDB license](LICENSE) before contributing. Keep the `SPDX-License-Identifier: BUSL-1.1` header on TowerDB source files. Preserve third-party license notices. Include the full [license](LICENSE) and [change license](LICENSES/Apache-2.0.txt) when distributing copies.
+
 Build and test using the [quick start](README.md#run-locally). For memory safety checks with Clang or GCC, use a separate build directory.
 
 ```sh

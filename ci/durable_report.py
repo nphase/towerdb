@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Validate the ten durable trials and print a Markdown comparison."""
 import argparse
 from pathlib import Path

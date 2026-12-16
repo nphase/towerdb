@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 """Verify acknowledged RESP writes across repeated process crashes."""
 import subprocess
 import sys

@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: BUSL-1.1
 # From the repository root, after building the linux target of ci/Dockerfile.
 set -euo pipefail
 name=towerdb-tls-$$-$RANDOM

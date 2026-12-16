@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BUSL-1.1
 #include "resp.hpp"
 #include <charconv>
 #include <limits>

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BUSL-1.1
 from network import Client, serve
 from pathlib import Path
 import tempfile
