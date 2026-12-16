@@ -28,7 +28,7 @@ A conventional file path crosses the kernel, filesystem, block stack and driver.
 
 Give each issuing reactor its own [NVMe queue pair](https://spdk.io/doc/nvme.html) per active device. Poll bounded batches of requests and completions, issue ready writes, then spend remaining maintenance budget. Avoid blocking calls, heap allocation, global locks, stop-the-world resizing and unlimited queues. Preallocate operation contexts. Measure against Linux io_uring with O_DIRECT on identical hardware before attributing gains to bypass.
 
-Use a common asynchronous interface for read, write, flush and poll. Separate buffer lifetime from request lifetime. The future simulator should inject timeouts, reordered completions, torn sectors, dropped writes, failed flushes and resets. The current model is synchronous.
+Use a common asynchronous interface for read, write, flush and poll. Separate buffer lifetime from request lifetime. The [device simulator](experiments.md#device-fault-model) now exercises these events independently. The Store request path remains synchronous.
 
 ## Locating records
 

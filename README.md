@@ -17,6 +17,10 @@ ctest --test-dir build --output-on-failure
 
 Arguments are live keys, measured operations and value bytes. Start small. Both the entire log and all overwritten versions live in RAM.
 
+## Latest experiment
+
+[Compare the two index layouts and reproduce the fault tests](docs/experiments.md). The partitioned benchmark processed one billion distinct keys per layout with up to 62.5 million resident at once. [Raw CSV](docs/results/partitioned-1b.csv)
+
 ## Project guide
 
 - [Prototype and recovery model](docs/prototype.md) covers the API, binary layout, invariants, tests and a reproducible measurement.
@@ -37,6 +41,6 @@ Arguments are live keys, measured operations and value bytes. Start small. Both 
 | Proposed index budget | ≤16 bytes per live key including slack |
 | Proposed client GET P99 | <250 µs on a local datacenter network |
 
-These are goals. The only measurements so far are from the [local simulator](docs/prototype.md#first-measurement).
+These are goals. Measurements so far cover only local in-memory experiments.
 
 [Apache License 2.0](LICENSE)

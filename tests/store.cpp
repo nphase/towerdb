@@ -11,8 +11,8 @@ template<class F> void rejects(F f) {
     throw std::runtime_error("expected length_error");
 }
 
-int main() {
-    Store s(2, [](View) -> uint64_t { return 2; });
+void exercise(Layout layout) {
+    Store s(2, [](View) -> uint64_t { return 2; }, layout);
     std::string k(256, '\0'), v(8192, '\xff');
     s.put("", "");
     s.put(k, v);
@@ -31,7 +31,7 @@ int main() {
     s.crash();
     CHECK(!s.get(k));
 
-    Store base(4);
+    Store base(4, hash_key, layout);
     base.put("k", "old", Ack::durable);
     auto boundary = base.log_bytes();
     base.put("k", "new");
@@ -45,7 +45,7 @@ int main() {
         CHECK(copy.get("b") == "next");
     }
 
-    Store db(64);
+    Store db(64, hash_key, layout);
     std::mt19937 rng(42);
     std::unordered_map<std::string,std::string> model;
     for (int i = 0; i < 20000; ++i) {
@@ -62,5 +62,19 @@ int main() {
             CHECK(db.size() == model.size());
             for (auto& [id, value] : model) CHECK(db.get(id) == value);
         }
+    }
+}
+
+int main() {
+    for (auto layout : {Layout::linear, Layout::bucket4}) {
+        exercise(layout);
+        Store collisions(100, [](View) -> uint64_t { return 0x300000001ULL; }, layout);
+        for (int i = 0; i < 100; ++i) collisions.put(std::to_string(i), "first");
+        for (int i = 0; i < 50; ++i) collisions.erase(std::to_string(i));
+        for (int i = 50; i < 150; ++i) collisions.put(std::to_string(i), "last");
+        collisions.flush();
+        collisions.crash();
+        CHECK(collisions.size() == 100);
+        for (int i = 50; i < 150; ++i) CHECK(collisions.get(std::to_string(i)) == "last");
     }
 }

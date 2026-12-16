@@ -70,4 +70,4 @@ Keep the current C++23/CMake project small. As mechanisms become real, separate 
 - Measure lookups per bid, pipeline depth, batch size and the deadline for the entire bid.
 - Choose acceptance thresholds for write latency, tolerated loss, availability, overload and restarts.
 
-Next experiment: add delete-heavy, miss-heavy and skewed runs with probe histograms. Compare long-lived linear probing to bucketized lookup before committing to a device address layout.
+[Initial experiments](experiments.md) compare linear and bucketized lookup across a billion keys in partitions. The device simulator now separates completion and persistence. Next steps include long-duration churn, fully resident scale testing, and persistent commit metadata for recovery without a caller-supplied log boundary.

@@ -45,7 +45,7 @@ The 8-byte overhead is specific to this experiment. The future device format nee
 
 Buffered writes are immediately visible. A durable mutation advances the stable byte boundary through all earlier appends. Explicit flush does the same. Crash with argument K retains the stable prefix plus up to K additional bytes. Replay starts from an empty index, applies complete checksummed records in order, discards an incomplete suffix and makes the recovered prefix stable. Invalid lengths or a checksum failure raise an error. Discard the instance after a recovery error.
 
-The model assumes ordered prefix persistence. It cannot establish behavior under arbitrary sector reordering, loss of a device, volatile controller caches, or power failure during real DMA. Later work needs an asynchronous block simulator with independent submit, complete and persist events.
+The model assumes ordered prefix persistence. It cannot establish behavior under arbitrary sector reordering, loss of a device, volatile controller caches, or power failure during real DMA. The separate [device simulator](experiments.md#device-fault-model) exercises independent submit, complete and persist events.
 
 [Tests](../tests/store.cpp) force identical hashes and wraparound, reuse deleted slots, exercise empty and maximum fields, reject overflow, check durable deletion, cut a pending overwrite at every byte and append after replay. A seeded 20,000-operation run checks 20 recovered states against a reference map.
 
@@ -58,4 +58,4 @@ Local ARM64 macOS, AppleClang 21, CMake Release. [Driver](../tools/bench.cpp) pr
 simulation keys=1000000 reads=849771 writes=150229 slot_bytes=15000000 bytes/key=15 log_bytes=163204792 ops/s=2.16333e+06
 ```
 
-One local run measured 15 bytes per live key for slot allocation alone. The log byte count is logical length, excluding allocator slack. Neither number measures resident process memory. Throughput varies with host load and includes no network, disk, contention, expiration or cleaning. No latency percentile or production throughput can be inferred. Both CTest cases passed in Release and under AddressSanitizer plus UndefinedBehaviorSanitizer.
+One local run measured 15 bytes per live key for slot allocation alone. The log byte count is logical length, excluding allocator slack. Neither number measures resident process memory. Throughput varies with host load and includes no network, disk, contention, expiration or cleaning. No latency percentile or production throughput can be inferred. Both original CTest cases passed in Release and under AddressSanitizer plus UndefinedBehaviorSanitizer.
