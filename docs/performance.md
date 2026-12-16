@@ -77,3 +77,15 @@ Component percentiles do not add. Measure scheduled arrival through complete rep
 3. Precondition drives, preload the population, warm caches and sustain overwrites until cleaning is active. Include cold reads, misses and simultaneous expiry. Publish seeds, raw HDR histograms and time series.
 4. Sweep 100M, 1B, 10B and 100B keys, 64 B–8 KiB values, uniform, Zipfian and hotspot traffic, 100/0, 95/5, 85/15 and 50/50 mixes, 25/50/75/90% fill, async/periodic/durable writes, absent/uniform/bursty TTL and 10 min/6 h/72 h durations. Run representative cases first.
 5. Report GET and mutation percentiles separately through P99.99, batch latency, errors, rejections, timeouts, achieved versus offered load, CPU, RSS, bytes/key, amplification, SSD wear and recovery time. Reject runs with growing backlogs or hidden drops. Publish hardware cost per billion live records at the same qualified load.
+
+## Initial client measurements
+
+[Raw cloud results](results/gce-local-ssd.txt) from a disposable us-central1-a n2-standard-8 with one local NVMe SSD, Ubuntu 24.04 and ext4. The client and server shared a host, with separate CPU sets. The four-shard server used ordinary file I/O and the OS page cache. Each mode used 1,000 preloaded 128-byte values, four TCP connections, 5,000 scheduled operations/sec and ten seconds of traffic. Each mode completed 42,547 reads and 7,453 updates with zero rejected commands. No checkpoint ran. The separate O_DIRECT storage benchmark had a 667 µs GET P99.
+
+| Mode | GET P50 | GET P99 | SET P99 | GET dispatch lag P99 | GET RTT P99 |
+|---|---:|---:|---:|---:|---:|
+| Buffered | 82 µs | 166 µs | 167 µs | 41 µs | 140 µs |
+| Periodic, synchronous flush | 83 µs | 2,318 µs | 2,265 µs | 1,505 µs | 1,303 µs |
+| Durable | 100 µs | 4,071 µs | 5,038 µs | 3,625 µs | 2,540 µs |
+
+Only buffered mode met the proposed 250 µs GET P99 in this run. The data set fits in cache, so these numbers do not estimate random NVMe access latency. Docker on macOS showed substantial scheduling outliers, including 77 ms GET P99 in one Python periodic run. The native client measures intended arrivals separately from socket RTT. Both dispatch lag and RTT warrant tracking. The client has one outstanding request per connection. It catches up after stalls, which can create bursts.

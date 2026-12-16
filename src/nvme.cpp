@@ -25,7 +25,34 @@ struct Nvme final : Device {
         }
         if(c.error) throw std::runtime_error("NVMe completion error");
     }
+    static constexpr size_t depth=32;
+    std::array<Completion,depth> completions{};
     char* dma=nullptr;
+    std::vector<std::string> gather(const std::vector<uint64_t>& addresses) override {
+        for(auto a:addresses) if(a>=blocks) throw std::out_of_range("gather address");
+        std::vector<std::string> result(addresses.size(),std::string(page,0));
+        for(size_t pos=0;pos<addresses.size();pos+=depth) {
+            const size_t n=std::min(depth,addresses.size()-pos);
+            size_t issued=0;
+            for(;issued<n;++issued) {
+                completions[issued]={};
+                if(spdk_nvme_ns_cmd_read(ns,queue,dma+issued*page,addresses[pos+issued]*factor,
+                                         factor,callback,&completions[issued],0)) break;
+            }
+            // Drain every submitted command before any DMA slot can be reused.
+            bool failed=issued!=n;
+            for(size_t i=0;i<issued;++i) {
+                while(!completions[i].done)
+                    if(spdk_nvme_qpair_process_completions(queue,depth)<0)
+                        throw std::runtime_error("NVMe disconnected during gather");
+                failed|=completions[i].error;
+                std::memcpy(result[pos+i].data(),dma+i*page,page);
+            }
+            if(failed) throw std::runtime_error("NVMe batch failed");
+            reads+=issued;
+        }
+        return result;
+    }
     unsigned factor=0;
     bool initialized=false;
     ~Nvme() override {
@@ -79,7 +106,7 @@ std::unique_ptr<Device> open_nvme(const std::string& transport,unsigned nsid,boo
     io->factor=page/sector;
     io->blocks=spdk_nvme_ns_get_num_sectors(io->ns)/io->factor;
     io->queue=spdk_nvme_ctrlr_alloc_io_qpair(io->controller,nullptr,0);
-    io->dma=static_cast<char*>(spdk_dma_zmalloc(3*page,page,nullptr));
+    io->dma=static_cast<char*>(spdk_dma_zmalloc(Nvme::depth*page,page,nullptr));
     if(!io->dma || !io->queue) throw std::runtime_error("SPDK DMA/queue allocation");
     return io;
 }

@@ -70,6 +70,11 @@ std::string execute(Engine& db,const Args& a,uint64_t now,bool resp3) {
     if(op=="MGET" || op=="EXISTS" || op=="DEL" || op=="UNLINK") {
         for(size_t i=1;i<n;++i) if(a[i].size()>256) return syntax;
         std::string reply="*"+std::to_string(n-1)+"\r\n";
+        if(op=="MGET") {
+            std::vector<View> keys(a.begin()+1,a.end());
+            for(auto& r:db.multi_get(keys,now)) reply+=r?bulk(r->value):nil;
+            return reply;
+        }
         size_t count=0;
         std::vector<Record> changes;
         for(size_t i=1;i<n;++i) {
@@ -92,7 +97,7 @@ std::string execute(Engine& db,const Args& a,uint64_t now,bool resp3) {
             }
         }
         if(!changes.empty()) db.batch(std::move(changes));
-        return op=="MGET"?reply:integer(count);
+        return integer(count);
     }
     if(op=="SET" && n>=3) {
         bool nx=false,xx=false;

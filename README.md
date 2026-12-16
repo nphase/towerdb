@@ -24,7 +24,14 @@ Arguments are live keys, measured operations and value bytes. Start small. Both 
 
 [Compare the two index layouts and reproduce the fault tests](docs/experiments.md). The partitioned benchmark processed one billion distinct keys per layout with up to 62.5 million resident at once. [Raw CSV](docs/results/partitioned-1b.csv)
 
+[Cloud client latency](docs/performance.md#initial-client-measurements) is measured separately from index latency. [Offline operations](docs/operations.md) describes the 10M-operation reclamation test.
+
 ## Project guide
+
+- [Start the server](docs/server.md) covers the supported Redis subset and durability settings.
+- [Persistent storage](docs/storage.md) covers the commit protocol, file format and optional NVMe backend.
+- [Replicated service](docs/cluster.md) covers three Linux voters, elections, snapshot transfer and network isolation tests.
+- [Verification and recovery](docs/operations.md) covers offline verification, copy, fuzzing and upgrade drills.
 
 - [Prototype and recovery model](docs/prototype.md) covers the API, binary layout, invariants, tests and a reproducible measurement.
 - [Architecture](docs/architecture.md) covers NVMe bypass, partitions, indexing alternatives, durability, expiry, scheduling and recovery.

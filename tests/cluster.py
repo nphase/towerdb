@@ -1,0 +1,99 @@
+import os
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from network import Client, free_port
+
+
+def command(i, *args, timeout=5):
+    c = Client(base+10+i)
+    try:
+        c.socket.settimeout(timeout)
+        return c(*args)
+    finally:
+        c.close()
+
+
+def start(i):
+    nodes[i] = subprocess.Popen([sys.argv[1],str(i),str(base),f"{root}/{i}"])
+
+
+def kill(i):
+    p = nodes.pop(i)
+    p.kill()
+    p.wait()
+
+
+def leader(candidates):
+    end = time.monotonic()+15
+    while time.monotonic()<end:
+        elected=[]
+        for i in candidates:
+            assert nodes[i].poll() is None, (i,nodes[i].returncode)
+            try:
+                if command(i,"ROLE",timeout=.4)==b"+leader":
+                    elected.append(i)
+            except OSError:
+                pass
+        if len(elected)==1:
+            return elected[0]
+        time.sleep(.1)
+    raise RuntimeError("no leader")
+
+
+base = min(free_port(),65000)
+nodes = {}
+with tempfile.TemporaryDirectory() as root:
+    try:
+        for i in range(1,4):
+            start(i)
+        old = leader(nodes)
+        followers = [i for i in nodes if i!=old]
+        assert command(old,"SET","k","v")==b"+OK"
+        assert command(followers[0],"GET","k").startswith(b"-TRYAGAIN")
+        before = command(old,"TOWER.OWNER","k")
+        target = 1-int(before[1:])
+        assert command(old,"TOWER.MOVE","k",target)==b":1"
+        assert command(old,"GET","k")==b"v"
+        print("quorum commit and partition migration passed",flush=True)
+        os.kill(nodes[old].pid,signal.SIGSTOP)
+        current=leader(followers)
+        assert command(current,"GET","k")==b"v"
+        assert command(current,"SET","k","new")==b"+OK"
+        os.kill(nodes[old].pid,signal.SIGCONT)
+        time.sleep(2)
+        current=leader(nodes)
+        assert command(current,"GET","k")==b"new"
+        print("leader replacement passed",flush=True)
+        lagging = next(i for i in nodes if i!=current)
+        kill(lagging)
+        for i in range(145):
+            assert command(current,"INCR","counter")==b":%d"%(i+1)
+        start(lagging)
+        time.sleep(3)
+        kill(current)
+        promoted=leader(nodes)
+        assert command(promoted,"GET","counter")==b"145"
+        assert command(promoted,"TOWER.OWNER","k")==b":%d"%target
+        print("snapshot catch-up and second failover passed",flush=True)
+        other=next(i for i in nodes if i!=promoted)
+        kill(other)
+        try:
+            result=command(promoted,"SET","isolated","forbidden",timeout=3)
+            assert result.startswith(b"-TRYAGAIN"),result
+        except socket.timeout:
+            pass
+        print("minority refused to acknowledge write",flush=True)
+        kill(promoted)
+        for i in range(1,4):
+            start(i)
+        final=leader(nodes)
+        assert command(final,"GET","k")==b"new"
+        assert command(final,"GET","counter")==b"145"
+        print("full restart passed",flush=True)
+    finally:
+        for i in list(nodes):
+            kill(i)

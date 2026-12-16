@@ -45,6 +45,13 @@ struct File final : Device {
         if (size_t(rc) != n) throw std::runtime_error("short data I/O");
         if (!write) std::memcpy(data,buffer,n);
     }
+    std::unique_ptr<Device> publisher() override {
+        auto other=std::make_unique<File>();
+        other->fd=fcntl(fd,F_DUPFD_CLOEXEC,0);
+        if(other->fd<0) fail("duplicate database fd");
+        other->blocks=blocks;
+        return other;
+    }
     void sync() override {
 #ifdef __APPLE__
         if (fcntl(fd,F_FULLFSYNC) < 0) fail("F_FULLFSYNC");
@@ -55,18 +62,18 @@ struct File final : Device {
     }
 };
 }
-std::unique_ptr<Device> open_file(const std::string& path, uint64_t blocks, bool direct) {
+std::unique_ptr<Device> open_file(const std::string& path, uint64_t blocks, bool direct, OpenMode mode) {
     if (blocks < 32 || blocks > (1ULL<<40)) throw std::invalid_argument("file geometry");
     auto f = std::make_unique<File>();
-    int flags = O_RDWR|O_CLOEXEC|O_NOFOLLOW;
+    int flags = (mode==OpenMode::existing?O_RDONLY:O_RDWR)|O_CLOEXEC|O_NOFOLLOW;
 #ifdef O_DIRECT
     if (direct) flags |= O_DIRECT;
 #else
     if (direct) throw std::invalid_argument("O_DIRECT requires Linux");
 #endif
-    f->fd = open(path.c_str(),flags|O_CREAT|O_EXCL,0600);
+    if(mode!=OpenMode::existing) f->fd = open(path.c_str(),flags|O_CREAT|O_EXCL,0600);
     bool created = f->fd >= 0;
-    if (!created && errno == EEXIST) f->fd = open(path.c_str(),flags);
+    if (mode==OpenMode::existing || (mode==OpenMode::regular && !created && errno==EEXIST)) f->fd = open(path.c_str(),flags);
     if (f->fd < 0 || flock(f->fd,LOCK_EX|LOCK_NB)) fail("open/lock database");
     struct stat st{};
     if (fstat(f->fd,&st)) fail("stat database");

@@ -12,3 +12,4 @@ rpc.py nvmf_create_subsystem "$nqn" -a -s TOWER0001
 rpc.py nvmf_subsystem_add_ns "$nqn" scratch
 rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
 ./disk_bench tcp "trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:$nqn"
+python3 -B /src/tests/nvme.py ./towerd "trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:$nqn"

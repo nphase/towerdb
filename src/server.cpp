@@ -122,7 +122,8 @@ struct Worker {
                         catch(const Full&) { replies.push_back("-OOM storage capacity reached\r\n"); }
                     }
                     bool due=steady_clock::now()>=tick;
-                    if(cfg.mode=="durable" || (due&&cfg.mode=="periodic")) db.commit();
+                    if(cfg.mode=="durable") db.commit();
+                    else if(due&&cfg.mode=="periodic") db.periodic();
                     count=db.size();
                     reads=io->reads;
                     writes=io->writes;

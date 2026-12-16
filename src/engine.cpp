@@ -76,10 +76,10 @@ Engine::Engine(Device& device,size_t max_keys,bool initialize)
     replay();
 }
 
-Record Engine::load(const Bank& b,size_t addr) {
+Record Engine::load(const Bank& b,size_t addr,std::string first) {
     size_t pos=addr-2,block=pos/page,off=pos%page;
     if(block==b.used) return decode(View(b.pending).substr(off));
-    auto data=io.read(offset(b)+block);
+    auto data=first.empty()?io.read(offset(b)+block):std::move(first);
     auto pages=(off+length(View(data).substr(off))+page-1)/page;
     if(block+pages>b.used) throw std::runtime_error("record past committed extent");
     if(pages>1) data+=io.read(offset(b)+block+1,pages-1);
@@ -130,9 +130,7 @@ void Engine::drain(Bank& b) {
     b.used+=n;
 }
 
-void Engine::publish(Bank& b) {
-    drain(b);
-    io.sync();
+std::string Engine::descriptor(const Bank& b) const {
     std::string s("TOWER001");
     add(s,generation+1,8);
     add(s,b.id,8);
@@ -140,12 +138,43 @@ void Engine::publish(Bank& b) {
     add(s,io.blocks,8);
     s.resize(page-4,0);
     add(s,crc(s),4);
-    io.write((generation+1)%2,std::move(s));
+    return s;
+}
+void Engine::finish_commit() {
+    if(!pending_commit.valid()) return;
+    pending_commit.get();
+    ++generation;
+    ++io.writes;
+    io.barriers+=2;
+}
+void Engine::periodic() {
+    if(pending_commit.valid() && pending_commit.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
+        return;
+    finish_commit();
+    if(!dirty) return;
+    auto writer=io.publisher();
+    if(!writer) { commit(); return; }
+    // Seal before handing off. Later appends can only touch higher addresses.
+    drain(active);
+    auto slot=(generation+1)%2;
+    pending_commit=std::async(std::launch::async,
+        [disk=std::move(writer),slot,data=descriptor(active)]() mutable {
+            disk->sync();
+            disk->write(slot,std::move(data));
+            disk->sync();
+        });
+    dirty=false;
+}
+void Engine::publish(Bank& b) {
+    finish_commit();
+    drain(b);
+    io.sync();
+    io.write((generation+1)%2,descriptor(b));
     io.sync();
     ++generation;
     dirty=false;
 }
-void Engine::commit() { if(dirty) publish(active); }
+void Engine::commit() { finish_commit(); if(dirty) publish(active); }
 
 void Engine::append(Bank& b,const Record& r,Index::Probe p) {
     auto data=encode(r);
@@ -235,4 +264,37 @@ void Engine::maintain(uint64_t now,size_t budget) {
         }
     }
 }
+}
+
+std::vector<tower::Record> tower::Engine::records() {
+    std::vector<Record> result;
+    result.reserve(size());
+    visit([&](Record r){result.push_back(std::move(r));});
+    return result;
+}
+
+std::vector<std::optional<tower::Record>> tower::Engine::multi_get(const std::vector<View>& keys,uint64_t now) {
+    // Collect first candidates without touching disk. A fingerprint collision
+    // falls back to the full probe chain after the parallel read.
+    std::vector<size_t> addresses(keys.size(),0);
+    std::vector<uint64_t> blocks;
+    for(size_t i=0;i<keys.size();++i) {
+        auto p=active.index.find(hash_key(keys[i]),[](uint64_t){return true;});
+        if(!p.found) continue;
+        addresses[i]=active.index.address(p);
+        auto block=(addresses[i]-2)/page;
+        if(block<active.used) blocks.push_back(offset(active)+block);
+    }
+    auto pages=io.gather(blocks);
+    std::vector<std::optional<Record>> result(keys.size());
+    size_t next=0;
+    for(size_t i=0;i<keys.size();++i) {
+        if(!addresses[i]) continue;
+        std::string first;
+        if((addresses[i]-2)/page<active.used) first=std::move(pages.at(next++));
+        auto r=load(active,addresses[i],std::move(first));
+        if(r.key!=keys[i]) result[i]=get(keys[i],now);
+        else if(!r.expires||r.expires>now) result[i]=std::move(r);
+    }
+    return result;
 }

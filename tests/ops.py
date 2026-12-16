@@ -1,0 +1,37 @@
+from network import Client, serve
+from pathlib import Path
+import tempfile
+import sys
+import subprocess
+
+
+def run(op,*args,ok=True):
+    p=subprocess.run([sys.argv[2],op,*args],capture_output=True)
+    assert (p.returncode==0)==ok,(p.stdout,p.stderr)
+
+
+with tempfile.TemporaryDirectory() as d:
+    src=Path(d)/"db.1.0"
+    dst=Path(d)/"copy.1.0"
+    with serve(d+"/db") as (port,_):
+        client=Client(port)
+        assert client("MSET","a","1","b",b"\x00\x01")==b"+OK"
+        assert client("EXPIRE","b",120)==b":1"
+        assert client("DEL","a")==b":1"
+        client.close()
+        run("verify",src,"1024",ok=False)
+    initial=src.read_bytes()
+    run("verify",src,"1024")
+    run("copy",src,"1024",dst)
+    run("copy",src,"1024",dst,ok=False)
+    assert src.read_bytes()==initial
+    with serve(d+"/copy") as (port,_):
+        client=Client(port)
+        assert client("GET","a") is None
+        assert client("GET","b")==b"\x00\x01"
+        assert int(client("PTTL","b")[1:])>0
+        client.close()
+    with dst.open("r+b") as f:
+        f.seek(8192+16)
+        f.write(b"!")
+    run("verify",dst,"1024",ok=False)

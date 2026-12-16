@@ -19,6 +19,10 @@ int main(int argc,char** argv) try {
     std::string v(256,'x');
     for(int i=0;i<10000;++i) e.put({std::to_string(i),v});
     e.commit();
+    std::vector<std::string> names;
+    for(int i=0;i<100;++i) names.push_back(std::to_string(i*87));
+    auto batch=e.multi_get(std::vector<View>(names.begin(),names.end()),0);
+    for(auto& item:batch) if(!item||item->value!=v) throw std::runtime_error("gather mismatch");
     std::mt19937 gen(43);
     Histogram gets,puts;
     using Clock=std::chrono::steady_clock;

@@ -2,6 +2,7 @@
 #include "io.hpp"
 #include "store.hpp"
 #include <memory>
+#include <future>
 
 namespace tower {
 struct Record {
@@ -29,18 +30,28 @@ class Engine {
     bool dirty = false;
     size_t offset(const Bank& b) const { return 2+b.id*span; }
     void drain(Bank& b);
+    std::string descriptor(const Bank& b) const;
     void publish(Bank& b);
+    std::future<void> pending_commit;
+    void finish_commit();
     void replay();
-    Record load(const Bank& b, size_t addr);
+    Record load(const Bank& b, size_t addr, std::string first={});
     Index::Probe probe(const Bank& b, View key, Record* out = nullptr);
     void append(Bank& b, const Record& r, Index::Probe p);
 public:
     Engine(Device& device, size_t max_keys, bool initialize = false);
     std::optional<Record> get(View key, uint64_t now);
+    std::vector<std::optional<Record>> multi_get(const std::vector<View>& keys,uint64_t now);
     void put(Record r);
     void batch(std::vector<Record> records);
     void commit();
+    void periodic();
     void checkpoint();
+    template<class Visitor> void visit(Visitor visitor) {
+        for(size_t i=0;i<active.index.slots();++i)
+            if(auto addr=active.index.at(i); addr>=2) visitor(load(active,addr));
+    }
+    std::vector<Record> records();
     void maintain(uint64_t now, size_t budget);
     bool copying() const { return bool(shadow); }
     size_t size() const { return active.count; }

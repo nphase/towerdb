@@ -29,4 +29,16 @@ for mode in buffered periodic durable; do
   wait "$pid"
   trap - EXIT
 done
+if [[ "${TOWER_STEADY:-0}" -gt 0 ]]; then
+  taskset -c 0-5 ./towerd --file /mnt/tower/steady --pages 16384 --keys 2048 --shards 4 --durability periodic &
+  pid=$!
+  trap 'kill "$pid" || true' EXIT
+  sleep .5
+  echo "MODE_steady_periodic"
+  taskset -c 6-7 ./latency 6380 4 5000 "$TOWER_STEADY"
+  redis-cli -p 6380 INFO
+  kill "$pid"
+  wait "$pid"
+  trap - EXIT
+fi
 umount /mnt/tower

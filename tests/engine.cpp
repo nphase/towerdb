@@ -74,6 +74,7 @@ int main(int argc,char**) {
                 e.put({k,v});
                 CHECK(e.get(k,0)->value==v);
             }
+            if(j%151==0) e.periodic();
             if(j%200==0) e.checkpoint();
             if(e.copying()) e.maintain(0,4);
         }

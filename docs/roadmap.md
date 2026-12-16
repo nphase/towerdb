@@ -4,7 +4,7 @@ TowerDB aims to compete with Aerospike for adtech profile lookups, audience memb
 
 ## Proposed Redis interface
 
-No network commands are implemented yet. Start with binary-safe [RESP2/RESP3](https://redis.io/docs/latest/develop/reference/protocol-spec/) over nonblocking Linux TCP. Support pipelining, connection-level command dependencies and ordered replies. Use RSS affinity, SO_REUSEPORT, bounded input and output buffers, batched socket operations and incremental parsing. Validate lengths before allocation and test fragmented frames, slow consumers and disconnects. Include authentication, authorization and transport protection before external deployment.
+The [single-node server](server.md) implements a binary-safe subset of [RESP2/RESP3](https://redis.io/docs/latest/develop/reference/protocol-spec/) over nonblocking Linux TCP. Support pipelining, connection-level command dependencies and ordered replies. Use RSS affinity, SO_REUSEPORT, bounded input and output buffers, batched socket operations and incremental parsing. Validate lengths before allocation and test fragmented frames, slow consumers and disconnects. Include authentication, authorization and transport protection before external deployment.
 
 | Scope | Candidate commands |
 |---|---|
@@ -41,7 +41,7 @@ default_ttl = "7d"
 
 ## Milestones
 
-Rough engineering effort, subject to overlap, hardware access and changing scope. The local prototype begins M0 and M1. No milestone has passed its full exit criteria.
+Rough engineering effort, subject to overlap, hardware access and changing scope. The table below preserves the initial estimates. See the [validation register](validation.md) for what has actually been exercised.
 
 | Stage | Exit criteria | Estimate |
 |---|---|---|
@@ -70,4 +70,4 @@ Keep the current C++23/CMake project small. As mechanisms become real, separate 
 - Measure lookups per bid, pipeline depth, batch size and the deadline for the entire bid.
 - Choose acceptance thresholds for write latency, tolerated loss, availability, overload and restarts.
 
-[Initial experiments](experiments.md) compare linear and bucketized lookup across a billion keys in partitions. The device simulator now separates completion and persistence. Next steps include long-duration churn, fully resident scale testing, and persistent commit metadata for recovery without a caller-supplied log boundary.
+The highest-risk remaining work includes real PCIe and power-loss validation, extended stress testing, online resource control and safe distribution of independent partitions across multiple replication groups.
