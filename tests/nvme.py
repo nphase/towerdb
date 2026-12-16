@@ -4,10 +4,10 @@ import subprocess
 import sys
 
 
-def server():
+def server(*options):
     port=free_port()
     p=subprocess.Popen([sys.argv[1],"--nvme-tcp",sys.argv[2],"--keys","12000",
-                        "--port",str(port)],stdout=subprocess.PIPE)
+                        "--port",str(port),*options],stdout=subprocess.PIPE)
     assert b"ready" in p.stdout.readline()
     return p,Client(port)
 
@@ -48,6 +48,19 @@ try:
     assert c("MGET","wide","a","b","c")==[b"#"*8192,b"\x00",None,b"last"]
     verify_gather(c)
     print("SPDK network restart and multi-page recovery passed")
+finally:
+    c.close()
+    p.terminate()
+    assert p.wait(15)==0
+
+p,c=server("--cache-mib", "1")
+try:
+    verify_gather(c)
+    before = page_count(c)
+    assert c("MGET", *order) == [wide.get(k) for k in order]
+    assert page_count(c) == before
+    assert b"cache_page_hits:51\r\n" in c("INFO")
+    print("SPDK warm gather passed")
 finally:
     c.close()
     p.terminate()

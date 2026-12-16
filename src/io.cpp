@@ -14,7 +14,25 @@ std::string Device::read(uint64_t block, size_t count) {
     if (!count || count > 3 || block >= blocks || count > blocks - block)
         throw std::out_of_range("invalid read extent");
     std::string data(count * page, 0);
+    if (pool.enabled() && block >= 2) {
+        size_t i = 0;
+        for (; i < count; ++i) {
+            auto hit = pool.find(block + i);
+            if (!hit)
+                break;
+            std::memcpy(data.data() + i * page, hit, page);
+        }
+        if (i == count) {
+            cache_hits += count;
+            return data;
+        }
+        // Keep one contiguous transfer even on a partial hit.
+        cache_misses += count;
+    }
     transfer(block, data.data(), count, false);
+    if (pool.enabled())
+        for (size_t i = 0; i < count; ++i)
+            pool.install(block + i, data.data() + i * page);
     reads += count;
     return data;
 }
@@ -24,6 +42,51 @@ void Device::write(uint64_t block, std::string data) {
         throw std::out_of_range("invalid write extent");
     transfer(block, data.data(), count, true);
     writes += count;
+    if (pool.enabled())
+        for (size_t i = 0; i < count; ++i)
+            pool.install(block + i, data.data() + i * page);
+}
+
+std::vector<std::string> Device::gather_uncached(const std::vector<uint64_t>& addresses) {
+    std::vector<std::string> result;
+    result.reserve(addresses.size());
+    for (auto block : addresses) {
+        auto& bytes = result.emplace_back(page, 0);
+        transfer(block, bytes.data(), 1, false);
+        ++reads;
+    }
+    return result;
+}
+
+std::vector<std::string> Device::gather(const std::vector<uint64_t>& addresses) {
+    for (auto block : addresses)
+        if (block >= blocks)
+            throw std::out_of_range("gather address");
+    if (!pool.enabled())
+        return gather_uncached(addresses);
+    std::vector<uint64_t> missing;
+    std::vector<std::string> result(addresses.size());
+    for (size_t i = 0; i < addresses.size(); ++i) {
+        auto block = addresses[i];
+        if (auto hit = pool.find(block)) {
+            result[i].assign(hit, page);
+            ++cache_hits;
+        } else {
+            missing.push_back(block);
+            cache_misses += block >= 2;
+        }
+    }
+    if (!missing.empty()) {
+        auto fetched = gather_uncached(missing);
+        size_t next = 0;
+        for (size_t i = 0; i < result.size(); ++i) {
+            if (!result[i].empty())
+                continue;
+            result[i] = std::move(fetched.at(next++));
+            pool.install(addresses[i], result[i].data());
+        }
+    }
+    return result;
 }
 
 namespace {

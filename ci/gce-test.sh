@@ -16,7 +16,7 @@ test -z "$(wipefs --noheadings --output TYPE "$disk")"
 mkfs.ext4 -q "$disk"
 mkdir /mnt/tower
 mount -o noatime "$disk" /mnt/tower
-if [[ "${TOWER_COMPARE:-0}" == 1 ]]; then
+if [[ "${TOWER_COMPARE:-0}" == 1 || "${TOWER_COMPARE:-0}" == cache ]]; then
   bash ../ci/readpath.sh /mnt/tower
   umount /mnt/tower
   exit 0

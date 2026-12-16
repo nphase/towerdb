@@ -53,9 +53,11 @@ def free_port():
 
 
 @contextlib.contextmanager
-def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=False):
+def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=False, cache_mib=None):
     port = free_port()
     extra = [] if flush_ms is None else ["--flush-ms", str(flush_ms)]
+    if cache_mib is not None:
+        extra += ["--cache-mib", str(cache_mib)]
     if direct:
         extra.append("--direct")
     p = subprocess.Popen([sys.argv[1], "--file", path, "--port", str(port),
@@ -147,6 +149,15 @@ def main():
         with serve(d+"/periodic") as (port,_):
             c=Client(port)
             assert c("GET","published")==b"yes"
+            c.close()
+        with serve(d+"/cached", shards=2, mode="periodic", cache_mib=1) as (port, _):
+            c = Client(port)
+            assert c("CONFIG", "GET", "tower-cache-mib") == [b"tower-cache-mib", b"1"]
+            assert c("SET", "max", value) == b"+OK"
+            assert c("GET", "max") == value
+            info = c("INFO")
+            assert b"cache_mib:2\r\n" in info and b"cache_page_hits:3\r\n" in info, info
+            assert b"cache_page_misses:0\r\n" in info
             c.close()
         with serve(d+"/auth", password="example") as (port, _):
             c = Client(port)

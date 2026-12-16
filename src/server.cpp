@@ -1,4 +1,5 @@
 #include "resp.hpp"
+#include "crc32c.hpp"
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/tcp.h>
@@ -36,7 +37,7 @@ size_t number(View v, size_t maximum) {
 }
 struct Config {
     std::string file, mode = "durable", tcp, pci;
-    size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10;
+    size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     bool direct = false, initialize = false;
 };
 Config options(int argc, char** argv) {
@@ -64,6 +65,8 @@ Config options(int argc, char** argv) {
             c.keys = number(v, 100000000000ULL);
         else if (k == "--pages")
             c.pages = number(v, 1ULL << 40);
+        else if (k == "--cache-mib")
+            c.cache_mib = v == "0" ? 0 : number(v, 1ULL << 20);
         else if (k == "--flush-ms")
             c.flush_ms = number(v, 60000);
         else if (k == "--durability")
@@ -114,6 +117,7 @@ struct Worker {
     std::deque<Job> jobs;
     std::promise<void> ready;
     std::atomic<size_t> count = 0, reads = 0, writes = 0, commits = 0, gc = 0, logical = 0;
+    std::atomic<size_t> hits = 0, misses = 0;
     std::jthread thread;
     Worker(const Config& cfg, size_t id, int wake) {
         thread = std::jthread([&, id, wake](std::stop_token token) {
@@ -130,7 +134,10 @@ struct Worker {
                     io = open_nvme(cfg.tcp.empty() ? cfg.pci : cfg.tcp, 1, !cfg.tcp.empty());
 #endif
                 Engine db(*io, cfg.keys, io->created || (cfg.file.empty() && cfg.initialize));
+                io->configure_cache(cfg.cache_mib * (1048576 / page));
                 count = db.size();
+                reads = io->reads;
+                writes = io->writes;
                 ready.set_value();
                 auto tick = steady_clock::now() + milliseconds(10);
                 auto next_flush = cfg.mode == "periodic"
@@ -171,6 +178,8 @@ struct Worker {
                     commits = db.epoch();
                     gc = db.cleaned;
                     logical = db.logical_bytes;
+                    hits = io->cache_hits;
+                    misses = io->cache_misses;
                     for (size_t j = 0; j < batch.size(); ++j)
                         batch[j].result.set_value(std::move(replies[j]));
                     if (!batch.empty()) {
@@ -218,6 +227,7 @@ struct Server {
     size_t shard(View key) const { return (hash_key(key) >> 48) % cfg.shards; }
     std::string info(bool size_only) {
         size_t keys = 0, r = 0, w = 0, c = 0, g = 0, l = 0;
+        size_t hits = 0, misses = 0;
         for (auto& worker : workers) {
             keys += worker->count;
             r += worker->reads;
@@ -225,6 +235,8 @@ struct Server {
             c += worker->commits;
             g += worker->gc;
             l += worker->logical;
+            hits += worker->hits;
+            misses += worker->misses;
         }
         if (size_only)
             return integer(keys);
@@ -237,6 +249,10 @@ struct Server {
         field("rejected_commands", rejected);
         field("keys", keys);
         field("shards", workers.size());
+        field("hardware_crc32c", crc32c::available());
+        field("cache_mib", cfg.cache_mib * cfg.shards);
+        field("cache_page_hits", hits);
+        field("cache_page_misses", misses);
         field("pages_read", r);
         field("pages_written", w);
         field("periodic_flush_ms", cfg.mode == "periodic" ? cfg.flush_ms : 0);
@@ -267,13 +283,14 @@ struct Server {
         if (op == "CONFIG" && a.size() == 3 && upper(a[1]) == "GET") {
             std::string fields;
             int n = 0;
-            for (auto& [key, value] :
-                 std::map<std::string, std::string>{{"port", std::to_string(cfg.port)},
-                                                    {"databases", "1"},
-                                                    {"maxclients", "512"},
-                                                    {"tower-durability", cfg.mode},
-                                                    {"tower-flush-ms", std::to_string(cfg.flush_ms)},
-                                                    {"tower-shards", std::to_string(cfg.shards)}}) {
+            for (auto& [key, value] : std::map<std::string, std::string>{
+                     {"port", std::to_string(cfg.port)},
+                     {"databases", "1"},
+                     {"maxclients", "512"},
+                     {"tower-durability", cfg.mode},
+                     {"tower-cache-mib", std::to_string(cfg.cache_mib)},
+                     {"tower-flush-ms", std::to_string(cfg.flush_ms)},
+                     {"tower-shards", std::to_string(cfg.shards)}}) {
                 if (a[2] == "*" || upper(a[2]) == upper(key)) {
                     fields += bulk(key) + bulk(value);
                     ++n;

@@ -9,7 +9,7 @@ def run(path, direct):
     oracle = {}
     sizes = [0, 1, 128, 1024, 4070, 4096, 8100, 8192]
     for epoch in range(4):
-        with serve(path, shards=4, direct=direct) as (port, server):
+        with serve(path, shards=4, direct=direct, cache_mib=1 if direct else None) as (port, server):
             c = Client(port)
             try:
                 for k, expected in oracle.items():

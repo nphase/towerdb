@@ -1,11 +1,11 @@
 #pragma once
+#include "page_cache.hpp"
 #include <memory>
 #include <string>
 #include <cstdint>
 #include <vector>
 
 namespace tower {
-constexpr size_t page = 4096;
 struct Device {
     bool created = false;
     uint64_t blocks = 0, reads = 0, writes = 0, barriers = 0;
@@ -14,14 +14,18 @@ struct Device {
     virtual void sync() = 0;
     // A separate handle and scratch buffer for publishing a sealed file extent.
     virtual std::unique_ptr<Device> publisher() { return {}; }
-    virtual std::vector<std::string> gather(const std::vector<uint64_t>& addresses) {
-        std::vector<std::string> result;
-        for (auto block : addresses)
-            result.push_back(read(block));
-        return result;
+    uint64_t cache_hits = 0, cache_misses = 0;
+    void configure_cache(size_t pages) {
+        pool = PageCache(pages);
+        cache_hits = cache_misses = 0;
     }
+    std::vector<std::string> gather(const std::vector<uint64_t>& addresses);
     std::string read(uint64_t block, size_t count = 1);
     void write(uint64_t block, std::string data);
+
+  private:
+    PageCache pool;
+    virtual std::vector<std::string> gather_uncached(const std::vector<uint64_t>& addresses);
 };
 enum class OpenMode { regular, existing, create };
 std::unique_ptr<Device> open_file(const std::string& path, uint64_t blocks, bool direct,

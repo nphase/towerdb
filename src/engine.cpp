@@ -1,5 +1,5 @@
 #include "engine.hpp"
-#include <array>
+#include "crc32c.hpp"
 #include <set>
 #include <algorithm>
 
@@ -22,22 +22,6 @@ uint64_t location(size_t pos, size_t bytes, uint64_t expires) {
         throw std::runtime_error("invalid record extent");
     return (pos + 2) | (extra << 52) | (expires ? has_ttl : 0);
 }
-constexpr auto crc_table = [] {
-    std::array<uint32_t, 256> entries{};
-    for (unsigned i = 0; i < 256; ++i) {
-        uint32_t v = i;
-        for (int j = 0; j < 8; ++j)
-            v = (v >> 1) ^ ((v & 1) ? 0x82f63b78u : 0);
-        entries[i] = v;
-    }
-    return entries;
-}();
-uint32_t crc(View s) {
-    uint32_t v = ~0u;
-    for (unsigned char c : s)
-        v = crc_table[(v ^ c) & 255] ^ (v >> 8);
-    return ~v;
-}
 void add(std::string& s, uint64_t v, int n) {
     for (int i = 0; i < n; ++i)
         s.push_back(char(v >> (8 * i)));
@@ -56,7 +40,7 @@ std::string encode(const Record& r) {
     out += r.key;
     if (!r.deleted)
         out += r.value;
-    add(out, crc(out), 4);
+    add(out, crc32c::compute(out), 4);
     return out;
 }
 size_t length(View s) {
@@ -69,13 +53,14 @@ size_t length(View s) {
 }
 Record decode(View s) {
     size_t n = length(s), k = number(s, 4, 2);
-    if (n > s.size() || crc(s.substr(0, n - 4)) != number(s, n - 4, 4))
+    if (n > s.size() || crc32c::compute(s.substr(0, n - 4)) != number(s, n - 4, 4))
         throw std::runtime_error("record CRC32C");
     return {std::string(s.substr(16, k)), std::string(s.substr(16 + k, n - header - k)),
             number(s, 8, 8), number(s, 6, 2) == 65535};
 }
 bool valid(View s) {
-    return s.starts_with("TOWER001") && crc(s.substr(0, page - 4)) == number(s, page - 4, 4);
+    return s.starts_with("TOWER001") &&
+           crc32c::compute(s.substr(0, page - 4)) == number(s, page - 4, 4);
 }
 } // namespace
 
@@ -172,7 +157,7 @@ std::string Engine::descriptor(const Bank& b) const {
     add(s, b.used, 8);
     add(s, io.blocks, 8);
     s.resize(page - 4, 0);
-    add(s, crc(s), 4);
+    add(s, crc32c::compute(s), 4);
     return s;
 }
 void Engine::finish_commit() {

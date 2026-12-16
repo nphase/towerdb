@@ -1,12 +1,14 @@
 #include "engine.hpp"
 #include <cstring>
 #include <stdexcept>
+#include <source_location>
 using namespace tower;
 
 namespace {
-void require(bool ok) {
+void require(bool ok, std::source_location loc = std::source_location::current()) {
     if (!ok)
-        throw std::runtime_error("unexpected read or response");
+        throw std::runtime_error("unexpected read or response on line " +
+                                 std::to_string(loc.line()));
 }
 struct Counted : Device {
     std::string data;
@@ -41,9 +43,52 @@ void verify(Counted& disk, Engine& db) {
     db.put({"temp", "", 0, true});
     db.commit();
 }
+void cache_test() {
+    Counted disk;
+    disk.configure_cache(8);
+    auto bytes = [](int i) { return std::string(page, char(i)); };
+    for (size_t i = 0; i < 10; ++i)
+        disk.write(i, bytes(i));
+    for (size_t i = 0; i < 2; ++i)
+        require(disk.read(i) == bytes(i));
+    require(disk.reads == 2 && !disk.cache_hits && !disk.cache_misses);
+    require(disk.read(2) == bytes(2));
+    disk.write(10, bytes(10)); // LRU evicts 3, not 2
+    require(disk.read(2, 3) == bytes(2) + bytes(3) + bytes(4));
+    require(disk.calls == 3 && disk.cache_hits == 1 && disk.cache_misses == 3);
+    auto pages = disk.gather({3, 0, 4, 2, 23});
+    require(pages == std::vector<std::string>{bytes(3), bytes(0), bytes(4), bytes(2), bytes(0)});
+    require(disk.cache_hits == 4 && disk.cache_misses == 4);
+    disk.write(2, bytes(17));
+    require(disk.read(2) == bytes(17));
+    disk.configure_cache(0);
+    require(disk.read(2) == bytes(17));
+
+    Counted media;
+    Engine db(media, 100, true);
+    media.configure_cache(32);
+    // Reuse physical addresses after two swaps. Each generation must
+    // replace any cached page at the same address.
+    for (int i = 1; i <= 6; ++i) {
+        auto updated = bytes(i) + bytes(i + 1);
+        db.put({"key", updated});
+        db.put({"other", "expires", 200});
+        db.commit();
+        db.checkpoint();
+        db.maintain(10, 125);
+        require(!db.copying() && db.get("key", 10)->value == updated);
+        require(!db.get("other", 201));
+        require(db.multi_get({"key", "other", "key"}, 10)[1]->value == "expires");
+    }
+    require(media.cache_hits && !media.cache_misses && media.reads == 2);
+    media.configure_cache(0);
+    Engine recovered(media, 100);
+    require(recovered.get("key", 10)->value == bytes(6) + bytes(7));
+}
 } // namespace
 
 int main() {
+    cache_test();
     Counted disk;
     Engine db(disk, 100, true);
     db.put({"a", "1"});

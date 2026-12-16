@@ -32,7 +32,7 @@ struct Nvme final : Device {
     static constexpr size_t depth = 32;
     std::array<Completion, depth> completions{};
     char* dma = nullptr;
-    std::vector<std::string> gather(const std::vector<uint64_t>& addresses) override {
+    std::vector<std::string> gather_uncached(const std::vector<uint64_t>& addresses) override {
         for (auto a : addresses)
             if (a >= blocks)
                 throw std::out_of_range("gather address");
