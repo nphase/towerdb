@@ -31,6 +31,8 @@ public:
         slots_.resize((n+width_-1)/width_*width_);
     }
     void clear() { std::fill(slots_.begin(), slots_.end(), Slot{}); }
+    size_t slots() const { return slots_.size(); }
+    uint64_t at(size_t i) const { return slots_.at(i).address(); }
     size_t bytes() const { return slots_.capacity()*sizeof(Slot); }
     uint64_t address(Probe p) const { return slots_.at(p.pos).address(); }
     void set(Probe p, uint64_t addr) {

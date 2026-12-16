@@ -1,0 +1,32 @@
+# Experimental disk format 1
+
+Each single-owner Engine uses a fixed-size device with 4096-byte pages. The portable backend uses a locked sparse file with aligned pread/pwrite and fdatasync (F_FULLFSYNC on macOS). Linux also supports O_DIRECT. Device errors fence the process. Reopen with the same geometry after investigating. Never truncate a live database.
+
+## Commit and recovery
+
+Pages 0 and 1 alternate. Each starts with ASCII TOWER001, then little-endian uint64 generation, bank ID, committed page count and device page count. Padding is zero. The last four bytes hold CRC32C over the preceding 4092 bytes. The two equal-sized banks begin at page 2 and page 2 + floor((blocks - 2)/2).
+
+Records start with TDR1, uint16 key length, uint16 value length (65535 for deletion), uint64 Unix expiration milliseconds (zero for persistent), raw key and value, then little-endian CRC32C over the preceding record. A group packs records into its first page. The final record can span up to three pages. Each header starts in the first page. Zero padding fills the last page. Every commit seals the current group, which trades padding for append-only writes.
+
+First drain data and flush, then publish the next commit page and flush again. Recovery validates both commit pages and selects the highest valid generation. Replay only the named bank through the named boundary. Rebuild the 12-byte-slot index using full-key comparisons. Reject bad geometry, malformed headers, bad checksums and capacity overflow. Crash tests inject failure before each of four commit steps. A failed operation may still have reached durable media.
+
+A checkpoint incrementally walks index slots and copies current records to the other bank. Foreground mutations also update that bank during the walk, including tombstones. Only publish the new bank after the walk completes. Expiry is enforced on reads, independently of the sweep. The current design reserves half the device and allocates a second index while copying. It needs headroom for concurrent mutations. It still scans the committed bank on startup. A CRC is no guarantee against all media loss or deliberate modification.
+
+## Reproduce the Linux integration test
+
+From the repository root with Docker and two or more CPUs available:
+
+```sh
+docker build -t towerdb-spdk - < ci/Dockerfile
+docker run --rm -v "$PWD:/src:ro" towerdb-spdk bash -ec '
+  export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
+  cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
+  cmake --build . -j4
+  ./engine_tests direct
+  ./disk_bench direct /tmp/baseline
+  bash /src/ci/nvme.sh'
+```
+
+This disposable test uses an SPDK 25.05 NVMe/TCP target on loopback with a 128 MiB malloc namespace. No host devices are passed through. The optional PCIe driver accepts only an explicit PCI address and uses a DMA buffer, one queue pair and one outstanding command. Hardware PCIe operation, real power cuts and parallel queue depth require further validation. See [SPDK NVMe](https://spdk.io/doc/nvme.html) and [NVMe-oF](https://spdk.io/doc/nvmf.html).
+
+In one ARM64 Docker run both backends recovered 10,000 keys after 16,993 reads and 3,007 overwrites. GET P99 was 473,599 ns on a container file with O_DIRECT and 39,103 ns on a RAM-backed TCP target. The backing devices differ, so no speedup can be attributed to bypass. A group flush every 128 operations is charged to whichever operation closes the group.
