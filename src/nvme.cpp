@@ -19,10 +19,24 @@ struct Nvme final : Device, AsyncReader {
         c.error = spdk_nvme_cpl_is_error(result);
         c.done = true;
     }
+    // TCP keep-alives are submitted by SPDK's admin poller. Check the
+    // deadline during long replays and I/O waits as well as on idle ticks.
+    uint64_t admin_interval = 0, next_admin = 0;
+    void service() override {
+        if (!admin_interval)
+            return;
+        auto now = spdk_get_ticks();
+        if (now < next_admin)
+            return;
+        if (spdk_nvme_ctrlr_process_admin_completions(controller) < 0)
+            throw std::runtime_error("NVMe admin queue disconnected");
+        next_admin = now + admin_interval;
+    }
     void wait(int rc, Completion& c) {
         if (rc)
             throw std::runtime_error("NVMe submit failed");
         while (!c.done) {
+            service();
             if (spdk_nvme_qpair_process_completions(queue, 32) < 0)
                 throw std::runtime_error("NVMe controller disconnected");
         }
@@ -59,6 +73,7 @@ struct Nvme final : Device, AsyncReader {
         lengths[slot] = count;
     }
     void poll_reads() override {
+        service();
         if (spdk_nvme_qpair_process_completions(queue, limit) < 0)
             throw std::runtime_error("NVMe disconnected during read");
     }
@@ -92,9 +107,11 @@ struct Nvme final : Device, AsyncReader {
             // Drain every submitted command before any DMA slot can be reused.
             bool failed = issued != n;
             for (size_t i = 0; i < issued; ++i) {
-                while (!completions[i].done)
+                while (!completions[i].done) {
+                    service();
                     if (spdk_nvme_qpair_process_completions(queue, depth) < 0)
                         throw std::runtime_error("NVMe disconnected during gather");
+                }
                 failed |= completions[i].error;
                 std::memcpy(result[pos + i].data(), dma + i * page, page);
             }
@@ -161,6 +178,8 @@ std::unique_ptr<Device> open_nvme(const std::string& transport, unsigned nsid, b
     io->controller = spdk_nvme_connect(&tr, nullptr, 0);
     if (!io->controller)
         throw std::runtime_error("NVMe connect failed");
+    if (no_pci)
+        io->admin_interval = spdk_get_ticks_hz() / 10;
     io->ns = spdk_nvme_ctrlr_get_ns(io->controller, nsid);
     if (!io->ns || !spdk_nvme_ns_is_active(io->ns))
         throw std::runtime_error("inactive namespace");

@@ -322,6 +322,7 @@ void Engine::checkpoint() {
     }
 }
 void Engine::maintain(uint64_t now, size_t budget, const std::atomic<bool>* waiting) try {
+    io.service();
     if (needs_cleaning())
         checkpoint();
     while (budget--) {

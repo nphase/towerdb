@@ -30,6 +30,8 @@ struct Device : CommitPublisher {
     virtual ~Device() = default;
     virtual void transfer(uint64_t block, char* data, size_t count, bool write) = 0;
     virtual void sync() = 0;
+    // The device owner calls this on its maintenance timer even while idle.
+    virtual void service() {}
     void publish(uint64_t slot, std::string data) override {
         sync();
         write(slot, std::move(data));

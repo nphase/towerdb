@@ -1,6 +1,7 @@
 #include "reactor.hpp"
 #include <cstring>
 #include <source_location>
+#include <random>
 using namespace tower;
 
 namespace {
@@ -180,6 +181,59 @@ void cached() {
     require(db.cleaned == 2);
 }
 
+// A cache smaller than the live set forces eviction during overwrites and
+// bank reuse. Check replies against an independent per-key version history.
+void churn(View mode) {
+    Media io;
+    Engine db(io, 32, true);
+    io.configure_cache(8);
+    Reactor r(io, db, nullptr, mode, 10, 2);
+    std::mt19937 rng(704);
+    std::array<std::optional<std::string>, 16> values;
+    std::array<ReplyTarget, 8> clients;
+    std::array<std::string, 8> expected;
+    constexpr size_t sizes[] = {0, 64, 4096, 8192};
+    for (size_t op = 0; op < 10000; ++op) {
+        size_t id = rng() % values.size(), index = op % clients.size();
+        auto& client = clients[index];
+        while (client.reading)
+            r.advance();
+        require(client.output == expected[index]);
+        client.output.clear();
+        auto& value = values[id];
+        std::string key(256, char(id));
+        auto choice = rng() % 100;
+        if (choice < 85) {
+            send(r, client, {"GET", key});
+            expected[index] = value ? bulk(*value) : "$-1\r\n";
+        } else if (choice < 98) {
+            value.emplace(sizes[rng() % 4], char(id));
+            if (!value->empty())
+                std::memcpy(value->data(), &op, sizeof(op));
+            send(r, client, {"SET", key, *value});
+            expected[index] = "+OK\r\n";
+        } else {
+            send(r, client, {"DEL", key});
+            expected[index] = value ? ":1\r\n" : ":0\r\n";
+            value.reset();
+        }
+        if (op % 4 == 3)
+            r.advance();
+    }
+    r.shutdown();
+    for (size_t i = 0; i < clients.size(); ++i)
+        require(!clients[i].reading && clients[i].output == expected[i]);
+    require(db.cleaned > 2 && r.peak == 2 && r.full && io.cache_hits && io.cache_misses);
+    io.configure_cache(0);
+    Engine recovered(io, 32);
+    for (size_t i = 0; i < values.size(); ++i) {
+        auto record = recovered.get(std::string(256, char(i)), 0);
+        require(record.has_value() == values[i].has_value());
+        if (record)
+            require(record->value == *values[i]);
+    }
+}
+
 void failure(int fault) {
     Media io;
     Engine db(io, 64, true);
@@ -224,6 +278,8 @@ void buffered() {
 int main() {
     exercise();
     cached();
+    churn("durable");
+    churn("buffered");
     for (int i = 0; i < 4; ++i)
         failure(i);
     buffered();

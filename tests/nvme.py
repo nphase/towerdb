@@ -211,3 +211,19 @@ for cache in (0, 1):
         c.close()
         p.terminate()
         assert p.wait(15) == 0
+
+
+# The SPDK test target disconnects an unserviced controller after ten
+# seconds. Force a physical read after a longer period without commands.
+for mode in ([], ["--reactor", "--read-depth", "8"]):
+    p, c = server("--cache-mib", "1", *mode)
+    try:
+        time.sleep(12)
+        before = page_count(c)
+        assert c("GET", "value-0") == wide["value-0"]
+        assert page_count(c) == before + 3
+        print("SPDK idle keep-alive passed", mode or "worker")
+    finally:
+        c.close()
+        p.terminate()
+        assert p.wait(15) == 0
