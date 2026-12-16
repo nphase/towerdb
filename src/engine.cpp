@@ -131,6 +131,7 @@ void Engine::replay() {
                 if (!p.found && ++active.count > capacity)
                     throw Full("increase recovery capacity");
                 active.index.set(p, location(block * page + pos, n, r.expires));
+                active.note(p.pos, r.expires);
             }
             pos += n;
         }
@@ -223,6 +224,7 @@ void Engine::append(Bank& b, const Record& r, Index::Probe p) {
         b.index.erase(p);
     } else {
         b.index.set(p, addr);
+        b.note(p.pos, r.expires);
         if (!p.found)
             ++b.count;
     }
@@ -281,12 +283,28 @@ void Engine::checkpoint() {
         cursor = 0;
     }
 }
-void Engine::maintain(uint64_t now, size_t budget) try {
+void Engine::maintain(uint64_t now, size_t budget, const std::atomic<bool>* waiting) try {
     if (needs_cleaning())
         checkpoint();
     while (budget--) {
         auto n = active.index.slots();
-        auto i = shadow ? cursor++ : sweep++ % n;
+        if (!shadow && sweep % Bank::region == 0) {
+            auto& earliest = active.earliest[sweep / Bank::region];
+            if (!earliest || earliest > now) {
+                sweep += Bank::region;
+                if (sweep >= n) {
+                    sweep = 0;
+                    break;
+                }
+                continue;
+            }
+            // Rebuild this bound over one or more maintenance calls. A
+            // nonzero offset resumes the scan unconditionally.
+            earliest = 0;
+        }
+        auto i = shadow ? cursor++ : sweep++;
+        if (sweep == n)
+            sweep = 0;
         auto addr = active.index.at(i);
         if (addr >= 2 && (shadow || (addr & has_ttl))) {
             auto r = load(active, addr);
@@ -298,8 +316,11 @@ void Engine::maintain(uint64_t now, size_t budget) try {
                         append(*shadow, r, p);
                     }
                 } else {
-                    r.deleted = true;
-                    put(std::move(r));
+                    // We already validated the indexed record. Avoid a
+                    // second read to locate the same key for deletion.
+                    append(active, {r.key, "", 0, true}, {i, 0, true, 0});
+                    dirty = true;
+                    logical_bytes += header + r.key.size();
                 }
                 ++expired;
                 if (needs_cleaning())
@@ -308,11 +329,14 @@ void Engine::maintain(uint64_t now, size_t budget) try {
                 auto p = probe(*shadow, r.key);
                 if (!p.found)
                     append(*shadow, r, p);
+            } else {
+                active.note(i, r.expires);
             }
         }
         if (shadow && cursor == n) {
             publish(*shadow);
             active = std::move(*shadow);
+            sweep = 0;
             shadow.reset();
             // A mostly-live bank can remain above the high-water mark.
             // Avoid copying it again on every idle tick until more data arrives.
@@ -322,11 +346,18 @@ void Engine::maintain(uint64_t now, size_t budget) try {
             ++cleaned;
             break;
         }
+        // Always make progress before yielding to a queued request.
+        if ((!shadow && sweep == 0) || (waiting && waiting->load(std::memory_order_relaxed)))
+            break;
     }
 } catch (const Full&) {
     // Packing order and foreground updates may exhaust the destination.
     // The authoritative bank remains intact until publication succeeds.
     if (!shadow) {
+        // A failed tombstone may leave an expired record behind. Keep
+        // its region eligible if this emergency checkpoint also fails.
+        auto failed = sweep ? sweep - 1 : active.index.slots() - 1;
+        active.note(failed, 1);
         checkpoint();
     } else {
         shadow.reset();

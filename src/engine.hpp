@@ -3,6 +3,7 @@
 #include "store.hpp"
 #include <memory>
 #include <future>
+#include <atomic>
 
 namespace tower {
 struct Record {
@@ -17,9 +18,21 @@ struct Full : std::runtime_error {
 // One reactor owns the engine. Device errors are fatal and must fence the owner.
 class Engine {
     struct Bank {
-        Bank(size_t capacity, unsigned id) : index(capacity), id(id) {}
+        static constexpr size_t region = 256;
+        Bank(size_t capacity, unsigned id)
+            : index(capacity), id(id), earliest((index.slots() + region - 1) / region) {}
+        // A stale lower bound may prompt an early scan. Insertions must
+        // lower it even if the sweep has already passed this slot.
+        void note(size_t slot, uint64_t expires) {
+            if (expires) {
+                auto& bound = earliest[slot / region];
+                if (!bound || bound > expires)
+                    bound = expires;
+            }
+        }
         Index index;
         unsigned id;
+        std::vector<uint64_t> earliest;
         size_t used = 0, count = 0;
         std::string pending;
     };
@@ -56,7 +69,7 @@ class Engine {
                 visitor(load(active, addr));
     }
     std::vector<Record> records();
-    void maintain(uint64_t now, size_t budget);
+    void maintain(uint64_t now, size_t budget, const std::atomic<bool>* waiting = nullptr);
     bool needs_cleaning() const {
         return !shadow && pages() >= retry_after &&
                (pages() * 4 >= span * 3 || active.index.deleted() * 8 > active.index.slots());

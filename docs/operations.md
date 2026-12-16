@@ -34,3 +34,28 @@ The native load generator accepts durations up to seven days. For a 72-hour expe
 ```
 
 From another shell on the same host run `./build/latency 6380 4 5000 259200`. At full rate this schedules 1.296 billion requests, approximately 194 million updates. The load generator fails on a mismatched reply or timeout. This is a hot-set endurance test only. Run separate high-fill and cold-data trials before extrapolating. The command documents a future experiment and is not a recorded result.
+
+## Cache and expiration regression tests
+
+[Two 10M-operation runs](results/cache-soak.txt) on ARM64 Linux in Docker used the same deterministic stream on separate temporary files. Run `./build/soak 10000000 --cache` and `./build/soak 10000000`. The cache variant allocates 256 pages (1 MiB) and clears the cache before every recovery. Both runs applied 1,501,758 updates, performed 93 bank switches and verified all 2,048 keys against the model on 21 reopens. Both wrote 376,840,192 bytes at 1.655× engine write amplification.
+
+| TowerDB cache | Backend pages read, including recovery | Elapsed |
+|---|---:|---:|
+| 1 MiB | 626,635 | 38.36 s |
+| Disabled | 10,371,003 | 59.61 s |
+
+The cache avoided about 94% of backend page reads on this small working set. The file backend also used the OS page cache. These are engine counters and a single timing sample per configuration. They do not measure physical NAND traffic or network latency.
+
+[Idle sweep measurements](results/ttl-idle.txt) used a shared O_DIRECT file, 512 keys with one-hour TTLs, 128-byte values, a single shard, periodic publication and no TowerDB cache. In two seconds of idle time, revision 9b568b9 read 2,290 and 2,304 pages across the two trials. The [regional expiry bounds](storage.md#expiration-and-foreground-requests) reduced both counts to zero. This test excludes keys that expire during the interval.
+
+To reproduce the idle comparison on Linux, first build the current revision as described in the README. Use an empty build-ttl directory and a temporary filesystem that supports direct I/O.
+
+```sh
+mkdir -p build-ttl/previous
+git archive 9b568b9 -- src tools CMakeLists.txt tests | tar -xf - -C build-ttl/previous
+cmake -S build-ttl/previous -B build-ttl/old -DCMAKE_BUILD_TYPE=Release
+cmake --build build-ttl/old --target towerd --parallel 4
+python3 -B tests/ttl_idle.py ./build-ttl/old/towerd ./build/towerd ./build/towerd ./build-ttl/old/towerd
+```
+
+With a single current binary, the test asserts zero idle reads. The [engine tests](../tests/read_path.cpp) cover expiry at the deadline, stale bounds after replay, a shortened TTL behind the scan cursor, interrupted checkpoints and a partial final region.

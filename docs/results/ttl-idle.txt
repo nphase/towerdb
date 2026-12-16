@@ -1,0 +1,4 @@
+server=./old/towerd keys=512 ttl_s=3600 idle_s=2 pages_read_delta=2290
+server=./current/towerd keys=512 ttl_s=3600 idle_s=2 pages_read_delta=0
+server=./current/towerd keys=512 ttl_s=3600 idle_s=2 pages_read_delta=0
+server=./old/towerd keys=512 ttl_s=3600 idle_s=2 pages_read_delta=2304

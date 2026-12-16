@@ -1,0 +1,2 @@
+ops=10000000 updates=1501758 checkpoints=93 verified_reopens=21 logical_bytes=227763066 cache_pages=256 hits=9744368 misses=446714 pages_read=626635 host_bytes=376840192 amplification=1.65453 seconds=38.3573
+ops=10000000 updates=1501758 checkpoints=93 verified_reopens=21 logical_bytes=227763066 cache_pages=0 hits=0 misses=0 pages_read=10371003 host_bytes=376840192 amplification=1.65453 seconds=59.6138

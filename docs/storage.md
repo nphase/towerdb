@@ -8,6 +8,24 @@ Each 12-byte index slot holds a 32-bit fingerprint and a 64-bit locator. Values 
 
 A GET reads the complete extent of a committed candidate in one transfer, checks its length and CRC, then compares the full key. MGET gathers distinct pages across candidates, assembles each record in request order and retries full probes on fingerprint collisions. Unsealed records remain readable in memory. Expiry sweeps skip persistent keys. Checkpoint copies still inspect every live slot. [Read-path tests](../tests/read_path.cpp) count transfers and pages independently, including shared pages, duplicates, replay and TTL handling.
 
+### Expiration and foreground requests
+
+Each bank keeps the earliest possible expiration for each 256-slot region. An eight-byte entry adds about 0.0391 bytes per configured key at 80% load. At 100 billion configured keys that would add about 3.91 GB per bank, or twice that during a checkpoint. Zero indicates no known TTL. Append, replay and checkpoint copy lower the bound when necessary. Overwriting or removing a TTL can leave a conservative earlier timestamp.
+
+An ordinary sweep skips a whole region if no expiration is due. Otherwise it resets the bound and rebuilds it from the surviving TTLs while checking one slot at a time. An interrupted scan resumes inside the group. Writes behind the cursor still update the bound. A checkpoint switch resets the cursor. The owner appends a tombstone using the slot it already verified. Every GET and MGET independently checks absolute expiration. Expired keys can take time to disappear from DBSIZE.
+
+When the shard has queued work, the worker can yield between slots. It can still block on an individual storage operation, a full commit or a bank switch. The sweep budget is 32 units per 10 ms tick, each covering one skipped region or one inspected slot. A checkpoint takes precedence and inspects up to 128 slots per worker iteration.
+
+### Optional page cache
+
+The [eight-way set-associative cache](../src/page_cache.hpp) uses a physical block number to select a set and replaces its least recently used page. Each worker owns its cache. A new process replays storage before enabling it. Writes still go to the device and update cached data after transfer. This also covers reuse of an old bank. The two commit pages bypass the cache, including asynchronous publication by a separate handle.
+
+A multi-page read needs a complete hit to avoid device I/O. Any missing page causes one transfer for the full extent. An MGET gathers just the distinct missing pages and merges them with hits. Every decoded record still passes CRC32C and full-key checks. A cache hit can delay detection of latent storage damage until a later physical read. Keep offline checks and backup drills in place.
+
+### Checksum compatibility
+
+[CRC32C](../src/crc32c.hpp) uses SSE4.2 when available at runtime on supported x86-64 builds or ARM CRC instructions on little-endian AArch64 builds targeting that extension. Other builds use the original table algorithm. The [checksum test](../tests/checksum.cpp) checks known vectors and compares all lengths from 0 through the 8,468-byte maximum record at varying offsets. Run `./build/checksum_tests bench` for the CPU timing comparison. Format 1 and both durable commit barriers are unchanged.
+
 ## Commit and recovery
 
 Pages 0 and 1 alternate. Each starts with ASCII TOWER001, then little-endian uint64 generation, bank ID, committed page count and device page count. Padding is zero. The last four bytes hold CRC32C over the preceding 4092 bytes. The two equal-sized banks begin at page 2 and page 2 + floor((blocks - 2)/2).

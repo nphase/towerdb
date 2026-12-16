@@ -115,6 +115,7 @@ struct Worker {
     std::mutex mutex;
     std::condition_variable cv;
     std::deque<Job> jobs;
+    std::atomic<bool> waiting{false};
     std::promise<void> ready;
     std::atomic<size_t> count = 0, reads = 0, writes = 0, commits = 0, gc = 0, logical = 0;
     std::atomic<size_t> hits = 0, misses = 0;
@@ -156,6 +157,7 @@ struct Worker {
                             batch.push_back(std::move(jobs.front()));
                             jobs.pop_front();
                         }
+                        waiting.store(!jobs.empty(), std::memory_order_relaxed);
                     }
                     std::vector<std::string> replies;
                     for (auto& job : batch) {
@@ -189,7 +191,7 @@ struct Worker {
                     if (due || db.copying() || db.needs_cleaning()) {
                         if (due)
                             tick = steady_clock::now() + milliseconds(10);
-                        db.maintain(now_ms(), db.copying() ? 128 : 32);
+                        db.maintain(now_ms(), db.copying() ? 128 : 32, &waiting);
                     }
                 }
                 db.commit();
@@ -205,6 +207,7 @@ struct Worker {
         if (jobs.size() >= 256)
             return {};
         jobs.push_back({std::move(args), resp3, {}});
+        waiting.store(true, std::memory_order_relaxed);
         cv.notify_one();
         return jobs.back().result.get_future();
     }

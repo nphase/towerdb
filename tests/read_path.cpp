@@ -85,9 +85,56 @@ void cache_test() {
     Engine recovered(media, 100);
     require(recovered.get("key", 10)->value == bytes(6) + bytes(7));
 }
+void ttl_test() {
+    Counted disk;
+    Engine db(disk, 1000, true);
+    auto key = [](size_t slot) {
+        for (size_t i = 0;; ++i) {
+            auto k = std::to_string(i);
+            if (hash_key(k) % 1250 == slot)
+                return k;
+        }
+    };
+    db.put({key(0), "move earlier", 900});
+    db.put({key(255), "trigger", 100});
+    db.put({key(256), "other region", 500});
+    db.put({key(1249), "last", 101});
+    db.commit();
+    auto calls = disk.calls;
+    db.maintain(99, 1250);
+    require(calls == disk.calls);
+    std::atomic<bool> waiting{true};
+    db.maintain(100, 1250, &waiting);
+    require(disk.calls == calls + 1 && db.expired == 0);
+    db.put({key(0), "behind cursor", 101});
+    db.commit();
+    calls = disk.calls;
+    db.maintain(100, 1250);
+    require(disk.calls == calls + 1 && db.expired == 1);
+    db.maintain(101, 1250);
+    require(db.expired == 3 && db.size() == 1);
+    db.checkpoint();
+    db.maintain(101, 1250, &waiting);
+    require(db.copying());
+    db.put({key(255), "during copy", 300});
+    waiting = false;
+    db.maintain(101, 1250, &waiting);
+    require(!db.copying() && db.size() == 2);
+    calls = disk.calls;
+    db.maintain(299, 1250);
+    require(disk.calls == calls);
+    db.maintain(300, 1250);
+    require(db.size() == 1);
+    db.maintain(500, 1250);
+    require(db.size() == 0);
+    db.commit();
+    Engine recovered(disk, 1000);
+    require(recovered.size() == 0);
+}
 } // namespace
 
 int main() {
+    ttl_test();
     cache_test();
     Counted disk;
     Engine db(disk, 100, true);
@@ -112,9 +159,17 @@ int main() {
     recovered.commit();
     Engine last(disk, 100);
     auto reads = disk.calls;
+    last.maintain(20, 125);
+    require(disk.calls == reads);
+    // Replay sees the old TTL of a deleted key. Rebuild the conservative
+    // minimum once, then skip the group until the two live keys expire.
+    last.maintain(21, 125);
+    require(disk.calls == reads + 2 && last.expired == 0);
+    reads = disk.calls;
     last.maintain(99, 125);
-    require(disk.calls == reads + 2);
+    require(disk.calls == reads);
     last.maintain(100, 125);
+    require(disk.calls == reads + 2);
     require(last.size() == 1 && last.expired == 2);
     require(!last.get("a", 0) && !last.get("wide", 0));
     last.commit();

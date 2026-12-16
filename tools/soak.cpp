@@ -8,7 +8,8 @@ using namespace tower;
 
 int main(int argc, char** argv) try {
     uint64_t loops = argc > 1 ? std::stoull(argv[1]) : 100000;
-    if (!loops)
+    const bool cached = argc == 3 && View(argv[2]) == "--cache";
+    if (!loops || (argc > 2 && !cached))
         return 2;
     constexpr int n = 2048;
     std::vector<std::string> model(n);
@@ -19,6 +20,9 @@ int main(int argc, char** argv) try {
     auto file = std::string(path) + "/work";
     auto d = open_file(file, 2048, false);
     auto e = std::make_unique<Engine>(*d, n, true);
+    const size_t cache_pages = cached ? 256 : 0;
+    uint64_t hits = 0, misses = 0;
+    d->configure_cache(cache_pages);
     auto start = std::chrono::steady_clock::now();
     uint64_t logical = 0, checkpoints = 0, updates = 0, restarts = 0;
     for (int i = 0; i < n; ++i) {
@@ -29,7 +33,11 @@ int main(int argc, char** argv) try {
         e->commit();
         logical += e->logical_bytes;
         checkpoints += e->cleaned;
+        hits += d->cache_hits;
+        misses += d->cache_misses;
+        d->configure_cache(0);
         e = std::make_unique<Engine>(*d, n);
+        d->configure_cache(cache_pages);
         ++restarts;
         for (int i = 0; i < n; ++i) {
             auto r = e->get(std::to_string(i), 0);
@@ -61,6 +69,8 @@ int main(int argc, char** argv) try {
     verify();
     std::cout << "ops=" << loops << " updates=" << updates << " checkpoints=" << checkpoints
               << " verified_reopens=" << restarts << " logical_bytes=" << logical
+              << " cache_pages=" << cache_pages << " hits=" << hits + d->cache_hits
+              << " misses=" << misses + d->cache_misses << " pages_read=" << d->reads
               << " host_bytes=" << d->writes * page
               << " amplification=" << double(d->writes * page) / logical << " seconds="
               << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()
