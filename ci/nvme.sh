@@ -13,3 +13,27 @@ rpc.py nvmf_subsystem_add_ns "$nqn" scratch
 rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
 ./disk_bench tcp "trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:$nqn"
 python3 -B /src/tests/nvme.py ./towerd "trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:$nqn"
+
+# Use a separate, blank malloc namespace for the latency-client fixture.
+nqn=nqn.2025-01.io.towerdb:read-bench
+rpc.py bdev_malloc_create -b reads 64 4096
+rpc.py nvmf_create_subsystem "$nqn" -a -s TOWER0002
+rpc.py nvmf_subsystem_add_ns "$nqn" reads
+rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
+transport="trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:$nqn"
+(
+  ./towerd --nvme-tcp "$transport" --keys 1024 --initialize &
+  server=$!
+  trap 'kill "$server" 2>/dev/null || true' EXIT
+  for _ in {1..100}; do
+    kill -0 "$server"
+    if [[ $(redis-cli -p 6380 PING 2>/dev/null) == PONG ]]; then break; fi
+    sleep .1
+  done
+  kill -0 "$server"
+  ./latency 6380 2 100 1 128 8192
+  kill -TERM "$server"
+  wait "$server"
+  trap - EXIT
+)
+./read_bench tcp "$transport" 128 8192 2048 | grep -E '^READ backend=tcp .*pages_read=6144 '
