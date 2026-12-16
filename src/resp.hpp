@@ -2,6 +2,7 @@
 #include "engine.hpp"
 #include <vector>
 namespace tower {
+inline constexpr size_t max_arguments = 128;
 using Args = std::vector<std::string>;
 struct ProtocolError : std::runtime_error {
     using std::runtime_error::runtime_error;

@@ -10,7 +10,7 @@ from network import Client, encode, free_port, reply
 
 
 @contextmanager
-def serve(*options):
+def serve(*options, count=4):
     port = free_port()
     proc = subprocess.Popen([sys.argv[1], "--nvme-tcp", sys.argv[2], "--durability", "durable",
                              "--keys", "128", "--port", str(port), *options],
@@ -18,7 +18,7 @@ def serve(*options):
     clients = []
     try:
         assert b"ready" in proc.stdout.readline()
-        for _ in range(4):
+        for _ in range(count):
             clients.append(Client(port))
             assert clients[-1]("PING") == b"+PONG"
         yield proc, clients
@@ -85,3 +85,42 @@ with serve() as (_, clients):
     assert values[:2] in ([b"2", b"2"], [b"3", b"3"])
     assert values[2:] == [warm, cold]
     print("SPDK interrupted commit recovery passed, recovered pair", values[:2])
+
+# Earlier sockets encounter dependencies before either independent GET.
+# A SET to a new key and its pipelined GET also test order across commits.
+with serve("--reactor", "--read-depth", "8", "--cache-mib", "1",
+           "--overlap-reads", count=8) as (proc, clients):
+    writer, changed, size, stats, second, later, hot, miss = clients
+    assert hot("GET", "warm") == warm
+    os.kill(proc.pid, signal.SIGSTOP)
+    try:
+        assert os.WIFSTOPPED(os.waitpid(proc.pid, os.WUNTRACED)[1])
+        writer.socket.sendall(encode("MSET", "a", 4, "b", 4))
+        changed.socket.sendall(encode("GET", "b") + encode("GET", "a"))
+        size.socket.sendall(encode("DBSIZE"))
+        stats.socket.sendall(encode("INFO"))
+        second.socket.sendall(encode("SET", "later", 5) + encode("GET", "later"))
+        later.socket.sendall(encode("GET", "later"))
+        hot.socket.sendall(encode("GET", "warm"))
+        miss.socket.sendall(encode("GET", "cold"))
+    finally:
+        started = time.monotonic()
+        os.kill(proc.pid, signal.SIGCONT)
+    assert reply(hot.stream) == warm
+    assert reply(miss.stream) == cold
+    print("reads behind dependencies", time.monotonic() - started, flush=True)
+    ready, _, _ = select.select([c.socket for c in clients[:6]], [], [], 0)
+    assert not ready, "a dependent command stalled unrelated sockets"
+    assert reply(writer.stream) == b"+OK"
+    assert reply(changed.stream) == b"4" and reply(changed.stream) == b"4"
+    assert reply(size.stream) == b":4"
+    snapshot = reply(stats.stream).splitlines()
+    assert b"keys:4" in snapshot and b"async_commits:1" in snapshot
+    assert b"reactor_queue_peak:5" in snapshot and b"reactor_queue_depth:2" in snapshot
+    assert b"reactor_commands_deferred:5" in snapshot
+    assert reply(second.stream) == b"+OK" and reply(second.stream) == b"5"
+    assert reply(later.stream) == b"5"
+    info = writer("INFO").splitlines()
+    assert b"async_commits:2" in info and b"keys:5" in info
+    assert b"reactor_queue_depth:0" in info
+    print("SPDK dependent commands and independent sockets passed")

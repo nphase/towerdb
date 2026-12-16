@@ -284,7 +284,6 @@ struct Server {
             deferred += worker->deferred;
         }
         if (reactor) {
-            reactor->wait_for_commit();
             overlapped = reactor->overlapped;
             deferred = reactor->deferred;
             keys = engine->size();
@@ -320,6 +319,9 @@ struct Server {
         field("reactor_gets_completed_during_commit",
               reactor ? reactor->completed_during_commit : 0);
         field("commit_queue_stops", deferred);
+        field("reactor_commands_deferred", reactor ? reactor->queued : 0);
+        field("reactor_queue_depth", reactor ? reactor->waiting() : 0);
+        field("reactor_queue_peak", reactor ? reactor->queue_peak : 0);
         field("hardware_crc32c", crc32c::available());
         field("cache_mib", cfg.cache_mib * cfg.shards);
         field("cache_page_hits", hits);
@@ -392,7 +394,14 @@ struct Server {
             return;
         }
         if (op == "INFO" || op == "DBSIZE") {
-            out += info(op == "DBSIZE");
+            bool size_only = op == "DBSIZE";
+            if (!reactor)
+                out += info(size_only);
+            else if (!reactor->dispatch(client, a, client.resp3, false,
+                                        [this, size_only] { return info(size_only); })) {
+                ++rejected;
+                out += "-BUSY shard queue full\r\n";
+            }
             return;
         }
         if (cfg.shards > 1 && op.starts_with("TOWER.")) {
@@ -409,7 +418,10 @@ struct Server {
         }
         bool get = op == "GET" && a.size() == 2 && a[1].size() <= 256;
         if (reactor) {
-            reactor->dispatch(client, a, client.resp3, get);
+            if (!reactor->dispatch(client, a, client.resp3, get)) {
+                ++rejected;
+                out += "-BUSY shard queue full\r\n";
+            }
             return;
         }
         if (profile && get)

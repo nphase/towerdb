@@ -64,9 +64,9 @@ struct ReactorMedia final : Media, AsyncReader, AsyncCommit {
 static void reactor_cuts() {
     size_t traces = 0;
     for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288}) {
-        for (int boundary = 0; boundary <= 5; ++boundary) {
+        for (int boundary = 0; boundary <= 9; ++boundary) {
             ReactorMedia media;
-            ReplyTarget writer, reader;
+            ReplyTarget writer, reader, middle, second, last;
             std::string value(8192, 'n');
             {
                 Engine db(media, 32, true);
@@ -79,6 +79,13 @@ static void reactor_cuts() {
                 Args set{"MSET", "left", value, "right", "new"}, get{"GET", "other"};
                 try {
                     reactor.dispatch(writer, set, false, false);
+                    Args first_read{"GET", "right"}, last_read{"GET", "right"};
+                    Args next{"MSET", "left", "final", "right", "final"};
+                    reactor.dispatch(middle, first_read, false, true);
+                    reactor.dispatch(second, next, false, false);
+                    reactor.dispatch(last, last_read, false, true);
+                    if (reactor.waiting() != 3 || !middle.output.empty() || !last.output.empty())
+                        throw std::runtime_error("reactor queue order");
                     reactor.dispatch(reader, get, false, true);
                     if (reader.output != bulk("safe") || !writer.output.empty())
                         throw std::runtime_error("reactor publication order");
@@ -94,9 +101,15 @@ static void reactor_cuts() {
             auto left = reopened.get("left", 0), right = reopened.get("right", 0);
             bool before = left && right && left->value == "old" && right->value == "old";
             bool after = left && right && left->value == value && right->value == "new";
-            // Two data transfers and three publication steps.
-            bool ack = boundary == 5;
-            if (writer.output != (ack ? "+OK\r\n" : "") || !(after || (!ack && before)) ||
+            bool final = left && right && left->value == "final" && right->value == "final";
+            // The first MSET writes two extents, the second writes one.
+            // Each also needs a data flush, a descriptor and a final flush.
+            bool ack = boundary >= 5, ack2 = boundary == 9;
+            bool valid = !ack ? (before || after) : ack2 ? final : (after || final);
+            if (!valid || writer.output != (ack ? "+OK\r\n" : "") ||
+                middle.output != (ack ? bulk("new") : "") ||
+                second.output != (ack2 ? "+OK\r\n" : "") ||
+                last.output != (ack2 ? bulk("final") : "") ||
                 reopened.get("other", 0).value().value != "safe")
                 throw std::runtime_error("reactor torn publication");
             ++traces;

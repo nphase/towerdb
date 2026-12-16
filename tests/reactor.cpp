@@ -112,7 +112,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
 void send(Reactor& r, ReplyTarget& target, Args args, bool resp3 = false) {
     require(!target.awaiting_reply);
     bool get = upper(args[0]) == "GET";
-    r.dispatch(target, args, resp3, get);
+    require(r.dispatch(target, args, resp3, get));
 }
 
 void exercise() {
@@ -305,6 +305,10 @@ void publication(int fault) {
         send(r, cold, {"GET", "cold"});
         require(hot.output == bulk("safe") && cold.awaiting_reply && writer.output.empty());
         send(r, dependent, {"GET", "pair"});
+        require(dependent.awaiting_reply && dependent.output.empty() && r.waiting() == 1);
+        require(writer.awaiting_reply && io.sequence == "F");
+        while (dependent.awaiting_reply)
+            r.advance();
     } catch (const Fault&) {
         failed = true;
     }
@@ -327,6 +331,9 @@ void publication(int fault) {
     send(r, writer, {"DEL", "pair"});
     r.disconnect(writer);
     send(r, writer, {"GET", "pair"}, true);
+    require(writer.output.empty() && writer.awaiting_reply);
+    while (writer.awaiting_reply)
+        r.advance();
     require(writer.output == "_\r\n" && r.commits == 2 && r.deferred == 2);
     ReplyTarget final;
     send(r, final, {"SET", "last", "value"});
@@ -352,7 +359,11 @@ void deferred_maintenance() {
     require(io.services == 0 && r.timeout_ms() == 0);
     // A second mutation must service the deferred work before its publication.
     send(r, second, {"SET", "key", "second"});
+    require(second.awaiting_reply && writer.awaiting_reply && !io.services);
+    while (writer.awaiting_reply)
+        r.advance();
     require(writer.output == "+OK\r\n" && second.awaiting_reply && io.services == 1);
+    require(r.waiting() == 1 && io.sequence == "FWF");
     while (db.copying())
         r.advance();
     r.shutdown();
@@ -380,6 +391,9 @@ void publication_filter() {
     send(r, writer, {"PEXPIRE", "ttl", "60000"});
     require(!db.unchanged(alias) && !db.unchanged("ttl"));
     send(r, reader, {"GET", alias});
+    require(reader.awaiting_reply);
+    while (reader.awaiting_reply)
+        r.advance();
     require(writer.output == ":1\r\n" && reader.output == bulk("unrelated"));
     require(r.deferred == 1 && !r.overlapped && r.commits == 1);
     writer.output.clear();
@@ -388,8 +402,72 @@ void publication_filter() {
     writer.output.clear();
     send(r, writer, {"SET", "ttl", "next"});
     send(r, reader, {"TOWER.CHECKPOINT"});
+    require(reader.awaiting_reply && !db.copying());
+    while (reader.awaiting_reply)
+        r.advance();
     require(r.commits == 2 && r.deferred == 2 && db.copying() && writer.output == "+OK\r\n");
     r.shutdown();
+}
+
+void waiting_commands() {
+    Media io;
+    Engine db(io, 64, true);
+    db.put({"safe", "untouched"});
+    db.put({"remove", "old"});
+    db.commit();
+    auto profile = std::make_unique<ReadProfile>();
+    Reactor r(io, db, profile.get(), "durable", 10, 2, true);
+    ReplyTarget first, gone, read, deleted, other, last, snapshot;
+    send(r, first, {"SET", "key", "1"});
+    send(r, gone, {"MSET", "key", "2", "next", "value"});
+    r.disconnect(gone); // Reuse the target before its accepted write runs.
+    send(r, read, {"GET", "next"});
+    send(r, gone, {"DEL", "absent", "remove"});
+    send(r, deleted, {"GET", "remove"}, true);
+    send(r, last, {"GET", "key"});
+    Args info{"INFO"};
+    require(r.dispatch(snapshot, info, false, false, [&] {
+        require(r.commits == 3);
+        return integer(db.size());
+    }));
+    require(r.waiting() == 6 && r.queue_peak == 6 && r.queued == 6 && r.deferred == 1);
+    require(read.awaiting_reply && deleted.awaiting_reply && last.awaiting_reply);
+    require(first.output.empty() && snapshot.output.empty());
+    send(r, other, {"GET", "safe"});
+    r.advance();
+    require(other.output == bulk("untouched") && first.awaiting_reply && r.waiting() == 6);
+    require(profile->total.samples.count == 1);
+    r.shutdown();
+    require(!r.waiting() && r.commits == 3 && first.output == "+OK\r\n");
+    require(gone.output == ":1\r\n" && read.output == bulk("value"));
+    require(deleted.output == "_\r\n" && last.output == bulk("2") && snapshot.output == ":3\r\n");
+    require(profile->total.samples.count == 4 && profile->queue.samples.sum > 0);
+    Engine recovered(io, 64);
+    require(!recovered.get("remove", 0) && recovered.get("next", 0)->value == "value");
+}
+
+void saturation() {
+    Media io;
+    Engine db(io, 64, true);
+    Reactor r(io, db, nullptr, "durable", 10, 2, true);
+    ReplyTarget first, target;
+    send(r, first, {"SET", "key", "1"});
+    for (size_t i = 0; i < 512; ++i) {
+        send(r, target, {"GET", "key"});
+        r.disconnect(target);
+    }
+    Args rejected{"SET", "key", "rejected"};
+    require(!r.dispatch(target, rejected, false, false));
+    require(!target.awaiting_reply && target.output.empty() && r.waiting() == 512);
+    send(r, target, {"GET", "independent"});
+    require(target.output == "$-1\r\n" && r.overlapped == 1);
+    while (first.awaiting_reply)
+        r.advance();
+    require(r.waiting() == 512 && r.timeout_ms() == 0);
+    r.advance();
+    require(r.waiting() == 496 && r.timeout_ms() == 0);
+    r.shutdown();
+    require(!r.waiting() && target.output == "$-1\r\n" && db.get("key", 0)->value == "1");
 }
 
 void failure(int fault) {
@@ -441,6 +519,8 @@ int main() {
     churn("durable", true);
     publication_filter();
     deferred_maintenance();
+    waiting_commands();
+    saturation();
     for (int i = -1; i < 6; ++i)
         publication(i);
     for (int i = 0; i < 4; ++i)

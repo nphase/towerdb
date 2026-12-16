@@ -29,7 +29,7 @@ size_t parse(View s, Args& out) {
         return true;
     };
     size_t count;
-    if (!length('*', 128, count))
+    if (!length('*', max_arguments, count))
         return 0;
     if (!count)
         throw ProtocolError("empty command");

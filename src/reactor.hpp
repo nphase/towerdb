@@ -4,6 +4,8 @@
 #include <array>
 #include <algorithm>
 #include <chrono>
+#include <deque>
+#include <functional>
 
 namespace tower {
 // Stable until the connection is removed. A disconnect detaches the reply
@@ -40,7 +42,30 @@ class Reactor {
     struct Write {
         ReplyTarget* target;
         std::string reply;
+        bool blocked = false;
     };
+    using Query = std::function<std::string()>;
+    struct Waiting {
+        ReplyTarget* target;
+        Args args;
+        bool resp3, get;
+        std::optional<ReadTrace> trace;
+        Query query;
+    };
+    std::deque<Waiting> queue;
+    // Count possible keys of earlier commands, including multi-key writes.
+    // RESP admits at most 127 arguments after the verb. Even if all hash to
+    // one bucket, the 512-command queue fits in a 16-bit count.
+    static constexpr size_t limit = 512;
+    static_assert(limit * (max_arguments - 1) <= UINT16_MAX);
+    std::array<uint16_t, 4096> queued_keys{};
+    void track(const Waiting& w, int delta) {
+        if (w.get || w.query)
+            return;
+        for (size_t i = 1; i < w.args.size(); ++i)
+            if (w.args[i].size() <= 256)
+                queued_keys[hash_key(w.args[i]) % queued_keys.size()] += delta;
+    }
     AsyncCommit* writer = nullptr;
     std::optional<Write> writing;
     bool durable;
@@ -123,15 +148,8 @@ class Reactor {
   public:
     size_t submitted = 0, peak = 0, full = 0;
     size_t commits = 0, overlapped = 0, completed_during_commit = 0, deferred = 0;
-    // INFO and DBSIZE inspect engine state directly on the socket thread.
-    void wait_for_commit() {
-        if (writing) {
-            ++deferred;
-            do {
-                progress();
-            } while (writing);
-        }
-    }
+    size_t queued = 0, queue_peak = 0;
+    size_t waiting() const { return queue.size(); }
     Reactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
             size_t depth, bool overlap = false)
         : device(io), db(engine), profile(timing), durable(mode == "durable"), interval(flush_ms),
@@ -154,24 +172,77 @@ class Reactor {
         if (target.awaiting_reply) {
             if (writing && writing->target == &target)
                 writing->target = nullptr;
+            for (auto& command : queue)
+                if (command.target == &target)
+                    command.target = nullptr;
             for (auto& s : slots)
                 if (s.target == &target)
                     s.target = nullptr;
             target.awaiting_reply = false;
         }
     }
-    void dispatch(ReplyTarget& target, Args& args, bool resp3, bool get) {
+    // A false return leaves the command unaccepted. The server sends BUSY.
+    bool dispatch(ReplyTarget& target, Args& args, bool resp3, bool get, Query query = {}) {
         std::optional<ReadTrace> trace;
         if (profile && get)
             trace.emplace();
-        // Check before planning, including misses, deletes and cache hits.
-        // The mutation filter can conservatively delay a hash collision.
-        if (writing) {
-            if (get && db.unchanged(args[1]))
-                ++overlapped;
-            else
-                wait_for_commit();
+        if (writing || !queue.empty()) {
+            // Neither the current commit nor an earlier queued command may
+            // change this key. Check before any cache or index access.
+            if (get && (!writing || db.unchanged(args[1])) &&
+                (queue.empty() || !queued_keys[hash_key(args[1]) % queued_keys.size()])) {
+                if (writing)
+                    ++overlapped;
+            } else {
+                if (queue.size() == limit)
+                    return false;
+                queue.push_back({&target, std::move(args), resp3, get, trace, std::move(query)});
+                track(queue.back(), 1);
+                target.awaiting_reply = true;
+                ++queued;
+                queue_peak = std::max(queue_peak, queue.size());
+                if (writing && !writing->blocked) {
+                    writing->blocked = true;
+                    ++deferred;
+                }
+                return true;
+            }
         }
+        if (query)
+            target.append(query());
+        else
+            issue(target, args, resp3, get, trace);
+        return true;
+    }
+
+  private:
+    void resume() {
+        // Bound each pass even when many cheap commands become eligible.
+        for (size_t n = 0; n < 16 && !writing && !queue.empty(); ++n) {
+            // Give the socket loop a turn before a synchronous data write
+            // can hold up the replies just prepared for other clients.
+            if (n && !queue.front().get && !queue.front().query)
+                break;
+            auto command = std::move(queue.front());
+            queue.pop_front();
+            track(command, -1);
+            if (command.target) {
+                command.target->awaiting_reply = false;
+                if (command.query)
+                    command.target->append(command.query());
+                else
+                    issue(*command.target, command.args, command.resp3, command.get, command.trace);
+            } else if (!command.get && !command.query) {
+                // Accepted mutations survive a disconnect. Detach the reply
+                // before the temporary target goes out of scope.
+                ReplyTarget discarded;
+                issue(discarded, command.args, command.resp3, false, {});
+                disconnect(discarded);
+            }
+        }
+    }
+    void issue(ReplyTarget& target, Args& args, bool resp3, bool get,
+               std::optional<ReadTrace> trace) {
         if (reader && get) {
             if (trace)
                 trace->started = Clock::now();
@@ -238,8 +309,11 @@ class Reactor {
         }
         publish(target, std::move(reply), trace);
     }
+
+  public:
     // Called even when sockets stay busy. Timers never depend on an idle poll.
     void advance() {
+        bool publishing = writing.has_value();
         progress();
         auto now = Clock::now();
         if (now >= flush) {
@@ -255,14 +329,21 @@ class Reactor {
             else
                 maintain(now);
         }
+        // Send the previous ACK before starting another queued mutation.
+        if (!publishing && !queue.empty())
+            resume();
     }
     int timeout_ms() const {
-        if (pending || writing || db.copying())
+        if (pending || writing || !queue.empty() || db.copying())
             return 0;
         return std::max<int>(0,
                              std::chrono::ceil<Ms>(std::min(tick, flush) - Clock::now()).count());
     }
     void shutdown() {
+        while (!queue.empty()) {
+            drain();
+            resume();
+        }
         drain();
         db.commit();
     }
