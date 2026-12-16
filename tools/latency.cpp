@@ -52,6 +52,8 @@ struct LateGets {
 struct Pair {
     LateGets late;
     Samples gets, puts;
+    uint64_t in_window = 0;
+    Clock::time_point last{};
 };
 struct Connection {
     int fd;
@@ -134,6 +136,7 @@ int main(int argc, char** argv) {
     std::vector<Samples> hot(hot_keys ? clients : 0), cold(hot_keys ? clients : 0);
     std::vector<std::jthread> pool;
     auto start = Clock::now() + milliseconds(300);
+    const auto deadline = start + std::chrono::seconds(seconds);
     for (int i = 0; i < clients; ++i)
         pool.emplace_back([&, i] {
             Connection c(port);
@@ -159,6 +162,8 @@ int main(int argc, char** argv) {
                 auto sent = Clock::now();
                 c.request(command, read ? data : ok);
                 auto finish = Clock::now();
+                stats[i].last = finish;
+                stats[i].in_window += finish <= deadline;
                 auto record = [&](Samples& m) {
                     m.schedule.add(ns(sent - target));
                     m.elapsed.add(ns(finish - target));
@@ -174,10 +179,17 @@ int main(int argc, char** argv) {
     pool.clear();
     auto all = std::make_unique<Pair>();
     for (auto& p : stats) {
+        all->last = std::max(all->last, p.last);
+        all->in_window += p.in_window;
         all->late.merge(p.late);
         all->gets.merge(p.gets);
         all->puts.merge(p.puts);
     }
+    // Report backlog at the scheduled end, excluding thread teardown.
+    auto completed = all->gets.elapsed.count + all->puts.elapsed.count;
+    auto drain = ns(std::max(deadline, all->last) - deadline);
+    std::cout << "LOAD completed=" << completed << " in_window=" << all->in_window
+              << " drain_ns=" << drain << std::endl;
     auto report = [](const char* name, const Samples* s) {
         auto& e = s->elapsed;
         std::cout << name << " samples=" << e.count

@@ -92,6 +92,10 @@ Component percentiles do not add. Measure scheduled arrival through complete rep
 4. Sweep 100M, 1B, 10B and 100B keys, 64 B–8 KiB values, uniform, Zipfian and hotspot traffic, 100/0, 95/5, 85/15 and 50/50 mixes, 25/50/75/90% fill, async/periodic/durable writes, absent/uniform/bursty TTL and 10 min/6 h/72 h durations. Run representative cases first.
 5. Report GET and mutation percentiles separately through P99.99, batch latency, errors, rejections, timeouts, achieved versus offered load, CPU, RSS, bytes/key, amplification, SSD wear and recovery time. Reject runs with growing backlogs or hidden drops. Publish hardware cost per billion live records at the same qualified load.
 
+### Reading the client load counters
+
+The [latency client](../tools/latency.cpp) prints a `LOAD` row after the last verified response. Divide `in_window` by the requested duration in seconds for achieved operations/s within the schedule. Subtract it from `completed` to count operations still outstanding or undispatched at the deadline. The `drain_ns` field measures the delay from that deadline until the last reply, or zero when every reply arrived in time. Preloading, startup lead time and thread teardown are excluded. All verified operations count toward the latency distributions, including late completions. A run can catch up by the end and still have poor P99. Check dispatch delay alongside round-trip time.
+
 ## Initial client measurements
 
 [Raw cloud results](results/gce-local-ssd.txt) from a disposable us-central1-a n2-standard-8 with one local NVMe SSD, Ubuntu 24.04 and ext4. The client and server shared a host, with separate CPU sets. The four-shard server used ordinary file I/O and the OS page cache. Each mode used 1,000 preloaded 128-byte values, four TCP connections, 5,000 scheduled operations/sec and ten seconds of traffic. Each mode completed 42,547 reads and 7,453 updates with zero rejected commands. No checkpoint ran. The separate O_DIRECT storage benchmark had a 667 µs GET P99.
