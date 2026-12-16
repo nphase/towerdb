@@ -13,6 +13,39 @@ struct ReadTrace {
     uint64_t storage_ns = 0;
 };
 
+// Wall time on the reactor, including descheduling. The cause intervals
+// are subsets of the active pass and must not be added to that total.
+struct ReactorTiming {
+    struct Interval {
+        uint64_t count = 0, maximum = 0, over25 = 0, over50 = 0, over100 = 0, over250 = 0;
+        void add(ReadTrace::Clock::duration elapsed) {
+            uint64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+            ++count;
+            maximum = std::max(maximum, ns);
+            over25 += ns >= 25000;
+            over50 += ns >= 50000;
+            over100 += ns >= 100000;
+            over250 += ns >= 250000;
+        }
+    };
+    Interval active, slot, drain, maintenance, command;
+    template <class Emit> void report(Emit field) const {
+        auto emit = [&](std::string prefix, const Interval& v) {
+            field(prefix + "_count", v.count);
+            field(prefix + "_max_ns", v.maximum);
+            field(prefix + "_ge25us", v.over25);
+            field(prefix + "_ge50us", v.over50);
+            field(prefix + "_ge100us", v.over100);
+            field(prefix + "_ge250us", v.over250);
+        };
+        emit("reactor_active", active);
+        emit("reactor_slot", slot);
+        emit("reactor_drain", drain);
+        emit("reactor_maintenance", maintenance);
+        emit("reactor_command", command);
+    }
+};
+
 struct ReadProfile {
     struct Stage {
         Histogram samples;

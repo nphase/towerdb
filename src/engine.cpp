@@ -188,14 +188,12 @@ void Engine::finish_commit() {
     ++io.writes;
     io.barriers += 2;
 }
-void Engine::begin_command() {
+void Engine::begin_command(bool stage_data) {
     if (!pending_keys || dirty || collecting || !staged.empty() || pending_commit.valid())
         throw std::logic_error("invalid publication mode");
-    collecting = true;
+    collecting = stage_data;
 }
 bool Engine::begin_publication(AsyncCommit& writer) {
-    if (!collecting)
-        throw std::logic_error("missing command");
     if (dirty)
         drain(active);
     collecting = false;

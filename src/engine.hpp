@@ -60,7 +60,7 @@ class Engine {
     bool collecting = false;
     std::vector<DataWrite> staged;
     View staged_at(uint64_t block) const;
-    void begin_command();
+    void begin_command(bool stage_data);
     bool begin_publication(AsyncCommit& writer);
     bool poll_publication(AsyncCommit& writer);
     void replay();

@@ -1,0 +1,15 @@
+# TowerDB engineering tasks
+
+See the [roadmap](docs/roadmap.md) for milestones and the [validation register](docs/validation.md) for what has been tested. The [Redpanda review](docs/redpanda.md) explains the performance experiments.
+
+## Reactor and networking
+
+Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clients during the runtime comparison. SPDK already uses [DPDK for its default environment](https://spdk.io/doc/porting.html). Using DPDK for client networking is a separate decision.
+
+- [ ] **Compare Seastar before extending the SPDK reactor across cores.** Prototype one [Seastar](https://seastar.io/) shard with the same storage engine, SPDK queue pair, Linux TCP, CPU affinity, read depth, page cache, acknowledgment policy and RESP workload as the current reactor. Drive SPDK completions on the shard and check progress under saturation. Compare client P99 and P99.9, SET latency, CPU per operation, maintenance progress and scheduling complexity. Proceed to a multicore trial only if it preserves recovery, ordering and backpressure and shows a repeatable latency or maintainability benefit.
+- [ ] **Measure the Linux TCP path between two hosts.** Compare against loopback with the same client count, load and server. Measure client dispatch delay, round-trip time, server stalls, retransmissions and CPU load. Account separately for TLS and proxy overhead. Verify that the client can sustain the offered rate.
+- [ ] **Evaluate [DPDK networking](https://doc.dpdk.org/guides/prog_guide/ethdev/ethdev.html) only if the two-host measurements show a network bottleneck.** Compare a userspace TCP implementation with tuned Linux TCP on the same hosts. Require Redis client compatibility, equivalent transport security and a repeatable end-to-end benefit that justifies dedicated cores and NIC ownership.
+
+## Measurement protocol
+
+Start with the 85/15 workload and 8 KiB values. Keep the durable acknowledgment boundary fixed. Repeat with a hot set and a working set larger than cache. Reverse trial order and publish all passes with response checks, offered and achieved load, errors and CPU use. Confirm any latency gain without profiling. The client GET P99 target is under 250 µs.

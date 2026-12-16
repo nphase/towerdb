@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory() as d:
                        capture_output=True, timeout=5)
     assert p.returncode and b"invalid numeric option" in p.stderr
 
-    for opts in (["--shards", "2"], ["--overlap-reads"], ["--read-depth", "8"],
+    for opts in (["--async-writes"], ["--shards", "2"], ["--overlap-reads"], ["--read-depth", "8"],
                  ["--read-depth", "0"], ["--read-depth", "33"]):
         p = subprocess.run([sys.argv[1], "--file", d + "/invalid", "--reactor", *opts],
                            capture_output=True, timeout=5)

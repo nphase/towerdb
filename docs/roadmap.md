@@ -2,6 +2,8 @@
 
 TowerDB aims to compete with Aerospike for adtech profile lookups, audience membership, attribution and frequency caps. The engine and clustering code share the [Business Source License 1.1](../LICENSE). The [license summary](../README.md#license) describes production use and the four-year conversion to Apache 2.0. [Aerospike Community Edition](https://github.com/aerospike/aerospike-server/blob/master/LICENSE) is available under AGPLv3. Compare operational cost and latency at equivalent guarantees.
 
+See the [engineering task list](../TODO.md) for the Seastar runtime comparison and the criteria for evaluating DPDK networking.
+
 ## Proposed Redis interface
 
 The [single-node server](server.md) implements a binary-safe subset of [RESP2/RESP3](https://redis.io/docs/latest/develop/reference/protocol-spec/) over nonblocking Linux TCP. Support pipelining, connection-level command dependencies and ordered replies. Use RSS affinity, SO_REUSEPORT, bounded input and output buffers, batched socket operations and incremental parsing. Validate lengths before allocation and test fragmented frames, slow consumers and disconnects. Include authentication, authorization and transport protection before external deployment.

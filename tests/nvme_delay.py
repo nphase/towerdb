@@ -38,7 +38,7 @@ with serve("--initialize") as (_, clients):
 
 for trial in (1, 2, 3):
     overlap = trial > 1
-    options = ["--overlap-reads"] if overlap else []
+    options = ["--overlap-reads", "--async-writes"] if overlap else []
     with serve("--reactor", "--read-depth", "8", "--cache-mib", "1", *options) as (proc, clients):
         writer, hot, miss, dependent = clients
         assert hot("GET", "warm") == warm
@@ -92,7 +92,7 @@ with serve() as (_, clients):
 # Earlier sockets encounter dependencies before either independent GET.
 # A SET to a new key and its pipelined GET also test order across commits.
 with serve("--reactor", "--read-depth", "8", "--cache-mib", "1",
-           "--overlap-reads", count=8) as (proc, clients):
+           "--overlap-reads", "--async-writes", count=8) as (proc, clients):
     writer, changed, size, stats, second, later, hot, miss = clients
     assert hot("GET", "warm") == warm
     os.kill(proc.pid, signal.SIGSTOP)

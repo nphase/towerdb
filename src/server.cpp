@@ -41,7 +41,7 @@ struct Config {
     std::string file, mode = "durable", tcp, pci;
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1;
-    bool reactor = false;
+    bool reactor = false, async_writes = false;
     bool profile_get = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
@@ -59,6 +59,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--prefill") {
             c.prefill = true;
+            continue;
+        }
+        if (k == "--async-writes") {
+            c.async_writes = true;
             continue;
         }
         if (k == "--overlap-reads") {
@@ -110,6 +114,8 @@ Config options(int argc, char** argv) {
     if ((!c.file.empty() + !c.tcp.empty() + !c.pci.empty()) != 1 ||
         (c.file.empty() && (c.direct || c.prefill || c.shards != 1)))
         throw std::invalid_argument("choose --file PATH or one explicit single-shard NVMe target");
+    if (c.async_writes && (!c.overlap || !c.file.empty()))
+        throw std::invalid_argument("--async-writes requires SPDK and --overlap-reads");
     if (c.overlap &&
         (c.mode != "durable" || (c.file.empty() ? !c.reactor || c.read_depth < 2 : c.reactor)))
         throw std::invalid_argument(
@@ -316,6 +322,7 @@ struct Server {
         field("profile_get", cfg.profile_get);
         field("overlap_reads", cfg.overlap);
         field("gets_during_commit", overlapped);
+        field("async_writes", cfg.async_writes);
         field("async_commits", reactor ? reactor->commits : 0);
         field("async_data_writes", reactor ? reactor->data_writes : 0);
         field("async_data_pages", reactor ? reactor->data_pages : 0);
@@ -336,8 +343,11 @@ struct Server {
         field("commit_generations", c);
         field("checkpoints", g);
         field("logical_bytes", l);
-        if (profile)
+        if (profile) {
             profile->report(field);
+            if (reactor)
+                reactor->timing.report(field);
+        }
         return bulk(s);
     }
     void dispatch(Client& client, Args a) {
@@ -523,7 +533,8 @@ struct Server {
             device->profile_reads = cfg.profile_get;
             device->configure_cache(cfg.cache_mib * (1048576 / page));
             reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), cfg.mode,
-                                                cfg.flush_ms, cfg.read_depth, cfg.overlap);
+                                                cfg.flush_ms, cfg.read_depth, cfg.overlap,
+                                                cfg.async_writes);
         } else {
             for (size_t i = 0; i < cfg.shards; ++i)
                 workers.emplace_back(std::make_unique<Worker>(cfg, i, wake[1]));
@@ -535,7 +546,11 @@ struct Server {
         auto poll_until = steady_clock::time_point::min();
         if (cfg.poll_us && !reactor)
             pin(cfg.shards);
+        const bool time_pass = reactor && profile;
         while (!stopping) {
+            steady_clock::time_point started, before_poll, after_poll;
+            if (time_pass)
+                started = steady_clock::now();
             if (reactor)
                 reactor->advance();
             std::vector<pollfd> fds{{listener, POLLIN, 0}, {wake[0], POLLIN, 0}};
@@ -549,6 +564,8 @@ struct Server {
                 fds.push_back({fd, mask, 0});
             }
             int events;
+            if (time_pass)
+                before_poll = steady_clock::now();
             do {
                 bool spin = cfg.poll_us && steady_clock::now() < poll_until;
                 auto timeout = reactor ? reactor->timeout_ms() : 100;
@@ -558,6 +575,8 @@ struct Server {
                 if (events || buffered || !spin)
                     break;
             } while (!stopping);
+            if (time_pass)
+                after_poll = steady_clock::now();
             if (events < 0) {
                 if (errno == EINTR)
                     continue;
@@ -591,6 +610,9 @@ struct Server {
                     clients.erase(fd);
                 }
             }
+            if (time_pass)
+                reactor->timing.active.add((before_poll - started) +
+                                           (steady_clock::now() - after_poll));
         }
         if (reactor)
             reactor->shutdown();

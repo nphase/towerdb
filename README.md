@@ -26,6 +26,8 @@ redis-cli -p 6380 INFO
 
 See the [validation register](docs/validation.md) for all eight engineering phases and their remaining limits. The in-memory microbenchmark is available separately as `./build/tower_bench 1000000 1000000 128` (keys, operations and value bytes).
 
+See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpanda.md) for the Seastar, SPDK and networking experiments.
+
 ## Latest experiments
 
 [Queued SPDK commands](docs/operations.md#queued-commands-and-socket-progress) let independent reads pass a waiting writer and dependent reads on other sockets. With an artificial 500 ms completion delay per write, two unrelated reads arrived after **500 ms** instead of **2,001 ms** in an eight-client ordering test. The [bounded queue](docs/server.md#overlapping-durable-spdk-commits) is part of the opt-in reactor with durable read overlap. The [local NVMe/TCP comparison](docs/performance.md#local-nvmetcp-run-with-queued-commands) verified 352,000 timed responses and saw mixed P99 results. The virtual PCIe measurements below predate this change.

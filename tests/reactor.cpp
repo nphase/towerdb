@@ -230,11 +230,11 @@ void cached() {
 
 // A cache smaller than the live set forces eviction during overwrites and
 // bank reuse. Check replies against an independent per-key version history.
-void churn(View mode, bool overlap = false) {
+void churn(View mode, bool overlap = false, bool async_writes = false) {
     Media io;
     Engine db(io, 32, true);
     io.configure_cache(8);
-    Reactor r(io, db, nullptr, mode, 10, 2, overlap);
+    Reactor r(io, db, nullptr, mode, 10, 2, overlap, async_writes);
     std::mt19937 rng(704);
     std::array<std::optional<std::string>, 16> values;
     std::array<ReplyTarget, 8> clients;
@@ -275,7 +275,7 @@ void churn(View mode, bool overlap = false) {
         require(r.commits && r.overlapped && r.completed_during_commit && r.deferred);
         require(io.sequence.size() == r.data_writes + 3 * r.commits);
         for (size_t i = 0; i < io.sequence.size();) {
-            require(io.sequence[i] == 'D');
+            require((io.sequence[i] == 'D') == async_writes);
             while (i < io.sequence.size() && io.sequence[i] == 'D')
                 ++i;
             require(io.sequence.substr(i, 3) == "FWF");
@@ -301,7 +301,7 @@ void publication(int fault) {
     io.configure_cache(16);
     require(db.get("other", 0)->value == "safe");
     auto epoch = db.epoch(), barriers = io.barriers;
-    Reactor r(io, db, nullptr, "durable", 10, 2, true);
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true);
     ReplyTarget writer, hot, cold, dependent;
     io.observe = &writer;
     io.fault = fault;
@@ -367,7 +367,7 @@ void staged_collision(bool cache) {
     db.commit();
     auto writes = io.writes;
     auto pages = db.pages();
-    Reactor r(io, db, nullptr, "durable", 10, 2, true);
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true);
     ReplyTarget writer, reader, dependent;
     std::string v(8192, 'v');
     send(r, writer, {"MSET", first, std::string(8192, 'x'), first, v});
@@ -397,7 +397,7 @@ void deferred_maintenance() {
     Engine db(io, 64, true);
     db.put({"other", "safe"});
     db.commit();
-    Reactor r(io, db, nullptr, "durable", 10, 2, true);
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true);
     ReplyTarget writer, reader, second;
     db.checkpoint(); // Force maintenance due without depending on the wall clock.
     send(r, writer, {"SET", "key", "first"});
@@ -434,7 +434,7 @@ void publication_filter() {
     db.put({alias, "unrelated"});
     db.put({"ttl", "keep"});
     db.commit();
-    Reactor r(io, db, nullptr, "durable", 10, 2, true);
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true);
     ReplyTarget writer, reader;
     send(r, writer, {"PEXPIRE", "ttl", "60000"});
     require(!db.unchanged(alias) && !db.unchanged("ttl"));
@@ -464,7 +464,7 @@ void waiting_commands() {
     db.put({"remove", "old"});
     db.commit();
     auto profile = std::make_unique<ReadProfile>();
-    Reactor r(io, db, profile.get(), "durable", 10, 2, true);
+    Reactor r(io, db, profile.get(), "durable", 10, 2, true, true);
     ReplyTarget first, gone, read, deleted, other, last, snapshot;
     send(r, first, {"SET", "key", "1"});
     send(r, gone, {"MSET", "key", "2", "next", "value"});
@@ -497,7 +497,7 @@ void waiting_commands() {
 void saturation() {
     Media io;
     Engine db(io, 64, true);
-    Reactor r(io, db, nullptr, "durable", 10, 2, true);
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true);
     ReplyTarget first, target;
     send(r, first, {"SET", "key", "1"});
     for (size_t i = 0; i < 512; ++i) {
@@ -565,6 +565,7 @@ int main() {
     churn("durable");
     churn("buffered");
     churn("durable", true);
+    churn("durable", true, true);
     publication_filter();
     staged_collision(false);
     staged_collision(true);

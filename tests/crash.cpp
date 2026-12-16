@@ -74,7 +74,7 @@ static void reactor_cuts() {
                 media.configure_cache(16);
                 db.batch({{"left", "old"}, {"right", "old"}, {"other", "safe"}});
                 db.commit();
-                Reactor reactor(media, db, nullptr, "durable", 10, 2, true);
+                Reactor reactor(media, db, nullptr, "durable", 10, 2, true, true);
                 media.tear = tear;
                 media.remaining = boundary;
                 Args set{"MSET", "left", value, "right", "new"}, get{"GET", "other"};

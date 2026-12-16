@@ -69,7 +69,7 @@ class Reactor {
     }
     AsyncCommit* writer = nullptr;
     std::optional<Write> writing;
-    bool durable;
+    bool durable, async_data;
     bool maintenance_due = false;
     Ms interval;
     Time tick = Clock::now() + Ms(10), flush;
@@ -140,6 +140,9 @@ class Reactor {
     }
 
     void maintain(Time now) {
+        Time start;
+        if (profile)
+            start = Clock::now();
         drain();
         maintenance_due = false;
         if (now >= tick)
@@ -147,18 +150,24 @@ class Reactor {
         db.maintain(wall_ms(), db.copying() ? 8 : 32);
         if (durable)
             db.commit();
+        if (profile)
+            timing.maintenance.add(Clock::now() - start);
     }
 
   public:
+    ReactorTiming timing;
     size_t submitted = 0, peak = 0, full = 0;
     size_t commits = 0, overlapped = 0, completed_during_commit = 0, deferred = 0;
     size_t queued = 0, queue_peak = 0;
     size_t data_writes = 0, data_pages = 0, completed_during_data = 0;
     size_t waiting() const { return queue.size(); }
     Reactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
-            size_t depth, bool overlap = false)
-        : device(io), db(engine), profile(timing), durable(mode == "durable"), interval(flush_ms),
+            size_t depth, bool overlap = false, bool async_writes = false)
+        : device(io), db(engine), profile(timing), durable(mode == "durable"),
+          async_data(async_writes), interval(flush_ms),
           flush(mode == "periodic" ? Clock::now() + interval : Time::max()) {
+        if (async_data && !overlap)
+            throw std::invalid_argument("async data requires read overlap");
         if (!depth || depth > AsyncReader::limit)
             throw std::invalid_argument("invalid read depth");
         if (depth > 1) {
@@ -266,8 +275,11 @@ class Reactor {
                     } while (pending == slots.size());
                     // Attribute only slot wait to queue time, keeping the
                     // preceding lookup in the execution interval.
-                    if (trace)
-                        trace->started += Clock::now() - waiting;
+                    if (trace) {
+                        auto duration = Clock::now() - waiting;
+                        trace->started += duration;
+                        timing.slot.add(duration);
+                    }
                 }
                 auto i =
                     std::find_if(slots.begin(), slots.end(), [](auto& s) { return !s.active; }) -
@@ -286,16 +298,24 @@ class Reactor {
         // Never allow writes, explicit commits, MGET or maintenance to
         // invalidate a planned read. Index misses and unsealed reads are safe.
         if (!get) {
-            drain();
+            if (profile && pending) {
+                auto start = Clock::now();
+                drain();
+                timing.drain.add(Clock::now() - start);
+            } else
+                drain();
             // Consecutive writers in one socket pass cannot starve expiry
             // or cleaning when an earlier publication crossed a deadline.
             if (maintenance_due)
                 maintain(Clock::now());
             if (writer)
-                db.begin_command();
+                db.begin_command(async_data);
         }
         if (trace && !reader)
             trace->started = Clock::now();
+        Time started;
+        if (profile && !get)
+            started = Clock::now();
         auto before = db.read_ns();
         std::string reply;
         try {
@@ -309,6 +329,8 @@ class Reactor {
             if (writer && db.begin_publication(*writer)) {
                 target.awaiting_reply = true;
                 writing.emplace(&target, std::move(reply));
+                if (profile)
+                    timing.command.add(Clock::now() - started);
                 data_writes += db.staged.size();
                 for (const auto& extent : db.staged)
                     data_pages += extent.data.size() / page;
@@ -316,6 +338,8 @@ class Reactor {
             }
             db.commit();
         }
+        if (profile && !get)
+            timing.command.add(Clock::now() - started);
         publish(target, std::move(reply), trace);
     }
 

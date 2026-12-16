@@ -22,7 +22,35 @@ struct Samples {
         roundtrip.merge(other.roundtrip);
     }
 };
+struct LateGets {
+    uint64_t dispatch_only = 0, rtt_only = 0, both = 0, combined = 0;
+    uint64_t dispatch_ns = 0, rtt_ns = 0;
+    void add(uint64_t dispatch, uint64_t rtt) {
+        constexpr uint64_t budget = 250000;
+        if (dispatch + rtt < budget)
+            return;
+        dispatch_ns += dispatch;
+        rtt_ns += rtt;
+        if (dispatch >= budget && rtt >= budget)
+            ++both;
+        else if (dispatch >= budget)
+            ++dispatch_only;
+        else if (rtt >= budget)
+            ++rtt_only;
+        else
+            ++combined;
+    }
+    void merge(const LateGets& other) {
+        dispatch_only += other.dispatch_only;
+        rtt_only += other.rtt_only;
+        both += other.both;
+        combined += other.combined;
+        dispatch_ns += other.dispatch_ns;
+        rtt_ns += other.rtt_ns;
+    }
+};
 struct Pair {
+    LateGets late;
     Samples gets, puts;
 };
 struct Connection {
@@ -137,13 +165,16 @@ int main(int argc, char** argv) {
                     m.roundtrip.add(ns(finish - sent));
                 };
                 record(read ? stats[i].gets : stats[i].puts);
-                if (hot_keys && read)
+                if (hot_keys && read) {
                     record(popular ? hot[i] : cold[i]);
+                    stats[i].late.add(ns(sent - target), ns(finish - sent));
+                }
             }
         });
     pool.clear();
     auto all = std::make_unique<Pair>();
     for (auto& p : stats) {
+        all->late.merge(p.late);
         all->gets.merge(p.gets);
         all->puts.merge(p.puts);
     }
@@ -161,6 +192,10 @@ int main(int argc, char** argv) {
     report("GET", &all->gets);
     report("SET", &all->puts);
     if (hot_keys) {
+        const auto& m = all->late;
+        std::cout << "GET_LATE dispatch_only=" << m.dispatch_only << " rtt_only=" << m.rtt_only
+                  << " both=" << m.both << " combined=" << m.combined
+                  << " dispatch_ns=" << m.dispatch_ns << " rtt_ns=" << m.rtt_ns << std::endl;
         for (auto* group : {&hot, &cold}) {
             auto totals = std::make_unique<Samples>();
             for (auto& sample : *group)

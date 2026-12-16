@@ -58,7 +58,7 @@ class AsyncCommit {
     virtual ~AsyncCommit() = default;
     bool writing_data() const { return stage == Stage::data; }
     void start(uint64_t block, std::string data, std::span<const DataWrite> extents) {
-        if (stage != Stage::idle || block > 1 || data.size() != page || extents.empty())
+        if (stage != Stage::idle || block > 1 || data.size() != page)
             throw std::logic_error("invalid async commit");
         bytes = std::move(data);
         slot = block;

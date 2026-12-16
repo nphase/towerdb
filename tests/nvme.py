@@ -206,9 +206,11 @@ finally:
 
 # Acknowledged, versioned updates must be present after an abrupt teardown.
 # The RAM target remains live across the server process crash.
-for trial in range(4):
+for trial in range(6):
     cache = trial % 2
     options = ["--overlap-reads"] if trial >= 2 else []
+    if trial >= 4:
+        options.append("--async-writes")
     p, c = server("--reactor", "--read-depth", "8", "--cache-mib", str(cache), *options)
     peers = []
     try:
@@ -233,6 +235,8 @@ for trial in range(4):
                 assert reply(peer.stream) == current
             previous = current
         info = c("INFO")
+        assert (b"async_writes:1" in info.splitlines()) == (trial >= 4)
+        assert (b"async_data_pages:63" in info.splitlines()) == (trial >= 4)
         assert (b"async_commits:21" in info.splitlines()) == bool(options)
         assert (b"async_gets:0\r\n" in info) == bool(cache)
         for peer in peers:
