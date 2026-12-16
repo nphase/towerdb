@@ -1,0 +1,73 @@
+# Product scope and engineering roadmap
+
+TowerDB aims to compete with Aerospike for adtech profile lookups, audience membership, attribution and frequency caps. The intended distribution model is Apache 2.0 for the engine and future clustering, with no edition-based scale limits. [Aerospike Community Edition](https://github.com/aerospike/aerospike-server/blob/master/LICENSE) is available under AGPLv3. Compare operational cost and latency at equivalent guarantees.
+
+## Proposed Redis interface
+
+No network commands are implemented yet. Start with binary-safe [RESP2/RESP3](https://redis.io/docs/latest/develop/reference/protocol-spec/) over nonblocking Linux TCP. Support pipelining, connection-level command dependencies and ordered replies. Use RSS affinity, SO_REUSEPORT, bounded input and output buffers, batched socket operations and incremental parsing. Validate lengths before allocation and test fragmented frames, slow consumers and disconnects. Include authentication, authorization and transport protection before external deployment.
+
+| Scope | Candidate commands |
+|---|---|
+| Connection | HELLO, AUTH, PING, QUIT, SELECT |
+| Read | GET, MGET, EXISTS |
+| Write | SET with NX, XX, EX and PX, GETDEL, DEL, UNLINK |
+| Expiry | EXPIRE, PEXPIRE, TTL, PTTL, PERSIST |
+| Counter | INCR, INCRBY, DECR, DECRBY |
+| Operations | INFO, DBSIZE, CONFIG GET |
+| Coordinated operations | MSET and cross-owner multi-key commands after atomicity tests |
+
+Test actual client libraries and differential command behavior against Redis. Document errors, TTL transitions, conditional outcomes and integer overflow. Preserve atomicity for commands that promise it. Reject unsupported operations explicitly. Defer collections, streams, Lua, general transactions and range scans.
+
+Potential extensions include versioned CAS, GETMETA, TOUCHTTL and an atomic INCRLIMIT with expiry for frequency caps. Define retries and idempotence before using counters for billing. Measure TCP first. Consider DPDK with a userspace TCP stack or RDMA for specialized native clients only if measurements justify the operational cost.
+
+### Illustrative future configuration
+
+This is a proposal. There is no configuration parser today.
+
+```toml
+[namespace.profiles]
+durability = "periodic"
+flush_interval_ms = 10
+default_ttl = "30d"
+
+[namespace.frequency_caps]
+durability = "durable"
+default_ttl = "24h"
+
+[namespace.audiences]
+durability = "async"
+default_ttl = "7d"
+```
+
+## Milestones
+
+Rough engineering effort, subject to overlap, hardware access and changing scope. The local prototype begins M0 and M1. No milestone has passed its full exit criteria.
+
+| Stage | Exit criteria | Estimate |
+|---|---|---|
+| M0 | Versioned record specification, asynchronous simulator, reproducible fault traces | 2 weeks |
+| M1 | Compare compact indexes at 1B keys with misses, skew, deletion churn and collision tests | 2–3 weeks |
+| M2 | Linux SPDK GET/SET with DMA pools and direct I/O baseline | 3–4 weeks |
+| M3 | Pinned multicore reactors, TCP/RESP and client compatibility suite | 3–4 weeks |
+| M4 | TTL, safe reclamation and steady-state wear measurements | 4–6 weeks |
+| M5 | Durable groups, incremental checkpoints and power-cut recovery | 4–6 weeks |
+| M6 | Bounded scheduling, metrics and client tail-latency validation | 4–8 weeks |
+| M7 | Fault injection, fuzzing, endurance, upgrades and operational tooling | 8–12 weeks |
+| M8 | Partition migration, replication, quorum, failover and split-brain tests | 6–12 additional months |
+
+A first benchmarkable alpha in roughly three months and a single-node production candidate in 9–12 months assume 2–3 experienced engineers and parallel work. Distributed production readiness could take 12–24 months or longer. These estimates are planning ranges.
+
+## Code organization
+
+Keep the current C++23/CMake project small. As mechanisms become real, separate core reactors and allocators, index, block devices, segment management, engine semantics, network, cluster and telemetry. Add benchmark, inspect, format and CLI tools separately. Evaluate GoogleTest, libFuzzer, Prometheus and HDR Histogram when needed. Keep CI runnable without raw hardware.
+
+## Open workload questions
+
+- Measure median, mean and tail key/value lengths, binary versus fixed-width IDs and compressibility.
+- Determine the fraction expiring, TTL distribution, synchronized bursts and refresh rules.
+- Collect hot-key skew, negative lookups, geographic locality and cache reuse.
+- Separate inserts, replacements, counters, partial updates and deletes in the 15% mutation mix.
+- Measure lookups per bid, pipeline depth, batch size and the deadline for the entire bid.
+- Choose acceptance thresholds for write latency, tolerated loss, availability, overload and restarts.
+
+Next experiment: add delete-heavy, miss-heavy and skewed runs with probe histograms. Compare long-lived linear probing to bucketized lookup before committing to a device address layout.

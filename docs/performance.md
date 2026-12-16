@@ -1,0 +1,79 @@
+# Capacity model and benchmark protocol
+
+All numbers below are planning assumptions or arithmetic, except where linked to vendor documentation. Use decimal GB/TB for hardware capacity and binary KiB for payloads. See [local measurements](prototype.md#first-measurement) separately.
+
+## Cost per billion records
+
+[Aerospike documents 64 bytes per primary index entry](https://aerospike.com/docs/database/learn/architecture/data-storage/primary-index/), including metadata TowerDB has yet to implement. Its [flash index option](https://aerospike.com/docs/database/manage/planning/capacity/) changes the RAM comparison. A 16-byte effective index would reduce primary index bytes by 75% versus the 64-byte in-memory reference. That is neither feature parity nor a total server cost estimate.
+
+| Effective B/key | 1B | 10B | 100B |
+|---:|---:|---:|---:|
+| 64 | 64 GB | 640 GB | 6.4 TB |
+| 32 | 32 GB | 320 GB | 3.2 TB |
+| 20 | 20 GB | 200 GB | 2 TB |
+| 16 | 16 GB | 160 GB | 1.6 TB |
+| 15 | 15 GB | 150 GB | 1.5 TB |
+| 12 | 12 GB | 120 GB | 1.2 TB |
+| 8 | 8 GB | 80 GB | 800 GB |
+
+Each extra byte costs 100 GB at full scale. Account for all per-key side structures, memory fragmentation, checkpoint buffers, cache and DMA pools. The prototype only measures allocated slots at maximum population.
+
+## SSD sizing
+
+100B × (32-byte mean key + 24-byte proposed metadata + mean value), divided by 0.75 to reserve 25% of provisioned capacity. Round up to whole 15.36 TB drives. Excludes alignment, checkpoints, replication and extra devices needed for bandwidth or endurance.
+
+| Mean value | Raw TB | Provisioned TB | Drives |
+|---:|---:|---:|---:|
+| 64 B | 12 | 16 | 2 |
+| 128 B | 18.4 | 24.53 | 2 |
+| 256 B | 31.2 | 41.6 | 3 |
+| 512 B | 56.8 | 75.73 | 5 |
+| 1 KiB | 108 | 144 | 10 |
+| 2 KiB | 210.4 | 280.53 | 19 |
+| 4 KiB | 415.2 | 553.6 | 37 |
+| 8 KiB | 824.8 | 1099.73 | 72 |
+
+Single-node feasibility depends heavily on average size. The maximum key and value together would require 1129.6 TB provisioned before alignment. Start development with 16–32 physical cores, 128–256 GB ECC, 2–4 enterprise drives with power-loss protection, separate boot storage and 100 GbE. Evaluate a dual-socket EPYC system with 2–3 TB RAM, 12–24 drives and dual 100/200 GbE for scale tests. Verify PCIe topology, lanes and NUMA placement first.
+
+## Throughput and wear
+
+At 10M ops/s and 85/15, expect 8.5M reads/s and 1.5M writes/s, or 129.6B writes/day. With one returned value per read, 1 KiB consumes 69.6 Gbit/s of response payload and 4 KiB consumes 278.5 Gbit/s. Allow additional protocol overhead. At 4 KiB even dual 100 GbE cannot sustain this target.
+
+| Mean value | Logical TB written/day |
+|---:|---:|
+| 128 B | 16.59 |
+| 256 B | 33.18 |
+| 512 B | 66.36 |
+| 1 KiB | 132.71 |
+| 2 KiB | 265.42 |
+| 4 KiB | 530.84 |
+
+At 1 KiB and 1.5× engine write amplification, values alone imply about 199 TB/day of host writes, 1.08 drive writes/day across 12 × 15.36 TB. Add key, framing, metadata and padding costs. Monitor per-device wear and uneven traffic.
+
+Little's law gives 120 outstanding requests at 1.5M IOPS and 80 µs mean service time. A single serial stream at that latency reaches 12,500 IOPS. Four such drives offer a hypothetical aggregate 6M IOPS before mixed workloads and tail constraints. Measure raw SPDK perf and fio baselines. Explore 80–95% of device read IOPS and 70–90% sequential write bandwidth in separate saturation tests. Keep those distinct from latency-qualified throughput.
+
+## Client latency contract to test
+
+Target 5–10M ops/s per server subject to workload and hardware. Sweep offered load to find the highest sustained rate meeting GET P50 <100 µs, P99 <250 µs, P99.9 <500 µs and P99.99 <1 ms. Optimize P99 first. Exploratory local targets include a cached GET below 1 µs and CPU cost below 2 µs per operation.
+
+| Illustrative GET budget | µs |
+|---|---:|
+| Network round trip | 35 |
+| Parse | 3 |
+| Routing and waiting | 12 |
+| Index | 2 |
+| Submission | 3 |
+| Device | 165 |
+| Completion and reply | 10 |
+| Margin | 20 |
+| Total | 250 |
+
+Component percentiles do not add. Measure scheduled arrival through complete reply on the client. Start at 50–65% of measured sustainable mixed device throughput. Test an initial 70/20/10 split of outstanding I/O for foreground reads, writes and maintenance. Adjust dynamically using queue delay, free segments, cleaner debt and device latency. Guarantee maintenance progress and explicitly count admission failures.
+
+## Reproducible comparison
+
+1. Record commit, toolchain, kernel, firmware, drive fill, CPU pinning, power settings, memory, topology, client hardware, network, replication, restart state and durability. Compare equivalent guarantees and features. Report unmatched configurations separately.
+2. Use a common open-loop generator with RESP and Aerospike adapters. Cross-check with [asbench](https://github.com/aerospike/aerospike-benchmark). Use independent clients with spare capacity. Time from intended arrivals to avoid coordinated omission.
+3. Precondition drives, preload the population, warm caches and sustain overwrites until cleaning is active. Include cold reads, misses and simultaneous expiry. Publish seeds, raw HDR histograms and time series.
+4. Sweep 100M, 1B, 10B and 100B keys, 64 B–8 KiB values, uniform, Zipfian and hotspot traffic, 100/0, 95/5, 85/15 and 50/50 mixes, 25/50/75/90% fill, async/periodic/durable writes, absent/uniform/bursty TTL and 10 min/6 h/72 h durations. Run representative cases first.
+5. Report GET and mutation percentiles separately through P99.99, batch latency, errors, rejections, timeouts, achieved versus offered load, CPU, RSS, bytes/key, amplification, SSD wear and recovery time. Reject runs with growing backlogs or hidden drops. Publish hardware cost per billion live records at the same qualified load.
