@@ -33,7 +33,64 @@ struct Media : Device {
     }
 };
 
+// Pause the first barrier after the owner has sealed the data extent.
+// Promises order all access to Media, even on a single-core runner.
+struct PausedMedia : Media {
+    std::promise<void> started, resume;
+    struct Writer : Device {
+        PausedMedia& media;
+        explicit Writer(PausedMedia& m) : media(m) { blocks = m.blocks; }
+        void transfer(uint64_t b, char* p, size_t n, bool w) override {
+            media.transfer(b, p, n, w);
+        }
+        void sync() override {
+            if (!barriers++) {
+                media.started.set_value();
+                media.resume.get_future().wait();
+            }
+            media.sync();
+        }
+    };
+    std::unique_ptr<Device> publisher() override {
+        return std::make_unique<Writer>(*this);
+    }
+};
+
+static void periodic_cut(bool failure) {
+    PausedMedia media;
+    {
+        Engine e(media, 100, true);
+        e.put({"k", "prior"});
+        e.commit();
+        e.put({"k", "sealed"});
+        e.periodic();
+        media.started.get_future().wait();
+        // Force a later extent to disk before the earlier flush returns.
+        e.put({"k", std::string(8192, 'x')});
+        e.periodic();
+        if (failure)
+            media.remaining = 1; // data flush succeeds, metadata write fails
+        media.resume.set_value();
+        if (failure) {
+            try {
+                e.commit();
+                throw std::runtime_error("lost async error");
+            } catch (const Loss&) {
+            }
+        }
+        // Destroy without committing later work. The outstanding future joins.
+    }
+    media.cache = media.stable;
+    media.remaining = -1;
+    Engine reopened(media, 100);
+    auto saved = reopened.get("k", 0);
+    if (!saved || saved->value != (failure ? "prior" : "sealed"))
+        throw std::runtime_error("periodic publication crossed its boundary");
+}
+
 int main() {
+    periodic_cut(false);
+    periodic_cut(true);
     Media baseline;
     Engine seed(baseline, 128, true);
     seed.put({"a", "before"});

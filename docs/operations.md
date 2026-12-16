@@ -22,3 +22,15 @@ The tool acquires an exclusive lock on the read-only source, validates the selec
 A macOS ARM64 run with F_FULLFSYNC completed 10 million operations in 246.28 seconds. It applied 1,501,758 overwrites, completed 93 bank copies and verified 21 reopens. Engine writes totaled 376,840,192 bytes for 227,763,066 encoded mutation bytes, or 1.655×. This includes engine metadata but excludes filesystem and internal flash amplification. The run exercises repeated reclamation on a small keyspace. Long, high-fill hardware endurance qualification remains open.
 
 The publication test (build/crash_tests) enumerates 130 fault traces. It varies the interruption point and retained byte prefix of failing writes during an ordinary group or a checkpoint with concurrent mutations. It requires the complete old or new group after recovery and the new group after successful acknowledgement. Separate tests fill a small bank, check that cleanup backs off when most records are still live and verify that a deletion can release space.
+
+Two more deterministic cases pause an asynchronous periodic publication at its first barrier and write a later 8 KiB value. Recovery must expose only the sealed extent. An injected error publishing its descriptor must reach the caller and leave the prior commit readable. See [crash tests](../tests/crash.cpp).
+
+## Longer qualification runs
+
+The native load generator accepts durations up to seven days. For a 72-hour experiment on an isolated Linux test machine, use a monitored local durable test volume, an empty database and a configured write budget. A four-shard periodic example appears below. Estimate available SSD endurance, leave sufficient disk capacity and monitor INFO plus host write counters during the run.
+
+```sh
+./build/towerd --file /mnt/tower/qualification --shards 4 --keys 2048 --pages 16384 --durability periodic
+```
+
+From another shell on the same host run `./build/latency 6380 4 5000 259200`. At full rate this schedules 1.296 billion requests, approximately 194 million updates. The load generator fails on a mismatched reply or timeout. This is a hot-set endurance test only. Run separate high-fill and cold-data trials before extrapolating. The command documents a future experiment and is not a recorded result.

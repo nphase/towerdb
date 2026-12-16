@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
     int port = std::stoi(argv[1]), clients = std::stoi(argv[2]), rate = std::stoi(argv[3]),
         seconds = std::stoi(argv[4]);
     if (port < 1 || port > 65535 || clients < 1 || clients > 64 || rate < 1 || rate > 10000000 ||
-        seconds < 1 || seconds > 3600)
+        seconds < 1 || seconds > 604800)
         return 2;
     std::vector<std::string> get, set;
     std::string data = bulk(std::string(128, 'x')), ok = "+OK\r\n";
