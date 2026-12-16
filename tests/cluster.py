@@ -1,11 +1,12 @@
 import os
+import random
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import time
-from network import Client, free_port
+from network import Client
 
 
 def command(i, *args, timeout=5):
@@ -45,8 +46,14 @@ def leader(candidates):
 
 
 def cluster_port():
-    for _ in range(100):
-        base=min(free_port(),65000)
+    # A stopped voter leaves two ports unbound while the surviving nodes
+    # exchange traffic and the test opens 145 short-lived client connections.
+    # Avoid allocating those listener ports as outgoing ephemeral ports.
+    with open("/proc/sys/net/ipv4/ip_local_port_range") as f:
+        low, high = map(int, f.read().split())
+    bases = [b for b in range(1024, 65521, 16) if b + 13 < low or b + 1 > high]
+    random.shuffle(bases)
+    for base in bases:
         held=[]
         try:
             for delta in [1,2,3,11,12,13]:

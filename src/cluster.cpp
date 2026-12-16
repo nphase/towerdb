@@ -6,7 +6,9 @@
 #include <poll.h>
 #include <sys/file.h>
 #include <unistd.h>
+#include <cerrno>
 #include <chrono>
+#include <system_error>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -235,13 +237,18 @@ void verify_identity(int dir, int id, int base, const char* const hosts[]) {
 
 void serve(int port) {
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0), one = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)))
+        throw std::system_error(errno, std::generic_category(), "create client listener");
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons(port);
-    if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) || listen(fd, 64))
-        throw std::runtime_error("bind client");
+    if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)))
+        throw std::system_error(errno, std::generic_category(),
+                                "bind client port " + std::to_string(port));
+    if (listen(fd, 64))
+        throw std::system_error(errno, std::generic_category(),
+                                "listen on client port " + std::to_string(port));
     std::map<int, std::shared_ptr<Peer>> peers;
     while (true) {
         consensus_poll();

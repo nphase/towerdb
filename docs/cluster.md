@@ -27,7 +27,7 @@ For a manual experiment on Linux, run each command in its own terminal using an 
 ./build/tower_cluster 3 19000 ./voter3
 ```
 
-Peer ports are BASE + ID. Local RESP2 client ports are BASE + 10 + ID. Query each with redis-cli -p 19011 ROLE, changing the port to 19012 and 19013. Send commands to the leader. For distinct isolated hosts pass all three private IPv4 addresses after the directory in the same order to every node. The server does not publish an authenticated public listener.
+Choose six free listener ports outside the Linux ephemeral port range shown in `/proc/sys/net/ipv4/ip_local_port_range`. A stopped voter temporarily releases its ports and another outgoing connection can claim them before it restarts. Peer ports are BASE + ID. Local RESP2 client ports are BASE + 10 + ID. Query each with redis-cli -p 19011 ROLE, changing the port to 19012 and 19013. Send commands to the leader. For distinct isolated hosts pass all three private IPv4 addresses after the directory in the same order to every node. The server does not publish an authenticated public listener.
 
 ## Migration and recovery
 
