@@ -79,3 +79,56 @@ finally:
     c.close()
     p.terminate()
     assert p.wait(15)==0
+
+# Send requests on many connections before reading replies. A slow or lost
+# peer must not make its DMA slot or reply available to the next connection.
+from network import encode, reply
+import socket
+import os
+import signal
+import time
+
+p,c=server("--reactor", "--profile-get", "--read-depth", "8")
+peers=[]
+try:
+    port = c.socket.getpeername()[1]
+    peers = [Client(port) for _ in range(24)]
+    for peer in peers:
+        assert peer("PING") == b"+PONG"
+    # Queue work together so that even a fast RAM target exercises depth > 1.
+    os.kill(p.pid, signal.SIGSTOP)
+    try:
+        for index, peer in enumerate(peers):
+            key = f"value-{index % len(wide)}"
+            peer.socket.sendall((encode("GET", key) + encode("GET", "missing")) * 4)
+    finally:
+        os.kill(p.pid, signal.SIGCONT)
+    for index, peer in enumerate(peers):
+        for _ in range(4):
+            assert reply(peer.stream) == wide[f"value-{index % len(wide)}"]
+            assert reply(peer.stream) is None
+    info = dict(line.split(b":", 1) for line in c("INFO").splitlines() if b":" in line)
+    assert info[b"reactor"] == b"1" and info[b"read_depth"] == b"8"
+    assert 1 < int(info[b"async_read_peak"]) <= 8
+    assert int(info[b"async_gets"]) == 96 and int(info[b"get_samples"]) == 192
+    assert int(info[b"get_storage_sum_ns"]) > 0
+    for peer in peers:
+        peer.socket.sendall(encode("GET", "value-0") * 3)
+        peer.close()
+    peers.clear()
+    c.socket.sendall(encode("GET","wide") + encode("SET","wide",b"new") +
+                     encode("GET","wide") + encode("GETDEL","wide") + encode("GET","wide"))
+    assert [reply(c.stream) for _ in range(5)] == [b"#"*8192,b"+OK",b"new",b"new",None]
+    assert c("SET","temp","expires","PX",10) == b"+OK"
+    time.sleep(.025)
+    assert c("GET","temp") is None
+    c.socket.sendall(encode("GET","value-1"))
+    c.socket.shutdown(socket.SHUT_WR)
+    assert reply(c.stream) == wide["value-1"]
+    print("SPDK concurrent reactor GETs passed, peak", int(info[b"async_read_peak"]))
+finally:
+    for peer in peers:
+        peer.close()
+    c.close()
+    p.terminate()
+    assert p.wait(15)==0

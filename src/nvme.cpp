@@ -7,7 +7,7 @@
 
 namespace tower {
 namespace {
-struct Nvme final : Device {
+struct Nvme final : Device, AsyncReader {
     spdk_nvme_ctrlr* controller = nullptr;
     spdk_nvme_ns* ns = nullptr;
     spdk_nvme_qpair* queue = nullptr;
@@ -32,6 +32,48 @@ struct Nvme final : Device {
     static constexpr size_t depth = 32;
     std::array<Completion, depth> completions{};
     char* dma = nullptr;
+
+    // Separate from the normal scratch area so a fingerprint collision can
+    // use a synchronous probe without touching any outstanding read.
+    char* async_dma = nullptr;
+    size_t slots = 0;
+    std::array<Completion, limit> pending{};
+    std::array<size_t, limit> lengths{};
+    AsyncReader* async_reader(size_t n) override {
+        if (!n || n > limit || async_dma)
+            throw std::invalid_argument("NVMe read depth");
+        async_dma = static_cast<char*>(spdk_dma_zmalloc(n * 3 * page, page, nullptr));
+        if (!async_dma)
+            throw std::runtime_error("NVMe read DMA allocation");
+        slots = n;
+        return this;
+    }
+    void submit(size_t slot, uint64_t block, size_t count) override {
+        if (slot >= slots || lengths[slot] || !count || count > 3 || block >= blocks ||
+            count > blocks - block)
+            throw std::logic_error("invalid NVMe read slot or extent");
+        pending[slot] = {};
+        if (spdk_nvme_ns_cmd_read(ns, queue, async_dma + slot * 3 * page, block * factor,
+                                  count * factor, callback, &pending[slot], 0))
+            throw std::runtime_error("NVMe read submission failed");
+        lengths[slot] = count;
+    }
+    void poll_reads() override {
+        if (spdk_nvme_qpair_process_completions(queue, limit) < 0)
+            throw std::runtime_error("NVMe disconnected during read");
+    }
+    std::optional<std::string> take(size_t slot) override {
+        if (slot >= slots || !lengths[slot])
+            throw std::logic_error("inactive NVMe read slot");
+        if (!pending[slot].done)
+            return {};
+        if (pending[slot].error)
+            throw std::runtime_error("NVMe read completion failed");
+        std::string bytes(async_dma + slot * 3 * page, lengths[slot] * page);
+        reads += lengths[slot];
+        lengths[slot] = 0;
+        return bytes;
+    }
     std::vector<std::string> gather_uncached(const std::vector<uint64_t>& addresses) override {
         for (auto a : addresses)
             if (a >= blocks)
@@ -67,6 +109,8 @@ struct Nvme final : Device {
     ~Nvme() override {
         if (queue)
             spdk_nvme_ctrlr_free_io_qpair(queue);
+        if (async_dma)
+            spdk_dma_free(async_dma);
         if (dma)
             spdk_dma_free(dma);
         if (controller)

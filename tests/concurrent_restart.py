@@ -72,13 +72,14 @@ def run(root, cached):
         finally:
             c.close()
 
-    with serve(path, direct=direct, overlap=True, prefill=True,
+    reactor = "--reactor" in sys.argv
+    with serve(path, direct=direct, overlap=not reactor, reactor=reactor, prefill=True,
                cache_mib=1 if cached else 0) as (port, server):
         c = Client(port)
         for i in range(writers):
             assert c("MSET", f"k{i}", 0, f"pair{i}", 0) == b"+OK"
         assert c("SET", "marker", marker) == b"+OK"
-        assert b"overlap_reads:1\r\n" in c("INFO")
+        assert (b"reactor:1\r\n" if reactor else b"overlap_reads:1\r\n") in c("INFO")
         c.close()
         with ThreadPoolExecutor(writers + readers) as pool:
             tasks = [pool.submit(write, i) for i in range(writers)]

@@ -61,6 +61,14 @@ class Engine {
   public:
     Engine(Device& device, size_t max_keys, bool initialize = false);
     std::optional<Record> get(View key, uint64_t now);
+    // Valid only until the next mutation, maintenance pass or bank switch.
+    struct ReadPlan {
+        uint64_t address, block;
+        size_t pages;
+    };
+    std::optional<ReadPlan> plan_get(View key) const;
+    std::optional<Record> finish_get(const ReadPlan& plan, View key, uint64_t now,
+                                     std::string data);
     std::vector<std::optional<Record>> multi_get(const std::vector<View>& keys, uint64_t now);
     void put(Record r);
     void batch(std::vector<Record> records);

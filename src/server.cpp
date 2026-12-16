@@ -1,4 +1,5 @@
 #include "overlap.hpp"
+#include "reactor.hpp"
 #include "crc32c.hpp"
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -38,7 +39,8 @@ size_t number(View v, size_t maximum) {
 struct Config {
     std::string file, mode = "durable", tcp, pci;
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
-    size_t poll_us = 0;
+    size_t poll_us = 0, read_depth = 1;
+    bool reactor = false;
     bool profile_get = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
@@ -46,6 +48,10 @@ Config options(int argc, char** argv) {
     Config c;
     for (int i = 1; i < argc; ++i) {
         View k = argv[i];
+        if (k == "--reactor") {
+            c.reactor = true;
+            continue;
+        }
         if (k == "--profile-get") {
             c.profile_get = true;
             continue;
@@ -81,6 +87,8 @@ Config options(int argc, char** argv) {
             c.pages = number(v, 1ULL << 40);
         else if (k == "--cache-mib")
             c.cache_mib = v == "0" ? 0 : number(v, 1ULL << 20);
+        else if (k == "--read-depth")
+            c.read_depth = number(v, AsyncReader::limit);
         else if (k == "--poll-us")
             c.poll_us = v == "0" ? 0 : number(v, 10000);
         else if (k == "--flush-ms")
@@ -103,6 +111,10 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("choose --file PATH or one explicit single-shard NVMe target");
     if (c.overlap && (c.mode != "durable" || c.file.empty()))
         throw std::invalid_argument("--overlap-reads requires --file and durable mode");
+    if (c.reactor && (c.shards != 1 || c.overlap))
+        throw std::invalid_argument("--reactor requires one shard without --overlap-reads");
+    if (c.read_depth > 1 && (!c.reactor || !c.file.empty() || c.cache_mib))
+        throw std::invalid_argument("concurrent reads require --reactor, SPDK and no cache");
     return c;
 }
 void pin(size_t id) {
@@ -124,6 +136,17 @@ void pin(size_t id) {
     (void)id;
 #endif
 }
+std::unique_ptr<Device> open_shard(const Config& cfg, size_t id) {
+    if (!cfg.file.empty()) {
+        auto path = cfg.file + "." + std::to_string(cfg.shards) + "." + std::to_string(id);
+        return open_file(path, cfg.pages, cfg.direct, OpenMode::regular, cfg.prefill);
+    }
+#ifdef TOWER_SPDK
+    return open_nvme(cfg.tcp.empty() ? cfg.pci : cfg.tcp, 1, !cfg.tcp.empty());
+#else
+    throw std::invalid_argument("SPDK unavailable");
+#endif
+}
 struct Worker : JobQueue {
     std::promise<void> ready;
     std::atomic<size_t> count = 0, reads = 0, writes = 0, commits = 0, gc = 0, logical = 0;
@@ -133,16 +156,7 @@ struct Worker : JobQueue {
         thread = std::jthread([&, id, wake](std::stop_token token) {
             try {
                 pin(id);
-                std::unique_ptr<Device> io;
-                if (!cfg.file.empty()) {
-                    auto path =
-                        cfg.file + "." + std::to_string(cfg.shards) + "." + std::to_string(id);
-                    io = open_file(path, cfg.pages, cfg.direct, OpenMode::regular, cfg.prefill);
-                }
-#ifdef TOWER_SPDK
-                else
-                    io = open_nvme(cfg.tcp.empty() ? cfg.pci : cfg.tcp, 1, !cfg.tcp.empty());
-#endif
+                auto io = open_shard(cfg, id);
                 Engine db(*io, cfg.keys, io->created || (cfg.file.empty() && cfg.initialize));
                 io->profile_reads = cfg.profile_get;
                 io->configure_cache(cfg.cache_mib * (1048576 / page));
@@ -230,8 +244,9 @@ struct Worker : JobQueue {
         ready.get_future().get();
     }
 };
-struct Client {
-    std::string input, output;
+struct Client : ReplyTarget {
+    bool busy() const { return reading || pending.valid(); }
+    std::string input;
     bool resp3 = false, auth = false, quit = false, eof = false, needs_parse = false;
     std::future<std::string> pending;
     std::shared_ptr<ReadTrace> trace;
@@ -246,6 +261,9 @@ struct Server {
     std::map<int, Client> clients;
     std::string password;
     std::unique_ptr<ReadProfile> profile;
+    std::unique_ptr<Device> device;
+    std::unique_ptr<Engine> engine;
+    std::unique_ptr<Reactor> reactor;
     size_t commands = 0, rejected = 0;
     size_t shard(View key) const { return (hash_key(key) >> 48) % cfg.shards; }
     std::string info(bool size_only) {
@@ -263,6 +281,16 @@ struct Server {
             overlapped += worker->overlapped;
             deferred += worker->deferred;
         }
+        if (reactor) {
+            keys = engine->size();
+            r = device->reads;
+            w = device->writes;
+            c = engine->epoch();
+            g = engine->cleaned;
+            l = engine->logical_bytes;
+            hits = device->cache_hits;
+            misses = device->cache_misses;
+        }
         if (size_only)
             return integer(keys);
         std::string s = "# Server\r\ntowerdb_version:0.1\r\ndurability:" + cfg.mode + "\r\n";
@@ -273,7 +301,12 @@ struct Server {
         field("total_commands_processed", commands);
         field("rejected_commands", rejected);
         field("keys", keys);
-        field("shards", workers.size());
+        field("shards", cfg.shards);
+        field("reactor", cfg.reactor);
+        field("read_depth", cfg.read_depth);
+        field("async_gets", reactor ? reactor->submitted : 0);
+        field("async_read_peak", reactor ? reactor->peak : 0);
+        field("async_read_full", reactor ? reactor->full : 0);
         field("poll_us", cfg.poll_us);
         field("profile_get", cfg.profile_get);
         field("overlap_reads", cfg.overlap);
@@ -366,7 +399,12 @@ struct Server {
                     return;
                 }
         }
-        if (profile && op == "GET" && a.size() == 2 && a[1].size() <= 256)
+        bool get = op == "GET" && a.size() == 2 && a[1].size() <= 256;
+        if (reactor) {
+            reactor->dispatch(client, a, client.resp3, get);
+            return;
+        }
+        if (profile && get)
             client.trace = std::make_shared<ReadTrace>();
         client.pending = workers[id]->submit(std::move(a), client.resp3, client.trace);
         if (!client.pending.valid()) {
@@ -396,12 +434,9 @@ struct Server {
                 profile->record(*c.trace, steady_clock::now());
                 c.trace.reset();
             }
-            if (c.output.empty())
-                c.output = std::move(reply);
-            else
-                c.output += reply;
+            c.append(std::move(reply));
         }
-        if (!c.pending.valid() && !c.quit && c.needs_parse && c.output.size() < 65536) {
+        if (!c.busy() && !c.quit && c.needs_parse && c.output.size() < 65536) {
             try {
                 Args a;
                 size_t used = parse(c.input, a);
@@ -423,18 +458,20 @@ struct Server {
             if (n > 0)
                 c.output.erase(0, n);
         }
-        if (c.eof && !c.pending.valid() && !c.needs_parse)
+        if (c.eof && !c.busy() && !c.needs_parse)
             c.quit = true;
         return !c.quit || !c.output.empty();
     }
     void run() {
         if (cfg.profile_get)
             profile = std::make_unique<ReadProfile>();
-        int wake[2];
-        if (pipe(wake))
+        int wake[2] = {-1, -1};
+        if (!cfg.reactor && pipe(wake))
             throw std::runtime_error("pipe");
-        nonblocking(wake[0]);
-        nonblocking(wake[1]);
+        if (!cfg.reactor) {
+            nonblocking(wake[0]);
+            nonblocking(wake[1]);
+        }
         if (auto p = getenv("TOWER_PASSWORD"))
             password = p;
         int listener = socket(AF_INET, SOCK_STREAM, 0), one = 1;
@@ -454,30 +491,46 @@ struct Server {
             if (existing && existing != cfg.shards)
                 throw std::runtime_error("incomplete shard set");
         }
-        for (size_t i = 0; i < cfg.shards; ++i)
-            workers.emplace_back(std::make_unique<Worker>(cfg, i, wake[1]));
+        if (cfg.reactor) {
+            pin(0);
+            device = open_shard(cfg, 0);
+            engine = std::make_unique<Engine>(
+                *device, cfg.keys, device->created || (cfg.file.empty() && cfg.initialize));
+            device->profile_reads = cfg.profile_get;
+            device->configure_cache(cfg.cache_mib * (1048576 / page));
+            reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), cfg.mode,
+                                                cfg.flush_ms, cfg.read_depth);
+        } else {
+            for (size_t i = 0; i < cfg.shards; ++i)
+                workers.emplace_back(std::make_unique<Worker>(cfg, i, wake[1]));
+        }
         if (listen(listener, 128))
             throw std::runtime_error("listen failed");
         std::cout << "TowerDB ready 127.0.0.1:" << cfg.port << " shards=" << cfg.shards
                   << std::endl;
         auto poll_until = steady_clock::time_point::min();
-        if (cfg.poll_us)
+        if (cfg.poll_us && !reactor)
             pin(cfg.shards);
         while (!stopping) {
+            if (reactor)
+                reactor->advance();
             std::vector<pollfd> fds{{listener, POLLIN, 0}, {wake[0], POLLIN, 0}};
             bool buffered = false;
             for (auto& [fd, c] : clients) {
                 short mask = c.input.size() < 65536 && !c.quit && !c.eof ? POLLIN : 0;
                 if (!c.output.empty())
                     mask |= POLLOUT;
-                if (!c.pending.valid() && !c.quit && c.output.size() < 65536 && c.needs_parse)
+                if (!c.busy() && !c.quit && c.output.size() < 65536 && c.needs_parse)
                     buffered = true;
                 fds.push_back({fd, mask, 0});
             }
             int events;
             do {
                 bool spin = cfg.poll_us && steady_clock::now() < poll_until;
-                events = poll(fds.data(), fds.size(), (buffered || spin) ? 0 : 100);
+                auto timeout = reactor ? reactor->timeout_ms() : 100;
+                events = poll(fds.data(), fds.size(), (buffered || spin) ? 0 : timeout);
+                if (reactor && timeout == 0)
+                    break;
                 if (events || buffered || !spin)
                     break;
             } while (!stopping);
@@ -508,17 +561,23 @@ struct Server {
             for (size_t i = 2; i < fds.size(); ++i) {
                 auto fd = fds[i].fd;
                 if (!service(fd, clients.at(fd), fds[i].revents)) {
+                    if (reactor)
+                        reactor->disconnect(clients.at(fd));
                     close(fd);
                     clients.erase(fd);
                 }
             }
         }
+        if (reactor)
+            reactor->shutdown();
         close(listener);
         for (auto& [fd, c] : clients)
             close(fd);
         workers.clear();
-        close(wake[0]);
-        close(wake[1]);
+        if (!reactor) {
+            close(wake[0]);
+            close(wake[1]);
+        }
     }
 };
 } // namespace

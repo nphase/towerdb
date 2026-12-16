@@ -1,0 +1,47 @@
+#!/bin/bash
+# Benchmark an existing dedicated SPDK fixture. Run from the Release build directory.
+# The caller owns initialization on blank scratch space. This overwrites bench:* keys.
+set -euo pipefail
+transport=${1:?supply the SPDK PCIe transport for a disposable TowerDB namespace}
+hz=$(getconf CLK_TCK)
+ticks() { awk '{print $14 + $15}' "/proc/$pid/stat"; }
+
+load() {
+  local start cpu elapsed
+  start=$(date +%s%N)
+  cpu=$(ticks)
+  taskset -c 6-7 timeout 90 ./latency 6380 "$1" "$2" 8 4096 8192
+  cpu=$(( $(ticks) - cpu ))
+  elapsed=$(( $(date +%s%N) - start ))
+  awk -v t="$cpu" -v hz="$hz" -v ns="$elapsed" 'BEGIN { printf "server_millicpu:%.0f\n", t * 1e12 / (hz * ns) }'
+  redis-cli -p 6380 INFO | grep -E '^(keys|rejected_commands|shards|checkpoints|cache_mib|commit_generations|reactor|read_depth|poll_us|async_read_full|async_gets|async_read_peak|profile_get|get_[a-z0-9_]+):'
+}
+
+run() {
+  local -a options=()
+  case "$1" in
+    worker) ;;
+    inline) options=(--reactor) ;;
+    async) options=(--reactor --read-depth 8) ;;
+    poll) options=(--reactor --read-depth 8 --poll-us 1500) ;;
+    *) exit 2 ;;
+  esac
+  echo "CASE $1 $2"
+  taskset -c 0-3 ./towerd --nvme-pcie "$transport" --durability durable --profile-get --keys 8192 "${options[@]}" &
+  pid=$!
+  trap 'kill "$pid" || true' EXIT
+  for _ in {1..3600}; do
+    kill -0 "$pid"
+    if [[ $(redis-cli -p 6380 PING 2>/dev/null) == PONG ]]; then break; fi
+    sleep .05
+  done
+  kill -0 "$pid"
+  test "$(redis-cli -p 6380 PING)" = PONG
+  load 4 1000
+  load 16 4500
+  kill -TERM "$pid"
+  wait "$pid"
+  trap - EXIT
+}
+for mode in worker inline async poll; do run "$mode" 1; done
+for mode in poll async inline worker; do run "$mode" 2; done

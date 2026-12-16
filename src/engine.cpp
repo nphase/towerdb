@@ -286,6 +286,32 @@ std::optional<Record> Engine::get(View key, uint64_t now) {
     return r;
 }
 
+std::optional<Engine::ReadPlan> Engine::plan_get(View key) const {
+    auto p = active.index.find(hash_key(key), [](uint64_t) { return true; });
+    if (!p.found)
+        return {};
+    auto address = active.index.address(p);
+    auto block = position(address) / page;
+    if (block == active.used)
+        return {}; // In the pending page. Use the normal in-memory lookup.
+    auto count = extent(address);
+    if (block + count > active.used)
+        throw std::runtime_error("read plan outside active records");
+    return ReadPlan{address, offset(active) + block, count};
+}
+
+std::optional<Record> Engine::finish_get(const ReadPlan& plan, View key, uint64_t now,
+                                         std::string data) {
+    if (data.size() != plan.pages * page)
+        throw std::runtime_error("short planned read");
+    auto r = load(active, plan.address, std::move(data));
+    if (r.key != key)
+        return get(key, now);
+    if (r.expires && r.expires <= now)
+        return {};
+    return r;
+}
+
 void Engine::checkpoint() {
     if (!shadow) {
         shadow = std::make_unique<Bank>(capacity, 1 - active.id);

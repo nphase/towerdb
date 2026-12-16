@@ -1,6 +1,7 @@
 #pragma once
 #include "page_cache.hpp"
 #include <memory>
+#include <optional>
 #include <string>
 #include <cstdint>
 #include <vector>
@@ -11,7 +12,17 @@ struct CommitPublisher {
     // Return only after both durability barriers. Errors fence the owner.
     virtual void publish(uint64_t slot, std::string data) = 0;
 };
+// Single owner. A submitted slot remains occupied until take() returns data.
+// Polling or taking a failed completion throws and fences the owner.
+struct AsyncReader {
+    static constexpr size_t limit = 32;
+    virtual ~AsyncReader() = default;
+    virtual void submit(size_t slot, uint64_t block, size_t count) = 0;
+    virtual void poll_reads() = 0;
+    virtual std::optional<std::string> take(size_t slot) = 0;
+};
 struct Device : CommitPublisher {
+    virtual AsyncReader* async_reader(size_t) { return nullptr; }
     bool created = false, profile_reads = false;
     uint64_t read_ns = 0;
     uint64_t blocks = 0, reads = 0, writes = 0, barriers = 0;
