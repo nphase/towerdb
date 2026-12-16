@@ -59,3 +59,21 @@ python3 -B tests/ttl_idle.py ./build-ttl/old/towerd ./build/towerd ./build/tower
 ```
 
 With a single current binary, the test asserts zero idle reads. The [engine tests](../tests/read_path.cpp) cover expiry at the deadline, stale bounds after replay, a shortened TTL behind the scan cursor, interrupted checkpoints and a partial final region.
+
+## Durable publication and concurrent recovery
+
+The [barrier test](../tests/overlap.cpp) blocks the file publisher at the first and second flush. During each pause an unrelated GET can complete. The test verifies that changed keys, deleted keys, TTL removals, a hash collision and ineligible commands block the queue. Separate runs inject errors into each flush and the descriptor write. A failed publication must leave the generation unchanged and propagate the failure to the owner.
+
+The [TCP crash test](../tests/concurrent_restart.py) runs three writers and four readers on a single shard. Each writer updates two keys to the same increasing version using MSET. Readers check monotonic single-key results and an unrelated 8 KiB value. When a writer reaches 96 acknowledgments the test interrupts the server with SIGKILL. Recovery uses the default server path with the page cache disabled. For every pair, both versions must match, be at least as high as the last acknowledged and observed values and be no greater than the highest issued version. This permits an operation that reached storage just before a lost reply. The oracle checks final state for each writer. Intermediate operations can be overwritten before verification.
+
+[Ten ARM64 Linux trials](results/concurrent-restart.txt) on disposable Docker O_DIRECT files exercised 2,861 acknowledged pair updates with prefill and overlap enabled. Five used a 1 MiB cache and five disabled it. All recovered pairs satisfied the bounds. Reproduce from a Linux build with a direct-I/O-capable temporary filesystem.
+
+```sh
+ctest --test-dir build -R '^overlap$' --repeat until-fail:20 --output-on-failure
+for i in 1 2 3 4 5; do
+  python3 -B tests/concurrent_restart.py ./build/towerd --direct || exit 1
+done
+python3 -B tests/restart.py ./build/towerd ./build/latency --direct --overlap-reads --prefill
+```
+
+The last command checks a separate sequence of 768 acknowledged writes and deletes, including binary keys and values up to 8 KiB. On macOS ARM64, the original barrier test in 7686862 passed 20 ThreadSanitizer repetitions, and both concurrent TCP cache variants passed with the instrumented server. These process tests leave the OS and drive powered on.

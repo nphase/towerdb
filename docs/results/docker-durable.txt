@@ -1,0 +1,144 @@
+CASE previous 1
+startup_ms=68
+keys=4096 value_bytes=8192 clients=4 rate=3000 seconds=12
+GET samples=30630 dispatch_p99_ns=1568767 rtt_p99_ns=1576959 p50_ns=236543 p99_ns=2375679 p999_ns=17661951 p9999_ns=26968063 max_ns=28640088
+SET samples=5370 dispatch_p99_ns=1513471 rtt_p99_ns=3141631 p50_ns=1034239 p99_ns=3629055 p999_ns=16039935 p9999_ns=29491713 max_ns=29491713
+rejected_commands:0
+keys:4096
+cache_mib:0
+pages_read:108008
+pages_written:37848
+commit_generations:9450
+checkpoints:0
+CASE default 1
+startup_ms=61
+keys=4096 value_bytes=8192 clients=4 rate=3000 seconds=12
+GET samples=30630 dispatch_p99_ns=12599295 rtt_p99_ns=1894399 p50_ns=256767 p99_ns=13582335 p999_ns=26968063 p9999_ns=32669695 max_ns=33533003
+SET samples=5370 dispatch_p99_ns=12419071 rtt_p99_ns=4038655 p50_ns=1058815 p99_ns=15073279 p999_ns=29753343 p9999_ns=34577004 max_ns=34577004
+rejected_commands:0
+keys:4096
+overlap_reads:0
+gets_during_commit:0
+commit_queue_stops:0
+cache_mib:0
+pages_read:108008
+pages_written:37849
+commit_generations:9451
+checkpoints:0
+CASE overlap 1
+startup_ms=60
+keys=4096 value_bytes=8192 clients=4 rate=3000 seconds=12
+GET samples=30630 dispatch_p99_ns=2170879 rtt_p99_ns=1333247 p50_ns=240895 p99_ns=2813951 p999_ns=17104895 p9999_ns=22216703 max_ns=24292546
+SET samples=5370 dispatch_p99_ns=2097151 rtt_p99_ns=3624959 p50_ns=1116159 p99_ns=4456447 p999_ns=22544383 p9999_ns=25152379 max_ns=25152379
+rejected_commands:0
+keys:4096
+overlap_reads:1
+gets_during_commit:2808
+commit_queue_stops:501
+cache_mib:0
+pages_read:108008
+pages_written:37847
+commit_generations:9449
+checkpoints:0
+CASE prefill 1
+startup_ms=635
+keys=4096 value_bytes=8192 clients=4 rate=3000 seconds=12
+GET samples=30630 dispatch_p99_ns=216063 rtt_p99_ns=344575 p50_ns=236031 p99_ns=460287 p999_ns=3858431 p9999_ns=7258111 max_ns=8290709
+SET samples=5370 dispatch_p99_ns=216063 rtt_p99_ns=892927 p50_ns=508415 p99_ns=999423 p999_ns=2375679 p9999_ns=7623375 max_ns=7623375
+rejected_commands:0
+keys:4096
+overlap_reads:0
+gets_during_commit:0
+commit_queue_stops:0
+cache_mib:0
+pages_read:108008
+pages_written:37868
+commit_generations:9470
+checkpoints:0
+CASE both 1
+startup_ms=633
+keys=4096 value_bytes=8192 clients=4 rate=3000 seconds=12
+GET samples=30630 dispatch_p99_ns=227327 rtt_p99_ns=331775 p50_ns=231423 p99_ns=528383 p999_ns=10977279 p9999_ns=18382847 max_ns=20110047
+SET samples=5370 dispatch_p99_ns=229631 rtt_p99_ns=976895 p50_ns=506879 p99_ns=1468415 p999_ns=13762559 p9999_ns=21275714 max_ns=21275714
+rejected_commands:0
+keys:4096
+overlap_reads:1
+gets_during_commit:596
+commit_queue_stops:119
+cache_mib:0
+pages_read:108008
+pages_written:37865
+commit_generations:9467
+checkpoints:0
+CASE both 2
+startup_ms=809
+keys=4096 value_bytes=8192 clients=4 rate=3000 seconds=12
+GET samples=30630 dispatch_p99_ns=522239 rtt_p99_ns=478719 p50_ns=222975 p99_ns=1349631 p999_ns=32145407 p9999_ns=34668543 max_ns=36432046
+SET samples=5370 dispatch_p99_ns=3907583 rtt_p99_ns=1679359 p50_ns=559103 p99_ns=6053887 p999_ns=33062911 p9999_ns=37279254 max_ns=37279254
+rejected_commands:0
+keys:4096
+overlap_reads:1
+gets_during_commit:927
+commit_queue_stops:157
+cache_mib:0
+pages_read:108008
+pages_written:37865
+commit_generations:9467
+checkpoints:0
+CASE prefill 2
+startup_ms=822
+keys=4096 value_bytes=8192 clients=4 rate=3000 seconds=12
+GET samples=30630 dispatch_p99_ns=10338303 rtt_p99_ns=870399 p50_ns=227583 p99_ns=11304959 p999_ns=35061759 p9999_ns=41091071 max_ns=41641045
+SET samples=5370 dispatch_p99_ns=12746751 rtt_p99_ns=2404351 p50_ns=591871 p99_ns=15073279 p999_ns=34799615 p9999_ns=42173461 max_ns=42173461
+rejected_commands:0
+keys:4096
+overlap_reads:0
+gets_during_commit:0
+commit_queue_stops:0
+cache_mib:0
+pages_read:108008
+pages_written:37862
+commit_generations:9464
+checkpoints:0
+CASE overlap 2
+startup_ms=66
+keys=4096 value_bytes=8192 clients=4 rate=3000 seconds=12
+GET samples=30630 dispatch_p99_ns=5152767 rtt_p99_ns=1284095 p50_ns=239103 p99_ns=5775359 p999_ns=28213247 p9999_ns=31326207 max_ns=32022213
+SET samples=5370 dispatch_p99_ns=2244607 rtt_p99_ns=3403775 p50_ns=1050623 p99_ns=5414911 p999_ns=31293439 p9999_ns=33068671 max_ns=33068671
+rejected_commands:0
+keys:4096
+overlap_reads:1
+gets_during_commit:2777
+commit_queue_stops:488
+cache_mib:0
+pages_read:108008
+pages_written:37858
+commit_generations:9460
+checkpoints:0
+CASE default 2
+startup_ms=65
+keys=4096 value_bytes=8192 clients=4 rate=3000 seconds=12
+GET samples=30630 dispatch_p99_ns=2113535 rtt_p99_ns=1597439 p50_ns=239103 p99_ns=2871295 p999_ns=17104895 p9999_ns=21004287 max_ns=22981338
+SET samples=5370 dispatch_p99_ns=2066431 rtt_p99_ns=3661823 p50_ns=1030143 p99_ns=4538367 p999_ns=20217855 p9999_ns=22278547 max_ns=22278547
+rejected_commands:0
+keys:4096
+overlap_reads:0
+gets_during_commit:0
+commit_queue_stops:0
+cache_mib:0
+pages_read:108008
+pages_written:37855
+commit_generations:9457
+checkpoints:0
+CASE previous 2
+startup_ms=60
+keys=4096 value_bytes=8192 clients=4 rate=3000 seconds=12
+GET samples=30630 dispatch_p99_ns=272105471 rtt_p99_ns=5292031 p50_ns=7929855 p99_ns=273154047 p999_ns=287309823 p9999_ns=292028415 max_ns=292687668
+SET samples=5370 dispatch_p99_ns=270008319 rtt_p99_ns=8167423 p50_ns=10600447 p99_ns=273154047 p999_ns=286785535 p9999_ns=293438084 max_ns=293438084
+rejected_commands:0
+keys:4096
+cache_mib:0
+pages_read:108008
+pages_written:37777
+commit_generations:9379
+checkpoints:0

@@ -28,6 +28,8 @@ See the [validation register](docs/validation.md) for all eight engineering phas
 
 ## Latest experiments
 
+[Uncached durable file trials](docs/performance.md#uncached-durable-reads-and-writes) measured **408–420 µs GET P99 and 768–791 µs SET P99** at 3,000 scheduled operations/sec with 8 KiB values. Both `--prefill` and `--overlap-reads` were enabled. These short Linux O_DIRECT tests used a Google Cloud Local SSD, four loopback clients and a 4,096-key population. The 250 µs uncached GET target remains open. Both options are off by default. See the [startup and scheduling tradeoffs](docs/server.md#options-and-semantics).
+
 [Hardware CRC32C and optional page cache](docs/performance.md#hardware-checksums-and-the-page-cache) produced durable GET P99s of 176 and 193 µs with a fully warm 24 MiB cache per shard. With caching disabled the same build measured 409 and 431 µs. The trials used 4,096 keys, 8 KiB values and 1,000 scheduled operations/sec on loopback. Durable SET P99 remained around 3 ms. See [TTL sweep and endurance results](docs/operations.md#cache-and-expiration-regression-tests) for separate checks on idle reads and recovery.
 
 [8 KiB direct I/O trials](docs/performance.md#direct-io-with-8-kib-values) on a Google Cloud Local SSD produced durable GET P99s of 414 and 411 µs at 1,000 scheduled operations/sec. Both exceed the 250 µs target. The server read zero pages in the two-second idle windows with no TTLs. The same VM recovered 768 acknowledged mutations across three process kills.

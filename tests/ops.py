@@ -11,6 +11,12 @@ def run(op,*args,ok=True):
 
 
 with tempfile.TemporaryDirectory() as d:
+    for mode in ("buffered", "periodic"):
+        invalid = subprocess.run([sys.argv[1], "--file", d + "/invalid",
+                                  "--durability", mode, "--overlap-reads"],
+                                 capture_output=True, timeout=5)
+        assert invalid.returncode != 0 and b"--overlap-reads requires" in invalid.stderr
+        assert not (Path(d) / "invalid.1.0").exists()
     src=Path(d)/"db.1.0"
     dst=Path(d)/"copy.1.0"
     with serve(d+"/db") as (port,_):

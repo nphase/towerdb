@@ -115,7 +115,17 @@ void exercise(int fail, bool cached, const Args& blocked) {
 } // namespace
 
 int main() {
+    std::string alias;
+    for (int i = 0; i < 100000; ++i) {
+        auto key = std::to_string(i);
+        if ((hash_key(key) & 4095) == (hash_key("dirty") & 4095)) {
+            alias = key;
+            break;
+        }
+    }
+    require(!alias.empty());
     for (bool cached : {false, true}) {
+        exercise(-1, cached, {"GET", alias});
         for (int failure : {-1, 0, 1, 2})
             exercise(failure, cached, {"GET", "dirty"});
         for (Args request : std::vector<Args>{{"GET", "removed"},

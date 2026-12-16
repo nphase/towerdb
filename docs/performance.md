@@ -168,3 +168,50 @@ The checksum microbenchmark applied a varying XOR to one input byte per iteratio
 The 24 MiB configuration uses 96 MiB of cache data across the server for a 32 MiB logical value set. Preload writes populated that cache. The trials used unencrypted loopback traffic, a small working set, low offered load and no physical PCIe bypass. Test misses, remote clients, sustained cleaning, higher offered rates and a realistic popularity distribution before extrapolating. The [durability tradeoffs](server.md#options-and-semantics) still apply.
 
 To reproduce, use the [direct I/O setup](#reproduce) from a checkout of 9b568b9 with 0df7e00 as the archived baseline and run `TOWER_COMPARE=cache bash ../ci/readpath.sh /path/to/empty/scratch` from the build directory. This variant also checks cached durable recovery over three process kills.
+
+## Uncached durable reads and writes
+
+[Google Cloud trial data](results/gce-durable.txt) cover ten 12-second trials on one Ubuntu 24.04 n2-standard-8 VM with an ext4 Local SSD. Each trial used four file-backed shards, O_DIRECT, durable acknowledgments, a fresh database and no TowerDB cache. The server ran on CPUs 0–5 and four loopback clients ran on CPUs 6–7. The client preloaded 4,096 keys with 8 KiB values and scheduled 3,000 operations/s. A seeded 85/15 mix produced 30,630 GETs and 5,370 SETs per trial. Each trial counted 108,008 backend page reads, zero rejections and zero checkpoints. These measurements bypass the OS file page cache but use the Linux storage stack. They exclude TLS and remote networking.
+
+Previous is 087f08f. Default is 7686862 with both new options off. Overlap enables [independent GETs during commit](storage.md#durable-read-overlap), Prefill writes the new files in full before serving requests, and Both enables both options. The client used 7686862 throughout. The first run followed table order and the second reversed it. P99 includes dispatch lag. Each cell gives runs 1 / 2.
+
+| Server | GET P99 (µs) | SET P99 (µs) | GETs during commit | Startup (ms) |
+|---|---:|---:|---:|---:|
+| Previous | 1,710.1 / 874.5 | 2,920.4 / 1,964.0 | 0 / 0 | 67 / 67 |
+| Default | 1,695.7 / 888.8 | 2,875.4 / 2,064.4 | 0 / 0 | 66 / 67 |
+| Overlap | 579.6 / 431.1 | 2,334.7 / 1,851.4 | 2,182 / 2,056 | 66 / 68 |
+| Prefill | 466.9 / 459.8 | 778.2 / 771.1 | 0 / 0 | 1,357 / 1,355 |
+| Both | 419.8 / 407.6 | 790.5 / 768.0 | 1,133 / 1,146 | 1,362 / 1,356 |
+
+The combination kept GET P99 between 408 and 420 µs and SET P99 between 768 and 791 µs. It had the lowest GET P99 of the five configurations in both rounds. Prefill alone produced similar SET P99s of 778 and 771 µs and GET P99s of 467 and 460 µs. It is the simpler option if the startup write is affordable. With both options, 1,133 and 1,146 reads started during publication, about 3.7% of GETs. Even with both options, GET P99 missed the 250 µs target. GET P99.9 measured 647 and 507 µs. The two short trials per configuration cannot establish sustained throughput.
+
+Startup measures the time from just before launching the server until two successive PING checks succeeded, with approximately 50 ms polling granularity. Prefill writes an extra 512 MiB per database here (four 32,768-page files). This initialization traffic is outside the foreground write counters and the timed load. The cost scales with provisioned capacity. Evaluate startup time, filesystem free space and drive endurance before enabling prefill on large volumes. GETs during commit count queued reads admitted while the helper was active.
+
+### Linux container comparison
+
+[ARM64 Linux Docker trial data](results/docker-durable.txt) use the same commands and revisions on temporary container files. The second Previous run reached 273.2 ms scheduled GET P99 with 272.1 ms dispatch P99 and 5.3 ms RTT P99. The load generator fell far behind schedule. The large variation across trials makes this environment unsuitable for ranking configurations by a single P99. The results are included to show that variability.
+
+| Server | GET P99 (µs) | SET P99 (µs) | GETs during commit | Startup (ms) |
+|---|---:|---:|---:|---:|
+| Previous | 2,375.7 / 273,154.0 | 3,629.1 / 273,154.0 | 0 / 0 | 68 / 60 |
+| Default | 13,582.3 / 2,871.3 | 15,073.3 / 4,538.4 | 0 / 0 | 61 / 65 |
+| Overlap | 2,814.0 / 5,775.4 | 4,456.4 / 5,414.9 | 2,808 / 2,777 | 60 / 66 |
+| Prefill | 460.3 / 11,305.0 | 999.4 / 15,073.3 | 0 / 0 | 635 / 822 |
+| Both | 528.4 / 1,349.6 | 1,468.4 / 6,053.9 | 596 / 927 | 633 / 809 |
+
+### Reproduce the durable comparison
+
+Use an isolated Linux test host with at least eight available CPUs numbered 0–7, CMake, g++, Python 3, redis-cli, taskset and an empty disposable filesystem with O_DIRECT support. Run from a clean checkout of the reporting revision, which includes the 7686862 server and client. The script creates ten separate databases under the supplied directory, leaves the files available for inspection and needs port 6380 on loopback.
+
+```sh
+mkdir previous
+git archive 087f08f -- src tools CMakeLists.txt tests | tar -xf - -C previous
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 4
+cd build
+set -o pipefail
+bash ../ci/durable.sh /path/to/empty/scratch | tee durable.log
+python3 ../ci/durable_report.py durable.log
+```
+
+[The report tool](../ci/durable_report.py) checks case order, workload, cache settings, page counts, sample counts, rejections and checkpoints. The [GCE wrapper](../ci/gce-test.sh) supports `TOWER_COMPARE=durable` on a disposable VM with a new blank local scratch disk. It requires a separate explicit opt-in to format the disk. The manual steps above use a mounted filesystem.

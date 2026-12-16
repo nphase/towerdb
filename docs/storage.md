@@ -36,6 +36,14 @@ First drain data and flush, then publish the next commit page and flush again. R
 
 A checkpoint incrementally walks index slots and copies current records to the other bank. Foreground mutations also update that bank during the walk, including tombstones. Only publish the new bank after the walk completes. Expiry is enforced on reads, independently of the sweep. The current design reserves half the device and allocates a second index while copying. It needs headroom for concurrent mutations. It still scans the committed bank on startup. A CRC is no guarantee against all media loss or deliberate modification.
 
+## Durable read overlap
+
+With the opt-in [file publisher](../src/overlap.hpp), the shard owner first drains all pending data pages and seals a commit descriptor. One persistent helper thread per shard uses a duplicate file descriptor and private aligned buffer to flush data, write the next commit page, then flush again. The helper owns no index, cache or client state. The owner releases the original batch only after publication succeeds. A failure propagates to the owner and fences the server. Explicit commits, checkpoint publication and the last shutdown commit run on the owner.
+
+For each mutation appended to the active bank, the owner sets a bit selected by the low 12 bits of the full key hash in a 512-byte bitmap. This covers deletions, expiry maintenance and every member of a multi-key write. The bitmap resets on successful publication. While the helper is busy, the owner can execute a single-key GET at the queue head only when the corresponding bit is clear. A collision delays an independent read. A set bit, a write or any other command stops overlap for the remainder of that publication. Commands already in the committing batch wait for it. No client has multiple pending worker requests.
+
+The owner may be performing a synchronous data read when the helper finishes. The commit acknowledgment can then wait for that read as well. This option targets read queueing delay and adds scheduling overhead. It does not shorten a drive flush or change the crash guarantees. The SPDK backend uses its original single-owner publication path.
+
 ## Reproduce the Linux integration test
 
 From the repository root with Docker and two or more CPUs available:
