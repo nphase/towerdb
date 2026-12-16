@@ -1,0 +1,840 @@
+CASE worker 1
+keys=4096 value_bytes=8192 clients=4 rate=1000 seconds=8
+GET samples=6830 dispatch_p99_ns=51391 rtt_p99_ns=505855 p50_ns=309759 p99_ns=532479 p999_ns=1724415 p9999_ns=2374965 max_ns=2374965
+GET_SUM dispatch_ns=149167983 rtt_ns=2040530756 elapsed_ns=2189698739
+SET samples=1170 dispatch_p99_ns=52287 rtt_p99_ns=1906687 p50_ns=481279 p99_ns=1923071 p999_ns=2863103 p9999_ns=2877833 max_ns=2877833
+SET_SUM dispatch_ns=25599150 rtt_ns=582687399 elapsed_ns=608286549
+server_millicpu:318
+rejected_commands:0
+keys:4096
+shards:1
+reactor:0
+read_depth:1
+async_gets:0
+async_read_peak:0
+async_read_full:0
+poll_us:0
+profile_get:1
+cache_mib:0
+commit_generations:5267
+checkpoints:0
+get_samples:6830
+get_slow_count:822
+get_storage_over_budget:86
+get_queue_sum_ns:181079167
+get_queue_slow_sum_ns:50525402
+get_queue_p50_ns:19935
+get_queue_p99_ns:57087
+get_queue_p999_ns:1239039
+get_storage_sum_ns:1090545189
+get_storage_slow_sum_ns:172697162
+get_storage_p50_ns:156415
+get_storage_p99_ns:261375
+get_storage_p999_ns:511487
+get_execution_sum_ns:36771169
+get_execution_slow_sum_ns:5831040
+get_execution_p50_ns:4743
+get_execution_p99_ns:11679
+get_execution_p999_ns:19135
+get_batch_sum_ns:4126922
+get_batch_slow_sum_ns:1854132
+get_batch_p50_ns:341
+get_batch_p99_ns:970
+get_batch_p999_ns:122367
+get_pickup_sum_ns:150013946
+get_pickup_slow_sum_ns:25854052
+get_pickup_p50_ns:19167
+get_pickup_p99_ns:54527
+get_pickup_p999_ns:76543
+get_total_sum_ns:1462536393
+get_total_slow_sum_ns:256761788
+get_total_p50_ns:205823
+get_total_p99_ns:389631
+get_total_p999_ns:1558527
+keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8
+GET samples=30639 dispatch_p99_ns=609279 rtt_p99_ns=3948543 p50_ns=251903 p99_ns=4157439 p999_ns=5693439 p9999_ns=6619135 max_ns=7247849
+GET_SUM dispatch_ns=708005962 rtt_ns=14728728616 elapsed_ns=15436734578
+SET samples=5361 dispatch_p99_ns=514047 rtt_p99_ns=3948543 p50_ns=397311 p99_ns=4149247 p999_ns=5251071 p9999_ns=5984104 max_ns=5984104
+SET_SUM dispatch_ns=119192915 rtt_ns=3475585782 elapsed_ns=3594778697
+server_millicpu:958
+rejected_commands:0
+keys:4096
+shards:1
+reactor:0
+read_depth:1
+async_gets:0
+async_read_peak:0
+async_read_full:0
+poll_us:0
+profile_get:1
+cache_mib:0
+commit_generations:14520
+checkpoints:0
+get_samples:37469
+get_slow_count:9400
+get_storage_over_budget:337
+get_queue_sum_ns:5884088072
+get_queue_slow_sum_ns:5391979205
+get_queue_p50_ns:15151
+get_queue_p99_ns:2396159
+get_queue_p999_ns:3264511
+get_storage_sum_ns:5681423731
+get_storage_slow_sum_ns:1550536943
+get_storage_p50_ns:149247
+get_storage_p99_ns:247039
+get_storage_p999_ns:460287
+get_execution_sum_ns:135244744
+get_execution_slow_sum_ns:30775628
+get_execution_p50_ns:3271
+get_execution_p99_ns:9487
+get_execution_p999_ns:14399
+get_batch_sum_ns:2105226436
+get_batch_slow_sum_ns:2098325556
+get_batch_p50_ns:217
+get_batch_p99_ns:1253375
+get_batch_p999_ns:2113535
+get_pickup_sum_ns:775734954
+get_pickup_slow_sum_ns:345629515
+get_pickup_p50_ns:13727
+get_pickup_p99_ns:139007
+get_pickup_p999_ns:232191
+get_total_sum_ns:14581717937
+get_total_slow_sum_ns:9417246847
+get_total_p50_ns:193791
+get_total_p99_ns:3653631
+get_total_p999_ns:5505023
+CASE inline 1
+keys=4096 value_bytes=8192 clients=4 rate=1000 seconds=8
+GET samples=6830 dispatch_p99_ns=48383 rtt_p99_ns=373759 p50_ns=251391 p99_ns=410623 p999_ns=1064959 p9999_ns=2301318 max_ns=2301318
+GET_SUM dispatch_ns=126460486 rtt_ns=1640724230 elapsed_ns=1767184716
+SET samples=1170 dispatch_p99_ns=49663 rtt_p99_ns=1079295 p50_ns=407039 p99_ns=1091583 p999_ns=2908159 p9999_ns=3058376 max_ns=3058376
+SET_SUM dispatch_ns=21163125 rtt_ns=482909426 elapsed_ns=504072551
+server_millicpu:321
+rejected_commands:0
+keys:4096
+shards:1
+reactor:1
+read_depth:1
+async_gets:0
+async_read_peak:0
+async_read_full:0
+poll_us:0
+profile_get:1
+cache_mib:0
+commit_generations:19786
+checkpoints:0
+get_samples:6830
+get_slow_count:59
+get_storage_over_budget:51
+get_queue_sum_ns:283990
+get_queue_slow_sum_ns:2734
+get_queue_p50_ns:35
+get_queue_p99_ns:104
+get_queue_p999_ns:387
+get_storage_sum_ns:1108213353
+get_storage_slow_sum_ns:18578865
+get_storage_p50_ns:160767
+get_storage_p99_ns:239359
+get_storage_p999_ns:438271
+get_execution_sum_ns:33441777
+get_execution_slow_sum_ns:349458
+get_execution_p50_ns:4295
+get_execution_p99_ns:15919
+get_execution_p999_ns:25471
+get_batch_sum_ns:0
+get_batch_slow_sum_ns:0
+get_batch_p50_ns:0
+get_batch_p99_ns:0
+get_batch_p999_ns:0
+get_pickup_sum_ns:0
+get_pickup_slow_sum_ns:0
+get_pickup_p50_ns:0
+get_pickup_p99_ns:0
+get_pickup_p999_ns:0
+get_total_sum_ns:1141939120
+get_total_slow_sum_ns:18931057
+get_total_p50_ns:165375
+get_total_p99_ns:245503
+get_total_p999_ns:450047
+keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8
+GET samples=30639 dispatch_p99_ns=3493887 rtt_p99_ns=3297279 p50_ns=208383 p99_ns=7045119 p999_ns=26017791 p9999_ns=42467327 max_ns=44209908
+GET_SUM dispatch_ns=3959660398 rtt_ns=11288787872 elapsed_ns=15248448270
+SET samples=5361 dispatch_p99_ns=5234687 rtt_p99_ns=3645439 p50_ns=355839 p99_ns=9076735 p999_ns=26804223 p9999_ns=42054205 max_ns=42054205
+SET_SUM dispatch_ns=864528627 rtt_ns=2801920973 elapsed_ns=3666449600
+server_millicpu:840
+rejected_commands:0
+keys:4096
+shards:1
+reactor:1
+read_depth:1
+async_gets:0
+async_read_peak:0
+async_read_full:0
+poll_us:0
+profile_get:1
+cache_mib:0
+commit_generations:29243
+checkpoints:0
+get_samples:37469
+get_slow_count:210
+get_storage_over_budget:189
+get_queue_sum_ns:1099494
+get_queue_slow_sum_ns:7353
+get_queue_p50_ns:25
+get_queue_p99_ns:73
+get_queue_p999_ns:129
+get_storage_sum_ns:5620128331
+get_storage_slow_sum_ns:68140711
+get_storage_p50_ns:149503
+get_storage_p99_ns:224767
+get_storage_p999_ns:369151
+get_execution_sum_ns:119931781
+get_execution_slow_sum_ns:797942
+get_execution_p50_ns:2843
+get_execution_p99_ns:8191
+get_execution_p999_ns:20223
+get_batch_sum_ns:0
+get_batch_slow_sum_ns:0
+get_batch_p50_ns:0
+get_batch_p99_ns:0
+get_batch_p999_ns:0
+get_pickup_sum_ns:0
+get_pickup_slow_sum_ns:0
+get_pickup_p50_ns:0
+get_pickup_p99_ns:0
+get_pickup_p999_ns:0
+get_total_sum_ns:5741159606
+get_total_slow_sum_ns:68946006
+get_total_p50_ns:152319
+get_total_p99_ns:229631
+get_total_p999_ns:372223
+CASE async 1
+keys=4096 value_bytes=8192 clients=4 rate=1000 seconds=8
+GET samples=6830 dispatch_p99_ns=49407 rtt_p99_ns=356863 p50_ns=253951 p99_ns=394751 p999_ns=1980415 p9999_ns=3077418 max_ns=3077418
+GET_SUM dispatch_ns=137563680 rtt_ns=1654266007 elapsed_ns=1791829687
+SET samples=1170 dispatch_p99_ns=52799 rtt_p99_ns=1816575 p50_ns=404479 p99_ns=1837055 p999_ns=3543039 p9999_ns=4061528 max_ns=4061528
+SET_SUM dispatch_ns=23614573 rtt_ns=489702540 elapsed_ns=513317113
+server_millicpu:314
+rejected_commands:0
+keys:4096
+shards:1
+reactor:1
+read_depth:8
+async_gets:6830
+async_read_peak:3
+async_read_full:0
+poll_us:0
+profile_get:1
+cache_mib:0
+commit_generations:34509
+checkpoints:0
+get_samples:6830
+get_slow_count:51
+get_storage_over_budget:47
+get_queue_sum_ns:297825
+get_queue_slow_sum_ns:2221
+get_queue_p50_ns:36
+get_queue_p99_ns:110
+get_queue_p999_ns:522
+get_storage_sum_ns:1105005063
+get_storage_slow_sum_ns:17866847
+get_storage_p50_ns:161023
+get_storage_p99_ns:236031
+get_storage_p999_ns:495103
+get_execution_sum_ns:20915878
+get_execution_slow_sum_ns:169202
+get_execution_p50_ns:2879
+get_execution_p99_ns:5511
+get_execution_p999_ns:11199
+get_batch_sum_ns:0
+get_batch_slow_sum_ns:0
+get_batch_p50_ns:0
+get_batch_p99_ns:0
+get_batch_p999_ns:0
+get_pickup_sum_ns:0
+get_pickup_slow_sum_ns:0
+get_pickup_p50_ns:0
+get_pickup_p99_ns:0
+get_pickup_p999_ns:0
+get_total_sum_ns:1126218766
+get_total_slow_sum_ns:18038270
+get_total_p50_ns:164095
+get_total_p99_ns:239103
+get_total_p999_ns:497663
+keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8
+GET samples=30639 dispatch_p99_ns=48255 rtt_p99_ns=764927 p50_ns=206591 p99_ns=805887 p999_ns=4390911 p9999_ns=7135231 max_ns=8225878
+GET_SUM dispatch_ns=309410038 rtt_ns=7354995384 elapsed_ns=7664405422
+SET samples=5361 dispatch_p99_ns=49151 rtt_p99_ns=1292287 p50_ns=360447 p99_ns=1474559 p999_ns=4915199 p9999_ns=6317158 max_ns=6317158
+SET_SUM dispatch_ns=59362655 rtt_ns=2122420843 elapsed_ns=2181783498
+server_millicpu:825
+rejected_commands:0
+keys:4096
+shards:1
+reactor:1
+read_depth:8
+async_gets:37469
+async_read_peak:8
+async_read_full:11
+poll_us:0
+profile_get:1
+cache_mib:0
+commit_generations:43966
+checkpoints:0
+get_samples:37469
+get_slow_count:156
+get_storage_over_budget:139
+get_queue_sum_ns:1852763
+get_queue_slow_sum_ns:505387
+get_queue_p50_ns:23
+get_queue_p99_ns:78
+get_queue_p999_ns:154
+get_storage_sum_ns:5720857767
+get_storage_slow_sum_ns:51411024
+get_storage_p50_ns:152831
+get_storage_p99_ns:219135
+get_storage_p999_ns:352767
+get_execution_sum_ns:88950942
+get_execution_slow_sum_ns:423050
+get_execution_p50_ns:2199
+get_execution_p99_ns:5151
+get_execution_p999_ns:12335
+get_batch_sum_ns:0
+get_batch_slow_sum_ns:0
+get_batch_p50_ns:0
+get_batch_p99_ns:0
+get_batch_p999_ns:0
+get_pickup_sum_ns:0
+get_pickup_slow_sum_ns:0
+get_pickup_p50_ns:0
+get_pickup_p99_ns:0
+get_pickup_p999_ns:0
+get_total_sum_ns:5811661472
+get_total_slow_sum_ns:52339461
+get_total_p50_ns:155135
+get_total_p99_ns:222463
+get_total_p999_ns:354815
+CASE poll 1
+keys=4096 value_bytes=8192 clients=4 rate=1000 seconds=8
+GET samples=6830 dispatch_p99_ns=47103 rtt_p99_ns=285183 p50_ns=213759 p99_ns=318463 p999_ns=1431551 p9999_ns=5710133 max_ns=5710133
+GET_SUM dispatch_ns=135896226 rtt_ns=1363933618 elapsed_ns=1499829844
+SET samples=1170 dispatch_p99_ns=45823 rtt_p99_ns=484863 p50_ns=364031 p99_ns=510975 p999_ns=2224127 p9999_ns=2799226 max_ns=2799226
+SET_SUM dispatch_ns=21209675 rtt_ns=418932861 elapsed_ns=440142536
+server_millicpu:967
+rejected_commands:0
+keys:4096
+shards:1
+reactor:1
+read_depth:8
+async_gets:6830
+async_read_peak:2
+async_read_full:0
+poll_us:1500
+profile_get:1
+cache_mib:0
+commit_generations:49232
+checkpoints:0
+get_samples:6830
+get_slow_count:19
+get_storage_over_budget:16
+get_queue_sum_ns:167415
+get_queue_slow_sum_ns:488
+get_queue_p50_ns:23
+get_queue_p99_ns:47
+get_queue_p999_ns:90
+get_storage_sum_ns:1060367466
+get_storage_slow_sum_ns:5616100
+get_storage_p50_ns:154623
+get_storage_p99_ns:220671
+get_storage_p999_ns:276991
+get_execution_sum_ns:13706105
+get_execution_slow_sum_ns:40634
+get_execution_p50_ns:1859
+get_execution_p99_ns:5447
+get_execution_p999_ns:10911
+get_batch_sum_ns:0
+get_batch_slow_sum_ns:0
+get_batch_p50_ns:0
+get_batch_p99_ns:0
+get_batch_p999_ns:0
+get_pickup_sum_ns:0
+get_pickup_slow_sum_ns:0
+get_pickup_p50_ns:0
+get_pickup_p99_ns:0
+get_pickup_p999_ns:0
+get_total_sum_ns:1074240986
+get_total_slow_sum_ns:5657222
+get_total_p50_ns:156671
+get_total_p99_ns:222719
+get_total_p999_ns:279039
+keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8
+GET samples=30639 dispatch_p99_ns=43391 rtt_p99_ns=656383 p50_ns=187391 p99_ns=674815 p999_ns=3538943 p9999_ns=4456447 max_ns=4645984
+GET_SUM dispatch_ns=199875091 rtt_ns=6531697334 elapsed_ns=6731572425
+SET samples=5361 dispatch_p99_ns=43583 rtt_p99_ns=1041407 p50_ns=331263 p99_ns=1099775 p999_ns=3047423 p9999_ns=3954613 max_ns=3954613
+SET_SUM dispatch_ns=36368892 rtt_ns=1921845232 elapsed_ns=1958214124
+server_millicpu:965
+rejected_commands:0
+keys:4096
+shards:1
+reactor:1
+read_depth:8
+async_gets:37469
+async_read_peak:8
+async_read_full:14
+poll_us:1500
+profile_get:1
+cache_mib:0
+commit_generations:58689
+checkpoints:0
+get_samples:37469
+get_slow_count:100
+get_storage_over_budget:89
+get_queue_sum_ns:1569308
+get_queue_slow_sum_ns:273600
+get_queue_p50_ns:23
+get_queue_p99_ns:44
+get_queue_p999_ns:90
+get_storage_sum_ns:5514724673
+get_storage_slow_sum_ns:34628102
+get_storage_p50_ns:147711
+get_storage_p99_ns:214271
+get_storage_p999_ns:279039
+get_execution_sum_ns:73458628
+get_execution_slow_sum_ns:209654
+get_execution_p50_ns:1873
+get_execution_p99_ns:3027
+get_execution_p999_ns:9199
+get_batch_sum_ns:0
+get_batch_slow_sum_ns:0
+get_batch_p50_ns:0
+get_batch_p99_ns:0
+get_batch_p999_ns:0
+get_pickup_sum_ns:0
+get_pickup_slow_sum_ns:0
+get_pickup_p50_ns:0
+get_pickup_p99_ns:0
+get_pickup_p999_ns:0
+get_total_sum_ns:5589752609
+get_total_slow_sum_ns:35111356
+get_total_p50_ns:149503
+get_total_p99_ns:216575
+get_total_p999_ns:282623
+CASE poll 2
+keys=4096 value_bytes=8192 clients=4 rate=1000 seconds=8
+GET samples=6830 dispatch_p99_ns=53439 rtt_p99_ns=298495 p50_ns=231935 p99_ns=335359 p999_ns=522751 p9999_ns=2825964 max_ns=2825964
+GET_SUM dispatch_ns=146833827 rtt_ns=1463859522 elapsed_ns=1610693349
+SET samples=1170 dispatch_p99_ns=52671 rtt_p99_ns=1021951 p50_ns=380415 p99_ns=1041407 p999_ns=2457599 p9999_ns=2970395 max_ns=2970395
+SET_SUM dispatch_ns=25406419 rtt_ns=443319631 elapsed_ns=468726050
+server_millicpu:967
+rejected_commands:0
+keys:4096
+shards:1
+reactor:1
+read_depth:8
+async_gets:6830
+async_read_peak:2
+async_read_full:0
+poll_us:1500
+profile_get:1
+cache_mib:0
+commit_generations:63955
+checkpoints:0
+get_samples:6830
+get_slow_count:30
+get_storage_over_budget:25
+get_queue_sum_ns:181307
+get_queue_slow_sum_ns:821
+get_queue_p50_ns:23
+get_queue_p99_ns:47
+get_queue_p999_ns:97
+get_storage_sum_ns:1087883096
+get_storage_slow_sum_ns:8254786
+get_storage_p50_ns:158207
+get_storage_p99_ns:228607
+get_storage_p999_ns:290815
+get_execution_sum_ns:14406269
+get_execution_slow_sum_ns:93186
+get_execution_p50_ns:1997
+get_execution_p99_ns:5007
+get_execution_p999_ns:10447
+get_batch_sum_ns:0
+get_batch_slow_sum_ns:0
+get_batch_p50_ns:0
+get_batch_p99_ns:0
+get_batch_p999_ns:0
+get_pickup_sum_ns:0
+get_pickup_slow_sum_ns:0
+get_pickup_p50_ns:0
+get_pickup_p99_ns:0
+get_pickup_p999_ns:0
+get_total_sum_ns:1102470672
+get_total_slow_sum_ns:8348793
+get_total_p50_ns:160255
+get_total_p99_ns:231679
+get_total_p999_ns:296447
+keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8
+GET samples=30639 dispatch_p99_ns=54655 rtt_p99_ns=1089535 p50_ns=198143 p99_ns=1323007 p999_ns=5029887 p9999_ns=9420799 max_ns=9960249
+GET_SUM dispatch_ns=392751808 rtt_ns=7266808340 elapsed_ns=7659560148
+SET samples=5361 dispatch_p99_ns=51583 rtt_p99_ns=1880063 p50_ns=349695 p99_ns=2029567 p999_ns=4120575 p9999_ns=9412567 max_ns=9412567
+SET_SUM dispatch_ns=60272597 rtt_ns=2082962595 elapsed_ns=2143235192
+server_millicpu:967
+rejected_commands:0
+keys:4096
+shards:1
+reactor:1
+read_depth:8
+async_gets:37469
+async_read_peak:8
+async_read_full:45
+poll_us:1500
+profile_get:1
+cache_mib:0
+commit_generations:73412
+checkpoints:0
+get_samples:37469
+get_slow_count:161
+get_storage_over_budget:132
+get_queue_sum_ns:3509272
+get_queue_slow_sum_ns:1813576
+get_queue_p50_ns:23
+get_queue_p99_ns:45
+get_queue_p999_ns:7519
+get_storage_sum_ns:5651074967
+get_storage_slow_sum_ns:46361055
+get_storage_p50_ns:150527
+get_storage_p99_ns:222463
+get_storage_p999_ns:305151
+get_execution_sum_ns:79649563
+get_execution_slow_sum_ns:380866
+get_execution_p50_ns:2031
+get_execution_p99_ns:3955
+get_execution_p999_ns:11631
+get_batch_sum_ns:0
+get_batch_slow_sum_ns:0
+get_batch_p50_ns:0
+get_batch_p99_ns:0
+get_batch_p999_ns:0
+get_pickup_sum_ns:0
+get_pickup_slow_sum_ns:0
+get_pickup_p50_ns:0
+get_pickup_p99_ns:0
+get_pickup_p999_ns:0
+get_total_sum_ns:5734233802
+get_total_slow_sum_ns:48555497
+get_total_p50_ns:152831
+get_total_p99_ns:226303
+get_total_p999_ns:312319
+CASE async 2
+keys=4096 value_bytes=8192 clients=4 rate=1000 seconds=8
+GET samples=6830 dispatch_p99_ns=47743 rtt_p99_ns=325631 p50_ns=234751 p99_ns=355327 p999_ns=445439 p9999_ns=2301830 max_ns=2301830
+GET_SUM dispatch_ns=97195181 rtt_ns=1540418217 elapsed_ns=1637613398
+SET samples=1170 dispatch_p99_ns=48383 rtt_p99_ns=508415 p50_ns=380415 p99_ns=537599 p999_ns=645119 p9999_ns=3112664 max_ns=3112664
+SET_SUM dispatch_ns=17075544 rtt_ns=438955838 elapsed_ns=456031382
+server_millicpu:304
+rejected_commands:0
+keys:4096
+shards:1
+reactor:1
+read_depth:8
+async_gets:6830
+async_read_peak:3
+async_read_full:0
+poll_us:0
+profile_get:1
+cache_mib:0
+commit_generations:78678
+checkpoints:0
+get_samples:6830
+get_slow_count:15
+get_storage_over_budget:12
+get_queue_sum_ns:381985
+get_queue_slow_sum_ns:748
+get_queue_p50_ns:62
+get_queue_p99_ns:105
+get_queue_p999_ns:1137
+get_storage_sum_ns:1063296876
+get_storage_slow_sum_ns:4295508
+get_storage_p50_ns:155647
+get_storage_p99_ns:214527
+get_storage_p999_ns:266239
+get_execution_sum_ns:19675470
+get_execution_slow_sum_ns:52666
+get_execution_p50_ns:2695
+get_execution_p99_ns:5327
+get_execution_p999_ns:10367
+get_batch_sum_ns:0
+get_batch_slow_sum_ns:0
+get_batch_p50_ns:0
+get_batch_p99_ns:0
+get_batch_p999_ns:0
+get_pickup_sum_ns:0
+get_pickup_slow_sum_ns:0
+get_pickup_p50_ns:0
+get_pickup_p99_ns:0
+get_pickup_p999_ns:0
+get_total_sum_ns:1083354331
+get_total_slow_sum_ns:4348922
+get_total_p50_ns:158463
+get_total_p99_ns:218367
+get_total_p999_ns:270335
+keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8
+GET samples=30639 dispatch_p99_ns=40575 rtt_p99_ns=703487 p50_ns=196607 p99_ns=731135 p999_ns=3735551 p9999_ns=5595135 max_ns=6010569
+GET_SUM dispatch_ns=215373708 rtt_ns=6941691736 elapsed_ns=7157065444
+SET samples=5361 dispatch_p99_ns=39039 rtt_p99_ns=827391 p50_ns=340991 p99_ns=969727 p999_ns=3129343 p9999_ns=5785346 max_ns=5785346
+SET_SUM dispatch_ns=32087050 rtt_ns=1970116106 elapsed_ns=2002203156
+server_millicpu:814
+rejected_commands:0
+keys:4096
+shards:1
+reactor:1
+read_depth:8
+async_gets:37469
+async_read_peak:8
+async_read_full:19
+poll_us:0
+profile_get:1
+cache_mib:0
+commit_generations:88135
+checkpoints:0
+get_samples:37469
+get_slow_count:109
+get_storage_over_budget:93
+get_queue_sum_ns:2429932
+get_queue_slow_sum_ns:1104224
+get_queue_p50_ns:25
+get_queue_p99_ns:79
+get_queue_p999_ns:520
+get_storage_sum_ns:5585681738
+get_storage_slow_sum_ns:37799201
+get_storage_p50_ns:149503
+get_storage_p99_ns:220671
+get_storage_p999_ns:283135
+get_execution_sum_ns:82804473
+get_execution_slow_sum_ns:259779
+get_execution_p50_ns:2051
+get_execution_p99_ns:4615
+get_execution_p999_ns:9471
+get_batch_sum_ns:0
+get_batch_slow_sum_ns:0
+get_batch_p50_ns:0
+get_batch_p99_ns:0
+get_batch_p999_ns:0
+get_pickup_sum_ns:0
+get_pickup_slow_sum_ns:0
+get_pickup_p50_ns:0
+get_pickup_p99_ns:0
+get_pickup_p999_ns:0
+get_total_sum_ns:5670916143
+get_total_slow_sum_ns:39163204
+get_total_p50_ns:151551
+get_total_p99_ns:223743
+get_total_p999_ns:290815
+CASE inline 2
+keys=4096 value_bytes=8192 clients=4 rate=1000 seconds=8
+GET samples=6830 dispatch_p99_ns=46975 rtt_p99_ns=529407 p50_ns=347135 p99_ns=560127 p999_ns=2371583 p9999_ns=3683585 max_ns=3683585
+GET_SUM dispatch_ns=121972071 rtt_ns=2209264863 elapsed_ns=2331236934
+SET samples=1170 dispatch_p99_ns=49023 rtt_p99_ns=2416639 p50_ns=782335 p99_ns=2441215 p999_ns=4005887 p9999_ns=4924044 max_ns=4924044
+SET_SUM dispatch_ns=19647534 rtt_ns=825163752 elapsed_ns=844811286
+server_millicpu:406
+rejected_commands:0
+keys:4096
+shards:1
+reactor:1
+read_depth:1
+async_gets:0
+async_read_peak:0
+async_read_full:0
+poll_us:0
+profile_get:1
+cache_mib:0
+commit_generations:93401
+checkpoints:0
+get_samples:6830
+get_slow_count:3974
+get_storage_over_budget:3936
+get_queue_sum_ns:268091
+get_queue_slow_sum_ns:147955
+get_queue_p50_ns:34
+get_queue_p99_ns:95
+get_queue_p999_ns:652
+get_storage_sum_ns:1688152538
+get_storage_slow_sum_ns:1223492932
+get_storage_p50_ns:266751
+get_storage_p99_ns:386047
+get_storage_p999_ns:553983
+get_execution_sum_ns:28564084
+get_execution_slow_sum_ns:16202018
+get_execution_p50_ns:3783
+get_execution_p99_ns:8463
+get_execution_p999_ns:16111
+get_batch_sum_ns:0
+get_batch_slow_sum_ns:0
+get_batch_p50_ns:0
+get_batch_p99_ns:0
+get_batch_p999_ns:0
+get_pickup_sum_ns:0
+get_pickup_slow_sum_ns:0
+get_pickup_p50_ns:0
+get_pickup_p99_ns:0
+get_pickup_p999_ns:0
+get_total_sum_ns:1716984713
+get_total_slow_sum_ns:1239842905
+get_total_p50_ns:270335
+get_total_p99_ns:390655
+get_total_p999_ns:558079
+keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8
+GET samples=30639 dispatch_p99_ns=45759 rtt_p99_ns=1871871 p50_ns=201983 p99_ns=2027519 p999_ns=5513215 p9999_ns=11059199 max_ns=12201765
+GET_SUM dispatch_ns=440230322 rtt_ns=7887059508 elapsed_ns=8327289830
+SET samples=5361 dispatch_p99_ns=43583 rtt_p99_ns=2191359 p50_ns=344575 p99_ns=2465791 p999_ns=6209535 p9999_ns=12576546 max_ns=12576546
+SET_SUM dispatch_ns=87952241 rtt_ns=2161966824 elapsed_ns=2249919065
+server_millicpu:822
+rejected_commands:0
+keys:4096
+shards:1
+reactor:1
+read_depth:1
+async_gets:0
+async_read_peak:0
+async_read_full:0
+poll_us:0
+profile_get:1
+cache_mib:0
+commit_generations:102858
+checkpoints:0
+get_samples:37469
+get_slow_count:4027
+get_storage_over_budget:3985
+get_queue_sum_ns:1043056
+get_queue_slow_sum_ns:149391
+get_queue_p50_ns:23
+get_queue_p99_ns:71
+get_queue_p999_ns:115
+get_storage_sum_ns:6116277585
+get_storage_slow_sum_ns:1241866054
+get_storage_p50_ns:148223
+get_storage_p99_ns:353279
+get_storage_p999_ns:423423
+get_execution_sum_ns:114926989
+get_execution_slow_sum_ns:16415103
+get_execution_p50_ns:2807
+get_execution_p99_ns:7335
+get_execution_p999_ns:13391
+get_batch_sum_ns:0
+get_batch_slow_sum_ns:0
+get_batch_p50_ns:0
+get_batch_p99_ns:0
+get_batch_p999_ns:0
+get_pickup_sum_ns:0
+get_pickup_slow_sum_ns:0
+get_pickup_p50_ns:0
+get_pickup_p99_ns:0
+get_pickup_p999_ns:0
+get_total_sum_ns:6232247630
+get_total_slow_sum_ns:1258430548
+get_total_p50_ns:151039
+get_total_p99_ns:357375
+get_total_p999_ns:427519
+CASE worker 2
+keys=4096 value_bytes=8192 clients=4 rate=1000 seconds=8
+GET samples=6830 dispatch_p99_ns=4169138175 rtt_p99_ns=24838143 p50_ns=1130364927 p99_ns=4173332479 p999_ns=4219469823 p9999_ns=4223034251 max_ns=4223034251
+GET_SUM dispatch_ns=9990339100371 rtt_ns=25410930631 elapsed_ns=10015750031002
+SET samples=1170 dispatch_p99_ns=4164943871 rtt_p99_ns=36175871 p50_ns=1166016511 p99_ns=4169138175 p999_ns=4220080286 p9999_ns=4220080286 max_ns=4220080286
+SET_SUM dispatch_ns=1739485426025 rtt_ns=12229651444 elapsed_ns=1751715077469
+server_millicpu:840
+rejected_commands:0
+keys:4096
+shards:1
+reactor:0
+read_depth:1
+async_gets:0
+async_read_peak:0
+async_read_full:0
+poll_us:0
+profile_get:1
+cache_mib:0
+commit_generations:108074
+checkpoints:0
+get_samples:6830
+get_slow_count:4833
+get_storage_over_budget:559
+get_queue_sum_ns:17642477203
+get_queue_slow_sum_ns:17603905877
+get_queue_p50_ns:351743
+get_queue_p99_ns:23756799
+get_queue_p999_ns:31457279
+get_storage_sum_ns:1320865411
+get_storage_slow_sum_ns:1009647863
+get_storage_p50_ns:191743
+get_storage_p99_ns:292863
+get_storage_p999_ns:410623
+get_execution_sum_ns:26643990
+get_execution_slow_sum_ns:17626530
+get_execution_p50_ns:3435
+get_execution_p99_ns:10783
+get_execution_p999_ns:21119
+get_batch_sum_ns:5672242874
+get_batch_slow_sum_ns:5671645537
+get_batch_p50_ns:901
+get_batch_p99_ns:12386303
+get_batch_p999_ns:23986175
+get_pickup_sum_ns:248053211
+get_pickup_slow_sum_ns:205713102
+get_pickup_p50_ns:26879
+get_pickup_p99_ns:141567
+get_pickup_p999_ns:181247
+get_total_sum_ns:24910282689
+get_total_slow_sum_ns:24508538909
+get_total_p50_ns:741375
+get_total_p99_ns:24772607
+get_total_p999_ns:36306943
+keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8
+GET samples=30639 dispatch_p99_ns=774897663 rtt_p99_ns=7282687 p50_ns=593919 p99_ns=781189119 p999_ns=805306367 p9999_ns=810549247 max_ns=811159842
+GET_SUM dispatch_ns=3290143516044 rtt_ns=59418174820 elapsed_ns=3349561690864
+SET samples=5361 dispatch_p99_ns=771751935 rtt_p99_ns=7888895 p50_ns=733183 p99_ns=778043391 p999_ns=805306367 p9999_ns=810129251 max_ns=810129251
+SET_SUM dispatch_ns=581259352718 rtt_ns=11680528298 elapsed_ns=592939881016
+server_millicpu:997
+rejected_commands:0
+keys:4096
+shards:1
+reactor:0
+read_depth:1
+async_gets:0
+async_read_peak:0
+async_read_full:0
+poll_us:0
+profile_get:1
+cache_mib:0
+commit_generations:116637
+checkpoints:0
+get_samples:37469
+get_slow_count:23145
+get_storage_over_budget:2098
+get_queue_sum_ns:53715792028
+get_queue_slow_sum_ns:53468240668
+get_queue_p50_ns:311295
+get_queue_p99_ns:12271615
+get_queue_p999_ns:24313855
+get_storage_sum_ns:6486804245
+get_storage_slow_sum_ns:4373647726
+get_storage_p50_ns:160767
+get_storage_p99_ns:316415
+get_storage_p999_ns:502783
+get_execution_sum_ns:123770916
+get_execution_slow_sum_ns:73501176
+get_execution_p50_ns:3099
+get_execution_p99_ns:8687
+get_execution_p999_ns:15455
+get_batch_sum_ns:20122229799
+get_batch_slow_sum_ns:20119402011
+get_batch_p50_ns:946
+get_batch_p99_ns:7798783
+get_batch_p999_ns:17530879
+get_pickup_sum_ns:1893579891
+get_pickup_slow_sum_ns:1686778096
+get_pickup_p50_ns:23807
+get_pickup_p99_ns:201215
+get_pickup_p999_ns:285695
+get_total_sum_ns:82342176879
+get_total_slow_sum_ns:79721569677
+get_total_p50_ns:665599
+get_total_p99_ns:19660799
+get_total_p999_ns:25853951

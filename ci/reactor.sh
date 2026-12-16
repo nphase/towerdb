@@ -43,5 +43,10 @@ run() {
   wait "$pid"
   trap - EXIT
 }
-for mode in worker inline async poll; do run "$mode" 1; done
-for mode in poll async inline worker; do run "$mode" 2; done
+case "${2:-full}" in
+  full) modes=(worker inline async poll) ;;
+  pair) modes=(async worker) ;;
+  *) exit 2 ;;
+esac
+for mode in "${modes[@]}"; do run "$mode" 1; done
+for ((i=${#modes[@]}-1;i>=0;i--)); do run "${modes[i]}" 2; done

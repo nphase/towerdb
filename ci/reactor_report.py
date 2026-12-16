@@ -12,8 +12,7 @@ METRICS = PROFILE | {"keys", "rejected_commands", "shards", "checkpoints", "cach
                      "commit_generations", "reactor", "read_depth", "poll_us",
                      "async_read_full", "async_gets", "async_read_peak", "profile_get",
                      "server_millicpu"}
-EXPECTED = [(mode, n, rate) for n, modes in ((1, MODES), (2, reversed(MODES)))
-            for mode in modes for rate in LOADS]
+PAIR = ("async", "worker")
 
 
 def validate(mode, rate, row, previous):
@@ -54,7 +53,9 @@ def validate(mode, rate, row, previous):
     check(delta("get_total_sum_ns") <= row["GET_SUM"]["rtt_ns"], "span exceeds RTT")
 
 
-def parse(text):
+def parse(text, modes=MODES):
+    expected = [(mode, n, rate) for n, order in ((1, modes), (2, reversed(modes)))
+                for mode in order for rate in LOADS]
     rows, clean = {}, []
     active = row = None
     seen = set()
@@ -62,8 +63,8 @@ def parse(text):
         if line.startswith("CASE "):
             _, mode, n = line.split()
             active = (mode, int(n))
-            check(active not in seen and len(rows) < len(EXPECTED)
-                  and active == EXPECTED[len(rows)][:2] and line == f"CASE {mode} {int(n)}",
+            check(active not in seen and len(rows) < len(expected)
+                  and active == expected[len(rows)][:2] and line == f"CASE {mode} {int(n)}",
                   "unexpected case")
             seen.add(active)
             row = None
@@ -92,7 +93,7 @@ def parse(text):
         else:
             continue
         clean.append(line)
-    check(list(rows) == EXPECTED, "missing or out-of-order measurements")
+    check(list(rows) == expected, "missing or out-of-order measurements")
     last = 0
     for (mode, n, rate), row in rows.items():
         validate(mode, rate, row, rows[mode, n, 1000] if rate == 4500 else {})
@@ -101,13 +102,13 @@ def parse(text):
     return rows, clean
 
 
-def report(rows):
+def report(rows, modes=MODES):
     for rate in LOADS:
         print(f"### {rate:,} scheduled requests per second\n")
         print("| Mode | GET P99 (µs) | GET RTT P99 (µs) | Dispatch P99 (µs, GET) | "
               "SET P99 (µs) | Server vCPU |")
         print("|---|---:|---:|---:|---:|---:|")
-        for mode in MODES:
+        for mode in modes:
             pair = [rows[mode, n, rate] for n in (1, 2)]
             cells = [" / ".join(f"{r[op][key] / 1000:,.1f}" for r in pair) for op, key in
                      (("GET", "p99_ns"), ("GET", "rtt_p99_ns"), ("GET", "dispatch_p99_ns"),
@@ -121,9 +122,11 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
     parser.add_argument("--save", type=Path, help="export validated measurements only")
+    parser.add_argument("--pair", action="store_true", help="check the async/worker repeat")
     args = parser.parse_args()
-    runs, records = parse(args.log.read_text())
-    report(runs)
+    modes = PAIR if args.pair else MODES
+    runs, records = parse(args.log.read_text(), modes)
+    report(runs, modes)
     if args.save:
         with args.save.open("x") as output:
             output.write("\n".join(records) + "\n")

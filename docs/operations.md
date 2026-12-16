@@ -77,3 +77,15 @@ python3 -B tests/restart.py ./build/towerd ./build/latency --direct --overlap-re
 ```
 
 The last command checks a separate sequence of 768 acknowledged writes and deletes, including binary keys and values up to 8 KiB. On macOS ARM64, the original barrier test in 7686862 passed 20 ThreadSanitizer repetitions, and both concurrent TCP cache variants passed with the instrumented server. These process tests leave the OS and drive powered on.
+
+## Single-shard reactor recovery
+
+The [reactor tests](../tests/reactor.cpp) use two simulated asynchronous slots and deliberately finish the newest request first. They verify that an outstanding GET sees the original record before a replacement write, then reopen the updated bank after a checkpoint. Other cases inject a read failure, corrupt a record and fail each commit barrier. They require the writer's reply buffer to remain empty on failure.
+
+The [Linux direct I/O test](../tests/concurrent_restart.py) ran the same three writers and four readers with the file reactor enabled. It checked the recovered version bounds and atomic pairs after a kill, reopening with the default server. This run verified 286 acknowledged updates with the cache disabled and 261 with it enabled. The number varies with scheduling.
+
+```sh
+python3 -B tests/concurrent_restart.py ./build/towerd --direct --reactor
+```
+
+The [SPDK test](../tests/nvme.py) used a RAM namespace and verified 20 successive acknowledged atomic updates to two version fields and one 8 KiB value. Twelve clients queried the same key during every update. All 240 overlapping reads returned either the complete previous version or the complete new one. All 240 reads submitted after acknowledgment returned the new one. After queuing additional reads the test killed the server during the pipeline and recovered both version fields at 20 and the last 8 KiB value through the default worker. This tests server process loss while the storage target remains available. Testing host power loss requires separate equipment.

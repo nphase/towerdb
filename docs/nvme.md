@@ -85,3 +85,5 @@ redis-cli -p 6380 INFO
 ```
 
 The client runs used SPDK only. The Linux comparison above covers synchronous engine GETs. The earlier four-shard file tests differ in concurrency, load and server settings. The VM test cannot qualify host power-loss behavior, long-term durability, remote networking or performance at 100 billion keys.
+
+The [follow-up reactor comparison](performance.md#single-shard-spdk-reactor-comparison) measures concurrent single-key reads with the same virtual PCIe device type and a higher offered load.

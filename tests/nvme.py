@@ -141,12 +141,22 @@ try:
     peers = [Client(port) for _ in range(12)]
     for peer in peers:
         assert peer("PING") == b"+PONG"
+    # Race one hot 8 KiB key with all of its readers. A GET submitted
+    # before the write may see either complete version. Any GET issued
+    # after the acknowledgment must see exactly the new version.
+    previous = bytes(8192)
+    assert c("SET", "hot", previous) == b"+OK"
     for version in range(1, 21):
-        for index, peer in enumerate(peers):
-            peer.socket.sendall(encode("GET", f"value-{index}"))
-        assert c("MSET", "v", version, "mirror", version) == b"+OK"
-        for index, peer in enumerate(peers):
-            assert reply(peer.stream) == wide[f"value-{index}"]
+        current = bytes([version]) * 8192
+        for peer in peers:
+            peer.socket.sendall(encode("GET", "hot"))
+        assert c("MSET", "v", version, "mirror", version, "hot", current) == b"+OK"
+        for peer in peers:
+            assert reply(peer.stream) in (previous, current)
+            peer.socket.sendall(encode("GET", "hot"))
+        for peer in peers:
+            assert reply(peer.stream) == current
+        previous = current
     for peer in peers:
         peer.socket.sendall(encode("GET", "value-0") * 256)
     assert reply(peers[0].stream) == wide["value-0"]
@@ -162,7 +172,7 @@ finally:
 
 p, c = server()
 try:
-    assert c("MGET", "v", "mirror", "wide") == [b"20", b"20", None]
+    assert c("MGET", "v", "mirror", "wide", "hot") == [b"20", b"20", None, previous]
     verify_gather(c)
     print("SPDK reactor crash and worker recovery passed")
 finally:

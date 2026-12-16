@@ -290,3 +290,65 @@ python3 ../../ci/profile_report.py profile.log
 ```
 
 [The validator](../ci/profile_report.py) checks run order, options, sample counts, reads, full-size writes, CPU accounting presence, client time sums and both sets of stage totals. Use `python3 ci/profile_report.py docs/results/gce-profile.txt` from the repository root to regenerate the three tables without any storage workload. The optional GCE wrapper accepts `TOWER_COMPARE=profile` with its separate scratch disk formatting opt-in.
+
+## Single-shard SPDK reactor comparison
+
+TowerDB `ceeb0a8` ran on a Google Cloud N2-standard-8 VM with Ubuntu 24.04, SPDK 25.05, and a single [virtual PCIe NVMe controller](nvme.md#google-cloud-virtual-pcie-results) for a new 375 GiB Local SSD. The controller stayed bound to `uio_pci_generic` throughout the trials. The Linux client used TCP loopback on CPUs 6–7. The server could use CPUs 0–3. Each reactor used CPU 0. The worker mode pinned the shard to CPU 0 and ran a separate socket thread.
+
+All runs used durable writes, one shard, 4,096 numbered keys, 8 KiB values, a seeded 85/15 workload and `--profile-get`. The TowerDB page cache was off. No checkpoint ran and no command was rejected. The client verified every reply. Each timed load lasted eight scheduled seconds. Each connection kept at most one command outstanding, so a client falling behind waited for earlier requests before it could send later ones. The actual elapsed time can exceed the schedule.
+
+| Mode | Additional server arguments | Behavior |
+|---|---|---|
+| worker | None | Original socket thread and storage worker, synchronous reads and grouped durable commits |
+| inline | `--reactor` | Socket thread executes commands synchronously and commits each durable command |
+| async | `--reactor --read-depth 8` | Up to eight independent SPDK GETs in flight |
+| poll | `--reactor --read-depth 8 --poll-us 1500` | Same concurrent reads, plus a 1.5 ms socket polling window after activity |
+
+Each pair shows the first pass in table order and the second pass in reverse order. Each server process ran the lower load first (four connections, 6,830 GETs, 1,170 SETs), then the higher load (16 connections, 30,639 GETs, 5,361 SETs). The database remained on the same namespace across restarts. Replay ran before each server became ready. Each client invocation preloaded every key before timing began. Average vCPUs use server process ticks divided by time over the full client invocation, including the preload and 300 ms start delay. The figures exclude replay.
+
+GET and SET P99 measure **scheduled arrival through verified response**. GET RTT measures send through receipt. Dispatch lag measures scheduled arrival through send. Separate percentiles cannot be added or subtracted. These short trials do not establish sustainable throughput.
+
+### 1,000 scheduled requests per second
+
+| Mode | GET P99 (µs) | GET RTT P99 (µs) | Dispatch P99 (µs, GET) | SET P99 (µs) | Server vCPU |
+|---|---:|---:|---:|---:|---:|
+| worker | 532.5 / 4,173,332.5 | 505.9 / 24,838.1 | 51.4 / 4,169,138.2 | 1,923.1 / 4,169,138.2 | 0.32 / 0.84 |
+| inline | 410.6 / 560.1 | 373.8 / 529.4 | 48.4 / 47.0 | 1,091.6 / 2,441.2 | 0.32 / 0.41 |
+| async | 394.8 / 355.3 | 356.9 / 325.6 | 49.4 / 47.7 | 1,837.1 / 537.6 | 0.31 / 0.30 |
+| poll | 318.5 / 335.4 | 285.2 / 298.5 | 47.1 / 53.4 | 511.0 / 1,041.4 | 0.97 / 0.97 |
+
+### 4,500 scheduled requests per second
+
+| Mode | GET P99 (µs) | GET RTT P99 (µs) | Dispatch P99 (µs, GET) | SET P99 (µs) | Server vCPU |
+|---|---:|---:|---:|---:|---:|
+| worker | 4,157.4 / 781,189.1 | 3,948.5 / 7,282.7 | 609.3 / 774,897.7 | 4,149.2 / 778,043.4 | 0.96 / 1.00 |
+| inline | 7,045.1 / 2,027.5 | 3,297.3 / 1,871.9 | 3,493.9 / 45.8 | 9,076.7 / 2,465.8 | 0.84 / 0.82 |
+| async | 805.9 / 731.1 | 764.9 / 703.5 | 48.3 / 40.6 | 1,474.6 / 969.7 | 0.82 / 0.81 |
+| poll | 674.8 / 1,323.0 | 656.4 / 1,089.5 | 43.4 / 54.7 | 1,099.8 / 2,029.6 | 0.96 / 0.97 |
+
+### Reading the results
+
+**The second worker pass stalled.** At the lower load, its client GET P99 reached 4.17 seconds. Dispatch lag P99 was 4.17 seconds and RTT P99 was 24.84 ms. A client with a single outstanding request accumulated a backlog. There was also delay inside the server. Of 24.91 seconds summed over 6,830 GETs, 17.64 seconds were spent waiting for the worker and 5.67 seconds waiting for the rest of the batch and publication. Transfer P99 was 293 µs. The measurements cannot establish what triggered this stall. The higher load also accumulated substantial dispatch lag. Both trials are included. A speedup ratio against these outliers would be misleading.
+
+At 4,500 scheduled requests/s the synchronous reactor showed substantial variability, including a pass with 3.49 ms dispatch P99. The concurrent version without extra polling kept GET dispatch P99 below 50 µs and scheduled GET P99 below 810 µs in both passes. It used all eight read slots, with 11 and 19 admissions finding the pool full. The 1.5 ms polling window used nearly a full vCPU even at the lower load and produced slower GET P99 on the second high-load pass than the concurrent mode without polling.
+
+At 1,000 scheduled requests/s, the [single-shard reactor](server.md#single-shard-reactor) reached a peak of only two or three occupied read slots with concurrent I/O. Enabling polling produced the best scheduled GET P99 in each pass on this VM, but both measurements exceeded the 250 µs target. An async transfer interval includes time until the reactor observes the completion. This can overlap other work. The server histograms cannot be interpreted as physical device service times.
+
+These are comparisons of complete server modes. The worker can group writes, while the reactor publishes each durable command separately. The short tests omit remote networking, TLS, large working sets, checkpointing and host power interruption.
+
+### Reproduce the reactor comparison
+
+[Raw measurements](results/gce-reactor.txt) include the client histograms and cumulative server INFO counters. Each process produces two snapshots. The higher-load server percentiles include both workloads. The tables above use the client results for each individual load. [The validator](../ci/reactor_report.py) checks run order, the fixture, commit progression, concurrency limits, counter differences, request counts and timing sums.
+
+```sh
+python3 ci/reactor_report.py docs/results/gce-reactor.txt
+```
+
+For a new experiment use an isolated eight-vCPU Linux host and the [SPDK setup](nvme.md#same-device-comparison). Build `towerd` and `latency` in Release mode with `TOWER_SPDK=ON`. Start with a freshly initialized **disposable** TowerDB namespace on its own controller, then stop the server. Keep the port and CPUs above available. The [script](../ci/reactor.sh) reopens that raw namespace, overwrites all benchmark keys and retains the data between runs. It does not initialize or rebind devices.
+
+```sh
+cd build
+set -o pipefail
+bash ../ci/reactor.sh "$transport" | tee reactor.log
+python3 ../ci/reactor_report.py reactor.log
+```
