@@ -21,10 +21,11 @@ def totals(info, count):
 
 
 with tempfile.TemporaryDirectory() as d:
+    reactor = "--reactor" in sys.argv
     for cached in (0, 1):
         for poll in (0, 500):
             path = f"{d}/{cached}-{poll}"
-            with serve(path, profile=True, poll_us=poll, cache_mib=cached, overlap=True) as (port, _):
+            with serve(path, profile=True, poll_us=poll, cache_mib=cached, reactor=reactor, overlap=not reactor) as (port, _):
                 c = Client(port)
                 info = fields(c)
                 totals(info, 0)
@@ -41,10 +42,14 @@ with tempfile.TemporaryDirectory() as d:
                     assert reply(c.stream) == value
                 info = fields(c)
                 totals(info, 41)
+                assert info["reactor"] == reactor and info["read_depth"] == 1
+                assert info["async_gets"] == info["async_read_peak"] == 0
+                if reactor:
+                    assert info["get_batch_sum_ns"] == info["get_pickup_sum_ns"] == 0
                 assert (info["get_storage_sum_ns"] == 0) == bool(cached)
                 assert info["get_total_p99_ns"] >= info["get_total_p50_ns"] > 0
                 c.close()
-    with serve(d + "/periodic", mode="periodic", flush_ms=2, poll_us=10000) as (port, _):
+    with serve(d + "/periodic", mode="periodic", flush_ms=2, poll_us=10000, reactor=reactor) as (port, _):
         c = Client(port)
         assert c("SET", "k", "v") == b"+OK"
         limit = time.monotonic() + 5
@@ -57,3 +62,9 @@ with tempfile.TemporaryDirectory() as d:
     p = subprocess.run([sys.argv[1], "--file", d + "/invalid", "--poll-us", "10001"],
                        capture_output=True, timeout=5)
     assert p.returncode and b"invalid numeric option" in p.stderr
+
+    for opts in (["--shards", "2"], ["--overlap-reads"], ["--read-depth", "8"],
+                 ["--read-depth", "0"], ["--read-depth", "33"]):
+        p = subprocess.run([sys.argv[1], "--file", d + "/invalid", "--reactor", *opts],
+                           capture_output=True, timeout=5)
+        assert p.returncode == 1 and p.stderr

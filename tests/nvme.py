@@ -1,5 +1,9 @@
 """Run after disk_bench seeded this disposable SPDK target with 10k keys."""
-from network import Client, free_port
+from network import Client, encode, free_port, reply
+import os
+import signal
+import socket
+import time
 import subprocess
 import sys
 
@@ -82,11 +86,6 @@ finally:
 
 # Send requests on many connections before reading replies. A slow or lost
 # peer must not make its DMA slot or reply available to the next connection.
-from network import encode, reply
-import socket
-import os
-import signal
-import time
 
 p,c=server("--reactor", "--profile-get", "--read-depth", "8")
 peers=[]
@@ -132,3 +131,41 @@ finally:
     c.close()
     p.terminate()
     assert p.wait(15)==0
+
+# Acknowledged, versioned updates must be present after an abrupt teardown.
+# The RAM target remains live across the server process crash.
+p, c = server("--reactor", "--read-depth", "8")
+peers = []
+try:
+    port = c.socket.getpeername()[1]
+    peers = [Client(port) for _ in range(12)]
+    for peer in peers:
+        assert peer("PING") == b"+PONG"
+    for version in range(1, 21):
+        for index, peer in enumerate(peers):
+            peer.socket.sendall(encode("GET", f"value-{index}"))
+        assert c("MSET", "v", version, "mirror", version) == b"+OK"
+        for index, peer in enumerate(peers):
+            assert reply(peer.stream) == wide[f"value-{index}"]
+    for peer in peers:
+        peer.socket.sendall(encode("GET", "value-0") * 256)
+    assert reply(peers[0].stream) == wide["value-0"]
+    p.kill()
+    assert p.wait(15) == -signal.SIGKILL
+finally:
+    for peer in peers:
+        peer.close()
+    c.close()
+    if p.poll() is None:
+        p.kill()
+        p.wait(15)
+
+p, c = server()
+try:
+    assert c("MGET", "v", "mirror", "wide") == [b"20", b"20", None]
+    verify_gather(c)
+    print("SPDK reactor crash and worker recovery passed")
+finally:
+    c.close()
+    p.terminate()
+    assert p.wait(15) == 0

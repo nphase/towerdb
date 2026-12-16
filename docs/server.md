@@ -26,8 +26,32 @@ Only IPv4 loopback is bound. Optional TOWER_PASSWORD enables AUTH with a passwor
 - `--overlap-reads` enables [independent GETs during publication](storage.md#durable-read-overlap) with one additional thread per shard. Requires `--file` and durable mode. This experiment is off by default. Write acknowledgments still wait for both barriers.
 - --direct requests Linux O_DIRECT. The optional SPDK build supports one explicit --nvme-tcp transport string or --nvme-pcie transport string, namespace 1. Opening a blank NVMe namespace requires --initialize and reserves the entire device. Never target a drive containing data. These paths bypass file locks and require exclusive ownership.
 - --durability durable replies after the current group passes both barriers. periodic defaults to a 10 ms timer that can slip. Set --flush-ms to an integer from 1 through 60000 for periodic mode. A larger interval increases the exposure to lost acknowledgements. This option has no effect in durable and buffered modes. A file-backed shard seals the current extent and publishes it asynchronously using a separate handle. Only one publication per shard can be pending. Later appends occupy fresh pages. A checkpoint, explicit commit or graceful shutdown waits for publication. Non-file devices currently flush on their owner thread. buffered waits for an explicit commit, checkpoint or graceful shutdown. Both relaxed settings can lose acknowledged writes. Group size is at most 64 admitted operations per worker iteration.
-- --shards starts independent storage threads, pinned on Linux. A single poll loop handles up to 512 clients. Each connection has at most one outstanding command, preserving pipeline order. A full 256-job shard queue returns BUSY. A client must retry explicitly. The current scheduler uses mutexes, futures, copying and synchronous storage calls per shard. Multiple commands in a pipeline can span commits.
+- --shards starts independent storage threads, pinned on Linux. A single poll loop handles up to 512 clients. Each connection has at most one outstanding command, preserving pipeline order. A full 256-job shard queue returns BUSY. A client must retry explicitly. The default scheduler uses mutexes, futures, copying and synchronous storage calls per shard. The [single-shard reactor](#single-shard-reactor) supports concurrent SPDK reads. Multiple commands in a pipeline can span commits.
 - Limits include 128 arguments, 256-byte keys, 8192-byte values and a 64 KiB per-frame limit. Commands must use RESP bulk-string arrays. Binary data and empty values work. Unrecognized syntax returns errors.
+
+## Single-shard reactor
+
+`--reactor` runs the socket loop and one storage shard on the same thread. On Linux it pins that thread to the first CPU in its allowed set. Dispatch, command execution and reply handling share a thread, eliminating the worker queue, future and wakeup pipe. Only one command per connection can execute at a time. This mode is off by default. It requires one shard and cannot be combined with `--overlap-reads`.
+
+A depth of one uses synchronous I/O with either files or SPDK and supports the optional cache. For a local file experiment in a fresh directory, run the following command.
+
+```sh
+mkdir -p build/one
+./build/towerd --reactor --file build/one/db --durability durable --profile-get
+```
+
+With SPDK, `--reactor --read-depth 8` allows up to eight independent GETs in flight across connections. The permitted depth is 1 through 32. A depth above one requires the cache to be off. Each slot reserves three DMA pages (12 KiB) in addition to the normal SPDK scratch area. A depth of eight adds 96 KiB of DMA space. The [NVMe setup](nvme.md) requires exclusive access to an isolated test namespace.
+
+- The reactor submits one contiguous read per indexed GET candidate. Missing keys and records still in the pending buffer use the regular lookup. The server verifies the record length, checksum and full key. A fingerprint collision triggers a full lookup. Expiry uses the time when the reactor began that lookup.
+- A full set of slots makes the reactor wait for a completion before accepting another GET into the set. It can complete reads from different connections out of order. A disconnect detaches the destination, while the DMA slot stays occupied until the read finishes.
+- The reactor drains outstanding reads before mutations, MGET, maintenance, periodic flushes, explicit commits, checkpoint work and shutdown. An admitted write in durable mode waits for both barriers before the server makes its reply available. Each durable command commits separately. Synchronous writes, flushes or checkpoints can delay other clients sharing the thread. Periodic and buffered replies still carry the [documented loss risk](#options-and-semantics).
+- While I/O is outstanding the reactor polls for completions and checks sockets without sleeping. When idle it blocks until socket activity or the next maintenance or flush deadline. `--poll-us` optionally extends active polling after socket events.
+
+INFO reports `reactor`, `read_depth`, `async_gets` (submitted asynchronous reads), `async_read_peak` (maximum occupied slots) and `async_read_full` (admissions that found every slot occupied). These counts measure server activity. Device queue occupancy can differ. The counters and histograms accumulate for the server process lifetime.
+
+When `--profile-get` is enabled, queue time includes waiting for a free slot. For async GETs the storage interval runs from submission through observing completion and copying the data. It can include work on other sockets and requests. Synchronous collision reads add to that time. Batch and pickup intervals are zero because the socket thread constructs the reply directly. Time waiting for the next socket send is outside this span. Measure client latency independently.
+
+[Deterministic tests](../tests/reactor.cpp) force reverse completion order, slot saturation, disconnect and reuse, expirations, checkpoint changes, invalid data and failures during completion and publication. [SPDK integration tests](../tests/nvme.py) run pipelined binary commands from 24 clients, exercise half-closed sockets and reopen acknowledged writes through the original worker after a process kill. See the [SPDK test instructions](storage.md#reproduce-the-linux-integration-test).
 
 ## GET timing and polling
 
@@ -46,7 +70,7 @@ mkdir -p build/profile
 redis-cli -p 6380 INFO | grep '^get_'
 ```
 
-Each stage has `get_STAGE_sum_ns`, `get_STAGE_slow_sum_ns`, `get_STAGE_p50_ns`, `get_STAGE_p99_ns` and `get_STAGE_p999_ns`. Histogram percentiles use approximate upper bounds. The sums use individual measurements in nanoseconds.
+The following intervals describe the default worker. For the reactor, see the [timing differences](#single-shard-reactor). Each stage has `get_STAGE_sum_ns`, `get_STAGE_slow_sum_ns`, `get_STAGE_p50_ns`, `get_STAGE_p99_ns` and `get_STAGE_p999_ns`. Histogram percentiles use approximate upper bounds. The sums use individual measurements in nanoseconds.
 
 | Stage | Interval |
 |---|---|
