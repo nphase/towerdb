@@ -87,3 +87,25 @@ redis-cli -p 6380 INFO
 The client runs used SPDK only. The Linux comparison above covers synchronous engine GETs. The earlier four-shard file tests differ in concurrency, load and server settings. The VM test cannot qualify host power-loss behavior, long-term durability, remote networking or performance at 100 billion keys.
 
 The [follow-up reactor comparison](performance.md#single-shard-spdk-reactor-comparison) measures concurrent single-key reads with the same virtual PCIe device type and a higher offered load.
+
+## NVMe/TCP keep-alives
+
+A longer local trial exposed a timeout about ten seconds after connecting to the SPDK 25.05 RAM target. Its log reported a keep-alive timeout even though requests were moving through the I/O queue. The original implementation polled the I/O queue alone.
+
+The [TCP driver](../src/nvme.cpp) now services SPDK's controller admin queue on the owning thread, with a 100 ms interval between polls. It checks the deadline during synchronous waits, asynchronous completions and gather reads. Engine maintenance also checks it while the server is idle or serving cached requests. This leaves the negotiated keep-alive enabled and adds no background thread. Admin failures fence the owner. Automatic reconnection is still unsupported. A prolonged scheduling pause can still exceed the target's timeout.
+
+The [integration test](../tests/nvme.py) leaves the worker and the concurrent reactor idle for 12 seconds each, then verifies an uncached three-page GET on the original connection. To exercise sustained traffic, use the [SPDK container build](storage.md#reproduce-the-linux-integration-test) and run the following from the repository root. This optional protocol test requires CPUs 0 through 7 available in Docker and enough memory for a 4 GiB SPDK allocation plus the server, clients and OS. It uses a fresh 3 GiB RAM namespace inside the container.
+
+```sh
+set -o pipefail
+docker run --rm --network none -v "$PWD:/src:ro" towerdb-spdk bash -ec '
+  export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
+  cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
+  cmake --build . -j4 --target towerd latency
+  bash /src/ci/nvme.sh --skew' | tee tcp-skew.log
+python3 ci/reactor_report.py --skew tcp-skew.log
+```
+
+The generated results exercise connection lifetime, data verification and the measurement protocol. The RAM namespace loses all contents when the target stops. Latency on this container setup includes virtual CPU scheduling and the software target.
+
+The [post-fix local log](results/docker-reactor-skew.txt) contains all 264,000 scheduled operations across six server starts. Each server completed both eight-second loads on one controller connection. All 88,338 SETs including preloads advanced the commit generation. The 4 MiB cache sent 11.81–12.08% of GETs to the target. Timing varied widely across passes. At 4,500 requests/s with the cache disabled, GET P99 was 176.69 ms and 1.07 ms. The high outlier included 173.28 ms of P99 client dispatch lag. The first pass overlapped another local SPDK test container. Use this log to check correctness and timeout behavior. Recreate the tables with `python3 ci/reactor_report.py --skew docs/results/docker-reactor-skew.txt`.

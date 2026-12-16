@@ -2,7 +2,9 @@
 # Benchmark an existing dedicated SPDK fixture. Run from the Release build directory.
 # The caller owns initialization on blank scratch space. This overwrites bench:* keys.
 set -euo pipefail
-transport=${1:?supply the SPDK PCIe transport for a disposable TowerDB namespace}
+transport=${1:?supply the SPDK transport for a disposable TowerDB namespace}
+backend=--nvme-pcie
+if [[ $transport == "trtype:TCP "* ]]; then backend=--nvme-tcp; fi
 hz=$(getconf CLK_TCK)
 workload=()
 ticks() { awk '{print $14 + $15}' "/proc/$pid/stat"; }
@@ -30,7 +32,7 @@ run() {
     *) exit 2 ;;
   esac
   echo "CASE $1 $2"
-  taskset -c 0-3 ./towerd --nvme-pcie "$transport" --durability durable --profile-get --keys 8192 "${options[@]}" &
+  taskset -c 0-3 ./towerd "$backend" "$transport" --durability durable --profile-get --keys 8192 "${options[@]}" &
   pid=$!
   trap 'kill "$pid" || true' EXIT
   for _ in {1..3600}; do

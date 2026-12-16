@@ -383,3 +383,29 @@ python3 ../ci/reactor_report.py --pair repeat.log
 ```
 
 To regenerate the independent repeat tables without accessing any storage device, run `python3 ci/reactor_report.py --pair docs/results/gce-reactor-pair.txt` from the checkout root.
+
+## Hot and cold GET workload
+
+The [latency client](../tools/latency.cpp) accepts two optional trailing integers for a synthetic skewed distribution. For example, on an isolated local test server with capacity for the fixture, run the following command. This replaces all 4,096 numbered benchmark keys.
+
+```sh
+./build/latency 6380 16 4500 8 4096 8192 128 90
+```
+
+Here 16 connections schedule 4,500 requests/s in aggregate for eight seconds. Values are 8 KiB. For both GET and SET, 90% of requests target the first 128 keys and 10% target the other 3,968. Selection within each group is uniform up to random integer rounding. Both groups must be nonempty and the hot percentage must be between 1 and 99. Omit both trailing arguments for the original uniform workload. Independent seeded draws preserve the original sequence of reads and writes for each client. The distribution is a synthetic example of concentration on popular keys. It does not model an observed adtech trace.
+
+`GET_HOT` and `GET_COLD` group requests by key range. A cold key can be cached and a hot key can miss. Each client verifies the reply for its numbered key. SETs rewrite the same value, so the [separate versioned checks](operations.md#single-shard-reactor-recovery) test stale reads. Client latency runs from scheduled arrival through verified response, including time queued behind a previous request on the same connection. The client also reports dispatch lag, round-trip latency and additive time sums for each group.
+
+The [comparison script](../ci/reactor.sh) restarts the server with caching off, 4 MiB and 64 MiB, then repeats in reverse order. Each server receives a 1,000 requests/s load from four clients followed by 4,500 requests/s from 16 clients. Each load preloads every key before timing. The 128 frequently accessed records occupy 1.5 MiB of three-page extents. All 4,096 live extents occupy 48 MiB. Overwrites allocate new pages, old versions can remain resident, and a cache set can fill before the whole pool does. Even the larger cache can miss.
+
+For each pass the low load has 6,197 hot GETs, 633 cold GETs and 1,170 SETs. The high load has 27,630 hot GETs, 3,009 cold GETs and 5,361 SETs. Across six starts that gives 264,000 timed requests and 49,152 additional preload writes. The [validator](../ci/reactor_report.py) checks the workload, group counts and timing sums, server counters, commit progression and run order. It differences the cumulative `async_gets` counter for each load and divides by timed GETs. In this fully populated fixture every primary candidate is a three-page record. Cache page counters also include reads performed by overwrites.
+
+To reproduce on a blank, initialized **disposable** PCIe fixture, follow the [same setup and precautions](#reproduce-the-reactor-comparison). From the Release build directory run the following commands. The comparison requires enough capacity to avoid cleaning during both passes.
+
+```sh
+set -o pipefail
+bash ../ci/reactor.sh "$transport" skew | tee skew.log
+python3 ../ci/reactor_report.py --skew skew.log
+```
+
+A [local RAM-backed NVMe/TCP alternative](nvme.md#nvmetcp-keep-alives) exercises the same protocol without a physical controller.
