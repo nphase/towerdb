@@ -1,34 +1,46 @@
-"""Reproduce the published cache trial and reject inconsistent measurements."""
+"""Reproduce the published cache and commit trials and reject inconsistent measurements."""
 from pathlib import Path
 import sys
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
-from reactor_report import parse, SKEW
+from reactor_report import parse, SKEW, PUBLICATION
 
 
-def verify(path):
+def verify(path, modes, initial=1):
     log = path.read_text()
-    rows, clean = parse(log, SKEW)
+    rows, clean = parse(log, modes, initial)
     assert "\n".join(clean) + "\n" == log
-    assert sum(row[op]["samples"] for row in rows.values() for op in ("GET", "SET")) == 264000
+    total = sum(row[op]["samples"] for row in rows.values() for op in ("GET", "SET"))
+    assert total == 2 * len(modes) * 44000
+    errors = [("cache_mib:64", "cache_mib:0")]
+    if modes == PUBLICATION:
+        errors += [
+            ("overlap_reads:1", "overlap_reads:0"),
+            ("async_commits:5266", "async_commits:5265"),
+            ("reactor_gets_completed_during_commit:0", "reactor_gets_completed_during_commit:1"),
+            ("commit_queue_stops:0", "commit_queue_stops:1"),
+            ("gets_during_commit:0", "gets_during_commit:1"),
+        ]
     for original, incorrect in (
         ("GET_HOT samples=6197", "GET_HOT samples=6198"),
         ("GET_COLD_SUM dispatch_ns=", "GET_COLD_SUM dispatch_ns=999"),
-        ("commit_generations:5267", "commit_generations:5266"),
+        (f"commit_generations:{initial + 5266}", f"commit_generations:{initial + 5265}"),
         ("async_gets:6830", "async_gets:6829"),
-        ("cache_mib:4", "cache_mib:0"),
+        *errors,
         ("hot_percent=90", "hot_percent=91"),
         (" p50_ns=", " p50_ns=999999999"),
         ("CASE cache64 2", "CASE cache4 2"),
     ):
         assert original in log
         try:
-            parse(log.replace(original, incorrect, 1), SKEW)
+            parse(log.replace(original, incorrect, 1), modes, initial)
         except ValueError:
             continue
         raise AssertionError(f"accepted inconsistent {original}")
 
 
-verify(root / "docs/results/docker-reactor-skew.txt")
-verify(root / "docs/results/gce-reactor-skew.txt")
+for source in ("docker", "gce"):
+    verify(root / f"docs/results/{source}-reactor-skew.txt", SKEW)
+
+verify(root / "docs/results/docker-reactor-publication.txt", PUBLICATION)

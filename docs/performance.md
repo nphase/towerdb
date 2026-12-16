@@ -439,3 +439,25 @@ At 1,000 requests/s the 4 MiB cache brought median GET latency down from 182 µs
 SET P99 at the higher load was inconsistent. Both cache sizes were slower than the uncached run in the first pass and faster in the second. The 64 MiB runs ranged from 487 to 1,126 µs. Writes still wait for outstanding reads and both durability barriers. The tests do not isolate the cause of the variation. The cache and concurrent reactor remain opt-in.
 
 To regenerate both tables from the repository root, run `python3 ci/reactor_report.py --skew docs/results/gce-reactor-skew.txt`. The [report test](../tests/skew_report.py) also checks the independent [NVMe/TCP fixture](nvme.md#nvmetcp-keep-alives) and rejects intentionally altered counts, timing data, settings and case order.
+
+## Durable SPDK publication comparison
+
+The [reactor](server.md#overlapping-durable-spdk-commits) can serve independent GETs during a durable commit. To measure this, [the comparison script](../ci/reactor.sh) holds the read depth at eight and tests four conditions on the same namespace. The first pass uses synchronous commits without a cache, overlapping commits without a cache, synchronous commits with a 64 MiB cache, then overlapping commits with a 64 MiB cache. The second pass reverses the order.
+
+The [hot and cold workload](#hot-and-cold-get-workload) keeps the 85/15 mix and directs 90% of operations to 128 of 4,096 keys. Each process runs the lower load first. Four clients schedule 1,000 requests/s and 16 clients schedule 4,500 requests/s. Each load lasts eight scheduled seconds. The load generator preloads all 4,096 keys once per invocation. The timed requests total 352,000 per device across 16 trials. With 65,536 preload writes and 52,248 timed SETs, the expected final generation is 117,785 including initialization. Each overlapping process must report exactly 5,266 asynchronous commits after the lower load and 14,723 cumulatively after both loads.
+
+GET and SET P99 include client scheduling and response verification. The last two columns count GETs admitted and replies prepared during publication. These counts come from differences between cumulative INFO counters, so the higher rate excludes the preceding lower load. A prepared reply may reach a client later. Each pair of values lists the first and second pass. The [validator](../ci/reactor_report.py) checks that the counts are ordered, bounded by total GETs and zero with overlap disabled. It verifies the commit counts separately from the reply counts.
+
+To repeat on a new **disposable** PCIe fixture, follow the [initialization precautions](#reproduce-the-reactor-comparison) and use the same eight-CPU layout. From the Release build directory run the following.
+
+```sh
+set -o pipefail
+bash ../ci/reactor.sh "$transport" publication | tee publication.log
+python3 ../ci/reactor_report.py --publication publication.log
+```
+
+For the isolated [NVMe/TCP alternative](nvme.md#nvmetcp-keep-alives) replace `--skew` with `--publication` in both commands. This uses a fresh 4 GiB RAM namespace and a 5 GiB target memory allocation. The container needs additional memory for the server, clients and OS.
+
+### Local transport check
+
+The [local RAM target results](results/docker-reactor-publication.txt) validate the protocol and all 352,000 verified replies. They also show large scheduling variation. At 4,500 requests/s with the cache and overlap enabled, GET P99 was 48.37 ms and 1.05 ms. In the first of those runs GET dispatch P99 was 45.29 ms and round-trip P99 was 3.50 ms. The two percentiles need not describe the same request. Keep these results separate from the PCIe measurements. To print the tables run `python3 ci/reactor_report.py --publication docs/results/docker-reactor-publication.txt`.

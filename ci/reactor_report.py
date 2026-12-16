@@ -97,7 +97,8 @@ def validate(mode, rate, row, previous, skew, publication):
     check(delta("get_total_sum_ns") <= row["GET_SUM"]["rtt_ns"], "span exceeds RTT")
 
 
-def parse(text, modes=MODES):
+def parse(text, modes=MODES, initial_generation=1):
+    check(initial_generation > 0, "invalid initial generation")
     expected = [(mode, n, rate) for n, order in ((1, modes), (2, reversed(modes)))
                 for mode in order for rate in LOADS]
     publication = modes == PUBLICATION
@@ -146,13 +147,13 @@ def parse(text, modes=MODES):
             continue
         clean.append(line)
     check(list(rows) == expected, "missing or out-of-order measurements")
-    last = 0
+    last = initial_generation
     for (mode, n, rate), row in rows.items():
         validate(mode, rate, row, rows[mode, n, 1000] if rate == 4500 else {}, skew, publication)
         check(row["commit_generations"] > last, "fixture reset")
         if skew:
-            # One generation for initial creation, then one per durable SET.
-            check(row["commit_generations"] - (last or 1) == 4096 + LOADS[rate][2],
+            # One generation per durable SET after the starting snapshot.
+            check(row["commit_generations"] - last == 4096 + LOADS[rate][2],
                   "unexpected durable commit count")
         last = row["commit_generations"]
     return rows, clean
@@ -216,13 +217,15 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
     parser.add_argument("--save", type=Path, help="export validated measurements only")
+    parser.add_argument("--initial-generation", type=int, default=1,
+                        help="generation before the first preload (default 1)")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--publication", action="store_true", help="check durable overlap")
     group.add_argument("--skew", action="store_true", help="check the cache comparison")
     group.add_argument("--pair", action="store_true", help="check the async/worker repeat")
     args = parser.parse_args()
     modes = PUBLICATION if args.publication else SKEW if args.skew else PAIR if args.pair else MODES
-    runs, records = parse(args.log.read_text(), modes)
+    runs, records = parse(args.log.read_text(), modes, args.initial_generation)
     if args.publication:
         report_publication(runs)
     elif args.skew:
