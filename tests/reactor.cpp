@@ -21,6 +21,8 @@ struct Media final : Device, AsyncReader, AsyncCommit {
     bool fail_read = false, corrupt = false;
     int fail_barrier = -1;
 
+    size_t services = 0;
+    void service() override { ++services; }
     int fault = -1;
     std::string sequence;
     std::string descriptor;
@@ -335,6 +337,30 @@ void publication(int fault) {
     require(!recovered.get("pair", 0) && recovered.get("last", 0)->value == "value");
 }
 
+void deferred_maintenance() {
+    Media io;
+    Engine db(io, 64, true);
+    db.put({"other", "safe"});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true);
+    ReplyTarget writer, reader, second;
+    db.checkpoint(); // Force maintenance due without depending on the wall clock.
+    send(r, writer, {"SET", "key", "first"});
+    send(r, reader, {"GET", "other"});
+    r.advance();
+    require(writer.output.empty() && writer.awaiting_reply && reader.output == bulk("safe"));
+    require(io.services == 0 && r.timeout_ms() == 0);
+    // A second mutation must service the deferred work before its publication.
+    send(r, second, {"SET", "key", "second"});
+    require(writer.output == "+OK\r\n" && second.awaiting_reply && io.services == 1);
+    while (db.copying())
+        r.advance();
+    r.shutdown();
+    require(second.output == "+OK\r\n" && db.cleaned == 1);
+    Engine recovered(io, 64);
+    require(recovered.get("key", 0)->value == "second");
+}
+
 void publication_filter() {
     Media io;
     Engine db(io, 32, true);
@@ -414,6 +440,7 @@ int main() {
     churn("buffered");
     churn("durable", true);
     publication_filter();
+    deferred_maintenance();
     for (int i = -1; i < 6; ++i)
         publication(i);
     for (int i = 0; i < 4; ++i)

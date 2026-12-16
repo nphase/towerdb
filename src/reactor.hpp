@@ -44,6 +44,7 @@ class Reactor {
     AsyncCommit* writer = nullptr;
     std::optional<Write> writing;
     bool durable;
+    bool maintenance_due = false;
     Ms interval;
     Time tick = Clock::now() + Ms(10), flush;
     std::vector<Slot> slots;
@@ -107,6 +108,16 @@ class Reactor {
     void drain() {
         while (pending || writing)
             progress();
+    }
+
+    void maintain(Time now) {
+        drain();
+        maintenance_due = false;
+        if (now >= tick)
+            tick = Clock::now() + Ms(10);
+        db.maintain(wall_ms(), db.copying() ? 8 : 32);
+        if (durable)
+            db.commit();
     }
 
   public:
@@ -199,8 +210,13 @@ class Reactor {
         }
         // Never allow writes, explicit commits, MGET or maintenance to
         // invalidate a planned read. Index misses and unsealed reads are safe.
-        if (!get)
+        if (!get) {
             drain();
+            // Consecutive writers in one socket pass cannot starve expiry
+            // or cleaning when an earlier publication crossed a deadline.
+            if (maintenance_due)
+                maintain(Clock::now());
+        }
         if (trace && !reader)
             trace->started = Clock::now();
         auto before = db.read_ns();
@@ -231,13 +247,13 @@ class Reactor {
             db.periodic();
             flush = Clock::now() + interval;
         }
-        if (now >= tick || db.copying() || db.needs_cleaning()) {
-            drain();
-            if (now >= tick)
-                tick = Clock::now() + Ms(10);
-            db.maintain(wall_ms(), db.copying() ? 8 : 32);
-            if (durable)
-                db.commit();
+        if (maintenance_due || now >= tick || db.copying() || db.needs_cleaning()) {
+            // Draining a slow commit here would strand ready read replies
+            // in their output buffers until the final flush.
+            if (writing)
+                maintenance_due = true;
+            else
+                maintain(now);
         }
     }
     int timeout_ms() const {

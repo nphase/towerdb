@@ -77,3 +77,13 @@ echo "$direct"
 [[ $(grep -oE 'generation=[0-9]+' <<< "$tcp") == "$(grep -oE 'generation=[0-9]+' <<< "$direct")" ]]
 [[ $(sha256sum "$image") == "$before" ]]
 echo "SPDK and Linux recovered the same fixture without modifying it"
+
+# Delay write completions on a separate RAM target to test socket ordering.
+nqn=nqn.2025-01.io.towerdb:delay
+rpc.py bdev_malloc_create -b delay_base 32 4096
+rpc.py bdev_delay_create -b delay_base -d delayed -r 0 -t 0 -w 500000 -n 500000
+rpc.py nvmf_create_subsystem "$nqn" -a -s TOWER0003
+rpc.py nvmf_subsystem_add_ns "$nqn" delayed
+rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
+transport="trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:$nqn"
+timeout 60 python3 -B /src/tests/nvme_delay.py ./towerd "$transport"
