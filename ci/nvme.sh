@@ -14,9 +14,11 @@ rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
 ./disk_bench tcp "trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:$nqn"
 python3 -B /src/tests/nvme.py ./towerd "trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:$nqn"
 
-# Use a separate, blank malloc namespace for the latency-client fixture.
+# A dedicated temporary image lets both drivers verify the same committed bytes.
+image=$(mktemp /tmp/towerdb-aio.XXXXXXXX)
+truncate -s 64M "$image"
 nqn=nqn.2025-01.io.towerdb:read-bench
-rpc.py bdev_malloc_create -b reads 64 4096
+rpc.py bdev_aio_create "$image" reads 4096
 rpc.py nvmf_create_subsystem "$nqn" -a -s TOWER0002
 rpc.py nvmf_subsystem_add_ns "$nqn" reads
 rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
@@ -36,4 +38,14 @@ transport="trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:$nqn"
   wait "$server"
   trap - EXIT
 )
-./read_bench tcp "$transport" 128 8192 2048 | grep -E '^READ backend=tcp .*pages_read=6144 '
+before=$(sha256sum "$image")
+tcp=$(./read_bench tcp "$transport" 128 8192 2048 | grep -E '^READ backend=tcp .*pages_read=6144 ')
+echo "$tcp"
+rpc.py nvmf_delete_subsystem "$nqn"
+rpc.py bdev_aio_delete reads
+direct=$(./read_bench direct "$image" 128 8192 2048 | grep -E '^READ backend=direct .*pages_read=6144 ')
+echo "$direct"
+[[ $tcp =~ generation=[0-9]+ && $direct =~ generation=[0-9]+ ]]
+[[ $(grep -oE 'generation=[0-9]+' <<< "$tcp") == "$(grep -oE 'generation=[0-9]+' <<< "$direct")" ]]
+[[ $(sha256sum "$image") == "$before" ]]
+echo "SPDK and Linux recovered the same fixture without modifying it"

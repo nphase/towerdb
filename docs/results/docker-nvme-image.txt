@@ -1,0 +1,3 @@
+READ backend=tcp keys=128 value_bytes=8192 samples=2048 generation=141 pages_read=6144 p50_ns=63871 p99_ns=104575 p999_ns=441343 max_ns=1387709 over_budget=4
+READ backend=direct keys=128 value_bytes=8192 samples=2048 generation=141 pages_read=6144 p50_ns=73983 p99_ns=121471 p999_ns=167423 max_ns=2197209 over_budget=1
+SPDK and Linux recovered the same fixture without modifying it
