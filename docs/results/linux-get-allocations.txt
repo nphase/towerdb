@@ -1,0 +1,21 @@
+c++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+original
+cache=0 value=128 gets=100000 allocations=300000 allocated_bytes=437100000 p50_ns=500 p99_ns=1375
+cache=1 value=128 gets=100000 allocations=300000 allocated_bytes=437100000 p50_ns=458 p99_ns=1293
+cache=0 value=8192 gets=100000 allocations=300000 allocated_bytes=2869100000 p50_ns=16447 p99_ns=29983
+cache=1 value=8192 gets=100000 allocations=300000 allocated_bytes=2869100000 p50_ns=16303 p99_ns=28799
+current
+cache=0 value=128 gets=100000 allocations=0 allocated_bytes=0 p50_ns=416 p99_ns=500
+cache=1 value=128 gets=100000 allocations=0 allocated_bytes=0 p50_ns=375 p99_ns=500
+cache=0 value=8192 gets=100000 allocations=0 allocated_bytes=0 p50_ns=15839 p99_ns=34943
+cache=1 value=8192 gets=100000 allocations=0 allocated_bytes=0 p50_ns=15679 p99_ns=40255
+current
+cache=0 value=128 gets=100000 allocations=0 allocated_bytes=0 p50_ns=416 p99_ns=500
+cache=1 value=128 gets=100000 allocations=0 allocated_bytes=0 p50_ns=375 p99_ns=625
+cache=0 value=8192 gets=100000 allocations=0 allocated_bytes=0 p50_ns=15631 p99_ns=27967
+cache=1 value=8192 gets=100000 allocations=0 allocated_bytes=0 p50_ns=15551 p99_ns=28895
+original
+cache=0 value=128 gets=100000 allocations=300000 allocated_bytes=437100000 p50_ns=458 p99_ns=584
+cache=1 value=128 gets=100000 allocations=300000 allocated_bytes=437100000 p50_ns=417 p99_ns=542
+cache=0 value=8192 gets=100000 allocations=300000 allocated_bytes=2869100000 p50_ns=16015 p99_ns=30175
+cache=1 value=8192 gets=100000 allocations=300000 allocated_bytes=2869100000 p50_ns=16047 p99_ns=29599

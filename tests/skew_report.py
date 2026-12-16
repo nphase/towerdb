@@ -144,3 +144,19 @@ for original, bad in [
     except ValueError:
         continue
     raise AssertionError(f"accepted inconsistent GET trial {original}")
+
+log = (root / "docs/results/docker-arm-crc.txt").read_text()
+trials, clean = parse_get(log, [4500])
+assert clean == log.splitlines()
+for (tree, _, _), row in trials:
+    assert row["hardware_crc32c"] == (tree == "src")
+out = StringIO()
+with redirect_stdout(out):
+    report_get(trials)
+assert out.getvalue().strip() in (root / "docs/get.md").read_text()
+for wrong in ("", "hardware_crc32c:0\n", "hardware_crc32c:2\n"):
+    try:
+        parse_get(log.replace("hardware_crc32c:1\n", wrong, 1), [4500])
+    except ValueError:
+        continue
+    raise AssertionError("accepted inconsistent CPU feature flags")

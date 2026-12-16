@@ -25,13 +25,15 @@ An in-memory device provides already available bytes. Timing starts at dispatch 
 
 For these records the old path explicitly copied an extent, an eight-byte key and the value twice. That totals 4,360 B or 28,680 B of logical data movement per GET. The new path copies 128 B or 8,192 B into the reply. These are counts from the code, excluding framing, library internals, cache installation and socket sends. Allocator request sizes above were measured independently. Hardware cycle and memory traffic counters remain unmeasured.
 
+A [Linux ARM64 cross-check](results/linux-get-allocations.txt) with GCC 13.3 also measured three allocations before and zero after. Both Linux builds used portable CRC32C. Their 8 KiB P99 ranges overlapped. This led to the [checksum selection experiment](#linux-arm64-checksum-selection) below.
+
 ## Client measurements
 
-The trials used an isolated Linux ARM64 Docker environment, loopback TCP and a fresh 512 MiB RAM-backed SPDK NVMe/TCP namespace. The [script](../ci/get-comparison.sh) ran the old server at `28cc18f` and the new server at `45678f2` with 16 client connections, a 4 MiB cache, depth eight, durable acknowledgments, read overlap and asynchronous data writes. GET profiling was disabled. The target used CPU 1, the server could use CPUs 0–3 and the client used CPUs 6–7. They share virtualized resources. The virtual machine can delay both server and load generator. Some early runs overlapped local test activity.
+The trials used an isolated Linux ARM64 Docker environment, loopback TCP and a fresh 512 MiB RAM-backed SPDK NVMe/TCP namespace. The [script](../ci/get-comparison.sh) compared the server from `28cc18f` to the server code introduced in `45678f2` with 16 client connections, a 4 MiB cache, depth eight, durable acknowledgments, read overlap and asynchronous data writes. GET profiling was disabled. The target used CPU 1, the server could use CPUs 0–3 and the client used CPUs 6–7. They share virtualized resources. The virtual machine can delay both server and load generator. Some early runs overlapped local test activity.
 
 The [client](../tools/latency.cpp) preloaded 4,096 keys with 8 KiB values and scheduled an 85/15 GET/SET mix for eight seconds. Uniform traffic covered the entire working set. Hot traffic directed 90% of operations to 128 keys. Every reply was verified. The server acknowledged a durable commit per SET, including preload. The reported server vCPU averages include preload and exclude the client and target. No trial triggered a checkpoint. Physical storage latency, sudden power loss and a 100-billion-key working set remain untested here.
 
-All latency columns below are **milliseconds**. No trial met the 0.250 ms GET P99 target. GET P99 and P99.9 and SET P99 start at the scheduled arrival. Dispatch P99 and round-trip P99 are separate GET distributions and cannot be added to reconstruct P99. In-window throughput and drain time use the [load counters](performance.md#reading-the-client-load-counters).
+All latency columns below are **milliseconds**. None of the 32 buffer-lifetime trials met the 0.250 ms GET P99 target. The later [ARM64 trials](#arm64-client-trials) are a separate comparison. GET P99 and P99.9 and SET P99 start at the scheduled arrival. Dispatch P99 and round-trip P99 are separate GET distributions and cannot be added to reconstruct P99. In-window throughput and drain time use the [load counters](performance.md#reading-the-client-load-counters).
 
 ### First comparison at 4,500 requests per second
 
@@ -99,9 +101,48 @@ Across the 32 trials the client verified 928,000 timed replies with zero server 
 
 Keep the optimization scoped to the concurrent reactor. The next comparison needs an independent load generator, isolated CPU placement and a working set larger than cache, with the same durability boundary. Record dispatch delay, server progress and retransmissions alongside latency before changing any networking defaults.
 
+## Linux ARM64 checksum selection
+
+The Linux VM exposed the ARM CRC32 extension. With baseline ARMv8-A compiler flags the old code used a portable table because the compiler did not define `__ARM_FEATURE_CRC32`. The new build checks `getauxval(AT_HWCAP)` once and uses a function compiled with the CRC target only if `HWCAP_CRC32` is set. This leaves generic builds usable on older CPUs. The checksum bytes and disk format are identical. Check `hardware_crc32c` in INFO.
+
+The [Linux test](../ci/arm-crc.sh) compiles for the ARMv8-A baseline and repeats the test with the CRC flag masked through a linker wrapper. Both implementations match known vectors and the portable result at every length from 0 to 8,468 bytes, including an incremental split. All [8 KiB checksum timings](results/arm-crc.txt) used 20,000 iterations per implementation and produced digest `3932347665`.
+
+| Compiler | Portable mean ns | Selected mean ns | Selected with CRC masked, mean ns |
+|---|---:|---:|---:|
+| GCC 13.3 | 14,921 | 742 | 14,998 |
+| Clang 18.1 | 15,165 | 743 | 14,861 |
+
+The [Linux GET microbenchmark](results/arm-crc-get.txt) held the borrowed-page implementation fixed and compared `0a94c8f` to runtime CRC detection. The portable and accelerated builds each used zero ordinary heap allocations in the warmed loop. These intervals include virtual CPU scheduling. A container build overlapped part of the test.
+
+| Value | Source | Portable P99 ns | Accelerated P99 ns |
+|---|---|---:|---:|
+| 128 B | Ready completion | 500 / 916 | 167 / 208 |
+| 128 B | Cache | 500 / 875 | 125 / 125 |
+| 8 KiB | Ready completion | 26,399 / 46,911 | 1,917 / 1,417 |
+| 8 KiB | Cache | 30,943 / 28,799 | 1,751 / 1,833 |
+
+### ARM64 client trials
+
+The [eight additional trials](results/docker-arm-crc.txt) used the same 4,500 requests/s setup described above. Old means the portable build at `0a94c8f`, new means runtime CRC selection. INFO reported hardware acceleration off for each old trial and on for each new trial. All latency columns are in milliseconds. Server CPU excludes the client and the RAM device.
+
+| Keys | Build | GET P99 | P99.9 | Dispatch P99 | RTT P99 | SET P99 | vCPU | In-window ops/s | Drain ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| uniform | new | 0.385 | 6.095 | 0.208 | 0.240 | 0.538 | 0.202 | 4500.000 | 0.000000 |
+| uniform | old | 11.354 | 28.541 | 9.322 | 1.456 | 22.348 | 0.345 | 4500.000 | 0.000000 |
+| uniform | old | 0.358 | 2.007 | 0.195 | 0.190 | 0.512 | 0.291 | 4500.000 | 0.000000 |
+| uniform | new | 0.318 | 9.699 | 0.180 | 0.198 | 0.435 | 0.202 | 4500.000 | 0.000000 |
+| hot | new | 0.234 | 0.466 | 0.157 | 0.112 | 0.338 | 0.158 | 4500.000 | 0.000000 |
+| hot | old | 0.227 | 0.352 | 0.141 | 0.119 | 0.351 | 0.238 | 4500.000 | 0.000000 |
+| hot | old | 0.224 | 0.350 | 0.136 | 0.125 | 0.338 | 0.244 | 4500.000 | 0.000000 |
+| hot | new | 0.507 | 4.186 | 0.226 | 0.300 | 0.801 | 0.198 | 4500.000 | 0.000000 |
+
+Across eight trials, the client verified 288,000 scheduled operations within their windows, with zero rejections. Server CPU usage was lower with accelerated CRC32C in each pair. The uniform runs used 0.202 vCPU each, compared with 0.345 and 0.291 vCPU for the portable build. Uniform GET P99 improved on both passes. Hot-set P99 increased on both passes. One accelerated trial and both portable hot-set trials came in under 250 µs. The second accelerated hot-set trial also had a higher RTT P99 and more dispatch delay. These results support the CPU saving on this host. They do not establish a general client latency improvement.
+
+Run `CXX=g++ bash ci/arm-crc.sh` and `CXX=clang++ bash ci/arm-crc.sh` on Linux ARM64 for the CPU tests. For the client comparison, follow the reproduction commands below with `0a94c8f` as the archive revision and only `4500` as the rate. To compare the microbenchmarks, use that same archive and omit `-DTOWER_OWNED_READS` for both builds.
+
 ## Reproduction
 
-Build the [SPDK image](storage.md#reproduce-the-linux-integration-test) and use a Docker VM with at least eight virtual CPUs. Run from the repository root with Git history available. The comparison creates disposable RAM devices and never mounts a host disk as a storage device. The client now reports the load counters in either trial order.
+Build the [SPDK image](storage.md#reproduce-the-linux-integration-test) and use a Docker VM with at least eight virtual CPUs. Run from the repository root with Git history available. To reproduce the original allocation comparison, use the tree at `0a94c8f` for the new build. Later Linux ARM64 builds also change checksum selection. The comparison creates disposable RAM devices and never mounts a host disk as a storage device. The client now reports the load counters in either trial order.
 
 ```bash
 base=$(mktemp -d)

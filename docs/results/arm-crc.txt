@@ -1,0 +1,14 @@
+g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+hardware_crc32c=1
+crc32c=portable bytes=8192 mean_ns=14921 digest=3932347665
+crc32c=selected bytes=8192 mean_ns=742 digest=3932347665
+hardware_crc32c=0
+crc32c=portable bytes=8192 mean_ns=15038 digest=3932347665
+crc32c=selected bytes=8192 mean_ns=14998 digest=3932347665
+Ubuntu clang version 18.1.3 (1ubuntu1)
+hardware_crc32c=1
+crc32c=portable bytes=8192 mean_ns=15165 digest=3932347665
+crc32c=selected bytes=8192 mean_ns=743 digest=3932347665
+hardware_crc32c=0
+crc32c=portable bytes=8192 mean_ns=15018 digest=3932347665
+crc32c=selected bytes=8192 mean_ns=14861 digest=3932347665

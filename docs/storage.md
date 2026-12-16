@@ -26,7 +26,7 @@ The [single-shard reactor](server.md#single-shard-reactor) shares this cache bet
 
 ### Checksum compatibility
 
-[CRC32C](../src/crc32c.hpp) uses SSE4.2 when available at runtime on supported x86-64 builds or ARM CRC instructions on little-endian AArch64 builds targeting that extension. Other builds use the original table algorithm. The [checksum test](../tests/checksum.cpp) checks known vectors and compares all lengths from 0 through the 8,468-byte maximum record at varying offsets. Run `./build/checksum_tests bench` for the CPU timing comparison. Format 1 and both durable commit barriers are unchanged.
+[CRC32C](../src/crc32c.hpp) detects SSE4.2 on supported x86-64 builds. Generic little-endian Linux ARM64 builds with GCC or Clang check the kernel’s hardware capability flags once and call the CRC implementation only when supported. Other little-endian AArch64 builds use ARM CRC instructions when targeting that extension. See the [Linux ARM64 tests and measurements](get.md#linux-arm64-checksum-selection). Other builds use the original table algorithm. The [checksum test](../tests/checksum.cpp) checks known vectors and compares all lengths from 0 through the 8,468-byte maximum record at varying offsets. Run `./build/checksum_tests bench` for the CPU timing comparison. Format 1 and both durable commit barriers are unchanged.
 
 ## Commit and recovery
 

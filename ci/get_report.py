@@ -16,6 +16,9 @@ def validate(row, rate, hot):
     required = METRICS | {"GET", "GET_SUM", "SET", "SET_SUM"}
     if hot:
         required |= GROUPS | {"GET_LATE"}
+    if "hardware_crc32c" in row:
+        check(row["hardware_crc32c"] in (0, 1), "CRC32C flag")
+        required.add("hardware_crc32c")
     if "LOAD" in row:
         required.add("LOAD")
     check(row.keys() == required, "incomplete client or server data")
@@ -75,7 +78,7 @@ def parse(text, rates, original_first=False, legacy=False):
             keys = LATE if name == "GET_LATE" else SUMS if name.endswith("_SUM") else LATENCY
             check(data.keys() == keys and len(data) == len(fields), "unexpected fields")
             row[name] = data
-        elif line.partition(":")[0] in METRICS:
+        elif line.partition(":")[0] in METRICS | {"hardware_crc32c"}:
             k, v = line.split(":")
             check(k not in row and v.isdigit(), "invalid metric")
             row[k] = int(v)
@@ -83,11 +86,15 @@ def parse(text, rates, original_first=False, legacy=False):
             continue
         clean.append(line)
     check(len(rows) == len(expected), "missing trial")
-    for (_, dist, rate), row in zip(expected, rows):
+    crc = {}
+    for (tree, dist, rate), row in zip(expected, rows):
+        flag = row.get("hardware_crc32c")
+        check(crc.setdefault(tree, flag) == flag, "inconsistent CRC32C selection")
         check(row.pop("workload", False) and ("LOAD" in row) != legacy, "missing load data")
         validate(row, rate, dist == "hot")
         mix = (row["GET"]["samples"], row["SET"]["samples"])
         check(counts.setdefault(rate, mix) == mix, "changed read/write mix")
+    check(None not in crc.values() or all(v is None for v in crc.values()), "partial CPU flags")
     return list(zip(expected, rows)), clean
 
 

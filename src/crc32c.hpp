@@ -7,8 +7,15 @@
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 #include <nmmintrin.h>
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && defined(__AARCH64EL__)
+#elif defined(__aarch64__) && defined(__AARCH64EL__)
+#if defined(__linux__) && (defined(__GNUC__) || defined(__clang__))
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
 #include <arm_acle.h>
+#define TOWER_ARM_CRC_RUNTIME
+#elif defined(__ARM_FEATURE_CRC32)
+#include <arm_acle.h>
+#endif
 #endif
 
 namespace tower {
@@ -48,7 +55,16 @@ __attribute__((target("sse4.2"))) inline uint32_t accelerated_extend(uint32_t cr
 inline bool available() {
     return __builtin_cpu_supports("sse4.2");
 }
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && defined(__AARCH64EL__)
+#elif defined(TOWER_ARM_CRC_RUNTIME) || \
+    (defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && defined(__AARCH64EL__))
+// Keep CRC instructions inside this function in generic Linux ARM64 builds.
+#ifdef TOWER_ARM_CRC_RUNTIME
+#ifdef __clang__
+__attribute__((target("crc")))
+#else
+__attribute__((target("+crc")))
+#endif
+#endif
 inline uint32_t accelerated_extend(uint32_t crc, Bytes s) {
     uint32_t v = ~crc;
     while (s.size() >= 8) {
@@ -62,7 +78,13 @@ inline uint32_t accelerated_extend(uint32_t crc, Bytes s) {
     return ~v;
 }
 inline bool available() {
+#ifdef TOWER_ARM_CRC_RUNTIME
+    static const bool supported = (getauxval(AT_HWCAP) & HWCAP_CRC32) != 0;
+    return supported;
+#undef TOWER_ARM_CRC_RUNTIME
+#else
     return true;
+#endif
 }
 #else
 inline bool available() {

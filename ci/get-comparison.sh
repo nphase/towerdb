@@ -54,7 +54,7 @@ trial() (
     elapsed=$(( $(date +%s%N) - start ))
     awk -v t="$cpu" -v hz="$hz" -v ns="$elapsed" 'BEGIN { printf "server_millicpu:%.0f\n", t * 1e12 / (hz * ns) }'
     info=$(redis-cli -p 6380 INFO | tr -d '\r')
-    grep -E '^(keys|rejected_commands|cache_page_hits|cache_page_misses|async_gets|profile_get|async_commits|checkpoints):' <<< "$info"
+    grep -E '^(keys|rejected_commands|cache_page_hits|cache_page_misses|async_gets|hardware_crc32c|profile_get|async_commits|checkpoints):' <<< "$info"
     grep -qx 'rejected_commands:0' <<< "$info"
     grep -qx 'keys:4096' <<< "$info"
     grep -qx 'profile_get:0' <<< "$info"
