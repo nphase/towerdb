@@ -215,3 +215,78 @@ python3 ../ci/durable_report.py durable.log
 ```
 
 [The report tool](../ci/durable_report.py) checks case order, workload, cache settings, page counts, sample counts, rejections and checkpoints. The [GCE wrapper](../ci/gce-test.sh) supports `TOWER_COMPARE=durable` on a disposable VM with a new blank local scratch disk. It requires a separate explicit opt-in to format the disk. The manual steps above use a mounted filesystem.
+
+## Uncached GET latency breakdown
+
+[Raw trial measurements](results/gce-profile.txt) cover 16 runs on one Google Cloud N2-standard-8 VM with one NVMe Local SSD, ext4 and Linux O_DIRECT. This was the file backend. The client used TCP loopback. The server had CPUs 0–5, four shards, durable acknowledgment, prefill and read overlap. Each trial started with a fresh database and the TowerDB cache disabled. No checkpoint ran and the server rejected no commands.
+
+The same [client](../tools/latency.cpp) preloaded 4,096 keys then scheduled 3,000 requests/s over 12 seconds on four connections. Each trial verified 30,630 GETs and 5,370 SETs from the seeded 85/15 workload. The large value occupies three pages including the record header and key. The 128-byte value fits in one page. GETs and overwrites fetch the old record. Expected backend page reads are 108,008 and 36,008 respectively, including eight startup reads per trial.
+
+The first pass used the order shown below. The second reversed it. Each pair shows pass one then pass two. P99 includes dispatch lag. Average server vCPUs use the process user and system ticks divided by elapsed time over the full client invocation, including preload and the 300 ms start delay. CPU excludes prefill. The figures describe short trials on one machine.
+
+| Label | Build and options added to the shared settings |
+|---|---|
+| previous | `7aef733` |
+| default | `46c3db6` with revised RESP reply buffering, profiling and polling disabled |
+| profile | `46c3db6 --profile-get` |
+| short | `46c3db6 --profile-get --poll-us 500` |
+| long | `46c3db6 --profile-get --poll-us 5000` |
+| poll | `46c3db6 --poll-us 5000` |
+
+Polling also pins the network thread. The measurements combine those effects. Comparing previous and default tests the complete build change. The profile and long rows isolate the combined polling and pinning change while keeping instrumentation on. The default and poll pair checks that change with instrumentation off.
+
+| Value (B) | Server | GET P99 (µs) | SET P99 (µs) | Server vCPU |
+|---:|---|---:|---:|---:|
+| 8192 | previous | 986.1 / 691.2 | 2347.0 / 1722.4 | 0.26 / 0.28 |
+| 8192 | default | 830.5 / 511.5 | 2334.7 / 1509.4 | 0.26 / 0.28 |
+| 8192 | profile | 395.3 / 703.5 | 754.7 / 1738.8 | 0.25 / 0.28 |
+| 8192 | short | 388.1 / 531.5 | 823.3 / 1355.8 | 2.21 / 2.19 |
+| 8192 | long | 355.3 / 523.3 | 813.1 / 1759.2 | 3.92 / 3.87 |
+| 8192 | poll | 324.1 / 668.7 | 686.1 / 1990.7 | 3.95 / 3.85 |
+| 128 | profile | 369.2 / 494.6 | 707.6 / 1196.0 | 0.25 / 0.25 |
+| 128 | long | 359.4 / 363.0 | 902.1 / 787.5 | 4.03 / 4.03 |
+
+**Keep polling off by default.** With profiling off and 8 KiB values, the 5 ms window lowered GET P99 from 830.5 to 324.1 µs on pass one and raised it from 511.5 to 668.7 µs on pass two. The server consumed about 14–15 times as much CPU. The updated server without polling beat the previous build in both passes, but the variation between passes was larger than the improvement. The data do not establish a repeatable speedup from reply buffering alone.
+
+### Where slow GETs spent time
+
+In **every** profiled 8 KiB run, over 1% of GETs spent at least 250 µs in the backend transfer alone. Across all six runs that was 13,039 of 183,780 GETs (7.1%). Transfer time includes the direct read, the copy into the caller's buffer and scheduling delays during that interval. This limits what further socket tuning can achieve on this setup. A useful next test would compare SPDK PCIe and Linux direct I/O on the same physical NVMe drive with a dedicated client.
+
+The following percentiles show each pass separately. Counts, shares and means pool both passes per row (61,260 GETs). A slow GET here means at least 250 µs from submission to reply pickup on the server. The final column includes both client and server work outside that span plus TCP over loopback, averaged across **all** GETs. See [timing definitions](server.md#get-timing-and-polling).
+
+| Value (B) | Server | Transfer P99 (µs) | Server P99 (µs) | Transfers ≥250 µs | Slow GETs | Transfer share of slow time | Mean RTT outside span (µs) |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 8192 | profile | 259.1 / 452.1 | 320.0 / 575.5 | 4546 | 23219 | 80.5% | 54.2 |
+| 8192 | short | 269.3 / 380.4 | 317.4 / 447.5 | 4420 | 14999 | 85.4% | 41.9 |
+| 8192 | long | 263.7 / 385.0 | 293.4 / 438.3 | 4073 | 9295 | 89.3% | 38.9 |
+| 128 | profile | 201.2 / 344.1 | 270.3 / 413.7 | 863 | 3179 | 77.1% | 48.9 |
+| 128 | long | 266.8 / 288.8 | 297.5 / 309.2 | 793 | 1059 | 88.0% | 33.8 |
+
+For slow GETs only, these are **mean microseconds per request** in each stage. The stages add to the total before rounding. Each configuration has its own set of slow requests, so a change in the mean also reflects which requests remained over budget.
+
+| Value (B) | Server | Queue | Transfer | Execution | Batch | Pickup | Total |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 8192 | profile | 29.6 | 240.1 | 5.7 | 0.8 | 22.2 | 298.4 |
+| 8192 | short | 29.3 | 246.8 | 6.2 | 0.7 | 6.2 | 289.2 |
+| 8192 | long | 18.2 | 261.6 | 5.6 | 1.1 | 6.5 | 293.0 |
+| 128 | profile | 40.5 | 240.4 | 4.4 | 1.8 | 24.8 | 311.8 |
+| 128 | long | 31.4 | 319.6 | 3.2 | 2.3 | 6.5 | 363.0 |
+
+### Reproduce the GET breakdown
+
+On an isolated Linux test host with CPUs 0–7 available, extract the two binary revisions into a new directory as shown below. Install the same tools as for the [durable comparison](#reproduce-the-durable-comparison). Supply an empty scratch filesystem supporting O_DIRECT with more than 8 GiB free. Each case leaves four 128 MiB files for inspection. Reserve TCP loopback port 6380.
+
+```sh
+# Start in this reporting checkout
+mkdir -p build-profile/previous
+git archive 46c3db6 -- src tools CMakeLists.txt tests ci | tar -xf - -C build-profile
+git archive 7aef733 -- src tools CMakeLists.txt tests | tar -xf - -C build-profile/previous
+cmake -S build-profile -B build-profile/build -DCMAKE_BUILD_TYPE=Release
+cmake --build build-profile/build --parallel 4
+cd build-profile/build
+set -o pipefail
+bash ../ci/profile.sh /path/to/empty/scratch | tee profile.log
+python3 ../../ci/profile_report.py profile.log
+```
+
+[The validator](../ci/profile_report.py) checks run order, options, sample counts, reads, full-size writes, CPU accounting presence, client time sums and both sets of stage totals. Use `python3 ci/profile_report.py docs/results/gce-profile.txt` from the repository root to regenerate the three tables without any storage workload. The optional GCE wrapper accepts `TOWER_COMPARE=profile` with its separate scratch disk formatting opt-in.

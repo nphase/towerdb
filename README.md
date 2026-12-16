@@ -28,6 +28,8 @@ See the [validation register](docs/validation.md) for all eight engineering phas
 
 ## Latest experiments
 
+[Sixteen uncached trials](docs/performance.md#uncached-get-latency-breakdown) traced the GET path on a Google Cloud Local SSD. Backend reads alone took at least 250 µs on **7.1% of profiled 8 KiB GETs**. With profiling off, a 5 ms polling window used about 14–15 times as much server CPU and improved GET P99 in only one of two passes. Both [GET profiling and polling](docs/server.md#get-timing-and-polling) default to off. [Raw measurements](docs/results/gce-profile.txt)
+
 [Uncached durable file trials](docs/performance.md#uncached-durable-reads-and-writes) measured **408–420 µs GET P99 and 768–791 µs SET P99** at 3,000 scheduled operations/sec with 8 KiB values. Both `--prefill` and `--overlap-reads` were enabled. These short Linux O_DIRECT tests used a Google Cloud Local SSD, four loopback clients and a 4,096-key population. The 250 µs uncached GET target remains open. Both options are off by default. See the [startup and scheduling tradeoffs](docs/server.md#options-and-semantics).
 
 [Hardware CRC32C and optional page cache](docs/performance.md#hardware-checksums-and-the-page-cache) produced durable GET P99s of 176 and 193 µs with a fully warm 24 MiB cache per shard. With caching disabled the same build measured 409 and 431 µs. The trials used 4,096 keys, 8 KiB values and 1,000 scheduled operations/sec on loopback. Durable SET P99 remained around 3 ms. See [TTL sweep and endurance results](docs/operations.md#cache-and-expiration-regression-tests) for separate checks on idle reads and recovery.
