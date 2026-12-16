@@ -56,7 +56,14 @@ std::string upper(View v) {
     return s;
 }
 std::string bulk(View s) {
-    return "$" + std::to_string(s.size()) + "\r\n" + std::string(s) + "\r\n";
+    std::string out;
+    out.reserve(s.size() + 16);
+    out += '$';
+    out += std::to_string(s.size());
+    out += "\r\n";
+    out += s;
+    out += "\r\n";
+    return out;
 }
 std::string integer(int64_t v) {
     return ":" + std::to_string(v) + "\r\n";

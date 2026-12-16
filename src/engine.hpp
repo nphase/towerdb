@@ -90,6 +90,7 @@ class Engine {
     size_t size() const { return active.count; }
     size_t pages() const { return active.used + (active.pending.size() + page - 1) / page; }
     size_t bank_pages() const { return span; }
+    uint64_t read_ns() const { return io.read_ns; }
     uint64_t epoch() const { return generation; }
     uint64_t expired = 0, cleaned = 0, logical_bytes = 0;
 };

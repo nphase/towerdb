@@ -136,5 +136,7 @@ int main(int argc, char** argv) {
                   << " p50_ns=" << e.percentile(5000) << " p99_ns=" << e.percentile(9900)
                   << " p999_ns=" << e.percentile(9990) << " p9999_ns=" << e.percentile(9999)
                   << " max_ns=" << e.maximum << std::endl;
+        std::cout << (s == &all->gets ? "GET_SUM" : "SET_SUM") << " dispatch_ns=" << s->schedule.sum
+                  << " rtt_ns=" << s->roundtrip.sum << " elapsed_ns=" << e.sum << std::endl;
     }
 }

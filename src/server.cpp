@@ -38,12 +38,18 @@ size_t number(View v, size_t maximum) {
 struct Config {
     std::string file, mode = "durable", tcp, pci;
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
+    size_t poll_us = 0;
+    bool profile_get = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
 Config options(int argc, char** argv) {
     Config c;
     for (int i = 1; i < argc; ++i) {
         View k = argv[i];
+        if (k == "--profile-get") {
+            c.profile_get = true;
+            continue;
+        }
         if (k == "--prefill") {
             c.prefill = true;
             continue;
@@ -75,6 +81,8 @@ Config options(int argc, char** argv) {
             c.pages = number(v, 1ULL << 40);
         else if (k == "--cache-mib")
             c.cache_mib = v == "0" ? 0 : number(v, 1ULL << 20);
+        else if (k == "--poll-us")
+            c.poll_us = v == "0" ? 0 : number(v, 10000);
         else if (k == "--flush-ms")
             c.flush_ms = number(v, 60000);
         else if (k == "--durability")
@@ -136,6 +144,7 @@ struct Worker : JobQueue {
                     io = open_nvme(cfg.tcp.empty() ? cfg.pci : cfg.tcp, 1, !cfg.tcp.empty());
 #endif
                 Engine db(*io, cfg.keys, io->created || (cfg.file.empty() && cfg.initialize));
+                io->profile_reads = cfg.profile_get;
                 io->configure_cache(cfg.cache_mib * (1048576 / page));
                 std::unique_ptr<OverlapPublisher> helper;
                 if (cfg.overlap)
@@ -166,7 +175,7 @@ struct Worker : JobQueue {
                     std::vector<std::string> replies;
                     for (auto& job : batch) {
                         try {
-                            replies.push_back(execute(db, job.args, now_ms(), job.resp3));
+                            replies.push_back(job.run(db, now_ms()));
                         } catch (const Full&) {
                             replies.push_back("-OOM storage capacity reached\r\n");
                         }
@@ -187,7 +196,7 @@ struct Worker : JobQueue {
                     hits = io->cache_hits;
                     misses = io->cache_misses;
                     for (size_t j = 0; j < batch.size(); ++j)
-                        batch[j].result.set_value(std::move(replies[j]));
+                        batch[j].complete(std::move(replies[j]));
                     if (!batch.empty()) {
                         char c = 0;
                         (void)!write(wake, &c, 1);
@@ -196,6 +205,20 @@ struct Worker : JobQueue {
                         if (due)
                             tick = steady_clock::now() + milliseconds(10);
                         db.maintain(now_ms(), db.copying() ? 128 : 32, &waiting);
+                    }
+                    // Spin only after useful work, outside the queue lock.
+                    // Deadline checks keep periodic publication and TTL work live.
+                    if (cfg.poll_us && !batch.empty() && !db.copying()) {
+                        const auto until = std::min(
+                            {steady_clock::now() + microseconds(cfg.poll_us), tick, next_flush});
+                        while (!waiting.load(std::memory_order_relaxed) &&
+                               !token.stop_requested() && steady_clock::now() < until) {
+#if defined(__x86_64__)
+                            __builtin_ia32_pause();
+#elif defined(__aarch64__)
+                            asm volatile("yield");
+#endif
+                        }
                     }
                 }
                 db.commit();
@@ -211,6 +234,7 @@ struct Client {
     std::string input, output;
     bool resp3 = false, auth = false, quit = false, eof = false, needs_parse = false;
     std::future<std::string> pending;
+    std::shared_ptr<ReadTrace> trace;
 };
 void nonblocking(int fd) {
     if (fd < 0 || fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
@@ -221,6 +245,7 @@ struct Server {
     std::vector<std::unique_ptr<Worker>> workers;
     std::map<int, Client> clients;
     std::string password;
+    std::unique_ptr<ReadProfile> profile;
     size_t commands = 0, rejected = 0;
     size_t shard(View key) const { return (hash_key(key) >> 48) % cfg.shards; }
     std::string info(bool size_only) {
@@ -249,6 +274,8 @@ struct Server {
         field("rejected_commands", rejected);
         field("keys", keys);
         field("shards", workers.size());
+        field("poll_us", cfg.poll_us);
+        field("profile_get", cfg.profile_get);
         field("overlap_reads", cfg.overlap);
         field("gets_during_commit", overlapped);
         field("commit_queue_stops", deferred);
@@ -262,6 +289,8 @@ struct Server {
         field("commit_generations", c);
         field("checkpoints", g);
         field("logical_bytes", l);
+        if (profile)
+            profile->report(field);
         return bulk(s);
     }
     void dispatch(Client& client, Args a) {
@@ -337,8 +366,11 @@ struct Server {
                     return;
                 }
         }
-        client.pending = workers[id]->submit(std::move(a), client.resp3);
+        if (profile && op == "GET" && a.size() == 2 && a[1].size() <= 256)
+            client.trace = std::make_shared<ReadTrace>();
+        client.pending = workers[id]->submit(std::move(a), client.resp3, client.trace);
         if (!client.pending.valid()) {
+            client.trace.reset();
             ++rejected;
             out += "-BUSY shard queue full\r\n";
         }
@@ -358,8 +390,17 @@ struct Server {
                 c.needs_parse = true;
             }
         }
-        if (c.pending.valid() && c.pending.wait_for(seconds(0)) == std::future_status::ready)
-            c.output += c.pending.get();
+        if (c.pending.valid() && c.pending.wait_for(seconds(0)) == std::future_status::ready) {
+            auto reply = c.pending.get();
+            if (c.trace) {
+                profile->record(*c.trace, steady_clock::now());
+                c.trace.reset();
+            }
+            if (c.output.empty())
+                c.output = std::move(reply);
+            else
+                c.output += reply;
+        }
         if (!c.pending.valid() && !c.quit && c.needs_parse && c.output.size() < 65536) {
             try {
                 Args a;
@@ -387,6 +428,8 @@ struct Server {
         return !c.quit || !c.output.empty();
     }
     void run() {
+        if (cfg.profile_get)
+            profile = std::make_unique<ReadProfile>();
         int wake[2];
         if (pipe(wake))
             throw std::runtime_error("pipe");
@@ -417,6 +460,9 @@ struct Server {
             throw std::runtime_error("listen failed");
         std::cout << "TowerDB ready 127.0.0.1:" << cfg.port << " shards=" << cfg.shards
                   << std::endl;
+        auto poll_until = steady_clock::time_point::min();
+        if (cfg.poll_us)
+            pin(cfg.shards);
         while (!stopping) {
             std::vector<pollfd> fds{{listener, POLLIN, 0}, {wake[0], POLLIN, 0}};
             bool buffered = false;
@@ -428,11 +474,20 @@ struct Server {
                     buffered = true;
                 fds.push_back({fd, mask, 0});
             }
-            if (poll(fds.data(), fds.size(), buffered ? 0 : 100) < 0) {
+            int events;
+            do {
+                bool spin = cfg.poll_us && steady_clock::now() < poll_until;
+                events = poll(fds.data(), fds.size(), (buffered || spin) ? 0 : 100);
+                if (events || buffered || !spin)
+                    break;
+            } while (!stopping);
+            if (events < 0) {
                 if (errno == EINTR)
                     continue;
                 throw std::runtime_error("poll failed");
             }
+            if (cfg.poll_us && events > 0)
+                poll_until = steady_clock::now() + microseconds(cfg.poll_us);
             if (fds[1].revents & POLLIN) {
                 char buf[512];
                 while (read(wake[0], buf, sizeof(buf)) > 0) {

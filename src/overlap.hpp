@@ -1,5 +1,6 @@
 #pragma once
 #include "resp.hpp"
+#include "read_profile.hpp"
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -11,6 +12,23 @@ struct Job {
     Args args;
     bool resp3;
     std::promise<std::string> result;
+    std::shared_ptr<ReadTrace> trace;
+
+    std::string run(Engine& db, uint64_t now) {
+        if (!trace)
+            return execute(db, args, now, resp3);
+        trace->started = ReadTrace::Clock::now();
+        auto before = db.read_ns();
+        auto reply = execute(db, args, now, resp3);
+        trace->storage_ns = db.read_ns() - before;
+        trace->executed = ReadTrace::Clock::now();
+        return reply;
+    }
+    void complete(std::string reply) {
+        if (trace)
+            trace->published = ReadTrace::Clock::now();
+        result.set_value(std::move(reply));
+    }
 };
 struct JobQueue {
     std::mutex mutex;
@@ -19,11 +37,11 @@ struct JobQueue {
     std::atomic<bool> waiting{false};
     std::atomic<uint64_t> overlapped{0}, deferred{0};
 
-    std::future<std::string> submit(Args args, bool resp3) {
+    std::future<std::string> submit(Args args, bool resp3, std::shared_ptr<ReadTrace> trace = {}) {
         std::lock_guard lock(mutex);
         if (jobs.size() >= 256)
             return {};
-        jobs.push_back({std::move(args), resp3, {}});
+        jobs.push_back({std::move(args), resp3, {}, std::move(trace)});
         waiting.store(true, std::memory_order_relaxed);
         cv.notify_one();
         return jobs.back().result.get_future();
@@ -102,11 +120,11 @@ class OverlapPublisher final : public CommitPublisher {
             lock.unlock();
             using namespace std::chrono;
             auto now = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
-            auto reply = execute(db, job.args, now, job.resp3);
+            auto reply = job.run(db, now);
             lock.lock();
             if (failure)
                 std::rethrow_exception(failure);
-            job.result.set_value(std::move(reply));
+            job.complete(std::move(reply));
             ++queue.overlapped;
             char byte = 0;
             (void)!write(wake, &byte, 1);

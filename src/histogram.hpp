@@ -9,17 +9,19 @@ namespace tower {
 // Exact bins through 1023, then powers of two with 512 subdivisions.
 struct Histogram {
     std::array<uint64_t, 512 * 56> bins{};
-    uint64_t count = 0, maximum = 0;
+    uint64_t count = 0, maximum = 0, sum = 0;
     void add(uint64_t x) {
         const auto shift = std::max(0, int(std::bit_width(x)) - 10);
         ++bins[shift * 512 + (x >> shift)];
         ++count;
+        sum += x;
         maximum = std::max(maximum, x);
     }
     void merge(const Histogram& h) {
         for (size_t i = 0; i < bins.size(); ++i)
             bins[i] += h.bins[i];
         count += h.count;
+        sum += h.sum;
         maximum = std::max(maximum, h.maximum);
     }
     uint64_t percentile(unsigned basis_points) const {

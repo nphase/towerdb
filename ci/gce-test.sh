@@ -16,6 +16,11 @@ test -z "$(wipefs --noheadings --output TYPE "$disk")"
 mkfs.ext4 -q "$disk"
 mkdir /mnt/tower
 mount -o noatime "$disk" /mnt/tower
+if [[ "${TOWER_COMPARE:-0}" == profile ]]; then
+  bash ../ci/profile.sh /mnt/tower
+  umount /mnt/tower
+  exit 0
+fi
 if [[ "${TOWER_COMPARE:-0}" == durable ]]; then
   bash ../ci/durable.sh /mnt/tower
   umount /mnt/tower

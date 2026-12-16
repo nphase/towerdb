@@ -12,7 +12,8 @@ struct CommitPublisher {
     virtual void publish(uint64_t slot, std::string data) = 0;
 };
 struct Device : CommitPublisher {
-    bool created = false;
+    bool created = false, profile_reads = false;
+    uint64_t read_ns = 0;
     uint64_t blocks = 0, reads = 0, writes = 0, barriers = 0;
     virtual ~Device() = default;
     virtual void transfer(uint64_t block, char* data, size_t count, bool write) = 0;

@@ -1,6 +1,7 @@
 #include "io.hpp"
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -30,7 +31,14 @@ std::string Device::read(uint64_t block, size_t count) {
         // Keep one contiguous transfer even on a partial hit.
         cache_misses += count;
     }
-    transfer(block, data.data(), count, false);
+    if (profile_reads) {
+        using namespace std::chrono;
+        auto start = steady_clock::now();
+        transfer(block, data.data(), count, false);
+        read_ns += duration_cast<nanoseconds>(steady_clock::now() - start).count();
+    } else {
+        transfer(block, data.data(), count, false);
+    }
     if (pool.enabled())
         for (size_t i = 0; i < count; ++i)
             pool.install(block + i, data.data() + i * page);
