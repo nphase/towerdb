@@ -1,0 +1,35 @@
+interval_ms=10
+GET samples=42547 dispatch_p99_ns=354815 rtt_p99_ns=275967 p50_ns=222719 p99_ns=510975 p999_ns=1660927 p9999_ns=9060351 max_ns=10390834
+SET samples=7453 dispatch_p99_ns=356351 rtt_p99_ns=290303 p50_ns=223999 p99_ns=506367 p999_ns=1611775 p9999_ns=6270417 max_ns=6270417
+# Server
+towerdb_version:0.1
+durability:periodic
+connected_clients:1
+total_commands_processed:51001
+rejected_commands:0
+keys:1000
+shards:4
+pages_read:62910
+pages_written:6783
+periodic_flush_ms:10
+commit_generations:3382
+checkpoints:0
+logical_bytes:1326124
+TowerDB ready 127.0.0.1:6380 shards=4
+interval_ms=100
+GET samples=42547 dispatch_p99_ns=352767 rtt_p99_ns=201215 p50_ns=264191 p99_ns=463359 p999_ns=1230847 p9999_ns=9650175 max_ns=10316875
+SET samples=7453 dispatch_p99_ns=355327 rtt_p99_ns=219391 p50_ns=263167 p99_ns=467967 p999_ns=1308671 p9999_ns=8273417 max_ns=8273417
+# Server
+towerdb_version:0.1
+durability:periodic
+connected_clients:1
+total_commands_processed:51001
+rejected_commands:0
+keys:1000
+shards:4
+pages_read:61120
+pages_written:880
+periodic_flush_ms:100
+commit_generations:412
+checkpoints:0
+logical_bytes:1326124

@@ -36,7 +36,7 @@ size_t number(View v, size_t maximum) {
 }
 struct Config {
     std::string file, mode = "durable", tcp, pci;
-    size_t port = 6380, shards = 1, keys = 100000, pages = 65536;
+    size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10;
     bool direct = false, initialize = false;
 };
 Config options(int argc, char** argv) {
@@ -64,6 +64,8 @@ Config options(int argc, char** argv) {
             c.keys = number(v, 100000000000ULL);
         else if (k == "--pages")
             c.pages = number(v, 1ULL << 40);
+        else if (k == "--flush-ms")
+            c.flush_ms = number(v, 60000);
         else if (k == "--durability")
             c.mode = v;
 #ifdef TOWER_SPDK
@@ -131,12 +133,15 @@ struct Worker {
                 count = db.size();
                 ready.set_value();
                 auto tick = steady_clock::now() + milliseconds(10);
+                auto next_flush = cfg.mode == "periodic"
+                                      ? steady_clock::now() + milliseconds(cfg.flush_ms)
+                                      : steady_clock::time_point::max();
                 for (;;) {
                     std::deque<Job> batch;
                     {
                         std::unique_lock lock(mutex);
                         if (!db.copying())
-                            cv.wait_until(lock, tick,
+                            cv.wait_until(lock, std::min(tick, next_flush),
                                           [&] { return token.stop_requested() || !jobs.empty(); });
                         if (token.stop_requested() && jobs.empty())
                             break;
@@ -156,8 +161,10 @@ struct Worker {
                     bool due = steady_clock::now() >= tick;
                     if (cfg.mode == "durable")
                         db.commit();
-                    else if (due && cfg.mode == "periodic")
+                    else if (steady_clock::now() >= next_flush) {
                         db.periodic();
+                        next_flush = steady_clock::now() + milliseconds(cfg.flush_ms);
+                    }
                     count = db.size();
                     reads = io->reads;
                     writes = io->writes;
@@ -232,6 +239,7 @@ struct Server {
         field("shards", workers.size());
         field("pages_read", r);
         field("pages_written", w);
+        field("periodic_flush_ms", cfg.mode == "periodic" ? cfg.flush_ms : 0);
         field("commit_generations", c);
         field("checkpoints", g);
         field("logical_bytes", l);
@@ -264,6 +272,7 @@ struct Server {
                                                     {"databases", "1"},
                                                     {"maxclients", "512"},
                                                     {"tower-durability", cfg.mode},
+                                                    {"tower-flush-ms", std::to_string(cfg.flush_ms)},
                                                     {"tower-shards", std::to_string(cfg.shards)}}) {
                 if (a[2] == "*" || upper(a[2]) == upper(key)) {
                     fields += bulk(key) + bulk(value);

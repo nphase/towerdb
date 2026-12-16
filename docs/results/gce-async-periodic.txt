@@ -1,0 +1,49 @@
+backend=direct reads=16993 puts=3007 get_p99_ns=268799 put_p99_ns=310783 pages_written=1909 barriers=319
+MODE_buffered
+GET samples=42547 dispatch_p99_ns=27935 rtt_p99_ns=108415 p50_ns=67711 p99_ns=124927 p999_ns=201471 p9999_ns=1257471 max_ns=1982959
+SET samples=7453 dispatch_p99_ns=28223 rtt_p99_ns=112895 p50_ns=69631 p99_ns=129279 p999_ns=180735 p9999_ns=1257980 max_ns=1257980
+total_commands_processed:51001
+rejected_commands:0
+keys:1000
+shards:4
+pages_read:52159
+pages_written:544
+commit_generations:4
+checkpoints:0
+logical_bytes:1326124
+MODE_periodic
+GET samples=42547 dispatch_p99_ns=23615 rtt_p99_ns=113663 p50_ns=63743 p99_ns=126591 p999_ns=174847 p9999_ns=772095 max_ns=1410577
+SET samples=7453 dispatch_p99_ns=23679 rtt_p99_ns=114687 p50_ns=65151 p99_ns=128895 p999_ns=182527 p9999_ns=852596 max_ns=852596
+total_commands_processed:51001
+rejected_commands:0
+keys:1000
+shards:4
+pages_read:53044
+pages_written:6770
+commit_generations:3372
+checkpoints:0
+logical_bytes:1326124
+MODE_durable
+GET samples=42547 dispatch_p99_ns=2695167 rtt_p99_ns=1951743 p50_ns=75263 p99_ns=3129343 p999_ns=6668287 p9999_ns=15269887 max_ns=16701384
+SET samples=7453 dispatch_p99_ns=2801663 rtt_p99_ns=4091903 p50_ns=610303 p99_ns=4292607 p999_ns=13680639 p9999_ns=16817541 max_ns=16817541
+total_commands_processed:51001
+rejected_commands:0
+keys:1000
+shards:4
+pages_read:53267
+pages_written:16826
+commit_generations:8415
+checkpoints:0
+logical_bytes:1326124
+MODE_steady_periodic
+GET samples=2550753 dispatch_p99_ns=31775 rtt_p99_ns=124671 p50_ns=67967 p99_ns=142847 p999_ns=210175 p9999_ns=1431551 max_ns=7634496
+SET samples=449247 dispatch_p99_ns=31775 rtt_p99_ns=128255 p50_ns=69503 p99_ns=145151 p999_ns=211199 p9999_ns=1552383 max_ns=4965024
+total_commands_processed:3001001
+rejected_commands:0
+keys:1000
+shards:4
+pages_read:3741211
+pages_written:406077
+commit_generations:202770
+checkpoints:32
+logical_bytes:70639253

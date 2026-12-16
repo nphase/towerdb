@@ -53,11 +53,11 @@ def free_port():
 
 
 @contextlib.contextmanager
-def serve(path, shards=1, mode="durable", password=""):
+def serve(path, shards=1, mode="durable", password="", flush_ms=10):
     port = free_port()
     p = subprocess.Popen([sys.argv[1], "--file", path, "--port", str(port),
                           "--shards", str(shards), "--keys", "1024", "--pages", "4096",
-                          "--durability", mode], env=dict(os.environ, TOWER_PASSWORD=password),
+                          "--durability", mode, "--flush-ms", str(flush_ms)], env=dict(os.environ, TOWER_PASSWORD=password),
                          stdout=subprocess.PIPE)
     try:
         assert b"ready" in p.stdout.readline()
@@ -129,6 +129,21 @@ def main():
             c = Client(port)
             assert c("GET", "counter") == b"600"
             assert b"shards:2" in c("INFO")
+            c.close()
+        with serve(d+"/periodic", mode="periodic", flush_ms=25) as (port, p):
+            c = Client(port)
+            assert c("CONFIG","GET","tower-flush-ms")==[b"tower-flush-ms",b"25"]
+            assert c("SET","published","yes")==b"+OK"
+            deadline=time.monotonic()+5
+            while b"commit_generations:2\r\n" not in c("INFO"):
+                assert time.monotonic()<deadline
+                time.sleep(.02)
+            p.kill()
+            p.wait()
+            c.close()
+        with serve(d+"/periodic") as (port,_):
+            c=Client(port)
+            assert c("GET","published")==b"yes"
             c.close()
         with serve(d+"/auth", password="example") as (port, _):
             c = Client(port)

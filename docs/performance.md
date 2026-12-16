@@ -89,3 +89,29 @@ Component percentiles do not add. Measure scheduled arrival through complete rep
 | Durable | 100 µs | 4,071 µs | 5,038 µs | 3,625 µs | 2,540 µs |
 
 Only buffered mode met the proposed 250 µs GET P99 in this run. The data set fits in cache, so these numbers do not estimate random NVMe access latency. Docker on macOS showed substantial scheduling outliers, including 77 ms GET P99 in one Python periodic run. The native client measures intended arrivals separately from socket RTT. Both dispatch lag and RTT warrant tracking. The client has one outstanding request per connection. It catches up after stalls, which can create bursts.
+
+## Background periodic publication
+
+[Raw follow-up results](results/gce-async-periodic.txt) from a second storage VM with the same machine class, Linux filesystem, CPU allocation, client schedule and workload. The file-backed periodic mode now seals an extent and publishes it using a separate handle. Measurements used the code in commit 13573aa, before subsequent pressure and startup safeguards.
+
+| Mode and duration | GET P50 | GET P99 | GET P99.9 | SET P99 |
+|---|---:|---:|---:|---:|
+| Buffered, 10 seconds | 67.7 µs | 124.9 µs | 201.5 µs | 129.3 µs |
+| Periodic, 10 seconds | 63.7 µs | 126.6 µs | 174.8 µs | 128.9 µs |
+| Durable, 10 seconds | 75.3 µs | 3,129.3 µs | 6,668.3 µs | 4,292.6 µs |
+| Periodic, 10 minutes | 68.0 µs | 142.8 µs | 210.2 µs | 145.2 µs |
+
+The 10-minute periodic run used 16,384 pages per shard to trigger reclamation. It completed 2,550,753 GETs and 449,247 SETs at 5,000 scheduled operations/second with 32 completed bank copies and no rejected commands. The server counted 406,077 pages written and 70,639,253 logical mutation bytes, approximately 23.55× engine write amplification. The counters include preload and exclude shutdown. A periodic flush generally seals a sparsely populated 4 KiB page and writes a separate commit page, which is costly at low per-shard rates.
+
+The short periodic result improved over the synchronous run. Variation in the control modes shows that host and scheduling differences also matter. The long run uses the same 1,000-key working set. These cache-friendly loopback measurements use the Linux file backend. PCIe and remote-client performance require separate benchmarks. Periodic acknowledgements may be lost before publication. Durable acknowledgements retain both barriers.
+
+## Small writes and flush intervals
+
+[Raw interval comparison](results/docker-flush-interval.txt) from a separate ARM64 Linux Docker experiment. Reproduce with `docker run --rm -v "$PWD:/src:ro" towerdb-linux bash /src/ci/interval.sh` after building the Linux image. Each run used 4 shards, 4 clients, 1,000 preloaded keys and 50,000 scheduled operations at 5,000/sec. The client verified every reply. Counters include the preload and a 500 ms drain period. No checkpoint ran.
+
+| Periodic interval | 4 KiB pages written | Engine amplification | GET P99 |
+|---|---:|---:|---:|
+| 10 ms | 6,783 | 20.95× | 511 µs |
+| 100 ms | 880 | 2.72× | 463 µs |
+
+For 1,326,124 logical bytes in each run, the longer interval saved about 87% of host page writes. It also exposes more acknowledged data to loss. These are separate short runs on Docker. Use them to evaluate packing efficiency. The scheduler and backing device differ from the cloud test.
