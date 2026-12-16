@@ -53,11 +53,12 @@ def free_port():
 
 
 @contextlib.contextmanager
-def serve(path, shards=1, mode="durable", password="", flush_ms=10):
+def serve(path, shards=1, mode="durable", password="", flush_ms=None):
     port = free_port()
+    extra = [] if flush_ms is None else ["--flush-ms", str(flush_ms)]
     p = subprocess.Popen([sys.argv[1], "--file", path, "--port", str(port),
                           "--shards", str(shards), "--keys", "1024", "--pages", "4096",
-                          "--durability", mode, "--flush-ms", str(flush_ms)], env=dict(os.environ, TOWER_PASSWORD=password),
+                          "--durability", mode, *extra], env=dict(os.environ, TOWER_PASSWORD=password),
                          stdout=subprocess.PIPE)
     try:
         assert b"ready" in p.stdout.readline()
