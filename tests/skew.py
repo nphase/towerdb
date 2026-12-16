@@ -22,6 +22,12 @@ def run(port, *split):
         assert set(rows) == {"GET", "SET", "GET_SUM", "SET_SUM"}
         return
     assert rows["GET_HOT"]["samples"] == 388 and rows["GET_COLD"]["samples"] == 41
+    late = rows["GET_LATE"]
+    count = sum(late[k] for k in ("dispatch_only", "rtt_only", "both", "combined"))
+    assert count <= rows["GET"]["samples"]
+    late_ns = late["dispatch_ns"] + late["rtt_ns"]
+    assert late_ns >= count * 250000
+    assert 0 <= rows["GET_SUM"]["elapsed_ns"] - late_ns <= (429 - count) * 249999
     for field, value in rows["GET_SUM"].items():
         assert value == rows["GET_HOT_SUM"][field] + rows["GET_COLD_SUM"][field]
 

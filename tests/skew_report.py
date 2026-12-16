@@ -7,7 +7,8 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
-from reactor_report import parse, report_publication, report_queue, report_skew, SKEW, PUBLICATION
+from reactor_report import (DATA, PUBLICATION, SKEW, parse, report_data, report_publication,
+                            report_queue, report_skew, report_stalls)
 
 
 def verify(path, modes, initial=1):
@@ -25,11 +26,27 @@ def verify(path, modes, initial=1):
             ("commit_queue_stops:0", "commit_queue_stops:1"),
             ("gets_during_commit:0", "gets_during_commit:1"),
         ]
-    if "reactor_queue_peak" in next(iter(rows.values())):
+    first = next(iter(rows.values()))
+    if modes == DATA:
+        errors += [
+            ("overlap_reads:1", "overlap_reads:0"),
+            ("async_data_writes:5266", "async_data_writes:5265"),
+            ("async_data_pages:15798", "async_data_pages:15797"),
+            ("reactor_gets_completed_during_data:", "reactor_gets_completed_during_data:999999"),
+        ]
+        if "GET_LATE" in first:
+            errors += [
+                ("async_writes:0", "async_writes:1"),
+                ("GET_LATE dispatch_only=", "GET_LATE dispatch_only=99999"),
+                ("reactor_active_ge250us:", "reactor_active_ge250us:99999999"),
+                ("reactor_slot_count:", "reactor_slot_count:99999"),
+                ("reactor_maintenance_count:", "missing:"),
+            ]
+    if "reactor_queue_peak" in first:
         errors += [
             ("reactor_queue_depth:0", "reactor_queue_depth:1"),
-            ("reactor_queue_peak:0", "reactor_queue_peak:17"),
-            ("reactor_commands_deferred:0", "reactor_commands_deferred:1"),
+            ("reactor_queue_peak:", "reactor_queue_peak:17"),
+            ("reactor_commands_deferred:", "reactor_commands_deferred:99999"),
             ("reactor_queue_depth:0\n", ""),
         ]
     for original, incorrect in (
@@ -40,7 +57,7 @@ def verify(path, modes, initial=1):
         *errors,
         ("hot_percent=90", "hot_percent=91"),
         (" p50_ns=", " p50_ns=999999999"),
-        ("CASE cache64 2", "CASE cache4 2"),
+        (f"CASE {modes[-1]} 2", "CASE unknown 2"),
     ):
         assert original in log
         try:
@@ -69,3 +86,10 @@ rows = verify(root / "docs/results/gce-reactor-publication.txt", PUBLICATION, 11
 check_tables(report_publication, rows)
 rows = verify(root / "docs/results/docker-reactor-queue.txt", PUBLICATION)
 check_tables(report_queue, rows)
+
+
+verify(root / "docs/results/docker-reactor-data.txt", DATA)
+verify(root / "docs/results/docker-reactor-stalls.txt", DATA)
+rows = verify(root / "docs/results/docker-reactor-stalls-repeat.txt", DATA)
+check_tables(report_data, rows)
+check_tables(report_stalls, rows)

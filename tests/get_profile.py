@@ -45,7 +45,18 @@ with tempfile.TemporaryDirectory() as d:
                 totals(info, 41)
                 assert info["reactor"] == reactor and info["read_depth"] == 1
                 assert info["async_gets"] == info["async_read_peak"] == 0
+                assert ("reactor_active_count" in info) == reactor
                 if reactor:
+                    assert info["reactor_active_count"] > 0
+                    assert info["reactor_command_count"] >= 2
+                    for stage in ("active", "slot", "drain", "maintenance", "command"):
+                        prefix = f"reactor_{stage}_"
+                        count = info[prefix + "count"]
+                        for threshold in (25, 50, 100, 250):
+                            number = info[prefix + f"ge{threshold}us"]
+                            assert number <= count
+                            assert bool(number) == (info[prefix + "max_ns"] >= threshold * 1000)
+                            count = number
                     assert info["get_batch_sum_ns"] == info["get_pickup_sum_ns"] == 0
                 assert (info["get_storage_sum_ns"] == 0) == bool(cached)
                 assert info["get_total_p99_ns"] >= info["get_total_p50_ns"] > 0
@@ -59,6 +70,7 @@ with tempfile.TemporaryDirectory() as d:
             assert c("GET", "k") == b"v"
         info = fields(c)
         assert info["profile_get"] == 0 and "get_samples" not in info
+        assert "reactor_active_count" not in info
         c.close()
     p = subprocess.run([sys.argv[1], "--file", d + "/invalid", "--poll-us", "10001"],
                        capture_output=True, timeout=5)

@@ -540,3 +540,61 @@ All 352,000 timed requests passed response checks. Including preloads, 117,784 S
 The first uncached control had a scheduled GET P99 of 70.91 ms, dispatch P99 of 67.24 ms and round-trip P99 of 2.49 ms. The same control in reverse order had a scheduled GET P99 of 2.25 ms. The three percentiles can describe different requests. The variation and the use of a software target limit this run to checking behavior under load. It gives no reliable estimate for physical NVMe or the effect of queueing alone.
 
 Regenerate the latency and queue tables with `python3 ci/reactor_report.py --publication docs/results/docker-reactor-queue.txt`. The [report test](../tests/skew_report.py) checks for missing counters, impossible queue peaks, outstanding work at the end of a trial and deferred commands with overlap disabled.
+
+## Asynchronous data writes and reactor stalls
+
+We tested whether letting GETs run during the initial data write helps clients meet the 250 µs deadline. Both paths use the same [queue for dependent commands](server.md#overlapping-durable-spdk-commits) and the same two durability barriers. Sync waits for the data write before overlapping the flushes and commit record write with unrelated reads. Async also overlaps the data write. The [delayed completion test](operations.md#asynchronous-data-writes) checks ordering separately.
+
+Each comparison uses the [two-pass publication workload](#durable-spdk-publication-comparison) inside one local Linux container with a RAM-backed SPDK NVMe/TCP target. Each pass uses four configurations and two request rates. Each configuration runs 8 KiB values on 4,096 preloaded keys with 90% of operations directed to 128 keys. The first pass alternates Sync and Async without a cache, then with 64 MiB. The reverse pass starts with cached Async. The client verifies every response. Client P99 includes dispatch lag.
+
+### Initial comparison
+
+The [initial run](results/docker-reactor-data.txt) used [101b673](https://github.com/nphase/towerdb/commit/101b67393614a046a60848865db511c725d7ecf4) as the Sync server and [c55c1f0](https://github.com/nphase/towerdb/commit/c55c1f0cd989d06163f3085c25e2506773efa9a6) as Async. At 4,500 requests/s without a cache, scheduled GET P99 rose from 433 and 352 µs to 284 and 461 ms. Dispatch P99 reached 283 and 460 ms and RTT P99 reached 5 and 10 ms. With a 64 MiB cache the two passes moved in opposite directions. We kept Sync as the default for read overlap and introduced `--async-writes` as a separate experiment.
+
+### Comparing the same binary
+
+The [Redpanda review](redpanda.md) suggested measuring reactor stalls and associating client delays with the same requests. With the new instrumentation the same server binary runs both modes. The [first instrumented measurements](results/docker-reactor-stalls.txt) contain all 16 validated trials. A license header edit to the mounted shell script during execution caused a shell error after the last sample. We kept that run for transparency and repeated the experiment on a fresh target with the completed scripts.
+
+The [clean repeat](results/docker-reactor-stalls-repeat.txt) completed with exit status zero. The server and client code matches [34bb607](https://github.com/nphase/towerdb/commit/34bb607fa137a75cd0f583fb4bb61dbe764fda70). All three comparisons verified 352,000 timed requests each. Each finished at generation 117,785, with no rejected commands, no checkpoints during the trials and no backlog at any end-of-load snapshot. The table shows both passes of the clean repeat. A dash indicates a synchronous data write, during which the reactor cannot prepare GET replies.
+
+| Requests/s | Cache | Data writes | GET P99 (µs) | GET dispatch P99 (µs) | GET RTT P99 (µs) | SET P99 (µs) | GET replies during data writes |
+|---:|---|---|---:|---:|---:|---:|---:|
+| 1,000 | Off | Sync | 924.7 / 209,453.1 | 773.1 / 205,783.0 | 412.7 / 5,193.7 | 1,052.7 / 224,919.6 | — |
+| 1,000 | Off | Async | 980.0 / 1,255.4 | 844.8 / 708.6 | 333.3 / 610.3 | 1,165.3 / 1,689.6 | 10 / 13 |
+| 1,000 | 64 MiB | Sync | 14,221.3 / 3,543.0 | 10,289.2 / 1,800.2 | 604.2 / 1,037.3 | 16,433.2 / 8,650.8 | — |
+| 1,000 | 64 MiB | Async | 871.4 / 102,629.4 | 668.7 / 100,270.1 | 398.3 / 1,331.2 | 1,224.7 / 93,454.3 | 1 / 188 |
+| 4,500 | Off | Sync | 2,322.4 / 1,007.6 | 366.6 / 217.6 | 804.9 / 709.6 | 4,317.2 / 2,666.5 | — |
+| 4,500 | Off | Async | 366.1 / 806.9 | 157.7 / 237.6 | 255.2 / 535.6 | 584.7 / 1,943.6 | 218 / 455 |
+| 4,500 | 64 MiB | Sync | 42,139.6 / 355.3 | 40,173.6 / 176.4 | 1,529.9 / 217.1 | 51,839.0 / 710.7 | — |
+| 4,500 | 64 MiB | Async | 7,749.6 / 460.8 | 5,939.2 / 227.1 | 907.3 / 256.5 | 17,662.0 / 1,101.8 | 1,707 / 561 |
+
+**No configuration met the 250 µs scheduled GET P99 target in the repeat.** Without a cache at 4,500 requests/s, the clean repeat favored Async on both passes, reversing the initial outcome. The first instrumented run favored Sync at this rate without a cache. With the cache, each instrumented run favored a different mode on each pass. The local software target shows substantial scheduling variation. This evidence supports leaving asynchronous data writes disabled by default until we repeat the comparison on dedicated hardware.
+
+### Where late GETs spent time
+
+The [client](../tools/latency.cpp) classifies each GET taking at least 250 µs from scheduled time to verified reply. Dispatch only means dispatch delay reached the threshold but round-trip time did not. RTT only means the reverse. Both means each component reached 250 µs. Combined means neither alone reached it, but their sum did. At 4,500 requests/s each pass had 30,639 GETs. The final column counts [active reactor passes](server.md#reactor-stall-timing) that took at least 250 µs. These are intervals on the server and have no one-to-one mapping to client requests. The counters exclude the preceding lower load and include the higher load’s serial preload.
+
+| Cache | Data writes | Late GETs | Dispatch only | RTT only | Both | Combined | Active passes ≥250 µs |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Off | Sync | 1,951 / 2,263 | 60 / 34 | 735 / 911 | 287 / 240 | 869 / 1,078 | 395 / 288 |
+| Off | Async | 1,138 / 2,510 | 21 / 90 | 269 / 727 | 46 / 202 | 802 / 1,491 | 89 / 281 |
+| 64 MiB | Sync | 3,595 / 907 | 552 / 46 | 1,163 / 165 | 744 / 61 | 1,136 / 635 | 659 / 119 |
+| 64 MiB | Async | 3,434 / 1,152 | 407 / 100 | 928 / 149 | 636 / 172 | 1,463 / 731 | 339 / 69 |
+
+For example, the second cached Async trial had 1,152 late GETs. Of those, 731 missed the deadline through the combination of two individually shorter intervals. Looking only at large round trips or large dispatch delays would miss that group. Over the same load, 18 non-GET engine commands, two read drains, one slot wait and no maintenance calls reached 250 µs. The 69 long active passes include socket work and time when the host may have descheduled the process. Do not infer the cause of an individual slow GET from these counts alone.
+
+### Reproduce the data write comparison
+
+From the repository root, use the [local SPDK image](nvme.md#nvmetcp-keep-alives). The 4 GiB namespace is disposable. Reserve memory for a 5 GiB target allocation plus the server, clients and OS. Use eight or more virtual CPUs and avoid concurrent test runs.
+
+```sh
+set -o pipefail
+docker run --rm --network none -v "$PWD:/src:ro" towerdb-spdk bash -ec '
+  export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
+  cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
+  cmake --build . -j5 --target towerd latency
+  bash /src/ci/nvme.sh --data' | tee data.log
+python3 ci/reactor_report.py --data data.log
+```
+
+For the recorded runs, pass the desired file under `docs/results` in place of `data.log`. The [validator](../ci/reactor_report.py) checks response counts, timing budgets, queue activity, publication generations and data write accounting. Each asynchronous SET in this workload writes a single three-page data extent before the commit record. A process completes 5,266 SETs including preload at the lower rate and 14,723 cumulatively after both rates.

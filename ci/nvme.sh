@@ -8,7 +8,7 @@ size=128
 case "${1:-}" in
   "") ;;
   --skew) memory=4096; size=3072 ;;
-  --publication) memory=5120; size=4096 ;;
+  --publication|--data) memory=5120; size=4096 ;;
   *) exit 2 ;;
 esac
 /opt/spdk/build/bin/nvmf_tgt --no-pci --no-huge -s "$memory" -m 0x2 > /tmp/target.log 2>&1 &

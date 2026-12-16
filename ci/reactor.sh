@@ -18,7 +18,7 @@ load() {
   cpu=$(( $(ticks) - cpu ))
   elapsed=$(( $(date +%s%N) - start ))
   awk -v t="$cpu" -v hz="$hz" -v ns="$elapsed" 'BEGIN { printf "server_millicpu:%.0f\n", t * 1e12 / (hz * ns) }'
-  redis-cli -p 6380 INFO | grep -E '^(keys|rejected_commands|shards|checkpoints|overlap_reads|gets_during_commit|reactor_gets_completed_during_commit|commit_queue_stops|reactor_commands_deferred|reactor_queue_depth|reactor_queue_peak|async_commits|cache_mib|cache_page_hits|cache_page_misses|commit_generations|reactor|read_depth|poll_us|async_read_full|async_gets|async_read_peak|profile_get|get_[a-z0-9_]+):'
+  redis-cli -p 6380 INFO | grep -E '^(keys|rejected_commands|shards|checkpoints|overlap_reads|gets_during_commit|reactor_gets_completed_during_commit|commit_queue_stops|reactor_commands_deferred|reactor_queue_depth|reactor_queue_peak|reactor_(active|slot|drain|maintenance|command)_[a-z0-9_]+|async_commits|async_writes|async_data_writes|async_data_pages|reactor_gets_completed_during_data|cache_mib|cache_page_hits|cache_page_misses|commit_generations|reactor|read_depth|poll_us|async_read_full|async_gets|async_read_peak|profile_get|get_[a-z0-9_]+):'
 }
 
 run() {
@@ -27,8 +27,10 @@ run() {
     worker) ;;
     inline) options=(--reactor) ;;
     async) options=(--reactor --read-depth 8) ;;
-    overlap) options=(--reactor --read-depth 8 --overlap-reads) ;;
-    overlap64) options=(--reactor --read-depth 8 --cache-mib 64 --overlap-reads) ;;
+    overlap|queued) options=(--reactor --read-depth 8 --overlap-reads) ;;
+    overlap64|queued64) options=(--reactor --read-depth 8 --cache-mib 64 --overlap-reads) ;;
+    data) options=(--reactor --read-depth 8 --overlap-reads --async-writes) ;;
+    data64) options=(--reactor --read-depth 8 --cache-mib 64 --overlap-reads --async-writes) ;;
     cache4) options=(--reactor --read-depth 8 --cache-mib 4) ;;
     cache64) options=(--reactor --read-depth 8 --cache-mib 64) ;;
     poll) options=(--reactor --read-depth 8 --poll-us 1500) ;;
@@ -55,6 +57,10 @@ case "${2:-full}" in
   full) modes=(worker inline async poll) ;;
   pair) modes=(async worker) ;;
   publication) modes=(async overlap cache64 overlap64); workload=(128 90) ;;
+  data)
+    modes=(queued data queued64 data64)
+    workload=(128 90)
+    ;;
   skew) modes=(async cache4 cache64); workload=(128 90) ;;
   *) exit 2 ;;
 esac
