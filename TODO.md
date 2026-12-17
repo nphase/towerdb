@@ -85,6 +85,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [ ] Measure the cost of each work class and the gap between socket polls on dedicated hardware before testing a deficit scheduler.
 - [x] [Compare up-front checkpoint memory and incremental reset](docs/operations.md#reserving-checkpoint-memory) with allocation on demand.
 - [x] [Count hash routing for 100 billion IDs](docs/route-capacity.md), size equal slices and verify admission and recovery on small live reactors.
+- [x] [Load and verify bounded ranges of live 8 KiB values](docs/live-capacity.md) through four-owner SPDK restart. Cross-check both ends of the 100B population and test refusals at the predicted limit.
+- [ ] Support more than one storage device on one host. Bind owner placement to persistent device identities. Reject missing, duplicated or reordered storage before writing and verify export and restore.
+- [ ] Load all 100 billion records on one host, compare the live distribution with the routing histogram, restart and verify every value. Measure resident memory, hardware capacity, steady-state admission and latency separately.
 - [x] [Allocate all expiry metadata](docs/expiry.md#full-size-deadline-arrays) for both the four- and 64-owner layouts from the 100 billion ID scan and verify deadlines and resident memory.
 - [x] [Reproduce refusals behind a long run of live records](docs/prefix.md) and compare scaled cleaning on native and Seastar. Check versions and publication faults.
 - [x] [Compare mixed record sizes](docs/prefix.md#mixed-record-sizes) at equal occupied pages with 90% and 94% triggers. Count remaining extents, compare group sizes and reconcile versions on native and Seastar.

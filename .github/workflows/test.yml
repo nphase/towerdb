@@ -31,6 +31,7 @@ jobs:
       - run: /usr/bin/python3 -B tests/redis_compat.py ./build/towerd
       - run: /usr/bin/python3 -B tests/redis_compat.py ./build/towerd --reactor-group
       - run: /usr/bin/python3 -B tests/witness.py ./build/towerd
+      - run: /usr/bin/python3 -B tests/live_range.py ./build/towerd
       - run: /usr/bin/python3 -B tests/tls.py ./build/towerd ./build/latency
       - run: /usr/bin/python3 -B tests/tls.py ./build/towerd ./build/latency --reactor-group
       - run: /usr/bin/python3 -B tests/tls.py ./build/towerd ./build/latency --reactor-group --poll-proxy

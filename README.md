@@ -32,6 +32,8 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
+[Two live capacity checks](docs/live-capacity.md) recovered all **65,133 acknowledged 8 KiB values** after server process loss. Each load filled one of four owners first, leaving 73 and 314 key positions unused on the others. The two ranges come from opposite ends of the 100B ID space. They were loaded separately on a RAM-backed SPDK target. The largest population was 32,687 records.
+
 [An independent observer on a spare client CPU](docs/pulse.md) found that the worst second in each of ten minutes overlapped the same wall-clock interval. The ordinary proxy still had **60,388 late reads outside the affected windows**, enough to miss the p99 goal. Encrypted GET p99 was 394.8 µs with ordinary waits and 312.3 µs with polling. Both runs used the same Linux VM and a RAM-backed SPDK target.
 
 [Two five-minute encrypted runs](docs/stream.md) at 16,000 commands/s missed the 250 µs target. GET p99 reached **374.34 ms with polling** and **646.1 µs with ordinary waits**. A backlog formed in the last minute of the polling run. All 9.6 million commands completed and 15,640 recovery checks passed. The [streaming client](docs/operations.md#versioned-72-hour-workload) kept peak resident memory near 67 MiB in each run on a single Linux VM.

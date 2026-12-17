@@ -68,6 +68,22 @@ def check(root, port, password, host="127.0.0.1"):
     assert client.ping()
     with client.pipeline(transaction=False) as pipe:
         assert pipe.set(key, data).get(key).delete(key).get(key).execute() == [True, data, 1, None]
+    if host == "127.0.0.1":
+        # A non-divisible batch near 100B tests high-order ID bytes over TLS.
+        script = Path(__file__).resolve().parents[1] / "tools/live_capacity.py"
+        first, count = 100_000_000_000 - 53, 53
+        for action in ("load", "verify"):
+            opts = ["--first", str(first), "--count", str(count)] if action == "load" else []
+            out = subprocess.check_output([sys.executable, "-B", script, action, root / "capacity.json",
+                                          host, str(port), root, *opts], timeout=15,
+                                          env=dict(os.environ, TOWER_PASSWORD=password))
+            report = json.loads(out)
+            assert (report["action"], report["first"], report["count"]) == (action, first, count)
+        with client.pipeline(transaction=False) as pipe:
+            for i in range(first, first + count):
+                pipe.delete(i.to_bytes(8, "little"))
+            assert pipe.execute() == [1] * count
+        print("verified high ID range over mutual TLS")
     client.close()
     print("mutual TLS, AUTH and binary pipeline passed")
 

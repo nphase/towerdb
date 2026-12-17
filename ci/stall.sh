@@ -82,6 +82,9 @@ trial() (
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     case "$label" in
+        live-capacity-*)
+            python3 -B /src/ci/live_trial.py "$output"
+            return ;;
         replay-fill-*)
             taskset -c 2 ./replay_fill "${label#replay-fill-}" | tee "$output/result"
             return ;;
@@ -218,6 +221,10 @@ trial() (
     grep -E '^(GET |LOAD |DISPATCH )' "$output/client"
 )
 case "${1:-sweep}" in
+    live-capacity)
+        cmake --build . -j3 --target route_counts
+        trial live-capacity-low 0 capacity
+        trial live-capacity-high 0 capacity ;;
     sweep)
         for rate in 1000 3000 4500; do
             trial "uniform-$rate" "$rate" uniform

@@ -95,6 +95,19 @@ def verify(client, path):
         db.close()
 
 
+def connect(args):
+    secret = os.environ.get("TOWER_PASSWORD")
+    if not secret:
+        raise ValueError("set TOWER_PASSWORD")
+    return redis.Redis(
+        host=args.host, port=args.port, password=secret, socket_timeout=5,
+        socket_connect_timeout=5, retry=Retry(NoBackoff(), 0),
+        ssl=True, ssl_check_hostname=True, ssl_cert_reqs="required",
+        ssl_ca_certs=str(args.certs / "server-ca.crt"),
+        ssl_certfile=str(args.certs / "client.crt"),
+        ssl_keyfile=str(args.certs / "client.key"))
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("action", choices=["write", "verify", "verify-stream"])
@@ -105,15 +118,7 @@ def main():
     cli.add_argument("--keys", type=int, default=2048)
     cli.add_argument("--writes", type=int, default=100000)
     args = cli.parse_args()
-    secret = os.environ.get("TOWER_PASSWORD")
-    if not secret:
-        cli.error("set TOWER_PASSWORD")
-    with redis.Redis(host=args.host, port=args.port, password=secret, socket_timeout=5,
-                     socket_connect_timeout=5, retry=Retry(NoBackoff(), 0),
-                     ssl=True, ssl_check_hostname=True, ssl_cert_reqs="required",
-                     ssl_ca_certs=str(args.certs / "server-ca.crt"),
-                     ssl_certfile=str(args.certs / "client.crt"),
-                     ssl_keyfile=str(args.certs / "client.key")) as client:
+    with connect(args) as client:
         if args.action == "write":
             write(client, args.ledger, args.keys, args.writes)
         elif args.action == "verify-stream":
