@@ -65,11 +65,22 @@ static auto ns(Clock::duration d) {
 int main(int argc, char** argv) try {
     std::signal(SIGPIPE, SIG_IGN);
     const bool owners = argc > 1 && std::string_view(argv[1]) == "--trace-owners";
-    const bool loopback = owners || (argc > 1 && std::string_view(argv[1]) == "--trace-loopback");
+    const bool client_only = argc > 1 && std::string_view(argv[1]) == "--trace-client";
+    const bool loopback = owners || client_only ||
+                          (argc > 1 && std::string_view(argv[1]) == "--trace-loopback");
     bool trace = loopback || (argc > 1 && std::string_view(argv[1]) == "--trace-requests");
     if (trace) {
         --argc;
         ++argv;
+    }
+    int pause_us = 0;
+    if (argc > 2 && std::string_view(argv[1]) == "--pause-us") {
+        size_t used = 0;
+        pause_us = std::stoi(argv[2], &used);
+        if (!loopback || argv[2][used] || pause_us < 1 || pause_us > 1000000)
+            return 2;
+        argc -= 2;
+        argv += 2;
     }
     bool probe = argc > 2 && std::string_view(argv[1]) == "--probe";
     bool ping = probe && std::string_view(argv[2]) == "ping";
@@ -98,7 +109,9 @@ int main(int argc, char** argv) try {
     argv += skip;
     if (argc < 5 || (argc > 7 && argc != 9)) {
         std::cerr
-            << "latency [--trace-requests | --trace-loopback | --trace-owners | --probe get|ping] [--spin-us N] [--auth | --tls HOST CA CERT KEY] PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
+            << "latency [--trace-requests | --trace-loopback | --trace-owners | --trace-client | "
+               "--probe get|ping] [--pause-us N] [--spin-us N] [--auth | --tls HOST CA CERT KEY] "
+               "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
         return 2;
     }
     int port = std::stoi(argv[1]), clients = std::stoi(argv[2]), rate = std::stoi(argv[3]),
@@ -116,7 +129,13 @@ int main(int argc, char** argv) try {
         seconds > 604800)
         return 2;
     auto operations = int64_t(rate) * seconds;
-    const auto limit = owners ? tower::RequestTrace::group_limit : tower::RequestTrace::limit;
+    const auto limit = owners || client_only ? tower::RequestTrace::group_limit
+                                             : tower::RequestTrace::limit;
+    // Pause just lane one at its first scheduled arrival at or after halfway.
+    const auto pause_slot = ((operations + 2 * clients - 1) / (2 * clients)) * clients;
+    if (pause_us && pause_slot + clients >= operations)
+        return 2;
+    int64_t pause_begin = 0, pause_end = 0;
     if (trace && operations > int64_t(limit))
         throw std::invalid_argument("trace limited to " + std::to_string(limit) + " timed operations");
     struct Sample {
@@ -161,7 +180,7 @@ int main(int argc, char** argv) try {
     std::vector<std::unique_ptr<bench::Connection>> connections;
     for (int i = 0; i < clients; ++i) {
         connections.push_back(std::make_unique<bench::Connection>(endpoint));
-        if (trace)
+        if (trace && !client_only)
             connections.back()->request("*2\r\n" + bulk("TOWER.TRACE") + bulk(std::to_string(i + 1)), ok);
     }
     std::atomic<bool> failed{false};
@@ -191,6 +210,11 @@ int main(int argc, char** argv) try {
                                     : read ? get + key(k) : set + key(k) + data;
                 std::this_thread::sleep_until(target - microseconds(spin_us));
                 while (Clock::now() < target) {
+                }
+                if (pause_us && j == pause_slot) {
+                    pause_begin = ns(Clock::now() - start);
+                    std::this_thread::sleep_for(microseconds(pause_us));
+                    pause_end = ns(Clock::now() - start);
                 }
                 auto sent = Clock::now();
                 try {
@@ -235,6 +259,9 @@ int main(int argc, char** argv) try {
     // the server's steady clock. Ordinary traces stay relative to start.
     if (loopback)
         std::cout << "LOOPBACK_START " << ns(start.time_since_epoch()) << '\n';
+    if (pause_us)
+        std::cout << "PAUSE " << pause_slot << ' ' << pause_us << ' ' << pause_begin << ' '
+                  << pause_end << '\n';
     for (size_t j = 0; j < samples.size(); ++j) {
         auto& s = samples[j];
         std::cout << "CLIENT " << j % clients + 1 << ' ' << j / clients << (s.get ? " GET" : " SET")

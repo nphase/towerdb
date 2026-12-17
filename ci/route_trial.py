@@ -3,13 +3,57 @@
 import json
 import os
 from pathlib import Path
+import resource
 import subprocess
 import sys
+import tempfile
 import time
+
+import redis
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from spdk_group import env, serve, shard, ticks
 from durable_report import check
+from network_trial import process, wait_port
+
+
+def measure(output, cmd, p):
+    def cpu():
+        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return round((usage.ru_utime + usage.ru_stime) * 1e9)
+    begin, server, client = time.monotonic_ns(), ticks(p), cpu()
+    with (output / "client").open("x") as out:
+        subprocess.run(cmd, env=env, stdout=out, check=True, timeout=90)
+    return dict(case=output.name, elapsed_ns=time.monotonic_ns() - begin, ticks=ticks(p) - server,
+                hz=os.sysconf("SC_CLK_TCK"), client_cpu_ns=cpu() - client)
+
+
+def control(output, cmd):
+    # Keep the SPDK target running on CPU 1 in both arms. Redis never uses it.
+    with tempfile.TemporaryDirectory() as d, (output / "server").open("x") as log:
+        config = Path(d) / "control.conf"
+        config.write_text('bind 127.0.0.1\nport 6380\nsave ""\nappendonly no\ndir ' + d +
+                          '\nrequirepass ' + env["TOWER_PASSWORD"] + '\n')
+        with process(["taskset", "-c", "2", "redis-server", str(config)], stdout=log) as p:
+            wait_port("127.0.0.1", 6380, 10, p)
+            with redis.Redis(port=6380, host="127.0.0.1", password=env["TOWER_PASSWORD"],
+                             socket_timeout=12) as peer:
+                check(peer.dbsize() == 0 and os.sched_getaffinity(p.pid) == {2}, "Redis startup")
+                result = measure(output, cmd, p)
+                meta = peer.info()
+                commands = peer.info("commandstats")
+                result["info"] = dict(redis=meta["redis_version"], keys=peer.dbsize(),
+                                      errors=meta["total_error_replies"], cpu=2,
+                                      gets=commands["cmdstat_get"]["calls"],
+                                      sets=commands["cmdstat_set"]["calls"],
+                                      aof=meta["aof_enabled"], saves=meta["rdb_saves"])
+                for start in range(0, 4096, 32):
+                    ids = range(start, start + 32)
+                    check(peer.mget([f"bench:{k}" for k in ids]) ==
+                          [k.to_bytes(8, "little") + b"x" * 8184 for k in ids], "control values")
+                result["checked"] = 4096
+    (output / "result").write_text(json.dumps(result) + "\n")
+    print(output.name, "checked Redis memory", flush=True)
 
 
 def run(output):
@@ -18,26 +62,29 @@ def run(output):
     rotate = ["--rotate-accept"] if variant == "rotate" else []
     n = int(width)
     trace = ["--trace-owners"] if mode == "trace" else []
+    client_trace = trace
+    if suite == "pause" and trace:
+        client_trace = ["--trace-client" if variant == "redis" else "--trace-owners",
+                        "--pause-us", "5000"]
+        trace = [*trace, "--trace-cpu"]
     cpus = {"2": "10-11", "4": "3,5,10-11"}[cores]
     count = 4096
     groups = [[] for _ in range(n)]
     for i in range(count):
         groups[shard(f"bench:{i}".encode(), n)].append(i)
-    cmd = ["taskset", "-c", cpus, "./latency", *trace, "--auth",
+    cmd = ["taskset", "-c", cpus, "./latency", *client_trace, "--auth",
            "6380", "16", "32000", "6", str(count), "8192"]
     if mix == "hot":
         cmd.extend(["128", "90"])
+    if variant == "redis":
+        return control(output, cmd)
     with (output / "server").open("x") as log, serve(
         n, "--initialize", "--async-checkpoint", "--defer-mirrors",
         "--work-budgets", "--group-sets", "8", *trace, *rotate, stdout=log
     ) as (p, client):
         base = client.info()
         check(not base["keys"] and not base["checkpoints"], "fresh target")
-        begin, cpu = time.monotonic_ns(), ticks(p)
-        with (output / "client").open("x") as out:
-            subprocess.run(cmd, env=env, stdout=out, check=True, timeout=90)
-        elapsed = time.monotonic_ns() - begin
-        cpu = ticks(p) - cpu
+        result = measure(output, cmd, p)
         meta = client.info()
         info = {k: meta[k] for k in ("durability", "shards", "keys", "checkpoints", "cache_mib",
                 "rejected_commands", "reactor_inbox_depth", "read_depth", "overlap_reads",
@@ -47,7 +94,7 @@ def run(output):
         info["owners"] = [{k: meta[f"reactor_{i}_{k}"] for k in
                            ("cpu", "keys", "inflight", "async_commits", "async_gets", "forwarded")}
                           for i in range(n)]
-        if suite == "accept":
+        if suite in ("accept", "pause"):
             info["rotate_accept"] = meta["rotate_accept"]
             info["accepted"] = [meta[f"reactor_{i}_accepted"] - base[f"reactor_{i}_accepted"]
                                 for i in range(n)]
@@ -69,8 +116,7 @@ def run(output):
                 expected = [bytes([i]) * 8192 if k == ids[0] else
                             k.to_bytes(8, "little") + b"x" * 8184 for k in part]
                 check(client.mget([f"bench:{k}" for k in part]) == expected, "recovered values")
-    result = dict(case=output.name, checked=count, ticks=cpu, hz=os.sysconf("SC_CLK_TCK"),
-                  elapsed_ns=elapsed, info=info)
+    result.update(checked=count, info=info)
     (output / "result").write_text(json.dumps(result) + "\n")
     print(output.name, "recovered", count, "keys", flush=True)
 

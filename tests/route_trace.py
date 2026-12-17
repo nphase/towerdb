@@ -39,6 +39,11 @@ def exercise():
         port = free_port()
         cmd = [tower, "--file", d + "/store", "--reactor", "--trace-owners", "--shards", "2",
                "--port", str(port), "--keys", "1024", "--pages", "4096"]
+        invalid = [*cmd, "--trace-cpu"]
+        invalid.remove("--trace-owners")
+        failed = subprocess.run(invalid, capture_output=True, timeout=5)
+        assert failed.returncode and b"--trace-cpu requires --trace-owners" in failed.stderr
+        cmd.append("--trace-cpu")
         log = Path(d, "server")
         with log.open("w") as out:
             p = subprocess.Popen(cmd, env=env, stdout=out)
@@ -71,7 +76,10 @@ def exercise():
                 assert p.wait(12) == 0
         server = log.read_text()
     assert all(x not in server + data for x in (env["TOWER_PASSWORD"], "bench:", "xxxx"))
-    stats, result = join(data, server, 2)
+    stats, result = join(data, server, 2, by_second=True)
+    assert f"CPU_END {result['gaps']}\n" in server
+    assert all(p["cpu_ns"] >= 0 for p in result["polling"])
+    reject(join, data, server.replace("CPU_END ", "CPU_END 1 "), 2)
     assert result["paired"] == 1024 and all(s["count"] for s in result["groups"].values())
     assert sum(result["gets"]) == stats["GET"]["samples"]
     for op in ("GET", "SET"):

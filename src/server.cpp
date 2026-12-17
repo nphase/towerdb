@@ -9,6 +9,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <unistd.h>
+#include <time.h>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
@@ -30,6 +31,12 @@ std::atomic<bool> stopping = false;
 void stop(int) {
     stopping = 1;
 }
+uint64_t thread_cpu_ns() {
+    timespec stamp{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &stamp))
+        throw std::runtime_error("cannot read thread CPU time");
+    return uint64_t(stamp.tv_sec) * 1000000000 + stamp.tv_nsec;
+}
 uint64_t now_ms() {
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
@@ -45,7 +52,7 @@ struct Config {
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
-    bool rotate_accept = false;
+    bool rotate_accept = false, trace_cpu = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_checkpoint = false, defer_mirrors = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
@@ -72,6 +79,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--rotate-accept") {
             c.rotate_accept = true;
+            continue;
+        }
+        if (k == "--trace-cpu") {
+            c.trace_cpu = true;
             continue;
         }
         if (k == "--trace-owners") {
@@ -171,6 +182,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--yield-reads and --work-budgets require --reactor and --overlap-reads");
     if (c.rotate_accept && (!c.reactor || c.shards < 2))
         throw std::invalid_argument("--rotate-accept requires multiple reactors");
+    if (c.trace_cpu && !c.trace_owners)
+        throw std::invalid_argument("--trace-cpu requires --trace-owners");
     if (c.trace_owners && (!c.reactor || c.shards < 2))
         throw std::invalid_argument("--trace-owners requires multiple reactors");
     if (c.trace_requests && !c.reactor)
@@ -736,7 +749,7 @@ struct Server {
     }
     void run() {
         if (cfg.trace_requests || cfg.trace_owners)
-            requests = std::make_shared<RequestLog>(cfg.shards);
+            requests = std::make_shared<RequestLog>(cfg.shards, cfg.trace_cpu);
         if (cfg.profile_get)
             profile = std::make_unique<ReadProfile>();
         int wake[2] = {-1, -1};
@@ -904,6 +917,7 @@ struct Server {
             pin(cfg.shards);
         const bool time_pass = reactor && profile;
         std::optional<steady_clock::time_point> poll_return;
+        uint64_t cpu_at_return = 0;
         while (!stopping) {
             steady_clock::time_point started, before_poll, after_poll;
             if (time_pass)
@@ -928,10 +942,13 @@ struct Server {
                 fds.push_back({fd, mask, 0});
             }
             int events;
+            // Bracket both CPU samples with the wall clock. Only the diagnostic
+            // run pays for two thread clock reads per poll interval.
+            uint64_t cpu_ns = cfg.trace_cpu && poll_return ? thread_cpu_ns() - cpu_at_return : 0;
             if (time_pass || requests)
                 before_poll = steady_clock::now();
             if (poll_return)
-                requests->gap(*poll_return, before_poll, owner);
+                requests->gap(*poll_return, before_poll, owner, cpu_ns);
             do {
                 bool spin = cfg.poll_us && steady_clock::now() < poll_until;
                 auto timeout = reactor ? reactor->timeout_ms() : 100;
@@ -943,6 +960,8 @@ struct Server {
             } while (!stopping);
             if (time_pass || requests)
                 after_poll = steady_clock::now();
+            if (cfg.trace_cpu)
+                cpu_at_return = thread_cpu_ns();
             if (requests)
                 poll_return = after_poll;
             if (events < 0) {

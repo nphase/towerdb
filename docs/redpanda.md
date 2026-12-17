@@ -47,6 +47,8 @@ The [paired two-host experiment](network.md#two-host-replay-with-paired-traces) 
 
 [Reserving a checkpoint index](operations.md#reserving-checkpoint-memory) made bank initialization much more predictable in the microbenchmark. It also kept two indexes resident and failed to improve client P99 in the small mixed test. For a runtime comparison, hold the memory policy fixed, include startup and compare socket-service gaps through bank switches. Retain the recovery tests for both policies.
 
+The [missed arrival experiment](pause.md) adds a control for scheduling decisions. Fifteen connections kept sending while one paused for 5 ms. On the other connections, 92% of TowerDB backlog chains began with a request spending more time in round trip than dispatch. Five active gaps exceeded 10 ms. None overlapped a recorded checkpoint copying slice. Before changing the scheduler, measure the work inside those gaps, including the drain ahead of a maintenance slice. Keep the 15 unaffected schedules and the existing publication tests when comparing runtime changes.
+
 ### What to test next
 
 | Decision | TowerDB experiment | Evidence to require |

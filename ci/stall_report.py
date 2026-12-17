@@ -9,13 +9,17 @@ from durable_report import check
 
 
 @dataclass(frozen=True)
-class Request:
+class ClientRequest:
     lane: int
     seq: int
     op: str
     scheduled: int
     sent: int
     finish: int
+
+
+@dataclass(frozen=True)
+class Request(ClientRequest):
     admitted: int
     issued: int
     submitted: int
@@ -40,7 +44,7 @@ class Request:
 
 
 def parse(client, server, *, grouped=False):
-    lanes, gaps, rows, end = {}, [], [], None
+    lanes, gaps, end = {}, [], None
     gap_count = 0
     for line in server.splitlines():
         if line.startswith("SERVER "):
@@ -59,13 +63,22 @@ def parse(client, server, *, grouped=False):
             check(end is None, "duplicate trailer")
             end = list(map(int, line.split()[1:]))
     check(end == [len(lanes), len(gaps) + gap_count, 0], "missing, truncated or overflowing server trace")
-    stats = {}
+    rows, stats = client_records(client, grouped=grouped, lanes=lanes)
+    return rows, gaps, stats
+
+
+def client_records(client, *, grouped=False, lanes=None):
+    rows, stats = [], {}
     for line in client.splitlines():
         if line.startswith("CLIENT "):
             _, lane, seq, op, a, b, c = line.split()
             key = int(lane), int(seq)
-            check(key in lanes and lanes[key][0] == op and op in ("GET", "SET"), "unpaired request")
-            rows.append(Request(*key, op, int(a), int(b), int(c), *lanes.pop(key)[1]))
+            check(op in ("GET", "SET"), "unknown request")
+            if lanes is None:
+                rows.append(ClientRequest(*key, op, int(a), int(b), int(c)))
+            else:
+                check(key in lanes and lanes[key][0] == op, "unpaired request")
+                rows.append(Request(*key, op, int(a), int(b), int(c), *lanes.pop(key)[1]))
         elif line.startswith(("keys=", "GET ", "SET ", "GET_SUM ", "SET_SUM ", "DISPATCH ", "LOAD ")):
             name, *fields = line.split()
             if name.startswith("keys="):
@@ -82,18 +95,20 @@ def parse(client, server, *, grouped=False):
     for i, r in enumerate(rows):
         check((r.lane, r.seq) == (i % clients + 1, i // clients), "lane sequence")
         check(i * 10**9 // rate == r.scheduled <= r.sent <= r.finish, "client times")
-        check(0 < r.admitted <= r.issued <= r.ready <= r.output, "server times")
-        if r.submitted:
-            check(r.issued <= r.submitted <= r.data <= r.ready, "I/O times")
-            if r.op == "SET":
-                check(r.data <= r.flush <= r.descriptor <= r.ready, "publication order")
-            else:
-                check(not (r.flush or r.descriptor), "GET with publication")
-        else:
-            check(not (r.data or r.flush or r.descriptor), "unexpected I/O times")
         previous = rows[i - clients] if r.seq else None
         if previous:
-            check(previous.finish <= r.sent and previous.output <= r.admitted, "overlapping lane")
+            check(previous.finish <= r.sent, "overlapping client requests")
+        if lanes is not None:
+            check(0 < r.admitted <= r.issued <= r.ready <= r.output, "server times")
+            check(not previous or previous.output <= r.admitted, "overlapping server requests")
+            if r.submitted:
+                check(r.issued <= r.submitted <= r.data <= r.ready, "I/O times")
+                if r.op == "SET":
+                    check(r.data <= r.flush <= r.descriptor <= r.ready, "publication order")
+                else:
+                    check(not (r.flush or r.descriptor), "GET with publication")
+            else:
+                check(not (r.data or r.flush or r.descriptor), "unexpected I/O times")
         if r.op == "GET":
             occupied = max(0, previous.finish - r.scheduled) if previous else 0
             if occupied:
@@ -111,7 +126,7 @@ def parse(client, server, *, grouped=False):
     deadline = plan["seconds"] * 10**9
     check(stats["LOAD"] == dict(completed=len(rows), in_window=sum(r.finish <= deadline for r in rows),
                                 drain_ns=max(0, max(r.finish for r in rows) - deadline)), "drain")
-    return rows, gaps, stats
+    return rows, stats
 
 
 def summarize(rows, gaps, stats):

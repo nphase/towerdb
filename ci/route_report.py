@@ -19,6 +19,8 @@ BUCKETS = ("local_get", "remote_get", "local_set", "remote_set")
 
 def routes(log, n):
     paths, markers, totals = {}, [], []
+    cpu = [[] for _ in range(n)]
+    cpu_end = []
     gaps = [[] for _ in range(n)]
     copying = [[] for _ in range(n)]
     last = [0] * n
@@ -35,8 +37,11 @@ def routes(log, n):
             i, a, b = int(tag[6:]), int(a), int(b)
             check(0 <= i < n and 0 < a <= b, "bad owner interval")
             if kind == "GAP":
-                check(not flags and b - a >= 250000 and (not gaps[i] or gaps[i][-1][1] <= a),
+                check(len(flags) <= 1 and b - a >= 250000 and (not gaps[i] or gaps[i][-1][1] <= a),
                       "bad owner poll gap")
+                if flags:
+                    check(int(flags[0]) >= 0, "negative thread clock")
+                    cpu[i].append(int(flags[0]))
                 gaps[i].append((a, b))
             else:
                 check(kind == "MAINT" and len(flags) == 2 and a >= last[i], "owner maintenance")
@@ -47,16 +52,37 @@ def routes(log, n):
                 last[i] = b
                 switches += switched
                 work += 1
+        elif line.startswith("CPU_END "):
+            cpu_end.append(line)
         elif line.startswith("OWNERS "):
             markers.append(line)
         elif line.startswith("MAINT_END "):
             totals.append(line)
     check(markers == [f"OWNERS {n}"] and totals == [f"MAINT_END {work}"], "owner trailers")
+    if cpu_end or any(cpu):
+        check(cpu_end == [f"CPU_END {sum(map(len, gaps))}"] and
+              list(map(len, gaps)) == list(map(len, cpu)), "incomplete thread clocks")
     polling = []
-    for intervals in gaps:
+    for i, intervals in enumerate(gaps):
         durations = [b - a for a, b in intervals]
         polling.append(dict(gaps=len(durations), total_ns=sum(durations), max_ns=max(durations, default=0),
                             over_10ms=sum(v > 10**7 for v in durations)))
+        if cpu_end:
+            # Keep raw CPU totals. VM accounting can exceed a short interval.
+            pairs = list(zip(durations, cpu[i]))
+            long = [(d, c) for d, c in pairs if d > 10**7]
+            copying_at = overlap(copying[i])
+            other = [overlap(xs) for j, xs in enumerate(gaps) if j != i]
+            polling[-1].update(copy_ns=sum(copying_at(a, b) for a, b in intervals),
+                               long_copy_ns=sum(copying_at(a, b) for a, b in intervals if b-a > 10**7),
+                               concurrent=sum(any(f(a, b) for f in other) for a, b in intervals),
+                               long_concurrent=sum(any(f(a, b) for f in other)
+                                                   for a, b in intervals if b - a > 10**7),
+                               cpu_ns=sum(cpu[i]), over_wall=sum(c > d for d, c in pairs),
+                               low_cpu=sum(2*c < d for d, c in pairs),
+                               long_low_cpu=sum(2*c < d for d, c in long),
+                               long_wall_ns=sum(d for d, _ in long),
+                               long_cpu_ns=sum(c for _, c in long))
     return (paths, list(map(overlap, gaps)), list(map(overlap, copying)),
             sum(map(len, gaps)), work, switches, polling)
 
@@ -180,7 +206,7 @@ def load(path):
     client, server = [(path / name).read_text() for name in ("client", "server")]
     if "-trace-" in path.name:
         stats, row["trace"] = join(client, server, row["info"]["shards"], require_async=True,
-                                   by_second=path.name.startswith("accept-"))
+                                   by_second=path.name.startswith(("accept-", "pause-")))
         row.update(stats)
     else:
         check("SERVER " not in server and "TRACE_END" not in server and "CLIENT " not in client,

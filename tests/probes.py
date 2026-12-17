@@ -14,6 +14,7 @@ from network import Client, serve
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
 from control_report import report
+from stall_report import client_records
 
 
 def command(*args, success=True):
@@ -42,6 +43,19 @@ with tempfile.TemporaryDirectory() as name:
                      ["--probe", "ping", *options, "8"], ["--probe", "put", *options],
                      ["--probe", "get", *options, "8", "1", "4", "90"]):
             command(*args, success=False)
+        trace = command("--trace-client", "--pause-us", "5000", *options, "8", "8192")
+        rows, _ = client_records(trace, grouped=True)
+        pauses = [line.split()[1:] for line in trace.splitlines() if line.startswith("PAUSE ")]
+        assert len(pauses) == 1 and len(rows) == 100
+        slot, us, start, end = map(int, pauses[0])
+        assert slot == 50 and us == 5000 and rows[slot].lane == 1
+        assert rows[slot].scheduled <= start <= end - 5000000 and end <= rows[slot].sent
+        assert "bench:" not in trace and "xxxx" not in trace
+        for bad in ("0", "x", "1000001", "25n", "-5"):
+            command("--trace-client", "--pause-us", bad, *options, success=False)
+        command("--pause-us", "5000", *options, success=False)
+        command("--trace-client", "--pause-us", "1", "--auth", str(port),
+                "4", "5", "1", success=False)
         c.close()
 
 for origin in ("docker", "gce"):

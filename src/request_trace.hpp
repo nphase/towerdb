@@ -25,10 +25,12 @@ struct RequestTrace {
 class RequestLog {
     using Time = RequestTrace::Time;
     const size_t owners;
+    const bool cpu;
     std::vector<RequestTrace> requests;
     struct Gap {
         Time start, end;
         size_t owner;
+        uint64_t cpu_ns;
     };
     std::vector<Gap> gaps{RequestTrace::limit};
     struct Maintenance {
@@ -41,8 +43,9 @@ class RequestLog {
     std::array<std::atomic<bool>, 65> assigned{};
 
   public:
-    explicit RequestLog(size_t shards = 1)
-        : owners(shards), requests(shards > 1 ? RequestTrace::group_limit : RequestTrace::limit) {}
+    explicit RequestLog(size_t shards = 1, bool measure_cpu = false)
+        : owners(shards), cpu(measure_cpu),
+          requests(shards > 1 ? RequestTrace::group_limit : RequestTrace::limit) {}
     bool claim(size_t lane) {
         return lane && lane < assigned.size() && !assigned[lane].exchange(true);
     }
@@ -61,12 +64,12 @@ class RequestLog {
     }
     // A socket poll may legitimately sleep for milliseconds when idle.
     // Count only time after returning and before entering the next poll.
-    void gap(Time start, Time end, size_t owner = 0) {
+    void gap(Time start, Time end, size_t owner = 0, uint64_t cpu_ns = 0) {
         if (end - start < std::chrono::microseconds(250) || !count.load(std::memory_order_relaxed))
             return;
         auto i = slow.fetch_add(1, std::memory_order_relaxed);
         if (i < gaps.size())
-            gaps[i] = {start, end, owner};
+            gaps[i] = {start, end, owner, cpu_ns};
     }
     void maintenance(Time start, Time end, bool copying, bool switched, size_t owner = 0) {
         if (!count.load(std::memory_order_relaxed))
@@ -99,8 +102,13 @@ class RequestLog {
         for (size_t i = 0; i < stalls; ++i) {
             if (owners > 1)
                 out << "OWNER_" << gaps[i].owner << ' ';
-            out << "GAP " << ns(gaps[i].start) << ' ' << ns(gaps[i].end) << '\n';
+            out << "GAP " << ns(gaps[i].start) << ' ' << ns(gaps[i].end);
+            if (cpu)
+                out << ' ' << gaps[i].cpu_ns;
+            out << '\n';
         }
+        if (cpu)
+            out << "CPU_END " << stalls << '\n';
         for (size_t i = 0; i < work; ++i) {
             auto& m = slices[i];
             if (owners > 1)

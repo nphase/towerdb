@@ -11,7 +11,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Run pinned native SPDK groups with one queue pair per owner](docs/owners.md). Compare one, two and four owners and check recovery under each layout.
 - [x] [Trace the first late reply per connection](docs/routes.md) during the [multicore repeats](docs/owners.md). Measure time in each inbox, time on the owning reactor and time waiting for the originating socket. Vary client CPU allocation separately.
 - [x] [Compare shared and rotating socket acceptance](docs/accept.md) with the same keys, owner count and client CPUs. Distinguish the first arrival from later backlog.
-- [ ] Separate client scheduling from service stalls using a paced loopback control and measure recovery from a missed arrival under continuous load.
+- [x] [Compare paced loopback with authenticated in-memory Redis](docs/pause.md). Measure thread CPU across long gaps and recovery from a missed arrival under continuous load.
+- [ ] Attribute long active gaps to storage progress, inbox handling, socket work and the drain before maintenance. Repeat with dedicated CPUs to check for VM scheduling effects.
 - [ ] Repeat the Seastar comparison on dedicated CPUs with a physical NVMe target before choosing a production multicore runtime. Preserve ordering, shutdown, recovery, bounded admission and background progress.
 - [x] [Compare direct TCP, local mutual TLS and two-host mutual TLS](docs/network.md#two-host-spdk-comparison) on the same SPDK server with verified replies. Retain all trials, including the uniform run with a multi-second backlog.
 - [x] [Pair client and server request traces](docs/stalls.md) across a rate sweep. Record both publication barriers, dispatch lateness and gaps between socket polls.

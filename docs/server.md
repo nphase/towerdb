@@ -49,6 +49,10 @@ This path supports file storage, optional direct I/O, cache, periodic, durable a
 
 The [socket tests](../tests/reactor_group.py) cover binary maximum-size records, pipeline order, changes of scheduler on restart, contention, expiry, socket reuse and recovery after killing the process. The [Redis differential suite](../tests/redis_compat.py) and [mutual TLS test](../tests/tls.py) also accept `--reactor-group` after the binary arguments. The Linux tests were exercised on logical CPUs 2 and 5. CI skips the multicore runs on a runner limited to a single logical CPU.
 
+### Measuring long stalls
+
+For isolated native multicore runs, [`--trace-owners --trace-cpu`](pause.md) records guest thread CPU time during gaps of at least 250 µs between socket polls. The client can inject one missed arrival with `--pause-us` in loopback tracing modes. Keep both options off when measuring uninstrumented performance.
+
 ### Optional listener rotation
 
 With two or more native reactors, [`--rotate-accept`](accept.md) lets them take turns accepting sockets. The default keeps the listener shared. The option changes only which thread accepts a new connection. It can delay connection setup when the selected owner is busy. INFO reports the policy and each reactor's cumulative admitted sockets.
