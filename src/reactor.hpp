@@ -81,7 +81,19 @@ template <class Clock> class BasicReactor {
     }
     AsyncCommit* writer = nullptr;
     std::optional<Write> writing;
-    bool durable, async_data, yield_reads, work_budgets;
+    // A simple SET can borrow the last foreground slot while its old record
+    // is checked. No index change, bank reuse or second writer until all
+    // earlier reads and the bounded independent GETs have completed.
+    struct Overwrite {
+        ReplyTarget* target;
+        Args args;
+        Engine::ReadPlan plan;
+        size_t reads = 0;
+        bool ready = false;
+        std::optional<uint64_t> verified{};
+    };
+    std::optional<Overwrite> probing;
+    bool durable, async_data, yield_reads, work_budgets, async_probes;
     // A pass covers both resuming queued commands and fresh socket dispatch.
     // Charge hits and misses alike, even when no DMA slot is needed.
     struct Pass {
@@ -273,6 +285,41 @@ template <class Clock> class BasicReactor {
         }
         return done;
     }
+    std::optional<uint64_t> verify_key(const Engine::ReadPlan& plan, View key,
+                                       const PageViews& pages) {
+        WorkProfile::Scope timing(db.work, WorkProfile::source_probe);
+        // Unconditional SET replaces an expired value too. A fingerprint
+        // collision must take the ordinary full-key lookup on the owner.
+        if (db.inspect_get(plan, key, 0, pages).state == Engine::Candidate::collision)
+            return {};
+        return plan.address;
+    }
+    void poll_probe() {
+        auto& p = *probing;
+        p.ready = reader->consume(slots.size() - 1, [&](View data) {
+            if (data.size() != p.plan.pages * page)
+                throw std::runtime_error("invalid overwrite DMA size");
+            PageViews pages{};
+            for (size_t i = 0; i < p.plan.pages; ++i)
+                pages[i] = data.substr(i * page, page);
+            p.verified = verify_key(p.plan, p.args[1], pages);
+            device.cache_fill(p.plan.block, data);
+        });
+    }
+    void finish_probe() {
+        WorkProfile::Scope issuing(db.work, WorkProfile::command);
+        auto p = std::move(*probing);
+        probing.reset();
+        ReplyTarget discarded;
+        auto& target = p.target ? *p.target : discarded;
+        target.awaiting_reply = false;
+        db.begin_command(true);
+        // Only the three-argument SET is eligible. Its reply is identical
+        // under RESP2 and RESP3. Detach disconnected writers after staging.
+        execute_ready(target, p.args, false, false, {}, p.verified);
+        if (!p.target)
+            disconnect(discarded);
+    }
     void progress() {
         if (writing && poll_write()) {
             if (auto* target = writing->target) {
@@ -295,9 +342,11 @@ template <class Clock> class BasicReactor {
             writing.reset();
             ++commits;
         }
-        if (!pending && !copy_pending)
+        if (!pending && !copy_pending && !probing)
             return;
         reader->poll_reads();
+        if (probing && !probing->ready)
+            poll_probe();
         if (copy_pending)
             poll_copy();
         for (size_t i = 0; i < slots.size(); ++i) {
@@ -324,10 +373,12 @@ template <class Clock> class BasicReactor {
             if (!--pending)
                 read_batch = 0;
         }
+        if (probing && probing->ready && !pending)
+            finish_probe();
     }
     void drain() {
-        WorkProfile::Scope draining((pending || writing) ? db.work : nullptr, WorkProfile::drain);
-        while (pending || writing)
+        WorkProfile::Scope draining((pending || publishing()) ? db.work : nullptr, WorkProfile::drain);
+        while (pending || publishing())
             progress();
     }
 
@@ -369,6 +420,7 @@ template <class Clock> class BasicReactor {
     RequestLog* requests = nullptr;
     size_t trace_owner = 0;
     size_t submitted = 0, peak = 0, full = 0;
+    size_t probe_reads = 0, gets_during_probe = 0;
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t copy_inflight() const { return copy_pending; }
     size_t commits = 0, overlapped = 0, completed_during_commit = 0, deferred = 0;
@@ -378,19 +430,21 @@ template <class Clock> class BasicReactor {
     size_t read_budget_stops = 0, group_budget_stops = 0;
     size_t shared_commits = 0, joined_sets = 0, largest_group = 0;
     size_t waiting() const { return queue.size(); }
-    bool publishing() const { return writing.has_value(); }
+    bool publishing() const { return writing.has_value() || probing.has_value(); }
     BasicReactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
                  size_t depth, bool overlap = false, bool async_writes = false, Clock source = {},
                  bool yield = false, size_t group_sets = 1, bool budgets = false,
-                 bool async_checkpoint = false)
+                 bool async_checkpoint = false, bool probes = false)
         : clock(source), device(io), db(engine), profile(timing), durable(mode == "durable"),
           async_data(async_writes), yield_reads(yield || budgets), work_budgets(budgets),
-          group_limit(group_sets), interval(flush_ms),
+          async_probes(probes), group_limit(group_sets), interval(flush_ms),
           flush(mode == "periodic" ? clock.now() + interval : Time::max()) {
         if (!group_sets || group_sets > max_sets || (group_sets > 1 && !async_data))
             throw std::invalid_argument("SET grouping requires async writes and a bound of 1 to 8");
         if (yield_reads && !overlap)
             throw std::invalid_argument("yielding reads requires read overlap");
+        if (async_probes && !async_data)
+            throw std::invalid_argument("asynchronous probes require asynchronous writes");
         if (async_data && !overlap)
             throw std::invalid_argument("async data requires read overlap");
         if (!depth || depth > AsyncReader::limit)
@@ -414,6 +468,8 @@ template <class Clock> class BasicReactor {
     }
     void disconnect(ReplyTarget& target) {
         if (target.awaiting_reply) {
+            if (probing && probing->target == &target)
+                probing->target = nullptr;
             if (writing && writing->target == &target)
                 writing->target = nullptr;
             for (size_t i = 0; i < members; ++i)
@@ -434,13 +490,15 @@ template <class Clock> class BasicReactor {
         if (profile && get)
             trace.emplace(ReadTrace{clock.now()});
         bool pause = wait_for_reads(get, bool(query)) ||
-                     (yield_reads && (maintenance_due || (!writing && !queue.empty())));
+                     (yield_reads && (maintenance_due || (!publishing() && !queue.empty())));
         bool read = get || bool(query);
         bool spent = exhausted(read);
-        if (pause || spent || writing || !queue.empty()) {
+        if (pause || spent || publishing() || !queue.empty()) {
             // Neither the current commit nor an earlier queued command may
             // change this key. Check before any cache or index access.
             if (!pause && !spent && get && (!writing || db.unchanged(args[1])) &&
+                (!probing || (!probing->ready && probing->reads < slots.size() - 1 &&
+                              args[1] != probing->args[1])) &&
                 (queue.empty() || !queued_keys[hash_key(args[1]) % queued_keys.size()])) {
                 if (writing)
                     ++overlapped;
@@ -476,7 +534,7 @@ template <class Clock> class BasicReactor {
   private:
     void resume() {
         // Bound each pass even when many cheap commands become eligible.
-        for (size_t n = 0; n < 16 && !writing && !queue.empty(); ++n) {
+        for (size_t n = 0; n < 16 && !publishing() && !queue.empty(); ++n) {
             // Give the socket loop a turn before another engine command.
             if (n && !queue.front().get && !queue.front().query)
                 break;
@@ -549,6 +607,10 @@ template <class Clock> class BasicReactor {
                     target.request->submitted = clock.now();
                 target.awaiting_reply = true;
                 ++submitted;
+                if (probing) {
+                    ++probing->reads;
+                    ++gets_during_probe;
+                }
                 if (copy_pending)
                     ++reads_since_copy;
                 if (yield_reads)
@@ -570,9 +632,30 @@ template <class Clock> class BasicReactor {
             // or cleaning when an earlier publication crossed a deadline.
             if (maintenance_due)
                 maintain(clock.now());
+            if (async_probes && simple_set(args)) {
+                if (auto plan = db.plan_get(args[1])) {
+                    if (auto hit = device.cached_pages(plan->block, plan->pages)) {
+                        auto checked = verify_key(*plan, args[1], *hit);
+                        db.begin_command(true);
+                        execute_ready(target, args, resp3, false, {}, checked);
+                        return;
+                    }
+                    // drain() released all foreground slots. Reserve the last
+                    // one and admit at most depth - 1 independent DMA reads.
+                    reader->submit(slots.size() - 1, plan->block, plan->pages);
+                    probing.emplace(&target, std::move(args), *plan);
+                    target.awaiting_reply = true;
+                    ++probe_reads;
+                    return;
+                }
+            }
             if (writer)
                 db.begin_command(async_data);
         }
+        execute_ready(target, args, resp3, get, trace, {});
+    }
+    void execute_ready(ReplyTarget& target, Args& args, bool resp3, bool get,
+                       std::optional<ReadTrace> trace, std::optional<uint64_t> verified) {
         if (trace && !reader)
             trace->started = clock.now();
         Time started;
@@ -581,7 +664,11 @@ template <class Clock> class BasicReactor {
         auto before = db.read_ns();
         std::string reply;
         try {
-            reply = execute(db, args, clock.wall_ms(), resp3);
+            if (verified) {
+                db.put_checked({args[1], args[2]}, verified);
+                reply = "+OK\r\n";
+            } else
+                reply = execute(db, args, clock.wall_ms(), resp3);
         } catch (const Full&) {
             reply = "-OOM storage capacity reached\r\n";
         }
@@ -623,7 +710,7 @@ template <class Clock> class BasicReactor {
     void advance() {
         if (work_budgets)
             left = {};
-        bool publishing = writing.has_value();
+        bool was_publishing = publishing();
         bool had_reads = pending != 0;
         {
             WorkProfile::Scope poll(db.work, WorkProfile::progress);
@@ -639,7 +726,7 @@ template <class Clock> class BasicReactor {
                               db.copying() || db.needs_cleaning())) {
             // Draining a slow commit here would strand ready read replies
             // in their output buffers until the final flush.
-            if (writing || (yield_reads && had_reads)) {
+            if (publishing() || (yield_reads && had_reads)) {
                 if (yield_reads && had_reads && !maintenance_due)
                     ++maintenance_yields;
                 maintenance_due = true;
@@ -649,12 +736,12 @@ template <class Clock> class BasicReactor {
         // Send the previous ACK before starting another queued mutation.
         // Yield one pass after draining the last read so a completed
         // reply can be sent before starting the next queued write.
-        if (!publishing && !queue.empty() && !(yield_reads &&
+        if (!was_publishing && !queue.empty() && !(yield_reads &&
             (maintenance_due || (had_reads && !pending))))
             resume();
     }
     int timeout_ms() const {
-        if (pending || writing || !queue.empty() || maintenance_due || db.copying() ||
+        if (pending || publishing() || !queue.empty() || maintenance_due || db.copying() ||
             (copy && copy->count))
             return 0;
         return std::max<int>(0,

@@ -54,7 +54,7 @@ struct Config {
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
     bool rotate_accept = false, trace_cpu = false, trace_work = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
-    bool async_checkpoint = false, defer_mirrors = false, skip_empty = false;
+    bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
 Config options(int argc, char** argv) {
@@ -63,6 +63,10 @@ Config options(int argc, char** argv) {
         View k = argv[i];
         if (k == "--reactor") {
             c.reactor = true;
+            continue;
+        }
+        if (k == "--async-probes") {
+            c.async_probes = true;
             continue;
         }
         if (k == "--skip-empty") {
@@ -174,6 +178,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("choose --file PATH or one explicit NVMe target");
     if (c.file.empty() && c.shards > 1 && !c.reactor)
         throw std::invalid_argument("multiple NVMe shards require --reactor");
+    if (c.async_probes && !c.async_writes)
+        throw std::invalid_argument("--async-probes requires --async-writes");
     if (c.skip_empty && !c.async_checkpoint)
         throw std::invalid_argument("--skip-empty requires --async-checkpoint");
     if (c.defer_mirrors && !c.async_checkpoint)
@@ -378,6 +384,11 @@ struct Server {
         }
         inbox->publishing = reactor->publishing();
         inbox->submitted = reactor->submitted;
+        inbox->joined_sets = reactor->joined_sets;
+        if (cfg.async_probes) {
+            inbox->probes = reactor->probe_reads;
+            inbox->concurrent_gets = reactor->gets_during_probe;
+        }
         inbox->commits = reactor->commits;
         inbox->reads = device->reads;
         inbox->writes = device->writes;
@@ -486,6 +497,9 @@ struct Server {
                 field(prefix + "accepted", peer.accepted);
                 field(prefix + "keys", peer.keys);
                 field(prefix + "async_gets", peer.submitted);
+                field(prefix + "joined_sets", peer.joined_sets);
+                field(prefix + "probe_reads", peer.probes);
+                field(prefix + "gets_during_probe", peer.concurrent_gets);
                 field(prefix + "async_commits", peer.commits);
                 field(prefix + "publishing", peer.publishing);
                 field(prefix + "inflight", peer.inflight);
@@ -507,6 +521,9 @@ struct Server {
         field("overlap_reads", cfg.overlap);
         field("gets_during_commit", overlapped);
         field("async_writes", cfg.async_writes);
+        field("async_probes", cfg.async_probes);
+        field("probe_reads", reactor ? reactor->probe_reads : 0);
+        field("gets_during_probe", reactor ? reactor->gets_during_probe : 0);
         field("yield_reads", cfg.yield_reads);
         field("work_budgets", cfg.work_budgets);
         field("reactor_read_budget_stops", reactor ? reactor->read_budget_stops : 0);
@@ -892,7 +909,8 @@ struct Server {
         reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), cfg.mode,
                                             cfg.flush_ms, cfg.read_depth, cfg.overlap,
                                             cfg.async_writes, ReactorClock{}, cfg.yield_reads,
-                                            cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint);
+                                            cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint,
+                                            cfg.async_probes);
         if (requests)
             engine->work = requests->profile(owner);
         reactor->requests = requests.get();

@@ -259,11 +259,12 @@ static void reuse_cuts(bool reserved, bool repeat, bool defer = false) {
 // release one read per poll in reverse slot order. Power loss may also
 // happen at read submission and completion, before any destination write.
 struct CopyMedia final : ReactorMedia {
-    std::array<std::string, copy_slots> reads_in_flight;
+    // Foreground slots 0 and 1 stay live while the copy window is held.
+    std::array<std::string, 2 + copy_slots> reads_in_flight;
     bool paused = true;
     size_t ready = SIZE_MAX;
     void submit(size_t slot, uint64_t block, size_t count) override {
-        auto& bytes = reads_in_flight.at(slot - 2);
+        auto& bytes = reads_in_flight.at(slot);
         if (!bytes.empty() || !count || block + count > blocks)
             throw std::logic_error("invalid checkpoint read");
         if (cut())
@@ -271,11 +272,11 @@ struct CopyMedia final : ReactorMedia {
         bytes = cache.substr(block * page, count * page);
     }
     void poll_reads() override {
-        if (paused)
+        if (paused && reads_in_flight[0].empty() && reads_in_flight[1].empty())
             return;
         if (cut())
             throw Loss{};
-        for (size_t i = copy_slots; i; --i)
+        for (size_t i = paused ? 2 : reads_in_flight.size(); i; --i)
             if (!reads_in_flight[i - 1].empty()) {
                 ready = i - 1;
                 return;
@@ -283,17 +284,17 @@ struct CopyMedia final : ReactorMedia {
         throw std::logic_error("empty checkpoint poll");
     }
     std::optional<View> completed(size_t slot) override {
-        if (ready != slot - 2)
+        if (ready != slot)
             return {};
         return reads_in_flight.at(ready);
     }
     void release(size_t slot) noexcept override {
-        reads_in_flight[slot - 2].clear();
+        reads_in_flight[slot].clear();
         ready = SIZE_MAX;
     }
 };
 
-static void copy_cuts(bool defer, bool pair = false, bool skip = false) {
+static void copy_cuts(bool defer, bool pair = false, bool skip = false, bool probes = false) {
     // At capacity 16 the first window covers 0..7, or 1..8 after skipping 0.
     // Change the last planned slot and the first unplanned one together.
     auto at = [](std::string key, size_t position) {
@@ -310,6 +311,8 @@ static void copy_cuts(bool defer, bool pair = false, bool skip = false) {
     for (bool reserved : {false, true})
         for (bool remove : {false, true})
             for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288}) {
+                if (probes && remove)
+                    continue;
                 for (int boundary = 0; boundary < 40; ++boundary) {
                     CopyMedia media;
                     ReplyTarget writer;
@@ -327,7 +330,7 @@ static void copy_cuts(bool defer, bool pair = false, bool skip = false) {
                             db.put({next_key, before});
                         db.commit();
                         Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, false,
-                                  1, false, true);
+                                  1, false, true, probes);
                         db.checkpoint();
                         media.tear = tear;
                         media.remaining = boundary;
@@ -346,6 +349,8 @@ static void copy_cuts(bool defer, bool pair = false, bool skip = false) {
                             if (writer.output != (remove ? (pair ? ":2\r\n" : ":1\r\n") : "+OK\r\n") ||
                                 r.copy_inflight() != 2)
                                 throw std::runtime_error("foreground write stalled behind copy");
+                            if (r.probe_reads != size_t(probes))
+                                throw std::runtime_error("missing overwrite read during copying");
                             media.paused = false;
                             for (size_t expected : {1, 2}) {
                                 db.checkpoint();
@@ -383,27 +388,37 @@ static void copy_cuts(bool defer, bool pair = false, bool skip = false) {
                     acknowledged += !writer.output.empty();
                 }
             }
-    if (succeeded != 36 || traces - succeeded != (pair ? 846u : 720u) ||
-        acknowledged != (pair ? 594u : 486u))
-        throw std::runtime_error("missing asynchronous checkpoint coverage");
-    std::cout << traces - succeeded << (defer ? " selective" : "") << (pair ? " paired" : "")
+    // Per overwrite, two source submissions, two probe boundaries, one
+    // mirrored extent and four publication steps precede the ACK. The
+    // two copy windows then consume six and nine steps respectively.
+    if (succeeded != (probes ? 18u : 36u) ||
+        traces - succeeded != (probes ? 18u * (9 + 6 + 9) : pair ? 846u : 720u) ||
+        acknowledged != (probes ? 18u * (6 + 9) : pair ? 594u : 486u))
+        throw std::runtime_error("missing asynchronous checkpoint coverage " +
+                                 std::to_string(traces - succeeded) + " cuts " +
+                                 std::to_string(acknowledged) + " acknowledged");
+    std::cout << traces - succeeded << (probes ? " overwrite" : "")
+              << (defer ? " selective" : "") << (pair ? " paired" : "")
               << (skip ? " sparse" : "") << " asynchronous checkpoint cuts (" << acknowledged
               << " after acknowledgment) and " << succeeded << " completions passed\n";
 }
 
-static void grouped_cuts() {
+static void grouped_cuts(bool probes = false) {
     size_t traces = 0;
     for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288}) {
-        for (int boundary = 0; boundary <= 5; ++boundary) {
-            ReactorMedia media;
+        // Two additional boundaries for probing and two for the cold GET.
+        for (int boundary = 0; boundary <= (probes ? 9 : 5); ++boundary) {
+            CopyMedia media;
+            media.paused = false;
             ReplyTarget first, a, b, read;
             const std::string x(8192, 'x'), y(8192, 'y');
             {
                 Engine db(media, 32, true);
-                media.configure_cache(16);
+                media.configure_cache(probes ? 0 : 16);
                 db.batch({{"a", "1"}, {"b", "2"}});
                 db.commit();
-                Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, false, 8);
+                Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, false,
+                          8, false, false, probes);
                 Args start{"SET", "prior", "yes"}, left{"SET", "a", x}, right{"SET", "b", y};
                 Args get{"GET", "b"};
                 r.dispatch(first, start, false, false);
@@ -427,15 +442,17 @@ static void grouped_cuts() {
             Engine reopened(media, 32);
             auto left = reopened.get("a", 0).value().value, right = reopened.get("b", 0).value().value;
             bool old = left == "1" && right == "2", updated = left == x && right == y;
-            bool ack = boundary == 5;
+            bool ack = boundary >= (probes ? 7 : 5);
+            bool visible = boundary == (probes ? 9 : 5);
             if (!(updated || (!ack && old)) || reopened.get("prior", 0).value().value != "yes" ||
                 a.output != (ack ? "+OK\r\n" : "") || b.output != a.output ||
-                read.output != (ack ? bulk(y) : ""))
+                read.output != (visible ? bulk(y) : ""))
                 throw std::runtime_error("split SET group, lost acknowledgment or early reply");
             ++traces;
         }
     }
-    std::cout << traces << " shared SET publication fault traces passed" << std::endl;
+    std::cout << traces << (probes ? " overwrite" : "")
+              << " shared SET publication fault traces passed" << std::endl;
 }
 
 int main() {
@@ -446,6 +463,8 @@ int main() {
     reuse_cuts(false, true, true);
     reuse_cuts(true, true, true);
     grouped_cuts();
+    grouped_cuts(true);
+    copy_cuts(true, false, false, true);
     for (bool repeat : {false, true}) {
         reuse_cuts(false, repeat);
         reuse_cuts(true, repeat);

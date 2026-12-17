@@ -341,10 +341,15 @@ void Engine::batch(std::vector<Record> records) {
     for (auto& r : records)
         put(std::move(r));
 }
-void Engine::put(Record r) {
+void Engine::put(Record r) { put_checked(std::move(r), {}); }
+
+void Engine::put_checked(Record r, std::optional<uint64_t> verified) {
     if (r.key.size() > 256 || r.value.size() > 8192)
         throw std::length_error("key/value limit");
-    auto p = probe(active, r.key);
+    auto p = verified ? active.index.find(hash_key(r.key), [](uint64_t) { return true; })
+                      : probe(active, r.key);
+    if (verified && (!p.found || active.index.address(p) != *verified))
+        throw std::logic_error("stale overwrite probe");
     if (!p.found && r.deleted)
         return;
     if (!p.found && active.count == capacity)

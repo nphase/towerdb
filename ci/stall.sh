@@ -16,7 +16,7 @@ trial() (
     local label=$1 rate=$2 dist=$3
     shift 3
     local output="/out/$label"
-    if [[ $label != owners-* && $label != export-* && $label != runtime-signals && $label != runtime-order && $label != runtime-copy ]]; then
+    if [[ $label != owners-* && $label != export-* && $label != runtime-signals && $label != runtime-order && $label != runtime-copy && $label != runtime-probe ]]; then
         mkdir "$output"
     fi
     echo "RUN $label $rate $dist"
@@ -40,6 +40,10 @@ trial() (
     rpc.py bdev_malloc_create -b scratch "$size" 4096
     rpc.py nvmf_create_subsystem "$nqn" -a -s TOWER0001
     local target=scratch
+    if [[ $label == runtime-probe ]]; then
+        rpc.py bdev_delay_create -b scratch -d delayed -r 250000 -t 250000 -w 0 -n 0
+        target=delayed
+    fi
     if [[ $label == runtime-copy ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 1000 -t 1000 -w 0 -n 0
         target=delayed
@@ -50,7 +54,7 @@ trial() (
     fi
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
-    if [[ $label == route-* || $label == accept-* || $label == pause-* || $label == work-* ]]; then
+    if [[ $label == route-* || $label == accept-* || $label == pause-* || $label == work-* || $label == sync-* || $label == probe-* ]]; then
         python3 -B /src/ci/route_trial.py "$output"
         return
     fi
@@ -62,7 +66,7 @@ trial() (
         python3 -B /src/tests/spdk_group.py "${label#owners-}" "$@"
         return
     fi
-    if [[ $label == runtime-signals || $label == runtime-order || $label == runtime-copy ]]; then
+    if [[ $label == runtime-signals || $label == runtime-order || $label == runtime-copy || $label == runtime-probe ]]; then
         python3 -B "/src/tests/runtime_${label#runtime-}.py" "$@"
         return
     fi
@@ -226,6 +230,15 @@ case "${1:-sweep}" in
                 trial "schedule-$dist-$choice" "$rate" "$dist"
             done
         done ;;
+    probes)
+        for n in 2 4; do
+            for dist in uniform hot; do
+                for setting in sync-plain-1 probe-plain-1 probe-plain-2 sync-plain-2 sync-trace-1 probe-trace-1; do
+                    local_mode=${setting#*-}
+                    trial "${setting%%-*}-$n-$dist-${local_mode%-*}-rotate-${setting##*-}" 32000 "$dist"
+                done
+            done
+        done ;;
     work)
         for n in 2 4; do
             for dist in uniform hot; do
@@ -294,6 +307,11 @@ case "${1:-sweep}" in
         timeout 40 python3 -B /src/tests/request_trace.py ./towerd_seastar ./latency
         trial runtime-signals 0 shutdown
         trial runtime-order 0 ordering ;;
+    runtime-probes)
+        trial runtime-probe 0 ordering
+        trial runtime-copy 0 recovery --defer-mirrors --async-probes
+        trial owners-probes 32000 uniform 2
+        trial owners-probes 32000 uniform 4 ;;
     runtime-copy) trial runtime-copy 0 recovery ;;
     runtime-mirrors) trial runtime-copy 0 recovery --defer-mirrors ;;
     runtime-sparse) trial runtime-copy 0 recovery --defer-mirrors --skip-empty ;;

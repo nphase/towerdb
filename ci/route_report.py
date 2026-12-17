@@ -206,7 +206,7 @@ def load(path):
     client, server = [(path / name).read_text() for name in ("client", "server")]
     if "-trace-" in path.name:
         stats, row["trace"] = join(client, server, row["info"]["shards"], require_async=True,
-                                   by_second=path.name.startswith(("accept-", "pause-", "work-")))
+                                   by_second=path.name.startswith(("accept-", "pause-", "work-", "sync-", "probe-")))
         row.update(stats)
     else:
         check("SERVER " not in server and "TRACE_END" not in server and "CLIENT " not in client,

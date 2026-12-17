@@ -73,6 +73,8 @@ Seastar improved both uniform and hot GET P99 passes in the local test. The PING
 
 Add opt-in timing around those three waits and around active passes of the [socket loop](../src/server.cpp). Exclude idle sleep in `poll`. Count passes exceeding 25, 50, 100 and 250 µs and record the longest wait by cause. In the [load generator](../tools/latency.cpp), retain paired dispatch delay and round-trip time for the same late GETs. Separate P99s cannot be added or subtracted to attribute delay.
 
+The [per-owner breakdown](work.md) found no synchronous foreground drains during eight local traces. Full-key checks on overwrites led 14 of 55 slow passes. The [asynchronous overwrite experiment](probes.md) tests whether returning to the socket loop while waiting for those reads improves client latency. Both native and Seastar share the storage state machine.
+
 If slot waits dominate, compare the current loop with deferring the blocked GET until a slot frees. Keep the queue bounded, preserve the order of conflicting operations and check that later writers and cleaning still progress. Use the delayed device to test reply order and an uninstrumented run to measure latency.
 
 ### 2. Calibrate read concurrency and cache size together

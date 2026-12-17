@@ -91,6 +91,8 @@ class Engine {
     Record load(const Bank& b, size_t addr, View first = {});
     Index::Probe probe(const Bank& b, View key, Record* out = nullptr);
     void append(Bank& b, const Record& r, Index::Probe p);
+    // Only the owning reactor can supply an address verified by inspect_get.
+    void put_checked(Record r, std::optional<uint64_t> verified);
 
   public:
     WorkProfile* work = nullptr;

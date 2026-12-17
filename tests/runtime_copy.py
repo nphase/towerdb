@@ -44,6 +44,8 @@ def pending(client, previous):
 
 def exercise(engine, first):
     options = ["--async-checkpoint", "--reserve-checkpoint"]
+    if probes:
+        options += ["--async-probes", "--cache-mib", "0"]
     if deferred:
         options.append("--defer-mirrors")
     if skip:
@@ -69,6 +71,8 @@ def exercise(engine, first):
                 assert client.execute_command("TOWER.CHECKPOINT") == b"QUEUED"
                 info = pending(client, cycle)
                 assert info["checkpoint_reads"] > 0 and 1 <= info["checkpoint_read_peak"] <= 8
+                assert info["async_probes"] == int(probes)
+                assert bool(info["probe_reads"]) == probes
                 assert info["defer_mirrors"] == int(deferred)
                 assert info["skip_empty"] == int(skip)
                 assert bool(info["checkpoint_skipped_slots"]) == skip
@@ -88,6 +92,7 @@ def exercise(engine, first):
     print(engine, "two switches and 72 acknowledged changes before kill", flush=True)
 
 
+probes = "--async-probes" in sys.argv[1:]
 deferred = "--defer-mirrors" in sys.argv[1:]
 skip = "--skip-empty" in sys.argv[1:]
 env = dict(os.environ, TOWER_PASSWORD=secrets.token_hex(24))

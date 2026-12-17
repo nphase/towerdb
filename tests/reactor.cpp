@@ -341,13 +341,13 @@ void cached() {
 // A cache smaller than the live set forces eviction during overwrites and
 // bank reuse. Check replies against an independent per-key version history.
 void churn(View mode, bool overlap = false, bool async_writes = false, bool yield = false,
-           bool budgets = false, bool checkpoint = false, bool defer = false) {
+           bool budgets = false, bool checkpoint = false, bool defer = false, bool probes = false) {
     Media io;
     Engine db(io, 32, true);
     io.configure_cache(8);
     if (defer)
         db.defer_mirrors();
-    Reactor r(io, db, nullptr, mode, 10, 2, overlap, async_writes, {}, yield, 1, budgets, checkpoint);
+    Reactor r(io, db, nullptr, mode, 10, 2, overlap, async_writes, {}, yield, 1, budgets, checkpoint, probes);
     std::mt19937 rng(704);
     std::array<std::optional<std::string>, 16> values;
     std::array<ReplyTarget, 8> clients;
@@ -388,6 +388,7 @@ void churn(View mode, bool overlap = false, bool async_writes = false, bool yiel
     require(bool(r.read_budget_stops + r.group_budget_stops) == budgets);
     require(!r.copy_inflight() && io.order.empty() && bool(r.copy_reads) == checkpoint);
     require(bool(db.checkpoints.deferred) == defer);
+    require(bool(r.probe_reads) == probes);
     if (overlap) {
         require(r.commits && r.overlapped && r.completed_during_commit && r.deferred);
         require(io.sequence.size() == r.data_writes + 3 * r.commits);
@@ -1102,6 +1103,113 @@ void waiting_commands() {
     require(!recovered.get("remove", 0) && recovered.get("next", 0)->value == "value");
 }
 
+void pending_overwrite(bool oldest, bool detach) {
+    Media io;
+    io.oldest_first = oldest;
+    Engine db(io, 16, true);
+    std::string key(256, '\0'), old(8192, 'x'), next(8192, 'n');
+    db.put({key, old, 1});
+    db.put({"other", "safe"});
+    db.commit();
+    auto epoch = db.epoch();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, true, false, true);
+    ReplyTarget writer, dependent, separate, extra;
+    send(r, writer, {"set", key, next}, true);
+    require(r.publishing() && r.probe_reads == 1 && r.timeout_ms() == 0);
+    require(io.order == std::vector<size_t>{1} && db.unchanged(key));
+    send(r, dependent, {"GET", key});
+    send(r, separate, {"GET", "other"});
+    send(r, extra, {"GET", "other"});
+    require(r.gets_during_probe == 1 && r.waiting() == 2 && r.submitted == 1);
+    require(io.order == std::vector<size_t>({1, 0}));
+    if (detach) {
+        r.disconnect(writer);
+        send(r, writer, {"GET", key});
+    }
+    time.steady = 12;
+    r.advance();
+    require(separate.awaiting_reply == oldest && io.sequence.empty());
+    require(io.services == 0 && db.epoch() == epoch && db.unchanged(key));
+    r.advance();
+    require(io.order.empty() && io.sequence == "D" && separate.output == bulk("safe"));
+    require(!db.unchanged(key) && io.released == 2 && io.services == 0);
+    for (int step = 0; step < 8; ++step) {
+        require(writer.output.empty() && dependent.output.empty());
+        r.advance();
+    }
+    require(io.sequence == "DFWF" && db.epoch() == epoch + 1 && io.services == 1);
+    require(writer.output == (detach ? "" : "+OK\r\n") && dependent.output.empty());
+    r.shutdown();
+    require(extra.output == bulk("safe") && dependent.output == bulk(next));
+    if (detach)
+        require(writer.output == bulk(next));
+    Engine reopened(io, 16);
+    require(reopened.size() == 2 && reopened.get(key, 9999)->value == next);
+}
+
+void overwrite_collision(bool cache) {
+    Media io;
+    Engine db(io, 4, true);
+    io.configure_cache(cache ? 16 : 0);
+    // Two resident keys have the same home slot and the same fingerprint.
+    db.put({"88274", "untouched"});
+    db.put({"45500", "old"});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true, 4, false, false, true);
+    ReplyTarget leader, follower, last, check, conditional;
+    send(r, leader, {"SET", "45500", "new"});
+    require(r.probe_reads == !cache);
+    send(r, follower, {"SET", "88274", "second"});
+    send(r, last, {"SET", "45500", "last"});
+    send(r, check, {"GET", "45500"});
+    send(r, conditional, {"SET", "45500", "wrong", "NX"});
+    r.disconnect(leader);
+    r.shutdown();
+    require(leader.output.empty() && follower.output == "+OK\r\n" && last.output == "+OK\r\n");
+    require(check.output == bulk("last") && conditional.output == "$-1\r\n");
+    require(r.shared_commits == 1 && r.commits == 1 + cache);
+    io.configure_cache(0);
+    Engine recovered(io, 4);
+    require(recovered.size() == 2 && recovered.get("88274", 0)->value == "second");
+    require(recovered.get("45500", 0)->value == "last");
+}
+
+void overwrite_failure(int fault) {
+    Media io;
+    Engine db(io, 4, true);
+    db.put({"k", std::string(8192, 'o')});
+    db.commit();
+    auto epoch = db.epoch();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true, 1, false, false, true);
+    ReplyTarget writer, read;
+    if (fault < 8)
+        io.fault = fault;
+    send(r, writer, {"SET", "k", "new"});
+    send(r, read, {"GET", "k"});
+    io.fail_read = fault == 8;
+    if (fault == 9)
+        io.truncate_slot = 1;
+    if (fault == 10)
+        io.data[1][page + 1] ^= 1;
+    bool failed = false;
+    try {
+        r.shutdown();
+    } catch (const Fault&) {
+        failed = fault <= 8;
+    } catch (const std::runtime_error& e) {
+        failed = (fault == 9 && View(e.what()) == "invalid overwrite DMA size") ||
+                 (fault == 10 && View(e.what()) == "record CRC32C");
+    }
+    require(failed && writer.output.empty() && read.output.empty() && db.epoch() == epoch);
+    require(!r.commits && io.sequence == View("DFWF").substr(0, fault < 8 ? (fault + 1) / 2 : 0));
+    if (fault >= 8)
+        require(io.sequence.empty() && db.unchanged("k"));
+    if (fault >= 9)
+        require(io.released == 1);
+}
+
 void grouped_sets() {
     Media io;
     Engine db(io, 32, true);
@@ -1262,6 +1370,15 @@ int main() {
     churn("durable", true, true, true);
     waiting_commands();
     grouped_sets();
+    for (bool oldest : {false, true}) {
+        for (bool detach : {false, true})
+            pending_overwrite(oldest, detach);
+        overwrite_collision(oldest);
+    }
+    for (int fault = 0; fault <= 10; ++fault)
+        overwrite_failure(fault);
+    churn("durable", true, true, true, true, true, true, true);
+    churn("durable", true, true, false, false, false, false, true);
     saturation();
     for (int i = -1; i < 10; ++i)
         publication(i);

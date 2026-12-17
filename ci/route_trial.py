@@ -63,7 +63,8 @@ def run(output):
     n = int(width)
     trace = ["--trace-owners"] if mode == "trace" else []
     client_trace = trace
-    if suite == "work" and trace:
+    probes = ["--async-probes"] if suite == "probe" else []
+    if suite in ("work", "sync", "probe") and trace:
         trace = [*trace, "--trace-work"]
     if suite == "pause" and trace:
         client_trace = ["--trace-client" if variant == "redis" else "--trace-owners",
@@ -82,7 +83,7 @@ def run(output):
         return control(output, cmd)
     with (output / "server").open("x") as log, serve(
         n, "--initialize", "--async-checkpoint", "--defer-mirrors",
-        "--work-budgets", "--group-sets", "8", *trace, *rotate, stdout=log
+        "--work-budgets", "--group-sets", "8", *trace, *rotate, *probes, stdout=log
     ) as (p, client):
         base = client.info()
         check(not base["keys"] and not base["checkpoints"], "fresh target")
@@ -96,7 +97,12 @@ def run(output):
         info["owners"] = [{k: meta[f"reactor_{i}_{k}"] for k in
                            ("cpu", "keys", "inflight", "async_commits", "async_gets", "forwarded")}
                           for i in range(n)]
-        if suite in ("accept", "pause", "work"):
+        if suite in ("sync", "probe"):
+            info["async_probes"] = meta["async_probes"]
+            for i, owner in enumerate(info["owners"]):
+                for key in ("probe_reads", "gets_during_probe", "joined_sets"):
+                    owner[key] = meta[f"reactor_{i}_{key}"]
+        if suite in ("accept", "pause", "work", "sync", "probe"):
             info["rotate_accept"] = meta["rotate_accept"]
             info["accepted"] = [meta[f"reactor_{i}_accepted"] - base[f"reactor_{i}_accepted"]
                                 for i in range(n)]

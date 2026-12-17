@@ -94,20 +94,24 @@ def totals(work, name):
     return {k: sum(item[name][k] for item in work) for k in FIELDS}
 
 
+def validate_work(r):
+    validate(r)
+    check(("work" in r) == ("trace" in r), "unexpected work trace")
+    if "work" in r:
+        verify(r["work"], r["trace"]["polling"])
+        calls = totals(r["work"], "calls")
+        # INFO and final markers can contribute a little extra work.
+        check(calls["source_probe"] >= r["SET"]["samples"] and
+              calls["shadow_probe"] >= calls["shadow_append"] > 0 and
+              calls["shadow_publish"] >= r["info"]["checkpoints"], "missing storage events")
+
+
 def report(rows):
     check([r["case"] for r in rows] == ORDER, "work trial order")
     print("| Case | GET P99 | SET P99 | GET RTT P99 | In window | Ops/s | Server CPU µs/op | Switches |")
     print("|---|" + "---:|"*7)
     for r in rows:
-        validate(r)
-        check(("work" in r) == ("trace" in r), "unexpected work trace")
-        if "work" in r:
-            verify(r["work"], r["trace"]["polling"])
-            calls = totals(r["work"], "calls")
-            # INFO and final markers can contribute a little extra work.
-            check(calls["source_probe"] >= r["SET"]["samples"] and
-                  calls["shadow_probe"] >= calls["shadow_append"] > 0 and
-                  calls["shadow_publish"] >= r["info"]["checkpoints"], "missing storage events")
+        validate_work(r)
         g, s = r["GET"], r["SET"]
         cpu = r["ticks"] * 1e6 / r["hz"] / 196096
         rate = 192000 * 1e9 / (6e9 + r["LOAD"]["drain_ns"])
