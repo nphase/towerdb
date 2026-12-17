@@ -113,6 +113,7 @@ template <class Clock> class BasicReactor {
     enum class Phase { off, idle, reading, publishing };
     Phase reclamation = Phase::off, expiry = Phase::off;
     bool foreground_due = false, coalesce_reclaim = false, pace_groups = false;
+    bool scale_reclaim = false;
     ResumeGets resume_gets = ResumeGets::off;
     static constexpr unsigned max_extra_slices = 16;
     unsigned extra_slices = 0;
@@ -141,8 +142,10 @@ template <class Clock> class BasicReactor {
                upper(a[0]) == "SET";
     }
     bool space_pressure(const Args& a, bool early = false) const {
+        constexpr auto coverage = Engine::slice_extents * (1 + early_limit);
         return reclamation == Phase::idle && a.size() == 3 &&
-               db.needs_set_space(a[1].size(), a[2].size(), early) && simple_set(a) &&
+               db.needs_set_space(a[1].size(), a[2].size(), early, scale_reclaim ? coverage : 0) &&
+               simple_set(a) &&
                (db.copying() || db.needs_cleaning());
     }
     void join_waiting_sets() {
@@ -451,6 +454,11 @@ template <class Clock> class BasicReactor {
             const bool early = !blocked && !freed && extra_slices < early_limit &&
                                !queue.empty() && space_pressure(queue.front().args, true);
             if ((blocked || early) && extra_slices < max_extra_slices) {
+                if (early && scale_reclaim) {
+                    const auto& a = queue.front().args;
+                    if (!db.needs_set_space(a[1].size(), a[2].size(), true))
+                        ++reclaim_scaled_slices;
+                }
                 reclaim_early_slices += early;
                 ++extra_slices;
                 ++reclaim_extra_slices;
@@ -640,13 +648,18 @@ template <class Clock> class BasicReactor {
     size_t reclaim_commits = 0, reclaim_extents = 0, reclaim_extra_slices = 0;
     size_t reclaim_writes = 0, paced_groups = 0, resumed_gets = 0;
     size_t before_clean_gets = 0, queued_commit_gets = 0;
+    void enable_scaled_reclaim() {
+        if (reclamation == Phase::off || (group_limit > 1 && !pace_groups))
+            throw std::invalid_argument("scaled reclamation requires async reclamation and paced groups");
+        scale_reclaim = true;
+    }
     void enable_resume_gets(ResumeGets policy) {
         if (reclamation == Phase::off || !work_budgets)
             throw std::invalid_argument("resuming queued GETs requires async reclamation and budgets");
         resume_gets = policy;
     }
     static constexpr unsigned early_limit = 4;
-    size_t reclaim_early_slices = 0, reclaim_limit_hits = 0;
+    size_t reclaim_early_slices = 0, reclaim_limit_hits = 0, reclaim_scaled_slices = 0;
     size_t gets_during_reclaim = 0, completed_during_reclaim = 0, reclaim_inline_gets = 0;
     bool reclaiming() const {
         return reclamation == Phase::reading || reclamation == Phase::publishing;

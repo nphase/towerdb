@@ -81,6 +81,8 @@ On the native server, `--reactor --shards N` with an explicit NVMe transport div
 
 [`--reuse-replies`](allocator.md) is optional on native SPDK groups of two or more owners. For a forwarded single-key GET, the origin can transfer its empty output buffer to the owner, which returns it with the result. Unsent replies stay on the origin. Transfers require capacity between 64 and 16,384 bytes inclusive. INFO reports `reuse_replies` and, when enabled, `reactor_N_reply_loans` on the receiving owner. This changes neither DMA buffer ownership nor the acknowledgment policy.
 
+[`--scale-reclaim`](prefix.md) expands the early cleaning window according to the number of source pages left to scan. It requires `--async-reclaim` and, for SET groups larger than one, `--pace-groups`. It defaults off. Both runtimes expose `scale_reclaim` and `ring_scaled_slices`. For multiple owners, use `reactor_N_ring_scaled_slices`, `reactor_N_ring_early_slices`, `reactor_N_ring_extra_slices` and `reactor_N_ring_limit_hits` alongside `reactor_N_storage_refusals`. The window affects scheduling before admission. It leaves space reserves, maximum work and the disk layout unchanged.
+
 ## Single-shard reactor
 
 With the default one shard, `--reactor` runs the socket loop and one storage shard on the same thread. On Linux it pins that thread to the first CPU in its allowed set. Dispatch, command execution and reply handling share a thread, eliminating the worker queue, future and wakeup pipe. Only one command per connection can execute at a time. This mode is off by default. The file reactor uses synchronous commits.

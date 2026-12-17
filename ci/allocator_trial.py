@@ -47,11 +47,19 @@ def footprint(path):
 
 
 def mixed(path):
-    _, mix, mem, choice, rep = path.name.split("-")
+    policy = None
+    if path.name.startswith("prefix-"):
+        _, mix, policy, rep = path.name.split("-")
+        check(policy in ("fixed", "scaled") and rep in ("1", "2"), "cleaning policy")
+        mem, choice = "glibc", "base"
+    else:
+        _, mix, mem, choice, rep = path.name.split("-")
     check(mix in ("uniform", "skew") and mem in ("glibc", "mimalloc") and
           choice in ("base", "reuse") and rep in ("1", "2", "meter", "poll1", "poll2"), "unexpected case")
     meter = rep == "meter"
     opts = ["--reuse-replies"] if choice == "reuse" else []
+    if policy == "scaled":
+        opts.append("--scale-reclaim")
     ids = groups(OWNERS, POPULATION)
     cmd = ["taskset", "-c", "10,11", "./latency", "--capacity", "--windows", "--poll-workers",
            "2", "--auth", "6380", "16", "16000", "12", str(POPULATION), "8192"]
@@ -83,11 +91,18 @@ def mixed(path):
             "commit_generations", "read_depth", "async_writes", "async_probes", "async_reclaim",
             "coalesce_reclaim", "group_sets", "pace_groups", "queued_commit_gets", "work_budgets",
             "adaptive_wake", "poll_us", "rotate_accept", "expiry_budget", "async_expiry", "ring_start_pct")}
+        if policy:
+            info["scale_reclaim"] = m["scale_reclaim"]
+            check(info["scale_reclaim"] == int(policy == "scaled"), "wrong policy")
         info["owners"] = []
         for i in range(OWNERS):
             prefix = f"reactor_{i}_"
             row = {k: m[prefix+k] for k in ("cpu", "keys", "inflight", "async_gets", "ring_inline_gets", "forwarded",
                                             "async_commits", "joined_sets", "storage_refusals")}
+            if policy:
+                row.update({k: m[prefix+k] for k in (
+                    "key_limit_refusals", "ring_limit_hits", "ring_scaled_slices", "ring_early_slices",
+                    "ring_extra_slices", "ring_paced_groups", "ring_async_commits", "ring_async_extents")})
             row["accepted"] = m[prefix+"accepted"] - before[prefix+"accepted"]
             row["loans"] = m.get(prefix+"reply_loans", 0)
             info["owners"].append(row)

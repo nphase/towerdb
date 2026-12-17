@@ -691,12 +691,20 @@ bool Engine::apply_copy(uint64_t now, CopyBatch& batch, AsyncCommit* writer) {
 
 // Only called between durable publications. The next ordinary SET will
 // occupy its own sealed extent and cannot borrow relocation reserves.
-bool Engine::needs_set_space(size_t key, size_t value, bool early) const {
+bool Engine::needs_set_space(size_t key, size_t value, bool early, size_t extents_per_turn) const {
     const auto needed = (header + key + value + page - 1) / page;
     // Start helping while at most 64 maximum-size SETs still fit.
     // Cap the hint at 1/32 of the data span. Never increase the reserve.
     constexpr auto slack = 64 * relocation_reserve;
-    const auto extra = early ? std::min(slack, span / 32) : 0;
+    auto extra = early ? std::min(slack, span / 32) : 0;
+    if (early && extents_per_turn) {
+        // With equal-size records, one foreground extent consumes as many
+        // pages as one source extent. At this distance even an all-live
+        // prefix needs the full early budget to finish before the reserve.
+        // Mixed sizes make this a hint only. Admission still uses append().
+        const auto source = log.remaining ? log.remaining : log.occupied - log.gap;
+        extra = std::max(extra, (source + extents_per_turn - 1) / extents_per_turn);
+    }
     return log.occupied - log.gap + needed + put_reserve() + extra > data_limit();
 }
 

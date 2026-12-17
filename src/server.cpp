@@ -57,7 +57,7 @@ struct Config {
     size_t ring_start_pct = 0, expiry_budget = 0;
     bool async_appends = false, async_reclaim = false, async_expiry = false;
     bool trace_reclaim_cpu = false;
-    bool coalesce_reclaim = false, pace_groups = false;
+    bool coalesce_reclaim = false, pace_groups = false, scale_reclaim = false;
     ResumeGets resume_gets = ResumeGets::off;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
@@ -71,6 +71,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--ring") {
             c.format = Engine::Format::ring;
+            continue;
+        }
+        if (k == "--scale-reclaim") {
+            c.scale_reclaim = true;
             continue;
         }
         if (k == "--pace-groups") {
@@ -254,6 +258,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--ring requires a durable reactor without bank options");
     if (c.resume_gets != ResumeGets::off && (!c.async_reclaim || !c.work_budgets))
         throw std::invalid_argument("--resume-gets requires --async-reclaim and --work-budgets");
+    if (c.scale_reclaim && (!c.async_reclaim || (c.group_sets > 1 && !c.pace_groups)))
+        throw std::invalid_argument("--scale-reclaim requires --async-reclaim and --pace-groups for grouped SETs");
     if (c.pace_groups && (!c.async_reclaim || c.group_sets < 2))
         throw std::invalid_argument("--pace-groups requires --async-reclaim and --group-sets above 1");
     if (c.coalesce_reclaim && !c.async_reclaim)
@@ -502,6 +508,10 @@ struct Server {
             inbox->gets_during_append = reactor->gets_during_append;
         }
         if (cfg.async_reclaim) {
+            inbox->extra_slices.store(reactor->reclaim_extra_slices, std::memory_order_relaxed);
+            inbox->early_slices.store(reactor->reclaim_early_slices, std::memory_order_relaxed);
+            inbox->scaled_slices.store(reactor->reclaim_scaled_slices, std::memory_order_relaxed);
+            inbox->limit_hits.store(reactor->reclaim_limit_hits, std::memory_order_relaxed);
             inbox->reclaim_commits = reactor->reclaim_commits;
             inbox->reclaim_extents = reactor->reclaim_extents;
             inbox->reclaim_writes = reactor->reclaim_writes;
@@ -671,6 +681,10 @@ struct Server {
                     field(prefix + "gets_during_append", peer.gets_during_append);
                 }
                 if (cfg.async_reclaim) {
+                    field(prefix + "ring_extra_slices", peer.extra_slices);
+                    field(prefix + "ring_early_slices", peer.early_slices);
+                    field(prefix + "ring_scaled_slices", peer.scaled_slices);
+                    field(prefix + "ring_limit_hits", peer.limit_hits);
                     field(prefix + "ring_async_commits", peer.reclaim_commits);
                     field(prefix + "ring_async_extents", peer.reclaim_extents);
                     field(prefix + "ring_async_writes", peer.reclaim_writes);
@@ -736,6 +750,7 @@ struct Server {
             field("ring_before_clean_gets", reactor->before_clean_gets);
         if (!group && cfg.resume_gets != ResumeGets::off)
             field("ring_resumed_gets", reactor->resumed_gets);
+        field("scale_reclaim", cfg.scale_reclaim);
         field("pace_groups", cfg.pace_groups);
         if (!group && cfg.pace_groups)
             field("ring_paced_groups", reactor->paced_groups);
@@ -803,6 +818,7 @@ struct Server {
                 field("ring_extra_slices", reactor->reclaim_extra_slices);
                 field("ring_early_limit", Reactor::early_limit);
                 field("ring_early_slices", reactor->reclaim_early_slices);
+                field("ring_scaled_slices", reactor->reclaim_scaled_slices);
                 field("ring_limit_hits", reactor->reclaim_limit_hits);
                 field("ring_gets_during_reclaim", reactor->gets_during_reclaim);
                 field("ring_gets_completed", reactor->completed_during_reclaim);
@@ -1167,6 +1183,8 @@ struct Server {
                                             cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint,
                                             cfg.async_probes, cfg.async_appends, cfg.async_reclaim,
                                             cfg.coalesce_reclaim, cfg.pace_groups, cfg.async_expiry);
+        if (cfg.scale_reclaim)
+            reactor->enable_scaled_reclaim();
         if (cfg.resume_gets != ResumeGets::off)
             reactor->enable_resume_gets(cfg.resume_gets);
         if (requests)

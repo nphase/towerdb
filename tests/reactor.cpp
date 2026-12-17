@@ -995,7 +995,7 @@ void reclaim_collision() {
     require(r.reclaim_inline_gets == 2 && r.reclaim_extents == 1 && db.cleaned == 1);
 }
 
-void reclaim_pressure(bool space) {
+void reclaim_pressure(bool space, bool scale = false) {
     Media io;
     Engine db(io, 100, true, Engine::Format::ring);
     const std::string old(8192, 'o'), next(8192, 'n');
@@ -1007,6 +1007,8 @@ void reclaim_pressure(bool space) {
     require(db.bank_pages() - db.pages() == 8);
     Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true, 1, true,
               false, false, false, true);
+    if (scale)
+        r.enable_scaled_reclaim();
     ReplyTarget set, after, unrelated;
     send(r, set, {"SET", "0", next});
     require(set.awaiting_reply && !r.storage_refusals);
@@ -1242,6 +1244,69 @@ struct VirtualClock {
     uint64_t wall_ms() const { return time.wall; }
     ReclaimTrace::Point point() const { return {now(), time.steady * 10000}; }
 };
+
+// Match the heavily overwritten owner of a 64 MiB four-owner log. Its
+// first record goes stale immediately. The next 1,148 stay live while a
+// long run of obsolete versions builds up behind them.
+void hot_prefix(bool oldest, bool scale) {
+    Media io;
+    io.blocks = 4096;
+    io.bytes.resize(io.blocks * page);
+    io.oldest_first = oldest;
+    Engine db(io, 2048, true, Engine::Format::ring);
+    db.ring_start(94);
+    db.enable_expiry_budget(8);
+    auto key = [](size_t id) {
+        auto k = std::to_string(id);
+        k.resize(256, '\0');
+        return k;
+    };
+    auto value = [](size_t version) {
+        auto v = std::to_string(version);
+        v.resize(8192, 'v');
+        return v;
+    };
+    for (size_t id = 0; id < 1149; ++id)
+        db.put({key(id), value(0)});
+    db.commit();
+    require(db.pages() == 3447 && !db.needs_cleaning());
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 8, true, false, true, false, true, true, true, true);
+    r.enable_resume_gets(ResumeGets::queued);
+    if (scale)
+        r.enable_scaled_reclaim();
+    size_t latest = 0;
+    for (size_t round = 0; round < 20; ++round) {
+        std::array<ReplyTarget, 16> writes;
+        for (size_t i = 0; i < writes.size(); ++i)
+            send(r, writes[i], {"SET", key(0), value(round * 16 + i + 1)});
+        ReplyTarget dependent;
+        send(r, dependent, {"GET", key(0)});
+        for (unsigned i = 0; dependent.awaiting_reply && i < 50000; ++i)
+            r.advance();
+        require(!dependent.awaiting_reply);
+        for (size_t i = 0; i < writes.size(); ++i) {
+            require(!writes[i].awaiting_reply);
+            if (writes[i].output == "+OK\r\n")
+                latest = round * 16 + i + 1;
+            else
+                require(writes[i].output == "-OOM storage capacity reached\r\n");
+        }
+        require(dependent.output == bulk(value(latest)));
+    }
+    r.shutdown();
+    require(r.storage_refusals == (scale ? 0u : 4u) && r.reclaim_limit_hits == r.storage_refusals);
+    require(!r.key_limit_refusals && latest == 320 && r.paced_groups && r.joined_sets);
+    require((r.reclaim_scaled_slices > 0) == scale);
+    if (scale)
+        require(r.reclaim_extra_slices == r.reclaim_early_slices);
+    require(r.commits + r.joined_sets + r.storage_refusals == 320);
+    Engine recovered(io, 2048, false, Engine::Format::ring);
+    require(recovered.size() == 1149 && recovered.get(key(0), 0)->value == value(latest));
+    for (size_t id = 1; id < 1149; ++id)
+        require(recovered.get(key(id), 0)->value == value(0));
+}
 
 // Each of the four publication operations completes on its second poll.
 // Cross each poll with both read completion orders and a writer disconnect.
@@ -2536,6 +2601,10 @@ int main() {
     publication_counts();
     reclaim_expiry();
     reclaim_collision();
+    hot_prefix(false, false);
+    hot_prefix(true, false);
+    hot_prefix(false, true);
+    hot_prefix(true, true);
     reclaim_early(true);
     reclaim_early(false);
     reclaim_group(true, true);
@@ -2543,6 +2612,8 @@ int main() {
     reclaim_group(false, true);
     reclaim_pressure(true);
     reclaim_pressure(false);
+    reclaim_pressure(false, true);
+    reclaim_pressure(true, true);
     for (int fault = -3; fault < 14; ++fault)
         reclaim_failure(fault);
     churn("durable", true, true, true, true, false, false, true, false, true);

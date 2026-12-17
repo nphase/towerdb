@@ -773,11 +773,13 @@ static void ring_format() {
 
 // With 62 pages, the SET needs one page more than is available.
 // With 64 pages it fits, but it arrives during an unproductive slice.
-// In both cases the only stale extent is fifth.
-static void reclaim_pressure_cuts(bool early, bool coalesce = false) {
+// With 65 pages the fixed two-page hint does not fire. After the
+// first three extents, 45 source pages need a scaled hint of three.
+// Only the fifth extent is stale in all three cases.
+static void reclaim_pressure_cuts(bool early, bool coalesce = false, bool scaled = false) {
     CopyMedia base;
     if (early) {
-        base.blocks += 2;
+        base.blocks += scaled ? 3 : 2;
         base.stable.resize(base.blocks * page);
         base.cache = base.stable;
     }
@@ -804,6 +806,8 @@ static void reclaim_pressure_cuts(bool early, bool coalesce = false) {
                 Engine db(media, 20, false, ring);
                 Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, true,
                           1, true, false, false, false, true, coalesce);
+                if (scaled)
+                    r.enable_scaled_reclaim();
                 Args set{"SET", "0", next};
                 media.remaining = boundary;
                 media.tear = tear;
@@ -814,8 +818,10 @@ static void reclaim_pressure_cuts(bool early, bool coalesce = false) {
                 check_ring(r.dispatch(writer, set, false, false) && writer.awaiting_reply);
                 while (writer.awaiting_reply)
                     r.advance();
-                check_ring(r.reclaim_extra_slices == 2 && writer.output == "+OK\r\n");
-                check_ring(r.reclaim_early_slices == (early ? 2 : 0));
+                const size_t extra = scaled ? 1 : 2;
+                check_ring(r.reclaim_extra_slices == extra && writer.output == "+OK\r\n");
+                check_ring(r.reclaim_early_slices == (early ? extra : 0));
+                check_ring(r.reclaim_scaled_slices == (scaled ? 1 : 0));
                 // Reuse a retired location after acknowledging the new value.
                 while (r.reclaim_commits < 4)
                     r.advance();
@@ -840,7 +846,8 @@ static void reclaim_pressure_cuts(bool early, bool coalesce = false) {
         }
     }
     check_ring(acks > 0 && traces > acks);
-    std::cout << (coalesce ? "combined " : "") << (early ? "early " : "") << traces
+    std::cout << (scaled ? "scaled " : "") << (coalesce ? "combined " : "")
+              << (early ? "early " : "") << traces
               << " reclamation pressure cuts, " << acks << " after ACK passed\n";
 }
 
@@ -1026,6 +1033,8 @@ int main() {
     ring_cuts(false);
     ring_cuts(true);
     ring_cuts(true, true);
+    reclaim_pressure_cuts(true, true, true);
+    reclaim_pressure_cuts(true, false, true);
     reclaim_pressure_cuts(false, true);
     reclaim_pressure_cuts(true, true);
     reclaim_pressure_cuts(false);

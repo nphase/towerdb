@@ -40,7 +40,11 @@ def footprint(r):
 
 
 def validate(r):
-    _, mix, mem, choice, rep = r["case"].split("-")
+    if r["case"].startswith("prefix-"):
+        _, mix, _, rep = r["case"].split("-")
+        mem, choice = "glibc", "base"
+    else:
+        _, mix, mem, choice, rep = r["case"].split("-")
     reuse = choice == "reuse"
     memory(r["idle"])
     memory(r["loaded"])

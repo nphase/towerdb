@@ -21,7 +21,7 @@ def read(path):
             check("start_ns" not in row and len(parts) == 1, "wrong local clock")
             row["start_ns"] = int(parts[0])
             continue
-        if key == "WINDOW" and path.name.startswith(("steady-", "ramp-", "watch-", "alloc-", "progress-", "expiry-", "expiry100-", "expirywait-", "expiryio-")):
+        if key == "WINDOW" and path.name.startswith(("steady-", "ramp-", "watch-", "alloc-", "prefix-", "progress-", "expiry-", "expiry100-", "expirywait-", "expiryio-")):
             row.setdefault("windows", []).append({k: int(v) for k, v in (p.split("=") for p in parts)})
             continue
         if key == "TIMING" and path.name.startswith("dispatch-"):

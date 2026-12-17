@@ -138,7 +138,8 @@ class Engine {
     uint64_t checkpoint_id = 0;
     bool defer_unscanned = false, skip_empty = false;
     size_t planned_end = 0;
-    bool needs_set_space(size_t key, size_t value, bool early = false) const;
+    bool needs_set_space(size_t key, size_t value, bool early = false,
+                         size_t extents_per_turn = 0) const;
     void inspect_expiry(uint64_t now, size_t slot, const Record& r);
     void plan_expiry(uint64_t now, CopyBatch& batch);
     bool stage_expiry(uint64_t now, CopyBatch& batch, AsyncCommit& writer);
