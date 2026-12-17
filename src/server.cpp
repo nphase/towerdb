@@ -45,6 +45,7 @@ struct Config {
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
+    bool rotate_accept = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_checkpoint = false, defer_mirrors = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
@@ -67,6 +68,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--reserve-checkpoint") {
             c.reserve_checkpoint = true;
+            continue;
+        }
+        if (k == "--rotate-accept") {
+            c.rotate_accept = true;
             continue;
         }
         if (k == "--trace-owners") {
@@ -164,6 +169,8 @@ Config options(int argc, char** argv) {
             "--overlap-reads requires durable mode and a file worker or concurrent SPDK reactor");
     if (c.yield_reads && (!c.reactor || !c.overlap))
         throw std::invalid_argument("--yield-reads and --work-budgets require --reactor and --overlap-reads");
+    if (c.rotate_accept && (!c.reactor || c.shards < 2))
+        throw std::invalid_argument("--rotate-accept requires multiple reactors");
     if (c.trace_owners && (!c.reactor || c.shards < 2))
         throw std::invalid_argument("--trace-owners requires multiple reactors");
     if (c.trace_requests && !c.reactor)
@@ -442,6 +449,7 @@ struct Server {
         field("total_commands_processed", total);
         field("rejected_commands", errors);
         if (group) {
+            field("rotate_accept", cfg.rotate_accept);
             field("reactor_owner", owner);
             field("reactor_forwarded", routed);
             field("reactor_inbox_depth", depth);
@@ -450,6 +458,7 @@ struct Server {
                 std::string prefix = "reactor_" + std::to_string(n) + "_";
                 if (peer.cpu >= 0)
                     field(prefix + "cpu", peer.cpu);
+                field(prefix + "accepted", peer.accepted);
                 field(prefix + "keys", peer.keys);
                 field(prefix + "async_gets", peer.submitted);
                 field(prefix + "async_commits", peer.commits);
@@ -901,7 +910,9 @@ struct Server {
                 started = steady_clock::now();
             if (reactor)
                 reactor->advance();
-            std::vector<pollfd> fds{{listener, POLLIN, 0}, {wake[0], POLLIN, 0}};
+            const bool accepting = !cfg.rotate_accept ||
+                                   group->accept_turn.load(std::memory_order_acquire) == owner;
+            std::vector<pollfd> fds{{accepting ? listener : -1, POLLIN, 0}, {wake[0], POLLIN, 0}};
             if (inbox) {
                 snapshot();
                 receive(16);
@@ -955,7 +966,11 @@ struct Server {
                         nonblocking(fd);
                         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
                         clients.try_emplace(fd);
+                        if (inbox)
+                            ++inbox->accepted;
                     }
+                    if (cfg.rotate_accept)
+                        group->rotate(owner);
                 }
             }
             for (size_t i = 2; i < fds.size(); ++i) {

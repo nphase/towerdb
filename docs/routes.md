@@ -108,7 +108,7 @@ Across [32 retained trials](results/docker-routes.jsonl) all 6,144,000 timed rep
 * Ten of those 256 chain starts overlapped at least 250 µs of checkpoint work during inbox wait, owner service and return combined. Ninety-two overlapped at least 250 µs of active poll gaps there. These categories can overlap each other. Intersections do not establish which task delayed the request.
 * Inherited waits account for 99.2% of summed local GET latency and 99.3% of forwarded GET latency. These sums weight a long backlog heavily. Across the four-owner traces, as many as 13 of the 16 connections landed on one core. Five of eight four-owner passes left a core with no timed connections.
 
-The untraced two-owner uniform passes improved with four client CPUs in both trial orders. Both hot repeats moved the other way. The four-owner hot controls reached **3.45 seconds** and **2.59 seconds** GET P99 in separate passes. Screen for connection imbalance with a separate placement control before changing the storage scheduler. Preserve the client schedule, keep both publication barriers, and retain every pass. Dedicated hardware and a separate client host are still needed.
+The untraced two-owner uniform passes improved with four client CPUs in both trial orders. Both hot repeats moved the other way. The four-owner hot controls reached **3.45 seconds** and **2.59 seconds** GET P99 in separate passes. The [connection placement control](accept.md) rotates the listener and checks for delays after the first scheduled second. Preserve the client schedule, keep both publication barriers, and retain every pass. Dedicated hardware and a separate client host are still needed.
 
 ## Reproduce
 

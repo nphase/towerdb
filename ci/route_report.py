@@ -52,8 +52,13 @@ def routes(log, n):
         elif line.startswith("MAINT_END "):
             totals.append(line)
     check(markers == [f"OWNERS {n}"] and totals == [f"MAINT_END {work}"], "owner trailers")
+    polling = []
+    for intervals in gaps:
+        durations = [b - a for a, b in intervals]
+        polling.append(dict(gaps=len(durations), total_ns=sum(durations), max_ns=max(durations, default=0),
+                            over_10ms=sum(v > 10**7 for v in durations)))
     return (paths, list(map(overlap, gaps)), list(map(overlap, copying)),
-            sum(map(len, gaps)), work, switches)
+            sum(map(len, gaps)), work, switches, polling)
 
 
 def stages(r, path, start, previous):
@@ -92,13 +97,13 @@ def event(r, path, spans, gaps, copying):
                 return_copy=copying[origin](released, received))
 
 
-def join(client, server, n, *, require_async=False):
+def join(client, server, n, *, require_async=False, by_second=False):
     rows, bad_gaps, stats = parse(client, server, grouped=True)
     starts = [int(s.split()[1]) for s in client.splitlines() if s.startswith("LOOPBACK_START ")]
     check(not bad_gaps and len(starts) == 1 and starts[0] > 0, "missing local time origin")
     if require_async:
         check(all(r.submitted for r in rows), "missing asynchronous operation")
-    paths, gaps, copying, stalls, work, switches = routes(server, n)
+    paths, gaps, copying, stalls, work, switches, polling = routes(server, n)
     check(len(paths) == len(rows), "wrong number of routes")
     stride = stats["plan"]["clients"]
     lanes = [dict(origin=None, first_late=None, first_block=None, peak_start=None,
@@ -107,6 +112,9 @@ def join(client, server, n, *, require_async=False):
     samples = {k: [] for k in BUCKETS}
     forwarded, gets = [0] * n, [0] * n
     clipped = 0
+    if by_second:
+        for item in lanes:
+            item["later_start"] = None
     for i, r in enumerate(rows):
         j = r.lane - 1
         item = lanes[j]
@@ -131,6 +139,8 @@ def join(client, server, n, *, require_async=False):
             item["blocking"] += 1
             if previous <= r.scheduled:
                 chains[j] = event(r, path, spans, gaps, copying)
+                if by_second and r.scheduled >= 10**9 and not item["later_start"]:
+                    item["later_start"] = chains[j]
             if not item["first_block"]:
                 item["first_block"] = chains[j]
             delay = r.finish - rows[i + stride].scheduled
@@ -145,8 +155,23 @@ def join(client, server, n, *, require_async=False):
             high[stage] = sorted(durations)[(size * 99 - 1) // 100]
         groups[key] = dict(count=size, sum_ns=sums, p99_ns=high,
                            late=sum(sum(s) >= 250000 for s in records))
-    return stats, dict(paired=len(rows), lanes=lanes, groups=groups, forwarded=forwarded,
-                       gets=gets, gaps=stalls, maintenance=work, switches=switches, clipped=clipped)
+    result = dict(paired=len(rows), lanes=lanes, groups=groups, forwarded=forwarded,
+                  gets=gets, gaps=stalls, maintenance=work, switches=switches, clipped=clipped)
+    if by_second:
+        # Keep the full schedule. Split by scheduled time rather than
+        # completion so a stall cannot move requests into a later window.
+        rate = stats["plan"]["rate"]
+        result["polling"] = polling
+        result["windows"] = []
+        for begin in range(0, len(rows), rate):
+            window = rows[begin:begin + rate]
+            delays = sorted(r.finish - r.scheduled for r in window if r.op == "GET")
+            count = len(delays)
+            result["windows"].append(dict(
+                gets=count, late=sum(d >= 250000 for d in delays),
+                p99=delays[(99 * count - 1) // 100], elapsed=sum(delays),
+                in_window=sum(r.finish <= (begin // rate + 1) * 10**9 for r in window)))
+    return stats, result
 
 
 def load(path):
@@ -154,7 +179,8 @@ def load(path):
     check(row["case"] == path.name, "wrong case")
     client, server = [(path / name).read_text() for name in ("client", "server")]
     if "-trace-" in path.name:
-        stats, row["trace"] = join(client, server, row["info"]["shards"], require_async=True)
+        stats, row["trace"] = join(client, server, row["info"]["shards"], require_async=True,
+                                   by_second=path.name.startswith("accept-"))
         row.update(stats)
     else:
         check("SERVER " not in server and "TRACE_END" not in server and "CLIENT " not in client,

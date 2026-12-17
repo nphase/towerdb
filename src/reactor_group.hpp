@@ -29,7 +29,7 @@ struct Inbox {
     int event[2]{-1, -1};
     std::mutex mutex;
     std::deque<Forwarded> jobs;
-    std::atomic<size_t> depth = 0, forwarded = 0;
+    std::atomic<size_t> depth = 0, forwarded = 0, accepted = 0;
     std::atomic<size_t> keys = 0, reads = 0, writes = 0, epoch = 0, cleaned = 0;
     std::atomic<size_t> logical = 0, hits = 0, misses = 0, commands = 0, rejected = 0;
     std::atomic<size_t> inflight = 0, submitted = 0, commits = 0, publishing = 0;
@@ -88,7 +88,15 @@ struct ReactorGroup {
     explicit ReactorGroup(size_t owners) : inboxes(owners), fence(owners) {}
     std::vector<Inbox> inboxes;
     std::barrier<> fence;
-    std::atomic<size_t> connected = 0;
+    std::atomic<size_t> connected = 0, accept_turn = 0;
+
+    // Only the owner currently polling the listener may pass it on.
+    // Wake the next owner even when it has no clients and is sleeping.
+    void rotate(size_t owner) {
+        size_t next = (owner + 1) % inboxes.size();
+        accept_turn.store(next, std::memory_order_release);
+        inboxes[next].wake();
+    }
 
     bool admit() {
         if (connected.fetch_add(1) < 512)
