@@ -1,0 +1,6 @@
+WITNESS owners=1 keys=2304 largest_owner=2304 acked=4608 probes=2304 switches=41 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3
+WITNESS owners=2 keys=2048 largest_owner=1026 acked=4096 probes=2048 switches=68 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3
+WITNESS owners=4 keys=2048 largest_owner=530 acked=4096 probes=2048 switches=111 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3
+WITNESS owners=1 keys=2304 largest_owner=2304 acked=4608 probes=2304 switches=41 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3
+WITNESS owners=2 keys=2048 largest_owner=1046 acked=4096 probes=2048 switches=72 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3
+WITNESS owners=4 keys=2048 largest_owner=534 acked=4096 probes=2048 switches=109 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3

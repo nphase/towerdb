@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Export a killed SPDK test server to new files. Run only on stall.sh's disposable target."""
+from contextlib import closing
 import json
 from pathlib import Path
 import signal
@@ -56,6 +57,87 @@ def verify(c):
             assert c.mget(part) == [None if k == group[0] else value(k, 6) for k in part]
         # Absolute expiry should be preserved without refreshing the TTL.
         assert abs(c.pttl(group[1]) + int(1000*time.time()) - deadlines[group[1]]) < 1500
+
+
+def witness(root):
+    # The timed load generator reuses each key's payload. Change every version
+    # here so recovery of an older, internally valid record is observable.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    import powercheck
+
+    slots = 2304 if n == 1 else 2048
+    ledger = root / "witness.db"
+    with serve(n, "--initialize", "--checkpoint-step-pct", "10", "--work-budgets",
+               "--async-checkpoint", "--async-probes", "--defer-mirrors") as (p, client):
+        send = client.set
+
+        def paced(k, v):
+            time.sleep(.001)
+            return send(k, v)
+
+        client.set = paced
+        powercheck.write(client, ledger, slots, 2 * slots)
+        meta = client.info()
+        p.kill()
+        assert p.wait(12) == -signal.SIGKILL
+
+    with closing(powercheck.ledger(ledger, False)) as db:
+        seed, = db.execute("SELECT seed FROM run").fetchone()
+        assert db.execute("SELECT COUNT(*), SUM(ack) FROM events").fetchone() == (2 * slots, 2 * slots)
+    population = [0] * n
+    for i in range(slots):
+        population[shard(powercheck.key(seed, i), n)] += 1
+    for i, count in enumerate(population):
+        prefix = f"reactor_{i}_" if n > 1 else ""
+        assert meta[prefix + "keys"] == count
+        assert meta[prefix + "async_commits"] == 2 * count
+        assert meta[prefix + "probe_reads"] == count
+    assert meta["keys"] == slots and meta["checkpoints"] >= n
+    assert meta["commit_generations"] == n + 2 * slots + meta["checkpoints"]
+    assert meta["rejected_commands"] == meta["storage_refusals"] == 0
+
+    before = stats()
+    snapshot("backup-tcp", TRANSPORT, root/"saved")
+    after = stats()
+    assert after[0] > before[0] and after[1:] == before[1:], (before, after)
+
+    def check_recovery(c):
+        assert c.info()["commit_generations"] >= meta["commit_generations"]
+        assert c.dbsize() == slots
+        powercheck.verify(c, ledger)
+
+    with serve(n) as (_, client):
+        check_recovery(client)
+    snapshot("restore", root/"saved", root/"restored")
+    cmd = ["./towerd", "--file", root/"restored/data/db", "--pages", str(16384 // n),
+           "--keys", str(capacity), "--shards", str(n), "--reactor"]
+    for first in (True, False):
+        with process(cmd, env=env, stdout=subprocess.DEVNULL) as server:
+            wait_port("127.0.0.1", 6380, 10, server)
+            with redis.Redis(host="127.0.0.1", port=6380, password=env["TOWER_PASSWORD"],
+                             socket_timeout=12) as client:
+                check_recovery(client)
+                if first:
+                    # Roll back one slot on the disposable copy only. Its CRC
+                    # and key are still valid, but the witness must reject it.
+                    k = powercheck.key(seed, 0)
+                    assert client.set(k, powercheck.value(seed, 0, 1))
+                    try:
+                        powercheck.verify(client, ledger)
+                    except ValueError as exc:
+                        assert str(exc).startswith("recovery mismatch slot=0 "), exc
+                    else:
+                        raise AssertionError("accepted stale version")
+                    assert client.set(k, powercheck.value(seed, 0, slots + 1))
+    print(f"WITNESS owners={n} keys={slots} largest_owner={max(population)} "
+          f"acked={2*slots} probes={slots} switches={meta['checkpoints']} "
+          "refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3", flush=True)
+
+
+if mode == "witness":
+    with tempfile.TemporaryDirectory() as d:
+        witness(Path(d))
+    sys.exit(0)
 
 
 with tempfile.TemporaryDirectory() as d:

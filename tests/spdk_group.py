@@ -13,6 +13,8 @@ import tempfile
 import time
 
 import redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 from network import Client, encode, reply
 from reactor_group import shard, info
 from redis_compat import compare
@@ -43,7 +45,7 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL):
     try:
         wait_port("127.0.0.1", 6380, 15, p)
         with redis.Redis(host="127.0.0.1", port=6380, password=env["TOWER_PASSWORD"],
-                         socket_timeout=12) as client:
+                         socket_timeout=12, retry=Retry(NoBackoff(), 0)) as client:
             meta = client.info()
             assert meta["shards"] == n and meta["durability"] == mode
             if n > 1:

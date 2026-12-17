@@ -311,6 +311,11 @@ case "${1:-sweep}" in
         for mode in scan-1 skip-1 skip-2 scan-2; do
             trial "export-$mode" 0 recovery 1 "$mode"
         done ;;
+    witness)
+        cmake --build . -j4 --target towerctl
+        for n in 1 2 4; do
+            trial "export-witness-$n" 0 recovery "$n" witness
+        done ;;
     export-test)
         cmake --build . -j4 --target towerctl
         for n in 1 2 4; do

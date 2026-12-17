@@ -39,6 +39,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare bounded scans of vacant index positions](docs/sparse.md) with the normal checkpoint cursor during a repeatable burst and the 85/15 workload.
 - [x] [Separate destination probes, appends and publication](docs/work.md) during asynchronous copying.
 - [x] [Measure full and deferred mirroring at two live fill levels](docs/fill.md) with 256-byte keys, 8 KiB values and explicit capacity error counts.
+- [x] [Check the latest acknowledged overwrite](docs/operations.md#checking-versions-across-spdk-export-and-restore) across high-fill SPDK restart, file restore and deliberate rollback of one key.
 - [x] [Compare smaller steps between checkpoints](docs/step.md) with unchanged publication barriers and per-command storage error counts.
 - [x] [Test skipping empty slots during high live fill](docs/scan.md) at the default checkpoint step.
 - [ ] Trace high-fill refusals and the first late request per connection. Compare synchronous checkpoint destination writes with bounded asynchronous writes.

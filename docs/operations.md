@@ -100,6 +100,22 @@ The verifier checks ledger integrity and sequence, then compares every slot with
 
 The [Linux process-loss test](../tests/witness.py) killed a reactor after 63 recorded writes and a 64th in flight at the ledger boundary. It verified all eight slots on recovery, accepted either permitted final version and rejected a stale value, missing key, damaged value and a ledger gap. The [TLS tests](../tests/tls.py) also executed the CLI on one- and two-owner fixtures. Physical power loss remains untested.
 
+## Checking versions across SPDK export and restore
+
+The [capacity benchmark](fill.md) uses a fixed payload per key. A previous version with the same bytes could pass its restart check. The [versioned drill](../tests/spdk_export.py) writes two distinct 8 KiB values for each binary 256-byte key in sequence using the [client ledger](#independent-acknowledgment-ledger). A new random seed determines each run's keys and values. The client stores intent and acknowledgment separately and waits 1 ms before each SET. The repeat series explicitly disables client retries on the SPDK connection. Each owner must report one asynchronous commit per write and one full-key overwrite probe per existing key.
+
+Each test uses a new 64 MiB RAM-backed NVMe/TCP namespace, durable publication, asynchronous checkpoint and overwrite reads, deferred mirrors, work budgets and a 10% checkpoint step. A single owner holds 2,304 keys at 84.4% live fill. Two and four owners share 2,048 keys at about 75% mean fill, leaving space for hash imbalance. The [run records](results/docker-witness.txt) include the largest owner population and switch count.
+
+Both series passed for all three owner counts. Together they recorded **25,600 acknowledged SETs** on 12,800 distinct slots across 442 bank switches. No SET failed. The test kills the server after the final ledger update and INFO sample, then exports the stopped namespace before reopening it. Target counters showed reads with zero writes or unmaps during each export.
+
+Each run checked every latest value on the original namespace, on the restored file server and after a second file restart. Between the two file checks the test deliberately overwrote one restored key with its older valid bytes. All six attempts failed verification at that exact slot. Rewriting the acknowledged version restored agreement. These are serial recovery checks on one Linux VM. They exclude power loss, independent device failures and latency under concurrent writes.
+
+Use the [SPDK image and CPU allocation](#offline-spdk-export) on a fresh isolated fixture.
+
+```sh
+docker run --rm --network none -v "$PWD:/src:ro" towerdb-spdk bash /src/ci/stall.sh witness
+```
+
 ## Failure and wear experiments
 
 - Run ctest --test-dir build --output-on-failure for commit cuts, stale reads, corruption, checkpoint races, process loss, multi-owner network requests, offline verification and copy tests.
