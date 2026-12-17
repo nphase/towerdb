@@ -49,3 +49,37 @@ if measurements.exists():
         except ValueError:
             continue
         raise AssertionError("accepted wrong field " + field)
+
+
+def mixed(name):
+    source = (root / f"docs/results/docker-packed-churn{name}.txt").read_text()
+    with redirect_stdout(StringIO()) as table:
+        rows = density(source, mixed=True)
+    assert table.getvalue().strip() in (root / "docs/packing.md").read_text()
+    return source, rows
+
+
+_, first = mixed("")
+source, repeat = mixed("-repeat")
+for a, b in zip(first, repeat):
+    assert set(b) - set(a) == {"first_refusal", "last_refusal"}
+    assert all(a[k] == b[k] for k in a if k != "elapsed_ns")
+packed = [r for r in repeat if r["pack"]]
+single = [r for r in repeat if not r["pack"]]
+assert sum(r["refused"] for r in single) == 200476
+assert sum(r["refused"] for r in packed) == 5
+near_full, = [r for r in packed if r["refused"]]
+assert near_full["first_refusal"] == 284 and near_full["last_refusal"] == 859
+assert (near_full["small"], near_full["medium"], near_full["large"]) == (9910, 9923, 10272)
+assert all(not r["refused"] for r in packed if r["fill"] < 99 or r["number"] > 1)
+for field, value in (("saved", 1), ("small", 9911), ("medium", 0), ("large", 0),
+                     ("first_refusal", 1), ("last_refusal", 1), ("extents", 0),
+                     ("initial", 4110), ("pack", 1), ("logical", 1), ("host", 1)):
+    before, tail = source.split(" " + field + "=", 1)
+    bad = before + " " + field + "=" + str(value) + " " + tail.split(" ", 1)[1]
+    try:
+        with redirect_stdout(StringIO()):
+            density(bad, mixed=True)
+    except ValueError:
+        continue
+    raise AssertionError(f"accepted invalid mixed-size {field}")

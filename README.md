@@ -54,7 +54,7 @@ In [496 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks
 
 [Scheduled independent reads](docs/independent.md) used 17 GET connections and three dedicated writers on one owner with mixed record sizes. At 16,000 operations/s, 22 of 24 runs met the 250 µs GET p99 target and accepted all writes. The scaled 93% setting averaged 26.5% fewer engine pages written than 90%. GET p99.9 reached 23.63 ms in one run.
 
-[Opt-in packing during cleaning](docs/packing.md) lowered average engine page writes by 56.9% in a separate eight-run comparison at 93%. All 1,536,000 scheduled requests succeeded. SET p99 improved in all four pairs. GET p99 was higher in three pairs. This measures the engine on a RAM target. Physical drive wear remains unmeasured.
+[Opt-in packing during cleaning](docs/packing.md) lowered average engine page writes by 56.9% in a separate eight-run comparison at 93%. All 1,536,000 scheduled requests succeeded. SET p99 improved in all four pairs. GET p99 was higher in three pairs. This measures the engine on a RAM target. Physical drive wear remains unmeasured. In [separate mixed-size file tests](docs/packing.md#overwrites-and-expiry-across-the-whole-population), packing accepted every write through 97% initial fill and refused five at 99%.
 
 [Reusing empty socket buffers](docs/allocator.md) cut the volume of memory freed on another thread by about 79% in instrumented runs. One of 32 timing trials met the GET p99 goal with no refused writes. With [retained poll storage](docs/allocator.md#mixed-traffic-after-the-poll-change), all 1,536,000 requests succeeded but all eight runs exceeded 250 µs. The default allocator and reply policy remain unchanged.
 

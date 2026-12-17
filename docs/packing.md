@@ -65,6 +65,31 @@ The interruption tests vary the write prefix and interrupt individual transfers,
 
 A [two-owner file test](../tests/snapshot.py) waits for both owners to publish packed records, replaces one sibling per owner and deletes another, kills the server and verifies all 128 keys after offline backup and restore with packing off. These checks cover process loss and simulated device faults. Physical power cuts and restoration on independently powered replacement SSDs remain open.
 
+## Overwrites and expiry across the whole population
+
+**Packing accepted all 602,310 offered writes across the first five fill levels, through 97% initial fill.** At 99% it refused five 8 KiB writes, all between operations 284 and 859 of the first window. Without packing, the 99% run refused 94,967 of 120,462 writes. This is a capacity comparison on a small log. It gives no network latency estimate or proof of a 100-billion-key deployment.
+
+The [endurance tool](../tools/endurance.cpp) assigned 2,048 keys the same three widths as the scheduled test and committed each preload individually. This took 4,111 pages. Each arm started from a fresh file on a Linux ARM64 RAM filesystem with a 1 MiB cache. Initial fill is the ratio of those pages to the data span. The cleaning trigger stayed at 93% in every arm. Packing reduces physical occupancy as it runs, so these percentages describe the starting state only.
+
+Each row covers four windows of 200,000 operations on one engine with synchronous publication. A seeded generator sampled all keys uniformly and chose writes 15% of the time. Each accepted write changed the version. On write steps divisible by 127, it set a deadline 4,096 operations later. A maintenance call every four operations could relocate at most four source extents. A refused write got no retry. The driver immediately checked that the old value or expiry still held. It verified all reads, then reopened after each window and checked every key, expiry, generation, occupied page count, wrap gap and extent count before enabling packing again.
+
+| Initial fill | Packing | Accepted | Refused | TTL writes | Expired | Merges | Pages moved | Wraps | Engine GB | WA |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 84% | off | 120,462 | 0 | 945 | 690 | 0 | 989,084 | 252 | 6.17 | 11.12× |
+| 84% | on | 120,462 | 0 | 945 | 694 | 32,046 | 426,877 | 137 | 3.55 | 6.39× |
+| 95% | on | 120,462 | 0 | 945 | 694 | 45,719 | 869,371 | 257 | 5.55 | 9.99× |
+| 95% | off | 86,008 | 34,454 | 679 | 529 | 0 | 1,437,566 | 370 | 7.73 | 21.59× |
+| 90% | off | 120,461 | 1 | 945 | 680 | 0 | 1,362,347 | 352 | 7.88 | 14.21× |
+| 90% | on | 120,462 | 0 | 945 | 694 | 39,677 | 612,771 | 188 | 4.39 | 7.91× |
+| 93% | on | 120,462 | 0 | 945 | 693 | 43,544 | 751,938 | 225 | 5.02 | 9.04× |
+| 93% | off | 110,037 | 10,425 | 860 | 640 | 0 | 1,385,860 | 363 | 7.84 | 15.88× |
+| 97% | off | 59,833 | 60,629 | 478 | 401 | 0 | 1,492,019 | 377 | 7.61 | 34.69× |
+| 97% | on | 120,462 | 0 | 945 | 693 | 48,306 | 1,021,225 | 299 | 6.23 | 11.22× |
+| 99% | on | 120,457 | 5 | 945 | 692 | 50,701 | 1,209,831 | 350 | 7.08 | 12.75× |
+| 99% | off | 25,495 | 94,967 | 202 | 190 | 0 | 1,560,791 | 385 | 7.47 | 111.04× |
+
+The [first sweep](results/docker-packed-churn.txt) and [repeat](results/docker-packed-churn-repeat.txt) each ran 9.6 million operations with 98,304 checks after reopening. All counters matched across repetitions, excluding wall time and the refusal positions added in the repeat. The table shows one sweep. Merges count direct pages saved. Engine GB covers foreground writes, relocation, expiry and descriptor pages after preload. WA divides these bytes by logical record bytes, including headers and tombstones. At 84%, where both arms accepted every update, packing reduced engine writes by 42.5%. At higher fills the accepted workloads differ. Comparing WA alone there overstates the improvement because the control accepted fewer updates and was more likely to refuse larger ones.
+
 ## Reproduce
 
 Use the [same isolated fixture](independent.md#reproduce) with at least twelve guest CPUs. To replay the archived tables and corruption tests, run `python3 -B tests/prefix_results.py`. To collect new results, use a fresh output directory.
@@ -78,4 +103,19 @@ done
 python3 -B ci/prefix_report.py --pack "$out"
 python3 -B ci/independent_report.py --pack "$out"
 ctest --test-dir build -R '^(crash|snapshot|ops|prefix_results)$' --output-on-failure
+```
+
+For the mixed-size endurance sweep, use the same release build with `endurance` and a disposable RAM filesystem with at least 64 MiB free. Run the following in Bash from the build directory inside the fixture. The [test](../tests/endurance_report.py) compares both archived sweeps and the table above.
+
+```sh
+set -e
+cmake --build . --target endurance
+export TMPDIR=/dev/shm
+for arm in 84-single 84-packed 95-packed 95-single 90-single 90-packed \
+           93-packed 93-single 97-single 97-packed 99-packed 99-single; do
+    opts=(--ring --mixed-records)
+    if [[ $arm == *-packed ]]; then opts+=(--pack-reclaim); fi
+    ./endurance "${arm%-*}" 200000 4 "${opts[@]}"
+done > /out/churn.txt
+python3 -B /src/ci/ring_report.py --mixed /out/churn.txt
 ```

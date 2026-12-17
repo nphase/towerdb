@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
-// Exercise full-size records at high bank occupancy. An independent version
+// Exercise full-size and mixed records at high occupancy. An independent version
 // model verifies every read and every key after each complete file reopen.
 #include "engine.hpp"
+#include "mixed_records.hpp"
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <filesystem>
@@ -44,12 +46,23 @@ struct Temp {
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool ring = argc == 5 && View(argv[4]) == "--ring";
-    if (argc != 4 && !ring)
-        throw std::invalid_argument("endurance INITIAL_FILL_PERCENT OPS_PER_WINDOW WINDOWS [--ring]");
+    const bool ring = argc >= 5 && View(argv[4]) == "--ring";
+    const bool mixed = ring && argc >= 6 && View(argv[5]) == "--mixed-records";
+    const bool pack = mixed && argc == 7 && View(argv[6]) == "--pack-reclaim";
+    if (argc != 4 + ring + mixed + pack)
+        throw std::invalid_argument("endurance INITIAL_FILL_PERCENT OPS_PER_WINDOW WINDOWS "
+                                    "[--ring [--mixed-records [--pack-reclaim]]]");
+    auto width = [mixed](size_t i) { return mixed ? bench::mixed::width(i) : 2; };
+    auto key = [&](size_t i) { return bytes(i, bench::mixed::key_sizes[width(i)]); };
+    auto value = [&](size_t i, uint64_t version) {
+        return bytes(version, bench::mixed::value_sizes[width(i)]);
+    };
     auto fill = number(argv[1], ring ? 99 : 90), length = number(argv[2], 1000000000),
          windows = number(argv[3], 10000);
-    auto span = (population * 300 + fill - 1) / fill;
+    uint64_t live_pages = 0;
+    for (size_t i = 0; i < population; ++i)
+        live_pages += width(i) + 1;
+    auto span = (live_pages * 100 + fill - 1) / fill;
     auto blocks = span * (ring ? 1 : 2) + 2;
     auto format = ring ? Engine::Format::ring : Engine::Format::banks;
     Temp temp;
@@ -59,23 +72,31 @@ int main(int argc, char** argv) try {
     auto engine = std::make_unique<Engine>(*device, population, true, format);
     for (size_t i = 0; i < population; ++i) {
         expected[i].value = i;
-        engine->put({bytes(i, 256), bytes(i, 8192)});
+        engine->put({key(i), value(i, i)});
+        if (mixed)
+            engine->commit(); // One sealed extent per key in both arms.
     }
     engine->commit();
-    if (engine->pages() != population * 3)
+    if (engine->pages() != live_pages)
         throw std::runtime_error("initial fill");
     uint64_t now = 0;
     auto verify = [&](size_t i) {
-        auto actual = engine->get(bytes(i, 256), now);
+        auto actual = engine->get(key(i), now);
         auto v = expected[i];
         if (v.expires && v.expires <= now) {
             if (actual)
                 throw std::runtime_error("expired record visible");
-        } else if (!actual || actual->value != bytes(v.value, 8192) || actual->expires != v.expires) {
+        } else if (!actual || actual->value != value(i, v.value) || actual->expires != v.expires) {
             throw std::runtime_error("live record mismatch");
         }
     };
     for (size_t w = 0; w < windows; ++w) {
+        if (mixed)
+            engine->ring_start(93);
+        if (pack)
+            engine->enable_reclaim_packing();
+        std::array<uint64_t, 3> sizes{};
+        uint64_t first_refusal = 0, last_refusal = 0;
         device->configure_cache(256);
         auto writes = device->writes, reads = device->reads, logical = engine->logical_bytes;
         uint64_t updates = 0, ttl = 0, peak = engine->pages(), low = peak, refused = 0;
@@ -87,16 +108,20 @@ int main(int argc, char** argv) try {
             if (random() % 100 < 15) {
                 Version next{now + population, now % 127 == 0 ? now + 4096 : 0};
                 try {
-                    engine->put({bytes(i, 256), bytes(next.value, 8192), next.expires});
+                    engine->put({key(i), value(i, next.value), next.expires});
                     engine->commit();
                     expected[i] = next;
                     ++updates;
+                    ++sizes[width(i)];
                     ttl += bool(next.expires);
                 } catch (const Full&) {
                     if (!ring)
                         throw;
                     // Count each offered mutation once. Preserve the prior
                     // version in the reference model and check it immediately.
+                    if (!refused)
+                        first_refusal = j + 1;
+                    last_refusal = j + 1;
                     ++refused;
                     verify(i);
                 }
@@ -117,6 +142,7 @@ int main(int argc, char** argv) try {
         auto pages_read = device->reads - reads;
         auto final = engine->pages(), end_gap = engine->gap_pages();
         auto stats = engine->ring_stats;
+        auto extents = engine->ring_extents();
         auto retired = engine->checkpoints.retired_pages;
         engine.reset();
         device.reset();
@@ -126,10 +152,18 @@ int main(int argc, char** argv) try {
         engine = std::make_unique<Engine>(*device, population, false, format);
         for (size_t i = 0; i < population; ++i)
             verify(i);
-        if (engine->epoch() != generation || engine->pages() != final || engine->gap_pages() != end_gap)
+        if (engine->epoch() != generation || engine->pages() != final ||
+            engine->gap_pages() != end_gap || engine->ring_extents() != extents)
             throw std::runtime_error("recovery geometry or generation mismatch");
         if (ring) {
-            std::cout << "RING initial=" << initial << " final=" << final << " gap=" << gap
+            if (mixed)
+                std::cout << "MIXED pack=" << pack << " saved=" << stats.packed_pages_saved
+                          << " small=" << sizes[0] << " medium=" << sizes[1]
+                          << " large=" << sizes[2] << " extents=" << extents
+                          << " first_refusal=" << first_refusal << " last_refusal=" << last_refusal;
+            else
+                std::cout << "RING";
+            std::cout << " initial=" << initial << " final=" << final << " gap=" << gap
                       << " end_gap=" << end_gap << " refused=" << refused
                       << " scanned=" << stats.scanned << " moved=" << stats.relocated
                       << " retired=" << retired << " wraps=" << stats.wraps
