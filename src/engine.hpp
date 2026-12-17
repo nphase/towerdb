@@ -215,6 +215,12 @@ class Engine {
     bool copying() const { return log.remaining || preparing || bool(shadow); }
     bool resetting() const { return preparing; }
     size_t size() const { return active.count; }
+    size_t deleted_slots() const { return active.index.deleted(); }
+    // Diagnostic only. Walk the probe sequence of a key known to be
+    // absent, including every tag collision, without reading payloads.
+    size_t miss_probes(uint64_t hash) const {
+        return active.index.find(hash, [](uint64_t) { return false; }).probes;
+    }
     size_t pages() const {
         return (ring ? log.occupied : active.used) + (active.pending.size() + page - 1) / page;
     }
