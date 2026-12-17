@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BUSL-1.1
-"""Back up a stopped TowerDB file set, or verify and restore it into a new directory."""
+"""Back up a stopped file set or SPDK namespace and restore into new files."""
 import argparse
 from contextlib import ExitStack
 import fcntl
@@ -32,6 +32,18 @@ def locked(stack, path):
     return handle
 
 
+def fingerprint(target):
+    # Include unused banks and padding in the manifest.
+    digest = hashlib.sha256()
+    with target.open("rb") as saved:
+        size = os.fstat(saved.fileno()).st_size
+        while chunk := saved.read(1024 * 1024):
+            digest.update(chunk)
+        if saved.tell() != size:
+            raise ValueError("shard length changed")
+    return dict(bytes=size, sha256=digest.hexdigest())
+
+
 def copy(source, target):
     digest = hashlib.sha256()
     size = os.fstat(source.fileno()).st_size
@@ -47,41 +59,48 @@ def copy(source, target):
         dest.truncate(size)
         dest.flush()
         os.fsync(dest.fileno())
-    # Check every byte of the copy, including the unused bank and page padding.
-    verify = hashlib.sha256()
-    with target.open("rb") as saved:
-        while chunk := saved.read(1024 * 1024):
-            verify.update(chunk)
-    if digest.digest() != verify.digest():
+    row = fingerprint(target)
+    if row != dict(bytes=size, sha256=digest.hexdigest()):
         raise ValueError("shard copy mismatch")
-    return dict(bytes=size, sha256=digest.hexdigest())
+    return row
 
 
 def transfer(args):
     restore = args.operation == "restore"
+    export = args.operation in ("backup-tcp", "backup-pcie")
     db = args.source / "data/db" if restore else args.source
     out = args.destination
     with ExitStack() as stack:
         manifest = locked(stack, args.source / "data/manifest.json") if restore else None
-        sources = [locked(stack, f"{db}.{args.shards}.{i}") for i in range(args.shards)]
-        sizes = {os.fstat(f.fileno()).st_size for f in sources}
-        if len(sizes) != 1 or next(iter(sizes)) % 4096:
-            raise ValueError("inconsistent shard geometry")
+        if not export:
+            sources = [locked(stack, f"{db}.{args.shards}.{i}") for i in range(args.shards)]
+            sizes = {os.fstat(f.fileno()).st_size for f in sources}
+            if len(sizes) != 1 or next(iter(sizes)) % 4096:
+                raise ValueError("inconsistent shard geometry")
         # Never merge a partial copy with an old one. Only the complete data/
         # directory gets the final name, after every lock and check succeeds.
         out.mkdir(mode=0o700)
         directory_sync(out.parent)
         with tempfile.TemporaryDirectory(dir=out) as name:
             stage = Path(name)
+            if export:
+                # The exporter creates private sparse files and closes every
+                # handle before we independently replay and hash each image.
+                command = args.operation.replace("backup-", "export-")
+                subprocess.run([args.towerctl, command, args.source, str(args.shards),
+                                stage / "db"], check=True)
             entries = []
-            for i, source in enumerate(sources):
+            for i in range(args.shards):
                 target = stage / f"db.{args.shards}.{i}"
-                row = copy(source, target)
+                row = fingerprint(target) if export else copy(sources[i], target)
                 commit = subprocess.check_output([args.towerctl, "verify", target, str(args.keys)],
                                                   text=True).strip()
                 if not re.fullmatch(r"format=TOWER001 generation=\d+ pages=\d+ indexed=\d+", commit):
                     raise ValueError("unexpected towerctl output")
                 entries.append(dict(id=i, commit=commit, **row))
+            sizes = {row["bytes"] for row in entries}
+            if len(sizes) != 1 or next(iter(sizes)) % 4096:
+                raise ValueError("inconsistent output geometry")
             record = dict(schema=1, keys=args.keys, shards=args.shards, files=entries)
             data = (json.dumps(record, sort_keys=True, indent=2) + "\n").encode()
             if manifest:
@@ -102,8 +121,8 @@ def transfer(args):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("operation", choices=("backup", "restore"))
-    cli.add_argument("source", type=Path, help="stopped database prefix for backup, backup directory for restore")
+    cli.add_argument("operation", choices=("backup", "backup-tcp", "backup-pcie", "restore"))
+    cli.add_argument("source", help="stopped file prefix, explicit SPDK transport, or backup directory")
     cli.add_argument("destination", type=Path, help="new directory under an existing trusted parent")
     cli.add_argument("--towerctl", required=True, help="path to the towerctl binary")
     cli.add_argument("--keys", type=int, required=True, help="original per-shard capacity")
@@ -111,6 +130,8 @@ if __name__ == "__main__":
     args = cli.parse_args()
     if not 1 <= args.keys <= 100_000_000_000 or not 1 <= args.shards <= 64:
         cli.error("invalid keys or shard count")
+    if args.operation in ("backup", "restore"):
+        args.source = Path(args.source)
     os.umask(0o077)
     try:
         transfer(args)

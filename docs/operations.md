@@ -28,7 +28,42 @@ Files are synced before publishing the complete set by renaming the staging dire
 
 The [drill](../tests/snapshot.py) deletes both disposable original files after backup, restores the set, starts a new server and checks binary 256-byte keys, 8 KiB values, deletion and TTL. It also checks lock refusal, incomplete sets, symlinks, altered manifests, changed capacity and a one-byte error at the end of an unused bank.
 
-The manifest detects accidental changes. An attacker able to replace both data and manifest could forge the set. Protect backups separately and encrypt them at rest. Raw copies include deleted and superseded data. The tool cannot detect stale but internally valid originals, prove that all files came from the same server, or protect against actors bypassing advisory locks. This test is local and covers stopped file databases only. Recovery across independent failure domains, live snapshots, SPDK namespaces and replicated groups require separate drills.
+The manifest detects accidental changes. An attacker able to replace both data and manifest could forge the set. Protect backups separately and encrypt them at rest. Raw copies include deleted and superseded data. The tool cannot detect stale but internally valid originals, prove that all files came from the same server, or protect against actors bypassing advisory locks. This test is local and covers stopped file databases only. See the [SPDK export drill](#offline-spdk-export) for raw namespaces. Recovery across independent physical failure domains, live snapshots and replicated groups require separate drills.
+
+## Offline SPDK export
+
+**Stop TowerDB and fence all other writers to namespace 1 before exporting.** Keep access exclusive until the command succeeds. A raw namespace has no file lock. A descriptor comparison can detect a changed commit during copying, but cannot provide an online snapshot. Use a matching Linux SPDK build of towerctl. Pass the original transport, owner count and per-owner key limit. Only the operator knows the configured key limit. The descriptor stores the geometry and lacks a capacity field.
+
+For example, the following commands use an isolated TCP test target with four owners of 4,096 pages and 2,048 keys each. Start with new destination directories under trusted parents. Use the actual pages per shard printed at backup time when starting the recovered server. For PCIe, select `backup-pcie` and supply the explicit PCIe transport from the stopped server.
+
+```sh
+transport='trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:nqn.2025-01.io.towerdb:stall'
+python3 tools/snapshot.py backup-tcp "$transport" /backup/spdk01 --towerctl build/towerctl --keys 2048 --shards 4
+python3 tools/snapshot.py restore /backup/spdk01 /recovery/spdk01 --towerctl build/towerctl --keys 2048 --shards 4
+./build/towerd --file /recovery/spdk01/data/db --pages 4096 --keys 2048 --shards 4 --reactor --durability durable
+```
+
+The [exporter](../tools/export.hpp) preflights every owner and selects the same committed generation as recovery. It reads only the two descriptor pages and the selected bank's committed prefix. A new sparse file retains the source page count, bank offset and generation. The [format conversion](../src/engine.cpp) replaces the slice descriptor with a standalone TOWER001 descriptor and a fresh CRC32C. The alternate descriptor, retired bank and unused tail stay zero. Superseded records in the retained prefix may contain sensitive data. Protect exports like the original database.
+
+The exporter reads each written extent back, flushes data before publishing the descriptor, flushes again and checks the descriptor. After copying all owners it rechecks both original descriptor slots per owner. The [snapshot tool](../tools/snapshot.py) independently hashes the entire logical file, including holes, and replays every shard before publishing the existing version 1 manifest and completed directory. Always use the snapshot tool for backup. Its internal towerctl export command alone leaves intermediate files and performs no manifest verification. Budget for hashing the entire logical namespace and rebuilding an index for one shard at a time.
+
+Restore creates new file-backed shards. The tool has no raw namespace restore or initialization operation. It recovers the committed state, so buffered or periodic writes beyond the last successful publication may be absent. Absolute expirations continue to elapse during downtime. If the newest descriptor is torn, the same fallback to an older valid descriptor applies as on ordinary startup.
+
+### Export validation
+
+The [engine tests](../tests/engine.cpp) check a torn alternate, a corrupt shard that stops the set before the first copy, wrong owner order, unchanged source write counts, omitted retired pages, existing output refusal and a concurrent publication on an earlier owner during a later copy. The descriptor race test must reject the entire export.
+
+To reproduce the [end-to-end drill](../tests/spdk_export.py), use the [SPDK test image](../ci/Dockerfile) with CPUs 0 through 8 available. It creates a new 64 MiB RAM-backed NVMe/TCP target for each owner count on loopback. It requires no host devices.
+
+```sh
+docker run --rm --network none -v "$PWD:/src:ro" towerdb-spdk bash /src/ci/stall.sh export-test
+```
+
+Each pass writes six versions of 512 binary 256-byte keys with 8 KiB values. It deletes one key and sets an expiry on another per owner before killing the server. It exports twice, compares manifests, reopens the original namespace and restores a separate file server. Both servers must return the expected values, deletions and remaining TTL. The restored server must also accept a new write. The drill rejects a blank source, an incompatible owner count, an undersized recovery index, an existing backup destination and a damaged backup. SPDK target counters must show reads with zero bytes written or unmapped during the export attempts.
+
+[Nine completed passes](results/docker-export.txt) on Linux ARM64 covered one, two and four owners three times each. They crossed 21 bank switches in total and checked 4,608 keys on the original endpoints and another 4,608 after file restore. Export attempts in every pass left both write and unmap byte counters unchanged. These tests cover the RAM-backed TCP target. Physical PCIe, independent hosts, live snapshots and restoration directly onto replacement raw media still need qualification.
+
+Each single-owner burst encountered 22 capacity refusals before the checkpoint freed space. Two- and four-owner passes had none. The test retries only explicitly rejected idempotent SETs with a 25 ms delay and an eight-second limit per batch. It fails on ambiguous responses and timeouts. This is a recovery test with a reproducible burst-pressure case. It does not show uninterrupted write admission.
 
 ## Restore on a second kernel
 

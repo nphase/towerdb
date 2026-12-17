@@ -16,7 +16,7 @@ trial() (
     local label=$1 rate=$2 dist=$3
     shift 3
     local output="/out/$label"
-    if [[ $label != owners-* && $label != runtime-signals && $label != runtime-order && $label != runtime-copy ]]; then
+    if [[ $label != owners-* && $label != export-* && $label != runtime-signals && $label != runtime-order && $label != runtime-copy ]]; then
         mkdir "$output"
     fi
     echo "RUN $label $rate $dist"
@@ -33,6 +33,7 @@ trial() (
     rpc.py -t 10 nvmf_create_transport -t TCP
     local size=512 capacity=8192
     if [[ $label == plain-group-* ]]; then size=704; fi
+    if [[ $label == export-* ]]; then size=64; fi
     if [[ $label == runtime-overload-* || $label == schedule-* ]]; then size=192; fi
     if [[ $label == plain-clean-bank-* ]]; then capacity=1000000; fi
     if [[ $label == *-clean-* ]]; then size=192; fi
@@ -51,6 +52,10 @@ trial() (
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     if [[ $label == route-* || $label == accept-* || $label == pause-* ]]; then
         python3 -B /src/ci/route_trial.py "$output"
+        return
+    fi
+    if [[ $label == export-* ]]; then
+        python3 -B /src/tests/spdk_export.py "$@"
         return
     fi
     if [[ $label == owners-* ]]; then
@@ -245,6 +250,11 @@ case "${1:-sweep}" in
             for pair in 1-1 2-1 4-1 4-2 2-2 1-2; do
                 trial owners-compare 32000 "$dist" "${pair%-*}" "$dist" "${pair#*-}"
             done
+        done ;;
+    export-test)
+        cmake --build . -j4 --target towerctl
+        for n in 1 2 4; do
+            trial "export-$n" 0 recovery "$n"
         done ;;
     owners-test)
         trial owners-order 0 ordering

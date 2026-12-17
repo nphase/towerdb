@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Export a killed SPDK test server to new files. Run only on stall.sh's disposable target."""
+import json
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+import redis
+
+from spdk_group import serve, shard, env, TRANSPORT
+from network_trial import process, wait_port
+
+n = int(sys.argv[1])
+capacity = 8192 // n
+keys = [i.to_bytes(2, "little") + bytes(range(254)) for i in range(512)]
+groups = [[k for k in keys if shard(k, n) == owner] for owner in range(n)]
+
+
+def stats():
+    counters = json.loads(subprocess.check_output(
+        ["rpc.py", "bdev_get_iostat", "-b", "scratch"], timeout=10))["bdevs"][0]
+    assert counters["name"] == "scratch"
+    return [counters[k] for k in ("bytes_read", "bytes_written", "bytes_unmapped")]
+
+
+def snapshot(operation, source, out, width=n, error=None, limit=capacity):
+    cmd = ["python3", "-B", "/src/tools/snapshot.py", operation, source, out,
+           "--towerctl", "./towerctl", "--keys", str(limit), "--shards", str(width)]
+    manifest = out / "data/manifest.json"
+    existing = manifest.read_bytes() if manifest.exists() else None
+    p = subprocess.run(cmd, capture_output=True, timeout=60, text=True)
+    if error is None:
+        assert p.returncode == 0 and f"verified {n} shards" in p.stdout, p.stderr
+    else:
+        assert p.returncode and error in p.stderr, (p.returncode, p.stderr)
+        if existing is None:
+            assert not (out / "data").exists()
+        else:
+            assert manifest.read_bytes() == existing
+
+
+def value(k, version):
+    return k[:2] + bytes([version]) * 8190
+
+
+def verify(c):
+    assert c.dbsize() == len(keys) - n
+    for group in groups:
+        for i in range(0, len(group), 32):
+            part = group[i:i+32]
+            assert c.mget(part) == [None if k == group[0] else value(k, 6) for k in part]
+        # Absolute expiry should be preserved without refreshing the TTL.
+        assert abs(c.pttl(group[1]) + int(1000*time.time()) - deadlines[group[1]]) < 1500
+
+
+with tempfile.TemporaryDirectory() as d:
+    root = Path(d)
+    snapshot("backup-tcp", TRANSPORT, root/"blank", error="no valid commit page")
+    deadlines = {}
+    rejections = 0
+    with serve(n, "--initialize", "--group-sets", "8",
+               "--work-budgets", "--async-checkpoint", "--defer-mirrors") as (p, client):
+        for version in range(1, 7):
+            for i in range(0, len(keys), 32):
+                # This burst can temporarily fill the source bank while
+                # copying. Retry only an explicit capacity refusal, never a
+                # timeout or a lost response. Every SET here is idempotent.
+                waiting = keys[i:i+32]
+                deadline = time.monotonic() + 8
+                while waiting:
+                    with client.pipeline(transaction=False) as pipe:
+                        for k in waiting:
+                            pipe.set(k, value(k, version))
+                        results = pipe.execute(raise_on_error=False)
+                    assert len(results) == len(waiting)
+                    for r in results:
+                        assert r is True or (isinstance(r, redis.ResponseError) and
+                                             str(r).endswith("storage capacity reached")), str(r)
+                    waiting = [k for k, r in zip(waiting, results) if r is not True]
+                    if waiting:
+                        rejections += len(waiting)
+                        assert time.monotonic() < deadline, "cleaner failed to free space"
+                        time.sleep(.025)
+        for group in groups:
+            assert client.delete(group[0]) == 1
+            assert client.pexpire(group[1], 300000)
+            deadlines[group[1]] = int(1000*time.time()) + client.pttl(group[1])
+        switches = client.info()["checkpoints"]
+        assert switches >= n, switches
+        p.kill()
+        assert p.wait(12) == -signal.SIGKILL
+
+    before = stats()
+    snapshot("backup-tcp", TRANSPORT, root/"wrong", 2 if n == 1 else 1, "NVMe slice mismatch")
+    snapshot("backup-tcp", TRANSPORT, root/"small", limit=1, error="capacity")
+    saved = root/"image"
+    snapshot("backup-tcp", TRANSPORT, saved)
+    snapshot("backup-tcp", TRANSPORT, saved, error="exists")
+    snapshot("backup-tcp", TRANSPORT, root/"repeat")
+    record = (saved/"data/manifest.json").read_bytes()
+    assert record == (root/"repeat/data/manifest.json").read_bytes()
+    entries = json.loads(record)["files"]
+    assert all(r["bytes"] == 64*1024*1024//n for r in entries)
+    after = stats()
+    assert after[0] > before[0] and after[1:] == before[1:], (before, after)
+
+    with serve(n) as (_, client):
+        verify(client)
+    snapshot("restore", saved, root/"restored")
+    prefix = root/"restored/data/db"
+    cmd = ["./towerd", "--file", prefix, "--pages", str(entries[0]["bytes"]//4096),
+           "--keys", str(capacity), "--shards", str(n), "--reactor"]
+    with process(cmd, env=env) as server:
+        wait_port("127.0.0.1", 6380, 10, server)
+        with redis.Redis(host="127.0.0.1", port=6380, password=env["TOWER_PASSWORD"],
+                         socket_timeout=12) as client:
+            verify(client)
+            assert client.set(keys[0], b"new")
+            assert client.get(keys[0]) == b"new"
+    with (saved / f"data/db.{n}.0").open("r+b") as f:
+        f.seek(-1, 2)
+        f.write(b"!")
+    snapshot("restore", saved, root/"damage", error="manifest mismatch")
+    print(f"SPDK export verified owners={n} keys=512 switches={switches} "
+          f"read_bytes={after[0]-before[0]} source_writes=0 source_unmaps=0 retries={rejections}", flush=True)

@@ -1,0 +1,9 @@
+SPDK export verified owners=1 keys=512 switches=1 read_bytes=37076992 source_writes=0 source_unmaps=0 retries=22
+SPDK export verified owners=2 keys=512 switches=2 read_bytes=54525952 source_writes=0 source_unmaps=0 retries=0
+SPDK export verified owners=4 keys=512 switches=4 read_bytes=56356864 source_writes=0 source_unmaps=0 retries=0
+SPDK export verified owners=1 keys=512 switches=1 read_bytes=36929536 source_writes=0 source_unmaps=0 retries=22
+SPDK export verified owners=2 keys=512 switches=2 read_bytes=54525952 source_writes=0 source_unmaps=0 retries=0
+SPDK export verified owners=4 keys=512 switches=4 read_bytes=56246272 source_writes=0 source_unmaps=0 retries=0
+SPDK export verified owners=1 keys=512 switches=1 read_bytes=37076992 source_writes=0 source_unmaps=0 retries=22
+SPDK export verified owners=2 keys=512 switches=2 read_bytes=54267904 source_writes=0 source_unmaps=0 retries=0
+SPDK export verified owners=4 keys=512 switches=4 read_bytes=56246272 source_writes=0 source_unmaps=0 retries=0

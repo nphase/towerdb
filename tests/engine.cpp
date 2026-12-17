@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "engine.hpp"
+#include "../tools/export.hpp"
 #include <cstring>
 #include <random>
 #include <map>
@@ -143,6 +144,72 @@ static void namespace_layout() {
     d.cache[page + 16] ^= 1;
     CHECK(Engine(d, 8).get("key", 0)->value == "committed");
 }
+static void offline_export(const std::string& prefix) {
+    std::vector<std::unique_ptr<Device>> owners;
+    const std::string key(256, '\0'), first(8192, 'a'), second(8192, 'b');
+    for (size_t i = 0; i < 2; ++i) {
+        auto d = std::make_unique<Disk>();
+        d->slice = NamespaceSlice{2049, 2, i};
+        Engine db(*d, 8, true);
+        db.put({key, first, 99});
+        db.commit();
+        db.checkpoint();
+        db.maintain(10, 64);
+        CHECK(db.cleaned == 1 && db.epoch() == 3);
+        db.put({key, second, 100});
+        db.commit();
+        // One owner must fall back to the preceding valid descriptor.
+        if (i)
+            d->cache[page - 1] ^= 1;
+        owners.push_back(std::move(d));
+    }
+    auto name = [&](size_t i) { return prefix + ".2." + std::to_string(i); };
+    auto refused = [&](auto service, View expected) {
+        try {
+            export_files(owners, prefix, service);
+        } catch (const std::runtime_error& e) {
+            CHECK(View(e.what()).find(expected) != View::npos);
+            return;
+        }
+        throw std::runtime_error("invalid export succeeded");
+    };
+    std::swap(owners[0], owners[1]);
+    refused([] {}, "export layout");
+    std::swap(owners[0], owners[1]);
+    auto damaged = static_cast<Disk&>(*owners[1]).cache;
+    static_cast<Disk&>(*owners[1]).cache[2 * page - 1] ^= 1;
+    refused([] {}, "no valid commit page");
+    CHECK(access(name(0).c_str(), F_OK) != 0);
+    static_cast<Disk&>(*owners[1]).cache = damaged;
+    auto before = owners[0]->writes + owners[1]->writes;
+    export_files(owners, prefix, [] {});
+    CHECK(before == owners[0]->writes + owners[1]->writes);
+    refused([] {}, "open/lock database");
+    for (size_t i = 0; i < 2; ++i) {
+        auto file = open_file(name(i), 1024, false, OpenMode::existing);
+        Engine restored(*file, 8);
+        CHECK(restored.epoch() == (i ? 3 : 4));
+        CHECK(restored.get(key, 0)->value == (i ? first : second));
+        CHECK(restored.get(key, 0)->expires == (i ? 99 : 100));
+        CHECK(file->read(2, 3) == std::string(3 * page, 0)); // Retired bank.
+        CHECK(file->read(1 - restored.epoch() % 2) == std::string(page, 0));
+        CHECK(unlink(name(i).c_str()) == 0);
+    }
+    // A publisher on the first shard races the rest of the copy.
+    bool changed = false;
+    refused([&] {
+        if (!changed && access(name(1).c_str(), F_OK) == 0) {
+            Engine writer(*owners[0], 8);
+            writer.put({"late", "publication"});
+            writer.commit();
+            changed = true;
+        }
+    }, "source changed during export");
+    CHECK(changed);
+    for (size_t i = 0; i < 2; ++i)
+        CHECK(unlink(name(i).c_str()) == 0);
+}
+
 int main(int argc, char**) {
     namespace_layout();
     reserved_checkpoints();
@@ -220,6 +287,7 @@ int main(int argc, char**) {
     char path[] = "/tmp/tower-test-XXXXXX";
     CHECK(mkdtemp(path));
     std::string file = std::string(path) + "/db";
+    offline_export(file);
     std::map<std::string, std::string> model;
     std::mt19937 rng(44);
     for (int i = 0; i < 12; ++i) {

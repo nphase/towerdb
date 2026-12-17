@@ -76,6 +76,18 @@ std::string read_descriptor(Device& io, bool initialize) {
 }
 } // namespace
 
+Engine::FileImage Engine::file_image(Device& device) {
+    auto s = read_descriptor(device, false);
+    auto first = 2 + number(s, 16, 8) * ((device.blocks - 2) / 2);
+    // Keep generation, active bank, used pages and geometry. The standalone
+    // file has no namespace/owner fields and no historical alternate slot.
+    std::string flat = "TOWER001";
+    flat.append(s, 8, 32);
+    flat.resize(page - 4, 0);
+    add(flat, crc32c::compute(flat), 4);
+    return {first, number(s, 24, 8), number(s, 8, 8) % 2, std::move(flat)};
+}
+
 void Engine::preflight_slice(Device& device, bool initialize) {
     if (!device.slice)
         throw std::invalid_argument("missing NVMe slice");

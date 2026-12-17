@@ -1,15 +1,32 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "engine.hpp"
+#include "export.hpp"
 #include <iostream>
 #include <filesystem>
 #include <charconv>
 using namespace tower;
 
 int main(int argc, char** argv) try {
+    if (argc == 5 && (View(argv[1]) == "export-tcp" || View(argv[1]) == "export-pcie")) {
+#ifdef TOWER_SPDK
+        size_t shards = 0;
+        View width = argv[3];
+        auto end = width.data() + width.size();
+        auto parsed = std::from_chars(width.data(), end, shards);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || !shards || shards > 64)
+            throw std::invalid_argument("invalid shard count");
+        auto devices = open_nvme_set(argv[2], 1, View(argv[1]) == "export-tcp", shards);
+        export_files(devices.owners, argv[4], [&] { devices.admin->service(); });
+        return 0;
+#else
+        throw std::invalid_argument("NVMe export requires a TOWER_SPDK build");
+#endif
+    }
     if (argc < 4 ||
         !((View(argv[1]) == "verify" && argc == 4) || (View(argv[1]) == "copy" && argc == 5)))
         throw std::invalid_argument(
-            "towerctl verify FILE MAX_KEYS | towerctl copy FILE MAX_KEYS NEW_FILE");
+            "towerctl verify FILE MAX_KEYS | towerctl copy FILE MAX_KEYS NEW_FILE | "
+            "towerctl export-tcp|export-pcie TRANSPORT SHARDS NEW_PREFIX");
     View arg = argv[3];
     size_t keys = 0;
     auto r = std::from_chars(arg.data(), arg.data() + arg.size(), keys);

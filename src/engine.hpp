@@ -93,6 +93,12 @@ class Engine {
 
   public:
     static void preflight_slice(Device& device, bool initialize);
+    struct FileImage {
+        uint64_t first, pages, slot;
+        std::string descriptor;
+    };
+    // Convert only a validated committed layout, without replay or initialization.
+    static FileImage file_image(Device& device);
     Engine(Device& device, size_t max_keys, bool initialize = false);
     std::optional<Record> get(View key, uint64_t now);
     // Valid only until the next mutation, maintenance pass or bank switch.

@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: BUSL-1.1
+#pragma once
+#include "engine.hpp"
+#include <algorithm>
+
+namespace tower {
+// Offline only. The operator must fence all writers throughout the export.
+// A second descriptor scan detects publication during copying, but cannot
+// provide exclusive access to an NVMe namespace.
+template <class Service>
+void export_files(const std::vector<std::unique_ptr<Device>>& owners, const std::string& prefix,
+                  Service service) {
+    if (owners.empty() || owners.size() > 64)
+        throw std::invalid_argument("invalid export width");
+    std::vector<Engine::FileImage> images;
+    std::vector<std::string> headers;
+    for (size_t i = 0; i < owners.size(); ++i) {
+        service();
+        auto& io = *owners[i];
+        if ((owners.size() > 1) != io.slice.has_value() ||
+            (io.slice && (io.slice->owner != i || io.slice->count != owners.size() ||
+                          io.slice->pages != owners.front()->slice->pages)))
+            throw std::runtime_error("inconsistent export layout");
+        headers.push_back(io.read(0, 2));
+        images.push_back(Engine::file_image(io));
+    }
+    for (size_t i = 0; i < owners.size(); ++i) {
+        auto& io = *owners[i];
+        const auto& image = images[i];
+        auto name = prefix + "." + std::to_string(owners.size()) + "." + std::to_string(i);
+        auto file = open_file(name, io.blocks, false, OpenMode::create);
+        for (uint64_t j = 0; j < image.pages;) {
+            service();
+            auto n = std::min<uint64_t>(3, image.pages - j);
+            auto data = io.read(image.first + j, n);
+            file->write(image.first + j, data);
+            if (file->read(image.first + j, n) != data)
+                throw std::runtime_error("export data mismatch");
+            j += n;
+        }
+        file->publish(image.slot, image.descriptor);
+        if (file->read(image.slot) != image.descriptor)
+            throw std::runtime_error("export descriptor mismatch");
+    }
+    for (size_t i = 0; i < owners.size(); ++i) {
+        service();
+        if (owners[i]->read(0, 2) != headers[i])
+            throw std::runtime_error("source changed during export");
+    }
+}
+} // namespace tower
