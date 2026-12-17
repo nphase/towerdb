@@ -215,6 +215,7 @@ case "${1:-sweep}" in
         done ;;
     owners-test)
         trial owners-order 0 ordering
+        trial owners-relaxed 0 idle
         trial owners-mixed 0 recovery 2
         trial owners-mixed 0 recovery 4 ;;
     runtime-test)

@@ -25,26 +25,27 @@ cpus = (2, 4, 6, 8)
 value = bytes(range(256)) * 32
 
 
-def command(n, *extra):
-    return ["taskset", "-c", ",".join(map(str, cpus)), "./towerd", "--reactor",
+def command(n, *extra, mode="durable", allowed=cpus):
+    publication = ["--overlap-reads", "--async-writes"] if mode == "durable" else []
+    return ["taskset", "-c", ",".join(map(str, allowed)), "./towerd", "--reactor",
             "--nvme-tcp", TRANSPORT, "--shards", str(n), "--keys", str(8192 // n),
-            "--read-depth", "8", "--overlap-reads", "--async-writes", *extra]
+            "--read-depth", "8", "--durability", mode, *publication, *extra]
 
 
-def refused(n, reason, *extra):
-    result = subprocess.run(command(n, *extra), env=env, capture_output=True, timeout=15)
+def refused(n, reason, *extra, allowed=cpus):
+    result = subprocess.run(command(n, *extra, allowed=allowed), env=env, capture_output=True, timeout=15)
     assert result.returncode and reason in result.stderr, result.stderr
 
 
 @contextmanager
-def serve(n, *extra):
-    p = subprocess.Popen(command(n, *extra), env=env, stdout=subprocess.DEVNULL)
+def serve(n, *extra, mode="durable"):
+    p = subprocess.Popen(command(n, *extra, mode=mode), env=env, stdout=subprocess.DEVNULL)
     try:
         wait_port("127.0.0.1", 6380, 15, p)
         with redis.Redis(host="127.0.0.1", port=6380, password=env["TOWER_PASSWORD"],
                          socket_timeout=12) as client:
             meta = client.info()
-            assert meta["shards"] == n
+            assert meta["shards"] == n and meta["durability"] == mode
             if n > 1:
                 assert meta["nvme_namespace_pages"] // n == meta["nvme_shard_pages"]
                 assert [meta[f"reactor_{i}_cpu"] for i in range(n)] == list(cpus[:n])
@@ -106,6 +107,35 @@ def delayed():
     with serve(2) as (_, client):
         assert client.mget([a, b]) == [b"2", b"2"] and client.get(local) == value
     print("Remote publication visibility, dependency, disconnect and shutdown passed", flush=True)
+
+
+def relaxed():
+    n = 4
+    keys = [next(bytes([j]) * 256 for j in range(256) if shard(bytes([j]) * 256, n) == i)
+            for i in range(n)]
+    refused(n, b"one allowed CPU required", "--initialize", allowed=cpus[:3])
+    with serve(n, "--initialize", "--flush-ms", "5", mode="periodic") as (p, client):
+        for key in keys:
+            assert client.set(key, value)
+        # One initial descriptor and one periodic publication per owner.
+        deadline = time.monotonic() + 3
+        while client.info()["commit_generations"] < 2 * n:
+            assert time.monotonic() < deadline
+            time.sleep(.005)
+        p.kill()
+        assert p.wait(8) == -signal.SIGKILL
+    with serve(n, mode="buffered") as (_, client):
+        # The target drops controllers missing keep-alives after 10 s.
+        time.sleep(13)
+        for key in keys:
+            assert client.get(key) == value
+            assert client.set(key, value[::-1])
+        assert client.info()["commit_generations"] == 2 * n
+    with serve(n) as (_, client):
+        assert client.info()["commit_generations"] == 3 * n
+        for key in keys:
+            assert client.get(key) == value[::-1]
+    print("Four-owner periodic recovery, idle keep-alive and buffered shutdown passed", flush=True)
 
 
 def mixed(n, mix="uniform", repeat=0):
@@ -191,6 +221,8 @@ def mixed(n, mix="uniform", repeat=0):
 if __name__ == "__main__":
     if sys.argv[1] == "order":
         delayed()
+    elif sys.argv[1] == "relaxed":
+        relaxed()
     elif sys.argv[1] == "compare":
         mixed(int(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
     else:

@@ -21,6 +21,10 @@ During asynchronous publication the owner retains the previous key and logical b
 
 The [integration suite](../tests/spdk_group.py) delays each write completion by 300 ms. It observes a remote MSET in flight, checks published counts from another socket, completes an independent 8 KiB GET and verifies ordering of a dependent GET and a pipelined reply. It disconnects another writer during publication, terminates the process and verifies both updates after reopening. The two- and four-owner tests also exercise RESP3, wrong owner counts, attempted reinitialization, redis-py and redis-cli. The [engine tests](../tests/engine.cpp) cover changed geometry, wrong shard identity, mixed descriptors and torn alternates.
 
+### Relaxed durability and idle controllers
+
+The four-owner test rejects an affinity mask containing only three CPUs. It then writes one 256-byte binary key and 8 KiB value per owner in periodic mode with a 5 ms interval. It waits for all four published generations before SIGKILL. A buffered reopen idles for 13 seconds, past the test target's 10-second keep-alive timeout, before uncached reads check all four values. Four replacements leave the generation count unchanged until graceful shutdown. A durable reopen verifies four additional generations and the complete replacement values. The test only checks already published periodic writes and clean shutdown of the buffered path. Either relaxed mode can lose acknowledged writes after an abrupt stop.
+
 ## Scheduled arrivals
 
 Each pass starts a fresh 512 MiB RAM-backed SPDK NVMe/TCP namespace in an ARM64 Linux Docker VM. The target uses CPU 1. The native server uses the first N CPUs of 2, 4, 6 and 8. Sixteen authenticated loopback connections share CPUs 10 and 11. The total index budget is 8,192 keys, the page cache is off and the durable workload uses 4,096 numbered keys with 8 KiB values. Each owner has eight foreground read slots, asynchronous writes and checkpoint reads, selective mirroring, work budgets and a limit of eight queued SETs per group. Additional owners increase aggregate queue depth, split the storage space into smaller banks and add message passing.
