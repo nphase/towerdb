@@ -33,6 +33,12 @@ TLC explored **282 distinct states** (721 generated) with the normal rules and f
 
 Run `bash ci/publication-model.sh /path/to/tla2tools.jar` with Java and the [TLA+ 1.8.0 release](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0). The [GitHub workflow](../.github/workflows/test.yml) verifies a pinned SHA-256 digest before running TLC. The model represents the intended protocol. It does not derive transitions from C++, prove fairness, model sector tears, test multiple concurrent writers, or certify controller behavior. Physical power cuts and replay tests remain necessary.
 
+### Applying R2 to the client latency budget
+
+R2 takes completed work from several queues and limits how much runs before the next reactor pass. Its [deficit-weighted round robin scheduler](https://www.redpanda.com/blog/r2-the-engine-of-engines) is worth testing for TowerDB because a cheap cache hit and an 8 KiB durable mutation consume different amounts of work. Track service cost by class, reserve progress for maintenance and measure the longest time until sockets are serviced. A scheduler must keep writes ordered with reads of the same key even when the read queue has credit left.
+
+The [two-host comparison](network.md#two-host-spdk-comparison) gives us two distinct tests. On the hot set, no GET had to wait for the preceding reply on its connection, yet both direct passes reached 314 µs GET P99. Trace the time from socket readiness through reply transmission, including cold reads in the skewed workload. In one uniform run, 10,081 GETs were already due when the previous operation finished. Try to reproduce the first long operation with delayed completions and replay the resulting backlog at several arrival rates. Compare schedulers on both workloads with the same durability barriers. Neither observation establishes that a different scheduler will help.
+
 ### What to test next
 
 | Decision | TowerDB experiment | Evidence to require |

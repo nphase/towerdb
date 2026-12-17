@@ -42,7 +42,22 @@ def parse_load(line, total):
     return {"completed": completed, "in_window": within, "drain_ns": drain}
 
 
-def validate_timing(row, previous, gets):
+def parse_dispatch(line):
+    match = re.fullmatch(r"DISPATCH after_get=(\d+) after_set=(\d+) blocked_ns=(\d+) other_ns=(\d+)", line)
+    check(match, "invalid DISPATCH fields")
+    return dict(zip(("after_get", "after_set", "blocked_ns", "other_ns"), map(int, match.groups())))
+
+
+def validate_dispatch(row):
+    wait = row["DISPATCH"]
+    count = wait["after_get"] + wait["after_set"]
+    check(count <= row["GET"]["samples"] and wait["after_set"] <= row["SET"]["samples"] and
+          (count == 0) == (wait["blocked_ns"] == 0), "blocked request count")
+    check(wait["blocked_ns"] + wait["other_ns"] == row["GET_SUM"]["dispatch_ns"],
+          "dispatch totals")
+
+
+def validate_late(row, gets):
     late = row["GET_LATE"]
     count = sum(late[k] for k in ("dispatch_only", "rtt_only", "both", "combined"))
     elapsed = late["dispatch_ns"] + late["rtt_ns"]
@@ -53,6 +68,10 @@ def validate_timing(row, previous, gets):
         ns = late[field + "_ns"]
         check(250000 * (late[field + "_only"] + late["both"]) <= ns <= row["GET_SUM"][field + "_ns"],
               "inconsistent late time")
+
+
+def validate_timing(row, previous, gets):
+    validate_late(row, gets)
     for stage in STAGES:
         prefix = "reactor_" + stage + "_"
         maximum = row[prefix + "max_ns"]
@@ -82,7 +101,11 @@ def validate(mode, rate, row, previous, skew, publication, queue, data, timed):
         required |= STALL_STATS | {"GET_LATE", "async_writes"}
     if "LOAD" in row:
         required.add("LOAD")
+    if "DISPATCH" in row:
+        required.add("DISPATCH")
     check(row.keys() == required, "incomplete trial")
+    if "DISPATCH" in row:
+        validate_dispatch(row)
     if timed:
         check(row["async_writes"] == data, "async write option")
         validate_timing(row, previous, LOADS[rate][1])
@@ -207,6 +230,9 @@ def parse(text, modes=MODES, initial_generation=1):
             row = rows[key] = {}
         elif row is None:
             continue
+        elif line.startswith("DISPATCH"):
+            check("DISPATCH" not in row, "duplicate DISPATCH")
+            row["DISPATCH"] = parse_dispatch(line)
         elif line.startswith("LOAD"):
             check("LOAD" not in row, "duplicate LOAD")
             row["LOAD"] = parse_load(line, rate * 8)
@@ -233,6 +259,7 @@ def parse(text, modes=MODES, initial_generation=1):
         clean.append(line)
     check(list(rows) == expected, "missing or out-of-order measurements")
     check(sum("LOAD" in r for r in rows.values()) in (0, len(rows)), "partial LOAD data")
+    check(sum("DISPATCH" in r for r in rows.values()) in (0, len(rows)), "partial DISPATCH data")
     last = initial_generation
     # Historical publication logs predate the queue. Require all three
     # counters on every snapshot once any of them appears.

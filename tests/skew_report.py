@@ -8,6 +8,7 @@ import sys
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
 from get_report import parse as parse_get, report as report_get
+from network_report import parse as parse_network, report as report_network
 from reactor_report import (DATA, PUBLICATION, SKEW, parse, report_data, report_publication,
                             report_queue, report_skew, report_stalls)
 
@@ -160,3 +161,57 @@ for wrong in ("", "hardware_crc32c:0\n", "hardware_crc32c:2\n"):
     except ValueError:
         continue
     raise AssertionError("accepted inconsistent CPU feature flags")
+
+# New clients report how much dispatch time the preceding request occupied.
+# Both historical comparison formats should accept complete, consistent rows.
+for filename, parser, options in [
+    ("docker-reactor-stalls-repeat", parse, DATA), ("docker-arm-crc", parse_get, [4500])
+]:
+    annotated = []
+    for line in (root / f"docs/results/{filename}.txt").read_text().splitlines():
+        if line.startswith("GET_SUM "):
+            total = line.split()[1].split("=")[1]
+            annotated.append(f"DISPATCH after_get=0 after_set=0 blocked_ns=0 other_ns={total}")
+        annotated.append(line)
+    _, clean = parser("\n".join(annotated), options)
+    assert clean == annotated
+    del annotated[next(i for i, line in enumerate(annotated) if line.startswith("DISPATCH "))]
+    try:
+        parser("\n".join(annotated), options)
+    except ValueError:
+        continue
+    raise AssertionError("accepted partial DISPATCH rows")
+
+# Preserve the complete two-host run including the overloaded pass. Boot and
+# setup output from either machine must stay out of the measurement export.
+log = (root / "docs/results/gce-network.txt").read_text()
+rows, clean = parse_network("boot messages\n" + log + "cleanup complete\n")
+assert clean == log.splitlines()
+assert sum(row["LOAD"]["completed"] for row in rows) == 504000
+out = StringIO()
+with redirect_stdout(out):
+    report_network(rows)
+assert out.getvalue().strip() in (root / "docs/network.md").read_text()
+for original, bad in [
+    ("M6_COMPLETE client", ""),
+    ("M6 0 CASE direct uniform 0", "M6 0 CASE peer uniform 0"),
+    ("M6 0 CASE direct uniform 0", "M6 0 CASE direct uniform 0\nM6 0 CASE direct uniform 0"),
+    ("M6 0 LOAD", "missing"),
+    ("clients=16", "clients=8"),
+    ("completed=36000", "completed=35999"),
+    ("after_set=", "after_set=99999"),
+    ("blocked_ns=", "blocked_ns=99999"),
+    ("keys=4097", "keys=4096"),
+    ("async_commits=9458", "async_commits=9457"),
+    ("get_samples=30639", "get_samples=30638"),
+    ("hardware_crc32c=1", "hardware_crc32c=0"),
+    ("rejected_commands=0", "rejected_commands=1"),
+    ("hot_percent=90", "hot_percent=80"),
+    ("rtt_only=", "rtt_only=99999"),
+]:
+    assert original in log
+    try:
+        parse_network(log.replace(original, bad, 1))
+    except ValueError:
+        continue
+    raise AssertionError(f"accepted inconsistent network trial {original}")

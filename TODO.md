@@ -7,13 +7,15 @@ See the [roadmap](docs/roadmap.md) for milestones and the [validation register](
 Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clients during the runtime comparison. SPDK already uses [DPDK for its default environment](https://spdk.io/doc/porting.html). Using DPDK for client networking is a separate decision.
 
 - [ ] **Compare Seastar before extending the SPDK reactor across cores.** Prototype one [Seastar](https://seastar.io/) shard with the same storage engine, SPDK queue pair, Linux TCP, CPU affinity, read depth, page cache, acknowledgment policy and RESP workload as the current reactor. Drive SPDK completions on the shard and check progress under saturation. Compare client P99 and P99.9, SET latency, CPU per operation, maintenance progress and scheduling complexity. Proceed to a multicore trial only if it preserves recovery, ordering and backpressure and shows a repeatable latency or maintainability benefit.
-- [ ] **Measure the Linux TCP path between two hosts.** Compare against loopback with the same client count, load and server. Measure client dispatch delay, round-trip time, server stalls, retransmissions and CPU load. Account separately for TLS and proxy overhead. Verify that the client can sustain the offered rate.
+- [x] [Compare direct TCP, local mutual TLS and two-host mutual TLS](docs/network.md#two-host-spdk-comparison) on the same SPDK server with verified replies. Retain all trials, including the uniform run with a multi-second backlog.
+- [ ] **Locate the first stall under uniform load.** Repeat below saturation and sweep the arrival rate. Trace the initial long reply, commit barriers, time between socket polls, client scheduling and proxy queues. Measure TLS and proxy costs independently in an isolated environment. Check whether a rate the client sustains on the hot set also works for uniform traffic.
 - [ ] **Evaluate [DPDK networking](https://doc.dpdk.org/guides/prog_guide/ethdev/ethdev.html) only if the two-host measurements show a network bottleneck.** Compare a userspace TCP implementation with tuned Linux TCP on the same hosts. Require Redis client compatibility, equivalent transport security and a repeatable end-to-end benefit that justifies dedicated cores and NIC ownership.
 
 ## Reactor reliability
 
 - [x] Drive reactor deadlines and expiry from independent virtual clocks. Replay 128 commit and completion schedules and check recovery. See the [R2 review](docs/redpanda.md#r2-and-towerdb).
-- [x] Check [durable publication, dependent reads and reply lifetime](docs/redpanda.md#checking-publication-order-with-tla) in a bounded TLA+ model with fault controls.\n- [ ] Extend the model to bank switching and extent reuse, then replay counterexamples against the engine.
+- [x] Check [durable publication, dependent reads and reply lifetime](docs/redpanda.md#checking-publication-order-with-tla) in a bounded TLA+ model with fault controls.
+- [ ] Extend the model to bank switching and extent reuse, then replay counterexamples against the engine.
 - [ ] Measure fair scheduling under sustained writes, reads and cleaning before changing reactor work budgets.
 - [ ] Measure allocator overhead under shard imbalance, including RSS, bytes per key and cross-thread frees.
 

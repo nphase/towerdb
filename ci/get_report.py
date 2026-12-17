@@ -5,7 +5,8 @@ from pathlib import Path
 import re
 
 from durable_report import check
-from reactor_report import GROUPS, LATE, LATENCY, SUMS, parse_load
+from reactor_report import (GROUPS, LATE, LATENCY, SUMS, parse_dispatch, parse_load,
+                            validate_dispatch, validate_late)
 
 METRICS = {"server_millicpu", "keys", "rejected_commands", "profile_get", "async_gets",
            "async_commits", "cache_page_hits", "cache_page_misses", "checkpoints"}
@@ -21,7 +22,11 @@ def validate(row, rate, hot):
         required.add("hardware_crc32c")
     if "LOAD" in row:
         required.add("LOAD")
+    if "DISPATCH" in row:
+        required.add("DISPATCH")
     check(row.keys() == required, "incomplete client or server data")
+    if "DISPATCH" in row:
+        validate_dispatch(row)
     check(row["profile_get"] == row["rejected_commands"] == row["checkpoints"] == 0,
           "unexpected profiling, rejection or checkpoint")
     check(row["keys"] == 4096 and row["server_millicpu"] > 0, "fixture or CPU")
@@ -30,6 +35,7 @@ def validate(row, rate, hot):
     check(row["async_commits"] == 4096 + sets, "durable commit count")
     check(row["cache_page_hits"] + row["cache_page_misses"] == 3 * total, "page count")
     if hot:
+        validate_late(row, gets)
         for name in SUMS:
             check(row["GET_SUM"][name] == row["GET_HOT_SUM"][name] + row["GET_COLD_SUM"][name],
                   "hot and cold totals")
@@ -67,6 +73,9 @@ def parse(text, rates, original_first=False, legacy=False):
                 workload += " hot_keys=128 hot_percent=90"
             check(line == workload and "workload" not in row, "workload")
             row["workload"] = True
+        elif line.startswith("DISPATCH"):
+            check("DISPATCH" not in row and not legacy, "duplicate or unexpected DISPATCH")
+            row["DISPATCH"] = parse_dispatch(line)
         elif line.startswith("LOAD"):
             check("LOAD" not in row and not legacy, "duplicate or unexpected LOAD")
             row["LOAD"] = parse_load(line, rate * 8)
@@ -86,6 +95,7 @@ def parse(text, rates, original_first=False, legacy=False):
             continue
         clean.append(line)
     check(len(rows) == len(expected), "missing trial")
+    check(sum("DISPATCH" in r for r in rows) in (0, len(rows)), "partial DISPATCH data")
     crc = {}
     for (tree, dist, rate), row in zip(expected, rows):
         flag = row.get("hardware_crc32c")

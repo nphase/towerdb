@@ -30,6 +30,8 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
+[Two-host SPDK trials](docs/network.md#two-host-spdk-comparison) measured **561 and 653 µs GET P99** with a hot set, mutual TLS and durable writes at 4,500 requests/s. Uniform access produced 1.78 ms on one pass and a 4.09 s P99 on the other as requests backed up. The 250 µs goal remains open. [Replay tests and a TLA+ model](docs/redpanda.md#r2-and-towerdb) now check ordering, recovery and buffer reuse before further scheduling changes.
+
 [Linux ARM64 checksum selection](docs/get.md#linux-arm64-checksum-selection) reduced the mean 8 KiB CRC32C time from about 15 µs to 0.74 µs in a Docker VM. Server CPU fell in all four paired comparisons. With hardware CRC enabled, scheduled GET P99 was 318–385 µs for uniform traffic and 234–507 µs for a hot set at 4,500 requests/s. The hot-set control had lower P99 on both passes. The 250 µs target remains open.
 
 [Borrowing GET pages](docs/get.md) reduced ordinary heap allocations from three to zero per warmed lookup in an isolated benchmark with short keys. The 8 KiB dispatch and encoding P99 fell from 2.46–2.54 µs to 1.67–1.79 µs. The [network trials](docs/get.md#client-measurements) showed no repeatable client P99 improvement. The latency client now reports how many replies arrived within the schedule and how long the rest took to drain.

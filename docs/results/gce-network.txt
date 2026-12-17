@@ -1,0 +1,191 @@
+M6 0 CASE direct uniform 0
+M6 0 DRIVER elapsed_ns=9006679053 retrans=0
+M6 0 keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8
+M6 0 LOAD completed=36000 in_window=35999 drain_ns=341033
+M6 0 DISPATCH after_get=18 after_set=1 blocked_ns=36067895 other_ns=129561206
+M6 0 GET samples=30639 dispatch_p99_ns=30623 rtt_p99_ns=997375 p50_ns=179711 p99_ns=1033215 p999_ns=1972223 p9999_ns=6807551 max_ns=7478837
+M6 0 GET_SUM dispatch_ns=165629101 rtt_ns=5926197928 elapsed_ns=6091827029
+M6 0 SET samples=5361 dispatch_p99_ns=30015 rtt_p99_ns=1925119 p50_ns=331775 p99_ns=1943551 p999_ns=2449407 p9999_ns=4993404 max_ns=4993404
+M6 0 SET_SUM dispatch_ns=24620162 rtt_ns=2096169808 elapsed_ns=2120789970
+M6 0 HOST elapsed_ns=9008311005 server_millicpu=749 proxy_millicpu=0 retrans=0
+M6 0 INFO keys=4097 rejected_commands=0 async_gets=28839 async_commits=9458 async_writes=1 overlap_reads=1 read_depth=8 cache_mib=4 cache_page_hits=6360 cache_page_misses=101640 profile_get=0 checkpoints=0 reactor_queue_depth=0 hardware_crc32c=1
+M6 1 CASE local uniform 0
+M6 1 DRIVER elapsed_ns=10279015339 retrans=0
+M6 1 keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8
+M6 1 LOAD completed=36000 in_window=35998 drain_ns=545569
+M6 1 DISPATCH after_get=0 after_set=36 blocked_ns=9809660 other_ns=145484830
+M6 1 GET samples=30639 dispatch_p99_ns=31743 rtt_p99_ns=656383 p50_ns=322559 p99_ns=673791 p999_ns=1208319 p9999_ns=2293759 max_ns=2796818
+M6 1 GET_SUM dispatch_ns=155294490 rtt_ns=9817093588 elapsed_ns=9972388078
+M6 1 SET samples=5361 dispatch_p99_ns=30463 rtt_p99_ns=2990079 p50_ns=508927 p99_ns=2994175 p999_ns=3973119 p9999_ns=5061172 max_ns=5061172
+M6 1 SET_SUM dispatch_ns=25849781 rtt_ns=3105139712 elapsed_ns=3130989493
+M6 1 HOST elapsed_ns=10309374988 server_millicpu=838 proxy_millicpu=245 retrans=0
+M6 1 INFO keys=4098 rejected_commands=0 async_gets=28846 async_commits=9458 async_writes=1 overlap_reads=1 read_depth=8 cache_mib=4 cache_page_hits=6339 cache_page_misses=113949 profile_get=0 checkpoints=0 reactor_queue_depth=0 hardware_crc32c=1
+M6 2 CASE peer uniform 0
+M6 2 HOST elapsed_ns=60231025967 server_millicpu=152 proxy_millicpu=40 retrans=0
+M6 2 INFO keys=4099 rejected_commands=0 async_gets=28850 async_commits=9458 async_writes=1 overlap_reads=1 read_depth=8 cache_mib=4 cache_page_hits=6324 cache_page_misses=113964 profile_get=0 checkpoints=0 reactor_queue_depth=0 hardware_crc32c=1
+M6 2 DRIVER elapsed_ns=11131479912 retrans=0
+M6 2 keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8
+M6 2 LOAD completed=36000 in_window=35998 drain_ns=726206
+M6 2 DISPATCH after_get=22 after_set=67 blocked_ns=50064148 other_ns=190445181
+M6 2 GET samples=30639 dispatch_p99_ns=45695 rtt_p99_ns=1728511 p50_ns=503807 p99_ns=1779711 p999_ns=3559423 p9999_ns=4087807 max_ns=4322977
+M6 2 GET_SUM dispatch_ns=240509329 rtt_ns=16409595161 elapsed_ns=16650104490
+M6 2 SET samples=5361 dispatch_p99_ns=45951 rtt_p99_ns=4030463 p50_ns=698367 p99_ns=4030463 p999_ns=4653055 p9999_ns=6572620 max_ns=6572620
+M6 2 SET_SUM dispatch_ns=42578022 rtt_ns=4486870741 elapsed_ns=4529448763
+M6 3 CASE peer uniform 0
+M6 3 HOST elapsed_ns=14279328294 server_millicpu=864 proxy_millicpu=160 retrans=0
+M6 3 INFO keys=4100 rejected_commands=0 async_gets=28780 async_commits=9458 async_writes=1 overlap_reads=1 read_depth=8 cache_mib=4 cache_page_hits=6489 cache_page_misses=113799 profile_get=0 checkpoints=0 reactor_queue_depth=0 hardware_crc32c=1
+M6 3 DRIVER elapsed_ns=14079178977 retrans=0
+M6 3 keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8
+M6 3 LOAD completed=36000 in_window=26156 drain_ns=3030833031
+M6 3 DISPATCH after_get=8549 after_set=1532 blocked_ns=30993864175066 other_ns=127950379
+M6 3 GET samples=30639 dispatch_p99_ns=4089446399 rtt_p99_ns=3178495 p50_ns=529407 p99_ns=4089446399 p999_ns=4194303999 p9999_ns=4211081215 max_ns=4213435838
+M6 3 GET_SUM dispatch_ns=30993992125445 rtt_ns=22046881517 elapsed_ns=31016039006962
+M6 3 SET samples=5361 dispatch_p99_ns=4076863487 rtt_p99_ns=250609663 p50_ns=763903 p99_ns=4089446399 p999_ns=4202692607 p9999_ns=4215881909 max_ns=4215881909
+M6 3 SET_SUM dispatch_ns=5303808977073 rtt_ns=81209658337 elapsed_ns=5385018635410
+M6 4 CASE local uniform 0
+M6 4 DRIVER elapsed_ns=10958959791 retrans=0
+M6 4 keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8
+M6 4 LOAD completed=36000 in_window=35998 drain_ns=410267
+M6 4 DISPATCH after_get=804 after_set=804 blocked_ns=7783765104 other_ns=214435013
+M6 4 GET samples=30639 dispatch_p99_ns=8388607 rtt_p99_ns=1554431 p50_ns=368639 p99_ns=9191423 p999_ns=18612223 p9999_ns=26673151 max_ns=35546543
+M6 4 GET_SUM dispatch_ns=7998200117 rtt_ns=13438162216 elapsed_ns=21436362333
+M6 4 SET samples=5361 dispatch_p99_ns=7618559 rtt_p99_ns=13598719 p50_ns=639999 p99_ns=17563647 p999_ns=27230207 p9999_ns=40094044 max_ns=40094044
+M6 4 SET_SUM dispatch_ns=1309875350 rtt_ns=10621388447 elapsed_ns=11931263797
+M6 4 HOST elapsed_ns=10987835433 server_millicpu=881 proxy_millicpu=236 retrans=0
+M6 4 INFO keys=4101 rejected_commands=0 async_gets=28830 async_commits=9458 async_writes=1 overlap_reads=1 read_depth=8 cache_mib=4 cache_page_hits=6366 cache_page_misses=113922 profile_get=0 checkpoints=0 reactor_queue_depth=0 hardware_crc32c=1
+M6 5 CASE direct uniform 0
+M6 5 DRIVER elapsed_ns=10248749115 retrans=0
+M6 5 keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8
+M6 5 LOAD completed=36000 in_window=35999 drain_ns=422524
+M6 5 DISPATCH after_get=368 after_set=366 blocked_ns=4252822372 other_ns=219563132
+M6 5 GET samples=30639 dispatch_p99_ns=4702207 rtt_p99_ns=1454079 p50_ns=256255 p99_ns=5300223 p999_ns=20938751 p9999_ns=31719423 max_ns=37288931
+M6 5 GET_SUM dispatch_ns=4472385504 rtt_ns=9415031331 elapsed_ns=13887416835
+M6 5 SET samples=5361 dispatch_p99_ns=4079615 rtt_p99_ns=12697599 p50_ns=442879 p99_ns=15286271 p999_ns=30113791 p9999_ns=39940895 max_ns=39940895
+M6 5 SET_SUM dispatch_ns=779521638 rtt_ns=6566364184 elapsed_ns=7345885822
+M6 5 HOST elapsed_ns=10250343187 server_millicpu=905 proxy_millicpu=0 retrans=0
+M6 5 INFO keys=4102 rejected_commands=0 async_gets=28843 async_commits=9458 async_writes=1 overlap_reads=1 read_depth=8 cache_mib=4 cache_page_hits=6339 cache_page_misses=113949 profile_get=0 checkpoints=0 reactor_queue_depth=0 hardware_crc32c=1
+M6 6 CASE direct hot 0
+M6 6 DRIVER elapsed_ns=10019068282 retrans=0
+M6 6 keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8 hot_keys=128 hot_percent=90
+M6 6 LOAD completed=36000 in_window=36000 drain_ns=0
+M6 6 DISPATCH after_get=0 after_set=16 blocked_ns=20157349 other_ns=262540448
+M6 6 GET samples=30639 dispatch_p99_ns=36031 rtt_p99_ns=298495 p50_ns=45055 p99_ns=314367 p999_ns=1638399 p9999_ns=2969599 max_ns=3475216
+M6 6 GET_SUM dispatch_ns=282697797 rtt_ns=2023872308 elapsed_ns=2306570105
+M6 6 SET samples=5361 dispatch_p99_ns=38399 rtt_p99_ns=2707455 p50_ns=208383 p99_ns=2752511 p999_ns=5283839 p9999_ns=7067675 max_ns=7067675
+M6 6 SET_SUM dispatch_ns=53164090 rtt_ns=1562154084 elapsed_ns=1615318174
+M6 6 GET_LATE dispatch_only=14 rtt_only=1833 both=0 combined=383 dispatch_ns=43039705 rtt_ns=677156428
+M6 6 GET_HOT samples=27630 dispatch_p99_ns=36095 rtt_p99_ns=264703 p50_ns=43199 p99_ns=274943 p999_ns=1359871 p9999_ns=3018751 max_ns=3475216
+M6 6 GET_HOT_SUM dispatch_ns=255845986 rtt_ns=1249122858 elapsed_ns=1504968844
+M6 6 GET_COLD samples=3009 dispatch_p99_ns=35135 rtt_p99_ns=402943 p50_ns=257535 p99_ns=421375 p999_ns=2744319 p9999_ns=2810190 max_ns=2810190
+M6 6 GET_COLD_SUM dispatch_ns=26851811 rtt_ns=774749450 elapsed_ns=801601261
+M6 6 HOST elapsed_ns=10020722921 server_millicpu=411 proxy_millicpu=0 retrans=0
+M6 6 INFO keys=4103 rejected_commands=0 async_gets=3618 async_commits=9458 async_writes=1 overlap_reads=1 read_depth=8 cache_mib=4 cache_page_hits=95301 cache_page_misses=24987 profile_get=0 checkpoints=0 reactor_queue_depth=0 hardware_crc32c=1
+M6 7 CASE local hot 0
+M6 7 DRIVER elapsed_ns=10408558501 retrans=0
+M6 7 keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8 hot_keys=128 hot_percent=90
+M6 7 LOAD completed=36000 in_window=35999 drain_ns=49192
+M6 7 DISPATCH after_get=0 after_set=0 blocked_ns=0 other_ns=198678321
+M6 7 GET samples=30639 dispatch_p99_ns=33599 rtt_p99_ns=389119 p50_ns=124159 p99_ns=399871 p999_ns=777215 p9999_ns=2510847 max_ns=3151343
+M6 7 GET_SUM dispatch_ns=198678321 rtt_ns=4532101577 elapsed_ns=4730779898
+M6 7 SET samples=5361 dispatch_p99_ns=34239 rtt_p99_ns=1789951 p50_ns=306175 p99_ns=1794047 p999_ns=2768895 p9999_ns=2985002 max_ns=2985002
+M6 7 SET_SUM dispatch_ns=35799056 rtt_ns=1925903891 elapsed_ns=1961702947
+M6 7 GET_LATE dispatch_only=9 rtt_only=3668 both=0 combined=25 dispatch_ns=29733297 rtt_ns=1309754246
+M6 7 GET_HOT samples=27630 dispatch_p99_ns=33727 rtt_p99_ns=353279 p50_ns=121855 p99_ns=361471 p999_ns=722943 p9999_ns=2293759 max_ns=2534690
+M6 7 GET_HOT_SUM dispatch_ns=179903280 rtt_ns=3493813976 elapsed_ns=3673717256
+M6 7 GET_COLD samples=3009 dispatch_p99_ns=32831 rtt_p99_ns=493567 p50_ns=344575 p99_ns=512511 p999_ns=1789951 p9999_ns=3151343 max_ns=3151343
+M6 7 GET_COLD_SUM dispatch_ns=18775041 rtt_ns=1038287601 elapsed_ns=1057062642
+M6 7 HOST elapsed_ns=10437229855 server_millicpu=430 proxy_millicpu=238 retrans=0
+M6 7 INFO keys=4104 rejected_commands=0 async_gets=3619 async_commits=9458 async_writes=1 overlap_reads=1 read_depth=8 cache_mib=4 cache_page_hits=95298 cache_page_misses=24990 profile_get=0 checkpoints=0 reactor_queue_depth=0 hardware_crc32c=1
+M6 8 CASE peer hot 0
+M6 8 HOST elapsed_ns=11638762215 server_millicpu=390 proxy_millicpu=205 retrans=0
+M6 8 INFO keys=4105 rejected_commands=0 async_gets=3615 async_commits=9458 async_writes=1 overlap_reads=1 read_depth=8 cache_mib=4 cache_page_hits=95310 cache_page_misses=24978 profile_get=0 checkpoints=0 reactor_queue_depth=0 hardware_crc32c=1
+M6 8 DRIVER elapsed_ns=11123452450 retrans=0
+M6 8 keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8 hot_keys=128 hot_percent=90
+M6 8 LOAD completed=36000 in_window=35999 drain_ns=267541
+M6 8 DISPATCH after_get=0 after_set=0 blocked_ns=0 other_ns=151525853
+M6 8 GET samples=30639 dispatch_p99_ns=32895 rtt_p99_ns=553983 p50_ns=289279 p99_ns=561151 p999_ns=1189887 p9999_ns=2465791 max_ns=2644185
+M6 8 GET_SUM dispatch_ns=151525853 rtt_ns=9573242732 elapsed_ns=9724768585
+M6 8 SET samples=5361 dispatch_p99_ns=33279 rtt_p99_ns=2146303 p50_ns=469503 p99_ns=2150399 p999_ns=3071999 p9999_ns=3188562 max_ns=3188562
+M6 8 SET_SUM dispatch_ns=26618525 rtt_ns=2815755281 elapsed_ns=2842373806
+M6 8 GET_LATE dispatch_only=0 rtt_only=30033 both=0 combined=244 dispatch_ns=151115484 rtt_ns=9484359991
+M6 8 GET_HOT samples=27630 dispatch_p99_ns=33343 rtt_p99_ns=518655 p50_ns=286207 p99_ns=523775 p999_ns=1017855 p9999_ns=2465791 max_ns=2644185
+M6 8 GET_HOT_SUM dispatch_ns=136546923 rtt_ns=8050490102 elapsed_ns=8187037025
+M6 8 GET_COLD samples=3009 dispatch_p99_ns=32223 rtt_p99_ns=653311 p50_ns=507391 p99_ns=659455 p999_ns=1890303 p9999_ns=2632871 max_ns=2632871
+M6 8 GET_COLD_SUM dispatch_ns=14978930 rtt_ns=1522752630 elapsed_ns=1537731560
+M6 9 CASE peer hot 0
+M6 9 HOST elapsed_ns=11538704512 server_millicpu=391 proxy_millicpu=203 retrans=0
+M6 9 INFO keys=4106 rejected_commands=0 async_gets=3620 async_commits=9458 async_writes=1 overlap_reads=1 read_depth=8 cache_mib=4 cache_page_hits=95295 cache_page_misses=24993 profile_get=0 checkpoints=0 reactor_queue_depth=0 hardware_crc32c=1
+M6 9 DRIVER elapsed_ns=11126506125 retrans=0
+M6 9 keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8 hot_keys=128 hot_percent=90
+M6 9 LOAD completed=36000 in_window=35998 drain_ns=220453
+M6 9 DISPATCH after_get=0 after_set=0 blocked_ns=0 other_ns=371691991
+M6 9 GET samples=30639 dispatch_p99_ns=73471 rtt_p99_ns=629759 p50_ns=318463 p99_ns=653311 p999_ns=1040383 p9999_ns=1994751 max_ns=2826103
+M6 9 GET_SUM dispatch_ns=371691991 rtt_ns=10436531859 elapsed_ns=10808223850
+M6 9 SET samples=5361 dispatch_p99_ns=74623 rtt_p99_ns=1810431 p50_ns=500223 p99_ns=1810431 p999_ns=2994175 p9999_ns=3276288 max_ns=3276288
+M6 9 SET_SUM dispatch_ns=66215011 rtt_ns=2925725737 elapsed_ns=2991940748
+M6 9 GET_LATE dispatch_only=0 rtt_only=30263 both=25 combined=154 dispatch_ns=371356552 rtt_ns=10388641151
+M6 9 GET_HOT samples=27630 dispatch_p99_ns=73471 rtt_p99_ns=560127 p50_ns=312319 p99_ns=583679 p999_ns=873471 p9999_ns=1857535 max_ns=2231085
+M6 9 GET_HOT_SUM dispatch_ns=335157130 rtt_ns=8814186537 elapsed_ns=9149343667
+M6 9 GET_COLD samples=3009 dispatch_p99_ns=75391 rtt_p99_ns=812031 p50_ns=537599 p99_ns=835583 p999_ns=1609727 p9999_ns=2826103 max_ns=2826103
+M6 9 GET_COLD_SUM dispatch_ns=36534861 rtt_ns=1622345322 elapsed_ns=1658880183
+M6 10 CASE local hot 0
+M6 10 DRIVER elapsed_ns=10495459931 retrans=0
+M6 10 keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8 hot_keys=128 hot_percent=90
+M6 10 LOAD completed=36000 in_window=35999 drain_ns=105509
+M6 10 DISPATCH after_get=3 after_set=20 blocked_ns=18416600 other_ns=173468572
+M6 10 GET samples=30639 dispatch_p99_ns=35455 rtt_p99_ns=398335 p50_ns=123647 p99_ns=411647 p999_ns=1122303 p9999_ns=3551231 max_ns=4794198
+M6 10 GET_SUM dispatch_ns=191885172 rtt_ns=4585466005 elapsed_ns=4777351177
+M6 10 SET samples=5361 dispatch_p99_ns=35391 rtt_p99_ns=2867199 p50_ns=308735 p99_ns=2871295 p999_ns=4710399 p9999_ns=6536131 max_ns=6536131
+M6 10 SET_SUM dispatch_ns=29444667 rtt_ns=2279847135 elapsed_ns=2309291802
+M6 10 GET_LATE dispatch_only=14 rtt_only=3663 both=3 combined=17 dispatch_ns=39570632 rtt_ns=1332777021
+M6 10 GET_HOT samples=27630 dispatch_p99_ns=35455 rtt_p99_ns=354815 p50_ns=121343 p99_ns=361471 p999_ns=969727 p9999_ns=4227071 max_ns=4794198
+M6 10 GET_HOT_SUM dispatch_ns=174183624 rtt_ns=3533227264 elapsed_ns=3707410888
+M6 10 GET_COLD samples=3009 dispatch_p99_ns=35327 rtt_p99_ns=605183 p50_ns=345087 p99_ns=613375 p999_ns=1691647 p9999_ns=2674539 max_ns=2674539
+M6 10 GET_COLD_SUM dispatch_ns=17701548 rtt_ns=1052238741 elapsed_ns=1069940289
+M6 10 HOST elapsed_ns=10524869697 server_millicpu=446 proxy_millicpu=238 retrans=0
+M6 10 INFO keys=4107 rejected_commands=0 async_gets=3618 async_commits=9458 async_writes=1 overlap_reads=1 read_depth=8 cache_mib=4 cache_page_hits=95301 cache_page_misses=24987 profile_get=0 checkpoints=0 reactor_queue_depth=0 hardware_crc32c=1
+M6 11 CASE direct hot 0
+M6 11 DRIVER elapsed_ns=9980620693 retrans=0
+M6 11 keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8 hot_keys=128 hot_percent=90
+M6 11 LOAD completed=36000 in_window=36000 drain_ns=0
+M6 11 DISPATCH after_get=5 after_set=22 blocked_ns=53864018 other_ns=247194489
+M6 11 GET samples=30639 dispatch_p99_ns=33599 rtt_p99_ns=299007 p50_ns=43263 p99_ns=314367 p999_ns=1279999 p9999_ns=5128191 max_ns=8234303
+M6 11 GET_SUM dispatch_ns=301058507 rtt_ns=1961528638 elapsed_ns=2262587145
+M6 11 SET samples=5361 dispatch_p99_ns=33087 rtt_p99_ns=2998271 p50_ns=207615 p99_ns=3039231 p999_ns=6422527 p9999_ns=9341873 max_ns=9341873
+M6 11 SET_SUM dispatch_ns=49879429 rtt_ns=1612071839 elapsed_ns=1661951268
+M6 11 GET_LATE dispatch_only=17 rtt_only=1879 both=5 combined=331 dispatch_ns=75244957 rtt_ns=655199997
+M6 11 GET_HOT samples=27630 dispatch_p99_ns=33471 rtt_p99_ns=257023 p50_ns=41599 p99_ns=268287 p999_ns=961535 p9999_ns=5128191 max_ns=8234303
+M6 11 GET_HOT_SUM dispatch_ns=266254663 rtt_ns=1184463554 elapsed_ns=1450718217
+M6 11 GET_COLD samples=3009 dispatch_p99_ns=34751 rtt_p99_ns=488959 p50_ns=259583 p99_ns=502783 p999_ns=2019327 p9999_ns=6313143 max_ns=6313143
+M6 11 GET_COLD_SUM dispatch_ns=34803844 rtt_ns=777065084 elapsed_ns=811868928
+M6 11 HOST elapsed_ns=9982287449 server_millicpu=410 proxy_millicpu=0 retrans=0
+M6 11 INFO keys=4108 rejected_commands=0 async_gets=3617 async_commits=9458 async_writes=1 overlap_reads=1 read_depth=8 cache_mib=4 cache_page_hits=95301 cache_page_misses=24987 profile_get=0 checkpoints=0 reactor_queue_depth=0 hardware_crc32c=1
+M6 12 CASE peer uniform 1
+M6 12 HOST elapsed_ns=11546462891 server_millicpu=781 proxy_millicpu=210 retrans=0
+M6 12 INFO keys=4109 rejected_commands=0 async_gets=28847 async_commits=9458 async_writes=1 overlap_reads=1 read_depth=8 cache_mib=4 cache_page_hits=6333 cache_page_misses=113955 profile_get=1 get_samples=30639 get_total_p99_ns=343551 reactor_active_ge250us=2555 reactor_active_max_ns=2391194 checkpoints=0 reactor_queue_depth=0 hardware_crc32c=1
+M6 12 DRIVER elapsed_ns=11152653215 retrans=0
+M6 12 keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8
+M6 12 LOAD completed=36000 in_window=35998 drain_ns=711261
+M6 12 DISPATCH after_get=0 after_set=18 blocked_ns=11183021 other_ns=308851242
+M6 12 GET samples=30639 dispatch_p99_ns=69887 rtt_p99_ns=1058815 p50_ns=520703 p99_ns=1085439 p999_ns=2445311 p9999_ns=2985983 max_ns=3216626
+M6 12 GET_SUM dispatch_ns=320034263 rtt_ns=16491517927 elapsed_ns=16811552190
+M6 12 SET samples=5361 dispatch_p99_ns=69759 rtt_p99_ns=3100671 p50_ns=708607 p99_ns=3121151 p999_ns=4169727 p9999_ns=5630245 max_ns=5630245
+M6 12 SET_SUM dispatch_ns=53424423 rtt_ns=4416552989 elapsed_ns=4469977412
+M6 13 CASE peer hot 1
+M6 13 HOST elapsed_ns=11639595915 server_millicpu=396 proxy_millicpu=205 retrans=0
+M6 13 INFO keys=4110 rejected_commands=0 async_gets=3618 async_commits=9458 async_writes=1 overlap_reads=1 read_depth=8 cache_mib=4 cache_page_hits=95304 cache_page_misses=24984 profile_get=1 get_samples=30639 get_total_p99_ns=249343 reactor_active_ge250us=894 reactor_active_max_ns=2656896 checkpoints=0 reactor_queue_depth=0 hardware_crc32c=1
+M6 13 DRIVER elapsed_ns=11238490308 retrans=1
+M6 13 keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8 hot_keys=128 hot_percent=90
+M6 13 LOAD completed=36000 in_window=35998 drain_ns=261540
+M6 13 DISPATCH after_get=2 after_set=3 blocked_ns=8969794 other_ns=269546911
+M6 13 GET samples=30639 dispatch_p99_ns=55871 rtt_p99_ns=615423 p50_ns=303615 p99_ns=629759 p999_ns=1251327 p9999_ns=2764799 max_ns=5874648
+M6 13 GET_SUM dispatch_ns=278516705 rtt_ns=10107323908 elapsed_ns=10385840613
+M6 13 SET samples=5361 dispatch_p99_ns=55487 rtt_p99_ns=2703359 p50_ns=485887 p99_ns=2707455 p999_ns=3477503 p9999_ns=8487505 max_ns=8487505
+M6 13 SET_SUM dispatch_ns=47917483 rtt_ns=2966545443 elapsed_ns=3014462926
+M6 13 GET_LATE dispatch_only=2 rtt_only=30084 both=11 combined=212 dispatch_ns=278131958 rtt_ns=10026604890
+M6 13 GET_HOT samples=27630 dispatch_p99_ns=56127 rtt_p99_ns=548863 p50_ns=299007 p99_ns=565247 p999_ns=1251327 p9999_ns=2924543 max_ns=5874648
+M6 13 GET_HOT_SUM dispatch_ns=253428555 rtt_ns=8528587467 elapsed_ns=8782016022
+M6 13 GET_COLD samples=3009 dispatch_p99_ns=50367 rtt_p99_ns=739327 p50_ns=523775 p99_ns=758783 p999_ns=1206271 p9999_ns=2454195 max_ns=2454195
+M6 13 GET_COLD_SUM dispatch_ns=25088150 rtt_ns=1578736441 elapsed_ns=1603824591
+M6_COMPLETE client
+M6_COMPLETE server
