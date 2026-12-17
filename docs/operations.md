@@ -30,6 +30,24 @@ The [drill](../tests/snapshot.py) deletes both disposable original files after b
 
 The manifest detects accidental changes. An attacker able to replace both data and manifest could forge the set. Protect backups separately and encrypt them at rest. Raw copies include deleted and superseded data. The tool cannot detect stale but internally valid originals, prove that all files came from the same server, or protect against actors bypassing advisory locks. This test is local and covers stopped file databases only. Recovery across independent failure domains, live snapshots, SPDK namespaces and replicated groups require separate drills.
 
+## Independent acknowledgment ledger
+
+[powercheck.py](../tools/powercheck.py) runs on a separate client that stays powered. Use a disposable empty database with durable acknowledgments, exclusive access, private mutual TLS, AUTH and at least the requested key capacity. The client needs Python 3, redis-py with Retry support and a reliable filesystem for its SQLite ledger. Set TOWER_PASSWORD securely. Supply a directory containing server-ca.crt, client.crt and client.key. The host name must match the server certificate.
+
+```sh
+python3 tools/powercheck.py write /witness/run01.db tower-test 6502 /private/client --keys 2048 --writes 100000
+# After the writer has stopped and the original server has recovered
+python3 tools/powercheck.py verify /witness/run01.db tower-test 6502 /private/client
+```
+
+The writer creates an exclusive new ledger, cycles through random-namespace 256-byte keys and writes deterministic 8 KiB values. Each SET has a different version. The writer commits an intent locally before sending, then commits the observed success before issuing the next write. At most one SET can be unresolved. Automatic retries are disabled. The tool does not control power or restart the database.
+
+For a hardware drill, interrupt only the isolated server during the write run using independent power control. Record the device, cache and power-loss-protection configuration and the cut time. Stop the client if it has not already failed. Preserve the ledger and the device. Restart from the same namespace without initialization, isolate other writers and run verify. Compare generations and checkpoint progress as well. Use fresh fixtures and ledger paths for independent repetitions. A disconnect alone proves nothing about power retention.
+
+The verifier checks ledger integrity and sequence, then compares every slot with the exact bytes of its last recorded success. For the one possible unresolved operation, it also accepts the exact issued value. An acknowledgment received immediately before a failure but never recorded in the ledger counts as unresolved. Use equal keys and writes to retain every version as a separate key. Repeated overwrites test the latest required state per key. The ledger records one serial client and excludes TTL, deletes, concurrent writers and cross-key atomicity. It is intentionally slow and unsuitable for measuring P99.
+
+The [Linux process-loss test](../tests/witness.py) killed a reactor after 63 recorded writes and a 64th in flight at the ledger boundary. It verified all eight slots on recovery, accepted either permitted final version and rejected a stale value, missing key, damaged value and a ledger gap. The [TLS tests](../tests/tls.py) also executed the CLI on one- and two-owner fixtures. Physical power loss remains untested.
+
 ## Failure and wear experiments
 
 - Run ctest --test-dir build --output-on-failure for commit cuts, stale reads, corruption, checkpoint races, process loss, multi-owner network requests, offline verification and copy tests.

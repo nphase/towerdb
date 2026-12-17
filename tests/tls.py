@@ -136,6 +136,11 @@ def main():
                 proxy.wait(90)
             else:
                 check(root, port, password)
+                witness = Path(__file__).resolve().parents[1] / "tools/powercheck.py"
+                for action in ("write", "verify"):
+                    subprocess.run([sys.executable, "-B", witness, action, root / "witness.db",
+                                    host, str(port), root, "--keys", "8", "--writes", "16"],
+                                   env=dict(os.environ, TOWER_PASSWORD=password), check=True, timeout=15)
                 if len(sys.argv) > 2:
                     benchmark(sys.argv[2], root, port, password, host)
         finally:

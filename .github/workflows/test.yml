@@ -17,6 +17,7 @@ jobs:
       - run: ctest --test-dir build --output-on-failure
       - run: /usr/bin/python3 -B tests/redis_compat.py ./build/towerd
       - run: /usr/bin/python3 -B tests/redis_compat.py ./build/towerd --reactor-group
+      - run: /usr/bin/python3 -B tests/witness.py ./build/towerd
       - run: /usr/bin/python3 -B tests/tls.py ./build/towerd ./build/latency
       - run: /usr/bin/python3 -B tests/tls.py ./build/towerd ./build/latency --reactor-group
       - run: python3 -B tests/restart.py ./build/towerd ./build/latency --direct
