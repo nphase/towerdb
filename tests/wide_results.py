@@ -10,7 +10,7 @@ import sys
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
 from wide_report import report, validate
-from dense_recovery import COUNT, COLD, LANES, ROUNDS, payload, reconcile
+from dense_recovery import COUNT, COLD, LANES, ROUNDS, mixed_commands, payload, reconcile
 
 
 def reject(fn, *args):
@@ -112,3 +112,57 @@ for i, r in enumerate((controls[2], paced[2], paced[3], controls[3])):
     label = ("Normal 1", "Paced 1", "Paced 2", "Normal 2")[i]
     assert (f"| {label} | {r['refused']} | {r['joined']:,} | {r['paced']:,} | "
             f"{r['survived']} |") in doc
+
+# For a hot slot, all changing keys accessed by this pipeline belong to its
+# lane. Cold slots are immutable after preload. Check the mix across wraps.
+reads = 0
+for version in range(1, ROUNDS + 1):
+    for slot in range(COLD, COUNT):
+        ops = list(mixed_commands(slot, version))
+        assert ops[:3] == [("GET", slot), ("SET", slot), ("GET", slot)]
+        assert all(op == "GET" and 0 <= i < COUNT and (i < COLD or i % LANES == slot % LANES)
+                   for op, i in ops[3:])
+        reads += len(ops) - 1
+assert reads == 162475
+
+
+doc = (repo / "docs/queue-recovery.md").read_text()
+events = (repo / "docs/results/docker-queue-recovery.jsonl").read_text().splitlines()
+runtimes = [("native", 4), ("native", 1), ("seastar", 1)]
+assert len(events) == 24
+totals = [0, 0]
+for index, event in enumerate(events):
+    r = json.loads(event)
+    paced = 6 <= index < 18
+    repeat = index // 12 + 1
+    engine, owners = runtimes[index % 6 // 2]
+    commit = bool(index % 2) != paced
+    mode = "commit" if commit else "clean"
+    name = f"export-queue-{engine}-{owners}-{mode}" + ("-paced" if paced else "")
+    assert r["repeat"] == repeat and r["run"] == name
+    assert (r["runtime"], r["owners"], r["layout"]) == (engine, owners, mode)
+    assert r["checked"] == reads and 0 < r["resumed"] <= reads - r["before_clean"]
+    assert r["before_clean"] >= 0 and bool(r["before_clean"]) == commit
+    if paced and repeat == 1 and owners == 1:
+        assert r["paced"] is None
+    else:
+        assert 0 <= r["paced"] <= r["acked"] - r["joined"] and bool(r["paced"]) == paced
+    assert r["acked"] + r["refused"] == COUNT + (COUNT - COLD) * ROUNDS
+    assert COUNT <= r["acked"] and 0 < r["joined"] < r["acked"]
+    assert 0 <= r["older"] <= r["refused"] and r["final_ack"] == 1
+    assert 0 <= r["survived"] <= r["unresolved"] == LANES - 1
+    assert r["verified"] == r["restored"] == COUNT
+    assert r["export_writes"] == r["export_unmaps"] == 0
+    if repeat == 2 and owners == 1:
+        assert 0 <= r["early"] <= r["extra"] and 0 <= r["limit"] <= r["extra"] // 16
+        assert r["limit"] == r["refused"]
+        assert (f"| {engine} | {mode} | {'on' if paced else 'off'} | {r['extra']:,} | "
+                f"{r['early']:,} | {r['limit']} | {r['refused']} |") in doc
+    else:
+        assert "limit" not in r
+    totals[paced] += r["refused"]
+    stops = "—" if r["paced"] is None else str(r["paced"])
+    assert (f"| {repeat} | {engine} | {owners} | {mode} | {'on' if paced else 'off'} | "
+            f"{stops} | {r['refused']} | {r['resumed']:,} | {r['before_clean']:,} | "
+            f"{r['survived']} |") in doc
+assert f"**{totals[0]} refusals without pacing and {totals[1]} with pacing**" in doc

@@ -232,14 +232,13 @@ We excluded an earlier batch because a generic fixture rule assigned 192 MiB to 
 | hot-commit-2 | 1,958 | 51,384 | 21 | 13,227 |
 | hot-clean-2 | 14,271 | 63,427 | 17 | 0 |
 
-
 Across the eight matched pairs, the commit policy reduced GET RTT P99 in seven and scheduled GET P99 in five. The best scheduled results were 258.6 µs uniform and 259.1 µs hot. In the slowest repeat, scheduled P99 reached 337.6 ms and dispatch P99 reached 337.1 ms. Only 186,988 of 192,000 operations completed in the six-second window. Keep this pass in the comparison. The origin of the pause is unresolved. The next comparison needs separate client CPUs and foreground publication timing under the commit policy.
 
 ## Recovery and limitations
 
 All 40 valid runs accepted all 7,680,000 scheduled operations, including 1,155,120 SETs. None reached scheduled GET P99 below 250 µs. After the measured interval the runner wrote a distinct marker to one key per owner. The 28 untraced runs killed the server with SIGKILL. The 12 traced runs stopped gracefully to dump the log. On restart all 184,320 value checks passed, including the 160 markers. The target stayed alive.
 
-The timed workload rewrites the same bytes per key. Markers check the last change on each owner but do not distinguish every historical version. See the [versioned crash and restore tests](wide.md#versioned-crash-and-restore) for separate checks. [Deterministic reactor tests](../tests/reactor.cpp) hold cleaner reads, exhaust the read allowance, detach a queued client, verify ordered reads behind pending and queued writes and reopen the store. Two additional randomized histories exercise caching and churn with the new modes. Physical power loss, sustained device wear and a full-scale population remain untested.
+The timed workload rewrites the same bytes per key. Markers check the last change on each owner but do not distinguish every historical version. The [mixed versioned tests](queue-recovery.md) check reads before and after each overwrite with both new policies. The [write-only tests](wide.md#versioned-crash-and-restore) also check interrupted groups. [Deterministic reactor tests](../tests/reactor.cpp) hold cleaner reads, exhaust the read allowance, detach a queued client, verify ordered reads behind pending and queued writes and reopen the store. Two additional randomized histories exercise caching and churn with the new modes. Physical power loss, sustained device wear and a full-scale population remain untested.
 
 The [Redpanda scheduling experiments](redpanda.md) motivated explicit work limits and separate measurements of client backlog and owner queueing. Both modes use the shared reactor code. These four-owner timings use the native runtime. A [Seastar comparison](runtime.md) still needs dedicated hardware before any change of runtime.
 

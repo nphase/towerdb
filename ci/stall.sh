@@ -6,10 +6,11 @@ export PATH="/opt/spdk/scripts:$PATH"
 export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
 cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build . -j5 --target towerd latency
-if [[ ${1:-} == runtime* || ${1:-} == ring-recovery || ${1:-} == flow-recovery || ${1:-} == fuse-recovery ]]; then
-    cmake -S /src -B . -DTOWER_SEASTAR=ON
-    cmake --build . -j3 --target towerd_seastar
-fi
+case "${1:-}" in
+    runtime*|ring-recovery|flow-recovery|fuse-recovery|queue-recovery|queue-paced-recovery)
+        cmake -S /src -B . -DTOWER_SEASTAR=ON
+        cmake --build . -j3 --target towerd_seastar ;;
+esac
 nqn=nqn.2025-01.io.towerdb:stall
 transport="trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:$nqn"
 trial() (
@@ -444,6 +445,15 @@ case "${1:-sweep}" in
         cmake --build . -j4 --target towerctl
         for n in 1 2 4; do
             trial "export-witness-$n" 0 recovery "$n" witness
+        done ;;
+    queue-recovery|queue-paced-recovery)
+        cmake --build . -j4 --target towerctl
+        policies=(clean commit)
+        if [[ $1 == queue-paced-recovery ]]; then policies=(commit-paced clean-paced); fi
+        for runtime in native-4 native-1 seastar-1; do
+            for policy in "${policies[@]}"; do
+                trial "export-queue-$runtime-$policy" 0 recovery "${runtime#*-}" "queue-${runtime%-*}-$policy"
+            done
         done ;;
     paced-recovery)
         cmake --build . -j4 --target towerctl

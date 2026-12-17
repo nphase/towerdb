@@ -207,6 +207,21 @@ def witness(root):
           "refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3", flush=True)
 
 
+if mode and mode.startswith("queue-"):
+    from dense_recovery import run
+    _, runtime, policy, *extra = mode.split("-")
+    assert extra in ([], ["paced"])
+    assert policy in ("clean", "commit") and (runtime, n) in (
+        ("native", 4), ("native", 1), ("seastar", 1))
+    device, = json.loads(subprocess.check_output(["rpc.py", "bdev_get_bdevs", "-b", "scratch"],
+                                                 timeout=10))
+    assert device["block_size"] == 4096 and device["num_blocks"] == 16384
+    with tempfile.TemporaryDirectory() as d:
+        run(Path(d), policy, snapshot, stats, n=n, seastar=runtime == "seastar",
+            pace_groups=bool(extra))
+    sys.exit(0)
+
+
 if mode in ("dense-banks", "dense-ring", "dense-paced"):
     from dense_recovery import run
     assert n == 4

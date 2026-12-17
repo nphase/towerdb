@@ -61,7 +61,7 @@ For isolated native multicore runs, [`--trace-owners --trace-cpu`](pause.md) rec
 
 With `--async-reclaim --work-budgets`, [`--resume-gets clean`](read-queue.md#reading-during-cleaning) lets the owner resume consecutive GETs at the front of the queue during cleaner I/O. It stops at a mutation or a query such as INFO. The usual per-pass work budget and outstanding read limits apply. The cleaner drains old read plans before relocating records.
 
-[`--resume-gets commit`](read-queue.md#reading-before-cleaning) includes that behavior and lets independent incoming GETs proceed while maintenance waits for an outstanding foreground commit. It allows up to one read depth of extra arrivals per commit, including hits. A key that might change in the pending group or queued work must wait. Neither mode changes when a write receives its durable ACK. Both are experimental and disabled by default.
+[`--resume-gets commit`](read-queue.md#reading-before-cleaning) includes that behavior and lets independent incoming GETs proceed while maintenance waits for an outstanding foreground commit. It allows up to one read depth of extra arrivals per commit, including hits. A key that might change in the pending group or queued work must wait. Neither mode changes when a write receives its durable ACK. Both are experimental and disabled by default. [Versioned pipeline tests](queue-recovery.md) cover both options with and without group pacing.
 
 INFO reports `resume_gets` for either mode and `commit_gets` for the second. The corresponding counters are `ring_resumed_gets` (issued from the queue during cleaning) and `ring_before_clean_gets` (admitted during the extra commit window). They appear only when enabled and use the `reactor_N_` prefix in a group.
 

@@ -27,9 +27,10 @@ cpus = (2, 4, 6, 8)
 value = bytes(range(256)) * 32
 
 
-def command(n, *extra, mode="durable", allowed=cpus):
+def command(n, *extra, mode="durable", allowed=cpus, seastar=False):
     publication = ["--overlap-reads", "--async-writes"] if mode == "durable" else []
-    return ["taskset", "-c", ",".join(map(str, allowed)), "./towerd", "--reactor",
+    binary = "./towerd_seastar" if seastar else "./towerd"
+    return ["taskset", "-c", ",".join(map(str, allowed)), binary, "--reactor",
             "--nvme-tcp", TRANSPORT, "--shards", str(n), "--keys", str(8192 // n),
             "--read-depth", "8", "--durability", mode, *publication, *extra]
 
@@ -40,14 +41,18 @@ def refused(n, reason, *extra, allowed=cpus):
 
 
 @contextmanager
-def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL):
-    p = subprocess.Popen(command(n, *extra, mode=mode), env=env, stdout=stdout)
+def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False):
+    p = subprocess.Popen(command(n, *extra, mode=mode, seastar=seastar), env=env, stdout=stdout)
     try:
         wait_port("127.0.0.1", 6380, 15, p)
         with redis.Redis(host="127.0.0.1", port=6380, password=env["TOWER_PASSWORD"],
                          socket_timeout=12, retry=Retry(NoBackoff(), 0)) as client:
             meta = client.info()
             assert meta["shards"] == n and meta["durability"] == mode
+            assert meta.get("seastar", 0) == int(seastar)
+            if seastar:
+                from runtime_trial import check_signal_masks
+                check_signal_masks(p.pid)
             if n > 1:
                 assert meta["nvme_namespace_pages"] // n == meta["nvme_shard_pages"]
                 assert [meta[f"reactor_{i}_cpu"] for i in range(n)] == list(cpus[:n])

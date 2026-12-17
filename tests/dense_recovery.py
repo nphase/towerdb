@@ -23,7 +23,21 @@ def reconcile(last, unresolved, slot, got):
     raise ValueError(f"unexpected value for slot {slot} after acknowledged version {last[slot]}")
 
 
-def run(root, mode, snapshot, stats):
+def mixed_commands(slot, version):
+    # Each lane owns its mutable keys. Read the same slot before and after
+    # SET, then check one cold slot and neighbors on both sides of the cursor.
+    yield "GET", slot
+    yield "SET", slot
+    yield "GET", slot
+    yield "GET", (slot + 53 * version) % COLD
+    for stride in (-1, 1):
+        yield "GET", COLD + (slot - COLD + stride * LANES) % (COUNT - COLD)
+    # 17 GETs per three SETs, including across version boundaries.
+    if ((version - 1) * (COUNT - COLD) + slot - COLD) % 3 != 2:
+        yield "GET", COLD + (slot - COLD + 97 * LANES) % (COUNT - COLD)
+
+
+def run(root, mode, snapshot, stats, *, n=4, seastar=False, pace_groups=False):
     import redis
     from network_trial import process, wait_port
     from spdk_group import serve, connect, env, TRANSPORT
@@ -33,8 +47,13 @@ def run(root, mode, snapshot, stats):
     layout = ["--ring"] if ring else []
     options = (["--ring", "--async-reclaim", "--coalesce-reclaim", "--ring-start-pct", "94"]
                if ring else ["--async-checkpoint", "--async-appends", "--defer-mirrors"])
-    parts = groups(4, COUNT)
-    pace = ["--pace-groups"] if mode == "paced" else []
+    parts = groups(n, COUNT)
+    mixed = mode in ("clean", "commit")
+    if mixed:
+        options += ["--resume-gets", mode]
+    wake = ["--adaptive-wake"] if n > 1 else []
+    poll = ["--poll-us", "250"] if n > 1 else []
+    pace = ["--pace-groups"] if mode == "paced" or pace_groups else []
     last = [None] * COUNT
 
     def send(lane, client, version):
@@ -42,53 +61,73 @@ def run(root, mode, snapshot, stats):
         # as the only acceptable answer, even if a stale record has a valid CRC.
         first = COLD if version else 0
         start = first + lane
-        written = []
+        written = checked = 0
         for begin in range(start, COUNT, 32 * LANES):
             ids = range(begin, min(begin + 32 * LANES, COUNT), LANES)
-            client.socket.sendall(b"".join(encode("SET", key(i), payload(i, version)) for i in ids))
-            for i in ids:
+            ops = ([op for i in ids for op in mixed_commands(i, version)]
+                   if mixed and version else [("SET", i) for i in ids])
+            client.socket.sendall(b"".join(encode(op, key(i), payload(i, version)) if op == "SET"
+                                           else encode(op, key(i)) for op, i in ops))
+            for op, i in ops:
                 status = reply(client.stream)
-                if status == b"+OK":
-                    written.append(i)
+                if op == "GET":
+                    assert i < COLD or i % LANES == lane
+                    assert status == payload(i, last[i]), (lane, i, version, last[i])
+                    checked += 1
+                elif status == b"+OK":
+                    last[i] = version
+                    written += 1
                 else:
                     assert version > 0 and status == b"-OOM storage capacity reached", status
-        return written
+        return written, checked
 
-    with serve(4, "--initialize", "--adaptive-wake", "--poll-us", "250", "--group-sets", "8",
-               "--work-budgets", "--async-probes", *options, *pace) as (p, client), ExitStack() as stack:
-        assert client.info()["nvme_namespace_pages"] == (16384 if ring else 32768)
+    with serve(n, "--initialize", *wake, *poll, "--group-sets", "8", "--work-budgets", "--async-probes",
+               *options, *pace, seastar=seastar) as (p, client), ExitStack() as stack:
+        if n > 1:
+            assert client.info()["nvme_namespace_pages"] == (16384 if ring else 32768)
         peers = [stack.enter_context(closing(connect())) for _ in range(LANES)]
-        acked = 0
+        acked = checked = 0
         with ThreadPoolExecutor(LANES) as pool:
             for version in range(ROUNDS + 1):
                 jobs = [pool.submit(send, lane, peer, version) for lane, peer in enumerate(peers)]
                 for job in jobs:
-                    accepted = job.result()
-                    acked += len(accepted)
-                    for i in accepted:
-                        last[i] = version
+                    accepted, reads = job.result()
+                    acked += accepted
+                    checked += reads
                 if not version:
                     assert acked == COUNT
         info = client.info()
         refused = COUNT + (COUNT - COLD) * ROUNDS - acked
         assert info["keys"] == COUNT and info["storage_refusals"] == refused
-        assert info["adaptive_wake"] == 1 and not info["rejected_commands"]
-        assert info["nvme_namespace_pages"] == (16384 if ring else 32768)
+        assert info.get("adaptive_wake", 0) == int(n > 1) and not info["rejected_commands"]
+        if n > 1:
+            assert info["nvme_namespace_pages"] == (16384 if ring else 32768)
         assert info["pace_groups"] == bool(pace)
-        joined = 0
+        joined = commits = resumed = before_clean = reads = stops = 0
         for owner, part in enumerate(parts):
-            prefix = f"reactor_{owner}_"
+            prefix = f"reactor_{owner}_" if n > 1 else ""
             assert info[prefix + "keys"] == len(part)
             work = "ring_async_writes" if ring else "append_extents"
             assert info[prefix + work] > 0 and info[prefix + "joined_sets"] > 0
             joined += info[prefix + "joined_sets"]
-        assert sum(info[f"reactor_{i}_async_commits"] for i in range(4)) + joined == acked
+            commits += info[prefix + "async_commits"]
+            if pace:
+                stops += info[prefix + "ring_paced_groups"]
+            if mixed:
+                reads += info[prefix + "async_gets"] + info[prefix + "ring_inline_gets"]
+                resumed += info[prefix + "ring_resumed_gets"]
+                before_clean += info.get(prefix + "ring_before_clean_gets", 0)
+        assert commits + joined == acked
+        if mixed:
+            assert info["resume_gets"] == 1 and info["commit_gets"] == (mode == "commit")
+            assert reads == checked == (17 * (COUNT - COLD) * ROUNDS + 2) // 3
+            assert resumed > 0 and (before_clean > 0) == (mode == "commit")
         assert all(any(last[i] for i in part) for part in parts)
         # Issue a final partial wave. Read exactly one response. Its result
         # is binding. Never infer the outcome of another lane from it.
         final = []
         for part in parts:
-            final.extend([i for i in part if i >= COLD][:4])
+            final.extend([i for i in part if i >= COLD][:LANES // n])
         assert len(set(final)) == LANES
         frames = [encode("SET", key(i), payload(i, ROUNDS + 1)) for i in final]
         for peer, frame in zip(peers, frames):
@@ -121,10 +160,12 @@ def run(root, mode, snapshot, stats):
         assert None not in found
         return found
 
-    with serve(4, "--adaptive-wake", *options) as (_, client):
+    reopen = layout if mixed else options
+    with serve(n, *wake, *reopen) as (_, client):
         found = verify(client)
-    cmd = ["./towerd", "--file", root/"restored/data/db", "--pages", "4096" if ring else "8192",
-           "--keys", "2048", "--shards", "4", "--reactor", "--adaptive-wake", *layout]
+    pages = (16384 if ring else 32768) // n
+    cmd = ["./towerd", "--file", root/"restored/data/db", "--pages", str(pages),
+           "--keys", str(8192 // n), "--shards", str(n), "--reactor", *wake, *layout]
     with process(cmd, env=env, stdout=subprocess.DEVNULL) as server:
         wait_port("127.0.0.1", 6380, 10, server)
         with redis.Redis(host="127.0.0.1", port=6380, password=env["TOWER_PASSWORD"],
@@ -132,8 +173,13 @@ def run(root, mode, snapshot, stats):
             assert verify(client) == found
     survived = sum(found[i] == ROUNDS + 1 for i in unresolved)
     older = sum(last[i] < ROUNDS for i in range(COLD, COUNT) if i not in final)
-    stops = sum(info.get(f"reactor_{i}_ring_paced_groups", 0) for i in range(4))
-    print(f"DENSE layout={mode} paced={stops} acked={acked} refused={refused} "
+    if mixed and n == 1:
+        print(f"RESERVE layout={mode} runtime={'seastar' if seastar else 'native'} "
+              f"extra={info['ring_extra_slices']} early={info['ring_early_slices']} "
+              f"limit={info['ring_limit_hits']}", flush=True)
+    detail = (f"runtime={'seastar' if seastar else 'native'} owners={n} checked={checked} "
+              f"resumed={resumed} before_clean={before_clean} " if mixed else "")
+    print(f"DENSE layout={mode} {detail}paced={stops} acked={acked} refused={refused} "
           f"joined={joined} older={older} final_ack={int(status == b'+OK')} "
           f"unresolved={len(unresolved)} survived={survived} verified={COUNT} restored={COUNT} "
           "export_writes=0 export_unmaps=0", flush=True)
