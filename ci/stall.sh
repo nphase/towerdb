@@ -85,7 +85,7 @@ trial() (
         replay-fill-*)
             taskset -c 2 ./replay_fill "${label#replay-fill-}" | tee "$output/result"
             return ;;
-        cycle-wire-*|cycle-minute-*)
+        cycle-wire-*|cycle-minute-*|cycle-gaps-*)
             python3 -B /src/ci/cycle_wire.py server tower-test /tmp/pki "$output"
             return ;;
         cycle-*)
@@ -575,9 +575,9 @@ case "${1:-sweep}" in
         for option in base-1 probe-1 space-1 both-1 both-2 space-2 probe-2 base-2; do
             trial "cycle-trace-${option%-*}-7780-single-${option#*-}" 16000 churn
         done ;;
-    cycle-wire|cycle-minute)
+    cycle-wire|cycle-minute|cycle-gaps)
         opts=()
-        if [[ $1 == cycle-minute ]]; then opts+=(--minute); fi
+        if [[ $1 != cycle-wire ]]; then opts+=("--${1#cycle-}"); fi
         labels=$(python3 -B /src/ci/cycle_wire.py order "${opts[@]}")
         for label in $labels; do
             rate=${label#cycle-*-}

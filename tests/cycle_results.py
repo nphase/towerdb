@@ -11,7 +11,7 @@ sys.path.insert(0, str(repo / "ci"))
 from control_report import report as control_report
 from cycle_report import comparison, report, validate
 from cycle_trace import live_report, report as trace_report, verify
-from wire_report import report as wire_report, verify as wire_verify
+from wire_report import report as wire_report, verify as wire_verify, verify_gaps
 
 
 def reject(fn, data):
@@ -48,6 +48,23 @@ with redirect_stdout(StringIO()) as table:
 assert table.getvalue().strip() in (repo / "docs/wire.md").read_text()
 reject(wire_report, minutes)
 assert len(minutes) == 4 and all(len(r["windows"]) == 60 for r in minutes)
+gaps = series("cycle-gaps")
+with redirect_stdout(StringIO()) as table:
+    wire_report(gaps, gaps=True)
+assert table.getvalue().strip() in (repo / "docs/wire.md").read_text()
+reject(lambda rows: wire_report(rows, gaps=True), minutes)
+reject(lambda rows: wire_report(rows, minute=True), gaps)
+g = gaps[1]
+peak = max(g["windows"], key=lambda w: w["slow_rtt"])
+for key, wrong in (("slow_tight", peak["slow_rtt"] + 1), ("slow_gap", peak["slow_rtt"] + 1),
+                   ("max_rtt_gap_ns", peak["max_rtt_ns"] + 1), ("head_set", peak["late"] + 1),
+                   ("head_tight", peak["late"] + 1), ("head_dispatch", peak["late"] + 1)):
+    old, peak[key] = peak[key], wrong
+    reject(lambda r: verify_gaps(r, r["GET_LATE"]), g)
+    peak[key] = old
+reject(lambda r: verify_gaps(r, dict(r["GET_LATE"], blocked=r["GET_LATE"]["blocked"] + 1)), g)
+del peak["head_get"]
+reject(wire_verify, g)
 wire = series("cycle-wire")
 with redirect_stdout(StringIO()) as table:
     wire_report(wire)
@@ -69,6 +86,8 @@ del peer["start_ns"]
 peer["windows"][0]["peak_end_ns"] = 42
 reject(wire_verify, peer)
 del peer["windows"][0]["peak_end_ns"]
+peer["windows"][0]["slow_gap"] = 0
+reject(wire_verify, peer)
 
 row = series("cycle-trace")[0]
 t = row["trace"]

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "../tools/latency_connection.hpp"
 #include "../tools/mixed_records.hpp"
+#include "../tools/poll_gaps.hpp"
 
 using namespace std::chrono_literals;
 using bench::mixed::State;
@@ -20,6 +21,22 @@ void reject(auto fn) {
 }
 
 int main() {
+    // Carry a blocked SET into the next second and count both late
+    // followers against the first GET. A tie frees this lane on time.
+    bench::PollHead head;
+    bench::PollWindow a, b;
+    a.add(head, true, 0, 1000, 251000, 49999);
+    a.add(head, false, 200000, 251000, 500000, 70000);
+    b.add(head, true, 400000, 500000, 750000, 250000);
+    b.add(head, true, 600000, 750000, 1000000, 50000);
+    require(a.slow == 1 && a.slow_tight == 1 && a.slow_gap == 0);
+    require(b.slow == 2 && b.slow_tight == 0 && b.slow_gap == 1);
+    require(b.head_get == 2 && b.head_set == 0 && b.head_tight == 2 && b.head_gap == 0);
+    b.add(head, false, 1000000, 1250000, 1600000, 250000);
+    b.add(head, true, 1200000, 1600000, 1601000, 1000);
+    require(b.head_set == 1 && b.head_gap == 1 && b.head_dispatch == 1 && b.slow == 2);
+    require(b.max_rtt == 250000 && b.max_rtt_gap == 250000);
+
     // All byte boundaries, including after the common '$' prefix.
     constexpr std::string_view hit = "$3\r\nnew\r\n", nil = "$-1\r\n";
     for (auto frame : {hit, nil}) {

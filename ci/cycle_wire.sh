@@ -4,7 +4,7 @@
 set -euo pipefail
 out=$1
 suite=${2:-cycle-wire}
-[[ $suite == cycle-wire || $suite == cycle-minute || $suite == controls ]] || exit 2
+[[ $suite == cycle-wire || $suite == cycle-minute || $suite == cycle-gaps || $suite == controls ]] || exit 2
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 name=towerdb-wire-$$-$RANDOM
@@ -45,7 +45,7 @@ docker run -d --name "$name-client" -e TOWER_SUITE="$suite" --network "$name" -v
         timeout 300 python3 -B /src/ci/peer_trial.py client tower-test /exchange --controls --compare-clients
     else
         args=()
-        if [[ $TOWER_SUITE == cycle-minute ]]; then args+=(--minute); fi
+        if [[ $TOWER_SUITE != cycle-wire ]]; then args+=("--${TOWER_SUITE#cycle-}"); fi
         timeout 600 python3 -B /src/ci/cycle_wire.py client tower-test /exchange "${args[@]}"
     fi
   ' >/dev/null
@@ -69,7 +69,7 @@ if [[ $suite == controls ]]; then
         --save "$out/controls.jsonl"
 else
     set --
-    if [[ $suite == cycle-minute ]]; then set -- --minute; fi
+    if [[ $suite != cycle-wire ]]; then set -- "--${suite#cycle-}"; fi
     python3 -B ci/wire_report.py "$@" --collect "$out" > "$out/$suite.jsonl"
     python3 -B ci/wire_report.py "$@" --results "$out/$suite.jsonl"
 fi

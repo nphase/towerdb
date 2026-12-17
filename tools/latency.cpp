@@ -3,6 +3,7 @@
 #include "mixed_records.hpp"
 #include "request_trace.hpp"
 #include "latency_connection.hpp"
+#include "poll_gaps.hpp"
 #include <csignal>
 #include <cstdlib>
 #include <algorithm>
@@ -121,7 +122,10 @@ int main(int argc, char** argv) try {
         ++argv;
     }
     bool local_windows = argc > 1 && std::string_view(argv[1]) == "--windows-local";
-    bool windows = local_windows || (argc > 1 && std::string_view(argv[1]) == "--windows");
+    const bool poll_gaps = argc > 1 && std::string_view(argv[1]) == "--windows-gaps";
+    if (poll_gaps && (!churn || trace))
+        return 2;
+    bool windows = local_windows || poll_gaps || (argc > 1 && std::string_view(argv[1]) == "--windows");
     if (windows) {
         --argc;
         ++argv;
@@ -167,7 +171,7 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
-               "latency [--trace-capacity] --churn-ms N {--windows | --windows-local} --poll-workers N "
+               "latency [--trace-capacity] --churn-ms N {--windows | --windows-local | --windows-gaps} --poll-workers N "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n";
         return 2;
     }
@@ -219,12 +223,12 @@ int main(int argc, char** argv) try {
     };
     std::vector<Sample> samples(trace || dispatch_trace || windows ? operations : 0);
     std::vector<Pacing> pacing(dispatch_trace ? operations : 0);
-    // In the loopback diagnostic retain the largest interval between
+    // For gap diagnostics retain the largest interval between
     // attempts to progress this exchange, including the final socket call.
     struct CheckGap {
         int64_t ns = 0, end = 0;
     };
-    std::vector<CheckGap> gaps(local_windows && poll_workers ? operations : 0);
+    std::vector<CheckGap> gaps((local_windows || poll_gaps) && poll_workers ? operations : 0);
     if (probe)
         std::cout << (ping ? "ping_only=1 " : "get_only=1 ");
     std::cout << "keys=" << (ping ? 0 : keys)
@@ -242,6 +246,8 @@ int main(int argc, char** argv) try {
         std::cout << " trace_dispatch=1";
     if (windows)
         std::cout << " windows=1";
+    if (poll_gaps)
+        std::cout << " poll_gaps=1";
     if (poll_workers)
         std::cout << " poll_workers=" << poll_workers;
     if (spin_us != 60)
@@ -508,15 +514,19 @@ int main(int argc, char** argv) try {
             if (bucket < seconds)
                 ++completions[bucket];
         }
+        std::vector<bench::PollHead> heads(poll_gaps ? clients : 0);
         uint64_t backlog = 0;
         for (int i = 0; i < seconds; ++i) {
             auto reads = std::make_unique<Samples>();
             auto writes = std::make_unique<tower::Histogram>();
             uint64_t late = 0, rejected = 0, blocked = 0, dispatch = 0;
+            bench::PollWindow visits;
             const Sample* longest = nullptr;
             for (int64_t j = int64_t(i)*rate; j < int64_t(i+1)*rate; ++j) {
                 auto& s = samples[j];
                 auto elapsed = s.finish - s.scheduled;
+                if (poll_gaps)
+                    visits.add(heads[j % clients], s.get, s.scheduled, s.sent, s.finish, gaps[j].ns);
                 if (local_windows && (!longest || s.finish - s.sent > longest->finish - longest->sent))
                     longest = &s;
                 if (s.get) {
@@ -551,6 +561,8 @@ int main(int argc, char** argv) try {
                           << " peak_end_ns=" << longest->finish << " peak_get=" << int(longest->get);
             if (local_windows || churn)
                 std::cout << " blocked_ns=" << blocked << " other_ns=" << dispatch - blocked;
+            if (poll_gaps)
+                std::cout << visits;
             if (longest && !gaps.empty()) {
                 auto gap = gaps[longest - samples.data()];
                 std::cout << " peak_gap_ns=" << gap.ns << " peak_gap_end_ns=" << gap.end;

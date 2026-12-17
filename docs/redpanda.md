@@ -57,6 +57,8 @@ The [paired two-host experiment](network.md#two-host-replay-with-paired-traces) 
 
 The [missed arrival experiment](pause.md) adds a control for scheduling decisions. Fifteen connections kept sending while one paused for 5 ms. On the other connections, 92% of TowerDB backlog chains began with a request spending more time in round trip than dispatch. Five active gaps exceeded 10 ms. None overlapped a recorded checkpoint copying slice. Before changing the scheduler, measure the work inside those gaps, including the drain ahead of a maintenance slice. Keep the 15 unaffected schedules and the existing publication tests when comparing runtime changes.
 
+The [encrypted client experiment](wire.md#how-often-the-client-checked-for-replies) distinguishes an operation that took a long time from its effect on later requests sharing a connection. Most long GET round trips occurred while the client kept checking for a reply. Most blocked late GETs followed an operation with a long gap between checks. Preserve both measurements in a runtime comparison. A single stall can affect many requests.
+
 ### What to test next
 
 | Decision | TowerDB experiment | Evidence to require |

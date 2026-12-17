@@ -1,6 +1,6 @@
 # Scheduling an authenticated network client
 
-**Polling improved scheduled p99 in all six paired controls on the private Docker network. Both one-minute mixed workloads over mutual TLS still missed the 250 µs GET target.** Both clients used the same two virtual CPUs. The original client ran one blocking thread per connection. The new option uses two polling workers, each of which can keep several encrypted connections moving. It trades idle CPU time for lower dispatch delay. All results here share one Linux VM. The [previous two-host measurements](network.md#two-host-spdk-comparison) remain the evidence for separate machines.
+**Polling improved scheduled p99 in all six paired controls on the private Docker network. All four one-minute mixed workloads over mutual TLS still missed the 250 µs GET target.** Both clients used the same two virtual CPUs. The original client ran one blocking thread per connection. The new option uses two polling workers, each of which can keep several encrypted connections moving. It trades idle CPU time for lower dispatch delay. All results here share one Linux VM. The [previous two-host measurements](network.md#two-host-spdk-comparison) remain the evidence for separate machines.
 
 ## How the client works
 
@@ -84,7 +84,29 @@ The direct path qualified in 115 of 120 seconds and the peer path in 98 of 120. 
 
 The first peer run had 9,307 late GETs, including 4,529 in second 10 alone. The repeat had 8,220, just above the 8,160 reads representing 1% of its GETs. In both runs, over 99% of cumulative late GET dispatch delay was spent waiting for previous responses on the same connection. Of all late GETs across these two runs, 11,497 had RTT above budget with dispatch below it. The two effects can coexist. Only one extra cleaner interval reached 250 µs across both runs. The counter measures consecutive extra cleaning work and does not cover ordinary cleaning.
 
-The next diagnostic should measure client poll gaps and waits in the encrypted request path separately, retaining the slow windows. Absolute timestamps from separate hosts cannot be subtracted. These observations leave transport, proxy scheduling, owner scheduling and normal storage work in scope. They do not establish that DPDK would help.
+## How often the client checked for replies
+
+The [follow-up](results/docker-cycle-gaps.jsonl) repeats the same one-minute schedule with `--windows-gaps`. It keeps two additional 64-bit numbers per operation, about 15.4 MB for 960,000 requests. The [client](../tools/latency.cpp) records the longest gap from one attempt to advance a pending connection to the next, including the last call through response verification. A gap can contain socket work, time on another connection or time off CPU. It cannot identify when a reply became available. All durations use one client clock.
+
+The [summary](../tools/poll_gaps.hpp) answers two separate questions. Each row covers 816,000 reads and 144,000 writes. The two sets of slow reads can overlap.
+
+1. For GETs whose round trip alone took at least 250 µs, how often did the client check the connection? **Tight** means every gap was under 50 µs. **Long gap** means at least one reached 250 µs. The remaining reads fall between these thresholds.
+2. For late GETs still waiting on an earlier reply at scheduled arrival, which operation began the backlog on that connection? Walk back to the first operation whose own predecessor had already finished by its arrival. Count each delayed GET once against that first GET or SET, even across a one-second boundary. **First tight** means the first operation started within 50 µs of its schedule and every gap was under 50 µs. **First long gap** means at least one gap in that first operation reached 250 µs. These are counts of affected reads. Multiple reads can share the same first operation.
+
+| Path | GET p99 µs | Late GETs | RTT ≥250 µs | Tight | Long gap | Blocked | GET first | SET first | First tight | First long gap |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| direct 1 | 59.3 | 2,061 | 1,361 | 504 | 269 | 1,035 | 837 | 198 | 95 | 617 |
+| peer 1 | 330.8 | 11,299 | 10,460 | 6,824 | 925 | 3,657 | 3,015 | 642 | 318 | 2,746 |
+| peer 2 | 288.3 | 9,733 | 8,956 | 6,475 | 698 | 2,730 | 2,262 | 468 | 125 | 2,367 |
+| direct 2 | 57.9 | 1,625 | 1,054 | 353 | 187 | 743 | 505 | 238 | 28 | 544 |
+
+Across both encrypted runs, **13,299 of the 19,416 GETs with slow round trips (68.5%) had no gap as long as 50 µs**. That share was 65.2% on the first pass and 72.3% on the second. In second 40 of the first pass, the longest GET round trip was 4.06 ms and its largest gap just 22.5 µs. Checking connections more often would leave much of this waiting time unexplained.
+
+Backlogs show a different pattern. Of 6,387 late GETs waiting for a previous reply, 5,113 (80.1%) were behind a first operation that had a gap of at least 250 µs. In second 39 of the first pass, the longest GET round trip was 21.27 ms and included a 16.04 ms gap. In second 40, scheduled GET p99 was still 36.18 ms despite every GET round trip finishing within 4.06 ms. The backlog carried delay into later arrivals.
+
+The two encrypted runs missed the target in 18 and 14 one-second windows. Their GET p99.9 reached 36.77 and 31.23 ms. Both p99 and p99.9 were worse than in the earlier uninstrumented runs. The trials were sequential, so they cannot distinguish the cost of recording gaps from run-to-run variation. All 576,000 writes across the four runs succeeded and all 31,280 recovery checks passed.
+
+Next, measure time spent inside the proxy and server separately, including waits before admission to an owner. Pair operations by connection and sequence. Use elapsed intervals from each machine. Absolute timestamps from separate hosts cannot be subtracted. These observations leave the network, proxy scheduling, owner scheduling and normal storage work in scope. They do not establish that DPDK would help.
 
 ## Reproduce
 
@@ -96,9 +118,11 @@ out=$(mktemp -d)
 bash ci/cycle_wire.sh "$out" controls
 bash ci/cycle_wire.sh "$out" cycle-wire
 bash ci/cycle_wire.sh "$out" cycle-minute
+bash ci/cycle_wire.sh "$out" cycle-gaps
 python3 -B ci/control_report.py --compare-clients "$out/controls.jsonl"
 python3 -B ci/wire_report.py --results "$out/cycle-wire.jsonl"
 python3 -B ci/wire_report.py --minute --results "$out/cycle-minute.jsonl"
+python3 -B ci/wire_report.py --gaps --results "$out/cycle-gaps.jsonl"
 ```
 
 For separate machines use the [private two-host setup](network.md#two-host-replay-with-paired-traces). Append `--controls --compare-clients` to both roles for the paired PING and cached-read controls, and pass `--compare-clients` to `ci/control_report.py`. For the existing mixed single-owner schedule, add `--poll-workers 2` to both roles and to `ci/peer_report.py`. Use the same revision on each host. The client checks the selected driver before measuring. The four-owner SPDK results above come from an isolated RAM fixture. Physical PCIe, remote hardware and sustained device wear still require separate qualification.

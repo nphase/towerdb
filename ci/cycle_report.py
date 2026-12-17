@@ -28,7 +28,9 @@ def live_order():
     return [f"cycle-live-7820-{arm}" for arm in ("single-1", "packed-1", "packed-2", "single-2")]
 
 
-def wire_order(minute=False):
+def wire_order(minute=False, gaps=False):
+    if gaps:
+        return [s.replace("cycle-minute-", "cycle-gaps-") for s in wire_order(True)]
     if minute:
         return [f"cycle-minute-16000-{route}-7820-packed-{rep}"
                 for rep in (1, 2) for route in (("direct", "peer") if rep == 1 else ("peer", "direct"))]
@@ -70,7 +72,8 @@ def outcomes(row):
 def validate(row):
     timed = row["case"].startswith("cycle-ttl-")
     traced = row["case"] in trace_order() + compare_order()
-    minute = row["case"] in wire_order(True)
+    gaps = row["case"] in wire_order(gaps=True)
+    minute = gaps or row["case"] in wire_order(True)
     wire = minute or row["case"] in wire_order()
     live = row["case"] in live_order() or wire
     rate = int(row["case"].split("-")[2]) if wire else 16000
@@ -78,9 +81,10 @@ def validate(row):
     seconds = 60 if minute else 6 if traced or live else 12
     label, keys, policy, _ = row["case"].rsplit("-", 3)
     n, pack = int(keys), policy == "packed"
+    flags = {"poll_gaps": 1} if gaps else {}
     check(row["plan"] == dict(keys=n, clients=20, rate=rate, seconds=seconds, windows=1, poll_workers=2,
                               mixed_records=1, write_keys=n, max_value_bytes=8192, max_key_bytes=256,
-                              capacity=1, churn_ms=100) and row["checked"] == n and
+                              capacity=1, churn_ms=100, **flags) and row["checked"] == n and
           ("start_ns" not in row if wire else row["start_ns"] > 0) and
           min(row[k] for k in ("ticks", "hz", "client_cpu_ns")) > 0 and
           row["elapsed_ns"] >= seconds*10**9 + row["LOAD"]["drain_ns"], "benchmark setup")

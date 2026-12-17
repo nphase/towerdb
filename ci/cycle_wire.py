@@ -24,7 +24,7 @@ LOOPBACK = "127.0.0.1"
 
 
 def settings(case):
-    check(case in wire_order() + wire_order(True), "unexpected trial")
+    check(case in wire_order() + wire_order(True) + wire_order(gaps=True), "unexpected trial")
     _, _, rate, route, count, _, _ = case.split("-")
     return rate, route, count
 
@@ -36,8 +36,9 @@ def issue(args, case):
     auth = ["--tls", host, args.certs / "server-ca.crt", args.certs / "client.crt",
             args.certs / "client.key"] if tls else ["--auth"]
     port = "6380" if route == "direct" else "6502"
-    seconds = "60" if case in wire_order(True) else "6"
-    cmd = ["taskset", "-c", "10,11", "./latency", "--churn-ms", "100", "--windows",
+    seconds = "6" if case in wire_order() else "60"
+    window = "--windows-gaps" if case in wire_order(gaps=True) else "--windows"
+    cmd = ["taskset", "-c", "10,11", "./latency", "--churn-ms", "100", window,
            "--poll-workers", "2", *auth, port, "20", rate, seconds, count]
 
     def cpu():
@@ -56,7 +57,7 @@ def issue(args, case):
 def client(args):
     # The control socket is separate from all timed connections. It carries
     # only a plan name, relative measurements and version numbers.
-    for case in wire_order(args.minute):
+    for case in wire_order(args.minute, args.gaps):
         if settings(case)[1] != "peer":
             continue
         with ExitStack() as stack:
@@ -143,10 +144,12 @@ if __name__ == "__main__":
     cli.add_argument("host", nargs="?")
     cli.add_argument("certs", type=Path, nargs="?")
     cli.add_argument("output", type=Path, nargs="?")
-    cli.add_argument("--minute", action="store_true")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--minute", action="store_true")
+    mode.add_argument("--gaps", action="store_true")
     args = cli.parse_args()
     if args.role == "order":
-        print(*wire_order(args.minute))
+        print(*wire_order(args.minute, args.gaps))
     else:
         check(args.host and args.certs and os.environ.get("TOWER_PASSWORD"), "missing test credentials")
         env["TOWER_PASSWORD"] = os.environ["TOWER_PASSWORD"]

@@ -16,6 +16,7 @@ latency = sys.argv[2]
 for ttl, mode, workers, count in (("-1", "--windows-local", 2, 40),
                                   ("60001", "--windows-local", 2, 40),
                                   ("1", "--windows", 0, 40),
+                                  ("1", "--windows-gaps", 0, 40),
                                   ("1", "--windows-local", 0, 40),
                                   ("1", "--windows-local", 2, 41),
                                   ("1", "--windows-local", 2, 4194320)):
@@ -24,7 +25,7 @@ for ttl, mode, workers, count in (("-1", "--windows-local", 2, 40),
         cmd.extend(["--poll-workers", str(workers)])
     assert subprocess.run([*cmd, "1", "20", "400", "1", str(count)], timeout=5).returncode == 2
 
-for ttl, window in ((0, "--windows-local"), (100, "--windows-local"), (100, "--windows")):
+for ttl, window in ((0, "--windows-local"), (100, "--windows-local"), (100, "--windows"), (100, "--windows-gaps")):
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / f"cycle-{ttl}"
         path.mkdir()
@@ -36,10 +37,16 @@ for ttl, window in ((0, "--windows-local"), (100, "--windows-local"), (100, "--w
         row = read(path)
         _, versions, _ = replay(row)
         assert ("start_ns" in row) == (window == "--windows-local")
-        if window == "--windows":
+        if window != "--windows-local":
             late = row["GET_LATE"]
             assert sum(late[k] for k in ("both", "combined", "rtt_only", "dispatch_only")) == row["windows"][0]["late"]
             assert late["blocked_ns"] <= min(late["dispatch_ns"], row["DISPATCH"]["blocked_ns"])
+            w = row["windows"][0]
+            assert ("slow_rtt" in w) == ("poll_gaps" in row["plan"]) == (window == "--windows-gaps")
+            if window == "--windows-gaps":
+                assert w["slow_rtt"] == late["rtt_only"] + late["both"]
+                assert w["head_set"] + w["head_get"] == late["blocked"]
+                assert 0 < w["max_rtt_gap_ns"] <= w["max_rtt_ns"] <= w["max_ns"]
         assert row["VERSIONS"] == {f"k{i}": v for i, v in enumerate(versions)}
         assert row["CHURN"]["updated_reads"] > 0
         assert row["CHURN"]["ttl_writes"] == (6 if ttl else 0)

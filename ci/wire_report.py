@@ -8,9 +8,35 @@ from cycle_report import validate, wire_order
 from durable_report import check
 
 
+GAP_FIELDS = {"slow_rtt", "slow_tight", "slow_gap", "max_rtt_ns", "max_rtt_gap_ns",
+              "head_get", "head_set", "head_gap", "head_dispatch", "head_tight"}
+
+
+def verify_gaps(row, late):
+    totals = dict(slow_rtt=0, head_get=0, head_set=0)
+    for w in row["windows"]:
+        check(GAP_FIELDS <= w.keys(), "missing poll diagnostic")
+        for key in totals:
+            totals[key] += w[key]
+        slow, peak, gap = w["slow_rtt"], w["max_rtt_ns"], w["max_rtt_gap_ns"]
+        check(w["rtt_p99_ns"] <= peak <= w["max_ns"] and 0 < gap <= peak and
+              bool(slow) == (peak >= 250000) and
+              w["slow_gap"] + w["slow_tight"] <= slow <= w["late"], "GET poll intervals")
+        if slow:
+            check((gap >= 250000 and w["slow_gap"]) or
+                  (gap < 50000 and w["slow_tight"]) or
+                  (50000 <= gap < 250000 and w["slow_gap"] + w["slow_tight"] < slow),
+                  "longest RTT gap category")
+        blocked = w["head_get"] + w["head_set"]
+        check(max(w["head_dispatch"], w["head_gap"]) + w["head_tight"] <= blocked <= w["late"]
+              and (not blocked or w["blocked_ns"] > 0), "backlog classification")
+    check(totals["slow_rtt"] == late["rtt_only"] + late["both"] and
+          totals["head_get"] + totals["head_set"] == late["blocked"], "poll window totals")
+
+
 def verify(row):
     validate(row)
-    check(row["case"] in wire_order() + wire_order(True), "unexpected path")
+    check(row["case"] in wire_order() + wire_order(True) + wire_order(gaps=True), "unexpected path")
     route = row["case"].split("-")[3]
     check(row["route"] == route and row["tls"] is (route in ("tls", "peer")), "wrong transport")
     check(min(row[k] for k in ("client_retransmits", "server_retransmits", "proxy_ticks")) >= 0
@@ -23,6 +49,10 @@ def verify(row):
               px["econ"] == px["eresp"] == 0 and row["proxy_ticks"] > 0, "proxy totals")
     check(all(not any(k.startswith("peak_") for k in w) for w in row["windows"]), "local timing")
     late = row["GET_LATE"]
+    if row["plan"].get("poll_gaps"):
+        verify_gaps(row, late)
+    else:
+        check(all(GAP_FIELDS.isdisjoint(w) for w in row["windows"]), "unexpected poll diagnostic")
     total, d = row["GET_SUM"], row["DISPATCH"]
     budget = 250000
     n = sum(w["late"] for w in row["windows"])
@@ -40,9 +70,12 @@ def verify(row):
           0 <= total["elapsed_ns"] - elapsed <= fast * (budget - 1), "late latency sum")
 
 
-def report(rows, minute=False):
-    check([r["case"] for r in rows] == wire_order(minute), "missing or reordered trial")
-    if minute:
+def report(rows, minute=False, gaps=False):
+    check([r["case"] for r in rows] == wire_order(minute, gaps), "missing or reordered trial")
+    if gaps:
+        print("| Path | GET p99 µs | Late GETs | RTT ≥250 µs | Tight | Long gap | Blocked | GET first | SET first | First tight | First long gap |")
+        print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    elif minute:
         print("| Path | GET p99 µs | GET p99.9 µs | SET p99 µs | Seconds over budget | Peak backlog | In window | Refused |")
         print("|---|---:|---:|---:|---:|---:|---:|---:|")
     else:
@@ -51,6 +84,13 @@ def report(rows, minute=False):
     for r in rows:
         verify(r)
         g, s, late = r["GET"], r["SET"], r["GET_LATE"]
+        if gaps:
+            keys = ("late", "slow_rtt", "slow_tight", "slow_gap", "head_get", "head_set", "head_tight", "head_gap")
+            counts = [sum(w[k] for w in r["windows"]) for k in keys]
+            counts.insert(4, late["blocked"])
+            print(f'| {r["route"]} {r["case"][-1]} | {g["p99_ns"]/1000:,.1f} | ' +
+                  " | ".join(f"{n:,}" for n in counts) + " |")
+            continue
         if minute:
             late_seconds = sum(w["p99_ns"] >= 250000 for w in r["windows"])
             peak = max(w["backlog"] for w in r["windows"])
@@ -69,15 +109,17 @@ if __name__ == "__main__":
     source = cli.add_mutually_exclusive_group()
     source.add_argument("--collect", type=Path, help="directory containing the individual trial outputs")
     source.add_argument("--results", type=Path)
-    cli.add_argument("--minute", action="store_true")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--minute", action="store_true")
+    mode.add_argument("--gaps", action="store_true")
     args = cli.parse_args()
     if args.collect:
-        for case in wire_order(args.minute):
+        for case in wire_order(args.minute, args.gaps):
             row = json.loads((args.collect / case / "verified").read_text())
             check(row["case"] == case, "different route")
             verify(row)
             print(json.dumps(row, separators=(",", ":")))
     else:
-        suite = "minute" if args.minute else "wire"
+        suite = "gaps" if args.gaps else "minute" if args.minute else "wire"
         source = args.results or Path(__file__).resolve().parents[1] / "docs/results" / f"docker-cycle-{suite}.jsonl"
-        report(list(map(json.loads, source.read_text().splitlines())), args.minute)
+        report(list(map(json.loads, source.read_text().splitlines())), args.minute, args.gaps)
