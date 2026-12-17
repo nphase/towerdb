@@ -82,7 +82,9 @@ class Engine {
         size_t start = 0, count = 0, changed = 0;
     };
     uint64_t checkpoint_id = 0;
-    void plan_copy(CopyBatch& batch, size_t budget) const;
+    bool defer_unscanned = false;
+    size_t planned_end = 0;
+    void plan_copy(CopyBatch& batch, size_t budget);
     void maintenance(uint64_t now, size_t budget, const std::atomic<bool>* waiting, CopyBatch* batch);
     void replay();
     Record load(const Bank& b, size_t addr, View first = {});
@@ -120,6 +122,11 @@ class Engine {
     void periodic();
     // Optional startup allocation. Keep both banks through subsequent switches.
     void reserve_checkpoint();
+    void defer_mirrors() {
+        if (copying())
+            throw std::logic_error("cannot change mirroring during a checkpoint");
+        defer_unscanned = true;
+    }
     void checkpoint();
     template <class Visitor> void visit(Visitor visitor) {
         for (size_t i = 0; i < active.index.slots(); ++i)
@@ -142,7 +149,7 @@ class Engine {
     struct CheckpointStats {
         // Cumulative since open. Counts include an abandoned destination's
         // work, except for the three fields sampled only at publication.
-        uint64_t copied = 0, mirrored = 0, shadow_pages = 0, aborted = 0;
+        uint64_t copied = 0, mirrored = 0, deferred = 0, shadow_pages = 0, aborted = 0;
         uint64_t retired_pages = 0, published_pages = 0, min_free_pages = 0;
     } checkpoints;
     uint64_t expired = 0, cleaned = 0, logical_bytes = 0;

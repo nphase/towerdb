@@ -50,10 +50,10 @@ trial() (
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     if [[ $label == runtime-signals || $label == runtime-order || $label == runtime-copy ]]; then
-        python3 -B "/src/tests/runtime_${label#runtime-}.py"
+        python3 -B "/src/tests/runtime_${label#runtime-}.py" "$@"
         return
     fi
-    if [[ $label == pressure-* || $label == copy-* ]]; then
+    if [[ $label == pressure-* || $label == copy-* || $label == mirror-* ]]; then
         python3 -B /src/ci/pressure.py "$output"
         return
     fi
@@ -151,6 +151,16 @@ case "${1:-sweep}" in
         trial "plain-clean-yield-1" 4500 uniform --yield-reads
         trial "plain-clean-yield-2" 4500 uniform --yield-reads
         trial "plain-clean-base-2" 4500 uniform ;;
+    mirrors)
+        for setting in cost steady long; do
+            rate=32000
+            if [[ $setting == steady ]]; then rate=4500; fi
+            for dist in uniform hot; do
+                for choice in async-1 defer-1 defer-2 async-2; do
+                    trial "mirror-$setting-$dist-clean-$choice" "$rate" "$dist"
+                done
+            done
+        done ;;
     copy-cost)
         for dist in uniform hot; do
             for choice in sync-1 async-1 async-2 sync-2; do
@@ -201,6 +211,7 @@ case "${1:-sweep}" in
         trial runtime-signals 0 shutdown
         trial runtime-order 0 ordering ;;
     runtime-copy) trial runtime-copy 0 recovery ;;
+    runtime-mirrors) trial runtime-copy 0 recovery --defer-mirrors ;;
     runtime-signals) trial runtime-signals 0 shutdown ;;
     runtime-smoke) trial runtime-smoke-seastar-1 1000 smoke ;;
     runtime)

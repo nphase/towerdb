@@ -14,11 +14,14 @@ from runtime_trial import FIELDS, serve, ticks, verify
 
 def run(output):
     kind, mode, mix, size, *variant = output.name.split("-")
-    asynchronous = kind == "copy" and variant[0] == "async"
+    asynchronous = kind == "mirror" or (kind == "copy" and variant[0] == "async")
+    deferred = kind == "mirror" and variant[0] == "defer"
     trace = mode == "trace"
     options = ["--trace-requests"] if trace else []
     if asynchronous:
         options.append("--async-checkpoint")
+    if deferred:
+        options.append("--defer-mirrors")
     cmd = ["taskset", "-c", "6-7", "./latency"]
     if trace:
         cmd.append("--trace-loopback")
@@ -39,13 +42,18 @@ def run(output):
         check(os.sched_getaffinity(db.pid) == {0}, "server moved")
         info = client.info()
         fields = {k: info[k] for k in (*FIELDS, "work_budgets", "async_read_full")}
-        if kind == "copy":
+        if kind in ("copy", "mirror"):
             for k in ("async_checkpoint", "checkpoint_reads", "checkpoint_changed_slots",
                       "checkpoint_read_peak", "checkpoint_read_pending", "checkpoint_read_yields"):
                 fields[k] = info[k]
             check(info["async_checkpoint"] == int(asynchronous), "checkpoint mode")
             check(bool(info["checkpoint_reads"]) == (asynchronous and size == "clean"), "source I/O")
-        if mode == "cost":
+        if kind == "mirror":
+            fields["defer_mirrors"] = info["defer_mirrors"]
+            fields["checkpoint_deferred_records"] = info["checkpoint_deferred_records"]
+            check(info["defer_mirrors"] == int(deferred), "mirroring mode")
+            check(bool(info["checkpoint_deferred_records"]) == deferred, "deferred records")
+        if mode == "cost" or kind == "mirror":
             for k in ("bank_pages", "active_pages", "copied_records", "mirrored_records", "shadow_pages",
                       "aborts", "retired_pages", "published_pages", "min_free_pages"):
                 fields["checkpoint_" + k] = info["checkpoint_" + k]

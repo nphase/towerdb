@@ -107,7 +107,7 @@ python3 -B ci/endurance_report.py endurance.log
 
 ## Checkpoint interruption and extent reuse
 
-The [asynchronous checkpoint sweep](async-checkpoint.md#correctness) adds interrupted source reads and stale completion checks to the coverage below.
+The [asynchronous checkpoint sweep](async-checkpoint.md#correctness) adds interrupted source reads and stale completion checks to the coverage below. The [selective mirroring model and tests](mirrors.md#validation) separately cover deferring updates ahead of a planned window.
 
 The [checkpoint model](../model/Checkpoint.tla) follows one logical record through a bank switch and reuse of its old extent. A foreground overwrite or deletion can finish on the source before or after the copy cursor reaches the key. A reader can hold a source plan and the new descriptor can reach stable storage before its flush returns. At every crash the model checks that recovery preserves the acknowledged value or deletion. A live read must never observe reuse of its extent.
 

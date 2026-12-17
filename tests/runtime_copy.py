@@ -44,6 +44,8 @@ def pending(client, previous):
 
 def exercise(engine, first):
     options = ["--async-checkpoint", "--reserve-checkpoint"]
+    if deferred:
+        options.append("--defer-mirrors")
     killed = False
     try:
         with serve(engine, env, first, options) as (proc, client):
@@ -65,7 +67,9 @@ def exercise(engine, first):
                 assert client.execute_command("TOWER.CHECKPOINT") == b"QUEUED"
                 info = pending(client, cycle)
                 assert info["checkpoint_reads"] > 0 and 1 <= info["checkpoint_read_peak"] <= 8
+                assert info["defer_mirrors"] == int(deferred)
                 if cycle == 2:
+                    assert bool(info["checkpoint_deferred_records"]) == deferred
                     proc.kill()
                     assert proc.wait(10) == -signal.SIGKILL
                     killed = True
@@ -80,6 +84,7 @@ def exercise(engine, first):
     print(engine, "two switches and 72 acknowledged changes before kill", flush=True)
 
 
+deferred = sys.argv[1:] == ["--defer-mirrors"]
 env = dict(os.environ, TOWER_PASSWORD=secrets.token_hex(24))
 expected = [value(i, 0) for i in range(1024)]
 exercise("native", True)

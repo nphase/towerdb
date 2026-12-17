@@ -45,7 +45,7 @@ struct Config {
     size_t poll_us = 0, read_depth = 1, group_sets = 1;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
     bool profile_get = false, trace_requests = false, reserve_checkpoint = false;
-    bool async_checkpoint = false;
+    bool async_checkpoint = false, defer_mirrors = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
 Config options(int argc, char** argv) {
@@ -54,6 +54,10 @@ Config options(int argc, char** argv) {
         View k = argv[i];
         if (k == "--reactor") {
             c.reactor = true;
+            continue;
+        }
+        if (k == "--defer-mirrors") {
+            c.defer_mirrors = true;
             continue;
         }
         if (k == "--async-checkpoint") {
@@ -139,6 +143,8 @@ Config options(int argc, char** argv) {
     if ((!c.file.empty() + !c.tcp.empty() + !c.pci.empty()) != 1 ||
         (c.file.empty() && (c.direct || c.prefill || c.shards != 1)))
         throw std::invalid_argument("choose --file PATH or one explicit single-shard NVMe target");
+    if (c.defer_mirrors && !c.async_checkpoint)
+        throw std::invalid_argument("--defer-mirrors requires --async-checkpoint");
     if (c.async_checkpoint && !c.async_writes)
         throw std::invalid_argument("--async-checkpoint requires --async-writes");
     if (c.group_sets > 1 && !c.async_writes)
@@ -428,6 +434,7 @@ struct Server {
         field("reactor_group_budget_stops", reactor ? reactor->group_budget_stops : 0);
         field("reserve_checkpoint", cfg.reserve_checkpoint);
         field("async_checkpoint", cfg.async_checkpoint);
+        field("defer_mirrors", cfg.defer_mirrors);
         field("checkpoint_reads", reactor ? reactor->copy_reads : 0);
         field("checkpoint_read_peak", reactor ? reactor->copy_peak : 0);
         field("checkpoint_read_pending", reactor ? reactor->copy_inflight() : 0);
@@ -465,6 +472,7 @@ struct Server {
             field("checkpoint_active_pages", engine->pages());
             field("checkpoint_copied_records", stats.copied);
             field("checkpoint_mirrored_records", stats.mirrored);
+            field("checkpoint_deferred_records", stats.deferred);
             field("checkpoint_shadow_pages", stats.shadow_pages);
             field("checkpoint_aborts", stats.aborted);
             field("checkpoint_retired_pages", stats.retired_pages);
@@ -728,6 +736,8 @@ struct Server {
             *device, cfg.keys, device->created || (cfg.file.empty() && cfg.initialize));
         if (cfg.reserve_checkpoint)
             engine->reserve_checkpoint();
+        if (cfg.defer_mirrors)
+            engine->defer_mirrors();
         device->profile_reads = cfg.profile_get;
         device->configure_cache(cfg.cache_mib * (1048576 / page));
         reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), cfg.mode,

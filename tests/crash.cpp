@@ -176,7 +176,7 @@ static void periodic_cut(bool failure) {
 // Mutate a key before and after the copy cursor reaches it. Once the
 // source commit is acknowledged, cut both the bank switch and the following
 // reuse of that original bank. No recovery may resurrect a removed key.
-static void reuse_cuts(bool reserved, bool repeat) {
+static void reuse_cuts(bool reserved, bool repeat, bool defer = false) {
     size_t traces = 0, completed = 0;
     for (bool copied : {false, true}) {
         std::string key = "victim";
@@ -190,6 +190,8 @@ static void reuse_cuts(bool reserved, bool repeat) {
                     bool finished = false;
                     {
                         Engine db(d, 128, true);
+                        if (defer)
+                            db.defer_mirrors();
                         if (reserved)
                             db.reserve_checkpoint();
                         db.put({key, std::string(8192, 'o')});
@@ -202,6 +204,8 @@ static void reuse_cuts(bool reserved, bool repeat) {
                         if (repeat)
                             db.checkpoint();
                         db.put({key, removed ? "" : value, 0, removed});
+                        if (db.checkpoints.deferred != size_t(defer && !copied))
+                            throw std::runtime_error("incorrect mirror decision");
                         db.commit();
                         if (repeat)
                             db.checkpoint();
@@ -244,10 +248,10 @@ static void reuse_cuts(bool reserved, bool repeat) {
             }
         }
     }
-    if (traces != 342 || completed != 36)
+    if (traces != (defer ? 351 : 342) || completed != 36)
         throw std::runtime_error("unexpected reuse fault coverage");
     std::cout << traces - completed << " cuts and " << completed << " completions"
-              << (reserved ? " reserved" : "") << (repeat ? " repeated" : "")
+              << (defer ? " selective" : "") << (reserved ? " reserved" : "") << (repeat ? " repeated" : "")
               << " checkpoint and bank reuse traces passed" << std::endl;
 }
 
@@ -289,7 +293,18 @@ struct CopyMedia final : ReactorMedia {
     }
 };
 
-static void copy_cuts() {
+static void copy_cuts(bool defer, bool pair = false) {
+    // At capacity 16 the first window covers positions 0 through 7.
+    // Change the last planned slot and the first unplanned one together.
+    auto at = [](std::string key, size_t position) {
+        while (hash_key(key) % 20 != position)
+            key += "x";
+        return key;
+    };
+    auto victim_key = pair ? at("victim", 7) : "victim";
+    auto other_key = pair ? at("other", 1) : "other";
+    auto next_key = at("next", 8);
+    auto capacity = pair ? 16 : 6;
     size_t traces = 0, succeeded = 0, acknowledged = 0;
     const std::string before(8192, 'b'), after(8192, 'a'), keep(8192, 'k');
     for (bool reserved : {false, true})
@@ -300,10 +315,14 @@ static void copy_cuts() {
                     ReplyTarget writer;
                     bool finished = false;
                     {
-                        Engine db(media, 6, true);
+                        Engine db(media, capacity, true);
+                        if (defer)
+                            db.defer_mirrors();
                         if (reserved)
                             db.reserve_checkpoint();
-                        db.batch({{"victim", before}, {"other", keep}});
+                        db.batch({{victim_key, before}, {other_key, keep}});
+                        if (pair)
+                            db.put({next_key, before});
                         db.commit();
                         Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, false,
                                   1, false, true);
@@ -314,11 +333,15 @@ static void copy_cuts() {
                             r.advance();
                             if (r.copy_inflight() != 2)
                                 throw std::runtime_error("expected both source reads");
-                            Args cmd = remove ? Args{"DEL", "victim"} : Args{"SET", "victim", after};
+                            Args cmd = remove ? Args{"DEL", victim_key} : Args{"SET", victim_key, after};
+                            if (pair) {
+                                cmd = remove ? Args{"DEL", victim_key, next_key}
+                                             : Args{"MSET", victim_key, after, next_key, after};
+                            }
                             r.dispatch(writer, cmd, false, false);
                             for (int i = 0; i < 16 && writer.awaiting_reply; ++i)
                                 r.advance();
-                            if (writer.output != (remove ? ":1\r\n" : "+OK\r\n") ||
+                            if (writer.output != (remove ? (pair ? ":2\r\n" : ":1\r\n") : "+OK\r\n") ||
                                 r.copy_inflight() != 2)
                                 throw std::runtime_error("foreground write stalled behind copy");
                             media.paused = false;
@@ -329,7 +352,7 @@ static void copy_cuts() {
                                 if (db.cleaned != expected || r.copy_inflight())
                                     throw std::runtime_error("checkpoint or reuse stalled");
                             }
-                            if (r.copy_changed != 1)
+                            if (r.copy_changed != 1 || db.checkpoints.deferred != size_t(pair && defer))
                                 throw std::runtime_error("missed changed checkpoint entry");
                             r.shutdown();
                             finished = true;
@@ -338,12 +361,17 @@ static void copy_cuts() {
                     }
                     media.cache = media.stable;
                     media.remaining = -1;
-                    Engine reopened(media, 6);
-                    auto victim = reopened.get("victim", 0);
+                    Engine reopened(media, capacity);
+                    auto victim = reopened.get(victim_key, 0);
+                    if (pair) {
+                        auto next = reopened.get(next_key, 0);
+                        if (bool(next) != bool(victim) || (next && next->value != victim->value))
+                            throw std::runtime_error("split mutation across checkpoint window");
+                    }
                     bool old = victim && victim->value == before;
                     bool changed = remove ? !victim : victim && victim->value == after;
                     if (!(changed || (old && writer.output.empty())) ||
-                        reopened.get("other", 0).value().value != keep)
+                        reopened.get(other_key, 0).value().value != keep)
                         throw std::runtime_error("lost acknowledged mutation during asynchronous copy");
                     ++traces;
                     if (finished) {
@@ -353,9 +381,11 @@ static void copy_cuts() {
                     acknowledged += !writer.output.empty();
                 }
             }
-    if (succeeded != 36 || traces - succeeded != 720 || acknowledged != 486)
+    if (succeeded != 36 || traces - succeeded != (pair ? 846u : 720u) ||
+        acknowledged != (pair ? 594u : 486u))
         throw std::runtime_error("missing asynchronous checkpoint coverage");
-    std::cout << traces - succeeded << " asynchronous checkpoint cuts (" << acknowledged
+    std::cout << traces - succeeded << (defer ? " selective" : "") << (pair ? " paired" : "")
+              << " asynchronous checkpoint cuts (" << acknowledged
               << " after acknowledgment) and " << succeeded << " completions passed\n";
 }
 
@@ -407,7 +437,11 @@ static void grouped_cuts() {
 }
 
 int main() {
-    copy_cuts();
+    copy_cuts(false);
+    copy_cuts(true);
+    copy_cuts(true, true);
+    reuse_cuts(false, true, true);
+    reuse_cuts(true, true, true);
     grouped_cuts();
     for (bool repeat : {false, true}) {
         reuse_cuts(false, repeat);

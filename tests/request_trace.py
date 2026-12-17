@@ -14,7 +14,7 @@ from network import Client, free_port
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 from stall_report import loopback_intervals, parse, summarize, report, Request
 from yield_report import report as yield_report
-from pressure_report import COPY, COST, LOAD, maintenance, overlap, report as pressure_report
+from pressure_report import COPY, COST, LOAD, MIRRORS, maintenance, overlap, report as pressure_report
 
 
 def pressure_checks(docs):
@@ -56,18 +56,20 @@ def pressure_checks(docs):
 
 
 def checkpoint_checks(docs):
-    for suite, order in [("copy", COPY), ("repeat", COPY), ("load", LOAD), ("cost", COST)]:
+    for suite, order in [("copy", COPY), ("repeat", COPY), ("load", LOAD), ("cost", COST),
+                         ("mirrors", MIRRORS)]:
         path = docs / f"results/docker-checkpoint-{suite}.jsonl"
         rows = [json.loads(row) for row in path.read_text().splitlines()]
         out = StringIO()
         with redirect_stdout(out):
             pressure_report(rows, order)
-        assert out.getvalue().strip() in (docs / "async-checkpoint.md").read_text()
+        document = "mirrors.md" if order == MIRRORS else "async-checkpoint.md"
+        assert out.getvalue().strip() in (docs / document).read_text()
         for i, part, metric, value in [
-            (0, "info", "async_checkpoint", 1), (0, "info", "checkpoint_reads", 5),
+            (0, "info", "async_checkpoint", int(order != MIRRORS)), (0, "info", "checkpoint_reads", -1),
             (1, "info", "checkpoint_read_peak", 9), (1, "info", "checkpoint_reads", 0),
             (2, "info", "checkpoint_read_pending", 9), (2, "info", "checkpoint_changed_slots", -1),
-            (3, "info", "checkpoint_read_yields", 1), (4, "plan", "seconds", 3),
+            (3, "info", "checkpoint_read_yields", -1), (4, "plan", "seconds", 3),
             (5, "info", "async_commits", 0), (6, "LOAD", "completed", 42),
             (6, "info", "checkpoints", int(order == COPY)), (7, "info", "rejected_commands", 1)
         ] + ([
@@ -75,7 +77,11 @@ def checkpoint_checks(docs):
             (2, "info", "checkpoint_min_free_pages", 0), (3, "info", "checkpoint_retired_pages", 0),
             (4, "info", "checkpoint_published_pages", 0), (5, "info", "checkpoint_active_pages", 0),
             (6, "info", "checkpoint_copied_records", 1), (7, "info", "pages_written", 999999)
-        ] if order == COST else []):
+        ] if order in (COST, MIRRORS) else []) + ([
+            (0, "info", "defer_mirrors", 1), (1, "info", "checkpoint_deferred_records", 0),
+            (2, "info", "checkpoint_deferred_records", 999999), (3, "info", "checkpoint_deferred_records", 1),
+            (4, "info", "async_checkpoint", 0), (5, "info", "defer_mirrors", 0)
+        ] if order == MIRRORS else []):
             target = rows[i][part]
             before, target[metric] = target[metric], value
             try:

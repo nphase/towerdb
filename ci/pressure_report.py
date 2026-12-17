@@ -22,15 +22,25 @@ LOAD = [f"copy-{mode}-{mix}-clean-{choice}" for mode in ("steady", "long")
 COST = [f"copy-cost-{mix}-clean-{choice}" for mix in ("uniform", "hot") for choice in PAIRS]
 
 
-def costs(rows):
-    print("| Run | Copied | Mirrored | Shadow pages | Retired | Published | Min free | Page writes | Engine WA |")
-    print("|---|" + "---:|" * 8)
+MIRRORS = [f"mirror-{mode}-{mix}-clean-{choice}" for mode in ("cost", "steady", "long")
+           for mix in ("uniform", "hot") for choice in ("async-1", "defer-1", "defer-2", "async-2")]
+
+
+def costs(rows, mirrors):
+    extra = " Deferred |" if mirrors else ""
+    print(f"| Run | Copied | Mirrored |{extra} Shadow pages | Retired | Published | Min free | Page writes | Engine WA |")
+    print("|---|" + "---:|" * (9 if mirrors else 8))
     for r in rows:
         info = r["info"]
         c = {k.removeprefix("checkpoint_"): v for k, v in info.items() if k.startswith("checkpoint_")}
         switches = info["checkpoints"]
-        writes = 4096 + 19140
-        check(not c["aborts"] and switches >= 5 and c["bank_pages"] == 24575, "destination capacity")
+        writes = 4096 + r["SET"]["samples"]
+        minimum = 1 if r["plan"]["rate"] == 4500 else 5
+        check(not c["aborts"] and switches >= minimum and c["bank_pages"] == 24575, "destination capacity")
+        if mirrors:
+            check(c["deferred_records"] >= 0 and
+                  (c["deferred_records"] > 0) == ("-defer-" in r["case"]) and
+                  c["mirrored_records"] + c["deferred_records"] <= writes, "foreground mutations")
         check(0 < c["min_free_pages"] <= c["bank_pages"] and
               0 < c["retired_pages"] <= switches * (c["bank_pages"] - c["min_free_pages"]),
               "minimum source headroom")
@@ -45,7 +55,10 @@ def costs(rows):
         wa = info["pages_written"] / (2 * writes)
         fields = ["copied_records", "mirrored_records", "shadow_pages", "retired_pages",
                   "published_pages", "min_free_pages"]
-        cells = [r["case"].removeprefix("copy-cost-")] + [f"{c[k]:,}" for k in fields]
+        if mirrors:
+            fields.insert(2, "deferred_records")
+        name = r["case"].removeprefix("copy-cost-").removeprefix("mirror-")
+        cells = [name] + [f"{c[k]:,}" for k in fields]
         print("| " + " | ".join(cells + [f"{info['pages_written']:,}", f"{wa:.2f}×"]) + " |")
 
 
@@ -140,8 +153,10 @@ def report(rows, order=ORDER):
                         read_depth=8, profile_get=0, poll_us=0, overlap_reads=1, async_writes=1,
                         group_sets=1, yield_reads=0, work_budgets=0, rejected_commands=0,
                         reactor_queue_depth=0, async_commits=writes)
-        if kind == "copy":
-            asynchronous = variant[0] == "async"
+        if kind == "mirror":
+            expected["defer_mirrors"] = int(variant[0] == "defer")
+        if kind in ("copy", "mirror"):
+            asynchronous = kind == "mirror" or variant[0] == "async"
             expected.update(async_checkpoint=int(asynchronous))
             active = asynchronous and size == "clean"
             check(0 <= info["checkpoint_read_pending"] <= info["checkpoint_read_peak"] <= 8 and
@@ -190,18 +205,19 @@ def report(rows, order=ORDER):
                  f"{row['GET']['rtt_p99_ns']/1000:,.1f}", f"{load['in_window']:,}", f"{rate:,.0f}",
                  f"{cpu:.2f}", str(info["checkpoints"]), *extra]
         print("| " + " | ".join(cells) + " |")
-    if order == COST:
+    if order in (COST, MIRRORS):
         print()
-        costs(rows)
+        costs(rows, order == MIRRORS)
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("input", type=Path)
     cli.add_argument("--save", type=Path)
-    cli.add_argument("--suite", choices=["pressure", "copy", "load", "cost"], default="pressure")
+    suites = {"pressure": ORDER, "copy": COPY, "load": LOAD, "cost": COST, "mirrors": MIRRORS}
+    cli.add_argument("--suite", choices=suites, default="pressure")
     args = cli.parse_args()
-    order = {"pressure": ORDER, "copy": COPY, "load": LOAD, "cost": COST}[args.suite]
+    order = suites[args.suite]
     rows = ([read(args.input / name) for name in order] if args.input.is_dir()
             else [json.loads(line) for line in args.input.read_text().splitlines()])
     report(rows, order)

@@ -5,7 +5,7 @@ set -euo pipefail
 jar=${1:?supply the path to tla2tools.jar}
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-cp model/Publication.tla model/Checkpoint.tla "$dir/"
+cp model/Publication.tla model/Checkpoint.tla model/CopyMirror.tla "$dir/"
 module=Publication
 invariants="AtomicRecovery DurableAck ReadOrder ReplyLifetime"
 run() {
@@ -48,3 +48,11 @@ run earlyReuse Recovery
 run reuseLive LiveRead
 run restartCursor CursorProgress
 run eraseTarget Recovery
+module=CopyMirror
+invariants=Ready
+run none safe
+run none NoSuccess
+run skipPending Ready
+run skipPast Ready
+run skipDelete Ready
+run stale Ready

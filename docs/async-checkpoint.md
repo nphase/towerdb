@@ -85,6 +85,8 @@ All eight runs balanced with zero abandoned checkpoints. In hot traffic, asynchr
 | hot-clean-async-2 | 31,483 | 9,105 | 121,764 | 174,771 | 121,764 | 2,351 | 214,716 | 4.62× |
 | hot-clean-sync-2 | 31,811 | 4,496 | 108,921 | 160,944 | 108,921 | 4,430 | 201,873 | 4.34× |
 
+A [selective mirroring experiment](mirrors.md) follows up on the extra foreground writes. It lets the later scan pick up changes beyond the pending read window.
+
 ## Short runs and paired traces
 
 The two-second passes offer 32,000/s. Plain disables tracing. Trace joins all 64,000 requests per run on one monotonic clock. Copy ms sums time inside maintenance slices doing checkpoint work. In asynchronous mode this covers submission and application. Polling, moving bytes from DMA and waiting between passes happen outside that interval. The overlap columns show the fraction of total GET round trips and long socket poll gaps intersecting these slices. They measure coincidence, with different work inside the slice for each implementation.

@@ -305,6 +305,13 @@ void Engine::put(Record r) {
     dirty = true;
     logical_bytes += header + r.key.size() + r.value.size();
     if (shadow) {
+        // The fixed source index never relocates a live key. An unplanned
+        // slot will be scanned in its latest state. A deletion behind the
+        // frontier is mirrored even if reinsertion chooses another slot.
+        if (defer_unscanned && p.pos >= std::max(cursor, planned_end)) {
+            ++checkpoints.deferred;
+            return;
+        }
         try {
             append(*shadow, r, probe(*shadow, r.key));
             ++checkpoints.mirrored;
@@ -406,7 +413,7 @@ void Engine::checkpoint() {
     if (copying())
         return;
     ++checkpoint_id;
-    cursor = 0;
+    cursor = planned_end = 0;
     if (!reserved)
         shadow = std::make_unique<Bank>(capacity, 1 - active.id);
     else if (reset_region == spare->earliest.size())
@@ -414,13 +421,15 @@ void Engine::checkpoint() {
     else
         preparing = true;
 }
-void Engine::plan_copy(CopyBatch& batch, size_t budget) const {
+void Engine::plan_copy(CopyBatch& batch, size_t budget) {
     if (!shadow || dirty || !staged.empty() || !budget || cursor >= active.index.slots())
         throw std::logic_error("checkpoint requires a published source");
     batch.checkpoint = checkpoint_id;
     batch.bank = active.id;
     batch.start = cursor;
     batch.count = std::min({batch.sources.size(), budget, active.index.slots() - cursor});
+    // Include empty positions. A new key may occupy one while DMA is pending.
+    planned_end = cursor + batch.count;
     batch.changed = 0;
     for (size_t j = 0; j < batch.count; ++j) {
         auto& source = batch.sources[j];

@@ -335,10 +335,12 @@ void cached() {
 // A cache smaller than the live set forces eviction during overwrites and
 // bank reuse. Check replies against an independent per-key version history.
 void churn(View mode, bool overlap = false, bool async_writes = false, bool yield = false,
-           bool budgets = false, bool checkpoint = false) {
+           bool budgets = false, bool checkpoint = false, bool defer = false) {
     Media io;
     Engine db(io, 32, true);
     io.configure_cache(8);
+    if (defer)
+        db.defer_mirrors();
     Reactor r(io, db, nullptr, mode, 10, 2, overlap, async_writes, {}, yield, 1, budgets, checkpoint);
     std::mt19937 rng(704);
     std::array<std::optional<std::string>, 16> values;
@@ -379,6 +381,7 @@ void churn(View mode, bool overlap = false, bool async_writes = false, bool yiel
     require((yield || budgets) ? (!r.full && r.read_yields) : (r.full && !r.read_yields));
     require(bool(r.read_budget_stops + r.group_budget_stops) == budgets);
     require(!r.copy_inflight() && io.order.empty() && bool(r.copy_reads) == checkpoint);
+    require(bool(db.checkpoints.deferred) == defer);
     if (overlap) {
         require(r.commits && r.overlapped && r.completed_during_commit && r.deferred);
         require(io.sequence.size() == r.data_writes + 3 * r.commits);
@@ -659,6 +662,54 @@ void checkpoint_reads(bool reserved, bool oldest, bool abort) {
     require(reopened.size() == 3 && !reopened.get("gone", 0) && !reopened.get("ttl", 0));
     require(reopened.get("update", 0)->value == (abort ? "v3" : blob));
     require(reopened.get("keep", 0)->value == blob && reopened.get("new", 0)->value == "added");
+}
+
+// Two keys share a home position. After both are deleted the later
+// key reuses the first tombstone and crosses the pending window in either
+// direction. The third key occupies a position empty at submission.
+void mirror_reinsert(bool wrap, bool reserved) {
+    Media io;
+    Engine db(io, 16, true);
+    if (reserved)
+        db.reserve_checkpoint();
+    db.defer_mirrors();
+    auto at = [](std::string prefix, size_t slot) {
+        while (hash_key(prefix) % 20 != slot)
+            prefix += "x";
+        return prefix;
+    };
+    auto a = at("a", wrap ? 19 : 7), b = at("b", wrap ? 19 : 7), c = at("c", 5);
+    db.batch({{a, "v1"}, {b, "v2"}});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, false, 1, false, true);
+    db.checkpoint();
+    io.hold_copy = true;
+    r.advance();
+    require(r.copy_inflight() == 1);
+    auto run = [&](Args cmd, View response) {
+        ReplyTarget client;
+        send(r, client, std::move(cmd));
+        for (int i = 0; i < 16 && client.awaiting_reply; ++i)
+            r.advance();
+        require(client.output == response && !client.awaiting_reply && r.copy_inflight() == 1);
+    };
+    run({"DEL", a}, ":1\r\n");
+    run({"DEL", b}, ":1\r\n");
+    run({"SET", b, "v3"}, "+OK\r\n");
+    run({"SET", c, "inserted"}, "+OK\r\n");
+    require(db.checkpoints.deferred == (wrap ? 2 : 1));
+    require(db.checkpoints.mirrored == (wrap ? 2 : 3));
+    io.hold_copy = false;
+    for (int cycle = 1; cycle <= 2; ++cycle) {
+        db.checkpoint();
+        for (int i = 0; i < 64 && db.copying(); ++i)
+            r.advance();
+        require(db.cleaned == size_t(cycle) && !r.copy_inflight());
+    }
+    r.shutdown();
+    Engine reopened(io, 16);
+    require(reopened.size() == 2 && !reopened.get(a, 0));
+    require(reopened.get(b, 0)->value == "v3" && reopened.get(c, 0)->value == "inserted");
 }
 
 void copy_pressure() {
@@ -1085,11 +1136,16 @@ int main() {
         for (bool oldest : {false, true})
             for (bool abort : {false, true})
                 checkpoint_reads(reserved, oldest, abort);
+    for (bool wrap : {false, true})
+        for (bool reserved : {false, true})
+            mirror_reinsert(wrap, reserved);
     copy_pressure();
     for (int mode = 0; mode < 4; ++mode)
         copy_failure(mode);
     churn("durable", true, true, false, false, true);
     churn("durable", true, true, true, true, true);
+    churn("durable", true, true, false, false, true, true);
+    churn("durable", true, true, true, true, true, true);
     churn("durable", true, true, false, true);
     churn("durable", true, true, true);
     waiting_commands();
