@@ -30,6 +30,8 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
+[High-fill endurance](docs/operations.md#high-fill-endurance-and-bank-reuse) measured 4.76× engine write amplification at 50% initial fill and 12.00× at 80% with maximum-size records. Twenty cold reopens verified all key states. [Checkpoint fault tests](docs/operations.md#checkpoint-interruption-and-extent-reuse) cover 342 interruptions across bank switches and reuse.
+
 [Multicore file reactors](docs/server.md#multicore-file-reactors) now serve Redis connections and execute storage commands on pinned Linux cores. The tests cover cross-core pipelines, 800 contended increments, process loss, 1,200 Redis differential commands and mutual TLS. SPDK remains single-shard.
 
 [Paired request traces](docs/stalls.md) follow individual GETs and SETs from scheduled arrival through both durability barriers and socket output. The 312,000-operation local comparison found delays before send, during publication and in the server queue. Changing the client's wake time produced inconsistent results.

@@ -173,7 +173,65 @@ static void periodic_cut(bool failure) {
         throw std::runtime_error("periodic publication crossed its boundary");
 }
 
+// Mutate a key before and after the copy cursor reaches it. Once the
+// source commit is acknowledged, cut both the bank switch and the following
+// reuse of that original bank. No recovery may resurrect a removed key.
+static void reuse_cuts() {
+    size_t traces = 0;
+    for (bool copied : {false, true}) {
+        std::string key = "victim";
+        while ((hash_key(key) % 160 < 80) != copied)
+            key += "x";
+        for (bool removed : {false, true}) {
+            for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288}) {
+                for (int boundary = 0; boundary < 32; ++boundary) {
+                    Media d;
+                    std::string value(8192, 'n');
+                    bool finished = false;
+                    {
+                        Engine db(d, 128, true);
+                        db.put({key, std::string(8192, 'o')});
+                        db.put({"sentinel", std::string(8192, 's')});
+                        db.commit();
+                        db.checkpoint();
+                        db.maintain(10, 80);
+                        if (!db.copying())
+                            throw std::runtime_error("expected partial checkpoint");
+                        db.put({key, removed ? "" : value, 0, removed});
+                        db.commit();
+                        d.tear = tear;
+                        d.remaining = boundary;
+                        try {
+                            db.maintain(10, 160);
+                            db.checkpoint();
+                            db.maintain(10, 160);
+                            if (db.cleaned != 2)
+                                throw std::runtime_error("bank reuse was not reached");
+                            finished = true;
+                        } catch (const Loss&) {
+                        }
+                    }
+                    d.remaining = -1;
+                    d.cache = d.stable;
+                    Engine reopened(d, 128);
+                    auto victim = reopened.get(key, 10), other = reopened.get("sentinel", 10);
+                    if (!other || other->value != std::string(8192, 's') ||
+                        (removed ? bool(victim) : (!victim || victim->value != value)))
+                        throw std::runtime_error("lost source commit on checkpoint or reuse");
+                    ++traces;
+                    if (finished)
+                        break;
+                    if (boundary == 31)
+                        throw std::runtime_error("fault sweep exhausted");
+                }
+            }
+        }
+    }
+    std::cout << traces << " checkpoint and bank reuse fault traces passed" << std::endl;
+}
+
 int main() {
+    reuse_cuts();
     reactor_cuts();
     periodic_cut(false);
     periodic_cut(true);

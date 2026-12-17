@@ -25,6 +25,41 @@ The publication test (build/crash_tests) enumerates 130 fault traces. It varies 
 
 Two more deterministic cases pause an asynchronous periodic publication at its first barrier and write a later 8 KiB value. Recovery must expose only the sealed extent. An injected error publishing its descriptor must reach the caller and leave the prior commit readable. See [crash tests](../tests/crash.cpp).
 
+## High-fill endurance and bank reuse
+
+**Maintaining 80% initial live occupancy increased measured engine write amplification to 12.00×.** The same schedule at 50% initial occupancy measured 4.76×. Each run applied 751,303 updates and started with 2,048 full-size records. The higher-fill run copied banks 2,528 times, versus 709 at lower fill. More frequent copying of live records consumes most of the extra writes.
+
+| Initial fill | Max fill | Updates | TTL writes | Reclaimed | Bank switches | Engine GB | Overall WA | WA windows 2–10 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 50% | 76.59% | 751,303 | 5,890 | 4,407 | 709 | 30.29 | 4.76× | 4.74–4.79× |
+| 80% | 93.45% | 751,303 | 5,890 | 4,405 | 2,528 | 76.34 | 12.00× | 11.98–12.01× |
+
+The [endurance tool](../tools/endurance.cpp) runs the same seeded 85/15 stream for each geometry. Every key is 256 binary bytes. Every value is 8 KiB and includes its version. The engine commits each foreground write, runs maintenance for up to 32 slots every four operations and commits any maintenance changes. A subset of writes sets a TTL of 4,096 logical ticks. Time advances one tick per operation. An independent model checks every read. After each 500,000-operation window the tool destroys the engine, closes and reopens its file with a cold cache, checks the generation and verifies all 2,048 keys including expirations. A lost file or a capacity error fails the run. The two independent runs verified 40,960 key states across 20 reopens, in addition to foreground reads.
+
+The [window data](results/docker-endurance.txt) record engine page writes including descriptors, foreground updates and cleaning. Engine GB uses decimal units. WA divides these bytes by logical record bytes including headers, keys, values and expiry tombstones. Preload, restart and verification are outside the measurement windows. Peak occupancy is sampled at the end of each operation. Reclaimed counts removals observed during maintenance. TTL writes can be replaced before expiry. The last column gives the range after the first window.
+
+These measurements use a Linux ARM64 container with a RAM filesystem and a 1 MiB TowerDB cache. Flushes exercise the publication sequence but do not reach physical storage. NAND writes, controller caching, a power interruption and sustained SSD wear require a device test. The results argue for retaining free space and measuring write cost at the intended live fill before choosing capacity.
+
+To repeat after building the Linux image, use the following commands. The tool creates and removes its own temporary file. The two workloads together write about 107 GB at the engine interface.
+
+```sh
+docker run --rm --network none --tmpfs /scratch:rw,size=192m -v "$PWD:/src:ro" towerdb-linux bash -ec '
+  cmake -S /src -B . -G Ninja -DCMAKE_BUILD_TYPE=Release
+  cmake --build . -j5 --target endurance
+  export TMPDIR=/scratch
+  ./endurance 50 500000 10
+  ./endurance 80 500000 10' > endurance.log
+python3 -B ci/endurance_report.py endurance.log
+```
+
+## Checkpoint interruption and extent reuse
+
+The [checkpoint model](../model/Checkpoint.tla) follows one logical record through a bank switch and reuse of its old extent. A foreground overwrite or deletion can finish on the source before or after the copy cursor reaches the key. A reader can hold a source plan and the new descriptor can reach stable storage before its flush returns. At every crash the model checks that recovery preserves the acknowledged value or deletion. A live read must never observe reuse of its extent.
+
+TLC explored 84 distinct states and found no violation with the normal rules. Four controls deliberately dropped the foreground mirror, skipped the destination flush, reused the old bank before the new descriptor was durable or allowed reuse with a live read. Each produced the expected counterexample. An additional reachability test requires successful deletion, release, reuse and recovery in one execution. The [CI runner](../ci/publication-model.sh) checks this model alongside [single-group publication](redpanda.md#checking-publication-order-with-tla).
+
+The [C++ crash test](../tests/crash.cpp) exercised 342 additional cuts. It places an 8 KiB record before or after the copy cursor, acknowledges its update or deletion, then interrupts the switch or the next reuse of the original bank. It drops volatile bytes, varies torn-write prefixes from zero to three pages, reopens and checks the acknowledged record and an unrelated sentinel. A separate [reactor test](../tests/reactor.cpp) holds reads across maintenance deadlines. The model abstracts foreground publication as an already durable operation. It does not prove equivalence to the implementation or storage controller.
+
 ## Longer qualification runs
 
 The native load generator accepts durations up to seven days. For a 72-hour experiment on an isolated Linux test machine, use a monitored local durable test volume, an empty database and a configured write budget. A four-shard periodic example appears below. Estimate available SSD endurance, leave sufficient disk capacity and monitor INFO plus host write counters during the run.
