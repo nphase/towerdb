@@ -165,9 +165,10 @@ trial() (
         python3 -B /src/ci/runtime_trial.py "$output"
         return
     fi
-    if [[ $label == peer-test || $label == peer-poll ]]; then
+    if [[ $label == peer-test || $label == peer-poll || $label == peer-busy ]]; then
         local peer_opts=()
-        if [[ $label == peer-poll ]]; then peer_opts+=(--poll-workers 2); fi
+        if [[ $label != peer-test ]]; then peer_opts+=(--poll-workers 2); fi
+        if [[ $label == peer-busy ]]; then peer_opts+=(--poll-proxy); fi
         local certs
         certs=$(mktemp -d)
         export TOWER_PASSWORD=$(openssl rand -hex 24)
@@ -807,7 +808,7 @@ case "${1:-sweep}" in
                 trial "runtime-$dist-$choice" "$rate" "$dist"
             done
         done ;;
-    peer-test|peer-poll) trial "$1" 1000 uniform ;;
+    peer-test|peer-poll|peer-busy) trial "$1" 1000 uniform ;;
     loopback)
         for dist in uniform hot; do
             for route in direct-1 proxy-1 tls-1 tls-2 proxy-2 direct-2; do

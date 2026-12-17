@@ -13,7 +13,7 @@ import time
 import redis
 
 from network_trial import ROOT, process, retransmits, ticks, wait_port
-from proxy_trial import backend_stats
+from proxy_trial import backend_stats, proxy_settings
 from stall_report import read_trial
 
 
@@ -57,8 +57,8 @@ def channel(args, stack, i):
     return stack.enter_context(ctx.wrap_socket(sock, server_hostname=args.host))
 
 
-def signal(i, rate, hot, trace, probe, workers):
-    return f"{i} {rate} {int(hot)} {int(trace)} {probe or 'mixed'} {workers}\n".encode()
+def signal(i, rate, hot, trace, probe, workers, poll_proxy):
+    return f"{i} {rate} {int(hot)} {int(trace)} {probe or 'mixed'} {workers} {int(poll_proxy)}\n".encode()
 
 
 def client(args, i, rate, hot, trace, probe, workers):
@@ -79,7 +79,7 @@ def client(args, i, rate, hot, trace, probe, workers):
     with ExitStack() as stack:
         control = channel(args, stack, i)
         stream = stack.enter_context(control.makefile("rb"))
-        if stream.readline(100) != signal(i, rate, hot, trace, probe, workers):
+        if stream.readline(100) != signal(i, rate, hot, trace, probe, workers, args.poll_proxy):
             raise ValueError("trial plan mismatch")
         start = retransmits()
         data = subprocess.check_output(cmd, timeout=90)
@@ -122,21 +122,25 @@ def server(args, i, rate, hot, trace, probe, workers):
             env = dict(os.environ, TOWER_TLS_LISTEN=f"{socket.gethostbyname(args.host)}:6502",
                        TOWER_LOCAL_PORT="6380", TOWER_SERVER_PEM=str(args.certs / "server.pem"),
                        TOWER_CLIENT_CA=str(args.certs / "client-ca.crt"))
-            proxy = stack.enter_context(process(["taskset", "-c", "4", "haproxy", "-db", "-f",
-                                                  work / "proxy.cfg"], proxy=True, env=env))
+            profile = ["-f", ROOT / "deploy/haproxy-poll.cfg"] if args.poll_proxy else []
+            proxy = stack.enter_context(process(["taskset", "-c", "4", "haproxy", "-db", *profile,
+                                                  "-f", work / "proxy.cfg"], proxy=True, env=env))
             wait_port(args.host, 6502, 10, proxy)
+            live = proxy_settings(stats)
+            if live != {"Nbthread": 1, "BusyPolling": int(args.poll_proxy)} or os.sched_getaffinity(proxy.pid) != {4}:
+                raise ValueError("unexpected live proxy settings")
             control = channel(args, stack, i)
             stream = stack.enter_context(control.makefile("rb"))
             initial = admin.info() if probe else None
             r0, t0, p0 = retransmits(), ticks(db), ticks(proxy)
             begin = time.monotonic_ns()
-            control.sendall(signal(i, rate, hot, trace, probe, workers))
+            control.sendall(signal(i, rate, hot, trace, probe, workers, args.poll_proxy))
             remote, length = map(int, stream.readline(100).split())
             factor = 1e12 / ((time.monotonic_ns() - begin) * os.sysconf("SC_CLK_TCK"))
             metrics = dict(retransmits=retransmits() - r0, client_retransmits=remote,
                            server_millicpu=round(factor * (ticks(db) - t0)),
                            proxy_millicpu=round(factor * (ticks(proxy) - p0)),
-                           backend=backend_stats(stats))
+                           backend=backend_stats(stats), proxy_settings=live)
             if not 0 < length <= 8 * 1024 * 1024:
                 raise ValueError("client log length")
             data = stream.read(length)
@@ -181,6 +185,7 @@ if __name__ == "__main__":
     cli.add_argument("--poll-workers", type=int, choices=range(1, 17), default=0,
                      help="use polling workers for the mixed two-host schedule")
     cli.add_argument("--compare-clients", action="store_true", help="pair both drivers on each control")
+    cli.add_argument("--poll-proxy", action="store_true", help="use a dedicated polling proxy on CPU 4")
     args = cli.parse_args()
     if args.compare_clients and not args.controls or args.controls and args.poll_workers:
         cli.error("use --compare-clients with --controls or --poll-workers for mixed traffic")
@@ -198,6 +203,6 @@ if __name__ == "__main__":
     else:
         trials = [(*t, None, args.poll_workers) for t in plan(args.ram_test)]
     for number, (rate, hot, trace, probe, workers) in enumerate(trials):
-        print("PEER_START", number, rate, hot, trace, flush=True)
+        print("PEER_START", number, rate, hot, trace, "proxy=" + str(int(args.poll_proxy)), flush=True)
         (server if args.role == "server" else client)(args, number, rate, hot, trace, probe, workers)
     print("PEER_COMPLETE", args.role, flush=True)

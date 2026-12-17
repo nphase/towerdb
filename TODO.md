@@ -40,6 +40,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Measure how often the client checks pending connections](docs/wire.md#how-often-the-client-checked-for-replies) and associate blocked GETs with the first operation in each backlog.
 - [x] [Compare one and two dedicated HAProxy workers](docs/proxy.md) with and without busy polling, keeping mutual TLS and the same client schedule.
 - [x] [Pair client and server requests with proxy callbacks](docs/proxy.md#timing-the-proxy-and-the-database) on one VM. Retain the slow runs and count the backlogs associated with each first request.
+- [x] [Compare both client and proxy policies](docs/proxy.md#client-and-proxy-combinations) on a private bridge. Verify the dedicated proxy setting in the two-host runner.
 - [ ] Separate client scheduling and proxy processing on the private two-host route. Use host-local intervals. Test closer host placement separately with the same authentication and TLS.
 - [x] [Compare bounded groups of queued SETs](docs/stalls.md#sharing-publication-between-queued-sets) with individual publication, retaining both flushes and crash recovery checks.
 - [ ] **Evaluate [DPDK networking](https://doc.dpdk.org/guides/prog_guide/ethdev/ethdev.html) only if the two-host measurements show a network bottleneck.** Compare a userspace TCP implementation with tuned Linux TCP on the same hosts. Require Redis client compatibility, equivalent transport security and a repeatable end-to-end benefit that justifies dedicated cores and NIC ownership.

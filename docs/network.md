@@ -201,7 +201,13 @@ python3 -B ci/peer_report.py server.log client.log
 python3 -B ci/peer_report.py docs/results/gce-peer.jsonl
 ```
 
+To test the [dedicated proxy profile](#dedicated-proxy-cpu), pass `--poll-proxy` to both roles and to the report command. HAProxy must support `BusyPolling` in `show info`. The fixture checks one worker on server CPU 4 and records its active polling state. The client and server compare their plans over the authenticated control channel before scheduling. The report checks both logs and rejects a different profile. Use the same revision on each host. Leave `--poll-workers` unchanged between server profiles to hold the client policy constant.
+
 For a local test with no hardware access, use the [SPDK container](stalls.md#reproduce) with `bash /src/ci/stall.sh peer-test` and a fresh output directory. Run `python3 -B ci/peer_report.py --ram-test "$out/peer-test/server" "$out/peer-test/client"`. This checks the control connection and a traced and untraced workload on loopback. For two polling workers, use `bash /src/ci/stall.sh peer-poll` and `python3 -B ci/peer_report.py --ram-test --poll-workers 2 "$out/peer-poll/server" "$out/peer-poll/client"`. On two hosts, pass `--poll-workers 2` to both roles and to the report command. Both peers must use the same code revision. See the [paired controls](wire.md#ping-and-cached-reads) for a driver comparison on an internal container network.
+
+The [polling proxy smoke test](proxy.md#two-host-runner-check) uses `bash /src/ci/stall.sh peer-busy` in that fixture. Check its output with `python3 -B ci/peer_report.py --ram-test --poll-workers 2 --poll-proxy "$out/peer-busy/server" "$out/peer-busy/client"`.
+
+The [proxy and client comparison](proxy.md#client-and-proxy-combinations) repeats the controls locally. For separate hosts, add `--controls --compare-clients` to both roles without a device and use `ci/control_report.py --compare-clients`. Repeat with `--poll-proxy` on both roles and the report. Save the two reports with `--save` and compare them using `python3 -B ci/control_report.py wait.jsonl --against-poll poll.jsonl`.
 
 ## PING and cached GET controls
 

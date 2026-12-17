@@ -16,6 +16,19 @@ sys.path.insert(0, str(ROOT / "tests"))
 from tls import certificates
 
 
+def proxy_settings(stats):
+    # The stats socket is local to the fixture and read-only. Retain only
+    # numeric settings. Never export environment, certificate or session data.
+    with socket.socket(socket.AF_UNIX) as control:
+        control.settimeout(3)
+        control.connect(str(stats))
+        control.sendall(b"show info\n")
+        with control.makefile() as stream:
+            config = {k: int(v) for line in stream for k, _, v in [line.partition(":")]
+                      if k in ("Nbthread", "BusyPolling")}
+    return config
+
+
 def backend_stats(path):
     with socket.socket(socket.AF_UNIX) as control:
         control.settimeout(3)

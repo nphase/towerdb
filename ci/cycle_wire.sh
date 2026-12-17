@@ -4,7 +4,7 @@
 set -euo pipefail
 out=$1
 suite=${2:-cycle-wire}
-[[ $suite == cycle-wire || $suite == cycle-minute || $suite == cycle-gaps || $suite == cycle-proxy || $suite == cycle-clock || $suite == controls ]] || exit 2
+[[ $suite == cycle-wire || $suite == cycle-minute || $suite == cycle-gaps || $suite == cycle-proxy || $suite == cycle-clock || $suite == controls || $suite == controls-poll ]] || exit 2
 image=towerdb-allocator
 if [[ $suite == cycle-clock ]]; then image=towerdb-proxy; fi
 mkdir -p "$out"
@@ -35,8 +35,10 @@ docker run -d --name "$name" -e TOWER_SUITE="$suite" --network "$name" --network
     export TOWER_PASSWORD=$(openssl rand -hex 24)
     echo "$TOWER_PASSWORD" > /exchange/password
     touch /exchange/ready
-    if [[ $TOWER_SUITE == controls ]]; then
-        timeout 300 python3 -B /src/ci/peer_trial.py server tower-test /tmp/pki --controls --compare-clients
+    if [[ $TOWER_SUITE == controls* ]]; then
+        options=(--controls --compare-clients)
+        if [[ $TOWER_SUITE == controls-poll ]]; then options+=(--poll-proxy); fi
+        timeout 300 python3 -B /src/ci/peer_trial.py server tower-test /tmp/pki "${options[@]}"
     else
         timeout 900 bash /src/ci/stall.sh "$TOWER_SUITE"
     fi
@@ -47,8 +49,10 @@ docker run -d --name "$name-client" -e TOWER_SUITE="$suite" --network "$name" -v
     for _ in {1..180}; do if [[ -f ready ]]; then break; fi; sleep 1; done
     test -f ready
     export TOWER_PASSWORD=$(cat password)
-    if [[ $TOWER_SUITE == controls ]]; then
-        timeout 300 python3 -B /src/ci/peer_trial.py client tower-test /exchange --controls --compare-clients
+    if [[ $TOWER_SUITE == controls* ]]; then
+        options=(--controls --compare-clients)
+        if [[ $TOWER_SUITE == controls-poll ]]; then options+=(--poll-proxy); fi
+        timeout 300 python3 -B /src/ci/peer_trial.py client tower-test /exchange "${options[@]}"
     else
         args=()
         if [[ $TOWER_SUITE != cycle-wire ]]; then args+=("--${TOWER_SUITE#cycle-}"); fi
@@ -70,9 +74,11 @@ while :; do
 done
 docker logs "$name" > "$out/$suite-server.log"
 docker logs "$name-client" > "$out/$suite-client.log"
-if [[ $suite == controls ]]; then
-    python3 -B ci/control_report.py --compare-clients "$out/$suite-server.log" "$out/$suite-client.log" \
-        --save "$out/controls.jsonl"
+if [[ $suite == controls* ]]; then
+    set -- --compare-clients
+    if [[ $suite == controls-poll ]]; then set -- "$@" --poll-proxy; fi
+    python3 -B ci/control_report.py "$@" "$out/$suite-server.log" "$out/$suite-client.log" \
+        --save "$out/$suite.jsonl"
 else
     set --
     if [[ $suite != cycle-wire ]]; then set -- "--${suite#cycle-}"; fi

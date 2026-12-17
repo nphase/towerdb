@@ -6,6 +6,13 @@ from pathlib import Path
 from durable_report import check
 
 
+def check_proxy(row, poll_proxy):
+    # Old reports predate the runtime query and used the waiting proxy.
+    if "proxy_settings" in row or poll_proxy:
+        check(row.get("proxy_settings") == {"Nbthread": 1, "BusyPolling": int(poll_proxy)},
+              "wrong proxy profile")
+
+
 def collect(server, client):
     logs = (server, client)
     for role, log in zip(("server", "client"), logs):
@@ -16,17 +23,25 @@ def collect(server, client):
     rows = [json.loads(line.split(" ", 1)[1]) for line in server.splitlines() if line.startswith("PEER_RESULT ")]
     check(len(starts[0]) == len(rows), "missing trial")
     for start, r in zip(starts[0], rows):
-        check(start == f"PEER_START {r['index']} {r['plan']['rate']} {'hot_keys' in r['plan']} {r['trace']}",
+        suffix = ""
+        if "proxy_settings" in r:
+            live = r["proxy_settings"]
+            check(isinstance(live, dict) and live.get("BusyPolling") in (0, 1),
+                  "invalid live proxy settings")
+            check_proxy(r, bool(live["BusyPolling"]))
+            suffix = f" proxy={live['BusyPolling']}"
+        check(start == f"PEER_START {r['index']} {r['plan']['rate']} {'hot_keys' in r['plan']} {r['trace']}{suffix}",
               "start mismatch")
     return rows
 
 
-def report(rows, smoke=False, workers=0):
+def report(rows, smoke=False, workers=0, poll_proxy=False):
     rates = [1000, 1000] if smoke else [4500, 4500, 1000, 1000, 3000, 3000, 4500, 4500, 4500, 4500, 4500, 4500]
     check(len(rows) == len(rates), "incomplete comparison")
     print("| Mix | Ops/s | Trace | GET P99 | P99.9 | RTT P99 | SET P99 | In window | Max block | DB / proxy CPU |")
     print("|---|---:|---|---:|---:|---:|---:|---:|---:|---:|")
     for i, (rate, r) in enumerate(zip(rates, rows)):
+        check_proxy(r, poll_proxy)
         hot = i in (1, 3, 5, 7, 9, 10)
         tracing = i == 0 if smoke else 2 <= i <= 9
         expected = dict(rate=rate, keys=4096, value_bytes=8192, clients=16, seconds=8)
@@ -84,10 +99,11 @@ if __name__ == "__main__":
     cli.add_argument("--save", type=Path)
     cli.add_argument("--ram-test", action="store_true")
     cli.add_argument("--poll-workers", type=int, choices=range(1, 17), default=0)
+    cli.add_argument("--poll-proxy", action="store_true")
     args = cli.parse_args()
     text = args.server.read_text()
     rows = (collect(text, args.client.read_text()) if args.client else
             [json.loads(line) for line in text.splitlines()])
-    report(rows, args.ram_test, args.poll_workers)
+    report(rows, args.ram_test, args.poll_workers, args.poll_proxy)
     if args.save:
         args.save.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))

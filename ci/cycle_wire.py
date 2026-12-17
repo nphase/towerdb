@@ -16,7 +16,7 @@ from cycle_trial import run
 from durable_report import check
 from network_trial import ROOT, process, retransmits, ticks
 from peer_trial import channel
-from proxy_trial import backend_stats
+from proxy_trial import backend_stats, proxy_settings
 from spdk_group import env
 
 MAX_LOG = 8 * 1024 * 1024
@@ -77,15 +77,7 @@ def client(args):
 
 
 def proxy_state(stats, px):
-    # The stats socket is local to the fixture and read-only. Retain only
-    # numeric settings. Never export environment, certificate or session data.
-    with socket.socket(socket.AF_UNIX) as control:
-        control.settimeout(3)
-        control.connect(str(stats))
-        control.sendall(b"show info\n")
-        with control.makefile() as stream:
-            config = {k: int(v) for line in stream for k, _, v in [line.partition(":")]
-                      if k in ("Nbthread", "BusyPolling")}
+    config = proxy_settings(stats)
     tasks = {}
     for task in Path(f"/proc/{px.pid}/task").iterdir():
         cpus = os.sched_getaffinity(int(task.name))

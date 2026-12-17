@@ -10,6 +10,7 @@ import sys
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
 from peer_report import collect, report
+from control_report import compare_proxy
 
 rows = [json.loads(s) for s in (root / "docs/results/gce-peer.jsonl").read_text().splitlines()]
 starts = [f"PEER_START {r['index']} {r['plan']['rate']} {'hot_keys' in r['plan']} {r['trace']}" for r in rows]
@@ -53,3 +54,44 @@ for i in range(7):
     except ValueError:
         continue
     raise AssertionError("accepted invalid peer measurements")
+
+
+def stored(name):
+    lines = (root / f"docs/results/docker-{name}.jsonl").read_text().splitlines()
+    return list(map(json.loads, lines))
+
+
+def reject(fn):
+    with redirect_stdout(StringIO()):
+        try:
+            fn()
+        except ValueError:
+            return
+    raise AssertionError("incorrect proxy accepted")
+
+
+busy = stored("peer-busy")
+labels = [f"PEER_START {r['index']} 1000 {'hot_keys' in r['plan']} {r['trace']} proxy=1" for r in busy]
+busy_server = "\n".join(labels + ["PEER_RESULT " + json.dumps(r) for r in busy] + ["PEER_COMPLETE server"])
+busy_client = "\n".join(labels + ["PEER_COMPLETE client"])
+assert collect(busy_server, busy_client) == busy
+reject(lambda: collect(busy_server, busy_client.replace("proxy=1", "proxy=0")))
+reject(lambda: collect(busy_server.replace("proxy=1", "proxy=0"), busy_client.replace("proxy=1", "proxy=0")))
+reject(lambda: report(busy, True, 2))
+reject(lambda: report(poll, workers=2, poll_proxy=True))
+with redirect_stdout(StringIO()) as table:
+    report(busy, True, 2, poll_proxy=True)
+assert table.getvalue().strip() in (root / "docs/proxy.md").read_text()
+busy[1]["proxy_settings"]["Nbthread"] = 2
+reject(lambda: report(busy, True, 2, poll_proxy=True))
+
+wait = stored("controls-wait")
+polled = stored("controls-poll")
+with redirect_stdout(StringIO()) as table:
+    compare_proxy(wait, polled)
+assert table.getvalue().strip() in (root / "docs/proxy.md").read_text()
+reject(lambda: compare_proxy(polled, wait))
+reject(lambda: compare_proxy(stored("wire-controls"), polled))
+reject(lambda: compare_proxy(wait, polled[:-1]))
+polled[1]["proxy_settings"]["BusyPolling"] = 0
+reject(lambda: compare_proxy(wait, polled))

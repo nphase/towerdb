@@ -74,6 +74,46 @@ Both polling passes in the repeat met the full-run GET target. Ordinary waiting 
 
 Across both series, the outside interval was longest for 12,577 of 17,818 slow GET round trips. The database interval was longest for 1,337. The timing filter and the simultaneous load on a single VM limit what we can infer about a dedicated deployment. Reproduce the outliers on separate client and server hosts before attributing them to one component.
 
+## Client and proxy combinations
+
+The [polling proxy](results/docker-controls-poll.jsonl) ran first, followed by a fresh series with the [waiting proxy](results/docker-controls-wait.jsonl). Each series alternated client modes in both orders. The two containers shared one VM. Both roles checked the selected proxy policy, and the server queried the running HAProxy worker before the timed load. Each encrypted run used 16 connections and 4,500 requests/s for eight seconds. PING used no data. Both GET sizes used 128 keys already held in the page cache. The [report](../ci/control_report.py) checks that all timed reads hit the cache.
+
+**Threads** means one blocking thread per client connection. **Poll** in the client column means two polling workers. The other column labels refer to the proxy. The numbers within a cell are individual runs in measurement order. Never subtract one run's percentiles from another to estimate a component cost.
+
+| Command | Client | Wait p99 µs | Poll p99 µs | Wait p99.9 ms | Poll p99.9 ms |
+|---|---|---:|---:|---:|---:|
+| PING | threads | 348.2 / 514.0 | 356.4 / 378.9 | 5.76 / 17.43 | 2.04 / 4.23 |
+| PING | poll | 148.5 / 195.6 | 87.0 / 2,650.1 | 4.50 / 5.12 | 1.65 / 28.57 |
+| GET 8 B | threads | 314.4 / 311.3 | 350.7 / 366.6 | 2.30 / 0.56 | 4.08 / 3.07 |
+| GET 8 B | poll | 194.0 / 143.6 | 920.6 / 5,636.1 | 3.18 / 4.55 | 30.87 / 43.06 |
+| GET 8192 B | threads | 502.3 / 308.7 | 330.8 / 265.7 | 7.74 / 3.27 | 0.53 / 0.46 |
+| GET 8192 B | poll | 167.9 / 152.1 | 94.3 / 94.8 | 4.83 / 2.97 | 1.99 / 0.31 |
+
+**The normal-wait proxy met the target on all six polling-client controls. The polling proxy met it on three.** Cached 8 KiB reads improved in both passes with a polling client and polling proxy. Both small GET runs and one PING run stalled with that same combination. In the slowest small GET run, dispatch alone reached 3.48 ms p99. All twelve blocking-client controls missed the target. An application that cannot dedicate client CPU should measure its own request schedule before reserving a proxy CPU.
+
+All 864,000 responses were verified. Within each proxy profile, both client policies used the same two virtual CPUs. The comparison can help choose a client for another test. Its fixed proxy order and shared guest do not establish how the results transfer to another deployment.
+
+To repeat, use the allocator image and a fresh output directory from the repository root.
+
+```sh
+set -e
+out=$(mktemp -d)
+bash ci/cycle_wire.sh "$out" controls-poll
+bash ci/cycle_wire.sh "$out" controls
+python3 -B ci/control_report.py "$out/controls.jsonl" --against-poll "$out/controls-poll.jsonl"
+```
+
+## Two-host runner check
+
+The [runner](../ci/peer_trial.py) now accepts the deployment profile for the [separate-host experiment](network.md#two-host-replay-with-paired-traces) and the PING and cached GET controls. Pass `--poll-proxy` to both hosts and to their report. Client polling remains independently selectable with `--poll-workers 2` for the mixed schedule or `--compare-clients` for the controls.
+
+These [smoke results](results/docker-peer-busy.jsonl) use the two roles on loopback with the SPDK RAM target and one database owner. The first schedule has a paired trace. The second uses hot keys without a trace. Both use a dedicated polling proxy and two polling client workers. Latency and maximum block are in microseconds. The check confirms the two modes work together. It does not replace the test on separate hosts.
+
+| Mix | Ops/s | Trace | GET P99 | P99.9 | RTT P99 | SET P99 | In window | Max block | DB / proxy CPU |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| uniform | 1,000 | yes | 155.9 | 1,830.9 | 155.6 | 293.4 | 8,000 | 0.0 | 0.092 / 1.000 |
+| hot | 1,000 | no | 135.4 | 2,506.8 | 135.2 | 258.0 | 8,000 | — | 0.078 / 1.001 |
+
 ## Reproduce
 
 Use the [allocator image](allocator.md#reproduce) and at least twelve guest CPUs. From the repository root, choose a fresh output directory and run the [isolated harness](../ci/cycle_wire.sh). The server and client have no external route. Retain all runs, including the slow ones.
