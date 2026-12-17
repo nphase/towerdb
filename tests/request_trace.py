@@ -14,11 +14,51 @@ from network import Client, free_port
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 from stall_report import loopback_intervals, parse, summarize, report, Request
 from yield_report import report as yield_report
+from pressure_report import maintenance, overlap, report as pressure_report
+
+
+def pressure_checks(docs):
+    rows = [json.loads(row) for row in (docs / "results/docker-pressure.jsonl").read_text().splitlines()]
+    out = StringIO()
+    with redirect_stdout(out):
+        pressure_report(rows)
+    assert out.getvalue().strip() in (docs / "pressure.md").read_text()
+    for i, section, metric, value in [
+        (0, "info", "checkpoints", 1), (2, "LOAD", "completed", 63999),
+        (4, "plan", "hot_keys", 100), (7, "info", "async_commits", 13677),
+        (8, "trace", "copy_gets", 1), (9, "trace", "paired", 63999),
+        (10, "trace", "gap_copy_ns", 10**10), (11, "trace", "switches", 1),
+        (13, "trace", "onset_copy_ns", 10**10), (14, "trace", "copy_ns", 0)
+    ]:
+        target = rows[i][section]
+        before, target[metric] = target[metric], value
+        try:
+            with redirect_stdout(StringIO()):
+                pressure_report(rows)
+        except ValueError:
+            target[metric] = before
+            continue
+        raise AssertionError(f"accepted invalid {metric}")
+    for data in ("MAINT 2 5 1 1\nMAINT_END 0", "MAINT 3 2 1 1\nMAINT_END 1",
+                 "MAINT 3 4 0 1\nMAINT_END 1", "MAINT_END 0\nMAINT_END 0",
+                 "MAINT 2 5 1 0\nMAINT 3 4 1 1\nMAINT_END 2"):
+        try:
+            maintenance(data)
+        except ValueError:
+            continue
+        raise AssertionError("accepted invalid maintenance record")
+    assert overlap([])(1, 100) == 0
+    intervals = [(2, 5), (5, 6), (7, 7), (9, 12)]
+    cover = overlap(intervals)
+    for a in range(15):
+        for b in range(a, 15):
+            assert cover(a, b) == sum(max(0, min(b, y) - max(a, x)) for x, y in intervals)
 
 
 def main():
     server, latency = sys.argv[1:]
     docs = Path(__file__).resolve().parents[1] / "docs"
+    pressure_checks(docs)
     for name in ("sweep", "pacing"):
         trials = json.loads((docs / f"results/docker-stall-{name}.json").read_text())
         output = StringIO()
@@ -87,6 +127,7 @@ def main():
         assert not proc.returncode
         logs = Path(d + "/trace").read_text()
         assert all(x not in logs + client for x in ["bench:", env["TOWER_PASSWORD"], "xxxx"])
+        assert maintenance(logs)
         rows, gaps, stats = parse(client, logs)
         assert len(rows) == 500 and stats["plan"]["spin_us"] == 300
         summary = summarize(rows, gaps, stats)

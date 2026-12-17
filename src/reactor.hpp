@@ -277,15 +277,27 @@ template <class Clock> class BasicReactor {
         auto steps = db.copying() ? 8 : 32;
         if (work_budgets && (db.copying() || db.needs_cleaning()))
             steps = 4;
+        // Measure the maintenance slice separately from any preceding drain.
+        Time begin;
+        bool copying = false;
+        size_t cleaned = 0;
+        if (requests) {
+            copying = db.copying() || db.needs_cleaning();
+            cleaned = db.cleaned;
+            begin = clock.now();
+        }
         db.maintain(clock.wall_ms(), steps);
         if (durable)
             db.commit();
+        if (requests)
+            requests->maintenance(begin, clock.now(), copying, db.cleaned != cleaned);
         if (profile)
             timing.maintenance.add(clock.now() - start);
     }
 
   public:
     ReactorTiming timing;
+    RequestLog* requests = nullptr;
     size_t submitted = 0, peak = 0, full = 0;
     size_t commits = 0, overlapped = 0, completed_during_commit = 0, deferred = 0;
     size_t queued = 0, queue_peak = 0;

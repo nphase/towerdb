@@ -40,14 +40,14 @@ def check_signal_masks(pid):
 
 
 @contextmanager
-def serve(engine, env, initialize, options=()):
+def serve(engine, env, initialize, options=(), *, stdout=None):
     exe = "./towerd_seastar" if engine == "seastar" else "./towerd"
     cmd = ["taskset", "-c", "0-3", exe, "--reactor", "--nvme-tcp", TRANSPORT, "--keys", "8192",
            "--read-depth", "8", "--cache-mib", "4", "--durability", "durable",
            "--overlap-reads", "--async-writes", *options]
     if initialize:
         cmd.append("--initialize")
-    with process(cmd, env=env) as db:
+    with process(cmd, env=env, stdout=stdout) as db:
         wait_port("127.0.0.1", 6380, 60, db)
         with redis.Redis(host="127.0.0.1", port=6380, password=env["TOWER_PASSWORD"],
                          socket_timeout=30) as client:

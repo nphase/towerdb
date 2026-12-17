@@ -710,6 +710,7 @@ struct Server {
                                             cfg.flush_ms, cfg.read_depth, cfg.overlap,
                                             cfg.async_writes, ReactorClock{}, cfg.yield_reads,
                                             cfg.group_sets, cfg.work_budgets);
+        reactor->requests = requests.get();
     }
     void loop(int listener, int read_fd = -1, int write_fd = -1) {
         int wake[] = {read_fd, write_fd};

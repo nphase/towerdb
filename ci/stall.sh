@@ -49,6 +49,10 @@ trial() (
         python3 -B "/src/tests/runtime_${label#runtime-}.py"
         return
     fi
+    if [[ $label == pressure-* ]]; then
+        python3 -B /src/ci/pressure.py "$output"
+        return
+    fi
     if [[ $label == runtime-* || $label == schedule-* ]]; then
         python3 -B /src/ci/runtime_trial.py "$output"
         return
@@ -143,6 +147,14 @@ case "${1:-sweep}" in
         trial "plain-clean-yield-1" 4500 uniform --yield-reads
         trial "plain-clean-yield-2" 4500 uniform --yield-reads
         trial "plain-clean-base-2" 4500 uniform ;;
+    pressure)
+        for tracing in plain trace; do
+            for dist in uniform hot; do
+                for choice in roomy-1 clean-1 clean-2 roomy-2; do
+                    trial "pressure-$tracing-$dist-$choice" 32000 "$dist"
+                done
+            done
+        done ;;
     schedule)
         for dist in overload skewed uniform hot; do
             rate=4500

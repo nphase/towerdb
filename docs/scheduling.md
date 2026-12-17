@@ -49,6 +49,8 @@ Waiting for a previous reply on the same connection accounted for 99.54% of aggr
 
 All 1,968,000 timed replies verified, with 1,945,557 inside the arrival windows and zero rejections. Maintenance removed all 384 extra keys and every trial switched banks at least twice. After each graceful shutdown the default server reopened the target and checked all 4,096 full values, for 98,304 comparisons. Values encode key identity and repeated writes use the same bytes. To distinguish write versions after a crash, use the [independent witness](operations.md#independent-acknowledgment-ledger). The [raw counters](results/docker-schedule.jsonl) include the work limits, budget stops and drain times.
 
+The [checkpoint comparison](pressure.md) uses paired timestamps during overload and repeats each request stream on a larger target where the same writes do not trigger copying.
+
 ## Reproduce
 
 Use the [SPDK image](../ci/Dockerfile) and a fresh output directory with eight available Linux CPUs. No hardware devices are passed into the container.

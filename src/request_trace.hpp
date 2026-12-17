@@ -25,6 +25,12 @@ class RequestLog {
         Time start, end;
     };
     std::vector<Gap> gaps{RequestTrace::limit};
+    struct Maintenance {
+        Time start, end;
+        bool copying, switched;
+    };
+    std::vector<Maintenance> slices{RequestTrace::limit};
+    size_t serviced = 0;
     size_t count = 0, slow = 0;
     bool overflow = false;
     std::array<bool, 65> assigned{};
@@ -55,6 +61,14 @@ class RequestLog {
         else
             gaps[slow++] = {start, end};
     }
+    void maintenance(Time start, Time end, bool copying, bool switched) {
+        if (!count)
+            return;
+        if (serviced == slices.size())
+            overflow = true;
+        else
+            slices[serviced++] = {start, end, copying, switched};
+    }
     void dump(std::ostream& out) const {
         auto ns = [](Time t) {
             return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
@@ -68,6 +82,12 @@ class RequestLog {
         }
         for (size_t i = 0; i < slow; ++i)
             out << "GAP " << ns(gaps[i].start) << ' ' << ns(gaps[i].end) << '\n';
+        for (size_t i = 0; i < serviced; ++i) {
+            auto& m = slices[i];
+            out << "MAINT " << ns(m.start) << ' ' << ns(m.end) << ' ' << m.copying << ' '
+                << m.switched << '\n';
+        }
+        out << "MAINT_END " << serviced << '\n';
         out << "TRACE_END " << count << ' ' << slow << ' ' << overflow << std::endl;
     }
 };
