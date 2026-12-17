@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from cycle_report import validate, wire_order
+from cycle_report import proxy_order, validate, wire_order
 from cycle_trial import run
 from durable_report import check
 from network_trial import ROOT, process, retransmits, ticks
@@ -24,7 +24,7 @@ LOOPBACK = "127.0.0.1"
 
 
 def settings(case):
-    check(case in wire_order() + wire_order(True) + wire_order(gaps=True), "unexpected trial")
+    check(case in wire_order() + wire_order(True) + wire_order(gaps=True) + proxy_order(), "unexpected trial")
     _, _, rate, route, count, _, _ = case.split("-")
     return rate, route, count
 
@@ -57,7 +57,7 @@ def issue(args, case):
 def client(args):
     # The control socket is separate from all timed connections. It carries
     # only a plan name, relative measurements and version numbers.
-    for case in wire_order(args.minute, args.gaps):
+    for case in wire_order(args.minute, args.gaps, args.proxy):
         if settings(case)[1] != "peer":
             continue
         with ExitStack() as stack:
@@ -75,11 +75,55 @@ def client(args):
             print("sent", case, flush=True)
 
 
-def proxy(args, stack, route, work):
+def proxy_state(stats, px):
+    # The stats socket is local to the fixture and read-only. Retain only
+    # numeric settings. Never export environment, certificate or session data.
+    with socket.socket(socket.AF_UNIX) as control:
+        control.settimeout(3)
+        control.connect(str(stats))
+        control.sendall(b"show info\n")
+        with control.makefile() as stream:
+            config = {k: int(v) for line in stream for k, _, v in [line.partition(":")]
+                      if k in ("Nbthread", "BusyPolling")}
+    tasks = {}
+    for task in Path(f"/proc/{px.pid}/task").iterdir():
+        cpus = os.sched_getaffinity(int(task.name))
+        check(len(cpus) == 1, "unpinned proxy thread")
+        cpu = cpus.pop()
+        check(cpu not in tasks, "shared proxy CPU")
+        tasks[cpu] = (task.name, list(map(int, (task/"schedstat").read_text().split())))
+    return config, tasks
+
+
+def proxy_delta(before, after):
+    config, baseline = before
+    current, tasks = after
+    check(config == current and baseline.keys() == tasks.keys(), "changed proxy setup")
+    workers = []
+    for cpu in sorted(tasks):
+        tid, counters = tasks[cpu]
+        old_tid, old = baseline[cpu]
+        check(tid == old_tid and len(counters) == len(old) == 3, "proxy thread changed")
+        run, wait, slices = (b-a for a, b in zip(old, counters))
+        workers.append(dict(cpu=cpu, run_ns=run, wait_ns=wait, slices=slices))
+    return dict(threads=config["Nbthread"], busy=config["BusyPolling"], workers=workers)
+
+
+def proxy(args, stack, route, work, case):
     stats = work / "stats"
     cfg = (ROOT / "deploy/haproxy.cfg").read_text().replace(
         "global\n", f"global\n    stats socket {stats} mode 600 level user\n")
     host = args.host if route == "peer" else LOOPBACK
+    cpus = "3"
+    if case in proxy_order():
+        mode = case.split("-")[1]
+        workers = "    nbthread " + mode[-1] + "\n"
+        if mode.endswith("2"):
+            cpus = "3,5"
+            workers += "    cpu-map auto:1/1-2 3 5\n"
+        if mode.startswith("poll"):
+            workers += "    busy-polling\n"
+        cfg = cfg.replace("global\n", "global\n" + workers)
     if route == "proxy":
         # The plaintext control can never bind a nonlocal interface.
         cfg = "\n".join("    bind 127.0.0.1:6502" if line.strip().startswith("bind ") else line
@@ -88,7 +132,7 @@ def proxy(args, stack, route, work):
     config = dict(os.environ, TOWER_TLS_LISTEN=f"{socket.gethostbyname(host)}:6502",
                   TOWER_LOCAL_PORT="6380", TOWER_SERVER_PEM=str(args.certs / "server.pem"),
                   TOWER_CLIENT_CA=str(args.certs / "client-ca.crt"))
-    px = stack.enter_context(process(["taskset", "-c", "3", "haproxy", "-db", "-f",
+    px = stack.enter_context(process(["taskset", "-c", cpus, "haproxy", "-db", "-f",
                                       work / "proxy.cfg"], proxy=True, env=config))
     # A readiness connection would add a 22nd session in the plaintext control.
     deadline = time.monotonic() + 10
@@ -107,10 +151,12 @@ def measure(args, path, db):
     with tempfile.TemporaryDirectory() as name, ExitStack() as stack:
         px = None
         if route != "direct":
-            px, stats = proxy(args, stack, route, Path(name))
+            px, stats = proxy(args, stack, route, Path(name), case)
         if route == "peer":
             link = channel(args, stack, 0)
             stream = stack.enter_context(link.makefile("rb"))
+        if case in proxy_order():
+            snapshot = proxy_state(stats, px)
         initial = retransmits()
         t0, p0 = ticks(db), ticks(px) if px else 0
         start = time.monotonic_ns()
@@ -134,6 +180,8 @@ def measure(args, path, db):
                    proxy_ticks=ticks(px)-p0 if px else 0)
         if px:
             row["backend"] = backend_stats(stats)
+        if case in proxy_order():
+            row["proxy"] = proxy_delta(snapshot, proxy_state(stats, px))
         (path / "client").write_bytes(data)
         return row
 
@@ -147,9 +195,10 @@ if __name__ == "__main__":
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument("--minute", action="store_true")
     mode.add_argument("--gaps", action="store_true")
+    mode.add_argument("--proxy", action="store_true")
     args = cli.parse_args()
     if args.role == "order":
-        print(*wire_order(args.minute, args.gaps))
+        print(*wire_order(args.minute, args.gaps, args.proxy))
     else:
         check(args.host and args.certs and os.environ.get("TOWER_PASSWORD"), "missing test credentials")
         env["TOWER_PASSWORD"] = os.environ["TOWER_PASSWORD"]

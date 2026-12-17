@@ -11,7 +11,7 @@ sys.path.insert(0, str(repo / "ci"))
 from control_report import report as control_report
 from cycle_report import comparison, report, validate
 from cycle_trace import live_report, report as trace_report, verify
-from wire_report import report as wire_report, verify as wire_verify, verify_gaps
+from wire_report import report as wire_report, verify as wire_verify, verify_gaps, verify_proxy
 
 
 def reject(fn, data):
@@ -65,6 +65,23 @@ for key, wrong in (("slow_tight", peak["slow_rtt"] + 1), ("slow_gap", peak["slow
 reject(lambda r: verify_gaps(r, dict(r["GET_LATE"], blocked=r["GET_LATE"]["blocked"] + 1)), g)
 del peak["head_get"]
 reject(wire_verify, g)
+proxies = series("cycle-proxy")
+with redirect_stdout(StringIO()) as table:
+    wire_report(proxies, proxy=True)
+assert table.getvalue().strip() in (repo / "docs/proxy.md").read_text()
+reject(lambda rows: wire_report(rows, proxy=True), proxies[:-1])
+reject(lambda rows: wire_report(rows, proxy=True), list(reversed(proxies)))
+two = proxies[3]
+worker = two["proxy"]["workers"][1]
+for obj, key, wrong in ((two["proxy"], "busy", 0), (two["proxy"], "threads", 1),
+                        (worker, "cpu", 3), (worker, "wait_ns", -1),
+                        (worker, "slices", 0), (worker, "run_ns", 1),
+                        (two, "proxy_ticks", 0)):
+    old, obj[key] = obj[key], wrong
+    reject(verify_proxy, two)
+    obj[key] = old
+del two["proxy"]
+reject(wire_verify, two)
 wire = series("cycle-wire")
 with redirect_stdout(StringIO()) as table:
     wire_report(wire)

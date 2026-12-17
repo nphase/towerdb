@@ -4,7 +4,7 @@
 set -euo pipefail
 out=$1
 suite=${2:-cycle-wire}
-[[ $suite == cycle-wire || $suite == cycle-minute || $suite == cycle-gaps || $suite == controls ]] || exit 2
+[[ $suite == cycle-wire || $suite == cycle-minute || $suite == cycle-gaps || $suite == cycle-proxy || $suite == controls ]] || exit 2
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 name=towerdb-wire-$$-$RANDOM
@@ -32,7 +32,7 @@ docker run -d --name "$name" -e TOWER_SUITE="$suite" --network "$name" --network
     if [[ $TOWER_SUITE == controls ]]; then
         timeout 300 python3 -B /src/ci/peer_trial.py server tower-test /tmp/pki --controls --compare-clients
     else
-        timeout 600 bash /src/ci/stall.sh "$TOWER_SUITE"
+        timeout 900 bash /src/ci/stall.sh "$TOWER_SUITE"
     fi
   ' >/dev/null
 docker run -d --name "$name-client" -e TOWER_SUITE="$suite" --network "$name" -v "$PWD:/src:ro" \
@@ -46,7 +46,7 @@ docker run -d --name "$name-client" -e TOWER_SUITE="$suite" --network "$name" -v
     else
         args=()
         if [[ $TOWER_SUITE != cycle-wire ]]; then args+=("--${TOWER_SUITE#cycle-}"); fi
-        timeout 600 python3 -B /src/ci/cycle_wire.py client tower-test /exchange "${args[@]}"
+        timeout 900 python3 -B /src/ci/cycle_wire.py client tower-test /exchange "${args[@]}"
     fi
   ' >/dev/null
 # Abort promptly when either side fails, including before the first handshake.

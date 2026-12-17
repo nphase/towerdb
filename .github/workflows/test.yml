@@ -33,6 +33,7 @@ jobs:
       - run: /usr/bin/python3 -B tests/witness.py ./build/towerd
       - run: /usr/bin/python3 -B tests/tls.py ./build/towerd ./build/latency
       - run: /usr/bin/python3 -B tests/tls.py ./build/towerd ./build/latency --reactor-group
+      - run: /usr/bin/python3 -B tests/tls.py ./build/towerd ./build/latency --reactor-group --poll-proxy
       - run: python3 -B tests/restart.py ./build/towerd ./build/latency --direct
       - run: python3 -B tests/restart.py ./build/towerd ./build/latency --direct --overlap-reads --prefill
       - run: python3 -B tests/concurrent_restart.py ./build/towerd --direct

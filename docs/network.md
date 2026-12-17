@@ -47,6 +47,15 @@ assert db.ping()
 
 Any trusted client certificate plus the shared password grants the same command access. The proxy does not implement Redis ACLs, tenant isolation or certificate revocation management. Local processes can reach the plaintext socket. The example uses a 60-second inactivity timeout, a 480-connection proxy limit and no automatic write retries. An interrupted write can have an ambiguous outcome. Keep this experimental service private. The Raft transport is separate and outside this configuration. Measure proxy overhead on your own network before using any of the [loopback latency results](performance.md).
 
+## Dedicated proxy CPU
+
+If the host can dedicate a CPU to the proxy, the optional [polling profile](../deploy/haproxy-poll.cfg) uses a single worker. Run this in the same private environment as the example above. Replace CPU 3 with an available CPU separate from storage, database workers and interrupts. Check [the measured tradeoff](proxy.md) on your hardware. Busy polling consumes one core even with no traffic. Load the polling profile first so HAProxy sees the worker count before the frontend. Omit the polling profile to restore the normal wait policy.
+
+```sh
+taskset -c 3 haproxy -c -f deploy/haproxy-poll.cfg -f deploy/haproxy.cfg &&
+    taskset -c 3 haproxy -db -f deploy/haproxy-poll.cfg -f deploy/haproxy.cfg
+```
+
 ## Authenticated latency client
 
 Use only a disposable test fixture. The [load generator](../tools/latency.cpp) preloads and overwrites `bench:*` keys. Set `TOWER_PASSWORD` in the process environment on both ends. Configure the [proxy](../deploy/haproxy.cfg) first for TLS. The existing positional CLI still connects to plaintext loopback. `--auth` authenticates on loopback. `--tls` takes a DNS name or IPv4 address, trusted CA file, client certificate chain and client key before the normal positional parameters.

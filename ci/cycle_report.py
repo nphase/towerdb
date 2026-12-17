@@ -28,7 +28,15 @@ def live_order():
     return [f"cycle-live-7820-{arm}" for arm in ("single-1", "packed-1", "packed-2", "single-2")]
 
 
-def wire_order(minute=False, gaps=False):
+def proxy_order():
+    modes = ("wait1", "poll1", "wait2", "poll2")
+    return [f"cycle-{mode}-16000-peer-7820-packed-{rep}"
+            for rep in (1, 2) for mode in (modes if rep == 1 else reversed(modes))]
+
+
+def wire_order(minute=False, gaps=False, proxy=False):
+    if proxy:
+        return proxy_order()
     if gaps:
         return [s.replace("cycle-minute-", "cycle-gaps-") for s in wire_order(True)]
     if minute:
@@ -73,7 +81,7 @@ def validate(row):
     timed = row["case"].startswith("cycle-ttl-")
     traced = row["case"] in trace_order() + compare_order()
     gaps = row["case"] in wire_order(gaps=True)
-    minute = gaps or row["case"] in wire_order(True)
+    minute = gaps or row["case"] in wire_order(True) + proxy_order()
     wire = minute or row["case"] in wire_order()
     live = row["case"] in live_order() or wire
     rate = int(row["case"].split("-")[2]) if wire else 16000

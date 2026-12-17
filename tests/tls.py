@@ -178,7 +178,8 @@ def main():
         port = free_port()
         env = dict(os.environ, TOWER_TLS_LISTEN=f"{host}:{port}", TOWER_LOCAL_PORT=str(backend),
                    TOWER_CLIENT_CA=d + "/client-ca.crt", TOWER_SERVER_PEM=d + "/server.pem")
-        proxy = subprocess.Popen(["haproxy", "-db", "-f", config], env=env)
+        profile = ["-f", config.with_name("haproxy-poll.cfg")] if "--poll-proxy" in sys.argv else []
+        proxy = subprocess.Popen(["haproxy", "-db", *profile, "-f", config], env=env)
         try:
             for _ in range(100):
                 assert proxy.poll() is None

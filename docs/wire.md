@@ -1,6 +1,8 @@
 # Scheduling an authenticated network client
 
-**Polling improved scheduled p99 in all six paired controls on the private Docker network. All four one-minute mixed workloads over mutual TLS still missed the 250 µs GET target.** Both clients used the same two virtual CPUs. The original client ran one blocking thread per connection. The new option uses two polling workers, each of which can keep several encrypted connections moving. It trades idle CPU time for lower dispatch delay. All results here share one Linux VM. The [previous two-host measurements](network.md#two-host-spdk-comparison) remain the evidence for separate machines.
+**Polling improved scheduled p99 in all six paired controls on the private Docker network. All four one-minute mixed workloads over mutual TLS with the default proxy still missed the 250 µs GET target.** Both clients used the same two virtual CPUs. The original client ran one blocking thread per connection. The new option uses two polling workers, each of which can keep several encrypted connections moving. It trades idle CPU time for lower dispatch delay. All results here share one Linux VM. The [previous two-host measurements](network.md#two-host-spdk-comparison) remain the evidence for separate machines.
+
+The [proxy scheduling follow-up](proxy.md) holds the client constant and tests dedicating one or two proxy CPUs to polling.
 
 ## How the client works
 

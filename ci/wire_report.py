@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from cycle_report import validate, wire_order
+from cycle_report import proxy_order, validate, wire_order
 from durable_report import check
 
 
@@ -34,9 +34,28 @@ def verify_gaps(row, late):
           totals["head_get"] + totals["head_set"] == late["blocked"], "poll window totals")
 
 
+def verify_proxy(row):
+    mode = row["case"].split("-")[1]
+    threads = int(mode[-1])
+    cfg = row["proxy"]
+    check(cfg["threads"] == threads and cfg["busy"] == int(mode.startswith("poll")) and
+          [t["cpu"] for t in cfg["workers"]] == [3, 5][:threads], "proxy mode or affinity")
+    runtime = sum(t["run_ns"] for t in cfg["workers"])
+    # Aggregate process ticks and per-thread schedstat have different
+    # granularity. The stats socket queries also straddle the timing interval.
+    check(abs(runtime - row["proxy_ticks"] * 1e9 / row["hz"]) < 1e8, "proxy CPU mismatch")
+    for t in cfg["workers"]:
+        check(0 < t["run_ns"] <= row["server_elapsed_ns"] + 100000000 and
+              0 <= t["wait_ns"] <= row["server_elapsed_ns"] and t["slices"] > 0,
+              "proxy task counters")
+
+
 def verify(row):
     validate(row)
-    check(row["case"] in wire_order() + wire_order(True) + wire_order(gaps=True), "unexpected path")
+    check(row["case"] in wire_order() + wire_order(True) + wire_order(gaps=True) + proxy_order(), "unexpected path")
+    check(("proxy" in row) == (row["case"] in proxy_order()), "unexpected proxy profile")
+    if "proxy" in row:
+        verify_proxy(row)
     route = row["case"].split("-")[3]
     check(row["route"] == route and row["tls"] is (route in ("tls", "peer")), "wrong transport")
     check(min(row[k] for k in ("client_retransmits", "server_retransmits", "proxy_ticks")) >= 0
@@ -70,9 +89,12 @@ def verify(row):
           0 <= total["elapsed_ns"] - elapsed <= fast * (budget - 1), "late latency sum")
 
 
-def report(rows, minute=False, gaps=False):
-    check([r["case"] for r in rows] == wire_order(minute, gaps), "missing or reordered trial")
-    if gaps:
+def report(rows, minute=False, gaps=False, proxy=False):
+    check([r["case"] for r in rows] == wire_order(minute, gaps, proxy), "missing or reordered trial")
+    if proxy:
+        print("| Mode | GET p99 µs | GET p99.9 ms | SET p99 µs | Seconds over budget | Late GETs | Proxy CPU | Wait ms | Slices | Refused |")
+        print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    elif gaps:
         print("| Path | GET p99 µs | Late GETs | RTT ≥250 µs | Tight | Long gap | Blocked | GET first | SET first | First tight | First long gap |")
         print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     elif minute:
@@ -84,6 +106,17 @@ def report(rows, minute=False, gaps=False):
     for r in rows:
         verify(r)
         g, s, late = r["GET"], r["SET"], r["GET_LATE"]
+        if proxy:
+            workers = r["proxy"]["workers"]
+            cpu = sum(t["run_ns"] for t in workers) / r["server_elapsed_ns"]
+            wait = sum(t["wait_ns"] for t in workers) / 1e6
+            slices = sum(t["slices"] for t in workers)
+            late_seconds = sum(w["p99_ns"] >= 250000 for w in r["windows"])
+            n = sum(w["late"] for w in r["windows"])
+            print(f'| {r["case"].split("-")[1]} {r["case"][-1]} | {g["p99_ns"]/1000:,.1f} | '
+                  f'{g["p999_ns"]/1e6:,.2f} | {s["p99_ns"]/1000:,.1f} | {late_seconds} | {n:,} | '
+                  f'{cpu:.2f} | {wait:,.1f} | {slices:,} | {r["CAPACITY"]["refused"]:,} |')
+            continue
         if gaps:
             keys = ("late", "slow_rtt", "slow_tight", "slow_gap", "head_get", "head_set", "head_tight", "head_gap")
             counts = [sum(w[k] for w in r["windows"]) for k in keys]
@@ -112,14 +145,15 @@ if __name__ == "__main__":
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument("--minute", action="store_true")
     mode.add_argument("--gaps", action="store_true")
+    mode.add_argument("--proxy", action="store_true")
     args = cli.parse_args()
     if args.collect:
-        for case in wire_order(args.minute, args.gaps):
+        for case in wire_order(args.minute, args.gaps, args.proxy):
             row = json.loads((args.collect / case / "verified").read_text())
             check(row["case"] == case, "different route")
             verify(row)
             print(json.dumps(row, separators=(",", ":")))
     else:
-        suite = "gaps" if args.gaps else "minute" if args.minute else "wire"
+        suite = "proxy" if args.proxy else "gaps" if args.gaps else "minute" if args.minute else "wire"
         source = args.results or Path(__file__).resolve().parents[1] / "docs/results" / f"docker-cycle-{suite}.jsonl"
-        report(list(map(json.loads, source.read_text().splitlines())), args.minute, args.gaps)
+        report(list(map(json.loads, source.read_text().splitlines())), args.minute, args.gaps, args.proxy)
