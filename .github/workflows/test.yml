@@ -11,7 +11,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-      - run: sudo apt-get update -qq && sudo apt-get install -y libraft-dev libuv1-dev redis-server python3-redis haproxy openssl libssl-dev
+      - name: Install test dependencies from Ubuntu
+        run: |
+          # None of the test packages needs a third-party runner repository.
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          if [[ ! -s "$sources" ]]; then sources=/etc/apt/sources.list; fi
+          test -s "$sources"
+          opts=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
+          sudo apt-get "${opts[@]}" update -qq
+          sudo apt-get "${opts[@]}" install -y libraft-dev libuv1-dev redis-server python3-redis haproxy openssl libssl-dev
       - run: cmake -S . -B build -DTOWER_RAFT=ON -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --parallel 4
       - run: ctest --test-dir build --output-on-failure
