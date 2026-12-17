@@ -777,6 +777,41 @@ void reclaim_early(bool stale) {
     require(recovered.get("0", 0)->value == std::string(8192, 'z'));
 }
 
+void reclaim_group(bool tight, bool pace) {
+    Media io;
+    Engine db(io, 100, true, Engine::Format::ring);
+    const std::string old(8192, 'o'), next(8192, 'n');
+    // Both logs are cleaning and have room for two more records. Only
+    // the denser one enters the early cleaning window after the leader.
+    for (size_t i = 0; i < (tight ? 78u : 68u); ++i)
+        db.put({std::to_string(i), old});
+    db.commit();
+    require(db.needs_cleaning() && db.bank_pages() - db.pages() == (tight ? 20u : 50u));
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              8, true, false, false, false, true, true, pace);
+    const bool split = tight && pace;
+    r.advance();
+    require(r.reclaiming());
+    ReplyTarget first, follower, read;
+    send(r, first, {"SET", "0", next});
+    send(r, follower, {"SET", "1", next});
+    send(r, read, {"GET", "1"});
+    while (first.awaiting_reply)
+        r.advance();
+    const auto slices = r.reclaim_commits;
+    require(first.output == "+OK\r\n" && follower.awaiting_reply == split);
+    require(!split || read.output.empty());
+    while (follower.awaiting_reply)
+        r.advance();
+    require((r.reclaim_commits > slices) == split);
+    r.shutdown();
+    require(!r.storage_refusals && follower.output == "+OK\r\n" && read.output == bulk(next));
+    require(r.commits == (split ? 2 : 1) && r.joined_sets == !split && r.paced_groups == split);
+    Engine recovered(io, 100, false, Engine::Format::ring);
+    for (auto k : {"0", "1"})
+        require(recovered.get(k, 0)->value == next);
+}
+
 void reclaim_failure(int fault, bool coalesce = false) {
     Media io;
     Engine db(io, 32, true, Engine::Format::ring);
@@ -1944,6 +1979,9 @@ int main() {
     reclaim_collision();
     reclaim_early(true);
     reclaim_early(false);
+    reclaim_group(true, true);
+    reclaim_group(true, false);
+    reclaim_group(false, true);
     reclaim_pressure(true);
     reclaim_pressure(false);
     for (int fault = -3; fault < 14; ++fault)

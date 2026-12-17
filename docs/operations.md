@@ -104,6 +104,8 @@ The [Linux process-loss test](../tests/witness.py) killed a reactor after 63 rec
 
 ## Checking versions across SPDK export and restore
 
+The [four-owner burst drill](wide.md#versioned-crash-and-restore) checks the last acknowledged value per key on a dense circular log or two-bank target. It compares grouped overwrites, explicit storage refusals and a wave with unread replies across the original namespace and an offline file restore. Its expectations live in the test client process. Use the independent ledger above for a power interruption.
+
 The [capacity benchmark](fill.md) uses a fixed payload per key. A previous version with the same bytes could pass its restart check. The [versioned drill](../tests/spdk_export.py) writes two distinct 8 KiB values for each binary 256-byte key in sequence using the [client ledger](#independent-acknowledgment-ledger). A new random seed determines each run's keys and values. The client stores intent and acknowledgment separately and waits 1 ms before each SET. The repeat series explicitly disables client retries on the SPDK connection. Each owner must report one asynchronous commit per write and one full-key overwrite probe per existing key.
 
 Each test uses a new 64 MiB RAM-backed NVMe/TCP namespace, durable publication, asynchronous checkpoint and overwrite reads, deferred mirrors, work budgets and a 10% checkpoint step. A single owner holds 2,304 keys at 84.4% live fill. Two and four owners share 2,048 keys at about 75% mean fill, leaving space for hash imbalance. The [run records](results/docker-witness.txt) include the largest owner population and switch count.

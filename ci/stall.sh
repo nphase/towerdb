@@ -32,10 +32,10 @@ trial() (
     done
     rpc.py -t 10 nvmf_create_transport -t TCP
     local size=512 capacity=8192
-    if [[ $label == density-* ]]; then size=128; fi
-    if [[ $label == density-*-compact-* ]]; then size=64; fi
     if [[ $label == plain-group-* ]]; then size=704; fi
     if [[ $label == export-* || $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* || $label == dest-* || $label == ring-* || $label == peak-* ]]; then size=64; fi
+    if [[ $label == density-* || $label == export-dense-banks-* ]]; then size=128; fi
+    if [[ $label == density-*-compact-* || $label == headroom-* || $label == pace-* ]]; then size=64; fi
     if [[ $label == size-*-64m-* ]]; then size=64; fi
     if [[ $label == size-*-32m-* || $label == gate-* || $label == flow-* || $label == span-* || $label == tick-* || $label == fuse-* || $label == pair-* ]]; then size=32; fi
     if [[ $label == runtime-overload-* || $label == schedule-* ]]; then size=192; fi
@@ -58,7 +58,7 @@ trial() (
     fi
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
-    if [[ $label == wide-* || $label == wake-* || $label == density-* ]]; then
+    if [[ $label == wide-* || $label == wake-* || $label == density-* || $label == headroom-* || $label == pace-* ]]; then
         python3 -B /src/ci/wide_trial.py "$output"
         return
     fi
@@ -246,6 +246,18 @@ case "${1:-sweep}" in
                 trial "schedule-$dist-$choice" "$rate" "$dist"
             done
         done ;;
+    pace)
+        for dist in uniform hot; do
+            for setting in normal-1 paced-1 paced-2 normal-2; do
+                trial "pace-4-$dist-$setting" 32000 "$dist"
+            done
+        done ;;
+    headroom)
+        for dist in uniform hot; do
+            for setting in compact-1 compact-2; do
+                trial "headroom-4-$dist-$setting" 32000 "$dist"
+            done
+        done ;;
     density)
         for dist in uniform hot; do
             for setting in banks-1 ring-1 compact-1 compact-2 ring-2 banks-2; do
@@ -412,6 +424,16 @@ case "${1:-sweep}" in
         cmake --build . -j4 --target towerctl
         for n in 1 2 4; do
             trial "export-witness-$n" 0 recovery "$n" witness
+        done ;;
+    paced-recovery)
+        cmake --build . -j4 --target towerctl
+        for layout in ring paced paced ring; do
+            trial "export-dense-$layout-4" 0 recovery 4 "dense-$layout"
+        done ;;
+    dense-recovery)
+        cmake --build . -j4 --target towerctl
+        for layout in banks ring; do
+            trial "export-dense-$layout-4" 0 recovery 4 "dense-$layout"
         done ;;
     ring-recovery|flow-recovery|fuse-recovery)
         cmake --build . -j4 --target towerctl

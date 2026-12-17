@@ -106,7 +106,7 @@ template <class Clock> class BasicReactor {
     bool appending = false;
     enum class Reclaim { off, idle, reading, publishing };
     Reclaim reclamation = Reclaim::off;
-    bool foreground_due = false, coalesce_reclaim = false;
+    bool foreground_due = false, coalesce_reclaim = false, pace_groups = false;
     static constexpr unsigned max_extra_slices = 16;
     unsigned extra_slices = 0;
     ReclaimTrace* reclaim_trace = nullptr;
@@ -143,6 +143,13 @@ template <class Clock> class BasicReactor {
             auto& w = queue.front();
             if (w.query || w.get || !simple_set(w.args))
                 break;
+            // The ring cleaner can retire at most four extents per slice.
+            // Inside its early work window give it a turn before the next
+            // queued SET can consume the remaining foreground headroom.
+            if (pace_groups && space_pressure(w.args, true)) {
+                ++paced_groups;
+                break;
+            }
             auto issued = clock.now();
             try {
                 db.put({w.args[1], w.args[2]});
@@ -552,7 +559,7 @@ template <class Clock> class BasicReactor {
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
     size_t reclaim_commits = 0, reclaim_extents = 0, reclaim_extra_slices = 0;
-    size_t reclaim_writes = 0;
+    size_t reclaim_writes = 0, paced_groups = 0;
     static constexpr unsigned early_limit = 4;
     size_t reclaim_early_slices = 0, reclaim_limit_hits = 0;
     size_t gets_during_reclaim = 0, completed_during_reclaim = 0, reclaim_inline_gets = 0;
@@ -573,7 +580,7 @@ template <class Clock> class BasicReactor {
                  size_t depth, bool overlap = false, bool async_writes = false, Clock source = {},
                  bool yield = false, size_t group_sets = 1, bool budgets = false,
                  bool async_checkpoint = false, bool probes = false, bool appends = false,
-                 bool async_reclaim = false, bool coalesce = false)
+                 bool async_reclaim = false, bool coalesce = false, bool pace = false)
         : clock(source), device(io), db(engine), profile(timing), durable(mode == "durable"),
           async_data(async_writes), yield_reads(yield || budgets), work_budgets(budgets),
           async_probes(probes), async_appends(appends), group_limit(group_sets), interval(flush_ms),
@@ -594,6 +601,9 @@ template <class Clock> class BasicReactor {
             throw std::invalid_argument("ring layout requires durable foreground publication");
         if (coalesce && !async_reclaim)
             throw std::invalid_argument("coalescing requires async reclamation");
+        if (pace && (!async_reclaim || group_limit < 2))
+            throw std::invalid_argument("group pacing requires async reclamation and SET groups");
+        pace_groups = pace;
         coalesce_reclaim = coalesce;
         if (async_reclaim) {
             if (!db.ring || !async_data)

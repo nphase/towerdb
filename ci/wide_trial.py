@@ -25,15 +25,18 @@ def groups(n, count):
 
 def run(output):
     suite, width, mix, mode, _ = output.name.split("-")
-    n, count = int(width), 4608 if suite == "density" else 4096
+    dense = suite in ("density", "headroom", "pace")
+    n, count = int(width), 4608 if dense else 4096
     ids = groups(n, count)
-    ring = mode in ("ring", "compact")
+    ring = mode in ("ring", "compact", "normal", "paced")
     layout = (["--ring", "--ring-start-pct", "94", "--async-reclaim", "--coalesce-reclaim"]
               if ring else ["--async-checkpoint", "--defer-mirrors", "--async-appends"])
     opts = ["--work-budgets", "--group-sets", "8", "--async-probes",
             "--poll-us", "0" if mode == "sleep" else "250", *layout]
-    if mode == "adaptive" or suite == "density":
+    if mode == "adaptive" or dense:
         opts.append("--adaptive-wake")
+    if mode == "paced" or suite == "headroom":
+        opts.append("--pace-groups")
     cmd = ["taskset", "-c", "10-11", "./latency", "--capacity", "--auth",
            "6380", "16", "32000", "6", str(count), "8192"]
     if mix == "hot":
@@ -46,7 +49,7 @@ def run(output):
         meta = client.info()
         # A reply can precede the end of a cleaner slice. Wait for the
         # publication counters to settle outside the timed interval.
-        if suite == "density":
+        if dense:
             end = time.monotonic() + 10
             while any(meta[f"reactor_{i}_publishing"] for i in range(n)):
                 check(time.monotonic() < end, "cleaner still publishing")
@@ -62,6 +65,10 @@ def run(output):
             info[k] = meta[k] - base[k]
         fields = ["cpu", "keys", "inflight", "async_commits", "async_gets", "forwarded",
                   "joined_sets", "probe_reads", "storage_refusals"]
+        if suite == "pace":
+            info["pace_groups"] = meta["pace_groups"]
+            if info["pace_groups"]:
+                fields.append("ring_paced_groups")
         if ring:
             for k in ("ring_start_pct", "async_reclaim", "coalesce_reclaim"):
                 info[k] = meta[k]
@@ -70,7 +77,7 @@ def run(output):
         else:
             fields.append("append_extents")
         info["owners"] = [{k: meta[f"reactor_{i}_{k}"] for k in fields} for i in range(n)]
-        if suite in ("wake", "density"):
+        if suite == "wake" or dense:
             info["adaptive_wake"] = meta["adaptive_wake"]
             if info["adaptive_wake"]:
                 for i, owner in enumerate(info["owners"]):
@@ -87,12 +94,12 @@ def run(output):
                     check(client.set(key(group[0]), bytes([i + 1])*8192), "marker SET")
                     break
                 except redis.ResponseError as exc:
-                    if (suite != "density" or str(exc) != "storage capacity reached" or
+                    if (not dense or str(exc) != "storage capacity reached" or
                             time.monotonic() >= end):
                         raise
                     marker_refusals += 1
                     time.sleep(.001)
-        if suite == "density":
+        if dense:
             result["marker_refusals"] = marker_refusals
         p.kill()
         check(p.wait(10) == -signal.SIGKILL, "expected process loss")

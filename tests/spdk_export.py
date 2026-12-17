@@ -207,6 +207,14 @@ def witness(root):
           "refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3", flush=True)
 
 
+if mode in ("dense-banks", "dense-ring", "dense-paced"):
+    from dense_recovery import run
+    assert n == 4
+    with tempfile.TemporaryDirectory() as d:
+        run(Path(d), mode.removeprefix("dense-"), snapshot, stats)
+    sys.exit(0)
+
+
 if mode in ("witness", "appends", "ring", "flow", "fuse"):
     with tempfile.TemporaryDirectory() as d:
         witness(Path(d))

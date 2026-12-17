@@ -53,7 +53,7 @@ struct Config {
     Engine::Format format = Engine::Format::banks;
     size_t ring_start_pct = 0;
     bool async_appends = false, async_reclaim = false, trace_reclaim_cpu = false;
-    bool coalesce_reclaim = false;
+    bool coalesce_reclaim = false, pace_groups = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
 Config options(int argc, char** argv) {
@@ -66,6 +66,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--ring") {
             c.format = Engine::Format::ring;
+            continue;
+        }
+        if (k == "--pace-groups") {
+            c.pace_groups = true;
             continue;
         }
         if (k == "--coalesce-reclaim") {
@@ -215,6 +219,8 @@ Config options(int argc, char** argv) {
         (!c.reactor || c.mode != "durable" || c.async_checkpoint ||
          c.reserve_checkpoint || c.checkpoint_step_pct != 50))
         throw std::invalid_argument("--ring requires a durable reactor without bank options");
+    if (c.pace_groups && (!c.async_reclaim || c.group_sets < 2))
+        throw std::invalid_argument("--pace-groups requires --async-reclaim and --group-sets above 1");
     if (c.coalesce_reclaim && !c.async_reclaim)
         throw std::invalid_argument("--coalesce-reclaim requires --async-reclaim");
     if (c.async_reclaim && (c.format != Engine::Format::ring || !c.async_writes))
@@ -446,6 +452,8 @@ struct Server {
             inbox->reclaim_writes = reactor->reclaim_writes;
             inbox->completed_during_reclaim = reactor->completed_during_reclaim;
             inbox->inline_gets = reactor->reclaim_inline_gets;
+            if (cfg.pace_groups)
+                inbox->paced_groups = reactor->paced_groups;
         }
         if (cfg.async_probes) {
             inbox->probes = reactor->probe_reads;
@@ -576,6 +584,8 @@ struct Server {
                     field(prefix + "ring_async_writes", peer.reclaim_writes);
                     field(prefix + "ring_gets_completed", peer.completed_during_reclaim);
                     field(prefix + "ring_inline_gets", peer.inline_gets);
+                    if (cfg.pace_groups)
+                        field(prefix + "ring_paced_groups", peer.paced_groups);
                 }
                 field(prefix + "async_gets", peer.submitted);
                 field(prefix + "joined_sets", peer.joined_sets);
@@ -615,6 +625,9 @@ struct Server {
         field("async_appends", cfg.async_appends);
         field("async_reclaim", cfg.async_reclaim);
         field("coalesce_reclaim", cfg.coalesce_reclaim);
+        field("pace_groups", cfg.pace_groups);
+        if (!group && cfg.pace_groups)
+            field("ring_paced_groups", reactor->paced_groups);
         field("trace_reclaim_cpu", cfg.trace_reclaim_cpu);
         field("ring", cfg.format == Engine::Format::ring);
         if (cfg.format == Engine::Format::ring)
@@ -1030,7 +1043,7 @@ struct Server {
                                             cfg.yield_reads,
                                             cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint,
                                             cfg.async_probes, cfg.async_appends, cfg.async_reclaim,
-                                            cfg.coalesce_reclaim);
+                                            cfg.coalesce_reclaim, cfg.pace_groups);
         if (requests)
             engine->work = requests->profile(owner);
         reactor->requests = requests.get();

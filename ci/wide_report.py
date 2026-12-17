@@ -11,6 +11,8 @@ VARIANTS = {
     "wide": ("sleep", "spin"),
     "wake": ("pipe", "adaptive"),
     "density": ("banks", "ring", "compact"),
+    "headroom": ("compact",),
+    "pace": ("normal", "paced"),
 }
 
 
@@ -23,11 +25,12 @@ def order(suite):
 def validate(r):
     suite, _, mix, mode, _ = r["case"].split("-")
     check(r["case"] in order(suite), "unexpected trial")
-    ring = mode in ("ring", "compact")
-    adaptive = mode == "adaptive" or suite == "density"
-    count = 4608 if suite == "density" else 4096
+    ring = mode in ("ring", "compact", "normal", "paced")
+    dense = suite in ("density", "headroom", "pace")
+    adaptive = mode == "adaptive" or dense
+    count = 4608 if dense else 4096
     populations = [1121, 1149, 1197, 1141] if count == 4608 else [987, 1038, 1055, 1016]
-    pages = 4096 if mode == "compact" else 8192 if suite == "density" else 32768
+    pages = 4096 if mode in ("compact", "normal", "paced") else 8192 if dense else 32768
     info = r["info"]
     owners = info["owners"]
     check(info["shards"] == len(owners) == 4 and info["keys"] == count and
@@ -46,7 +49,7 @@ def validate(r):
     if ring:
         check(info["ring_start_pct"] == 94 and info["async_reclaim"] == info["coalesce_reclaim"] == 1,
               "reclamation policy")
-    if suite == "density":
+    if dense:
         check(r["marker_refusals"] >= 0, "marker refusals")
     gets = sum(o["async_gets"] + o.get("ring_inline_gets", 0) for o in owners)
     accepted, refused = check_capacity(r, count, mix, True, gets)
@@ -57,10 +60,14 @@ def validate(r):
         leaders = o["async_commits"] - o["keys"]
         check(o["inflight"] == 0 and o["storage_refusals"] >= 0 and
               o["probe_reads"] == leaders + o["storage_refusals"] and
-              0 <= o["joined_sets"] <= 7 * leaders and 0 < o["forwarded"] <=
+              0 <= o["joined_sets"] <= 7 * leaders and 0 <= o["forwarded"] <=
               o["async_gets"] + o.get("ring_inline_gets", 0) + o["async_commits"] +
               o["joined_sets"] + o["storage_refusals"], "owner counts")
         check(("pipe_signals" in o) == adaptive and o.get("pipe_signals", 0) >= 0, "wake mode")
+        if suite == "pace":
+            check(info["pace_groups"] == int(mode == "paced") and
+                  ("ring_paced_groups" in o) == (mode == "paced") and
+                  0 <= o.get("ring_paced_groups", 0) <= o["async_commits"], "pacing")
         if ring:
             check(0 < o["ring_async_writes"] <= o["ring_async_extents"] <= 4 * o["ring_async_writes"]
                   and 0 <= o["ring_inline_gets"] <= o["ring_gets_completed"] <=
@@ -68,7 +75,9 @@ def validate(r):
         else:
             check(o["append_extents"] > 0, "missing bank copy")
     forwarded = sum(o["forwarded"] for o in owners)
-    check(forwarded == info["reactor_forwarded"] and
+    # The listener is shared. One reactor may accept every connection and
+    # never receive an inbound transfer, while forwarding to the other three.
+    check(0 < forwarded == info["reactor_forwarded"] and
           sum(o.get("pipe_signals", 0) for o in owners) <= 2 * forwarded, "routing or signals")
     writes = count + accepted
     check(sum(o["storage_refusals"] for o in owners) == refused == info["storage_refusals"]
@@ -99,16 +108,22 @@ def report(suite, rows):
               f"{g['rtt_p99_ns']/1e3:,.1f} | {r['REFUSED']['samples']:,} | "
               f"{load['in_window']:,} | {rate:,.0f} |")
     print()
+    policy = " Joined SETs | Groups limited |" if suite == "pace" else ""
     print("| Case | Server CPU s | Client CPU s | Blocked GETs | Forwarded | Pipe signals | "
-          "Maintenance commits | Engine WA |")
-    print("|---|" + "---:|" * 7)
+          "Maintenance commits | Engine WA |" + policy)
+    print("|---|" + "---:|" * (9 if policy else 7))
     for r in rows:
         i, d = r["info"], r["DISPATCH"]
+        extra = ""
+        if policy:
+            joined = sum(o["joined_sets"] for o in i["owners"])
+            paced = sum(o.get("ring_paced_groups", 0) for o in i["owners"])
+            extra = f" {joined:,} | {paced:,} |"
         signals = (sum(o["pipe_signals"] for o in i["owners"]) if i.get("adaptive_wake")
                    else 2 * i["reactor_forwarded"])
         print(f"| {r['case'].split('-4-')[1]} | {r['ticks']/r['hz']:.2f} | {r['client_cpu_ns']/1e9:.2f} | "
               f"{d['after_get']+d['after_set']:,} | {i['reactor_forwarded']:,} | {signals:,} | "
-              f"{i['checkpoints']:,} | {4096*i['pages_written']/i['logical_bytes']:.2f}× |")
+              f"{i['checkpoints']:,} | {4096*i['pages_written']/i['logical_bytes']:.2f}× |{extra}")
 
 
 if __name__ == "__main__":

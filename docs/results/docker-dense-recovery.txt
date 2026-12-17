@@ -1,0 +1,12 @@
+DENSE layout=banks acked=12099 refused=21181 joined=5358 older=3187 final_ack=0 unresolved=15 survived=0 verified=4608 restored=4608 export_writes=0 export_unmaps=0
+DENSE layout=ring acked=33227 refused=53 joined=14448 older=1 final_ack=1 unresolved=15 survived=7 verified=4608 restored=4608 export_writes=0 export_unmaps=0
+DENSE layout=banks acked=11512 refused=21768 joined=5417 older=3043 final_ack=0 unresolved=15 survived=0 verified=4608 restored=4608 export_writes=0 export_unmaps=0
+DENSE layout=ring acked=33257 refused=23 joined=16795 older=1 final_ack=1 unresolved=15 survived=11 verified=4608 restored=4608 export_writes=0 export_unmaps=0
+DENSE layout=banks acked=12099 refused=21181 joined=5840 older=2857 final_ack=1 unresolved=15 survived=7 verified=4608 restored=4608 export_writes=0 export_unmaps=0
+DENSE layout=ring acked=33280 refused=0 joined=11131 older=0 final_ack=1 unresolved=15 survived=3 verified=4608 restored=4608 export_writes=0 export_unmaps=0
+DENSE layout=banks acked=11524 refused=21756 joined=5552 older=2996 final_ack=0 unresolved=15 survived=0 verified=4608 restored=4608 export_writes=0 export_unmaps=0
+DENSE layout=ring acked=33280 refused=0 joined=11171 older=0 final_ack=1 unresolved=15 survived=13 verified=4608 restored=4608 export_writes=0 export_unmaps=0
+DENSE layout=ring paced=0 acked=33257 refused=23 joined=15601 older=0 final_ack=1 unresolved=15 survived=7 verified=4608 restored=4608 export_writes=0 export_unmaps=0
+DENSE layout=paced paced=4465 acked=33280 refused=0 joined=11523 older=0 final_ack=1 unresolved=15 survived=6 verified=4608 restored=4608 export_writes=0 export_unmaps=0
+DENSE layout=paced paced=4350 acked=33280 refused=0 joined=11231 older=0 final_ack=1 unresolved=15 survived=8 verified=4608 restored=4608 export_writes=0 export_unmaps=0
+DENSE layout=ring paced=0 acked=33268 refused=12 joined=16444 older=0 final_ack=1 unresolved=15 survived=11 verified=4608 restored=4608 export_writes=0 export_unmaps=0

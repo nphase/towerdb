@@ -15,6 +15,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Attribute active gaps on loopback](docs/work.md) to storage progress, inbox handling, socket work and synchronous drains.
 - [x] [Compare asynchronous overwrite reads](docs/probes.md) with full-key verification and bounded admission during the read.
 - [x] [Test four owners with controlled CPU contention](docs/contention.md), including reply timing, disconnect and shutdown.
+- [x] [Compare polling and adaptive notification](docs/wide.md) on four owners with 256-byte keys and 8 KiB values. Retain the slow trials and reconcile storage refusals by owner.
+- [x] [Check versioned writes and unread responses](docs/wide.md#versioned-crash-and-restore) on the original SPDK namespace and restored files. Compare bounded SET groups near the circular log reserve.
+- [ ] Trace the first late reply at high occupancy with the same four-owner workload. Separate client dispatch, cross-owner delay and cleaner publications.
 - [ ] Identify the cause of the [earlier failed request and shutdown timeout](docs/appends.md#recovery-under-load). Preserve the first client failure and pending publications if it recurs.
 - [ ] Repeat on dedicated CPUs to check for VM scheduling effects and measure long gaps under sustained pressure.
 - [ ] Repeat the Seastar comparison on dedicated CPUs with a physical NVMe target before choosing a production multicore runtime. Preserve ordering, shutdown, recovery, bounded admission and background progress.

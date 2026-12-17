@@ -59,6 +59,8 @@ For isolated native multicore runs, [`--trace-owners --trace-cpu`](pause.md) rec
 
 ### Optional listener rotation
 
+For a circular log with `--async-reclaim` and `--group-sets` above one, [`--pace-groups`](wide.md#group-size-under-storage-pressure) can end a group early near the space reserve. It leaves the next queued write in order for its own turn. INFO exposes `pace_groups` and, when enabled, `ring_paced_groups` on one owner or `reactor_N_ring_paced_groups` on multiple owners. The counter measures decisions to end a group early. The option defaults to off.
+
 With two or more native reactors, [`--adaptive-wake`](wide.md#adaptive-wakeups) lets a running owner check an atomic flag for work. A sender writes to the pipe only when the owner has armed a blocking poll. This applies to forwarded commands, their replies and listener rotation. INFO reports `adaptive_wake` and, when enabled, `reactor_N_pipe_signals` for the number of pipe notifications attempted for owner N. The flag defaults to off and works with or without `--poll-us`.
 
 With two or more native reactors, [`--rotate-accept`](accept.md) lets them take turns accepting sockets. The default keeps the listener shared. The option changes only which thread accepts a new connection. It can delay connection setup when the selected owner is busy. INFO reports the policy and each reactor's cumulative admitted sockets.

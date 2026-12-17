@@ -1,6 +1,6 @@
 # Maximum records on four owners
 
-**Eight of sixteen low-occupancy runs achieved GET P99 below 250 µs with every write accepted.** Increasing occupancy removed that margin. Across twelve denser runs the circular log accepted every write, while the two-bank layout refused 6,354. All twelve missed the latency target.
+**Eight of sixteen low-occupancy runs achieved GET P99 below 250 µs with every write accepted.** Increasing occupancy removed that margin. Across 24 denser 85/15 runs the circular log accepted every scheduled write, while the two-bank layout refused 6,354. All 24 missed the latency target. A separate [write-only test](#versioned-crash-and-restore) found refusals on both layouts and tested an optional limit on SET grouping.
 
 The practical tradeoff is CPU versus latency. A quarter millisecond of polling after activity roughly doubled server CPU in the first comparison. Reducing cross-thread pipe traffic in the second comparison did little to lower that cost. Keep polling and adaptive notification off by default. Measure both under sustained cleaning on separate client and server hosts before choosing a production configuration.
 
@@ -75,7 +75,7 @@ Pipe signals count attempts to notify the owner. For the control, the [report](.
 
 ## Occupancy and cleaning
 
-The [last twelve trials](results/docker-density.jsonl) used 4,608 live records, 250 µs polling and adaptive wakeups. The four owners held 1,121, 1,149, 1,197 and 1,141 records. All three configurations used the same key population. Two pages per owner are reserved for descriptors.
+The [twelve density trials](results/docker-density.jsonl) used 4,608 live records, 250 µs polling and adaptive wakeups. The four owners held 1,121, 1,149, 1,197 and 1,141 records. All three configurations used the same key population. Two pages per owner are reserved for descriptors.
 
 | Case | Namespace | Usable pages per owner for one copy | Mean live occupancy | Densest owner |
 |---|---:|---:|---:|---:|
@@ -119,9 +119,74 @@ Banks refused 6,354 of 115,512 timed SETs (5.5%). The busiest storage slice by l
 
 ## Recovery and scope
 
-After each schedule the harness took a counter snapshot, wrote a distinct acknowledged marker on each owner and killed the server with SIGKILL. It reopened the namespace without initialization, checked the generation count and compared every value. All 120,832 value checks passed, including 112 markers. No marker needed a retry. The timed overwrites use the original payload, so this test can detect missing keys and bad bytes but cannot distinguish every earlier version. See the [version-changing recovery test](coalesce.md#recovery) and the [independent acknowledgment ledger](operations.md#independent-acknowledgment-ledger). The storage target stayed powered throughout.
+After each of the initial 28 schedules the harness took a counter snapshot, wrote a distinct acknowledged marker on each owner and killed the server with SIGKILL. It reopened the namespace without initialization, checked the generation count and compared every value. All 120,832 value checks passed, including 112 markers. No marker needed a retry. The timed overwrites use the original payload, so this test can detect missing keys and bad bytes but cannot distinguish every earlier version. See the [version-changing recovery test](coalesce.md#recovery) and the [independent acknowledgment ledger](operations.md#independent-acknowledgment-ledger). The storage target stayed powered throughout.
 
 At 4,608 keys these runs show how four owners interact with a busy cleaner. They give no evidence of capacity at 100 billion records. The [qualification register](validation.md) lists the outstanding hardware and remote tests.
+
+## Group size under storage pressure
+
+A separate write-only stress test found that a large group of queued SETs could consume space faster than the cleaner replenished it. One cleaner publication can retire up to four extents. A group can append eight maximum records. During long runs of live records, reclamation can retire four extents and free no space.
+
+The experimental `--pace-groups` setting stops joining queued SETs when the circular log is cleaning or due to clean and the next SET would enter the [early cleaning window](async-reclaim.md#cleaning-through-live-records). The window is the smaller of 192 pages and one thirty-second of the data span. The follower stays at the head of the queue. The scheduler has another chance to clean after the leader publishes. No extra storage is reserved and the bound on consecutive cleaning slices stays the same. INFO counts early group endings. The [deterministic test](../tests/reactor.cpp) checks the same two queued records with and without pacing, a dependent read and recovery. The policy requires `--async-reclaim` and a group bound of at least two.
+
+The [first four repeats](results/docker-headroom.jsonl) used the same 64 MiB four-owner setup as compact above, with pacing enabled before its counter was added. None refused a write. All four had worse GET P99 than their respective earlier compact runs, including a 4.4 ms uniform result. The earlier series ran separately, so a change in conditions between series could affect all four comparisons.
+
+| Case | GET P99 µs | P99.9 µs | SET P99 µs | Dispatch P99 µs | GET RTT P99 µs | Refused | In window | Good ops/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| uniform-compact-1 | 481.3 | 992.3 | 762.9 | 131.8 | 416.3 | 0 | 191,996 | 31,999 |
+| uniform-compact-2 | 4,399.1 | 13,418.5 | 4,923.4 | 3,960.8 | 463.9 | 0 | 191,995 | 31,999 |
+| hot-compact-1 | 480.8 | 2,334.7 | 775.2 | 135.9 | 403.5 | 0 | 191,998 | 32,000 |
+| hot-compact-2 | 488.4 | 2,478.1 | 771.1 | 133.6 | 414.7 | 0 | 191,998 | 32,000 |
+
+| Case | Server CPU s | Client CPU s | Blocked GETs | Forwarded | Pipe signals | Maintenance commits | Engine WA |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| uniform-compact-1 | 23.28 | 4.95 | 2,511 | 145,791 | 16,920 | 38,746 | 7.96× |
+| uniform-compact-2 | 24.47 | 5.02 | 4,474 | 147,377 | 7,199 | 38,775 | 7.96× |
+| hot-compact-1 | 24.57 | 4.98 | 2,355 | 146,387 | 6,335 | 55,965 | 11.19× |
+| hot-compact-2 | 24.28 | 4.95 | 2,508 | 148,370 | 8,953 | 55,981 | 11.19× |
+
+The [eight alternating trials](results/docker-pace.jsonl) added the counter and compared both policies in one binary. The two uniform paced trials never limited a group. The two hot trials limited 12 and 143 groups. The longest delays occurred with both policies. Dispatch P99 reached 70.4 ms in one control and 125.7 ms with pacing. Neither policy demonstrated stable latency. All twelve additional schedules completed without a refusal and passed 55,296 value checks after restart.
+
+| Case | GET P99 µs | P99.9 µs | SET P99 µs | Dispatch P99 µs | GET RTT P99 µs | Refused | In window | Good ops/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| uniform-normal-1 | 70,778.9 | 80,609.3 | 71,434.2 | 70,385.7 | 1,017.9 | 0 | 191,997 | 32,000 |
+| uniform-paced-1 | 441.9 | 7,274.5 | 646.1 | 122.0 | 353.3 | 0 | 191,998 | 32,000 |
+| uniform-paced-2 | 434.2 | 4,341.8 | 664.6 | 107.8 | 376.8 | 0 | 191,996 | 32,000 |
+| uniform-normal-2 | 382.0 | 636.9 | 602.1 | 101.0 | 348.7 | 0 | 191,998 | 32,000 |
+| hot-normal-1 | 496.1 | 1,228.8 | 785.4 | 133.1 | 428.5 | 0 | 191,997 | 31,998 |
+| hot-paced-1 | 532.5 | 4,431.9 | 809.0 | 168.4 | 417.8 | 0 | 191,998 | 31,999 |
+| hot-paced-2 | 126,091.3 | 136,839.2 | 127,008.8 | 125,698.0 | 1,012.7 | 0 | 191,993 | 31,997 |
+| hot-normal-2 | 541.7 | 2,727.9 | 830.5 | 168.2 | 432.6 | 0 | 191,997 | 31,999 |
+
+| Case | Server CPU s | Client CPU s | Blocked GETs | Forwarded | Pipe signals | Maintenance commits | Engine WA | Joined SETs | Groups limited |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| uniform-normal-1 | 23.86 | 4.99 | 18,725 | 146,869 | 11,622 | 38,548 | 7.91× | 2,302 | 0 |
+| uniform-paced-1 | 24.57 | 4.99 | 1,646 | 147,088 | 6,859 | 38,737 | 7.96× | 1,418 | 0 |
+| uniform-paced-2 | 23.48 | 4.94 | 1,674 | 148,620 | 15,617 | 38,753 | 7.96× | 1,474 | 0 |
+| uniform-normal-2 | 23.87 | 4.98 | 963 | 146,609 | 12,051 | 38,771 | 7.97× | 1,445 | 0 |
+| hot-normal-1 | 24.13 | 4.94 | 2,656 | 148,156 | 10,031 | 55,924 | 11.18× | 1,993 | 0 |
+| hot-paced-1 | 24.63 | 4.97 | 2,811 | 148,316 | 6,104 | 55,944 | 11.18× | 1,882 | 12 |
+| hot-paced-2 | 24.05 | 4.82 | 20,632 | 146,919 | 9,996 | 55,437 | 11.08× | 2,450 | 143 |
+| hot-normal-2 | 24.04 | 4.93 | 3,076 | 146,863 | 10,401 | 55,922 | 11.18× | 2,069 | 0 |
+
+## Versioned crash and restore
+
+The [stress drill](../tests/dense_recovery.py) uses 16 authenticated connections with pipelines of 32 writes each and no arrival pacing. One connection writes each key within a round. A round ends only after all replies arrive. The 4,608 initial values use maximum record sizes. The first 512 stay unchanged. Seven rounds replace the other 4,096 values with distinct bytes computed from the key ID and version. Every acknowledged write advances the client's expectation. An explicit storage refusal leaves the previous expectation unchanged. There are no retries. This workload is separate from the 85/15 schedules above.
+
+The client then sends four more SETs per owner, observes exactly one reply and kills the server. An acknowledged final SET must survive, and a refused SET must leave the preceding version intact. For each of the 15 unread replies the checker accepts either the preceding value or the complete final value. It rejects missing values, stale versions, mixed payloads and substitutions between keys. The [negative tests](../tests/wide_results.py) exercise those checks.
+
+The harness first exports the stopped namespace, checks that the target saw reads without writes or unmaps and restores the snapshot into new files. It then reopens the original namespace and the restored files. Both must match the client's expectations **and each other** on all 4,608 keys, including the unresolved writes. All twelve drills passed, for 55,296 original and 55,296 restored value checks. The client tracked versions in memory and stayed alive. The target stayed powered.
+
+The [results](results/docker-dense-recovery.txt) list two initial pairs of banks and ring, two more pairs after adding pacing to the ring, then four alternating ring runs with the counter. Only the last four rows distinguish the policies in the layout name. The first eight predate the switch. Each row includes 4,608 preload acknowledgments and 28,672 overwrite attempts. The final partial wave is counted separately. In the first two runs of the bank control, 21,181 and 21,768 overwrites were refused. The two initial ring controls refused 53 and 23. The first two ring repeats with pacing refused zero. An earlier setup attempt allocated only 64 MiB for the two-bank case and failed during preload. The harness now verifies geometry before inserting the first record.
+
+| Final comparison | Refused overwrites | Joined SETs | Groups limited | Unread SETs recovered out of 15 |
+|---|---:|---:|---:|---:|
+| Normal 1 | 23 | 15,601 | 0 | 7 |
+| Paced 1 | 0 | 11,523 | 4,465 | 6 |
+| Paced 2 | 0 | 11,231 | 4,350 | 8 |
+| Normal 2 | 12 | 16,444 | 0 | 11 |
+
+All four final runs acknowledged the one observed SET in the last wave. Across all four circular controls, 111 of 114,688 overwrite attempts were refused. The four paced runs accepted all 114,688. Pacing reduced the number of SETs sharing a publication. The burst drill does not measure throughput or latency, and the 85/15 trials did not show a reliable read benefit. Keep this option off by default.
 
 ## Reproduce
 
@@ -129,10 +194,13 @@ Run the isolated [SPDK fixture](ring.md#reproduce) by itself with at least twelv
 
 ```sh
 out=$(mktemp -d)
-for series in wide wake density; do
+for series in wide wake density headroom pace; do
     docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-spdk bash /src/ci/stall.sh "$series"
     python3 -B ci/wide_report.py "$series" "$out" --save "$out/$series.jsonl"
     python3 -B ci/wide_report.py "$series" "docs/results/docker-$series.jsonl"
+done
+for series in dense-recovery paced-recovery; do
+    docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-spdk bash /src/ci/stall.sh "$series"
 done
 python3 -B tests/wide_results.py
 ```
