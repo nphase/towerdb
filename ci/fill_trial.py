@@ -17,8 +17,8 @@ from durable_report import check
 def run(output):
     kind, live, mix, mode, _ = output.name.split("-")
     count = int(live)
-    traced = kind == "mark"
-    circular = kind in ("size", "gate", "flow") or (kind in ("ring", "peak") and mode == "fifo")
+    traced = kind in ("mark", "tick") or (kind == "span" and mode == "trace")
+    circular = kind in ("size", "gate", "flow", "span", "tick") or (kind in ("ring", "peak") and mode == "fifo")
     rate, seconds = ("32000", "6") if kind == "peak" else ("16000", "12")
     option = "--trace-capacity" if traced else "--capacity"
     command = ["taskset", "-c", "10-11", "./latency", option, "--auth",
@@ -32,9 +32,9 @@ def run(output):
             extra.append("--skip-empty")
     if kind in ("ring", "peak") and not circular:
         extra = ["--defer-mirrors"]
-    if kind == "flow":
+    if kind in ("flow", "span", "tick"):
         extra = ["--ring-start-pct", "94"]
-        if mode == "async":
+        if mode == "async" or kind in ("span", "tick"):
             extra.append("--async-reclaim")
     if kind == "gate":
         extra = ["--ring-start-pct", mode]
@@ -46,6 +46,8 @@ def run(output):
         extra = ["--defer-mirrors", "--checkpoint-step-pct", mode]
     if traced:
         extra.append(option)
+        if mode in ("trace", "cpu"):
+            extra.append("--trace-reclaim-cpu")
     server_log = (output / "server").open("x") if traced else nullcontext(subprocess.DEVNULL)
     storage = "--ring" if circular else "--async-checkpoint"
     with server_log as stream, serve(1, "--initialize", storage, "--work-budgets",
@@ -70,9 +72,11 @@ def run(output):
             for k in ("async_appends", "append_batches", "append_extents", "append_peak",
                       "gets_during_append"):
                 fields[k] = info[k]
-        if kind == "flow":
+        if kind in ("span", "tick"):
+            fields["trace_reclaim_cpu"] = info["trace_reclaim_cpu"]
+        if kind in ("flow", "span", "tick"):
             fields["async_reclaim"] = info["async_reclaim"]
-        if kind in ("ring", "peak", "size", "gate", "flow"):
+        if kind in ("ring", "peak", "size", "gate", "flow", "span", "tick"):
             fields.update((k, v) for k, v in info.items() if k.startswith("ring"))
         if "storage_refusals" in info:
             fields["storage_refusals"] = info["storage_refusals"]
@@ -83,8 +87,8 @@ def run(output):
             p.kill()
             check(p.wait(10) == -signal.SIGKILL, "expected process loss")
     reopen = ["--ring"] if circular else []
-    if kind in ("gate", "flow"):
-        reopen += extra
+    if kind in ("gate", "flow", "span", "tick"):
+        reopen += [flag for flag in extra if not flag.startswith("--trace")]
     with serve(1, *reopen) as (_, client):
         recovered = client.info()
         check(recovered["keys"] == count and

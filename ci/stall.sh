@@ -35,7 +35,7 @@ trial() (
     if [[ $label == plain-group-* ]]; then size=704; fi
     if [[ $label == export-* || $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* || $label == dest-* || $label == ring-* || $label == peak-* ]]; then size=64; fi
     if [[ $label == size-*-64m-* ]]; then size=64; fi
-    if [[ $label == size-*-32m-* || $label == gate-* || $label == flow-* ]]; then size=32; fi
+    if [[ $label == size-*-32m-* || $label == gate-* || $label == flow-* || $label == span-* || $label == tick-* ]]; then size=32; fi
     if [[ $label == runtime-overload-* || $label == schedule-* ]]; then size=192; fi
     if [[ $label == plain-clean-bank-* ]]; then capacity=1000000; fi
     if [[ $label == *-clean-* ]]; then size=192; fi
@@ -60,7 +60,7 @@ trial() (
         python3 -B /src/ci/route_trial.py "$output"
         return
     fi
-    if [[ $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* || $label == dest-* || $label == ring-* || $label == peak-* || $label == size-* || $label == gate-* || $label == flow-* ]]; then
+    if [[ $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* || $label == dest-* || $label == ring-* || $label == peak-* || $label == size-* || $label == gate-* || $label == flow-* || $label == span-* || $label == tick-* ]]; then
         python3 -B /src/ci/fill_trial.py "$output"
         return
     fi
@@ -234,6 +234,18 @@ case "${1:-sweep}" in
             if [[ $dist == overload || $dist == skewed ]]; then rate=32000; fi
             for choice in inline-1 yield-1 budget-1 budget-2 yield-2 inline-2; do
                 trial "schedule-$dist-$choice" "$rate" "$dist"
+            done
+        done ;;
+    tick)
+        for dist in uniform hot; do
+            for setting in wall-1 cpu-1 cpu-2 wall-2; do
+                trial "tick-2304-$dist-$setting" 16000 "$dist"
+            done
+        done ;;
+    span)
+        for dist in uniform hot; do
+            for setting in plain-1 trace-1 trace-2 plain-2; do
+                trial "span-2304-$dist-$setting" 16000 "$dist"
             done
         done ;;
     flow)

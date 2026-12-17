@@ -15,7 +15,7 @@ def read(path):
     check(row["case"] == path.name, "wrong case")
     for line in (path / "client").read_text().splitlines():
         key, *parts = line.split()
-        if path.name.startswith("mark-") and key in ("CLIENT", "LOOPBACK_START"):
+        if path.name.startswith(("mark-", "span-", "tick-")) and key in ("CLIENT", "LOOPBACK_START"):
             continue
         if key.startswith("keys="):
             parts.insert(0, key)
@@ -28,10 +28,14 @@ def read(path):
 def validate(r):
     kind, live, mix, mode, _ = r["case"].split("-")
     n, deferred = int(live), mode == "defer"
-    circular = kind in ("size", "gate", "flow") or (kind in ("ring", "peak") and mode == "fifo")
-    overlap = kind == "flow" and mode == "async"
-    if kind == "flow":
-        check(mode in ("sync", "async") and r["info"]["ring"] == 1 and
+    circular = kind in ("size", "gate", "flow", "span", "tick") or (kind in ("ring", "peak") and mode == "fifo")
+    overlap = kind in ("span", "tick") or (kind == "flow" and mode == "async")
+    if kind in ("flow", "span", "tick"):
+        choices = {"span": ("plain", "trace"), "tick": ("wall", "cpu"),
+                   "flow": ("sync", "async")}[kind]
+        if kind == "tick" or "trace_reclaim_cpu" in r["info"]:
+            check(r["info"]["trace_reclaim_cpu"] == int(mode in ("trace", "cpu")), "CPU tracing")
+        check(mode in choices and r["info"]["ring"] == 1 and
               r["info"]["ring_start_pct"] == 94 and r["info"]["async_reclaim"] == int(overlap)
               and "storage_refusals" in r["info"], "reclamation settings")
     if kind == "gate":
@@ -102,7 +106,7 @@ def validate(r):
           r["reopened"] >= r["last_epoch"], "publication or generation")
     s = {k[11:]: v for k, v in info.items() if k.startswith("checkpoint_")}
     if circular:
-        span = 8190 if mode == "32m" or kind in ("gate", "flow") else 16382
+        span = 8190 if mode == "32m" or kind in ("gate", "flow", "span", "tick") else 16382
         records, padding = divmod(span, 3)
         check(min(s.values()) >= 0 and s["bank_pages"] == span and
               not any(s[k] for k in ("read_pending", "skipped_slots",
@@ -111,7 +115,7 @@ def validate(r):
         scanned = info["ring_scanned_extents"]
         copied = info["ring_relocated_pages"]
         gap = info["ring_gap_pages"]
-        if kind == "flow":
+        if kind in ("flow", "span", "tick"):
             # Exactly one three-page probe per SET attempt, even on refusal.
             check(info["pages_read"] == 3 * (info["async_gets"] + 28878 + scanned),
                   "foreground, overwrite and cleaner read balance")
@@ -149,7 +153,7 @@ def validate(r):
         check(0 < info["ring_wraps"] == wraps and
               info["ring_skipped_pages"] == padding * wraps ==
               info["ring_released_padding"] + gap and gap in (0, padding), "wrap accounting")
-        reserve = 15 if kind in ("size", "gate", "flow") else 6
+        reserve = 15 if kind in ("size", "gate", "flow", "span", "tick") else 6
         check(3 * n <= s["active_pages"] - gap == 3 * count + copied - 3 * scanned <= span - reserve
               and reserve - padding <= s["min_free_pages"] <= span - 3 * n, "ring page balance")
         return s
@@ -191,6 +195,10 @@ def validate(r):
 RINGS = {kind: [f"{kind}-2304-{mix}-{policy}" for mix in ("uniform", "hot")
                 for policy in ("bank-1", "fifo-1", "fifo-2", "bank-2")]
          for kind in ("ring", "peak")}
+TICKS = [f"tick-2304-{mix}-{policy}" for mix in ("uniform", "hot")
+         for policy in ("wall-1", "cpu-1", "cpu-2", "wall-2")]
+SPANS = [f"span-2304-{mix}-{policy}" for mix in ("uniform", "hot")
+         for policy in ("plain-1", "trace-1", "trace-2", "plain-2")]
 RINGS["flow"] = [f"flow-2304-{mix}-{policy}" for mix in ("uniform", "hot")
                  for policy in ("sync-1", "async-1", "async-2", "sync-2")]
 RINGS["gate"] = [f"gate-2304-{mix}-{policy}" for mix in ("uniform", "hot")
@@ -218,7 +226,7 @@ def report(rows, order=ORDER):
               f"{r['SET']['p99_ns']/1000:,.1f} | {r['SET']['samples']:,} | "
               f"{r['REFUSED']['samples']:,} | {load['in_window']:,} | {rate:,.0f} | {cpu:.2f} |")
     print()
-    if order in RINGS.values():
+    if order in RINGS.values() or order in (SPANS, TICKS):
         print("| Case | GC commits | Pages retired | Data pages copied or mirrored | Min free pages | Wraps | Pages written | WA | Drain ms |")
         print("|---|" + "---:|"*8)
         for r in rows:
@@ -228,7 +236,7 @@ def report(rows, order=ORDER):
             print(f"| {r['case'][5:]} | {info['checkpoints']:,} | {s['retired_pages']:,} | "
                   f"{copies:,} | {s['min_free_pages']:,} | {info.get('ring_wraps', '–')} | "
                   f"{info['pages_written']:,} | {wa:.2f} | {r['LOAD']['drain_ns']/1e6:,.2f} |")
-        if order == RINGS["flow"]:
+        if order in (RINGS["flow"], SPANS, TICKS):
             print()
             pressure = "ring_extra_slices" in rows[0]["info"]
             proactive = "ring_early_slices" in rows[0]["info"]

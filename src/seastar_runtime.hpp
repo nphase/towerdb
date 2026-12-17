@@ -161,7 +161,8 @@ class SeastarShard {
         if (auto* password = std::getenv("TOWER_PASSWORD"))
             db.password = password;
         if (db.cfg.trace_requests)
-            db.requests = std::make_unique<RequestLog>(1, false, false, db.cfg.trace_capacity);
+            db.requests = std::make_unique<RequestLog>(1, false, false, db.cfg.trace_capacity,
+                                                        db.cfg.async_reclaim);
         waiting.reserve(512);
         ss::listen_options options;
         options.reuse_address = true;

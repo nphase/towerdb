@@ -25,6 +25,22 @@ struct RequestTrace {
     bool refused = false, copying = false;
 };
 
+// One owner writes a complete row. Points are stamped only at transitions,
+// never for an unsuccessful poll. Observed I/O intervals include other work
+// on the same thread while the device request was outstanding.
+struct ReclaimTrace {
+    struct Point {
+        RequestTrace::Time wall{};
+        uint64_t cpu = 0;
+    };
+    size_t owner = 0, extra = 0, retired = 0, written = 0;
+    uint64_t generation = 0;
+    Point begin, submitted, loaded, drained, staged;
+    std::array<Point, 4> data;
+    size_t extents = 0;
+    Point flushed, descriptor, done;
+};
+
 class RequestLog {
     using Time = RequestTrace::Time;
     const size_t owners;
@@ -44,16 +60,31 @@ class RequestLog {
         size_t owner;
     };
     std::vector<Maintenance> slices;
+    std::vector<ReclaimTrace> reclaims;
+    std::atomic<size_t> reclaimed = 0;
     std::atomic<size_t> count = 0, slow = 0, serviced = 0;
     std::array<std::atomic<bool>, 65> assigned{};
 
   public:
     explicit RequestLog(size_t shards = 1, bool measure_cpu = false, bool work = false,
-                        bool capacity = false)
+                        bool capacity = false, bool trace_reclaim = false)
         : owners(shards), cpu(measure_cpu),
           requests(shards > 1 || capacity ? RequestTrace::group_limit : RequestTrace::limit),
           profiles(work ? shards : 0), details(work ? RequestTrace::limit : 0),
-          slices(capacity ? 2 * RequestTrace::group_limit : RequestTrace::limit) {}
+          slices(capacity ? 2 * RequestTrace::group_limit : RequestTrace::limit),
+          reclaims(trace_reclaim ? (capacity ? RequestTrace::group_limit : RequestTrace::limit) : 0) {}
+    ReclaimTrace* reclaim(size_t owner, uint64_t generation, size_t extra) {
+        if (reclaims.empty() || !count.load(std::memory_order_relaxed))
+            return nullptr;
+        auto slot = reclaimed.fetch_add(1, std::memory_order_relaxed);
+        if (slot >= reclaims.size())
+            return nullptr;
+        auto& r = reclaims[slot];
+        r.owner = owner;
+        r.generation = generation;
+        r.extra = extra;
+        return &r;
+    }
     WorkProfile* profile(size_t owner) {
         return profiles.empty() ? nullptr : &profiles.at(owner);
     }
@@ -106,7 +137,8 @@ class RequestLog {
         size_t used = std::min(requests.size(), count.load());
         size_t stalls = std::min(gaps.size(), slow.load());
         size_t work = std::min(slices.size(), serviced.load());
-        bool overflow = used != count || stalls != slow || work != serviced;
+        size_t collected = std::min(reclaims.size(), reclaimed.load());
+        bool overflow = used != count || stalls != slow || work != serviced || collected != reclaimed;
         if (owners > 1)
             out << "OWNERS " << owners << '\n';
         for (size_t i = 0; i < used; ++i) {
@@ -162,6 +194,28 @@ class RequestLog {
                 << m.switched << '\n';
         }
         out << "MAINT_END " << work << '\n';
+        if (!reclaims.empty()) {
+            auto point = [&](const ReclaimTrace::Point& p) {
+                out << ' ' << ns(p.wall) << ' ' << p.cpu;
+            };
+            for (size_t i = 0; i < collected; ++i) {
+                const auto& r = reclaims[i];
+                out << "RECLAIM " << r.owner << ' ' << r.generation << ' ' << r.extra
+                    << ' ' << r.retired << ' ' << r.written << ' ' << r.extents;
+                point(r.begin);
+                point(r.submitted);
+                point(r.loaded);
+                point(r.drained);
+                point(r.staged);
+                for (size_t j = 0; j < r.extents; ++j)
+                    point(r.data[j]);
+                point(r.flushed);
+                point(r.descriptor);
+                point(r.done);
+                out << '\n';
+            }
+            out << "RECLAIM_END " << collected << '\n';
+        }
         out << "TRACE_END " << used << ' ' << stalls << ' ' << overflow << std::endl;
     }
 };

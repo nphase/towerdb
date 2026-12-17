@@ -57,6 +57,7 @@ class AsyncCommit {
   public:
     enum class Stage { idle, shadow, data, data_flush, descriptor, final_flush };
     Stage current_stage() const { return stage; }
+    size_t unissued_extents() const { return unissued.size(); }
 
   private:
     Stage stage = Stage::idle;

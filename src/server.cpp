@@ -31,12 +31,6 @@ std::atomic<bool> stopping = false;
 void stop(int) {
     stopping = 1;
 }
-uint64_t thread_cpu_ns() {
-    timespec stamp{};
-    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &stamp))
-        throw std::runtime_error("cannot read thread CPU time");
-    return uint64_t(stamp.tv_sec) * 1000000000 + stamp.tv_nsec;
-}
 uint64_t now_ms() {
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
@@ -57,7 +51,7 @@ struct Config {
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
     size_t ring_start_pct = 0;
-    bool async_appends = false, async_reclaim = false;
+    bool async_appends = false, async_reclaim = false, trace_reclaim_cpu = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
 Config options(int argc, char** argv) {
@@ -106,6 +100,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--trace-work") {
             c.trace_work = c.trace_cpu = true;
+            continue;
+        }
+        if (k == "--trace-reclaim-cpu") {
+            c.trace_reclaim_cpu = true;
             continue;
         }
         if (k == "--trace-cpu") {
@@ -231,6 +229,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--yield-reads and --work-budgets require --reactor and --overlap-reads");
     if (c.rotate_accept && (!c.reactor || c.shards < 2))
         throw std::invalid_argument("--rotate-accept requires multiple reactors");
+    if (c.trace_reclaim_cpu && (!c.async_reclaim || (!c.trace_requests && !c.trace_owners)))
+        throw std::invalid_argument("--trace-reclaim-cpu requires --async-reclaim and tracing");
     if (c.trace_work && !c.trace_owners)
         throw std::invalid_argument("--trace-work requires --trace-owners");
     if (c.trace_cpu && !c.trace_owners)
@@ -591,6 +591,7 @@ struct Server {
         field("async_checkpoint", cfg.async_checkpoint);
         field("async_appends", cfg.async_appends);
         field("async_reclaim", cfg.async_reclaim);
+        field("trace_reclaim_cpu", cfg.trace_reclaim_cpu);
         field("ring", cfg.format == Engine::Format::ring);
         if (cfg.format == Engine::Format::ring)
             field("ring_start_pct", cfg.ring_start_pct ? cfg.ring_start_pct : 75);
@@ -867,7 +868,7 @@ struct Server {
     void run() {
         if (cfg.trace_requests || cfg.trace_owners)
             requests = std::make_shared<RequestLog>(cfg.shards, cfg.trace_cpu, cfg.trace_work,
-                                                    cfg.trace_capacity);
+                                                    cfg.trace_capacity, cfg.async_reclaim);
         if (cfg.profile_get)
             profile = std::make_unique<ReadProfile>();
         int wake[2] = {-1, -1};
@@ -999,7 +1000,8 @@ struct Server {
         device->configure_cache(cfg.cache_mib * (1048576 / page));
         reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), cfg.mode,
                                             cfg.flush_ms, cfg.read_depth, cfg.overlap,
-                                            cfg.async_writes, ReactorClock{}, cfg.yield_reads,
+                                            cfg.async_writes, ReactorClock{cfg.trace_reclaim_cpu},
+                                            cfg.yield_reads,
                                             cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint,
                                             cfg.async_probes, cfg.async_appends, cfg.async_reclaim);
         if (requests)
@@ -1073,7 +1075,7 @@ struct Server {
             int events;
             // Bracket both CPU samples with the wall clock. Only the diagnostic
             // run pays for two thread clock reads per poll interval.
-            uint64_t cpu_ns = cfg.trace_cpu && poll_return ? thread_cpu_ns() - cpu_at_return : 0;
+            uint64_t cpu_ns = cfg.trace_cpu && poll_return ? ReactorClock::thread_cpu_ns() - cpu_at_return : 0;
             if (time_pass || requests)
                 before_poll = steady_clock::now();
             if (poll_return)
@@ -1090,7 +1092,7 @@ struct Server {
             if (time_pass || requests)
                 after_poll = steady_clock::now();
             if (cfg.trace_cpu)
-                cpu_at_return = thread_cpu_ns();
+                cpu_at_return = ReactorClock::thread_cpu_ns();
             if (requests)
                 poll_return = after_poll;
             if (work)

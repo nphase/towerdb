@@ -50,7 +50,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Overlap GETs with circular-log reclamation](docs/async-reclaim.md). Preserve the final flush before reuse and check scheduled GET P99, refusal counts and drain time together.
 - [x] [Give a queued SET a bounded wait at the relocation reserve](docs/async-reclaim.md#waiting-for-space) and test refusal when all records are live.
 - [x] [Test earlier cleaning under pressure](docs/async-reclaim.md#cleaning-through-live-records). Account for extra waits and any remaining refusals.
-- [ ] Trace scheduled GET outliers through each asynchronous reclamation stage. Separate time waiting on the device from active maintenance and client scheduling.
+- [x] [Trace scheduled GET outliers through asynchronous reclamation](docs/reclaim-traces.md). Compare observed completion intervals, active work and client scheduling with and without CPU samples.
+- [ ] Compare adjacent relocation writes in one transfer with separate submissions. Retain the same recovery protocol and measure scheduled GET P99, errors and write cost.
 - [x] [Check the circular cleaner across eight physical fill levels](docs/ring.md#physical-occupancy). Restore progress after a mutation behind the scan cursor and reserve space for a full relocation pass.
 - [ ] Measure circular-log admission under heavy expiry and delete churn. Track the cost of accumulating deleted index slots.
 - [ ] Measure the cost of each work class and the gap between socket polls on dedicated hardware before testing a deficit scheduler.

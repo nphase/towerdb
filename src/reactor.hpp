@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <deque>
+#include <ctime>
 #include <functional>
 
 namespace tower {
@@ -25,7 +26,15 @@ struct ReplyTarget {
 };
 
 struct ReactorClock {
+    static uint64_t thread_cpu_ns() {
+        timespec stamp{};
+        if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &stamp))
+            throw std::runtime_error("cannot read thread CPU time");
+        return uint64_t(stamp.tv_sec) * 1000000000 + stamp.tv_nsec;
+    }
     auto now() const { return std::chrono::steady_clock::now(); }
+    bool trace_reclaim_cpu = false;
+    ReclaimTrace::Point point() const { return {now(), trace_reclaim_cpu ? thread_cpu_ns() : 0}; }
     uint64_t wall_ms() const {
         using namespace std::chrono;
         return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
@@ -100,6 +109,7 @@ template <class Clock> class BasicReactor {
     bool foreground_due = false;
     static constexpr unsigned max_extra_slices = 16;
     unsigned extra_slices = 0;
+    ReclaimTrace* reclaim_trace = nullptr;
     // A pass covers both resuming queued commands and fresh socket dispatch.
     // Charge hits and misses alike, even when no DMA slot is needed.
     struct Pass {
@@ -179,8 +189,17 @@ template <class Clock> class BasicReactor {
     // the cursor, after every slot is released and no command is publishing.
     void start_reclaim() {
         reclamation = Reclaim::reading;
+        if (requests)
+            reclaim_trace = requests->reclaim(trace_owner, db.epoch() + 1, extra_slices);
+        if (reclaim_trace)
+            reclaim_trace->begin = clock.point();
         db.plan_reclaim(*copy);
         submit_copy();
+        if (reclaim_trace) {
+            reclaim_trace->submitted = clock.point();
+            if (!copy_pending)
+                reclaim_trace->loaded = reclaim_trace->submitted;
+        }
     }
     void submit_copy() {
         // An extra reclamation slice can inherit foreground reads from
@@ -347,11 +366,35 @@ template <class Clock> class BasicReactor {
         if (!p.target)
             disconnect(discarded);
     }
+    bool poll_reclaim() {
+        if (!reclaim_trace)
+            return db.poll_publication(*writer);
+        using Stage = AsyncCommit::Stage;
+        const auto stage = writer->current_stage();
+        const auto left = writer->unissued_extents();
+        const bool done = db.poll_publication(*writer);
+        // Consecutive data completions can have the same Stage.
+        if (stage != writer->current_stage() || left != writer->unissued_extents()) {
+            auto& r = *reclaim_trace;
+            switch (stage) {
+            case Stage::data: r.data.at(r.extents++) = clock.point(); break;
+            case Stage::data_flush: r.flushed = clock.point(); break;
+            case Stage::descriptor: r.descriptor = clock.point(); break;
+            case Stage::final_flush: break; // Include retirement in the final interval.
+            default: throw std::logic_error("unexpected reclamation stage");
+            }
+        }
+        return done;
+    }
     void progress() {
-        if (reclamation == Reclaim::publishing && db.poll_publication(*writer)) {
+        if (reclamation == Reclaim::publishing && poll_reclaim()) {
             // Releasing wrap padding does not free any data allowance.
             const bool freed = db.retirement.retired > db.retirement.written;
             db.finish_reclaim();
+            if (reclaim_trace) {
+                reclaim_trace->done = clock.point();
+                reclaim_trace = nullptr;
+            }
             reclamation = Reclaim::idle;
             ++reclaim_commits;
             // A queued SET can reach the reserve while the cleaner is
@@ -403,7 +446,15 @@ template <class Clock> class BasicReactor {
         // Drain plans on old locators before moving any index entry. This
         // also runs when the entire source window was in cache.
         if (reclamation == Reclaim::reading && !copy_pending && !pending) {
+            if (reclaim_trace)
+                reclaim_trace->drained = clock.point();
             db.stage_reclaim(clock.wall_ms(), *copy, *writer);
+            if (reclaim_trace) {
+                static_assert(Engine::slice_extents == std::tuple_size_v<decltype(ReclaimTrace::data)>);
+                reclaim_trace->staged = clock.point();
+                reclaim_trace->retired = db.retirement.retired;
+                reclaim_trace->written = db.retirement.written;
+            }
             reclaim_extents += db.staged.size();
             reads_since_copy = 0;
             reclamation = Reclaim::publishing;
@@ -413,8 +464,11 @@ template <class Clock> class BasicReactor {
         reader->poll_reads();
         if (probing && !probing->ready)
             poll_probe();
-        if (copy_pending)
+        if (copy_pending) {
             poll_copy();
+            if (!copy_pending && reclaim_trace)
+                reclaim_trace->loaded = clock.point();
+        }
         for (size_t i = 0; i < slots.size(); ++i) {
             auto& s = slots[i];
             if (!s.active)

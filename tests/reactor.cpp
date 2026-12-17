@@ -5,6 +5,7 @@
 #include "record_location.hpp"
 #include <cstring>
 #include <source_location>
+#include <sstream>
 #include <random>
 using namespace tower;
 
@@ -826,6 +827,7 @@ struct VirtualClock {
         return ReadTrace::Clock::time_point{} + std::chrono::milliseconds(time.steady);
     }
     uint64_t wall_ms() const { return time.wall; }
+    ReclaimTrace::Point point() const { return {now(), time.steady * 10000}; }
 };
 
 // Each of the four publication operations completes on its second poll.
@@ -908,6 +910,49 @@ void trace_publication() {
     require(ms(g->data_done) == 11 && ms(g->ready) == 11 && !reader.awaiting_reply);
     require(reader.output == bulk("committed") && writer.output == "+OK\r\n");
     r.shutdown();
+}
+
+void trace_reclaim(bool expired) {
+    Media io;
+    Engine db(io, 16, true, Engine::Format::ring);
+    const std::string value(8192, 'v');
+    for (auto k : {"a", "b", "c", "d"})
+        db.put({k, value, expired ? 1ULL : 0ULL});
+    db.commit();
+    db.checkpoint();
+    VirtualClock::State time{1, 1000};
+    VirtualClock clock{time};
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, clock,
+                                 false, 1, false, false, false, false, true);
+    RequestLog log(1, false, false, false, true);
+    r.requests = &log;
+    require(!log.reclaim(0, 1, 0)); // No trace requested before the first marked command.
+    ReplyTarget get;
+    get.request = log.start(1, 0, true, clock.now());
+    for (int i = 0; i < 4; ++i) {
+        r.advance();
+        ++time.steady;
+    }
+    require(r.copy_inflight() == 1);
+    // Finish the final source at t=5 but drain a foreground read at t=6.
+    io.oldest_first = true;
+    send(r, get, {"GET", "a"});
+    while (r.reclaiming()) {
+        r.advance();
+        ++time.steady;
+    }
+    require(get.output == (expired ? "$-1\r\n" : bulk(value)));
+    require(r.reclaim_commits == 1 && db.epoch() == 3);
+    std::ostringstream result, expected;
+    log.dump(result);
+    expected << "RECLAIM 0 3 0 12 " << (expired ? "0 0" : "12 4");
+    auto stamp = [&](int t) { expected << ' ' << t*1000000 << ' ' << t*10000; };
+    for (int t : {1, 1, 5, 6, 6})
+        stamp(t);
+    for (int t = 8; t <= (expired ? 12 : 20); t += 2)
+        stamp(t);
+    expected << "\nRECLAIM_END 1\nTRACE_END 1 0 0\n";
+    require(result.str().ends_with(expected.str()));
 }
 
 void checkpoint_reads(bool reserved, bool oldest, bool abort) {
@@ -1810,6 +1855,8 @@ int main() {
     deferred_maintenance();
     virtual_deadlines();
     trace_publication();
+    trace_reclaim(false);
+    trace_reclaim(true);
     yielding_reads(false);
     yielding_reads(true);
     pass_budgets();
