@@ -186,3 +186,27 @@ for key in ("pages", "generations", "relocated", "acked", "checked", "trigger", 
     malformed[1] = malformed[1].replace(" " + field, f" {key}=99999999")
     assert malformed != source
     reject(queue_trigger.parse, malformed)
+
+
+events = (repo / "docs/results/docker-queued-recovery.jsonl").read_text().splitlines()
+assert len(events) == 6
+totals = [0, 0]
+for index, event in enumerate(events):
+    r = json.loads(event)
+    engine, owners = runtimes[index // 2]
+    paced = index % 2
+    assert (r["runtime"], r["owners"], r["layout"], r["pacing"]) == (engine, owners, "queued", paced)
+    assert r["run"] == f"export-queue-{engine}-{owners}-queued" + ("-paced" if paced else "")
+    assert r["acked"] + r["refused"] == COUNT + (COUNT - COLD) * ROUNDS
+    assert COUNT <= r["acked"] and 0 < r["joined"] < r["acked"]
+    assert 0 <= r["paced"] <= r["acked"] - r["joined"] and bool(r["paced"]) == bool(paced)
+    assert min(r["queued"], r["before_clean"], r["resumed"]) > 0
+    assert r["queued"] + r["before_clean"] + r["resumed"] <= r["checked"] == reads
+    assert 0 <= r["older"] <= r["refused"] and r["final_ack"] == 1
+    assert 0 <= r["survived"] <= r["unresolved"] == LANES - 1
+    assert r["verified"] == r["restored"] == COUNT
+    assert r["export_writes"] == r["export_unmaps"] == 0
+    totals[paced] += r["refused"]
+    assert (f"| {engine} | {owners} | {'on' if paced else 'off'} | {r['queued']:,} | "
+            f"{r['paced']:,} | {r['refused']} | {r['survived']} |") in doc
+assert totals == [46, 0]

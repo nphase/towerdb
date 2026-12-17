@@ -211,7 +211,7 @@ if mode and mode.startswith("queue-"):
     from dense_recovery import run
     _, runtime, policy, *extra = mode.split("-")
     assert extra in ([], ["paced"], ["paced", "90"], ["paced", "94"])
-    assert policy in ("clean", "commit") and (runtime, n) in (
+    assert policy in ("clean", "commit", "queued") and (runtime, n) in (
         ("native", 4), ("native", 1), ("seastar", 1))
     device, = json.loads(subprocess.check_output(["rpc.py", "bdev_get_bdevs", "-b", "scratch"],
                                                  timeout=10))

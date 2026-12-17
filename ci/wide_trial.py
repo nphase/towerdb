@@ -2,6 +2,7 @@
 """Maximum-size records with authenticated clients and four native SPDK owners."""
 from contextlib import nullcontext
 import json
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -12,7 +13,7 @@ import redis
 
 from durable_report import check
 from route_trial import measure, serve, shard
-from wide_report import order, shard_pages
+from wide_report import COMMIT_SUITES, QUEUED_SUITES, READ_SUITES, TRACED_SUITES, client_cpus, order, shard_pages
 
 
 def key(i):
@@ -29,11 +30,11 @@ def groups(n, count):
 def run(output):
     suite, width, mix, mode, _ = output.name.split("-")
     check(output.name in order(suite), "unexpected trial")
-    front = suite in ("front", "resume", "pending")
+    front = suite in READ_SUITES
     dense = front or suite in ("density", "headroom", "pace", "path")
     n, count = int(width), 4608 if dense else 4096
     ids = groups(n, count)
-    traced = mode == "trace" or suite == "resume"
+    traced = mode == "trace" or suite in TRACED_SUITES
     ring = front or suite == "path" or mode in ("ring", "compact", "normal", "paced")
     layout = (["--ring", "--ring-start-pct", "94", "--async-reclaim", "--coalesce-reclaim"]
               if ring else ["--async-checkpoint", "--defer-mirrors", "--async-appends"])
@@ -41,14 +42,19 @@ def run(output):
             "--poll-us", "0" if mode == "sleep" else "250", *layout]
     if mode == "adaptive" or dense:
         opts.append("--adaptive-wake")
-    if mode == "paced" or suite == "headroom":
+    if mode == "paced" or suite in ("headroom", "margin"):
         opts.append("--pace-groups")
-    if mode in ("read", "clean", "commit"):
-        opts += ["--resume-gets", "commit" if mode == "commit" else "clean"]
+    if mode in ("read", "clean"):
+        opts += ["--resume-gets", "clean"]
+    elif suite in COMMIT_SUITES:
+        opts += ["--resume-gets", "queued" if mode == "queued" or suite == "margin" else "commit"]
     if traced:
         opts += ["--trace-owners", "--trace-capacity"]
     option = "--trace-capacity" if traced else "--capacity"
-    cmd = ["taskset", "-c", "10-11", "./latency", option, "--auth",
+    cpus = client_cpus(mode)
+    check(set(cpus) <= os.sched_getaffinity(0), "unavailable client CPUs")
+    spin = ["--spin-us", mode[:-2]] if suite == "margin" else []
+    cmd = ["taskset", "-c", ",".join(map(str, cpus)), "./latency", option, *spin, "--auth",
            "6380", "16", "32000", "6", str(count), "8192"]
     if mix == "hot":
         cmd += ["128", "90"]
@@ -79,7 +85,13 @@ def run(output):
             info[k] = meta[k] - base[k]
         fields = ["cpu", "keys", "inflight", "async_commits", "async_gets", "forwarded",
                   "joined_sets", "probe_reads", "storage_refusals"]
-        if suite == "pending":
+        if suite in ("hold", "spread", *QUEUED_SUITES):
+            result["client_cpus"] = cpus
+        if suite in QUEUED_SUITES:
+            info["queued_commit_gets"] = meta["queued_commit_gets"]
+            if info["queued_commit_gets"]:
+                fields.append("ring_queued_commit_gets")
+        if suite in COMMIT_SUITES:
             info["commit_gets"] = meta["commit_gets"]
             if info["commit_gets"]:
                 fields.append("ring_before_clean_gets")

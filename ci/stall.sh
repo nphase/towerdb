@@ -7,7 +7,7 @@ export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
 cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build . -j5 --target towerd latency
 case "${1:-}" in
-    runtime*|ring-recovery|flow-recovery|fuse-recovery|queue-recovery|queue-paced-recovery|queue-trigger)
+    runtime*|ring-recovery|flow-recovery|fuse-recovery|queue-recovery|queue-paced-recovery|queue-trigger|queued-recovery)
         cmake -S /src -B . -DTOWER_SEASTAR=ON
         cmake --build . -j3 --target towerd_seastar ;;
 esac
@@ -36,7 +36,7 @@ trial() (
     local size=512 capacity=8192
     case "$label" in
         plain-group-*) size=704 ;;
-        density-*-compact-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*) size=64 ;;
+        density-*-compact-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*|hold-*|spread-*|admit-*|issued-*|margin-*) size=64 ;;
         density-*|export-dense-banks-*) size=128 ;;
         export-*|fill-*|step-*|scan-*|mark-*|dest-*|ring-*|peak-*|size-*-64m-*) size=64 ;;
         size-*-32m-*|gate-*|flow-*|span-*|tick-*|fuse-*|pair-*) size=32 ;;
@@ -61,7 +61,7 @@ trial() (
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     case "$label" in
-        wide-*|wake-*|density-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*)
+        wide-*|wake-*|density-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*|hold-*|spread-*|admit-*|issued-*|margin-*)
             python3 -B /src/ci/wide_trial.py "$output"
             return ;;
     esac
@@ -249,10 +249,28 @@ case "${1:-sweep}" in
                 trial "schedule-$dist-$choice" "$rate" "$dist"
             done
         done ;;
-    pending)
+    margin)
+        for dist in uniform hot; do
+            for setting in 60us-1 90us-1 90us-2 60us-2; do
+                trial "margin-4-$dist-$setting" 32000 "$dist"
+            done
+        done ;;
+    admit|issued)
+        for dist in uniform hot; do
+            for setting in commit-1 queued-1 queued-2 commit-2; do
+                trial "$1-4-$dist-$setting" 32000 "$dist"
+            done
+        done ;;
+    spread)
+        for dist in uniform hot; do
+            for setting in two-1 eight-1 eight-2 two-2; do
+                trial "spread-4-$dist-$setting" 32000 "$dist"
+            done
+        done ;;
+    pending|hold)
         for dist in uniform hot; do
             for setting in clean-1 commit-1 commit-2 clean-2; do
-                trial "pending-4-$dist-$setting" 32000 "$dist"
+                trial "$1-4-$dist-$setting" 32000 "$dist"
             done
         done ;;
     front|resume)
@@ -453,10 +471,11 @@ case "${1:-sweep}" in
                 trial "export-queue-$runtime-$policy" 0 recovery "${runtime#*-}" "queue-${runtime%-*}-$policy"
             done
         done ;;
-    queue-recovery|queue-paced-recovery)
+    queue-recovery|queue-paced-recovery|queued-recovery)
         cmake --build . -j4 --target towerctl
         policies=(clean commit)
         if [[ $1 == queue-paced-recovery ]]; then policies=(commit-paced clean-paced); fi
+        if [[ $1 == queued-recovery ]]; then policies=(queued queued-paced); fi
         for runtime in native-4 native-1 seastar-1; do
             for policy in "${policies[@]}"; do
                 trial "export-queue-$runtime-$policy" 0 recovery "${runtime#*-}" "queue-${runtime%-*}-$policy"

@@ -413,7 +413,8 @@ void cached() {
 // bank reuse. Check replies against an independent per-key version history.
 void churn(View mode, bool overlap = false, bool async_writes = false, bool yield = false,
            bool budgets = false, bool checkpoint = false, bool defer = false, bool probes = false,
-           bool appends = false, bool reclaim = false, bool coalesce = false, bool resume = false, bool commit = false) {
+           bool appends = false, bool reclaim = false, bool coalesce = false,
+           ResumeGets resume = ResumeGets::off) {
     Media io;
     // With only 16 keys the larger fixture hardly ever moves live records.
     if (coalesce)
@@ -425,8 +426,8 @@ void churn(View mode, bool overlap = false, bool async_writes = false, bool yiel
         db.defer_mirrors();
     Reactor r(io, db, nullptr, mode, 10, 2, overlap, async_writes, {}, yield, 1, budgets,
               checkpoint, probes, appends, reclaim, coalesce);
-    if (resume)
-        r.enable_resume_gets(commit);
+    if (resume != ResumeGets::off)
+        r.enable_resume_gets(resume);
     std::mt19937 rng(704);
     std::array<std::optional<std::string>, 16> values;
     std::array<ReplyTarget, 8> clients;
@@ -685,7 +686,7 @@ void reclaim_resume(bool enable) {
     Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
               8, true, false, true, false, true, true);
     if (enable)
-        r.enable_resume_gets();
+        r.enable_resume_gets(ResumeGets::clean);
     db.checkpoint();
     io.hold_copy = io.forbid_sync = true;
     r.advance();
@@ -736,7 +737,7 @@ void read_before_clean(bool enable) {
     require(db.needs_cleaning());
     Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
               8, true, false, false, false, true, true);
-    r.enable_resume_gets(enable);
+    r.enable_resume_gets(enable ? ResumeGets::commit : ResumeGets::clean);
     ReplyTarget set, same, next, queued, first, second, third;
     send(r, set, {"SET", "0", "new"});
     r.advance(); // Maintenance is now due but the writer still owns the device.
@@ -763,6 +764,97 @@ void read_before_clean(bool enable) {
     require(set.output == "+OK\r\n" && next.output == set.output && r.reclaim_commits);
     Engine recovered(io, 100, false, Engine::Format::ring);
     require(recovered.get("0", 0)->value == "new" && recovered.get("3", 0)->value == "next");
+}
+
+// The old read makes two SETs queue together. Independent GETs behind
+// them may run during publication, but a group follower is still a writer
+// even after its client disconnects. Check both the depth and dependency stops.
+void queued_publication(ResumeGets policy, bool limit) {
+    Media io;
+    Engine db(io, 32, true, Engine::Format::ring);
+    for (auto k : {"a", "b", "c", "d", "e"})
+        db.put({k, "old"});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              8, true, false, true, false, true, true);
+    r.enable_resume_gets(policy);
+    ReplyTarget block, leader, follower, gone, first, miss, third, same, after;
+    send(r, block, {"GET", "c"});
+    send(r, leader, {"SET", "a", "left"});
+    send(r, follower, {"SET", "b", "right"});
+    send(r, gone, {"GET", "e"});
+    send(r, first, {"GET", "d"});
+    if (limit) {
+        send(r, miss, {"GET", "absent"});
+        send(r, third, {"GET", "c"});
+    }
+    send(r, same, {"GET", "b"});
+    send(r, after, {"GET", "e"});
+    r.disconnect(gone);
+    r.disconnect(follower);
+    require(r.waiting() == (limit ? 8 : 6));
+    while (io.sequence.empty())
+        r.advance();
+    require(block.output == bulk("old") && !db.unchanged("a") && !db.unchanged("b"));
+    const bool enabled = policy == ResumeGets::queued;
+    io.observe = &leader;
+    for (int step = 0; step < 4; ++step) {
+        r.advance();
+        require(same.output.empty() && third.output.empty() && after.output.empty());
+        require(leader.awaiting_reply && follower.output.empty() && gone.output.empty());
+    }
+    require(first.output == (enabled ? bulk("old") : ""));
+    require(miss.output == (enabled && limit ? "$-1\r\n" : ""));
+    require(r.queued_commit_gets == (enabled ? 1 + size_t(limit) : 0));
+    io.observe = nullptr;
+    r.shutdown();
+    require(leader.output == "+OK\r\n" && r.joined_sets == 1 && r.commits == 1);
+    require(first.output == bulk("old") && same.output == bulk("right") && after.output == bulk("old"));
+    require(!limit || (miss.output == "$-1\r\n" && third.output == bulk("old")));
+    require(!r.full && gone.output.empty() && follower.output.empty());
+    Engine recovered(io, 32, false, Engine::Format::ring);
+    require(recovered.get("a", 0)->value == "left" && recovered.get("b", 0)->value == "right");
+}
+
+// Fail either submission or completion at every stage of a two-SET group.
+// An independent GET may finish, but no dependent reply or ACK may escape.
+void queued_failure(int fault) {
+    Media io;
+    Engine db(io, 32, true, Engine::Format::ring);
+    for (auto k : {"a", "b", "c", "d"})
+        db.put({k, "old"});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              8, true, false, true, false, true, true);
+    r.enable_resume_gets(ResumeGets::queued);
+    ReplyTarget block, leader, follower, safe, same;
+    const std::string left(8192, 'x'), right(8192, 'y');
+    send(r, block, {"GET", "c"});
+    send(r, leader, {"SET", "a", left});
+    send(r, follower, {"SET", "b", right});
+    send(r, safe, {"GET", "d"});
+    send(r, same, {"GET", "b"});
+    io.fault = fault;
+    bool failed = false;
+    try {
+        while (leader.awaiting_reply)
+            r.advance();
+    } catch (const Fault&) {
+        failed = true;
+    }
+    require(failed && leader.output.empty() && follower.output.empty() && same.output.empty());
+    require(!r.commits && io.sequence == View("DDFWF").substr(0, (fault + 1) / 2));
+    require(safe.output.empty() || safe.output == bulk("old"));
+    if (fault >= 4)
+        require(safe.output == bulk("old") && r.queued_commit_gets == 1);
+
+    // Media applies bytes on completion, so the new descriptor survives
+    // faults in the last flush only. Recover from the bytes, without caches.
+    Media restarted;
+    restarted.bytes = io.bytes;
+    Engine recovered(restarted, 32, false, Engine::Format::ring);
+    require(recovered.get("a", 0)->value == (fault >= 8 ? left : "old"));
+    require(recovered.get("b", 0)->value == (fault >= 8 ? right : "old"));
 }
 
 void reclaim_expiry() {
@@ -2068,11 +2160,17 @@ int main() {
     reclaim_resume(true);
     read_before_clean(true);
     read_before_clean(false);
+    for (auto policy : {ResumeGets::commit, ResumeGets::queued}) {
+        queued_publication(policy, false);
+        queued_publication(policy, true);
+    }
+    for (int fault = 0; fault < 10; ++fault)
+        queued_failure(fault);
     for (int fault = -3; fault < 8; ++fault)
         reclaim_failure(fault, true);
     churn("durable", true, true, true, true, false, false, true, false, true, true);
-    churn("durable", true, true, true, true, false, false, true, false, true, true, true);
-    churn("durable", true, true, true, true, false, false, true, false, true, true, true, true);
+    for (auto policy : {ResumeGets::clean, ResumeGets::commit, ResumeGets::queued})
+        churn("durable", true, true, true, true, false, false, true, false, true, true, policy);
     reclaim_expiry();
     reclaim_collision();
     reclaim_early(true);

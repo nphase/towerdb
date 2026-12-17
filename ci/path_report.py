@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Join maximum-record request, routing and reclamation traces on loopback."""
 import argparse
+from bisect import bisect_right
 from collections import Counter
 import json
 import sys
@@ -12,7 +13,7 @@ from pressure_report import overlap
 from reclaim_report import PHASES, TARGET, owner_slices, time_in
 from route_report import routes, stages, STAGES
 from stall_report import parse
-from wide_report import order, report as wide_report, validate as wide_validate
+from wide_report import QUEUED_SUITES, READ_SUITES, order, report as wide_report, validate as wide_validate
 
 
 def publications(writes):
@@ -27,6 +28,38 @@ def publications(writes):
     return result
 
 
+WRITE_PHASES = ("prepare", "data", "flush", "descriptor", "final")
+ARRIVALS = ("queued", "preparing", "publishing")
+
+
+def write_delays(writes, waits):
+    """Split late read queue time by foreground phase and entry into the queue."""
+    groups = []
+    for stamps in sorted(writes):
+        check(len(stamps) == 6 and list(stamps) == sorted(stamps), "write clock order")
+        if groups and groups[-1][-1] == stamps[-1]:
+            # The leader's submit timestamp comes first. Followers have the
+            # same completions, but their submission timestamps can differ.
+            leader = groups[-1]
+            check(stamps[0] <= leader[1] <= stamps[1] and leader[2:] == stamps[2:],
+                  "inconsistent publication group")
+            continue
+        check(not groups or groups[-1][-1] <= stamps[0], "overlapping groups")
+        groups.append(stamps)
+    ends = [g[-1] for g in groups]
+    matrix = {key: dict.fromkeys(WRITE_PHASES, 0) for key in ARRIVALS}
+    for begin, end in waits:
+        check(begin <= end, "reversed queue interval")
+        i = bisect_right(ends, begin)
+        while i < len(groups) and groups[i][0] < end:
+            g = groups[i]
+            bucket = "queued" if begin < g[0] else "preparing" if begin < g[1] else "publishing"
+            for phase, a, b in zip(WRITE_PHASES, g, g[1:]):
+                matrix[bucket][phase] += max(0, min(end, b) - max(begin, a))
+            i += 1
+    return matrix
+
+
 def inspect(client, server, row):
     rows, bad, stats = parse(client, server, grouped=True, capacity=True)
     check(not bad and all(stats[k] == row[k] for k in stats), "unmatched counters")
@@ -37,9 +70,17 @@ def inspect(client, server, row):
     n = info["shards"]
     paths, gaps, _, stalls, work, _, _ = routes(server, n)
     check(len(paths) == len(rows), "route count")
+    failures = {}
+    for line in server.splitlines():
+        if line.startswith("FULL "):
+            lane, seq, free, copying = map(int, line.split()[1:])
+            check((lane, seq) not in failures and copying in (0, 1), "invalid storage refusal")
+            failures[lane, seq] = (free, copying)
     slices = [[] for _ in range(n)]
+    completions = [[] for _ in range(n)]
     for owner, epoch, extra, retired, written, wall, cpu in owner_slices(server, n, True):
         slices[owner].append((epoch, written, wall))
+        completions[owner].append((wall[-1], extra, retired, written))
     cleaning = [overlap([(w[0], w[-1]) for _, _, w in group]) for group in slices]
     account = [dict(gets=0, sets=0, refused=0, remote=0, late=0, queue_ns=0) for _ in range(n)]
     waiting, writes = ([[] for _ in range(n)] for _ in range(2))
@@ -69,10 +110,20 @@ def inspect(client, server, row):
         if r.op == "GET":
             item["gets"] += 1
         elif r.op == "SET":
-            writes[owner].append((r.issued, r.ready))
+            writes[owner].append((r.issued, r.submitted, r.data, r.flush, r.descriptor, r.ready))
             item["sets"] += 1
         else:
             item["refused"] += 1
+            check((r.lane, r.seq) in failures, "missing refusal")
+            free, copying = failures.pop((r.lane, r.seq))
+            stops = completions[owner]
+            index = bisect_right(stops, (r.issued, 17))
+            check(index > 0, "storage refusal before cleaning")
+            finished, extra, retired, written = stops[index - 1]
+            item.setdefault("failures", []).append(dict(
+                lane=r.lane, seq=r.seq, free=free, copying=copying,
+                extra=extra, retired=retired, written=written,
+                after_slice_ns=r.issued-finished, ns=split))
         if r.op == "GET" and r.finish-r.scheduled >= TARGET:
             late_remote += origin != owner
             item["late"] += 1
@@ -99,10 +150,13 @@ def inspect(client, server, row):
             if delay > lane["peak_ns"]:
                 lane.update(peak_ns=delay, peak=chains[r.lane-1])
 
+    check(not failures, "unexpected capacity records")
     last_finish = base + max(r.finish for r in rows)
     for owner, item in enumerate(account):
         meta = info["owners"][owner]
-        intervals = publications(writes[owner])
+        intervals = publications((g[0], g[-1]) for g in writes[owner])
+        if row["case"].startswith(("hold-", "issued-")):
+            item["write_delays"] = write_delays(writes[owner], waiting[owner])
         queued = time_in(waiting[owner])
         item.update(groups=len(intervals), write_ns=sum(queued(a, b) for a, b in intervals),
                     phases=Counter(dict.fromkeys(PHASES, 0)), gap_ns=sum(gaps[owner](a, b)
@@ -132,7 +186,7 @@ def inspect(client, server, row):
 def load(path):
     row = read(path)
     wide_validate(row)
-    if "-trace-" in path.name or path.name.startswith("resume-"):
+    if "-trace-" in path.name or path.name.startswith(("resume-", "hold-", "issued-")):
         print("Joining", path.name, file=sys.stderr, flush=True)
         row["trace"] = inspect((path/"client").read_text(), (path/"server").read_text(), row)
     else:
@@ -176,6 +230,22 @@ def validate(row):
               and min(item["phases"].values()) >= 0 and
               0 <= item["write_ns"] <= item["queue_ns"]-sum(item["phases"].values())
               and 0 <= item["gap_ns"] <= item["queue_ns"], "queue overlap")
+        failures = item.get("failures", [])
+        check(len(failures) == item["refused"], "refusal detail count")
+        for f in failures:
+            check(1 <= f["lane"] <= len(lanes) and 0 <= f["seq"] < 12000 and
+                  0 <= f["free"] < 18 and f["copying"] in (0, 1) and 0 <= f["extra"] <= 16 and
+                  0 <= f["written"] <= f["retired"] <= 12 and f["after_slice_ns"] >= 0 and
+                  set(f["ns"]) == set(STAGES) and min(f["ns"].values()) >= 0 and
+                  not any(f["ns"][k] for k in ("data", "flush", "descriptor", "final_flush")),
+                  "refused publication")
+        if row["case"].startswith(("hold-", "issued-")):
+            matrix = item.get("write_delays", {})
+            check(set(matrix) == set(ARRIVALS) and all(set(values) == set(WRITE_PHASES)
+                  and min(values.values()) >= 0 for values in matrix.values())
+                  and matrix["publishing"]["prepare"] == 0
+                  and sum(sum(values.values()) for values in matrix.values()) == item["write_ns"],
+                  "foreground phase totals")
     check(sum(o["forwarded"] == item["remote"] for item, o in
               zip(owners, row["info"]["owners"])) == 1, "preload socket")
     for lane in lanes:
@@ -212,16 +282,19 @@ def report(suite, rows):
         validate(row)
     wide_report(suite, rows)
     traced = [r for r in rows if "trace" in r]
-    if suite in ("front", "resume", "pending"):
+    if suite in READ_SUITES:
         print()
-        print("| Case | Resumed GETs | GETs completed during cleaning | Inline GETs | Before cleaning |")
-        print("|---|---:|---:|---:|---:|")
+        queued = suite in QUEUED_SUITES
+        extra = " Queued during commit |" if queued else ""
+        print("| Case | Resumed GETs | GETs completed during cleaning | Inline GETs | Before cleaning |" + extra)
+        print("|---|" + "---:|" * (4 + queued))
         for r in rows:
             owners = r["info"]["owners"]
+            extra = f" {sum(o.get('ring_queued_commit_gets', 0) for o in owners):,} |" if queued else ""
             print(f"| {label(r)} | {sum(o.get('ring_resumed_gets', 0) for o in owners):,} | "
                   f"{sum(o['ring_gets_completed'] for o in owners):,} | "
                   f"{sum(o['ring_inline_gets'] for o in owners):,} | "
-                  f"{sum(o.get('ring_before_clean_gets', 0) for o in owners):,} |")
+                  f"{sum(o.get('ring_before_clean_gets', 0) for o in owners):,} |{extra}")
     if not traced:
         return
     print()
@@ -252,10 +325,27 @@ def report(suite, rows):
               f"{transfer/total:.1%} | {ns['queue']/total:.1%} | {ns['queue']/1e6:,.1f} | "
               f"{cleaner/queue:.1%} | {writes/queue:.1%} | {(ns['queue']-cleaner-writes)/queue:.1%} |")
 
+    if suite in ("hold", "issued"):
+        print()
+        print("| Case | SET overlap ms | Prepare | Data | First flush | Descriptor | Final flush | "
+              "Already queued | During prepare | During publication |")
+        print("|---|" + "---:|"*9)
+        for r in traced:
+            owners = r["trace"]["owners"]
+            total = sum(o["write_ns"] for o in owners)
+            by_phase, by_entry = Counter(), Counter()
+            for o in owners:
+                for key, phases in o["write_delays"].items():
+                    by_entry[key] += sum(phases.values())
+                    by_phase.update(phases)
+            values = [by_phase[k] for k in WRITE_PHASES] + [by_entry[k] for k in ARRIVALS]
+            print(f"| {label(r)} | {total/1e6:,.1f} | " +
+                  " | ".join(f"{n / (total or 1):.1%}" for n in values) + " |")
+
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("suite", choices=["path", "front", "resume", "pending"])
+    cli.add_argument("suite", choices=("path", *READ_SUITES))
     cli.add_argument("input", type=Path)
     cli.add_argument("--save", type=Path)
     args = cli.parse_args()

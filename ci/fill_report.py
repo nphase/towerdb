@@ -15,7 +15,7 @@ def read(path):
     check(row["case"] == path.name, "wrong case")
     for line in (path / "client").read_text().splitlines():
         key, *parts = line.split()
-        if path.name.startswith(("mark-", "span-", "tick-", "pair-", "path-", "resume-")) and key in ("CLIENT", "LOOPBACK_START"):
+        if path.name.startswith(("mark-", "span-", "tick-", "pair-", "path-", "resume-", "hold-", "issued-")) and key in ("CLIENT", "LOOPBACK_START"):
             continue
         if key.startswith("keys="):
             parts.insert(0, key)
@@ -25,10 +25,12 @@ def read(path):
     return row
 
 
-def check_capacity(r, n, mix, peak, gets):
+def check_capacity(r, n, mix, peak, gets, *, spin_us=60):
     plan = dict(keys=n, value_bytes=8192, clients=16, rate=16000, seconds=12, capacity=1, key_bytes=256)
     if peak:
         plan.update(rate=32000, seconds=6)
+    if spin_us != 60:
+        plan['spin_us'] = spin_us
     if mix == "hot":
         plan.update(hot_keys=128, hot_percent=90)
         check(r["GET_HOT"]["samples"] + r["GET_COLD"]["samples"] == 163122, "hot sample counts")

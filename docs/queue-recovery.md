@@ -93,6 +93,21 @@ An initial pair of four-owner clean runs had valid in-process checks but the pri
 | seastar | 1 | commit | 90% | 2 | 87,706 | 28,998 | 396,183 | 6.68× |
 | seastar | 1 | commit | 94% | 0 | 49,335 | 19,372 | 271,914 | 4.59× |
 
+## GETs queued during publication
+
+Six [additional runs](results/docker-queued-recovery.jsonl) cover [queued mode](write-delays.md#serving-independent-queued-gets). The order is fixed with one run per setting. The workload and 94% trigger are the same as the first 24 checks. The new path served GETs in every case. The client verified 974,850 live GETs, including reads immediately before and after each overwrite. It also checked 27,648 values on the original namespace after SIGKILL and another 27,648 after offline restore. The native server read both copies, including those created by Seastar.
+
+There were 46 refusals in 86,016 overwrite attempts with group pacing off. There were none in the three paced cases. Each final wave of 16 writes returned one observed success before process loss. The checker required agreement on all unread outcomes across the two recovery paths. These short runs do not establish that pacing eliminates refusals under other schedules.
+
+| Runtime | Owners | Pacing | Resumed during publication | Groups ended early | Refused | Unread writes recovered |
+|---|---:|---|---:|---:|---:|---:|
+| native | 4 | off | 1,448 | 0 | 4 | 3 |
+| native | 4 | on | 1,400 | 75 | 0 | 11 |
+| native | 1 | off | 12,790 | 0 | 23 | 7 |
+| native | 1 | on | 13,583 | 3,026 | 0 | 7 |
+| seastar | 1 | off | 9,433 | 0 | 19 | 2 |
+| seastar | 1 | on | 10,129 | 1,786 | 0 | 5 |
+
 ## Reproduce
 
 Use the [Seastar image](runtime.md#reproduce) for both binaries. Allow at least nine logical CPUs. These runs use the disposable RAM target without a host device.
@@ -104,5 +119,6 @@ for suite in queue-recovery queue-paced-recovery queue-paced-recovery queue-reco
 done
 docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-seastar bash /src/ci/stall.sh queue-trigger > "$out/trigger.log"
 python3 -B ci/queue_trigger.py "$out/trigger.log"
+docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-seastar bash /src/ci/stall.sh queued-recovery
 python3 -B tests/wide_results.py
 ```

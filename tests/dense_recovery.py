@@ -50,7 +50,7 @@ def run(root, mode, snapshot, stats, *, n=4, seastar=False, pace_groups=False,
     options = (["--ring", "--async-reclaim", "--coalesce-reclaim", "--ring-start-pct", str(trigger or 94)]
                if ring else ["--async-checkpoint", "--async-appends", "--defer-mirrors"])
     parts = groups(n, COUNT)
-    mixed = mode in ("clean", "commit")
+    mixed = mode in ("clean", "commit", "queued")
     if mixed:
         options += ["--resume-gets", mode]
     wake = ["--adaptive-wake"] if n > 1 else []
@@ -117,7 +117,7 @@ def run(root, mode, snapshot, stats, *, n=4, seastar=False, pace_groups=False,
         if n > 1:
             assert info["nvme_namespace_pages"] == (16384 if ring else 32768)
         assert info["pace_groups"] == bool(pace)
-        joined = commits = resumed = before_clean = reads = stops = 0
+        joined = commits = resumed = before_clean = reads = stops = queued = 0
         for owner, part in enumerate(parts):
             prefix = f"reactor_{owner}_" if n > 1 else ""
             assert info[prefix + "keys"] == len(part)
@@ -130,12 +130,18 @@ def run(root, mode, snapshot, stats, *, n=4, seastar=False, pace_groups=False,
             if mixed:
                 reads += info[prefix + "async_gets"] + info[prefix + "ring_inline_gets"]
                 resumed += info[prefix + "ring_resumed_gets"]
+                if mode == "queued":
+                    queued += info[prefix + "ring_queued_commit_gets"]
                 before_clean += info.get(prefix + "ring_before_clean_gets", 0)
         assert commits + joined == acked
         if mixed:
-            assert info["resume_gets"] == 1 and info["commit_gets"] == (mode == "commit")
+            assert info["resume_gets"] == 1 and info["commit_gets"] == (mode != "clean")
             assert reads == checked == (17 * (COUNT - COLD) * ROUNDS + 2) // 3
-            assert resumed > 0 and (before_clean > 0) == (mode == "commit")
+            assert info["queued_commit_gets"] == (mode == "queued")
+            assert resumed > 0 and (before_clean > 0) == (mode != "clean")
+            assert (queued > 0) == (mode == "queued")
+            assert queued + before_clean <= (commits - n) * info["read_depth"]
+            assert queued + before_clean + resumed <= checked
         if trigger:
             pages = info["pages_written"] - base["pages_written"]
             generations = info["commit_generations"] - base["commit_generations"]
@@ -202,6 +208,8 @@ def run(root, mode, snapshot, stats, *, n=4, seastar=False, pace_groups=False,
               f"limit={info['ring_limit_hits']}", flush=True)
     detail = (f"runtime={'seastar' if seastar else 'native'} owners={n} checked={checked} "
               f"resumed={resumed} before_clean={before_clean} " if mixed else "")
+    if mode == "queued":
+        detail += f"queued={queued} pacing={int(bool(pace))} "
     if trigger:
         detail += (f"trigger={trigger} pages={pages} generations={generations} "
                    f"cleanings={info['checkpoints']} relocated={relocated} ")

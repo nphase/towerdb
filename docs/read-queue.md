@@ -2,6 +2,8 @@
 
 At 84.4% live occupancy, nearly seven tenths of the time late GETs spent queued on their owner coincided with cleaning. Allowing reads at the front of the queue to run during cleaning reduced scheduled GET P99 in all four untraced comparisons. GET P99.9 increased in three. The new policies remain opt-in.
 
+The [foreground write comparison](write-delays.md) follows up with two client CPU allocations, detailed SET timings and a third admission policy for GETs already waiting before a data write starts.
+
 ## Conditions
 
 The [four-owner fixture](wide.md#setup) uses a RAM-backed SPDK NVMe/TCP target in an isolated Linux ARM64 Docker VM. CPU 1 serves the target, CPUs 2, 4, 6 and 8 each own a region, and 16 authenticated connections share CPUs 10 and 11. Each six-second schedule offers 32,000 operations/s, with 163,122 GETs and 28,878 SETs. Keys are 256 bytes and values are 8 KiB. Hot directs 90% of operations to 128 keys. The second pass reverses the order within each mix.

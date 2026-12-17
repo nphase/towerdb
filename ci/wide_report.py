@@ -17,6 +17,11 @@ VARIANTS = {
     "front": ("wait", "read"),
     "resume": ("wait", "read"),
     "pending": ("clean", "commit"),
+    "hold": ("clean", "commit"),
+    "spread": ("two", "eight"),
+    "admit": ("commit", "queued"),
+    "issued": ("commit", "queued"),
+    "margin": ("60us", "90us"),
 }
 
 
@@ -24,6 +29,17 @@ def order(suite):
     modes = VARIANTS[suite]
     return [f"{suite}-4-{mix}-{mode}-{rep}" for mix in ("uniform", "hot")
             for rep, cases in ((1, modes), (2, reversed(modes))) for mode in cases]
+
+
+QUEUED_SUITES = ("admit", "issued", "margin")
+COMMIT_SUITES = ("pending", "hold", "spread", *QUEUED_SUITES)
+READ_SUITES = ("front", "resume", *COMMIT_SUITES)
+TRACED_SUITES = ("resume", "hold", "issued")
+
+
+def client_cpus(mode):
+    # CPUs 1, 2, 4, 6 and 8 serve the target and the four owners.
+    return [3, 5, 7, 9, 10, 11, 12, 13] if mode == "eight" else [10, 11]
 
 
 def shard_pages(suite, mode):
@@ -37,7 +53,7 @@ def shard_pages(suite, mode):
 def validate(r):
     suite, _, mix, mode, _ = r["case"].split("-")
     check(r["case"] in order(suite), "unexpected trial")
-    front = suite in ("front", "resume", "pending")
+    front = suite in READ_SUITES
     ring = front or suite == "path" or mode in ("ring", "compact", "normal", "paced")
     dense = front or suite in ("density", "headroom", "pace", "path")
     adaptive = mode == "adaptive" or dense
@@ -45,9 +61,11 @@ def validate(r):
     populations = [1121, 1149, 1197, 1141] if count == 4608 else [987, 1038, 1055, 1016]
     pages = shard_pages(suite, mode)
     info = r["info"]
+    if suite in ("hold", "spread", *QUEUED_SUITES):
+        check(r["client_cpus"] == client_cpus(mode), "wrong CPU assignment")
     if front or suite == "path":
-        trace = mode == "trace" or suite == "resume"
-        check(info["pace_groups"] == 0 and r["exit"] == (0 if trace else -9),
+        trace = mode == "trace" or suite in TRACED_SUITES
+        check(info["pace_groups"] == int(suite == "margin") and r["exit"] == (0 if trace else -9),
               "trace shutdown or pacing policy")
     owners = info["owners"]
     check(info["shards"] == len(owners) == 4 and info["keys"] == count and
@@ -69,7 +87,8 @@ def validate(r):
     if dense:
         check(r["marker_refusals"] >= 0, "marker refusals")
     gets = sum(o["async_gets"] + o.get("ring_inline_gets", 0) for o in owners)
-    accepted, refused = check_capacity(r, count, mix, True, gets)
+    accepted, refused = check_capacity(r, count, mix, True, gets,
+                                        spin_us=90 if mode == "90us" else 60)
     check(0 < r["client_cpu_ns"] and 0 <= r["LOAD"]["drain_ns"] <= r["elapsed_ns"] - 6_000_000_000
           and 0 < r["GET"]["rtt_p99_ns"] <= r["GET"]["p99_ns"] and
           0 <= r["GET"]["dispatch_p99_ns"] <= r["GET"]["p99_ns"], "client timing")
@@ -86,15 +105,20 @@ def validate(r):
                   ("ring_resumed_gets" in o) == (mode != "wait") and
                   0 <= o.get("ring_resumed_gets", 0) <= o["async_gets"] + o["ring_inline_gets"],
                   "resumed reads")
-        if suite == "pending":
-            check(info["commit_gets"] == int(mode == "commit") and
-                  ("ring_before_clean_gets" in o) == (mode == "commit") and
-                  0 <= o.get("ring_before_clean_gets", 0) <= info["read_depth"] * o["async_commits"] and
-                  o.get("ring_before_clean_gets", 0) + o["ring_resumed_gets"] <=
+        if suite in QUEUED_SUITES:
+            check(info["queued_commit_gets"] == int(mode != "commit") and
+                  ("ring_queued_commit_gets" in o) == (mode != "commit") and
+                  o.get("ring_queued_commit_gets", 0) >= 0, "queued publication reads")
+        if suite in COMMIT_SUITES:
+            extra = o.get("ring_before_clean_gets", 0) + o.get("ring_queued_commit_gets", 0)
+            check(info["commit_gets"] == int(mode != "clean") and
+                  ("ring_before_clean_gets" in o) == bool(info["commit_gets"]) and
+                  0 <= o.get("ring_before_clean_gets", 0) <= extra <= info["read_depth"] * leaders and
+                  extra + o["ring_resumed_gets"] <=
                   o["async_gets"] + o["ring_inline_gets"], "reads before cleaning")
-        if suite == "pace":
-            check(info["pace_groups"] == int(mode == "paced") and
-                  ("ring_paced_groups" in o) == (mode == "paced") and
+        if suite in ("pace", "margin"):
+            check(info["pace_groups"] == int(mode == "paced" or suite == "margin") and
+                  ("ring_paced_groups" in o) == bool(info["pace_groups"]) and
                   0 <= o.get("ring_paced_groups", 0) <= o["async_commits"], "pacing")
         if ring:
             check(0 < o["ring_async_writes"] <= o["ring_async_extents"] <= 4 * o["ring_async_writes"]
@@ -136,7 +160,7 @@ def report(suite, rows):
               f"{g['rtt_p99_ns']/1e3:,.1f} | {r['REFUSED']['samples']:,} | "
               f"{load['in_window']:,} | {rate:,.0f} |")
     print()
-    policy = " Joined SETs | Groups limited |" if suite == "pace" else ""
+    policy = " Joined SETs | Groups limited |" if suite in ("pace", "margin") else ""
     print("| Case | Server CPU s | Client CPU s | Blocked GETs | Forwarded | Pipe signals | "
           "Maintenance commits | Engine WA |" + policy)
     print("|---|" + "---:|" * (9 if policy else 7))

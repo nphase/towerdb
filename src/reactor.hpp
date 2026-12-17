@@ -41,6 +41,9 @@ struct ReactorClock {
     }
 };
 
+// Each level includes the preceding level's independent read windows.
+enum class ResumeGets { off, clean, commit, queued };
+
 // Test clocks can advance maintenance deadlines independently of absolute
 // key expiry. Production clocks need no runtime indirection.
 template <class Clock> class BasicReactor {
@@ -108,7 +111,7 @@ template <class Clock> class BasicReactor {
     enum class Reclaim { off, idle, reading, publishing };
     Reclaim reclamation = Reclaim::off;
     bool foreground_due = false, coalesce_reclaim = false, pace_groups = false;
-    bool resume_gets = false, commit_gets = false;
+    ResumeGets resume_gets = ResumeGets::off;
     static constexpr unsigned max_extra_slices = 16;
     unsigned extra_slices = 0;
     ReclaimTrace* reclaim_trace = nullptr;
@@ -562,12 +565,11 @@ template <class Clock> class BasicReactor {
     size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
     size_t reclaim_commits = 0, reclaim_extents = 0, reclaim_extra_slices = 0;
     size_t reclaim_writes = 0, paced_groups = 0, resumed_gets = 0;
-    size_t before_clean_gets = 0;
-    void enable_resume_gets(bool during_commit = false) {
+    size_t before_clean_gets = 0, queued_commit_gets = 0;
+    void enable_resume_gets(ResumeGets policy) {
         if (reclamation == Reclaim::off || !work_budgets)
             throw std::invalid_argument("resuming queued GETs requires async reclamation and budgets");
-        resume_gets = true;
-        commit_gets = during_commit;
+        resume_gets = policy;
     }
     static constexpr unsigned early_limit = 4;
     size_t reclaim_early_slices = 0, reclaim_limit_hits = 0;
@@ -662,8 +664,8 @@ template <class Clock> class BasicReactor {
         // The cleaner cannot start until this publication finishes. Permit
         // one read depth of independent arrivals during that wait, including
         // cache hits. Completion closes this window even if the budget remains.
-        const bool before_clean = commit_gets && maintenance_due && get && writing &&
-                                  writing->extra_reads < slots.size();
+        const bool before_clean = resume_gets >= ResumeGets::commit && maintenance_due && get &&
+                                  writing && writing->extra_reads < slots.size();
         bool pause = wait_for_reads(get, bool(query)) ||
                      (yield_reads && ((maintenance_due && !before_clean) ||
                                       (!publishing() && !queue.empty())));
@@ -715,12 +717,17 @@ template <class Clock> class BasicReactor {
     void resume() {
         // Bound each pass even when many cheap commands become eligible.
         for (size_t n = 0; n < 16 && !queue.empty(); ++n) {
-            // A GET at the head has no pending predecessor during a cleaner
-            // slice. Admit only consecutive GETs, with the same per-pass
-            // and per-phase read bounds as fresh arrivals. Never pass a
-            // mutation or issue a read during a foreground publication.
-            if (publishing() && !(resume_gets && reclaiming() && queue.front().get))
-                break;
+            // Only consecutive GETs at the head may run during publication.
+            // A SET group has already left the queue, so check every pending
+            // mutation before touching the index, including detached writers.
+            if (publishing()) {
+                if (!queue.front().get || resume_gets == ResumeGets::off)
+                    break;
+                if (!reclaiming() &&
+                    !(resume_gets == ResumeGets::queued && writing &&
+                      writing->extra_reads < slots.size() && db.unchanged(queue.front().args[1])))
+                    break;
+            }
             // Give the socket loop a turn before another engine command.
             if (n && !queue.front().get && !queue.front().query)
                 break;
@@ -739,6 +746,12 @@ template <class Clock> class BasicReactor {
             if (command.target) {
                 if (reclaiming())
                     ++resumed_gets;
+                if (writing) {
+                    // Share the depth allowance with independent arrivals.
+                    ++writing->extra_reads;
+                    ++overlapped;
+                    ++queued_commit_gets;
+                }
                 command.target->awaiting_reply = false;
                 if (command.query)
                     command.target->append(command.query());
@@ -946,8 +959,9 @@ template <class Clock> class BasicReactor {
         // Send the previous ACK before starting another queued mutation.
         // Yield one pass after draining the last read so a completed
         // reply can be sent before starting the next queued write.
-        if (!was_publishing && !queue.empty() && !(yield_reads &&
-            (maintenance_due || (had_reads && !pending))))
+        const bool normal_turn = !was_publishing &&
+                                 !(yield_reads && (maintenance_due || (had_reads && !pending)));
+        if (!queue.empty() && (normal_turn || (resume_gets == ResumeGets::queued && writing)))
             resume();
     }
     int timeout_ms() const {
