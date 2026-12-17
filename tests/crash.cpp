@@ -176,8 +176,8 @@ static void periodic_cut(bool failure) {
 // Mutate a key before and after the copy cursor reaches it. Once the
 // source commit is acknowledged, cut both the bank switch and the following
 // reuse of that original bank. No recovery may resurrect a removed key.
-static void reuse_cuts(bool reserved) {
-    size_t traces = 0;
+static void reuse_cuts(bool reserved, bool repeat) {
+    size_t traces = 0, completed = 0;
     for (bool copied : {false, true}) {
         std::string key = "victim";
         while ((hash_key(key) % 160 < 80) != copied)
@@ -199,14 +199,27 @@ static void reuse_cuts(bool reserved) {
                         db.maintain(10, 80);
                         if (!db.copying())
                             throw std::runtime_error("expected partial checkpoint");
+                        if (repeat)
+                            db.checkpoint();
                         db.put({key, removed ? "" : value, 0, removed});
                         db.commit();
+                        if (repeat)
+                            db.checkpoint();
                         d.tear = tear;
                         d.remaining = boundary;
                         try {
-                            db.maintain(10, 160);
+                            // Exactly the remaining half of the source. A
+                            // restarted cursor must not pass this assertion.
+                            db.maintain(10, 80);
+                            if (db.cleaned != 1 || db.copying())
+                                throw std::runtime_error("interrupted copy restarted");
                             db.checkpoint();
-                            db.maintain(10, reserved ? 161 : 160);
+                            if (repeat)
+                                db.checkpoint();
+                            db.maintain(10, reserved ? 81 : 80);
+                            if (repeat)
+                                db.checkpoint();
+                            db.maintain(10, 80);
                             if (db.cleaned != 2)
                                 throw std::runtime_error("bank reuse was not reached");
                             finished = true;
@@ -221,17 +234,21 @@ static void reuse_cuts(bool reserved) {
                         (removed ? bool(victim) : (!victim || victim->value != value)))
                         throw std::runtime_error("lost source commit on checkpoint or reuse");
                     ++traces;
-                    if (finished)
+                    if (finished) {
+                        ++completed;
                         break;
+                    }
                     if (boundary == 31)
                         throw std::runtime_error("fault sweep exhausted");
                 }
             }
         }
     }
-    if (traces != 342)
+    if (traces != 342 || completed != 36)
         throw std::runtime_error("unexpected reuse fault coverage");
-    std::cout << traces << (reserved ? " reserved" : "") << " checkpoint and bank reuse fault traces passed" << std::endl;
+    std::cout << traces - completed << " cuts and " << completed << " completions"
+              << (reserved ? " reserved" : "") << (repeat ? " repeated" : "")
+              << " checkpoint and bank reuse traces passed" << std::endl;
 }
 
 static void grouped_cuts() {
@@ -283,8 +300,10 @@ static void grouped_cuts() {
 
 int main() {
     grouped_cuts();
-    reuse_cuts(false);
-    reuse_cuts(true);
+    for (bool repeat : {false, true}) {
+        reuse_cuts(false, repeat);
+        reuse_cuts(true, repeat);
+    }
     reactor_cuts();
     periodic_cut(false);
     periodic_cut(true);

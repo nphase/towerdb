@@ -2,13 +2,14 @@
 \* SPDX-License-Identifier: BUSL-1.1
 \* One key in the authoritative bank, a copying destination, a reader
 \* and a later checkpoint that wants to reuse the original data extent.
+EXTENDS Naturals
 CONSTANT Fault
 VARIABLE s
 Init ==
     s = [phase |-> "copy", expected |-> "old", copied |-> FALSE,
          shadow |-> "empty", disk |-> "empty", switched |-> FALSE,
          live |-> FALSE, released |-> FALSE, reused |-> FALSE,
-         recovered |-> "none"]
+         recovered |-> "none", retries |-> 0, reached |-> FALSE]
 
 \* One foreground group has completed both source-bank barriers.
 \* A deletion is represented by a logical tombstone.
@@ -19,7 +20,14 @@ Mutation ==
                          !.shadow = IF Fault = "dropMirror" THEN @ ELSE value]
 Copy ==
     /\ s.phase = "copy" /\ ~s.copied
-    /\ s' = [s EXCEPT !.copied = TRUE, !.shadow = s.expected]
+    /\ s' = [s EXCEPT !.copied = TRUE, !.reached = TRUE, !.shadow = s.expected]
+\* Duplicate requests can arrive between bounded copy steps. A new
+\* checkpoint cannot take ownership of an already active destination.
+RequestAgain ==
+    /\ s.phase = "copy" /\ s.retries < 2
+    /\ s' = [s EXCEPT !.retries = @ + 1,
+                      !.copied = IF Fault = "restartCursor" THEN FALSE ELSE @,
+                      !.shadow = IF Fault = "eraseTarget" THEN "empty" ELSE @]
 Admit ==
     /\ s.phase = "copy" /\ ~s.live /\ ~s.released
     /\ s' = [s EXCEPT !.live = TRUE]
@@ -51,10 +59,11 @@ Crash ==
                             ELSE IF s.reused THEN "overwritten" ELSE s.expected]
 Next ==
     IF s.phase = "stopped" THEN UNCHANGED s
-    ELSE Mutation \/ Copy \/ Admit \/ Consume \/ DataFlush \/ WriteDescriptor
+    ELSE Mutation \/ Copy \/ RequestAgain \/ Admit \/ Consume \/ DataFlush \/ WriteDescriptor
          \/ PersistDescriptor \/ FinalFlush \/ Reuse \/ Crash
 
 Recovery == s.phase = "stopped" => s.recovered = s.expected
 LiveRead == ~(s.live /\ s.reused)
-NoSuccess == ~(s.released /\ s.reused /\ s.recovered = "deleted")
+CursorProgress == s.reached => s.copied
+NoSuccess == ~(s.retries = 2 /\ s.released /\ s.reused /\ s.recovered = "deleted")
 =============================================================================

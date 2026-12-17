@@ -39,10 +39,12 @@ run earlyAck DurableAck
 run staleRead ReadOrder
 run borrowReply ReplyLifetime
 module=Checkpoint
-invariants="Recovery LiveRead"
+invariants="Recovery LiveRead CursorProgress"
 run none safe
 run none NoSuccess
 run dropMirror Recovery
 run skipTargetFlush Recovery
 run earlyReuse Recovery
 run reuseLive LiveRead
+run restartCursor CursorProgress
+run eraseTarget Recovery
