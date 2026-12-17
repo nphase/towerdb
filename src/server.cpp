@@ -51,7 +51,7 @@ struct Config {
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
-    size_t ring_start_pct = 0;
+    size_t ring_start_pct = 0, expiry_budget = 0;
     bool async_appends = false, async_reclaim = false, trace_reclaim_cpu = false;
     bool coalesce_reclaim = false, pace_groups = false;
     ResumeGets resume_gets = ResumeGets::off;
@@ -184,6 +184,8 @@ Config options(int argc, char** argv) {
             c.pages = number(v, 1ULL << 40);
         else if (k == "--cache-mib")
             c.cache_mib = v == "0" ? 0 : number(v, 1ULL << 20);
+        else if (k == "--expiry-budget")
+            c.expiry_budget = number(v, 32);
         else if (k == "--resume-gets") {
             if (v == "clean")
                 c.resume_gets = ResumeGets::clean;
@@ -223,6 +225,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("choose --file PATH or one explicit NVMe target");
     if (c.file.empty() && c.shards > 1 && !c.reactor)
         throw std::invalid_argument("multiple NVMe shards require --reactor");
+    if (c.expiry_budget && c.format != Engine::Format::ring)
+        throw std::invalid_argument("--expiry-budget requires --ring");
     if (c.ring_start_pct && (c.ring_start_pct < 75 || c.format != Engine::Format::ring))
         throw std::invalid_argument("--ring-start-pct requires --ring and a value from 75 to 95");
     if (c.format == Engine::Format::ring &&
@@ -454,6 +458,9 @@ struct Server {
             inbox->keys = keys;
         if (inbox->logical.load(std::memory_order_relaxed) != logical)
             inbox->logical = logical;
+        if (cfg.expiry_budget && inbox->expiry_interleaves.load(std::memory_order_relaxed) !=
+                                     reactor->expiry_interleaves)
+            inbox->expiry_interleaves = reactor->expiry_interleaves;
         inbox->publishing = reactor->publishing();
         if (inbox->storage_refusals.load(std::memory_order_relaxed) != reactor->storage_refusals) {
             inbox->storage_refusals = reactor->storage_refusals;
@@ -606,6 +613,8 @@ struct Server {
                     field(prefix + "pipe_signals", peer.pipe_signals);
                 field(prefix + "accepted", peer.accepted);
                 field(prefix + "keys", peer.keys);
+                if (cfg.expiry_budget)
+                    field(prefix + "expiry_interleaves", peer.expiry_interleaves);
                 field(prefix + "storage_refusals", peer.storage_refusals);
                 field(prefix + "key_limit_refusals", peer.key_limit_refusals);
                 if (cfg.async_appends) {
@@ -657,6 +666,7 @@ struct Server {
         field("gets_during_probe", reactor ? reactor->gets_during_probe : 0);
         field("yield_reads", cfg.yield_reads);
         field("work_budgets", cfg.work_budgets);
+        field("expiry_budget", cfg.expiry_budget);
         field("reactor_read_budget_stops", reactor ? reactor->read_budget_stops : 0);
         field("reactor_group_budget_stops", reactor ? reactor->group_budget_stops : 0);
         field("reserve_checkpoint", cfg.reserve_checkpoint);
@@ -723,6 +733,8 @@ struct Server {
         }
         if (reactor && !group) {
             field("reactor_expired", engine->expired);
+            if (cfg.expiry_budget)
+                field("reactor_expiry_interleaves", reactor->expiry_interleaves);
             auto& stats = engine->checkpoints;
             if (cfg.format == Engine::Format::ring) {
                 auto& log = engine->ring_stats;
@@ -1076,6 +1088,8 @@ struct Server {
             *device, cfg.keys, device->created || (!group && cfg.file.empty() && cfg.initialize),
             cfg.format);
         engine->checkpoint_step(cfg.checkpoint_step_pct);
+        if (cfg.expiry_budget)
+            engine->enable_expiry_budget(cfg.expiry_budget);
         if (cfg.ring_start_pct)
             engine->ring_start(cfg.ring_start_pct);
         if (cfg.reserve_checkpoint)

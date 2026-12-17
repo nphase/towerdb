@@ -1,0 +1,93 @@
+# Releasing expired keys at a full index
+
+In the two four-owner comparisons, `--expiry-budget 8` released the last of 360 expired positions in **45–63 ms under load**. The original sweep needed **840–1,314 ms**. These times measure when the client could observe the freed slots. A GET can already return a miss before the slot is available for a new ID. [Earlier admission tests](route-capacity.md#expired-keys-and-replacement-writes) showed how that gap causes refusals.
+
+## Scheduling
+
+The default reactor inspects up to 32 slots per 10 ms tick when scanning a due region. It can skip a whole 256-slot region if its earliest known TTL is still in the future. At 100 billion keys even a walk over the region bounds alone is substantial.
+
+The optional `--expiry-budget N` works with durable circular reactors, including the Seastar adapter. N is 1 through 32. The first turn still uses the normal timer. While overdue work remains the owner requests another turn on the next socket pass. Each turn examines at most one region and loads at most N TTL-bearing candidates. Each record can span three pages. A turn that deletes records writes tombstones and waits for durable publication. N bounds the number of candidate reads. Slow storage can still delay a reply.
+
+The [index](../src/expiry.hpp) maintains a 64-way tree of conservative minimum deadlines above the existing region bounds. The owner selects the next due region in circular slot order. Equal deadlines and changes behind the cursor cannot keep selecting the first region. Clearing a lower bound before a scan is safe because a partial region resumes unconditionally. Writes behind the cursor lower the bound again, while obsolete deadlines can cause an extra scan. Recovery rebuilds the upper levels from the replayed region bounds. Keys, locations and on-disk bytes have the same format.
+
+When a cleaning lap is underway the [reactor](../src/reactor.hpp) can run one expiry turn between cleaner publications. It first drains read plans and waits for writes and reclamation I/O. It gives the next slice to the cleaner. It also favors cleaning near the space reserve. The expiry turn preserves the relocation reserve and space for another maximum-sized SET. A tombstone can invalidate a copy already moved behind the head, so the owner records that the lap changed. INFO exposes `expiry_budget` and counts these turns in `reactor_expiry_interleaves` or `reactor_<id>_expiry_interleaves`.
+
+## Capacity cost
+
+The [capacity calculation](../ci/route_capacity.py) uses the [100 billion ID routing scan](route-capacity.md). It sizes each owner for the busiest one and rounds each tree level separately. At four owners the extra arrays take about 62 MB in total. The model excludes allocator overhead, process memory, cache, DMA and values. The large-scale input is a hash histogram of eight-byte IDs. These memory estimates do not establish full-payload capacity.
+
+| Owners | Region bytes | Extra bytes with expiry budget | Slots and all deadlines, bytes |
+|---:|---:|---:|---:|
+| 1 | 3,906,250,000 | 62,003,992 | 1,503,968,253,992 |
+| 4 | 3,906,262,976 | 62,004,256 | 1,503,973,249,152 |
+| 16 | 3,906,339,456 | 62,005,760 | 1,504,002,667,520 |
+| 64 | 3,906,523,648 | 62,009,344 | 1,504,073,449,472 |
+
+## Churn under load
+
+The [runner](../tests/expiry_churn.py) fills every key position with 16,384 distinct 256-byte binary keys and 8 KiB values on an isolated 224 MiB SPDK NVMe/TCP RAM target. The owner limits are 4,096 each on four native owners and 16,384 on one native or Seastar owner. Each owner starts at about 85.7% physical live occupancy. The target runs on CPU 1, the native owners on 2, 4, 6 and 8 or a single runtime on 2, the expiry client on 9 and the load generator on 10 and 11. The server uses durable ACKs, a 94% cleaning trigger, asynchronous reclamation and probes, paced groups of up to eight, queued GET progress and no cache.
+
+Each trial uses a fresh namespace and three rounds of 360 expirations. The quiet round targets 256, 64, 32 and 8 keys on the four owners. During a separate 12-second stream of 16,000 scheduled operations/s the second round targets 90 keys per owner and the third reverses the original skew. A single owner receives all 360 each time. The 16 authenticated foreground connections use two polling workers and the same 163,122 GET and 28,878 SET schedule over 12,000 stable keys. The expiring keys are separate. The table identifies runtime, owners, budget (0 means default) and pass. The second four-owner pass reverses the budget order.
+
+Each PEXPIRE batch of eight uses a relative TTL rounded up from one target deadline. The client waits until the last conservative deadline estimate from the replies plus 2 ms. It samples INFO while checking 360 individual GET misses and then polls approximately every 2 ms until every slot is free. Release times run from the target deadline to the first zero observed on the slowest owner. They include TTL setup uncertainty, scheduling and sampling delay. The [saved results](results/docker-expiry.jsonl) include bounds, all occupancy changes observed by the client, per-owner release times and each miss duration.
+
+The two miss columns are the 357th fastest single-request round trips out of 360 in each loaded round, including Python and local TCP. The two count columns sum over the three intervals from setting TTLs through observing release, before replacement. Each trial replaces all 1,080 expired keys with fresh IDs, kills the server, reopens with the default native sweep, reads every live value and confirms every expired ID is absent. The target stays powered.
+
+| Case | Quiet ms | Even ms | Skew ms | Even misses µs | Skew misses µs | Interleaved slices | Cleaner publications |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| native-4-0-1 | 1,930.3 | 840.1 | 1,213.4 | 98.3 | 125.0 | 0 | 10,940 |
+| native-4-1-1 | 27.5 | 200.1 | 158.6 | 124.4 | 141.8 | 722 | 6,222 |
+| native-4-8-1 | 14.0 | 63.4 | 44.5 | 189.0 | 219.8 | 126 | 4,993 |
+| native-4-32-1 | 9.1 | 64.3 | 77.6 | 291.0 | 155.2 | 114 | 5,187 |
+| native-4-32-2 | 15.4 | 45.0 | 66.3 | 180.5 | 279.4 | 125 | 5,196 |
+| native-4-8-2 | 8.5 | 47.0 | 47.0 | 208.5 | 127.4 | 144 | 4,943 |
+| native-4-1-2 | 19.7 | 237.4 | 141.1 | 151.1 | 111.9 | 715 | 6,324 |
+| native-4-0-2 | 1,865.5 | 1,314.0 | 1,113.2 | 200.2 | 149.7 | 0 | 11,777 |
+| native-1-0-1 | 6,861.5 | 930.6 | 983.2 | 134.3 | 107.5 | 0 | 10,316 |
+| native-1-8-1 | 19.3 | 41.1 | 99.0 | 352.1 | 141.3 | 146 | 4,331 |
+| seastar-1-0-1 | 6,613.4 | 938.9 | 975.4 | 142.1 | 211.1 | 0 | 10,309 |
+| seastar-1-8-1 | 14.1 | 30.2 | 137.2 | 164.4 | 236.7 | 145 | 4,522 |
+
+| Case | GET P99 µs | GET P99.9 µs | SET P99 µs | Seconds under 250 µs | End backlog | Pages written | Tombstones |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| native-4-0-1 | 865.3 | 34,996.2 | 1,679.4 | 10/12 | 0 | 721,885 | 648 |
+| native-4-1-1 | 120.7 | 285.2 | 329.7 | 12/12 | 1 | 735,802 | 1,080 |
+| native-4-8-1 | 189.7 | 22,118.4 | 435.2 | 11/12 | 1 | 732,278 | 1,080 |
+| native-4-32-1 | 168.7 | 1,624.1 | 455.7 | 11/12 | 1 | 731,475 | 1,080 |
+| native-4-32-2 | 123.4 | 1,353.7 | 332.3 | 10/12 | 1 | 731,783 | 1,080 |
+| native-4-8-2 | 104.1 | 342.0 | 303.1 | 12/12 | 1 | 732,304 | 1,080 |
+| native-4-1-2 | 115.1 | 328.2 | 323.1 | 12/12 | 1 | 735,792 | 1,080 |
+| native-4-0-2 | 82,313.2 | 116,129.8 | 79,953.9 | 10/12 | 0 | 717,185 | 690 |
+| native-1-0-1 | 92.8 | 238.1 | 527.4 | 12/12 | 0 | 698,560 | 409 |
+| native-1-8-1 | 95.1 | 280.1 | 503.8 | 12/12 | 1 | 704,655 | 1,080 |
+| seastar-1-0-1 | 132.9 | 3,330.0 | 596.0 | 10/12 | 1 | 698,333 | 410 |
+| seastar-1-8-1 | 107.3 | 299.0 | 597.0 | 12/12 | 0 | 704,586 | 1,080 |
+
+The second table measures the separate 85/15 stream. GET and SET latencies start at scheduled arrival. The end backlog counts requests that drained after the 12-second deadline. Page counts include preload, data, tombstones, reclamation and publication. Tombstones are derived from logical bytes after accounting for the known population, TTL updates, replacements and client writes. The cleaner can drop an expired record at the head without writing a tombstone.
+
+All twelve runs accepted every operation. They verified 196,608 live values and 12,960 absent keys on restart. The three four-owner budgets all met scheduled GET P99 below 250 µs in both passes. Both default four-owner runs missed it. With one candidate per turn every second passed, but releasing the final position under load took 141–237 ms. A budget of eight released positions sooner and had one run with GET P99.9 of 22.1 ms. The budget of 32 produced two miss P99s above 250 µs on four owners. In the single-owner comparison both native and Seastar shortened expiry delays with a budget of eight. Each has only one pair.
+
+The four-owner eight-read runs wrote about 1.4–2.1% more engine pages than the matched default passes. Some of that difference reflects the extra tombstones. Raw page writes do not establish device wear. The publication counts in the first table cover shorter intervals when slots return faster. Keep the existing default. These short trials in a [VM with measured scheduling gaps](client-pacing.md#timing-without-towerdb) leave the sustained remote latency and physical endurance questions open.
+
+## Interruptions and recovery
+
+The [cut test](../tests/crash.cpp) fills a circular index with 32 TTL records and a persistent witness. It relocates four records before the deadline, then expires all 32 between cleaner publications. Their 256-byte keys force the tombstones across several page writes. It replaces a moved key, observes its reply and publishes another cleaner slice.
+
+Across 117 simulated interruptions the test cuts every write and flush in that sequence with nine choices for the persisted prefix of a failed write. On reopening it checks both the exact stored records before the deadline and their visibility after it. The old group or the complete tombstone group can survive an interrupted expiry publication. The witness must always survive, and every one of the 27 interruptions after the new SET acknowledgment recovered the new value. The simulator discards volatile data. Physical power loss and controller-specific cache behavior still require hardware tests.
+
+[Reactor tests](../tests/reactor.cpp) cover a fixed timer with arriving GETs, space pressure, and synchronous and asynchronous cleaning. [Read-path tests](../tests/read_path.cpp) compare the tree with a flat scan, including trailing groups, updates behind the cursor and the maximum timestamp. The [network test](../tests/route_capacity.py) checks refusal at a full index, reuse after expiry and reopening without the option.
+
+The initial local ThreadSanitizer run exceeded the 20-second reactor test timeout and reported a nonzero shutdown status after the network test reopened its files. There was no race report. The reactor passed directly and took 71 seconds on the CTest repeat. Only ThreadSanitizer builds now have a longer reactor timeout. The network test passed directly, on the full focused repeat and on three more consecutive runs. The first exit remains unexplained. The test now includes the process exit code in its assertion.
+
+## Reproduce
+
+Use the [Seastar build](runtime.md#reproduce) and an otherwise idle Docker VM with at least twelve logical CPUs. These tests use no host block device. The result validator can also run without Docker.
+
+```sh
+out=$(mktemp -d)
+docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-seastar bash /src/ci/stall.sh expiry
+python3 -B ci/expiry_report.py "$out" --save "$out/expiry.jsonl"
+python3 -B ci/expiry_report.py docs/results/docker-expiry.jsonl
+python3 -B ci/route_capacity.py docs/results/routes-100b.json --owners 1 4 16 64 --expiry-index
+python3 -B tests/expiry_results.py
+```

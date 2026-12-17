@@ -859,12 +859,13 @@ void Engine::maintenance(uint64_t now, size_t budget, const std::atomic<bool>* w
     }
     if (needs_cleaning())
         checkpoint();
+    size_t reads_left = expiry_budget;
     while (budget--) {
         if (preparing) {
             // Foreground changes still go only to active. No entry has
             // crossed the copy cursor, so none needs mirroring yet.
             spare->index.reset_region(reset_region * Bank::region, Bank::region);
-            spare->earliest[reset_region++] = 0;
+            spare->earliest.clear(reset_region++);
             if (reset_region == spare->earliest.size()) {
                 shadow = std::move(spare);
                 preparing = false;
@@ -875,8 +876,13 @@ void Engine::maintenance(uint64_t now, size_t budget, const std::atomic<bool>* w
         }
         auto n = active.index.slots();
         if (!shadow && sweep % Bank::region == 0) {
-            auto& earliest = active.earliest[sweep / Bank::region];
-            if (!earliest || earliest > now) {
+            auto region = sweep / Bank::region;
+            if (expiry_budget) {
+                region = active.earliest.next(region, now);
+                if (region == active.earliest.size())
+                    break;
+                sweep = region * Bank::region;
+            } else if (auto earliest = active.earliest.at(region); !earliest || earliest > now) {
                 sweep += Bank::region;
                 if (sweep >= n) {
                     sweep = 0;
@@ -886,7 +892,7 @@ void Engine::maintenance(uint64_t now, size_t budget, const std::atomic<bool>* w
             }
             // Rebuild this bound over one or more maintenance calls. A
             // nonzero offset resumes the scan unconditionally.
-            earliest = 0;
+            active.earliest.clear(region);
         }
         auto i = shadow ? cursor++ : sweep++;
         if (sweep == n)
@@ -907,6 +913,8 @@ void Engine::maintenance(uint64_t now, size_t budget, const std::atomic<bool>* w
             }
         }
         if (addr >= 2 && (shadow || (addr & has_ttl))) {
+            if (expiry_budget)
+                --reads_left;
             auto r = load(active, addr, bytes);
             if (r.expires && r.expires <= now) {
                 if (shadow) {
@@ -922,6 +930,10 @@ void Engine::maintenance(uint64_t now, size_t budget, const std::atomic<bool>* w
                     const auto home = ring ? hash_key(r.key) % n : 0;
                     append(active, {r.key, "", 0, true}, {i, 0, true, 0, home});
                     dirty = true;
+                    // During a ring lap the old copy may already have
+                    // moved behind the head. Allow another pass to retire it.
+                    if (log.remaining)
+                        log.changed = true;
                     logical_bytes += header + r.key.size();
                 }
                 ++expired;
@@ -955,6 +967,10 @@ void Engine::maintenance(uint64_t now, size_t budget, const std::atomic<bool>* w
             ++cleaned;
             break;
         }
+        // Return to the reactor after one region or the candidate limit.
+        // The next turn resumes a partial region even with a cleared bound.
+        if (expiry_budget && (!reads_left || sweep % Bank::region == 0))
+            break;
         // Always make progress before yielding to a queued request.
         if ((!shadow && sweep == 0) || (waiting && waiting->load(std::memory_order_relaxed)))
             break;

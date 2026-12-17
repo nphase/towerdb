@@ -16,7 +16,7 @@ from reactor_group import info, key_hash, shard
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
-from route_capacity import LIMIT, MASK, OWNERS, parse, plan, report, slice_pages, trigger
+from route_capacity import LIMIT, MASK, OWNERS, expiry_report, parent_bytes, parse, plan, report, slice_pages, trigger
 
 
 def count(first, n, workers):
@@ -40,6 +40,7 @@ def rejects(fn, *args):
 
 
 def check_counts():
+    assert [parent_bytes(n) for n in (1, 2, 64, 65, 4096, 4097)] == [0, 8, 8, 24, 520, 544]
     row = count(0, 257, 3)
     assert count(0, 257, 1)["bins"] == row["bins"]
     last = count(LIMIT - 4099, 4099, 7)
@@ -94,6 +95,38 @@ def exercise(path, r, limit, pages):
             assert c("GET", key) == value
 
 
+def replacement_at_limit(path):
+    for args in (["--expiry-budget", "8"], ["--ring", "--expiry-budget", "0"],
+                 ["--ring", "--expiry-budget", "33"]):
+        p = subprocess.run([sys.argv[1], "--file", path, "--reactor", *args],
+                           capture_output=True, timeout=5)
+        assert p.returncode and not Path(path + ".0").exists()
+    opts = dict(reactor=True, ring=True, keys=128, pages=256)
+    with serve(path, **opts, expiry_budget=1) as (port, p), closing(Client(port)) as c:
+        assert info(c)[b"expiry_budget"] == 1
+        # Leave one persistent key among the TTLs. Fill the index completely,
+        # then release and reuse all the other positions with fresh IDs.
+        for i in range(128):
+            assert c("SET", i, b"old") == b"+OK"
+        assert c("SET", 128, b"new") == b"-OOM storage capacity reached"
+        for i in range(127):
+            assert c("PEXPIRE", i, 5) == b":1"
+        deadline = time.monotonic() + 5
+        while info(c)[b"keys"] != 1:
+            assert time.monotonic() < deadline
+            time.sleep(.005)
+        for i in range(127):
+            assert c("SET", i + 128, b"new") == b"+OK"
+        assert info(c)[b"key_limit_refusals"] == 1
+        p.kill()
+        p.wait()
+    with serve(path, **opts) as (port, _), closing(Client(port)) as c:
+        assert info(c)[b"expiry_budget"] == 0
+        assert c("GET", 127) == b"old"
+        for i in range(127):
+            assert c("GET", i) is None and c("GET", i + 128) == b"new"
+
+
 def check_full(path):
     row = parse(path.read_text())
     assert row["first"] == 0 and row["count"] == LIMIT and row["hash_sum"] == 5798071926356802359
@@ -108,6 +141,9 @@ def check_full(path):
     with redirect_stdout(StringIO()) as table:
         report(row, OWNERS, 75)
     assert table.getvalue().strip() in (root / "docs/route-capacity.md").read_text()
+    with redirect_stdout(StringIO()) as table:
+        expiry_report(row, (1, 4, 16, 64))
+    assert table.getvalue().strip() in (root / "docs/expiry.md").read_text()
 
 
 def check_replacements(path, series):
@@ -145,6 +181,7 @@ assert r["pages"] == 540 and r["spare"] == 9 and r["slot_bytes"] + r["expiry_byt
 if hasattr(os, "sched_getaffinity") and len(os.sched_getaffinity(0)) < 2:
     sys.exit(77)
 with tempfile.TemporaryDirectory() as d:
+    replacement_at_limit(d + "/reuse")
     exercise(d + "/mean", r, r["mean_limit"], r["pages"])
     exercise(d + "/peak", r, r["peak"], r["pages"])
     exercise(d + "/less", r, r["peak"], r["pages"] - 1)

@@ -17,11 +17,11 @@ def read(path):
         key, *parts = line.split()
         if path.name.startswith(("mark-", "span-", "tick-", "pair-", "path-", "resume-", "hold-", "issued-")) and key in ("CLIENT", "LOOPBACK_START"):
             continue
-        if path.name.startswith("watch-") and key == "LOOPBACK_START":
+        if path.name.startswith(("watch-", "expiry-")) and key == "LOOPBACK_START":
             check("start_ns" not in row and len(parts) == 1, "wrong local clock")
             row["start_ns"] = int(parts[0])
             continue
-        if key == "WINDOW" and path.name.startswith(("steady-", "ramp-", "watch-")):
+        if key == "WINDOW" and path.name.startswith(("steady-", "ramp-", "watch-", "expiry-")):
             row.setdefault("windows", []).append({k: int(v) for k, v in (p.split("=") for p in parts)})
             continue
         if key == "TIMING" and path.name.startswith("dispatch-"):

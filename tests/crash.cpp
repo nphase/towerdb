@@ -844,6 +844,81 @@ static void reclaim_pressure_cuts(bool early, bool coalesce = false) {
               << " reclamation pressure cuts, " << acks << " after ACK passed\n";
 }
 
+static void expiry_cuts() {
+    // At the key limit, move the first four TTL records behind the head
+    // while still live. The first reactor turn then expires all 32 TTLs
+    // together, across multiple tombstone writes. Replace a moved key
+    // and publish another cleaner slice before dropping volatile state.
+    Media base;
+    Engine seed(base, 33, true, ring);
+    auto key = [](int i) { return std::string(256, char(i)); };
+    for (int i = 0; i < 32; ++i) {
+        seed.put({key(i), "old", 1000});
+        seed.commit();
+    }
+    seed.put({"keep", "witness"});
+    seed.commit();
+    size_t traces = 0, acked = 0;
+    for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288}) {
+        for (int boundary = 0;; ++boundary) {
+            check_ring(boundary < 64);
+            Media media;
+            media.cache = media.stable = base.stable;
+            ReplyTarget reply;
+            bool finished = false, expired = false;
+            {
+                Engine db(media, 33, false, ring);
+                db.enable_expiry_budget(32);
+                db.checkpoint();
+                db.maintain(999, 4);
+                check_ring(db.copying() && db.size() == 33);
+                Reactor r(media, db, nullptr, "durable", 10, 1);
+                media.remaining = boundary;
+                media.tear = tear;
+                try {
+                    r.advance();
+                    check_ring(r.expiry_interleaves == 1 && db.expired == 32 && db.size() == 1);
+                    expired = true;
+                    Args args{"SET", key(0), "new"};
+                    check_ring(r.dispatch(reply, args, false, false) && reply.output == "+OK\r\n");
+                    r.advance();
+                    check_ring(db.cleaned == 2);
+                    finished = true;
+                } catch (const Loss&) {
+                }
+            }
+            media.cache = media.stable;
+            media.remaining = -1;
+            Engine reopened(media, 33, false, ring);
+            auto witness = reopened.get("keep", 0);
+            check_ring(witness && witness->value == "witness");
+            const auto first = reopened.get(key(0), 0);
+            bool updated = first && first->value == "new";
+            bool original = reopened.size() == 33;
+            bool ack = reply.output == "+OK\r\n";
+            check_ring(!original || !expired);
+            check_ring(!ack || updated);
+            check_ring(!updated || expired);
+            check_ring(original || reopened.size() == (updated ? 2 : 1));
+            for (int i = 0; i < 32; ++i) {
+                auto record = reopened.get(key(i), 0);
+                if (original)
+                    check_ring(record && record->value == "old" && record->expires == 1000);
+                else if (i || !updated)
+                    check_ring(!record);
+                auto live = reopened.get(key(i), 1000);
+                check_ring(!i && updated ? live && live->value == "new" : !live);
+            }
+            if (finished)
+                break;
+            ++traces;
+            acked += ack;
+        }
+    }
+    check_ring(acked && acked < traces);
+    std::cout << traces << " expiry publication cuts, " << acked << " after ACK passed\n";
+}
+
 static void ring_cuts(bool async, bool coalesce = false) {
     // Roll the log one generation at a time. At each starting offset cut
     // every data write, flush and descriptor during a relocation, an atomic
@@ -933,6 +1008,7 @@ int main() {
     ring_slice_reserve();
     ring_start();
     ring_replay();
+    expiry_cuts();
     ring_cuts(false);
     ring_cuts(true);
     ring_cuts(true, true);

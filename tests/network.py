@@ -56,7 +56,7 @@ def free_port():
 @contextlib.contextmanager
 def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=False, cache_mib=None, overlap=False, prefill=False,
           profile=False, poll_us=None, reactor=False, reserve=False, rotate=False, keys=1024, step=None,
-          ring=False, pages=4096, adaptive=False):
+          ring=False, pages=4096, adaptive=False, expiry_budget=None):
     port = free_port()
     extra = [] if flush_ms is None else ["--flush-ms", str(flush_ms)]
     if cache_mib is not None:
@@ -65,6 +65,8 @@ def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=Fal
         extra += ["--checkpoint-step-pct", str(step)]
     if ring:
         extra.append("--ring")
+    if expiry_budget is not None:
+        extra += ["--expiry-budget", str(expiry_budget)]
     if reserve:
         extra.append("--reserve-checkpoint")
     if reactor:
@@ -93,7 +95,7 @@ def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=Fal
     finally:
         if p.poll() is None:
             p.terminate()
-            assert p.wait(10) == 0
+            assert p.wait(10) == 0, f"server shutdown status {p.returncode}"
 
 
 def main():

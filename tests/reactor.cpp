@@ -1768,6 +1768,82 @@ void pass_budgets() {
     require(recovered.get("key", 0)->value == "persist");
 }
 
+void expiry_between_publications(bool async, bool pressure) {
+    Media io;
+    Engine db(io, 100, true, Engine::Format::ring);
+    db.enable_expiry_budget(1);
+    auto count = pressure ? 82 : 16;
+    const std::string value(8192, 'x');
+    for (int i = 0; i < count; ++i)
+        db.put({std::to_string(i), value, i % 2 ? 0ULL : 1000ULL});
+    db.commit();
+    db.checkpoint();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, true, false, false, false, async, async);
+    r.advance();
+    if (pressure) {
+        // No extra tombstone may consume the cleaner or foreground reserve.
+        require(!r.expiry_interleaves);
+        require(async ? r.reclaiming() : db.cleaned == 1);
+    } else {
+        require(r.expiry_interleaves == 1 && db.expired == 1 && db.cleaned == 0);
+        Engine reopened(io, 100, false, Engine::Format::ring);
+        require(reopened.size() == 15);
+        r.advance();
+        require(r.expiry_interleaves == 1 && (async ? r.reclaiming() : db.cleaned == 1));
+    }
+    for (int turn = 0; db.copying() || r.reclaiming(); ++turn) {
+        require(turn < 2000);
+        r.advance();
+        // Another expiry turn requires a completed cleaner publication.
+        require(r.expiry_interleaves <= db.cleaned + 1);
+    }
+    require(db.cleaned && db.expired == size_t(count / 2));
+    Engine reopened(io, 100, false, Engine::Format::ring);
+    for (int i = 0; i < count; ++i) {
+        auto record = reopened.get(std::to_string(i), 0);
+        require(i % 2 ? record && record->value == value : !record);
+    }
+}
+
+void expiry_turns() {
+    Media io;
+    Engine db(io, 100, true, Engine::Format::ring);
+    db.enable_expiry_budget(2);
+    for (int i = 0; i < 7; ++i)
+        db.put({std::to_string(i), "old", 1010});
+    db.put({"safe", "live", 5000});
+    db.commit();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time}, true, 1, true);
+    time.steady = 9;
+    time.wall = 1009;
+    r.advance();
+    require(db.expired == 0 && r.timeout_ms() == 1);
+    time.steady = 10;
+    time.wall = 1010;
+    for (int turn = 0; turn < 5; ++turn) {
+        auto old = db.expired;
+        r.advance();
+        require(db.expired - old <= 2);
+        // Keep the monotonic clock frozen at the original 10 ms tick.
+        // Another read is admitted between successive expiry slices.
+        if (db.expired == 7 && r.timeout_ms() > 0)
+            break;
+        require(r.timeout_ms() == 0);
+        ReplyTarget request;
+        send(r, request, {"GET", "safe"});
+        require(request.awaiting_reply);
+        r.advance();
+        require(request.output == bulk("live") && db.expired - old <= 2);
+    }
+    require(db.expired == 7 && r.timeout_ms() == 10);
+    // Expiration tombstones have already crossed both durable barriers.
+    Engine reopened(io, 100, false, Engine::Format::ring);
+    require(reopened.size() == 1 && reopened.get("safe", 0)->value == "live");
+}
+
 void yielding_reads(bool budgets) {
     Media io;
     Engine db(io, 16, true);
@@ -2239,6 +2315,11 @@ int main() {
     yielding_reads(false);
     yielding_reads(true);
     pass_budgets();
+    expiry_turns();
+    for (bool async : {false, true}) {
+        expiry_between_publications(async, false);
+        expiry_between_publications(async, true);
+    }
     for (bool reserved : {false, true})
         for (bool oldest : {false, true})
             for (bool abort : {false, true})

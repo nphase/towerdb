@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "io.hpp"
+#include "expiry.hpp"
 #include "work_profile.hpp"
 #include "store.hpp"
 #include <memory>
@@ -35,15 +36,12 @@ class Engine {
         // A stale lower bound may prompt an early scan. Insertions must
         // lower it even if the sweep has already passed this slot.
         void note(size_t slot, uint64_t expires) {
-            if (expires) {
-                auto& bound = earliest[slot / region];
-                if (!bound || bound > expires)
-                    bound = expires;
-            }
+            if (expires)
+                earliest.note(slot / region, expires);
         }
         Index index;
         unsigned id;
-        std::vector<uint64_t> earliest;
+        ExpiryBounds earliest;
         size_t used = 0, count = 0;
         std::string pending;
     };
@@ -81,6 +79,17 @@ class Engine {
     size_t reset_region = 0;
     void retire_shadow();
     size_t cursor = 0, sweep = 0, retry_after = 0;
+    size_t expiry_budget = 0;
+    bool expiry_pending(uint64_t now) const {
+        return expiry_budget && (sweep % Bank::region || active.earliest.due(now));
+    }
+    // A turn with 32 maximum tombstones has fewer than three pages
+    // of bytes. Each of the two drains can add one partial page. Keep
+    // the reserves and a maximum foreground SET available throughout.
+    bool can_sweep_during_reclaim() const {
+        return expiry_budget && log.remaining && !needs_set_space(256, 8192, true) &&
+               pages() - log.gap + 5 + put_reserve() + 3 <= data_limit();
+    }
     size_t step_pct = 50;
     bool dirty = false;
     // Collisions can only postpone an unrelated GET. No key bytes retained.
@@ -203,6 +212,12 @@ class Engine {
         log.start = std::min((data_limit() * percent + 99) / 100,
                              data_limit() - put_reserve() - (relocation_reserve - 1));
         retry_after = 0;
+    }
+    void enable_expiry_budget(size_t reads) {
+        if (!ring || !reads || reads > 32 || expiry_budget || copying())
+            throw std::invalid_argument("expiry budget requires a circular log and 1 to 32 reads");
+        active.earliest.build();
+        expiry_budget = reads;
     }
     void checkpoint();
     template <class Visitor> void visit(Visitor visitor) {

@@ -190,7 +190,7 @@ template <class Clock> class BasicReactor {
             return true;
         return yield_reads && pending && !query && (!get || read_batch >= slots.size());
     }
-    bool maintenance_due = false;
+    bool maintenance_due = false, cleaner_turn = false;
     Ms interval;
     Time tick = clock.now() + Ms(10), flush;
     std::vector<Slot> slots;
@@ -525,7 +525,9 @@ template <class Clock> class BasicReactor {
         maintenance_due = false;
         if (now >= tick)
             tick = clock.now() + Ms(10);
-        auto steps = db.copying() ? 8 : 32;
+        size_t steps = db.copying() ? 8 : 32;
+        if (db.expiry_budget && !db.copying() && !db.needs_cleaning())
+            steps = Engine::Bank::region;
         if (work_budgets && (db.copying() || db.needs_cleaning()))
             steps = 4;
         // Measure the maintenance slice separately from any preceding drain.
@@ -537,16 +539,33 @@ template <class Clock> class BasicReactor {
             cleaned = db.cleaned;
             begin = clock.now();
         }
-        if (reclamation != Reclaim::off && (db.copying() || db.needs_cleaning())) {
+        // Yield at most one slice between cleaner publications. Never
+        // change the index with a source window or publication in flight.
+        if (allow_append && !cleaner_turn && db.can_sweep_during_reclaim() &&
+            db.expiry_pending(clock.wall_ms())) {
+            auto wall = clock.wall_ms();
+            db.maintenance(wall, Engine::Bank::region, nullptr, nullptr);
+            ++expiry_interleaves;
+            cleaner_turn = true;
+            if (db.expiry_pending(wall))
+                tick = clock.now();
+        } else if (reclamation != Reclaim::off && (db.copying() || db.needs_cleaning())) {
             // Inline maintenance in issue() must leave the writer available.
             if (allow_append) {
+                cleaner_turn = false;
                 extra_slices = 0;
                 start_reclaim();
             }
         } else if (reclamation == Reclaim::off && copy) {
             service_copy(clock.wall_ms(), steps, allow_append);
         } else {
-            db.maintain(clock.wall_ms(), steps);
+            cleaner_turn = false;
+            const auto wall = clock.wall_ms();
+            db.maintain(wall, steps);
+            // The first pass is timer driven. Continue due work on later
+            // socket passes, keeping the usual publication and read gates.
+            if (db.expiry_pending(wall))
+                tick = clock.now();
         }
         if (durable && !reclaiming())
             db.commit();
@@ -564,6 +583,7 @@ template <class Clock> class BasicReactor {
     size_t probe_reads = 0, gets_during_probe = 0;
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
+    size_t expiry_interleaves = 0;
     size_t reclaim_commits = 0, reclaim_extents = 0, reclaim_extra_slices = 0;
     size_t reclaim_writes = 0, paced_groups = 0, resumed_gets = 0;
     size_t before_clean_gets = 0, queued_commit_gets = 0;

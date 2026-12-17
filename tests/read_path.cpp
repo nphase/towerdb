@@ -4,6 +4,7 @@
 #include "record_location.hpp"
 #include "resp.hpp"
 #include <memory>
+#include <random>
 #include <cstring>
 #include <stdexcept>
 #include <source_location>
@@ -196,6 +197,94 @@ void packed_addresses() {
     rejects(SIZE_MAX, 1);
 }
 
+void expiry_tree() {
+    std::mt19937_64 random(64);
+    for (size_t count : {1, 63, 64, 65, 4133, 262145}) {
+        ExpiryBounds bounds(count);
+        std::vector<uint64_t> flat(count);
+        auto note = [&](size_t i, uint64_t value) {
+            bounds.note(i, value);
+            if (value && (!flat[i] || flat[i] > value))
+                flat[i] = value;
+        };
+        // Include the incomplete trailing group and the maximum legal TTL.
+        note(count - 1, UINT64_MAX);
+        bounds.build();
+        require(!bounds.due(UINT64_MAX - 1));
+        require(bounds.next(0, UINT64_MAX) == count - 1);
+        bounds.clear(count - 1);
+        flat.back() = 0;
+        require(!bounds.due(UINT64_MAX));
+        for (size_t step = 0; step < 3000; ++step) {
+            auto i = random() % count;
+            note(i, random() % 100);
+            auto now = random() % 105;
+            auto start = random() % count;
+            size_t expected = count;
+            for (size_t k = 0; k < count; ++k) {
+                auto p = (start + k) % count;
+                if (flat[p] && flat[p] <= now) {
+                    expected = p;
+                    break;
+                }
+            }
+            require(bounds.next(start, now) == expected);
+            if (expected != count && random() % 3) {
+                bounds.clear(expected);
+                flat[expected] = 0;
+            }
+        }
+    }
+}
+
+void indexed_expiry() {
+    Counted disk;
+    constexpr size_t capacity = 20000, slots = 25000;
+    auto key = [](size_t slot) {
+        for (size_t i = 0;; ++i) {
+            auto k = std::to_string(i);
+            if (hash_key(k) % slots == slot)
+                return k;
+        }
+    };
+    auto a = key(0), b = key(64), c = key(255), d = key(slots - 1);
+    Engine initial(disk, capacity, true, Engine::Format::ring);
+    initial.put({a, "not yet", 200});
+    initial.put({b, value, 100});
+    initial.put({c, "about to be overwritten", 100});
+    initial.put({d, value, 100});
+    initial.commit();
+    // Build the upper levels from replayed deadlines.
+    Engine db(disk, capacity, false, Engine::Format::ring);
+    db.enable_expiry_budget(1);
+    auto reads = disk.calls;
+    db.maintain(99, slots);
+    require(disk.calls == reads);
+    db.maintain(100, slots);
+    require(disk.calls == reads + 1 && db.size() == 4);
+    db.put({a, "changed behind cursor", 100});
+    db.put({c, "persistent"});
+    db.commit();
+    db.maintain(100, slots);
+    require(db.expired == 1 && !db.get(b, 0));
+    // One region per slice. A fresh TTL behind the cursor must not
+    // starve the last region, even after a wrap or a clock rollback.
+    db.maintain(99, slots);
+    require(db.expired == 1);
+    db.maintain(100, slots);
+    require(db.expired == 2 && !db.get(d, 0) && db.get(a, 0));
+    db.maintain(100, slots);
+    require(db.expired == 3 && !db.get(a, 0) && db.get(c, 100)->value == "persistent");
+    db.commit();
+    Engine reopened(disk, capacity, false, Engine::Format::ring);
+    reopened.enable_expiry_budget(32);
+    require(reopened.size() == 1 && reopened.get(c, 0)->value == "persistent");
+    reads = disk.calls;
+    for (int i = 0; i < 10; ++i)
+        reopened.maintain(999, slots);
+    require(reopened.size() == 1 && disk.calls == reads);
+}
+
 void ttl_test() {
     Counted disk;
     Engine db(disk, 1000, true);
@@ -249,6 +338,8 @@ int main() {
     expiry_boundaries();
     packed_addresses();
     ttl_test();
+    expiry_tree();
+    indexed_expiry();
     cache_test();
     Counted disk;
     Engine db(disk, 100, true);

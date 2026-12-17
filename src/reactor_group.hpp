@@ -34,6 +34,7 @@ struct Inbox {
     std::atomic<size_t> logical = 0, hits = 0, misses = 0, commands = 0, rejected = 0;
     std::atomic<size_t> inflight = 0, submitted = 0, commits = 0, publishing = 0;
     std::atomic<size_t> storage_refusals = 0, key_limit_refusals = 0;
+    std::atomic<size_t> expiry_interleaves = 0;
     std::atomic<size_t> append_extents = 0, gets_during_append = 0;
     std::atomic<size_t> reclaim_writes = 0, reclaim_extents = 0, paced_groups = 0;
     std::atomic<size_t> reclaim_commits = 0, completed_during_reclaim = 0, inline_gets = 0;

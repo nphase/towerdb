@@ -51,6 +51,15 @@ def slice_pages(keys, percent):
     return lo
 
 
+def parent_bytes(regions):
+    # ExpiryBounds::build allocates 64-way minima up to one root.
+    total = 0
+    while regions > 1:
+        regions = (regions + 63) // 64
+        total += 8 * regions
+    return total
+
+
 def plan(bins, owners, percent=75):
     check(1 <= owners <= 64, "invalid owners")
     counts = [sum(bins[i::owners]) for i in range(owners)]
@@ -63,7 +72,17 @@ def plan(bins, owners, percent=75):
                 spare=peak * owners - sum(counts), pages=pages,
                 namespace_bytes=owners * pages * 4096,
                 slot_bytes=12 * slots * owners,
-                expiry_bytes=8 * ((slots + 255) // 256) * owners)
+                expiry_bytes=8 * ((slots + 255) // 256) * owners,
+                parent_bytes=parent_bytes((slots + 255) // 256) * owners)
+
+
+def expiry_report(row, owners):
+    print("| Owners | Region bytes | Extra bytes with expiry budget | Slots and all deadlines, bytes |")
+    print("|---:|---:|---:|---:|")
+    for n in owners:
+        r = plan(row["bins"], n)
+        total = r["slot_bytes"] + r["expiry_bytes"] + r["parent_bytes"]
+        print(f"| {n} | {r['expiry_bytes']:,} | {r['parent_bytes']:,} | {total:,} |")
 
 
 def report(row, owners, percent):
@@ -82,5 +101,10 @@ if __name__ == "__main__":
     parser.add_argument("counts", type=Path)
     parser.add_argument("--owners", type=int, nargs="+", default=OWNERS)
     parser.add_argument("--ring-start-pct", type=int, default=75)
+    parser.add_argument("--expiry-index", action="store_true", help="include optional TTL hierarchy")
     args = parser.parse_args()
-    report(parse(args.counts.read_text()), args.owners, args.ring_start_pct)
+    row = parse(args.counts.read_text())
+    report(row, args.owners, args.ring_start_pct)
+    if args.expiry_index:
+        print()
+        expiry_report(row, args.owners)
