@@ -2,7 +2,7 @@
 FROM ubuntu:24.04 AS linux
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
-    build-essential cmake ninja-build python3 python3-redis redis-tools redis-server haproxy openssl \
+    build-essential cmake ninja-build python3 python3-redis redis-tools redis-server haproxy openssl libssl-dev \
     pkg-config libraft-dev libuv1-dev liburing-dev git ca-certificates clang clang-format \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /tmp/build

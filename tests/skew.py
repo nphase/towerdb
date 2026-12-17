@@ -19,6 +19,9 @@ def run(port, *split):
     for line in result.stdout.splitlines()[1:]:
         name, *fields = line.split()
         rows[name] = {k: int(v) for k, v in (f.split("=") for f in fields)}
+    delay = rows.pop("DISPATCH")
+    assert delay["after_get"] + delay["after_set"] <= rows["GET"]["samples"]
+    assert delay["blocked_ns"] + delay["other_ns"] == rows["GET_SUM"]["dispatch_ns"]
     load = rows.pop("LOAD")
     assert load["completed"] == 500
     assert 0 <= load["in_window"] <= load["completed"]
@@ -67,3 +70,26 @@ with socket.create_server(("127.0.0.1", 0)) as listener:
         row = next(line for line in stdout.splitlines() if line.startswith("LOAD "))
         assert row.startswith("LOAD completed=1 in_window=0 drain_ns="), row
         assert int(row.split("drain_ns=")[1]) >= 100_000_000, row
+
+
+# Back up one connection. Later GETs must account for the occupied socket.
+with socket.create_server(("127.0.0.1", 0)) as listener:
+    listener.settimeout(10)
+    port = str(listener.getsockname()[1])
+    with subprocess.Popen([sys.argv[2], port, "1", "20", "1", "1", "0"],
+                          stdout=subprocess.PIPE, text=True) as client:
+        with listener.accept()[0] as preload, preload.makefile("rb") as stream:
+            assert reply(stream) == [b"SET", b"bench:0", b""]
+            preload.sendall(b"+OK\r\n")
+            with listener.accept()[0] as worker, worker.makefile("rb") as requests:
+                for i in range(20):
+                    command = reply(requests)
+                    if i == 0:
+                        time.sleep(.5)
+                    worker.sendall(b"$0\r\n\r\n" if command[0] == b"GET" else b"+OK\r\n")
+        stdout, _ = client.communicate(timeout=10)
+        assert client.returncode == 0, stdout
+        row = next(line for line in stdout.splitlines() if line.startswith("DISPATCH "))
+        delay = dict(field.split("=") for field in row.split()[1:])
+        assert int(delay["blocked_ns"]) > 500_000_000, delay
+        assert int(delay["after_get"]) > 0 and int(delay["after_set"]) > 0, delay

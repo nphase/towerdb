@@ -44,3 +44,18 @@ assert db.ping()
 ## Boundaries
 
 Any trusted client certificate plus the shared password grants the same command access. The proxy does not implement Redis ACLs, tenant isolation or certificate revocation management. Local processes can reach the plaintext socket. The example uses a 60-second inactivity timeout, a 480-connection proxy limit and no automatic write retries. An interrupted write can have an ambiguous outcome. Keep this experimental service private. The Raft transport is separate and outside this configuration. Measure proxy overhead on your own network before using any of the [loopback latency results](performance.md).
+
+## Authenticated latency client
+
+Use only a disposable test fixture. The [load generator](../tools/latency.cpp) preloads and overwrites `bench:*` keys. Set `TOWER_PASSWORD` in the process environment on both ends. Configure the [proxy](../deploy/haproxy.cfg) first for TLS. The existing positional CLI still connects to plaintext loopback. `--auth` authenticates on loopback. `--tls` takes a DNS name or IPv4 address, trusted CA file, client certificate chain and client key before the normal positional parameters.
+
+```bash
+./build/latency --auth 6380 16 4500 8 4096 8192
+./build/latency --tls tower-test server-ca.crt client.crt client.key 6381 16 4500 8 4096 8192
+```
+
+CMake enables the remote path when OpenSSL 1.1.1 or later is available. The [client](../tools/latency_connection.hpp) requires TLS 1.3, verifies the server certificate chain and checks the requested DNS name or IP against the certificate. It sends AUTH after verification. The [integration test](../tests/tls.py) includes an untrusted client certificate, incorrect CA, wrong server name, incorrect password and missing password. Connections, authentication and preload precede the timed schedule. A request failure ends the trial without printing latency distributions.
+
+Every connection sends one request at a time. The `DISPATCH` row splits GET dispatch delay into time occupied by the previous reply (`blocked_ns`) and the remaining time before the client calls send (`other_ns`). These two sums must equal `GET_SUM dispatch_ns`. The counters `after_get` and `after_set` count GETs already due when the preceding reply on that connection was verified. The remaining delay can include client scheduling and request construction. It cannot identify either cause on its own.
+
+From the repository root, build the Linux image as described above and run `bash ci/network-smoke.sh`. This [test](../ci/network-smoke.sh) uses a private Docker network, a temporary password and test certificates. It checks direct, local TLS and cross-container TLS workloads with file-backed storage. No host ports are published.

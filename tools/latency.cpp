@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "histogram.hpp"
-#include <arpa/inet.h>
-#include <netinet/tcp.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "latency_connection.hpp"
+#include <csignal>
+#include <cstdlib>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -54,43 +53,7 @@ struct Pair {
     Samples gets, puts;
     uint64_t in_window = 0;
     Clock::time_point last{};
-};
-struct Connection {
-    int fd;
-    Connection(int port) {
-        fd = socket(AF_INET, SOCK_STREAM, 0);
-        sockaddr_in address{};
-        address.sin_family = AF_INET;
-        address.sin_port = htons(port);
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        int one = 1;
-        timeval limit{5, 0};
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
-        if (connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)))
-            throw std::runtime_error("connect");
-    }
-    ~Connection() { close(fd); }
-    void request(const std::string& data, const std::string& expected) {
-        char buf[8192 + 64];
-        if (expected.size() > sizeof(buf))
-            throw std::length_error("reply too large");
-        size_t pos = 0;
-        while (pos < data.size()) {
-            auto n = send(fd, data.data() + pos, data.size() - pos, 0);
-            if (n <= 0)
-                throw std::runtime_error("send");
-            pos += n;
-        }
-        pos = 0;
-        while (pos < expected.size()) {
-            auto n = recv(fd, buf + pos, expected.size() - pos, 0);
-            if (n <= 0 ||
-                std::string_view(buf + pos, n) != std::string_view(expected).substr(pos, n))
-                throw std::runtime_error("mismatch, error or timeout");
-            pos += n;
-        }
-    }
+    uint64_t after_get = 0, after_set = 0, blocked_ns = 0, other_ns = 0;
 };
 static std::string bulk(const std::string& s) {
     return "$" + std::to_string(s.size()) + "\r\n" + s + "\r\n";
@@ -98,10 +61,19 @@ static std::string bulk(const std::string& s) {
 static auto ns(Clock::duration d) {
     return duration_cast<nanoseconds>(d).count();
 }
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
+    std::signal(SIGPIPE, SIG_IGN);
+    const auto flag = argc > 1 ? std::string_view(argv[1]) : std::string_view{};
+    bool tls = flag == "--tls", auth = tls || flag == "--auth";
+    auto options = argv;
+    int skip = tls ? 5 : auth ? 1 : 0;
+    if (argc <= skip)
+        return 2;
+    argc -= skip;
+    argv += skip;
     if (argc < 5 || (argc > 7 && argc != 9)) {
         std::cerr
-            << "latency PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
+            << "latency [--auth | --tls HOST CA CERT KEY] PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
         return 2;
     }
     int port = std::stoi(argv[1]), clients = std::stoi(argv[2]), rate = std::stoi(argv[3]),
@@ -129,17 +101,32 @@ int main(int argc, char** argv) {
             payload[j] = static_cast<char>(id >> (8 * j));
         return bulk(payload);
     };
-    Connection preload(port);
+    bench::Endpoint endpoint(port);
+    if (tls)
+        endpoint.tls(options[2], options[3], options[4], options[5]);
+    if (auth) {
+        auto password = std::getenv("TOWER_PASSWORD");
+        if (!password || !*password)
+            throw std::invalid_argument("set TOWER_PASSWORD for authenticated benchmarks");
+        endpoint.auth = "*2\r\n$4\r\nAUTH\r\n" + bulk(password);
+    }
+    bench::Connection preload(endpoint);
     for (int64_t i = 0; i < keys; ++i)
         preload.request(set + key(i) + value(i), ok);
     std::vector<Pair> stats(clients);
     std::vector<Samples> hot(hot_keys ? clients : 0), cold(hot_keys ? clients : 0);
+    // Finish handshakes and AUTH before starting the arrival schedule.
+    std::vector<std::unique_ptr<bench::Connection>> connections;
+    for (int i = 0; i < clients; ++i)
+        connections.push_back(std::make_unique<bench::Connection>(endpoint));
+    std::atomic<bool> failed{false};
     std::vector<std::jthread> pool;
     auto start = Clock::now() + milliseconds(300);
     const auto deadline = start + std::chrono::seconds(seconds);
     for (int i = 0; i < clients; ++i)
         pool.emplace_back([&, i] {
-            Connection c(port);
+            auto& c = *connections[i];
+            bool previous_read = false;
             // Keep the 85/15 operation stream identical to the uniform workload.
             std::mt19937 rng(42 + i), cohort(1042 + i);
             for (int64_t j = i; j < int64_t(rate) * seconds; j += clients) {
@@ -160,8 +147,25 @@ int main(int argc, char** argv) {
                 while (Clock::now() < target) {
                 }
                 auto sent = Clock::now();
-                c.request(command, read ? data : ok);
+                try {
+                    c.request(command, read ? data : ok);
+                } catch (const std::exception&) {
+                    failed = true;
+                    return;
+                }
                 auto finish = Clock::now();
+                if (failed)
+                    return;
+                // At most one outstanding request per connection. Only the
+                // previous verified reply can occupy this part of dispatch.
+                if (read) {
+                    auto ready = std::max(target, stats[i].last);
+                    if (ready > target)
+                        ++(previous_read ? stats[i].after_get : stats[i].after_set);
+                    stats[i].blocked_ns += ns(ready - target);
+                    stats[i].other_ns += ns(sent - ready);
+                }
+                previous_read = read;
                 stats[i].last = finish;
                 stats[i].in_window += finish <= deadline;
                 auto record = [&](Samples& m) {
@@ -177,10 +181,16 @@ int main(int argc, char** argv) {
             }
         });
     pool.clear();
+    if (failed)
+        throw std::runtime_error("benchmark request failed, no results reported");
     auto all = std::make_unique<Pair>();
     for (auto& p : stats) {
         all->last = std::max(all->last, p.last);
         all->in_window += p.in_window;
+        all->after_get += p.after_get;
+        all->after_set += p.after_set;
+        all->blocked_ns += p.blocked_ns;
+        all->other_ns += p.other_ns;
         all->late.merge(p.late);
         all->gets.merge(p.gets);
         all->puts.merge(p.puts);
@@ -201,6 +211,8 @@ int main(int argc, char** argv) {
         std::cout << name << "_SUM" << " dispatch_ns=" << s->schedule.sum
                   << " rtt_ns=" << s->roundtrip.sum << " elapsed_ns=" << e.sum << std::endl;
     };
+    std::cout << "DISPATCH after_get=" << all->after_get << " after_set=" << all->after_set
+              << " blocked_ns=" << all->blocked_ns << " other_ns=" << all->other_ns << std::endl;
     report("GET", &all->gets);
     report("SET", &all->puts);
     if (hot_keys) {
@@ -215,4 +227,7 @@ int main(int argc, char** argv) {
             report(group == &hot ? "GET_HOT" : "GET_COLD", totals.get());
         }
     }
+} catch (const std::exception& e) {
+    std::cerr << "latency: " << e.what() << '\n';
+    return 1;
 }

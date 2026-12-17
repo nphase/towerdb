@@ -69,9 +69,29 @@ def check(root, port, password, host="127.0.0.1"):
     print("mutual TLS, AUTH and binary pipeline passed")
 
 
+def benchmark(binary, root, port, password, host):
+    def run(name, ca, client, secret, success=False):
+        result = subprocess.run([binary, "--tls", name, root / (ca + ".crt"),
+                                 root / (client + ".crt"), root / (client + ".key"),
+                                 str(port), "2", "100", "1", "16", "8192", "4", "90"],
+                                env=dict(os.environ, TOWER_PASSWORD=secret),
+                                capture_output=True, timeout=15, text=True)
+        assert (result.returncode == 0) == success, result.stderr
+        assert ("LOAD completed=100 " in result.stdout) == success
+        assert password not in result.stdout + result.stderr
+    run(host, "server-ca", "untrusted", password)
+    run(host, "server-ca", "client", "wrong")
+    run(host, "server-ca", "client", "")
+    if host == "127.0.0.1":
+        run("localhost", "server-ca", "client", password)  # Valid CA, wrong identity.
+        run(host, "client-ca", "client", password)
+    run(host, "server-ca", "client", password, True)
+    print("verified latency client, wrong identity and credential failures passed")
+
+
 def main():
     shared = Path("/exchange")
-    if sys.argv[1:] == ["--client"]:
+    if sys.argv[1:2] == ["--client"]:
         for _ in range(600):
             if (shared / "ready").exists():
                 break
@@ -81,6 +101,8 @@ def main():
             sock.settimeout(3)
             assert sock.connect_ex(("tower-test", int(backend))) != 0, "plaintext exposed"
         check(shared, int(port), password, "tower-test")
+        if len(sys.argv) > 2:
+            benchmark(sys.argv[2], shared, int(port), password, "tower-test")
         return
     peer = sys.argv[2:] == ["--peer"]
     host = socket.gethostbyname("tower-test") if peer else "127.0.0.1"
@@ -109,6 +131,8 @@ def main():
                 proxy.wait(90)
             else:
                 check(root, port, password)
+                if len(sys.argv) > 2:
+                    benchmark(sys.argv[2], root, port, password, host)
         finally:
             proxy.terminate()
             proxy.wait(10)
