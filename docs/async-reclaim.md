@@ -15,7 +15,7 @@ Single-owner INFO reports source DMA requests in `checkpoint_reads`, peak and pe
 
 ## Paired load at 84.4% physical fill
 
-The [retained trials](results/docker-flow.jsonl) used the [32 MiB workload](ring-density.md#cleaning-trigger) and a 94% trigger. Each distribution ran synchronous, asynchronous, asynchronous and synchronous reclamation on separate RAM-backed SPDK NVMe/TCP targets. Sixteen authenticated clients scheduled 16,000 operations/s over twelve seconds with 256-byte keys and 8 KiB values. Each run checked 2,304 values after SIGKILL and restart. The client reused each key's payload. See the separate version check below.
+The [first version](https://github.com/nphase/towerdb/commit/bf69de149bdb4ce54cccded3a0cc44dc9edd1d41) and its [retained trials](results/docker-flow.jsonl) used the [32 MiB workload](ring-density.md#cleaning-trigger) and a 94% trigger. Each distribution ran synchronous, asynchronous, asynchronous and synchronous reclamation on separate RAM-backed SPDK NVMe/TCP targets. Sixteen authenticated clients scheduled 16,000 operations/s over twelve seconds with 256-byte keys and 8 KiB values. Each run checked 2,304 values after SIGKILL and restart. The client reused each key's payload. See the separate version check below.
 
 The two hot asynchronous runs reached the 15-page reserve, with 141 and 137 explicit storage refusals. The hot controls retained at least 150 free pages at sampled slice starts. Their queues drained 1.58–1.89 seconds beyond the scheduled window. Uniform GET P99 varied from 31.8 to 359 ms in the controls and 14.8 to 59.4 ms with the option. These short virtualized runs do not establish device latency. Latencies below start at scheduled arrival and use µs. The write ratio includes preload and descriptors. Source reads and relocation data writes are command counts.
 
@@ -48,9 +48,46 @@ The two hot asynchronous runs reached the 15-page reserve, with 141 and 137 expl
 | 2304-hot-async-1 | 180,902 | 152,425 | 127,066 | 121,057 | 39 |
 | 2304-hot-async-2 | 181,366 | 152,885 | 127,087 | 120,757 | 41 |
 
+## Waiting for space
+
+The [repeat](results/docker-flow-repeat.jsonl) saw six and four refused SETs in the two hot asynchronous runs, down from 141 and 137. The hot runs made 271 and 211 extra reclamation passes. Both synchronous controls accepted every write and still needed about 1.5–1.8 s to drain. The two uniform asynchronous runs never needed an extra pass. One recorded a GET P99 of 589 ms, the other 4.1 ms. The large spread precludes a reliable latency estimate.
+
+A three-argument SET arriving at the limit joins the queue when cleaning can still make progress. When the SET is first in line, the owner checks the exact encoded size against space outside the relocation and deletion reserves after each flush. If it cannot fit, the cleaner can take up to 16 additional slices, each at most four extents. It stops earlier when the SET fits or no more maintenance is due. It then executes the SET once. The work limit does not bound wall time. The owner never retries a mutation after executing it. The rule does not apply to MSET, deletes, conditional writes or a key-count limit. Each additional slice counts toward `ring_extra_slices` in single-owner INFO.
+
+The [deterministic test](../tests/reactor.cpp) fills an arc with 82 three-page extents, holds an unrelated read across a flush, and queues a SET plus a dependent GET. If the fifth extent is obsolete, two extra slices make space and the dependent GET sees the new version. If all records are live, exactly 16 extra slices run, the SET fails and the GET sees the old version.
+
+| Case | GET P99 | GET P99.9 | SET P99 | SET OK | Refused | In window | Good ops/s | CPU µs/attempt |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2304-uniform-sync-1 | 30,539.8 | 37,290.0 | 30,933.0 | 28,878 | 0 | 191,997 | 16,000 | 61.24 |
+| 2304-uniform-async-1 | 589,299.7 | 617,611.3 | 594,542.6 | 28,878 | 0 | 191,997 | 16,000 | 59.75 |
+| 2304-uniform-async-2 | 4,128.8 | 15,286.3 | 6,258.7 | 28,878 | 0 | 191,997 | 16,000 | 57.59 |
+| 2304-uniform-sync-2 | 43,188.2 | 54,788.1 | 44,695.6 | 28,878 | 0 | 191,801 | 15,984 | 61.04 |
+| 2304-hot-sync-1 | 2,036,334.6 | 2,168,455.2 | 2,038,431.7 | 28,878 | 0 | 167,829 | 13,934 | 71.54 |
+| 2304-hot-async-1 | 531,103.7 | 547,356.7 | 534,249.5 | 28,872 | 6 | 190,328 | 15,867 | 62.79 |
+| 2304-hot-async-2 | 12,451.8 | 31,457.3 | 14,843.9 | 28,874 | 4 | 191,995 | 16,000 | 61.81 |
+| 2304-hot-sync-2 | 1,767,899.1 | 1,895,825.4 | 1,767,899.1 | 28,878 | 0 | 171,346 | 14,230 | 70.04 |
+
+| Case | GC commits | Pages retired | Data pages copied or mirrored | Min free pages | Wraps | Pages written | WA | Drain ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2304-uniform-sync-1 | 36,233 | 434,796 | 348,942 | 483 | 54 | 509,903 | 7.91 | 0.08 |
+| 2304-uniform-async-1 | 36,171 | 434,052 | 348,195 | 351 | 53 | 509,094 | 7.90 | 0.24 |
+| 2304-uniform-async-2 | 36,135 | 433,620 | 347,766 | 357 | 53 | 508,629 | 7.89 | 0.20 |
+| 2304-uniform-sync-2 | 36,207 | 434,484 | 348,630 | 480 | 53 | 509,565 | 7.90 | 11.89 |
+| 2304-hot-sync-1 | 47,962 | 575,544 | 489,687 | 153 | 71 | 662,377 | 10.27 | 1,779.02 |
+| 2304-hot-async-1 | 43,873 | 526,212 | 440,373 | 15 | 65 | 608,950 | 9.45 | 100.15 |
+| 2304-hot-async-2 | 45,611 | 547,101 | 461,259 | 15 | 67 | 631,582 | 9.80 | 0.02 |
+| 2304-hot-sync-2 | 48,051 | 576,612 | 490,758 | 147 | 71 | 663,537 | 10.29 | 1,492.90 |
+
+| Case | Source reads | Data writes | GETs admitted | GETs ready | Inline GETs | Extra slices |
+|---|---:|---:|---:|---:|---:|---:|
+| 2304-uniform-async-1 | 144,684 | 116,065 | 104,383 | 98,246 | 126 | 0 |
+| 2304-uniform-async-2 | 144,540 | 115,922 | 97,357 | 92,185 | 114 | 0 |
+| 2304-hot-async-1 | 175,404 | 146,791 | 125,810 | 118,529 | 39 | 271 |
+| 2304-hot-async-2 | 182,367 | 153,753 | 127,287 | 121,179 | 38 | 211 |
+
 ## Recovery
 
-The [reactor tests](../tests/reactor.cpp) hold source reads, complete them out of order, force collisions and expiry, exercise cache-only windows, and queue a disconnected writer followed by a dependent GET. Faults cover corrupt, short and failed source reads plus all fourteen submission and completion boundaries of four data writes, two flushes and one descriptor. The [crash simulator](../tests/crash.cpp) interrupted reads, relocation and an atomic MSET across 32 starting positions. It checked 8,990 cuts, including 3,550 after acknowledgment. Every acknowledged version and both untouched witnesses survived. The synchronous sweep still covers 4,010 cuts. These are simulated interruptions.
+The [reactor tests](../tests/reactor.cpp) hold source reads, complete them out of order, force collisions and expiry, exercise cache-only windows, and queue a disconnected writer followed by a dependent GET. Faults cover corrupt, short and failed source reads plus all fourteen submission and completion boundaries of four data writes, two flushes and one descriptor. The [crash simulator](../tests/crash.cpp) interrupted reads, relocation and an atomic MSET across 32 starting positions. It checked 8,990 cuts, including 3,550 after acknowledgment. Every acknowledged version and both untouched witnesses survived. A further 560 interruptions forced two extra space-recovery slices and page reuse. All 130 cuts after acknowledgment recovered the new value. The synchronous sweep still covers 4,010 cuts. These are simulated interruptions.
 
 The [versioned SPDK drill](results/docker-flow-recovery.txt) recorded 19,200 acknowledged writes and 1,735 asynchronous cleaner commits on one, two and four owners. After killing each server, export left source write and unmap counters unchanged. [The independent ledger](../tests/spdk_export.py) verified the latest version of all 6,400 keys on native restart, file restore and corrected file reopen. It rejected a deliberately stale valid value at each width. Seastar reopened the single-owner device, performed 1,023 asynchronous reclamation commits during verification of 2,304 keys and wrote a marker read back by native. The container used the timer fallback. This tests interoperability. Physical power loss, real NAND wear and a separate failure domain remain open.
 

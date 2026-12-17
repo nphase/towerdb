@@ -519,6 +519,43 @@ void reclaim_collision() {
     require(r.reclaim_inline_gets == 2 && r.reclaim_extents == 1 && db.cleaned == 1);
 }
 
+void reclaim_pressure(bool space) {
+    Media io;
+    Engine db(io, 100, true, Engine::Format::ring);
+    const std::string old(8192, 'o'), next(8192, 'n');
+    // 82 extents consume all but the eight reserved pages. The fifth
+    // extent is either obsolete or the entire log is still live.
+    for (size_t i = 0; i < 82; ++i)
+        db.put({std::to_string(i == 81 && space ? 4 : i), old});
+    db.commit();
+    require(db.bank_pages() - db.pages() == 8);
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true, 1, true,
+              false, false, false, true);
+    ReplyTarget set, after, unrelated;
+    send(r, set, {"SET", "0", next});
+    require(set.awaiting_reply && !r.storage_refusals);
+    send(r, after, {"GET", "0"});
+    r.advance();
+    while (io.current_stage() != AsyncCommit::Stage::final_flush)
+        r.advance();
+    // Carry a read into the next window and complete it after the new
+    // sources. A read of the queued key still cannot pass the SET.
+    r.advance();
+    send(r, unrelated, {"GET", "7"});
+    r.advance();
+    require(r.copy_inflight() && unrelated.awaiting_reply && after.awaiting_reply);
+    while (set.awaiting_reply && !r.storage_refusals)
+        r.advance();
+    require(r.reclaim_extra_slices == (space ? 2 : 16));
+    r.shutdown();
+    require(unrelated.output == bulk(old) && after.output == bulk(space ? next : old));
+    require(set.output == (space ? "+OK\r\n" : "-OOM storage capacity reached\r\n"));
+    require(r.storage_refusals == !space && r.commits == space);
+    Engine recovered(io, 100, false, Engine::Format::ring);
+    require(recovered.get("0", 0)->value == (space ? next : old));
+    require(recovered.get("4", 0)->value == old);
+}
+
 void reclaim_failure(int fault) {
     Media io;
     Engine db(io, 32, true, Engine::Format::ring);
@@ -1633,6 +1670,8 @@ int main() {
     async_reclamation();
     reclaim_expiry();
     reclaim_collision();
+    reclaim_pressure(true);
+    reclaim_pressure(false);
     for (int fault = -3; fault < 14; ++fault)
         reclaim_failure(fault);
     churn("durable", true, true, true, true, false, false, true, false, true);

@@ -753,6 +753,63 @@ static void ring_format() {
     reject(slice, ring);
 }
 
+// Fill the 62-page arc with eighteen three-page records. The next SET
+// needs one more page than is available. The only stale extent is fifth.
+static void reclaim_pressure_cuts() {
+    CopyMedia base;
+    Engine seed(base, 20, true, ring);
+    const std::string old(8192, 'o'), next(8192, 'n'), latest(8192, 'v');
+    for (size_t i = 0; i < 17; ++i)
+        seed.put({std::to_string(i), old});
+    seed.put({"4", latest});
+    seed.commit();
+    size_t traces = 0, acks = 0;
+    for (size_t tear : {0, 1, 16, 64, 512, 4092, 4095, 4096, 8192, 12288}) {
+        for (int boundary = 0; ; ++boundary) {
+            check_ring(boundary < 100);
+            CopyMedia media;
+            media.cache = media.stable = base.stable;
+            media.paused = false;
+            ReplyTarget writer;
+            bool done = false;
+            try {
+                Engine db(media, 20, false, ring);
+                Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, true,
+                          1, true, false, false, false, true);
+                Args set{"SET", "0", next};
+                media.remaining = boundary;
+                media.tear = tear;
+                check_ring(r.dispatch(writer, set, false, false) && writer.awaiting_reply);
+                while (writer.awaiting_reply)
+                    r.advance();
+                check_ring(r.reclaim_extra_slices == 2 && writer.output == "+OK\r\n");
+                // Reuse a retired location after acknowledging the new value.
+                while (r.reclaim_commits < 4)
+                    r.advance();
+                r.shutdown();
+                done = true;
+            } catch (const Loss&) {
+            }
+            media.remaining = -1;
+            media.cache = media.stable;
+            Engine reopened(media, 20, false, ring);
+            auto first = reopened.get("0", 0);
+            bool ack = writer.output == "+OK\r\n";
+            check_ring(first && (first->value == next || (!ack && first->value == old)));
+            for (size_t i = 1; i < 17; ++i) {
+                auto witness = reopened.get(std::to_string(i), 0);
+                check_ring(witness && witness->value == (i == 4 ? latest : old));
+            }
+            if (done)
+                break;
+            ++traces;
+            acks += ack;
+        }
+    }
+    check_ring(acks > 0 && traces > acks);
+    std::cout << traces << " reclamation pressure cuts, " << acks << " after ACK passed\n";
+}
+
 static void ring_cuts(bool async) {
     // Roll the log one generation at a time. At each starting offset cut
     // every data write, flush and descriptor during a relocation, an atomic
@@ -840,6 +897,7 @@ int main() {
     ring_replay();
     ring_cuts(false);
     ring_cuts(true);
+    reclaim_pressure_cuts();
     copy_cuts(false);
     copy_cuts(true);
     copy_cuts(true, true);

@@ -117,7 +117,7 @@ for suite in ("dest", "dest-repeat"):
         reject(validate, trials[i])
         target[key] = before
 
-for suite, order in RINGS.items():
+for suite, order in {**RINGS, "flow-repeat": RINGS["flow"]}.items():
     path = repo / f"docs/results/docker-{suite}.jsonl"
     if not path.exists():
         continue
@@ -125,7 +125,14 @@ for suite, order in RINGS.items():
     with redirect_stdout(StringIO()) as table:
         report(trials, order)
     doc = "ring-density.md" if suite in ("size", "gate") else "ring.md"
-    if suite == "flow":
+    if suite == "flow-repeat":
+        assert all("ring_extra_slices" in t["info"] for t in trials)
+        for t in trials:
+            meta = t["info"]
+            before, meta["ring_extra_slices"] = meta["ring_extra_slices"], meta["checkpoints"]
+            reject(validate, t)
+            meta["ring_extra_slices"] = before
+    if suite in ("flow", "flow-repeat"):
         doc = "async-reclaim.md"
         for key in ("async_reclaim", "ring_async_commits", "ring_async_extents",
                     "ring_inline_gets", "checkpoint_reads", "checkpoint_read_peak", "pages_read"):
@@ -160,7 +167,7 @@ for suite, order in RINGS.items():
 
 # Compare the joint acceptance condition per run. A fast run with failed
 # writes cannot qualify by borrowing a success count from a slower trial.
-suites = ("work", "probes", "fill", "step", "scan", "refusals", "dest", "dest-repeat", *RINGS)
+suites = ("work", "probes", "fill", "step", "scan", "refusals", "dest", "dest-repeat", *RINGS, "flow-repeat")
 sources = [repo / f"docs/results/docker-{suite}.jsonl" for suite in suites]
 if all(path.exists() for path in sources):
     register = (repo / "docs/validation.md").read_text()

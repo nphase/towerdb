@@ -659,6 +659,13 @@ bool Engine::apply_copy(uint64_t now, CopyBatch& batch, AsyncCommit* writer) {
     return true;
 }
 
+// Only called between durable publications. The next ordinary SET will
+// occupy its own sealed extent and cannot borrow relocation reserves.
+bool Engine::needs_set_space(size_t key, size_t value) const {
+    const auto needed = (header + key + value + page - 1) / page;
+    return log.occupied - log.gap + needed + put_reserve() > data_limit();
+}
+
 // Read a bounded prefix in parallel, before decoding its extent boundaries.
 // Each record is at most three pages. A wrapped prefix can need one extra
 // DMA slot, since neither the device end nor a skipped suffix is readable.

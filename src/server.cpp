@@ -641,6 +641,7 @@ struct Server {
                 auto& log = engine->ring_stats;
                 field("ring_async_commits", reactor->reclaim_commits);
                 field("ring_async_extents", reactor->reclaim_extents);
+                field("ring_extra_slices", reactor->reclaim_extra_slices);
                 field("ring_gets_during_reclaim", reactor->gets_during_reclaim);
                 field("ring_gets_completed", reactor->completed_during_reclaim);
                 field("ring_inline_gets", reactor->reclaim_inline_gets);

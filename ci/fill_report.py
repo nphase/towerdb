@@ -115,6 +115,9 @@ def validate(r):
             # Exactly one three-page probe per SET attempt, even on refusal.
             check(info["pages_read"] == 3 * (info["async_gets"] + 28878 + scanned),
                   "foreground, overwrite and cleaner read balance")
+            extra = info.get("ring_extra_slices", 0)
+            check(0 <= extra <= (switches * 16 // 17 if overlap else 0) and
+                  (not extra or s["min_free_pages"] == 15), "extra cleaner work")
         if overlap:
             admitted = info["ring_gets_during_reclaim"]
             completed = info["ring_gets_completed"]
@@ -220,14 +223,19 @@ def report(rows, order=ORDER):
                   f"{info['pages_written']:,} | {wa:.2f} | {r['LOAD']['drain_ns']/1e6:,.2f} |")
         if order == RINGS["flow"]:
             print()
-            print("| Case | Source reads | Data writes | GETs admitted | GETs ready | Inline GETs |")
-            print("|---|" + "---:|"*5)
+            pressure = "ring_extra_slices" in rows[0]["info"]
+            check(all(("ring_extra_slices" in r["info"]) == pressure for r in rows),
+                  "mixed cleaner versions")
+            column = " Extra slices |" if pressure else ""
+            print("| Case | Source reads | Data writes | GETs admitted | GETs ready | Inline GETs |" + column)
+            print("|---|" + "---:|"*(5 + pressure))
             for r in rows:
                 m = r["info"]
                 if m["async_reclaim"]:
+                    extra = f" {m['ring_extra_slices']:,} |" if pressure else ""
                     print(f"| {r['case'][5:]} | {m['checkpoint_reads']:,} | {m['ring_async_extents']:,} | "
                           f"{m['ring_gets_during_reclaim']:,} | {m['ring_gets_completed']:,} | "
-                          f"{m['ring_inline_gets']:,} |")
+                          f"{m['ring_inline_gets']:,} |{extra}")
         return
     scan = order == SCANS or order[0].startswith("mark-")
     columns = " Skipped | Source reads |" if scan else ""

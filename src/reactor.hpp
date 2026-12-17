@@ -98,6 +98,8 @@ template <class Clock> class BasicReactor {
     enum class Reclaim { off, idle, reading, publishing };
     Reclaim reclamation = Reclaim::off;
     bool foreground_due = false;
+    static constexpr unsigned max_extra_slices = 16;
+    unsigned extra_slices = 0;
     // A pass covers both resuming queued commands and fresh socket dispatch.
     // Charge hits and misses alike, even when no DMA slot is needed.
     struct Pass {
@@ -120,6 +122,11 @@ template <class Clock> class BasicReactor {
     static bool simple_set(const Args& a) {
         return a.size() == 3 && a[0].size() == 3 && a[1].size() <= 256 && a[2].size() <= 8192 &&
                upper(a[0]) == "SET";
+    }
+    bool space_pressure(const Args& a) const {
+        return reclamation == Reclaim::idle && a.size() == 3 &&
+               db.needs_set_space(a[1].size(), a[2].size()) && simple_set(a) &&
+               (db.copying() || db.needs_cleaning());
     }
     void join_waiting_sets() {
         while (members + 1 < group_limit && !queue.empty()) {
@@ -170,12 +177,15 @@ template <class Clock> class BasicReactor {
 
     // These DMA slots are separate from the GET pool. Only the owner moves
     // the cursor, after every slot is released and no command is publishing.
-    void submit_copy(size_t steps) {
-        if (reclamation == Reclaim::reading)
-            db.plan_reclaim(*copy);
-        else
-            db.plan_copy(*copy, steps);
-        reads_since_copy = 0;
+    void start_reclaim() {
+        reclamation = Reclaim::reading;
+        db.plan_reclaim(*copy);
+        submit_copy();
+    }
+    void submit_copy() {
+        // An extra reclamation slice can inherit foreground reads from
+        // the previous flush. Include them in the admission bound.
+        reads_since_copy = reclamation == Reclaim::reading ? pending : 0;
         for (size_t j = 0; j < copy->count; ++j) {
             auto& s = copy->sources[j];
             if (reclamation == Reclaim::off && s.address < 2)
@@ -217,7 +227,8 @@ template <class Clock> class BasicReactor {
                 db.maintain(now, db.resetting() ? 1 : steps);
                 return;
             }
-            submit_copy(steps);
+            db.plan_copy(*copy, steps);
+            submit_copy();
             if (copy_pending)
                 return;
         }
@@ -341,9 +352,18 @@ template <class Clock> class BasicReactor {
             db.finish_reclaim();
             reclamation = Reclaim::idle;
             ++reclaim_commits;
-            // A pending GET may defer resume() past this pass. Do not start
-            // another slice until queued foreground work gets a turn.
-            foreground_due = !queue.empty();
+            // A queued SET can reach the reserve while the cleaner is
+            // relocating a run of live records. Try bounded extra slices
+            // before executing that SET once. Never retry a mutation.
+            if (!queue.empty() && space_pressure(queue.front().args) &&
+                extra_slices < max_extra_slices) {
+                ++extra_slices;
+                ++reclaim_extra_slices;
+                start_reclaim();
+            } else {
+                // A pending GET can defer resume() past this pass.
+                foreground_due = !queue.empty();
+            }
         }
         if (appending && writer->poll_shadow()) {
             db.finish_extents();
@@ -444,8 +464,8 @@ template <class Clock> class BasicReactor {
         if (reclamation != Reclaim::off && (db.copying() || db.needs_cleaning())) {
             // Inline maintenance in issue() must leave the writer available.
             if (allow_append) {
-                reclamation = Reclaim::reading;
-                submit_copy(steps);
+                extra_slices = 0;
+                start_reclaim();
             }
         } else if (reclamation == Reclaim::off && copy) {
             service_copy(clock.wall_ms(), steps, allow_append);
@@ -468,7 +488,7 @@ template <class Clock> class BasicReactor {
     size_t probe_reads = 0, gets_during_probe = 0;
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
-    size_t reclaim_commits = 0, reclaim_extents = 0;
+    size_t reclaim_commits = 0, reclaim_extents = 0, reclaim_extra_slices = 0;
     size_t gets_during_reclaim = 0, completed_during_reclaim = 0, reclaim_inline_gets = 0;
     bool reclaiming() const {
         return reclamation == Reclaim::reading || reclamation == Reclaim::publishing;
@@ -555,7 +575,7 @@ template <class Clock> class BasicReactor {
                      (yield_reads && (maintenance_due || (!publishing() && !queue.empty())));
         bool read = get || bool(query);
         bool spent = exhausted(read);
-        if (pause || spent || publishing() || !queue.empty()) {
+        if (pause || spent || publishing() || !queue.empty() || space_pressure(args)) {
             // Neither the current commit nor an earlier queued command may
             // change this key. Check before any cache or index access.
             if (!pause && !spent && get && (!writing || db.unchanged(args[1])) &&
