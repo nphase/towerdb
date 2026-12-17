@@ -857,6 +857,43 @@ void queued_failure(int fault) {
     require(recovered.get("b", 0)->value == (fault >= 8 ? right : "old"));
 }
 
+// Crossing the cleaning trigger on a foreground commit must expose the
+// acknowledged count even though the reactor never appears idle. An expiry
+// staged by the next slice must stay hidden until its own publication.
+void publication_counts() {
+    Media io;
+    Engine db(io, 128, true, Engine::Format::ring);
+    const std::string value(8192, 'v');
+    for (int i = 0; i < 62; ++i) {
+        db.put({std::to_string(i), value, i ? 0ULL : 1ULL});
+        db.commit();
+    }
+    require(db.pages() == 186 && !db.needs_cleaning());
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              8, true, false, true, false, true, true);
+    auto before = r.visible_counts();
+    ReplyTarget added;
+    send(r, added, {"SET", "new", value});
+    require(db.size() == 63 && r.visible_counts() == before && before.first == 62);
+    while (added.awaiting_reply) {
+        require(r.visible_counts() == before);
+        r.advance();
+    }
+    require(added.output == "+OK\r\n" && r.reclaiming() && r.copy_inflight());
+    const auto acknowledged = r.visible_counts();
+    require(acknowledged.first == 63 && acknowledged.second == db.logical_bytes &&
+            acknowledged.second > before.second);
+    while (!db.expired)
+        r.advance();
+    require(db.size() == 62 && r.visible_counts() == acknowledged);
+    while (!r.reclaim_commits) {
+        require(r.visible_counts() == acknowledged);
+        r.advance();
+    }
+    require(r.visible_counts().first == 62 && r.visible_counts().second == acknowledged.second);
+    r.shutdown();
+}
+
 void reclaim_expiry() {
     Media io;
     io.configure_cache(128);
@@ -2171,6 +2208,7 @@ int main() {
     churn("durable", true, true, true, true, false, false, true, false, true, true);
     for (auto policy : {ResumeGets::clean, ResumeGets::commit, ResumeGets::queued})
         churn("durable", true, true, true, true, false, false, true, false, true, true, policy);
+    publication_counts();
     reclaim_expiry();
     reclaim_collision();
     reclaim_early(true);

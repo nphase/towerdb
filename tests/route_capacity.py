@@ -110,10 +110,11 @@ def check_full(path):
     assert table.getvalue().strip() in (root / "docs/route-capacity.md").read_text()
 
 
-def check_replacements(path, instrumented):
+def check_replacements(path, series):
     lines = path.read_text().splitlines()
-    assert len(lines) == 8
-    for i, limit in enumerate((1212, 1276, 1276, 1212)):
+    limits = (1212, 1276, 1276, 1212) * (3 if series == "counts" else 1)
+    assert len(lines) == 2 * len(limits)
+    for i, limit in enumerate(limits):
         match = re.fullmatch(r"CHURN limit=(\d+) retained=(\[.*\]) refused=(\[.*\])", lines[2*i])
         assert match and int(match[1]) == limit
         lag, failed = json.loads(match[2]), json.loads(match[3])
@@ -123,8 +124,9 @@ def check_replacements(path, instrumented):
         values = {k: int(v) for k, v in (s.split("=") for s in fields)}
         cleaned = values.pop("cleanings")
         assert name == "ROUTING" and cleaned > 0
-        if instrumented:
+        if series != "pilot":
             assert values.pop("page_refusals") == 0
+        if series == "limits":
             assert (f"| {limit:,} | {lag[2]} | {sum(failed)} | 0 | {cleaned:,} | 5,120 |"
                     in (root / "docs/route-capacity.md").read_text())
         assert values == dict(keys=4608, mean_limit=1152, refused=60, limit=limit,
@@ -135,8 +137,8 @@ def check_replacements(path, instrumented):
 data = root / "docs/results/routes-100b.json"
 if data.exists():
     check_full(data)
-    for series in ("pilot", "limits"):
-        check_replacements(data.with_name(f"docker-routing-{series}.txt"), series == "limits")
+    for series in ("pilot", "limits", "counts"):
+        check_replacements(data.with_name(f"docker-routing-{series}.txt"), series)
 r = check_counts()
 assert sorted(r["counts"]) == [124, 133] and r["mean_limit"] == 129 and r["overflow"] == 4
 assert r["pages"] == 540 and r["spare"] == 9 and r["slot_bytes"] + r["expiry_bytes"] == 4024

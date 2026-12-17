@@ -60,6 +60,16 @@ An [initial comparison](results/docker-routing-pilot.txt) observed 43 and 46 rep
 
 All retries succeeded. Adding 64 positions covers this specific 64-key expiry burst on each owner. For a real deployment, measure the largest number of expired records awaiting a sweep alongside the live population and expected growth on each owner. A slower sweep or larger burst can exceed this allowance. The experiment does not bound expiry latency at full scale.
 
+## Counts at the publication boundary
+
+A separate repeat of the SPDK test failed the immediate DBSIZE check following acknowledged retries. The failed run stopped at the count assertion before verifying individual values or exporting the namespace. It did not capture the differing counts. The earlier completed runs above are retained.
+
+The [reactor](../src/reactor.hpp) could finish a durable SET and begin reading a cleaning slice in the same pass. Previously the server suppressed count updates throughout both stages. A remote client could receive the ACK while its next DBSIZE saw the older count. The owner now saves the key and logical byte counts before staging a group. During an unfinished publication it exposes those saved counts. After the final flush the newly published counts are visible even if the cleaner has started. A queued INFO or DBSIZE also refreshes the local owner's counters before taking the aggregate. Different owners still report independently.
+
+The [deterministic regression](../tests/reactor.cpp) starts with 62 three-page records, then inserts the 63rd to cross the cleaning trigger. It checks that 62 remains visible during the foreground write and 63 becomes visible at the ACK while cleaning is in progress. The cleaner stages an expiry. The test checks that the public count stays at 63 until the cleaner's own final flush, then returns to 62. The network test retains the immediate DBSIZE assertion without polling for the expected answer after the retry.
+
+All [12 post-fix runs](results/docker-routing-counts.txt) passed the immediate check. They completed 61,440 value or miss checks on the recovered namespaces and another 61,440 on the restored files. All six runs with 64 extra positions per owner accepted every replacement on the first attempt. These are process crashes on powered, RAM-backed storage.
+
 ## Reproduce
 
 The saved scan used eight workers on Apple silicon with Apple Clang 21. For the Linux repeat, change the worker count to 11 and compare all JSON fields except `workers`. For a smaller run, reduce the count and choose no more workers than IDs. The last command runs the live boundary checks against loopback.

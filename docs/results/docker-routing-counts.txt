@@ -1,0 +1,24 @@
+CHURN limit=1212 retained=[46, 49, 56, 55] refused=[0, 0, 44, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1212 replacement_refusals=44 cleanings=3836 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0
+CHURN limit=1276 retained=[50, 52, 57, 59] refused=[0, 0, 0, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1276 replacement_refusals=0 cleanings=3837 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0
+CHURN limit=1276 retained=[50, 52, 58, 58] refused=[0, 0, 0, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1276 replacement_refusals=0 cleanings=3837 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0
+CHURN limit=1212 retained=[45, 49, 56, 55] refused=[0, 0, 47, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1212 replacement_refusals=47 cleanings=3836 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0
+CHURN limit=1212 retained=[32, 43, 47, 50] refused=[0, 0, 42, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1212 replacement_refusals=42 cleanings=3836 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0
+CHURN limit=1276 retained=[51, 51, 57, 59] refused=[0, 0, 0, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1276 replacement_refusals=0 cleanings=3836 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0
+CHURN limit=1276 retained=[50, 50, 57, 58] refused=[0, 0, 0, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1276 replacement_refusals=0 cleanings=3837 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0
+CHURN limit=1212 retained=[42, 46, 56, 53] refused=[0, 0, 43, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1212 replacement_refusals=43 cleanings=3836 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0
+CHURN limit=1212 retained=[45, 45, 56, 55] refused=[0, 0, 42, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1212 replacement_refusals=42 cleanings=3836 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0
+CHURN limit=1276 retained=[50, 47, 56, 58] refused=[0, 0, 0, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1276 replacement_refusals=0 cleanings=3836 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0
+CHURN limit=1276 retained=[50, 51, 57, 58] refused=[0, 0, 0, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1276 replacement_refusals=0 cleanings=3837 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0
+CHURN limit=1212 retained=[43, 46, 57, 53] refused=[0, 0, 43, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1212 replacement_refusals=43 cleanings=3836 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0

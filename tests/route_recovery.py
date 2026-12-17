@@ -45,7 +45,9 @@ def run(root, snapshot, stats, slack):
                             str(status).endswith("storage capacity reached")), (i, version, status)
 
     def verify(client):
-        assert client.dbsize() == sum(bool(v) for v in versions.values())
+        expected = sum(bool(v) for v in versions.values())
+        observed = client.dbsize()
+        assert observed == expected, (expected, observed, client.info())
         for part in parts:
             for start in range(0, len(part), 32):
                 batch = part[start:start+32]

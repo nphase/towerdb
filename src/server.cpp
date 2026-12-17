@@ -449,12 +449,11 @@ struct Server {
     size_t commands = 0, rejected = 0;
     size_t shard(View key) const { return (hash_key(key) >> 48) % cfg.shards; }
     void snapshot() {
-        // An asynchronous mutation has changed the index but may not yet
-        // have crossed its final barrier. Keep the last published counts.
-        if (!reactor->publishing()) {
-            inbox->keys = engine->size();
-            inbox->logical = engine->logical_bytes;
-        }
+        auto [keys, logical] = reactor->visible_counts();
+        if (inbox->keys.load(std::memory_order_relaxed) != keys)
+            inbox->keys = keys;
+        if (inbox->logical.load(std::memory_order_relaxed) != logical)
+            inbox->logical = logical;
         inbox->publishing = reactor->publishing();
         if (inbox->storage_refusals.load(std::memory_order_relaxed) != reactor->storage_refusals) {
             inbox->storage_refusals = reactor->storage_refusals;
@@ -547,6 +546,9 @@ struct Server {
         }
         size_t total = commands, errors = rejected, routed = 0, depth = 0;
         if (group) {
+            // A queued query can run inside advance() before the next
+            // socket pass refreshes this owner's counters.
+            snapshot();
             total = errors = 0;
             for (auto& peer : group->inboxes) {
                 keys += peer.keys;

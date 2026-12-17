@@ -9,6 +9,7 @@
 #include <deque>
 #include <ctime>
 #include <functional>
+#include <utility>
 
 namespace tower {
 // Stable until the connection is removed. A disconnect detaches the reply
@@ -587,6 +588,14 @@ template <class Clock> class BasicReactor {
     size_t shared_commits = 0, joined_sets = 0, largest_group = 0;
     size_t waiting() const { return queue.size(); }
     bool publishing() const { return writing || probing || appending || reclaiming(); }
+    // A SET's final flush can immediately start cleaner reads. Another
+    // publication may even stage changes before the server samples us.
+    // Hide only the unfinished group's effects, never an earlier ACK.
+    std::pair<size_t, uint64_t> visible_counts() const {
+        if (writing || reclamation == Reclaim::publishing)
+            return {db.prior_keys, db.prior_logical};
+        return {db.size(), db.logical_bytes};
+    }
     BasicReactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
                  size_t depth, bool overlap = false, bool async_writes = false, Clock source = {},
                  bool yield = false, size_t group_sets = 1, bool budgets = false,

@@ -318,6 +318,8 @@ void Engine::finish_commit() {
 void Engine::begin_command(bool stage_data) {
     if (!pending_keys || dirty || collecting || !staged.empty() || pending_commit.valid())
         throw std::logic_error("invalid publication mode");
+    prior_keys = active.count;
+    prior_logical = logical_bytes;
     collecting = stage_data;
 }
 bool Engine::begin_publication(AsyncCommit& writer, bool coalesce) {

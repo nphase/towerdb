@@ -94,6 +94,10 @@ class Engine {
     void finish_commit();
     // Only the reactor may interleave unchanged GETs between these calls.
     template <class> friend class BasicReactor;
+    // Counts before staging the foreground group or cleaner publication.
+    // Only the owning reactor uses these while the final flush is pending.
+    size_t prior_keys = 0;
+    uint64_t prior_logical = 0;
     // A foreground command, checkpoint window or reclamation slice owns
     // these bytes exclusively until its last DMA completion.
     bool collecting = false;
