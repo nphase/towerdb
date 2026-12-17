@@ -34,15 +34,16 @@ int main(int argc, char** argv) try {
         throw std::invalid_argument("invalid capacity");
     auto pages = std::filesystem::file_size(argv[2]) / page;
     auto d = open_file(argv[2], pages, false, OpenMode::existing);
-    Engine source(*d, keys);
-    std::cout << "format=TOWER001 generation=" << source.epoch() << " pages=" << source.pages()
-              << " indexed=" << source.size() << std::endl;
+    const auto image = Engine::file_image(*d);
+    Engine source(*d, keys, false, image.format);
+    std::cout << "format=" << image.descriptor.substr(0, 8) << " generation=" << source.epoch()
+              << " pages=" << source.pages() << " indexed=" << source.size() << std::endl;
     if (argc == 5) {
         auto target = open_file(argv[4], pages, false, OpenMode::create);
-        Engine dest(*target, keys, true);
+        Engine dest(*target, keys, true, image.format);
         source.visit([&](Record rec) { dest.put(std::move(rec)); });
         dest.commit();
-        Engine check(*target, keys);
+        Engine check(*target, keys, false, image.format);
         if (check.size() != source.size())
             throw std::runtime_error("count mismatch");
         source.visit([&](Record rec) {

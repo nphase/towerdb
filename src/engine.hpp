@@ -21,6 +21,10 @@ struct Full : std::runtime_error {
 
 // One reactor owns the engine. Device errors are fatal and must fence the owner.
 class Engine {
+  public:
+    enum class Format { banks, ring };
+
+  private:
     struct Bank {
         static constexpr size_t region = 256;
         Bank(size_t capacity, unsigned id)
@@ -44,6 +48,20 @@ class Engine {
     size_t capacity, span;
     uint64_t generation = 0;
     Bank active;
+    // In the circular layout used is the physical append position. Occupied
+    // includes at most two skipped pages when an extent cannot fit at the end.
+    bool ring;
+    struct Ring {
+        size_t head = 0, occupied = 0, gap = 0, remaining = 0;
+        bool automatic = false;
+    } log;
+    static constexpr size_t relocation_reserve = 3, wrap_reserve = 2;
+    size_t data_limit() const {
+        return ring ? span - wrap_reserve - relocation_reserve : span;
+    }
+    bool contains(const Bank& b, size_t block, size_t count) const;
+    void wrap(size_t pages);
+    void reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiting);
     std::unique_ptr<Bank> shadow, spare;
     bool reserved = false, preparing = false;
     size_t reset_region = 0;
@@ -100,14 +118,16 @@ class Engine {
 
   public:
     WorkProfile* work = nullptr;
-    static void preflight_slice(Device& device, bool initialize);
+    static void preflight_slice(Device& device, bool initialize, Format format = Format::banks);
     struct FileImage {
         uint64_t first, pages, slot;
         std::string descriptor;
+        uint64_t low_pages = 0; // Wrapped data starting at physical page two.
+        Format format = Format::banks;
     };
     // Convert only a validated committed layout, without replay or initialization.
     static FileImage file_image(Device& device);
-    Engine(Device& device, size_t max_keys, bool initialize = false);
+    Engine(Device& device, size_t max_keys, bool initialize = false, Format format = Format::banks);
     std::optional<Record> get(View key, uint64_t now);
     // Valid only until the next mutation, maintenance pass or bank switch.
     struct ReadPlan {
@@ -163,13 +183,22 @@ class Engine {
     std::vector<Record> records();
     void maintain(uint64_t now, size_t budget, const std::atomic<bool>* waiting = nullptr);
     bool needs_cleaning() const {
+        if (ring)
+            return !copying() && pages() - log.gap >= retry_after &&
+                   (pages() - log.gap) * 4 >= data_limit() * 3;
         return !copying() && pages() >= retry_after &&
                (pages() * 4 >= span * 3 || active.index.deleted() * 8 > active.index.slots());
     }
-    bool copying() const { return preparing || bool(shadow); }
+    bool copying() const { return log.remaining || preparing || bool(shadow); }
     bool resetting() const { return preparing; }
     size_t size() const { return active.count; }
-    size_t pages() const { return active.used + (active.pending.size() + page - 1) / page; }
+    size_t pages() const {
+        return (ring ? log.occupied : active.used) + (active.pending.size() + page - 1) / page;
+    }
+    size_t gap_pages() const { return log.gap; }
+    struct RingStats {
+        uint64_t scanned = 0, relocated = 0, wraps = 0, skipped_pages = 0, released_padding = 0;
+    } ring_stats;
     size_t bank_pages() const { return span; }
     uint64_t read_ns() const { return io.read_ns; }
     uint64_t epoch() const { return generation; }

@@ -1,0 +1,20 @@
+RUN export-ring-1 0 recovery
+recorded=6912 workload finished
+verified_keys=2304 recorded=6912 unresolved=0
+RING_SEASTAR checked=2304 native_marker_verified=1
+verified_keys=2304 recorded=6912 unresolved=0
+verified_keys=2304 recorded=6912 unresolved=0
+verified_keys=2304 recorded=6912 unresolved=0
+RING_WITNESS owners=1 keys=2304 largest_owner=2304 acked=6912 probes=4608 gc_commits=705 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3
+RUN export-ring-2 0 recovery
+recorded=6144 workload finished
+verified_keys=2048 recorded=6144 unresolved=0
+verified_keys=2048 recorded=6144 unresolved=0
+verified_keys=2048 recorded=6144 unresolved=0
+RING_WITNESS owners=2 keys=2048 largest_owner=1029 acked=6144 probes=4096 gc_commits=514 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3
+RUN export-ring-4 0 recovery
+recorded=6144 workload finished
+verified_keys=2048 recorded=6144 unresolved=0
+verified_keys=2048 recorded=6144 unresolved=0
+verified_keys=2048 recorded=6144 unresolved=0
+RING_WITNESS owners=4 keys=2048 largest_owner=525 acked=6144 probes=4096 gc_commits=517 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3

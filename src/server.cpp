@@ -55,6 +55,7 @@ struct Config {
     bool rotate_accept = false, trace_cpu = false, trace_work = false, trace_capacity = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
+    Engine::Format format = Engine::Format::banks;
     bool async_appends = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
@@ -64,6 +65,10 @@ Config options(int argc, char** argv) {
         View k = argv[i];
         if (k == "--reactor") {
             c.reactor = true;
+            continue;
+        }
+        if (k == "--ring") {
+            c.format = Engine::Format::ring;
             continue;
         }
         if (k == "--async-appends") {
@@ -189,6 +194,10 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("choose --file PATH or one explicit NVMe target");
     if (c.file.empty() && c.shards > 1 && !c.reactor)
         throw std::invalid_argument("multiple NVMe shards require --reactor");
+    if (c.format == Engine::Format::ring &&
+        (!c.reactor || c.mode != "durable" || c.async_checkpoint ||
+         c.reserve_checkpoint || c.checkpoint_step_pct != 50))
+        throw std::invalid_argument("--ring requires a durable reactor without bank options");
     if (c.async_probes && !c.async_writes)
         throw std::invalid_argument("--async-probes requires --async-writes");
     if (c.async_appends && !c.async_checkpoint)
@@ -562,6 +571,7 @@ struct Server {
         field("checkpoint_step_pct", cfg.checkpoint_step_pct);
         field("async_checkpoint", cfg.async_checkpoint);
         field("async_appends", cfg.async_appends);
+        field("ring", cfg.format == Engine::Format::ring);
         field("append_batches", reactor ? reactor->append_batches : 0);
         field("append_extents", reactor ? reactor->append_extents : 0);
         field("append_peak", reactor ? reactor->append_peak : 0);
@@ -605,6 +615,15 @@ struct Server {
         if (reactor && !group) {
             field("reactor_expired", engine->expired);
             auto& stats = engine->checkpoints;
+            if (cfg.format == Engine::Format::ring) {
+                auto& log = engine->ring_stats;
+                field("ring_scanned_extents", log.scanned);
+                field("ring_relocated_pages", log.relocated);
+                field("ring_wraps", log.wraps);
+                field("ring_skipped_pages", log.skipped_pages);
+                field("ring_released_padding", log.released_padding);
+                field("ring_gap_pages", engine->gap_pages());
+            }
             field("checkpoint_bank_pages", engine->bank_pages());
             field("checkpoint_active_pages", engine->pages());
             field("checkpoint_skipped_slots", stats.skipped);
@@ -866,14 +885,14 @@ struct Server {
                 // Check layouts in order before parallel recovery or any writes.
                 for (auto& io : nvme.owners) {
                     nvme.admin->service();
-                    Engine::preflight_slice(*io, cfg.initialize);
+                    Engine::preflight_slice(*io, cfg.initialize, cfg.format);
                 }
                 if (cfg.initialize) {
                     // Publish owner zero first so a partial format cannot
                     // subsequently open as a blank single-owner namespace.
                     for (auto& io : nvme.owners) {
                         nvme.admin->service();
-                        Engine empty(*io, 1, true);
+                        Engine empty(*io, 1, true, cfg.format);
                     }
                 }
                 if (sched_setaffinity(0, sizeof(allowed), &allowed))
@@ -934,7 +953,8 @@ struct Server {
         if (!device)
             device = open_shard(cfg, owner);
         engine = std::make_unique<Engine>(
-            *device, cfg.keys, device->created || (!group && cfg.file.empty() && cfg.initialize));
+            *device, cfg.keys, device->created || (!group && cfg.file.empty() && cfg.initialize),
+            cfg.format);
         engine->checkpoint_step(cfg.checkpoint_step_pct);
         if (cfg.reserve_checkpoint)
             engine->reserve_checkpoint();

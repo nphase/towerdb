@@ -95,8 +95,10 @@ def transfer(args):
                 row = fingerprint(target) if export else copy(sources[i], target)
                 commit = subprocess.check_output([args.towerctl, "verify", target, str(args.keys)],
                                                   text=True).strip()
-                if not re.fullmatch(r"format=TOWER001 generation=\d+ pages=\d+ indexed=\d+", commit):
+                if not re.fullmatch(r"format=TOWER(?:001|R02) generation=\d+ pages=\d+ indexed=\d+", commit):
                     raise ValueError("unexpected towerctl output")
+                if entries and entries[0]["commit"].split()[0] != commit.split()[0]:
+                    raise ValueError("inconsistent shard formats")
                 entries.append(dict(id=i, commit=commit, **row))
             sizes = {row["bytes"] for row in entries}
             if len(sizes) != 1 or next(iter(sizes)) % 4096:

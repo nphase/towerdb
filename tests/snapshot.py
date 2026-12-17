@@ -73,3 +73,38 @@ with tempfile.TemporaryDirectory() as name:
         assert 0 < int(c("PTTL", pairs[1][0])[1:]) <= 300000
         c.close()
     assert manifest.read_bytes() == initial
+
+
+# Both owners wrap multiple times before a cold restore. Distinguish stale
+# versions and verify the layout is preserved through an offline copy.
+with tempfile.TemporaryDirectory() as name:
+    root = Path(name)
+    db, saved, restored = root / "ring", root / "backup", root / "recovery"
+    options = dict(shards=2, reactor=True, ring=True, pages=128)
+    keys = [bytes([i]) * 256 for i in range(24)]
+    with serve(str(db), **options) as (port, p):
+        c = Client(port)
+        for version in range(9):
+            for key in keys:
+                assert c("SET", key, key + bytes([version]) * 7936) == b"+OK"
+        assert c("DEL", keys[0]) == b":1"
+        assert c("PEXPIRE", keys[1], 300000) == b":1"
+        c.close()
+        p.kill()
+        p.wait(10)
+    run("backup", db, saved)
+    rows = json.loads((saved / "data/manifest.json").read_bytes())["files"]
+    assert all(row["commit"].startswith("format=TOWERR02 ") for row in rows)
+    run("restore", saved, restored)
+    for i in range(2):
+        src, dst = restored / f"data/db.2.{i}", root / f"copied.2.{i}"
+        out = subprocess.check_output([sys.argv[2], "copy", src, "1024", dst], timeout=10)
+        assert b"copy verified" in out and b"TOWERR02" in out
+    for target in (restored / "data/db", root / "copied"):
+        with serve(str(target), **options) as (port, _):
+            c = Client(port)
+            assert c("GET", keys[0]) is None
+            for key in keys[1:]:
+                assert c("GET", key) == key + bytes([8]) * 7936
+            assert int(c("PTTL", keys[1])[1:]) > 0
+            c.close()

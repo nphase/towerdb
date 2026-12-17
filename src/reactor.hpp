@@ -465,6 +465,8 @@ template <class Clock> class BasicReactor {
             throw std::invalid_argument("invalid read depth");
         if (async_appends && !async_checkpoint)
             throw std::invalid_argument("shadow writes require asynchronous checkpoint reads");
+        if (db.ring && (async_checkpoint || !durable))
+            throw std::invalid_argument("ring layout requires durable foreground publication");
         if (async_checkpoint) {
             if (!async_data)
                 throw std::invalid_argument("checkpoint reads require asynchronous writes");

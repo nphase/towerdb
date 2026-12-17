@@ -44,40 +44,70 @@ Record decode(View s) {
     return {std::string(s.substr(16, k)), std::string(s.substr(16 + k, n - header - k)),
             number(s, 8, 8), number(s, 6, 2) == 65535};
 }
-bool valid(View s, const Device& io) {
-    if ((!s.starts_with("TOWER001") && !s.starts_with("TOWERS01")) ||
+bool valid(View s, const Device& io, std::optional<bool>& ring) {
+    const bool circular = s.starts_with("TOWERR02") || s.starts_with("TOWERRS2");
+    const bool sliced = s.starts_with("TOWERS01") || s.starts_with("TOWERRS2");
+    if ((!circular && !sliced && !s.starts_with("TOWER001")) ||
         crc32c::compute(s.substr(0, page - 4)) != number(s, page - 4, 4))
         return false;
     // A valid descriptor for a different layout is not a torn write.
     // Even the older alternate must agree before we can reuse its slot.
-    if (s.starts_with("TOWERS01") != io.slice.has_value() ||
+    if (ring && circular != *ring)
+        throw std::runtime_error("storage format mismatch");
+    ring = circular;
+    if (sliced != io.slice.has_value() ||
         (io.slice && *io.slice != NamespaceSlice{number(s, 40, 8), number(s, 48, 8),
                                                   number(s, 56, 8)}))
         throw std::runtime_error("NVMe slice mismatch");
     return true;
 }
-std::string read_descriptor(Device& io, bool initialize) {
+// Only offline readers may autodetect. A writer must name its expected format.
+std::string read_descriptor(Device& io, bool initialize, std::optional<bool> expected) {
     if (io.blocks < 32 || io.blocks > (1ULL << 40))
         throw std::invalid_argument("device size");
     auto a = io.read(0), b = io.read(1);
     if (io.slice && io.slice->length() != io.blocks)
         throw std::invalid_argument("NVMe slice length");
-    const bool first = valid(a, io), second = valid(b, io);
+    const bool first = valid(a, io, expected), second = valid(b, io, expected);
+    const bool ring = expected.value_or(false);
+    if (ring && io.blocks - 2 > max_bank_bytes / page)
+        throw std::invalid_argument("device size");
     if (!first && !second) {
         if (!initialize || a != std::string(page, 0) || b != a)
             throw std::runtime_error("no valid commit page");
         return {};
     }
     auto& s = (!first || (second && number(b, 8, 8) > number(a, 8, 8))) ? b : a;
-    if (number(s, 16, 8) > 1 || number(s, 24, 8) > (io.blocks - 2) / 2 ||
-        number(s, 32, 8) != io.blocks || !number(s, 8, 8))
+    const auto head = number(s, 16, 8), used = number(s, 24, 8), span = io.blocks - 2;
+    if (number(s, 32, 8) != io.blocks || !number(s, 8, 8) ||
+        (!ring && (head > 1 || used > span / 2)))
         throw std::runtime_error("commit geometry");
+    if (ring) {
+        const auto gap = number(s, 64, 8);
+        if (gap > 2 || head >= span - gap || used < gap || used - gap > span - 5 ||
+            (gap && head + used <= span))
+            throw std::runtime_error("ring geometry");
+    }
     return std::move(s);
 }
 } // namespace
 
 Engine::FileImage Engine::file_image(Device& device) {
-    auto s = read_descriptor(device, false);
+    auto s = read_descriptor(device, false, std::nullopt);
+    if (s.starts_with("TOWERR")) {
+        const auto head = number(s, 16, 8), used = number(s, 24, 8), gap = number(s, 64, 8);
+        const auto high = std::min(used, device.blocks - 2 - gap - head);
+        const auto low = used - high - gap;
+        // Clear slice identity. Keep both data ranges in their original
+        // physical positions and leave all retired pages sparse.
+        std::string flat = "TOWERR02";
+        flat.append(s, 8, 32);
+        flat.resize(64, 0);
+        add(flat, gap, 8);
+        flat.resize(page - 4, 0);
+        add(flat, crc32c::compute(flat), 4);
+        return {2 + head, high, number(s, 8, 8) % 2, std::move(flat), low, Format::ring};
+    }
     auto first = 2 + number(s, 16, 8) * ((device.blocks - 2) / 2);
     // Keep generation, active bank, used pages and geometry. The standalone
     // file has no namespace/owner fields and no historical alternate slot.
@@ -88,25 +118,35 @@ Engine::FileImage Engine::file_image(Device& device) {
     return {first, number(s, 24, 8), number(s, 8, 8) % 2, std::move(flat)};
 }
 
-void Engine::preflight_slice(Device& device, bool initialize) {
+void Engine::preflight_slice(Device& device, bool initialize, Format format) {
     if (!device.slice)
         throw std::invalid_argument("missing NVMe slice");
+    if (format == Format::ring && device.blocks > max_bank_bytes / page + 2)
+        throw std::invalid_argument("device size");
     if (!initialize)
-        (void)read_descriptor(device, false);
+        (void)read_descriptor(device, false, format == Format::ring);
     else if (device.read(0, 2) != std::string(2 * page, 0))
         throw std::runtime_error("NVMe group requires blank commit pages");
 }
 
-Engine::Engine(Device& device, size_t max_keys, bool initialize)
-    : io(device), capacity(max_keys), span((io.blocks - 2) / 2), active(max_keys, 0) {
-    auto s = read_descriptor(device, initialize);
+Engine::Engine(Device& device, size_t max_keys, bool initialize, Format format)
+    : io(device), capacity(max_keys), span((io.blocks - 2) / (format == Format::ring ? 1 : 2)),
+      active(max_keys, 0), ring(format == Format::ring) {
+    auto s = read_descriptor(device, initialize, ring);
     if (s.empty()) {
         publish(active);
         return;
     }
     generation = number(s, 8, 8);
-    active.id = number(s, 16, 8);
-    active.used = number(s, 24, 8);
+    if (ring) {
+        log.head = number(s, 16, 8);
+        log.occupied = number(s, 24, 8);
+        log.gap = number(s, 64, 8);
+        active.used = (log.head + log.occupied) % span;
+    } else {
+        active.id = number(s, 16, 8);
+        active.used = number(s, 24, 8);
+    }
     replay();
 }
 
@@ -119,12 +159,19 @@ View Engine::staged_at(uint64_t block) const {
     return {};
 }
 
+bool Engine::contains(const Bank& b, size_t block, size_t count) const {
+    if (!ring)
+        return block + count <= b.used;
+    return block + count <= span - log.gap &&
+           (block + span - log.head) % span + count <= log.occupied;
+}
+
 Record Engine::load(const Bank& b, size_t addr, View first) {
     size_t pos = position(addr), block = pos / page, off = pos % page;
     if (block == b.used)
         return decode(View(b.pending).substr(off));
     const auto count = extent(addr);
-    if (block + count > b.used)
+    if (!contains(b, block, count))
         throw std::runtime_error("record past committed extent");
     std::string owned;
     if (first.empty() && !staged.empty())
@@ -152,18 +199,34 @@ Index::Probe Engine::probe(const Bank& b, View key, Record* out) {
     });
 }
 
+// Replay and reclamation must agree about exactly which bytes make up a
+// sealed extent. Only the last record can continue beyond the first page.
+template <class Visitor>
+static size_t walk_extent(Device& io, size_t first, size_t limit, Visitor visit) {
+    auto data = io.read(first);
+    size_t pos = 0;
+    while (pos < page && data[pos]) {
+        auto n = length(View(data).substr(pos));
+        auto pages = (pos + n + page - 1) / page;
+        if (pages > limit || pages > 3)
+            throw std::runtime_error("torn record");
+        if (pages > 1)
+            data += io.read(first + 1, pages - 1);
+        auto bytes = View(data).substr(pos, n);
+        visit(decode(bytes), pos, bytes);
+        pos += n;
+    }
+    if (!pos || View(data).substr(pos).find_first_not_of('\0') != View::npos)
+        throw std::runtime_error("invalid page padding");
+    return data.size() / page;
+}
+
 void Engine::replay() {
-    for (size_t block = 0; block < active.used;) {
-        auto data = io.read(offset(active) + block);
-        size_t pos = 0;
-        while (pos < page && data[pos]) {
-            auto n = length(View(data).substr(pos));
-            auto pages = (pos + n + page - 1) / page;
-            if (block + pages > active.used)
-                throw std::runtime_error("torn record");
-            if (pages > 1)
-                data += io.read(offset(active) + block + 1, pages - 1);
-            auto r = decode(View(data).substr(pos));
+    size_t block = log.head, left = ring ? log.occupied : active.used;
+    while (left) {
+        const auto limit = std::min(left, span - log.gap - block);
+        const auto pages = walk_extent(io, offset(active) + block, limit,
+                                       [&](const Record& r, size_t pos, View bytes) {
             auto p = probe(active, r.key);
             if (r.deleted) {
                 if (p.found)
@@ -172,14 +235,16 @@ void Engine::replay() {
             } else {
                 if (!p.found && ++active.count > capacity)
                     throw Full("increase recovery capacity");
-                active.index.set(p, location(block * page + pos, n, r.expires));
+                active.index.set(p, location(block * page + pos, bytes.size(), r.expires));
                 active.note(p.pos, r.expires);
             }
-            pos += n;
+        });
+        left -= pages;
+        block += pages;
+        if (ring && block == span - log.gap) {
+            left -= log.gap;
+            block = 0;
         }
-        if (!pos || View(data).substr(pos).find_first_not_of('\0') != View::npos)
-            throw std::runtime_error("invalid page padding");
-        block += data.size() / page;
     }
 }
 
@@ -194,20 +259,32 @@ void Engine::drain(Bank& b) {
         io.write(offset(b) + b.used, std::move(b.pending));
     b.pending.clear();
     b.used += n;
+    if (ring) {
+        log.occupied += n;
+        if (b.used == span) {
+            b.used = 0;
+            ++ring_stats.wraps;
+        }
+    }
     if (&b != &active)
         checkpoints.shadow_pages += n;
 }
 
 std::string Engine::descriptor(const Bank& b) const {
-    std::string s(io.slice ? "TOWERS01" : "TOWER001");
+    std::string s = ring ? (io.slice ? "TOWERRS2" : "TOWERR02")
+                         : (io.slice ? "TOWERS01" : "TOWER001");
     add(s, generation + 1, 8);
-    add(s, b.id, 8);
-    add(s, b.used, 8);
+    add(s, ring ? log.head : b.id, 8);
+    add(s, ring ? log.occupied : b.used, 8);
     add(s, io.blocks, 8);
     if (io.slice) {
         add(s, io.slice->pages, 8);
         add(s, io.slice->count, 8);
         add(s, io.slice->owner, 8);
+    }
+    if (ring) {
+        s.resize(64, 0);
+        add(s, log.gap, 8);
     }
     s.resize(page - 4, 0);
     add(s, crc32c::compute(s), 4);
@@ -299,6 +376,20 @@ void Engine::commit(CommitPublisher* helper) {
         publish(active, helper);
 }
 
+// Keep data I/O contiguous. A skipped suffix is part of the occupied arc
+// until the durable head passes it. No padding I/O or sentinel is needed.
+void Engine::wrap(size_t pages) {
+    if (active.used + pages <= span)
+        return;
+    if (log.gap || !active.pending.empty() || pages > 3)
+        throw std::logic_error("invalid ring wrap");
+    log.gap = span - active.used;
+    log.occupied += log.gap;
+    active.used = 0;
+    ring_stats.skipped_pages += log.gap;
+    ++ring_stats.wraps;
+}
+
 void Engine::append(Bank& b, const Record& r, Index::Probe p) {
     WorkProfile::Scope timing(&b == &active ? nullptr : work, WorkProfile::shadow_append);
     auto data = encode(r);
@@ -307,8 +398,16 @@ void Engine::append(Bank& b, const Record& r, Index::Probe p) {
         drain(b);
     // Reserve room for a tombstone so a full bank can still reclaim a key.
     const size_t reserve = (&b == &active && !r.deleted) ? 1 : 0;
-    if (b.used + (b.pending.size() + data.size() + page - 1) / page + reserve > span)
+    auto needed = (b.pending.size() + data.size() + page - 1) / page;
+    if (ring && b.used + needed > span && !b.pending.empty()) {
+        drain(b);
+        needed = (data.size() + page - 1) / page;
+    }
+    const size_t sealed = ring ? log.occupied - log.gap : b.used;
+    if (sealed + needed + reserve > data_limit())
         throw Full("bank full");
+    if (ring)
+        wrap(needed);
     auto addr = location(b.used * page + b.pending.size(), data.size(), r.expires);
     if (pending_keys && &b == &active)
         pending_keys->set(hash_key(r.key) % pending_keys->size());
@@ -329,7 +428,7 @@ void Engine::append(Bank& b, const Record& r, Index::Probe p) {
 void Engine::batch(std::vector<Record> records) {
     // All command validations precede writes. An I/O error fences the worker.
     std::set<std::string> added;
-    size_t reserve = pages();
+    size_t reserve = pages() - log.gap;
     if (std::any_of(records.begin(), records.end(), [](auto& r) { return !r.deleted; }))
         ++reserve;
     for (const auto& r : records) {
@@ -339,7 +438,7 @@ void Engine::batch(std::vector<Record> records) {
             added.insert(r.key);
         reserve += (header + r.key.size() + r.value.size() + page - 1) / page;
     }
-    if (reserve > span || added.size() > capacity - active.count)
+    if (reserve > data_limit() || added.size() > capacity - active.count)
         throw Full("batch too large");
     for (auto& r : records)
         put(std::move(r));
@@ -395,7 +494,7 @@ std::optional<Engine::ReadPlan> Engine::plan_get(View key) const {
     if (block == active.used || (!staged.empty() && !staged_at(offset(active) + block).empty()))
         return {}; // Probe in memory until the extent is published.
     auto count = extent(address);
-    if (block + count > active.used)
+    if (!contains(active, block, count))
         throw std::runtime_error("read plan outside active records");
     return ReadPlan{address, offset(active) + block, count};
 }
@@ -448,6 +547,8 @@ Engine::Candidate Engine::inspect_get(const ReadPlan& plan, View key, uint64_t n
 }
 
 void Engine::reserve_checkpoint() {
+    if (ring)
+        throw std::logic_error("no shadow index in ring layout");
     if (copying())
         throw std::logic_error("checkpoint already in progress");
     if (reserved)
@@ -468,6 +569,12 @@ void Engine::retire_shadow() {
 void Engine::checkpoint() {
     if (copying())
         return;
+    if (ring) {
+        drain(active);
+        log.remaining = log.occupied - log.gap;
+        log.automatic = false;
+        return;
+    }
     ++checkpoint_id;
     cursor = planned_end = 0;
     if (!reserved)
@@ -536,7 +643,102 @@ bool Engine::apply_copy(uint64_t now, CopyBatch& batch, AsyncCommit* writer) {
     return true;
 }
 
+// Move a bounded FIFO prefix. A live subset of one packed extent still
+// fits in that extent's page count. Reserve three pages plus the possible
+// wrap gap even when the last available foreground page holds a tombstone.
+void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiting) {
+    if (collecting || !staged.empty())
+        throw std::logic_error("ring reclamation during publication");
+    finish_commit();
+    drain(active);
+    const auto before = log.occupied, old_gap = log.gap;
+    size_t retired = 0, released = 0, head = log.head;
+    struct Move {
+        Index::Probe probe;
+        size_t pos, bytes;
+        uint64_t expires;
+    };
+    std::vector<Move> moves;
+    std::string packed;
+    // Keep every source page pinned until this entire slice is published.
+    // The following capacity test includes all writes in this slice.
+    budget = std::min<size_t>(budget, 4);
+    while (budget-- && log.remaining &&
+           log.occupied - log.gap + relocation_reserve + wrap_reserve <= span) {
+        moves.clear();
+        packed.clear();
+        auto limit = std::min(log.remaining, span - log.gap - head);
+        auto pages = walk_extent(io, offset(active) + head, limit,
+                                 [&](const Record& r, size_t pos, View bytes) {
+            if (r.deleted)
+                return;
+            auto address = location(head * page + pos, bytes.size(), r.expires);
+            auto p = active.index.find(hash_key(r.key), [&](uint64_t a) { return a == address; });
+            // A newer put, delete or expiry supersedes this exact location.
+            if (!p.found)
+                return;
+            if (r.expires && r.expires <= now) {
+                active.index.erase(p);
+                --active.count;
+                ++expired;
+                return;
+            }
+            moves.push_back({p, packed.size(), bytes.size(), r.expires});
+            packed.append(bytes);
+        });
+        if (!packed.empty()) {
+            wrap((packed.size() + page - 1) / page);
+            for (auto& m : moves)
+                active.index.set(m.probe, location(active.used * page + m.pos, m.bytes, m.expires));
+            active.pending.swap(packed);
+            drain(active);
+            checkpoints.copied += moves.size();
+        }
+        ++ring_stats.scanned;
+        retired += pages;
+        head += pages;
+        log.remaining -= pages;
+        if (head == span - log.gap) {
+            released = log.gap;
+            head = 0;
+        }
+        if (waiting && waiting->load(std::memory_order_relaxed))
+            break;
+    }
+    if (!retired)
+        throw std::logic_error("no ring relocation space");
+    const auto written = (log.occupied - log.gap) - (before - old_gap);
+    log.head = head;
+    log.occupied -= retired + released;
+    log.gap -= released;
+    dirty = true;
+    commit(); // No later command can reuse the retired prefix before the final flush.
+    ring_stats.released_padding += released;
+    ring_stats.relocated += written;
+    checkpoints.retired_pages += retired;
+    checkpoints.published_pages += written;
+    if (!cleaned || span - before < checkpoints.min_free_pages)
+        checkpoints.min_free_pages = span - before;
+    ++cleaned;
+    const auto data = log.occupied - log.gap;
+    if (log.automatic && data * 4 < data_limit() * 3)
+        log.remaining = 0;
+    // A mostly live log should not spin through another lap while idle.
+    if (!log.remaining)
+        retry_after = data * 4 >= data_limit() * 3 ? data + 1 : 0;
+}
+
 void Engine::maintain(uint64_t now, size_t budget, const std::atomic<bool>* waiting) {
+    if (ring && (copying() || needs_cleaning())) {
+        io.service();
+        if (!copying()) {
+            checkpoint();
+            log.automatic = true;
+        }
+        if (budget)
+            reclaim(now, budget, waiting);
+        return;
+    }
     maintenance(now, budget, waiting, nullptr);
 }
 
@@ -689,7 +891,7 @@ std::vector<std::optional<tower::Record>> tower::Engine::multi_get(const std::ve
             continue;
         addresses[i] = active.index.address(p);
         auto block = position(addresses[i]) / page;
-        if (block < active.used) {
+        if (block != active.used && contains(active, block, extent(addresses[i]))) {
             for (size_t j = 0; j < extent(addresses[i]); ++j)
                 blocks.push_back(offset(active) + block + j);
         }
@@ -705,7 +907,7 @@ std::vector<std::optional<tower::Record>> tower::Engine::multi_get(const std::ve
             continue;
         std::string first;
         auto block = position(addresses[i]) / page;
-        if (block < active.used) {
+        if (block != active.used && contains(active, block, extent(addresses[i]))) {
             const auto start =
                 std::lower_bound(blocks.begin(), blocks.end(), offset(active) + block);
             first.reserve(page * extent(addresses[i]));

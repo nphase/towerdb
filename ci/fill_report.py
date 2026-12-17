@@ -28,6 +28,12 @@ def read(path):
 def validate(r):
     kind, live, mix, mode, _ = r["case"].split("-")
     n, deferred = int(live), mode == "defer"
+    circular = kind in ("ring", "peak") and mode == "fifo"
+    if kind in ("ring", "peak"):
+        deferred = not circular
+        check(r["info"]["ring"] == int(circular) and mode in ("fifo", "bank") and
+              r["info"]["checkpoint_step_pct"] == 50 and
+              "storage_refusals" in r["info"], "ring settings")
     scanning = kind in ("scan", "mark")
     skip = scanning and mode == "skip"
     if scanning:
@@ -43,6 +49,8 @@ def validate(r):
         check(r["info"]["checkpoint_step_pct"] == int(mode) and
               "storage_refusals" in r["info"], "step or counter missing")
     plan = dict(keys=n, value_bytes=8192, clients=16, rate=16000, seconds=12, capacity=1, key_bytes=256)
+    if kind == "peak":
+        plan.update(rate=32000, seconds=6)
     if mix == "hot":
         plan.update(hot_keys=128, hot_percent=90)
         check(r["GET_HOT"]["samples"] + r["GET_COLD"]["samples"] == 163122, "hot sample counts")
@@ -71,15 +79,35 @@ def validate(r):
               bool(m["samples"]) == bool(m["max_ns"]) == bool(times["elapsed_ns"]), "latency")
     check(info["durability"] == "durable" and info["keys"] == n and info["read_depth"] == 8 and
           info["defer_mirrors"] == int(deferred) and info["skip_empty"] == int(skip) and
-          all(info[k] == 1 for k in ("async_writes", "async_checkpoint", "work_budgets", "group_sets"))
+          info["async_checkpoint"] == int(not circular) and
+          all(info[k] == 1 for k in ("async_writes", "work_budgets", "group_sets"))
           and not any(info[k] for k in ("cache_mib", "rejected_commands", "reactor_queue_depth",
                                         "async_probes")), "server settings")
-    check(r["ticks"] > 0 and r["hz"] > 0 and r["elapsed_ns"] >= 12*10**9, "process counters")
+    check(r["ticks"] > 0 and r["hz"] > 0 and r["elapsed_ns"] >= plan["seconds"]*10**9, "process counters")
     count, switches = n + accepted, info["checkpoints"]
     check(info["logical_bytes"] == 8468 * count and info["async_commits"] == count and
           count + switches == info["commit_generations"] == r["last_epoch"] - 1 and
           r["reopened"] >= r["last_epoch"], "publication or generation")
     s = {k[11:]: v for k, v in info.items() if k.startswith("checkpoint_")}
+    if circular:
+        check(min(s.values()) >= 0 and s["bank_pages"] == 16382 and
+              not any(s[k] for k in ("read_peak", "reads", "read_pending", "skipped_slots",
+                                     "deferred_records", "mirrored_records", "aborts", "shadow_pages")),
+              "unexpected shadow work")
+        scanned = info["ring_scanned_extents"]
+        copied = info["ring_relocated_pages"]
+        gap = info["ring_gap_pages"]
+        # Three-page records leave exactly two unused pages at each wrap.
+        check(0 < switches <= scanned <= 4 * switches and
+              3 * scanned == s["retired_pages"] and
+              0 <= 3 * s["copied_records"] == copied == s["published_pages"] <= 3 * scanned and
+              info["pages_written"] == count * 4 + switches + copied, "relocation accounting")
+        check(0 < info["ring_wraps"] == (count + s["copied_records"] - 1) // 5460 and
+              info["ring_skipped_pages"] == 2 * info["ring_wraps"] ==
+              info["ring_released_padding"] + gap and gap in (0, 2), "wrap accounting")
+        check(3 * n <= s["active_pages"] - gap == 3 * count + copied - 3 * scanned <= 16376
+              and 4 <= s["min_free_pages"] <= 16382 - 3 * n, "ring page balance")
+        return s
     check(min(s.values()) >= 0 and s["bank_pages"] == 8191 and 1 <= s["read_peak"] <= 4 and
           s["read_pending"] <= s["read_peak"] and bool(s["skipped_slots"]) == skip and
           bool(s["deferred_records"]) == deferred and
@@ -115,6 +143,9 @@ def validate(r):
     return s
 
 
+RINGS = {kind: [f"{kind}-2304-{mix}-{policy}" for mix in ("uniform", "hot")
+                for policy in ("bank-1", "fifo-1", "fifo-2", "bank-2")]
+         for kind in ("ring", "peak")}
 DEST = [f"dest-2304-{mix}-{policy}" for mix in ("uniform", "hot")
         for policy in ("sync-1", "async-1", "async-2", "sync-2")]
 SCANS = [f"scan-2304-{mix}-{policy}" for mix in ("uniform", "hot")
@@ -130,12 +161,23 @@ def report(rows, order=ORDER):
     for r in rows:
         validate(r)
         g, load = r["GET"], r["LOAD"]
-        rate = load["completed"] * 1e9 / (12e9 + load["drain_ns"])
+        rate = load["completed"] * 1e9 / (r["plan"]["seconds"] * 1e9 + load["drain_ns"])
         cpu = r["ticks"] * 1e6 / r["hz"] / (192000 + r["checked"])
         print(f"| {r['case'][5:]} | {g['p99_ns']/1000:,.1f} | {g['p999_ns']/1000:,.1f} | "
               f"{r['SET']['p99_ns']/1000:,.1f} | {r['SET']['samples']:,} | "
               f"{r['REFUSED']['samples']:,} | {load['in_window']:,} | {rate:,.0f} | {cpu:.2f} |")
     print()
+    if order in RINGS.values():
+        print("| Case | GC commits | Pages retired | Data pages copied or mirrored | Min free pages | Wraps | Pages written | WA | Drain ms |")
+        print("|---|" + "---:|"*8)
+        for r in rows:
+            s, info = validate(r), r["info"]
+            copies = info.get("ring_relocated_pages", s["shadow_pages"])
+            wa = 4096 * info["pages_written"] / info["logical_bytes"]
+            print(f"| {r['case'][5:]} | {info['checkpoints']:,} | {s['retired_pages']:,} | "
+                  f"{copies:,} | {s['min_free_pages']:,} | {info.get('ring_wraps', '–')} | "
+                  f"{info['pages_written']:,} | {wa:.2f} | {r['LOAD']['drain_ns']/1e6:,.2f} |")
+        return
     scan = order == SCANS or order[0].startswith("mark-")
     columns = " Skipped | Source reads |" if scan else ""
     print(f"| Case | Switches | Aborts | Min free pages | SETs left |{columns} Mirrored | Deferred | "
@@ -183,8 +225,11 @@ if __name__ == "__main__":
     experiment.add_argument("--step", action="store_true")
     experiment.add_argument("--scan", action="store_true")
     experiment.add_argument("--dest", action="store_true")
+    experiment.add_argument("--ring", choices=RINGS)
     args = cli.parse_args()
     order = DEST if args.dest else STEPS if args.step else SCANS if args.scan else ORDER
+    if args.ring:
+        order = RINGS[args.ring]
     rows = ([read(args.input / name) for name in order] if args.input.is_dir()
             else [json.loads(line) for line in args.input.read_text().splitlines()])
     report(rows, order)

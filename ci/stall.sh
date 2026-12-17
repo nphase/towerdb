@@ -6,7 +6,7 @@ export PATH="/opt/spdk/scripts:$PATH"
 export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
 cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build . -j5 --target towerd latency
-if [[ ${1:-} == runtime* ]]; then
+if [[ ${1:-} == runtime* || ${1:-} == ring-recovery ]]; then
     cmake -S /src -B . -DTOWER_SEASTAR=ON
     cmake --build . -j3 --target towerd_seastar
 fi
@@ -33,7 +33,7 @@ trial() (
     rpc.py -t 10 nvmf_create_transport -t TCP
     local size=512 capacity=8192
     if [[ $label == plain-group-* ]]; then size=704; fi
-    if [[ $label == export-* || $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* || $label == dest-* ]]; then size=64; fi
+    if [[ $label == export-* || $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* || $label == dest-* || $label == ring-* || $label == peak-* ]]; then size=64; fi
     if [[ $label == runtime-overload-* || $label == schedule-* ]]; then size=192; fi
     if [[ $label == plain-clean-bank-* ]]; then capacity=1000000; fi
     if [[ $label == *-clean-* ]]; then size=192; fi
@@ -58,7 +58,7 @@ trial() (
         python3 -B /src/ci/route_trial.py "$output"
         return
     fi
-    if [[ $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* || $label == dest-* ]]; then
+    if [[ $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* || $label == dest-* || $label == ring-* || $label == peak-* ]]; then
         python3 -B /src/ci/fill_trial.py "$output"
         return
     fi
@@ -234,6 +234,14 @@ case "${1:-sweep}" in
                 trial "schedule-$dist-$choice" "$rate" "$dist"
             done
         done ;;
+    ring|peak)
+        rate=16000
+        if [[ $1 == peak ]]; then rate=32000; fi
+        for dist in uniform hot; do
+            for setting in bank-1 fifo-1 fifo-2 bank-2; do
+                trial "$1-2304-$dist-$setting" "$rate" "$dist"
+            done
+        done ;;
     dest)
         for dist in uniform hot; do
             for setting in sync-1 async-1 async-2 sync-2; do
@@ -326,6 +334,11 @@ case "${1:-sweep}" in
         cmake --build . -j4 --target towerctl
         for n in 1 2 4; do
             trial "export-witness-$n" 0 recovery "$n" witness
+        done ;;
+    ring-recovery)
+        cmake --build . -j4 --target towerctl
+        for n in 1 2 4; do
+            trial "export-ring-$n" 0 recovery "$n" ring
         done ;;
     export-test)
         cmake --build . -j4 --target towerctl

@@ -116,6 +116,8 @@ See [the publication sequence](storage.md#durable-read-overlap) and [failure and
 
 ### Yielding outstanding reads
 
+The experimental [`--ring` layout](ring.md) requires `--reactor --durability durable`. Use a fresh file or blank test namespace and repeat the flag on reopen, including after restore. It uses neither a shadow index nor bank options. It supports concurrent foreground SPDK writes and reads. Reclamation itself is synchronous.
+
 The [`--checkpoint-step-pct` option](step.md) controls how much free space to use between copies when a newly published bank is already at least 75% full. Values 1 through 50 are supported. The default of 50 preserves the previous behavior. INFO reports `checkpoint_step_pct`. A smaller step can increase write amplification. The ordinary first trigger and publication rules are unchanged.
 
 The experimental `--async-checkpoint` flag requires `--async-writes`. It reserves eight separate DMA slots for checkpoint reads and returns to the socket loop between submission and completion. See the [limitations, INFO counters and measurements](async-checkpoint.md). With this flag, `--defer-mirrors` can [leave unplanned positions for the scan](mirrors.md). The optional [`--async-appends`](appends.md) allows independent GETs during bounded writes to the next bank. Mutation and bank reuse wait for every submitted write.

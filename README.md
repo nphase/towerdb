@@ -30,9 +30,11 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
+The opt-in [circular log](docs/ring.md) accepted all **231,024 scheduled writes** across eight local SPDK runs with maximum-size records. The two-bank controls refused 115,672. Engine write amplification averaged 3.03× with the circular log. At 16,000 operations/s, GET P99 ranged from 447 µs to 23.9 ms. At 32,000/s the owner fell behind. The default format is unchanged.
+
 [Maximum-size records at high fill](docs/fill.md) exposed **66,368 refused writes out of 231,024** at 84.4% live bank occupancy on a RAM-backed SPDK target. Three runs beat the 250 µs GET P99 threshold while refusing writes. Monitor both `storage_refusals` and `rejected_commands`. [Starting the next copy earlier](docs/step.md) improved admission at a cost in write amplification. [Skipping empty slots](docs/scan.md) tests the scan cost separately. The [100B sizing model](docs/performance.md#headroom-at-maximum-record-size) accounts for both banks.
 
-In [100 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), seven met the 250 µs GET P99 target. All seven refused writes. [Paired request traces](docs/refusals.md) show when the bank filled. [Asynchronous destination writes](docs/appends.md) improved six of eight latency comparisons but still refused 30.5% of writes at high fill. The default remains synchronous.
+In [116 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), seven met the 250 µs GET P99 target. All seven refused writes. [Paired request traces](docs/refusals.md) show when the bank filled. [Asynchronous destination writes](docs/appends.md) improved six of eight latency comparisons but still refused 30.5% of writes at high fill. The default remains synchronous.
 
 [Per-owner timing](docs/work.md) identified blocking key checks during SET. [Asynchronous overwrite verification](docs/probes.md) let unrelated GETs run during those checks, but lowered GET P99 in just three of eight untraced comparisons. It remains optional. Both the native and Seastar runtimes recovered disconnected writes on the delayed SPDK fixture.
 

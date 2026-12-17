@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Sweep all pre-operation crash boundaries and tear each commit-page write.
 #include "reactor.hpp"
+#include "crc32c.hpp"
+#include <source_location>
 #include <cstring>
 #include <iostream>
 using namespace tower;
@@ -514,7 +516,202 @@ static void grouped_cuts(bool probes = false) {
               << " shared SET publication fault traces passed" << std::endl;
 }
 
+constexpr auto ring = Engine::Format::ring;
+static void check_ring(bool ok, std::source_location loc = std::source_location::current()) {
+    if (!ok)
+        throw std::runtime_error("ring invariant at " + std::to_string(loc.line()));
+}
+
+static void ring_replay() {
+    Media media;
+    media.configure_cache(24);
+    Engine db(media, 4, true, ring);
+    // Equal fingerprints and home slots. Only an exact address identifies
+    // the still-live member, even if a packed sibling has been superseded.
+    std::string first = "88274", other = "45500", key(256, '\0');
+    db.batch({{first, "old"}, {other, "safe"}, {"ttl", "gone", 8}, {first, "current"}});
+    db.commit();
+    db.checkpoint();
+    db.maintain(10, 4);
+    check_ring(!db.get("ttl", 0) && db.expired == 1 && db.size() == 2);
+    for (size_t i = 0; i <= 8192; ++i) {
+        std::string value(i, char(i));
+        db.batch({{"x", "old"}, {key, value}, {"x", "", 0, true}});
+        db.commit();
+        if (i % 71 == 0)
+            db.checkpoint();
+        db.maintain(10, 4);
+        auto plan = db.plan_get(key);
+        check_ring(plan && plan->block + plan->pages <= media.blocks);
+        auto values = db.multi_get({first, other, key, key, "x", "ttl"}, 10);
+        check_ring(values[0] && values[0]->value == "current" && values[1] &&
+                   values[1]->value == "safe" && values[2] && values[2]->value == value &&
+                   values[3] && values[3]->value == value && !values[4] && !values[5]);
+        if (i % 31 == 0 || i == 8192) {
+            media.configure_cache(24);
+            Engine reopened(media, 4, false, ring);
+            check_ring(reopened.size() == 3 && reopened.pages() == db.pages() &&
+                       reopened.get(key, 0)->value == value &&
+                       reopened.get(first, 0)->value == "current" &&
+                       reopened.get(other, 0)->value == "safe");
+        }
+    }
+    // A three-page record preceded by a partial page can drain the last
+    // page exactly. Force unaligned standalone writes as a separate case.
+    for (size_t i = 0; i < 120; ++i) {
+        db.put({key, std::string(8192, char(i))});
+        db.commit();
+        db.maintain(10, 4);
+        Engine reopened(media, 4, false, ring);
+        check_ring(reopened.get(key, 0)->value == std::string(8192, char(i)));
+    }
+    check_ring(db.ring_stats.wraps > 100 && db.ring_stats.skipped_pages &&
+               db.ring_stats.released_padding + db.gap_pages() == db.ring_stats.skipped_pages);
+    std::cout << "8193 ring value sizes, " << db.ring_stats.wraps << " wraps passed\n";
+}
+
+static void ring_full() {
+    Media media;
+    media.blocks = 32;
+    Engine db(media, 32, true, ring);
+    for (size_t i = 0; i < 24; ++i) {
+        db.put({std::to_string(i), "live"});
+        db.commit();
+    }
+    auto drain = [&] {
+        for (size_t i = 0; db.copying() || db.needs_cleaning(); ++i) {
+            check_ring(i < 32);
+            auto before = db.ring_stats.scanned;
+            db.maintain(0, 1000);
+            check_ring(db.ring_stats.scanned - before <= 4);
+            Engine reopened(media, 32, false, ring);
+            check_ring(reopened.size() == db.size());
+        }
+    };
+    drain();
+    check_ring(db.pages() == 24);
+    try {
+        db.batch({{"0", "", 0, true}, {"1", "changed"}});
+        check_ring(false);
+    } catch (const Full&) {
+    }
+    check_ring(db.get("0", 0) && db.get("1", 0)->value == "live");
+    db.put({"0", "", 0, true});
+    db.commit();
+    drain();
+    check_ring(db.pages() == 23 && !db.get("0", 0));
+    db.put({"new", "value"});
+    db.commit();
+    Engine reopened(media, 32, false, ring);
+    check_ring(reopened.size() == 24 && reopened.get("new", 0)->value == "value");
+}
+
+static void ring_format() {
+    Media bank, circular;
+    Engine original(bank, 8, true);
+    Engine db(circular, 8, true, ring);
+    db.put({"key", "committed"});
+    db.commit();
+    auto reject = [](Media media, Engine::Format format) {
+        auto before = media.stable;
+        try {
+            Engine wrong(media, 8, true, format);
+        } catch (const std::runtime_error&) {
+            check_ring(before == media.stable);
+            return;
+        }
+        check_ring(false);
+    };
+    reject(circular, Engine::Format::banks);
+    reject(bank, ring);
+    auto mixed = circular;
+    mixed.stable.replace(page, page, bank.stable, page, page);
+    mixed.cache = mixed.stable;
+    reject(mixed, ring);
+    reject(mixed, Engine::Format::banks);
+    for (size_t off : {16, 24, 64}) {
+        auto bad = circular;
+        bad.stable[off] = char(255);
+        auto crc = crc32c::compute(View(bad.stable).substr(0, page - 4));
+        for (size_t j = 0; j < 4; ++j)
+            bad.stable[page - 4 + j] = char(crc >> (8 * j));
+        bad.cache = bad.stable;
+        reject(bad, ring);
+    }
+    circular.stable[2 * page + 16] ^= 1;
+    circular.cache = circular.stable;
+    reject(circular, ring);
+    Media slice;
+    slice.slice = NamespaceSlice{128, 2, 1};
+    Engine::preflight_slice(slice, true, ring);
+    Engine empty(slice, 8, true, ring);
+    Engine::preflight_slice(slice, false, ring);
+    reject(slice, Engine::Format::banks);
+    slice.slice->owner = 0;
+    reject(slice, ring);
+}
+
+static void ring_cuts() {
+    // Roll the log one generation at a time. At each starting offset cut
+    // every data write, flush and descriptor during a relocation, an atomic
+    // update, then another relocation that can reuse the retired prefix.
+    Media base;
+    Engine seed(base, 8, true, ring);
+    std::string cold(8192, 'c');
+    seed.put({"dead", "initial"});
+    seed.commit();
+    seed.batch({{"cold", cold}, {"first", "old"}, {"second", "old"}, {"dead", "old"}});
+    seed.commit();
+    size_t traces = 0, acks = 0;
+    for (size_t i = 0; i < 32; ++i) {
+        std::string v(8192, char(i));
+        seed.put({"hot", v});
+        seed.commit();
+        seed.maintain(0, 4);
+        for (size_t tear : {0, 1, 16, 64, 512, 4092, 4095, 4096, 8192, 12288}) {
+            for (int boundary = 0; ; ++boundary) {
+                check_ring(boundary < 32);
+                auto media = base;
+                Engine db(media, 8, false, ring);
+                media.remaining = boundary;
+                media.tear = tear;
+                bool ack = false, done = false;
+                try {
+                    db.checkpoint();
+                    db.maintain(0, 4);
+                    db.batch({{"first", cold}, {"second", "new"}, {"dead", "", 0, true}});
+                    db.commit();
+                    ack = true;
+                    db.checkpoint();
+                    db.maintain(0, 4);
+                    done = true;
+                } catch (const Loss&) {
+                }
+                media.remaining = -1;
+                media.cache = media.stable;
+                Engine r(media, 8, false, ring);
+                auto a = r.get("first", 0), b = r.get("second", 0), gone = r.get("dead", 0);
+                bool before = a && b && gone && a->value == "old" && b->value == "old" &&
+                              gone->value == "old";
+                bool after = a && b && !gone && a->value == cold && b->value == "new";
+                check_ring((after || (!ack && before)) && r.get("cold", 0)->value == cold &&
+                           r.get("hot", 0)->value == v);
+                if (done)
+                    break;
+                ++traces;
+                acks += ack;
+            }
+        }
+    }
+    check_ring(seed.ring_stats.wraps && seed.ring_stats.skipped_pages);
+    std::cout << traces << " ring cuts, " << acks << " after ACK passed\n";
+}
+
 int main() {
+    ring_format();
+    ring_full();
+    ring_replay();
+    ring_cuts();
     copy_cuts(false);
     copy_cuts(true);
     copy_cuts(true, true);

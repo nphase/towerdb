@@ -1,5 +1,7 @@
 # Experimental disk format 1
 
+This page describes the default two-bank layout. The [experimental circular log](ring.md#disk-layout) has separate descriptor identifiers, a smaller maximum size per owner and the same record encoding and publication barriers.
+
 Each single-owner Engine uses a fixed-size device with 4096-byte pages. The portable backend uses a locked sparse file with aligned pread/pwrite and fdatasync (F_FULLFSYNC on macOS). Linux also supports O_DIRECT. Device errors fence the process. Reopen with the same geometry after investigating. Never truncate a live database.
 
 ## In-memory read hints

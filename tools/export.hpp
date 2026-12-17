@@ -23,21 +23,27 @@ void export_files(const std::vector<std::unique_ptr<Device>>& owners, const std:
             throw std::runtime_error("inconsistent export layout");
         headers.push_back(io.read(0, 2));
         images.push_back(Engine::file_image(io));
+        if (images.front().format != images.back().format)
+            throw std::runtime_error("inconsistent export format");
     }
     for (size_t i = 0; i < owners.size(); ++i) {
         auto& io = *owners[i];
         const auto& image = images[i];
         auto name = prefix + "." + std::to_string(owners.size()) + "." + std::to_string(i);
         auto file = open_file(name, io.blocks, false, OpenMode::create);
-        for (uint64_t j = 0; j < image.pages;) {
-            service();
-            auto n = std::min<uint64_t>(3, image.pages - j);
-            auto data = io.read(image.first + j, n);
-            file->write(image.first + j, data);
-            if (file->read(image.first + j, n) != data)
-                throw std::runtime_error("export data mismatch");
-            j += n;
-        }
+        auto copy = [&](uint64_t first, uint64_t pages) {
+            for (uint64_t j = 0; j < pages;) {
+                service();
+                auto n = std::min<uint64_t>(3, pages - j);
+                auto data = io.read(first + j, n);
+                file->write(first + j, data);
+                if (file->read(first + j, n) != data)
+                    throw std::runtime_error("export data mismatch");
+                j += n;
+            }
+        };
+        copy(image.first, image.pages);
+        copy(2, image.low_pages);
         file->publish(image.slot, image.descriptor);
         if (file->read(image.slot) != image.descriptor)
             throw std::runtime_error("export descriptor mismatch");

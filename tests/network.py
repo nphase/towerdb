@@ -55,13 +55,16 @@ def free_port():
 
 @contextlib.contextmanager
 def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=False, cache_mib=None, overlap=False, prefill=False,
-          profile=False, poll_us=None, reactor=False, reserve=False, rotate=False, keys=1024, step=None):
+          profile=False, poll_us=None, reactor=False, reserve=False, rotate=False, keys=1024, step=None,
+          ring=False, pages=4096):
     port = free_port()
     extra = [] if flush_ms is None else ["--flush-ms", str(flush_ms)]
     if cache_mib is not None:
         extra += ["--cache-mib", str(cache_mib)]
     if step is not None:
         extra += ["--checkpoint-step-pct", str(step)]
+    if ring:
+        extra.append("--ring")
     if reserve:
         extra.append("--reserve-checkpoint")
     if reactor:
@@ -79,7 +82,7 @@ def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=Fal
     if direct:
         extra.append("--direct")
     p = subprocess.Popen([sys.argv[1], "--file", path, "--port", str(port),
-                          "--shards", str(shards), "--keys", str(keys), "--pages", "4096",
+                          "--shards", str(shards), "--keys", str(keys), "--pages", str(pages),
                           "--durability", mode, *extra], env=dict(os.environ, TOWER_PASSWORD=password),
                          stdout=subprocess.PIPE)
     try:

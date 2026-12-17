@@ -18,9 +18,11 @@ def run(output):
     kind, live, mix, mode, _ = output.name.split("-")
     count = int(live)
     traced = kind == "mark"
+    circular = kind in ("ring", "peak") and mode == "fifo"
+    rate, seconds = ("32000", "6") if kind == "peak" else ("16000", "12")
     option = "--trace-capacity" if traced else "--capacity"
     command = ["taskset", "-c", "10-11", "./latency", option, "--auth",
-               "6380", "16", "16000", "12", live, "8192"]
+               "6380", "16", rate, seconds, live, "8192"]
     if mix == "hot":
         command += ["128", "90"]
     extra = ["--defer-mirrors"] if mode == "defer" else []
@@ -28,6 +30,8 @@ def run(output):
         extra = ["--defer-mirrors"]
         if mode == "skip":
             extra.append("--skip-empty")
+    if kind in ("ring", "peak") and not circular:
+        extra = ["--defer-mirrors"]
     if kind == "dest":
         extra = ["--defer-mirrors"]
         if mode == "async":
@@ -37,7 +41,8 @@ def run(output):
     if traced:
         extra.append(option)
     server_log = (output / "server").open("x") if traced else nullcontext(subprocess.DEVNULL)
-    with server_log as stream, serve(1, "--initialize", "--async-checkpoint", "--work-budgets",
+    storage = "--ring" if circular else "--async-checkpoint"
+    with server_log as stream, serve(1, "--initialize", storage, "--work-budgets",
                               *extra, stdout=stream) as (p, client):
         base = client.info()
         check(not base["keys"] and not base["checkpoints"], "fresh target")
@@ -59,6 +64,8 @@ def run(output):
             for k in ("async_appends", "append_batches", "append_extents", "append_peak",
                       "gets_during_append"):
                 fields[k] = info[k]
+        if kind in ("ring", "peak"):
+            fields.update((k, v) for k, v in info.items() if k.startswith("ring"))
         if "storage_refusals" in info:
             fields["storage_refusals"] = info["storage_refusals"]
         fields.update((k, v) for k, v in info.items() if k.startswith("checkpoint_"))
@@ -67,7 +74,7 @@ def run(output):
         if not traced:
             p.kill()
             check(p.wait(10) == -signal.SIGKILL, "expected process loss")
-    with serve(1) as (_, client):
+    with serve(1, *(["--ring"] if circular else [])) as (_, client):
         recovered = client.info()
         check(recovered["keys"] == count and
               recovered["commit_generations"] >= info["commit_generations"], "lost generation")

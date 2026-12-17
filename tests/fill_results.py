@@ -9,7 +9,7 @@ import sys
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
-from fill_report import DEST, SCANS, STEPS, report, validate
+from fill_report import DEST, RINGS, SCANS, STEPS, report, validate
 from refusal_report import tables, verify
 
 
@@ -117,9 +117,29 @@ for suite in ("dest", "dest-repeat"):
         reject(validate, trials[i])
         target[key] = before
 
+for suite, order in RINGS.items():
+    path = repo / f"docs/results/docker-{suite}.jsonl"
+    if not path.exists():
+        continue
+    trials = list(map(json.loads, path.read_text().splitlines()))
+    with redirect_stdout(StringIO()) as table:
+        report(trials, order)
+    assert table.getvalue().strip() in (repo / "docs/ring.md").read_text()
+    for trial in trials:
+        if trial["info"]["ring"]:
+            assert not trial["CAPACITY"]["refused"]
+    for key in ("ring", "ring_scanned_extents", "ring_relocated_pages", "ring_wraps",
+                "ring_skipped_pages", "ring_released_padding", "ring_gap_pages", "checkpoints",
+                "checkpoint_retired_pages", "checkpoint_published_pages", "pages_written",
+                "checkpoint_active_pages", "checkpoint_shadow_pages", "async_checkpoint"):
+        target = trials[1]["info"]
+        target[key] += 1
+        reject(validate, trials[1])
+        target[key] -= 1
+
 # Compare the joint acceptance condition per run. A fast run with failed
 # writes cannot qualify by borrowing a success count from a slower trial.
-suites = ("work", "probes", "fill", "step", "scan", "refusals", "dest", "dest-repeat")
+suites = ("work", "probes", "fill", "step", "scan", "refusals", "dest", "dest-repeat", *RINGS)
 sources = [repo / f"docs/results/docker-{suite}.jsonl" for suite in suites]
 if all(path.exists() for path in sources):
     register = (repo / "docs/validation.md").read_text()

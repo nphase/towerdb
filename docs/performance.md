@@ -68,6 +68,14 @@ The [destination write trials](appends.md) used 2,304 three-page records in each
 
 A useful lower bound follows directly. Each accepted SET writes three data pages and one descriptor. Each bank switch requires at least 6,912 pages of new live data and one additional descriptor. Over many switches the minimum mean engine bytes per encoded byte are `(4 + 6913 / 426) × 4096 / 8468 = 9.78×`. At the offered SET rate that is at least 199 MB/s in engine writes alone. The bound assumes constant population, maximum records, no expiry or deletes, two whole banks and one durable publication per write. It excludes read traffic, internal NAND amplification and all additional copies from mirroring or aborts. Increasing the bank size at a fixed live fraction changes the time budget but retains much of the copying cost.
 
+### Circular log sizing at 100 billion keys
+
+The [circular log experiment](ring.md) used 6,912 live pages out of 16,382 physical data pages. The two-bank control used the same live bytes and the same physical capacity. Scaling that physical ratio gives 2.912 PB at 100 billion maximum-sized records. The measured gain was lower write amplification and more successful requests on the same hardware. The test does not establish a safe density at higher occupancy.
+
+For one ungrouped maximum-sized SET per live key, 100 billion records occupy 300 billion 4 KiB pages or 1.2288 PB before free space. A circular log would reach its 75% cleaning trigger at that population on about 1.6384 PB. This is a threshold calculation with no allowance for work in progress. One owner can address at most 2³⁹ − 1 data pages (about 2.252 PB). The tested physical ratio at full scale would therefore need multiple owners. Each would need its own allowance for skew, relocation, wrap padding and deletes. Even the combined capacity of 190 drives of 15.36 TB each would require an appropriate namespace or a new multi-device path.
+
+The circular path retains a single index. At 125 billion 12-byte slots it needs 1.5 TB plus about 3.91 GB of expiry bounds before caches, DMA, allocator, network and OS overheads. The [two-host index exercise](experiments.md#concurrent-100-billion-entry-index-check) did not populate this circular layout. A complete capacity demonstration still requires writing and reading real payloads, restarting and sustaining the service on one node.
+
 ## Throughput and wear
 
 At 10M ops/s and 85/15, expect 8.5M reads/s and 1.5M writes/s, or 129.6B writes/day. With one returned value per read, 1 KiB consumes 69.6 Gbit/s of response payload and 4 KiB consumes 278.5 Gbit/s. Allow additional protocol overhead. At 4 KiB even dual 100 GbE cannot sustain this target.

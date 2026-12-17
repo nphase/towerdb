@@ -45,7 +45,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Test skipping empty slots during high live fill](docs/scan.md) at the default checkpoint step.
 - [x] [Trace high-fill refusals and the first missed arrival per connection](docs/refusals.md) with free pages and bank switch times.
 - [x] [Compare asynchronous destination writes](docs/appends.md) with the synchronous baseline and test reuse after a partially staged batch exhausts the destination.
-- [ ] Restore write headroom at high live fill. Use the [minimum cleaning rate](docs/performance.md#minimum-cleaning-rate-at-844-live-fill) to compare whole-bank copying with reclaiming smaller regions. Compare admission, write amplification, tail latency and progress under sustained demand and bursts.
+- [x] [Compare smaller reclamation units with whole-bank copying](docs/ring.md) on the same device under sustained load and bursts. Check admission, write amplification, tail latency and recovery.
+- [ ] Reduce synchronous work per circular-log maintenance pass. Preserve the final flush before reuse and check scheduled GET P99, refusal counts and drain time together.
+- [ ] Measure circular-log admission at higher physical fill and under heavy expiry and delete churn. Track the cost of accumulating deleted index slots.
 - [ ] Measure the cost of each work class and the gap between socket polls on dedicated hardware before testing a deficit scheduler.
 - [x] [Compare up-front checkpoint memory and incremental reset](docs/operations.md#reserving-checkpoint-memory) with allocation on demand.
 - [ ] Measure allocator overhead under shard imbalance, including RSS, bytes per key and cross-thread frees.

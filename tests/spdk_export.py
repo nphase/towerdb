@@ -67,9 +67,14 @@ def witness(root):
 
     slots = 2304 if n == 1 else 2048
     ledger = root / "witness.db"
-    options = ["--async-appends"] if mode == "appends" else []
-    with serve(n, "--initialize", "--checkpoint-step-pct", "10", "--work-budgets",
-               "--async-checkpoint", "--async-probes", "--defer-mirrors", *options) as (p, client):
+    # Three complete versions fill both sides of the circular log, including
+    # layouts with four independently wrapped slices on this 64 MiB fixture.
+    layout = ["--ring"] if mode == "ring" else []
+    versions = 3 if layout else 2
+    options = layout or ["--async-checkpoint", "--defer-mirrors", "--checkpoint-step-pct", "10"]
+    if mode == "appends":
+        options.append("--async-appends")
+    with serve(n, "--initialize", "--work-budgets", "--async-probes", *options) as (p, client):
         send = client.set
 
         def paced(k, v):
@@ -77,27 +82,31 @@ def witness(root):
             return send(k, v)
 
         client.set = paced
-        powercheck.write(client, ledger, slots, 2 * slots)
+        powercheck.write(client, ledger, slots, versions * slots)
         meta = client.info()
         p.kill()
         assert p.wait(12) == -signal.SIGKILL
 
     with closing(powercheck.ledger(ledger, False)) as db:
         seed, = db.execute("SELECT seed FROM run").fetchone()
-        assert db.execute("SELECT COUNT(*), SUM(ack) FROM events").fetchone() == (2 * slots, 2 * slots)
+        assert db.execute("SELECT COUNT(*), SUM(ack) FROM events").fetchone() == (versions * slots, versions * slots)
     population = [0] * n
     for i in range(slots):
         population[shard(powercheck.key(seed, i), n)] += 1
     for i, count in enumerate(population):
         prefix = f"reactor_{i}_" if n > 1 else ""
         assert meta[prefix + "keys"] == count
-        assert meta[prefix + "async_commits"] == 2 * count
-        assert meta[prefix + "probe_reads"] == count
+        assert meta[prefix + "async_commits"] == versions * count
+        assert meta[prefix + "probe_reads"] == (versions - 1) * count
         if mode == "appends":
             assert meta[prefix + "append_extents"] > 0
     assert meta["async_appends"] == int(mode == "appends")
+    if layout:
+        assert meta["ring"] == 1
+        if n == 1:
+            assert meta["ring_wraps"] >= 1 and meta["ring_skipped_pages"] > 0
     assert meta["keys"] == slots and meta["checkpoints"] >= n
-    assert meta["commit_generations"] == n + 2 * slots + meta["checkpoints"]
+    assert meta["commit_generations"] == n + versions * slots + meta["checkpoints"]
     assert meta["rejected_commands"] == meta["storage_refusals"] == 0
 
     before = stats()
@@ -110,11 +119,20 @@ def witness(root):
         assert c.dbsize() == slots
         powercheck.verify(c, ledger)
 
-    with serve(n) as (_, client):
+    if layout and n == 1:
+        from runtime_trial import serve as runtime
+        with runtime("seastar", env, False, layout, stdout=subprocess.DEVNULL) as (_, client):
+            check_recovery(client)
+            assert client.set(b"seastar-marker", b"from-seastar")
+    with serve(n, *layout) as (_, client):
+        if layout and n == 1:
+            assert client.get(b"seastar-marker") == b"from-seastar"
+            assert client.delete(b"seastar-marker") == 1
+            print(f"RING_SEASTAR checked={slots} native_marker_verified=1", flush=True)
         check_recovery(client)
     snapshot("restore", root/"saved", root/"restored")
     cmd = ["./towerd", "--file", root/"restored/data/db", "--pages", str(16384 // n),
-           "--keys", str(capacity), "--shards", str(n), "--reactor"]
+           "--keys", str(capacity), "--shards", str(n), "--reactor", *layout]
     for first in (True, False):
         with process(cmd, env=env, stdout=subprocess.DEVNULL) as server:
             wait_port("127.0.0.1", 6380, 10, server)
@@ -132,14 +150,17 @@ def witness(root):
                         assert str(exc).startswith("recovery mismatch slot=0 "), exc
                     else:
                         raise AssertionError("accepted stale version")
-                    assert client.set(k, powercheck.value(seed, 0, slots + 1))
+                    assert client.set(k, powercheck.value(seed, 0, (versions - 1) * slots + 1))
     label = "APPEND_WITNESS" if mode == "appends" else "WITNESS"
+    if layout:
+        label = "RING_WITNESS"
+    counter = "gc_commits" if layout else "switches"
     print(f"{label} owners={n} keys={slots} largest_owner={max(population)} "
-          f"acked={2*slots} probes={slots} switches={meta['checkpoints']} "
+          f"acked={versions*slots} probes={(versions-1)*slots} {counter}={meta['checkpoints']} "
           "refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3", flush=True)
 
 
-if mode in ("witness", "appends"):
+if mode in ("witness", "appends", "ring"):
     with tempfile.TemporaryDirectory() as d:
         witness(Path(d))
     sys.exit(0)
