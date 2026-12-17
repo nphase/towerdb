@@ -1,0 +1,8 @@
+EXPIRY start owners=4 limit=25000083032 regions=488282872 bytes=0 sparse=0 dense=0 elapsed_ms=0 rss_kib=7704 anon_kib=1056 swap_kib=0
+EXPIRY built owners=4 limit=25000083032 regions=488282872 bytes=3968267232 sparse=0 dense=0 elapsed_ms=10722 rss_kib=3883000 anon_kib=3876352 swap_kib=0
+EXPIRY rearmed owners=4 limit=25000083032 regions=488282872 bytes=3968267232 sparse=119300 dense=0 elapsed_ms=10835 rss_kib=3883000 anon_kib=3876352 swap_kib=0
+EXPIRY empty owners=4 limit=25000083032 regions=488282872 bytes=3968267232 sparse=119300 dense=488282872 elapsed_ms=13745 rss_kib=3883000 anon_kib=3876352 swap_kib=0
+EXPIRY start owners=64 limit=1562609288 regions=488315456 bytes=0 sparse=0 dense=0 elapsed_ms=0 rss_kib=7780 anon_kib=1060 swap_kib=0
+EXPIRY built owners=64 limit=1562609288 regions=488315456 bytes=3968532992 sparse=0 dense=0 elapsed_ms=2232 rss_kib=3883556 anon_kib=3876832 swap_kib=0
+EXPIRY rearmed owners=64 limit=1562609288 regions=488315456 bytes=3968532992 sparse=119360 dense=0 elapsed_ms=2288 rss_kib=3883556 anon_kib=3876832 swap_kib=0
+EXPIRY empty owners=64 limit=1562609288 regions=488315456 bytes=3968532992 sparse=119360 dense=488315456 elapsed_ms=5127 rss_kib=3883556 anon_kib=3876832 swap_kib=0

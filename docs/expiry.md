@@ -23,6 +23,26 @@ The [capacity calculation](../ci/route_capacity.py) uses the [100 billion ID rou
 | 16 | 3,906,339,456 | 62,005,760 | 1,504,002,667,520 |
 | 64 | 3,906,523,648 | 62,009,344 | 1,504,073,449,472 |
 
+## Full-size deadline arrays
+
+The [memory driver](../tools/expiry_check.cpp) allocated the actual region and parent arrays for the [measured per-owner key limits](route-capacity.md#initial-load-sizing). Each run kept all owners allocated together in one ARM64 Linux VM. A single thread initialized a synthetic future deadline in every region, built the tree, lowered every 4,093rd deadline starting at the last region, then found and rearmed those regions in ascending order. It checked the original deadline of **every** region in circular order starting at the midpoint, cleared each one and verified every leaf and root was empty.
+
+| Owners | Regions checked | Array bytes | Sparse rechecks | Built RSS KiB | Lowest anonymous KiB after build | Swap KiB |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 488,282,872 | 3,968,267,232 | 119,300 | 3,883,000 | 3,876,352 | 0 |
+| 64 | 488,315,456 | 3,968,532,992 | 119,360 | 3,883,556 | 3,876,832 | 0 |
+
+The [raw readings](results/expiry-100b.txt) capture Linux process RSS, anonymous RSS and swap at startup, after building, after rearming and after clearing. At the three post-build samples the anonymous resident bytes covered the array capacities and Linux reported zero process swap. These point samples cannot rule out eviction between samples or paging by the host. This exercises the full metadata for expiry only. It does not allocate the 12-byte key slots, store any records or measure server expiry throughput at 100 billion keys.
+
+To rerun on Linux, allow at least 4 GiB of available RAM plus system overhead. The [report](../ci/expiry_memory.py) verifies the allocated bytes, counts and residency against the original routing data. The driver accepts the key limit per owner and the number of owners, with a total limit of 101 billion positions to accommodate uneven routing.
+
+```sh
+cmake --build build --target expiry_check
+build/expiry_check 25000083032 4 > build/expiry-100b.txt
+build/expiry_check 1562609288 64 >> build/expiry-100b.txt
+python3 -B ci/expiry_memory.py docs/results/routes-100b.json build/expiry-100b.txt
+```
+
 ## Churn under load
 
 The [runner](../tests/expiry_churn.py) fills every key position with 16,384 distinct 256-byte binary keys and 8 KiB values on an isolated 224 MiB SPDK NVMe/TCP RAM target. The owner limits are 4,096 each on four native owners and 16,384 on one native or Seastar owner. Each owner starts at about 85.7% physical live occupancy. The target runs on CPU 1, the native owners on 2, 4, 6 and 8 or a single runtime on 2, the expiry client on 9 and the load generator on 10 and 11. The server uses durable ACKs, a 94% cleaning trigger, asynchronous reclamation and probes, paced groups of up to eight, queued GET progress and no cache.

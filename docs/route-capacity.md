@@ -38,7 +38,7 @@ At four owners the modeled circular layout requires about 1.504 TB for slots and
 
 The [integration test](../tests/route_capacity.py) sends IDs 0 through 256 with distinct 8 KiB values to two file-backed ring reactors. They split 133 and 124. With a limit of 129 the server refuses exactly four SETs. With 133 per owner it accepts all 257. At 540 pages per owner there is no cleaning on first load. Reducing the slice to 539 pages triggers cleaning on the busier owner. The test kills the server in each case, reopens the files and verifies every value and every expected miss. A separate Python hash checks all 65,536 bins for small ranges near both ends of the full ID space, including uneven worker splits.
 
-The [optional expiry index](expiry.md#capacity-cost) adds upper levels above those regional bounds. Use `--expiry-index` with the capacity report to account for them.
+The [optional expiry index](expiry.md#capacity-cost) adds upper levels above those regional bounds. Use `--expiry-index` with the capacity report to account for them. The [full-size expiry check](expiry.md#full-size-deadline-arrays) allocated and verified the deadline arrays for both four and 64 owners.
 
 ## Expired keys and replacement writes
 

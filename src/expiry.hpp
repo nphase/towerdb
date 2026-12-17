@@ -46,6 +46,12 @@ class ExpiryBounds {
   public:
     explicit ExpiryBounds(size_t regions) : leaves(regions) {}
     size_t size() const { return leaves.size(); }
+    size_t bytes() const {
+        size_t entries = leaves.capacity();
+        for (const auto& row : parents)
+            entries += row.capacity();
+        return entries * sizeof(uint64_t);
+    }
     uint64_t at(size_t i) const { return leaves[i]; }
 
     // Built once after replay, before serving traffic. No allocation on
