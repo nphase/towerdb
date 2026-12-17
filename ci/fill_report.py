@@ -34,6 +34,10 @@ def validate(r):
         deferred = True
         check(r["info"]["checkpoint_step_pct"] == 50 and
               "storage_refusals" in r["info"], "scan settings")
+    if kind == "dest":
+        deferred = True
+        check(r["info"]["checkpoint_step_pct"] == 50 and
+              "storage_refusals" in r["info"], "destination settings")
     if kind == "step":
         deferred = True
         check(r["info"]["checkpoint_step_pct"] == int(mode) and
@@ -94,9 +98,25 @@ def validate(r):
           3*n*switches <= s["published_pages"] <= min(s["shadow_pages"], 8191*switches) and
           0 < switches and s["retired_pages"] <= (8191 - s["min_free_pages"]) * switches,
           "bank accounting")
+    if kind == "dest":
+        enabled = mode == "async"
+        batches, extents = info["append_batches"], info["append_extents"]
+        depth, concurrent = info["append_peak"], info["gets_during_append"]
+        check(info["async_appends"] == int(enabled), "destination policy")
+        if enabled:
+            # There is no partial page at these fixed sizes. Even the last
+            # window of an aborted copy can have sealed extents.
+            check(0 < batches <= extents <= s["copied_records"] and
+                  1 <= depth <= 4 and extents <= depth * batches and
+                  0 <= concurrent <= min(info["async_gets"], batches * info["read_depth"]),
+                  "asynchronous destination totals")
+        else:
+            check(not any((batches, extents, depth, concurrent)), "unexpected destination DMA")
     return s
 
 
+DEST = [f"dest-2304-{mix}-{policy}" for mix in ("uniform", "hot")
+        for policy in ("sync-1", "async-1", "async-2", "sync-2")]
 SCANS = [f"scan-2304-{mix}-{policy}" for mix in ("uniform", "hot")
          for policy in ("window-1", "skip-1", "skip-2", "window-2")]
 STEPS = [f"step-2304-{mix}-{policy}" for mix in ("uniform", "hot")
@@ -133,6 +153,17 @@ def report(rows, order=ORDER):
               f"{m['pages_written']:,} | {wa:.2f} |")
 
 
+    if order == DEST:
+        print()
+        print("| Case | Batches | Extents | Max batch | GETs during append | GET dispatch P99 µs | GET RTT P99 µs | Drain ms |")
+        print("|---|" + "---:|"*7)
+        for r in rows:
+            info, g = r["info"], r["GET"]
+            fields = ("append_batches", "append_extents", "append_peak", "gets_during_append")
+            print(f"| {r['case'][5:]} | " + " | ".join(f"{info[k]:,}" for k in fields) +
+                  f" | {g['dispatch_p99_ns']/1000:,.1f} | {g['rtt_p99_ns']/1000:,.1f} | "
+                  f"{r['LOAD']['drain_ns']/1e6:,.2f} |")
+
     if scan:
         print()
         print("| Case | Dispatch P99 µs | RTT P99 µs | GETs blocked | Share of total GET time blocked | Drain ms |")
@@ -151,8 +182,9 @@ if __name__ == "__main__":
     experiment = cli.add_mutually_exclusive_group()
     experiment.add_argument("--step", action="store_true")
     experiment.add_argument("--scan", action="store_true")
+    experiment.add_argument("--dest", action="store_true")
     args = cli.parse_args()
-    order = STEPS if args.step else SCANS if args.scan else ORDER
+    order = DEST if args.dest else STEPS if args.step else SCANS if args.scan else ORDER
     rows = ([read(args.input / name) for name in order] if args.input.is_dir()
             else [json.loads(line) for line in args.input.read_text().splitlines()])
     report(rows, order)

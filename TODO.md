@@ -14,6 +14,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare paced loopback with authenticated in-memory Redis](docs/pause.md). Measure thread CPU across long gaps and recovery from a missed arrival under continuous load.
 - [x] [Attribute active gaps on loopback](docs/work.md) to storage progress, inbox handling, socket work and synchronous drains.
 - [x] [Compare asynchronous overwrite reads](docs/probes.md) with full-key verification and bounded admission during the read.
+- [ ] Reproduce the [four-owner failure](docs/appends.md#recovery-under-load) with controlled CPU contention, using the new request diagnostics. Check both reply timing and shutdown.
 - [ ] Repeat on dedicated CPUs to check for VM scheduling effects and measure long gaps under sustained pressure.
 - [ ] Repeat the Seastar comparison on dedicated CPUs with a physical NVMe target before choosing a production multicore runtime. Preserve ordering, shutdown, recovery, bounded admission and background progress.
 - [x] [Compare direct TCP, local mutual TLS and two-host mutual TLS](docs/network.md#two-host-spdk-comparison) on the same SPDK server with verified replies. Retain all trials, including the uniform run with a multi-second backlog.
@@ -43,8 +44,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare smaller steps between checkpoints](docs/step.md) with unchanged publication barriers and per-command storage error counts.
 - [x] [Test skipping empty slots during high live fill](docs/scan.md) at the default checkpoint step.
 - [x] [Trace high-fill refusals and the first missed arrival per connection](docs/refusals.md) with free pages and bank switch times.
-- [ ] Compare synchronous checkpoint destination writes with bounded asynchronous writes. Ensure that no abandoned write can modify a reused bank.
-- [ ] Restore write headroom at high live fill. Compare admission, write amplification, tail latency and progress under sustained demand and bursts.
+- [x] [Compare asynchronous destination writes](docs/appends.md) with the synchronous baseline and test reuse after a partially staged batch exhausts the destination.
+- [ ] Restore write headroom at high live fill. Use the [minimum cleaning rate](docs/performance.md#minimum-cleaning-rate-at-844-live-fill) to compare whole-bank copying with reclaiming smaller regions. Compare admission, write amplification, tail latency and progress under sustained demand and bursts.
 - [ ] Measure the cost of each work class and the gap between socket polls on dedicated hardware before testing a deficit scheduler.
 - [x] [Compare up-front checkpoint memory and incremental reset](docs/operations.md#reserving-checkpoint-memory) with allocation on demand.
 - [ ] Measure allocator overhead under shard imbalance, including RSS, bytes per key and cross-thread frees.

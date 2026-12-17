@@ -45,7 +45,8 @@ struct AsyncReader {
     virtual std::optional<std::string_view> completed(size_t slot) = 0;
     virtual void release(size_t slot) noexcept = 0;
 };
-// The engine owns each sealed extent until the final flush completes.
+// The engine owns foreground bytes through the final flush. Shadow
+// bytes remain live through the last transfer of the entire batch.
 struct DataWrite {
     uint64_t block;
     std::string data;
@@ -54,7 +55,7 @@ struct DataWrite {
 // completes. A submission or completion error is fatal at every stage.
 class AsyncCommit {
   public:
-    enum class Stage { idle, data, data_flush, descriptor, final_flush };
+    enum class Stage { idle, shadow, data, data_flush, descriptor, final_flush };
     Stage current_stage() const { return stage; }
 
   private:
@@ -63,15 +64,18 @@ class AsyncCommit {
     std::string bytes;
 
     std::span<const DataWrite> unissued;
+    void issue_extent() {
+        const auto& extent = unissued.front();
+        unissued = unissued.subspan(1);
+        submit_write(extent.block, extent.data);
+    }
     void next_extent() {
         if (unissued.empty()) {
             stage = Stage::data_flush;
             submit_flush();
         } else {
             stage = Stage::data;
-            const auto& extent = unissued.front();
-            unissued = unissued.subspan(1);
-            submit_write(extent.block, extent.data);
+            issue_extent();
         }
     }
 
@@ -81,6 +85,31 @@ class AsyncCommit {
 
   public:
     virtual ~AsyncCommit() = default;
+    // Use the same DMA slot for unpublished checkpoint data. It stays
+    // exclusive until the owner consumes the last completion. Only the
+    // later bank switch can flush and publish this data.
+    void start_shadow(std::span<const DataWrite> extents) {
+        if (stage != Stage::idle || extents.empty() || extents.size() > AsyncReader::copy_slots + 1)
+            throw std::logic_error("invalid shadow batch");
+        for (auto& e : extents)
+            if (e.block < 2)
+                throw std::logic_error("shadow extent overlaps descriptor");
+        stage = Stage::shadow;
+        unissued = extents;
+        issue_extent();
+    }
+    bool poll_shadow() {
+        if (stage != Stage::shadow)
+            throw std::logic_error("no active shadow batch");
+        if (!step_done())
+            return false;
+        if (!unissued.empty()) {
+            issue_extent();
+            return false;
+        }
+        stage = Stage::idle;
+        return true;
+    }
     bool writing_data() const { return stage == Stage::data; }
     void start(uint64_t block, std::string data, std::span<const DataWrite> extents) {
         if (stage != Stage::idle || block > 1 || data.size() != page)
@@ -91,7 +120,7 @@ class AsyncCommit {
         next_extent();
     }
     bool poll_commit() {
-        if (stage == Stage::idle)
+        if (stage == Stage::idle || stage == Stage::shadow)
             throw std::logic_error("no active commit");
         if (!step_done())
             return false;

@@ -55,6 +55,7 @@ struct Config {
     bool rotate_accept = false, trace_cpu = false, trace_work = false, trace_capacity = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
+    bool async_appends = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
 Config options(int argc, char** argv) {
@@ -63,6 +64,10 @@ Config options(int argc, char** argv) {
         View k = argv[i];
         if (k == "--reactor") {
             c.reactor = true;
+            continue;
+        }
+        if (k == "--async-appends") {
+            c.async_appends = true;
             continue;
         }
         if (k == "--async-probes") {
@@ -186,6 +191,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("multiple NVMe shards require --reactor");
     if (c.async_probes && !c.async_writes)
         throw std::invalid_argument("--async-probes requires --async-writes");
+    if (c.async_appends && !c.async_checkpoint)
+        throw std::invalid_argument("--async-appends requires --async-checkpoint");
     if (c.skip_empty && !c.async_checkpoint)
         throw std::invalid_argument("--skip-empty requires --async-checkpoint");
     if (c.defer_mirrors && !c.async_checkpoint)
@@ -395,6 +402,10 @@ struct Server {
             inbox->storage_refusals = reactor->storage_refusals;
         inbox->submitted = reactor->submitted;
         inbox->joined_sets = reactor->joined_sets;
+        if (cfg.async_appends) {
+            inbox->append_extents = reactor->append_extents;
+            inbox->gets_during_append = reactor->gets_during_append;
+        }
         if (cfg.async_probes) {
             inbox->probes = reactor->probe_reads;
             inbox->concurrent_gets = reactor->gets_during_probe;
@@ -511,6 +522,10 @@ struct Server {
                 field(prefix + "accepted", peer.accepted);
                 field(prefix + "keys", peer.keys);
                 field(prefix + "storage_refusals", peer.storage_refusals);
+                if (cfg.async_appends) {
+                    field(prefix + "append_extents", peer.append_extents);
+                    field(prefix + "gets_during_append", peer.gets_during_append);
+                }
                 field(prefix + "async_gets", peer.submitted);
                 field(prefix + "joined_sets", peer.joined_sets);
                 field(prefix + "probe_reads", peer.probes);
@@ -546,6 +561,11 @@ struct Server {
         field("reserve_checkpoint", cfg.reserve_checkpoint);
         field("checkpoint_step_pct", cfg.checkpoint_step_pct);
         field("async_checkpoint", cfg.async_checkpoint);
+        field("async_appends", cfg.async_appends);
+        field("append_batches", reactor ? reactor->append_batches : 0);
+        field("append_extents", reactor ? reactor->append_extents : 0);
+        field("append_peak", reactor ? reactor->append_peak : 0);
+        field("gets_during_append", reactor ? reactor->gets_during_append : 0);
         field("defer_mirrors", cfg.defer_mirrors);
         field("skip_empty", cfg.skip_empty);
         field("checkpoint_reads", reactor ? reactor->copy_reads : 0);
@@ -928,7 +948,7 @@ struct Server {
                                             cfg.flush_ms, cfg.read_depth, cfg.overlap,
                                             cfg.async_writes, ReactorClock{}, cfg.yield_reads,
                                             cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint,
-                                            cfg.async_probes);
+                                            cfg.async_probes, cfg.async_appends);
         if (requests)
             engine->work = requests->profile(owner);
         reactor->requests = requests.get();

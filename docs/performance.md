@@ -62,6 +62,12 @@ These trials used 1,536 and 2,304 keys, respectively. Neither fill level establi
 
 The one-owner limit is 2⁴⁰ pages, about 4.504 decimal PB including both banks. A 100-billion-key layout at maximum record size and 50% live occupancy alone requires 4.9152 PB across both banks. It exceeds the current per-owner address range. Multiple owners can use separate slices, each subject to that limit. The current SPDK group still requires a single namespace. An array with the same aggregate capacity has not been demonstrated. A standalone full node would also have to host the [active and checkpoint indexes](#cost-per-billion-records) and sustain recovery and cleaning while serving the scheduled mix.
 
+### Minimum cleaning rate at 84.4% live fill
+
+The [destination write trials](appends.md) used 2,304 three-page records in each 8,191-page bank. A newly published bank must contain at least 6,912 live pages. After reserving one page for deletion, at most **426 additional SETs** fit. The measured schedule has 28,878 SETs in 12 seconds, or 2,406.5/s. To accept all of them indefinitely, an owner would need at least 5.65 bank switches per second on average, one every 177 ms. With a perfectly compact destination and a 50% step, the next copy begins after 213 SETs, leaving another 213 or about 88.5 ms at that average rate. Real bursts and mirrored updates shorten that margin.
+
+A useful lower bound follows directly. Each accepted SET writes three data pages and one descriptor. Each bank switch requires at least 6,912 pages of new live data and one additional descriptor. Over many switches the minimum mean engine bytes per encoded byte are `(4 + 6913 / 426) × 4096 / 8468 = 9.78×`. At the offered SET rate that is at least 199 MB/s in engine writes alone. The bound assumes constant population, maximum records, no expiry or deletes, two whole banks and one durable publication per write. It excludes read traffic, internal NAND amplification and all additional copies from mirroring or aborts. Increasing the bank size at a fixed live fraction changes the time budget but retains much of the copying cost.
+
 ## Throughput and wear
 
 At 10M ops/s and 85/15, expect 8.5M reads/s and 1.5M writes/s, or 129.6B writes/day. With one returned value per read, 1 KiB consumes 69.6 Gbit/s of response payload and 4 KiB consumes 278.5 Gbit/s. Allow additional protocol overhead. At 4 KiB even dual 100 GbE cannot sustain this target.

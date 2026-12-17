@@ -16,7 +16,7 @@ Window scans four index positions per checkpoint batch. Skip first passes up to 
 - Of 387,287 GETs scheduled during observed full periods, 24,582 took at least 250 µs (6.35%). Of 917,689 scheduled at other times, 43,851 did (4.78%). In five of eight individual runs a smaller fraction of reads was late during observed full periods. The second uniform window run had 10,895 late GETs in those periods. Results vary considerably across runs, and the pooled fractions hide that variation.
 - The system completed 438 switches including preload and the time before INFO. The timed client intervals contained 425 switches. Graceful shutdown flushed the traces. All 18,432 expected values matched on reopen. Each timed key uses a fixed payload. A [separate versioned recovery drill](operations.md#checking-versions-across-spdk-export-and-restore) checks for stale overwrites after process loss.
 
-The default policy remains unchanged. The next comparison should isolate checkpoint destination writes. Keep the two barriers, check for canceled or stale writes before reusing a bank and compare untraced runs for successful throughput, amplification and tail latency. The observations here also justify separate measurements of client scheduling and time spent servicing sockets on dedicated cores.
+The default policy remains unchanged. The [next comparison](appends.md) isolates checkpoint destination writes. Keep the two barriers, check for canceled or stale writes before reusing a bank and compare untraced runs for successful throughput, amplification and tail latency. The observations here also justify separate measurements of client scheduling and time spent servicing sockets on dedicated cores.
 
 ## Reading the tables
 

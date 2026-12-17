@@ -67,8 +67,9 @@ def witness(root):
 
     slots = 2304 if n == 1 else 2048
     ledger = root / "witness.db"
+    options = ["--async-appends"] if mode == "appends" else []
     with serve(n, "--initialize", "--checkpoint-step-pct", "10", "--work-budgets",
-               "--async-checkpoint", "--async-probes", "--defer-mirrors") as (p, client):
+               "--async-checkpoint", "--async-probes", "--defer-mirrors", *options) as (p, client):
         send = client.set
 
         def paced(k, v):
@@ -92,6 +93,9 @@ def witness(root):
         assert meta[prefix + "keys"] == count
         assert meta[prefix + "async_commits"] == 2 * count
         assert meta[prefix + "probe_reads"] == count
+        if mode == "appends":
+            assert meta[prefix + "append_extents"] > 0
+    assert meta["async_appends"] == int(mode == "appends")
     assert meta["keys"] == slots and meta["checkpoints"] >= n
     assert meta["commit_generations"] == n + 2 * slots + meta["checkpoints"]
     assert meta["rejected_commands"] == meta["storage_refusals"] == 0
@@ -129,12 +133,13 @@ def witness(root):
                     else:
                         raise AssertionError("accepted stale version")
                     assert client.set(k, powercheck.value(seed, 0, slots + 1))
-    print(f"WITNESS owners={n} keys={slots} largest_owner={max(population)} "
+    label = "APPEND_WITNESS" if mode == "appends" else "WITNESS"
+    print(f"{label} owners={n} keys={slots} largest_owner={max(population)} "
           f"acked={2*slots} probes={slots} switches={meta['checkpoints']} "
           "refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3", flush=True)
 
 
-if mode == "witness":
+if mode in ("witness", "appends"):
     with tempfile.TemporaryDirectory() as d:
         witness(Path(d))
     sys.exit(0)

@@ -1,0 +1,40 @@
+Overlapping fixtures
+native two switches and 72 acknowledged changes before kill
+seastar two switches and 72 acknowledged changes before kill
+Both cross-runtime reopens and 7168 key checks passed
+LOAD completed=192000 in_window=25543 drain_ns=55419002987
+GET samples=163122 dispatch_p99_ns=54022635519 rtt_p99_ns=46006271 p50_ns=23488102399 p99_ns=54022635519 p999_ns=55431921663 p9999_ns=55448067904 max_ns=55448067904
+SET samples=28878 dispatch_p99_ns=54089744383 rtt_p99_ns=115867647 p50_ns=23521656831 p99_ns=54089744383 p999_ns=55431921663 p9999_ns=55447317029 max_ns=55447317029
+APPENDS 2 extents 8188 gets 6624
+OWNERS 2 forwarded 96453 switches 4 rejected 0
+REOPEN 2 4096 values matched after SIGKILL
+1200 differential commands passed
+60 expiry boundary comparisons passed
+latency: benchmark request failed, no results reported
+Four owners failed the client check above and then exceeded the 12 second shutdown timeout.
+
+Isolated repeat
+native two switches and 72 acknowledged changes before kill
+seastar two switches and 72 acknowledged changes before kill
+Both cross-runtime reopens and 7168 key checks passed
+LOAD completed=192000 in_window=191995 drain_ns=109503
+GET samples=163122 dispatch_p99_ns=91619327 rtt_p99_ns=996351 p50_ns=132607 p99_ns=92012543 p999_ns=102236159 p9999_ns=108396543 max_ns=110213542
+SET samples=28878 dispatch_p99_ns=91357183 rtt_p99_ns=1951743 p50_ns=266751 p99_ns=92405759 p999_ns=101187583 p9999_ns=109707263 max_ns=110498167
+APPENDS 2 extents 8188 gets 4417
+OWNERS 2 forwarded 97809 switches 4 rejected 0
+REOPEN 2 4096 values matched after SIGKILL
+1200 differential commands passed
+60 expiry boundary comparisons passed
+LOAD completed=192000 in_window=191995 drain_ns=174669
+GET samples=163122 dispatch_p99_ns=27262975 rtt_p99_ns=1019903 p50_ns=146431 p99_ns=27688959 p999_ns=38207487 p9999_ns=42270719 max_ns=44891294
+SET samples=28878 dispatch_p99_ns=27525119 rtt_p99_ns=1683455 p50_ns=259327 p99_ns=28442623 p999_ns=39452671 p9999_ns=42729471 max_ns=44642086
+APPENDS 4 extents 8185 gets 3796
+OWNERS 4 forwarded 147132 switches 8 rejected 0
+REOPEN 4 4096 values matched after SIGKILL
+1200 differential commands passed
+60 expiry boundary comparisons passed
+
+Versioned export and restore
+APPEND_WITNESS owners=1 keys=2304 largest_owner=2304 acked=4608 probes=2304 switches=45 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3
+APPEND_WITNESS owners=2 keys=2048 largest_owner=1047 acked=4096 probes=2048 switches=70 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3
+APPEND_WITNESS owners=4 keys=2048 largest_owner=540 acked=4096 probes=2048 switches=107 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3

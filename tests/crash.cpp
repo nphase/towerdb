@@ -294,7 +294,8 @@ struct CopyMedia final : ReactorMedia {
     }
 };
 
-static void copy_cuts(bool defer, bool pair = false, bool skip = false, bool probes = false) {
+static void copy_cuts(bool defer, bool pair = false, bool skip = false, bool probes = false,
+                      bool appends = false) {
     // At capacity 16 the first window covers 0..7, or 1..8 after skipping 0.
     // Change the last planned slot and the first unplanned one together.
     auto at = [](std::string key, size_t position) {
@@ -330,7 +331,7 @@ static void copy_cuts(bool defer, bool pair = false, bool skip = false, bool pro
                             db.put({next_key, before});
                         db.commit();
                         Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, false,
-                                  1, false, true, probes);
+                                  1, false, true, probes, appends);
                         db.checkpoint();
                         media.tear = tear;
                         media.remaining = boundary;
@@ -359,6 +360,8 @@ static void copy_cuts(bool defer, bool pair = false, bool skip = false, bool pro
                                 if (db.cleaned != expected || r.copy_inflight())
                                     throw std::runtime_error("checkpoint or reuse stalled");
                             }
+                            if (bool(r.append_extents) != appends || r.shadow_pending())
+                                throw std::runtime_error("missing or pending checkpoint append");
                             if (r.copy_changed != 1 || db.checkpoints.deferred != size_t(pair && defer))
                                 throw std::runtime_error("missed changed checkpoint entry");
                             r.shutdown();
@@ -399,7 +402,8 @@ static void copy_cuts(bool defer, bool pair = false, bool skip = false, bool pro
                                  std::to_string(acknowledged) + " acknowledged");
     std::cout << traces - succeeded << (probes ? " overwrite" : "")
               << (defer ? " selective" : "") << (pair ? " paired" : "")
-              << (skip ? " sparse" : "") << " asynchronous checkpoint cuts (" << acknowledged
+              << (appends ? " destination" : "") << (skip ? " sparse" : "")
+              << " asynchronous checkpoint cuts (" << acknowledged
               << " after acknowledgment) and " << succeeded << " completions passed\n";
 }
 
@@ -515,6 +519,8 @@ int main() {
     copy_cuts(true);
     copy_cuts(true, true);
     copy_cuts(true, true, true);
+    copy_cuts(true, true, false, false, true);
+    copy_cuts(true, true, true, false, true);
     reuse_cuts(false, true, true);
     reuse_cuts(true, true, true);
     step_cuts();

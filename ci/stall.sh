@@ -33,7 +33,7 @@ trial() (
     rpc.py -t 10 nvmf_create_transport -t TCP
     local size=512 capacity=8192
     if [[ $label == plain-group-* ]]; then size=704; fi
-    if [[ $label == export-* || $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* ]]; then size=64; fi
+    if [[ $label == export-* || $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* || $label == dest-* ]]; then size=64; fi
     if [[ $label == runtime-overload-* || $label == schedule-* ]]; then size=192; fi
     if [[ $label == plain-clean-bank-* ]]; then capacity=1000000; fi
     if [[ $label == *-clean-* ]]; then size=192; fi
@@ -58,7 +58,7 @@ trial() (
         python3 -B /src/ci/route_trial.py "$output"
         return
     fi
-    if [[ $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* ]]; then
+    if [[ $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* || $label == dest-* ]]; then
         python3 -B /src/ci/fill_trial.py "$output"
         return
     fi
@@ -234,6 +234,12 @@ case "${1:-sweep}" in
                 trial "schedule-$dist-$choice" "$rate" "$dist"
             done
         done ;;
+    dest)
+        for dist in uniform hot; do
+            for setting in sync-1 async-1 async-2 sync-2; do
+                trial "dest-2304-$dist-$setting" 16000 "$dist"
+            done
+        done ;;
     scan|mark)
         for dist in uniform hot; do
             for setting in window-1 skip-1 skip-2 window-2; do
@@ -311,6 +317,11 @@ case "${1:-sweep}" in
         for mode in scan-1 skip-1 skip-2 scan-2; do
             trial "export-$mode" 0 recovery 1 "$mode"
         done ;;
+    witness-appends)
+        cmake --build . -j4 --target towerctl
+        for n in 1 2 4; do
+            trial "export-appends-$n" 0 recovery "$n" appends
+        done ;;
     witness)
         cmake --build . -j4 --target towerctl
         for n in 1 2 4; do
@@ -336,6 +347,10 @@ case "${1:-sweep}" in
         timeout 40 python3 -B /src/tests/request_trace.py ./towerd_seastar ./latency
         trial runtime-signals 0 shutdown
         trial runtime-order 0 ordering ;;
+    runtime-appends)
+        trial runtime-copy 0 recovery --defer-mirrors --async-probes --async-appends
+        trial owners-appends 32000 uniform 2
+        trial owners-appends 32000 uniform 4 ;;
     runtime-probes)
         trial runtime-probe 0 ordering
         trial runtime-copy 0 recovery --defer-mirrors --async-probes

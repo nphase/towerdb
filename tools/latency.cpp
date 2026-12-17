@@ -209,6 +209,7 @@ int main(int argc, char** argv) try {
             connections.back()->request("*2\r\n" + bulk("TOWER.TRACE") + bulk(std::to_string(i + 1)), ok);
     }
     std::atomic<bool> failed{false};
+    std::string first_error;
     std::vector<std::jthread> pool;
     auto start = Clock::now() + milliseconds(300);
     const auto deadline = start + std::chrono::seconds(seconds);
@@ -245,8 +246,13 @@ int main(int argc, char** argv) try {
                 bool accepted;
                 try {
                     accepted = c.request(command, read ? data : ok, capacity && !read);
-                } catch (const std::exception&) {
-                    failed = true;
+                } catch (const std::exception& e) {
+                    // One writer, read by main only after every jthread joins.
+                    // Connection errors use fixed messages without wire bytes.
+                    if (!failed.exchange(true))
+                        first_error = "lane=" + std::to_string(i + 1) +
+                                      " seq=" + std::to_string(j / clients) +
+                                      (ping ? " PING " : read ? " GET " : " SET ") + e.what();
                     return;
                 }
                 auto finish = Clock::now();
@@ -281,7 +287,7 @@ int main(int argc, char** argv) try {
         });
     pool.clear();
     if (failed)
-        throw std::runtime_error("benchmark request failed, no results reported");
+        throw std::runtime_error("benchmark request failed, no results reported, " + first_error);
     // Only the isolated same-host experiment can relate these times to
     // the server's steady clock. Ordinary traces stay relative to start.
     if (loopback)

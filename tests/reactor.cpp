@@ -20,7 +20,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
     std::array<std::string, 2 + AsyncReader::copy_slots> data;
     std::array<uint64_t, 2 + AsyncReader::copy_slots> blocks_read{};
     size_t read_depth = 0;
-    bool hold_copy = false, fail_shadow = false;
+    bool hold_copy = false, fail_shadow = false, hold_shadow = false;
     size_t truncate_slot = SIZE_MAX;
     void check_writes(uint64_t block, size_t count) {
         for (auto i : order)
@@ -59,10 +59,12 @@ struct Media final : Device, AsyncReader, AsyncCommit {
             require(data.size() == page);
         slot = block;
         submitted_bytes = data;
-        submit_step(block < 2 ? 'W' : 'D');
+        submit_step(current_stage() == Stage::shadow ? 'S' : block < 2 ? 'W' : 'D');
     }
     bool step_done() override {
         require(submitted);
+        if (hold_shadow && current_stage() == Stage::shadow)
+            return false;
         if (observe)
             require(observe->awaiting_reply && observe->output.empty());
         if (!polled) {
@@ -341,13 +343,15 @@ void cached() {
 // A cache smaller than the live set forces eviction during overwrites and
 // bank reuse. Check replies against an independent per-key version history.
 void churn(View mode, bool overlap = false, bool async_writes = false, bool yield = false,
-           bool budgets = false, bool checkpoint = false, bool defer = false, bool probes = false) {
+           bool budgets = false, bool checkpoint = false, bool defer = false, bool probes = false,
+           bool appends = false) {
     Media io;
     Engine db(io, 32, true);
     io.configure_cache(8);
     if (defer)
         db.defer_mirrors();
-    Reactor r(io, db, nullptr, mode, 10, 2, overlap, async_writes, {}, yield, 1, budgets, checkpoint, probes);
+    Reactor r(io, db, nullptr, mode, 10, 2, overlap, async_writes, {}, yield, 1, budgets,
+              checkpoint, probes, appends);
     std::mt19937 rng(704);
     std::array<std::optional<std::string>, 16> values;
     std::array<ReplyTarget, 8> clients;
@@ -389,6 +393,8 @@ void churn(View mode, bool overlap = false, bool async_writes = false, bool yiel
     require(!r.copy_inflight() && io.order.empty() && bool(r.copy_reads) == checkpoint);
     require(bool(db.checkpoints.deferred) == defer);
     require(bool(r.probe_reads) == probes);
+    require(!r.shadow_pending() && bool(r.append_batches) == appends);
+    require(std::erase(io.sequence, 'S') == r.append_extents);
     if (overlap) {
         require(r.commits && r.overlapped && r.completed_during_commit && r.deferred);
         require(io.sequence.size() == r.data_writes + 3 * r.commits);
@@ -819,6 +825,156 @@ void sparse_copy(bool reserved, bool defer) {
     require(db.cleaned == 2 && db.checkpoints.skipped - prior == 287);
     r.shutdown();
     require(Engine(io, 256).size() == 0);
+}
+
+void writer_exclusion() {
+    Media io;
+    using Stage = AsyncCommit::Stage;
+    auto rejected = [](auto call) {
+        try {
+            call();
+        } catch (const std::logic_error&) {
+            return;
+        }
+        throw std::runtime_error("writer admitted incompatible work");
+    };
+    const std::string bytes(page, 'v');
+    std::vector<DataWrite> data(AsyncReader::copy_slots + 2, {2, bytes});
+    rejected([&] { io.start_shadow({}); });
+    rejected([&] { io.start_shadow(data); });
+    data.resize(2);
+    data[1].block = 1;
+    rejected([&] { io.start_shadow(data); });
+    require(io.sequence.empty() && io.current_stage() == Stage::idle);
+    data[1].block = 3;
+    io.start_shadow(data);
+    rejected([&] { io.start_shadow(data); });
+    rejected([&] { io.start(0, bytes, {}); });
+    rejected([&] { io.poll_commit(); });
+    require(io.current_stage() == Stage::shadow && io.sequence == "S");
+    for (int i = 0; i < 4; ++i)
+        require(io.poll_shadow() == (i == 3));
+    rejected([&] { io.poll_shadow(); });
+    require(io.current_stage() == Stage::idle && io.sequence == "SS");
+    io.start(1, bytes, data);
+    while (io.current_stage() != Stage::idle) {
+        rejected([&] { io.start_shadow(data); });
+        rejected([&] { io.poll_shadow(); });
+        io.poll_commit();
+    }
+    require(io.sequence == "SSDDFWF");
+}
+
+std::string shadow_key(size_t pos) {
+    auto key = std::to_string(pos);
+    while (hash_key(key) % 20 != pos)
+        key += 'x';
+    return key;
+}
+
+// Pack a small record before each large record in the active bank (12
+// pages). Copying the large records first needs 16 pages in a 15-page
+// bank. A two-page append is already staged when the second pair fails.
+void retired_shadow(bool reserved) {
+    Media io;
+    io.blocks = 32;
+    Engine db(io, 16, true);
+    if (reserved)
+        db.reserve_checkpoint();
+    const std::string small(3800, 's'), large(8192, 'l');
+    for (size_t i = 0; i < 4; ++i) {
+        db.put({shadow_key(i + 4), small});
+        db.put({shadow_key(i), large});
+    }
+    db.commit();
+    require(db.pages() == 12);
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              1, true, true, false, true);
+    for (int i = 0; i < 64 && !db.checkpoints.aborted; ++i)
+        r.advance();
+    require(db.checkpoints.aborted == 1 && !db.copying() && r.shadow_pending());
+    require(io.sequence == "SSSSS" && io.slot == 29 && io.submitted_bytes.size() == 2 * page);
+    io.hold_shadow = true;
+    ReplyTarget drop, retry;
+    send(r, drop, {"DEL", shadow_key(3)});
+    send(r, retry, {"TOWER.CHECKPOINT"});
+    for (int i = 0; i < 16; ++i)
+        r.advance();
+    require(!db.copying() && !db.cleaned && r.waiting() == 2);
+    require(drop.output.empty() && retry.output.empty() && io.sequence == "SSSSS");
+    io.hold_shadow = false;
+    for (int i = 0; i < 128 && !db.cleaned; ++i)
+        r.advance();
+    r.shutdown();
+    require(db.cleaned == 1 && db.checkpoints.aborted == 1 && !io.submitted);
+    require(drop.output == ":1\r\n" && retry.output == "+QUEUED\r\n");
+    Engine recovered(io, 16);
+    require(recovered.size() == 7 && !recovered.get(shadow_key(3), 0));
+    for (size_t i = 0; i < 8; ++i)
+        if (i != 3)
+            require(recovered.get(shadow_key(i), 0)->value == (i < 4 ? large : small));
+}
+
+// Hold a destination write while serving unrelated reads. Publication
+// and bank reuse must wait for every extent, including during shutdown.
+void pending_shadow(int fault, bool stop) {
+    Media io;
+    Engine db(io, 16, true);
+    auto at = shadow_key;
+    const std::string blob(8192, 'v');
+    for (size_t i : {0, 1, 2, 3, 12})
+        db.put({at(i), blob});
+    db.commit();
+    auto epoch = db.epoch(), barriers = io.barriers;
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              1, true, true, true, true);
+    io.hold_shadow = true;
+    io.fault = fault;
+    ReplyTarget writer, first, second, third, dependent;
+    bool failed = false;
+    try {
+        db.checkpoint();
+        for (int i = 0; i < 10 && !r.shadow_pending(); ++i)
+            r.advance();
+        require(r.shadow_pending() && r.append_peak == 4 && r.append_extents == 4);
+        require(io.sequence == "S" && io.current_stage() == AsyncCommit::Stage::shadow);
+        send(r, writer, {"SET", at(0), "next"});
+        send(r, dependent, {"GET", at(0)});
+        send(r, first, {"GET", at(12)});
+        send(r, second, {"GET", at(1)});
+        send(r, third, {"GET", at(2)});
+        for (int i = 0; i < 10; ++i)
+            r.advance();
+        require(first.output == bulk(blob) && second.output == bulk(blob));
+        require(r.gets_during_append == 2 && r.waiting() == 3 && third.output.empty());
+        require(writer.output.empty() && dependent.output.empty() && db.epoch() == epoch);
+        require(db.cleaned == 0 && io.barriers == barriers && io.sequence == "S");
+        if (stop)
+            r.disconnect(writer);
+        io.hold_shadow = false;
+        if (!stop)
+            for (int i = 0; i < 100 && (db.copying() || dependent.awaiting_reply); ++i)
+                r.advance();
+        r.shutdown();
+    } catch (const Fault&) {
+        failed = true;
+    }
+    require(failed == (fault >= 0));
+    if (failed) {
+        require(writer.output.empty() && dependent.output.empty() && io.barriers == barriers);
+        require(!db.cleaned && db.epoch() == epoch);
+    } else {
+        require(!io.submitted && !r.shadow_pending() && !r.waiting());
+        require(io.sequence.starts_with("SSSS") && io.sequence.find("FWF") != std::string::npos);
+        require(writer.output == (stop ? "" : "+OK\r\n") && dependent.output == bulk("next"));
+        require(third.output == bulk(blob) && db.cleaned == size_t(!stop));
+        require(db.epoch() == epoch + 1 + db.cleaned);
+        require(io.barriers == barriers + 2 * (1 + db.cleaned));
+    }
+    Engine recovered(io, 16);
+    require(recovered.get(at(0), 0)->value == (failed ? blob : "next"));
+    for (size_t i : {1, 2, 3, 12})
+        require(recovered.get(at(i), 0)->value == blob);
 }
 
 void copy_pressure() {
@@ -1362,6 +1518,12 @@ int main() {
     for (bool reserved : {false, true})
         for (bool defer : {false, true})
             sparse_copy(reserved, defer);
+    for (int fault = -1; fault < 8; ++fault)
+        pending_shadow(fault, false);
+    pending_shadow(-1, true);
+    writer_exclusion();
+    retired_shadow(false);
+    retired_shadow(true);
     copy_pressure();
     for (int mode = 0; mode < 4; ++mode)
         copy_failure(mode);
@@ -1369,6 +1531,8 @@ int main() {
     churn("durable", true, true, true, true, true);
     churn("durable", true, true, false, false, true, true);
     churn("durable", true, true, true, true, true, true);
+    churn("durable", true, true, true, true, true, true, true, true);
+    churn("durable", true, true, false, false, true, false, false, true);
     churn("durable", true, true, false, true);
     churn("durable", true, true, true);
     waiting_commands();

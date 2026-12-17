@@ -93,7 +93,8 @@ template <class Clock> class BasicReactor {
         std::optional<uint64_t> verified{};
     };
     std::optional<Overwrite> probing;
-    bool durable, async_data, yield_reads, work_budgets, async_probes;
+    bool durable, async_data, yield_reads, work_budgets, async_probes, async_appends;
+    bool appending = false;
     // A pass covers both resuming queued commands and fresh socket dispatch.
     // Charge hits and misses alike, even when no DMA slot is needed.
     struct Pass {
@@ -147,7 +148,7 @@ template <class Clock> class BasicReactor {
     // slice. Once a waiter is present no new GET can refill the slots
     // ahead of it. During publication the original dependency filter holds.
     bool wait_for_copy(bool get) const {
-        return get && copy_pending && reads_since_copy >= slots.size();
+        return get && (copy_pending || appending) && reads_since_copy >= slots.size();
     }
     bool wait_for_reads(bool get, bool query) const {
         // Even a device that completes newest-first must see the oldest
@@ -200,7 +201,7 @@ template <class Clock> class BasicReactor {
             }
         }
     }
-    void service_copy(uint64_t now, size_t steps) {
+    void service_copy(uint64_t now, size_t steps, bool allow_append) {
         if (!copy->count) {
             if (db.needs_cleaning())
                 db.checkpoint();
@@ -214,7 +215,13 @@ template <class Clock> class BasicReactor {
             if (copy_pending)
                 return;
         }
-        db.maintenance(now, copy->count, nullptr, copy.get());
+        if (db.apply_copy(now, *copy, allow_append && async_appends ? writer : nullptr)) {
+            appending = true;
+            reads_since_copy = 0;
+            ++append_batches;
+            append_extents += db.staged.size();
+            append_peak = std::max(append_peak, db.staged.size());
+        }
         copy_changed += copy->changed;
         copy->count = 0;
     }
@@ -279,6 +286,7 @@ template <class Clock> class BasicReactor {
                 case Stage::data_flush: request->flush_done = now; break;
                 case Stage::descriptor: request->descriptor_done = now; break;
                 case Stage::final_flush: request->ready = now; break;
+                case Stage::shadow:
                 case Stage::idle: break;
                 }
             });
@@ -321,6 +329,10 @@ template <class Clock> class BasicReactor {
             disconnect(discarded);
     }
     void progress() {
+        if (appending && writer->poll_shadow()) {
+            db.finish_extents();
+            appending = false;
+        }
         if (writing && poll_write()) {
             if (auto* target = writing->target) {
                 target->awaiting_reply = false;
@@ -382,7 +394,7 @@ template <class Clock> class BasicReactor {
             progress();
     }
 
-    void maintain(Time now) {
+    void maintain(Time now, bool allow_append = false) {
         Time start;
         if (profile)
             start = clock.now();
@@ -404,7 +416,7 @@ template <class Clock> class BasicReactor {
             begin = clock.now();
         }
         if (copy)
-            service_copy(clock.wall_ms(), steps);
+            service_copy(clock.wall_ms(), steps, allow_append);
         else
             db.maintain(clock.wall_ms(), steps);
         if (durable)
@@ -422,6 +434,8 @@ template <class Clock> class BasicReactor {
     size_t submitted = 0, peak = 0, full = 0, storage_refusals = 0;
     size_t probe_reads = 0, gets_during_probe = 0;
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
+    size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
+    bool shadow_pending() const { return appending; }
     size_t copy_inflight() const { return copy_pending; }
     size_t commits = 0, overlapped = 0, completed_during_commit = 0, deferred = 0;
     size_t queued = 0, queue_peak = 0;
@@ -430,14 +444,14 @@ template <class Clock> class BasicReactor {
     size_t read_budget_stops = 0, group_budget_stops = 0;
     size_t shared_commits = 0, joined_sets = 0, largest_group = 0;
     size_t waiting() const { return queue.size(); }
-    bool publishing() const { return writing.has_value() || probing.has_value(); }
+    bool publishing() const { return writing.has_value() || probing.has_value() || appending; }
     BasicReactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
                  size_t depth, bool overlap = false, bool async_writes = false, Clock source = {},
                  bool yield = false, size_t group_sets = 1, bool budgets = false,
-                 bool async_checkpoint = false, bool probes = false)
+                 bool async_checkpoint = false, bool probes = false, bool appends = false)
         : clock(source), device(io), db(engine), profile(timing), durable(mode == "durable"),
           async_data(async_writes), yield_reads(yield || budgets), work_budgets(budgets),
-          async_probes(probes), group_limit(group_sets), interval(flush_ms),
+          async_probes(probes), async_appends(appends), group_limit(group_sets), interval(flush_ms),
           flush(mode == "periodic" ? clock.now() + interval : Time::max()) {
         if (!group_sets || group_sets > max_sets || (group_sets > 1 && !async_data))
             throw std::invalid_argument("SET grouping requires async writes and a bound of 1 to 8");
@@ -449,6 +463,8 @@ template <class Clock> class BasicReactor {
             throw std::invalid_argument("async data requires read overlap");
         if (!depth || depth > AsyncReader::limit)
             throw std::invalid_argument("invalid read depth");
+        if (async_appends && !async_checkpoint)
+            throw std::invalid_argument("shadow writes require asynchronous checkpoint reads");
         if (async_checkpoint) {
             if (!async_data)
                 throw std::invalid_argument("checkpoint reads require asynchronous writes");
@@ -611,8 +627,10 @@ template <class Clock> class BasicReactor {
                     ++probing->reads;
                     ++gets_during_probe;
                 }
-                if (copy_pending)
+                if (copy_pending || appending)
                     ++reads_since_copy;
+                if (appending)
+                    ++gets_during_append;
                 if (yield_reads)
                     ++read_batch;
                 peak = std::max(peak, ++pending);
@@ -716,7 +734,8 @@ template <class Clock> class BasicReactor {
     void advance() {
         if (work_budgets)
             left = {};
-        bool was_publishing = publishing();
+        bool was_appending = appending;
+        bool was_publishing = publishing() && !appending;
         bool had_reads = pending != 0;
         {
             WorkProfile::Scope poll(db.work, WorkProfile::progress);
@@ -728,8 +747,12 @@ template <class Clock> class BasicReactor {
             db.periodic();
             flush = clock.now() + interval;
         }
-        if (!copy_pending && (maintenance_due || now >= tick || (copy && copy->count) ||
-                              db.copying() || db.needs_cleaning())) {
+        // The shared writer gates mutation, publication and maintenance.
+        // On shadow completion give queued work a turn before the next
+        // window. An inline maintenance call from issue() stays synchronous.
+        if (!copy_pending && !appending && (!was_appending || queue.empty()) &&
+            (maintenance_due || now >= tick || (copy && copy->count) ||
+             db.copying() || db.needs_cleaning())) {
             // Draining a slow commit here would strand ready read replies
             // in their output buffers until the final flush.
             if (publishing() || (yield_reads && had_reads)) {
@@ -737,7 +760,7 @@ template <class Clock> class BasicReactor {
                     ++maintenance_yields;
                 maintenance_due = true;
             } else
-                maintain(now);
+                maintain(now, true);
         }
         // Send the previous ACK before starting another queued mutation.
         // Yield one pass after draining the last read so a completed

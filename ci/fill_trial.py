@@ -28,6 +28,10 @@ def run(output):
         extra = ["--defer-mirrors"]
         if mode == "skip":
             extra.append("--skip-empty")
+    if kind == "dest":
+        extra = ["--defer-mirrors"]
+        if mode == "async":
+            extra.append("--async-appends")
     if kind == "step":
         extra = ["--defer-mirrors", "--checkpoint-step-pct", mode]
     if traced:
@@ -51,6 +55,10 @@ def run(output):
                   "group_sets", "skip_empty", "work_budgets", "reactor_queue_depth")}
         for k in ("pages_read", "pages_written", "logical_bytes", "commit_generations"):
             fields[k] = info[k] - base[k]
+        if kind == "dest":
+            for k in ("async_appends", "append_batches", "append_extents", "append_peak",
+                      "gets_during_append"):
+                fields[k] = info[k]
         if "storage_refusals" in info:
             fields["storage_refusals"] = info["storage_refusals"]
         fields.update((k, v) for k, v in info.items() if k.startswith("checkpoint_"))

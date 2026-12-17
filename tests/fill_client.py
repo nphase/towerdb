@@ -24,6 +24,8 @@ def run(port, *options, status=0):
         return {name: {k: int(v) for k, v in (part.split("=") for part in fields)}
                 for name, *fields in map(str.split, p.stdout.splitlines())}
     assert "LOAD " not in p.stdout and "CAPACITY " not in p.stdout
+    assert "fill-test" not in p.stderr and "xxxx" not in p.stderr and "OOM" not in p.stderr
+    return p.stderr
 
 
 def exercise(mode, status):
@@ -62,6 +64,12 @@ def exercise(mode, status):
                     writes += 1
                     if mode == "get":
                         sock.sendall(b"+OK\r\n")
+                    elif mode == "timeout":
+                        # Withhold the reply until the client's five-second
+                        # receive timeout. It must not retry the mutation.
+                        sock.settimeout(8)
+                        assert sock.recv(1) == b""
+                        return
                     elif mode == "split":
                         sock.sendall(b"-")
                         time.sleep(.001)
@@ -78,6 +86,11 @@ def exercise(mode, status):
             result = pool.submit(server)
             logs = run(port, *([] if mode == "strict" else ["--capacity"]), status=status)
             count = result.result(timeout=10)
+        if status == 1 and mode != "preload":
+            assert "lane=1 seq=" in logs and (" GET " if mode == "get" else " SET ") in logs
+            reason = {"partial": "connection closed", "timeout": "TCP receive timeout"}.get(
+                mode, "unexpected reply bytes")
+            assert reason in logs, logs
         if mode == "split":
             assert 0 < count < 100
             assert logs["CAPACITY"]["offered"] == 100
@@ -86,7 +99,7 @@ def exercise(mode, status):
             assert not logs["SET"]["samples"] and logs["REFUSED"]["p99_ns"] > 0
 
 
-for mode in ("preload", "get", "strict", "partial", "wrong", "busy", "mixed"):
+for mode in ("preload", "get", "strict", "partial", "timeout", "wrong", "busy", "mixed"):
     exercise(mode, 1)
 exercise("split", 3)
 with tempfile.TemporaryDirectory() as root:

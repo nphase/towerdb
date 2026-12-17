@@ -238,17 +238,20 @@ bool Engine::begin_publication(AsyncCommit& writer) {
 bool Engine::poll_publication(AsyncCommit& writer) {
     if (!writer.poll_commit())
         return false;
-    for (const auto& extent : staged) {
-        io.cache_fill(extent.block, extent.data);
-        io.writes += extent.data.size() / page;
-    }
-    staged.clear();
+    finish_extents();
     ++generation;
     ++io.writes;
     io.barriers += 2;
     pending_keys->reset();
     dirty = false;
     return true;
+}
+void Engine::finish_extents() {
+    for (const auto& extent : staged) {
+        io.cache_fill(extent.block, extent.data);
+        io.writes += extent.data.size() / page;
+    }
+    staged.clear();
 }
 void Engine::periodic() {
     if (pending_keys)
@@ -506,6 +509,31 @@ void Engine::plan_copy(CopyBatch& batch, size_t budget) {
             throw std::runtime_error("checkpoint past sealed records");
         source.block = offset(active) + block;
     }
+}
+
+bool Engine::apply_copy(uint64_t now, CopyBatch& batch, AsyncCommit* writer) {
+    // The final window can publish. Keep it synchronous so no descriptor
+    // can reference a pending extent. A canceled read window is a no-op.
+    if (!writer || !shadow || batch.checkpoint != checkpoint_id ||
+        batch.start + batch.count >= active.index.slots()) {
+        maintenance(now, batch.count, nullptr, &batch);
+        return false;
+    }
+    const auto destination = offset(*shadow);
+    begin_command(true);
+    maintenance(now, batch.count, nullptr, &batch);
+    collecting = false;
+    if (staged.empty())
+        return false;
+    // At most one partially filled page from the previous window plus
+    // one sealed extent per copied key. Even if the destination filled
+    // and was retired, drain these writes before allowing any bank reuse.
+    for (const auto& e : staged)
+        if (e.block < destination || e.block >= destination + span ||
+            e.data.size() / page > destination + span - e.block)
+            throw std::logic_error("checkpoint write outside destination");
+    writer->start_shadow(staged);
+    return true;
 }
 
 void Engine::maintain(uint64_t now, size_t budget, const std::atomic<bool>* waiting) {

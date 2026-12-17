@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include <arpa/inet.h>
+#include <cerrno>
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
@@ -83,7 +84,12 @@ class Connection {
         if (session)
             return SSL_read(session.get(), buf, int(count));
 #endif
-        return recv(sock.fd, buf, count, 0);
+        auto n = recv(sock.fd, buf, count, 0);
+        // This is a blocking TCP socket with SO_RCVTIMEO. Do not infer
+        // SSL_read failure reasons from errno on the TLS path.
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            throw std::runtime_error("TCP receive timeout");
+        return n;
     }
 
   public:
@@ -136,8 +142,12 @@ class Connection {
                 accepted = false;
             }
             count_full = false;
-            if (n <= 0 || !expected.starts_with(std::string_view(buf, n)))
-                throw std::runtime_error("reply mismatch, connection error or timeout");
+            if (n < 0)
+                throw std::runtime_error("receive failed");
+            if (n == 0)
+                throw std::runtime_error("connection closed before complete reply");
+            if (!expected.starts_with(std::string_view(buf, n)))
+                throw std::runtime_error("unexpected reply bytes");
             expected.remove_prefix(n);
         }
         return accepted;

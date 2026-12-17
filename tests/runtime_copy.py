@@ -46,6 +46,8 @@ def exercise(engine, first):
     options = ["--async-checkpoint", "--reserve-checkpoint"]
     if probes:
         options += ["--async-probes", "--cache-mib", "0"]
+    if appends:
+        options.append("--async-appends")
     if deferred:
         options.append("--defer-mirrors")
     if skip:
@@ -71,6 +73,10 @@ def exercise(engine, first):
                 assert client.execute_command("TOWER.CHECKPOINT") == b"QUEUED"
                 info = pending(client, cycle)
                 assert info["checkpoint_reads"] > 0 and 1 <= info["checkpoint_read_peak"] <= 8
+                assert info["async_appends"] == int(appends)
+                if cycle and appends:
+                    assert 0 < info["append_batches"] <= info["append_extents"]
+                    assert 1 <= info["append_peak"] <= 9
                 assert info["async_probes"] == int(probes)
                 assert bool(info["probe_reads"]) == probes
                 assert info["defer_mirrors"] == int(deferred)
@@ -92,6 +98,7 @@ def exercise(engine, first):
     print(engine, "two switches and 72 acknowledged changes before kill", flush=True)
 
 
+appends = "--async-appends" in sys.argv[1:]
 probes = "--async-probes" in sys.argv[1:]
 deferred = "--defer-mirrors" in sys.argv[1:]
 skip = "--skip-empty" in sys.argv[1:]

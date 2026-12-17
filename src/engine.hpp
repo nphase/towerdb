@@ -62,13 +62,15 @@ class Engine {
     void finish_commit();
     // Only the reactor may interleave unchanged GETs between these calls.
     template <class> friend class BasicReactor;
-    // Only foreground commands on the overlap reactor collect data writes.
+    // A foreground command or one non-final checkpoint window owns
+    // these bytes exclusively until its last DMA completion.
     bool collecting = false;
     std::vector<DataWrite> staged;
     View staged_at(uint64_t block) const;
     void begin_command(bool stage_data);
     bool begin_publication(AsyncCommit& writer);
     bool poll_publication(AsyncCommit& writer);
+    void finish_extents();
     // Planning doesn't move the copy cursor. Collect a small window of sealed
     // extents, then validate the window again on the owner before applying it.
     struct CopyBatch {
@@ -87,6 +89,7 @@ class Engine {
     bool defer_unscanned = false, skip_empty = false;
     size_t planned_end = 0;
     void plan_copy(CopyBatch& batch, size_t budget);
+    bool apply_copy(uint64_t now, CopyBatch& batch, AsyncCommit* writer);
     void maintenance(uint64_t now, size_t budget, const std::atomic<bool>* waiting, CopyBatch* batch);
     void replay();
     Record load(const Bank& b, size_t addr, View first = {});

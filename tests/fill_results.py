@@ -9,7 +9,7 @@ import sys
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
-from fill_report import SCANS, STEPS, report, validate
+from fill_report import DEST, SCANS, STEPS, report, validate
 from refusal_report import tables, verify
 
 
@@ -100,9 +100,26 @@ if refusals.exists():
         reject(verify, trials[0])
         obj[key] = before
 
+for suite in ("dest", "dest-repeat"):
+    path = repo / f"docs/results/docker-{suite}.jsonl"
+    if not path.exists():
+        continue
+    trials = list(map(json.loads, path.read_text().splitlines()))
+    with redirect_stdout(StringIO()) as table:
+        report(trials, DEST)
+    assert table.getvalue().strip() in (repo / "docs/appends.md").read_text()
+    for i, key, wrong in ((0, "async_appends", 1), (0, "append_extents", 1),
+                          (1, "append_peak", 5), (1, "append_extents", 0), (1, "append_peak", 1),
+                          (1, "gets_during_append", 163123), (1, "append_batches", 0),
+                          (1, "append_extents", 999999), (1, "checkpoint_step_pct", 10)):
+        target = trials[i]["info"]
+        before, target[key] = target[key], wrong
+        reject(validate, trials[i])
+        target[key] = before
+
 # Compare the joint acceptance condition per run. A fast run with failed
 # writes cannot qualify by borrowing a success count from a slower trial.
-suites = ("work", "probes", "fill", "step", "scan", "refusals")
+suites = ("work", "probes", "fill", "step", "scan", "refusals", "dest", "dest-repeat")
 sources = [repo / f"docs/results/docker-{suite}.jsonl" for suite in suites]
 if all(path.exists() for path in sources):
     register = (repo / "docs/validation.md").read_text()
@@ -116,4 +133,4 @@ if all(path.exists() for path in sources):
         assert offered == good + refused
         assert f"| {len(group)} | {offered:,} | {good:,} | {refused:,} | {checked:,} |" in register
     fast = [r for r in trials if r["GET"]["p99_ns"] < 250000]
-    assert len(fast) == 6 and all(r["CAPACITY"]["refused"] > 0 for r in fast)
+    assert len(fast) == 7 and all(r["CAPACITY"]["refused"] > 0 for r in fast)
