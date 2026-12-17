@@ -116,7 +116,7 @@ See [the publication sequence](storage.md#durable-read-overlap) and [failure and
 
 ### Yielding outstanding reads
 
-The experimental [`--ring` layout](ring.md) requires `--reactor --durability durable`. Use a fresh file or blank test namespace and repeat the flag on reopen, including after restore. It uses neither a shadow index nor bank options. It supports concurrent foreground SPDK writes and reads. Reclamation itself is synchronous.
+The experimental [`--ring` layout](ring.md) requires `--reactor --durability durable`. Use a fresh file or blank test namespace and repeat the flag on reopen, including after restore. It uses neither a shadow index nor bank options. It supports concurrent foreground SPDK writes and reads. Reclamation itself is synchronous. The optional [`--ring-start-pct` setting](ring-density.md#cleaning-trigger) accepts 75 through 95 and defaults to 75. Higher thresholds leave less room for bursts.
 
 The [`--checkpoint-step-pct` option](step.md) controls how much free space to use between copies when a newly published bank is already at least 75% full. Values 1 through 50 are supported. The default of 50 preserves the previous behavior. INFO reports `checkpoint_step_pct`. A smaller step can increase write amplification. The ordinary first trigger and publication rules are unchanged.
 

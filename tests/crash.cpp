@@ -672,6 +672,42 @@ static void ring_slice_reserve() {
                reopened.get("0", 0)->value == value && reopened.get("last", 0)->value.size() == 4096);
 }
 
+static void ring_start() {
+    Media media;
+    Engine db(media, 32, true, ring);
+    for (size_t pct : {0, 74, 96, 100}) {
+        try {
+            db.ring_start(pct);
+            check_ring(false);
+        } catch (const std::invalid_argument&) {
+        }
+    }
+    db.ring_start(94);
+    // 62 data pages less five emergency pages. 94% starts at 54.
+    for (size_t i = 0; i < 18; ++i) {
+        check_ring(!db.needs_cleaning());
+        db.put({"key", std::string(8192, char(i))});
+        db.commit();
+    }
+    check_ring(db.needs_cleaning());
+    db.maintain(0, 4);
+    check_ring(db.pages() == 42 && !db.copying() && !db.needs_cleaning());
+    Engine reopened(media, 32, false, ring);
+    check_ring(reopened.get("key", 0)->value == std::string(8192, char(17)));
+    reopened.put({"key", std::string(8192, 'v')});
+    reopened.commit();
+    check_ring(reopened.needs_cleaning()); // Reopen uses the default 75%.
+    Media tiny;
+    tiny.blocks = 32;
+    Engine small(tiny, 32, true, ring);
+    small.ring_start(95);
+    for (size_t i = 0; i < 22; ++i) {
+        small.put({"key", "value"});
+        small.commit();
+    }
+    check_ring(small.needs_cleaning());
+}
+
 static void ring_format() {
     Media bank, circular;
     Engine original(bank, 8, true);
@@ -778,6 +814,7 @@ int main() {
     ring_full();
     ring_overwrite_behind_head();
     ring_slice_reserve();
+    ring_start();
     ring_replay();
     ring_cuts();
     copy_cuts(false);

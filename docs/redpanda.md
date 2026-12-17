@@ -12,6 +12,8 @@
 
 [Redpanda’s R2 article](https://www.redpanda.com/blog/r2-the-engine-of-engines) makes a useful distinction between the execution model and the way a team verifies it. A reactor can own a shard regardless of whether it uses coroutines, which allocator it uses or how it gets completions. TowerDB can test these choices independently. Redpanda reports results for its own workloads. Its SQL scan benchmarks do not predict the P99 of an 8 KiB durable key lookup.
 
+The [physical fill study](ring-density.md) illustrates why a limit on the number of records processed per turn is insufficient. The same four-extent limit, foreground workload and SPDK reactor produced radically different backlogs as the cleaner changed how often it ran. The next comparison needs to account for elapsed time in maintenance and for every suspension before a retired page can be reused. A [cross-runtime recovery check](ring.md#recovery-tests) keeps the disk contract independent of that scheduling choice.
+
 ### First application
 
 TowerDB already had simulated storage faults and a fake completion queue. The [reactor](../src/reactor.hpp) now accepts a clock at compile time. Production uses steady time for deadlines and wall time for key expiry. The test clock advances each independently. The [reactor tests](../tests/reactor.cpp) run 128 schedules covering eight poll positions in a data write, flush, descriptor write and final flush, four elapsed times (9, 10, 11 and 500 ms), two read orders and a writer that stays or disconnects.

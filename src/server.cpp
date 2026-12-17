@@ -56,6 +56,7 @@ struct Config {
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
+    size_t ring_start_pct = 0;
     bool async_appends = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
@@ -166,6 +167,8 @@ Config options(int argc, char** argv) {
             c.pages = number(v, 1ULL << 40);
         else if (k == "--cache-mib")
             c.cache_mib = v == "0" ? 0 : number(v, 1ULL << 20);
+        else if (k == "--ring-start-pct")
+            c.ring_start_pct = number(v, 95);
         else if (k == "--checkpoint-step-pct")
             c.checkpoint_step_pct = number(v, 50);
         else if (k == "--group-sets")
@@ -194,6 +197,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("choose --file PATH or one explicit NVMe target");
     if (c.file.empty() && c.shards > 1 && !c.reactor)
         throw std::invalid_argument("multiple NVMe shards require --reactor");
+    if (c.ring_start_pct && (c.ring_start_pct < 75 || c.format != Engine::Format::ring))
+        throw std::invalid_argument("--ring-start-pct requires --ring and a value from 75 to 95");
     if (c.format == Engine::Format::ring &&
         (!c.reactor || c.mode != "durable" || c.async_checkpoint ||
          c.reserve_checkpoint || c.checkpoint_step_pct != 50))
@@ -572,6 +577,8 @@ struct Server {
         field("async_checkpoint", cfg.async_checkpoint);
         field("async_appends", cfg.async_appends);
         field("ring", cfg.format == Engine::Format::ring);
+        if (cfg.format == Engine::Format::ring)
+            field("ring_start_pct", cfg.ring_start_pct ? cfg.ring_start_pct : 75);
         field("append_batches", reactor ? reactor->append_batches : 0);
         field("append_extents", reactor ? reactor->append_extents : 0);
         field("append_peak", reactor ? reactor->append_peak : 0);
@@ -956,6 +963,8 @@ struct Server {
             *device, cfg.keys, device->created || (!group && cfg.file.empty() && cfg.initialize),
             cfg.format);
         engine->checkpoint_step(cfg.checkpoint_step_pct);
+        if (cfg.ring_start_pct)
+            engine->ring_start(cfg.ring_start_pct);
         if (cfg.reserve_checkpoint)
             engine->reserve_checkpoint();
         if (cfg.defer_mirrors)

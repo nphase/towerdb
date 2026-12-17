@@ -133,6 +133,8 @@ Engine::Engine(Device& device, size_t max_keys, bool initialize, Format format)
     : io(device), capacity(max_keys), span((io.blocks - 2) / (format == Format::ring ? 1 : 2)),
       active(max_keys, 0), ring(format == Format::ring) {
     auto s = read_descriptor(device, initialize, ring);
+    if (ring)
+        ring_start(75);
     if (s.empty()) {
         publish(active);
         return;
@@ -722,13 +724,13 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
         checkpoints.min_free_pages = span - before;
     ++cleaned;
     const auto data = log.occupied - log.gap;
-    if (log.automatic && data * 4 < data_limit() * 3)
+    if (log.automatic && data < log.start)
         log.remaining = 0;
     // A concurrent overwrite can invalidate a copy behind the head. It
     // may also have consumed the last foreground pages. Never depend on a
     // subsequent write to wake reclamation until a quiet lap has finished.
     if (!log.remaining)
-        retry_after = !log.changed && data * 4 >= data_limit() * 3 ? data + 1 : 0;
+        retry_after = !log.changed && data >= log.start ? data + 1 : 0;
 }
 
 void Engine::maintain(uint64_t now, size_t budget, const std::atomic<bool>* waiting) {

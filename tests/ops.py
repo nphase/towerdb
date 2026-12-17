@@ -12,6 +12,16 @@ def run(op,*args,ok=True):
 
 
 with tempfile.TemporaryDirectory() as d:
+    for flags in (["--ring"], ["--ring", "--reactor", "--durability", "periodic"],
+                  ["--ring", "--reactor", "--reserve-checkpoint"],
+                  ["--ring", "--reactor", "--async-checkpoint"],
+                  ["--ring", "--reactor", "--checkpoint-step-pct", "10"],
+                  ["--ring-start-pct", "94", "--reactor"],
+                  ["--ring", "--reactor", "--ring-start-pct", "74"],
+                  ["--ring", "--reactor", "--ring-start-pct", "96"]):
+        invalid = subprocess.run([sys.argv[1], "--file", d + "/invalid", *flags],
+                                 capture_output=True, timeout=5)
+        assert invalid.returncode != 0 and not (Path(d) / "invalid.1.0").exists()
     for bound in ("0", "2", "9"):
         invalid = subprocess.run([sys.argv[1], "--file", d + "/invalid", "--group-sets", bound],
                                  capture_output=True, timeout=5)

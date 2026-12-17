@@ -18,7 +18,7 @@ def run(output):
     kind, live, mix, mode, _ = output.name.split("-")
     count = int(live)
     traced = kind == "mark"
-    circular = kind in ("ring", "peak") and mode == "fifo"
+    circular = kind in ("size", "gate") or (kind in ("ring", "peak") and mode == "fifo")
     rate, seconds = ("32000", "6") if kind == "peak" else ("16000", "12")
     option = "--trace-capacity" if traced else "--capacity"
     command = ["taskset", "-c", "10-11", "./latency", option, "--auth",
@@ -32,6 +32,8 @@ def run(output):
             extra.append("--skip-empty")
     if kind in ("ring", "peak") and not circular:
         extra = ["--defer-mirrors"]
+    if kind == "gate":
+        extra = ["--ring-start-pct", mode]
     if kind == "dest":
         extra = ["--defer-mirrors"]
         if mode == "async":
@@ -64,7 +66,7 @@ def run(output):
             for k in ("async_appends", "append_batches", "append_extents", "append_peak",
                       "gets_during_append"):
                 fields[k] = info[k]
-        if kind in ("ring", "peak"):
+        if kind in ("ring", "peak", "size", "gate"):
             fields.update((k, v) for k, v in info.items() if k.startswith("ring"))
         if "storage_refusals" in info:
             fields["storage_refusals"] = info["storage_refusals"]
@@ -74,7 +76,10 @@ def run(output):
         if not traced:
             p.kill()
             check(p.wait(10) == -signal.SIGKILL, "expected process loss")
-    with serve(1, *(["--ring"] if circular else [])) as (_, client):
+    reopen = ["--ring"] if circular else []
+    if kind == "gate":
+        reopen += extra
+    with serve(1, *reopen) as (_, client):
         recovered = client.info()
         check(recovered["keys"] == count and
               recovered["commit_generations"] >= info["commit_generations"], "lost generation")

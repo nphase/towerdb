@@ -124,9 +124,15 @@ for suite, order in RINGS.items():
     trials = list(map(json.loads, path.read_text().splitlines()))
     with redirect_stdout(StringIO()) as table:
         report(trials, order)
-    assert table.getvalue().strip() in (repo / "docs/ring.md").read_text()
+    doc = "ring-density.md" if suite in ("size", "gate") else "ring.md"
+    assert table.getvalue().strip() in (repo / "docs" / doc).read_text()
+    if suite == "gate":
+        meta = trials[1]["info"]
+        meta["ring_start_pct"] = 75
+        reject(validate, trials[1])
+        meta["ring_start_pct"] = 94
     for trial in trials:
-        if trial["info"]["ring"]:
+        if suite in ("ring", "peak") and trial["info"]["ring"]:
             assert not trial["CAPACITY"]["refused"]
     for key in ("ring", "ring_scanned_extents", "ring_relocated_pages", "ring_wraps",
                 "ring_skipped_pages", "ring_released_padding", "ring_gap_pages", "checkpoints",

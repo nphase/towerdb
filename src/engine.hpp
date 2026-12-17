@@ -52,7 +52,7 @@ class Engine {
     // includes at most two skipped pages when an extent cannot fit at the end.
     bool ring;
     struct Ring {
-        size_t head = 0, occupied = 0, gap = 0, remaining = 0;
+        size_t head = 0, occupied = 0, gap = 0, remaining = 0, start = 0;
         bool automatic = false, changed = false;
     } log;
     static constexpr size_t relocation_reserve = 3, wrap_reserve = 2, slice_extents = 4;
@@ -180,6 +180,15 @@ class Engine {
             throw std::invalid_argument("invalid checkpoint step");
         step_pct = percent;
     }
+    void ring_start(size_t percent) {
+        if (!ring || percent < 75 || percent > 95 || copying())
+            throw std::invalid_argument("invalid ring cleaning trigger");
+        // On tiny devices even the largest foreground extent must fit
+        // immediately below the trigger, with all reserves intact.
+        log.start = std::min((data_limit() * percent + 99) / 100,
+                             data_limit() - put_reserve() - (relocation_reserve - 1));
+        retry_after = 0;
+    }
     void checkpoint();
     template <class Visitor> void visit(Visitor visitor) {
         for (size_t i = 0; i < active.index.slots(); ++i)
@@ -191,7 +200,7 @@ class Engine {
     bool needs_cleaning() const {
         if (ring)
             return !copying() && pages() - log.gap >= retry_after &&
-                   (pages() - log.gap) * 4 >= data_limit() * 3;
+                   pages() - log.gap >= log.start;
         return !copying() && pages() >= retry_after &&
                (pages() * 4 >= span * 3 || active.index.deleted() * 8 > active.index.slots());
     }

@@ -118,6 +118,8 @@ At 32,000/s for six seconds, the circular owner needed another 342–1,290 ms to
 
 ## Physical occupancy
 
+See [physical fill and scheduled GET latency](ring-density.md) for network measurements with the same live keys on two device sizes and a comparison of automatic cleaning thresholds.
+
 **At 95% initial live fill the original cleaner could wait for a write that no longer fit.** The [regression test](../tests/crash.cpp) starts with seven three-page values, relocates the oldest value and overwrites that key. The superseded copy sits behind the scan cursor. Previously the owner finished its lap, waited for another appended page and could reject new full-size writes indefinitely. The regression failed before the fix. The owner now tracks foreground mutations during each lap and can pause above the threshold only after a quiet lap. The test verifies that it frees the stale record, accepts another full-size SET and returns to rest when only live records remain.
 
 A separate limit appeared under pressure. A single three-page relocation reserve was enough for safety. It left too little room to move four live extents in one pass. Ordinary SETs now leave another `min(9, floor(span / 100))` pages free. The first three relocation pages, two possible wrap pages and one deletion page are unchanged. This costs up to 36 KiB per owner. The [test](../tests/crash.cpp) checks the batch preflight, deletion reserve, relocation of four full records and the subsequent cold reopen.

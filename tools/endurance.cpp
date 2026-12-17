@@ -79,7 +79,7 @@ int main(int argc, char** argv) try {
         device->configure_cache(256);
         auto writes = device->writes, reads = device->reads, logical = engine->logical_bytes;
         uint64_t updates = 0, ttl = 0, peak = engine->pages(), low = peak, refused = 0;
-        const auto initial = peak, gap = engine->gap_pages();
+        const uint64_t initial = peak, gap = engine->gap_pages();
         auto start = std::chrono::steady_clock::now();
         for (size_t j = 0; j < length; ++j) {
             ++now;

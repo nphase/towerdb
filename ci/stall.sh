@@ -34,6 +34,8 @@ trial() (
     local size=512 capacity=8192
     if [[ $label == plain-group-* ]]; then size=704; fi
     if [[ $label == export-* || $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* || $label == dest-* || $label == ring-* || $label == peak-* ]]; then size=64; fi
+    if [[ $label == size-*-64m-* ]]; then size=64; fi
+    if [[ $label == size-*-32m-* || $label == gate-* ]]; then size=32; fi
     if [[ $label == runtime-overload-* || $label == schedule-* ]]; then size=192; fi
     if [[ $label == plain-clean-bank-* ]]; then capacity=1000000; fi
     if [[ $label == *-clean-* ]]; then size=192; fi
@@ -58,7 +60,7 @@ trial() (
         python3 -B /src/ci/route_trial.py "$output"
         return
     fi
-    if [[ $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* || $label == dest-* || $label == ring-* || $label == peak-* ]]; then
+    if [[ $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* || $label == dest-* || $label == ring-* || $label == peak-* || $label == size-* || $label == gate-* ]]; then
         python3 -B /src/ci/fill_trial.py "$output"
         return
     fi
@@ -232,6 +234,18 @@ case "${1:-sweep}" in
             if [[ $dist == overload || $dist == skewed ]]; then rate=32000; fi
             for choice in inline-1 yield-1 budget-1 budget-2 yield-2 inline-2; do
                 trial "schedule-$dist-$choice" "$rate" "$dist"
+            done
+        done ;;
+    gate)
+        for dist in uniform hot; do
+            for setting in 75-1 94-1 94-2 75-2; do
+                trial "gate-2304-$dist-$setting" 16000 "$dist"
+            done
+        done ;;
+    size)
+        for dist in uniform hot; do
+            for setting in 64m-1 32m-1 32m-2 64m-2; do
+                trial "size-2304-$dist-$setting" 16000 "$dist"
             done
         done ;;
     ring|peak)

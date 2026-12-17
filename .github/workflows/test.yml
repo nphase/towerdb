@@ -8,6 +8,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       digest: ${{ steps.backup.outputs.digest }}
+      ring_digest: ${{ steps.backup.outputs.ring_digest }}
       bundle: ${{ steps.backup.outputs.bundle }}
     timeout-minutes: 15
     steps:
@@ -36,12 +37,14 @@ jobs:
       - run: python3 -B tests/concurrent_restart.py ./build/towerd --direct
       - run: python3 -B tests/ttl_idle.py ./build/towerd
       - run: bash ci/upgrade.sh
-      - name: Back up a killed two-shard test server
+      - name: Back up both two-shard layouts after SIGKILL
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         id: backup
         run: |
           echo "bundle=cold-backup-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          python3 -B tests/restore_peer.py ./build/towerd ./build/towerctl create "$RUNNER_TEMP/cold-backup"
+          mkdir "$RUNNER_TEMP/cold-backup"
+          python3 -B tests/restore_peer.py ./build/towerd ./build/towerctl create "$RUNNER_TEMP/cold-backup/banks"
+          python3 -B tests/restore_peer.py ./build/towerd ./build/towerctl create "$RUNNER_TEMP/cold-backup/ring" --ring
       - name: Retain the synthetic fixture for one day
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -67,7 +70,11 @@ jobs:
       - name: Restore on another kernel and verify the next durable mutation
         env:
           TOWER_BACKUP_SHA256: ${{ needs.test.outputs.digest }}
-        run: python3 -B tests/restore_peer.py ./build/towerd ./build/towerctl restore "$RUNNER_TEMP/cold-backup"
+        run: python3 -B tests/restore_peer.py ./build/towerd ./build/towerctl restore "$RUNNER_TEMP/cold-backup/banks"
+      - name: Restore both wrapped logs on the second kernel
+        env:
+          TOWER_BACKUP_SHA256: ${{ needs.test.outputs.ring_digest }}
+        run: python3 -B tests/restore_peer.py ./build/towerd ./build/towerctl restore "$RUNNER_TEMP/cold-backup/ring" --ring
   publication-model:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

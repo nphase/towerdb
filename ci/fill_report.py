@@ -28,7 +28,14 @@ def read(path):
 def validate(r):
     kind, live, mix, mode, _ = r["case"].split("-")
     n, deferred = int(live), mode == "defer"
-    circular = kind in ("ring", "peak") and mode == "fifo"
+    circular = kind in ("size", "gate") or (kind in ("ring", "peak") and mode == "fifo")
+    if kind == "gate":
+        check(mode in ("75", "94") and r["info"]["ring"] == 1 and
+              r["info"]["ring_start_pct"] == int(mode) and
+              "storage_refusals" in r["info"], "trigger settings")
+    if kind == "size":
+        check(mode in ("64m", "32m") and r["info"]["ring"] == 1 and
+              "storage_refusals" in r["info"], "size settings")
     if kind in ("ring", "peak"):
         deferred = not circular
         check(r["info"]["ring"] == int(circular) and mode in ("fifo", "bank") and
@@ -90,23 +97,28 @@ def validate(r):
           r["reopened"] >= r["last_epoch"], "publication or generation")
     s = {k[11:]: v for k, v in info.items() if k.startswith("checkpoint_")}
     if circular:
-        check(min(s.values()) >= 0 and s["bank_pages"] == 16382 and
+        span = 8190 if mode == "32m" or kind == "gate" else 16382
+        records, padding = divmod(span, 3)
+        check(min(s.values()) >= 0 and s["bank_pages"] == span and
               not any(s[k] for k in ("read_peak", "reads", "read_pending", "skipped_slots",
                                      "deferred_records", "mirrored_records", "aborts", "shadow_pages")),
               "unexpected shadow work")
         scanned = info["ring_scanned_extents"]
         copied = info["ring_relocated_pages"]
         gap = info["ring_gap_pages"]
-        # Three-page records leave exactly two unused pages at each wrap.
+        # Three-page records wrap immediately on an exact fit. Otherwise
+        # the first subsequent append accounts for the skipped suffix.
         check(0 < switches <= scanned <= 4 * switches and
               3 * scanned == s["retired_pages"] and
               0 <= 3 * s["copied_records"] == copied == s["published_pages"] <= 3 * scanned and
               info["pages_written"] == count * 4 + switches + copied, "relocation accounting")
-        check(0 < info["ring_wraps"] == (count + s["copied_records"] - 1) // 5460 and
-              info["ring_skipped_pages"] == 2 * info["ring_wraps"] ==
-              info["ring_released_padding"] + gap and gap in (0, 2), "wrap accounting")
-        check(3 * n <= s["active_pages"] - gap == 3 * count + copied - 3 * scanned <= 16376
-              and 4 <= s["min_free_pages"] <= 16382 - 3 * n, "ring page balance")
+        wraps = (count + s["copied_records"] - bool(padding)) // records
+        check(0 < info["ring_wraps"] == wraps and
+              info["ring_skipped_pages"] == padding * wraps ==
+              info["ring_released_padding"] + gap and gap in (0, padding), "wrap accounting")
+        reserve = 15 if kind in ("size", "gate") else 6
+        check(3 * n <= s["active_pages"] - gap == 3 * count + copied - 3 * scanned <= span - reserve
+              and reserve - padding <= s["min_free_pages"] <= span - 3 * n, "ring page balance")
         return s
     check(min(s.values()) >= 0 and s["bank_pages"] == 8191 and 1 <= s["read_peak"] <= 4 and
           s["read_pending"] <= s["read_peak"] and bool(s["skipped_slots"]) == skip and
@@ -146,6 +158,10 @@ def validate(r):
 RINGS = {kind: [f"{kind}-2304-{mix}-{policy}" for mix in ("uniform", "hot")
                 for policy in ("bank-1", "fifo-1", "fifo-2", "bank-2")]
          for kind in ("ring", "peak")}
+RINGS["gate"] = [f"gate-2304-{mix}-{policy}" for mix in ("uniform", "hot")
+                 for policy in ("75-1", "94-1", "94-2", "75-2")]
+RINGS["size"] = [f"size-2304-{mix}-{policy}" for mix in ("uniform", "hot")
+                 for policy in ("64m-1", "32m-1", "32m-2", "64m-2")]
 DEST = [f"dest-2304-{mix}-{policy}" for mix in ("uniform", "hot")
         for policy in ("sync-1", "async-1", "async-2", "sync-2")]
 SCANS = [f"scan-2304-{mix}-{policy}" for mix in ("uniform", "hot")

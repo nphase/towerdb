@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -47,10 +48,26 @@ def fingerprint(bundle):
     return h.hexdigest()
 
 
-def create(bundle):
+def check_wrapped(bundle):
+    # The backup has already passed towerctl replay. Check that the selected
+    # generation actually includes records on both sides of each ring.
+    rows = json.loads((bundle / "data/manifest.json").read_bytes())["files"]
+    assert len(rows) == 2
+    for i, row in enumerate(rows):
+        assert row["commit"].startswith("format=TOWERR02 ")
+        generation = int(row["commit"].split()[1].split("=")[1])
+        with (bundle / f"data/db.2.{i}").open("rb") as file:
+            file.seek((generation % 2) * 4096)
+            magic, epoch, head, used, blocks, _, _, _, gap = struct.unpack("<8s8Q", file.read(72))
+        assert magic == b"TOWERR02" and epoch == generation and blocks == 2048
+        assert head < blocks - 2 - gap and head + used > blocks - 2
+
+
+def create(bundle, ring):
     with tempfile.TemporaryDirectory() as name:
         db = Path(name) / "db"
-        with serve(str(db), shards=2, reactor=True) as (port, proc), closing(Client(port)) as c:
+        options = dict(shards=2, reactor=True, ring=ring, pages=2048 if ring else 4096)
+        with serve(str(db), **options) as (port, proc), closing(Client(port)) as c:
             for version in range(3):
                 for i in range(count):
                     assert c("SET", key(i), value(i, version)) == b"+OK"
@@ -66,20 +83,25 @@ def create(bundle):
             assert proc.wait(10) == -signal.SIGKILL
         transfer("backup", db, bundle)
     assert not db.parent.exists()
-    receipt = dict(boot=boot(), switches=switches)
+    if ring:
+        check_wrapped(bundle)
+    receipt = dict(boot=boot(), switches=switches, ring=ring)
     (bundle / "receipt.json").write_text(json.dumps(receipt, sort_keys=True))
     digest = fingerprint(bundle)
-    print(f"source removed, {switches} bank switches, backup digest {digest}")
+    work = "circular reclamation commits" if ring else "bank switches"
+    print(f"source removed, {switches} {work}, backup digest {digest}")
     if "GITHUB_OUTPUT" in os.environ:
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-            print("digest=" + digest, file=out)
+            print(("ring_digest=" if ring else "digest=") + digest, file=out)
 
 
-def restore(bundle):
+def restore(bundle, ring):
     expected = os.environ["TOWER_BACKUP_SHA256"]
     if fingerprint(bundle) != expected:
         raise ValueError("unexpected snapshot receipt or manifest")
     receipt = json.loads((bundle / "receipt.json").read_text())
+    if receipt.get("ring", False) != ring:
+        raise ValueError("unexpected storage layout")
     if receipt["boot"] == boot():
         raise ValueError("restore requires a different running kernel")
     time.sleep(1.05)  # The short absolute deadline must have elapsed.
@@ -87,9 +109,13 @@ def restore(bundle):
         target = Path(name) / "recovery"
         transfer("restore", bundle, target)
         db = target / "data/db"
+        if ring:
+            check_wrapped(bundle)
         for attempt in range(2):
-            # Recover with file workers, then reopen with pinned reactors.
-            with serve(str(db), shards=2, reactor=bool(attempt)) as (port, _), closing(Client(port)) as c:
+            # The bank format also permits a first pass with file workers.
+            options = dict(shards=2, reactor=ring or bool(attempt), ring=ring,
+                           pages=2048 if ring else 4096)
+            with serve(str(db), **options) as (port, _), closing(Client(port)) as c:
                 for i in range(count):
                     wanted = None if not i % 11 or i == 1 else value(i, 2)
                     if i == 3 and attempt:
@@ -99,11 +125,13 @@ def restore(bundle):
                 if not attempt:
                     assert c("SET", key(3), value(3, 3)) == b"+OK"
         assert fingerprint(bundle) == expected
-        print("verified different kernels, both recovered shards, 1024 key checks, "
+        layout = "wrapped rings" if ring else "banks"
+        print(f"{layout} verified different kernels, both recovered shards, 1024 key checks, "
               "47 deletes, expired and live TTLs, post-restore durable mutation")
 
 
 if __name__ == "__main__":
-    if not __debug__ or len(sys.argv) != 5 or sys.argv[3] not in ("create", "restore"):
-        raise SystemExit("use python3 restore_peer.py TOWERD TOWERCTL create|restore BUNDLE")
-    (create if sys.argv[3] == "create" else restore)(Path(sys.argv[4]))
+    ring = len(sys.argv) == 6 and sys.argv[5] == "--ring"
+    if not __debug__ or (len(sys.argv) != 5 and not ring) or sys.argv[3] not in ("create", "restore"):
+        raise SystemExit("use python3 restore_peer.py TOWERD TOWERCTL create|restore BUNDLE [--ring]")
+    (create if sys.argv[3] == "create" else restore)(Path(sys.argv[4]), ring)
