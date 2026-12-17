@@ -26,12 +26,31 @@ Only IPv4 loopback is bound. Optional TOWER_PASSWORD enables AUTH with a passwor
 - `--overlap-reads` enables [independent GETs during publication](storage.md#durable-read-overlap) in durable mode. A file worker uses one additional thread per shard. A single-shard SPDK reactor uses its own queue pair with `--read-depth` from 2 to 32. This experiment is off by default. Write acknowledgments still wait for both barriers.
 - --direct requests Linux O_DIRECT. The optional SPDK build supports one explicit --nvme-tcp transport string or --nvme-pcie transport string, namespace 1. Opening a blank NVMe namespace requires --initialize and reserves the entire device. Never target a drive containing data. These paths bypass file locks and require exclusive ownership.
 - --durability durable replies after the current group passes both barriers. periodic defaults to a 10 ms timer that can slip. Set --flush-ms to an integer from 1 through 60000 for periodic mode. A larger interval increases the exposure to lost acknowledgements. This option has no effect in durable and buffered modes. A file-backed shard seals the current extent and publishes it asynchronously using a separate handle. Only one publication per shard can be pending. Later appends occupy fresh pages. A checkpoint, explicit commit or graceful shutdown waits for publication. Non-file devices currently flush on their owner thread. buffered waits for an explicit commit, checkpoint or graceful shutdown. Both relaxed settings can lose acknowledged writes. Group size is at most 64 admitted operations per worker iteration.
-- --shards starts independent storage threads, pinned on Linux. A single poll loop handles up to 512 clients. Each connection has at most one outstanding command, preserving pipeline order. A full 256-job file worker queue returns BUSY. A client must retry explicitly. The default scheduler uses mutexes, futures, copying and synchronous storage calls per shard. The [single-shard reactor](#single-shard-reactor) supports concurrent SPDK reads. Multiple commands in a pipeline can span commits.
+- Without `--reactor`, `--shards` starts independent storage threads, pinned on Linux. A single poll loop handles up to 512 clients. Each connection has at most one outstanding command, preserving pipeline order. A full 256-job file worker queue returns BUSY. A client must retry explicitly. The default scheduler uses mutexes, futures, copying and synchronous storage calls per shard. The [single-shard reactor](#single-shard-reactor) supports concurrent SPDK reads. Multiple commands in a pipeline can span commits.
 - Limits include 128 arguments, 256-byte keys, 8192-byte values and a 64 KiB per-frame limit. Commands must use RESP bulk-string arrays. Binary data and empty values work. Unrecognized syntax returns errors.
+
+## Multicore file reactors
+
+For an isolated test with two pinned network and storage owners, use the following command on Linux with at least two allowed CPUs.
+
+```sh
+mkdir -p build/two
+./build/towerd --reactor --shards 2 --file build/two/db --keys 100000 --pages 65536 --durability durable
+```
+
+Each reactor owns a file, an index, a cache and a set of accepted sockets. They share a nonblocking loopback listener. On Linux the server pins each reactor to a different allowed logical CPU and rejects insufficient CPU affinity. Other builds provide functional tests without pinning. Changing the number of shards selects different files. The existing worker implementation can open the same files at the same shard count after shutdown.
+
+The accepting reactor keeps the socket, authentication and RESP version. The upper 16 hash bits modulo the shard count determine which reactor executes the command. Local commands stay on the accepting thread. A remote command transfers its owned arguments and reply promise through a [bounded inbox](../src/reactor_group.hpp). The owner completes the command and wakes the accepting loop via a nonblocking pipe. A single command per connection executes at a time. A disconnect discards the reply without undoing an accepted mutation. The existing CROSSSLOT checks still apply to multi-key requests.
+
+The server allows 512 connections across all owners. Each owner queues up to 256 forwarded commands and processes up to 16 per socket pass. A full inbox returns BUSY before execution. SIGTERM stops admission, synchronizes all owners and drains accepted work before final commits. A storage error fences the process. INFO and DBSIZE combine independently refreshed shard counts, so the aggregate can span concurrent changes. INFO includes the accepting `reactor_owner`, aggregate `reactor_forwarded` and `reactor_inbox_depth`, and per-owner key, forwarded and Linux CPU counters.
+
+This path supports file storage, optional direct I/O, cache, periodic, durable and buffered writes. A durable mutation commits on its owner before reply. File flushes can stall that owner's other connections. SPDK, read overlap and request timing remain single-reactor experiments. The file implementation lets us test the ownership model before deciding whether to adopt [Seastar](redpanda.md#seastar-comparison).
+
+The [socket tests](../tests/reactor_group.py) cover binary maximum-size records, pipeline order, changes of scheduler on restart, contention, expiry, socket reuse and recovery after killing the process. The [Redis differential suite](../tests/redis_compat.py) and [mutual TLS test](../tests/tls.py) also accept `--reactor-group` after the binary arguments. The Linux tests were exercised on logical CPUs 2 and 5. CI skips the multicore runs on a runner limited to a single logical CPU.
 
 ## Single-shard reactor
 
-`--reactor` runs the socket loop and one storage shard on the same thread. On Linux it pins that thread to the first CPU in its allowed set. Dispatch, command execution and reply handling share a thread, eliminating the worker queue, future and wakeup pipe. Only one command per connection can execute at a time. This mode is off by default. It requires one shard. The file reactor uses synchronous commits.
+With the default one shard, `--reactor` runs the socket loop and one storage shard on the same thread. On Linux it pins that thread to the first CPU in its allowed set. Dispatch, command execution and reply handling share a thread, eliminating the worker queue, future and wakeup pipe. Only one command per connection can execute at a time. This mode is off by default. SPDK requires one shard. The file reactor uses synchronous commits.
 
 A depth of one uses synchronous I/O with either files or SPDK and supports the optional cache. For a local file experiment in a fresh directory, run the following command.
 

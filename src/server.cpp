@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "overlap.hpp"
 #include "reactor.hpp"
+#include "reactor_group.hpp"
 #include "crc32c.hpp"
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -23,7 +24,8 @@
 using namespace tower;
 using namespace std::chrono;
 namespace {
-volatile sig_atomic_t stopping = 0;
+static_assert(std::atomic<bool>::is_always_lock_free);
+std::atomic<bool> stopping = false;
 void stop(int) {
     stopping = 1;
 }
@@ -132,8 +134,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--yield-reads requires --reactor and --overlap-reads");
     if (c.trace_requests && !c.reactor)
         throw std::invalid_argument("--trace-requests requires --reactor");
-    if (c.reactor && c.shards != 1)
-        throw std::invalid_argument("--reactor requires one shard");
+    if (c.reactor && c.shards > 1 && (c.profile_get || c.trace_requests))
+        throw std::invalid_argument("request profiling requires one reactor");
     if (c.read_depth > 1 && (!c.reactor || !c.file.empty()))
         throw std::invalid_argument("concurrent reads require --reactor and SPDK");
     return c;
@@ -279,6 +281,9 @@ void nonblocking(int fd) {
 }
 struct Server {
     const Config& cfg;
+    ReactorGroup* group = nullptr;
+    size_t owner = 0;
+    Inbox* inbox = nullptr;
     std::vector<std::unique_ptr<Worker>> workers;
     std::map<int, Client> clients;
     std::string password;
@@ -289,6 +294,32 @@ struct Server {
     std::unique_ptr<Reactor> reactor;
     size_t commands = 0, rejected = 0;
     size_t shard(View key) const { return (hash_key(key) >> 48) % cfg.shards; }
+    void snapshot() {
+        inbox->keys = engine->size();
+        inbox->reads = device->reads;
+        inbox->writes = device->writes;
+        inbox->epoch = engine->epoch();
+        inbox->cleaned = engine->cleaned;
+        inbox->logical = engine->logical_bytes;
+        inbox->hits = device->cache_hits;
+        inbox->misses = device->cache_misses;
+    }
+    void receive(size_t budget) {
+        while (budget--) {
+            auto job = inbox->pop();
+            if (!job)
+                return;
+            ReplyTarget target;
+            // Group mode currently has synchronous file I/O only. Never
+            // allow an asynchronous owner to retain a stack reply target.
+            if (!reactor->dispatch(target, job->args, job->resp3, job->get) ||
+                target.awaiting_reply)
+                throw std::logic_error("unexpected asynchronous transfer");
+            snapshot();
+            job->reply.set_value(std::move(target.output));
+            group->inboxes[job->origin].wake();
+        }
+    }
     std::string info(bool size_only) {
         size_t keys = 0, r = 0, w = 0, c = 0, g = 0, l = 0;
         size_t hits = 0, misses = 0, overlapped = 0, deferred = 0;
@@ -304,7 +335,24 @@ struct Server {
             overlapped += worker->overlapped;
             deferred += worker->deferred;
         }
-        if (reactor) {
+        size_t total = commands, errors = rejected, routed = 0, depth = 0;
+        if (group) {
+            total = errors = 0;
+            for (auto& peer : group->inboxes) {
+                keys += peer.keys;
+                r += peer.reads;
+                w += peer.writes;
+                c += peer.epoch;
+                g += peer.cleaned;
+                l += peer.logical;
+                hits += peer.hits;
+                misses += peer.misses;
+                total += peer.commands;
+                errors += peer.rejected;
+                routed += peer.forwarded;
+                depth += peer.depth;
+            }
+        } else if (reactor) {
             overlapped = reactor->overlapped;
             deferred = reactor->deferred;
             keys = engine->size();
@@ -322,9 +370,22 @@ struct Server {
         auto field = [&](View name, size_t value) {
             s += std::string(name) + ":" + std::to_string(value) + "\r\n";
         };
-        field("connected_clients", clients.size());
-        field("total_commands_processed", commands);
-        field("rejected_commands", rejected);
+        field("connected_clients", group ? group->connected.load() : clients.size());
+        field("total_commands_processed", total);
+        field("rejected_commands", errors);
+        if (group) {
+            field("reactor_owner", owner);
+            field("reactor_forwarded", routed);
+            field("reactor_inbox_depth", depth);
+            for (size_t n = 0; n < cfg.shards; ++n) {
+                auto& peer = group->inboxes[n];
+                std::string prefix = "reactor_" + std::to_string(n) + "_";
+                if (peer.cpu >= 0)
+                    field(prefix + "cpu", peer.cpu);
+                field(prefix + "keys", peer.keys);
+                field(prefix + "forwarded", peer.forwarded);
+            }
+        }
         field("keys", keys);
         field("shards", cfg.shards);
         field("reactor", cfg.reactor);
@@ -371,6 +432,8 @@ struct Server {
         auto op = upper(a[0]);
         auto& out = client.output;
         ++commands;
+        if (inbox)
+            inbox->commands = commands;
         if (op == "AUTH") {
             if (password.empty())
                 out += "-ERR password not configured\r\n";
@@ -462,6 +525,14 @@ struct Server {
                 }
         }
         bool get = op == "GET" && a.size() == 2 && a[1].size() <= 256;
+        if (group && id != owner) {
+            client.pending = group->inboxes[id].post(owner, std::move(a), client.resp3, get);
+            if (!client.pending.valid()) {
+                inbox->rejected = ++rejected;
+                out += "-BUSY reactor inbox full\r\n";
+            }
+            return;
+        }
         if (reactor) {
             if (client.lane && (get || op == "SET"))
                 client.request = requests->start(client.lane, client.sequence++, get, steady_clock::now());
@@ -469,6 +540,8 @@ struct Server {
                 ++rejected;
                 out += "-BUSY shard queue full\r\n";
             }
+            if (inbox)
+                snapshot();
             return;
         }
         if (profile && get)
@@ -567,9 +640,48 @@ struct Server {
             if (existing && existing != cfg.shards)
                 throw std::runtime_error("incomplete shard set");
         }
+        if (cfg.reactor && cfg.shards > 1) {
+#ifdef __linux__
+            cpu_set_t allowed;
+            if (sched_getaffinity(0, sizeof(allowed), &allowed) ||
+                size_t(CPU_COUNT(&allowed)) < cfg.shards)
+                throw std::runtime_error("one allowed CPU required per reactor");
+#endif
+            ReactorGroup peers(cfg.shards);
+            std::vector<std::jthread> threads;
+            try {
+                for (size_t i = 0; i < cfg.shards; ++i) {
+                    threads.emplace_back([&, i] {
+                        try {
+                            Server shard{cfg, &peers, i, &peers.inboxes[i]};
+                            shard.loop(listener);
+                        } catch (const std::exception& e) {
+                            std::cerr << "reactor fenced: " << e.what() << std::endl;
+                            std::_Exit(2);
+                        }
+                    });
+                }
+            } catch (...) {
+                // A partially started group cannot cross the startup barrier.
+                std::_Exit(2);
+            }
+            threads.clear();
+        } else {
+            loop(listener, wake[0], wake[1]);
+        }
+        close(listener);
+    }
+    void loop(int listener, int read_fd = -1, int write_fd = -1) {
+        int wake[] = {read_fd, write_fd};
+        int one = 1;
+        if (inbox) {
+            wake[0] = inbox->event[0];
+            if (auto p = std::getenv("TOWER_PASSWORD"))
+                password = p;
+        }
         if (cfg.reactor) {
-            pin(0);
-            device = open_shard(cfg, 0);
+            pin(owner);
+            device = open_shard(cfg, owner);
             engine = std::make_unique<Engine>(
                 *device, cfg.keys, device->created || (cfg.file.empty() && cfg.initialize));
             device->profile_reads = cfg.profile_get;
@@ -581,10 +693,23 @@ struct Server {
             for (size_t i = 0; i < cfg.shards; ++i)
                 workers.emplace_back(std::make_unique<Worker>(cfg, i, wake[1]));
         }
-        if (listen(listener, 128))
-            throw std::runtime_error("listen failed");
-        std::cout << "TowerDB ready 127.0.0.1:" << cfg.port << " shards=" << cfg.shards
-                  << std::endl;
+        if (group) {
+#ifdef __linux__
+            inbox->cpu = sched_getcpu();
+            if (inbox->cpu < 0)
+                throw std::runtime_error("get reactor CPU");
+#endif
+            snapshot();
+            group->fence.arrive_and_wait();
+        }
+        if (!owner) {
+            if (listen(listener, 128))
+                throw std::runtime_error("listen failed");
+            std::cout << "TowerDB ready 127.0.0.1:" << cfg.port << " shards=" << cfg.shards
+                      << std::endl;
+        }
+        if (group)
+            group->fence.arrive_and_wait();
         auto poll_until = steady_clock::time_point::min();
         if (cfg.poll_us && !reactor)
             pin(cfg.shards);
@@ -597,7 +722,11 @@ struct Server {
             if (reactor)
                 reactor->advance();
             std::vector<pollfd> fds{{listener, POLLIN, 0}, {wake[0], POLLIN, 0}};
-            bool buffered = false;
+            if (inbox) {
+                snapshot();
+                receive(16);
+            }
+            bool buffered = inbox && inbox->depth;
             for (auto& [fd, c] : clients) {
                 short mask = c.input.size() < 65536 && !c.quit && !c.eof ? POLLIN : 0;
                 if (!c.output.empty())
@@ -640,7 +769,7 @@ struct Server {
             if (fds[0].revents & POLLIN) {
                 int fd = accept(listener, nullptr, nullptr);
                 if (fd >= 0) {
-                    if (clients.size() >= 512)
+                    if (group ? !group->admit() : clients.size() >= 512)
                         close(fd);
                     else {
                         nonblocking(fd);
@@ -656,15 +785,22 @@ struct Server {
                         reactor->disconnect(clients.at(fd));
                     close(fd);
                     clients.erase(fd);
+                    if (group)
+                        --group->connected;
                 }
             }
             if (time_pass)
                 reactor->timing.active.add((before_poll - started) +
                                            (steady_clock::now() - after_poll));
         }
+        if (group) {
+            // No producer can enqueue after the fence. Drain all previously
+            // accepted requests before the last commit and before pipes close.
+            group->fence.arrive_and_wait();
+            receive(Inbox::limit);
+        }
         if (reactor)
             reactor->shutdown();
-        close(listener);
         for (auto& [fd, c] : clients)
             close(fd);
         workers.clear();

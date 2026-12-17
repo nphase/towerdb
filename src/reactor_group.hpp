@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: BUSL-1.1
+#pragma once
+#include "resp.hpp"
+#include <atomic>
+#include <barrier>
+#include <cerrno>
+#include <deque>
+#include <optional>
+#include <vector>
+#include <fcntl.h>
+#include <future>
+#include <mutex>
+#include <unistd.h>
+
+namespace tower {
+// Only the argument vector and a promise cross the ownership boundary.
+// The originating socket, parser and response buffer stay on their reactor.
+struct Forwarded {
+    size_t origin;
+    Args args;
+    bool resp3, get;
+    std::promise<std::string> reply;
+};
+
+struct Inbox {
+    static constexpr size_t limit = 256;
+    int event[2]{-1, -1};
+    std::mutex mutex;
+    std::deque<Forwarded> jobs;
+    std::atomic<size_t> depth = 0, forwarded = 0;
+    std::atomic<size_t> keys = 0, reads = 0, writes = 0, epoch = 0, cleaned = 0;
+    std::atomic<size_t> logical = 0, hits = 0, misses = 0, commands = 0, rejected = 0;
+    int cpu = -1; // Set before the startup barrier and constant thereafter.
+
+    Inbox() {
+        if (pipe(event))
+            throw std::runtime_error("reactor wakeup pipe");
+        if (fcntl(event[0], F_SETFL, O_NONBLOCK) || fcntl(event[1], F_SETFL, O_NONBLOCK)) {
+            close(event[0]);
+            close(event[1]);
+            throw std::runtime_error("nonblocking reactor pipe");
+        }
+    }
+    ~Inbox() {
+        close(event[0]);
+        close(event[1]);
+    }
+    void wake() const {
+        char c = 0;
+        // EAGAIN means the inbox is already readable.
+        while (write(event[1], &c, 1) < 0 && errno == EINTR) {}
+    }
+    std::future<std::string> post(size_t origin, Args args, bool resp3, bool get) {
+        std::future<std::string> result;
+        {
+            std::lock_guard lock(mutex);
+            if (jobs.size() >= limit)
+                return {};
+            jobs.push_back({origin, std::move(args), resp3, get, {}});
+            result = jobs.back().reply.get_future();
+            depth = jobs.size();
+            ++forwarded;
+        }
+        wake();
+        return result;
+    }
+    std::optional<Forwarded> pop() {
+        if (!depth)
+            return {};
+        std::lock_guard lock(mutex);
+        auto job = std::move(jobs.front());
+        jobs.pop_front();
+        depth = jobs.size();
+        return job;
+    }
+};
+
+struct ReactorGroup {
+    explicit ReactorGroup(size_t owners) : inboxes(owners), fence(owners) {}
+    std::vector<Inbox> inboxes;
+    std::barrier<> fence;
+    std::atomic<size_t> connected = 0;
+
+    bool admit() {
+        if (connected.fetch_add(1) < 512)
+            return true;
+        --connected;
+        return false;
+    }
+};
+} // namespace tower

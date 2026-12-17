@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Real sockets and shared shard files across owner changes, crashes and upgrades."""
+import concurrent.futures
+import os
+import sys
+import tempfile
+import time
+
+from network import Client, encode, reply, serve
+
+
+def shard(key, n=2):
+    mask = 2**64 - 1
+    h = 14695981039346656037
+    for byte in key:
+        h = (h ^ byte) * 1099511628211 & mask
+    h = (h ^ (h >> 33)) * 0xff51afd7ed558ccd & mask
+    h = (h ^ (h >> 33)) * 0xc4ceb9fe1a85ec53 & mask
+    return ((h ^ (h >> 33)) >> 48) % n
+
+
+def info(c):
+    return {k: int(v) for line in c("INFO").splitlines() if b":" in line
+            for k, v in [line.split(b":", 1)] if v.isdigit()}
+
+
+def exercise(path):
+    keys = [next(bytes([i]) * 256 for i in range(256) if shard(bytes([i]) * 256) == s)
+            for s in range(2)]
+    values = [b"a\x00" * 4096, b"\x00b" * 4096]
+    with serve(path, shards=2, reactor=True, password="guard", cache_mib=1) as (port, p):
+        c = Client(port)
+        assert c("GET", keys[0]).startswith(b"-NOAUTH")
+        assert c("AUTH", "guard") == b"+OK"
+        meta = info(c)
+        assert meta[b"reactor"] == 1 and meta[b"shards"] == 2
+        if sys.platform == "linux":
+            assert meta[b"reactor_0_cpu"] != meta[b"reactor_1_cpu"]
+        assert c("MSET", keys[0], b"x", keys[1], b"y").startswith(b"-CROSSSLOT")
+        assert c("DBSIZE") == b":0"
+        assert c("TOWER.CHECKPOINT").startswith(b"-ERR")
+        for key, value in zip(keys, values):
+            assert c("SET", key, value) == b"+OK"
+        assert c("DBSIZE") == b":2"
+        assert c("MGET", *keys).startswith(b"-CROSSSLOT")
+        c.socket.sendall(b"".join(encode("GET", k) for _ in range(40) for k in keys))
+        for _ in range(40):
+            assert [reply(c.stream), reply(c.stream)] == values
+        meta = info(c)
+        assert meta[b"reactor_forwarded"] >= 41 and not meta[b"reactor_inbox_depth"]
+        assert meta[b"reactor_0_keys"] == meta[b"reactor_1_keys"] == 1
+        assert c("HELLO", 3)[b"proto"] == b":3"
+        assert c("GET", b"missing") == b"_"
+        c.close()
+        p.kill()
+        p.wait()
+    # Acknowledged data must also open with the existing worker scheduler.
+    with serve(path, shards=2) as (port, _):
+        c = Client(port)
+        assert [c("GET", key) for key in keys] == values
+        c.close()
+
+    with serve(path, shards=2, reactor=True, mode="periodic", flush_ms=5) as (port, _):
+        def pipeline(i):
+            client = Client(port)
+            client.socket.sendall((encode("INCR", "ctr") + encode("GET", keys[i % 2])) * 100)
+            result = []
+            for _ in range(100):
+                result.append(int(reply(client.stream)[1:]))
+                assert reply(client.stream) == values[i % 2]
+            client.close()
+            return result
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            result = list(pool.map(pipeline, range(8)))
+        assert sorted(x for group in result for x in group) == list(range(1, 801))
+        c = Client(port)
+        for key in keys:
+            assert c("PEXPIRE", key, 100) == b":1"
+        deadline = time.monotonic() + 5
+        while c("DBSIZE") != b":1":
+            assert time.monotonic() < deadline
+            time.sleep(.025)
+        assert c("GET", "ctr") == b"800"
+        # Close during a pending cross-owner response. Socket reuse must
+        # never deliver it to a new connection.
+        for _ in range(32):
+            client = Client(port)
+            remote = 1 - info(client)[b"reactor_owner"]
+            client.socket.sendall(encode("GET", keys[remote]))
+            client.close()
+            check = Client(port)
+            assert check("PING") == b"+PONG"
+            check.close()
+        assert info(c)[b"rejected_commands"] == 0
+        c.close()
+    with serve(path, shards=2, reactor=True, mode="buffered") as (port, _):
+        c = Client(port)
+        assert c("GET", "ctr") == b"800"
+        assert c("SET", keys[0], "saved") == b"+OK"
+        assert c("SET", keys[1], "saved") == b"+OK"
+        c.close()
+    with serve(path, shards=2, reactor=True) as (port, _):
+        c = Client(port)
+        assert [c("GET", key) for key in keys] == [b"saved"] * 2
+        c.close()
+
+
+if __name__ == "__main__":
+    if hasattr(os, "sched_getaffinity") and len(os.sched_getaffinity(0)) < 2:
+        sys.exit(77)
+    with tempfile.TemporaryDirectory() as root:
+        exercise(root + "/group")

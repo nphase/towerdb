@@ -49,6 +49,12 @@ The [two-host comparison](network.md#two-host-spdk-comparison) gives us two dist
 | Errors | Distinguish invalid requests, backpressure, transient transport failures and uncertain writes. Try typed results at the submission boundary. | A failed device completion still fences the owner. A timeout after submission must never turn into a successful ACK or a blind retry of a counter. |
 | Runtime | Keep the SPDK queue pair. Use the same acceptance tests and benchmark to compare a Seastar shard with the existing reactor. | Measure tail latency, CPU, peak memory, overload behavior and recovery. No framework change follows from R2 alone. |
 
+## Seastar comparison
+
+[Seastar](https://github.com/scylladb/seastar) provides a C++ runtime organized around [shard ownership and message passing](https://seastar.io/shared-nothing/). TowerDB's [multicore file test](server.md#multicore-file-reactors) gives a concrete baseline for the same ownership rule. The current cross-owner path uses a locked bounded inbox, a future and a pipe. Each file owner can still block on storage. No Seastar latency result has been measured.
+
+Prototype one Seastar shard with a poller for the existing SPDK queue pair. Compare against TowerDB on the same core, transport, workload and durable publication path. Then compare local requests with cross-shard requests under skew. Record allocation, memory per owner, TCP tail latency, fairness under cleaning, time between polls and workload throughput per core. Require reply ordering, bounded admission and recovery on either path. Keep the existing backend while that comparison is open.
+
 ## Experiments in order
 
 ### 1. Find time spent away from sockets

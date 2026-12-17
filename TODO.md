@@ -6,6 +6,7 @@ See the [roadmap](docs/roadmap.md) for milestones and the [validation register](
 
 Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clients during the runtime comparison. SPDK already uses [DPDK for its default environment](https://spdk.io/doc/porting.html). Using DPDK for client networking is a separate decision.
 
+- [x] [Run pinned multicore file reactors](docs/server.md#multicore-file-reactors) with bounded forwarding, crash recovery and Redis compatibility checks.
 - [ ] **Compare Seastar before extending the SPDK reactor across cores.** Prototype one [Seastar](https://seastar.io/) shard with the same storage engine, SPDK queue pair, Linux TCP, CPU affinity, read depth, page cache, acknowledgment policy and RESP workload as the current reactor. Drive SPDK completions on the shard and check progress under saturation. Compare client P99 and P99.9, SET latency, CPU per operation, maintenance progress and scheduling complexity. Proceed to a multicore trial only if it preserves recovery, ordering and backpressure and shows a repeatable latency or maintainability benefit.
 - [x] [Compare direct TCP, local mutual TLS and two-host mutual TLS](docs/network.md#two-host-spdk-comparison) on the same SPDK server with verified replies. Retain all trials, including the uniform run with a multi-second backlog.
 - [x] [Pair client and server request traces](docs/stalls.md) across a rate sweep. Record both publication barriers, dispatch lateness and gaps between socket polls.

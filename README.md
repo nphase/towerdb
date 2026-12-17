@@ -30,6 +30,8 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
+[Multicore file reactors](docs/server.md#multicore-file-reactors) now serve Redis connections and execute storage commands on pinned Linux cores. The tests cover cross-core pipelines, 800 contended increments, process loss, 1,200 Redis differential commands and mutual TLS. SPDK remains single-shard.
+
 [Paired request traces](docs/stalls.md) follow individual GETs and SETs from scheduled arrival through both durability barriers and socket output. The 312,000-operation local comparison found delays before send, during publication and in the server queue. Changing the client's wake time produced inconsistent results.
 
 [Two-host SPDK trials](docs/network.md#two-host-spdk-comparison) measured **561 and 653 µs GET P99** with a hot set, mutual TLS and durable writes at 4,500 requests/s. Uniform access produced 1.78 ms on one pass and a 4.09 s P99 on the other as requests backed up. The 250 µs goal remains open. [Replay tests and a TLA+ model](docs/redpanda.md#r2-and-towerdb) now check ordering, recovery and buffer reuse before further scheduling changes.

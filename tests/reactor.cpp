@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "reactor.hpp"
+#include "reactor_group.hpp"
 #include <cstring>
 #include <source_location>
 #include <random>
@@ -123,6 +124,28 @@ void send(auto& r, ReplyTarget& target, Args args, bool resp3 = false) {
     require(!target.awaiting_reply);
     bool get = upper(args[0]) == "GET";
     require(r.dispatch(target, args, resp3, get));
+}
+
+void admission_limits() {
+    ReactorGroup peers(2);
+    auto& owner = peers.inboxes[1];
+    for (size_t i = 0; i < 512; ++i)
+        require(peers.admit());
+    require(!peers.admit() && peers.connected == 512);
+    --peers.connected;
+    require(peers.admit());
+    std::vector<std::future<std::string>> replies;
+    for (size_t i = 0; i < Inbox::limit; ++i)
+        replies.push_back(owner.post(0, {"GET", std::to_string(i)}, true, true));
+    require(!owner.post(0, {"SET", "blocked", "write"}, false, false).valid());
+    require(owner.depth == Inbox::limit && owner.forwarded == Inbox::limit);
+    for (size_t i = 0; i < replies.size(); ++i) {
+        auto job = owner.pop();
+        require(job && job->get && job->resp3 && job->origin == 0);
+        job->reply.set_value(std::move(job->args[1]));
+        require(replies[i].get() == std::to_string(i));
+    }
+    require(!owner.pop() && !owner.depth);
 }
 
 void exercise() {
@@ -804,6 +827,7 @@ void buffered() {
 }
 } // namespace
 int main() {
+    admission_limits();
     exercise();
     page_boundaries();
     cached();

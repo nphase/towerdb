@@ -107,7 +107,12 @@ def main():
     peer = sys.argv[2:] == ["--peer"]
     host = socket.gethostbyname("tower-test") if peer else "127.0.0.1"
     password = secrets.token_hex(24)
-    with tempfile.TemporaryDirectory() as d, serve(d + "/db", password=password) as (backend, _):
+    group = "--reactor-group" in sys.argv
+    if group and hasattr(os, "sched_getaffinity") and len(os.sched_getaffinity(0)) < 2:
+        print("two allowed CPUs required for group comparison")
+        return
+    with tempfile.TemporaryDirectory() as d, serve(d + "/db", password=password,
+                                                   shards=2 if group else 1, reactor=group) as (backend, _):
         root = Path(d)
         certificates(root)
         port = free_port()
