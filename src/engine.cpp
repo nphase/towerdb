@@ -457,6 +457,8 @@ void Engine::put_checked(Record r, std::optional<uint64_t> verified) {
     if (!p.found && active.count == capacity)
         throw Full("key limit");
     append(active, r, p);
+    if (log.remaining)
+        log.changed = true;
     dirty = true;
     logical_bytes += header + r.key.size() + r.value.size();
     if (shadow) {
@@ -572,7 +574,7 @@ void Engine::checkpoint() {
     if (ring) {
         drain(active);
         log.remaining = log.occupied - log.gap;
-        log.automatic = false;
+        log.automatic = log.changed = false;
         return;
     }
     ++checkpoint_id;
@@ -723,9 +725,11 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
     const auto data = log.occupied - log.gap;
     if (log.automatic && data * 4 < data_limit() * 3)
         log.remaining = 0;
-    // A mostly live log should not spin through another lap while idle.
+    // A concurrent overwrite can invalidate a copy behind the head. It
+    // may also have consumed the last foreground pages. Never depend on a
+    // subsequent write to wake reclamation until a quiet lap has finished.
     if (!log.remaining)
-        retry_after = data * 4 >= data_limit() * 3 ? data + 1 : 0;
+        retry_after = !log.changed && data * 4 >= data_limit() * 3 ? data + 1 : 0;
 }
 
 void Engine::maintain(uint64_t now, size_t budget, const std::atomic<bool>* waiting) {

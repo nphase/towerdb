@@ -606,6 +606,38 @@ static void ring_full() {
     check_ring(reopened.size() == 24 && reopened.get("new", 0)->value == "value");
 }
 
+static void ring_overwrite_behind_head() {
+    Media media;
+    media.blocks = 32;
+    Engine db(media, 8, true, ring);
+    for (size_t i = 0; i < 7; ++i) {
+        db.put({std::to_string(i), std::string(8192, 'v')});
+        db.commit();
+    }
+    // Move key zero behind the scan cursor. Its replacement consumes
+    // the last available three pages. No subsequent SET can wake the
+    // cleaner until it sweeps the obsolete copy from the previous lap.
+    db.maintain(0, 1);
+    check_ring(db.copying() && db.pages() == 21);
+    db.put({"0", std::string(8192, 'a')});
+    db.commit();
+    try {
+        db.put({"1", std::string(8192, 'b')});
+        check_ring(false);
+    } catch (const Full&) {
+    }
+    for (size_t i = 0; db.copying() || db.needs_cleaning(); ++i) {
+        check_ring(i < 20); // A log with only live data must eventually rest.
+        db.maintain(0, 1);
+    }
+    check_ring(db.pages() == 21);
+    db.put({"1", std::string(8192, 'b')});
+    db.commit();
+    Engine reopened(media, 8, false, ring);
+    check_ring(reopened.size() == 7 && reopened.get("0", 0)->value == std::string(8192, 'a') &&
+               reopened.get("1", 0)->value == std::string(8192, 'b'));
+}
+
 static void ring_format() {
     Media bank, circular;
     Engine original(bank, 8, true);
@@ -710,6 +742,7 @@ static void ring_cuts() {
 int main() {
     ring_format();
     ring_full();
+    ring_overwrite_behind_head();
     ring_replay();
     ring_cuts();
     copy_cuts(false);

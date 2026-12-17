@@ -53,7 +53,7 @@ class Engine {
     bool ring;
     struct Ring {
         size_t head = 0, occupied = 0, gap = 0, remaining = 0;
-        bool automatic = false;
+        bool automatic = false, changed = false;
     } log;
     static constexpr size_t relocation_reserve = 3, wrap_reserve = 2;
     size_t data_limit() const {
