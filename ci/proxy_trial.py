@@ -65,7 +65,8 @@ def run(transport, output):
         with (output / "client").open("x") as client:
             start = time.monotonic_ns()
             db_start, px_start = ticks(db), ticks(proxy) if proxy else 0
-            subprocess.run(["taskset", "-c", "6-7", "./latency", *trace, *auth, port, "16", "4500", "8",
+            client_trace = ["--trace-loopback"] if trace else []
+            subprocess.run(["taskset", "-c", "6-7", "./latency", *client_trace, *auth, port, "16", "4500", "8",
                             "4096", "8192", *mix], env=env, stdout=client, check=True, timeout=90)
             elapsed = time.monotonic_ns() - start
             factor = 1e12 / (os.sysconf("SC_CLK_TCK") * elapsed)

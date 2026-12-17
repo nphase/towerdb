@@ -137,8 +137,51 @@ def summarize(rows, gaps, stats):
                 gap_count=len(gaps), gap_max_ns=max((b - a for a, b in gaps), default=0))
 
 
-def read_trial(path):
-    rows, gaps, stats = parse((path / "client").read_text(), (path / "server").read_text())
+INTERVALS = ("dispatch", "before", "server", "after")
+CAUSES = INTERVALS + ("multiple", "combined")
+
+
+def loopback_intervals(client, rows, onset=None):
+    # Only for the local fixture, where the parent starts the server, proxy
+    # and client in a single time namespace. Never infer a remote offset.
+    origins = [line.split() for line in client.splitlines() if line.startswith("LOOPBACK_START ")]
+    check(len(origins) == 1 and len(origins[0]) == 2, "missing or duplicate local clock origin")
+    origin = int(origins[0][1])
+    check(origin > 0, "invalid local clock origin")
+    values = {key: [] for key in INTERVALS}
+    counts = dict.fromkeys(CAUSES, 0)
+    overlaps = 0
+    first = None
+    for r in rows:
+        sent, finish = origin + r.sent, origin + r.finish
+        check(sent <= r.admitted <= r.ready <= finish, "inconsistent loopback clocks")
+        # The client may finish before the server thread returns from send.
+        # Count only time inside the verified response and retain the overlap.
+        boundary = min(r.output, finish)
+        durations = (r.sent - r.scheduled, r.admitted - sent, boundary - r.admitted, finish - boundary)
+        check(min(durations) >= 0 and sum(durations) == r.finish - r.scheduled, "interval accounting")
+        if onset and (r.lane, r.seq) == (onset["lane"], onset["seq"]):
+            first = dict(zip(INTERVALS, durations))
+        if r.op != "GET":
+            continue
+        overlaps += r.output > finish
+        over = []
+        for key, duration in zip(INTERVALS, durations):
+            values[key].append(duration)
+            if duration >= 250000:
+                over.append(key)
+        if sum(durations) >= 250000:
+            counts[over[0] if len(over) == 1 else "multiple" if over else "combined"] += 1
+    n = len(values["dispatch"])
+    check(n > 0, "missing GET intervals")
+    return dict(counts=counts, overlaps=overlaps, onset_ns=first,
+                sum_ns={k: sum(v) for k, v in values.items()},
+                p99_ns={k: sorted(v)[(99 * n - 1) // 100] for k, v in values.items()})
+
+
+def read_trial(path, *, loopback=False):
+    client = (path / "client").read_text()
+    rows, gaps, stats = parse(client, (path / "server").read_text())
     info = dict(line.split(":", 1) for line in (path / "info").read_text().splitlines() if ":" in line)
     joined = int(info.get("joined_sets", 0))
     groups = int(info.get("shared_commits", 0))
@@ -152,6 +195,8 @@ def read_trial(path):
           "wrong server configuration or incomplete commits")
     check(all(r.submitted for r in rows if r.op == "SET"), "missing asynchronous mutation")
     summary = summarize(rows, gaps, stats)
+    if loopback:
+        summary["loopback"] = loopback_intervals(client, rows, summary["onset"])
     summary.update(async_gets=int(info["async_gets"]), queue_peak=int(info["reactor_queue_peak"]),
                    full=int(info["async_read_full"]))
     return summary

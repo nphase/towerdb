@@ -12,7 +12,7 @@ import time
 
 from network import Client, free_port
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
-from stall_report import parse, summarize, report, Request
+from stall_report import loopback_intervals, parse, summarize, report, Request
 from yield_report import report as yield_report
 
 
@@ -78,6 +78,7 @@ def main():
                 command = [latency, "--trace-requests", "--spin-us", "300", "--auth", str(port)]
                 failed = subprocess.run([*command, "2", "65537", "1"], env=env, capture_output=True)
                 assert failed.returncode and b"65536" in failed.stderr
+                command[1] = "--trace-loopback"
                 client = subprocess.check_output([*command, "2", "500", "1", "32", "8192"],
                                                  env=env, text=True, timeout=15)
             finally:
@@ -88,7 +89,18 @@ def main():
         assert all(x not in logs + client for x in ["bench:", env["TOWER_PASSWORD"], "xxxx"])
         rows, gaps, stats = parse(client, logs)
         assert len(rows) == 500 and stats["plan"]["spin_us"] == 300
-        assert summarize(rows, gaps, stats)["get"]["samples"] == 429
+        summary = summarize(rows, gaps, stats)
+        assert summary["get"]["samples"] == 429
+        local = loopback_intervals(client, rows)
+        assert sum(local["counts"].values()) == summary["late_gets"]
+        assert sum(local["sum_ns"].values()) == stats["GET_SUM"]["elapsed_ns"]
+        clock = next(x for x in client.splitlines() if x.startswith("LOOPBACK_START "))
+        for replacement in ["", clock + "\n" + clock, "LOOPBACK_START 1", "LOOPBACK_START 99999999999999999999"]:
+            try:
+                loopback_intervals(client.replace(clock, replacement), rows)
+            except ValueError:
+                continue
+            raise AssertionError("invalid loopback origin accepted")
         sample = next(line for line in logs.splitlines() if line.startswith("SERVER "))
         for old, new in [(sample, ""), (sample, sample + "\n" + sample),
                          ("TRACE_END ", "LOST "), ("SERVER ", "SERVER 7"),
@@ -98,6 +110,24 @@ def main():
             except ValueError:
                 continue
             raise AssertionError("invalid server trace accepted")
+    # One request per attribution class plus one fast reply. The third
+    # client's verified response precedes the server send return timestamp.
+    def local_sample(seq, dispatch, before, server_ns, after, overlap=0):
+        due = seq * 1000000
+        start = due + dispatch
+        admitted = 100 + start + before
+        finish = admitted - 100 + server_ns + after
+        return Request(1, seq, "GET", due, start, finish, admitted, admitted, 0, 0, 0, 0,
+                       admitted + 1, admitted + server_ns + overlap)
+    cutoff = 250000
+    samples = [local_sample(0, cutoff, 5, 6, 7), local_sample(1, 0, cutoff, 6, 7),
+               local_sample(2, 0, 3, cutoff, 0, 100000), local_sample(3, 0, 3, 6, cutoff),
+               local_sample(4, cutoff, cutoff, 3, 4), local_sample(5, 0, 200000, 50000, 0),
+               local_sample(6, 0, 10, 10, 10)]
+    local = loopback_intervals("LOOPBACK_START 100", samples)
+    assert local["overlaps"] == 1 and list(local["counts"].values()) == [1] * 6
+    assert set(local["p99_ns"].values()) == {cutoff}
+    assert sum(local["sum_ns"].values()) == sum(r.finish - r.scheduled for r in samples)
     # Two overlapping delays then a later independent stall. Origin must
     # walk backward along the same connection, never migrate to another.
     def sample(lane, n, due, sent, finish):

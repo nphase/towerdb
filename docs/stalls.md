@@ -2,7 +2,7 @@
 
 A client can finish all requests by the end of a run after falling hundreds of milliseconds behind. To see where each delay starts, the [latency client](../tools/latency.cpp) and [reactor](../src/reactor.hpp) can record the same individual requests. This diagnostic is off by default. It records no keys, payloads, credentials or addresses.
 
-See the [subsequent two-host run](network.md#two-host-replay-with-paired-traces) for the actual client, proxy, virtual PCIe and publication measurements.
+The [same-host measurements](#timing-both-sides-of-the-reactor) split local GET delays into four intervals. See the [subsequent two-host run](network.md#two-host-replay-with-paired-traces) for the actual client, proxy, virtual PCIe and publication measurements.
 
 ## How to read a trace
 
@@ -179,4 +179,83 @@ out=$(mktemp -d)
 docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-spdk bash /src/ci/stall.sh group
 python3 -B ci/group_report.py "$out"
 python3 -B ci/group_report.py docs/results/docker-groups.jsonl
+```
+
+## Timing both sides of the reactor
+
+The [local fixture](../ci/proxy_trial.py) runs the client, proxy and server in one Linux container with a common monotonic clock. For this fixture only, pass `--trace-loopback` to the client and `--trace-requests` to the server. The client checks that its destination is 127.0.0.1 and emits a single `LOOPBACK_START` timestamp after the run. A loopback address alone cannot establish a shared clock through a tunnel or across time namespaces. For separate hosts use [ordinary paired traces](network.md#two-host-replay-with-paired-traces).
+
+The [report](../ci/stall_report.py) matches each request and checks that dispatch, admission, reply readiness and verification occur in that order. It splits each GET into four intervals.
+
+1. Dispatch covers the scheduled arrival until the client starts its request. It includes time waiting for a previous reply on that connection.
+2. Before admission covers client send, proxy forwarding if present, TCP, socket service and RESP parsing up to reactor admission.
+3. In server covers admission through the final send return recorded by the server, capped at the client's verified reply.
+4. After send covers any remaining time through proxy forwarding, client wakeup, reading and verification.
+
+A client can verify a reply before the server thread records its return from `send`. In that case the last interval is zero. Overlap counts these cases separately across all GETs. Each request's intervals must sum to its scheduled latency. A late GET has exactly one classification in the second table. The first four count requests with just that interval at or above 250 µs. Multiple means two or more intervals reached the threshold. Combined means none did individually. The third table uses nearest-rank percentiles across all GETs. Its columns cannot be added to reproduce the client P99.
+
+All passes use [the same isolated RAM-backed SPDK setup](#separating-proxy-and-tls-costs), durable writes, 16 connections, 8 KiB values and 4,500 requests/s over eight seconds. The three routes run first in forward order and then in reverse for each distribution. Every pass is traced. Times are µs and CPU is measured in vCPUs.
+
+| Workload | Route | GET P99 | P99.9 | SET P99 | In window | Server CPU | Proxy CPU | Max queued |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| uniform traced | direct 1 | 5,939.2 | 18,808.8 | 9,486.3 | 36,000 | 0.435 | 0.000 | — |
+| uniform traced | proxy 1 | 2,465.8 | 7,585.8 | 2,592.8 | 36,000 | 0.281 | 0.172 | 0 |
+| uniform traced | tls 1 | 90,832.9 | 147,324.9 | 108,920.8 | 36,000 | 0.261 | 0.196 | 0 |
+| uniform traced | tls 2 | 284.7 | 832.5 | 358.4 | 35,999 | 0.204 | 0.172 | 0 |
+| uniform traced | proxy 2 | 303.6 | 852.0 | 415.2 | 36,000 | 0.213 | 0.140 | 0 |
+| uniform traced | direct 2 | 241.7 | 1,052.7 | 332.8 | 36,000 | 0.212 | 0.000 | — |
+| hot traced | direct 1 | 252.4 | 2,086.9 | 351.7 | 36,000 | 0.166 | 0.000 | — |
+| hot traced | proxy 1 | 496.6 | 4,988.9 | 778.2 | 35,999 | 0.178 | 0.143 | 0 |
+| hot traced | tls 1 | 433,586.2 | 520,093.7 | 444,596.2 | 35,998 | 0.397 | 0.304 | 0 |
+| hot traced | tls 2 | 4,800.5 | 21,037.1 | 5,857.3 | 35,998 | 0.193 | 0.182 | 0 |
+| hot traced | proxy 2 | 648.2 | 3,440.6 | 1,001.5 | 35,996 | 0.187 | 0.142 | 0 |
+| hot traced | direct 2 | 53,870.6 | 103,678.0 | 77,594.6 | 36,000 | 0.257 | 0.000 | — |
+
+| Mix | Route | Late GETs | Dispatch | Before admission | In server | After send | Multiple | Combined | Overlap |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| uniform | direct 1 | 13,319 | 1,954 | 656 | 377 | 720 | 3,051 | 6,561 | 47 |
+| uniform | proxy 1 | 7,086 | 350 | 406 | 83 | 363 | 942 | 4,942 | 3 |
+| uniform | tls 1 | 3,743 | 680 | 157 | 94 | 86 | 856 | 1,870 | 0 |
+| uniform | tls 2 | 834 | 11 | 19 | 2 | 5 | 23 | 774 | 0 |
+| uniform | proxy 2 | 964 | 28 | 20 | 9 | 9 | 8 | 890 | 0 |
+| uniform | direct 2 | 258 | 33 | 19 | 10 | 1 | 12 | 183 | 22 |
+| hot | direct 1 | 315 | 85 | 15 | 4 | 3 | 55 | 153 | 36 |
+| hot | proxy 1 | 1,069 | 98 | 56 | 3 | 24 | 131 | 757 | 3 |
+| hot | tls 1 | 11,821 | 3,643 | 664 | 90 | 294 | 4,917 | 2,213 | 1 |
+| hot | tls 2 | 2,291 | 295 | 144 | 8 | 74 | 351 | 1,419 | 0 |
+| hot | proxy 2 | 1,612 | 139 | 97 | 5 | 54 | 158 | 1,159 | 1 |
+| hot | direct 2 | 3,260 | 1,358 | 154 | 42 | 68 | 732 | 906 | 85 |
+
+| Mix | Route | Dispatch P99 | Before admission P99 | In server P99 | After send P99 |
+|---|---|---:|---:|---:|---:|
+| uniform | direct 1 | 3,961.8 | 920.8 | 721.4 | 1,169.0 |
+| uniform | proxy 1 | 818.2 | 692.8 | 305.4 | 689.3 |
+| uniform | tls 1 | 90,157.2 | 592.5 | 429.9 | 432.2 |
+| uniform | tls 2 | 127.0 | 111.8 | 52.0 | 78.3 |
+| uniform | proxy 2 | 139.4 | 107.4 | 66.0 | 75.0 |
+| uniform | direct 2 | 152.4 | 61.9 | 62.8 | 31.8 |
+| hot | direct 1 | 165.0 | 77.0 | 42.3 | 41.5 |
+| hot | proxy 1 | 174.1 | 153.2 | 47.4 | 119.9 |
+| hot | tls 1 | 431,333.9 | 4,218.3 | 2,511.8 | 2,337.1 |
+| hot | tls 2 | 2,580.6 | 309.4 | 59.9 | 256.2 |
+| hot | proxy 2 | 197.9 | 202.9 | 56.3 | 162.5 |
+| hot | direct 2 | 52,065.3 | 759.3 | 199.9 | 442.8 |
+
+### What the intervals show
+
+All 432,000 replies verified. Of 367,668 GETs, 46,572 reached 250 µs. For **21,827 of those late GETs**, all four intervals were individually below budget. Another 11,236 exceeded or reached the threshold in multiple intervals. Just 727 had only the in-server interval reach 250 µs. The client verified 198 GETs before the server recorded its send return. In all, 431,990 responses finished within their scheduled windows. The [saved results](results/docker-loopback.jsonl) include the per-pass totals, the first blocking request in the largest backlog and its four intervals.
+
+The first hot TLS pass had the worst tail. The GET that started the largest backlog on connection 12 was already 176.598 ms late at dispatch. Of its subsequent 85.031 ms round trip, 66.031 ms passed before admission, **6.334 µs** in the server and 18.994 ms after send. That GET required no device access. In contrast, the largest backlog in the second hot direct pass began with a SET spending 11.271 ms in the server, including both flushes.
+
+These traces locate time in the local test. They cannot isolate proxy processing from scheduling or explain the [remote PING result](network.md#ping-and-cached-get-controls). P99 varied sharply between repeats, even on direct TCP. Retain all passes, separate CPU scheduling and proxy work on each host and repeat without tracing before changing the runtime or TCP stack.
+
+### Reproduce the local timing comparison
+
+Use the [SPDK container](#reproduce) with HAProxy and TLS support. No physical device or external network is involved.
+
+```sh
+out=$(mktemp -d)
+docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-spdk bash /src/ci/stall.sh loopback
+python3 -B ci/proxy_report.py --loopback "$out"
+python3 -B ci/proxy_report.py --loopback docs/results/docker-loopback.jsonl
 ```

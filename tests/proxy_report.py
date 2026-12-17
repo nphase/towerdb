@@ -36,3 +36,33 @@ for wrong in range(6):
     except ValueError:
         continue
     raise AssertionError("accepted invalid transport data")
+
+
+rows = [json.loads(line) for line in (root / "docs/results/docker-loopback.jsonl").read_text().splitlines()]
+out = StringIO()
+with redirect_stdout(out):
+    report(rows, loopback=True)
+assert out.getvalue().strip() in (root / "docs/stalls.md").read_text()
+for wrong in range(7):
+    changed = deepcopy(rows)
+    parts = changed[0]["trace"]["loopback"]
+    if wrong == 0:
+        parts["counts"]["combined"] += 1
+    elif wrong == 1:
+        parts["sum_ns"]["before"] -= 1
+    elif wrong == 2:
+        parts["overlaps"] = -1
+    elif wrong == 3:
+        parts["p99_ns"]["server"] = changed[0]["GET"]["max_ns"] + 1
+    elif wrong == 4:
+        changed.pop()
+    elif wrong == 5:
+        changed[8]["trace"]["loopback"]["onset_ns"]["after"] += 1
+    else:
+        changed.reverse()
+    try:
+        with redirect_stdout(StringIO()):
+            report(changed, loopback=True)
+    except ValueError:
+        continue
+    raise AssertionError("accepted invalid loopback comparison")

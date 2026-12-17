@@ -124,6 +124,12 @@ case "${1:-sweep}" in
         trial "plain-clean-yield-2" 4500 uniform --yield-reads
         trial "plain-clean-base-2" 4500 uniform ;;
     peer-test) trial peer-test 1000 uniform ;;
+    loopback)
+        for dist in uniform hot; do
+            for route in direct-1 proxy-1 tls-1 tls-2 proxy-2 direct-2; do
+                trial "trace-$dist-$route" 4500 "$dist"
+            done
+        done ;;
     transport)
         for dist in uniform hot; do
             for route in direct-1 proxy-1 tls-1 tls-2 proxy-2 direct-2; do

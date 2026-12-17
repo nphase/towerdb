@@ -64,7 +64,8 @@ static auto ns(Clock::duration d) {
 }
 int main(int argc, char** argv) try {
     std::signal(SIGPIPE, SIG_IGN);
-    bool trace = argc > 1 && std::string_view(argv[1]) == "--trace-requests";
+    const bool loopback = argc > 1 && std::string_view(argv[1]) == "--trace-loopback";
+    bool trace = loopback || (argc > 1 && std::string_view(argv[1]) == "--trace-requests");
     if (trace) {
         --argc;
         ++argv;
@@ -96,7 +97,7 @@ int main(int argc, char** argv) try {
     argv += skip;
     if (argc < 5 || (argc > 7 && argc != 9)) {
         std::cerr
-            << "latency [--trace-requests | --probe get|ping] [--spin-us N] [--auth | --tls HOST CA CERT KEY] PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
+            << "latency [--trace-requests | --trace-loopback | --probe get|ping] [--spin-us N] [--auth | --tls HOST CA CERT KEY] PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
         return 2;
     }
     int port = std::stoi(argv[1]), clients = std::stoi(argv[2]), rate = std::stoi(argv[3]),
@@ -141,6 +142,8 @@ int main(int argc, char** argv) try {
     bench::Endpoint endpoint(port);
     if (tls)
         endpoint.tls(options[2], options[3], options[4], options[5]);
+    if (loopback && endpoint.address.sin_addr.s_addr != htonl(INADDR_LOOPBACK))
+        throw std::invalid_argument("--trace-loopback requires the local 127.0.0.1 fixture");
     if (auth) {
         auto password = std::getenv("TOWER_PASSWORD");
         if (!password || !*password)
@@ -226,6 +229,10 @@ int main(int argc, char** argv) try {
     pool.clear();
     if (failed)
         throw std::runtime_error("benchmark request failed, no results reported");
+    // Only the isolated same-host experiment can relate these times to
+    // the server's steady clock. Ordinary traces stay relative to start.
+    if (loopback)
+        std::cout << "LOOPBACK_START " << ns(start.time_since_epoch()) << '\n';
     for (size_t j = 0; j < samples.size(); ++j) {
         auto& s = samples[j];
         std::cout << "CLIENT " << j % clients + 1 << ' ' << j / clients << (s.get ? " GET" : " SET")
