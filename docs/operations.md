@@ -32,6 +32,8 @@ The manifest detects accidental changes. An attacker able to replace both data a
 
 ## Offline SPDK export
 
+Use [backup-set and restore-set](nvme-set.md#backup-and-replacement) for multiple controllers. The commands below use one controller.
+
 **Stop TowerDB and fence all other writers to namespace 1 before exporting.** Keep access exclusive until the command succeeds. A raw namespace has no file lock. A descriptor comparison can detect a changed commit during copying, but cannot provide an online snapshot. Use a matching Linux SPDK build of towerctl. Pass the original transport, owner count and per-owner key limit. Only the operator knows the configured key limit. The descriptor stores the geometry and lacks a capacity field.
 
 For example, the following commands use an isolated TCP test target with four owners of 4,096 pages and 2,048 keys each. Start with new destination directories under trusted parents. Use the actual pages per shard printed at backup time when starting the recovered server. For PCIe, select `backup-pcie` and supply the explicit PCIe transport from the stopped server.

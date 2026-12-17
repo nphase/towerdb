@@ -1,5 +1,7 @@
 # Restoring a backup to replacement NVMe
 
+For multiple controllers use the [replacement set procedure](nvme-set.md#backup-and-replacement). The steps below cover one target controller.
+
 **Experimental, offline only.** [Six replacement drills](results/docker-replacement.txt) on Linux ARM64 recovered all versions, deletes and live TTLs on a different RAM-backed NVMe/TCP namespace. Four additional process kills left the incomplete group closed to both startup and initialization. These are small tests on one machine. Physical PCIe, power interruption, controller caching and independently powered hosts still need qualification.
 
 ## Operator procedure

@@ -17,7 +17,8 @@ void export_files(const std::vector<std::unique_ptr<Device>>& owners, const std:
     for (size_t i = 0; i < owners.size(); ++i) {
         service();
         auto& io = *owners[i];
-        if ((owners.size() > 1) != io.slice.has_value() ||
+        if (io.set_identity != owners.front()->set_identity ||
+            (owners.size() > 1) != io.slice.has_value() ||
             (io.slice && (io.slice->owner != i || io.slice->count != owners.size() ||
                           io.slice->pages != owners.front()->slice->pages)))
             throw std::runtime_error("inconsistent export layout");

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "overlap.hpp"
+#ifdef TOWER_SPDK
+#include "nvme_layout.hpp"
+#endif
 #include "reactor.hpp"
 #include "reactor_group.hpp"
 #include "crc32c.hpp"
@@ -74,7 +77,7 @@ size_t number(View v, size_t maximum) {
     return i;
 }
 struct Config {
-    std::string file, mode = "durable", tcp, pci;
+    std::string file, mode = "durable", tcp, pci, nvme_set;
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1, checkpoint_step_pct = 50;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
@@ -276,19 +279,22 @@ Config options(int argc, char** argv) {
         else if (k == "--durability")
             c.mode = v;
 #ifdef TOWER_SPDK
-        else if (k == "--nvme-tcp")
-            c.tcp = v;
-        else if (k == "--nvme-pcie")
-            c.pci = v;
+        else if (k == "--nvme-tcp" || k == "--nvme-pcie" || k == "--nvme-set") {
+            if (v.empty() || !c.tcp.empty() || !c.pci.empty() || !c.nvme_set.empty())
+                throw std::invalid_argument("specify one explicit NVMe target or set");
+            (k == "--nvme-tcp" ? c.tcp : k == "--nvme-pcie" ? c.pci : c.nvme_set) = v;
+        }
 #endif
         else
             throw std::invalid_argument("unknown option");
     }
     if (c.mode != "durable" && c.mode != "periodic" && c.mode != "buffered")
         throw std::invalid_argument("unknown durability");
-    if ((!c.file.empty() + !c.tcp.empty() + !c.pci.empty()) != 1 ||
+    if ((!c.file.empty() + !c.tcp.empty() + !c.pci.empty() + !c.nvme_set.empty()) != 1 ||
         (c.file.empty() && (c.direct || c.prefill)))
         throw std::invalid_argument("choose --file PATH or one explicit NVMe target");
+    if (!c.nvme_set.empty() && (c.shards < 2 || !c.reactor))
+        throw std::invalid_argument("--nvme-set requires multiple reactors");
     if (c.file.empty() && c.shards > 1 && !c.reactor)
         throw std::invalid_argument("multiple NVMe shards require --reactor");
     if (c.async_expiry && (!c.async_reclaim || !c.expiry_budget ||
@@ -875,7 +881,13 @@ struct Server {
         field("commit_generations", c);
         field("checkpoints", g);
         if (device && device->slice) {
-            field("nvme_namespace_pages", device->slice->pages);
+            const auto members = device->member_count();
+            field("nvme_namespace_pages", device->slice->pages / members);
+            if (members > 1) {
+                field("nvme_set_members", members);
+                field("nvme_set_pages", device->slice->pages);
+                field("nvme_member", owner / (cfg.shards / members));
+            }
             field("nvme_shard_pages", device->blocks);
         }
         if (reactor && !group) {
@@ -1173,14 +1185,19 @@ struct Server {
                 // Initializing DPDK pins this thread. Children must inherit
                 // the original affinity, including noncontiguous cpusets.
                 pin(0);
-                nvme = open_nvme_set(cfg.tcp.empty() ? cfg.pci : cfg.tcp, 1,
-                                     !cfg.tcp.empty(), cfg.shards);
+                if (!cfg.nvme_set.empty())
+                    nvme = open_nvme_layout(cfg.nvme_set, cfg.shards);
+                else
+                    nvme = open_nvme_set(cfg.tcp.empty() ? cfg.pci : cfg.tcp, 1,
+                                         !cfg.tcp.empty(), cfg.shards);
                 // Check layouts in order before parallel recovery or any writes.
                 for (auto& io : nvme.owners) {
                     nvme.admin->service();
                     Engine::preflight_slice(*io, cfg.initialize, cfg.format);
                 }
                 if (cfg.initialize) {
+                    if (!cfg.nvme_set.empty())
+                        check_blank(nvme.owners, [&] { nvme.admin->service(); });
                     // Publish owner zero first so a partial format cannot
                     // subsequently open as a blank single-owner namespace.
                     for (auto& io : nvme.owners) {
@@ -1230,6 +1247,10 @@ struct Server {
                     }
                 }
 #endif
+            } catch (const std::exception& e) {
+                // This thread also services every controller after startup.
+                std::cerr << "reactor group fenced: " << e.what() << std::endl;
+                std::_Exit(2);
             } catch (...) {
                 // A partially started group cannot cross the startup barrier.
                 std::_Exit(2);
@@ -1247,7 +1268,9 @@ struct Server {
             device = open_shard(cfg, owner);
         engine = std::make_unique<Engine>(
             *device, cfg.keys, device->created || (!group && cfg.file.empty() && cfg.initialize),
-            cfg.format);
+            cfg.format, device->set_identity.empty()
+                            ? std::nullopt
+                            : std::optional{Engine::ReplayOwner{owner, cfg.shards}});
         engine->checkpoint_step(cfg.checkpoint_step_pct);
         if (cfg.expiry_budget)
             engine->enable_expiry_budget(cfg.expiry_budget);

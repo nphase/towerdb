@@ -150,7 +150,7 @@ def check_full(path):
     assert table.getvalue().strip() in (root / "docs/expiry.md").read_text()
 
 
-def check_live(path):
+def check_live(path, keys=8190, pages=32768, total=65133):
     rows = list(map(json.loads, path.read_text().splitlines()))
     assert len(rows) == 2
     for high, row in enumerate(rows):
@@ -158,21 +158,23 @@ def check_live(path):
         first, n = load["first"], load["count"]
         assert first == (LIMIT - n if high else 0)
         assert row["refused_id"] == (first - 1 if high else n)
-        assert 0 < n <= 4 * 8190
+        assert 0 < n <= 4 * keys
         for action, data in [("load", load), ("verify", verify)]:
             assert data["action"] == action and data["first"] == first and data["count"] == n
             assert data["workers"] == 4 and data["payload_bytes"] == n * 8192 and data["elapsed_ns"] > 0
         assert row["reopen_ns"] > 0
         # Independently re-hash every ID and the refused neighbor.
         layout = plan(count(first, n, 4)["bins"], 4)
-        assert row["keys_per_owner"] == layout["peak"] == 8190
-        assert row["pages_per_owner"] == layout["pages"] == 32768
+        assert row["keys_per_owner"] == layout["peak"] == keys
+        assert row["pages_per_owner"] == layout["pages"] == pages
         owner = shard(row["refused_id"].to_bytes(8, "little"), 4)
-        assert row["full_owner"] == owner and layout["counts"][owner] == 8190
+        assert row["full_owner"] == owner and layout["counts"][owner] == keys
+        if keys != 8190:
+            assert row["controller_bytes"] == [4096 * (4 * n + 1) for n in layout["counts"]]
         for key, failures, writes in [("before", 1, 4 * (n + 1)), ("after", 0, 0)]:
             assert row[key] == dict(keys=layout["counts"], refusals=failures, pages_written=writes,
                                     checkpoints=0, generations=n + 4)
-    assert sum(r["verify"]["count"] for r in rows) == 65133
+    assert sum(r["verify"]["count"] for r in rows) == total
 
 
 def check_replacements(path, series):
@@ -207,6 +209,7 @@ data = root / "docs/results/routes-100b.json"
 if data.exists():
     check_full(data)
     check_live(data.with_name("docker-live-capacity.jsonl"))
+    check_live(data.with_name("docker-live-set.jsonl"), keys=65534, pages=262144, total=522404)
     for series in ("pilot", "limits", "counts", "async"):
         check_replacements(data.with_name(f"docker-routing-{series}.txt"), series)
 r = check_counts()

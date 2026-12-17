@@ -1,0 +1,2 @@
+{"owners": 4, "acknowledged": 4, "in_flight_ack": false, "recovered_new": false, "idle_seconds": 13, "subsequent_acks": 4, "checked_after_restart": 4, "pending_owner": 3}
+{"owners": 4, "acknowledged": 4, "pending_owner": 3, "in_flight_ack": false, "recovered_new": false, "idle_seconds": 13, "subsequent_acks": 4, "checked_after_restart": 4}

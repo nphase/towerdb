@@ -196,11 +196,26 @@ suites = ("work", "probes", "fill", "step", "scan", "refusals", "dest", "dest-re
           "path", "front", "resume", "pending", "pending-repeat",
           "spread", "spread-repeat", "hold", "admit", "admit-repeat", "issued", "margin", "margin-repeat",
           "drivers", "drivers-repeat", "dispatch", "steady", "ramp", "watch", "progress", "allocator", "allocator-repeat", "allocator-poll", "prefix", "independent", "independent-middle", "packed", "cycle", "cycle-ttl", "cycle-pair",
-          "cycle-trace", "cycle-compare", "cycle-live", "cycle-wire", "cycle-minute", "cycle-gaps", "cycle-proxy", "cycle-clock", "cycle-clock-repeat", "cycle-stream", "cycle-pulse")
+          "cycle-trace", "cycle-compare", "cycle-live", "cycle-wire", "cycle-minute", "cycle-gaps", "cycle-proxy", "cycle-clock", "cycle-clock-repeat", "cycle-stream", "cycle-pulse", "nvme-set")
 sources = [repo / f"docs/results/docker-{suite}.jsonl" for suite in suites]
 if all(path.exists() for path in sources):
     register = (repo / "docs/validation.md").read_text()
     groups = [list(map(json.loads, path.read_text().splitlines())) for path in sources]
+    from nvme_set_report import table as set_table, validate as set_validate
+    raw_sets = groups[-1]
+    assert [r["case"] for r in raw_sets] == ["set-banks-0", "set-banks-1", "set-ring-1",
+                                            "set-banks-2", "set-ring-2"]
+    with redirect_stdout(StringIO()) as table:
+        set_table(raw_sets)
+    assert table.getvalue().strip() in (repo / "docs/nvme-set.md").read_text()
+    groups[-1] = [set_validate(r) for r in raw_sets]
+    for r in raw_sets[1:]:
+        data = r["result"]
+        for target, name in [(data, "restored"), (data, "reopen_pages"),
+                             (data["writes"], "disk2"), (data["installed"], "disk7")]:
+            target[name] += 1
+            reject(set_validate, r)
+            target[name] -= 1
     # Exclude idle controls and the instrumented build from timing totals.
     for i, suite in enumerate(suites):
         if suite.startswith("allocator"):
@@ -216,8 +231,8 @@ if all(path.exists() for path in sources):
         assert f"| {len(group)} | {offered:,} | {good:,} | {refused:,} | {checked:,} |" in register
     fast = [r for r in trials if r["GET"]["p99_ns"] < 250000]
     qualified = [r for r in fast if r["LOAD"]["completed"] == r["plan"]["rate"] * r["plan"]["seconds"]]
-    assert len(trials) == 584 and len(fast) == 128 and len(qualified) == 117
+    assert len(trials) == 589 and len(fast) == 131 and len(qualified) == 120
     assert {r["case"].split("-")[0] for r in qualified} == {
-        "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp", "progress", "alloc", "prefix", "cycle"}
+        "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp", "progress", "alloc", "prefix", "cycle", "set"}
     assert all(r["CAPACITY"]["refused"] == 0 for r in qualified)
     assert f"{len(qualified)} of {len(trials)} runs" in register

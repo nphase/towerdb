@@ -191,7 +191,19 @@ struct NamespaceSlice {
 class ProgressTrace;
 struct Device : CommitPublisher {
     std::shared_ptr<ProgressTrace> progress_trace;
+    // A slice spans the logical group. The NVMe transport translates its
+    // owner to a controller-local offset exactly once at startup.
     std::optional<NamespaceSlice> slice;
+    std::string set_identity;
+    size_t member_count() const {
+        if (set_identity.empty())
+            return 1;
+        size_t n = static_cast<unsigned char>(set_identity.front());
+        if (!slice || n < 2 || n > slice->count || slice->count % n ||
+            set_identity.size() != 33 + 60 * n)
+            throw std::invalid_argument("invalid NVMe membership");
+        return n;
+    }
     virtual AsyncCommit* async_commit(bool = false) { return nullptr; }
     virtual AsyncReader* async_reader(size_t) { return nullptr; }
     bool created = false, profile_reads = false;
@@ -242,6 +254,8 @@ struct NvmeSet {
     std::shared_ptr<NvmeAdmin> admin;
     std::vector<std::unique_ptr<Device>> owners;
 };
+NvmeSet open_nvme_layout(const std::string& path, size_t owners,
+                         std::optional<std::string_view> expected_serials = {});
 NvmeSet open_nvme_set(const std::string& transport, unsigned nsid, bool no_pci, size_t count,
                       std::optional<std::string_view> restore_serial = {});
 std::unique_ptr<Device> open_nvme(const std::string& transport, unsigned nsid, bool no_pci);

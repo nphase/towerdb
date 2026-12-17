@@ -22,6 +22,7 @@ trial() (
     fi
     echo "RUN $label $rate $dist"
     local memory=1024
+    if [[ $label == live-set-* ]]; then memory=5120; fi
     if [[ $label == plain-group-* ]]; then memory=1536; fi
     if [[ $label == progress-*-room-* ]]; then memory=3072; fi
     /opt/spdk/build/bin/nvmf_tgt --no-pci --no-huge -s "$memory" -m 0x2 > /tmp/target.log 2>&1 &
@@ -39,6 +40,8 @@ trial() (
         # Exactly 4,155 4 KiB blocks, including the two commit blocks.
         replay-fill-*) size=16.23046875 ;;
         export-interrupt-*) size=4 ;;
+        set-banks|set-ring|set-disconnect) size=32 ;;
+        live-set-*) size=1024 ;;
         export-replace-ring-*) size=$((9 * $1)) ;;
         export-replace-banks-*) size=$((16 * $1)) ;;
         prefix-burst-*|prefix-width-*|prefix-reads-*) size=16 ;;
@@ -82,7 +85,23 @@ trial() (
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     case "$label" in
-        live-capacity-*)
+        set-disconnect)
+            rpc.py bdev_malloc_create -b backing "$size" 4096
+            rpc.py bdev_delay_create -b backing -d delayed -r 0 -t 0 -w 300000 -n 300000
+            python3 -B /src/tests/set_disconnect.py "$output"
+            return ;;
+        set-banks|set-ring)
+            python3 -B /src/tests/nvme_set.py "$output" "${label#set-}"
+            return ;;
+        live-capacity-*|live-set-*)
+            if [[ $label == live-set-* ]]; then
+                for i in 2 3 4; do
+                    rpc.py bdev_malloc_create -b "disk$i" "$size" 4096
+                    rpc.py nvmf_create_subsystem "$nqn.$i" -a -s "TOWER000$i"
+                    rpc.py nvmf_subsystem_add_ns "$nqn.$i" "disk$i"
+                    rpc.py nvmf_subsystem_add_listener "$nqn.$i" -t tcp -a 127.0.0.1 -s 4420
+                done
+            fi
             python3 -B /src/ci/live_trial.py "$output"
             return ;;
         replay-fill-*)
@@ -221,6 +240,16 @@ trial() (
     grep -E '^(GET |LOAD |DISPATCH )' "$output/client"
 )
 case "${1:-sweep}" in
+    nvme-set-faults) trial set-disconnect 0 recovery ;;
+    nvme-set)
+        cmake --build . -j3 --target towerctl replacement_tests
+        ./replacement_tests
+        trial set-banks 0 recovery
+        trial set-ring 0 recovery ;;
+    live-set)
+        cmake --build . -j3 --target route_counts
+        trial live-set-low 0 capacity
+        trial live-set-high 0 capacity ;;
     live-capacity)
         cmake --build . -j3 --target route_counts
         trial live-capacity-low 0 capacity

@@ -4,6 +4,7 @@
 #include <cstring>
 #include <iostream>
 #include <source_location>
+#include <sstream>
 using namespace tower;
 
 namespace {
@@ -62,12 +63,15 @@ std::string key(size_t i, size_t n) {
     }
 }
 
-Set blank(size_t n, Cut* c = nullptr) {
+Set blank(size_t n, Cut* c = nullptr, bool multi = false) {
     Set owners;
     for (size_t i = 0; i < n; ++i) {
         auto d = std::make_unique<Disk>(c);
         if (n > 1)
             d->slice = NamespaceSlice{d->blocks * n, n, i};
+        if (multi)
+            d->set_identity = std::string("\x02" "0123456789abcdef0123456789abcdefAAA") +
+                              std::string(57, 0) + "BBB" + std::string(57, 0);
         owners.push_back(std::move(d));
     }
     return owners;
@@ -162,19 +166,104 @@ void refusals() {
     check(dest[1]->read(0, 2) == zero);
 }
 
-void cuts(size_t n, Format format) {
+void layouts() {
+    const std::string id = "0123456789abcdef0123456789abcdef";
+    const std::string header = "tcp " + id + " 4 2\n";
+    const std::string a = "AAA\tfirst\n", b = "BBB\tsecond\n";
+    auto parse = [](std::string input, size_t owners = 4) {
+        std::istringstream file(input);
+        return NvmeLayout::parse(file, owners);
+    };
+    for (auto& text : {header + a, header + a + a, header + a + "CCC\tfirst\n",
+                       header + a + "AAA\tother\n", header + a + "C,D\tother\n",
+                       header + a + "BBB\tsecond", header + a + b + "\n",
+                       header + a + "CCC\tsecond" + '\0' + "!\n",
+                       header + a + std::string(21, 's') + "\tsecond\n",
+                       "pcie " + std::string(32, '0') + " 4 2\n" + a + b})
+        reject([&] { parse(text); }, "NVMe");
+    reject([&] { parse(header + a + b, 2); }, "owner count");
+    auto layout = parse(header + a + b);
+    check(layout.tcp && layout.serials == "AAA,BBB");
+    std::vector<NvmeLayout::Identifiers> ids(2);
+    for (auto field : {&NvmeLayout::Identifiers::uuid, &NvmeLayout::Identifiers::nguid}) {
+        (ids[1].*field).back() = (ids[0].*field).back() = 1;
+        reject([&] { layout.identity(ids); }, "duplicate");
+        ids = std::vector<NvmeLayout::Identifiers>(2);
+    }
+    ids[1].eui.back() = ids[0].eui.back() = 1;
+    reject([&] { layout.identity(ids); }, "duplicate");
+    ids = std::vector<NvmeLayout::Identifiers>(2);
+    std::string wide = "pcie " + id + " 64 64\n";
+    for (size_t n = 0; n < 64; ++n)
+        wide += "SERIAL-00000000000" + std::to_string(10 + n) + "\taddress-" + std::to_string(n) + "\n";
+    auto maximum = parse(wide, 64);
+    auto [slice, member, base] = maximum.place(6'250'437'160, 64, 63);
+    check(!maximum.tcp && member == 63 && base == 0 && slice.pages == 400'027'978'240);
+    Disk disk;
+    disk.slice = NamespaceSlice{disk.blocks * 64, 64, 63};
+    disk.set_identity = maximum.identity(std::vector<NvmeLayout::Identifiers>(64));
+    check(disk.set_identity.size() == 3873 && disk.member_count() == 64);
+    Engine final(disk, 8, true, Format::ring);
+    final.put({key(63, 64), "last"});
+    final.commit();
+    Engine reopened(disk, 8, false, Format::ring, Engine::ReplayOwner{63, 64});
+    check(reopened.get(key(63, 64), 0)->value == "last");
+    disk.set_identity.back() ^= 1;
+    reject([&] { Engine::preflight_slice(disk, false, Format::ring); }, "identity");
+    reject([&] { layout.place(63, 4, 0); }, "slices");
+    reject([&] { layout.place(32, 4, 0); }, "geometry");
+    reject([&] { layout.place(UINT64_MAX - 1, 4, 0); }, "slices");
+    // Largest four-owner slice from the full 100B ID scan.
+    const uint64_t pages = 100'000'332'136;
+    for (size_t i = 0; i < 4; ++i) {
+        auto [logical, member, base] = layout.place(2 * pages, 4, i);
+        check(logical == NamespaceSlice{pages * 4, 4, i} && member == i / 2 && base == pages * (i % 2));
+    }
+    for (auto format : {Format::banks, Format::ring}) {
+        auto owners = blank(4, nullptr, true);
+        auto& io = *owners[0];
+        check(io.set_identity == layout.identity(ids) && io.member_count() == 2);
+        Engine db(io, 8, true, format);
+        db.put({key(0, 4), "one"});
+        db.commit();
+        auto other = blank(4, nullptr, true);
+        other[0]->set_identity = parse(header + b + a).identity(ids);
+        Engine foreign(*other[0], 8, true, format);
+        // Even a valid older alternate from another set must fence the pair.
+        auto saved = io.read(1);
+        io.write(1, other[0]->read(1));
+        reject([&] { Engine::preflight_slice(io, false, format); }, "identity");
+        io.write(1, saved);
+        io.set_identity.clear();
+        reject([&] { Engine::preflight_slice(io, false, format); }, "identity");
+        ids[1].uuid.back() = 1;
+        io.set_identity = layout.identity(ids);
+        reject([&] { Engine::preflight_slice(io, false, format); }, "identity");
+        ids[1].uuid.back() = 0;
+        io.set_identity = layout.identity(ids);
+        Engine::preflight_slice(io, false, format);
+        auto mixed = blank(4, nullptr, true);
+        mixed.back()->set_identity.clear();
+        auto plan = Fixture(4, format).prepare();
+        reject([&] { plan.install(mixed, [] {}); }, "geometry");
+        for (auto& owner : mixed)
+            check(!owner->writes);
+    }
+}
+
+void cuts(size_t n, Format format, bool multi = false) {
     Fixture source(n, format);
     auto plan = source.prepare();
     Cut trace{};
-    auto good = blank(n, &trace);
+    auto good = blank(n, &trace, multi);
     plan.install(good, [] {});
     for (size_t i = 0; i < n; ++i)
-        check(good[i]->barriers == (i ? 2 : 3));
+        check(good[i]->barriers == (i % (multi ? n / 2 : n) ? 2 : 3));
     size_t interrupted = 0, partial = 0, complete = 0;
     for (size_t step = 1; step <= trace.step + 1; ++step) {
         for (size_t retained : {size_t(0), size_t(512), 3 * size_t(page)}) {
             Cut cut{step, retained};
-            auto owners = blank(n, &cut);
+            auto owners = blank(n, &cut, multi);
             try {
                 plan.install(owners, [] {});
                 check(step == trace.step + 1);
@@ -200,6 +289,19 @@ void cuts(size_t n, Format format) {
                 check(r && r->value == std::string(8192, 17) && r->expires == 500 + i);
             }
             check(first == (valid == n));
+            if (multi && step > 4) {
+                for (auto i : {size_t(0), n / 2}) {
+                    auto& member = *owners[i];
+                    auto tag = std::move(member.set_identity);
+                    member.set_identity.clear();
+                    auto slice = member.slice;
+                    member.slice.reset();
+                    // Model an old single-device initializer on each drive.
+                    reject([&] { Engine wrong(member, 8, true, format); }, "");
+                    member.set_identity = std::move(tag);
+                    member.slice = slice;
+                }
+            }
             if (step > 2 && !first) {
                 // Both the intended width and a mistaken single-owner
                 // initialization must refuse any guarded partial restore.
@@ -207,6 +309,7 @@ void cuts(size_t n, Format format) {
                 if (n > 1)
                     reject([&] { Engine::preflight_slice(io, true, format); }, "blank commit pages");
                 io.slice.reset();
+                io.set_identity.clear();
                 reject([&] { Engine wrong(io, 8, true, format); }, "no valid commit page");
             }
             if (step > trace.step)
@@ -218,7 +321,7 @@ void cuts(size_t n, Format format) {
         }
     }
     check(complete && interrupted == 3 * trace.step && bool(partial) == (n > 1));
-    std::cout << "RESTORE_CUTS layout=" << (format == Format::ring ? "ring" : "banks")
+    std::cout << (multi ? "SET_CUTS layout=" : "RESTORE_CUTS layout=") << (format == Format::ring ? "ring" : "banks")
               << " owners=" << n << " interrupted=" << interrupted << " partial=" << partial
               << " complete=" << complete << " successful=3\n";
 }
@@ -245,6 +348,10 @@ int main(int argc, char** argv) {
 #endif
     check(argc == 1);
     refusals();
+    layouts();
+    for (auto format : {Format::banks, Format::ring})
+        for (size_t n : {2, 4})
+            cuts(n, format, true);
     for (auto format : {Format::banks, Format::ring})
         for (size_t n : {1, 2, 4})
             cuts(n, format);

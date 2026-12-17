@@ -108,7 +108,7 @@ def replacement(args):
 
 def transfer(args):
     restore = args.operation == "restore"
-    export = args.operation in ("backup-tcp", "backup-pcie")
+    export = args.operation in ("backup-tcp", "backup-pcie", "backup-set")
     db = args.source / "data/db" if restore else args.source
     out = args.destination
     with ExitStack() as stack:
@@ -163,21 +163,25 @@ def transfer(args):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("operation", choices=("backup", "backup-tcp", "backup-pcie", "restore",
-                                               "restore-tcp", "restore-pcie"))
-    cli.add_argument("source", help="stopped file prefix, explicit SPDK transport, or backup directory")
-    cli.add_argument("destination", help="new directory, or explicit transport for a zeroed replacement")
-    cli.add_argument("--expect-serial", help="required replacement NVMe controller serial number")
+    cli.add_argument("operation", choices=("backup", "backup-tcp", "backup-pcie", "backup-set",
+                                           "restore", "restore-tcp", "restore-pcie", "restore-set"))
+    cli.add_argument("source", help="file prefix, SPDK transport, NVMe set file or backup directory")
+    cli.add_argument("destination", help="new directory, replacement transport or NVMe set file")
+    cli.add_argument("--expect-serial", help="replacement controller serial or ordered comma-separated serials for a set")
     cli.add_argument("--towerctl", required=True, help="path to the towerctl binary")
     cli.add_argument("--keys", type=int, required=True, help="original per-shard capacity")
     cli.add_argument("--shards", type=int, required=True, help="original shard count")
     args = cli.parse_args()
     if not 1 <= args.keys <= 100_000_000_000 or not 1 <= args.shards <= 64:
         cli.error("invalid keys or shard count")
-    raw = args.operation in ("restore-tcp", "restore-pcie")
+    raw = args.operation in ("restore-tcp", "restore-pcie", "restore-set")
     if raw:
         serial = args.expect_serial or ""
-        if not re.fullmatch(r"[ -~]{1,20}", serial) or serial.strip() != serial:
+        serials = serial.split(",") if args.operation == "restore-set" else [serial]
+        if args.operation == "restore-set" and (len(serials) < 2 or args.shards % len(serials)
+                                                or len(set(serials)) != len(serials)):
+            cli.error("restore-set requires --expect-serial with ordered unique controller serials")
+        if any(not re.fullmatch(r"[ -~]{1,20}", s) or s.strip() != s for s in serials):
             cli.error("raw restore requires --expect-serial with the replacement controller serial")
     else:
         if args.expect_serial is not None:

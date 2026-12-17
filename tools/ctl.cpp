@@ -22,14 +22,16 @@ static size_t positive(View text, size_t limit, const char* error) {
 int main(int argc, char** argv) try {
     // Internal snapshot.py protocol. The parent holds the verified backup
     // open and passes read-only descriptors, never paths from the manifest.
-    if (argc > 1 && (View(argv[1]) == "install-tcp" || View(argv[1]) == "install-pcie")) {
+    if (argc > 1 && (View(argv[1]) == "install-tcp" || View(argv[1]) == "install-pcie" ||
+                     View(argv[1]) == "install-set")) {
 #ifdef TOWER_SPDK
         if (argc < 8)
             throw std::invalid_argument("missing restore arguments");
         auto shards = positive(argv[3], 64, "invalid shard count");
         auto keys = positive(argv[4], 100'000'000'000ULL, "invalid capacity");
         View serial = argv[5];
-        if (size_t(argc) != 6 + 2 * shards || serial.empty() || serial.size() > 20)
+        bool multi = View(argv[1]) == "install-set";
+        if (size_t(argc) != 6 + 2 * shards || serial.empty() || serial.size() > (multi ? 64 * 21 : 20))
             throw std::invalid_argument("invalid restore arguments");
         std::vector<std::unique_ptr<Device>> files;
         std::vector<std::string> commits;
@@ -38,17 +40,21 @@ int main(int argc, char** argv) try {
             commits.emplace_back(argv[7 + 2*i]);
         }
         Replacement restore(std::move(files), keys, commits);
-        auto devices = open_nvme_set(argv[2], 1, View(argv[1]) == "install-tcp", shards, serial);
+        auto devices = multi ? open_nvme_layout(argv[2], shards, serial)
+                             : open_nvme_set(argv[2], 1, View(argv[1]) == "install-tcp", shards, serial);
         restore.install(devices.owners, [&] { devices.admin->service(); });
         return 0;
 #else
         throw std::invalid_argument("NVMe restore requires a TOWER_SPDK build");
 #endif
     }
-    if (argc == 5 && (View(argv[1]) == "export-tcp" || View(argv[1]) == "export-pcie")) {
+    if (argc == 5 && (View(argv[1]) == "export-tcp" || View(argv[1]) == "export-pcie" ||
+                      View(argv[1]) == "export-set")) {
 #ifdef TOWER_SPDK
         auto shards = positive(argv[3], 64, "invalid shard count");
-        auto devices = open_nvme_set(argv[2], 1, View(argv[1]) == "export-tcp", shards);
+        auto devices = View(argv[1]) == "export-set"
+                           ? open_nvme_layout(argv[2], shards)
+                           : open_nvme_set(argv[2], 1, View(argv[1]) == "export-tcp", shards);
         export_files(devices.owners, argv[4], [&] { devices.admin->service(); });
         return 0;
 #else
@@ -59,7 +65,7 @@ int main(int argc, char** argv) try {
         !((View(argv[1]) == "verify" && argc == 4) || (View(argv[1]) == "copy" && argc == 5)))
         throw std::invalid_argument(
             "towerctl verify FILE MAX_KEYS | towerctl copy FILE MAX_KEYS NEW_FILE | "
-            "towerctl export-tcp|export-pcie TRANSPORT SHARDS NEW_PREFIX");
+            "towerctl export-tcp|export-pcie|export-set TRANSPORT_OR_MAP SHARDS NEW_PREFIX");
     View arg = argv[3];
     size_t keys = 0;
     auto r = std::from_chars(arg.data(), arg.data() + arg.size(), keys);

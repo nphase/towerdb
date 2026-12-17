@@ -1,5 +1,7 @@
 # Verifying live records across a restart
 
+The [four-controller follow-up](nvme-set.md#live-capacity) repeated the same check at eight times the storage capacity. It verified 522,404 values across two separate loads.
+
 **Both loads stopped at exactly the key limit predicted for the busiest owner.** The server reopened after process loss and returned all 65,133 acknowledged values across the two runs. Each run also tried one extra key. The server refused it even with free positions on other owners. Both refused keys were absent after restart.
 
 Each run used a separate 512 MiB RAM-backed SPDK NVMe/TCP namespace in one Linux ARM64 VM. The first population starts at ID 0. The second ends at ID 99,999,999,999. These [measurements](results/docker-live-capacity.jsonl) cover only the two ranges below. The largest live population here is **32,687 records**. The [100B scan](route-capacity.md) counted the routes of the entire population.

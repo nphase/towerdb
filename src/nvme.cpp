@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
-#include "io.hpp"
+#include "nvme_layout.hpp"
 #include "progress_trace.hpp"
+#include <fstream>
 #include <spdk/env.h>
 #include <spdk/nvme.h>
+#include <spdk/uuid.h>
 #include <cstring>
 #include <stdexcept>
 #include <array>
@@ -10,11 +12,11 @@
 
 namespace tower {
 namespace {
-struct Controller final : NvmeAdmin {
-    spdk_nvme_ctrlr* controller = nullptr;
+struct Controllers final : NvmeAdmin {
+    std::vector<spdk_nvme_ctrlr*> attached;
     bool initialized = false;
-    ~Controller() override {
-        if (controller)
+    ~Controllers() override {
+        for (auto* controller : attached)
             spdk_nvme_detach(controller);
         if (initialized)
             spdk_env_fini();
@@ -28,14 +30,16 @@ struct Controller final : NvmeAdmin {
         auto now = spdk_get_ticks();
         if (now < next_admin)
             return;
-        if (spdk_nvme_ctrlr_process_admin_completions(controller) < 0)
-            throw std::runtime_error("NVMe admin queue disconnected");
+        for (size_t i = 0; i < attached.size(); ++i)
+            if (spdk_nvme_ctrlr_process_admin_completions(attached[i]) < 0)
+                throw std::runtime_error("NVMe admin queue disconnected on controller " +
+                                         std::to_string(i));
         next_admin = now + admin_interval;
     }
 };
 
 struct Nvme final : Device, AsyncReader, AsyncCommit {
-    std::shared_ptr<Controller> admin;
+    std::shared_ptr<Controllers> admin;
     uint64_t base = 0;
     spdk_nvme_ns* ns = nullptr;
     spdk_nvme_qpair* queue = nullptr;
@@ -266,16 +270,31 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         ++barriers;
     }
 };
-} // namespace
-NvmeSet open_nvme_set(const std::string& transport, unsigned nsid, bool no_pci, size_t count,
-                      std::optional<std::string_view> restore_serial) {
+
+NvmeSet connect_drives(const std::vector<std::string>& routes, unsigned nsid, bool tcp,
+                       size_t count, const NvmeLayout* layout,
+                       std::optional<std::string_view> restore_serial) {
     if (!count || count > 64)
         throw std::invalid_argument("NVMe owner count");
-    auto admin = std::make_shared<Controller>();
-    spdk_nvme_transport_id tr{};
-    if (spdk_nvme_transport_id_parse(&tr, transport.c_str()) || !tr.traddr[0] ||
-        (no_pci ? tr.trtype != SPDK_NVME_TRANSPORT_TCP : tr.trtype != SPDK_NVME_TRANSPORT_PCIE))
-        throw std::invalid_argument("invalid explicit NVMe transport");
+    auto admin = std::make_shared<Controllers>();
+    admin->attached.reserve(routes.size());
+    std::vector<spdk_nvme_transport_id> addresses(routes.size());
+    std::vector<spdk_pci_addr> allowed;
+    for (size_t i = 0; i < routes.size(); ++i) {
+        auto& tr = addresses[i];
+        if (spdk_nvme_transport_id_parse(&tr, routes[i].c_str()) || !tr.traddr[0] ||
+            (tcp ? tr.trtype != SPDK_NVME_TRANSPORT_TCP : tr.trtype != SPDK_NVME_TRANSPORT_PCIE))
+            throw std::invalid_argument("invalid explicit NVMe transport");
+        if (!tcp) {
+            spdk_pci_addr pci{};
+            if (spdk_pci_addr_parse(&pci, tr.traddr))
+                throw std::invalid_argument("PCI address");
+            for (const auto& other : allowed)
+                if (spdk_pci_addr_compare(&pci, &other) == 0)
+                    throw std::invalid_argument("duplicate PCI address");
+            allowed.push_back(pci);
+        }
+    }
     spdk_env_opts options{};
     options.opts_size = sizeof(options);
     spdk_env_opts_init(&options);
@@ -287,62 +306,109 @@ NvmeSet open_nvme_set(const std::string& transport, unsigned nsid, bool no_pci, 
     std::string mapping = "0@" + std::to_string(cpu);
     options.core_mask = nullptr;
     options.lcore_map = mapping.c_str();
-    options.no_pci = no_pci;
-    options.no_huge = no_pci;
-    if (no_pci)
-        options.mem_size = 128;
-    spdk_pci_addr pci{};
-    if (!no_pci) {
-        if (spdk_pci_addr_parse(&pci, tr.traddr))
-            throw std::invalid_argument("PCI address");
-        options.pci_allowed = &pci;
-        options.num_pci_addr = 1;
+    options.no_pci = tcp;
+    options.no_huge = tcp;
+    if (tcp)
+        options.mem_size = 128 + (routes.size() - 1) * 16;
+    if (!tcp) {
+        options.pci_allowed = allowed.data();
+        options.num_pci_addr = allowed.size();
     }
     if (spdk_env_init(&options) < 0)
         throw std::runtime_error("SPDK environment");
     admin->initialized = true;
-    admin->controller = spdk_nvme_connect(&tr, nullptr, 0);
-    if (!admin->controller)
-        throw std::runtime_error("NVMe connect failed");
-    if (no_pci)
+    if (tcp)
         admin->admin_interval = spdk_get_ticks_hz() / 10;
-    auto ns = spdk_nvme_ctrlr_get_ns(admin->controller, nsid);
-    if (!ns || !spdk_nvme_ns_is_active(ns))
-        throw std::runtime_error("inactive namespace");
-    auto sector = spdk_nvme_ns_get_sector_size(ns);
-    if (!sector || page % sector || spdk_nvme_ns_get_md_size(ns) ||
-        spdk_nvme_ns_get_max_io_xfer_size(ns) < 3 * page)
-        throw std::runtime_error("unsupported geometry");
-    if (restore_serial) {
-        const auto* data = spdk_nvme_ctrlr_get_data(admin->controller);
-        std::string_view serial(reinterpret_cast<const char*>(data->sn), sizeof(data->sn));
-        while (!serial.empty() && (serial.back() == ' ' || serial.back() == '\0'))
-            serial.remove_suffix(1);
-        if (serial.empty() || serial != *restore_serial)
-            throw std::runtime_error("replacement controller serial mismatch");
-        // The restore scans every byte. Never silently omit a partial page or slice.
-        if (spdk_nvme_ns_get_num_sectors(ns) % ((page / sector) * count))
-            throw std::runtime_error("replacement requires whole equal slices");
+    struct Member {
+        spdk_nvme_ns* ns;
+        unsigned factor;
+        uint64_t pages;
+    };
+    std::vector<Member> members;
+    std::vector<NvmeLayout::Identifiers> ids;
+    for (size_t i = 0; i < addresses.size(); ++i) {
+        admin->service();
+        auto* controller = spdk_nvme_connect(&addresses[i], nullptr, 0);
+        if (!controller)
+            throw std::runtime_error("NVMe connect failed");
+        admin->attached.push_back(controller);
+        auto ns = spdk_nvme_ctrlr_get_ns(controller, nsid);
+        if (!ns || !spdk_nvme_ns_is_active(ns))
+            throw std::runtime_error("inactive namespace");
+        auto sector = spdk_nvme_ns_get_sector_size(ns);
+        if (!sector || page % sector || spdk_nvme_ns_get_md_size(ns) ||
+            spdk_nvme_ns_get_max_io_xfer_size(ns) < 3 * page)
+            throw std::runtime_error("unsupported geometry");
+        unsigned factor = page / sector;
+        uint64_t sectors = spdk_nvme_ns_get_num_sectors(ns);
+        if (layout || restore_serial) {
+            const auto* data = spdk_nvme_ctrlr_get_data(controller);
+            std::string_view serial(reinterpret_cast<const char*>(data->sn), sizeof(data->sn));
+            while (!serial.empty() && (serial.back() == ' ' || serial.back() == '\0'))
+                serial.remove_suffix(1);
+            if (serial.empty() || serial != (layout ? std::string_view(layout->serial[i]) : *restore_serial))
+                throw std::runtime_error(layout ? "NVMe set serial mismatch"
+                                                : "replacement controller serial mismatch");
+            if (sectors % (factor * (count / routes.size())))
+                throw std::runtime_error("replacement requires whole equal slices");
+        }
+        if (layout) {
+            auto& field = ids.emplace_back();
+            if (const auto* uuid = spdk_nvme_ns_get_uuid(ns))
+                std::memcpy(field.uuid.data(), uuid->u.raw, field.uuid.size());
+            if (const auto* nguid = spdk_nvme_ns_get_nguid(ns))
+                std::memcpy(field.nguid.data(), nguid, field.nguid.size());
+            const auto* data = spdk_nvme_ns_get_data(ns);
+            std::memcpy(field.eui.data(), &data->eui64, field.eui.size());
+        }
+        if (i && members.front().pages != sectors / factor)
+            throw std::runtime_error("unequal NVMe set member sizes");
+        members.push_back({ns, factor, sectors / factor});
     }
+    const std::string identity = layout ? layout->identity(ids) : std::string{};
     NvmeSet devices{admin, {}};
     for (size_t id = 0; id < count; ++id) {
+        admin->service();
         auto io = std::make_unique<Nvme>();
         io->admin = admin;
-        io->ns = ns;
-        io->factor = page / sector;
-        io->blocks = spdk_nvme_ns_get_num_sectors(ns) / io->factor;
-        if (count > 1) {
-            io->slice = NamespaceSlice{io->blocks, count, id};
+        auto pages = members.front().pages;
+        size_t member = 0;
+        if (layout) {
+            const auto placement = layout->place(pages, count, id);
+            member = placement.member;
+            io->base = placement.base;
+            io->slice = placement.logical;
+            io->set_identity = identity;
+        } else if (count > 1) {
+            io->slice = NamespaceSlice{pages, count, id};
             io->base = io->slice->base();
-            io->blocks = io->slice->length();
         }
-        io->queue = spdk_nvme_ctrlr_alloc_io_qpair(admin->controller, nullptr, 0);
+        io->blocks = io->slice ? io->slice->length() : pages;
+        io->ns = members[member].ns;
+        io->factor = members[member].factor;
+        io->queue = spdk_nvme_ctrlr_alloc_io_qpair(admin->attached[member], nullptr, 0);
         io->dma = static_cast<char*>(spdk_dma_zmalloc(Nvme::depth * page, page, nullptr));
         if (!io->dma || !io->queue)
             throw std::runtime_error("SPDK DMA/queue allocation");
         devices.owners.push_back(std::move(io));
     }
     return devices;
+}
+
+} // namespace
+
+NvmeSet open_nvme_set(const std::string& transport, unsigned nsid, bool no_pci, size_t count,
+                      std::optional<std::string_view> restore_serial) {
+    return connect_drives({transport}, nsid, no_pci, count, nullptr, restore_serial);
+}
+
+NvmeSet open_nvme_layout(const std::string& path, size_t owners,
+                         std::optional<std::string_view> expected_serials) {
+    std::ifstream input(path);
+    auto layout = NvmeLayout::parse(input, owners);
+    if (expected_serials && layout.serials != *expected_serials)
+        throw std::invalid_argument("replacement set serial mismatch");
+    return connect_drives(layout.transport, 1, layout.tcp, owners, &layout, {});
 }
 
 std::unique_ptr<Device> open_nvme(const std::string& transport, unsigned nsid, bool no_pci) {

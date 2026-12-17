@@ -1,5 +1,7 @@
 # Pinned SPDK owners on one namespace
 
+The [multi-controller option](nvme-set.md) extends native shard ownership to separate devices. This page describes the single-controller controls.
+
 The native `towerd` experiment uses one SPDK queue pair per owner. The [Seastar experiment](runtime.md) remains single-shard. Both use Linux TCP for Redis clients. The native experiment tests whether independent publication and checkpoint work can keep GET latency predictable under concurrent writes. The single-shard default stays in place.
 
 ## Storage layout and startup

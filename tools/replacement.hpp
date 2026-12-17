@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "engine.hpp"
+#include "nvme_layout.hpp"
 #include <algorithm>
 
 namespace tower {
@@ -48,42 +49,32 @@ class Replacement {
         std::vector<std::string> descriptors;
         for (size_t i = 0; i < n; ++i) {
             auto& io = *owners[i];
-            if (io.blocks != sources[i].file->blocks || (n == 1 && io.slice) ||
+            if (io.set_identity != owners.front()->set_identity ||
+                io.blocks != sources[i].file->blocks || (n == 1 && io.slice) ||
                 (n > 1 && io.slice != NamespaceSlice{io.blocks * n, n, i}))
                 throw std::invalid_argument("replacement geometry mismatch");
             descriptors.push_back(sources[i].image.descriptor_for(io));
         }
         // Check the entire namespace, including alternate slots, retired pages
         // and unused space in every slice, before issuing even one write.
-        std::vector<uint64_t> batch;
-        batch.reserve(32);
-        for (auto& owner : owners) {
-            owner->configure_cache(0);
-            for (uint64_t b = 0; b < owner->blocks;) {
-                service();
-                batch.clear();
-                while (batch.size() < 32 && b < owner->blocks)
-                    batch.push_back(b++);
-                for (auto& data : owner->gather(batch))
-                    if (data.find_first_not_of('\0') != std::string::npos)
-                        throw std::runtime_error("replacement is not entirely zero");
-            }
-        }
+        check_blank(owners, service);
         const std::string blank(2 * page, 0);
-        // A blank first slice could otherwise be initialized with the wrong
-        // width after an interruption. This is intentionally not a commit
-        // descriptor. It occupies the slot the final publication replaces.
-        const auto slot = sources.front().image.slot;
+        // Guard the first slice on EVERY physical controller before copying
+        // any data. Even a legacy single-device initializer must refuse to
+        // format a member of an interrupted restore. Each guard occupies
+        // the slot that the final publication for that owner replaces.
+        const auto stride = n / owners.front()->member_count();
         std::string marker(page, '\xff');
         marker.replace(0, 8, "TDBRSTR!");
-        auto guarded = blank;
-        guarded.replace(slot * page, page, marker);
         bool marked = false;
         auto unchanged = [&](size_t i) {
             service();
             if (sources[i].file->read(0, 2) != sources[i].headers)
                 throw std::runtime_error("backup changed during restore");
-            if (owners[i]->read(0, 2) != (marked && i == 0 ? guarded : blank))
+            auto expected = blank;
+            if (marked && i % stride == 0)
+                expected.replace(sources[i].image.slot * page, page, marker);
+            if (owners[i]->read(0, 2) != expected)
                 throw std::runtime_error("replacement changed during restore");
         };
         auto ranges = [&](size_t i, bool verify) {
@@ -106,9 +97,14 @@ class Replacement {
         };
         for (size_t i = 0; i < n; ++i)
             unchanged(i);
-        owners[0]->write(slot, std::move(marker));
-        owners[0]->sync();
+        for (size_t i = 0; i < n; i += stride) {
+            service();
+            owners[i]->write(sources[i].image.slot, marker);
+            owners[i]->sync();
+        }
         marked = true;
+        for (size_t i = 0; i < n; i += stride)
+            unchanged(i);
         for (size_t i = 0; i < n; ++i) {
             unchanged(i);
             ranges(i, false);

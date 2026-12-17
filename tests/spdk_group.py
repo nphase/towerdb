@@ -28,12 +28,13 @@ value = bytes(range(256)) * 32
 
 
 def command(n, *extra, mode="durable", allowed=cpus, seastar=False, limit=None, transport=TRANSPORT,
-            meter=False):
+            meter=False, nvme_set=None):
     publication = ["--overlap-reads", "--async-writes"] if mode == "durable" else []
     assert not (meter and seastar)
     binary = "./towerd_meter" if meter else "./towerd_seastar" if seastar else "./towerd"
+    target = ["--nvme-set", nvme_set] if nvme_set else ["--nvme-tcp", transport]
     return ["taskset", "-c", ",".join(map(str, allowed)), binary, "--reactor",
-            "--nvme-tcp", transport, "--shards", str(n), "--keys", str(8192 // n if limit is None else limit),
+            *target, "--shards", str(n), "--keys", str(8192 // n if limit is None else limit),
             "--read-depth", "8", "--durability", mode, *publication, *extra]
 
 
@@ -44,8 +45,9 @@ def refused(n, reason, *extra, allowed=cpus):
 
 @contextmanager
 def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, limit=None, startup=15,
-          transport=TRANSPORT, meter=False, mimalloc=False):
-    cmd = command(n, *extra, mode=mode, seastar=seastar, limit=limit, transport=transport, meter=meter)
+          transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None):
+    cmd = command(n, *extra, mode=mode, seastar=seastar, limit=limit, transport=transport, meter=meter,
+                  nvme_set=nvme_set)
     server_env = dict(env, LD_PRELOAD="libmimalloc.so.2") if mimalloc else env
     p = subprocess.Popen(cmd, env=server_env, stdout=stdout)
     try:
@@ -59,7 +61,11 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
                 from runtime_trial import check_signal_masks
                 check_signal_masks(p.pid)
             if n > 1:
-                assert meta["nvme_namespace_pages"] // n == meta["nvme_shard_pages"]
+                pages = meta["nvme_namespace_pages"]
+                if nvme_set:
+                    pages *= meta["nvme_set_members"]
+                    assert pages == meta["nvme_set_pages"]
+                assert pages // n == meta["nvme_shard_pages"]
                 assert [meta[f"reactor_{i}_cpu"] for i in range(n)] == list(cpus[:n])
             else:
                 assert os.sched_getaffinity(p.pid) == {cpus[0]}

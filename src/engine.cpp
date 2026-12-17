@@ -44,9 +44,27 @@ Record decode(View s) {
     return {std::string(s.substr(16, k)), std::string(s.substr(16 + k, n - header - k)),
             number(s, 8, 8), number(s, 6, 2) == 65535};
 }
+const char* magic(const Device& io, bool ring) {
+    if (!io.set_identity.empty())
+        return ring ? "TOWERRM1" : "TOWERMB1";
+    return ring ? (io.slice ? "TOWERRS2" : "TOWERR02") : (io.slice ? "TOWERS01" : "TOWER001");
+}
+
+void seal(std::string& s, const Device& io) {
+    if (!io.set_identity.empty()) {
+        (void)io.member_count();
+        s.resize(72, 0);
+        add(s, io.set_identity.size(), 2);
+        s += io.set_identity;
+    }
+    s.resize(page - 4, 0);
+    add(s, crc32c::compute(s), 4);
+}
+
 bool valid(View s, const Device& io, std::optional<bool>& ring) {
-    const bool circular = s.starts_with("TOWERR02") || s.starts_with("TOWERRS2");
-    const bool sliced = s.starts_with("TOWERS01") || s.starts_with("TOWERRS2");
+    const bool multi = s.starts_with("TOWERRM1") || s.starts_with("TOWERMB1");
+    const bool circular = s.starts_with("TOWERR02") || s.starts_with("TOWERRS2") || s.starts_with("TOWERRM1");
+    const bool sliced = multi || s.starts_with("TOWERS01") || s.starts_with("TOWERRS2");
     if ((!circular && !sliced && !s.starts_with("TOWER001")) ||
         crc32c::compute(s.substr(0, page - 4)) != number(s, page - 4, 4))
         return false;
@@ -55,6 +73,11 @@ bool valid(View s, const Device& io, std::optional<bool>& ring) {
     if (ring && circular != *ring)
         throw std::runtime_error("storage format mismatch");
     ring = circular;
+    const bool expect_set = !io.set_identity.empty();
+    if (multi != expect_set ||
+        (multi && (number(s, 72, 2) != io.set_identity.size() ||
+                   s.substr(74, io.set_identity.size()) != io.set_identity)))
+        throw std::runtime_error("NVMe set identity mismatch");
     if (sliced != io.slice.has_value() ||
         (io.slice && *io.slice != NamespaceSlice{number(s, 40, 8), number(s, 48, 8),
                                                   number(s, 56, 8)}))
@@ -127,13 +150,13 @@ std::string Engine::FileImage::descriptor_for(const Device& target) const {
     if (slice.length() != target.blocks)
         throw std::invalid_argument("replacement slice length");
     // Match descriptor() without changing generation, bank/head, occupancy or wrap gap.
-    std::string out = format == Format::ring ? "TOWERRS2" : "TOWERS01";
+    std::string out = magic(target, format == Format::ring);
     out.append(descriptor, 8, 32);
     add(out, slice.pages, 8);
     add(out, slice.count, 8);
     add(out, slice.owner, 8);
-    out.append(descriptor, 64, page - 4 - 64);
-    add(out, crc32c::compute(out), 4);
+    out.append(descriptor, 64, 8);
+    seal(out, target);
     return out;
 }
 
@@ -315,8 +338,7 @@ void Engine::drain(Bank& b) {
 }
 
 std::string Engine::descriptor(const Bank& b) const {
-    std::string s = ring ? (io.slice ? "TOWERRS2" : "TOWERR02")
-                         : (io.slice ? "TOWERS01" : "TOWER001");
+    std::string s = magic(io, ring);
     add(s, generation + 1, 8);
     add(s, ring ? log.head : b.id, 8);
     add(s, ring ? log.occupied : b.used, 8);
@@ -330,8 +352,7 @@ std::string Engine::descriptor(const Bank& b) const {
         s.resize(64, 0);
         add(s, log.gap, 8);
     }
-    s.resize(page - 4, 0);
-    add(s, crc32c::compute(s), 4);
+    seal(s, io);
     return s;
 }
 void Engine::finish_commit() {

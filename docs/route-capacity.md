@@ -32,7 +32,7 @@ Only the ID distribution was measured at full scale. The table models an initial
 | 63 | 1,586,822,944 | 1,588,484,968 | 18,226,124 | 74,552,984 | 1,505,027,457,360 | 6,353,939,880 | 1,639.621478 |
 | 64 | 1,562,408,648 | 1,562,609,288 | 994,046 | 6,994,432 | 1,504,011,440,128 | 6,250,437,160 | 1,638.514599 |
 
-At four owners the modeled circular layout requires about 1.504 TB for slots and expiry metadata and 1.6384 PB of storage. The current SPDK group splits **one namespace**. The scan held counters only. It did not allocate the indexes, write the values, serve requests or recover at 100 billion keys. Neither the 75% trigger nor the higher [experimental triggers](queue-recovery.md#earlier-cleaning-and-write-cost) establish sustainable admission or device endurance.
+At four owners the modeled circular layout requires about 1.504 TB for slots and expiry metadata and 1.6384 PB of storage. The [multi-controller layout](nvme-set.md) distributes equal owner slices across devices. A four-controller configuration would require about 409.6 TB per device at this width. With 64 owners and 64 controllers the requirement is about 25.60 TB per device. The scan held counters only. It did not allocate the indexes, write the values, serve requests or recover at 100 billion keys. Neither the 75% trigger nor the higher [experimental triggers](queue-recovery.md#earlier-cleaning-and-write-cost) establish sustainable admission or device endurance.
 
 ## Live boundary checks
 
