@@ -250,9 +250,12 @@ add_test(NAME progress_trace COMMAND progress_tests)
 add_executable(reactor_tests tests/reactor.cpp)
 target_link_libraries(reactor_tests PRIVATE towerdb Threads::Threads)
 add_test(NAME reactor COMMAND reactor_tests)
-# ThreadSanitizer instruments every simulated reactor and device access.
+# The simulated I/O and churn loops run substantially slower under
+# instrumentation. Keep the ordinary build's timeout unchanged.
 if(CMAKE_CXX_FLAGS MATCHES "-fsanitize=[^ ]*thread")
     set_tests_properties(reactor PROPERTIES TIMEOUT 180)
+elseif(CMAKE_CXX_FLAGS MATCHES "-fsanitize=[^ ]*(address|undefined)")
+    set_tests_properties(reactor PROPERTIES TIMEOUT 60)
 else()
     set_tests_properties(reactor PROPERTIES TIMEOUT 20)
 endif()

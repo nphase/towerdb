@@ -1,6 +1,6 @@
 # Reads after overwrites and expiry on four owners
 
-**Five of eight runs accepted every write and kept scheduled GET p99 under 250 µs.** All eight passed the live reply checks and 57,520 key checks after process loss. The [raw results](results/docker-cycle.jsonl) cover 1,536,000 requests over loopback, with a RAM-backed SPDK NVMe/TCP target. They establish neither remote latency nor persistence through a physical power cut.
+**GET p99 varied too much to claim a reliable 250 µs latency bound.** The [baseline](results/docker-cycle.jsonl) passed the joint latency and write acceptance test in five of eight runs. The [next eight runs](results/docker-cycle-ttl.jsonl) all exceeded the latency budget. All eight [alternating runs](results/docker-cycle-pair.jsonl) also missed the target. Across these 24 runs, all live reply checks and 177,280 key checks after process loss passed. The tests use loopback and a RAM-backed SPDK NVMe/TCP target. They establish neither remote latency nor persistence through a physical power cut.
 
 ## Baseline results
 
@@ -32,7 +32,41 @@ The [independent socket test](independent.md) reads keys that stay unchanged. He
 
 The [baseline revision](https://github.com/nphase/towerdb/commit/637a7a84d208b0aa1ab6e2eb2374c3c91a6dcd48) applied bounded cleaning and asynchronous overwrite reads only to plain SET. In each unpacked high-fill run, the cleaner reached its limit 62 times. The 124 limit hits match the number of refused plain SETs. The 30 remaining refusals were SET PX commands.
 
-The reactor now includes unconditional SET EX and SET PX in both paths. It computes the expiration when staging the write, after the overwrite read. The [reactor tests](../tests/reactor.cpp) cover a device delay longer than the TTL, overflow during the wait, a hash collision, conditional and malformed commands, a dependent read, a disconnect and eleven fault cases. At the relocation reserve the tests verify both a successful write after two extra slices and a refusal that preserves the previous value after sixteen.
+The optional `--async-ttl-sets` switch extends the enabled paths to unconditional SET EX and SET PX. It computes the expiration when staging the write, after the overwrite read. The [reactor tests](../tests/reactor.cpp) cover a device delay longer than the TTL, overflow during the wait, a hash collision, conditional and malformed commands, a dependent read, a disconnect and eleven fault cases. At the relocation reserve the tests verify both a successful write after two extra slices and a refusal that preserves the previous value after sixteen.
+
+| Keys | Run | Refused | Of which PX | GET p99 µs | GET p99.9 ms | SET p99 µs | Misses | Pages written |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 6,600 | single-1 | 0 | 0 | 359.4 | 1.118 | 619.5 | 7,594 | 272,731 |
+| 6,600 | packed-1 | 0 | 0 | 43057.2 | 86.901 | 43712.5 | 7,592 | 203,771 |
+| 6,600 | packed-2 | 0 | 0 | 1230.8 | 5.325 | 1646.6 | 7,594 | 203,926 |
+| 6,600 | single-2 | 0 | 0 | 77594.6 | 130.941 | 77987.8 | 7,592 | 269,190 |
+| 7,780 | single-1 | 121 | 6 | 248774.7 | 288.883 | 252182.5 | 7,239 | 1,441,241 |
+| 7,780 | packed-1 | 0 | 0 | 230424.6 | 267.649 | 230948.9 | 7,267 | 312,240 |
+| 7,780 | packed-2 | 0 | 0 | 20709.4 | 42.336 | 21725.2 | 7,289 | 317,262 |
+| 7,780 | single-2 | 123 | 5 | 276824.1 | 320.864 | 279445.5 | 7,253 | 1,415,834 |
+
+The [changed revision](https://github.com/nphase/towerdb/commit/a87b749124e91955df3b6a9426026f45e2e5d4c2) submitted 13,670 asynchronous probes for expiring writes. The count excludes inserts with no candidate to verify. At the higher fill without packing, owner 2 reached the cleaner limit 244 times. PX refusals fell from 30 to 11, while plain SET refusals rose from 124 to 233. Packing again eliminated refusals. The two series ran at different times, so these changes alone cannot establish cause.
+
+In the slowest run, GET p99 was 276.8 ms from scheduled arrival. The p99 delay before sending was 276.3 ms. The p99 time from send to the verified reply was 1.10 ms. Those percentiles can refer to different requests. More than 99% of cumulative dispatch delay came from the previous exchange still occupying the socket. A slow response can create a queue of future requests even when each one has a small measured round trip.
+
+## Alternating revisions
+
+The [comparison harness](../ci/cycle_pair.sh) builds the two revisions from Git archives. It runs each against fresh 64 MiB RAM namespaces at 7,780 keys, reversing which revision goes first on the second pass. Base is the plain SET optimization. TTL also covers unconditional EX and PX. The runs use the same client schedule. Dispatch measures time from scheduled arrival to send, including time waiting for an earlier reply. RTT includes receiving and verifying the response.
+
+| Run | Revision | Refused | Of which PX | GET p99 ms | Dispatch p99 ms | RTT p99 ms | Peak backlog at second boundaries |
+|---|---|---:|---:|---:|---:|---:|---:|
+| single-1 | Base | 610 | 140 | 979.370 | 979.370 | 0.886 | 10,576 |
+| single-1 | TTL | 166 | 12 | 1,417.675 | 1,417.675 | 1.282 | 17,554 |
+| packed-1 | Base | 0 | 0 | 3.715 | 2.789 | 0.829 | 6 |
+| packed-1 | TTL | 0 | 0 | 15.712 | 14.811 | 1.427 | 4 |
+| packed-2 | TTL | 0 | 0 | 379.060 | 378.012 | 1.397 | 1,454 |
+| packed-2 | Base | 0 | 0 | 14.598 | 13.795 | 1.048 | 1 |
+| single-2 | TTL | 120 | 6 | 442.499 | 441.975 | 0.531 | 3,942 |
+| single-2 | Base | 301 | 54 | 225.968 | 225.706 | 0.434 | 1,646 |
+
+The baseline also developed a large backlog. Changing the code cannot by itself explain the difference between the first two series. Within this alternating comparison, the TTL revision had worse scheduled GET p99 in **all four pairs**. Without packing, it refused 286 writes versus 911 for the baseline. With packing, both revisions accepted every write. Even the fastest packed run missed the 250 µs target. The two samples per combination provide little evidence about performance on dedicated hardware.
+
+**Keep the extension off by default.** The current server applies the extra wait only when `--async-ttl-sets` and `--async-reclaim` are both enabled. Asynchronous overwrite reads for expiring writes require `--async-ttl-sets` and `--async-probes` together. These settings let operators test the mechanisms separately. The [four-owner check](../tests/spdk_group.py) verifies the default and opt-in counters, conditional rejection, two SIGKILL recoveries and removal of the TTL by a plain SET. Run it in the fixture with `bash /src/ci/stall.sh owners-ttl`.
 
 ## Reproduce
 
@@ -40,10 +74,21 @@ Use the [allocator image](allocator.md#reproduce) with at least twelve guest CPU
 
 ```sh
 python3 -B ci/cycle_report.py
+python3 -B ci/cycle_report.py --timed
+python3 -B ci/cycle_report.py --paired
 python3 -B tests/cycle_results.py
 out=$(mktemp -d)
 docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" -w /out/build \
     towerdb-allocator bash /src/ci/stall.sh cycle
 python3 -B ci/cycle_report.py --timed --collect "$out" > "$out/cycle.jsonl"
 python3 -B ci/cycle_report.py --timed --results "$out/cycle.jsonl"
+```
+
+For the alternating comparison, run from a Git checkout containing both revisions. Use a new directory below a temporary parent.
+
+```sh
+pair=$(mktemp -d)
+bash ci/cycle_pair.sh "$pair/runs"
+python3 -B ci/cycle_report.py --paired --collect "$pair/runs" > "$pair/paired.jsonl"
+python3 -B ci/cycle_report.py --paired --results "$pair/paired.jsonl"
 ```

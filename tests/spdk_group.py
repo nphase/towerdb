@@ -150,6 +150,32 @@ def relaxed():
     print("Four-owner periodic recovery, idle keep-alive and buffered shutdown passed", flush=True)
 
 
+def timed_sets():
+    keys = [next(k for i in range(1000) if shard(k := f"ttl:{i}".encode(), 4) == owner)
+            for owner in range(4)]
+    for enabled in (False, True):
+        options = ["--async-ttl-sets"] if enabled else ["--initialize"]
+        with serve(4, "--async-probes", "--cache-mib", "0", *options) as (p, client):
+            assert client.info()["async_ttl_sets"] == int(enabled)
+            for key in keys:
+                if enabled:
+                    assert client.get(key) == value and client.pttl(key) > 0
+                else:
+                    assert client.set(key, b"start")
+                assert client.set(key, value, px=60000)
+                assert client.get(key) == value and 0 < client.pttl(key) <= 60000
+                assert not client.set(key, b"bad", ex=60, nx=True)
+            meta = client.info()
+            assert [meta[f"reactor_{i}_ttl_probe_reads"] for i in range(4)] == [int(enabled)] * 4
+            p.kill()
+            assert p.wait(12) == -signal.SIGKILL
+    with serve(4) as (_, client):
+        for key in keys:
+            assert client.get(key) == value and client.pttl(key) > 0
+            assert client.set(key, b"permanent") and client.pttl(key) == -1
+    print("Four-owner timed SET opt-in, conditional writes and two recoveries passed", flush=True)
+
+
 def mixed(n, mix="uniform", repeat=0, skip=False, probes=False, appends=False):
     count = 4096
     keys = [[f"bench:{i}" for i in range(count) if shard(f"bench:{i}".encode(), n) == owner]
@@ -248,6 +274,8 @@ def mixed(n, mix="uniform", repeat=0, skip=False, probes=False, appends=False):
 if __name__ == "__main__":
     if sys.argv[1] == "order":
         delayed()
+    elif sys.argv[1] == "ttl":
+        timed_sets()
     elif sys.argv[1] == "relaxed":
         relaxed()
     elif sys.argv[1] == "appends":

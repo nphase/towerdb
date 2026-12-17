@@ -8,7 +8,7 @@ import sys
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
-from cycle_report import report, validate
+from cycle_report import comparison, report, validate
 
 
 def reject(fn, data):
@@ -19,7 +19,32 @@ def reject(fn, data):
     raise AssertionError("incorrect record accepted")
 
 
-rows = list(map(json.loads, (repo / "docs/results/docker-cycle.jsonl").read_text().splitlines()))
+def series(name):
+    return list(map(json.loads, (repo / f"docs/results/docker-{name}.jsonl").read_text().splitlines()))
+
+
+pairs = series("cycle-pair")
+with redirect_stdout(StringIO()) as table:
+    comparison(pairs)
+assert table.getvalue().strip() in (repo / "docs/cycle.md").read_text()
+reject(comparison, list(reversed(pairs)))
+
+timed = series("cycle-ttl")
+with redirect_stdout(StringIO()) as table:
+    report(timed, timed=True)
+assert table.getvalue().strip() in (repo / "docs/cycle.md").read_text()
+reject(report, timed)
+p = timed[0]["info"]["owners"][0]
+previous = p["ttl_probe_reads"]
+for value in (0, p["probe_reads"] + 1):
+    p["ttl_probe_reads"] = value
+    reject(validate, timed[0])
+p["ttl_probe_reads"] = previous
+del p["ttl_probe_reads"]
+reject(validate, timed[0])
+p["ttl_probe_reads"] = previous
+
+rows = series("cycle")
 with redirect_stdout(StringIO()) as table:
     report(rows)
 assert table.getvalue().strip() in (repo / "docs/cycle.md").read_text()

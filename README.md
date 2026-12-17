@@ -4,6 +4,8 @@ TowerDB is an experimental, [source-available](#license) key-value store for lat
 
 **Experimental server.** Run a [loopback Redis-compatible service](docs/server.md) backed by checksummed files. [Private network clients](docs/network.md) can connect through HAProxy with mutual TLS and Redis AUTH. Linux builds optionally use [SPDK](docs/storage.md). Recovery and TTL are implemented. The simulator remains a separate in-memory test model. Do not use this prototype as the only copy of production data.
 
+See [project status and release criteria](docs/validation.md#project-status) for the phase-by-phase evidence, the 100B-key capacity gap and the remote latency results.
+
 ## Run locally
 
 Use CMake 3.20+, a C++23 compiler and Python 3 for the network tests. The default build targets Linux and macOS. SPDK and Raft are optional.
@@ -48,7 +50,7 @@ The opt-in [circular log](docs/ring.md) accepted all **231,024 scheduled writes*
 
 In separate [versioned pipeline tests](docs/queue-recovery.md), all 24 crashes recovered the expected values on the original namespace and restored files. Ending write groups earlier near the reserve reduced refusals from 192 to 10 across 344,064 overwrite attempts per setting. The tests covered one and four native owners and one Seastar shard on a RAM target.
 
-In [504 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), 90 met the 250 µs GET p99 target with every write accepted. [Twelve one-minute runs](docs/progress.md) at 16,000 requests/s added 5 passes. Four native owners passed all four runs at **177–247 µs GET p99** with no refusals. GET p99.9 reached 35.7–91.1 ms. Seastar reached 167 µs without cleaning, then 10.75 ms in the repeat. These are loopback measurements on RAM-backed NVMe/TCP.
+In [520 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), 90 met the 250 µs GET p99 target with every write accepted. [Twelve one-minute runs](docs/progress.md) at 16,000 requests/s added 5 passes. Four native owners passed all four runs at **177–247 µs GET p99** with no refusals. GET p99.9 reached 35.7–91.1 ms. Seastar reached 167 µs without cleaning, then 10.75 ms in the repeat. These are loopback measurements on RAM-backed NVMe/TCP.
 
 [Starting cleanup earlier for a hot shard](docs/prefix.md) eliminated four refused writes per 320-write burst on both native and Seastar reactors. The two scaled 85/15 hot-key runs reached 537 and 547 µs GET p99. All eight timed runs missed 250 µs. [Mixed-size bursts](docs/prefix.md#mixed-record-sizes) avoided refusals with extent counting at both 90% and 93%. The option remains experimental.
 
@@ -56,7 +58,7 @@ In [504 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks
 
 [Opt-in packing during cleaning](docs/packing.md) lowered average engine page writes by 56.9% in a separate eight-run comparison at 93%. All 1,536,000 scheduled requests succeeded. SET p99 improved in all four pairs. GET p99 was higher in three pairs. This measures the engine on a RAM target. Physical drive wear remains unmeasured. In [separate mixed-size file tests](docs/packing.md#overwrites-and-expiry-across-the-whole-population), packing accepted every write through 97% initial fill and refused five at 99%.
 
-[Four owners reading and updating the same population](docs/cycle.md) met the 250 µs GET p99 target without refusals in five of eight runs. At the higher fill, packing eliminated 154 refusals across two runs. All 57,520 key checks passed after process loss.
+[Four owners reading and updating the same population](docs/cycle.md) passed both thresholds in five of 24 runs. Packing avoided refusals in all 12 packed runs. All 177,280 key checks passed after process loss. In the [alternating comparison](docs/cycle.md#alternating-revisions), extending asynchronous verification and cleaning to expiring writes reduced refusals but worsened scheduled GET p99 in all four pairs. The extension requires `--async-ttl-sets` and defaults off.
 
 [Reusing empty socket buffers](docs/allocator.md) cut the volume of memory freed on another thread by about 79% in instrumented runs. One of 32 timing trials met the GET p99 goal with no refused writes. With [retained poll storage](docs/allocator.md#mixed-traffic-after-the-poll-change), all 1,536,000 requests succeeded but all eight runs exceeded 250 µs. The default allocator and reply policy remain unchanged.
 

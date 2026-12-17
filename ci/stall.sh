@@ -733,7 +733,10 @@ case "${1:-sweep}" in
         trial poll-alloc 0 delayed ;;
     reply-loans)
         trial owners-loans 0 recovery ;;
+    owners-ttl)
+        trial owners-ttl 0 recovery ;;
     owners-test)
+        trial owners-ttl 0 recovery
         trial owners-loans 0 recovery
         trial owners-order 0 ordering
         trial owners-relaxed 0 idle

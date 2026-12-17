@@ -32,7 +32,7 @@ def run(path):
     check(policy in ("single", "packed") and rep in ("1", "2"), "workload")
     options = list(OPTIONS)
     options[options.index("--ring-start-pct")+1] = "93"
-    options.append("--scale-reclaim")
+    options.extend(["--scale-reclaim", "--async-ttl-sets"])
     if policy == "packed":
         options.append("--pack-reclaim")
     cmd = ["taskset", "-c", "10,11", "./latency", "--churn-ms", "100", "--windows-local",
@@ -40,7 +40,8 @@ def run(path):
     count = int(count)
     with serve(4, "--initialize", *options, limit=2048) as (p, client):
         base = client.info()
-        check(base["keys"] == base["checkpoints"] == 0 and base["commit_generations"] == 4,
+        check(base["async_ttl_sets"] == 1 and base["keys"] == base["checkpoints"] == 0 and
+              base["commit_generations"] == 4,
               "fresh target")
         result = measure(path, cmd, p, capacity=True)
         end = time.monotonic() + 10

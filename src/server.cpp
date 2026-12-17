@@ -52,6 +52,7 @@ struct Config {
     bool adaptive_wake = false, rotate_accept = false, reuse_replies = false;
     bool trace_cpu = false, trace_work = false, trace_capacity = false, trace_progress = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
+    bool async_ttl_sets = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
     size_t ring_start_pct = 0, expiry_budget = 0;
@@ -99,6 +100,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--async-appends") {
             c.async_appends = true;
+            continue;
+        }
+        if (k == "--async-ttl-sets") {
+            c.async_ttl_sets = true;
             continue;
         }
         if (k == "--async-probes") {
@@ -272,6 +277,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--coalesce-reclaim requires --async-reclaim");
     if (c.async_reclaim && (c.format != Engine::Format::ring || !c.async_writes))
         throw std::invalid_argument("--async-reclaim requires --ring and --async-writes");
+    if (c.async_ttl_sets && !c.async_probes && !c.async_reclaim)
+        throw std::invalid_argument("--async-ttl-sets requires --async-probes or --async-reclaim");
     if (c.async_probes && !c.async_writes)
         throw std::invalid_argument("--async-probes requires --async-writes");
     if (c.async_appends && !c.async_checkpoint)
@@ -740,6 +747,7 @@ struct Server {
         field("gets_during_commit", overlapped);
         field("async_writes", cfg.async_writes);
         field("async_probes", cfg.async_probes);
+        field("async_ttl_sets", cfg.async_ttl_sets);
         field("probe_reads", reactor ? reactor->probe_reads : 0);
         field("ttl_probe_reads", reactor ? reactor->ttl_probe_reads : 0);
         field("gets_during_probe", reactor ? reactor->gets_during_probe : 0);
@@ -1203,6 +1211,8 @@ struct Server {
                                             cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint,
                                             cfg.async_probes, cfg.async_appends, cfg.async_reclaim,
                                             cfg.coalesce_reclaim, cfg.pace_groups, cfg.async_expiry);
+        if (cfg.async_ttl_sets)
+            reactor->enable_async_ttl_sets();
         if (cfg.scale_reclaim)
             reactor->enable_scaled_reclaim();
         if (cfg.resume_gets != ResumeGets::off)

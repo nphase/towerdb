@@ -1009,6 +1009,8 @@ void reclaim_pressure(bool space, bool scale = false, bool timed = false) {
               false, false, false, true);
     if (scale)
         r.enable_scaled_reclaim();
+    if (timed)
+        r.enable_async_ttl_sets();
     ReplyTarget set, after, unrelated;
     send(r, set, timed ? Args{"SET", "0", next, "EX", "600"} : Args{"SET", "0", next});
     require(set.awaiting_reply && !r.storage_refusals);
@@ -2360,6 +2362,8 @@ void pending_overwrite(bool oldest, bool detach, bool timed) {
     VirtualClock::State time;
     BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
                                  true, 1, true, false, true);
+    if (timed)
+        r.enable_async_ttl_sets();
     ReplyTarget writer, dependent, separate, extra;
     send(r, writer, timed ? Args{"set", key, next, "pX", "5"} : Args{"set", key, next}, true);
     require(r.publishing() && r.probe_reads == 1 && r.timeout_ms() == 0);
@@ -2399,7 +2403,7 @@ void pending_overwrite(bool oldest, bool detach, bool timed) {
     require(bool(reopened.get(key, 1017)) == !timed);
 }
 
-void timed_overwrite(bool cache) {
+void timed_overwrite(bool cache, bool enabled) {
     Media io;
     Engine db(io, 4, true);
     io.configure_cache(cache ? 16 : 0);
@@ -2409,6 +2413,8 @@ void timed_overwrite(bool cache) {
     VirtualClock::State time;
     BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
                                  true, 4, false, false, true);
+    if (enabled)
+        r.enable_async_ttl_sets();
     ReplyTarget invalid, conditional, first, timed, last, ttl, other;
     for (auto v : {"-1", "00", "01", "0", "x", "9223372036854775807"}) {
         send(r, invalid, {"SET", "45500", "bad", "EX", v});
@@ -2427,7 +2433,7 @@ void timed_overwrite(bool cache) {
     r.shutdown();
     require(first.output == "+OK\r\n" && timed.output == "+OK\r\n" && last.output == "+OK\r\n");
     require(ttl.output == ":2000\r\n" && other.output == ":-1\r\n");
-    require(!r.shared_commits && r.commits == 3 && r.ttl_probe_reads == !cache);
+    require(!r.shared_commits && r.commits == 3 && r.ttl_probe_reads == (enabled && !cache));
     io.configure_cache(0);
     Engine recovered(io, 4);
     require(recovered.get("88274", 3000)->value == "last");
@@ -2443,6 +2449,7 @@ void overflow_after_probe() {
     time.wall = INT64_MAX - 10;
     BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
                                  true, 1, false, false, true);
+    r.enable_async_ttl_sets();
     ReplyTarget timed;
     send(r, timed, {"SET", "key", "bad", "PX", "10"});
     require(timed.awaiting_reply && r.ttl_probe_reads == 1);
@@ -2489,6 +2496,8 @@ void overwrite_failure(int fault, bool timed) {
     ReplyTarget writer, read;
     if (fault < 8)
         io.fault = fault;
+    if (timed)
+        r.enable_async_ttl_sets();
     send(r, writer, timed ? Args{"SET", "k", "new", "PX", "100"} : Args{"SET", "k", "new"});
     require(r.ttl_probe_reads == timed);
     send(r, read, {"GET", "k"});
@@ -2753,7 +2762,8 @@ int main() {
             for (bool timed : {false, true})
                 pending_overwrite(oldest, detach, timed);
         overwrite_collision(oldest);
-        timed_overwrite(oldest);
+        timed_overwrite(oldest, false);
+        timed_overwrite(oldest, true);
     }
     overflow_after_probe();
     for (int fault = 0; fault <= 10; ++fault)

@@ -17,6 +17,13 @@ def order(timed):
             for arm in ("single-1", "packed-1", "packed-2", "single-2")]
 
 
+def paired_order():
+    # Match the order of the independently built revisions in cycle_pair.sh.
+    base, timed = order(False)[4:], order(True)[4:]
+    return [case for i, pair in enumerate(zip(base, timed))
+            for case in (pair if i < 2 else reversed(pair))]
+
+
 def outcomes(row):
     hit, miss = row["GET_HIT"], row["GET_MISS"]
     c = row["CHURN"]
@@ -93,6 +100,21 @@ def validate(row):
           m["commit_generations"] <= row["reopened"], "publication or read accounting")
 
 
+def comparison(rows):
+    check([r["case"] for r in rows] == paired_order(), "missing or reordered comparison")
+    print("| Run | Revision | Refused | Of which PX | GET p99 ms | Dispatch p99 ms | RTT p99 ms | Peak backlog at second boundaries |")
+    print("|---|---|---:|---:|---:|---:|---:|---:|")
+    for r in rows:
+        validate(r)
+        run = "-".join(r["case"].split("-")[-2:])
+        version = "TTL" if r["case"].startswith("cycle-ttl-") else "Base"
+        px = sum(expires(int(k[1:])+1) for k in r["REFUSED_SLOTS"])
+        g = r["GET"]
+        print(f'| {run} | {version} | {r["CAPACITY"]["refused"]} | {px} | {g["p99_ns"]/1e6:,.3f} | '
+              f'{g["dispatch_p99_ns"]/1e6:,.3f} | {g["rtt_p99_ns"]/1e6:,.3f} | '
+              f'{max(w["backlog"] for w in r["windows"]):,} |')
+
+
 def report(rows, timed=False):
     check([r["case"] for r in rows] == order(timed), "missing or reordered trial")
     print("| Keys | Run | Refused | Of which PX | GET p99 µs | GET p99.9 ms | SET p99 µs | Misses | Pages written |")
@@ -110,16 +132,26 @@ def report(rows, timed=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--collect", type=Path, help="directory with verified trials, emit JSONL")
-    parser.add_argument("--timed", action="store_true", help="use trials with asynchronous TTL probes")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--timed", action="store_true", help="use trials with asynchronous TTL probes")
+    mode.add_argument("--paired", action="store_true", help="use alternating high-fill trials")
     parser.add_argument("--results", type=Path)
     args = parser.parse_args()
     if args.collect:
-        for name in order(args.timed):
-            row = json.loads((args.collect/name/"verified").read_text())
+        for name in (paired_order() if args.paired else order(args.timed)):
+            path = args.collect
+            if args.paired:
+                path = path / ("ttl" if name.startswith("cycle-ttl-") else "base")
+            row = json.loads((path/name/"verified").read_text())
             check(row["case"] == name, "wrong case")
             validate(row)
             print(json.dumps(row, separators=(",", ":")))
     else:
-        file = "docker-cycle-ttl.jsonl" if args.timed else "docker-cycle.jsonl"
+        variant = "-pair" if args.paired else "-ttl" if args.timed else ""
+        file = f"docker-cycle{variant}.jsonl"
         path = args.results or Path(__file__).resolve().parents[1] / "docs/results" / file
-        report(list(map(json.loads, path.read_text().splitlines())), args.timed)
+        rows = list(map(json.loads, path.read_text().splitlines()))
+        if args.paired:
+            comparison(rows)
+        else:
+            report(rows, args.timed)

@@ -113,7 +113,7 @@ template <class Clock> class BasicReactor {
     enum class Phase { off, idle, reading, publishing };
     Phase reclamation = Phase::off, expiry = Phase::off;
     bool foreground_due = false, coalesce_reclaim = false, pace_groups = false;
-    bool scale_reclaim = false;
+    bool scale_reclaim = false, async_ttl_sets = false;
     ResumeGets resume_gets = ResumeGets::off;
     static constexpr unsigned max_extra_slices = 16;
     unsigned extra_slices = 0;
@@ -144,11 +144,13 @@ template <class Clock> class BasicReactor {
     // Expiring SETs can wait for space and verify an overwrite. Keep them
     // out of plain SET groups, which stage followers without a deadline.
     bool can_overwrite(const Args& a) const {
-        return simple_set(a) || (a.size() == 5 && timed_set_deadline(a, clock.wall_ms()));
+        return simple_set(a) ||
+               (async_ttl_sets && a.size() == 5 && timed_set_deadline(a, clock.wall_ms()));
     }
     bool space_pressure(const Args& a, bool early = false) const {
         constexpr auto coverage = Engine::slice_extents * (1 + early_limit);
-        return reclamation == Phase::idle && (a.size() == 3 || a.size() == 5) &&
+        return reclamation == Phase::idle &&
+               (a.size() == 3 || (async_ttl_sets && a.size() == 5)) &&
                db.needs_set_space(a[1].size(), a[2].size(), early, scale_reclaim ? coverage : 0) &&
                can_overwrite(a) &&
                (db.copying() || db.needs_cleaning());
@@ -653,6 +655,11 @@ template <class Clock> class BasicReactor {
     size_t reclaim_commits = 0, reclaim_extents = 0, reclaim_extra_slices = 0;
     size_t reclaim_writes = 0, paced_groups = 0, resumed_gets = 0;
     size_t before_clean_gets = 0, queued_commit_gets = 0;
+    void enable_async_ttl_sets() {
+        if (!async_probes && reclamation == Phase::off)
+            throw std::invalid_argument("async TTL SETs require async probes or reclamation");
+        async_ttl_sets = true;
+    }
     void enable_scaled_reclaim() {
         if (reclamation == Phase::off || (group_limit > 1 && !pace_groups))
             throw std::invalid_argument("scaled reclamation requires async reclamation and paced groups");
