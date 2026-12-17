@@ -351,7 +351,7 @@ The [timer trials](results/docker-margin.jsonl) use `--resume-gets queued --pace
 
 ### Client timer repeat
 
-Across the first trial and [repeat](results/docker-margin-repeat.jsonl), the 60 µs setting had lower dispatch, RTT and scheduled GET P99 in all eight pairs. Four of its eight runs passed, including 203.8 µs uniform and 230.9 µs hot. None passed at 90 µs. The longer margin raised client CPU time from 4.91–5.00 to 7.77–7.97 seconds. Its two worst uniform runs reached 23.5 and 72.0 ms scheduled GET P99. Neither setting refused a write. Asking to wake earlier made this two-CPU client slower. Separating timer wakeups from previous replies still requires per-request timing. Keep the 60 µs default.
+Across the first trial and [repeat](results/docker-margin-repeat.jsonl), the 60 µs setting had lower dispatch, RTT and scheduled GET P99 in all eight pairs. Four of its eight runs passed, including 203.8 µs uniform and 230.9 µs hot. None passed at 90 µs. The longer margin raised client CPU time from 4.91–5.00 to 7.77–7.97 seconds. Its two worst uniform runs reached 23.5 and 72.0 ms scheduled GET P99. Neither setting refused a write. Asking to wake earlier made this two-CPU client slower. The [client timing comparison](client-pacing.md#client-timing) separates timer wakeups from previous replies. Keep the 60 µs default.
 
 | Case | GET P99 µs | P99.9 µs | SET P99 µs | Dispatch P99 µs | GET RTT P99 µs | Refused | In window | Good ops/s |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|

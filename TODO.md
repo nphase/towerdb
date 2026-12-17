@@ -23,7 +23,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare 90% and 94% triggers](docs/queue-recovery.md#earlier-cleaning-and-write-cost) with version-changing mixed pipelines and check page writes against relocation counts.
 - [x] [Trace remaining foreground write delays and vary client CPU placement](docs/write-delays.md). Check scheduled P99 and P99.9 before changing any default.
 - [x] [Compare client timer margins](docs/write-delays.md#client-timer-margin) with the same absolute schedule and pacing policy.
-- [ ] Separate client thread wakeups from waiting on the preceding reply in the high-occupancy runs. Compare arrival timing at fixed target load and include untraced controls.
+- [x] [Separate client wakeups from previous replies](docs/client-pacing.md#client-timing) and compare two polling workers with the sleeping client at the same offered rate.
+- [x] [Measure full minutes and sweep offered rates](docs/client-pacing.md#one-minute-runs). Record outstanding requests at second boundaries and retain slow runs.
+- [ ] Correlate the worst seconds with process CPU time and scheduling gaps on the target, owners and client. Check if these delays also occur without cleaning.
 - [ ] Identify the cause of the [earlier failed request and shutdown timeout](docs/appends.md#recovery-under-load). Preserve the first client failure and pending publications if it recurs.
 - [ ] Repeat on dedicated CPUs to check for VM scheduling effects and measure long gaps under sustained pressure.
 - [ ] Repeat the Seastar comparison on dedicated CPUs with a physical NVMe target before choosing a production multicore runtime. Preserve ordering, shutdown, recovery, bounded admission and background progress.

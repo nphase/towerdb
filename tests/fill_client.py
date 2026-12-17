@@ -28,7 +28,7 @@ def run(port, *options, status=0):
     return p.stderr
 
 
-def exercise(mode, status):
+def exercise(mode, status, *driver):
     payload = bytes(8) + b"x"*8184
     key = bytes(8) + bytes(range(248))
     if mode == "strict":
@@ -84,7 +84,7 @@ def exercise(mode, status):
 
         with ThreadPoolExecutor(1) as pool:
             result = pool.submit(server)
-            logs = run(port, *([] if mode == "strict" else ["--capacity"]), status=status)
+            logs = run(port, *([] if mode == "strict" else ["--capacity"]), *driver, status=status)
             count = result.result(timeout=10)
         if status == 1 and mode != "preload":
             assert "lane=1 seq=" in logs and (" GET " if mode == "get" else " SET ") in logs
@@ -102,6 +102,9 @@ def exercise(mode, status):
 for mode in ("preload", "get", "strict", "partial", "timeout", "wrong", "busy", "mixed"):
     exercise(mode, 1)
 exercise("split", 3)
+for mode in ("get", "strict", "partial", "wrong", "busy", "mixed", "timeout"):
+    exercise(mode, 1, "--poll-workers", "1")
+exercise("split", 3, "--poll-workers", "1")
 with tempfile.TemporaryDirectory() as root:
     with serve(root + "/db", reactor=True, password="fill-test") as (port, _):
         for bad in ("0", "51", "-1", "25x"):

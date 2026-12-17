@@ -2,6 +2,7 @@
 #pragma once
 #include <arpa/inet.h>
 #include <cerrno>
+#include <chrono>
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
@@ -122,10 +123,32 @@ class Connection {
         if (!endpoint.auth.empty())
             request(endpoint.auth, "+OK\r\n");
     }
-    // Capacity experiments explicitly allow one complete negative SET reply.
-    // Every other response, including partial and mixed frames, is fatal.
+    // The owner retains both byte strings until the entire reply has been
+    // verified. A partial write or read never opens another request slot.
+    struct Exchange {
+        std::string_view remaining, expected;
+        bool count_full, accepted = true;
+        std::chrono::steady_clock::time_point progress{};
+
+        // Capacity experiments explicitly allow one complete negative SET
+        // reply. Partial and mixed frames still fail byte verification.
+        void consume(std::string_view part) {
+            if (part.empty())
+                throw std::runtime_error("connection closed before complete reply");
+            if (count_full && part.front() == '-') {
+                expected = "-OOM storage capacity reached\r\n";
+                accepted = false;
+            }
+            count_full = false;
+            if (!expected.starts_with(part))
+                throw std::runtime_error("unexpected reply bytes");
+            expected.remove_prefix(part.size());
+        }
+    };
+    static constexpr size_t max_reply = 8192 + 64;
+
     bool request(std::string_view data, std::string_view expected, bool count_full = false) {
-        char buf[8192 + 64];
+        char buf[max_reply];
         if (expected.size() > sizeof(buf))
             throw std::length_error("reply too large");
         while (!data.empty()) {
@@ -134,23 +157,44 @@ class Connection {
                 throw std::runtime_error("send failed");
             data.remove_prefix(n);
         }
-        bool accepted = true;
-        while (!expected.empty()) {
-            auto n = read_some(buf, expected.size());
-            if (n > 0 && count_full && buf[0] == '-') {
-                expected = "-OOM storage capacity reached\r\n";
-                accepted = false;
-            }
-            count_full = false;
+        Exchange x{{}, expected, count_full};
+        while (!x.expected.empty()) {
+            auto n = read_some(buf, x.expected.size());
             if (n < 0)
                 throw std::runtime_error("receive failed");
-            if (n == 0)
-                throw std::runtime_error("connection closed before complete reply");
-            if (!expected.starts_with(std::string_view(buf, n)))
-                throw std::runtime_error("unexpected reply bytes");
-            expected.remove_prefix(n);
+            x.consume({buf, size_t(n)});
         }
-        return accepted;
+        return x.accepted;
+    }
+
+    // One nonblocking transfer per visit. Never bypass SSL on a TLS socket.
+    bool advance(Exchange& x, std::chrono::steady_clock::time_point now) {
+#ifdef TOWER_CLIENT_TLS
+        if (session)
+            throw std::logic_error("polling TLS is unsupported");
+#endif
+        char buf[max_reply];
+        if (x.expected.empty() || x.expected.size() > sizeof(buf))
+            throw std::length_error("invalid reply length");
+        const bool writing = !x.remaining.empty();
+        if (now - x.progress >= std::chrono::seconds(5))
+            throw std::runtime_error(writing ? "TCP send timeout" : "TCP receive timeout");
+        auto n = writing ? send(sock.fd, x.remaining.data(), x.remaining.size(), MSG_DONTWAIT)
+                         : recv(sock.fd, buf, x.expected.size(), MSG_DONTWAIT);
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+                return false;
+            throw std::runtime_error(writing ? "send failed" : "receive failed");
+        }
+        if (writing) {
+            if (!n)
+                throw std::runtime_error("send failed");
+            x.remaining.remove_prefix(n);
+        } else {
+            x.consume({buf, size_t(n)});
+        }
+        x.progress = now;
+        return x.expected.empty();
     }
 };
 } // namespace bench

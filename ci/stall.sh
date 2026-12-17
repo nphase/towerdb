@@ -36,7 +36,7 @@ trial() (
     local size=512 capacity=8192
     case "$label" in
         plain-group-*) size=704 ;;
-        density-*-compact-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*|hold-*|spread-*|admit-*|issued-*|margin-*) size=64 ;;
+        density-*-compact-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*|hold-*|spread-*|admit-*|issued-*|margin-*|dispatch-*|drivers-*|steady-*|ramp-*) size=64 ;;
         density-*|export-dense-banks-*) size=128 ;;
         export-*|fill-*|step-*|scan-*|mark-*|dest-*|ring-*|peak-*|size-*-64m-*) size=64 ;;
         size-*-32m-*|gate-*|flow-*|span-*|tick-*|fuse-*|pair-*) size=32 ;;
@@ -61,7 +61,7 @@ trial() (
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     case "$label" in
-        wide-*|wake-*|density-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*|hold-*|spread-*|admit-*|issued-*|margin-*)
+        wide-*|wake-*|density-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*|hold-*|spread-*|admit-*|issued-*|margin-*|dispatch-*|drivers-*|steady-*|ramp-*)
             python3 -B /src/ci/wide_trial.py "$output"
             return ;;
     esac
@@ -247,6 +247,21 @@ case "${1:-sweep}" in
             if [[ $dist == overload || $dist == skewed ]]; then rate=32000; fi
             for choice in inline-1 yield-1 budget-1 budget-2 yield-2 inline-2; do
                 trial "schedule-$dist-$choice" "$rate" "$dist"
+            done
+        done ;;
+    steady|ramp)
+        # Use the same order as the report, including both reversed passes.
+        cases=$(PYTHONPATH=/src/ci python3 -B -c 'from wide_report import order; import sys; print(*order(sys.argv[1]))' "$1")
+        for label in $cases; do
+            IFS=- read -r suite width dist mode rep <<< "$label"
+            rate=32000
+            if [[ $suite == ramp ]]; then rate=$(("${mode%k}" * 1000)); fi
+            trial "$label" "$rate" "$dist"
+        done ;;
+    dispatch|drivers)
+        for dist in uniform hot; do
+            for setting in threads-1 poll-1 poll-2 threads-2; do
+                trial "$1-4-$dist-$setting" 32000 "$dist"
             done
         done ;;
     margin)

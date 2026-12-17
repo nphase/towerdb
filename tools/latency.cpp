@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <iostream>
+#include <optional>
 #include <random>
 #include <thread>
 #include <vector>
@@ -99,17 +100,42 @@ int main(int argc, char** argv) try {
         --argc;
         ++argv;
     }
+    bool dispatch_trace = argc > 1 && std::string_view(argv[1]) == "--trace-dispatch";
+    if (dispatch_trace) {
+        if (trace)
+            return 2;
+        --argc;
+        ++argv;
+    }
+    bool windows = argc > 1 && std::string_view(argv[1]) == "--windows";
+    if (windows) {
+        --argc;
+        ++argv;
+    }
+    if (probe && (windows || dispatch_trace))
+        return 2;
+    int poll_workers = 0;
+    if (argc > 2 && std::string_view(argv[1]) == "--poll-workers") {
+        size_t used = 0;
+        poll_workers = std::stoi(argv[2], &used);
+        if (argv[2][used] || poll_workers < 1 || pause_us)
+            return 2;
+        argc -= 2;
+        argv += 2;
+    }
     int spin_us = 60;
     if (argc > 2 && std::string_view(argv[1]) == "--spin-us") {
         size_t used = 0;
         spin_us = std::stoi(argv[2], &used);
-        if (argv[2][used] || spin_us < 0 || spin_us > 10000)
+        if (poll_workers || argv[2][used] || spin_us < 0 || spin_us > 10000)
             return 2;
         argc -= 2;
         argv += 2;
     }
     const auto flag = argc > 1 ? std::string_view(argv[1]) : std::string_view{};
     bool tls = flag == "--tls", auth = tls || flag == "--auth";
+    if (poll_workers && tls)
+        return 2;
     auto options = argv;
     int skip = tls ? 5 : auth ? 1 : 0;
     if (argc <= skip)
@@ -119,7 +145,8 @@ int main(int argc, char** argv) try {
     if (argc < 5 || (argc > 7 && argc != 9)) {
         std::cerr
             << "latency [--trace-requests | --trace-loopback | --trace-owners | --trace-client | "
-               "--probe get|ping | --capacity | --trace-capacity] [--pause-us N] [--spin-us N] "
+               "--probe get|ping | --capacity | --trace-capacity] [--pause-us N] "
+               "[--trace-dispatch] [--windows] [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] "
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
         return 2;
@@ -137,11 +164,11 @@ int main(int argc, char** argv) try {
     if (argc == 9 && (hot_keys < 1 || hot_keys >= keys || hot_pct < 1 || hot_pct > 99))
         return 2;
     if (keys < 1 || keys > 100000000000LL || bytes < 0 || bytes > 8192 || port < 1 ||
-        port > 65535 || clients < 1 || clients > 64 || rate < 1 || rate > 10000000 || seconds < 1 ||
+        port > 65535 || clients < 1 || clients > 64 || poll_workers > clients || rate < 1 || rate > 10000000 || seconds < 1 ||
         seconds > 604800)
         return 2;
     auto operations = int64_t(rate) * seconds;
-    const auto limit = owners || client_only || trace_capacity
+    const auto limit = owners || client_only || trace_capacity || dispatch_trace
                            ? tower::RequestTrace::group_limit
                            : tower::RequestTrace::limit;
     // Pause just lane one at its first scheduled arrival at or after halfway.
@@ -149,19 +176,34 @@ int main(int argc, char** argv) try {
     if (pause_us && pause_slot + clients >= operations)
         return 2;
     int64_t pause_begin = 0, pause_end = 0;
+    // Bound the optional arrival history independently of the untraced
+    // benchmark. The window report is calculated after the timed run.
+    if ((windows && (operations > 4194304 || seconds > 3600)) ||
+        (dispatch_trace && operations > int64_t(limit)))
+        return 2;
     if (trace && operations > int64_t(limit))
         throw std::invalid_argument("trace limited to " + std::to_string(limit) + " timed operations");
     struct Sample {
         int64_t scheduled, sent, finish;
         bool get, accepted;
     };
-    std::vector<Sample> samples(trace ? operations : 0);
+    struct Pacing {
+        int64_t prepared, awake;
+    };
+    std::vector<Sample> samples(trace || dispatch_trace || windows ? operations : 0);
+    std::vector<Pacing> pacing(dispatch_trace ? operations : 0);
     if (probe)
         std::cout << (ping ? "ping_only=1 " : "get_only=1 ");
     std::cout << "keys=" << (ping ? 0 : keys) << " value_bytes=" << (ping ? 0 : bytes) << " clients=" << clients
               << " rate=" << rate << " seconds=" << seconds;
     if (capacity)
         std::cout << " capacity=1 key_bytes=256";
+    if (dispatch_trace)
+        std::cout << " trace_dispatch=1";
+    if (windows)
+        std::cout << " windows=1";
+    if (poll_workers)
+        std::cout << " poll_workers=" << poll_workers;
     if (spin_us != 60)
         std::cout << " spin_us=" << spin_us;
     if (hot_keys)
@@ -213,76 +255,133 @@ int main(int argc, char** argv) try {
     std::vector<std::jthread> pool;
     auto start = Clock::now() + milliseconds(300);
     const auto deadline = start + std::chrono::seconds(seconds);
+    // A lane always owns exactly one connection, its deterministic request
+    // stream and its next absolute slot. Only its assigned thread touches it.
+    struct Lane {
+        int64_t slot;
+        std::mt19937 rng, cohort;
+        bool read = false, popular = false, previous_read = false;
+        Clock::time_point target, sent;
+        std::string command, data;
+        std::optional<bench::Connection::Exchange> pending;
+        explicit Lane(int i) : slot(i), rng(42 + i), cohort(1042 + i) {}
+    };
+    std::vector<Lane> lanes;
+    lanes.reserve(clients);
     for (int i = 0; i < clients; ++i)
-        pool.emplace_back([&, i] {
-            auto& c = *connections[i];
-            bool previous_read = false;
-            // Keep the 85/15 operation stream identical to the uniform workload.
-            std::mt19937 rng(42 + i), cohort(1042 + i);
-            for (int64_t j = i; j < int64_t(rate) * seconds; j += clients) {
-                auto target = start + nanoseconds((j / rate) * 1000000000LL +
-                                                  (j % rate) * 1000000000LL / rate);
-                uint64_t k = rng();
-                if (keys > UINT32_MAX)
-                    k = (k << 32) | rng();
-                bool popular = hot_keys && int(cohort() % 100) < hot_pct;
-                if (popular)
-                    k %= hot_keys;
-                else
-                    k = hot_keys + k % (keys - hot_keys);
-                bool read = rng() % 100 < 85 || probe;
-                auto data = ping ? std::string("+PONG\r\n") : value(k);
-                auto command = ping ? std::string("*1\r\n$4\r\nPING\r\n")
-                                    : read ? get + key(k) : set + key(k) + data;
-                std::this_thread::sleep_until(target - microseconds(spin_us));
-                while (Clock::now() < target) {
-                }
-                if (pause_us && j == pause_slot) {
-                    pause_begin = ns(Clock::now() - start);
-                    std::this_thread::sleep_for(microseconds(pause_us));
-                    pause_end = ns(Clock::now() - start);
-                }
-                auto sent = Clock::now();
-                bool accepted;
-                try {
-                    accepted = c.request(command, read ? data : ok, capacity && !read);
-                } catch (const std::exception& e) {
-                    // One writer, read by main only after every jthread joins.
-                    // Connection errors use fixed messages without wire bytes.
-                    if (!failed.exchange(true))
-                        first_error = "lane=" + std::to_string(i + 1) +
-                                      " seq=" + std::to_string(j / clients) +
-                                      (ping ? " PING " : read ? " GET " : " SET ") + e.what();
+        lanes.emplace_back(i);
+    auto prepare = [&](Lane& l) {
+        auto j = l.slot;
+        l.target = start + nanoseconds((j / rate) * 1000000000LL + (j % rate) * 1000000000LL / rate);
+        uint64_t k = l.rng();
+        if (keys > UINT32_MAX)
+            k = (k << 32) | l.rng();
+        l.popular = hot_keys && int(l.cohort() % 100) < hot_pct;
+        if (l.popular)
+            k %= hot_keys;
+        else
+            k = hot_keys + k % (keys - hot_keys);
+        l.read = l.rng() % 100 < 85 || probe;
+        l.data = ping ? std::string("+PONG\r\n") : value(k);
+        l.command = ping ? std::string("*1\r\n$4\r\nPING\r\n")
+                         : l.read ? get + key(k) : set + key(k) + l.data;
+        if (dispatch_trace)
+            pacing[j].prepared = ns(Clock::now() - start);
+    };
+    auto complete = [&](int i, Lane& l, bool accepted, Clock::time_point finish) {
+        const auto target = l.target, sent = l.sent;
+        if (!samples.empty())
+            samples[l.slot] = {ns(target - start), ns(sent - start), ns(finish - start), l.read, accepted};
+        // Only the previous verified reply can occupy this part of dispatch.
+        auto& m = stats[i];
+        if (l.read) {
+            auto ready = std::max(target, m.last);
+            if (ready > target)
+                ++(l.previous_read ? m.after_get : m.after_set);
+            m.blocked_ns += ns(ready - target);
+            m.other_ns += ns(sent - ready);
+        }
+        l.previous_read = l.read;
+        m.last = finish;
+        if (finish <= deadline)
+            ++(accepted ? m.in_window : m.refused_in_window);
+        auto record = [&](Samples& s) {
+            s.schedule.add(ns(sent - target));
+            s.elapsed.add(ns(finish - target));
+            s.roundtrip.add(ns(finish - sent));
+        };
+        record(!accepted ? refused[i] : l.read ? m.gets : m.puts);
+        if (hot_keys && l.read) {
+            record(l.popular ? hot[i] : cold[i]);
+            m.late.add(ns(sent - target), ns(finish - sent));
+        }
+        l.slot += clients;
+    };
+    const int workers = poll_workers ? poll_workers : clients;
+    for (int w = 0; w < workers; ++w)
+        pool.emplace_back([&, w] {
+            int i = w;
+            try {
+                if (!poll_workers) {
+                    auto& l = lanes[i];
+                    while (l.slot < operations && !failed) {
+                        prepare(l);
+                        std::this_thread::sleep_until(l.target - microseconds(spin_us));
+                        if (dispatch_trace)
+                            pacing[l.slot].awake = ns(Clock::now() - start);
+                        while (Clock::now() < l.target) {
+                        }
+                        if (pause_us && l.slot == pause_slot) {
+                            pause_begin = ns(Clock::now() - start);
+                            std::this_thread::sleep_for(microseconds(pause_us));
+                            pause_end = ns(Clock::now() - start);
+                        }
+                        l.sent = Clock::now();
+                        bool accepted = connections[i]->request(l.command, l.read ? l.data : ok,
+                                                                capacity && !l.read);
+                        complete(i, l, accepted, Clock::now());
+                    }
                     return;
                 }
-                auto finish = Clock::now();
-                if (failed)
-                    return;
-                if (trace)
-                    samples[j] = {ns(target - start), ns(sent - start), ns(finish - start), read, accepted};
-                // At most one outstanding request per connection. Only the
-                // previous verified reply can occupy this part of dispatch.
-                if (read) {
-                    auto ready = std::max(target, stats[i].last);
-                    if (ready > target)
-                        ++(previous_read ? stats[i].after_get : stats[i].after_set);
-                    stats[i].blocked_ns += ns(ready - target);
-                    stats[i].other_ns += ns(sent - ready);
+                int active = 0;
+                for (i = w; i < clients; i += workers) {
+                    if (lanes[i].slot < operations) {
+                        prepare(lanes[i]);
+                        ++active;
+                    }
                 }
-                previous_read = read;
-                stats[i].last = finish;
-                if (finish <= deadline)
-                    ++(accepted ? stats[i].in_window : stats[i].refused_in_window);
-                auto record = [&](Samples& m) {
-                    m.schedule.add(ns(sent - target));
-                    m.elapsed.add(ns(finish - target));
-                    m.roundtrip.add(ns(finish - sent));
-                };
-                record(!accepted ? refused[i] : read ? stats[i].gets : stats[i].puts);
-                if (hot_keys && read) {
-                    record(popular ? hot[i] : cold[i]);
-                    stats[i].late.add(ns(sent - target), ns(finish - sent));
+                i = w;
+                std::this_thread::sleep_until(start - milliseconds(1));
+                while (active && !failed) {
+                    for (i = w; i < clients; i += workers) {
+                        auto& l = lanes[i];
+                        if (l.slot >= operations)
+                            continue;
+                        const auto now = Clock::now();
+                        if (!l.pending) {
+                            if (now < l.target)
+                                continue;
+                            l.sent = now;
+                            if (dispatch_trace)
+                                pacing[l.slot].awake = ns(now - start);
+                            l.pending.emplace(l.command, l.read ? l.data : ok, capacity && !l.read, true, now);
+                        }
+                        if (!connections[i]->advance(*l.pending, now))
+                            continue;
+                        complete(i, l, l.pending->accepted, Clock::now());
+                        l.pending.reset();
+                        if (l.slot < operations)
+                            prepare(l);
+                        else
+                            --active;
+                    }
                 }
+            } catch (const std::exception& e) {
+                // One writer, read by main only after every jthread joins.
+                if (!failed.exchange(true))
+                    first_error = "lane=" + std::to_string(i + 1) +
+                                  " seq=" + std::to_string(lanes[i].slot / clients) +
+                                  (ping ? " PING " : lanes[i].read ? " GET " : " SET ") + e.what();
             }
         });
     pool.clear();
@@ -295,11 +394,55 @@ int main(int argc, char** argv) try {
     if (pause_us)
         std::cout << "PAUSE " << pause_slot << ' ' << pause_us << ' ' << pause_begin << ' '
                   << pause_end << '\n';
-    for (size_t j = 0; j < samples.size(); ++j) {
+    for (size_t j = 0; (trace || dispatch_trace) && j < samples.size(); ++j) {
         auto& s = samples[j];
-        std::cout << "CLIENT " << j % clients + 1 << ' ' << j / clients
+        std::cout << (dispatch_trace ? "TIMING " : "CLIENT ") << j % clients + 1 << ' ' << j / clients
                   << (s.get ? " GET" : s.accepted ? " SET" : " REFUSED")
-                  << ' ' << s.scheduled << ' ' << s.sent << ' ' << s.finish << '\n';
+                  << ' ' << s.scheduled;
+        if (dispatch_trace)
+            std::cout << ' ' << pacing[j].prepared << ' ' << pacing[j].awake;
+        std::cout << ' ' << s.sent << ' ' << s.finish << '\n';
+    }
+    if (windows) {
+        // Attribute latency to the scheduled second even when an operation
+        // does not start until much later. Count carry-over at each deadline.
+        std::vector<uint64_t> completions(seconds);
+        for (auto& s : samples) {
+            auto bucket = std::max(s.scheduled / 1000000000, (s.finish - 1) / 1000000000);
+            if (bucket < seconds)
+                ++completions[bucket];
+        }
+        uint64_t backlog = 0;
+        for (int i = 0; i < seconds; ++i) {
+            auto reads = std::make_unique<Samples>();
+            auto writes = std::make_unique<tower::Histogram>();
+            uint64_t late = 0, rejected = 0;
+            for (int64_t j = int64_t(i)*rate; j < int64_t(i+1)*rate; ++j) {
+                auto& s = samples[j];
+                auto elapsed = s.finish - s.scheduled;
+                if (s.get) {
+                    reads->elapsed.add(elapsed);
+                    reads->schedule.add(s.sent - s.scheduled);
+                    reads->roundtrip.add(s.finish - s.sent);
+                    late += elapsed >= 250000;
+                } else if (s.accepted) {
+                    writes->add(elapsed);
+                } else {
+                    ++rejected;
+                }
+            }
+            backlog += rate;
+            backlog -= completions[i];
+            std::cout << "WINDOW second=" << i+1 << " gets=" << reads->elapsed.count
+                      << " sets=" << writes->count << " refused=" << rejected
+                      << " late=" << late << " backlog=" << backlog
+                      << " p99_ns=" << reads->elapsed.percentile(9900)
+                      << " p999_ns=" << reads->elapsed.percentile(9990)
+                      << " max_ns=" << reads->elapsed.maximum
+                      << " dispatch_p99_ns=" << reads->schedule.percentile(9900)
+                      << " rtt_p99_ns=" << reads->roundtrip.percentile(9900)
+                      << " set_p99_ns=" << writes->percentile(9900) << '\n';
+        }
     }
     auto all = std::make_unique<Pair>();
     for (auto& p : stats) {

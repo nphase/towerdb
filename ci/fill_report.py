@@ -17,6 +17,11 @@ def read(path):
         key, *parts = line.split()
         if path.name.startswith(("mark-", "span-", "tick-", "pair-", "path-", "resume-", "hold-", "issued-")) and key in ("CLIENT", "LOOPBACK_START"):
             continue
+        if key == "WINDOW" and path.name.startswith(("steady-", "ramp-")):
+            row.setdefault("windows", []).append({k: int(v) for k, v in (p.split("=") for p in parts)})
+            continue
+        if key == "TIMING" and path.name.startswith("dispatch-"):
+            continue
         if key.startswith("keys="):
             parts.insert(0, key)
             key = "plan"
@@ -25,27 +30,38 @@ def read(path):
     return row
 
 
-def check_capacity(r, n, mix, peak, gets, *, spin_us=60):
+def check_capacity(r, n, mix, peak, gets, *, spin_us=60, poll_workers=0, dispatch=False,
+                   schedule=None):
     plan = dict(keys=n, value_bytes=8192, clients=16, rate=16000, seconds=12, capacity=1, key_bytes=256)
     if peak:
         plan.update(rate=32000, seconds=6)
+    expected_gets = 163122
+    if schedule:
+        rate, seconds, expected_gets = schedule
+        plan.update(rate=rate, seconds=seconds, windows=1)
+    offered = plan["rate"] * plan["seconds"]
+    expected_sets = offered - expected_gets
+    if poll_workers:
+        plan["poll_workers"] = poll_workers
+    if dispatch:
+        plan["trace_dispatch"] = 1
     if spin_us != 60:
         plan['spin_us'] = spin_us
     if mix == "hot":
         plan.update(hot_keys=128, hot_percent=90)
-        check(r["GET_HOT"]["samples"] + r["GET_COLD"]["samples"] == 163122, "hot sample counts")
+        check(r["GET_HOT"]["samples"] + r["GET_COLD"]["samples"] == expected_gets, "hot sample counts")
     check(r["plan"] == plan and r["checked"] == n, "workload or recovery")
     c, info, load = r["CAPACITY"], r["info"], r["LOAD"]
     rejected, accepted = r["REFUSED"]["samples"], r["SET"]["samples"]
     check(r["status"] == (3 if rejected else 0) and 0 <= c["refused_in_window"] <= rejected ==
-          c["refused"] <= 28878 and accepted + rejected == 28878, "refusal counts")
+          c["refused"] <= expected_sets and accepted + rejected == expected_sets, "refusal counts")
     if "storage_refusals" in info:
         check(info["storage_refusals"] == rejected, "storage refusal counter")
-    check(gets == r["GET"]["samples"] == 163122 and
-          load["completed"] == 163122 + accepted and
-          load["completed"] + rejected == c["offered"] == 192000 and
+    check(gets == r["GET"]["samples"] == expected_gets and
+          load["completed"] == expected_gets + accepted and
+          load["completed"] + rejected == c["offered"] == offered and
           0 <= load["in_window"] <= load["completed"] and load["drain_ns"] >= 0 and
-          (load["in_window"] + c["refused_in_window"] == 192000) == (load["drain_ns"] == 0),
+          (load["in_window"] + c["refused_in_window"] == offered) == (load["drain_ns"] == 0),
           "arrival totals")
     d = r["DISPATCH"]
     check(min(d.values()) >= 0 and

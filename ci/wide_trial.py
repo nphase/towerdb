@@ -13,7 +13,8 @@ import redis
 
 from durable_report import check
 from route_trial import measure, serve, shard
-from wide_report import COMMIT_SUITES, QUEUED_SUITES, READ_SUITES, TRACED_SUITES, client_cpus, order, shard_pages
+from wide_report import (COMMIT_SUITES, PACED_SUITES, QUEUED_SUITES, READ_SUITES, TRACED_SUITES,
+                         WINDOW_SUITES, client_cpus, order, schedule, shard_pages)
 
 
 def key(i):
@@ -42,20 +43,27 @@ def run(output):
             "--poll-us", "0" if mode == "sleep" else "250", *layout]
     if mode == "adaptive" or dense:
         opts.append("--adaptive-wake")
-    if mode == "paced" or suite in ("headroom", "margin"):
+    if mode == "paced" or suite in ("headroom", *PACED_SUITES):
         opts.append("--pace-groups")
     if mode in ("read", "clean"):
         opts += ["--resume-gets", "clean"]
     elif suite in COMMIT_SUITES:
-        opts += ["--resume-gets", "queued" if mode == "queued" or suite == "margin" else "commit"]
+        opts += ["--resume-gets", "queued" if mode == "queued" or suite in PACED_SUITES else "commit"]
     if traced:
         opts += ["--trace-owners", "--trace-capacity"]
     option = "--trace-capacity" if traced else "--capacity"
     cpus = client_cpus(mode)
     check(set(cpus) <= os.sched_getaffinity(0), "unavailable client CPUs")
-    spin = ["--spin-us", mode[:-2]] if suite == "margin" else []
-    cmd = ["taskset", "-c", ",".join(map(str, cpus)), "./latency", option, *spin, "--auth",
-           "6380", "16", "32000", "6", str(count), "8192"]
+    pacing = ["--spin-us", mode[:-2]] if suite == "margin" else []
+    if suite == "dispatch":
+        pacing.append("--trace-dispatch")
+    rate, seconds, _ = schedule(suite, mode)
+    if suite in WINDOW_SUITES:
+        pacing.append("--windows")
+    if mode == "poll" or suite in WINDOW_SUITES:
+        pacing += ["--poll-workers", "2"]
+    cmd = ["taskset", "-c", ",".join(map(str, cpus)), "./latency", option, *pacing, "--auth",
+           "6380", "16", str(rate), str(seconds), str(count), "8192"]
     if mix == "hot":
         cmd += ["128", "90"]
     server = (output / "server").open("x") if traced else nullcontext(subprocess.DEVNULL)

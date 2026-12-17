@@ -22,16 +22,37 @@ VARIANTS = {
     "admit": ("commit", "queued"),
     "issued": ("commit", "queued"),
     "margin": ("60us", "90us"),
+    "drivers": ("threads", "poll"),
+    "dispatch": ("threads", "poll"),
+    "steady": ("poll",),
+    "ramp": ("24k", "32k", "40k", "48k", "64k"),
 }
 
 
 def order(suite):
+    if suite == "steady":
+        return [f"steady-4-{mix}-poll-{rep}" for rep, mixes in ((1, ("uniform", "hot")),
+                                                               (2, ("hot", "uniform"))) for mix in mixes]
     modes = VARIANTS[suite]
     return [f"{suite}-4-{mix}-{mode}-{rep}" for mix in ("uniform", "hot")
             for rep, cases in ((1, modes), (2, reversed(modes))) for mode in cases]
 
 
-QUEUED_SUITES = ("admit", "issued", "margin")
+# Fixed 16-lane mt19937 streams, seeds 42..57, two draws per operation.
+WINDOW_SUITES = ("steady", "ramp")
+SCHEDULES = {144000: 122494, 192000: 163122, 240000: 203919, 288000: 244711,
+             384000: 326116, 1920000: 1631752}
+
+
+def schedule(suite, mode):
+    rate = int(mode[:-1]) * 1000 if suite == "ramp" else 32000
+    seconds = 60 if suite == "steady" else 6
+    return rate, seconds, SCHEDULES[rate * seconds]
+
+
+CLIENT_SUITES = ("drivers", "dispatch", *WINDOW_SUITES)
+PACED_SUITES = ("margin", *CLIENT_SUITES)
+QUEUED_SUITES = ("admit", "issued", *PACED_SUITES)
 COMMIT_SUITES = ("pending", "hold", "spread", *QUEUED_SUITES)
 READ_SUITES = ("front", "resume", *COMMIT_SUITES)
 TRACED_SUITES = ("resume", "hold", "issued")
@@ -65,7 +86,7 @@ def validate(r):
         check(r["client_cpus"] == client_cpus(mode), "wrong CPU assignment")
     if front or suite == "path":
         trace = mode == "trace" or suite in TRACED_SUITES
-        check(info["pace_groups"] == int(suite == "margin") and r["exit"] == (0 if trace else -9),
+        check(info["pace_groups"] == int(suite in PACED_SUITES) and r["exit"] == (0 if trace else -9),
               "trace shutdown or pacing policy")
     owners = info["owners"]
     check(info["shards"] == len(owners) == 4 and info["keys"] == count and
@@ -87,9 +108,12 @@ def validate(r):
     if dense:
         check(r["marker_refusals"] >= 0, "marker refusals")
     gets = sum(o["async_gets"] + o.get("ring_inline_gets", 0) for o in owners)
+    timing = schedule(suite, mode) if suite in WINDOW_SUITES else None
     accepted, refused = check_capacity(r, count, mix, True, gets,
-                                        spin_us=90 if mode == "90us" else 60)
-    check(0 < r["client_cpu_ns"] and 0 <= r["LOAD"]["drain_ns"] <= r["elapsed_ns"] - 6_000_000_000
+                                       spin_us=90 if mode == "90us" else 60,
+                                       poll_workers=2 if mode == "poll" or timing else 0,
+                                       dispatch=suite == "dispatch", schedule=timing)
+    check(0 < r["client_cpu_ns"] and 0 <= r["LOAD"]["drain_ns"] <= r["elapsed_ns"] - r["plan"]["seconds"] * 10**9
           and 0 < r["GET"]["rtt_p99_ns"] <= r["GET"]["p99_ns"] and
           0 <= r["GET"]["dispatch_p99_ns"] <= r["GET"]["p99_ns"], "client timing")
     for o in owners:
@@ -116,8 +140,8 @@ def validate(r):
                   0 <= o.get("ring_before_clean_gets", 0) <= extra <= info["read_depth"] * leaders and
                   extra + o["ring_resumed_gets"] <=
                   o["async_gets"] + o["ring_inline_gets"], "reads before cleaning")
-        if suite in ("pace", "margin"):
-            check(info["pace_groups"] == int(mode == "paced" or suite == "margin") and
+        if suite in ("pace", *PACED_SUITES):
+            check(info["pace_groups"] == int(mode == "paced" or suite in PACED_SUITES) and
                   ("ring_paced_groups" in o) == bool(info["pace_groups"]) and
                   0 <= o.get("ring_paced_groups", 0) <= o["async_commits"], "pacing")
         if ring:
@@ -154,13 +178,13 @@ def report(suite, rows):
     for r in rows:
         validate(r)
         g, load = r["GET"], r["LOAD"]
-        rate = load["completed"] * 1e9 / (6e9 + load["drain_ns"])
+        rate = load["completed"] * 1e9 / (r["plan"]["seconds"] * 1e9 + load["drain_ns"])
         print(f"| {r['case'].split('-4-')[1]} | {g['p99_ns']/1e3:,.1f} | {g['p999_ns']/1e3:,.1f} | "
               f"{r['SET']['p99_ns']/1e3:,.1f} | {g['dispatch_p99_ns']/1e3:,.1f} | "
               f"{g['rtt_p99_ns']/1e3:,.1f} | {r['REFUSED']['samples']:,} | "
               f"{load['in_window']:,} | {rate:,.0f} |")
     print()
-    policy = " Joined SETs | Groups limited |" if suite in ("pace", "margin") else ""
+    policy = " Joined SETs | Groups limited |" if suite in ("pace", *PACED_SUITES) else ""
     print("| Case | Server CPU s | Client CPU s | Blocked GETs | Forwarded | Pipe signals | "
           "Maintenance commits | Engine WA |" + policy)
     print("|---|" + "---:|" * (9 if policy else 7))
