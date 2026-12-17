@@ -9,7 +9,7 @@ import sys
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
-from expiry_report import report, reuse_report, validate
+from expiry_report import COUNTERS, delay_report, paired_report, report, reuse_report, validate
 
 
 def reject(fn, data):
@@ -88,3 +88,49 @@ for row, original in zip(scheduled, rows):
         bad = deepcopy(row)
         bad["turns"][1]["attempts"][i][j] = value
         reject(validate, bad)
+
+
+path = repo / "docs/results/docker-expiry-pairs.jsonl"
+pairs = list(map(json.loads, path.read_text().splitlines()))
+with redirect_stdout(StringIO()) as table:
+    paired_report(pairs)
+assert table.getvalue().strip() in (repo / "docs/async-expiry.md").read_text()
+reject(paired_report, pairs[:-1])
+reject(paired_report, pairs[::-1])
+reject(paired_report, scheduled)
+for row in pairs:
+    bad = deepcopy(row)
+    bad["async_expiry"] ^= 1
+    reject(validate, bad)
+    if not row["async_expiry"]:
+        bad = deepcopy(row)
+        bad["final"]["expiry_reads"] = [0] * row["owners"]
+        reject(validate, bad)
+        continue
+    for counter in COUNTERS:
+        bad = deepcopy(row)
+        bad["turns"][1][counter][0] += 1
+        reject(validate, bad)
+        bad = deepcopy(row)
+        bad["final"][counter].pop()
+        reject(validate, bad)
+    for counter, invalid in (("expiry_reads", 0), ("expiry_commits", 0),
+                             ("gets_during_expiry_commit", 200000)):
+        bad = deepcopy(row)
+        for t in bad["turns"]:
+            t[counter] = [invalid] * row["owners"]
+        bad["final"][counter] = [invalid * 3] * row["owners"]
+        reject(validate, bad)
+
+
+delayed = list(map(json.loads, (repo / "docs/results/docker-expiry-delay.jsonl").read_text().splitlines()))
+with redirect_stdout(StringIO()) as table:
+    delay_report(delayed)
+assert table.getvalue().strip() in (repo / "docs/async-expiry.md").read_text()
+reject(delay_report, delayed[::-1])
+for field in ("async_expiry", "reads", "commits", "concurrent", "expired", "checked", "pages_read",
+              "latest_ns", "sent_ns", "miss_ns", "hit_ns"):
+    bad = deepcopy(delayed)
+    bad[1][field] = -1
+    with redirect_stdout(StringIO()):
+        reject(delay_report, bad)

@@ -109,8 +109,8 @@ template <class Clock> class BasicReactor {
     std::optional<Overwrite> probing;
     bool durable, async_data, yield_reads, work_budgets, async_probes, async_appends;
     bool appending = false;
-    enum class Reclaim { off, idle, reading, publishing };
-    Reclaim reclamation = Reclaim::off;
+    enum class Phase { off, idle, reading, publishing };
+    Phase reclamation = Phase::off, expiry = Phase::off;
     bool foreground_due = false, coalesce_reclaim = false, pace_groups = false;
     ResumeGets resume_gets = ResumeGets::off;
     static constexpr unsigned max_extra_slices = 16;
@@ -140,7 +140,7 @@ template <class Clock> class BasicReactor {
                upper(a[0]) == "SET";
     }
     bool space_pressure(const Args& a, bool early = false) const {
-        return reclamation == Reclaim::idle && a.size() == 3 &&
+        return reclamation == Phase::idle && a.size() == 3 &&
                db.needs_set_space(a[1].size(), a[2].size(), early) && simple_set(a) &&
                (db.copying() || db.needs_cleaning());
     }
@@ -181,7 +181,7 @@ template <class Clock> class BasicReactor {
     // slice. Once a waiter is present no new GET can refill the slots
     // ahead of it. During publication the original dependency filter holds.
     bool wait_for_copy(bool get) const {
-        return get && (copy_pending || appending || reclaiming()) && reads_since_copy >= slots.size();
+        return get && (copy_pending || appending || reclaiming() || expiring()) && reads_since_copy >= slots.size();
     }
     bool wait_for_reads(bool get, bool query) const {
         // Even a device that completes newest-first must see the oldest
@@ -201,7 +201,7 @@ template <class Clock> class BasicReactor {
     // These DMA slots are separate from the GET pool. Only the owner moves
     // the cursor, after every slot is released and no command is publishing.
     void start_reclaim() {
-        reclamation = Reclaim::reading;
+        reclamation = Phase::reading;
         if (requests)
             reclaim_trace = requests->reclaim(trace_owner, db.epoch() + 1, extra_slices);
         if (reclaim_trace)
@@ -214,13 +214,33 @@ template <class Clock> class BasicReactor {
                 reclaim_trace->loaded = reclaim_trace->submitted;
         }
     }
+    void start_expiry(uint64_t wall) {
+        db.plan_expiry(wall, *copy);
+        if (!copy->count) {
+            if (db.expiry_pending(wall))
+                tick = clock.now();
+            return;
+        }
+        expiry = Phase::reading;
+        submit_copy();
+        expiry_reads += copy_pending;
+    }
+    void finish_expiry() {
+        expiry = Phase::idle;
+        foreground_due = !queue.empty();
+        if (db.expiry_pending(clock.wall_ms()))
+            tick = clock.now();
+    }
+    bool expiry_blocks(View key) const {
+        return expiry == Phase::publishing && !db.unchanged(key);
+    }
     void submit_copy() {
         // An extra reclamation slice can inherit foreground reads from
         // the previous flush. Include them in the admission bound.
-        reads_since_copy = reclamation == Reclaim::reading ? pending : 0;
+        reads_since_copy = reclamation == Phase::reading ? pending : 0;
         for (size_t j = 0; j < copy->count; ++j) {
             auto& s = copy->sources[j];
-            if (reclamation == Reclaim::off && s.address < 2)
+            if (reclamation == Phase::off && s.address < 2)
                 continue;
             if (auto hit = device.cached_read(s.block, s.pages)) {
                 s.bytes = std::move(*hit);
@@ -229,9 +249,11 @@ template <class Clock> class BasicReactor {
             reader->submit(slots.size() + j, s.block, s.pages);
             s.reading = true;
             ++copy_pending;
-            ++copy_reads;
+            if (!expiring())
+                ++copy_reads;
         }
-        copy_peak = std::max(copy_peak, copy_pending);
+        if (!expiring())
+            copy_peak = std::max(copy_peak, copy_pending);
     }
     void poll_copy() {
         for (size_t j = 0; j < copy->count; ++j) {
@@ -281,6 +303,10 @@ template <class Clock> class BasicReactor {
             profile->record(*trace, trace->published);
         }
         // The only replies allowed during publication are independent GETs.
+        if (expiry == Phase::reading)
+            ++gets_during_expiry_reads;
+        if (expiry == Phase::publishing)
+            ++gets_during_expiry_commit;
         if (reclaiming())
             ++completed_during_reclaim;
         if (writing) {
@@ -400,7 +426,11 @@ template <class Clock> class BasicReactor {
         return done;
     }
     void progress() {
-        if (reclamation == Reclaim::publishing && poll_reclaim()) {
+        if (expiry == Phase::publishing && db.poll_publication(*writer)) {
+            ++expiry_commits;
+            finish_expiry();
+        }
+        if (reclamation == Phase::publishing && poll_reclaim()) {
             // Releasing wrap padding does not free any data allowance.
             const bool freed = db.retirement.retired > db.retirement.written;
             db.finish_reclaim();
@@ -408,7 +438,7 @@ template <class Clock> class BasicReactor {
                 reclaim_trace->done = clock.point();
                 reclaim_trace = nullptr;
             }
-            reclamation = Reclaim::idle;
+            reclamation = Phase::idle;
             ++reclaim_commits;
             reclaim_writes += writer->data_commands();
             // A queued SET can reach the reserve while the cleaner is
@@ -459,7 +489,14 @@ template <class Clock> class BasicReactor {
             poll_reads();
         // Drain plans on old locators before moving any index entry. This
         // also runs when the entire source window was in cache.
-        if (reclamation == Reclaim::reading && !copy_pending && !pending) {
+        if (expiry == Phase::reading && !copy_pending && !pending) {
+            if (db.stage_expiry(clock.wall_ms(), *copy, *writer)) {
+                expiry = Phase::publishing;
+                reads_since_copy = 0;
+            } else
+                finish_expiry();
+        }
+        if (reclamation == Phase::reading && !copy_pending && !pending) {
             if (reclaim_trace)
                 reclaim_trace->drained = clock.point();
             db.stage_reclaim(clock.wall_ms(), *copy, *writer, coalesce_reclaim);
@@ -471,7 +508,7 @@ template <class Clock> class BasicReactor {
             }
             reclaim_extents += db.staged.size();
             reads_since_copy = 0;
-            reclamation = Reclaim::publishing;
+            reclamation = Phase::publishing;
         }
     }
     void poll_reads() {
@@ -523,6 +560,12 @@ template <class Clock> class BasicReactor {
         drain();
         WorkProfile::Scope slice(db.work, WorkProfile::maintenance);
         maintenance_due = false;
+        // Inline work in issue() must leave the writer for its caller. The
+        // next socket pass owns the deadline and starts the async window.
+        if (!allow_append && expiry != Phase::off) {
+            tick = clock.now();
+            return;
+        }
         if (now >= tick)
             tick = clock.now() + Ms(10);
         size_t steps = db.copying() ? 8 : 32;
@@ -544,19 +587,26 @@ template <class Clock> class BasicReactor {
         if (allow_append && !cleaner_turn && db.can_sweep_during_reclaim() &&
             db.expiry_pending(clock.wall_ms())) {
             auto wall = clock.wall_ms();
-            db.maintenance(wall, Engine::Bank::region, nullptr, nullptr);
             ++expiry_interleaves;
             cleaner_turn = true;
-            if (db.expiry_pending(wall))
-                tick = clock.now();
-        } else if (reclamation != Reclaim::off && (db.copying() || db.needs_cleaning())) {
+            if (expiry != Phase::off)
+                start_expiry(wall);
+            else {
+                db.maintenance(wall, Engine::Bank::region, nullptr, nullptr);
+                if (db.expiry_pending(wall))
+                    tick = clock.now();
+            }
+        } else if (reclamation != Phase::off && (db.copying() || db.needs_cleaning())) {
             // Inline maintenance in issue() must leave the writer available.
             if (allow_append) {
                 cleaner_turn = false;
                 extra_slices = 0;
                 start_reclaim();
             }
-        } else if (reclamation == Reclaim::off && copy) {
+        } else if (expiry != Phase::off) {
+            cleaner_turn = false;
+            start_expiry(clock.wall_ms());
+        } else if (reclamation == Phase::off && copy) {
             service_copy(clock.wall_ms(), steps, allow_append);
         } else {
             cleaner_turn = false;
@@ -567,7 +617,7 @@ template <class Clock> class BasicReactor {
             if (db.expiry_pending(wall))
                 tick = clock.now();
         }
-        if (durable && !reclaiming())
+        if (durable && !reclaiming() && !expiring())
             db.commit();
         if (requests)
             requests->maintenance(begin, clock.now(), copying, db.cleaned != cleaned, trace_owner);
@@ -583,12 +633,14 @@ template <class Clock> class BasicReactor {
     size_t probe_reads = 0, gets_during_probe = 0;
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
-    size_t expiry_interleaves = 0;
+    size_t expiry_interleaves = 0, expiry_reads = 0, expiry_commits = 0;
+    size_t gets_during_expiry_reads = 0, gets_during_expiry_commit = 0;
+    bool expiring() const { return expiry == Phase::reading || expiry == Phase::publishing; }
     size_t reclaim_commits = 0, reclaim_extents = 0, reclaim_extra_slices = 0;
     size_t reclaim_writes = 0, paced_groups = 0, resumed_gets = 0;
     size_t before_clean_gets = 0, queued_commit_gets = 0;
     void enable_resume_gets(ResumeGets policy) {
-        if (reclamation == Reclaim::off || !work_budgets)
+        if (reclamation == Phase::off || !work_budgets)
             throw std::invalid_argument("resuming queued GETs requires async reclamation and budgets");
         resume_gets = policy;
     }
@@ -596,7 +648,7 @@ template <class Clock> class BasicReactor {
     size_t reclaim_early_slices = 0, reclaim_limit_hits = 0;
     size_t gets_during_reclaim = 0, completed_during_reclaim = 0, reclaim_inline_gets = 0;
     bool reclaiming() const {
-        return reclamation == Reclaim::reading || reclamation == Reclaim::publishing;
+        return reclamation == Phase::reading || reclamation == Phase::publishing;
     }
     bool shadow_pending() const { return appending; }
     size_t copy_inflight() const { return copy_pending; }
@@ -607,12 +659,12 @@ template <class Clock> class BasicReactor {
     size_t read_budget_stops = 0, group_budget_stops = 0;
     size_t shared_commits = 0, joined_sets = 0, largest_group = 0;
     size_t waiting() const { return queue.size(); }
-    bool publishing() const { return writing || probing || appending || reclaiming(); }
+    bool publishing() const { return writing || probing || appending || reclaiming() || expiring(); }
     // A SET's final flush can immediately start cleaner reads. Another
     // publication may even stage changes before the server samples us.
     // Hide only the unfinished group's effects, never an earlier ACK.
     std::pair<size_t, uint64_t> visible_counts() const {
-        if (writing || reclamation == Reclaim::publishing)
+        if (writing || reclamation == Phase::publishing || expiry == Phase::publishing)
             return {db.prior_keys, db.prior_logical};
         return {db.size(), db.logical_bytes};
     }
@@ -620,7 +672,8 @@ template <class Clock> class BasicReactor {
                  size_t depth, bool overlap = false, bool async_writes = false, Clock source = {},
                  bool yield = false, size_t group_sets = 1, bool budgets = false,
                  bool async_checkpoint = false, bool probes = false, bool appends = false,
-                 bool async_reclaim = false, bool coalesce = false, bool pace = false)
+                 bool async_reclaim = false, bool coalesce = false, bool pace = false,
+                 bool async_expiry = false)
         : clock(source), device(io), db(engine), profile(timing), durable(mode == "durable"),
           async_data(async_writes), yield_reads(yield || budgets), work_budgets(budgets),
           async_probes(probes), async_appends(appends), group_limit(group_sets), interval(flush_ms),
@@ -645,10 +698,15 @@ template <class Clock> class BasicReactor {
             throw std::invalid_argument("group pacing requires async reclamation and SET groups");
         pace_groups = pace;
         coalesce_reclaim = coalesce;
+        if (async_expiry) {
+            if (!async_reclaim || !db.expiry_budget || db.expiry_budget > AsyncReader::copy_slots)
+                throw std::invalid_argument("async expiry requires async reclamation and budget 1 to 8");
+            expiry = Phase::idle;
+        }
         if (async_reclaim) {
             if (!db.ring || !async_data)
                 throw std::invalid_argument("async reclamation requires ring and async writes");
-            reclamation = Reclaim::idle;
+            reclamation = Phase::idle;
         }
         if (async_checkpoint || async_reclaim) {
             if (!async_data)
@@ -703,7 +761,8 @@ template <class Clock> class BasicReactor {
         if (pause || spent || publishing() || !queue.empty() || space_pressure(args)) {
             // Neither the current commit nor an earlier queued command may
             // change this key. Check before any cache or index access.
-            if (!pause && !spent && get && (!writing || db.unchanged(args[1])) &&
+            if (!pause && !spent && get && !expiry_blocks(args[1]) &&
+                (!writing || db.unchanged(args[1])) &&
                 (!probing || (!probing->ready && probing->reads < slots.size() - 1 &&
                               args[1] != probing->args[1])) &&
                 (queue.empty() || !queued_keys[hash_key(args[1]) % queued_keys.size()])) {
@@ -752,7 +811,7 @@ template <class Clock> class BasicReactor {
             if (publishing()) {
                 if (!queue.front().get || resume_gets == ResumeGets::off)
                     break;
-                if (!reclaiming() &&
+                if (!reclaiming() && !(expiring() && !expiry_blocks(queue.front().args[1])) &&
                     !(resume_gets == ResumeGets::queued && writing &&
                       writing->extra_reads < slots.size() && db.unchanged(queue.front().args[1])))
                     break;
@@ -846,7 +905,7 @@ template <class Clock> class BasicReactor {
                     ++probing->reads;
                     ++gets_during_probe;
                 }
-                if (copy_pending || appending || reclaiming())
+                if (copy_pending || appending || reclaiming() || expiring())
                     ++reads_since_copy;
                 if (appending)
                     ++gets_during_append;
@@ -958,8 +1017,8 @@ template <class Clock> class BasicReactor {
         if (work_budgets)
             left = {};
         bool was_appending = appending;
-        bool was_reclaiming = reclaiming();
-        bool was_publishing = publishing() && !appending && !was_reclaiming;
+        bool was_background = reclaiming() || expiring();
+        bool was_publishing = publishing() && !appending && !was_background;
         bool had_reads = pending != 0;
         {
             WorkProfile::Scope poll(db.work, WorkProfile::progress);
@@ -974,7 +1033,7 @@ template <class Clock> class BasicReactor {
         // The shared writer gates mutation, publication and maintenance.
         // On shadow completion give queued work a turn before the next
         // window. An inline maintenance call from issue() stays synchronous.
-        if (!was_reclaiming && !foreground_due && !copy_pending && !appending &&
+        if (!was_background && !foreground_due && !copy_pending && !appending &&
             (!was_appending || queue.empty()) &&
             (maintenance_due || now >= tick || (copy && copy->count) ||
              db.copying() || db.needs_cleaning())) {

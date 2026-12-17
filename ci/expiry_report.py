@@ -13,6 +13,37 @@ ORDER = ([f"expiry-native-4-{budget}-{rep}" for rep, budgets in
           ((1, (0, 1, 8, 32)), (2, (32, 8, 1, 0))) for budget in budgets] +
          [f"expiry-{engine}-1-{budget}-1" for engine in ("native", "seastar") for budget in (0, 8)])
 REUSE = [name.replace("expiry-", "expiry100-") for name in ORDER]
+PAIRS = [f"expiry{policy}-{variant}-{rep}"
+         for variant in ("native-4-8", "native-4-1", "native-1-8", "seastar-1-8")
+         for policy, rep in (("wait", 1), ("io", 1), ("io", 2), ("wait", 2))]
+DELAY = [f"expirehold-{runtime}-{mode}" for runtime in ("native", "seastar")
+         for mode in ("wait-1", "io-1", "io-2", "wait-2")]
+COUNTERS = ("expiry_reads", "expiry_commits", "gets_during_expiry_reads", "gets_during_expiry_commit")
+
+
+def validate_overlap(row, tombstones):
+    async_io = row["case"].startswith("expiryio-")
+    if row["case"] in PAIRS:
+        check(row["async_expiry"] == int(async_io), "wrong expiry option")
+    else:
+        check("async_expiry" not in row, "unexpected expiry option")
+    end, turns, n = row["final"], row["turns"], row["owners"]
+    for phase in [end, *turns]:
+        if not async_io:
+            check(not set(COUNTERS).intersection(phase), "async counters in baseline")
+            continue
+        check(all(len(phase[k]) == n and all(type(x) is int and x >= 0 for x in phase[k])
+                  for k in COUNTERS), "bad expiry counters")
+        check(all(c <= r for r, c in zip(phase["expiry_reads"], phase["expiry_commits"])),
+              "commit without candidate")
+    if async_io:
+        for k in COUNTERS:
+            check(end[k] == [sum(t[k][i] for t in turns) for i in range(n)], "expiry total")
+        commits = sum(end["expiry_commits"])
+        check(commits <= tombstones <= commits * row["budget"] and
+              tombstones <= sum(end["expiry_reads"]) <= end["pages_read"], "expiry accounting")
+        check(sum(end[k][i] for k in COUNTERS[2:] for i in range(n)) <= 163122 + 1080,
+              "GET overlap exceeds all requests")
 
 
 def validate_attempts(t):
@@ -42,7 +73,7 @@ def validate_attempts(t):
 
 
 def validate(r):
-    scheduled = r["case"] in REUSE
+    scheduled = r["case"] in REUSE or r["case"] in PAIRS
     check(scheduled or r["case"] in ORDER, "unexpected trial")
     _, runtime, width, budget, _ = r["case"].split("-")
     n = int(width)
@@ -113,6 +144,7 @@ def validate(r):
         else:
             check(not {"attempts", "refused", "owner_refusals"}.intersection(t), "mixed schedule")
     check(end["storage_refusals"] == failed, "first attempt refusals")
+    validate_overlap(r, tombstones)
     for field in ("checkpoints", "pages_read", "pages_written"):
         check(sum(t[field] for t in r["turns"]) <= end[field], "owner totals")
 
@@ -158,16 +190,85 @@ def reuse_report(rows):
               f"{r['SET']['p99_ns']/1e3:,.1f} | {r['final']['pages_written']:,} |")
 
 
+def paired_report(rows):
+    check([r["case"] for r in rows] == PAIRS, "missing or misordered run")
+    print("| Case | GET P99 µs | GET P99.9 µs | SET P99 µs | Even miss P99 µs | "
+          "Skew miss P99 µs | Refused | End backlog | Drain ms | Pages written |")
+    print("|---|" + "---:|" * 9)
+    for r in rows:
+        validate(r)
+        misses = " | ".join(f"{sorted(t['miss_ns'])[356]/1e3:,.1f}" for t in r["turns"][1:])
+        print(f"| {r['case'][6:]} | {r['GET']['p99_ns']/1e3:,.1f} | {r['GET']['p999_ns']/1e3:,.1f} | "
+              f"{r['SET']['p99_ns']/1e3:,.1f} | {misses} | {r['final']['storage_refusals']:,} | "
+              f"{r['windows'][-1]['backlog']:,} | {r['LOAD']['drain_ns']/1e6:,.2f} | "
+              f"{r['final']['pages_written']:,} |")
+    print()
+    print("| Case | Even GET P99 µs | Skew GET P99 µs | Worst second | "
+          "GET P99 µs | Dispatch P99 µs | Round trip P99 µs |")
+    print("|---|" + "---:|" * 6)
+    for r in rows:
+        bursts = []
+        for t in r["turns"][1:]:
+            second = (t["target_ns"] - r["start_ns"]) // NSEC
+            bursts.append(r["windows"][second]["p99_ns"])
+        worst = max(r["windows"], key=lambda w: w["p99_ns"])
+        print(f"| {r['case'][6:]} | {bursts[0]/1e3:,.1f} | {bursts[1]/1e3:,.1f} | "
+              f"{worst['second']} | {worst['p99_ns']/1e3:,.1f} | "
+              f"{worst['dispatch_p99_ns']/1e3:,.1f} | {worst['rtt_p99_ns']/1e3:,.1f} |")
+    print()
+    print("| Async case | Candidate reads | Commits | GETs during reads | GETs during commit | "
+          "First batch ms | Last reply ms |")
+    print("|---|" + "---:|" * 6)
+    for r in rows:
+        if not r["async_expiry"]:
+            continue
+        metrics = " | ".join(f"{sum(r['final'][k]):,}" for k in COUNTERS)
+        first = [t["attempts"][0][0]/1e6 for t in r["turns"]]
+        last = [t["attempts"][-1][1]/1e6 for t in r["turns"]]
+        print(f"| {r['case'][9:]} | {metrics} | {min(first):.1f}–{max(first):.1f} | "
+              f"{min(last):.1f}–{max(last):.1f} |")
+
+
+def delay_report(rows):
+    check([r["case"] for r in rows] == DELAY, "missing or misordered delay trial")
+    print("| Case | Miss sent after target ms | Miss round trip ms | Cold GET ms | "
+          "GETs during reads | Verified on restart |")
+    print("|---|" + "---:|" * 5)
+    for r in rows:
+        mode = int("-io-" in r["case"])
+        check(r["async_expiry"] == mode and r["expired"] == 8 and r["checked"] == 9 and
+              r["pages_read"] == 27 and r["reads"] == 8 * mode and r["commits"] == mode and
+              0 <= r["concurrent"] <= 2 * mode, "expiry data or recovery")
+        check(0 <= r["latest_ns"] <= r["sent_ns"] - 2000000 and r["sent_ns"] >= 20000000 and
+              r["miss_ns"] > 0 and r["hit_ns"] >= 50000000, "expiry delay clock")
+        print(f"| {r['case'][11:]} | {r['sent_ns']/1e6:.3f} | {r['miss_ns']/1e6:.3f} | "
+              f"{r['hit_ns']/1e6:.3f} | {r['concurrent']} | {r['checked']} |")
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("input", type=Path)
     cli.add_argument("--save", type=Path)
-    cli.add_argument("--reuse", action="store_true", help="check the 100 ms replacement schedule")
+    modes = cli.add_mutually_exclusive_group()
+    modes.add_argument("--reuse", action="store_true", help="check the 100 ms replacement schedule")
+    modes.add_argument("--paired", action="store_true", help="compare async and sync expiry")
+    modes.add_argument("--delay", action="store_true", help="check the 50 ms delayed target")
     args = cli.parse_args()
-    order = REUSE if args.reuse else ORDER
-    rows = ([read(args.input / name) for name in order] if args.input.is_dir()
-            else list(map(json.loads, args.input.read_text().splitlines())))
-    (reuse_report if args.reuse else report)(rows)
+    order, show = ORDER, report
+    if args.reuse:
+        order, show = REUSE, reuse_report
+    elif args.paired:
+        order, show = PAIRS, paired_report
+    elif args.delay:
+        order, show = DELAY, delay_report
+    if args.input.is_dir():
+        if args.delay:
+            rows = [json.loads((args.input / name / "result").read_text()) for name in order]
+        else:
+            rows = [read(args.input / name) for name in order]
+    else:
+        rows = list(map(json.loads, args.input.read_text().splitlines()))
+    show(rows)
     if args.save:
         with args.save.open("x") as f:
             for row in rows:

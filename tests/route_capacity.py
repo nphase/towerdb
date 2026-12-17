@@ -96,7 +96,10 @@ def exercise(path, r, limit, pages):
 
 
 def replacement_at_limit(path):
-    for args in (["--expiry-budget", "8"], ["--ring", "--expiry-budget", "0"],
+    for args in (["--ring", "--async-expiry", "--expiry-budget", "8"],
+                 ["--ring", "--async-expiry", "--async-reclaim"],
+                 ["--ring", "--async-expiry", "--async-reclaim", "--expiry-budget", "9"],
+                 ["--expiry-budget", "8"], ["--ring", "--expiry-budget", "0"],
                  ["--ring", "--expiry-budget", "33"]):
         p = subprocess.run([sys.argv[1], "--file", path, "--reactor", *args],
                            capture_output=True, timeout=5)
@@ -162,6 +165,10 @@ def check_replacements(path, series):
         assert name == "ROUTING" and cleaned > 0
         if series != "pilot":
             assert values.pop("page_refusals") == 0
+        if series == "async":
+            assert values.pop("async_expiry") == 1
+            reads, commits = values.pop("expiry_reads"), values.pop("expiry_commits")
+            assert 0 < commits <= min(256, reads)
         if series == "limits":
             assert (f"| {limit:,} | {lag[2]} | {sum(failed)} | 0 | {cleaned:,} | 5,120 |"
                     in (root / "docs/route-capacity.md").read_text())
@@ -173,7 +180,7 @@ def check_replacements(path, series):
 data = root / "docs/results/routes-100b.json"
 if data.exists():
     check_full(data)
-    for series in ("pilot", "limits", "counts"):
+    for series in ("pilot", "limits", "counts", "async"):
         check_replacements(data.with_name(f"docker-routing-{series}.txt"), series)
 r = check_counts()
 assert sorted(r["counts"]) == [124, 133] and r["mean_limit"] == 129 and r["overflow"] == 4

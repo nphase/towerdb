@@ -121,7 +121,7 @@ class Engine {
     struct CopyBatch {
         struct Source {
             uint64_t address = 0, block = 0;
-            size_t pages = 0;
+            size_t pages = 0, index_slot = 0;
             std::string bytes;
             bool reading = false;
         };
@@ -134,6 +134,9 @@ class Engine {
     bool defer_unscanned = false, skip_empty = false;
     size_t planned_end = 0;
     bool needs_set_space(size_t key, size_t value, bool early = false) const;
+    void inspect_expiry(uint64_t now, size_t slot, const Record& r);
+    void plan_expiry(uint64_t now, CopyBatch& batch);
+    bool stage_expiry(uint64_t now, CopyBatch& batch, AsyncCommit& writer);
     void plan_reclaim(CopyBatch& batch);
     void stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, bool coalesce);
     void plan_copy(CopyBatch& batch, size_t budget);

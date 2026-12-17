@@ -52,7 +52,8 @@ struct Config {
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
     size_t ring_start_pct = 0, expiry_budget = 0;
-    bool async_appends = false, async_reclaim = false, trace_reclaim_cpu = false;
+    bool async_appends = false, async_reclaim = false, async_expiry = false;
+    bool trace_reclaim_cpu = false;
     bool coalesce_reclaim = false, pace_groups = false;
     ResumeGets resume_gets = ResumeGets::off;
     bool direct = false, initialize = false, overlap = false, prefill = false;
@@ -75,6 +76,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--coalesce-reclaim") {
             c.coalesce_reclaim = true;
+            continue;
+        }
+        if (k == "--async-expiry") {
+            c.async_expiry = true;
             continue;
         }
         if (k == "--async-reclaim") {
@@ -225,6 +230,9 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("choose --file PATH or one explicit NVMe target");
     if (c.file.empty() && c.shards > 1 && !c.reactor)
         throw std::invalid_argument("multiple NVMe shards require --reactor");
+    if (c.async_expiry && (!c.async_reclaim || !c.expiry_budget ||
+                           c.expiry_budget > AsyncReader::copy_slots))
+        throw std::invalid_argument("--async-expiry requires --async-reclaim and --expiry-budget 1 to 8");
     if (c.expiry_budget && c.format != Engine::Format::ring)
         throw std::invalid_argument("--expiry-budget requires --ring");
     if (c.ring_start_pct && (c.ring_start_pct < 75 || c.format != Engine::Format::ring))
@@ -461,6 +469,12 @@ struct Server {
         if (cfg.expiry_budget && inbox->expiry_interleaves.load(std::memory_order_relaxed) !=
                                      reactor->expiry_interleaves)
             inbox->expiry_interleaves = reactor->expiry_interleaves;
+        if (cfg.async_expiry) {
+            inbox->expiry_reads = reactor->expiry_reads;
+            inbox->expiry_commits = reactor->expiry_commits;
+            inbox->gets_during_expiry_reads = reactor->gets_during_expiry_reads;
+            inbox->gets_during_expiry_commit = reactor->gets_during_expiry_commit;
+        }
         inbox->publishing = reactor->publishing();
         if (inbox->storage_refusals.load(std::memory_order_relaxed) != reactor->storage_refusals) {
             inbox->storage_refusals = reactor->storage_refusals;
@@ -615,6 +629,12 @@ struct Server {
                 field(prefix + "keys", peer.keys);
                 if (cfg.expiry_budget)
                     field(prefix + "expiry_interleaves", peer.expiry_interleaves);
+                if (cfg.async_expiry) {
+                    field(prefix + "expiry_reads", peer.expiry_reads);
+                    field(prefix + "expiry_commits", peer.expiry_commits);
+                    field(prefix + "gets_during_expiry_reads", peer.gets_during_expiry_reads);
+                    field(prefix + "gets_during_expiry_commit", peer.gets_during_expiry_commit);
+                }
                 field(prefix + "storage_refusals", peer.storage_refusals);
                 field(prefix + "key_limit_refusals", peer.key_limit_refusals);
                 if (cfg.async_appends) {
@@ -667,6 +687,7 @@ struct Server {
         field("yield_reads", cfg.yield_reads);
         field("work_budgets", cfg.work_budgets);
         field("expiry_budget", cfg.expiry_budget);
+        field("async_expiry", cfg.async_expiry);
         field("reactor_read_budget_stops", reactor ? reactor->read_budget_stops : 0);
         field("reactor_group_budget_stops", reactor ? reactor->group_budget_stops : 0);
         field("reserve_checkpoint", cfg.reserve_checkpoint);
@@ -735,6 +756,12 @@ struct Server {
             field("reactor_expired", engine->expired);
             if (cfg.expiry_budget)
                 field("reactor_expiry_interleaves", reactor->expiry_interleaves);
+            if (cfg.async_expiry) {
+                field("reactor_expiry_reads", reactor->expiry_reads);
+                field("reactor_expiry_commits", reactor->expiry_commits);
+                field("reactor_gets_during_expiry_reads", reactor->gets_during_expiry_reads);
+                field("reactor_gets_during_expiry_commit", reactor->gets_during_expiry_commit);
+            }
             auto& stats = engine->checkpoints;
             if (cfg.format == Engine::Format::ring) {
                 auto& log = engine->ring_stats;
@@ -1106,7 +1133,7 @@ struct Server {
                                             cfg.yield_reads,
                                             cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint,
                                             cfg.async_probes, cfg.async_appends, cfg.async_reclaim,
-                                            cfg.coalesce_reclaim, cfg.pace_groups);
+                                            cfg.coalesce_reclaim, cfg.pace_groups, cfg.async_expiry);
         if (cfg.resume_gets != ResumeGets::off)
             reactor->enable_resume_gets(cfg.resume_gets);
         if (requests)

@@ -2,6 +2,8 @@
 
 In the two four-owner comparisons, `--expiry-budget 8` released the last of 360 expired positions in **45–63 ms under load**. The original sweep needed **840–1,314 ms**. These times measure when the client could observe the freed slots. A GET can already return a miss before the slot is available for a new ID. [Earlier admission tests](route-capacity.md#expired-keys-and-replacement-writes) showed how that gap causes refusals.
 
+For the separate comparison with overlapping GETs, see [asynchronous expiry](async-expiry.md). All trials on this page used synchronous expiry reads and publication.
+
 ## Scheduling
 
 The default reactor inspects up to 32 slots per 10 ms tick when scanning a due region. It can skip a whole 256-slot region if its earliest known TTL is still in the future. At 100 billion keys even a walk over the region bounds alone is substantial.

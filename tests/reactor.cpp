@@ -1768,6 +1768,196 @@ void pass_budgets() {
     require(recovered.get("key", 0)->value == "persist");
 }
 
+void async_expiry_order(bool detach, bool oldest) {
+    Media io;
+    Engine db(io, 9, true, Engine::Format::ring);
+    db.enable_expiry_budget(8);
+    const std::string value(8192, 'x');
+    for (int i = 0; i < 8; ++i)
+        db.put({std::to_string(i), value, 1000});
+    db.put({"safe", "keep"});
+    db.commit();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, true, false, false, false, true, false, false, true);
+    r.enable_resume_gets(ResumeGets::queued);
+    io.forbid_sync = io.hold_copy = true;
+    time.steady = 10;
+    auto before = r.visible_counts();
+    r.advance();
+    require(r.expiring() && r.copy_inflight() == 8 && !r.reclaiming() && r.timeout_ms() == 0);
+    // Allow two GETs while even the oldest candidate is stalled. Both
+    // retain the admission time if the wall clock rolls forward again.
+    ReplyTarget live, prior, extra, safe, changed, replacement, dependent;
+    time.wall = 999;
+    send(r, live, {"GET", "safe"});
+    send(r, prior, {"GET", "0"});
+    send(r, extra, {"GET", "safe"});
+    require(r.waiting() == 1);
+    time.wall = 1000;
+    r.advance();
+    r.advance();
+    require(live.output == bulk("keep") && prior.output == bulk(value) && extra.output.empty());
+    require(r.gets_during_expiry_reads == 2 && !db.expired && io.sequence.empty());
+    io.hold_copy = false;
+    io.oldest_first = oldest;
+    for (int n = 0; io.sequence.empty(); ++n) {
+        require(n < 10 && r.visible_counts() == before);
+        r.advance();
+    }
+    require(db.expired == 8 && db.size() == 1 && r.visible_counts() == before);
+    require(!r.copy_inflight() && r.expiry_reads == 8 && io.sequence == "D");
+    // A changed key waits through the final flush. An independent GET
+    // can still complete, including the queued one from the prior phase.
+    time.wall = 999;
+    send(r, changed, {"GET", "3"});
+    send(r, safe, {"GET", "safe"});
+    send(r, replacement, {"SET", "3", "new"});
+    send(r, dependent, {"GET", "3"});
+    if (detach)
+        r.disconnect(replacement);
+    for (int n = 0; r.expiring(); ++n) {
+        require(n < 10 && r.visible_counts() == before && changed.output.empty());
+        require(dependent.output.empty() && replacement.output.empty());
+        r.advance();
+    }
+    require(r.expiry_commits == 1 && io.sequence == "DFWF");
+    require(extra.output == bulk("keep") && safe.output == bulk("keep"));
+    require(r.gets_during_expiry_commit == 2 && r.visible_counts().first == 1);
+    r.shutdown();
+    require(changed.output == "$-1\r\n" && dependent.output == bulk("new"));
+    require(replacement.output == (detach ? "" : "+OK\r\n"));
+    require(io.order.empty() && io.sequence == "DFWFDFWF");
+    io.forbid_sync = false;
+    Engine reopened(io, 9, false, Engine::Format::ring);
+    require(reopened.size() == 2 && reopened.get("3", 0)->value == "new");
+    require(reopened.get("safe", 0)->value == "keep");
+}
+
+void async_expiry_clock(bool warm) {
+    Media io;
+    if (warm)
+        io.configure_cache(32);
+    Engine db(io, 50, true, Engine::Format::ring);
+    db.enable_expiry_budget(2);
+    for (int i = 0; i < 7; ++i)
+        db.put({std::to_string(i), "old", 1000});
+    db.commit();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, true, false, false, false, true, false, false, true);
+    io.forbid_sync = true;
+    time.steady = 10;
+    r.advance();
+    require(r.expiring() && r.copy_inflight() == (warm ? 0 : 2));
+    time.wall = 999;
+    for (int i = 0; !r.timeout_ms(); ++i) {
+        require(i < 50);
+        r.advance();
+    }
+    require(db.size() == 7 && !db.expired && !r.expiry_commits && io.sequence.empty());
+    time.wall = 1001;
+    time.steady += 10;
+    for (int i = 0; !r.timeout_ms(); ++i) {
+        require(i < 80);
+        r.advance();
+    }
+    require(!db.size() && db.expired == 7 && r.expiry_commits == 4);
+    require(r.expiry_reads == (warm ? 0 : 14) && io.order.empty());
+}
+
+// Keep the clock fixed during each wave. All old records are logically
+// absent, but their slots compete with the cleaner and replacement writes.
+void async_expiry_wrap(size_t budget) {
+    Media io;
+    io.blocks = 1024;
+    io.bytes.resize(io.blocks * page);
+    Engine db(io, 512, true, Engine::Format::ring);
+    db.enable_expiry_budget(budget);
+    db.ring_start(75);
+    auto key = [](int i) { return std::to_string(i) + std::string(250, char(i)); };
+    auto payload = [](int i, int generation) {
+        return std::string(i % 8 ? 1024 : 8192, char(generation));
+    };
+    for (int i = 0; i < 512; ++i) {
+        db.put({key(i), payload(i, 0), 1000});
+        db.commit();
+    }
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, true, false, false, false, true, true, false, true);
+    r.enable_resume_gets(ResumeGets::queued);
+    for (int wave = 1; wave <= 3; ++wave) {
+        io.oldest_first = wave % 2;
+        db.checkpoint();
+        time.steady += 10;
+        time.wall = wave * 1000;
+        r.advance();
+        require(r.expiring());
+        std::array<ReplyTarget, 4> commands;
+        for (int j = 0; j < 512; ++j) {
+            auto& target = commands[j % commands.size()];
+            for (int turns = 0; target.awaiting_reply; ++turns) {
+                require(turns < 500);
+                r.advance();
+            }
+            if (j >= 4)
+                require(target.output == "+OK\r\n");
+            target.output.clear();
+            auto i = j * 137 % 512;
+            send(r, target, {"SET", key(i), payload(i, wave), "PX", "1000"});
+        }
+        for (int turns = 0; !r.timeout_ms(); ++turns) {
+            require(turns < 20000);
+            r.advance();
+        }
+        for (auto& command : commands)
+            require(command.output == "+OK\r\n");
+        require(!r.expiring() && !r.reclaiming() && !r.waiting() && io.order.empty());
+        // Replay with the default sweep and check the value and TTL even
+        // for keys updated behind the scan cursor during relocation.
+        Engine recovered(io, 512, false, Engine::Format::ring);
+        require(recovered.size() == 512);
+        for (int i = 0; i < 512; ++i) {
+            auto record = recovered.get(key(i), time.wall);
+            require(record && record->value == payload(i, wave) &&
+                    record->expires == time.wall + 1000);
+        }
+    }
+    require(r.expiry_interleaves && r.expiry_commits && r.reclaim_commits && db.ring_stats.wraps);
+    require(!r.storage_refusals && !r.key_limit_refusals);
+}
+
+void async_expiry_failure(int fault) {
+    Media io;
+    Engine db(io, 32, true, Engine::Format::ring);
+    db.enable_expiry_budget(1);
+    db.put({"dead", "old", 1000});
+    db.commit();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, true, false, false, false, true, false, false, true);
+    time.steady = 10;
+    io.forbid_sync = true;
+    io.fail_read = fault == -1;
+    io.corrupt = fault == -2;
+    io.truncate_slot = fault == -3 ? 2 : SIZE_MAX;
+    io.fault = fault;
+    ReplyTarget queued;
+    r.advance();
+    send(r, queued, {"SET", "dead", "new"});
+    bool failed = false;
+    try {
+        r.shutdown();
+    } catch (const Fault&) {
+        failed = fault >= -1;
+    } catch (const std::runtime_error& e) {
+        auto expected = fault == -2 ? "invalid record" : "invalid checkpoint DMA size";
+        failed = fault < -1 && View(e.what()) == expected;
+    }
+    require(failed && queued.output.empty() && !r.expiry_commits && !r.commits);
+}
+
 void expiry_between_publications(bool async, bool pressure) {
     Media io;
     Engine db(io, 100, true, Engine::Format::ring);
@@ -2316,6 +2506,15 @@ int main() {
     yielding_reads(true);
     pass_budgets();
     expiry_turns();
+    for (bool flag : {false, true}) {
+        async_expiry_order(true, flag);
+        async_expiry_order(false, flag);
+        async_expiry_clock(flag);
+    }
+    async_expiry_wrap(1);
+    async_expiry_wrap(8);
+    for (int i = -3; i < 8; ++i)
+        async_expiry_failure(i);
     for (bool async : {false, true}) {
         expiry_between_publications(async, false);
         expiry_between_publications(async, true);

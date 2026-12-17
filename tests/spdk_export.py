@@ -207,11 +207,12 @@ def witness(root):
           "refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3", flush=True)
 
 
-if mode in ("routing", "routing-spare"):
+if mode in ("routing", "routing-spare", "routing-async", "routing-async-spare"):
     from route_recovery import run
     assert n == 4
     with tempfile.TemporaryDirectory() as d:
-        run(Path(d), snapshot, stats, 64 if mode == "routing-spare" else 0)
+        run(Path(d), snapshot, stats, 64 if mode.endswith("-spare") else 0,
+            async_expiry=mode.startswith("routing-async"))
     sys.exit(0)
 
 

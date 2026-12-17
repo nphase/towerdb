@@ -1,0 +1,8 @@
+CHURN limit=1212 retained=[0, 0, 0, 0] refused=[0, 0, 0, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1212 replacement_refusals=0 cleanings=3828 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0 async_expiry=1 expiry_reads=259 expiry_commits=47
+CHURN limit=1276 retained=[0, 0, 0, 0] refused=[0, 0, 0, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1276 replacement_refusals=0 cleanings=3829 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0 async_expiry=1 expiry_reads=261 expiry_commits=53
+CHURN limit=1276 retained=[0, 0, 0, 0] refused=[0, 0, 0, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1276 replacement_refusals=0 cleanings=3829 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0 async_expiry=1 expiry_reads=262 expiry_commits=50
+CHURN limit=1212 retained=[0, 0, 0, 0] refused=[0, 0, 0, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1212 replacement_refusals=0 cleanings=3827 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0 async_expiry=1 expiry_reads=259 expiry_commits=47

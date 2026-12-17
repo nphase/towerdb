@@ -69,6 +69,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Check admission during network deletes and expiry](docs/route-capacity.md#expired-keys-and-replacement-writes) with automatic cleaning and replacement keys on the same owners. Count refusals by cause and verify recovery.
 - [x] [Compare expired misses and time to release slots](docs/expiry.md) on 16,384 maximum-sized records with repeated skewed bursts, concurrent cleaning, three budgets and a Seastar comparison.
 - [x] [Schedule replacement writes 100 ms after expiry](docs/expiry.md#replacement-writes-scheduled-at-100-ms) on the RAM target and check per-owner refusals, foreground tails, retries and recovery.
+- [x] [Overlap expiry DMA and durable tombstone publication with GETs](docs/async-expiry.md) in both runtimes. Verify cold and cached reads, clock rollback, crash recovery and offline restore.
 - [ ] Measure expiry under sustained near-capacity churn on physical NVMe. Compare bounded synchronous expiry with overlapped candidate reads, including miss P99, page writes and replacement refusals at a fixed deadline.
 - [ ] Measure the cost of each work class and the gap between socket polls on dedicated hardware before testing a deficit scheduler.
 - [x] [Compare up-front checkpoint memory and incremental reset](docs/operations.md#reserving-checkpoint-memory) with allocation on demand.

@@ -20,6 +20,8 @@ TowerDB already had simulated storage faults and a fake completion queue. The [r
 
 Each schedule checks that unrelated reads can complete, a dependent read waits, a connected writer gets its acknowledgment only after the final flush, and a disconnected writer’s accepted mutation survives recovery. The tests also check exactly when maintenance runs, whether a GET admitted before expiry still returns its value and how much time the profile attributes to queueing and storage. A separate test moves wall time backward while the periodic flush and maintenance timers advance. To replay, run `ctest --test-dir build -R '^reactor$' --output-on-failure`. Failures identify the varied inputs. This is bounded coverage. The socket loop, OS scheduling, physical device and every possible interleaving remain outside it.
 
+The [asynchronous expiry tests](async-expiry.md#ordering-and-recovery) use the same split clocks to move wall time backward while the storage queue is stalled. They verify the lifetime of borrowed reads, visibility of changed keys until the publication barrier, and progress on independent GETs. The [paired runs](async-expiry.md#paired-trials) also measure the seconds containing expiry separately from the worst second of each run.
+
 ### Checking publication order with TLA+
 
 The [publication model](../model/Publication.tla) abstracts a single durable mutation that writes two data extents. A GET for the changed key waits and an unrelated GET has an active read slot. The storage device can persist each write separately before a flush. The model allows a writer disconnect or a crash between transitions. A completed flush makes preceding writes durable. The earlier descriptor remains valid and points to the old data.

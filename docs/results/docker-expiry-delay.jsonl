@@ -1,0 +1,8 @@
+{"case":"expirehold-native-wait-1","latest_ns":1070166,"sent_ns":20219167,"miss_ns":390775000,"hit_ns":50399708,"expired":8,"async_expiry":0,"pages_read":27,"reads":0,"commits":0,"concurrent":0,"checked":9}
+{"case":"expirehold-native-io-1","latest_ns":1078167,"sent_ns":20602043,"miss_ns":119750,"hit_ns":50254875,"expired":8,"async_expiry":1,"pages_read":27,"reads":8,"commits":1,"concurrent":2,"checked":9}
+{"case":"expirehold-native-io-2","latest_ns":1035750,"sent_ns":25105126,"miss_ns":134125,"hit_ns":50357417,"expired":8,"async_expiry":1,"pages_read":27,"reads":8,"commits":1,"concurrent":2,"checked":9}
+{"case":"expirehold-native-wait-2","latest_ns":1135959,"sent_ns":20205751,"miss_ns":386552458,"hit_ns":50274084,"expired":8,"async_expiry":0,"pages_read":27,"reads":0,"commits":0,"concurrent":0,"checked":9}
+{"case":"expirehold-seastar-wait-1","latest_ns":1120500,"sent_ns":25118084,"miss_ns":383929417,"hit_ns":50673250,"expired":8,"async_expiry":0,"pages_read":27,"reads":0,"commits":0,"concurrent":0,"checked":9}
+{"case":"expirehold-seastar-io-1","latest_ns":1047041,"sent_ns":22203042,"miss_ns":142375,"hit_ns":50319291,"expired":8,"async_expiry":1,"pages_read":27,"reads":8,"commits":1,"concurrent":2,"checked":9}
+{"case":"expirehold-seastar-io-2","latest_ns":1047750,"sent_ns":22553459,"miss_ns":167917,"hit_ns":50329000,"expired":8,"async_expiry":1,"pages_read":27,"reads":8,"commits":1,"concurrent":2,"checked":9}
+{"case":"expirehold-seastar-wait-2","latest_ns":1059167,"sent_ns":23269959,"miss_ns":386895250,"hit_ns":50326125,"expired":8,"async_expiry":0,"pages_read":27,"reads":0,"commits":0,"concurrent":0,"checked":9}

@@ -35,7 +35,8 @@ trial() (
     # Specific layouts take priority over workload tags like "-clean-".
     local size=512 capacity=8192
     case "$label" in
-        expiry-*|expiry100-*) size=224 ;;
+        expirehold-*) size=32 ;;
+        expiry-*|expiry100-*|expiryio-*|expirywait-*) size=224 ;;
         plain-group-*) size=704 ;;
         density-*-compact-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*|hold-*|spread-*|admit-*|issued-*|margin-*|dispatch-*|drivers-*|steady-*|ramp-*|watch-*) size=64 ;;
         density-*|export-dense-banks-*) size=128 ;;
@@ -47,6 +48,10 @@ trial() (
     rpc.py bdev_malloc_create -b scratch "$size" 4096
     rpc.py nvmf_create_subsystem "$nqn" -a -s TOWER0001
     local target=scratch
+    if [[ $label == expirehold-* ]]; then
+        rpc.py bdev_delay_create -b scratch -d delayed -r 50000 -t 50000 -w 0 -n 0
+        target=delayed
+    fi
     if [[ $label == runtime-probe ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 250000 -t 250000 -w 0 -n 0
         target=delayed
@@ -62,7 +67,10 @@ trial() (
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     case "$label" in
-        expiry-*|expiry100-*)
+        expirehold-*)
+            python3 -B /src/tests/expiry_delay.py "$output"
+            return ;;
+        expiry-*|expiry100-*|expiryio-*|expirywait-*)
             python3 -B /src/tests/expiry_churn.py "$output"
             return ;;
         wide-*|wake-*|density-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*|hold-*|spread-*|admit-*|issued-*|margin-*|dispatch-*|drivers-*|steady-*|ramp-*|watch-*)
@@ -486,6 +494,21 @@ case "${1:-sweep}" in
     expiry-native-[14]-[018]-[12]|expiry-native-4-32-[12]|expiry-seastar-1-[08]-1|\
     expiry100-native-[14]-[018]-[12]|expiry100-native-4-32-[12]|expiry100-seastar-1-[08]-1)
         trial "$1" 0 expiry ;;
+    expiryio-*-*-*-*|expirywait-*-*-*-*)
+        trial "$1" 0 expiry ;;
+    expiry-delay)
+        for runtime in native seastar; do
+            for mode in wait-1 io-1 io-2 wait-2; do
+                trial "expirehold-$runtime-$mode" 0 expiry
+            done
+        done ;;
+    expiry-pairs)
+        for variant in native-4-8 native-4-1 native-1-8 seastar-1-8; do
+            trial "expirywait-$variant-1" 0 expiry
+            trial "expiryio-$variant-1" 0 expiry
+            trial "expiryio-$variant-2" 0 expiry
+            trial "expirywait-$variant-2" 0 expiry
+        done ;;
     expiry|expiry100)
         for rep in 1 2; do
             budgets=(0 1 8 32)
@@ -498,6 +521,11 @@ case "${1:-sweep}" in
             for budget in 0 8; do
                 trial "$1-$runtime-1-$budget-1" 0 expiry
             done
+        done ;;
+    expiry-restore)
+        cmake --build . -j4 --target route_counts towerctl
+        for mode in routing-async routing-async-spare routing-async-spare routing-async; do
+            trial "export-$mode" 0 recovery 4 "$mode"
         done ;;
     route-recovery)
         cmake --build . -j4 --target route_counts towerctl

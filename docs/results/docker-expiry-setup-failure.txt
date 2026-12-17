@@ -1,0 +1,19 @@
+keys=12000 value_bytes=8192 clients=16 rate=16000 seconds=12 capacity=1 key_bytes=256 windows=1 poll_workers=2
+RUN expirywait-seastar-1-8-1 0 expiry
+scratch
+INFO  2026-12-17 18:28:59,559 seastar - Reactor backend: epoll
+WARN  2026-12-17 18:28:59,560 seastar - Creation of perf_event based stall detector failed: falling back to posix timer: std::system_error (error system:1, perf_event_open() failed: Operation not permitted)
+WARN  2026-12-17 18:28:59,561 seastar - Unable to set SCHED_FIFO scheduling policy for timer thread; latency impact possible. Try adding CAP_SYS_NICE
+quiet attempt_ms 104.752126 137.067501 refused [0]
+quiet retained [198] last_ms 14.995834 miss_p99_us 346.25 {'checkpoints': 0, 'pages_read': 3252, 'pages_written': 3048, 'interleaves': 0}
+even attempt_ms 255.601501 2023.498168 refused [0]
+even retained [353] last_ms 2028.081668 miss_p99_us 4542.75 {'checkpoints': 5701, 'pages_read': 176394, 'pages_written': 79650, 'interleaves': 87}
+Traceback (most recent call last):
+  File "/src/tests/expiry_churn.py", line 282, in <module>
+    run(Path(sys.argv[1]))
+  File "/src/tests/expiry_churn.py", line 254, in run
+    turn("skew", skew[::-1])
+  File "/src/tests/expiry_churn.py", line 160, in turn
+    assert ttl > 0
+           ^^^^^^^
+AssertionError

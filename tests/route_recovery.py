@@ -16,7 +16,7 @@ def key(i):
     return i.to_bytes(8, "little")
 
 
-def run(root, snapshot, stats, slack):
+def run(root, snapshot, stats, slack, async_expiry=False):
     n, count = 4, 4608
     row = parse(subprocess.check_output(["./route_counts", "0", str(count), "3"]))
     sizing = plan(row["bins"], n, 94)
@@ -27,6 +27,8 @@ def run(root, snapshot, stats, slack):
     options = ["--ring", "--ring-start-pct", "94", "--work-budgets", "--adaptive-wake",
                "--group-sets", "8", "--async-reclaim", "--coalesce-reclaim", "--async-probes",
                "--resume-gets", "queued", "--pace-groups"]
+    if async_expiry:
+        options += ["--expiry-budget", "8", "--async-expiry"]
     versions = {i: 0 for i in range(count)}
 
     def write(client, version, ids):
@@ -113,6 +115,13 @@ def run(root, snapshot, stats, slack):
         write(client, 7, missing)
         verify(client)
         meta = client.info()
+        details = ""
+        if async_expiry:
+            assert meta["async_expiry"] == 1 and meta["expiry_budget"] == 8
+            reads = sum(meta[f"reactor_{i}_expiry_reads"] for i in range(n))
+            commits = sum(meta[f"reactor_{i}_expiry_commits"] for i in range(n))
+            assert 0 < commits <= min(reads, 256)
+            details = f" async_expiry=1 expiry_reads={reads} expiry_commits={commits}"
         assert meta["checkpoints"] and meta["storage_refusals"] == meta["key_limit_refusals"] == len(missing)
         assert [meta[f"reactor_{i}_key_limit_refusals"] for i in range(n)] == refused
         assert [meta[f"reactor_{i}_keys"] for i in range(n)] == sizing["counts"]
@@ -125,6 +134,7 @@ def run(root, snapshot, stats, slack):
     assert after[0] > before[0] and after[1:] == before[1:]
     snapshot("restore", root/"saved", root/"restored", limit=limit)
     with serve(n, "--ring", limit=limit) as (_, client):
+        assert client.info()["async_expiry"] == 0
         verify(client)
     cmd = ["./towerd", "--file", root/"restored/data/db", "--pages", "4096",
            "--keys", str(limit), "--shards", str(n), "--reactor", "--ring"]
@@ -136,4 +146,4 @@ def run(root, snapshot, stats, slack):
     print(f"ROUTING keys={count} mean_limit={sizing['mean_limit']} refused={sizing['overflow']} "
           f"limit={limit} replacement_refusals={len(missing)} cleanings={meta['checkpoints']} "
           f"replaced={len(replacements)} checked={len(versions)} restored={len(versions)} "
-          "page_refusals=0 export_writes=0 export_unmaps=0", flush=True)
+          f"page_refusals=0 export_writes=0 export_unmaps=0{details}", flush=True)

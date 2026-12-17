@@ -92,8 +92,9 @@ def check_all(peer, live, gone):
 
 def run(directory):
     series, runtime, owners, budget, rep = directory.name.split("-")
-    assert series in ("expiry", "expiry100")
-    scheduled = series == "expiry100"
+    assert series in ("expiry", "expiry100", "expiryio", "expirywait")
+    scheduled = series != "expiry"
+    asynchronous = series == "expiryio"
     n, budget = int(owners), int(budget)
     limit = KEYS // n
     assert runtime in ("seastar", "native") and n in (1, 4)
@@ -110,6 +111,8 @@ def run(directory):
         opts += ["--adaptive-wake", "--poll-us", "250"]
     if budget:
         opts += ["--expiry-budget", str(budget)]
+    if asynchronous:
+        opts += ["--async-expiry"]
     result = dict(case=directory.name, owners=n, budget=budget, limit=limit,
                   runtime=runtime, fixed=list(map(len, fixed)), turns=[])
     with serve(n, "--initialize", *opts, limit=limit, seastar=runtime == "seastar") as (p, peer), \
@@ -118,6 +121,9 @@ def run(directory):
         initial = peer.info()
         assert initial["keys"] == 0 and initial["expiry_budget"] == budget
         assert initial["durability"] == "durable"
+        assert initial["async_expiry"] == int(asynchronous)
+        if series in ("expiryio", "expirywait"):
+            result["async_expiry"] = initial["async_expiry"]
         if n > 1:
             assert initial["nvme_namespace_pages"] == 57344
         put(peer, [k for part in live for k in part])
@@ -216,6 +222,11 @@ def run(directory):
             counters = (["reactor_expiry_interleaves"] if n == 1 else
                         [f"reactor_{i}_expiry_interleaves" for i in range(n)])
             changes["interleaves"] = sum(after[k] - before[k] for k in counters) if budget else 0
+            if asynchronous:
+                prefixes = ["reactor_"] if n == 1 else [f"reactor_{i}_" for i in range(n)]
+                for k in ("expiry_reads", "expiry_commits", "gets_during_expiry_reads",
+                          "gets_during_expiry_commit"):
+                    changes[k] = [after[p+k] - before[p+k] for p in prefixes]
             result["turns"].append(dict(name=name, counts=counts, first=first, first_ns=at_first,
                                         latest_ns=latest-target, released_ns=released,
                                         target_ns=target, finish_ns=finish, history=history,
@@ -251,6 +262,11 @@ def run(directory):
         assert final["keys"] == KEYS and not final["cache_mib"]
         result["final"] = {k: final[k] for k in ("keys", "checkpoints", "storage_refusals",
                            "rejected_commands", "logical_bytes", "pages_read", "pages_written")}
+        if asynchronous:
+            prefixes = ["reactor_"] if n == 1 else [f"reactor_{i}_" for i in range(n)]
+            for k in ("expiry_reads", "expiry_commits", "gets_during_expiry_reads",
+                      "gets_during_expiry_commit"):
+                result["final"][k] = [final[p+k] for p in prefixes]
         p.kill()
         assert p.wait(12) == -signal.SIGKILL
     # Native restart also checks that Seastar leaves the same durable format.

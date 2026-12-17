@@ -676,6 +676,86 @@ bool Engine::needs_set_space(size_t key, size_t value, bool early) const {
     return log.occupied - log.gap + needed + put_reserve() + extra > data_limit();
 }
 
+void Engine::inspect_expiry(uint64_t now, size_t slot, const Record& r) {
+    if (!r.expires || r.expires > now) {
+        active.note(slot, r.expires);
+        return;
+    }
+    // The verified locator identifies the exact slot even on a tag collision.
+    const auto home = ring ? hash_key(r.key) % active.index.slots() : 0;
+    append(active, {r.key, "", 0, true}, {slot, 0, true, 0, home});
+    dirty = true;
+    // The old copy may already have moved behind the head.
+    if (log.remaining)
+        log.changed = true;
+    logical_bytes += header + r.key.size();
+    ++expired;
+}
+
+// Only the owner's expiry cursor and lower bounds move during planning.
+// The reactor excludes all mutations until this batch drains and publishes.
+void Engine::plan_expiry(uint64_t now, CopyBatch& batch) {
+    static_assert(AsyncReader::copy_slots * (header + 256) <= page);
+    if (!ring || !expiry_budget || expiry_budget > batch.sources.size() || dirty ||
+        !staged.empty() || !active.pending.empty() || batch.count || retirement.retired ||
+        needs_cleaning() || (log.remaining && !can_sweep_during_reclaim()))
+        throw std::logic_error("invalid expiry window");
+    io.service();
+    if (sweep % Bank::region == 0) {
+        auto region = active.earliest.next(sweep / Bank::region, now);
+        if (region == active.earliest.size())
+            return;
+        sweep = region * Bank::region;
+        active.earliest.clear(region);
+    }
+    batch.checkpoint = generation;
+    const auto end = std::min(active.index.slots(), sweep - sweep % Bank::region + Bank::region);
+    while (sweep < end && batch.count < expiry_budget) {
+        auto i = sweep++;
+        auto addr = active.index.at(i);
+        if (!(addr & has_ttl))
+            continue;
+        // A bounded batch of tombstones fits in one page. If the last
+        // deletion page is occupied, let the cleaner retire a prefix first.
+        if (pages() - log.gap >= data_limit()) {
+            active.note(i, 1);
+            sweep = i;
+            checkpoint();
+            return;
+        }
+        auto& source = batch.sources[batch.count++];
+        source.index_slot = i;
+        source.address = addr;
+        source.pages = extent(addr);
+        auto block = position(addr) / page;
+        if (!contains(active, block, source.pages))
+            throw std::runtime_error("expiry outside live arc");
+        source.block = offset(active) + block;
+        source.bytes.clear();
+    }
+    if (sweep == active.index.slots())
+        sweep = 0;
+    batch.start = sweep;
+}
+
+bool Engine::stage_expiry(uint64_t now, CopyBatch& batch, AsyncCommit& writer) {
+    if (!batch.count || batch.count > expiry_budget || batch.checkpoint != generation ||
+        batch.start != sweep)
+        throw std::logic_error("stale expiry window");
+    begin_command(true);
+    for (size_t j = 0; j < batch.count; ++j) {
+        auto& s = batch.sources[j];
+        if (s.reading || s.bytes.size() != s.pages * page ||
+            active.index.at(s.index_slot) != s.address)
+            throw std::logic_error("incomplete or changed expiry source");
+        // Use the time at application, including wall-clock rollback during I/O.
+        auto record = load(active, s.address, s.bytes);
+        inspect_expiry(now, s.index_slot, record);
+    }
+    batch.count = 0;
+    return begin_publication(writer);
+}
+
 // Read a bounded prefix in parallel, before decoding its extent boundaries.
 // Each record is at most three pages. A wrapped prefix can need one extra
 // DMA slot, since neither the device end nor a skipped suffix is readable.
@@ -916,37 +996,24 @@ void Engine::maintenance(uint64_t now, size_t budget, const std::atomic<bool>* w
             if (expiry_budget)
                 --reads_left;
             auto r = load(active, addr, bytes);
-            if (r.expires && r.expires <= now) {
-                if (shadow) {
-                    auto p = probe(*shadow, r.key);
-                    if (p.found) {
-                        r.deleted = true;
-                        append(*shadow, r, p);
-                        ++checkpoints.copied;
-                    }
-                } else {
-                    // We already validated the indexed record. Avoid a
-                    // second read to locate the same key for deletion.
-                    const auto home = ring ? hash_key(r.key) % n : 0;
-                    append(active, {r.key, "", 0, true}, {i, 0, true, 0, home});
-                    dirty = true;
-                    // During a ring lap the old copy may already have
-                    // moved behind the head. Allow another pass to retire it.
-                    if (log.remaining)
-                        log.changed = true;
-                    logical_bytes += header + r.key.size();
-                }
-                ++expired;
+            if (!shadow) {
+                inspect_expiry(now, i, r);
                 if (needs_cleaning())
                     break;
-            } else if (shadow) {
+            } else if (r.expires && r.expires <= now) {
+                auto p = probe(*shadow, r.key);
+                if (p.found) {
+                    r.deleted = true;
+                    append(*shadow, r, p);
+                    ++checkpoints.copied;
+                }
+                ++expired;
+            } else {
                 auto p = probe(*shadow, r.key);
                 if (!p.found) {
                     append(*shadow, r, p);
                     ++checkpoints.copied;
                 }
-            } else {
-                active.note(i, r.expires);
             }
         }
         if (shadow && cursor == n) {
