@@ -33,6 +33,47 @@ All 7,680,000 commands completed, including 1,152,000 successful writes. 12 comm
 
 For the next dedicated-host comparison, keep the existing profile as a control alongside the [one-worker polling option](network.md#dedicated-proxy-cpu). Both need a repeat on separate machines with realistic client CPU limits and physical storage before choosing a service default.
 
+## Timing the proxy and the database
+
+Four [instrumented runs](results/docker-cycle-clock.jsonl) match every timed operation at three places. The client schedules commands and verifies replies. A [benchmark-only Lua filter](../ci/proxy_clock.lua) observes the last request and reply chunks inside HAProxy. TowerDB records admission, routing, storage work and the end of the socket send. The [join](../ci/proxy_clock.py) checks exactly 96,000 commands per pass, paired by connection and sequence. It verifies frame sizes, operation types, owners, ordering, counts and round-trip totals. Each pass lasts six seconds so its 96,000 commands fit within the multicore trace limit.
+
+The client opens and authenticates each connection before creating the next one. Its [relative request trace](../tools/latency.cpp) uses `--trace-requests --churn-ms 100 --windows` with two polling workers. The [proxy module](../ci/proxy_clock.c) uses a fixed 3,072,000-byte mapping and receives only a connection number, direction and byte count from the [TCP filter](https://www.arpalert.org/src/haproxy-lua-api/2.8/index.html#FILTER.tcp_payload). It excludes preload, AUTH and trace registration. It reads the same Linux monotonic clock as the database on that host. The analysis uses only elapsed intervals from the client. The proxy filter adds work to both directions, so the primary performance comparison remains the uninstrumented one-minute series.
+
+The first numeric column is GET p99 from scheduled arrival. Slow RTT counts GETs whose round trip alone reached 250 µs. The next four columns count which portion was longest on those slow requests. The last four show the mean time per portion over **all** GETs.
+
+* **Outside** is client RTT minus elapsed time between the two proxy callbacks. It includes client work, transport, TLS and proxy scheduling outside those callbacks. It cannot isolate network transit.
+* **Admission** runs from the last request callback through forwarding over loopback and TowerDB admission.
+* **DB** covers the database through the final socket send, including reactor routing and waits. In 81 of 384,000 operations the proxy saw the complete reply before that send returned. The calculation ends the database interval at that callback in those cases to avoid double counting.
+* **Return** runs from the end of the database interval to the last response callback in the proxy.
+
+| Mode | GET p99 µs | Slow RTT | Outside | Admission | DB | Return | Outside µs | Admission µs | DB µs | Return µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| clockwait1 1 | 440.3 | 2,597 | 1,904 | 48 | 131 | 514 | 64.4 | 8.8 | 28.9 | 27.9 |
+| clockpoll1 1 | 42,991.6 | 5,280 | 3,625 | 126 | 569 | 960 | 55.8 | 9.6 | 35.9 | 23.4 |
+| clockpoll1 2 | 193.5 | 356 | 211 | 17 | 87 | 41 | 28.6 | 6.0 | 23.3 | 6.3 |
+| clockwait1 2 | 285.7 | 1,479 | 1,154 | 13 | 43 | 269 | 62.3 | 7.7 | 25.9 | 27.2 |
+
+Of 9,712 slow GET round trips, the outside interval was longest in 6,894. The database interval was longest in 830. A long outside interval also occurred in the faster polling repeat. The evidence supports testing the entire encrypted route before changing the storage runtime. It does not isolate a network driver problem.
+
+**The 42.99 ms result came from a burst of delayed arrivals.** In the first polling pass, 4,722 of 5,382 late reads were scheduled in second five. The 20 backlogs with the most affected reads started on 20 different connections in slots 66,448 through 66,467. Those arrivals span 1.1875 ms. The heads included 17 GETs, three SETs and all four owners. Together they accounted for 3,280 of 4,118 late GETs waiting for a predecessor. The database was the longest part of seven heads, the outside interval five, admission four, return three and client dispatch one. No single owner or operation type accounts for that pattern. The repeat reached 193.5 µs GET p99 and only two late GETs waited for a prior reply.
+
+All 57,600 writes succeeded. To collect the complete server trace the runner stops the database cleanly. All 31,280 recovery checks passed after reopening. Do not count these four runs as process-kill tests. A repeat on independent machines should retain the same one-minute controls and use shorter diagnostic traces to examine the first operations in any backlog.
+
+## Repeat from a fresh build
+
+The [repeat](results/docker-cycle-clock-repeat.jsonl) uses a new output directory, fresh binaries and the same workload and timing filter. All 57,600 writes and 31,280 recovery checks passed again.
+
+| Mode | GET p99 µs | Slow RTT | Outside | Admission | DB | Return | Outside µs | Admission µs | DB µs | Return µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| clockwait1 1 | 21,069.8 | 6,096 | 4,344 | 92 | 288 | 1,372 | 84.2 | 11.5 | 36.0 | 43.6 |
+| clockpoll1 1 | 190.2 | 451 | 270 | 18 | 92 | 71 | 28.8 | 5.8 | 22.6 | 6.4 |
+| clockpoll1 2 | 177.7 | 166 | 100 | 13 | 35 | 18 | 28.8 | 5.8 | 22.0 | 5.9 |
+| clockwait1 2 | 311.8 | 1,393 | 969 | 29 | 92 | 303 | 60.3 | 8.2 | 27.1 | 27.7 |
+
+Both polling passes in the repeat met the full-run GET target. Ordinary waiting saw a 21.07 ms GET p99 result, with 4,162 late reads in second two. A large backlog occurred under each policy across the two series. Neither policy eliminated stalls.
+
+Across both series, the outside interval was longest for 12,577 of 17,818 slow GET round trips. The database interval was longest for 1,337. The timing filter and the simultaneous load on a single VM limit what we can infer about a dedicated deployment. Reproduce the outliers on separate client and server hosts before attributing them to one component.
+
 ## Reproduce
 
 Use the [allocator image](allocator.md#reproduce) and at least twelve guest CPUs. From the repository root, choose a fresh output directory and run the [isolated harness](../ci/cycle_wire.sh). The server and client have no external route. Retain all runs, including the slow ones.
@@ -42,4 +83,13 @@ set -e
 out=$(mktemp -d)
 bash ci/cycle_wire.sh "$out" cycle-proxy
 python3 -B ci/wire_report.py --proxy --results "$out/cycle-proxy.jsonl"
+```
+
+For the optional diagnostic, build the additional image with the Lua development headers for the fixture's HAProxy. Only the server test container loads the timing module. The client and the normal service do not need it. Preserve the output directory to recheck the full traces.
+
+```sh
+docker build -t towerdb-proxy - < ci/proxy.Dockerfile
+bash ci/cycle_wire.sh "$out" cycle-clock
+python3 -B ci/wire_report.py --clock --collect "$out" > "$out/replay.jsonl"
+cmp "$out/replay.jsonl" "$out/cycle-clock.jsonl"
 ```

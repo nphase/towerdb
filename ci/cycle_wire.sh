@@ -4,7 +4,9 @@
 set -euo pipefail
 out=$1
 suite=${2:-cycle-wire}
-[[ $suite == cycle-wire || $suite == cycle-minute || $suite == cycle-gaps || $suite == cycle-proxy || $suite == controls ]] || exit 2
+[[ $suite == cycle-wire || $suite == cycle-minute || $suite == cycle-gaps || $suite == cycle-proxy || $suite == cycle-clock || $suite == controls ]] || exit 2
+image=towerdb-allocator
+if [[ $suite == cycle-clock ]]; then image=towerdb-proxy; fi
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 name=towerdb-wire-$$-$RANDOM
@@ -17,10 +19,14 @@ cleanup() {
 trap cleanup EXIT
 docker volume create "$name" >/dev/null
 docker run -d --name "$name" -e TOWER_SUITE="$suite" --network "$name" --network-alias tower-test \
-  -v "$PWD:/src:ro" -v "$out:/out" -v "$name:/exchange" -w /out/build towerdb-allocator bash -ec '
+  -v "$PWD:/src:ro" -v "$out:/out" -v "$name:/exchange" -w /out/build "$image" bash -ec '
     export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
     cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
     cmake --build . -j4 --target towerd latency
+    if [[ $TOWER_SUITE == cycle-clock ]]; then
+        mkdir -m 700 /tmp/towerdb-profile
+        cc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared /src/ci/proxy_clock.c -llua5.4 -o /tmp/towerdb-profile/proxy_clock.so
+    fi
     umask 077
     mkdir /tmp/pki
     PYTHONPATH=/src/tests python3 -B -c "from tls import certificates, Path; certificates(Path(\"/tmp/pki\"))"

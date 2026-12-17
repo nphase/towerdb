@@ -59,6 +59,8 @@ The [missed arrival experiment](pause.md) adds a control for scheduling decision
 
 The [encrypted client experiment](wire.md#how-often-the-client-checked-for-replies) distinguishes an operation that took a long time from its effect on later requests sharing a connection. Most long GET round trips occurred while the client kept checking for a reply. Most blocked late GETs followed an operation with a long gap between checks. Preserve both measurements in a runtime comparison. A single stall can affect many requests.
 
+In the [proxy timing runs](proxy.md#timing-the-proxy-and-the-database), the longest portion of most slow GET round trips lay outside both proxy callbacks. Keep the application, encryption and client configuration fixed when comparing runtimes. In the slowest polling run the largest backlogs began on all 20 connections in just over one millisecond.
+
 ### What to test next
 
 | Decision | TowerDB experiment | Evidence to require |

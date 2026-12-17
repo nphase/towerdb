@@ -5,12 +5,14 @@ from io import StringIO
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
 from control_report import report as control_report
 from cycle_report import comparison, report, validate
 from cycle_trace import live_report, report as trace_report, verify
+from proxy_clock import frames, intervals, verify_clock
 from wire_report import report as wire_report, verify as wire_verify, verify_gaps, verify_proxy
 
 
@@ -44,16 +46,16 @@ with redirect_stdout(StringIO()):
     reject(lambda rows: control_report(rows, True), controls)
 minutes = series("cycle-minute")
 with redirect_stdout(StringIO()) as table:
-    wire_report(minutes, minute=True)
+    wire_report(minutes, "minute")
 assert table.getvalue().strip() in (repo / "docs/wire.md").read_text()
 reject(wire_report, minutes)
 assert len(minutes) == 4 and all(len(r["windows"]) == 60 for r in minutes)
 gaps = series("cycle-gaps")
 with redirect_stdout(StringIO()) as table:
-    wire_report(gaps, gaps=True)
+    wire_report(gaps, "gaps")
 assert table.getvalue().strip() in (repo / "docs/wire.md").read_text()
-reject(lambda rows: wire_report(rows, gaps=True), minutes)
-reject(lambda rows: wire_report(rows, minute=True), gaps)
+reject(lambda rows: wire_report(rows, "gaps"), minutes)
+reject(lambda rows: wire_report(rows, "minute"), gaps)
 g = gaps[1]
 peak = max(g["windows"], key=lambda w: w["slow_rtt"])
 for key, wrong in (("slow_tight", peak["slow_rtt"] + 1), ("slow_gap", peak["slow_rtt"] + 1),
@@ -65,12 +67,49 @@ for key, wrong in (("slow_tight", peak["slow_rtt"] + 1), ("slow_gap", peak["slow
 reject(lambda r: verify_gaps(r, dict(r["GET_LATE"], blocked=r["GET_LATE"]["blocked"] + 1)), g)
 del peak["head_get"]
 reject(wire_verify, g)
+repeated = series("cycle-clock-repeat")
+with redirect_stdout(StringIO()) as table:
+    wire_report(repeated, "clock")
+assert table.getvalue().strip() in (repo / "docs/proxy.md").read_text()
+clocks = series("cycle-clock")
+with redirect_stdout(StringIO()) as table:
+    wire_report(clocks, "clock")
+assert table.getvalue().strip() in (repo / "docs/proxy.md").read_text()
+reject(lambda rows: wire_report(rows, "clock"), clocks[1:])
+assert sum(r["clock"]["slow"] for r in clocks+repeated) == 17818
+assert sum(r["clock"]["biggest"]["outside"] for r in clocks+repeated) == 12577
+assert sum(r["clock"]["biggest"]["database"] for r in clocks+repeated) == 1337
+assert sum(r["clock"]["slow"] for r in clocks) == 9712
+assert sum(r["clock"]["biggest"]["outside"] for r in clocks) == 6894
+heads = clocks[1]["clock"]["heads"]
+assert sorted(h["slot"] for h in heads) == list(range(66448, 66468))
+assert sum(h["behind"] for h in heads) == 3280
+assert {h["owner"] for h in heads} == set(range(4))
+clock = clocks[0]["clock"]
+for obj, key in ((clock, "samples"), (clock["heads"][0], "slot"), (clock, "chains"), (clock, "slow"), (clock["biggest"], "database"),
+                 (clock["totals"]["GET"], "admission"), (clock["over"], "return")):
+    old, obj[key] = obj[key], 10**12
+    reject(verify_clock, clocks[0])
+    obj[key] = old
+# Arbitrary offset between client and server clocks. The response can
+# be visible to the proxy before the database returns from its send.
+sample = SimpleNamespace(sent=50, finish=150, admitted=10020, ready=10060, output=10110)
+parts = intervals(sample, (10010, 10085, 0, 0))
+assert tuple(parts.values()) == (25, 10, 65, 0)
+reject(lambda v: intervals(sample, v), (10021, 10085, 0, 0))
+reject(lambda v: intervals(sample, v), (10010, 10055, 0, 0))
+reject(lambda v: intervals(sample, v), (10010, 10111, 0, 0))
+assert frames((0, 0, 277, 8201), "GET", 0, False, False) == 0
+assert frames((0, 0, 277, 5), "GET", 0, False, True) == 1
+reject(lambda v: frames(v, "GET", 0, False, False), (0, 0, 277, 5))
+reject(lambda v: frames(v, "GET", 0, False, False), (0, 0, 278, 8201))
+
 proxies = series("cycle-proxy")
 with redirect_stdout(StringIO()) as table:
-    wire_report(proxies, proxy=True)
+    wire_report(proxies, "proxy")
 assert table.getvalue().strip() in (repo / "docs/proxy.md").read_text()
-reject(lambda rows: wire_report(rows, proxy=True), proxies[:-1])
-reject(lambda rows: wire_report(rows, proxy=True), list(reversed(proxies)))
+reject(lambda rows: wire_report(rows, "proxy"), proxies[:-1])
+reject(lambda rows: wire_report(rows, "proxy"), list(reversed(proxies)))
 two = proxies[3]
 worker = two["proxy"]["workers"][1]
 for obj, key, wrong in ((two["proxy"], "busy", 0), (two["proxy"], "threads", 1),

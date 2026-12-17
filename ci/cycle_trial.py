@@ -31,7 +31,7 @@ PER_OWNER = ("cpu", "keys", "async_gets", "ring_inline_gets", "forwarded", "asyn
 
 def run(path, driver=None):
     label, count, policy, rep = path.name.rsplit("-", 3)
-    traced = label.startswith("cycle-trace-")
+    traced = label.startswith(("cycle-trace-", "cycle-clock"))
     live = label == "cycle-live" or driver is not None
     switches = {"base": [], "probe": ["--ttl-probes"], "space": ["--ttl-reclaim"],
                 "both": ["--async-ttl-sets"]}

@@ -24,7 +24,7 @@ def read(path):
         if key == "WINDOW" and path.name.startswith(("steady-", "ramp-", "watch-", "cycle-", "alloc-", "prefix-", "progress-", "expiry-", "expiry100-", "expirywait-", "expiryio-")):
             row.setdefault("windows", []).append({k: int(v) for k, v in (p.split("=") for p in parts)})
             continue
-        if key == "CLIENT" and path.name.startswith("cycle-trace-"):
+        if key == "CLIENT" and path.name.startswith(("cycle-trace-", "cycle-clock")):
             continue
         if key == "TIMING" and path.name.startswith("dispatch-"):
             continue

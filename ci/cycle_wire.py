@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from cycle_report import proxy_order, validate, wire_order
+from cycle_report import WIRE_SUITES, validate, wire_arguments, wire_order
 from cycle_trial import run
 from durable_report import check
 from network_trial import ROOT, process, retransmits, ticks
@@ -19,12 +19,12 @@ from peer_trial import channel
 from proxy_trial import backend_stats
 from spdk_group import env
 
-MAX_LOG = 4 * 1024 * 1024
+MAX_LOG = 8 * 1024 * 1024
 LOOPBACK = "127.0.0.1"
 
 
 def settings(case):
-    check(case in wire_order() + wire_order(True) + wire_order(gaps=True) + proxy_order(), "unexpected trial")
+    check(case in WIRE_SUITES, "unexpected trial")
     _, _, rate, route, count, _, _ = case.split("-")
     return rate, route, count
 
@@ -36,9 +36,10 @@ def issue(args, case):
     auth = ["--tls", host, args.certs / "server-ca.crt", args.certs / "client.crt",
             args.certs / "client.key"] if tls else ["--auth"]
     port = "6380" if route == "direct" else "6502"
-    seconds = "6" if case in wire_order() else "60"
-    window = "--windows-gaps" if case in wire_order(gaps=True) else "--windows"
-    cmd = ["taskset", "-c", "10,11", "./latency", "--churn-ms", "100", window,
+    trace = ["--trace-requests"] if WIRE_SUITES[case] == "clock" else []
+    seconds = "6" if trace or WIRE_SUITES[case] == "wire" else "60"
+    window = "--windows-gaps" if WIRE_SUITES[case] == "gaps" else "--windows"
+    cmd = ["taskset", "-c", "10,11", "./latency", *trace, "--churn-ms", "100", window,
            "--poll-workers", "2", *auth, port, "20", rate, seconds, count]
 
     def cpu():
@@ -57,7 +58,7 @@ def issue(args, case):
 def client(args):
     # The control socket is separate from all timed connections. It carries
     # only a plan name, relative measurements and version numbers.
-    for case in wire_order(args.minute, args.gaps, args.proxy):
+    for case in wire_order(args.suite):
         if settings(case)[1] != "peer":
             continue
         with ExitStack() as stack:
@@ -109,14 +110,15 @@ def proxy_delta(before, after):
     return dict(threads=config["Nbthread"], busy=config["BusyPolling"], workers=workers)
 
 
-def proxy(args, stack, route, work, case):
+def proxy(args, stack, route, work, path):
+    case = path.name
     stats = work / "stats"
     cfg = (ROOT / "deploy/haproxy.cfg").read_text().replace(
         "global\n", f"global\n    stats socket {stats} mode 600 level user\n")
     host = args.host if route == "peer" else LOOPBACK
     cpus = "3"
-    if case in proxy_order():
-        mode = case.split("-")[1]
+    if WIRE_SUITES[case] in ("proxy", "clock"):
+        mode = case.split("-")[1].removeprefix("clock")
         workers = "    nbthread " + mode[-1] + "\n"
         if mode.endswith("2"):
             cpus = "3,5"
@@ -128,10 +130,15 @@ def proxy(args, stack, route, work, case):
         # The plaintext control can never bind a nonlocal interface.
         cfg = "\n".join("    bind 127.0.0.1:6502" if line.strip().startswith("bind ") else line
                         for line in cfg.splitlines()) + "\n"
+    if WIRE_SUITES[case] == "clock":
+        cfg = cfg.replace("global\n", "global\n    lua-load /src/ci/proxy_clock.lua\n")
+        cfg = cfg.replace("frontend towerdb_tls\n", "frontend towerdb_tls\n    filter lua.tower_clock\n")
     (work / "proxy.cfg").write_text(cfg)
     config = dict(os.environ, TOWER_TLS_LISTEN=f"{socket.gethostbyname(host)}:6502",
                   TOWER_LOCAL_PORT="6380", TOWER_SERVER_PEM=str(args.certs / "server.pem"),
                   TOWER_CLIENT_CA=str(args.certs / "client-ca.crt"))
+    if WIRE_SUITES[case] == "clock":
+        config.update(TOWER_PROXY_TRACE=str(path/"clock"), LUA_CPATH="/tmp/towerdb-profile/?.so")
     px = stack.enter_context(process(["taskset", "-c", cpus, "haproxy", "-db", "-f",
                                       work / "proxy.cfg"], proxy=True, env=config))
     # A readiness connection would add a 22nd session in the plaintext control.
@@ -151,11 +158,11 @@ def measure(args, path, db):
     with tempfile.TemporaryDirectory() as name, ExitStack() as stack:
         px = None
         if route != "direct":
-            px, stats = proxy(args, stack, route, Path(name), case)
+            px, stats = proxy(args, stack, route, Path(name), path)
         if route == "peer":
             link = channel(args, stack, 0)
             stream = stack.enter_context(link.makefile("rb"))
-        if case in proxy_order():
+        if WIRE_SUITES[case] in ("proxy", "clock"):
             snapshot = proxy_state(stats, px)
         initial = retransmits()
         t0, p0 = ticks(db), ticks(px) if px else 0
@@ -180,7 +187,7 @@ def measure(args, path, db):
                    proxy_ticks=ticks(px)-p0 if px else 0)
         if px:
             row["backend"] = backend_stats(stats)
-        if case in proxy_order():
+        if WIRE_SUITES[case] in ("proxy", "clock"):
             row["proxy"] = proxy_delta(snapshot, proxy_state(stats, px))
         (path / "client").write_bytes(data)
         return row
@@ -192,13 +199,10 @@ if __name__ == "__main__":
     cli.add_argument("host", nargs="?")
     cli.add_argument("certs", type=Path, nargs="?")
     cli.add_argument("output", type=Path, nargs="?")
-    mode = cli.add_mutually_exclusive_group()
-    mode.add_argument("--minute", action="store_true")
-    mode.add_argument("--gaps", action="store_true")
-    mode.add_argument("--proxy", action="store_true")
+    wire_arguments(cli)
     args = cli.parse_args()
     if args.role == "order":
-        print(*wire_order(args.minute, args.gaps, args.proxy))
+        print(*wire_order(args.suite))
     else:
         check(args.host and args.certs and os.environ.get("TOWER_PASSWORD"), "missing test credentials")
         env["TOWER_PASSWORD"] = os.environ["TOWER_PASSWORD"]

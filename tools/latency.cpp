@@ -73,7 +73,8 @@ int main(int argc, char** argv) try {
     const bool trace_capacity = argc > 1 && std::string_view(argv[1]) == "--trace-capacity";
     const bool loopback = owners || client_only || trace_capacity ||
                           (argc > 1 && std::string_view(argv[1]) == "--trace-loopback");
-    bool trace = loopback || (argc > 1 && std::string_view(argv[1]) == "--trace-requests");
+    const bool relative_trace = argc > 1 && std::string_view(argv[1]) == "--trace-requests";
+    bool trace = loopback || relative_trace;
     if (trace) {
         --argc;
         ++argv;
@@ -109,7 +110,7 @@ int main(int argc, char** argv) try {
     const bool mixed = churn || (argc > 1 && std::string_view(argv[1]) == "--mixed-records");
     if (mixed || (argc > 1 && std::string_view(argv[1]) == "--capacity")) {
         capacity = true;
-        if ((trace && !(trace_capacity && churn)) || probe)
+        if ((trace && !((trace_capacity || relative_trace) && churn)) || probe)
             return 2;
         --argc;
         ++argv;
@@ -171,7 +172,7 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
-               "latency [--trace-capacity] --churn-ms N {--windows | --windows-local | --windows-gaps} --poll-workers N "
+               "latency [--trace-capacity | --trace-requests] --churn-ms N {--windows | --windows-local | --windows-gaps} --poll-workers N "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n";
         return 2;
     }
@@ -197,7 +198,7 @@ int main(int argc, char** argv) try {
         seconds > 604800)
         return 2;
     auto operations = int64_t(rate) * seconds;
-    const auto limit = owners || client_only || trace_capacity || dispatch_trace
+    const auto limit = owners || client_only || trace_capacity || dispatch_trace || (relative_trace && churn)
                            ? tower::RequestTrace::group_limit
                            : tower::RequestTrace::limit;
     // Pause just lane one at its first scheduled arrival at or after halfway.

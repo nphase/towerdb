@@ -116,22 +116,25 @@ def checkpoint_checks(docs):
             raise AssertionError(f"accepted invalid {suite} field {metric}")
 
 
-def traced_churn(root, tower, latency):
+def traced_churn(root, tower, latency, *, relative=False):
     port = str(free_port())
     env = dict(os.environ, TOWER_PASSWORD="churn-trace")
-    cmd = [tower, "--file", root + "/churn", "--pages", "4096", "--keys", "1024",
+    mode = "--trace-requests" if relative else "--trace-capacity"
+    window = "--windows" if relative else "--windows-local"
+    cmd = [tower, "--file", root + "/churn" + mode, "--pages", "4096", "--keys", "1024",
            "--reactor", "--port", port, "--trace-capacity", "--durability", "durable"]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, env=env) as server:
         try:
             assert any("TowerDB ready " in line for line in server.stdout)
             client = subprocess.check_output(
-                [latency, "--trace-capacity", "--churn-ms", "100", "--windows-local",
+                [latency, mode, "--churn-ms", "100", window,
                  "--poll-workers", "2", "--auth", port, "20", "400", "1", "40"],
                 env=env, text=True, timeout=12)
         finally:
             server.terminate()
             log, _ = server.communicate(timeout=10)
         assert not server.returncode
+    assert ("LOOPBACK_START " in client) == (not relative)
     # File-backed synchronous SETs have no SPDK submission timestamps.
     records, stats = client_records(client, capacity=True)
     seen = [line.split()[1:4] for line in log.splitlines() if line.startswith("SERVER ")]
@@ -229,6 +232,7 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         traced_full(d, server, latency)
         traced_churn(d, server, latency)
+        traced_churn(d, server, latency, relative=True)
         port = free_port()
         base = [server, "--file", d + "/data", "--port", str(port),
                 "--keys", "1024", "--pages", "4096", "--trace-requests"]

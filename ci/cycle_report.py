@@ -28,24 +28,31 @@ def live_order():
     return [f"cycle-live-7820-{arm}" for arm in ("single-1", "packed-1", "packed-2", "single-2")]
 
 
-def proxy_order():
-    modes = ("wait1", "poll1", "wait2", "poll2")
-    return [f"cycle-{mode}-16000-peer-7820-packed-{rep}"
-            for rep in (1, 2) for mode in (modes if rep == 1 else reversed(modes))]
-
-
-def wire_order(minute=False, gaps=False, proxy=False):
-    if proxy:
-        return proxy_order()
-    if gaps:
-        return [s.replace("cycle-minute-", "cycle-gaps-") for s in wire_order(True)]
-    if minute:
-        return [f"cycle-minute-16000-{route}-7820-packed-{rep}"
+def wire_order(suite="wire"):
+    if suite in ("proxy", "clock"):
+        modes = (("wait1", "poll1", "wait2", "poll2") if suite == "proxy"
+                 else ("clockwait1", "clockpoll1"))
+        return [f"cycle-{mode}-16000-peer-7820-packed-{rep}"
+                for rep in (1, 2) for mode in (modes if rep == 1 else reversed(modes))]
+    if suite in ("minute", "gaps"):
+        return [f"cycle-{suite}-16000-{route}-7820-packed-{rep}"
                 for rep in (1, 2) for route in (("direct", "peer") if rep == 1 else ("peer", "direct"))]
+    check(suite == "wire", "unknown wire suite")
     routes = ("direct", "proxy", "tls", "peer")
     return [f"cycle-wire-{rate}-{route}-7820-packed-{rep}"
             for rate in (4500, 16000) for rep in (1, 2)
             for route in (routes if rep == 1 else reversed(routes))]
+
+
+WIRE_MODES = ("minute", "gaps", "proxy", "clock")
+WIRE_SUITES = {case: suite for suite in ("wire", *WIRE_MODES) for case in wire_order(suite)}
+
+
+def wire_arguments(cli):
+    mode = cli.add_mutually_exclusive_group()
+    cli.set_defaults(suite="wire")
+    for suite in WIRE_MODES:
+        mode.add_argument("--" + suite, dest="suite", action="store_const", const=suite)
 
 
 def compare_order():
@@ -80,9 +87,10 @@ def outcomes(row):
 def validate(row):
     timed = row["case"].startswith("cycle-ttl-")
     traced = row["case"] in trace_order() + compare_order()
-    gaps = row["case"] in wire_order(gaps=True)
-    minute = gaps or row["case"] in wire_order(True) + proxy_order()
-    wire = minute or row["case"] in wire_order()
+    suite = WIRE_SUITES.get(row["case"])
+    gaps = suite == "gaps"
+    minute = suite in ("minute", "gaps", "proxy")
+    wire = suite is not None
     live = row["case"] in live_order() or wire
     rate = int(row["case"].split("-")[2]) if wire else 16000
     check(traced or live or row["case"] in order(timed), "unknown trial")
