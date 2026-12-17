@@ -66,7 +66,7 @@ The [comparison harness](../ci/cycle_pair.sh) builds the two revisions from Git 
 
 The baseline also developed a large backlog. Changing the code cannot by itself explain the difference between the first two series. Within this alternating comparison, the TTL revision had worse scheduled GET p99 in **all four pairs**. Without packing, it refused 286 writes versus 911 for the baseline. With packing, both revisions accepted every write. Even the fastest packed run missed the 250 µs target. The two samples per combination provide little evidence about performance on dedicated hardware.
 
-**Keep the extension off by default.** The current server applies the extra wait only when `--async-ttl-sets` and `--async-reclaim` are both enabled. Asynchronous overwrite reads for expiring writes require `--async-ttl-sets` and `--async-probes` together. These settings let operators test the mechanisms separately. The [four-owner check](../tests/spdk_group.py) verifies the default and opt-in counters, conditional rejection, two SIGKILL recoveries and removal of the TTL by a plain SET. Run it in the fixture with `bash /src/ci/stall.sh owners-ttl`.
+**Keep the extension off by default.** The server now has [separate switches](backlog.md#separating-the-two-ttl-options) for the extra wait (`--ttl-reclaim` with `--async-reclaim`) and overwrite read (`--ttl-probes` with `--async-probes`). The original `--async-ttl-sets` enables both extensions when both underlying paths are active, or just the active one. The [four-owner check](../tests/spdk_group.py) verifies the default and opt-in counters, conditional rejection, two SIGKILL recoveries and removal of the TTL by a plain SET. Run it in the fixture with `bash /src/ci/stall.sh owners-ttl`.
 
 ## Reproduce
 

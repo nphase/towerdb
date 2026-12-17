@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Versioned reads, overwrites and expiry across four SPDK owners."""
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import time
 
@@ -28,19 +30,33 @@ PER_OWNER = ("cpu", "keys", "async_gets", "ring_inline_gets", "forwarded", "asyn
 
 
 def run(path):
-    _, count, policy, rep = path.name.rsplit("-", 3)
+    label, count, policy, rep = path.name.rsplit("-", 3)
+    traced = label.startswith("cycle-trace-")
+    live = label == "cycle-live"
+    switches = {"base": [], "probe": ["--ttl-probes"], "space": ["--ttl-reclaim"],
+                "both": ["--async-ttl-sets"]}
+    mode = label.removeprefix("cycle-trace-") if traced else "both"
+    if live or mode == "compare":
+        mode = "base"
     check(policy in ("single", "packed") and rep in ("1", "2"), "workload")
     options = list(OPTIONS)
     options[options.index("--ring-start-pct")+1] = "93"
-    options.extend(["--scale-reclaim", "--async-ttl-sets"])
+    options.extend(["--scale-reclaim", *switches[mode]])
+    if traced:
+        options.extend(["--trace-owners", "--trace-capacity", "--trace-progress"])
     if policy == "packed":
         options.append("--pack-reclaim")
-    cmd = ["taskset", "-c", "10,11", "./latency", "--churn-ms", "100", "--windows-local",
-           "--poll-workers", "2", "--auth", "6380", "20", "16000", "12", count]
+    trace = ["--trace-capacity"] if traced else []
+    cmd = ["taskset", "-c", "10,11", "./latency", *trace, "--churn-ms", "100", "--windows-local",
+           "--poll-workers", "2", "--auth", "6380", "20", "16000", "6" if traced or live else "12", count]
     count = int(count)
-    with serve(4, "--initialize", *options, limit=2048) as (p, client):
+    server = (path/"server").open("x") if traced else nullcontext(subprocess.DEVNULL)
+    with server as log, serve(4, "--initialize", *options, limit=2048, stdout=log) as (p, client):
         base = client.info()
-        check(base["async_ttl_sets"] == 1 and base["keys"] == base["checkpoints"] == 0 and
+        check(base["async_ttl_sets"] == (mode != "base") and
+              base["ttl_probes"] == (mode in ("probe", "both")) and
+              base["ttl_reclaim"] == (mode in ("space", "both")) and
+              base["keys"] == base["checkpoints"] == 0 and
               base["commit_generations"] == 4,
               "fresh target")
         result = measure(path, cmd, p, capacity=True)
@@ -57,10 +73,20 @@ def run(path):
             o = {k: m[prefix+k] for k in PER_OWNER}
             o["accepted"] = m[prefix+"accepted"] - base[prefix+"accepted"]
             o["saved"] = m.get(prefix+"ring_packed_pages_saved", 0)
+            if live:
+                for k in ("ring_extra_runs", "ring_extra_ns", "ring_extra_max_ns", "ring_extra_ge_250us"):
+                    o[k] = m[prefix+k]
             info["owners"].append(o)
         result["info"] = info
-        p.kill()
-        check(p.wait(12) == -signal.SIGKILL, "expected process loss")
+        if traced or live:
+            info.update({k: m[k] for k in ("ttl_probes", "ttl_reclaim")})
+        if traced:
+            # Trace buffers are dumped only after the owner threads have joined.
+            p.terminate()
+            check(p.wait(45) == 0, "trace shutdown")
+        else:
+            p.kill()
+            check(p.wait(12) == -signal.SIGKILL, "expected process loss")
     (path/"result").write_text(json.dumps(result) + "\n")
     row = read(path)
     events, versions, digest = replay(row)

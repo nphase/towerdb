@@ -9,6 +9,7 @@ import sys
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
 from cycle_report import comparison, report, validate
+from cycle_trace import live_report, report as trace_report, verify
 
 
 def reject(fn, data):
@@ -22,6 +23,38 @@ def reject(fn, data):
 def series(name):
     return list(map(json.loads, (repo / f"docs/results/docker-{name}.jsonl").read_text().splitlines()))
 
+
+for suite, fn in (("trace", trace_report), ("compare", lambda rows: trace_report(rows, True)),
+                  ("live", live_report)):
+    group = series("cycle-" + suite)
+    with redirect_stdout(StringIO()) as table:
+        fn(group)
+    assert table.getvalue().strip() in (repo / "docs/backlog.md").read_text()
+    reject(fn, group[:-1])
+
+row = series("cycle-trace")[0]
+t = row["trace"]
+lane = next(l for l in t["lanes"] if l["head"] and l["head"]["io"])
+h = lane["head"]
+for obj, key, wrong in ((t, "late", 0), (t["stage"], "extra", 0), (t["owner"], "2", 0),
+                        (lane, "slot", h["slot"]), (h, "owner", 4), (h["ns"], "blocked", 1),
+                        (h["io"], "end", -1), (t["stages"]["PX"], "probe", 1),
+                        (row["info"], "ttl_reclaim", 1), (row["info"], "ttl_probes", 1)):
+    before, obj[key] = obj[key], wrong
+    reject(verify, row)
+    obj[key] = before
+
+row = series("cycle-live")[0]
+busiest = row["info"]["owners"][2]
+assert busiest["expiry_commits"] == 0 and busiest["ring_limit_hits"] > 0
+for k in ("ring_limit_hits", "ring_async_commits"):
+    before, busiest[k] = busiest[k], 0
+    reject(validate, row)
+    busiest[k] = before
+for k in ("ring_extra_runs", "ring_extra_ns", "ring_extra_max_ns", "ring_extra_ge_250us"):
+    before, busiest[k] = busiest[k], 10**18
+    reject(validate, row)
+    busiest[k] = before
 
 pairs = series("cycle-pair")
 with redirect_stdout(StringIO()) as table:

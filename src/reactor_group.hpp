@@ -43,6 +43,7 @@ struct Inbox {
     std::atomic<size_t> packed_pages_saved = 0;
     std::atomic<size_t> reclaim_writes = 0, reclaim_extents = 0, paced_groups = 0;
     std::atomic<size_t> extra_slices = 0, early_slices = 0, scaled_slices = 0, limit_hits = 0;
+    std::atomic<uint64_t> extra_runs = 0, extra_ns = 0, extra_max_ns = 0, extra_ge_250us = 0;
     std::atomic<size_t> reclaim_commits = 0, completed_during_reclaim = 0, inline_gets = 0;
     std::atomic<size_t> resumed_gets = 0, before_clean_gets = 0, queued_commit_gets = 0;
     std::atomic<size_t> probes = 0, ttl_probes = 0, concurrent_gets = 0, joined_sets = 0;

@@ -13,7 +13,7 @@ import time
 from network import Client, free_port
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 from refusal_report import inspect_trace, spans
-from stall_report import loopback_intervals, parse, summarize, report, Request
+from stall_report import client_records, loopback_intervals, parse, summarize, report, Request
 from yield_report import report as yield_report
 from pressure_report import (COPY, COST, LOAD, MIRRORS, SPARSE, burst, maintenance, overlap,
                              report as pressure_report)
@@ -116,6 +116,31 @@ def checkpoint_checks(docs):
             raise AssertionError(f"accepted invalid {suite} field {metric}")
 
 
+def traced_churn(root, tower, latency):
+    port = str(free_port())
+    env = dict(os.environ, TOWER_PASSWORD="churn-trace")
+    cmd = [tower, "--file", root + "/churn", "--pages", "4096", "--keys", "1024",
+           "--reactor", "--port", port, "--trace-capacity", "--durability", "durable"]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, env=env) as server:
+        try:
+            assert any("TowerDB ready " in line for line in server.stdout)
+            client = subprocess.check_output(
+                [latency, "--trace-capacity", "--churn-ms", "100", "--windows-local",
+                 "--poll-workers", "2", "--auth", port, "20", "400", "1", "40"],
+                env=env, text=True, timeout=12)
+        finally:
+            server.terminate()
+            log, _ = server.communicate(timeout=10)
+        assert not server.returncode
+    # File-backed synchronous SETs have no SPDK submission timestamps.
+    records, stats = client_records(client, capacity=True)
+    seen = [line.split()[1:4] for line in log.splitlines() if line.startswith("SERVER ")]
+    assert sorted(seen) == sorted([str(r.lane), str(r.seq), r.op] for r in records)
+    assert "TRACE_END 400 " in log
+    assert len(records) == 400 and stats["GET"]["samples"] == 340
+    assert stats["plan"]["churn_ms"] == 100 and stats["CAPACITY"]["refused"] == 0
+
+
 def traced_full(root, tower, latency):
     # Four three-page records leave three free pages. We must preserve
     # one tombstone page, so even a complete copy cannot fit an overwrite.
@@ -203,6 +228,7 @@ def main():
     env = dict(os.environ, TOWER_PASSWORD="test-trace-secret")
     with tempfile.TemporaryDirectory() as d:
         traced_full(d, server, latency)
+        traced_churn(d, server, latency)
         port = free_port()
         base = [server, "--file", d + "/data", "--port", str(port),
                 "--keys", "1024", "--pages", "4096", "--trace-requests"]

@@ -995,6 +995,18 @@ void reclaim_collision() {
     require(r.reclaim_inline_gets == 2 && r.reclaim_extents == 1 && db.cleaned == 1);
 }
 
+struct VirtualClock {
+    struct State {
+        uint64_t steady = 0, wall = 1000;
+    };
+    State& time;
+    auto now() const {
+        return ReadTrace::Clock::time_point{} + std::chrono::milliseconds(time.steady);
+    }
+    uint64_t wall_ms() const { return time.wall; }
+    ReclaimTrace::Point point() const { return {now(), time.steady * 10000}; }
+};
+
 void reclaim_pressure(bool space, bool scale = false, bool timed = false) {
     Media io;
     Engine db(io, 100, true, Engine::Format::ring);
@@ -1005,12 +1017,13 @@ void reclaim_pressure(bool space, bool scale = false, bool timed = false) {
         db.put({std::to_string(i == 81 && space ? 4 : i), old});
     db.commit();
     require(db.bank_pages() - db.pages() == 8);
-    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true, 1, true,
-              false, false, false, true);
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, true, false, false, false, true);
     if (scale)
         r.enable_scaled_reclaim();
     if (timed)
-        r.enable_async_ttl_sets();
+        r.enable_async_ttl_sets(false, true);
     ReplyTarget set, after, unrelated;
     send(r, set, timed ? Args{"SET", "0", next, "EX", "600"} : Args{"SET", "0", next});
     require(set.awaiting_reply && !r.storage_refusals);
@@ -1024,8 +1037,14 @@ void reclaim_pressure(bool space, bool scale = false, bool timed = false) {
     send(r, unrelated, {"GET", "7"});
     r.advance();
     require(r.copy_inflight() && unrelated.awaiting_reply && after.awaiting_reply);
-    while (set.awaiting_reply && !r.storage_refusals)
+    require(!r.extra_runs && !r.extra_ns);
+    while (set.awaiting_reply && !r.storage_refusals) {
+        if (r.reclaim_extra_slices && timed)
+            time.steady = 1;
         r.advance();
+    }
+    require(r.extra_runs == 1 && r.extra_ge_250us == timed);
+    require(r.extra_ns == (timed ? 1000000 : 0) && r.extra_max_ns == r.extra_ns);
     require(r.reclaim_extra_slices == (space ? 2 : 16));
     require(!r.reclaim_early_slices && r.reclaim_limit_hits == !space);
     r.shutdown();
@@ -1235,18 +1254,6 @@ void staged_collision(bool cache) {
     require(recovered.size() == 2 && recovered.get(first, 0)->value == v);
     require(recovered.get(other, 0)->value == "safe");
 }
-
-struct VirtualClock {
-    struct State {
-        uint64_t steady = 0, wall = 1000;
-    };
-    State& time;
-    auto now() const {
-        return ReadTrace::Clock::time_point{} + std::chrono::milliseconds(time.steady);
-    }
-    uint64_t wall_ms() const { return time.wall; }
-    ReclaimTrace::Point point() const { return {now(), time.steady * 10000}; }
-};
 
 // Match the heavily overwritten owner of a 64 MiB four-owner log. Its
 // first record goes stale immediately. The cold prefix stays live.
@@ -2363,8 +2370,12 @@ void pending_overwrite(bool oldest, bool detach, bool timed) {
     BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
                                  true, 1, true, false, true);
     if (timed)
-        r.enable_async_ttl_sets();
+        r.enable_async_ttl_sets(true, false);
     ReplyTarget writer, dependent, separate, extra;
+    RequestTrace trace{1, 0, false};
+    time.steady = 1;
+    if (!detach)
+        writer.request = &trace;
     send(r, writer, timed ? Args{"set", key, next, "pX", "5"} : Args{"set", key, next}, true);
     require(r.publishing() && r.probe_reads == 1 && r.timeout_ms() == 0);
     require(r.ttl_probe_reads == timed);
@@ -2387,6 +2398,10 @@ void pending_overwrite(bool oldest, bool detach, bool timed) {
     r.advance();
     require(io.order.empty() && io.sequence == "D" && separate.output == bulk("safe"));
     require(!db.unchanged(key) && io.released == 2 && io.services == 0);
+    if (!detach) {
+        require(trace.issued <= trace.probe_start && trace.probe_done <= trace.submitted);
+        require(trace.probe_done - trace.probe_start == std::chrono::milliseconds(11));
+    }
     for (int step = 0; step < 8; ++step) {
         require(writer.output.empty() && dependent.output.empty());
         r.advance();
@@ -2414,7 +2429,7 @@ void timed_overwrite(bool cache, bool enabled) {
     BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
                                  true, 4, false, false, true);
     if (enabled)
-        r.enable_async_ttl_sets();
+        r.enable_async_ttl_sets(true, false);
     ReplyTarget invalid, conditional, first, timed, last, ttl, other;
     for (auto v : {"-1", "00", "01", "0", "x", "9223372036854775807"}) {
         send(r, invalid, {"SET", "45500", "bad", "EX", v});
@@ -2449,7 +2464,7 @@ void overflow_after_probe() {
     time.wall = INT64_MAX - 10;
     BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
                                  true, 1, false, false, true);
-    r.enable_async_ttl_sets();
+    r.enable_async_ttl_sets(true, false);
     ReplyTarget timed;
     send(r, timed, {"SET", "key", "bad", "PX", "10"});
     require(timed.awaiting_reply && r.ttl_probe_reads == 1);
@@ -2497,7 +2512,7 @@ void overwrite_failure(int fault, bool timed) {
     if (fault < 8)
         io.fault = fault;
     if (timed)
-        r.enable_async_ttl_sets();
+        r.enable_async_ttl_sets(true, false);
     send(r, writer, timed ? Args{"SET", "k", "new", "PX", "100"} : Args{"SET", "k", "new"});
     require(r.ttl_probe_reads == timed);
     send(r, read, {"GET", "k"});

@@ -556,7 +556,20 @@ case "${1:-sweep}" in
                 trial "cycle-ttl-$count-$choice" 16000 churn
             done
         done ;;
-    cycle-ttl-*-*-*) trial "$1" 16000 churn ;;
+    cycle-trace)
+        for option in base-1 probe-1 space-1 both-1 both-2 space-2 probe-2 base-2; do
+            trial "cycle-trace-${option%-*}-7780-single-${option#*-}" 16000 churn
+        done ;;
+    cycle-live)
+        for arm in single-1 packed-1 packed-2 single-2; do
+            trial "cycle-live-7820-$arm" 16000 churn
+        done ;;
+    cycle-compare)
+        for arm in 7780-single-1 7780-packed-1 7820-packed-1 7820-single-1 \
+                   7820-single-2 7820-packed-2 7780-packed-2 7780-single-2; do
+            trial "cycle-trace-compare-$arm" 16000 churn
+        done ;;
+    cycle-ttl-*-*-*|cycle-live-7820-*-[12]|cycle-trace-*-7780-single-[12]|cycle-trace-compare-*-*-[12]) trial "$1" 16000 churn ;;
     prefix-reads-middle|prefix-width-middle|prefix-reads-pack|prefix-width-pack)
         choices=(mid-1 lead-1 lead-2 mid-2)
         if [[ $1 == *-pack ]]; then

@@ -108,7 +108,7 @@ int main(int argc, char** argv) try {
     const bool mixed = churn || (argc > 1 && std::string_view(argv[1]) == "--mixed-records");
     if (mixed || (argc > 1 && std::string_view(argv[1]) == "--capacity")) {
         capacity = true;
-        if (trace || probe)
+        if ((trace && !(trace_capacity && churn)) || probe)
             return 2;
         --argc;
         ++argv;
@@ -167,7 +167,7 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
-               "latency --churn-ms N --windows-local --poll-workers N [--auth] "
+               "latency [--trace-capacity] --churn-ms N --windows-local --poll-workers N [--auth] "
                "PORT 20 RATE SECONDS KEYS\n";
         return 2;
     }

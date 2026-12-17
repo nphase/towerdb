@@ -24,6 +24,22 @@ def paired_order():
             for case in (pair if i < 2 else reversed(pair))]
 
 
+def live_order():
+    return [f"cycle-live-7820-{arm}" for arm in ("single-1", "packed-1", "packed-2", "single-2")]
+
+
+def compare_order():
+    arms = ("7780-single", "7780-packed", "7820-packed", "7820-single")
+    return [f"cycle-trace-compare-{arm}-{run}"
+            for run in (1, 2) for arm in (arms if run == 1 else reversed(arms))]
+
+
+def trace_order():
+    modes = ("base", "probe", "space", "both")
+    return [f"cycle-trace-{mode}-7780-single-{run}"
+            for run in (1, 2) for mode in (modes if run == 1 else reversed(modes))]
+
+
 def outcomes(row):
     hit, miss = row["GET_HIT"], row["GET_MISS"]
     c = row["CHURN"]
@@ -43,14 +59,17 @@ def outcomes(row):
 
 def validate(row):
     timed = row["case"].startswith("cycle-ttl-")
-    check(row["case"] in order(timed), "unknown trial")
-    _, keys, policy, _ = row["case"].rsplit("-", 3)
+    traced = row["case"] in trace_order() + compare_order()
+    live = row["case"] in live_order()
+    check(traced or live or row["case"] in order(timed), "unknown trial")
+    seconds = 6 if traced or live else 12
+    label, keys, policy, _ = row["case"].rsplit("-", 3)
     n, pack = int(keys), policy == "packed"
-    check(row["plan"] == dict(keys=n, clients=20, rate=16000, seconds=12, windows=1, poll_workers=2,
+    check(row["plan"] == dict(keys=n, clients=20, rate=16000, seconds=seconds, windows=1, poll_workers=2,
                               mixed_records=1, write_keys=n, max_value_bytes=8192, max_key_bytes=256,
                               capacity=1, churn_ms=100) and row["checked"] == n and
           min(row[k] for k in ("start_ns", "ticks", "hz", "client_cpu_ns")) > 0 and
-          row["elapsed_ns"] >= 12*10**9 + row["LOAD"]["drain_ns"], "benchmark setup")
+          row["elapsed_ns"] >= seconds*10**9 + row["LOAD"]["drain_ns"], "benchmark setup")
     m = row["info"]
     expected = dict(durability="durable", shards=4, ring=1, cache_mib=0, nvme_namespace_pages=16384,
                     nvme_shard_pages=4096, reactor_inbox_depth=0, read_depth=8, async_writes=1,
@@ -58,10 +77,14 @@ def validate(row):
                     pack_reclaim=int(pack), group_sets=8, pace_groups=1, queued_commit_gets=1,
                     work_budgets=1, adaptive_wake=1, poll_us=250, rotate_accept=1, expiry_budget=8,
                     async_expiry=1, ring_start_pct=93, rejected_commands=0)
+    if traced or live:
+        mode = label.removeprefix("cycle-trace-")
+        expected.update(ttl_probes=int(mode in ("probe", "both")),
+                        ttl_reclaim=int(mode in ("space", "both")))
     check(all(m[k] == v for k, v in expected.items()), "server settings")
     owners = m["owners"]
     check([o["cpu"] for o in owners] == [2, 4, 6, 8], "owner layout")
-    check_replies(row, m, row["GET"]["samples"], 163200, 192000)
+    check_replies(row, m, row["GET"]["samples"], 13600 * seconds, 16000 * seconds)
     windows(row)
     check(all(w["gets"] == 13600 for w in row["windows"]) and
           all(sum(w[k] for w in row["windows"]) == row["DISPATCH"][k]
@@ -76,8 +99,17 @@ def validate(row):
         if expires(slot + 1):
             ttl_refusals[layout(n)[key_id(slot, n)]] += 1
     for e, o, refused_px in zip(events, owners, ttl_refusals):
-        check(("ttl_probe_reads" in o) == timed, "wrong probe coverage")
-        if timed:
+        check(("ttl_probe_reads" in o) == (timed or traced or live), "wrong probe coverage")
+        if live:
+            runs, peak = o["ring_extra_runs"], o["ring_extra_max_ns"]
+            slow, ns = o["ring_extra_ge_250us"], o["ring_extra_ns"]
+            check(slow <= runs <= o["ring_extra_slices"] <= 16 * runs and
+                  o["ring_limit_hits"] <= runs and
+                  (peak >= 250000) == bool(slow) and 250000 * slow <= ns and
+                  peak <= ns <= peak * runs, "extra slice duration accounting")
+        if (traced or live) and not m["ttl_probes"]:
+            check(o["ttl_probe_reads"] == 0, "inactive TTL probe")
+        elif timed or traced:
             check(0 < o["ttl_probe_reads"] <= min(o["probe_reads"], e["ttl"] + refused_px),
                   "expiring probe count")
         check(min(o.values()) >= 0 and
@@ -86,14 +118,19 @@ def validate(row):
               e["initial"] - e["expired"] <= o["keys"] <= e["initial"] and
               o["async_commits"] + o["joined_sets"] == e["initial"] + e["writes"] and
               o["async_gets"] + o["ring_inline_gets"] <= e["reads"] and
-              0 < o["expiry_commits"] <= min(o["expiry_reads"], e["ttl"]) and
+              # At the space reserve the ring cleaner can retire expired
+              # records directly without issuing separate expiry tombstones.
+              0 <= o["expiry_commits"] <= min(o["expiry_reads"], e["ttl"]) and
+              (o["expiry_commits"] or (o["ring_async_commits"] and o["ring_limit_hits"] and
+                                       o["keys"] == e["initial"] - e["expired"])) and
               (o["saved"] > 0) == pack, "owner activity")
 
     def total(k):
         return sum(o[k] for o in owners)
 
     # An absent key can complete inline without even a read plan.
-    check(row["GET_HIT"]["samples"] <= total("async_gets") + total("ring_inline_gets") and
+    check(total("expiry_commits") > 0 and
+          row["GET_HIT"]["samples"] <= total("async_gets") + total("ring_inline_gets") and
           total("accepted") == 21 and total("forwarded") == m["reactor_forwarded"] and
           total("keys") == m["keys"] and total("ring_async_commits") == m["checkpoints"] and
           4 + total("async_commits") + total("expiry_commits") + m["checkpoints"] ==

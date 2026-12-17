@@ -52,7 +52,7 @@ struct Config {
     bool adaptive_wake = false, rotate_accept = false, reuse_replies = false;
     bool trace_cpu = false, trace_work = false, trace_capacity = false, trace_progress = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
-    bool async_ttl_sets = false;
+    bool async_ttl_sets = false, ttl_probes = false, ttl_reclaim = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
     size_t ring_start_pct = 0, expiry_budget = 0;
@@ -100,6 +100,14 @@ Config options(int argc, char** argv) {
         }
         if (k == "--async-appends") {
             c.async_appends = true;
+            continue;
+        }
+        if (k == "--ttl-probes") {
+            c.ttl_probes = true;
+            continue;
+        }
+        if (k == "--ttl-reclaim") {
+            c.ttl_reclaim = true;
             continue;
         }
         if (k == "--async-ttl-sets") {
@@ -279,6 +287,14 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--async-reclaim requires --ring and --async-writes");
     if (c.async_ttl_sets && !c.async_probes && !c.async_reclaim)
         throw std::invalid_argument("--async-ttl-sets requires --async-probes or --async-reclaim");
+    if (c.ttl_probes && !c.async_probes)
+        throw std::invalid_argument("--ttl-probes requires --async-probes");
+    if (c.ttl_reclaim && !c.async_reclaim)
+        throw std::invalid_argument("--ttl-reclaim requires --async-reclaim");
+    if (c.async_ttl_sets) {
+        c.ttl_probes = c.async_probes;
+        c.ttl_reclaim = c.async_reclaim;
+    }
     if (c.async_probes && !c.async_writes)
         throw std::invalid_argument("--async-probes requires --async-writes");
     if (c.async_appends && !c.async_checkpoint)
@@ -528,6 +544,12 @@ struct Server {
             inbox->early_slices.store(reactor->reclaim_early_slices, std::memory_order_relaxed);
             inbox->scaled_slices.store(reactor->reclaim_scaled_slices, std::memory_order_relaxed);
             inbox->limit_hits.store(reactor->reclaim_limit_hits, std::memory_order_relaxed);
+            if (inbox->extra_runs.load(std::memory_order_relaxed) != reactor->extra_runs) {
+                inbox->extra_ns.store(reactor->extra_ns, std::memory_order_relaxed);
+                inbox->extra_max_ns.store(reactor->extra_max_ns, std::memory_order_relaxed);
+                inbox->extra_ge_250us.store(reactor->extra_ge_250us, std::memory_order_relaxed);
+                inbox->extra_runs.store(reactor->extra_runs, std::memory_order_release);
+            }
             inbox->reclaim_commits = reactor->reclaim_commits;
             inbox->reclaim_extents = reactor->reclaim_extents;
             inbox->reclaim_writes = reactor->reclaim_writes;
@@ -704,6 +726,10 @@ struct Server {
                     field(prefix + "ring_early_slices", peer.early_slices);
                     field(prefix + "ring_scaled_slices", peer.scaled_slices);
                     field(prefix + "ring_limit_hits", peer.limit_hits);
+                    field(prefix + "ring_extra_runs", peer.extra_runs);
+                    field(prefix + "ring_extra_ns", peer.extra_ns);
+                    field(prefix + "ring_extra_max_ns", peer.extra_max_ns);
+                    field(prefix + "ring_extra_ge_250us", peer.extra_ge_250us);
                     field(prefix + "ring_async_commits", peer.reclaim_commits);
                     field(prefix + "ring_async_extents", peer.reclaim_extents);
                     field(prefix + "ring_async_writes", peer.reclaim_writes);
@@ -747,7 +773,9 @@ struct Server {
         field("gets_during_commit", overlapped);
         field("async_writes", cfg.async_writes);
         field("async_probes", cfg.async_probes);
-        field("async_ttl_sets", cfg.async_ttl_sets);
+        field("async_ttl_sets", cfg.ttl_probes || cfg.ttl_reclaim);
+        field("ttl_probes", cfg.ttl_probes);
+        field("ttl_reclaim", cfg.ttl_reclaim);
         field("probe_reads", reactor ? reactor->probe_reads : 0);
         field("ttl_probe_reads", reactor ? reactor->ttl_probe_reads : 0);
         field("gets_during_probe", reactor ? reactor->gets_during_probe : 0);
@@ -843,6 +871,10 @@ struct Server {
                 field("ring_early_slices", reactor->reclaim_early_slices);
                 field("ring_scaled_slices", reactor->reclaim_scaled_slices);
                 field("ring_limit_hits", reactor->reclaim_limit_hits);
+                field("ring_extra_runs", reactor->extra_runs);
+                field("ring_extra_ns", reactor->extra_ns);
+                field("ring_extra_max_ns", reactor->extra_max_ns);
+                field("ring_extra_ge_250us", reactor->extra_ge_250us);
                 field("ring_gets_during_reclaim", reactor->gets_during_reclaim);
                 field("ring_gets_completed", reactor->completed_during_reclaim);
                 field("ring_inline_gets", reactor->reclaim_inline_gets);
@@ -1211,8 +1243,8 @@ struct Server {
                                             cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint,
                                             cfg.async_probes, cfg.async_appends, cfg.async_reclaim,
                                             cfg.coalesce_reclaim, cfg.pace_groups, cfg.async_expiry);
-        if (cfg.async_ttl_sets)
-            reactor->enable_async_ttl_sets();
+        if (cfg.ttl_probes || cfg.ttl_reclaim)
+            reactor->enable_async_ttl_sets(cfg.ttl_probes, cfg.ttl_reclaim);
         if (cfg.scale_reclaim)
             reactor->enable_scaled_reclaim();
         if (cfg.resume_gets != ResumeGets::off)

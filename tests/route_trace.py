@@ -50,6 +50,10 @@ def exercise():
         invalid[-1] = "--async-appends"
         failed = subprocess.run(invalid, capture_output=True, timeout=5)
         assert failed.returncode and b"--async-appends requires --async-checkpoint" in failed.stderr
+        for option, required in (("--ttl-probes", "--async-probes"), ("--ttl-reclaim", "--async-reclaim")):
+            invalid[-1] = option
+            failed = subprocess.run(invalid, capture_output=True, timeout=5)
+            assert failed.returncode and f"{option} requires {required}".encode() in failed.stderr
         invalid[-1] = "--async-ttl-sets"
         failed = subprocess.run(invalid, capture_output=True, timeout=5)
         assert failed.returncode and b"--async-ttl-sets requires --async-probes or --async-reclaim" in failed.stderr

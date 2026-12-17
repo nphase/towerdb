@@ -84,7 +84,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [ ] Measure scheduled GET latency when writers update and expire previously packed records. Check the five early refusals at 99% under bounded SPDK reclamation.
 - [x] [Verify four-owner reads after updates and expiry](docs/cycle.md), including exact refusals, version replay and recovery after process loss at two fill levels.
 - [x] [Compare asynchronous overwrite verification and bounded cleaning for SET EX and PX](docs/cycle.md#expiring-writes-under-pressure) under pressure.
-- [ ] Isolate the [expiring SET latency regression](docs/cycle.md#alternating-revisions) on dedicated hosts. Measure the extra cleaner wait separately from the overwrite probe and track the first late exchange in each socket queue.
+- [x] [Trace the first exchange in each socket backlog](docs/backlog.md), isolate the overwrite read and extra cleaner wait, and measure the latter without tracing.
+- [ ] Repeat the [packing comparison](docs/backlog.md#packing-at-two-fill-levels) and [TTL options](docs/backlog.md#separating-the-two-ttl-options) on dedicated hosts. Record remote p99, handoff delays, refusals, cleaning intervals and device writes.
 - [ ] Measure steady-state wear with mixed record sizes on physical NVMe. Verify the tradeoff between relocation cost and admission at 90%, 93% and 94%.
 - [x] [Compare glibc and mimalloc under shard imbalance](docs/allocator.md). Measure RSS, bytes per configured key, cross-thread frees, reply reuse and scheduled latency.
 - [x] [Reuse the native poll descriptor array](docs/allocator.md#polling-while-a-read-is-outstanding) and check C++ allocations while a GET is waiting for delayed storage.

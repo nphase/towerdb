@@ -156,7 +156,9 @@ def timed_sets():
     for enabled in (False, True):
         options = ["--async-ttl-sets"] if enabled else ["--initialize"]
         with serve(4, "--async-probes", "--cache-mib", "0", *options) as (p, client):
-            assert client.info()["async_ttl_sets"] == int(enabled)
+            settings = client.info()
+            assert settings["async_ttl_sets"] == settings["ttl_probes"] == int(enabled)
+            assert settings["ttl_reclaim"] == 0
             for key in keys:
                 if enabled:
                     assert client.get(key) == value and client.pttl(key) > 0

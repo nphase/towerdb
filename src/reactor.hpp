@@ -113,10 +113,11 @@ template <class Clock> class BasicReactor {
     enum class Phase { off, idle, reading, publishing };
     Phase reclamation = Phase::off, expiry = Phase::off;
     bool foreground_due = false, coalesce_reclaim = false, pace_groups = false;
-    bool scale_reclaim = false, async_ttl_sets = false;
+    bool scale_reclaim = false, ttl_probes = false, ttl_reclaim = false;
     ResumeGets resume_gets = ResumeGets::off;
     static constexpr unsigned max_extra_slices = 16;
     unsigned extra_slices = 0;
+    Time extra_begin{};
     ReclaimTrace* reclaim_trace = nullptr;
     // A pass covers both resuming queued commands and fresh socket dispatch.
     // Charge hits and misses alike, even when no DMA slot is needed.
@@ -143,16 +144,16 @@ template <class Clock> class BasicReactor {
     }
     // Expiring SETs can wait for space and verify an overwrite. Keep them
     // out of plain SET groups, which stage followers without a deadline.
-    bool can_overwrite(const Args& a) const {
+    bool can_overwrite(const Args& a, bool timed) const {
         return simple_set(a) ||
-               (async_ttl_sets && a.size() == 5 && timed_set_deadline(a, clock.wall_ms()));
+               (timed && a.size() == 5 && timed_set_deadline(a, clock.wall_ms()));
     }
     bool space_pressure(const Args& a, bool early = false) const {
         constexpr auto coverage = Engine::slice_extents * (1 + early_limit);
         return reclamation == Phase::idle &&
-               (a.size() == 3 || (async_ttl_sets && a.size() == 5)) &&
+               (a.size() == 3 || (ttl_reclaim && a.size() == 5)) &&
                db.needs_set_space(a[1].size(), a[2].size(), early, scale_reclaim ? coverage : 0) &&
-               can_overwrite(a) &&
+               can_overwrite(a, ttl_reclaim) &&
                (db.copying() || db.needs_cleaning());
     }
     void join_waiting_sets() {
@@ -393,6 +394,8 @@ template <class Clock> class BasicReactor {
     void poll_probe() {
         auto& p = *probing;
         p.ready = reader->consume(slots.size() - 1, [&](View data) {
+            if (p.target && p.target->request)
+                p.target->request->probe_done = clock.now();
             if (data.size() != p.plan.pages * page)
                 throw std::runtime_error("invalid overwrite DMA size");
             PageViews pages{};
@@ -467,11 +470,23 @@ template <class Clock> class BasicReactor {
                         ++reclaim_scaled_slices;
                 }
                 reclaim_early_slices += early;
+                if (!extra_slices)
+                    extra_begin = clock.now();
                 ++extra_slices;
                 ++reclaim_extra_slices;
                 start_reclaim();
             } else {
                 reclaim_limit_hits += blocked;
+                if (extra_slices) {
+                    // One interval per consecutive run, independent of how
+                    // many clients wait. Exclude the initial cleaner turn.
+                    const uint64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        clock.now() - extra_begin).count();
+                    ++extra_runs;
+                    extra_ns += ns;
+                    extra_max_ns = std::max(extra_max_ns, ns);
+                    extra_ge_250us += ns >= 250000;
+                }
                 // A pending GET can defer resume() past this pass.
                 foreground_due = !queue.empty();
             }
@@ -653,12 +668,14 @@ template <class Clock> class BasicReactor {
     size_t gets_during_expiry_reads = 0, gets_during_expiry_commit = 0;
     bool expiring() const { return expiry == Phase::reading || expiry == Phase::publishing; }
     size_t reclaim_commits = 0, reclaim_extents = 0, reclaim_extra_slices = 0;
+    uint64_t extra_runs = 0, extra_ns = 0, extra_max_ns = 0, extra_ge_250us = 0;
     size_t reclaim_writes = 0, paced_groups = 0, resumed_gets = 0;
     size_t before_clean_gets = 0, queued_commit_gets = 0;
-    void enable_async_ttl_sets() {
-        if (!async_probes && reclamation == Phase::off)
-            throw std::invalid_argument("async TTL SETs require async probes or reclamation");
-        async_ttl_sets = true;
+    void enable_async_ttl_sets(bool probes, bool reclaim) {
+        if ((probes && !async_probes) || (reclaim && reclamation == Phase::off))
+            throw std::invalid_argument("TTL SET requested an inactive async path");
+        ttl_probes = probes;
+        ttl_reclaim = reclaim;
     }
     void enable_scaled_reclaim() {
         if (reclamation == Phase::off || (group_limit > 1 && !pace_groups))
@@ -956,7 +973,7 @@ template <class Clock> class BasicReactor {
             // or cleaning when an earlier publication crossed a deadline.
             if (maintenance_due)
                 maintain(clock.now());
-            if (async_probes && can_overwrite(args)) {
+            if (async_probes && can_overwrite(args, ttl_probes)) {
                 if (auto plan = db.plan_get(args[1])) {
                     if (auto hit = device.cached_pages(plan->block, plan->pages)) {
                         auto checked = verify_key(*plan, args[1], *hit);
@@ -966,6 +983,8 @@ template <class Clock> class BasicReactor {
                     }
                     // drain() released all foreground slots. Reserve the last
                     // one and admit at most depth - 1 independent DMA reads.
+                    if (target.request)
+                        target.request->probe_start = clock.now();
                     reader->submit(slots.size() - 1, plan->block, plan->pages);
                     ttl_probe_reads += args.size() == 5;
                     probing.emplace(&target, std::move(args), *plan);

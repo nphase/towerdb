@@ -18,7 +18,7 @@ struct RequestTrace {
     size_t lane, sequence;
     bool get;
     Time admitted{}, issued{}, submitted{}, data_done{}, flush_done{}, descriptor_done{};
-    Time ready{}, sent{};
+    Time ready{}, sent{}, probe_start{}, probe_done{};
     size_t origin = 0, owner = 0;
     Time posted{}, dequeued{}, released{}, received{};
     size_t free_pages = 0;
@@ -148,6 +148,9 @@ class RequestLog {
                 << ' ' << ns(r.admitted) << ' ' << ns(r.issued) << ' ' << ns(r.submitted)
                 << ' ' << ns(r.data_done) << ' ' << ns(r.flush_done) << ' ' << ns(r.descriptor_done)
                 << ' ' << ns(r.ready) << ' ' << ns(r.sent) << '\n';
+            if (r.probe_start != Time{})
+                out << "OVERWRITE " << r.lane << ' ' << r.sequence << ' ' << ns(r.probe_start)
+                    << ' ' << ns(r.probe_done) << '\n';
             if (r.refused)
                 out << "FULL " << r.lane << ' ' << r.sequence << ' ' << r.free_pages << ' '
                     << r.copying << '\n';
