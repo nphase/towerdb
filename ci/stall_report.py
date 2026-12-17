@@ -43,7 +43,7 @@ class Request(ClientRequest):
                     send=self.output - self.ready, server=self.output - self.admitted)
 
 
-def parse(client, server, *, grouped=False):
+def parse(client, server, *, grouped=False, capacity=False):
     lanes, gaps, end = {}, [], None
     gap_count = 0
     for line in server.splitlines():
@@ -63,33 +63,39 @@ def parse(client, server, *, grouped=False):
             check(end is None, "duplicate trailer")
             end = list(map(int, line.split()[1:]))
     check(end == [len(lanes), len(gaps) + gap_count, 0], "missing, truncated or overflowing server trace")
-    rows, stats = client_records(client, grouped=grouped, lanes=lanes)
+    rows, stats = client_records(client, grouped=grouped, lanes=lanes, capacity=capacity)
     return rows, gaps, stats
 
 
-def client_records(client, *, grouped=False, lanes=None):
+def client_records(client, *, grouped=False, lanes=None, capacity=False):
+    ops = ("GET", "SET", "REFUSED") if capacity else ("GET", "SET")
+    summaries = ("keys=", "GET ", "SET ", "GET_SUM ", "SET_SUM ", "DISPATCH ", "LOAD ")
+    if capacity:
+        summaries += ("REFUSED ", "REFUSED_SUM ", "CAPACITY ")
     rows, stats = [], {}
     for line in client.splitlines():
         if line.startswith("CLIENT "):
             _, lane, seq, op, a, b, c = line.split()
             key = int(lane), int(seq)
-            check(op in ("GET", "SET"), "unknown request")
+            check(op in ops, "unknown request")
             if lanes is None:
                 rows.append(ClientRequest(*key, op, int(a), int(b), int(c)))
             else:
                 check(key in lanes and lanes[key][0] == op, "unpaired request")
                 rows.append(Request(*key, op, int(a), int(b), int(c), *lanes.pop(key)[1]))
-        elif line.startswith(("keys=", "GET ", "SET ", "GET_SUM ", "SET_SUM ", "DISPATCH ", "LOAD ")):
+        elif line.startswith(summaries):
             name, *fields = line.split()
             if name.startswith("keys="):
                 fields.insert(0, name)
                 name = "plan"
             check(name not in stats, "duplicate client summary")
             stats[name] = {k: int(v) for k, v in (f.split("=") for f in fields)}
-    check(not lanes and rows and len(stats) == 7, "missing client records")
+    check(not lanes and rows and len(stats) == len(summaries), "missing client records")
     plan = stats["plan"]
+    check(plan.get("capacity", 0) == int(capacity), "unexpected capacity mode")
     rate, clients = plan["rate"], plan["clients"]
-    check(0 < clients <= 64 and 0 < rate and len(rows) == rate * plan["seconds"] <= (262144 if grouped else 65536),
+    limit = 262144 if grouped or capacity else 65536
+    check(0 < clients <= 64 and 0 < rate and len(rows) == rate * plan["seconds"] <= limit,
           "incomplete schedule")
     totals = dict(after_get=0, after_set=0, blocked_ns=0, other_ns=0)
     for i, r in enumerate(rows):
@@ -101,6 +107,8 @@ def client_records(client, *, grouped=False, lanes=None):
         if lanes is not None:
             check(0 < r.admitted <= r.issued <= r.ready <= r.output, "server times")
             check(not previous or previous.output <= r.admitted, "overlapping server requests")
+            if capacity and r.op != "GET":
+                check(bool(r.submitted) == (r.op == "SET"), "unexpected durable SET publication")
             if r.submitted:
                 check(r.issued <= r.submitted <= r.data <= r.ready, "I/O times")
                 if r.op == "SET":
@@ -112,11 +120,11 @@ def client_records(client, *, grouped=False, lanes=None):
         if r.op == "GET":
             occupied = max(0, previous.finish - r.scheduled) if previous else 0
             if occupied:
-                totals["after_" + previous.op.lower()] += 1
+                totals["after_get" if previous.op == "GET" else "after_set"] += 1
             totals["blocked_ns"] += occupied
             totals["other_ns"] += r.sent - r.scheduled - occupied
     check(stats["DISPATCH"] == totals, "dispatch accounting")
-    for op in ("GET", "SET"):
+    for op in ops:
         group = [r for r in rows if r.op == op]
         check(stats[op]["samples"] == len(group), "sample count")
         check(stats[op + "_SUM"] == dict(dispatch_ns=sum(r.sent - r.scheduled for r in group),
@@ -124,7 +132,13 @@ def client_records(client, *, grouped=False, lanes=None):
                                         elapsed_ns=sum(r.finish - r.scheduled for r in group)),
               "client accounting")
     deadline = plan["seconds"] * 10**9
-    check(stats["LOAD"] == dict(completed=len(rows), in_window=sum(r.finish <= deadline for r in rows),
+    refused = [r for r in rows if r.op == "REFUSED"]
+    errors = sum(r.finish <= deadline for r in refused)
+    if capacity:
+        check(stats["CAPACITY"] == dict(offered=len(rows), refused=len(refused),
+                                         refused_in_window=errors), "refusal accounting")
+    check(stats["LOAD"] == dict(completed=len(rows) - len(refused),
+                                in_window=sum(r.finish <= deadline for r in rows) - errors,
                                 drain_ns=max(0, max(r.finish for r in rows) - deadline)), "drain")
     return rows, stats
 

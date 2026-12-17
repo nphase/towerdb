@@ -66,7 +66,8 @@ int main(int argc, char** argv) try {
     std::signal(SIGPIPE, SIG_IGN);
     const bool owners = argc > 1 && std::string_view(argv[1]) == "--trace-owners";
     const bool client_only = argc > 1 && std::string_view(argv[1]) == "--trace-client";
-    const bool loopback = owners || client_only ||
+    const bool trace_capacity = argc > 1 && std::string_view(argv[1]) == "--trace-capacity";
+    const bool loopback = owners || client_only || trace_capacity ||
                           (argc > 1 && std::string_view(argv[1]) == "--trace-loopback");
     bool trace = loopback || (argc > 1 && std::string_view(argv[1]) == "--trace-requests");
     if (trace) {
@@ -90,8 +91,9 @@ int main(int argc, char** argv) try {
         argc -= 2;
         argv += 2;
     }
-    bool capacity = argc > 1 && std::string_view(argv[1]) == "--capacity";
-    if (capacity) {
+    bool capacity = trace_capacity;
+    if (argc > 1 && std::string_view(argv[1]) == "--capacity") {
+        capacity = true;
         if (trace || probe)
             return 2;
         --argc;
@@ -117,7 +119,8 @@ int main(int argc, char** argv) try {
     if (argc < 5 || (argc > 7 && argc != 9)) {
         std::cerr
             << "latency [--trace-requests | --trace-loopback | --trace-owners | --trace-client | "
-               "--probe get|ping | --capacity] [--pause-us N] [--spin-us N] [--auth | --tls HOST CA CERT KEY] "
+               "--probe get|ping | --capacity | --trace-capacity] [--pause-us N] [--spin-us N] "
+               "[--auth | --tls HOST CA CERT KEY] "
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
         return 2;
     }
@@ -138,8 +141,9 @@ int main(int argc, char** argv) try {
         seconds > 604800)
         return 2;
     auto operations = int64_t(rate) * seconds;
-    const auto limit = owners || client_only ? tower::RequestTrace::group_limit
-                                             : tower::RequestTrace::limit;
+    const auto limit = owners || client_only || trace_capacity
+                           ? tower::RequestTrace::group_limit
+                           : tower::RequestTrace::limit;
     // Pause just lane one at its first scheduled arrival at or after halfway.
     const auto pause_slot = ((operations + 2 * clients - 1) / (2 * clients)) * clients;
     if (pause_us && pause_slot + clients >= operations)
@@ -149,7 +153,7 @@ int main(int argc, char** argv) try {
         throw std::invalid_argument("trace limited to " + std::to_string(limit) + " timed operations");
     struct Sample {
         int64_t scheduled, sent, finish;
-        bool get;
+        bool get, accepted;
     };
     std::vector<Sample> samples(trace ? operations : 0);
     if (probe)
@@ -249,7 +253,7 @@ int main(int argc, char** argv) try {
                 if (failed)
                     return;
                 if (trace)
-                    samples[j] = {ns(target - start), ns(sent - start), ns(finish - start), read};
+                    samples[j] = {ns(target - start), ns(sent - start), ns(finish - start), read, accepted};
                 // At most one outstanding request per connection. Only the
                 // previous verified reply can occupy this part of dispatch.
                 if (read) {
@@ -287,7 +291,8 @@ int main(int argc, char** argv) try {
                   << pause_end << '\n';
     for (size_t j = 0; j < samples.size(); ++j) {
         auto& s = samples[j];
-        std::cout << "CLIENT " << j % clients + 1 << ' ' << j / clients << (s.get ? " GET" : " SET")
+        std::cout << "CLIENT " << j % clients + 1 << ' ' << j / clients
+                  << (s.get ? " GET" : s.accepted ? " SET" : " REFUSED")
                   << ' ' << s.scheduled << ' ' << s.sent << ' ' << s.finish << '\n';
     }
     auto all = std::make_unique<Pair>();

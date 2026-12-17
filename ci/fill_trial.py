@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Sustain maximum-sized records through many switches on the disposable RAM target."""
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -16,18 +17,24 @@ from durable_report import check
 def run(output):
     kind, live, mix, mode, _ = output.name.split("-")
     count = int(live)
-    command = ["taskset", "-c", "10-11", "./latency", "--capacity", "--auth",
+    traced = kind == "mark"
+    option = "--trace-capacity" if traced else "--capacity"
+    command = ["taskset", "-c", "10-11", "./latency", option, "--auth",
                "6380", "16", "16000", "12", live, "8192"]
     if mix == "hot":
         command += ["128", "90"]
     extra = ["--defer-mirrors"] if mode == "defer" else []
-    if kind == "scan":
+    if kind in ("scan", "mark"):
         extra = ["--defer-mirrors"]
         if mode == "skip":
             extra.append("--skip-empty")
     if kind == "step":
         extra = ["--defer-mirrors", "--checkpoint-step-pct", mode]
-    with serve(1, "--initialize", "--async-checkpoint", "--work-budgets", *extra) as (p, client):
+    if traced:
+        extra.append(option)
+    server_log = (output / "server").open("x") if traced else nullcontext(subprocess.DEVNULL)
+    with server_log as stream, serve(1, "--initialize", "--async-checkpoint", "--work-budgets",
+                              *extra, stdout=stream) as (p, client):
         base = client.info()
         check(not base["keys"] and not base["checkpoints"], "fresh target")
         begin, cpu = time.monotonic_ns(), ticks(p)
@@ -47,8 +54,11 @@ def run(output):
         if "storage_refusals" in info:
             fields["storage_refusals"] = info["storage_refusals"]
         fields.update((k, v) for k, v in info.items() if k.startswith("checkpoint_"))
-        p.kill()
-        check(p.wait(10) == -signal.SIGKILL, "expected process loss")
+        # Request logs are emitted after the reactor has stopped. Retain the
+        # abrupt process-loss check on all the matching untraced controls.
+        if not traced:
+            p.kill()
+            check(p.wait(10) == -signal.SIGKILL, "expected process loss")
     with serve(1) as (_, client):
         recovered = client.info()
         check(recovered["keys"] == count and

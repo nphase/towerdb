@@ -12,6 +12,7 @@ import time
 
 from network import Client, free_port
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+from refusal_report import inspect_trace, spans
 from stall_report import loopback_intervals, parse, summarize, report, Request
 from yield_report import report as yield_report
 from pressure_report import (COPY, COST, LOAD, MIRRORS, SPARSE, burst, maintenance, overlap,
@@ -115,6 +116,57 @@ def checkpoint_checks(docs):
             raise AssertionError(f"accepted invalid {suite} field {metric}")
 
 
+def traced_full(root, tower, latency):
+    # Four three-page records leave three free pages. We must preserve
+    # one tombstone page, so even a complete copy cannot fit an overwrite.
+    port = str(free_port())
+    env = dict(os.environ, TOWER_PASSWORD="fill-test")
+    cmd = [tower, "--file", root + "/tiny", "--pages", "32", "--keys", "10",
+           "--reactor", "--port", port, "--trace-capacity"]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, env=env) as server:
+        try:
+            for line in server.stdout:
+                if "TowerDB ready " in line:
+                    break
+            else:
+                raise RuntimeError("trace service did not start")
+            client = [latency, "--trace-capacity", "--auth", port, "1"]
+            bad = subprocess.run([*client, "262145", "1", "4", "8192"], env=env, capture_output=True)
+            assert bad.returncode and b"262144" in bad.stderr
+            result = subprocess.run([*client, "100", "1", "4", "8192"], env=env,
+                                    capture_output=True, timeout=10, text=True)
+            assert result.returncode == 3, result.stderr
+        finally:
+            server.terminate()
+            log, _ = server.communicate(timeout=10)
+        assert not server.returncode
+    trace = inspect_trace(result.stdout, log)
+    assert trace["paired"] == 100 and trace["periods"] and trace["open_end"]
+    assert trace["states"] and all(f == 3 for f, _, _ in trace["states"])
+    marker = next(line for line in log.splitlines() if line.startswith("FULL "))
+    for client, server in [
+        (result.stdout, log.replace(marker, "")),
+        (result.stdout, log + marker + "\n"),
+        (result.stdout, log.replace(marker, marker.rsplit(" ", 2)[0] + " 4 1")),
+        (result.stdout.replace(" REFUSED ", " SET ", 1), log),
+        (result.stdout.replace("refused=", "refused=1"), log),
+        (result.stdout, log.replace("TRACE_END ", "LOST ")),
+    ]:
+        try:
+            inspect_trace(client, server)
+        except ValueError:
+            continue
+        raise AssertionError("invalid capacity trace accepted")
+    assert spans([3, 5, 15], [2, 12], [10], 20) == dict(
+        periods=2, open_end=1, stuck_ns=12, longest_ns=7, full_gets=0, full_late=0)
+    try:
+        spans([3, 5], [6], [10], 20)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted publication after refusal before bank switch")
+
+
 def main():
     server, latency = sys.argv[1:]
     docs = Path(__file__).resolve().parents[1] / "docs"
@@ -150,6 +202,7 @@ def main():
         raise AssertionError(f"accepted invalid {key}")
     env = dict(os.environ, TOWER_PASSWORD="test-trace-secret")
     with tempfile.TemporaryDirectory() as d:
+        traced_full(d, server, latency)
         port = free_port()
         base = [server, "--file", d + "/data", "--port", str(port),
                 "--keys", "1024", "--pages", "4096", "--trace-requests"]

@@ -50,7 +50,7 @@ Latency starts at scheduled arrival and is reported in µs for successful reques
 - In the last two hot passes, GET P99 reached 5.85 s with skipping and 552 ms without it. Each connection waits for its prior verified response. Blocked time counts just the portion of a GET's wait for dispatch that overlaps this prior request. It accounted for more than 99% of cumulative scheduled GET time in each of those two runs. RTT P99 also rose, to 5.91 ms and 3.53 ms. The timestamps do not identify what first delayed each connection. Independent percentiles are never subtracted to estimate blocked time.
 - The eight passes recorded 1,461,968 successes, 74,032 capacity errors, no queue rejections, no checkpoint aborts and 424 switches. The server and client agreed on every run's refusal count. After killing and reopening all eight servers, the test verified 18,432 keys. This is a process restart drill on loopback with a surviving SPDK RAM target.
 
-The next storage change worth testing is to keep synchronous destination writes from blocking socket service. A change must still protect bank reuse, checksum failures and both publication barriers. Pair stage traces with any repeat of the large hot-key delays.
+The [paired repeat](refusals.md) records each refusal and the first missed arrival on every connection. The next storage change worth testing is to keep synchronous destination writes from blocking socket service. A change must still protect bank reuse, checksum failures and both publication barriers. Pair stage traces with any repeat of the large hot-key delays.
 
 ## Reproduce
 

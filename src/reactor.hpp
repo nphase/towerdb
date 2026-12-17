@@ -671,6 +671,11 @@ template <class Clock> class BasicReactor {
                 reply = execute(db, args, clock.wall_ms(), resp3);
         } catch (const Full&) {
             ++storage_refusals;
+            if (target.request) {
+                target.request->refused = true;
+                target.request->free_pages = db.bank_pages() - db.pages();
+                target.request->copying = db.copying();
+            }
             reply = "-OOM storage capacity reached\r\n";
         }
         if (trace)

@@ -21,6 +21,8 @@ struct RequestTrace {
     Time ready{}, sent{};
     size_t origin = 0, owner = 0;
     Time posted{}, dequeued{}, released{}, received{};
+    size_t free_pages = 0;
+    bool refused = false, copying = false;
 };
 
 class RequestLog {
@@ -41,15 +43,17 @@ class RequestLog {
         bool copying, switched;
         size_t owner;
     };
-    std::vector<Maintenance> slices{RequestTrace::limit};
+    std::vector<Maintenance> slices;
     std::atomic<size_t> count = 0, slow = 0, serviced = 0;
     std::array<std::atomic<bool>, 65> assigned{};
 
   public:
-    explicit RequestLog(size_t shards = 1, bool measure_cpu = false, bool work = false)
+    explicit RequestLog(size_t shards = 1, bool measure_cpu = false, bool work = false,
+                        bool capacity = false)
         : owners(shards), cpu(measure_cpu),
-          requests(shards > 1 ? RequestTrace::group_limit : RequestTrace::limit),
-          profiles(work ? shards : 0), details(work ? RequestTrace::limit : 0) {}
+          requests(shards > 1 || capacity ? RequestTrace::group_limit : RequestTrace::limit),
+          profiles(work ? shards : 0), details(work ? RequestTrace::limit : 0),
+          slices(capacity ? 2 * RequestTrace::group_limit : RequestTrace::limit) {}
     WorkProfile* profile(size_t owner) {
         return profiles.empty() ? nullptr : &profiles.at(owner);
     }
@@ -107,10 +111,14 @@ class RequestLog {
             out << "OWNERS " << owners << '\n';
         for (size_t i = 0; i < used; ++i) {
             auto& r = requests[i];
-            out << "SERVER " << r.lane << ' ' << r.sequence << (r.get ? " GET" : " SET")
+            out << "SERVER " << r.lane << ' ' << r.sequence
+                << (r.get ? " GET" : r.refused ? " REFUSED" : " SET")
                 << ' ' << ns(r.admitted) << ' ' << ns(r.issued) << ' ' << ns(r.submitted)
                 << ' ' << ns(r.data_done) << ' ' << ns(r.flush_done) << ' ' << ns(r.descriptor_done)
                 << ' ' << ns(r.ready) << ' ' << ns(r.sent) << '\n';
+            if (r.refused)
+                out << "FULL " << r.lane << ' ' << r.sequence << ' ' << r.free_pages << ' '
+                    << r.copying << '\n';
             if (owners > 1)
                 out << "ROUTE " << r.lane << ' ' << r.sequence << ' ' << r.origin << ' '
                     << r.owner << ' ' << ns(r.posted) << ' ' << ns(r.dequeued) << ' '

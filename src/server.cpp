@@ -52,7 +52,7 @@ struct Config {
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1, checkpoint_step_pct = 50;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
-    bool rotate_accept = false, trace_cpu = false, trace_work = false;
+    bool rotate_accept = false, trace_cpu = false, trace_work = false, trace_capacity = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
@@ -99,6 +99,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--trace-owners") {
             c.trace_owners = true;
+            continue;
+        }
+        if (k == "--trace-capacity") {
+            c.trace_capacity = c.trace_requests = true;
             continue;
         }
         if (k == "--trace-requests") {
@@ -792,7 +796,8 @@ struct Server {
     }
     void run() {
         if (cfg.trace_requests || cfg.trace_owners)
-            requests = std::make_shared<RequestLog>(cfg.shards, cfg.trace_cpu, cfg.trace_work);
+            requests = std::make_shared<RequestLog>(cfg.shards, cfg.trace_cpu, cfg.trace_work,
+                                                    cfg.trace_capacity);
         if (cfg.profile_get)
             profile = std::make_unique<ReadProfile>();
         int wake[2] = {-1, -1};

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Keep refusal counts separate from successful writes and balance both banks."""
+from collections import Counter
 from contextlib import redirect_stdout
 from io import StringIO
 import json
@@ -9,6 +10,7 @@ import sys
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
 from fill_report import SCANS, STEPS, report, validate
+from refusal_report import tables, verify
 
 
 def reject(fn, data):
@@ -72,9 +74,35 @@ if scan.exists():
         reject(validate, trials[i])
         meta[key] = original
 
+refusals = repo / "docs/results/docker-refusals.jsonl"
+if refusals.exists():
+    trials = list(map(json.loads, refusals.read_text().splitlines()))
+    with redirect_stdout(StringIO()) as table:
+        tables(trials)
+    assert table.getvalue().strip() in (repo / "docs/refusals.md").read_text()
+    traces = [r["trace"] for r in trials]
+    assert all(t["states"] == [[1, 1, r["CAPACITY"]["refused"]]] for t, r in zip(traces, trials))
+    assert [sum(t[k] for t in traces) for k in ("periods", "open_end", "stuck_ns", "late",
+            "full_gets", "full_late")] == [428, 3, 28478287476, 68433, 387287, 24582]
+    first = [event for t in traces for event in t["first"]]
+    assert Counter(x["op"] for x in first) == {"GET": 95, "SET": 30, "REFUSED": 3}
+    assert Counter(max(("dispatch", "before", "server", "after"), key=x.get)
+                   for x in first) == {"dispatch": 69, "server": 58, "after": 1}
+    trace = traces[0]
+    for obj, key, wrong in (
+        (trace, "paired", 191999), (trace, "states", [[2, 1, 0]]), (trace, "periods", 999),
+        (trace, "stuck_ns", 1), (trace, "copy_ns", -1), (trace, "full_late", 10**6),
+        (trace, "full_gets", 0), (trace, "open_end", -1), (trace, "peak_ns", 0),
+        (trace, "late", 0), (trace["first"][0], "lane", 17), (trace["onset"], "op", "BAD"),
+        (trace["onset"], "server", -1), (trace["onset"], "copy_ns", 10**12),
+    ):
+        before, obj[key] = obj[key], wrong
+        reject(verify, trials[0])
+        obj[key] = before
+
 # Compare the joint acceptance condition per run. A fast run with failed
 # writes cannot qualify by borrowing a success count from a slower trial.
-suites = ("work", "probes", "fill", "step", "scan")
+suites = ("work", "probes", "fill", "step", "scan", "refusals")
 sources = [repo / f"docs/results/docker-{suite}.jsonl" for suite in suites]
 if all(path.exists() for path in sources):
     register = (repo / "docs/validation.md").read_text()

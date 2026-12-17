@@ -42,7 +42,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Check the latest acknowledged overwrite](docs/operations.md#checking-versions-across-spdk-export-and-restore) across high-fill SPDK restart, file restore and deliberate rollback of one key.
 - [x] [Compare smaller steps between checkpoints](docs/step.md) with unchanged publication barriers and per-command storage error counts.
 - [x] [Test skipping empty slots during high live fill](docs/scan.md) at the default checkpoint step.
-- [ ] Trace high-fill refusals and the first late request per connection. Compare synchronous checkpoint destination writes with bounded asynchronous writes.
+- [x] [Trace high-fill refusals and the first missed arrival per connection](docs/refusals.md) with free pages and bank switch times.
+- [ ] Compare synchronous checkpoint destination writes with bounded asynchronous writes. Ensure that no abandoned write can modify a reused bank.
 - [ ] Restore write headroom at high live fill. Compare admission, write amplification, tail latency and progress under sustained demand and bursts.
 - [ ] Measure the cost of each work class and the gap between socket polls on dedicated hardware before testing a deficit scheduler.
 - [x] [Compare up-front checkpoint memory and incremental reset](docs/operations.md#reserving-checkpoint-memory) with allocation on demand.

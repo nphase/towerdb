@@ -15,6 +15,8 @@ def read(path):
     check(row["case"] == path.name, "wrong case")
     for line in (path / "client").read_text().splitlines():
         key, *parts = line.split()
+        if path.name.startswith("mark-") and key in ("CLIENT", "LOOPBACK_START"):
+            continue
         if key.startswith("keys="):
             parts.insert(0, key)
             key = "plan"
@@ -26,8 +28,9 @@ def read(path):
 def validate(r):
     kind, live, mix, mode, _ = r["case"].split("-")
     n, deferred = int(live), mode == "defer"
-    skip = kind == "scan" and mode == "skip"
-    if kind == "scan":
+    scanning = kind in ("scan", "mark")
+    skip = scanning and mode == "skip"
+    if scanning:
         deferred = True
         check(r["info"]["checkpoint_step_pct"] == 50 and
               "storage_refusals" in r["info"], "scan settings")
@@ -79,7 +82,7 @@ def validate(r):
           s["mirrored_records"] + s["deferred_records"] <= count, "checkpoint settings")
     # Each window consumes a disjoint set of positions. Allow one
     # unfinished scan, and one incomplete pass per abandoned destination.
-    if kind == "scan":
+    if scanning:
         check(s["skipped_slots"] + s["reads"] <=
               10240 * (switches + s["aborts"] + 1), "positions scanned")
     # Three data pages per record, one descriptor per successful SET and
@@ -113,7 +116,7 @@ def report(rows, order=ORDER):
               f"{r['SET']['p99_ns']/1000:,.1f} | {r['SET']['samples']:,} | "
               f"{r['REFUSED']['samples']:,} | {load['in_window']:,} | {rate:,.0f} | {cpu:.2f} |")
     print()
-    scan = order == SCANS
+    scan = order == SCANS or order[0].startswith("mark-")
     columns = " Skipped | Source reads |" if scan else ""
     print(f"| Case | Switches | Aborts | Min free pages | SETs left |{columns} Mirrored | Deferred | "
           "Shadow pages | Total pages written | WA |")
