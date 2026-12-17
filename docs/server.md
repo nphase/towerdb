@@ -253,6 +253,8 @@ Use a dedicated empty test server for the load generators. The native tool takes
 ./build/latency 6380 4 1000 12 4096 8192
 ```
 
+Use [mixed records](independent.md) on an empty test server with `./build/latency --mixed-records --windows --poll-workers 2 6380 20 16000 12 1716`. The four final numeric arguments after the port are the client count (20), requests/s (a multiple of 20), seconds and key count (at least 19). This mode requires `--windows` or `--windows-local`. The first 16 keys get versioned overwrites from three dedicated clients. Seventeen others read unchanged 1, 4 and 8 KiB values. The client prints each width separately, the final accepted version per writer key and the zero-based slots of refused writes. It exits 3 on capacity refusals. A mismatch or any unexpected error fails the run.
+
 Scheduled latency starts at the intended arrival, including waiting behind earlier calls. Dispatch lag measures time until send. RTT measures send through receipt. Percentiles cannot be subtracted to decompose a request. Timing includes client overhead. The test stops on reply mismatch or timeout. Python tools/load.py offers a configurable payload and reports errors. Do not compare these short closed-connection tests to production SLOs without controlled hardware and sustained load.
 
 CONFIG GET accepts an exact name or * for port, databases, maxclients, tower-durability, tower-flush-ms, tower-cache-mib and tower-shards. No password is returned. A missing file in an otherwise present shard set prevents startup. A new file receives a commit page, while an existing file with two blank commit pages is rejected. A completely new prefix still creates an empty database.

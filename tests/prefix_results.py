@@ -10,15 +10,16 @@ import sys
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
-from prefix_report import mixed, burst, PAGES, WIDTH
+from prefix_report import mixed, burst, PAGES, WIDTH, MID
+from independent_report import report, MIDDLE
 
 
-def replay(name, report):
-    source = repo / f"docs/results/docker-prefix{name}.jsonl"
+def replay(name, report, doc="prefix"):
+    source = repo / f"docs/results/docker-{name}.jsonl"
     rows = list(map(json.loads, source.read_text().splitlines()))
     with redirect_stdout(StringIO()) as table:
         report(rows)
-    assert table.getvalue().strip() in (repo / "docs/prefix.md").read_text()
+    assert table.getvalue().strip() in (repo / f"docs/{doc}.md").read_text()
     return rows
 
 
@@ -36,9 +37,33 @@ def reject(report, rows, path, value):
     raise AssertionError(f"corrupt result accepted at {path}")
 
 
+mid = replay("prefix-middle", partial(burst, order=MID), "independent")
+for r in mid:
+    assert len(r["refused"]) == (0 if r["info"]["scale_reclaim"] else 12)
+reads = replay("independent", report, "independent")
+middle = replay("independent-middle", partial(report, arms=MIDDLE), "independent")
+for r in reads + middle:
+    assert [r["GET_" + str(w)]["samples"] for w in (1024, 4096, 8192)] == [54085, 54468, 54647]
+for path, value in (
+        ((0, "plan", "write_keys"), 15),
+        ((0, "info", "ring_start_pct"), 93),
+        ((1, "DISPATCH", "after_set"), 1),
+        ((1, "VERSIONS", "k0"), 0),
+        ((0, "REFUSED_SLOTS"), {"s1": 1, "s1507": 1, "s1514": 1, "s1520": 1}),
+        ((2, "GET_1024_SUM", "rtt_ns"), 0),
+        ((3, "GET_4096", "samples"), 0),
+        ((4, "GET_8192", "p999_ns"), 0),
+        ((5, "windows", 0, "gets"), 0),
+        ((6, "info", "ring_relocated_pages"), 0),
+        ((7, "info", "async_gets"), 0),
+        ((8, "seastar"), 0),
+        ((9, "checked"), 1715)):
+    reject(report, reads, path, value)
+
+
 width_report = partial(burst, order=WIDTH)
-width = replay("-width", width_report)
-pages = replay("-pages", partial(burst, order=PAGES))
+width = replay("prefix-width", width_report)
+pages = replay("prefix-pages", partial(burst, order=PAGES))
 for r in pages:
     assert len(r["refused"]) == (6 if r["info"]["scale_reclaim"] else 12)
 for r in width:
@@ -58,8 +83,8 @@ recheck = list(map(json.loads, again))
 with redirect_stdout(StringIO()):
     burst(recheck)
 assert all(len(r["refused"]) == (0 if r["info"]["scale_reclaim"] else 4) for r in recheck)
-timed = replay("", mixed)
-bursts = replay("-burst", burst)
+timed = replay("prefix", mixed)
+bursts = replay("prefix-burst", burst)
 for r in bursts:
     scaled = r["info"]["scale_reclaim"]
     assert len(r["refused"]) == r["info"]["ring_limit_hits"] == (0 if scaled else 4)

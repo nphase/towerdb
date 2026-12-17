@@ -14,6 +14,8 @@ BURST = [f"prefix-burst-{runtime}-{arm}" for runtime in ("native", "seastar") fo
 PAGES = [name.replace("-burst-", "-mixed-") for name in BURST]
 WIDTH = [f"prefix-width-{runtime}-{arm}" for runtime in ("native", "seastar") for arm in
          ("fixed-1", "scaled-1", "both-1", "low-1", "low-2", "both-2", "scaled-2", "fixed-2")]
+MID = [f"prefix-width-{runtime}-{arm}" for runtime in ("native", "seastar")
+       for arm in ("mid-1", "lead-1", "lead-2", "mid-2")]
 
 
 def counters(o, scaled):
@@ -72,8 +74,8 @@ def burst(rows, *, order=BURST):
     for r in rows:
         m = r["info"]
         _, _, runtime, policy, rep = r["case"].split("-")
-        scaled = policy in ("scaled", "both")
-        trigger = 90 if policy in ("low", "both") else 94
+        scaled = policy in ("scaled", "both", "lead")
+        trigger = 93 if order == MID else 90 if policy in ("low", "both") else 94
         expected = dict(durability="durable", ring=1, keys=count, cache_mib=0, async_reclaim=1,
                         group_sets=8, pace_groups=1, scale_reclaim=int(scaled), ring_start_pct=trigger,
                         rejected_commands=0, expiry_budget=8, async_expiry=1)
@@ -96,7 +98,7 @@ def burst(rows, *, order=BURST):
               extents <= moved <= 3 * extents and (order != BURST or moved == 3 * extents) and
               m["pages_written"] == gen + 3447 + 3 * accepted + moved,
               "burst publication balance")
-        if order == WIDTH or "initial_extents" in r:
+        if order in (WIDTH, MID) or "initial_extents" in r:
             check(r["initial_extents"] == count and r["initial_pages"] == 3447 and
                   count <= r["recovered_extents"] <= count + accepted, "extent accounting")
         if order != BURST:
@@ -118,6 +120,7 @@ if __name__ == "__main__":
     modes.add_argument("--burst", dest="order", action="store_const", const=BURST)
     modes.add_argument("--pages", dest="order", action="store_const", const=PAGES)
     modes.add_argument("--width", dest="order", action="store_const", const=WIDTH)
+    modes.add_argument("--middle", dest="order", action="store_const", const=MID)
     parser.add_argument("--save", type=Path)
     args = parser.parse_args()
     if args.source.is_file():

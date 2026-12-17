@@ -115,6 +115,8 @@ Moving from the scaled 94% policy to scaled 90% used 11,250–11,258 engine page
 
 All **41,184** version checks across the 24 mixed-size restarts passed. The [ring replay test](../tests/crash.cpp) exercises all 8,193 allowed value lengths and 294 wraps. It compares extent counts at periodic reopens and after each of 120 maximum-size updates, including packed records and skipped wrap padding. The [reactor test](../tests/reactor.cpp) also checks the mixed layout with one repeatedly overwritten key and a dependent GET after every batch.
 
+See the [independent read tests](independent.md) for the 93% follow-up and scheduled 85/15 traffic at all three triggers.
+
 ## Interruption tests
 
 The [fault suite](../tests/crash.cpp) exercises a 65-page data span. After three live extents move, 45 source pages remain. The scaled hint is three pages, one above the fixed window. A queued SET still fits. The scaled policy takes an extra slice and reaches the obsolete fifth record. The test interrupts data and descriptor writes, both flush boundaries and subsequent reuse, restoring from the stable image after each cut. Separate writes passed 600 cuts, including 280 after ACK. Combined writes passed 780, including 360 after ACK. All acknowledged replacements and untouched records survived. These tests simulate loss of volatile state. Neither the simulation nor a process kill measures drive-cache behavior during a physical outage.

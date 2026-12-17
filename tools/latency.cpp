@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "histogram.hpp"
+#include "mixed_records.hpp"
 #include "request_trace.hpp"
 #include "latency_connection.hpp"
 #include <csignal>
@@ -15,6 +16,7 @@
 
 using namespace std::chrono;
 using Clock = steady_clock;
+namespace mix = bench::mixed;
 struct Samples {
     tower::Histogram schedule, elapsed, roundtrip;
     void merge(const Samples& other) {
@@ -93,7 +95,8 @@ int main(int argc, char** argv) try {
         argv += 2;
     }
     bool capacity = trace_capacity;
-    if (argc > 1 && std::string_view(argv[1]) == "--capacity") {
+    const bool mixed = argc > 1 && std::string_view(argv[1]) == "--mixed-records";
+    if (mixed || (argc > 1 && std::string_view(argv[1]) == "--capacity")) {
         capacity = true;
         if (trace || probe)
             return 2;
@@ -113,6 +116,8 @@ int main(int argc, char** argv) try {
         --argc;
         ++argv;
     }
+    if (mixed && (!windows || dispatch_trace))
+        return 2;
     if (probe && (windows || dispatch_trace))
         return 2;
     int poll_workers = 0;
@@ -149,13 +154,18 @@ int main(int argc, char** argv) try {
                "--probe get|ping | --capacity | --trace-capacity] [--pause-us N] "
                "[--trace-dispatch] [--windows | --windows-local] [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] "
-               "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
+               "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
+               "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
+               "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n";
         return 2;
     }
     int port = std::stoi(argv[1]), clients = std::stoi(argv[2]), rate = std::stoi(argv[3]),
         seconds = std::stoi(argv[4]);
     const auto keys = argc > 5 ? std::stoll(argv[5]) : 1000;
-    const auto bytes = argc > 6 ? std::stoi(argv[6]) : 128;
+    if (mixed && (argc != 6 || clients != mix::clients || rate % mix::clients ||
+                  keys < mix::mutable_keys + 3))
+        return 2;
+    const auto bytes = mixed ? 8192 : argc > 6 ? std::stoi(argv[6]) : 128;
     const auto hot_keys = argc == 9 ? std::stoll(argv[7]) : 0;
     const auto hot_pct = argc == 9 ? std::stoi(argv[8]) : 0;
     if (capacity && bytes != 8192)
@@ -187,6 +197,7 @@ int main(int argc, char** argv) try {
     struct Sample {
         int64_t scheduled, sent, finish;
         bool get, accepted;
+        uint8_t width;
     };
     struct Pacing {
         int64_t prepared, awake;
@@ -201,9 +212,13 @@ int main(int argc, char** argv) try {
     std::vector<CheckGap> gaps(local_windows && poll_workers ? operations : 0);
     if (probe)
         std::cout << (ping ? "ping_only=1 " : "get_only=1 ");
-    std::cout << "keys=" << (ping ? 0 : keys) << " value_bytes=" << (ping ? 0 : bytes) << " clients=" << clients
+    std::cout << "keys=" << (ping ? 0 : keys)
+              << (mixed ? " max_value_bytes=" : " value_bytes=") << (ping ? 0 : bytes)
+              << " clients=" << clients
               << " rate=" << rate << " seconds=" << seconds;
-    if (capacity)
+    if (mixed)
+        std::cout << " capacity=1 mixed_records=1 max_key_bytes=256 write_keys=" << mix::mutable_keys;
+    else if (capacity)
         std::cout << " capacity=1 key_bytes=256";
     if (dispatch_trace)
         std::cout << " trace_dispatch=1";
@@ -217,18 +232,21 @@ int main(int argc, char** argv) try {
         std::cout << " hot_keys=" << hot_keys << " hot_percent=" << hot_pct;
     std::cout << std::endl;
     const std::string get = "*2\r\n$3\r\nGET\r\n", set = "*3\r\n$3\r\nSET\r\n", ok = "+OK\r\n";
-    const auto key = [capacity](uint64_t id) {
+    const auto key = [capacity, mixed](uint64_t id) {
         if (!capacity)
             return bulk("bench:" + std::to_string(id));
-        std::string bytes(256, '\0');
+        std::string bytes(mixed ? mix::key_sizes[mix::width(id)] : 256, '\0');
         for (size_t j = 0; j < 8; ++j)
             bytes[j] = static_cast<char>(id >> (8 * j));
         for (size_t j = 8; j < bytes.size(); ++j)
             bytes[j] = static_cast<char>(j - 8);
         return bulk(bytes);
     };
-    const auto value = [bytes](uint64_t id) {
-        std::string payload(bytes, 'x');
+    const auto value = [bytes, mixed](uint64_t id, uint64_t version = 0) {
+        std::string payload(mixed ? mix::value_sizes[mix::width(id)] : bytes, 'x');
+        if (mixed)
+            for (size_t j = 0; j < sizeof(version); ++j)
+                payload[sizeof(id) + j] = static_cast<char>(version >> (8 * j));
         for (size_t j = 0; j < std::min(payload.size(), sizeof(id)); ++j)
             payload[j] = static_cast<char>(id >> (8 * j));
         return bulk(payload);
@@ -268,6 +286,7 @@ int main(int argc, char** argv) try {
         int64_t slot;
         std::mt19937 rng, cohort;
         bool read = false, popular = false, previous_read = false;
+        uint8_t width = 0;
         Clock::time_point target, sent, last_check;
         std::string command, data;
         std::optional<bench::Connection::Exchange> pending;
@@ -283,13 +302,21 @@ int main(int argc, char** argv) try {
         uint64_t k = l.rng();
         if (keys > UINT32_MAX)
             k = (k << 32) | l.rng();
-        l.popular = hot_keys && int(l.cohort() % 100) < hot_pct;
-        if (l.popular)
-            k %= hot_keys;
-        else
-            k = hot_keys + k % (keys - hot_keys);
-        l.read = l.rng() % 100 < 85 || probe;
-        l.data = ping ? std::string("+PONG\r\n") : value(k);
+        if (mixed) {
+            const int id = mix::write_key(j);
+            l.read = id < 0;
+            k = l.read ? mix::mutable_keys + k % (keys - mix::mutable_keys) : uint64_t(id);
+            l.width = mix::width(k);
+            l.data = value(k, l.read ? 0 : j + 1);
+        } else {
+            l.popular = hot_keys && int(l.cohort() % 100) < hot_pct;
+            if (l.popular)
+                k %= hot_keys;
+            else
+                k = hot_keys + k % (keys - hot_keys);
+            l.read = l.rng() % 100 < 85 || probe;
+            l.data = ping ? std::string("+PONG\r\n") : value(k);
+        }
         l.command = ping ? std::string("*1\r\n$4\r\nPING\r\n")
                          : l.read ? get + key(k) : set + key(k) + l.data;
         if (dispatch_trace)
@@ -298,7 +325,8 @@ int main(int argc, char** argv) try {
     auto complete = [&](int i, Lane& l, bool accepted, Clock::time_point finish) {
         const auto target = l.target, sent = l.sent;
         if (!samples.empty())
-            samples[l.slot] = {ns(target - start), ns(sent - start), ns(finish - start), l.read, accepted};
+            samples[l.slot] = {ns(target - start), ns(sent - start), ns(finish - start),
+                               l.read, accepted, l.width};
         // Only the previous verified reply can occupy this part of dispatch.
         auto& m = stats[i];
         if (l.read) {
@@ -534,6 +562,33 @@ int main(int argc, char** argv) try {
             for (auto& sample : *group)
                 totals->merge(sample);
             report(group == &hot ? "GET_HOT" : "GET_COLD", totals.get());
+        }
+    }
+    if (mixed) {
+        // Reconstruct from verified responses outside the timed interval.
+        std::vector<Samples> widths(mix::value_sizes.size());
+        std::array<int64_t, mix::mutable_keys> latest{};
+        std::cout << "REFUSED_SLOTS";
+        for (size_t slot = 0; slot < samples.size(); ++slot) {
+            const auto& s = samples[slot];
+            if (s.get) {
+                auto& w = widths[s.width];
+                w.schedule.add(s.sent - s.scheduled);
+                w.elapsed.add(s.finish - s.scheduled);
+                w.roundtrip.add(s.finish - s.sent);
+            } else if (s.accepted) {
+                latest.at(mix::write_key(slot)) = slot + 1;
+            } else {
+                std::cout << " s" << slot << "=1";
+            }
+        }
+        std::cout << "\nVERSIONS";
+        for (size_t i = 0; i < latest.size(); ++i)
+            std::cout << " k" << i << '=' << latest[i];
+        std::cout << '\n';
+        for (size_t i = 0; i < widths.size(); ++i) {
+            const auto label = "GET_" + std::to_string(mix::value_sizes[i]);
+            report(label.c_str(), &widths[i]);
         }
     }
     return rejections ? 3 : 0;

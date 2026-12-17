@@ -17,7 +17,7 @@ def read(path):
         key, *parts = line.split()
         if path.name.startswith(("mark-", "span-", "tick-", "pair-", "path-", "resume-", "hold-", "issued-")) and key in ("CLIENT", "LOOPBACK_START"):
             continue
-        if path.name.startswith(("watch-", "progress-", "expiry-", "expiry100-", "expirywait-", "expiryio-")) and key == "LOOPBACK_START":
+        if path.name.startswith(("watch-", "prefix-reads-", "progress-", "expiry-", "expiry100-", "expirywait-", "expiryio-")) and key == "LOOPBACK_START":
             check("start_ns" not in row and len(parts) == 1, "wrong local clock")
             row["start_ns"] = int(parts[0])
             continue

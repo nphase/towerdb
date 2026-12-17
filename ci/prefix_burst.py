@@ -22,6 +22,15 @@ FIELDS = ("durability", "ring", "keys", "cache_mib", "async_reclaim", "group_set
           "ring_relocated_pages", "reactor_queue_peak", "async_expiry", "expiry_budget")
 
 
+def cleaning(policy):
+    options = OPTIONS[OPTIONS.index("--ring"):]
+    start = {"fixed": 94, "scaled": 94, "low": 90, "both": 90, "mid": 93, "lead": 93}
+    options[options.index("--ring-start-pct")+1] = str(start[policy])
+    if policy in ("scaled", "both", "lead"):
+        options.append("--scale-reclaim")
+    return options
+
+
 def run(path):
     _, layout, runtime, policy, rep = path.name.split("-")
     check(layout in ("burst", "width"), "unexpected record layout")
@@ -38,18 +47,14 @@ def run(path):
     def value(i, version):
         return i.to_bytes(8, "little") + bytes([version]) * (widths(i)[1] - 8)
 
-    check(runtime in ("native", "seastar") and policy in ("fixed", "scaled", "low", "both")
+    check(runtime in ("native", "seastar") and policy in ("fixed", "scaled", "low", "both", "mid", "lead")
           and rep in ("1", "2"),
           "unexpected case")
     if runtime == "native" and policy == "fixed" and rep == "1":
         refused(1, b"--scale-reclaim requires", "--scale-reclaim")
         refused(1, b"--scale-reclaim requires", "--ring", "--async-reclaim",
                 "--group-sets", "8", "--scale-reclaim")
-    options = OPTIONS[OPTIONS.index("--ring"):]
-    if policy in ("low", "both"):
-        options[options.index("--ring-start-pct")+1] = "90"
-    if policy in ("scaled", "both"):
-        options.append("--scale-reclaim")
+    options = cleaning(policy)
     versions = [0] * count
     errors = []
     with serve(1, "--initialize", *options, limit=2048, seastar=runtime == "seastar") as (p, client), \
