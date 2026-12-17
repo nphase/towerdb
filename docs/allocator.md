@@ -143,6 +143,25 @@ The [focused regression test](../tests/poll_alloc.py) holds each of eight sequen
 
 Both processes returned all eight expected values in 50.19–50.34 ms each. The [recorded samples](results/docker-poll-alloc.jsonl) show that the allocations tracked busy polling in the original loop and nearly disappeared when storage was retained. The imposed delay dominates the end-to-end time. This test makes no claim about GET p99 under mixed traffic. The [meter unit test](../tests/alloc_meter.cpp) also checks alignment, zero-size allocation, local frees and the size and thread identity of a remote free under both libraries.
 
+### Mixed traffic after the poll change
+
+The [eight additional trials](results/docker-allocator-poll.jsonl) used the same scheduled workload and the platform allocator. Each distribution ran with reply reuse off, on, on and off. The retained vector was enabled throughout. All 36,864 post-restart values were checked.
+
+| Run | Reused | GET p99 µs | GET p99.9 ms | SET p99 µs | CPU s | Peak MiB | RSS Δ MiB | In 12 s | Refused |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| uniform-glibc-base-poll1 | 0 | 96,206.8 | 146.01 | 96,206.8 | 48.45 | 29.7 | +2.0 | 192,000 | 0 |
+| uniform-glibc-reuse-poll1 | 122,400 | 12,075.0 | 26.35 | 12,959.7 | 48.34 | 29.7 | +2.0 | 191,997 | 0 |
+| uniform-glibc-reuse-poll2 | 122,400 | 10,043.4 | 33.52 | 11,780.1 | 48.14 | 29.6 | +2.0 | 192,000 | 0 |
+| uniform-glibc-base-poll2 | 0 | 1,591.3 | 9.04 | 2,261.0 | 48.75 | 29.6 | +2.0 | 192,000 | 0 |
+| skew-glibc-base-poll1 | 0 | 3,137.5 | 9.26 | 3,252.2 | 48.45 | 29.6 | +1.8 | 191,995 | 0 |
+| skew-glibc-reuse-poll1 | 122,483 | 96,206.8 | 127.53 | 98,697.2 | 47.02 | 29.4 | +1.8 | 191,995 | 0 |
+| skew-glibc-reuse-poll2 | 122,483 | 2,158.6 | 17.27 | 2,678.8 | 48.68 | 29.4 | +1.7 | 192,000 | 0 |
+| skew-glibc-base-poll2 | 0 | 133,562.4 | 157.55 | 134,217.7 | 44.88 | 29.6 | +1.8 | 191,989 | 0 |
+
+All 1,536,000 requests succeeded. Twenty-four finished after the deadline, with a maximum drain of 0.513 ms. None of the eight runs met the 250 µs scheduled GET p99 goal. The best reached 1.59 ms and the slowest reached 133.56 ms. Even the interval between sending the request and receiving its reply exceeded 600 µs at p99 in every run. Improving client dispatch alone would leave a large gap.
+
+The mixed results were collected after both original batches. They cannot isolate the effect of this change from variation in VM scheduling. Keep the bounded descriptor storage for its measured reduction in allocations. Repeat on dedicated hardware with separate client and server hosts before attributing a latency change to it.
+
 ## Reproduce
 
 Build the [Seastar fixture](runtime.md#reproduce) first. Use a disposable Linux Docker VM with at least twelve logical CPUs. These experiments run the native server. Use a new output directory for each batch. No host device is required.
@@ -150,11 +169,12 @@ Build the [Seastar fixture](runtime.md#reproduce) first. Use a disposable Linux 
 ```sh
 docker build -t towerdb-allocator - < ci/allocator.Dockerfile
 out=$(mktemp -d)
-for suite in footprint alloc-meter alloc-timed reply-loans poll-alloc; do
+for suite in footprint alloc-meter alloc-timed reply-loans poll-alloc alloc-poll; do
     docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" -w /out/build \
         towerdb-allocator bash /src/ci/stall.sh "$suite" || exit 1
 done
 python3 -B ci/allocator_report.py "$out" --save "$out/allocator.jsonl"
+python3 -B ci/allocator_report.py --poll "$out" --save "$out/poll.jsonl"
 ```
 
 Replay the archived tables and corruption checks without Docker using `python3 -B tests/allocator_results.py`.

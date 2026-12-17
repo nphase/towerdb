@@ -9,7 +9,7 @@ import sys
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
-from allocator_report import EMPTY, METER, TIMED, report
+from allocator_report import EMPTY, METER, POLL, TIMED, report
 
 doc = (repo / "docs/allocator.md").read_text()
 for batch in ("allocator", "allocator-repeat"):
@@ -22,6 +22,16 @@ for batch in ("allocator", "allocator-repeat"):
     for r in rows[len(EMPTY):]:
         assert all(("ring_inline_gets" in o) == (batch == "allocator-repeat") for o in r["info"]["owners"])
 
+
+post = [json.loads(line) for line in (repo/"docs/results/docker-allocator-poll.jsonl").read_text().splitlines()]
+assert [r["case"] for r in post] == POLL
+with redirect_stdout(StringIO()) as table:
+    report(post)
+assert table.getvalue().strip() in doc
+assert all("ring_inline_gets" in o for r in post for o in r["info"]["owners"])
+assert sum(r["LOAD"]["completed"] for r in post) == 1_536_000
+assert sum(r["LOAD"]["in_window"] for r in post) == 1_535_976
+assert min(r["GET"]["rtt_p99_ns"] for r in post) > 600_000
 
 poll = [json.loads(line) for line in (repo/"docs/results/docker-poll-alloc.jsonl").read_text().splitlines()]
 assert [r["loop"] for r in poll] == ["Original", "Retained vector"]
@@ -41,6 +51,7 @@ def reject(data):
     raise AssertionError("incorrect allocator trial accepted")
 
 
+reject(post[:-1])
 reject(rows[:-1])
 for label, path, value in [
     (EMPTY[0], ("keys",), 1),
