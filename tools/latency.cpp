@@ -52,7 +52,7 @@ struct LateGets {
 struct Pair {
     LateGets late;
     Samples gets, puts;
-    uint64_t in_window = 0;
+    uint64_t in_window = 0, refused_in_window = 0;
     Clock::time_point last{};
     uint64_t after_get = 0, after_set = 0, blocked_ns = 0, other_ns = 0;
 };
@@ -90,6 +90,13 @@ int main(int argc, char** argv) try {
         argc -= 2;
         argv += 2;
     }
+    bool capacity = argc > 1 && std::string_view(argv[1]) == "--capacity";
+    if (capacity) {
+        if (trace || probe)
+            return 2;
+        --argc;
+        ++argv;
+    }
     int spin_us = 60;
     if (argc > 2 && std::string_view(argv[1]) == "--spin-us") {
         size_t used = 0;
@@ -110,7 +117,7 @@ int main(int argc, char** argv) try {
     if (argc < 5 || (argc > 7 && argc != 9)) {
         std::cerr
             << "latency [--trace-requests | --trace-loopback | --trace-owners | --trace-client | "
-               "--probe get|ping] [--pause-us N] [--spin-us N] [--auth | --tls HOST CA CERT KEY] "
+               "--probe get|ping | --capacity] [--pause-us N] [--spin-us N] [--auth | --tls HOST CA CERT KEY] "
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
         return 2;
     }
@@ -120,6 +127,8 @@ int main(int argc, char** argv) try {
     const auto bytes = argc > 6 ? std::stoi(argv[6]) : 128;
     const auto hot_keys = argc == 9 ? std::stoll(argv[7]) : 0;
     const auto hot_pct = argc == 9 ? std::stoi(argv[8]) : 0;
+    if (capacity && bytes != 8192)
+        return 2;
     if (probe && (argc == 9 || (ping && argc != 5)))
         return 2;
     if (argc == 9 && (hot_keys < 1 || hot_keys >= keys || hot_pct < 1 || hot_pct > 99))
@@ -147,13 +156,24 @@ int main(int argc, char** argv) try {
         std::cout << (ping ? "ping_only=1 " : "get_only=1 ");
     std::cout << "keys=" << (ping ? 0 : keys) << " value_bytes=" << (ping ? 0 : bytes) << " clients=" << clients
               << " rate=" << rate << " seconds=" << seconds;
+    if (capacity)
+        std::cout << " capacity=1 key_bytes=256";
     if (spin_us != 60)
         std::cout << " spin_us=" << spin_us;
     if (hot_keys)
         std::cout << " hot_keys=" << hot_keys << " hot_percent=" << hot_pct;
     std::cout << std::endl;
     const std::string get = "*2\r\n$3\r\nGET\r\n", set = "*3\r\n$3\r\nSET\r\n", ok = "+OK\r\n";
-    const auto key = [](int64_t id) { return bulk("bench:" + std::to_string(id)); };
+    const auto key = [capacity](uint64_t id) {
+        if (!capacity)
+            return bulk("bench:" + std::to_string(id));
+        std::string bytes(256, '\0');
+        for (size_t j = 0; j < 8; ++j)
+            bytes[j] = static_cast<char>(id >> (8 * j));
+        for (size_t j = 8; j < bytes.size(); ++j)
+            bytes[j] = static_cast<char>(j - 8);
+        return bulk(bytes);
+    };
     const auto value = [bytes](uint64_t id) {
         std::string payload(bytes, 'x');
         for (size_t j = 0; j < std::min(payload.size(), sizeof(id)); ++j)
@@ -175,6 +195,7 @@ int main(int argc, char** argv) try {
     for (int64_t i = 0; !ping && i < keys; ++i)
         preload.request(set + key(i) + value(i), ok);
     std::vector<Pair> stats(clients);
+    std::vector<Samples> refused(capacity ? clients : 0);
     std::vector<Samples> hot(hot_keys ? clients : 0), cold(hot_keys ? clients : 0);
     // Finish handshakes and AUTH before starting the arrival schedule.
     std::vector<std::unique_ptr<bench::Connection>> connections;
@@ -217,8 +238,9 @@ int main(int argc, char** argv) try {
                     pause_end = ns(Clock::now() - start);
                 }
                 auto sent = Clock::now();
+                bool accepted;
                 try {
-                    c.request(command, read ? data : ok);
+                    accepted = c.request(command, read ? data : ok, capacity && !read);
                 } catch (const std::exception&) {
                     failed = true;
                     return;
@@ -239,13 +261,14 @@ int main(int argc, char** argv) try {
                 }
                 previous_read = read;
                 stats[i].last = finish;
-                stats[i].in_window += finish <= deadline;
+                if (finish <= deadline)
+                    ++(accepted ? stats[i].in_window : stats[i].refused_in_window);
                 auto record = [&](Samples& m) {
                     m.schedule.add(ns(sent - target));
                     m.elapsed.add(ns(finish - target));
                     m.roundtrip.add(ns(finish - sent));
                 };
-                record(read ? stats[i].gets : stats[i].puts);
+                record(!accepted ? refused[i] : read ? stats[i].gets : stats[i].puts);
                 if (hot_keys && read) {
                     record(popular ? hot[i] : cold[i]);
                     stats[i].late.add(ns(sent - target), ns(finish - sent));
@@ -271,6 +294,7 @@ int main(int argc, char** argv) try {
     for (auto& p : stats) {
         all->last = std::max(all->last, p.last);
         all->in_window += p.in_window;
+        all->refused_in_window += p.refused_in_window;
         all->after_get += p.after_get;
         all->after_set += p.after_set;
         all->blocked_ns += p.blocked_ns;
@@ -300,6 +324,16 @@ int main(int argc, char** argv) try {
     report(ping ? "PING" : "GET", &all->gets);
     if (!probe)
         report("SET", &all->puts);
+    uint64_t rejections = 0;
+    if (capacity) {
+        auto errors = std::make_unique<Samples>();
+        for (const auto& item : refused)
+            errors->merge(item);
+        rejections = errors->elapsed.count;
+        std::cout << "CAPACITY offered=" << operations << " refused=" << rejections
+                  << " refused_in_window=" << all->refused_in_window << std::endl;
+        report("REFUSED", errors.get());
+    }
     if (hot_keys) {
         const auto& m = all->late;
         std::cout << "GET_LATE dispatch_only=" << m.dispatch_only << " rtt_only=" << m.rtt_only
@@ -312,6 +346,7 @@ int main(int argc, char** argv) try {
             report(group == &hot ? "GET_HOT" : "GET_COLD", totals.get());
         }
     }
+    return rejections ? 3 : 0;
 } catch (const std::exception& e) {
     std::cerr << "latency: " << e.what() << '\n';
     return 1;

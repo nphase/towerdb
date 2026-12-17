@@ -38,7 +38,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare full and selective mirroring](docs/mirrors.md), check collisions, paired updates and deletes during checkpoint reads, and account for destination writes and minimum source headroom.
 - [x] [Compare bounded scans of vacant index positions](docs/sparse.md) with the normal checkpoint cursor during a repeatable burst and the 85/15 workload.
 - [x] [Separate destination probes, appends and publication](docs/work.md) during asynchronous copying.
-- [ ] Check sustained high live fill and burst headroom before adopting a default.
+- [x] [Measure full and deferred mirroring at two live fill levels](docs/fill.md) with 256-byte keys, 8 KiB values and explicit capacity error counts.
+- [ ] Restore write headroom at high live fill. Compare admission, write amplification, tail latency and progress under sustained demand and bursts.
 - [ ] Measure the cost of each work class and the gap between socket polls on dedicated hardware before testing a deficit scheduler.
 - [x] [Compare up-front checkpoint memory and incremental reset](docs/operations.md#reserving-checkpoint-memory) with allocation on demand.
 - [ ] Measure allocator overhead under shard imbalance, including RSS, bytes per key and cross-thread frees.

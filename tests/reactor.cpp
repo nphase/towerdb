@@ -1263,6 +1263,9 @@ void grouped_sets() {
     limited.shutdown();
     require(rejected.output.starts_with("-OOM") && b.output == "+OK\r\n" && last.output == "+OK\r\n");
     require(!limited.shared_commits && limited.commits == 3 && !small.get("c", 0));
+    // A follower that cannot join is retried at the head. Count only the
+    // final refusal, never the speculative attempt to join a group.
+    require(limited.storage_refusals == 1);
 }
 
 void saturation() {

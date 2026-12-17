@@ -116,7 +116,9 @@ class Connection {
         if (!endpoint.auth.empty())
             request(endpoint.auth, "+OK\r\n");
     }
-    void request(std::string_view data, std::string_view expected) {
+    // Capacity experiments explicitly allow one complete negative SET reply.
+    // Every other response, including partial and mixed frames, is fatal.
+    bool request(std::string_view data, std::string_view expected, bool count_full = false) {
         char buf[8192 + 64];
         if (expected.size() > sizeof(buf))
             throw std::length_error("reply too large");
@@ -126,12 +128,19 @@ class Connection {
                 throw std::runtime_error("send failed");
             data.remove_prefix(n);
         }
+        bool accepted = true;
         while (!expected.empty()) {
             auto n = read_some(buf, expected.size());
+            if (n > 0 && count_full && buf[0] == '-') {
+                expected = "-OOM storage capacity reached\r\n";
+                accepted = false;
+            }
+            count_full = false;
             if (n <= 0 || !expected.starts_with(std::string_view(buf, n)))
                 throw std::runtime_error("reply mismatch, connection error or timeout");
             expected.remove_prefix(n);
         }
+        return accepted;
     }
 };
 } // namespace bench

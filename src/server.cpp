@@ -245,7 +245,7 @@ std::unique_ptr<Device> open_shard(const Config& cfg, size_t id) {
 struct Worker : JobQueue {
     std::promise<void> ready;
     std::atomic<size_t> count = 0, reads = 0, writes = 0, commits = 0, gc = 0, logical = 0;
-    std::atomic<size_t> hits = 0, misses = 0;
+    std::atomic<size_t> hits = 0, misses = 0, storage_refusals = 0;
     std::jthread thread;
     Worker(const Config& cfg, size_t id, int wake) {
         thread = std::jthread([&, id, wake](std::stop_token token) {
@@ -288,6 +288,7 @@ struct Worker : JobQueue {
                         try {
                             replies.push_back(job.run(db, now_ms()));
                         } catch (const Full&) {
+                            ++storage_refusals;
                             replies.push_back("-OOM storage capacity reached\r\n");
                         }
                     }
@@ -383,6 +384,8 @@ struct Server {
             inbox->logical = engine->logical_bytes;
         }
         inbox->publishing = reactor->publishing();
+        if (inbox->storage_refusals.load(std::memory_order_relaxed) != reactor->storage_refusals)
+            inbox->storage_refusals = reactor->storage_refusals;
         inbox->submitted = reactor->submitted;
         inbox->joined_sets = reactor->joined_sets;
         if (cfg.async_probes) {
@@ -433,7 +436,7 @@ struct Server {
     }
     std::string info(bool size_only) {
         size_t keys = 0, r = 0, w = 0, c = 0, g = 0, l = 0;
-        size_t hits = 0, misses = 0, overlapped = 0, deferred = 0;
+        size_t hits = 0, misses = 0, overlapped = 0, deferred = 0, storage_refusals = 0;
         for (auto& worker : workers) {
             keys += worker->count;
             r += worker->reads;
@@ -441,6 +444,7 @@ struct Server {
             c += worker->commits;
             g += worker->gc;
             l += worker->logical;
+            storage_refusals += worker->storage_refusals;
             hits += worker->hits;
             misses += worker->misses;
             overlapped += worker->overlapped;
@@ -456,6 +460,7 @@ struct Server {
                 c += peer.epoch;
                 g += peer.cleaned;
                 l += peer.logical;
+                storage_refusals += peer.storage_refusals;
                 hits += peer.hits;
                 misses += peer.misses;
                 total += peer.commands;
@@ -464,6 +469,7 @@ struct Server {
                 depth += peer.depth;
             }
         } else if (reactor) {
+            storage_refusals = reactor->storage_refusals;
             overlapped = reactor->overlapped;
             deferred = reactor->deferred;
             keys = engine->size();
@@ -484,6 +490,7 @@ struct Server {
         field("connected_clients", group ? group->connected.load() : clients.size());
         field("total_commands_processed", total);
         field("rejected_commands", errors);
+        field("storage_refusals", storage_refusals);
         if (group) {
             field("rotate_accept", cfg.rotate_accept);
             field("reactor_owner", owner);
@@ -496,6 +503,7 @@ struct Server {
                     field(prefix + "cpu", peer.cpu);
                 field(prefix + "accepted", peer.accepted);
                 field(prefix + "keys", peer.keys);
+                field(prefix + "storage_refusals", peer.storage_refusals);
                 field(prefix + "async_gets", peer.submitted);
                 field(prefix + "joined_sets", peer.joined_sets);
                 field(prefix + "probe_reads", peer.probes);

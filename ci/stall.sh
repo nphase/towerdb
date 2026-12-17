@@ -33,7 +33,7 @@ trial() (
     rpc.py -t 10 nvmf_create_transport -t TCP
     local size=512 capacity=8192
     if [[ $label == plain-group-* ]]; then size=704; fi
-    if [[ $label == export-* ]]; then size=64; fi
+    if [[ $label == export-* || $label == fill-* ]]; then size=64; fi
     if [[ $label == runtime-overload-* || $label == schedule-* ]]; then size=192; fi
     if [[ $label == plain-clean-bank-* ]]; then capacity=1000000; fi
     if [[ $label == *-clean-* ]]; then size=192; fi
@@ -56,6 +56,10 @@ trial() (
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     if [[ $label == route-* || $label == accept-* || $label == pause-* || $label == work-* || $label == sync-* || $label == probe-* ]]; then
         python3 -B /src/ci/route_trial.py "$output"
+        return
+    fi
+    if [[ $label == fill-* ]]; then
+        python3 -B /src/ci/fill_trial.py "$output"
         return
     fi
     if [[ $label == export-* ]]; then
@@ -228,6 +232,14 @@ case "${1:-sweep}" in
             if [[ $dist == overload || $dist == skewed ]]; then rate=32000; fi
             for choice in inline-1 yield-1 budget-1 budget-2 yield-2 inline-2; do
                 trial "schedule-$dist-$choice" "$rate" "$dist"
+            done
+        done ;;
+    fill)
+        for live in 1536 2304; do
+            for dist in uniform hot; do
+                for setting in full-1 defer-1 defer-2 full-2; do
+                    trial "fill-$live-$dist-$setting" 16000 "$dist"
+                done
             done
         done ;;
     probes)

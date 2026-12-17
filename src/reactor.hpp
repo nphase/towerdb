@@ -419,7 +419,7 @@ template <class Clock> class BasicReactor {
     ReactorTiming timing;
     RequestLog* requests = nullptr;
     size_t trace_owner = 0;
-    size_t submitted = 0, peak = 0, full = 0;
+    size_t submitted = 0, peak = 0, full = 0, storage_refusals = 0;
     size_t probe_reads = 0, gets_during_probe = 0;
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t copy_inflight() const { return copy_pending; }
@@ -670,6 +670,7 @@ template <class Clock> class BasicReactor {
             } else
                 reply = execute(db, args, clock.wall_ms(), resp3);
         } catch (const Full&) {
+            ++storage_refusals;
             reply = "-OOM storage capacity reached\r\n";
         }
         if (trace)

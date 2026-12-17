@@ -33,6 +33,7 @@ struct Inbox {
     std::atomic<size_t> keys = 0, reads = 0, writes = 0, epoch = 0, cleaned = 0;
     std::atomic<size_t> logical = 0, hits = 0, misses = 0, commands = 0, rejected = 0;
     std::atomic<size_t> inflight = 0, submitted = 0, commits = 0, publishing = 0;
+    std::atomic<size_t> storage_refusals = 0;
     std::atomic<size_t> probes = 0, concurrent_gets = 0, joined_sets = 0;
     int cpu = -1; // Set before the startup barrier and constant thereafter.
 

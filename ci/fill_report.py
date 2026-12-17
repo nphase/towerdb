@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Account for every rejection and every page at two live fill levels."""
+import argparse
+import json
+from pathlib import Path
+
+from durable_report import check
+
+ORDER = [f"fill-{n}-{mix}-{policy}" for n in (1536, 2304) for mix in ("uniform", "hot")
+         for policy in ("full-1", "defer-1", "defer-2", "full-2")]
+
+
+def read(path):
+    row = json.loads((path / "result").read_text())
+    check(row["case"] == path.name, "wrong case")
+    for line in (path / "client").read_text().splitlines():
+        key, *parts = line.split()
+        if key.startswith("keys="):
+            parts.insert(0, key)
+            key = "plan"
+        check(key not in row, "duplicate client record")
+        row[key] = {k: int(v) for k, v in (p.split("=") for p in parts)}
+    return row
+
+
+def validate(r):
+    _, live, mix, mode, _ = r["case"].split("-")
+    n, deferred = int(live), mode == "defer"
+    plan = dict(keys=n, value_bytes=8192, clients=16, rate=16000, seconds=12, capacity=1, key_bytes=256)
+    if mix == "hot":
+        plan.update(hot_keys=128, hot_percent=90)
+        check(r["GET_HOT"]["samples"] + r["GET_COLD"]["samples"] == 163122, "hot sample counts")
+    check(r["plan"] == plan and r["checked"] == n, "workload or recovery")
+    c, info, load = r["CAPACITY"], r["info"], r["LOAD"]
+    rejected, accepted = r["REFUSED"]["samples"], r["SET"]["samples"]
+    check(r["status"] == (3 if rejected else 0) and 0 <= c["refused_in_window"] <= rejected ==
+          c["refused"] <= 28878 and accepted + rejected == 28878, "refusal counts")
+    if "storage_refusals" in info:
+        check(info["storage_refusals"] == rejected, "storage refusal counter")
+    check(info["async_gets"] == r["GET"]["samples"] == 163122 and
+          load["completed"] == 163122 + accepted and
+          load["completed"] + rejected == c["offered"] == 192000 and
+          0 <= load["in_window"] <= load["completed"] and load["drain_ns"] >= 0 and
+          (load["in_window"] + c["refused_in_window"] == 192000) == (load["drain_ns"] == 0),
+          "arrival totals")
+    for k in ("GET", "SET", "REFUSED"):
+        m, times = r[k], r[k + "_SUM"]
+        check(times["elapsed_ns"] == times["dispatch_ns"] + times["rtt_ns"] and
+              min(times.values()) >= 0 and
+              0 <= m["p50_ns"] <= m["p99_ns"] <= m["p999_ns"] <= m["max_ns"] and
+              bool(m["samples"]) == bool(m["max_ns"]) == bool(times["elapsed_ns"]), "latency")
+    check(info["durability"] == "durable" and info["keys"] == n and info["read_depth"] == 8 and
+          info["defer_mirrors"] == int(deferred) and
+          all(info[k] == 1 for k in ("async_writes", "async_checkpoint", "work_budgets", "group_sets"))
+          and not any(info[k] for k in ("cache_mib", "rejected_commands", "reactor_queue_depth",
+                                        "async_probes", "skip_empty")), "server settings")
+    check(r["ticks"] > 0 and r["hz"] > 0 and r["elapsed_ns"] >= 12*10**9, "process counters")
+    count, switches = n + accepted, info["checkpoints"]
+    check(info["logical_bytes"] == 8468 * count and info["async_commits"] == count and
+          count + switches == info["commit_generations"] == r["last_epoch"] - 1 and
+          r["reopened"] >= r["last_epoch"], "publication or generation")
+    s = {k[11:]: v for k, v in info.items() if k.startswith("checkpoint_")}
+    check(min(s.values()) >= 0 and s["bank_pages"] == 8191 and 1 <= s["read_peak"] <= 4 and
+          s["read_pending"] <= s["read_peak"] and not s["skipped_slots"] and
+          bool(s["deferred_records"]) == deferred and
+          s["mirrored_records"] + s["deferred_records"] <= count, "checkpoint settings")
+    # Three data pages per record, one descriptor per successful SET and
+    # per bank switch. Include incomplete and abandoned destination writes.
+    check(s["shadow_pages"] == 3 * (s["copied_records"] + s["mirrored_records"]) and
+          info["pages_written"] == count*4 + switches + s["shadow_pages"], "page writes")
+    check(3*n <= s["active_pages"] <= 8191 and
+          3*count + s["published_pages"] == s["active_pages"] + s["retired_pages"] and
+          3*n*switches <= s["published_pages"] <= min(s["shadow_pages"], 8191*switches) and
+          0 < switches and s["retired_pages"] <= (8191 - s["min_free_pages"]) * switches,
+          "bank accounting")
+    return s
+
+
+def report(rows):
+    check([r["case"] for r in rows] == ORDER, "fill trial coverage")
+    print("| Case | GET P99 | GET P99.9 | SET P99 | SET OK | Refused | In window | Good ops/s | CPU µs/attempt |")
+    print("|---|" + "---:|"*8)
+    for r in rows:
+        validate(r)
+        g, load = r["GET"], r["LOAD"]
+        rate = load["completed"] * 1e9 / (12e9 + load["drain_ns"])
+        cpu = r["ticks"] * 1e6 / r["hz"] / (192000 + r["checked"])
+        print(f"| {r['case'][5:]} | {g['p99_ns']/1000:,.1f} | {g['p999_ns']/1000:,.1f} | "
+              f"{r['SET']['p99_ns']/1000:,.1f} | {r['SET']['samples']:,} | "
+              f"{r['REFUSED']['samples']:,} | {load['in_window']:,} | {rate:,.0f} | {cpu:.2f} |")
+    print()
+    print("| Case | Switches | Aborts | Min free pages | SETs left | Mirrored | Deferred | Shadow pages | Total pages written | WA |")
+    print("|---|" + "---:|"*9)
+    for r in rows:
+        s = validate(r)
+        m = r["info"]
+        free = s["min_free_pages"]
+        remaining = max(0, free-1) // 3
+        wa = 4096 * m["pages_written"] / m["logical_bytes"]
+        print(f"| {r['case'][5:]} | {m['checkpoints']} | {s['aborts']} | {free:,} | {remaining:,} | "
+              f"{s['mirrored_records']:,} | {s['deferred_records']:,} | {s['shadow_pages']:,} | "
+              f"{m['pages_written']:,} | {wa:.2f} |")
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("input", type=Path)
+    cli.add_argument("--save", type=Path)
+    args = cli.parse_args()
+    rows = ([read(args.input / name) for name in ORDER] if args.input.is_dir()
+            else [json.loads(line) for line in args.input.read_text().splitlines()])
+    report(rows)
+    if args.save:
+        with args.save.open("x") as f:
+            for row in rows:
+                print(json.dumps(row, separators=(",", ":")), file=f)
