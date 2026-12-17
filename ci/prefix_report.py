@@ -16,6 +16,20 @@ WIDTH = [f"prefix-width-{runtime}-{arm}" for runtime in ("native", "seastar") fo
          ("fixed-1", "scaled-1", "both-1", "low-1", "low-2", "both-2", "scaled-2", "fixed-2")]
 MID = [f"prefix-width-{runtime}-{arm}" for runtime in ("native", "seastar")
        for arm in ("mid-1", "lead-1", "lead-2", "mid-2")]
+PACK_ARMS = ("single-1", "packed-1", "packed-2", "single-2")
+PACK = [f"prefix-width-{runtime}-{arm}" for runtime in ("native", "seastar") for arm in PACK_ARMS]
+
+
+def packing(m, policy):
+    if policy not in ("single", "packed"):
+        return 0
+    packed = policy == "packed"
+    saved = m["ring_packed_pages_saved"]
+    # Only the 567 one-page keys can merge into another extent on this
+    # workload. They never change, so no successful merge can be undone.
+    check(m["pack_reclaim"] == int(packed) and 0 <= saved <= 567 and
+          bool(saved) == packed, "unexpected packing")
+    return saved
 
 
 def counters(o, scaled):
@@ -74,8 +88,8 @@ def burst(rows, *, order=BURST):
     for r in rows:
         m = r["info"]
         _, _, runtime, policy, rep = r["case"].split("-")
-        scaled = policy in ("scaled", "both", "lead")
-        trigger = 93 if order == MID else 90 if policy in ("low", "both") else 94
+        scaled = policy in ("scaled", "both", "lead", "single", "packed")
+        trigger = 93 if order in (MID, PACK) else 90 if policy in ("low", "both") else 94
         expected = dict(durability="durable", ring=1, keys=count, cache_mib=0, async_reclaim=1,
                         group_sets=8, pace_groups=1, scale_reclaim=int(scaled), ring_start_pct=trigger,
                         rejected_commands=0, expiry_budget=8, async_expiry=1)
@@ -98,11 +112,15 @@ def burst(rows, *, order=BURST):
               extents <= moved <= 3 * extents and (order != BURST or moved == 3 * extents) and
               m["pages_written"] == gen + 3447 + 3 * accepted + moved,
               "burst publication balance")
-        if order in (WIDTH, MID) or "initial_extents" in r:
+        saved = packing(m, policy)
+        if order in (WIDTH, MID, PACK) or "initial_extents" in r:
+            # More slices may finish between INFO and the kill, including
+            # additional merges. Reopen never enables packing.
+            lower = count - 567 if saved else count
             check(r["initial_extents"] == count and r["initial_pages"] == 3447 and
-                  count <= r["recovered_extents"] <= count + accepted, "extent accounting")
+                  lower <= r["recovered_extents"] <= count + accepted - saved, "extent accounting")
         if order != BURST:
-            name = ("scaled" if scaled else "fixed")
+            name = policy if order == PACK else ("scaled" if scaled else "fixed")
             print(f"| {runtime}-{name}-{rep} | {trigger}% | {accepted} | {len(errors)} | "
                   f"{m['ring_limit_hits']} | {m['joined_sets']} | {moved:,} | "
                   f"{m['pages_written']:,} | {r['checked']:,} |")
@@ -121,6 +139,7 @@ if __name__ == "__main__":
     modes.add_argument("--pages", dest="order", action="store_const", const=PAGES)
     modes.add_argument("--width", dest="order", action="store_const", const=WIDTH)
     modes.add_argument("--middle", dest="order", action="store_const", const=MID)
+    modes.add_argument("--pack", dest="order", action="store_const", const=PACK)
     parser.add_argument("--save", type=Path)
     args = parser.parse_args()
     if args.source.is_file():

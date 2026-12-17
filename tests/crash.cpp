@@ -540,10 +540,92 @@ static void check_ring(bool ok, std::source_location loc = std::source_location:
         throw std::runtime_error("ring invariant at " + std::to_string(loc.line()));
 }
 
-static void ring_replay() {
+// Only the last record can cross page one. Test the final legal header
+// position and the final byte available without an additional page.
+static void packed_boundary(size_t prefix, size_t last, bool merge) {
+    Media media;
+    Engine db(media, 4, true, ring);
+    db.enable_reclaim_packing();
+    const std::string a(prefix - 21, 'a'), b(3080 - 21, 'b'), c(last - 21, 'c');
+    db.put({"a", a, 300});
+    db.commit();
+    db.batch({{"b", b}, {"c", c}});
+    db.commit();
+    check_ring(db.pages() == 3 && db.ring_extents() == 2);
+    db.checkpoint();
+    db.maintain(10, 4);
+    check_ring(db.ring_stats.packed_pages_saved == size_t(merge));
+    check_ring(db.pages() + merge == 3 && db.ring_extents() + merge == 2);
+    check_ring(db.get("c", 0)->value == c && db.get("a", 0)->expires == 300);
+    Engine opened(media, 4, false, ring);
+    check_ring(opened.ring_extents() == db.ring_extents());
+    check_ring(opened.get("a", 0)->value == a && opened.get("b", 0)->value == b &&
+               opened.get("c", 0)->value == c && !opened.get("a", 300));
+}
+
+static void packed_siblings() {
+    Media media;
+    Engine db(media, 4, true, ring);
+    db.enable_reclaim_packing();
+    // Equal fingerprints and home slots, separately committed. Merge all
+    // four, supersede the first, delete one and expire a packed sibling.
+    for (auto k : {"88274", "45500", "ttl", "gone"}) {
+        db.put({k, k, std::string_view(k) == "ttl" ? 9u : 0u});
+        db.commit();
+    }
+    db.checkpoint();
+    db.maintain(1, 4);
+    check_ring(db.ring_extents() == 1 && db.ring_stats.packed_pages_saved == 3);
+    db.put({"88274", "replacement"});
+    db.commit();
+    db.put({"gone", "", 0, true});
+    db.commit();
+    db.checkpoint();
+    db.maintain(10, 4);
+    check_ring(db.ring_extents() == 1 && db.ring_stats.packed_pages_saved == 4);
+    check_ring(db.size() == 2 && db.expired == 1);
+    Engine opened(media, 4, false, ring);
+    check_ring(opened.size() == 2 && opened.ring_extents() == 1 && !opened.get("ttl", 0) &&
+               !opened.get("gone", 0) && opened.get("45500", 0)->value == "45500" &&
+               opened.get("88274", 0)->value == "replacement");
+}
+
+static void packed_reserve() {
+    Media media;
+    media.blocks = 32;
+    Engine db(media, 32, true, ring);
+    db.enable_reclaim_packing();
+    for (size_t i = 0; i < 24; ++i) {
+        db.put({std::to_string(i), "live"});
+        db.commit();
+    }
+    // The tombstone uses the last available foreground page. Holding
+    // the first survivor must count as an entire page against the reserve.
+    db.put({"3", "", 0, true});
+    db.commit();
+    check_ring(db.pages() == 25);
+    // The fourth slice can also scan key 4 because key 3 is stale.
+    for (size_t scanned : {1, 2, 3, 5}) {
+        db.maintain(0, 4);
+        check_ring(db.ring_stats.scanned == scanned && !db.ring_stats.packed_pages_saved);
+        Engine reopened(media, 32, false, ring);
+        check_ring(reopened.size() == 23 && !reopened.get("3", 0));
+    }
+    db.maintain(0, 4);
+    check_ring(db.ring_stats.scanned == 9 && db.ring_stats.packed_pages_saved == 3);
+    check_ring(db.pages() == 21);
+    Engine opened(media, 32, false, ring);
+    for (size_t i = 0; i < 24; ++i)
+        if (i != 3)
+            check_ring(opened.get(std::to_string(i), 0)->value == "live");
+}
+
+static void ring_replay(bool pack = false) {
     Media media;
     media.configure_cache(24);
     Engine db(media, 4, true, ring);
+    if (pack)
+        db.enable_reclaim_packing();
     // Equal fingerprints and home slots. Only an exact address identifies
     // the still-live member, even if a packed sibling has been superseded.
     std::string first = "88274", other = "45500", key(256, '\0');
@@ -588,7 +670,7 @@ static void ring_replay() {
     }
     check_ring(db.ring_stats.wraps > 100 && db.ring_stats.skipped_pages &&
                db.ring_stats.released_padding + db.gap_pages() == db.ring_stats.skipped_pages);
-    std::cout << "8193 ring value sizes, " << db.ring_stats.wraps << " wraps passed\n";
+    std::cout << (pack ? "packing enabled, " : "") << "8193 ring value sizes, " << db.ring_stats.wraps << " wraps passed\n";
 }
 
 static void ring_full() {
@@ -942,18 +1024,24 @@ static void expiry_cuts(bool async) {
     std::cout << (async ? "async " : "") << traces << " expiry publication cuts, " << acked << " after ACK passed\n";
 }
 
-static void ring_cuts(bool async, bool coalesce = false) {
+static void ring_cuts(bool async, bool coalesce = false, bool pack = false) {
     // Roll the log one generation at a time. At each starting offset cut
     // every data write, flush and descriptor during a relocation, an atomic
     // update, then another relocation that can reuse the retired prefix.
     Media base;
     Engine seed(base, 8, true, ring);
     std::string cold(8192, 'c');
+    if (pack) {
+        for (auto k : {"anchor", "left", "right"}) {
+            seed.put({k, k});
+            seed.commit();
+        }
+    }
     seed.put({"dead", "initial"});
     seed.commit();
     seed.batch({{"cold", cold}, {"first", "old"}, {"second", "old"}, {"dead", "old"}});
     seed.commit();
-    size_t traces = 0, acks = 0;
+    size_t traces = 0, acks = 0, merged = 0;
     for (size_t i = 0; i < 32; ++i) {
         std::string v(8192, char(i));
         seed.put({"hot", v});
@@ -969,6 +1057,8 @@ static void ring_cuts(bool async, bool coalesce = false) {
                 media.cache = media.stable = base.stable;
                 media.paused = false;
                 Engine db(media, 8, false, ring);
+                if (pack)
+                    db.enable_reclaim_packing();
                 media.remaining = boundary;
                 media.tear = tear;
                 bool ack = false, done = false;
@@ -1012,30 +1102,46 @@ static void ring_cuts(bool async, bool coalesce = false) {
                              (async ? gone && gone->value == "new" : !gone);
                 check_ring((after || (!ack && before)) && r.get("cold", 0)->value == cold &&
                            r.get("hot", 0)->value == v);
-                if (done)
+                if (pack)
+                    for (auto k : {"anchor", "left", "right"})
+                        check_ring(r.get(k, 0)->value == k);
+                if (done) {
+                    merged += db.ring_stats.packed_pages_saved;
                     break;
+                }
                 ++traces;
                 acks += ack;
             }
         }
     }
+    check_ring(bool(merged) == pack);
     check_ring(seed.ring_stats.wraps && seed.ring_stats.skipped_pages);
-    std::cout << (coalesce ? "combined " : "") << (async ? "async " : "") << traces
+    std::cout << (pack ? "packed " : "") << (coalesce ? "combined " : "")
+              << (async ? "async " : "") << traces
               << " ring cuts, " << acks << " after ACK passed\n";
 }
 
 int main() {
+    packed_boundary(1000, 4112, true);
+    packed_boundary(1001, 4097, false);
+    packed_boundary(1000, 4113, false);
+    packed_siblings();
+    packed_reserve();
     ring_format();
     ring_full();
     ring_overwrite_behind_head();
     ring_slice_reserve();
     ring_start();
     ring_replay();
+    ring_replay(true);
     expiry_cuts(false);
     expiry_cuts(true);
     ring_cuts(false);
     ring_cuts(true);
     ring_cuts(true, true);
+    ring_cuts(false, false, true);
+    ring_cuts(true, false, true);
+    ring_cuts(true, true, true);
     reclaim_pressure_cuts(true, true, true);
     reclaim_pressure_cuts(true, false, true);
     reclaim_pressure_cuts(false, true);

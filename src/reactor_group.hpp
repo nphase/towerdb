@@ -40,6 +40,7 @@ struct Inbox {
     std::atomic<size_t> expiry_interleaves = 0, expiry_reads = 0, expiry_commits = 0;
     std::atomic<size_t> gets_during_expiry_reads = 0, gets_during_expiry_commit = 0;
     std::atomic<size_t> append_extents = 0, gets_during_append = 0;
+    std::atomic<size_t> packed_pages_saved = 0;
     std::atomic<size_t> reclaim_writes = 0, reclaim_extents = 0, paced_groups = 0;
     std::atomic<size_t> extra_slices = 0, early_slices = 0, scaled_slices = 0, limit_hits = 0;
     std::atomic<size_t> reclaim_commits = 0, completed_during_reclaim = 0, inline_gets = 0;

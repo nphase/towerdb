@@ -7,11 +7,12 @@ from pathlib import Path
 from dispatch_report import windows
 from durable_report import check
 from fill_report import check_replies, read
-from prefix_report import counters
+from prefix_report import PACK_ARMS, counters, packing
 
 BASE = ("fixed-1", "scaled-1", "both-1", "low-1", "low-2", "both-2", "scaled-2", "fixed-2")
 MIDDLE = ("mid-1", "lead-1", "lead-2", "mid-2")
-TRIGGER = {"fixed": 94, "scaled": 94, "low": 90, "both": 90, "mid": 93, "lead": 93}
+TRIGGER = {"fixed": 94, "scaled": 94, "low": 90, "both": 90, "mid": 93, "lead": 93,
+           "single": 93, "packed": 93}
 COUNT = 1716
 PRELOAD_BYTES = 16 * 8468 + 567 * (8+1024+20) + 567 * (64+4096+20) + 566 * 8468
 
@@ -65,7 +66,7 @@ def widths(row):
 def validate(row):
     _, _, runtime, policy, rate, _ = row["case"].split("-")
     rate = int(rate)
-    scaled = policy in ("scaled", "both", "lead")
+    scaled = policy in ("scaled", "both", "lead", "single", "packed")
     plan = dict(keys=COUNT, clients=20, rate=rate, seconds=12, windows=1, poll_workers=2,
                 mixed_records=1, write_keys=16, max_value_bytes=8192, max_key_bytes=256, capacity=1)
     check(row["plan"] == plan and row["seastar"] == int(runtime == "seastar") and
@@ -90,13 +91,17 @@ def validate(row):
                                     ("blocked_ns", "other_ns")), "unexpected socket dependency")
     moved, extents = m["ring_relocated_pages"], m["ring_async_extents"]
     gen = m["commit_generations"]
+    saved = packing(m, policy)
+    check(m["ring_extents"] == COUNT + writes + extents - m["ring_scanned_extents"],
+          "source and destination extent counts")
+    floor = COUNT - saved
     check(writes + COUNT == m["async_commits"] + m["joined_sets"] and
           PRELOAD_BYTES + 8468 * writes == m["logical_bytes"] and m["ring_wraps"] > 0 and
           gen == 1 + m["async_commits"] + m["checkpoints"] and row["reopened"] >= gen and
           m["checkpoints"] == m["ring_async_commits"] and extents <= moved <= 3 * extents and
           m["pages_written"] == gen + 3447 + 3 * writes + moved and
-          COUNT <= row["recovered_extents"] <= COUNT + writes and
-          COUNT <= m["ring_extents"] <= m["checkpoint_active_pages"] <= 4094 and
+          (COUNT - 567 if saved else COUNT) <= row["recovered_extents"] <= floor + writes and
+          floor <= m["ring_extents"] <= m["checkpoint_active_pages"] <= 4094 and
           0 <= m["ring_inline_gets"] <= m["ring_gets_completed"] <= m["ring_gets_during_reclaim"] <= gets
           and 0 <= m["ring_queued_commit_gets"] <= gets, "publication or read accounting")
     return widths(row)
@@ -114,6 +119,8 @@ def report(rows, rate=16000, arms=BASE):
         m, g = r["info"], r["GET"]
         _, _, runtime, _, _, rep = r["case"].split("-")
         name = "scaled" if m["scale_reclaim"] else "fixed"
+        if arms == PACK_ARMS:
+            name = "packed" if m["pack_reclaim"] else "single"
         slow = sum(w["p99_ns"] >= 250000 for w in r["windows"])
         print(f"| {runtime}-{name}-{rep} | {m['ring_start_pct']}% | {m['storage_refusals']:,} | "
               f"{g['p99_ns']/1000:,.1f} | {g['p999_ns']/1e6:,.2f} | {r['SET']['p99_ns']/1000:,.1f} | "
@@ -123,11 +130,13 @@ def report(rows, rate=16000, arms=BASE):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
-    parser.add_argument("--middle", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--middle", action="store_true")
+    modes.add_argument("--pack", action="store_true")
     parser.add_argument("--rate", type=int, choices=(4000, 16000), default=16000)
     parser.add_argument("--save", type=Path)
     args = parser.parse_args()
-    arms = MIDDLE if args.middle else BASE
+    arms = PACK_ARMS if args.pack else MIDDLE if args.middle else BASE
     if args.source.is_file():
         rows = [json.loads(line) for line in args.source.read_text().splitlines()]
     else:

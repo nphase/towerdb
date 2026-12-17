@@ -24,10 +24,14 @@ FIELDS = ("durability", "ring", "keys", "cache_mib", "async_reclaim", "group_set
 
 def cleaning(policy):
     options = OPTIONS[OPTIONS.index("--ring"):]
-    start = {"fixed": 94, "scaled": 94, "low": 90, "both": 90, "mid": 93, "lead": 93}
+    start = {"fixed": 94, "scaled": 94, "low": 90, "both": 90, "mid": 93, "lead": 93,
+             "single": 93, "packed": 93}
+    check(policy in start, "unexpected policy")
     options[options.index("--ring-start-pct")+1] = str(start[policy])
-    if policy in ("scaled", "both", "lead"):
+    if policy in ("scaled", "both", "lead", "single", "packed"):
         options.append("--scale-reclaim")
+    if policy == "packed":
+        options.append("--pack-reclaim")
     return options
 
 
@@ -47,9 +51,7 @@ def run(path):
     def value(i, version):
         return i.to_bytes(8, "little") + bytes([version]) * (widths(i)[1] - 8)
 
-    check(runtime in ("native", "seastar") and policy in ("fixed", "scaled", "low", "both", "mid", "lead")
-          and rep in ("1", "2"),
-          "unexpected case")
+    check(runtime in ("native", "seastar") and rep in ("1", "2"), "unexpected case")
     if runtime == "native" and policy == "fixed" and rep == "1":
         refused(1, b"--scale-reclaim requires", "--scale-reclaim")
         refused(1, b"--scale-reclaim requires", "--ring", "--async-reclaim",
@@ -92,6 +94,9 @@ def run(path):
         check(m["storage_refusals"] == len(errors), "unaccounted storage rejection")
         row = dict(case=path.name, info={k: m[k] for k in FIELDS}, seastar=m.get("seastar", 0),
                    refused=errors, latest=versions[:LANES], pages=before["checkpoint_bank_pages"] + 2)
+        if policy in ("single", "packed"):
+            row["info"].update(pack_reclaim=m["pack_reclaim"],
+                               ring_packed_pages_saved=m.get("ring_packed_pages_saved", 0))
         row.update(initial_extents=before["ring_extents"], initial_pages=before["checkpoint_active_pages"])
         p.kill()
         check(p.wait(12) == -signal.SIGKILL, "expected process loss")

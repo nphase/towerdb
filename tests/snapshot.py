@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Restore a separate copy with no access to the original database."""
 from network import Client, serve
+from reactor_group import info, shard as owner
 from pathlib import Path
 import fcntl
 import json
 import subprocess
 import sys
 import tempfile
+import time
 
 script = Path(__file__).resolve().parents[1] / "tools/snapshot.py"
 
@@ -126,3 +128,49 @@ with tempfile.TemporaryDirectory() as name:
                 assert c("GET", key) == key + bytes([8]) * 7936
             assert int(c("PTTL", keys[1])[1:]) > 0
             c.close()
+
+
+# Each owner sees separately sealed 1- and 2-page records. The first
+# cleaner slice must merge them before the kill. Restore with packing off.
+with tempfile.TemporaryDirectory() as name:
+    root = Path(name)
+    db, saved, restored = root / "ring", root / "backup", root / "restored"
+    options = dict(shards=2, reactor=True, ring=True, pages=128)
+    expected = {}
+    groups = [[], []]
+    for i in range(512):
+        k = i.to_bytes(8, "little")
+        if len(groups[owner(k)]) < 64:
+            groups[owner(k)].append(k)
+    with serve(str(db), **options, pack=True) as (port, p):
+        c = Client(port)
+        for group in groups:
+            assert len(group) == 64
+            for i, key in enumerate(group):
+                value = key * (512 if i % 2 else 128)
+                assert c("SET", key, value) == b"+OK"
+                expected[key] = value
+        deadline = time.monotonic() + 5
+        while True:
+            m = info(c)
+            assert m[b"pack_reclaim"] == 1
+            if all(m[f"reactor_{i}_ring_packed_pages_saved".encode()] >= 2 for i in range(2)):
+                break
+            assert time.monotonic() < deadline, m
+            time.sleep(.005)
+        for group in groups:
+            assert c("SET", group[0], b"new") == b"+OK"
+            expected[group[0]] = b"new"
+            assert c("DEL", group[2]) == b":1"
+            expected[group[2]] = None
+        c.close()
+        p.kill()
+        p.wait(10)
+    run("backup", db, saved)
+    run("restore", saved, restored)
+    with serve(str(restored / "data/db"), **options) as (port, _):
+        c = Client(port)
+        assert info(c)[b"pack_reclaim"] == 0
+        for key, value in expected.items():
+            assert c("GET", key) == value
+        c.close()

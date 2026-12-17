@@ -27,8 +27,8 @@ def expected(i, versions):
 
 def run(path):
     _, _, runtime, policy, rate, rep = path.name.split("-")
-    check(runtime in ("native", "seastar") and policy in ("fixed", "scaled", "low", "both", "mid", "lead")
-          and rate in ("4000", "16000") and rep in ("1", "2"), "unexpected case")
+    check(runtime in ("native", "seastar") and rate in ("4000", "16000") and
+          rep in ("1", "2"), "unexpected case")
     options = cleaning(policy)
     cmd = ["taskset", "-c", "10,11", "./latency", "--mixed-records", "--windows-local",
            "--poll-workers", "2", "--auth", "6380", "20", rate, "12", str(COUNT)]
@@ -39,6 +39,9 @@ def run(path):
         result = measure(path, cmd, p, capacity=True)
         m = client.info()
         result.update(info={k: m[k] for k in METRICS}, seastar=m.get("seastar", 0))
+        if policy in ("single", "packed"):
+            result["info"].update(pack_reclaim=m["pack_reclaim"],
+                                  ring_packed_pages_saved=m.get("ring_packed_pages_saved", 0))
         p.kill()
         check(p.wait(12) == -signal.SIGKILL, "expected process loss")
     line, = [l for l in (path / "client").read_text().splitlines() if l.startswith("VERSIONS ")]

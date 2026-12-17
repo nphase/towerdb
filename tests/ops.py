@@ -12,7 +12,7 @@ def run(op,*args,ok=True):
 
 
 with tempfile.TemporaryDirectory() as d:
-    for flags in (["--ring"], ["--ring", "--reactor", "--durability", "periodic"],
+    for flags in (["--reactor", "--pack-reclaim"], ["--ring"], ["--ring", "--reactor", "--durability", "periodic"],
                   ["--ring", "--reactor", "--reserve-checkpoint"],
                   ["--ring", "--reactor", "--async-checkpoint"],
                   ["--reactor", "--async-reclaim"],

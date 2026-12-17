@@ -56,7 +56,7 @@ struct Config {
     Engine::Format format = Engine::Format::banks;
     size_t ring_start_pct = 0, expiry_budget = 0;
     bool async_appends = false, async_reclaim = false, async_expiry = false;
-    bool trace_reclaim_cpu = false;
+    bool trace_reclaim_cpu = false, pack_reclaim = false;
     bool coalesce_reclaim = false, pace_groups = false, scale_reclaim = false;
     ResumeGets resume_gets = ResumeGets::off;
     bool direct = false, initialize = false, overlap = false, prefill = false;
@@ -71,6 +71,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--ring") {
             c.format = Engine::Format::ring;
+            continue;
+        }
+        if (k == "--pack-reclaim") {
+            c.pack_reclaim = true;
             continue;
         }
         if (k == "--scale-reclaim") {
@@ -258,6 +262,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--ring requires a durable reactor without bank options");
     if (c.resume_gets != ResumeGets::off && (!c.async_reclaim || !c.work_budgets))
         throw std::invalid_argument("--resume-gets requires --async-reclaim and --work-budgets");
+    if (c.pack_reclaim && c.format != Engine::Format::ring)
+        throw std::invalid_argument("--pack-reclaim requires --ring");
     if (c.scale_reclaim && (!c.async_reclaim || (c.group_sets > 1 && !c.pace_groups)))
         throw std::invalid_argument("--scale-reclaim requires --async-reclaim and --pace-groups for grouped SETs");
     if (c.pace_groups && (!c.async_reclaim || c.group_sets < 2))
@@ -507,6 +513,9 @@ struct Server {
             inbox->append_extents = reactor->append_extents;
             inbox->gets_during_append = reactor->gets_during_append;
         }
+        if (cfg.pack_reclaim)
+            inbox->packed_pages_saved.store(engine->ring_stats.packed_pages_saved,
+                                            std::memory_order_relaxed);
         if (cfg.async_reclaim) {
             inbox->extra_slices.store(reactor->reclaim_extra_slices, std::memory_order_relaxed);
             inbox->early_slices.store(reactor->reclaim_early_slices, std::memory_order_relaxed);
@@ -680,6 +689,8 @@ struct Server {
                     field(prefix + "append_extents", peer.append_extents);
                     field(prefix + "gets_during_append", peer.gets_during_append);
                 }
+                if (cfg.pack_reclaim)
+                    field(prefix + "ring_packed_pages_saved", peer.packed_pages_saved);
                 if (cfg.async_reclaim) {
                     field(prefix + "ring_extra_slices", peer.extra_slices);
                     field(prefix + "ring_early_slices", peer.early_slices);
@@ -751,6 +762,7 @@ struct Server {
         if (!group && cfg.resume_gets != ResumeGets::off)
             field("ring_resumed_gets", reactor->resumed_gets);
         field("scale_reclaim", cfg.scale_reclaim);
+        field("pack_reclaim", cfg.pack_reclaim);
         field("pace_groups", cfg.pace_groups);
         if (!group && cfg.pace_groups)
             field("ring_paced_groups", reactor->paced_groups);
@@ -826,6 +838,8 @@ struct Server {
                 field("ring_extents", engine->ring_extents());
                 field("ring_scanned_extents", log.scanned);
                 field("ring_relocated_pages", log.relocated);
+                if (cfg.pack_reclaim)
+                    field("ring_packed_pages_saved", log.packed_pages_saved);
                 field("ring_wraps", log.wraps);
                 field("ring_skipped_pages", log.skipped_pages);
                 field("ring_released_padding", log.released_padding);
@@ -1165,6 +1179,8 @@ struct Server {
         engine->checkpoint_step(cfg.checkpoint_step_pct);
         if (cfg.expiry_budget)
             engine->enable_expiry_budget(cfg.expiry_budget);
+        if (cfg.pack_reclaim)
+            engine->enable_reclaim_packing();
         if (cfg.ring_start_pct)
             engine->ring_start(cfg.ring_start_pct);
         if (cfg.reserve_checkpoint)

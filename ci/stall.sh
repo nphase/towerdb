@@ -547,10 +547,14 @@ case "${1:-sweep}" in
                 trial "prefix-$mix-$choice" 16000 "$mix"
             done
         done ;;
-    prefix-reads-middle|prefix-width-middle)
+    prefix-reads-middle|prefix-width-middle|prefix-reads-pack|prefix-width-pack)
+        choices=(mid-1 lead-1 lead-2 mid-2)
+        if [[ $1 == *-pack ]]; then
+            choices=(single-1 packed-1 packed-2 single-2)
+        fi
         for runtime in native seastar; do
-            for choice in mid-1 lead-1 lead-2 mid-2; do
-                if [[ $1 == prefix-reads-middle ]]; then
+            for choice in "${choices[@]}"; do
+                if [[ $1 == prefix-reads-* ]]; then
                     trial "prefix-reads-$runtime-${choice%-*}-16000-${choice##*-}" 16000 independent
                 else
                     trial "prefix-width-$runtime-$choice" 0 burst

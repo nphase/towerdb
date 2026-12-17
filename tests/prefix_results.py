@@ -10,7 +10,7 @@ import sys
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
-from prefix_report import mixed, burst, PAGES, WIDTH, MID
+from prefix_report import mixed, burst, PAGES, WIDTH, MID, PACK, PACK_ARMS
 from independent_report import report, MIDDLE
 
 
@@ -35,6 +35,27 @@ def reject(report, rows, path, value):
         except ValueError:
             return
     raise AssertionError(f"corrupt result accepted at {path}")
+
+
+pack_report = partial(report, arms=PACK_ARMS)
+pack_burst = partial(burst, order=PACK)
+packed = replay("packed", pack_report, "packing")
+packed_bursts = replay("packed-burst", pack_burst, "packing")
+for r in packed:
+    m = r["info"]
+    assert m["ring_packed_pages_saved"] == (567 if m["pack_reclaim"] else 0)
+    assert r["GET"]["p99_ns"] < 250000 and r["LOAD"]["in_window"] == 192000
+    assert not m["storage_refusals"]
+for i in (0, 3, 4, 7):
+    paired = [r["info"] for r in packed[i // 4 * 4 + 1:i // 4 * 4 + 3]]
+    assert all(2 * m["pages_written"] < packed[i]["info"]["pages_written"] for m in paired)
+assert all(not r["refused"] for r in packed_bursts)
+reject(pack_report, packed, (1, "info", "ring_packed_pages_saved"), 0)
+reject(pack_report, packed, (2, "info", "ring_scanned_extents"), 0)
+reject(pack_report, packed, (5, "info", "pack_reclaim"), 0)
+reject(pack_report, packed, (6, "recovered_extents"), 1148)
+reject(pack_burst, packed_bursts, (1, "info", "ring_packed_pages_saved"), 568)
+reject(pack_burst, packed_bursts, (3, "info", "pack_reclaim"), 1)
 
 
 mid = replay("prefix-middle", partial(burst, order=MID), "independent")

@@ -863,15 +863,25 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
         size_t pos, bytes;
         uint64_t expires;
     };
-    std::vector<Move> moves;
-    std::string packed;
+    struct Output {
+        std::vector<Move> moves;
+        std::string bytes;
+    } pending, current;
+    auto emit = [&](Output& out) {
+        wrap((out.bytes.size() + page - 1) / page);
+        for (auto& m : out.moves)
+            active.index.set(m.probe, location(active.used * page + m.pos, m.bytes, m.expires));
+        active.pending.swap(out.bytes);
+        drain(active);
+        checkpoints.copied += out.moves.size();
+        out.moves.clear();
+    };
+    size_t saved = 0;
     // Keep every source page pinned until this entire slice is published.
-    // The following capacity test includes all writes in this slice.
+    // Charge a deferred partial page in full before reading another extent.
     budget = std::min(budget, slice_extents);
     while (budget-- && log.remaining &&
-           log.occupied - log.gap + relocation_reserve + wrap_reserve <= span) {
-        moves.clear();
-        packed.clear();
+           log.occupied - log.gap + size_t(!pending.bytes.empty()) <= data_limit()) {
         auto limit = std::min(log.remaining, span - log.gap - head);
         auto pages = walk_extent(io, offset(active) + head, limit,
                                  [&](const Record& r, size_t pos, View bytes) {
@@ -888,16 +898,34 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
                 ++expired;
                 return;
             }
-            moves.push_back({p, packed.size(), bytes.size(), r.expires});
-            packed.append(bytes);
+            current.moves.push_back({p, current.bytes.size(), bytes.size(), r.expires});
+            current.bytes.append(bytes);
         }, prefetched.empty() ? View{} : prefetched.substr(retired * page));
-        if (!packed.empty()) {
-            wrap((packed.size() + page - 1) / page);
-            for (auto& m : moves)
-                active.index.set(m.probe, location(active.used * page + m.pos, m.bytes, m.expires));
-            active.pending.swap(packed);
-            drain(active);
-            checkpoints.copied += moves.size();
+        if (!current.bytes.empty()) {
+            // Merge whole surviving groups only. All headers must remain in
+            // page one, and the next group must absorb the prefix without
+            // using another page. Each successful merge saves exactly one.
+            if (const auto prefix = pending.bytes.size()) {
+                const auto n = current.bytes.size();
+                if (prefix + current.moves.back().pos + 16 <= page &&
+                    prefix + n <= ((n + page - 1) / page) * page) {
+                    for (auto move : current.moves) {
+                        move.pos += prefix;
+                        pending.moves.push_back(move);
+                    }
+                    pending.bytes += current.bytes;
+                    current.moves.clear();
+                    current.bytes.clear();
+                    std::swap(pending, current);
+                    ++saved;
+                } else {
+                    emit(pending);
+                }
+            }
+            if (log.pack && current.bytes.size() + 16 <= page)
+                std::swap(pending, current);
+            else
+                emit(current);
         }
         ++ring_stats.scanned;
         retired += pages;
@@ -912,6 +940,8 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
         if (waiting && waiting->load(std::memory_order_relaxed))
             break;
     }
+    if (!pending.bytes.empty())
+        emit(pending);
     if (!retired)
         throw std::logic_error("no ring relocation space");
     const auto written = (log.occupied - log.gap) - (before - old_gap);
@@ -919,7 +949,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
     log.occupied -= retired + released;
     log.gap -= released;
     dirty = true;
-    retirement = {before, retired, released, written};
+    retirement = {before, retired, released, written, saved};
     if (!prefetched.empty())
         return; // The owner permits only GETs until poll_publication completes.
     commit();
@@ -931,10 +961,11 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
 void Engine::finish_reclaim() {
     if (dirty || !retirement.retired || !staged.empty())
         throw std::logic_error("unpublished reclamation");
-    const auto [before, retired, released, written] = retirement;
+    const auto [before, retired, released, written, saved] = retirement;
     retirement = {};
     ring_stats.released_padding += released;
     ring_stats.relocated += written;
+    ring_stats.packed_pages_saved += saved;
     checkpoints.retired_pages += retired;
     checkpoints.published_pages += written;
     if (!cleaned || span - before < checkpoints.min_free_pages)

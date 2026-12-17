@@ -62,7 +62,7 @@ class Engine {
         // Rebuilt during replay. One extent can hold several records or
         // span several pages. Wrap padding never contributes an extent.
         size_t extents = 0, remaining_extents = 0;
-        bool automatic = false, changed = false;
+        bool automatic = false, changed = false, pack = false;
     } log;
     static constexpr size_t relocation_reserve = 3, wrap_reserve = 2, slice_extents = 4;
     size_t put_reserve() const {
@@ -78,6 +78,7 @@ class Engine {
     void wrap(size_t pages);
     struct Retirement {
         size_t before = 0, retired = 0, released = 0, written = 0;
+        size_t saved = 0;
     } retirement;
     void reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiting,
                  View prefetched = {});
@@ -227,6 +228,11 @@ class Engine {
                              data_limit() - put_reserve() - (relocation_reserve - 1));
         retry_after = 0;
     }
+    void enable_reclaim_packing() {
+        if (!ring || copying())
+            throw std::invalid_argument("reclamation packing requires an idle circular log");
+        log.pack = true;
+    }
     void enable_expiry_budget(size_t reads) {
         if (!ring || !reads || reads > 32 || expiry_budget || copying())
             throw std::invalid_argument("expiry budget requires a circular log and 1 to 32 reads");
@@ -263,6 +269,7 @@ class Engine {
     size_t gap_pages() const { return log.gap; }
     struct RingStats {
         uint64_t scanned = 0, relocated = 0, wraps = 0, skipped_pages = 0, released_padding = 0;
+        uint64_t packed_pages_saved = 0;
     } ring_stats;
     size_t bank_pages() const { return span; }
     size_t ring_extents() const { return log.extents; }
