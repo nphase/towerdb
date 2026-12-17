@@ -32,6 +32,8 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 [Two-host controls](docs/network.md#ping-and-cached-get-controls) measured **345–348 µs PING P99** and **373 µs cached 8 KiB GET P99** over private TCP with mutual TLS. All 216,000 responses verified with zero storage reads. The authenticated route alone needs improvement to reach the 250 µs target.
 
+[Seastar versus the native SPDK reactor](docs/runtime.md) verified 1,232,000 responses across 24 local passes. Seastar improved uniform and hot GET P99 but had mixed results in the controls. Both exceeded 250 µs. The optional target leaves the native server unchanged.
+
 [Two-host replay](docs/network.md#two-host-replay-with-paired-traces) verified 352,000 responses. At 4,500 ops/s, untraced uniform GET P99 was **735–804 µs** and hot GET P99 was **567–586 µs**. All four high-rate traces showed a queued SET with a slow descriptor write at the start of the largest short backlog. The previous multi-second stall did not recur.
 
 [High-fill endurance](docs/operations.md#high-fill-endurance-and-bank-reuse) measured 4.76× engine write amplification at 50% initial fill and 12.00× at 80% with maximum-size records. Twenty cold reopens verified all key states. [Checkpoint fault tests](docs/operations.md#checkpoint-interruption-and-extent-reuse) cover 342 interruptions across bank switches and reuse.

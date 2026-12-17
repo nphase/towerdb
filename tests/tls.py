@@ -112,7 +112,8 @@ def main():
         print("two allowed CPUs required for group comparison")
         return
     with tempfile.TemporaryDirectory() as d, serve(d + "/db", password=password,
-                                                   shards=2 if group else 1, reactor=group) as (backend, _):
+                                                   shards=2 if group else 1,
+                                                   reactor=group or "--reactor" in sys.argv) as (backend, _):
         root = Path(d)
         certificates(root)
         port = free_port()

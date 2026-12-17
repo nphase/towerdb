@@ -6,7 +6,7 @@
 
 ## What we already have
 
-[Redpanda uses pinned threads and asynchronous messages between cores](https://docs.redpanda.com/streaming/current/get-started/architecture/). TowerDB's [single-shard reactor](server.md#single-shard-reactor) already keeps sockets, index, [page cache](../src/page_cache.hpp) and [NVMe queue pair and DMA buffers](../src/nvme.cpp) under one owner. The [file workers](../src/server.cpp) can distribute keys across cores. The SPDK reactor still serves one shard. Keep the existing implementation for these tests. A Seastar port or a network stack replacement would change several variables at once.
+[Redpanda uses pinned threads and asynchronous messages between cores](https://docs.redpanda.com/streaming/current/get-started/architecture/). TowerDB's [single-shard reactor](server.md#single-shard-reactor) already keeps sockets, index, [page cache](../src/page_cache.hpp) and [NVMe queue pair and DMA buffers](../src/nvme.cpp) under one owner. The [file workers](../src/server.cpp) can distribute keys across cores. The SPDK reactor still serves one shard. The [optional Seastar build](runtime.md) replaces the outer event loop while keeping the SPDK path and Linux TCP.
 
 ## R2 and TowerDB
 
@@ -57,9 +57,9 @@ The [paired two-host experiment](network.md#two-host-replay-with-paired-traces) 
 
 ## Seastar comparison
 
-[Seastar](https://github.com/scylladb/seastar) provides a C++ runtime organized around [shard ownership and message passing](https://seastar.io/shared-nothing/). TowerDB's [multicore file test](server.md#multicore-file-reactors) gives a concrete baseline for the same ownership rule. The current cross-owner path uses a locked bounded inbox, a future and a pipe. Each file owner can still block on storage. No Seastar latency result has been measured.
+[Seastar](https://github.com/scylladb/seastar) provides a C++ runtime organized around [shard ownership and message passing](https://seastar.io/shared-nothing/). TowerDB's [multicore file test](server.md#multicore-file-reactors) gives a concrete baseline for the same ownership rule. The current cross-owner path uses a locked bounded inbox, a future and a pipe. Each file owner can still block on storage. The [single-shard comparison](runtime.md) now measures both schedulers with the same SPDK queue pair, engine, TCP workload and acknowledgment policy.
 
-Prototype one Seastar shard with a poller for the existing SPDK queue pair. Compare against TowerDB on the same core, transport, workload and durable publication path. Then compare local requests with cross-shard requests under skew. Record allocation, memory per owner, TCP tail latency, fairness under cleaning, time between polls and workload throughput per core. Require reply ordering, bounded admission and recovery on either path. Keep the existing backend while that comparison is open.
+Seastar improved both uniform and hot GET P99 passes in the local test. The PING, cache and cleaning controls showed no consistent advantage, and both runtimes missed the target. An early Seastar shutdown crash also exposed an interaction with DPDK signal handling. Keep the native default, retain the signal and ordering checks and repeat on dedicated hardware before scaling the experiment to multiple SPDK owners.
 
 ## Experiments in order
 

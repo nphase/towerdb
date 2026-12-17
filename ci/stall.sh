@@ -6,13 +6,19 @@ export PATH="/opt/spdk/scripts:$PATH"
 export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
 cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build . -j5 --target towerd latency
+if [[ ${1:-} == runtime* ]]; then
+    cmake -S /src -B . -DTOWER_SEASTAR=ON
+    cmake --build . -j3 --target towerd_seastar
+fi
 nqn=nqn.2025-01.io.towerdb:stall
 transport="trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:$nqn"
 trial() (
     local label=$1 rate=$2 dist=$3
     shift 3
     local output="/out/$label"
-    mkdir "$output"
+    if [[ $label != runtime-signals && $label != runtime-order ]]; then
+        mkdir "$output"
+    fi
     echo "RUN $label $rate $dist"
     local memory=1024
     if [[ $label == plain-group-* ]]; then memory=1536; fi
@@ -27,12 +33,26 @@ trial() (
     rpc.py -t 10 nvmf_create_transport -t TCP
     local size=512 capacity=8192
     if [[ $label == plain-group-* ]]; then size=704; fi
+    if [[ $label == runtime-overload-* ]]; then size=192; fi
     if [[ $label == plain-clean-bank-* ]]; then capacity=1000000; fi
     if [[ $label == *-clean-* ]]; then size=192; fi
     rpc.py bdev_malloc_create -b scratch "$size" 4096
     rpc.py nvmf_create_subsystem "$nqn" -a -s TOWER0001
-    rpc.py nvmf_subsystem_add_ns "$nqn" scratch
+    local target=scratch
+    if [[ $label == runtime-order ]]; then
+        rpc.py bdev_delay_create -b scratch -d delayed -r 0 -t 0 -w 300000 -n 300000
+        target=delayed
+    fi
+    rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
+    if [[ $label == runtime-signals || $label == runtime-order ]]; then
+        python3 -B "/src/tests/runtime_${label#runtime-}.py"
+        return
+    fi
+    if [[ $label == runtime-* ]]; then
+        python3 -B /src/ci/runtime_trial.py "$output"
+        return
+    fi
     if [[ $label == peer-test ]]; then
         local certs
         certs=$(mktemp -d)
@@ -123,6 +143,23 @@ case "${1:-sweep}" in
         trial "plain-clean-yield-1" 4500 uniform --yield-reads
         trial "plain-clean-yield-2" 4500 uniform --yield-reads
         trial "plain-clean-base-2" 4500 uniform ;;
+    runtime-test)
+        timeout 40 python3 -B /src/tests/runtime_files.py ./towerd_seastar
+        timeout 30 python3 -B /src/tests/redis_compat.py ./towerd_seastar --reactor
+        timeout 60 python3 -B /src/tests/tls.py ./towerd_seastar ./latency --reactor
+        timeout 40 python3 -B /src/tests/request_trace.py ./towerd_seastar ./latency
+        trial runtime-signals 0 shutdown
+        trial runtime-order 0 ordering ;;
+    runtime-signals) trial runtime-signals 0 shutdown ;;
+    runtime-smoke) trial runtime-smoke-seastar-1 1000 smoke ;;
+    runtime)
+        for dist in ping cache uniform hot clean overload; do
+            rate=4500
+            if [[ $dist == overload ]]; then rate=32000; fi
+            for choice in native-1 seastar-1 seastar-2 native-2; do
+                trial "runtime-$dist-$choice" "$rate" "$dist"
+            done
+        done ;;
     peer-test) trial peer-test 1000 uniform ;;
     loopback)
         for dist in uniform hot; do

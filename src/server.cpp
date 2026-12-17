@@ -399,6 +399,9 @@ struct Server {
         field("keys", keys);
         field("shards", cfg.shards);
         field("reactor", cfg.reactor);
+#ifdef TOWER_SEASTAR
+        field("seastar", 1);
+#endif
         field("read_depth", cfg.read_depth);
         field("async_gets", reactor ? reactor->submitted : 0);
         field("async_read_peak", reactor ? reactor->peak : 0);
@@ -686,6 +689,18 @@ struct Server {
         }
         close(listener);
     }
+    void start_reactor() {
+        device = open_shard(cfg, owner);
+        engine = std::make_unique<Engine>(
+            *device, cfg.keys, device->created || (cfg.file.empty() && cfg.initialize));
+        if (cfg.reserve_checkpoint)
+            engine->reserve_checkpoint();
+        device->profile_reads = cfg.profile_get;
+        device->configure_cache(cfg.cache_mib * (1048576 / page));
+        reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), cfg.mode,
+                                            cfg.flush_ms, cfg.read_depth, cfg.overlap,
+                                            cfg.async_writes, ReactorClock{}, cfg.yield_reads, cfg.group_sets);
+    }
     void loop(int listener, int read_fd = -1, int write_fd = -1) {
         int wake[] = {read_fd, write_fd};
         int one = 1;
@@ -696,16 +711,7 @@ struct Server {
         }
         if (cfg.reactor) {
             pin(owner);
-            device = open_shard(cfg, owner);
-            engine = std::make_unique<Engine>(
-                *device, cfg.keys, device->created || (cfg.file.empty() && cfg.initialize));
-            if (cfg.reserve_checkpoint)
-                engine->reserve_checkpoint();
-            device->profile_reads = cfg.profile_get;
-            device->configure_cache(cfg.cache_mib * (1048576 / page));
-            reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), cfg.mode,
-                                                cfg.flush_ms, cfg.read_depth, cfg.overlap,
-                                                cfg.async_writes, ReactorClock{}, cfg.yield_reads, cfg.group_sets);
+            start_reactor();
         } else {
             for (size_t i = 0; i < cfg.shards; ++i)
                 workers.emplace_back(std::make_unique<Worker>(cfg, i, wake[1]));
@@ -830,13 +836,21 @@ struct Server {
     }
 };
 } // namespace
+#ifdef TOWER_SEASTAR
+#include "seastar_runtime.hpp"
+#endif
 int main(int argc, char** argv) try {
     signal(SIGPIPE, SIG_IGN);
+#ifdef TOWER_SEASTAR
+    auto cfg = options(argc, argv);
+    return run_seastar(cfg);
+#else
     signal(SIGINT, stop);
     signal(SIGTERM, stop);
     auto cfg = options(argc, argv);
     Server server{cfg};
     server.run();
+#endif
 } catch (const std::exception& e) {
     std::cerr << e.what() << std::endl;
     return 1;

@@ -14,7 +14,7 @@ if group and hasattr(os, "sched_getaffinity") and len(os.sched_getaffinity(0)) <
     print("two allowed CPUs required for group comparison")
     sys.exit(0)
 with tempfile.TemporaryDirectory() as d, serve(d+"/db", mode="periodic", shards=2 if group else 1,
-                                             reactor=group) as (port, _):
+                                             reactor=group or "--reactor" in sys.argv) as (port, _):
     reference = free_port()
     p = subprocess.Popen(["redis-server","--bind","127.0.0.1","--port",str(reference),
                           "--save","","--dir",d,"--appendonly","no"],stdout=subprocess.DEVNULL)
