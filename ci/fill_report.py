@@ -26,6 +26,11 @@ def read(path):
 def validate(r):
     kind, live, mix, mode, _ = r["case"].split("-")
     n, deferred = int(live), mode == "defer"
+    skip = kind == "scan" and mode == "skip"
+    if kind == "scan":
+        deferred = True
+        check(r["info"]["checkpoint_step_pct"] == 50 and
+              "storage_refusals" in r["info"], "scan settings")
     if kind == "step":
         deferred = True
         check(r["info"]["checkpoint_step_pct"] == int(mode) and
@@ -47,6 +52,10 @@ def validate(r):
           0 <= load["in_window"] <= load["completed"] and load["drain_ns"] >= 0 and
           (load["in_window"] + c["refused_in_window"] == 192000) == (load["drain_ns"] == 0),
           "arrival totals")
+    d = r["DISPATCH"]
+    check(min(d.values()) >= 0 and
+          d["after_get"] + d["after_set"] <= r["GET"]["samples"] and
+          d["blocked_ns"] + d["other_ns"] == r["GET_SUM"]["dispatch_ns"], "GET dispatch totals")
     for k in ("GET", "SET", "REFUSED"):
         m, times = r[k], r[k + "_SUM"]
         check(times["elapsed_ns"] == times["dispatch_ns"] + times["rtt_ns"] and
@@ -54,10 +63,10 @@ def validate(r):
               0 <= m["p50_ns"] <= m["p99_ns"] <= m["p999_ns"] <= m["max_ns"] and
               bool(m["samples"]) == bool(m["max_ns"]) == bool(times["elapsed_ns"]), "latency")
     check(info["durability"] == "durable" and info["keys"] == n and info["read_depth"] == 8 and
-          info["defer_mirrors"] == int(deferred) and
+          info["defer_mirrors"] == int(deferred) and info["skip_empty"] == int(skip) and
           all(info[k] == 1 for k in ("async_writes", "async_checkpoint", "work_budgets", "group_sets"))
           and not any(info[k] for k in ("cache_mib", "rejected_commands", "reactor_queue_depth",
-                                        "async_probes", "skip_empty")), "server settings")
+                                        "async_probes")), "server settings")
     check(r["ticks"] > 0 and r["hz"] > 0 and r["elapsed_ns"] >= 12*10**9, "process counters")
     count, switches = n + accepted, info["checkpoints"]
     check(info["logical_bytes"] == 8468 * count and info["async_commits"] == count and
@@ -65,9 +74,14 @@ def validate(r):
           r["reopened"] >= r["last_epoch"], "publication or generation")
     s = {k[11:]: v for k, v in info.items() if k.startswith("checkpoint_")}
     check(min(s.values()) >= 0 and s["bank_pages"] == 8191 and 1 <= s["read_peak"] <= 4 and
-          s["read_pending"] <= s["read_peak"] and not s["skipped_slots"] and
+          s["read_pending"] <= s["read_peak"] and bool(s["skipped_slots"]) == skip and
           bool(s["deferred_records"]) == deferred and
           s["mirrored_records"] + s["deferred_records"] <= count, "checkpoint settings")
+    # Each window consumes a disjoint set of positions. Allow one
+    # unfinished scan, and one incomplete pass per abandoned destination.
+    if kind == "scan":
+        check(s["skipped_slots"] + s["reads"] <=
+              10240 * (switches + s["aborts"] + 1), "positions scanned")
     # Three data pages per record, one descriptor per successful SET and
     # per bank switch. Include incomplete and abandoned destination writes.
     check(s["shadow_pages"] == 3 * (s["copied_records"] + s["mirrored_records"]) and
@@ -80,6 +94,8 @@ def validate(r):
     return s
 
 
+SCANS = [f"scan-2304-{mix}-{policy}" for mix in ("uniform", "hot")
+         for policy in ("window-1", "skip-1", "skip-2", "window-2")]
 STEPS = [f"step-2304-{mix}-{policy}" for mix in ("uniform", "hot")
          for policy in ("50-1", "25-1", "10-1", "10-2", "25-2", "50-2")]
 
@@ -97,26 +113,43 @@ def report(rows, order=ORDER):
               f"{r['SET']['p99_ns']/1000:,.1f} | {r['SET']['samples']:,} | "
               f"{r['REFUSED']['samples']:,} | {load['in_window']:,} | {rate:,.0f} | {cpu:.2f} |")
     print()
-    print("| Case | Switches | Aborts | Min free pages | SETs left | Mirrored | Deferred | Shadow pages | Total pages written | WA |")
-    print("|---|" + "---:|"*9)
+    scan = order == SCANS
+    columns = " Skipped | Source reads |" if scan else ""
+    print(f"| Case | Switches | Aborts | Min free pages | SETs left |{columns} Mirrored | Deferred | "
+          "Shadow pages | Total pages written | WA |")
+    print("|---|" + "---:|"*(11 if scan else 9))
     for r in rows:
         s = validate(r)
         m = r["info"]
         free = s["min_free_pages"]
         remaining = max(0, free-1) // 3
         wa = 4096 * m["pages_written"] / m["logical_bytes"]
-        print(f"| {r['case'][5:]} | {m['checkpoints']} | {s['aborts']} | {free:,} | {remaining:,} | "
+        extra = f"{s['skipped_slots']:,} | {s['reads']:,} | " if scan else ""
+        print(f"| {r['case'][5:]} | {m['checkpoints']} | {s['aborts']} | {free:,} | {remaining:,} | {extra}"
               f"{s['mirrored_records']:,} | {s['deferred_records']:,} | {s['shadow_pages']:,} | "
               f"{m['pages_written']:,} | {wa:.2f} |")
+
+
+    if scan:
+        print()
+        print("| Case | Dispatch P99 µs | RTT P99 µs | GETs blocked | Share of total GET time blocked | Drain ms |")
+        print("|---|" + "---:|"*5)
+        for r in rows:
+            g, d = r["GET"], r["DISPATCH"]
+            print(f"| {r['case'][5:]} | {g['dispatch_p99_ns']/1000:,.1f} | {g['rtt_p99_ns']/1000:,.1f} | "
+                  f"{d['after_get']+d['after_set']:,} | {d['blocked_ns']/r['GET_SUM']['elapsed_ns']:.3%} | "
+                  f"{r['LOAD']['drain_ns']/1e6:,.2f} |")
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("input", type=Path)
     cli.add_argument("--save", type=Path)
-    cli.add_argument("--step", action="store_true")
+    experiment = cli.add_mutually_exclusive_group()
+    experiment.add_argument("--step", action="store_true")
+    experiment.add_argument("--scan", action="store_true")
     args = cli.parse_args()
-    order = STEPS if args.step else ORDER
+    order = STEPS if args.step else SCANS if args.scan else ORDER
     rows = ([read(args.input / name) for name in order] if args.input.is_dir()
             else [json.loads(line) for line in args.input.read_text().splitlines()])
     report(rows, order)

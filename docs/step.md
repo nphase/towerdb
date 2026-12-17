@@ -54,7 +54,7 @@ The last two case fields identify the step percentage and pass. Latency columns 
 
 Switching from 50% to 10% reduced refusals by 33.8% and increased aggregate engine write amplification by 20.1%. Every policy reached the last reserved page. No aborted destination copies or queue rejections occurred. The server and client agreed on all 78,050 refusals. There were 2,225,950 successful timed requests.
 
-Keep 50% as the default. The other steps still refused more than one in six scheduled SETs and used more CPU and page writes. Each setting also had one pass above 40 ms GET P99. Neither of the two runs with sub-250 µs GET P99 accepted all writes. The next comparison should reduce how long the copy takes while holding the step fixed. The [sparse scan](sparse.md) and destination I/O are separate variables to measure.
+Keep 50% as the default. The other steps still refused more than one in six scheduled SETs and used more CPU and page writes. Each setting also had one pass above 40 ms GET P99. Neither of the two runs with sub-250 µs GET P99 accepted all writes. The [follow-up comparison](scan.md) keeps the step at 50% and changes only the handling of empty positions.
 
 ## Recovery
 

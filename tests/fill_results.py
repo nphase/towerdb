@@ -8,7 +8,7 @@ import sys
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
-from fill_report import STEPS, report, validate
+from fill_report import SCANS, STEPS, report, validate
 
 
 def reject(fn, data):
@@ -32,6 +32,7 @@ validate(r)
 for item, key, wrong in (
     (s, "storage_refusals", 0), (r, "status", 0), (r["LOAD"], "completed", 192000),
     (r["SET"], "samples", 28878), (r["CAPACITY"], "refused", 0), (r["plan"], "key_bytes", 255),
+    (r["DISPATCH"], "blocked_ns", r["DISPATCH"]["blocked_ns"]+1),
     (r["REFUSED"], "samples", 0), (s, "rejected_commands", 1), (s, "checkpoint_bank_pages", 8192),
     (s, "pages_written", s["pages_written"]-1), (s, "logical_bytes", s["logical_bytes"]-1),
     (s, "checkpoint_shadow_pages", s["checkpoint_shadow_pages"]-3),
@@ -56,3 +57,35 @@ if steps.exists():
         first["info"][k] = before
     del first["info"]["storage_refusals"]
     reject(validate, first)
+
+scan = repo / "docs/results/docker-scan.jsonl"
+if scan.exists():
+    trials = list(map(json.loads, scan.read_text().splitlines()))
+    with redirect_stdout(StringIO()) as table:
+        report(trials, SCANS)
+    assert table.getvalue().strip() in (repo / "docs/scan.md").read_text()
+    for i, key, wrong in ((0, "skip_empty", 1), (1, "checkpoint_skipped_slots", 0),
+                          (1, "checkpoint_skipped_slots", 10**8), (1, "checkpoint_step_pct", 10),
+                          (0, "checkpoint_skipped_slots", 1), (1, "storage_refusals", -1)):
+        meta = trials[i]["info"]
+        original, meta[key] = meta[key], wrong
+        reject(validate, trials[i])
+        meta[key] = original
+
+# Compare the joint acceptance condition per run. A fast run with failed
+# writes cannot qualify by borrowing a success count from a slower trial.
+suites = ("work", "probes", "fill", "step", "scan")
+sources = [repo / f"docs/results/docker-{suite}.jsonl" for suite in suites]
+if all(path.exists() for path in sources):
+    register = (repo / "docs/validation.md").read_text()
+    groups = [list(map(json.loads, path.read_text().splitlines())) for path in sources]
+    trials = [r for group in groups for r in group]
+    for group in [*groups, trials]:
+        offered = sum(t["plan"]["rate"] * t["plan"]["seconds"] for t in group)
+        good = sum(t["LOAD"]["completed"] for t in group)
+        refused = sum(t.get("CAPACITY", {}).get("refused", 0) for t in group)
+        checked = sum(t["checked"] for t in group)
+        assert offered == good + refused
+        assert f"| {len(group)} | {offered:,} | {good:,} | {refused:,} | {checked:,} |" in register
+    fast = [r for r in trials if r["GET"]["p99_ns"] < 250000]
+    assert len(fast) == 6 and all(r["CAPACITY"]["refused"] > 0 for r in fast)

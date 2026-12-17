@@ -21,6 +21,10 @@ def run(output):
     if mix == "hot":
         command += ["128", "90"]
     extra = ["--defer-mirrors"] if mode == "defer" else []
+    if kind == "scan":
+        extra = ["--defer-mirrors"]
+        if mode == "skip":
+            extra.append("--skip-empty")
     if kind == "step":
         extra = ["--defer-mirrors", "--checkpoint-step-pct", mode]
     with serve(1, "--initialize", "--async-checkpoint", "--work-budgets", *extra) as (p, client):

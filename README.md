@@ -30,6 +30,10 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
+[Maximum-size records at high fill](docs/fill.md) exposed **66,368 refused writes out of 231,024** at 84.4% live bank occupancy on a RAM-backed SPDK target. Three runs beat the 250 µs GET P99 threshold while refusing writes. Monitor both `storage_refusals` and `rejected_commands`. [Starting the next copy earlier](docs/step.md) improved admission at a cost in write amplification. [Skipping empty slots](docs/scan.md) tests the scan cost separately. The [100B sizing model](docs/performance.md#headroom-at-maximum-record-size) accounts for both banks.
+
+[Per-owner timing](docs/work.md) identified blocking key checks during SET. [Asynchronous overwrite verification](docs/probes.md) let unrelated GETs run during those checks, but lowered GET P99 in just three of eight untraced comparisons. It remains optional. Both the native and Seastar runtimes recovered disconnected writes on the delayed SPDK fixture.
+
 [Two-host controls](docs/network.md#ping-and-cached-get-controls) measured **345–348 µs PING P99** and **373 µs cached 8 KiB GET P99** over private TCP with mutual TLS. All 216,000 responses verified with zero storage reads. The authenticated route alone needs improvement to reach the 250 µs target.
 
 [Seastar versus the native SPDK reactor](docs/runtime.md) verified 1,232,000 responses across 24 local passes. Seastar improved uniform and hot GET P99 but had mixed results in the controls. Both exceeded 250 µs. The optional target leaves the native server unchanged.

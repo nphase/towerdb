@@ -33,7 +33,7 @@ trial() (
     rpc.py -t 10 nvmf_create_transport -t TCP
     local size=512 capacity=8192
     if [[ $label == plain-group-* ]]; then size=704; fi
-    if [[ $label == export-* || $label == fill-* || $label == step-* ]]; then size=64; fi
+    if [[ $label == export-* || $label == fill-* || $label == step-* || $label == scan-* ]]; then size=64; fi
     if [[ $label == runtime-overload-* || $label == schedule-* ]]; then size=192; fi
     if [[ $label == plain-clean-bank-* ]]; then capacity=1000000; fi
     if [[ $label == *-clean-* ]]; then size=192; fi
@@ -58,7 +58,7 @@ trial() (
         python3 -B /src/ci/route_trial.py "$output"
         return
     fi
-    if [[ $label == fill-* || $label == step-* ]]; then
+    if [[ $label == fill-* || $label == step-* || $label == scan-* ]]; then
         python3 -B /src/ci/fill_trial.py "$output"
         return
     fi
@@ -232,6 +232,12 @@ case "${1:-sweep}" in
             if [[ $dist == overload || $dist == skewed ]]; then rate=32000; fi
             for choice in inline-1 yield-1 budget-1 budget-2 yield-2 inline-2; do
                 trial "schedule-$dist-$choice" "$rate" "$dist"
+            done
+        done ;;
+    scan)
+        for dist in uniform hot; do
+            for setting in window-1 skip-1 skip-2 window-2; do
+                trial "scan-2304-$dist-$setting" 16000 "$dist"
             done
         done ;;
     step)

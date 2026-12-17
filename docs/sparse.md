@@ -19,7 +19,7 @@ The [burst test](../tests/spdk_export.py) writes six versions of 512 binary 256-
 | skip-2 | 0 | 296.57 | 31 | 8,467 | 329 | 343 | 2,523 | 14,819 |
 | scan-2 | 22 | 320.91 | 1 | 0 | 163 | 519 | 2,025 | 14,321 |
 
-Both skip runs avoided capacity refusals. The source retained just 16 and 31 pages of 8,191, equivalent to five and ten further three-page SETs after retaining one page for deletion. Total engine page writes rose from 28,543 to 29,656 across the two matched runs, a 3.9% increase. Shadow pages alone rose from 3,951 to 5,064. The [four passes](results/docker-burst.jsonl) cover this particular burst. They cannot establish sustained high-fill behavior.
+Both skip runs avoided capacity refusals. The source retained just 16 and 31 pages of 8,191, equivalent to five and ten further three-page SETs after retaining one page for deletion. Total engine page writes rose from 28,543 to 29,656 across the two matched runs, a 3.9% increase. Shadow pages alone rose from 3,951 to 5,064. The [four passes](results/docker-burst.jsonl) cover this particular burst. The [sustained high-fill comparison](scan.md) uses the same fixed scan budgets at 84.4% live bank occupancy.
 
 ## Recovery
 
