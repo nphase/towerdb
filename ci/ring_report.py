@@ -109,9 +109,46 @@ def report(log, *, mixed=False):
     return rows
 
 
+def replay(log):
+    """Check the 99% startup sequence separately from the long file sweep."""
+    lines = log.splitlines()
+    order = ("sync-single", "sync-packed", "async-packed", "async-single")
+    fields = set("ops writes refused ttl saved cleaned extra hits pages verified first last witnesses_accepted".split())
+    check(lines and len(lines) % 4 == 0, "missing replay results")
+    print("| Pass | Policy | Accepted | Refused | Original five accepted | Extra slices | Limit hits | Pages written |")
+    print("|---|---|---:|---:|---:|---:|---:|---:|")
+    for n, line in enumerate(lines):
+        tag, label, *data = line.split()
+        name = order[n % 4]
+        check(tag == "REPLAY" and label == "policy=" + name, "wrong policy")
+        r = {k: int(v) for k, v in (x.split("=") for x in data)}
+        check(len(data) == len(fields) and set(r) == fields and min(r.values()) >= 0, "bad replay fields")
+        rejected, accepted = r["refused"], r["writes"] - r["refused"]
+        witnesses = r["witnesses_accepted"]
+        check(r["ops"] == 8192 and r["writes"] == 1238 and r["verified"] == 2048 and
+              0 <= witnesses <= min(5, accepted) and 5 - witnesses <= rejected and
+              0 <= r["ttl"] <= min(9, accepted) and 9 - r["ttl"] <= rejected, "wrong schedule")
+        check((1 <= r["first"] <= r["last"] <= r["ops"]) if rejected else
+              r["first"] == r["last"] == 0, "refusal positions")
+        check(16*r["hits"] <= r["extra"] <= r["cleaned"] and
+              0 < r["cleaned"] <= r["pages"] - 2*accepted and
+              bool(r["saved"]) == name.endswith("-packed"), "cleaning work")
+        if name.startswith("sync-"):
+            check(not r["extra"] and not r["hits"], "synchronous extra work")
+        if name == "sync-packed":
+            check((rejected, witnesses, r["first"], r["last"]) == (5, 0, 284, 859), "wrong control")
+        print(f'| {n//4+1} | {name} | {accepted:,} | {rejected:,} | {witnesses}/5 | '
+              f'{r["extra"]:,} | {r["hits"]:,} | {r["pages"]:,} |')
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
-    parser.add_argument("--mixed", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--mixed", action="store_true")
+    mode.add_argument("--replay", action="store_true")
     args = parser.parse_args()
-    report(args.log.read_text(), mixed=args.mixed)
+    if args.replay:
+        replay(args.log.read_text())
+    else:
+        report(args.log.read_text(), mixed=args.mixed)

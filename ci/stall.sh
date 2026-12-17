@@ -36,6 +36,8 @@ trial() (
     # Specific layouts take priority over workload tags like "-clean-".
     local size=512 capacity=8192
     case "$label" in
+        # Exactly 4,155 4 KiB blocks, including the two commit blocks.
+        replay-fill-*) size=16.23046875 ;;
         export-interrupt-*) size=4 ;;
         export-replace-ring-*) size=$((9 * $1)) ;;
         export-replace-banks-*) size=$((16 * $1)) ;;
@@ -80,6 +82,9 @@ trial() (
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     case "$label" in
+        replay-fill-*)
+            taskset -c 2 ./replay_fill "${label#replay-fill-}" | tee "$output/result"
+            return ;;
         cycle-*)
             python3 -B /src/ci/cycle_trial.py "$output"
             return ;;
@@ -555,6 +560,11 @@ case "${1:-sweep}" in
             for choice in single-1 packed-1 packed-2 single-2; do
                 trial "cycle-ttl-$count-$choice" 16000 churn
             done
+        done ;;
+    replay-fill)
+        cmake --build . -j3 --target replay_fill
+        for arm in sync-single sync-packed async-packed async-single; do
+            trial "replay-fill-$arm" 0 replay
         done ;;
     cycle-trace)
         for option in base-1 probe-1 space-1 both-1 both-2 space-2 probe-2 base-2; do

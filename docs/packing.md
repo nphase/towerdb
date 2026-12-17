@@ -90,6 +90,27 @@ Each row covers four windows of 200,000 operations on one engine with synchronou
 
 The [first sweep](results/docker-packed-churn.txt) and [repeat](results/docker-packed-churn-repeat.txt) each ran 9.6 million operations with 98,304 checks after reopening. All counters matched across repetitions, excluding wall time and the refusal positions added in the repeat. The table shows one sweep. Merges count direct pages saved. Engine GB covers foreground writes, relocation, expiry and descriptor pages after preload. WA divides these bytes by logical record bytes, including headers and tombstones. At 84%, where both arms accepted every update, packing reduced engine writes by 42.5%. At higher fills the accepted workloads differ. Comparing WA alone there overstates the improvement because the control accepted fewer updates and was more likely to refuse larger ones.
 
+## Replaying the five refusals
+
+**Bounded asynchronous cleaning with packing accepted every write in both replays at 99% initial fill.** Synchronous cleaning with packing reproduced the original five refused writes at operations 284, 302, 500, 524 and 859. Each carried an 8 KiB value. Without packing, both cleaning policies refused hundreds of writes.
+
+The [replay](../tests/replay_fill.cpp) uses the first 8,192 operations from the seeded endurance schedule above. It offers 1,238 writes and 6,954 reads per pass through a policy. The first 4,111 occupied pages, 4,153-page data span, record widths, one sealed extent per initial key, 1 MiB cache, 93% trigger and TTL rules match the file test. Each run uses a fresh 4,155-page SPDK RAM namespace on NVMe/TCP, including two commit pages. The test checks the loopback transport, namespace geometry, controller serial and blank media before writing.
+
+| Pass | Policy | Accepted | Refused | Original five accepted | Extra slices | Limit hits | Pages written |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | sync-single | 154 | 1,084 | 0/5 | 0 | 0 | 18,623 |
+| 1 | sync-packed | 1,233 | 5 | 0/5 | 0 | 0 | 18,784 |
+| 1 | async-packed | 1,238 | 0 | 5/5 | 6 | 0 | 19,063 |
+| 1 | async-single | 793 | 445 | 4/5 | 11,366 | 441 | 122,444 |
+| 2 | sync-single | 154 | 1,084 | 0/5 | 0 | 0 | 18,623 |
+| 2 | sync-packed | 1,233 | 5 | 0/5 | 0 | 0 | 18,784 |
+| 2 | async-packed | 1,238 | 0 | 5/5 | 9 | 0 | 19,138 |
+| 2 | async-single | 801 | 437 | 2/5 | 11,262 | 432 | 121,763 |
+
+The [recorded runs](results/docker-replay-fill.txt) compare two scheduling policies. Sync calls engine maintenance every four operations. Async sends each request through the native reactor with one outstanding command, asynchronous overwrite reads, coalesced relocation writes and scaled cleaning. SET grouping and both TTL extensions are off. Async can take up to 16 extra slices to make room. The two policy changes together affect when cleaning starts and how often the owner runs it. These runs cannot attribute the difference to one setting alone. Single and packed differ only in whether the cleaner combines records. Each admitted write gets a new version. A refusal triggers an immediate read of the previous version, with no retry.
+
+One operation advances the test clock by one millisecond. Device completions can take different numbers of polls, even when the sequence of offered requests stays fixed. The page counts cover engine writes after preload, including descriptors. After draining, the test drops the cache, reconstructs the engine with packing off and checks every key, value, deadline and the committed generation. All 16,384 key checks passed. This is orderly recovery on the same live device. For scheduled latency under concurrent updates, see the [four-owner runs](backlog.md).
+
 ## Reproduce
 
 Use the [same isolated fixture](independent.md#reproduce) with at least twelve guest CPUs. To replay the archived tables and corruption tests, run `python3 -B tests/prefix_results.py`. To collect new results, use a fresh output directory.
@@ -118,4 +139,18 @@ for arm in 84-single 84-packed 95-packed 95-single 90-single 90-packed \
     ./endurance "${arm%-*}" 200000 4 "${opts[@]}"
 done > /out/churn.txt
 python3 -B /src/ci/ring_report.py --mixed /out/churn.txt
+```
+
+For the 99% replay, run twice from the repository root with the [allocator image](allocator.md#reproduce). The test invokes the reactor directly and has no network client. Its operations are excluded from the scheduled latency totals.
+
+```sh
+set -e
+out=$(mktemp -d)
+for pass in 1 2; do
+    mkdir "$out/$pass"
+    docker run --rm --network none -v "$PWD:/src:ro" -v "$out/$pass:/out" -w /out/build \
+        towerdb-allocator bash /src/ci/stall.sh replay-fill > "$out/$pass.log"
+    grep '^REPLAY ' "$out/$pass.log" >> "$out/replay.txt"
+done
+python3 -B ci/ring_report.py --replay "$out/replay.txt"
 ```

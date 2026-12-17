@@ -1,0 +1,8 @@
+REPLAY policy=sync-single ops=8192 writes=1238 refused=1084 ttl=2 saved=0 cleaned=2048 extra=0 hits=0 pages=18623 verified=2048 first=86 last=8184 witnesses_accepted=0
+REPLAY policy=sync-packed ops=8192 writes=1238 refused=5 ttl=9 saved=976 cleaned=1792 extra=0 hits=0 pages=18784 verified=2048 first=284 last=859 witnesses_accepted=0
+REPLAY policy=async-packed ops=8192 writes=1238 refused=0 ttl=9 saved=973 cleaned=1820 extra=6 hits=0 pages=19063 verified=2048 first=0 last=0 witnesses_accepted=5
+REPLAY policy=async-single ops=8192 writes=1238 refused=445 ttl=5 saved=0 cleaned=13484 extra=11366 hits=441 pages=122444 verified=2048 first=86 last=8170 witnesses_accepted=4
+REPLAY policy=sync-single ops=8192 writes=1238 refused=1084 ttl=2 saved=0 cleaned=2048 extra=0 hits=0 pages=18623 verified=2048 first=86 last=8184 witnesses_accepted=0
+REPLAY policy=sync-packed ops=8192 writes=1238 refused=5 ttl=9 saved=976 cleaned=1792 extra=0 hits=0 pages=18784 verified=2048 first=284 last=859 witnesses_accepted=0
+REPLAY policy=async-packed ops=8192 writes=1238 refused=0 ttl=9 saved=977 cleaned=1828 extra=9 hits=0 pages=19138 verified=2048 first=0 last=0 witnesses_accepted=5
+REPLAY policy=async-single ops=8192 writes=1238 refused=437 ttl=4 saved=0 cleaned=13408 extra=11262 hits=432 pages=121763 verified=2048 first=86 last=8184 witnesses_accepted=2

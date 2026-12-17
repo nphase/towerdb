@@ -7,7 +7,7 @@ import sys
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
 from endurance_report import report
-from ring_report import report as density
+from ring_report import replay, report as density
 
 log = (root / "docs/results/docker-endurance.txt").read_text()
 out = StringIO()
@@ -83,3 +83,20 @@ for field, value in (("saved", 1), ("small", 9911), ("medium", 0), ("large", 0),
     except ValueError:
         continue
     raise AssertionError(f"accepted invalid mixed-size {field}")
+
+
+source = (root / "docs/results/docker-replay-fill.txt").read_text()
+assert len(source.splitlines()) == 8
+with redirect_stdout(StringIO()) as table:
+    replay(source)
+assert table.getvalue().strip() in (root / "docs/packing.md").read_text()
+for wrong in (source.split("\n", 1)[1], source.replace("verified=2048", "verified=2047", 1),
+              source.replace("first=284", "first=285", 1), source.replace("ops=8192", "ops=8193", 1),
+              source.replace("witnesses_accepted=5", "witnesses_accepted=4", 1),
+              source.replace("hits=0", "hits=1", 1), source.replace("saved=0", "saved=1", 1)):
+    try:
+        with redirect_stdout(StringIO()):
+            replay(wrong)
+    except ValueError:
+        continue
+    raise AssertionError("accepted invalid SPDK replay")

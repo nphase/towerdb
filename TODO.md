@@ -81,7 +81,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Schedule independent mixed-size reads](docs/independent.md) while three writers update hot keys on native and Seastar. Check versions and page counts at 90%, 93% and 94%.
 - [x] [Pack live records within one cleaner slice](docs/packing.md) and check read and write costs, crash recovery and two-owner restore.
 - [x] [Compare mixed-size overwrites and expiry across all keys](docs/packing.md#overwrites-and-expiry-across-the-whole-population) at six starting fill levels. Check every refusal and reopen.
-- [ ] Measure scheduled GET latency when writers update and expire previously packed records. Check the five early refusals at 99% under bounded SPDK reclamation.
+- [x] Measure [scheduled latency during updates and expiry with packing](docs/backlog.md) and [replay the five early refusals at 99%](docs/packing.md#replaying-the-five-refusals) under bounded SPDK reclamation.
 - [x] [Verify four-owner reads after updates and expiry](docs/cycle.md), including exact refusals, version replay and recovery after process loss at two fill levels.
 - [x] [Compare asynchronous overwrite verification and bounded cleaning for SET EX and PX](docs/cycle.md#expiring-writes-under-pressure) under pressure.
 - [x] [Trace the first exchange in each socket backlog](docs/backlog.md), isolate the overwrite read and extra cleaner wait, and measure the latter without tracing.
