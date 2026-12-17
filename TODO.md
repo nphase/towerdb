@@ -34,6 +34,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare high-rate backlog with and without checkpoint activity](docs/pressure.md) and pair client delays with maintenance intervals.
 - [x] [Compare asynchronous checkpoint reads](docs/async-checkpoint.md) against synchronous slices at both target sizes. Test foreground mutations, shadow abandonment, bank reuse and recovery.
 - [x] [Compare full and selective mirroring](docs/mirrors.md), check collisions, paired updates and deletes during checkpoint reads, and account for destination writes and minimum source headroom.
+- [x] [Compare bounded scans of vacant index positions](docs/sparse.md) with the normal checkpoint cursor during a repeatable burst and the 85/15 workload.
 - [ ] Isolate time spent probing and writing the destination during asynchronous copying. Check sustained high live fill and burst headroom before adopting a default.
 - [ ] Measure the cost of each work class and the gap between socket polls on dedicated hardware before testing a deficit scheduler.
 - [x] [Compare up-front checkpoint memory and incremental reset](docs/operations.md#reserving-checkpoint-memory) with allocation on demand.

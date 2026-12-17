@@ -718,6 +718,71 @@ void mirror_reinsert(bool wrap, bool reserved) {
     require(reopened.get(b, 0)->value == "v3" && reopened.get(c, 0)->value == "inserted");
 }
 
+void sparse_copy(bool reserved, bool defer) {
+    Media io;
+    Engine db(io, 256, true); // 320 index positions.
+    if (reserved)
+        db.reserve_checkpoint();
+    if (defer)
+        db.defer_mirrors();
+    db.skip_empty_slots();
+    auto at = [](size_t slot) {
+        for (size_t j = 0;; ++j) {
+            auto k = std::to_string(j);
+            if (hash_key(k) % 320 == slot)
+                return k;
+        }
+    };
+    auto tomb = at(12), behind = at(42), live = at(80), ahead = at(201);
+    db.batch({{tomb, "deleted"}, {live, "keep"}});
+    db.commit();
+    db.put({tomb, "", 0, true});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, false, 1, false, true);
+    db.checkpoint();
+    io.hold_copy = true;
+    r.advance();
+    require(db.checkpoints.skipped == 64 && !r.copy_inflight());
+    r.advance();
+    require(db.checkpoints.skipped == 72 && r.copy_inflight() == 1);
+    auto run = [&](Args cmd, View reply) {
+        ReplyTarget client;
+        send(r, client, std::move(cmd));
+        for (int i = 0; i < 16 && client.awaiting_reply; ++i)
+            r.advance();
+        require(!client.awaiting_reply && client.output == reply && r.copy_inflight() == 1);
+    };
+    run({"SET", tomb, "reused"}, "+OK\r\n");
+    run({"SET", behind, "v1"}, "+OK\r\n");
+    run({"DEL", behind}, ":1\r\n");
+    run({"SET", behind, "v2"}, "+OK\r\n");
+    run({"SET", ahead, "future"}, "+OK\r\n");
+    require(db.checkpoints.deferred == size_t(defer));
+    require(db.checkpoints.mirrored == (defer ? 4 : 5));
+    auto verify = [&] {
+        Engine recovered(io, 256);
+        require(recovered.size() == 4 && recovered.get(live, 0)->value == "keep");
+        require(recovered.get(tomb, 0)->value == "reused" && recovered.get(behind, 0)->value == "v2");
+        require(recovered.get(ahead, 0)->value == "future");
+    };
+    verify();
+    io.hold_copy = false;
+    for (size_t n = 0; n < 32 && db.copying(); ++n)
+        r.advance();
+    require(db.cleaned == 1 && db.checkpoints.skipped > 200 && !r.copy_inflight());
+    verify();
+    for (auto& key : {tomb, behind, live, ahead})
+        db.put({key, "", 0, true});
+    db.commit();
+    db.checkpoint();
+    auto prior = db.checkpoints.skipped;
+    for (size_t n = 0; n < 32 && db.copying(); ++n)
+        r.advance();
+    require(db.cleaned == 2 && db.checkpoints.skipped - prior == 287);
+    r.shutdown();
+    require(Engine(io, 256).size() == 0);
+}
+
 void copy_pressure() {
     Media io;
     Engine db(io, 6, true);
@@ -1145,6 +1210,9 @@ int main() {
     for (bool wrap : {false, true})
         for (bool reserved : {false, true})
             mirror_reinsert(wrap, reserved);
+    for (bool reserved : {false, true})
+        for (bool defer : {false, true})
+            sparse_copy(reserved, defer);
     copy_pressure();
     for (int mode = 0; mode < 4; ++mode)
         copy_failure(mode);

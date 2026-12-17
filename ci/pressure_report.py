@@ -26,10 +26,46 @@ MIRRORS = [f"mirror-{mode}-{mix}-clean-{choice}" for mode in ("cost", "steady", 
            for mix in ("uniform", "hot") for choice in ("async-1", "defer-1", "defer-2", "async-2")]
 
 
-def costs(rows, mirrors):
+SPARSE = [f"sparse-{mode}-{mix}-clean-{choice}" for mode in ("cost", "steady")
+          for mix in ("uniform", "hot") for choice in ("scan-1", "skip-1", "skip-2", "scan-2")]
+
+
+BURST = ["scan-1", "skip-1", "skip-2", "scan-2"]
+
+
+def burst(rows):
+    check([r["case"] for r in rows] == BURST, "burst order")
+    print("| Run | Refusals | Burst ms | Min free | Skipped | Mirrored | Deferred | Shadow pages | Page writes |")
+    print("|---|" + "---:|" * 8)
+    for r in rows:
+        c = {k.removeprefix("checkpoint_"): v for k, v in r.items()}
+        skip = r["case"].startswith("skip-")
+        check(r["checked"] == 512 and r["skip_empty"] == int(skip) and
+              0 <= c["skipped_slots"] < 10240 and bool(c["skipped_slots"]) == skip and
+              0 < c["read_peak"] <= 4, "burst coverage")
+        check(r["set_ns"] > 0 and r["retries"] >= 0 and r["checkpoints"] == 1 and
+              c["aborts"] == 0 and c["bank_pages"] == 8191 and 0 < c["min_free_pages"] <= 2047,
+              "burst capacity")
+        # Six full passes of single-lane SETs, then DEL and PEXPIRE.
+        # DEL writes one data page and PEXPIRE rewrites the three-page value.
+        # Initialization, the switch and both mutations each add a descriptor.
+        check(c["published_pages"] == c["shadow_pages"] > 0 and
+              4 * (6 * 512) + 1 + 3 + 4 + c["shadow_pages"] == r["pages_written"] and
+              c["mirrored_records"] > 0 and c["deferred_records"] > 0 and
+              3 * (c["mirrored_records"] + c["deferred_records"]) ==
+              c["bank_pages"] - c["min_free_pages"] - 6144, "burst write balance")
+        fields = ["min_free_pages", "skipped_slots", "mirrored_records", "deferred_records",
+                  "shadow_pages", "pages_written"]
+        print(f"| {r['case']} | {r['retries']} | {r['set_ns']/1e6:,.2f} | " +
+              " | ".join(f"{c[k]:,}" for k in fields) + " |")
+
+
+def costs(rows, mirrors, sparse=False):
     extra = " Deferred |" if mirrors else ""
+    if sparse:
+        extra += " Skipped |"
     print(f"| Run | Copied | Mirrored |{extra} Shadow pages | Retired | Published | Min free | Page writes | Engine WA |")
-    print("|---|" + "---:|" * (9 if mirrors else 8))
+    print("|---|" + "---:|" * (8 + int(mirrors) + int(sparse)))
     for r in rows:
         info = r["info"]
         c = {k.removeprefix("checkpoint_"): v for k, v in info.items() if k.startswith("checkpoint_")}
@@ -39,7 +75,7 @@ def costs(rows, mirrors):
         check(not c["aborts"] and switches >= minimum and c["bank_pages"] == 24575, "destination capacity")
         if mirrors:
             check(c["deferred_records"] >= 0 and
-                  (c["deferred_records"] > 0) == ("-defer-" in r["case"]) and
+                  (c["deferred_records"] > 0) == (sparse or "-defer-" in r["case"]) and
                   c["mirrored_records"] + c["deferred_records"] <= writes, "foreground mutations")
         check(0 < c["min_free_pages"] <= c["bank_pages"] and
               0 < c["retired_pages"] <= switches * (c["bank_pages"] - c["min_free_pages"]),
@@ -57,7 +93,9 @@ def costs(rows, mirrors):
                   "published_pages", "min_free_pages"]
         if mirrors:
             fields.insert(2, "deferred_records")
-        name = r["case"].removeprefix("copy-cost-").removeprefix("mirror-")
+        if sparse:
+            fields.insert(3, "skipped_slots")
+        name = r["case"].removeprefix("copy-cost-").removeprefix("mirror-").removeprefix("sparse-")
         cells = [name] + [f"{c[k]:,}" for k in fields]
         print("| " + " | ".join(cells + [f"{info['pages_written']:,}", f"{wa:.2f}×"]) + " |")
 
@@ -136,8 +174,9 @@ def read(path):
 
 def report(rows, order=ORDER):
     check(len(rows) == len(order), "incomplete comparison")
-    print("| Run | GET P99 | P99.9 | SET P99 | GET RTT P99 | In window | Ops/s | CPU µs/op | Switches | Copy ms | GET RTT overlap | Poll gap overlap |")
-    print("|---|" + "---:|" * 11)
+    tail = "" if order == SPARSE else " Copy ms | GET RTT overlap | Poll gap overlap |"
+    print("| Run | GET P99 | P99.9 | SET P99 | GET RTT P99 | In window | Ops/s | CPU µs/op | Switches |" + tail)
+    print("|---|" + "---:|" * (8 if order == SPARSE else 11))
     for name, row in zip(order, rows):
         kind, mode, mix, size, *variant = name.split("-")
         workloads = {"steady": (4500, 8, 5361), "long": (32000, 12, 57884),
@@ -155,8 +194,14 @@ def report(rows, order=ORDER):
                         reactor_queue_depth=0, async_commits=writes)
         if kind == "mirror":
             expected["defer_mirrors"] = int(variant[0] == "defer")
-        if kind in ("copy", "mirror"):
-            asynchronous = kind == "mirror" or variant[0] == "async"
+        if kind == "sparse":
+            skip = variant[0] == "skip"
+            expected.update(defer_mirrors=1, skip_empty=int(skip))
+            count = info["checkpoint_skipped_slots"]
+            check(0 <= count < (info["checkpoints"] + 1) * 10240 and
+                  (count > 0) == skip, "sparse scan counters")
+        if kind in ("copy", "mirror", "sparse"):
+            asynchronous = kind in ("mirror", "sparse") or variant[0] == "async"
             expected.update(async_checkpoint=int(asynchronous))
             active = asynchronous and size == "clean"
             check(0 <= info["checkpoint_read_pending"] <= info["checkpoint_read_peak"] <= 8 and
@@ -183,7 +228,7 @@ def report(rows, order=ORDER):
         check(row["DISPATCH"]["blocked_ns"] + row["DISPATCH"]["other_ns"] == row["GET_SUM"]["dispatch_ns"],
               "GET dispatch")
         check(("trace" in row) == (mode == "trace"), "trace mode")
-        extra = ["—"] * 3
+        extra = [] if order == SPARSE else ["—"] * 3
         if mode == "trace":
             t = row["trace"]
             check(t["paired"] == n and t["switches"] == info["checkpoints"] and
@@ -205,21 +250,25 @@ def report(rows, order=ORDER):
                  f"{row['GET']['rtt_p99_ns']/1000:,.1f}", f"{load['in_window']:,}", f"{rate:,.0f}",
                  f"{cpu:.2f}", str(info["checkpoints"]), *extra]
         print("| " + " | ".join(cells) + " |")
-    if order in (COST, MIRRORS):
+    if order in (COST, MIRRORS, SPARSE):
         print()
-        costs(rows, order == MIRRORS)
+        costs(rows, order != COST, order == SPARSE)
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("input", type=Path)
     cli.add_argument("--save", type=Path)
-    suites = {"pressure": ORDER, "copy": COPY, "load": LOAD, "cost": COST, "mirrors": MIRRORS}
+    suites = {"pressure": ORDER, "copy": COPY, "load": LOAD, "cost": COST, "mirrors": MIRRORS,
+              "sparse": SPARSE, "burst": BURST}
     cli.add_argument("--suite", choices=suites, default="pressure")
     args = cli.parse_args()
     order = suites[args.suite]
     rows = ([read(args.input / name) for name in order] if args.input.is_dir()
             else [json.loads(line) for line in args.input.read_text().splitlines()])
-    report(rows, order)
+    if order == BURST:
+        burst(rows)
+    else:
+        report(rows, order)
     if args.save:
         args.save.write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows))

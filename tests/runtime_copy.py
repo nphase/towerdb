@@ -46,6 +46,8 @@ def exercise(engine, first):
     options = ["--async-checkpoint", "--reserve-checkpoint"]
     if deferred:
         options.append("--defer-mirrors")
+    if skip:
+        options.append("--skip-empty")
     killed = False
     try:
         with serve(engine, env, first, options) as (proc, client):
@@ -68,6 +70,8 @@ def exercise(engine, first):
                 info = pending(client, cycle)
                 assert info["checkpoint_reads"] > 0 and 1 <= info["checkpoint_read_peak"] <= 8
                 assert info["defer_mirrors"] == int(deferred)
+                assert info["skip_empty"] == int(skip)
+                assert bool(info["checkpoint_skipped_slots"]) == skip
                 if cycle == 2:
                     assert bool(info["checkpoint_deferred_records"]) == deferred
                     proc.kill()
@@ -84,7 +88,8 @@ def exercise(engine, first):
     print(engine, "two switches and 72 acknowledged changes before kill", flush=True)
 
 
-deferred = sys.argv[1:] == ["--defer-mirrors"]
+deferred = "--defer-mirrors" in sys.argv[1:]
+skip = "--skip-empty" in sys.argv[1:]
 env = dict(os.environ, TOWER_PASSWORD=secrets.token_hex(24))
 expected = [value(i, 0) for i in range(1024)]
 exercise("native", True)

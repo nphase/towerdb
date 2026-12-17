@@ -14,14 +14,17 @@ from runtime_trial import FIELDS, serve, ticks, verify
 
 def run(output):
     kind, mode, mix, size, *variant = output.name.split("-")
-    asynchronous = kind == "mirror" or (kind == "copy" and variant[0] == "async")
-    deferred = kind == "mirror" and variant[0] == "defer"
+    asynchronous = kind in ("mirror", "sparse") or (kind == "copy" and variant[0] == "async")
+    deferred = kind == "sparse" or (kind == "mirror" and variant[0] == "defer")
+    skip = kind == "sparse" and variant[0] == "skip"
     trace = mode == "trace"
     options = ["--trace-requests"] if trace else []
     if asynchronous:
         options.append("--async-checkpoint")
     if deferred:
         options.append("--defer-mirrors")
+    if skip:
+        options.append("--skip-empty")
     cmd = ["taskset", "-c", "6-7", "./latency"]
     if trace:
         cmd.append("--trace-loopback")
@@ -42,18 +45,22 @@ def run(output):
         check(os.sched_getaffinity(db.pid) == {0}, "server moved")
         info = client.info()
         fields = {k: info[k] for k in (*FIELDS, "work_budgets", "async_read_full")}
-        if kind in ("copy", "mirror"):
+        if kind in ("copy", "mirror", "sparse"):
             for k in ("async_checkpoint", "checkpoint_reads", "checkpoint_changed_slots",
                       "checkpoint_read_peak", "checkpoint_read_pending", "checkpoint_read_yields"):
                 fields[k] = info[k]
             check(info["async_checkpoint"] == int(asynchronous), "checkpoint mode")
             check(bool(info["checkpoint_reads"]) == (asynchronous and size == "clean"), "source I/O")
-        if kind == "mirror":
+        if kind == "sparse":
+            for k in ("skip_empty", "checkpoint_skipped_slots"):
+                fields[k] = info[k]
+            check(info["skip_empty"] == int(skip), "empty slot policy")
+        if kind in ("mirror", "sparse"):
             fields["defer_mirrors"] = info["defer_mirrors"]
             fields["checkpoint_deferred_records"] = info["checkpoint_deferred_records"]
             check(info["defer_mirrors"] == int(deferred), "mirroring mode")
             check(bool(info["checkpoint_deferred_records"]) == deferred, "deferred records")
-        if mode == "cost" or kind == "mirror":
+        if mode == "cost" or kind in ("mirror", "sparse"):
             for k in ("bank_pages", "active_pages", "copied_records", "mirrored_records", "shadow_pages",
                       "aborts", "retired_pages", "published_pages", "min_free_pages"):
                 fields["checkpoint_" + k] = info["checkpoint_" + k]

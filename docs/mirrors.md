@@ -14,6 +14,8 @@ The [owner](../src/engine.cpp) tracks the end of the planned read window as well
 
 This depends on a [fixed index](../src/index.hpp) that leaves each live key in its slot until deletion. Deleting a key behind the cursor clears its destination entry, even if an insertion later lands in front. Deleting a key ahead and reinserting it behind the cursor mirrors the insertion. Relocating live entries, resizing or replacing the index requires revisiting this rule. Destination failure discards that copy attempt and its window. Starting a new checkpoint resets both positions.
 
+The [bounded scan experiment](sparse.md) moves the cursor across empty positions before submitting the next window. It uses the same behind-cursor rule if an insert reuses an empty slot.
+
 ## Validation
 
 The [TLA+ model](../model/CopyMirror.tla) follows one logical key through two source positions. It explores plans, read completions, updates, deletes and reinsertion at either position, with up to four mutations. TLC found 440 distinct states and checked that a finished destination agrees with the active key. A reachability test requires a move, a change during a pending read and a deferred change. Four negative controls omit pending mirrors, omit mirrors behind the cursor, omit deletes or apply stale data. All four violated the invariant. The [CI script](../ci/publication-model.sh) also checks the separate publication and bank reuse models. This bounded model abstracts device I/O, expiry and other keys.

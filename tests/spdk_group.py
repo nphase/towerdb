@@ -138,14 +138,14 @@ def relaxed():
     print("Four-owner periodic recovery, idle keep-alive and buffered shutdown passed", flush=True)
 
 
-def mixed(n, mix="uniform", repeat=0):
+def mixed(n, mix="uniform", repeat=0, skip=False):
     count = 4096
     keys = [[f"bench:{i}" for i in range(count) if shard(f"bench:{i}".encode(), n) == owner]
             for owner in range(n)]
     if not repeat:
         refused(n, b"no valid commit page")
     with serve(n, "--initialize", "--async-checkpoint", "--defer-mirrors",
-               "--work-budgets", "--group-sets", "8") as (p, client):
+               "--work-budgets", "--group-sets", "8", *(["--skip-empty"] if skip else [])) as (p, client):
         c = connect()
         if n > 1:
             assert c("MSET", keys[0][0], "x", keys[1][0], "y").startswith(b"-CROSSSLOT")
@@ -163,7 +163,7 @@ def mixed(n, mix="uniform", repeat=0):
         print(data, flush=True)
         meta = client.info()
         assert meta["keys"] == count and not meta["rejected_commands"]
-        assert meta["checkpoints"] >= n
+        assert meta["checkpoints"] >= n and meta["skip_empty"] == int(skip)
         if n > 1:
             assert meta["reactor_forwarded"] > 0 and not meta["reactor_inbox_depth"]
             for i in range(n):
@@ -223,6 +223,8 @@ if __name__ == "__main__":
         delayed()
     elif sys.argv[1] == "relaxed":
         relaxed()
+    elif sys.argv[1] == "sparse":
+        mixed(int(sys.argv[2]), skip=True)
     elif sys.argv[1] == "compare":
         mixed(int(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
     else:

@@ -293,17 +293,17 @@ struct CopyMedia final : ReactorMedia {
     }
 };
 
-static void copy_cuts(bool defer, bool pair = false) {
-    // At capacity 16 the first window covers positions 0 through 7.
+static void copy_cuts(bool defer, bool pair = false, bool skip = false) {
+    // At capacity 16 the first window covers 0..7, or 1..8 after skipping 0.
     // Change the last planned slot and the first unplanned one together.
     auto at = [](std::string key, size_t position) {
         while (hash_key(key) % 20 != position)
             key += "x";
         return key;
     };
-    auto victim_key = pair ? at("victim", 7) : "victim";
+    auto victim_key = pair ? at("victim", 7 + skip) : "victim";
     auto other_key = pair ? at("other", 1) : "other";
-    auto next_key = at("next", 8);
+    auto next_key = at("next", 8 + skip);
     auto capacity = pair ? 16 : 6;
     size_t traces = 0, succeeded = 0, acknowledged = 0;
     const std::string before(8192, 'b'), after(8192, 'a'), keep(8192, 'k');
@@ -320,6 +320,8 @@ static void copy_cuts(bool defer, bool pair = false) {
                             db.defer_mirrors();
                         if (reserved)
                             db.reserve_checkpoint();
+                        if (skip)
+                            db.skip_empty_slots();
                         db.batch({{victim_key, before}, {other_key, keep}});
                         if (pair)
                             db.put({next_key, before});
@@ -331,7 +333,7 @@ static void copy_cuts(bool defer, bool pair = false) {
                         media.remaining = boundary;
                         try {
                             r.advance();
-                            if (r.copy_inflight() != 2)
+                            if (r.copy_inflight() != 2 || db.checkpoints.skipped != size_t(skip))
                                 throw std::runtime_error("expected both source reads");
                             Args cmd = remove ? Args{"DEL", victim_key} : Args{"SET", victim_key, after};
                             if (pair) {
@@ -385,7 +387,7 @@ static void copy_cuts(bool defer, bool pair = false) {
         acknowledged != (pair ? 594u : 486u))
         throw std::runtime_error("missing asynchronous checkpoint coverage");
     std::cout << traces - succeeded << (defer ? " selective" : "") << (pair ? " paired" : "")
-              << " asynchronous checkpoint cuts (" << acknowledged
+              << (skip ? " sparse" : "") << " asynchronous checkpoint cuts (" << acknowledged
               << " after acknowledgment) and " << succeeded << " completions passed\n";
 }
 
@@ -440,6 +442,7 @@ int main() {
     copy_cuts(false);
     copy_cuts(true);
     copy_cuts(true, true);
+    copy_cuts(true, true, true);
     reuse_cuts(false, true, true);
     reuse_cuts(true, true, true);
     grouped_cuts();

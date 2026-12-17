@@ -14,6 +14,8 @@ from spdk_group import serve, shard, env, TRANSPORT
 from network_trial import process, wait_port
 
 n = int(sys.argv[1])
+mode = sys.argv[2] if len(sys.argv) > 2 else None
+fast = bool(mode and mode.startswith("skip-"))
 capacity = 8192 // n
 keys = [i.to_bytes(2, "little") + bytes(range(254)) for i in range(512)]
 groups = [[k for k in keys if shard(k, n) == owner] for owner in range(n)]
@@ -62,7 +64,9 @@ with tempfile.TemporaryDirectory() as d:
     deadlines = {}
     rejections = 0
     with serve(n, "--initialize", "--group-sets", "8",
-               "--work-budgets", "--async-checkpoint", "--defer-mirrors") as (p, client):
+               "--work-budgets", "--async-checkpoint", "--defer-mirrors",
+               *(["--skip-empty"] if fast else [])) as (p, client):
+        start = time.monotonic_ns()
         for version in range(1, 7):
             for i in range(0, len(keys), 32):
                 # This burst can temporarily fill the source bank while
@@ -84,11 +88,13 @@ with tempfile.TemporaryDirectory() as d:
                         rejections += len(waiting)
                         assert time.monotonic() < deadline, "cleaner failed to free space"
                         time.sleep(.025)
+        elapsed = time.monotonic_ns() - start
         for group in groups:
             assert client.delete(group[0]) == 1
             assert client.pexpire(group[1], 300000)
             deadlines[group[1]] = int(1000*time.time()) + client.pttl(group[1])
-        switches = client.info()["checkpoints"]
+        stats_before_kill = client.info()
+        switches = stats_before_kill["checkpoints"]
         assert switches >= n, switches
         p.kill()
         assert p.wait(12) == -signal.SIGKILL
@@ -126,3 +132,13 @@ with tempfile.TemporaryDirectory() as d:
     snapshot("restore", saved, root/"damage", error="manifest mismatch")
     print(f"SPDK export verified owners={n} keys=512 switches={switches} "
           f"read_bytes={after[0]-before[0]} source_writes=0 source_unmaps=0 retries={rejections}", flush=True)
+    if mode:
+        fields = ("checkpoint_bank_pages", "checkpoint_min_free_pages", "checkpoint_skipped_slots",
+                  "checkpoint_shadow_pages", "checkpoint_published_pages", "checkpoint_aborts",
+                  "checkpoint_mirrored_records", "checkpoint_deferred_records", "pages_written",
+                  "checkpoint_read_peak", "skip_empty", "checkpoints")
+        sample = {k: stats_before_kill[k] for k in fields}
+        assert bool(sample["skip_empty"]) == (sample["checkpoint_skipped_slots"] > 0) == fast
+        assert sample["checkpoint_read_peak"] <= 4 and not sample["checkpoint_aborts"]
+        sample.update(case=mode, retries=rejections, set_ns=elapsed, checked=512)
+        print("BURST", json.dumps(sample), flush=True)

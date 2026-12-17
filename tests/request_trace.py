@@ -14,7 +14,8 @@ from network import Client, free_port
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 from stall_report import loopback_intervals, parse, summarize, report, Request
 from yield_report import report as yield_report
-from pressure_report import COPY, COST, LOAD, MIRRORS, maintenance, overlap, report as pressure_report
+from pressure_report import (COPY, COST, LOAD, MIRRORS, SPARSE, burst, maintenance, overlap,
+                             report as pressure_report)
 
 
 def pressure_checks(docs):
@@ -56,17 +57,34 @@ def pressure_checks(docs):
 
 
 def checkpoint_checks(docs):
+    rows = list(map(json.loads, (docs / "results/docker-burst.jsonl").read_text().splitlines()))
+    with redirect_stdout(StringIO()) as table:
+        burst(rows)
+    assert table.getvalue().strip() in (docs / "sparse.md").read_text()
+    for i, key, wrong in [(0, "retries", -1), (1, "checkpoint_skipped_slots", 0),
+                          (2, "pages_written", 1), (3, "checkpoint_deferred_records", 1)]:
+        old, rows[i][key] = rows[i][key], wrong
+        try:
+            with redirect_stdout(StringIO()):
+                burst(rows)
+        except ValueError:
+            rows[i][key] = old
+            continue
+        raise AssertionError(f"accepted invalid {key}")
+
     for suite, order in [("copy", COPY), ("repeat", COPY), ("load", LOAD), ("cost", COST),
-                         ("mirrors", MIRRORS)]:
+                         ("mirrors", MIRRORS), ("sparse", SPARSE), ("sparse-repeat", SPARSE)]:
         path = docs / f"results/docker-checkpoint-{suite}.jsonl"
         rows = [json.loads(row) for row in path.read_text().splitlines()]
         out = StringIO()
         with redirect_stdout(out):
             pressure_report(rows, order)
         document = "mirrors.md" if order == MIRRORS else "async-checkpoint.md"
+        if order == SPARSE:
+            document = "sparse.md"
         assert out.getvalue().strip() in (docs / document).read_text()
         for i, part, metric, value in [
-            (0, "info", "async_checkpoint", int(order != MIRRORS)), (0, "info", "checkpoint_reads", -1),
+            (0, "info", "async_checkpoint", int(order not in (MIRRORS, SPARSE))), (0, "info", "checkpoint_reads", -1),
             (1, "info", "checkpoint_read_peak", 9), (1, "info", "checkpoint_reads", 0),
             (2, "info", "checkpoint_read_pending", 9), (2, "info", "checkpoint_changed_slots", -1),
             (3, "info", "checkpoint_read_yields", -1), (4, "plan", "seconds", 3),
@@ -77,11 +95,15 @@ def checkpoint_checks(docs):
             (2, "info", "checkpoint_min_free_pages", 0), (3, "info", "checkpoint_retired_pages", 0),
             (4, "info", "checkpoint_published_pages", 0), (5, "info", "checkpoint_active_pages", 0),
             (6, "info", "checkpoint_copied_records", 1), (7, "info", "pages_written", 999999)
-        ] if order in (COST, MIRRORS) else []) + ([
+        ] if order in (COST, MIRRORS, SPARSE) else []) + ([
             (0, "info", "defer_mirrors", 1), (1, "info", "checkpoint_deferred_records", 0),
             (2, "info", "checkpoint_deferred_records", 999999), (3, "info", "checkpoint_deferred_records", 1),
             (4, "info", "async_checkpoint", 0), (5, "info", "defer_mirrors", 0)
-        ] if order == MIRRORS else []):
+        ] if order == MIRRORS else []) + ([
+            (0, "info", "skip_empty", 1), (1, "info", "checkpoint_skipped_slots", 0),
+            (2, "info", "defer_mirrors", 0), (3, "info", "checkpoint_skipped_slots", 1),
+            (4, "info", "checkpoint_skipped_slots", -1), (5, "info", "async_checkpoint", 0)
+        ] if order == SPARSE else []):
             target = rows[i][part]
             before, target[metric] = target[metric], value
             try:

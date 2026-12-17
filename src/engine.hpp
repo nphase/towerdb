@@ -82,7 +82,7 @@ class Engine {
         size_t start = 0, count = 0, changed = 0;
     };
     uint64_t checkpoint_id = 0;
-    bool defer_unscanned = false;
+    bool defer_unscanned = false, skip_empty = false;
     size_t planned_end = 0;
     void plan_copy(CopyBatch& batch, size_t budget);
     void maintenance(uint64_t now, size_t budget, const std::atomic<bool>* waiting, CopyBatch* batch);
@@ -134,6 +134,11 @@ class Engine {
             throw std::logic_error("cannot change mirroring during a checkpoint");
         defer_unscanned = true;
     }
+    void skip_empty_slots() {
+        if (copying())
+            throw std::logic_error("cannot change scanning during a checkpoint");
+        skip_empty = true;
+    }
     void checkpoint();
     template <class Visitor> void visit(Visitor visitor) {
         for (size_t i = 0; i < active.index.slots(); ++i)
@@ -156,6 +161,7 @@ class Engine {
     struct CheckpointStats {
         // Cumulative since open. Counts include an abandoned destination's
         // work, except for the three fields sampled only at publication.
+        uint64_t skipped = 0;
         uint64_t copied = 0, mirrored = 0, deferred = 0, shadow_pages = 0, aborted = 0;
         uint64_t retired_pages = 0, published_pages = 0, min_free_pages = 0;
     } checkpoints;

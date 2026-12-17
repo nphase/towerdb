@@ -66,7 +66,7 @@ trial() (
         python3 -B "/src/tests/runtime_${label#runtime-}.py" "$@"
         return
     fi
-    if [[ $label == pressure-* || $label == copy-* || $label == mirror-* ]]; then
+    if [[ $label == pressure-* || $label == copy-* || $label == mirror-* || $label == sparse-* ]]; then
         python3 -B /src/ci/pressure.py "$output"
         return
     fi
@@ -164,6 +164,16 @@ case "${1:-sweep}" in
         trial "plain-clean-yield-1" 4500 uniform --yield-reads
         trial "plain-clean-yield-2" 4500 uniform --yield-reads
         trial "plain-clean-base-2" 4500 uniform ;;
+    sparse)
+        for setting in cost steady; do
+            rate=32000
+            if [[ $setting == steady ]]; then rate=4500; fi
+            for dist in uniform hot; do
+                for choice in scan-1 skip-1 skip-2 scan-2; do
+                    trial "sparse-$setting-$dist-clean-$choice" "$rate" "$dist"
+                done
+            done
+        done ;;
     mirrors)
         for setting in cost steady long; do
             rate=32000
@@ -251,11 +261,19 @@ case "${1:-sweep}" in
                 trial owners-compare 32000 "$dist" "${pair%-*}" "$dist" "${pair#*-}"
             done
         done ;;
+    burst)
+        cmake --build . -j4 --target towerctl
+        for mode in scan-1 skip-1 skip-2 scan-2; do
+            trial "export-$mode" 0 recovery 1 "$mode"
+        done ;;
     export-test)
         cmake --build . -j4 --target towerctl
         for n in 1 2 4; do
             trial "export-$n" 0 recovery "$n"
         done ;;
+    owners-sparse)
+        trial owners-sparse 32000 uniform 2
+        trial owners-sparse 32000 uniform 4 ;;
     owners-test)
         trial owners-order 0 ordering
         trial owners-relaxed 0 idle
@@ -270,6 +288,7 @@ case "${1:-sweep}" in
         trial runtime-order 0 ordering ;;
     runtime-copy) trial runtime-copy 0 recovery ;;
     runtime-mirrors) trial runtime-copy 0 recovery --defer-mirrors ;;
+    runtime-sparse) trial runtime-copy 0 recovery --defer-mirrors --skip-empty ;;
     runtime-signals) trial runtime-signals 0 shutdown ;;
     runtime-smoke) trial runtime-smoke-seastar-1 1000 smoke ;;
     runtime)

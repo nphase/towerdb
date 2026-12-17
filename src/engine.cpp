@@ -468,6 +468,16 @@ void Engine::checkpoint() {
 void Engine::plan_copy(CopyBatch& batch, size_t budget) {
     if (!shadow || dirty || !staged.empty() || !budget || cursor >= active.index.slots())
         throw std::logic_error("checkpoint requires a published source");
+    if (skip_empty) {
+        // Only this owner mutates the fixed index. Pass empty positions before
+        // yielding so later inserts behind the cursor are mirrored. Keep a
+        // final slot for the normal publication path, even on an empty bank.
+        auto start = cursor;
+        while (cursor - start < 64 && cursor + 1 < active.index.slots() &&
+               active.index.at(cursor) < 2)
+            ++cursor;
+        checkpoints.skipped += cursor - start;
+    }
     batch.checkpoint = checkpoint_id;
     batch.bank = active.id;
     batch.start = cursor;

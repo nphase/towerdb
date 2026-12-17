@@ -49,6 +49,10 @@ This path supports file storage, optional direct I/O, cache, periodic, durable a
 
 The [socket tests](../tests/reactor_group.py) cover binary maximum-size records, pipeline order, changes of scheduler on restart, contention, expiry, socket reuse and recovery after killing the process. The [Redis differential suite](../tests/redis_compat.py) and [mutual TLS test](../tests/tls.py) also accept `--reactor-group` after the binary arguments. The Linux tests were exercised on logical CPUs 2 and 5. CI skips the multicore runs on a runner limited to a single logical CPU.
 
+### Empty index positions during checkpoints
+
+The optional [`--skip-empty` experiment](sparse.md) requires `--async-checkpoint`. It lets an owner advance past at most 64 consecutive vacant or deleted positions before planning one asynchronous read window. This can move the copy cursor ahead of more updates and increase destination traffic. INFO includes `skip_empty` and, on one reactor, the cumulative `checkpoint_skipped_slots`. It stays off by default.
+
 ### Measuring long stalls
 
 For isolated native multicore runs, [`--trace-owners --trace-cpu`](pause.md) records guest thread CPU time during gaps of at least 250 µs between socket polls. The client can inject one missed arrival with `--pause-us` in loopback tracing modes. Keep both options off when measuring uninstrumented performance.
