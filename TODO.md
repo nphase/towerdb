@@ -13,7 +13,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 ## Reactor reliability
 
 - [x] Drive reactor deadlines and expiry from independent virtual clocks. Replay 128 commit and completion schedules and check recovery. See the [R2 review](docs/redpanda.md#r2-and-towerdb).
-- [ ] Model publication safety, reader dependencies and extent reuse, then replay counterexamples against the engine.
+- [x] Check [durable publication, dependent reads and reply lifetime](docs/redpanda.md#checking-publication-order-with-tla) in a bounded TLA+ model with fault controls.\n- [ ] Extend the model to bank switching and extent reuse, then replay counterexamples against the engine.
 - [ ] Measure fair scheduling under sustained writes, reads and cleaning before changing reactor work budgets.
 - [ ] Measure allocator overhead under shard imbalance, including RSS, bytes per key and cross-thread frees.
 

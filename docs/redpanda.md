@@ -18,12 +18,27 @@ TowerDB already had simulated storage faults and a fake completion queue. The [r
 
 Each schedule checks that unrelated reads can complete, a dependent read waits, a connected writer gets its acknowledgment only after the final flush, and a disconnected writer’s accepted mutation survives recovery. The tests also check exactly when maintenance runs, whether a GET admitted before expiry still returns its value and how much time the profile attributes to queueing and storage. A separate test moves wall time backward while the periodic flush and maintenance timers advance. To replay, run `ctest --test-dir build -R '^reactor$' --output-on-failure`. Failures identify the varied inputs. This is bounded coverage. The socket loop, OS scheduling, physical device and every possible interleaving remain outside it.
 
+### Checking publication order with TLA+
+
+The [publication model](../model/Publication.tla) abstracts a single durable mutation that writes two data extents. A GET for the changed key waits and an unrelated GET has an active read slot. The storage device can persist each write separately before a flush. The model allows a writer disconnect or a crash between transitions. A completed flush makes preceding writes durable. The earlier descriptor remains valid and points to the old data.
+
+TLC explored **282 distinct states** (721 generated) with the normal rules and found no violation of the four safety invariants. Each deliberately broken variant must produce a counterexample to its corresponding invariant. A separate reachability check requires an execution that acknowledges the mutation, finishes both reads and recovers the new value. The [test runner](../ci/publication-model.sh) fails if any of these checks changes outcome.
+
+| Fault injected into the model | Failure that TLC found | C++ regression coverage |
+|---|---|---|
+| Omit the data flush | A persisted descriptor can reference missing data | [Two-extent crash cuts](../tests/crash.cpp) |
+| Acknowledge before the final flush | Acknowledged data can disappear after a crash | [Publication steps and failure injection](../tests/reactor.cpp) |
+| Let the dependent read bypass the writer | A later GET sees the old version | [Queue and overlap tests](../tests/reactor.cpp) |
+| Keep a reference to the DMA slot in socket output | Reusing the slot changes the reply | [Buffer overwrite](../tests/reactor.cpp) and [delayed readers](../tests/nvme.py) |
+
+Run `bash ci/publication-model.sh /path/to/tla2tools.jar` with Java and the [TLA+ 1.8.0 release](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0). The [GitHub workflow](../.github/workflows/test.yml) verifies a pinned SHA-256 digest before running TLC. The model represents the intended protocol. It does not derive transitions from C++, prove fairness, model sector tears, test multiple concurrent writers, or certify controller behavior. Physical power cuts and replay tests remain necessary.
+
 ### What to test next
 
 | Decision | TowerDB experiment | Evidence to require |
 |---|---|---|
 | Scheduling | Compare the existing bounded queue with deficit-weighted round robin between independent reads, eligible writes and maintenance. Account for work in pages or time. Keep dependency checks ahead of scheduling. | Under sustained reads, SET and expiry must make progress. Under compaction, measure the longest gap between socket polls and scheduled GET P99. Avoid copying R2’s work budget without measurement. |
-| Correctness | Model one writer, two readers, cache publication, two durability barriers and a crash in TLA+. Replay counterexamples against the C++ reactor. Start arithmetic checks with packed addresses and TTL overflow. | No early ACK, stale dependent read or reuse of a live extent. Show that changing a barrier or ownership check breaks the test. The current schedules cover a finite set of cases. |
+| Correctness | Extend the publication model to checkpoints and extent reuse, then replay counterexamples against the C++ reactor. Start arithmetic checks with packed addresses and TTL overflow. | No early ACK, stale dependent read or reuse of a live extent. Show that changing a barrier or ownership check breaks the test. The current schedules cover a finite set of cases. |
 | Memory | Separate shard ownership from allocator choice. Compare the platform allocator and mimalloc under skew and cross-thread frees. Preserve DMA ownership and the cache budget. | Measure peak RSS and bytes per key alongside P99. At 100B keys even one extra byte per key costs 100 GB. The warmed short-key GET already avoids ordinary heap allocation. |
 | Errors | Distinguish invalid requests, backpressure, transient transport failures and uncertain writes. Try typed results at the submission boundary. | A failed device completion still fences the owner. A timeout after submission must never turn into a successful ACK or a blind retry of a counter. |
 | Runtime | Keep the SPDK queue pair. Use the same acceptance tests and benchmark to compare a Seastar shard with the existing reactor. | Measure tail latency, CPU, peak memory, overload behavior and recovery. No framework change follows from R2 alone. |
