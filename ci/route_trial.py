@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
 """One authenticated multicore trial on the disposable target created by stall.sh."""
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -63,7 +64,12 @@ def run(output):
     n = int(width)
     trace = ["--trace-owners"] if mode == "trace" else []
     client_trace = trace
-    probes = ["--async-probes"] if suite == "probe" else []
+    probes = ["--async-probes"] if suite in ("probe", "contend") else []
+    fixture = serve
+    if suite == "contend":
+        from contention import contend
+        fixture = partial(contend, output, variant, serve)
+        probes.append("--async-appends")
     if suite in ("work", "sync", "probe") and trace:
         trace = [*trace, "--trace-work"]
     if suite == "pause" and trace:
@@ -81,7 +87,7 @@ def run(output):
         cmd.extend(["128", "90"])
     if variant == "redis":
         return control(output, cmd)
-    with (output / "server").open("x") as log, serve(
+    with (output / "server").open("x") as log, fixture(
         n, "--initialize", "--async-checkpoint", "--defer-mirrors",
         "--work-budgets", "--group-sets", "8", *trace, *rotate, *probes, stdout=log
     ) as (p, client):
@@ -97,7 +103,13 @@ def run(output):
         info["owners"] = [{k: meta[f"reactor_{i}_{k}"] for k in
                            ("cpu", "keys", "inflight", "async_commits", "async_gets", "forwarded")}
                           for i in range(n)]
-        if suite in ("sync", "probe"):
+        if suite == "contend":
+            info["async_appends"] = meta["async_appends"]
+            info["storage_refusals"] = meta["storage_refusals"]
+            info["rotate_accept"] = meta["rotate_accept"]
+            for i, owner in enumerate(info["owners"]):
+                owner["append_extents"] = meta[f"reactor_{i}_append_extents"]
+        if suite in ("sync", "probe", "contend"):
             info["async_probes"] = meta["async_probes"]
             for i, owner in enumerate(info["owners"]):
                 for key in ("probe_reads", "gets_during_probe", "joined_sets"):
@@ -116,6 +128,8 @@ def run(output):
             check(client.set(f"bench:{ids[0]}", bytes([i]) * 8192), "marker SET")
     # Graceful shutdown drains the trace after all owners join. Reopen using
     # a new process without tracing, checkpoint overlap or grouped writes.
+    if suite == "contend":
+        result["shutdown"] = json.loads((output / "shutdown").read_text())
     with serve(n) as (_, client):
         check(client.dbsize() == count, "recovered count")
         for i, ids in enumerate(groups):

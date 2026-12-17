@@ -42,7 +42,9 @@ The opt-in [circular log](docs/ring.md) accepted all **231,024 scheduled writes*
 
 [Combining adjacent relocation writes](docs/coalesce.md) cut the number of SPDK data submissions for those extents by 70%. All 231,024 scheduled writes succeeded across eight untraced runs. Uniform GET P99 reached **773–833 µs** and hot GET P99 was **6.0–6.2 ms** in the combined runs. One hot control was faster, and hot write amplification rose. The option remains off by default.
 
-In [196 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), seven met the 250 µs GET P99 target. All seven refused writes. [Paired request traces](docs/refusals.md) show when the bank filled. [Asynchronous destination writes](docs/appends.md) improved six of eight latency comparisons but still refused 30.5% of writes at high fill. The default remains synchronous.
+In [208 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), seven met the 250 µs GET P99 target. All seven refused writes. [Paired request traces](docs/refusals.md) show when the bank filled. [Asynchronous destination writes](docs/appends.md) improved six of eight latency comparisons but still refused 30.5% of writes at high fill. The default remains synchronous.
+
+In the [four-owner CPU sharing trials](docs/contention.md), the isolated controls measured **257–259 µs GET P99** at 32,000 scheduled operations/s. Adding busy workers to the target, first owner and client CPUs pushed P99 to 29–31 seconds. All twelve runs verified every reply and shut down cleanly. The earlier failed request remains unexplained.
 
 [Per-owner timing](docs/work.md) identified blocking key checks during SET. [Asynchronous overwrite verification](docs/probes.md) let unrelated GETs run during those checks, but lowered GET P99 in just three of eight untraced comparisons. It remains optional. Both the native and Seastar runtimes recovered disconnected writes on the delayed SPDK fixture.
 

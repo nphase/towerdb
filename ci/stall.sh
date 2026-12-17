@@ -50,13 +50,17 @@ trial() (
         rpc.py bdev_delay_create -b scratch -d delayed -r 1000 -t 1000 -w 0 -n 0
         target=delayed
     fi
-    if [[ $label == runtime-order || $label == owners-order ]]; then
+    if [[ $label == runtime-order || $label == owners-order || $label == stop-* ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 0 -t 0 -w 300000 -n 300000
         target=delayed
     fi
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
-    if [[ $label == route-* || $label == accept-* || $label == pause-* || $label == work-* || $label == sync-* || $label == probe-* ]]; then
+    if [[ $label == stop-* ]]; then
+        python3 -B /src/ci/contended_shutdown.py "$output"
+        return
+    fi
+    if [[ $label == route-* || $label == accept-* || $label == pause-* || $label == work-* || $label == sync-* || $label == probe-* || $label == contend-* ]]; then
         python3 -B /src/ci/route_trial.py "$output"
         return
     fi
@@ -235,6 +239,18 @@ case "${1:-sweep}" in
             for choice in inline-1 yield-1 budget-1 budget-2 yield-2 inline-2; do
                 trial "schedule-$dist-$choice" "$rate" "$dist"
             done
+        done ;;
+    contend-stop)
+        for setting in alone shared; do
+            trial "stop-$setting" 0 recovery
+        done ;;
+    contend-pairs)
+        for setting in clients-1 both-1 both-2 clients-2; do
+            trial "contend-4-uniform-plain-$setting" 32000 uniform
+        done ;;
+    contend)
+        for setting in alone-1 target-1 first-1 shared-1 shared-2 first-2 target-2 alone-2; do
+            trial "contend-4-uniform-plain-$setting" 32000 uniform
         done ;;
     fuse|pair)
         for dist in uniform hot; do

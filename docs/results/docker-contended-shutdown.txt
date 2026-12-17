@@ -1,0 +1,4 @@
+SHUTDOWN stop-alone {"cpus": [], "hz": 100, "peer_ticks": [], "active_ns": 168096875, "running": true, "exit": 0, "shutdown_ns": 853552125}
+DRAIN alone pending=4 remote=3 disconnect_ns=83956083 replies=0 exit=0 shutdown_ns=853552125 verified=8
+SHUTDOWN stop-shared {"cpus": [1, 2, 10, 11], "hz": 100, "peer_ticks": [9, 13, 18, 17], "active_ns": 173703000, "running": true, "exit": 0, "shutdown_ns": 882319459}
+DRAIN shared pending=4 remote=3 disconnect_ns=84845041 replies=0 exit=0 shutdown_ns=882319459 verified=8
