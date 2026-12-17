@@ -43,7 +43,7 @@ struct Config {
     std::string file, mode = "durable", tcp, pci;
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1;
-    bool reactor = false, async_writes = false, yield_reads = false;
+    bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
     bool profile_get = false, trace_requests = false, reserve_checkpoint = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
@@ -69,6 +69,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--prefill") {
             c.prefill = true;
+            continue;
+        }
+        if (k == "--work-budgets") {
+            c.work_budgets = c.yield_reads = true;
             continue;
         }
         if (k == "--yield-reads") {
@@ -139,7 +143,7 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument(
             "--overlap-reads requires durable mode and a file worker or concurrent SPDK reactor");
     if (c.yield_reads && (!c.reactor || !c.overlap))
-        throw std::invalid_argument("--yield-reads requires --reactor and --overlap-reads");
+        throw std::invalid_argument("--yield-reads and --work-budgets require --reactor and --overlap-reads");
     if (c.trace_requests && !c.reactor)
         throw std::invalid_argument("--trace-requests requires --reactor");
     if (c.reactor && c.shards > 1 && (c.profile_get || c.trace_requests))
@@ -412,6 +416,9 @@ struct Server {
         field("gets_during_commit", overlapped);
         field("async_writes", cfg.async_writes);
         field("yield_reads", cfg.yield_reads);
+        field("work_budgets", cfg.work_budgets);
+        field("reactor_read_budget_stops", reactor ? reactor->read_budget_stops : 0);
+        field("reactor_group_budget_stops", reactor ? reactor->group_budget_stops : 0);
         field("reserve_checkpoint", cfg.reserve_checkpoint);
         field("reactor_read_yields", reactor ? reactor->read_yields : 0);
         field("reactor_maintenance_yields", reactor ? reactor->maintenance_yields : 0);
@@ -438,6 +445,8 @@ struct Server {
         field("periodic_flush_ms", cfg.mode == "periodic" ? cfg.flush_ms : 0);
         field("commit_generations", c);
         field("checkpoints", g);
+        if (reactor && !group)
+            field("reactor_expired", engine->expired);
         field("logical_bytes", l);
         if (profile) {
             profile->report(field);
@@ -699,7 +708,8 @@ struct Server {
         device->configure_cache(cfg.cache_mib * (1048576 / page));
         reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), cfg.mode,
                                             cfg.flush_ms, cfg.read_depth, cfg.overlap,
-                                            cfg.async_writes, ReactorClock{}, cfg.yield_reads, cfg.group_sets);
+                                            cfg.async_writes, ReactorClock{}, cfg.yield_reads,
+                                            cfg.group_sets, cfg.work_budgets);
     }
     void loop(int listener, int read_fd = -1, int write_fd = -1) {
         int wake[] = {read_fd, write_fd};

@@ -40,11 +40,11 @@ def check_signal_masks(pid):
 
 
 @contextmanager
-def serve(engine, env, initialize):
+def serve(engine, env, initialize, options=()):
     exe = "./towerd_seastar" if engine == "seastar" else "./towerd"
     cmd = ["taskset", "-c", "0-3", exe, "--reactor", "--nvme-tcp", TRANSPORT, "--keys", "8192",
            "--read-depth", "8", "--cache-mib", "4", "--durability", "durable",
-           "--overlap-reads", "--async-writes"]
+           "--overlap-reads", "--async-writes", *options]
     if initialize:
         cmd.append("--initialize")
     with process(cmd, env=env) as db:
@@ -68,21 +68,32 @@ def verify(client, count):
 
 
 def run(output):
-    _, mix, engine, _ = output.name.split("-")
+    kind, mix, choice, _ = output.name.split("-")
+    schedule = kind == "schedule"
+    engine = "native" if schedule else choice
+    options = ()
+    if schedule:
+        options = {"inline": (), "yield": ("--yield-reads",), "budget": ("--work-budgets",)}[choice]
     env = dict(os.environ, TOWER_PASSWORD=secrets.token_hex(24))
     keys = {"ping": 0, "cache": 128, "smoke": 128}.get(mix, 4096)
-    rate, seconds = {"overload": (32000, 4), "smoke": (1000, 1)}.get(mix, (4500, 8))
+    rate, seconds = {"overload": (32000, 4), "skewed": (32000, 4),
+                     "smoke": (1000, 1)}.get(mix, (4500, 8))
     cmd = ["taskset", "-c", "6-7", "./latency"]
     if mix in ("ping", "cache"):
         cmd += ["--probe", "ping" if mix == "ping" else "get"]
     cmd += ["--auth", "6380", "16", str(rate), str(seconds)]
     if keys:
         cmd += [str(keys), "8192"]
-    if mix == "hot":
+    if mix in ("hot", "skewed"):
         cmd += ["128", "90"]
-    with serve(engine, env, True) as (db, client):
+    with serve(engine, env, True, options) as (db, client):
         base = client.info()
         check(base["keys"] == 0, "expected fresh namespace")
+        if schedule:
+            for i in range(16):
+                check(client.set(f"ttl:{i}", "temporary", px=2000), "sentinel SET")
+            base = client.info()
+            check(base["keys"] == 16 and base["reactor_expired"] == 0, "sentinel population")
         t0, begin = ticks(db), time.monotonic_ns()
         data = subprocess.check_output(cmd, env=env, text=True, timeout=100)
         duration = time.monotonic_ns() - begin
@@ -94,9 +105,15 @@ def run(output):
         fields = {k: info[k] for k in FIELDS}
         for k in ("commit_generations", "pages_written", "pages_read", "cache_page_hits", "cache_page_misses"):
             fields[k] -= base[k]
+        if schedule:
+            for k in ("reactor_expired", "work_budgets", "reactor_read_budget_stops",
+                      "reactor_group_budget_stops", "reactor_read_yields", "async_read_full"):
+                fields[k] = info[k]
+            fields["async_commits"] -= base["async_commits"]
+            check(fields["reactor_expired"] == 16, "sentinel expiry stalled")
         print(data, flush=True)
         check(info["keys"] == keys and not info["rejected_commands"], "server totals")
-    other = "native" if engine == "seastar" else "seastar"
+    other = "native" if schedule or engine == "seastar" else "seastar"
     with serve(other, env, False) as (_, client):
         verify(client, keys)
     row = dict(case=output.name, engine=engine, reopened_by=other, checked=keys,

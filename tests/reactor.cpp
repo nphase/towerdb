@@ -315,11 +315,12 @@ void cached() {
 
 // A cache smaller than the live set forces eviction during overwrites and
 // bank reuse. Check replies against an independent per-key version history.
-void churn(View mode, bool overlap = false, bool async_writes = false, bool yield = false) {
+void churn(View mode, bool overlap = false, bool async_writes = false, bool yield = false,
+           bool budgets = false) {
     Media io;
     Engine db(io, 32, true);
     io.configure_cache(8);
-    Reactor r(io, db, nullptr, mode, 10, 2, overlap, async_writes, {}, yield);
+    Reactor r(io, db, nullptr, mode, 10, 2, overlap, async_writes, {}, yield, 1, budgets);
     std::mt19937 rng(704);
     std::array<std::optional<std::string>, 16> values;
     std::array<ReplyTarget, 8> clients;
@@ -356,7 +357,8 @@ void churn(View mode, bool overlap = false, bool async_writes = false, bool yiel
     for (size_t i = 0; i < clients.size(); ++i)
         require(!clients[i].awaiting_reply && clients[i].output == expected[i]);
     require(db.cleaned > 2 && r.peak == 2 && io.cache_hits && io.cache_misses);
-    require(yield ? (!r.full && r.read_yields) : (r.full && !r.read_yields));
+    require((yield || budgets) ? (!r.full && r.read_yields) : (r.full && !r.read_yields));
+    require(bool(r.read_budget_stops + r.group_budget_stops) == budgets);
     if (overlap) {
         require(r.commits && r.overlapped && r.completed_during_commit && r.deferred);
         require(io.sequence.size() == r.data_writes + 3 * r.commits);
@@ -579,14 +581,58 @@ void trace_publication() {
     r.shutdown();
 }
 
-void yielding_reads() {
+void pass_budgets() {
+    Media io;
+    Engine db(io, 16, true);
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 false, 1, true);
+    // Misses consume no slots. Queue and socket work share the same limit.
+    std::array<ReplyTarget, 14> reads;
+    for (size_t i = 0; i < 9; ++i)
+        send(r, reads[i], {"GET", "missing"});
+    require(!r.submitted && r.waiting() == 5 && r.read_budget_stops == 5);
+    r.advance();
+    require(r.waiting() == 1 && reads[8].awaiting_reply && !reads[7].awaiting_reply);
+    r.advance();
+    for (size_t i = 9; i < reads.size(); ++i)
+        send(r, reads[i], {"GET", "missing"});
+    require(r.waiting() == 2);
+    r.advance();
+    for (auto& client : reads)
+        require(client.output == "$-1\r\n");
+    // Checkpointing spends at most four index positions per maintenance turn.
+    db.checkpoint();
+    auto passes = (Index(16).slots() + 3) / 4;
+    for (size_t i = 0; i < passes; ++i) {
+        require(db.copying());
+        r.advance();
+    }
+    require(!db.copying() && db.cleaned == 1);
+    // A no-op DEL uses a write turn even without an asynchronous publication.
+    ReplyTarget a, b, writer, follow;
+    send(r, a, {"DEL", "absent"});
+    send(r, b, {"DEL", "absent"});
+    require(a.output == ":0\r\n" && b.awaiting_reply && r.group_budget_stops == 1);
+    send(r, writer, {"SET", "key", "persist"});
+    send(r, follow, {"GET", "key"});
+    r.disconnect(writer);
+    r.shutdown();
+    require(!r.waiting() && b.output == ":0\r\n" && writer.output.empty());
+    require(follow.output == bulk("persist") && io.sequence == "DFWF");
+    Engine recovered(io, 16);
+    require(recovered.get("key", 0)->value == "persist");
+}
+
+void yielding_reads(bool budgets) {
     Media io;
     Engine db(io, 16, true);
     db.put({"key", "old"});
     db.put({"safe", "ok"});
+    db.put({"ttl", "temporary", 1001});
     db.commit();
     VirtualClock::State time;
-    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time}, true);
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time}, true, 1, budgets);
     ReplyTarget a, b, full, writer, follow, other;
     send(r, a, {"GET", "key"});
     send(r, b, {"GET", "safe"});
@@ -611,11 +657,12 @@ void yielding_reads() {
     // write nor the second maintenance tick may starve under this pressure.
     std::array<ReplyTarget, 24> arrivals;
     time.steady = 20;
+    time.wall = 1001;
     for (auto& client : arrivals) {
         send(r, client, {"GET", "safe"});
         r.advance();
     }
-    require(io.services == 2 && r.commits == 1 && !r.full);
+    require(io.services == 2 && r.commits == 1 && !r.full && db.expired == 1);
     require(follow.output == bulk("new") && other.output == bulk("ok"));
     require(writer.output == "+OK\r\n");
     r.shutdown();
@@ -896,7 +943,10 @@ int main() {
     deferred_maintenance();
     virtual_deadlines();
     trace_publication();
-    yielding_reads();
+    yielding_reads(false);
+    yielding_reads(true);
+    pass_budgets();
+    churn("durable", true, true, false, true);
     churn("durable", true, true, true);
     waiting_commands();
     grouped_sets();

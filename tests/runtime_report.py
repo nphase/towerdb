@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BUSL-1.1
-"""Reject incomplete and mismatched comparisons even without a Seastar build."""
+"""Reject incomplete and mismatched comparisons without requiring SPDK."""
 from contextlib import redirect_stdout
 from copy import deepcopy
 from io import StringIO
@@ -11,7 +11,12 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
 from runtime_report import report
 
-rows = [json.loads(line) for line in (root / "docs/results/docker-runtime.jsonl").read_text().splitlines()]
+def measurements(name):
+    path = root / f"docs/results/docker-{name}.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+rows = measurements("runtime")
 out = StringIO()
 with redirect_stdout(out):
     report(rows)
@@ -35,3 +40,27 @@ for i, section, metric, value in [
     except ValueError:
         continue
     raise AssertionError(f"accepted invalid {metric}")
+
+
+rows = measurements("schedule")
+out = StringIO()
+with redirect_stdout(out):
+    report(rows, schedule=True)
+assert out.getvalue().strip() in (root / "docs/scheduling.md").read_text()
+for i, section, metric, value in [
+    (0, "info", "work_budgets", 1), (1, "info", "yield_reads", 0),
+    (2, "info", "reactor_expired", 15), (3, "info", "reactor_read_budget_stops", 0),
+    (4, "info", "async_read_full", 1), (5, "info", "reactor_group_budget_stops", 1),
+    (6, "GET_HOT", "samples", 0), (7, "info", "checkpoints", 0),
+    (8, "info", "reactor_group_budget_stops", 0), (11, "LOAD", "completed", 127999),
+    (15, "info", "rejected_commands", 1), (19, "plan", "hot_percent", 0),
+    (22, "GET", "rtt_p99_ns", 0), (23, "DISPATCH", "blocked_ns", -1)
+]:
+    changed = deepcopy(rows)
+    changed[i][section][metric] = value
+    try:
+        with redirect_stdout(StringIO()):
+            report(changed, schedule=True)
+    except ValueError:
+        continue
+    raise AssertionError(f"accepted invalid schedule {metric}")

@@ -98,6 +98,8 @@ See [the publication sequence](storage.md#durable-read-overlap) and [failure and
 
 The experimental `--yield-reads` option requires `--reactor --overlap-reads`. Once a read batch reaches the configured depth, it drains over successive socket passes. A write waiting for outstanding reads and a due maintenance pass prevent continuous refill. INFO reports `yield_reads`, `reactor_read_yields` (commands held by this rule) and `reactor_maintenance_yields` (new maintenance deferrals with reads outstanding). The [comparison under load](stalls.md#yielding-between-read-batches) found mixed effects. The default still waits for slots inline.
 
+`--work-budgets` enables `--yield-reads` and applies [fixed limits per pass](scheduling.md) to new and queued work together. INFO exposes `work_budgets`, `reactor_read_budget_stops` and `reactor_group_budget_stops`. A stop counts a deferral at admission or an attempt to resume a queue head after its allowance ran out. Other dependencies can also block the same command. These counters can overlap with read yields. On a single reactor, `reactor_expired` counts expiry events during maintenance, including checkpoint copying.
+
 ## Reactor stall timing
 
 For paired timestamps from both ends of a connection, use the [bounded request trace](stalls.md). It can run independently of GET profiling.

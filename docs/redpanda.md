@@ -39,6 +39,8 @@ R2 takes completed work from several queues and limits how much runs before the 
 
 The [two-host comparison](network.md#two-host-spdk-comparison) gives us two distinct tests. On the hot set, no GET had to wait for the preceding reply on its connection, yet both direct passes reached 314 µs GET P99. Trace the time from socket readiness through reply transmission, including cold reads in the skewed workload. In one uniform run, 10,081 GETs were already due when the previous operation finished. Try to reproduce the first long operation with delayed completions and replay the resulting backlog at several arrival rates. Compare schedulers on both workloads with the same durability barriers. Neither observation establishes that a different scheduler will help.
 
+The [fixed-budget comparison](scheduling.md) tests the simpler case of limiting work by count. It retains the existing command queue and key dependencies. The limits reset each pass. A deficit scheduler would also need a cost model and carry unused credit between passes.
+
 ### What changed after the replay
 
 The [paired two-host experiment](network.md#two-host-replay-with-paired-traces) separated two problems. At 3,000/s no connection had to wait for a late predecessor, but even the hot run missed 250 µs. At 4,500/s the longest short backlog on each of four traced passes began with a queued SET and a slow descriptor write. The [response controls](network.md#ping-and-cached-get-controls) found PING P99 above 340 µs even when there were no storage operations. Repeat that control with each runtime before attributing an end-to-end gain to storage scheduling. Record the first blocking operation, key distribution and actual in-window completion count alongside each latency histogram.

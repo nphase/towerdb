@@ -81,7 +81,20 @@ template <class Clock> class BasicReactor {
     }
     AsyncCommit* writer = nullptr;
     std::optional<Write> writing;
-    bool durable, async_data, yield_reads;
+    bool durable, async_data, yield_reads, work_budgets;
+    // A pass covers both resuming queued commands and fresh socket dispatch.
+    // Charge hits and misses alike, even when no DMA slot is needed.
+    struct Pass {
+        unsigned reads = 4;
+        unsigned groups = 1;
+    } left;
+    bool exhausted(bool read) const {
+        return work_budgets && (read ? left.reads : left.groups) == 0;
+    }
+    void charge(bool read) {
+        if (work_budgets)
+            --(read ? left.reads : left.groups);
+    }
     size_t read_batch = 0;
     static constexpr size_t max_sets = 8;
     size_t group_limit, members = 0;
@@ -261,7 +274,10 @@ template <class Clock> class BasicReactor {
         maintenance_due = false;
         if (now >= tick)
             tick = clock.now() + Ms(10);
-        db.maintain(clock.wall_ms(), db.copying() ? 8 : 32);
+        auto steps = db.copying() ? 8 : 32;
+        if (work_budgets && (db.copying() || db.needs_cleaning()))
+            steps = 4;
+        db.maintain(clock.wall_ms(), steps);
         if (durable)
             db.commit();
         if (profile)
@@ -275,13 +291,15 @@ template <class Clock> class BasicReactor {
     size_t queued = 0, queue_peak = 0;
     size_t data_writes = 0, data_pages = 0, completed_during_data = 0;
     size_t read_yields = 0, maintenance_yields = 0;
+    size_t read_budget_stops = 0, group_budget_stops = 0;
     size_t shared_commits = 0, joined_sets = 0, largest_group = 0;
     size_t waiting() const { return queue.size(); }
     BasicReactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
                  size_t depth, bool overlap = false, bool async_writes = false, Clock source = {},
-                 bool yield = false, size_t group_sets = 1)
+                 bool yield = false, size_t group_sets = 1, bool budgets = false)
         : clock(source), device(io), db(engine), profile(timing), durable(mode == "durable"),
-          async_data(async_writes), yield_reads(yield), group_limit(group_sets), interval(flush_ms),
+          async_data(async_writes), yield_reads(yield || budgets), work_budgets(budgets),
+          group_limit(group_sets), interval(flush_ms),
           flush(mode == "periodic" ? clock.now() + interval : Time::max()) {
         if (!group_sets || group_sets > max_sets || (group_sets > 1 && !async_data))
             throw std::invalid_argument("SET grouping requires async writes and a bound of 1 to 8");
@@ -326,10 +344,12 @@ template <class Clock> class BasicReactor {
             trace.emplace(ReadTrace{clock.now()});
         bool pause = wait_for_reads(get, bool(query)) ||
                      (yield_reads && (maintenance_due || (!writing && !queue.empty())));
-        if (pause || writing || !queue.empty()) {
+        bool read = get || bool(query);
+        bool spent = exhausted(read);
+        if (pause || spent || writing || !queue.empty()) {
             // Neither the current commit nor an earlier queued command may
             // change this key. Check before any cache or index access.
-            if (!pause && get && (!writing || db.unchanged(args[1])) &&
+            if (!pause && !spent && get && (!writing || db.unchanged(args[1])) &&
                 (queue.empty() || !queued_keys[hash_key(args[1]) % queued_keys.size()])) {
                 if (writing)
                     ++overlapped;
@@ -338,6 +358,8 @@ template <class Clock> class BasicReactor {
                     return false;
                 if (pause)
                     ++read_yields;
+                if (spent)
+                    ++(read ? read_budget_stops : group_budget_stops);
                 queue.push_back({&target, std::move(args), resp3, get, trace, std::move(query)});
                 track(queue.back(), 1);
                 target.awaiting_reply = true;
@@ -350,6 +372,7 @@ template <class Clock> class BasicReactor {
                 return true;
             }
         }
+        charge(read);
         if (query)
             target.append(query());
         else
@@ -364,8 +387,14 @@ template <class Clock> class BasicReactor {
             // Give the socket loop a turn before another engine command.
             if (n && !queue.front().get && !queue.front().query)
                 break;
+            bool read = queue.front().get || bool(queue.front().query);
             if (wait_for_reads(queue.front().get, bool(queue.front().query)))
                 break;
+            if (exhausted(read)) {
+                ++(read ? read_budget_stops : group_budget_stops);
+                break;
+            }
+            charge(read);
             auto command = std::move(queue.front());
             queue.pop_front();
             track(command, -1);
@@ -495,6 +524,8 @@ template <class Clock> class BasicReactor {
   public:
     // Called even when sockets stay busy. Timers never depend on an idle poll.
     void advance() {
+        if (work_budgets)
+            left = {};
         bool publishing = writing.has_value();
         bool had_reads = pending != 0;
         progress();
@@ -529,6 +560,7 @@ template <class Clock> class BasicReactor {
     }
     void shutdown() {
         while (!queue.empty()) {
+            left = {};
             drain();
             resume();
         }

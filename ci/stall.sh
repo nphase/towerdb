@@ -33,7 +33,7 @@ trial() (
     rpc.py -t 10 nvmf_create_transport -t TCP
     local size=512 capacity=8192
     if [[ $label == plain-group-* ]]; then size=704; fi
-    if [[ $label == runtime-overload-* ]]; then size=192; fi
+    if [[ $label == runtime-overload-* || $label == schedule-* ]]; then size=192; fi
     if [[ $label == plain-clean-bank-* ]]; then capacity=1000000; fi
     if [[ $label == *-clean-* ]]; then size=192; fi
     rpc.py bdev_malloc_create -b scratch "$size" 4096
@@ -49,7 +49,7 @@ trial() (
         python3 -B "/src/tests/runtime_${label#runtime-}.py"
         return
     fi
-    if [[ $label == runtime-* ]]; then
+    if [[ $label == runtime-* || $label == schedule-* ]]; then
         python3 -B /src/ci/runtime_trial.py "$output"
         return
     fi
@@ -143,6 +143,14 @@ case "${1:-sweep}" in
         trial "plain-clean-yield-1" 4500 uniform --yield-reads
         trial "plain-clean-yield-2" 4500 uniform --yield-reads
         trial "plain-clean-base-2" 4500 uniform ;;
+    schedule)
+        for dist in overload skewed uniform hot; do
+            rate=4500
+            if [[ $dist == overload || $dist == skewed ]]; then rate=32000; fi
+            for choice in inline-1 yield-1 budget-1 budget-2 yield-2 inline-2; do
+                trial "schedule-$dist-$choice" "$rate" "$dist"
+            done
+        done ;;
     runtime-test)
         timeout 40 python3 -B /src/tests/runtime_files.py ./towerd_seastar
         timeout 30 python3 -B /src/tests/redis_compat.py ./towerd_seastar --reactor
