@@ -51,7 +51,7 @@ The [socket tests](../tests/reactor_group.py) cover binary maximum-size records,
 
 ## Multicore NVMe reactors
 
-On the native server, `--reactor --shards N` with an explicit NVMe transport divides namespace 1 into N fixed, contiguous regions. Every owner has its own queue pair, index, cache and DMA buffers. The [layout, compatibility rules and measurements](owners.md) cover this experiment. **Initialize only on a fresh, disposable, exclusively assigned test namespace.** A group refuses a second initialization. Omit `--initialize` on restart and use exactly the same owner count. The single-shard server and file-based backup tools cannot open this layout.
+On the native server, `--reactor --shards N` with an explicit NVMe transport divides namespace 1 into N fixed, contiguous regions. Every owner has its own queue pair, index, cache and DMA buffers. The [layout, compatibility rules and measurements](owners.md) cover this experiment. **Initialize only on a fresh, disposable, exclusively assigned test namespace.** A group refuses a second initialization. Omit `--initialize` on restart and use exactly the same owner count. The single-shard server and file-based backup tools cannot open this layout. Use [`--trace-owners`](routes.md) on an isolated loopback fixture to trace forwarding and reply delivery.
 
 ## Single-shard reactor
 

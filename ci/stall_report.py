@@ -39,8 +39,9 @@ class Request:
                     send=self.output - self.ready, server=self.output - self.admitted)
 
 
-def parse(client, server):
+def parse(client, server, *, grouped=False):
     lanes, gaps, rows, end = {}, [], [], None
+    gap_count = 0
     for line in server.splitlines():
         if line.startswith("SERVER "):
             _, lane, seq, op, *times = line.split()
@@ -52,10 +53,12 @@ def parse(client, server):
             a, b = int(a), int(b)
             check(end is None and b - a >= 250000 and (not gaps or gaps[-1][1] <= a), "poll gap")
             gaps.append((a, b))
+        elif grouped and line.startswith("OWNER_") and " GAP " in line:
+            gap_count += 1
         elif line.startswith("TRACE_END "):
             check(end is None, "duplicate trailer")
             end = list(map(int, line.split()[1:]))
-    check(end == [len(lanes), len(gaps), 0], "missing, truncated or overflowing server trace")
+    check(end == [len(lanes), len(gaps) + gap_count, 0], "missing, truncated or overflowing server trace")
     stats = {}
     for line in client.splitlines():
         if line.startswith("CLIENT "):
@@ -73,7 +76,7 @@ def parse(client, server):
     check(not lanes and rows and len(stats) == 7, "missing client records")
     plan = stats["plan"]
     rate, clients = plan["rate"], plan["clients"]
-    check(0 < clients <= 64 and 0 < rate and len(rows) == rate * plan["seconds"] <= 65536,
+    check(0 < clients <= 64 and 0 < rate and len(rows) == rate * plan["seconds"] <= (262144 if grouped else 65536),
           "incomplete schedule")
     totals = dict(after_get=0, after_set=0, blocked_ns=0, other_ns=0)
     for i, r in enumerate(rows):

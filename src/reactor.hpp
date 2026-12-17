@@ -357,7 +357,7 @@ template <class Clock> class BasicReactor {
         if (durable)
             db.commit();
         if (requests)
-            requests->maintenance(begin, clock.now(), copying, db.cleaned != cleaned);
+            requests->maintenance(begin, clock.now(), copying, db.cleaned != cleaned, trace_owner);
         if (profile)
             timing.maintenance.add(clock.now() - start);
     }
@@ -365,6 +365,7 @@ template <class Clock> class BasicReactor {
   public:
     ReactorTiming timing;
     RequestLog* requests = nullptr;
+    size_t trace_owner = 0;
     size_t submitted = 0, peak = 0, full = 0;
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t copy_inflight() const { return copy_pending; }

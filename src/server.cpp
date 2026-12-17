@@ -45,7 +45,7 @@ struct Config {
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
-    bool profile_get = false, trace_requests = false, reserve_checkpoint = false;
+    bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_checkpoint = false, defer_mirrors = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
@@ -67,6 +67,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--reserve-checkpoint") {
             c.reserve_checkpoint = true;
+            continue;
+        }
+        if (k == "--trace-owners") {
+            c.trace_owners = true;
             continue;
         }
         if (k == "--trace-requests") {
@@ -160,6 +164,8 @@ Config options(int argc, char** argv) {
             "--overlap-reads requires durable mode and a file worker or concurrent SPDK reactor");
     if (c.yield_reads && (!c.reactor || !c.overlap))
         throw std::invalid_argument("--yield-reads and --work-budgets require --reactor and --overlap-reads");
+    if (c.trace_owners && (!c.reactor || c.shards < 2))
+        throw std::invalid_argument("--trace-owners requires multiple reactors");
     if (c.trace_requests && !c.reactor)
         throw std::invalid_argument("--trace-requests requires --reactor");
     if (c.reactor && c.shards > 1 && (c.profile_get || c.trace_requests))
@@ -318,7 +324,7 @@ struct Server {
     std::map<int, Client> clients;
     std::string password;
     std::unique_ptr<ReadProfile> profile;
-    std::unique_ptr<RequestLog> requests;
+    std::shared_ptr<RequestLog> requests;
     std::unique_ptr<Device> device;
     std::unique_ptr<Engine> engine;
     std::unique_ptr<Reactor> reactor;
@@ -355,6 +361,8 @@ struct Server {
                 continue;
             }
             --inbox->inflight;
+            if (it->target.request)
+                it->target.request->released = steady_clock::now();
             it->reply.set_value(std::move(it->target.output));
             group->inboxes[it->origin].wake();
             it = deliveries.erase(it);
@@ -367,6 +375,7 @@ struct Server {
                 break;
             auto& target = deliveries.emplace_back(job->origin, std::move(job->reply),
                                                     ReplyTarget{}).target;
+            target.request = job->request;
             bool publishing = reactor->publishing();
             if (!reactor->dispatch(target, job->args, job->resp3, job->get)) {
                 inbox->rejected = ++rejected;
@@ -626,8 +635,12 @@ struct Server {
                 }
         }
         bool get = op == "GET" && a.size() == 2 && a[1].size() <= 256;
+        if (client.lane && (get || op == "SET"))
+            client.request = requests->start(client.lane, client.sequence++, get,
+                                             steady_clock::now(), owner, id);
         if (group && id != owner) {
-            client.pending = group->inboxes[id].post(owner, std::move(a), client.resp3, get);
+            client.pending = group->inboxes[id].post(owner, std::move(a), client.resp3, get,
+                                                     client.request);
             if (!client.pending.valid()) {
                 inbox->rejected = ++rejected;
                 out += "-BUSY reactor inbox full\r\n";
@@ -635,8 +648,6 @@ struct Server {
             return;
         }
         if (reactor) {
-            if (client.lane && (get || op == "SET"))
-                client.request = requests->start(client.lane, client.sequence++, get, steady_clock::now());
             if (!reactor->dispatch(client, a, client.resp3, get)) {
                 ++rejected;
                 out += "-BUSY shard queue full\r\n";
@@ -673,6 +684,8 @@ struct Server {
         }
         if (c.pending.valid() && c.pending.wait_for(seconds(0)) == std::future_status::ready) {
             auto reply = c.pending.get();
+            if (c.request)
+                c.request->received = steady_clock::now();
             if (c.trace) {
                 profile->record(*c.trace, steady_clock::now());
                 c.trace.reset();
@@ -713,8 +726,8 @@ struct Server {
         return !c.quit || !c.output.empty();
     }
     void run() {
-        if (cfg.trace_requests)
-            requests = std::make_unique<RequestLog>();
+        if (cfg.trace_requests || cfg.trace_owners)
+            requests = std::make_shared<RequestLog>(cfg.shards);
         if (cfg.profile_get)
             profile = std::make_unique<ReadProfile>();
         int wake[2] = {-1, -1};
@@ -783,6 +796,7 @@ struct Server {
                     threads.emplace_back([&, i] {
                         try {
                             Server shard{cfg, &peers, i, &peers.inboxes[i]};
+                            shard.requests = requests;
 #ifdef TOWER_SPDK
                             if (nvme.admin)
                                 shard.device = std::move(nvme.owners[i]);
@@ -823,6 +837,8 @@ struct Server {
             loop(listener, wake[0], wake[1]);
         }
         close(listener);
+        if (requests)
+            requests->dump(std::cout);
     }
     void start_reactor() {
         if (!device)
@@ -840,6 +856,7 @@ struct Server {
                                             cfg.async_writes, ReactorClock{}, cfg.yield_reads,
                                             cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint);
         reactor->requests = requests.get();
+        reactor->trace_owner = owner;
     }
     void loop(int listener, int read_fd = -1, int write_fd = -1) {
         int wake[] = {read_fd, write_fd};
@@ -903,7 +920,7 @@ struct Server {
             if (time_pass || requests)
                 before_poll = steady_clock::now();
             if (poll_return)
-                requests->gap(*poll_return, before_poll);
+                requests->gap(*poll_return, before_poll, owner);
             do {
                 bool spin = cfg.poll_us && steady_clock::now() < poll_until;
                 auto timeout = reactor ? reactor->timeout_ms() : 100;
@@ -976,8 +993,6 @@ struct Server {
         for (auto& [fd, c] : clients)
             close(fd);
         workers.clear();
-        if (requests)
-            requests->dump(std::cout);
         if (!reactor) {
             close(wake[0]);
             close(wake[1]);

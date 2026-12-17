@@ -64,7 +64,8 @@ static auto ns(Clock::duration d) {
 }
 int main(int argc, char** argv) try {
     std::signal(SIGPIPE, SIG_IGN);
-    const bool loopback = argc > 1 && std::string_view(argv[1]) == "--trace-loopback";
+    const bool owners = argc > 1 && std::string_view(argv[1]) == "--trace-owners";
+    const bool loopback = owners || (argc > 1 && std::string_view(argv[1]) == "--trace-loopback");
     bool trace = loopback || (argc > 1 && std::string_view(argv[1]) == "--trace-requests");
     if (trace) {
         --argc;
@@ -97,7 +98,7 @@ int main(int argc, char** argv) try {
     argv += skip;
     if (argc < 5 || (argc > 7 && argc != 9)) {
         std::cerr
-            << "latency [--trace-requests | --trace-loopback | --probe get|ping] [--spin-us N] [--auth | --tls HOST CA CERT KEY] PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
+            << "latency [--trace-requests | --trace-loopback | --trace-owners | --probe get|ping] [--spin-us N] [--auth | --tls HOST CA CERT KEY] PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
         return 2;
     }
     int port = std::stoi(argv[1]), clients = std::stoi(argv[2]), rate = std::stoi(argv[3]),
@@ -115,8 +116,9 @@ int main(int argc, char** argv) try {
         seconds > 604800)
         return 2;
     auto operations = int64_t(rate) * seconds;
-    if (trace && operations > int64_t(tower::RequestTrace::limit))
-        throw std::invalid_argument("trace limited to 65536 timed operations");
+    const auto limit = owners ? tower::RequestTrace::group_limit : tower::RequestTrace::limit;
+    if (trace && operations > int64_t(limit))
+        throw std::invalid_argument("trace limited to " + std::to_string(limit) + " timed operations");
     struct Sample {
         int64_t scheduled, sent, finish;
         bool get;

@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Test cross-thread trace claims, ordered handoffs and end-to-end reconstruction."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+from network import Client, free_port
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+from route_report import join, stages, STAGES
+from stall_report import Request
+
+
+def reject(fn, *args):
+    try:
+        fn(*args)
+    except ValueError:
+        return
+    raise AssertionError("invalid handoff accepted")
+
+
+def exercise():
+    # The client completes at 190, before the kernel returns to the server.
+    probe = Request(1, 0, "GET", 0, 4, 90, 110, 125, 130, 145, 0, 0, 148, 193)
+    path = (0, 1, 112, 121, 152, 161)
+    result = dict(zip(STAGES, stages(probe, path, 100, 2)))
+    assert sum(result.values()) == 90 and result["send"] == 29 and result["client"] == 0
+    assert result["blocked"] == result["pacing"] == result["post"] == 2
+    assert result["return"] == result["inbox"] == 9
+    for bad in [(0, 1, 112, 111, 152, 161), (0, 0, *path[2:]), (0, 1, 112, 121, 152, 191)]:
+        reject(stages, probe, bad, 100, 2)
+    if hasattr(os, "sched_getaffinity") and len(os.sched_getaffinity(0)) < 2:
+        sys.exit(77)
+    tower, latency = sys.argv[1:]
+    env = dict(os.environ, TOWER_PASSWORD="confidential-route-test")
+    with tempfile.TemporaryDirectory() as d:
+        port = free_port()
+        cmd = [tower, "--file", d + "/store", "--reactor", "--trace-owners", "--shards", "2",
+               "--port", str(port), "--keys", "1024", "--pages", "4096"]
+        log = Path(d, "server")
+        with log.open("w") as out:
+            p = subprocess.Popen(cmd, env=env, stdout=out)
+            try:
+                for _ in range(500):
+                    assert p.poll() is None
+                    try:
+                        peer = Client(port)
+                        break
+                    except ConnectionRefusedError:
+                        time.sleep(.01)
+                else:
+                    raise RuntimeError("no listener")
+                assert peer("TOWER.TRACE", 64).startswith(b"-NOAUTH")
+                assert peer("AUTH", env["TOWER_PASSWORD"]) == b"+OK"
+                assert peer("TOWER.TRACE", 64) == b"+OK"
+                peer.close()
+                for _ in range(8):
+                    peer = Client(port)
+                    assert peer("AUTH", env["TOWER_PASSWORD"]) == b"+OK"
+                    assert peer("TOWER.TRACE", 64).startswith(b"-ERR")
+                    peer.close()
+                base = [latency, "--trace-owners", "--auth", str(port), "4"]
+                bad = subprocess.run([*base, "262145", "1"], env=env, capture_output=True)
+                assert bad.returncode and b"262144" in bad.stderr
+                data = subprocess.check_output([*base, "1024", "1", "64", "8192"],
+                                               env=env, text=True, timeout=15)
+            finally:
+                p.terminate()
+                assert p.wait(12) == 0
+        server = log.read_text()
+    assert all(x not in server + data for x in (env["TOWER_PASSWORD"], "bench:", "xxxx"))
+    stats, result = join(data, server, 2)
+    assert result["paired"] == 1024 and all(s["count"] for s in result["groups"].values())
+    assert sum(result["gets"]) == stats["GET"]["samples"]
+    for op in ("GET", "SET"):
+        sums = [g["sum_ns"] for k, g in result["groups"].items() if k.endswith(op.lower())]
+        assert sum(sum(s.values()) for s in sums) == stats[op + "_SUM"]["elapsed_ns"]
+    lines = [s for s in server.splitlines() if s.startswith("ROUTE ")]
+    route = next(s for s in lines if s.split()[3] != s.split()[4])
+    fields = route.split()
+    for change in ("", route + "\n" + route, " ".join(fields[:5] + ["0"] * 4),
+                   " ".join(fields[:4] + ["2"] + fields[5:])):
+        reject(join, data, server.replace(route, change, 1), 2)
+    for old, new in [("MAINT_END ", "LOST "), ("OWNERS 2", "OWNERS 3"),
+                     ("TRACE_END 1024", "TRACE_END 1023")]:
+        reject(join, data, server.replace(old, new), 2)
+    reject(join, data.replace("LOOPBACK_START ", "LOST "), server, 2)
+
+
+if __name__ == "__main__":
+    exercise()

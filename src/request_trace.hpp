@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include <array>
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <ostream>
@@ -11,84 +13,103 @@ namespace tower {
 // and sequence, never a key, payload, network address or synchronized clock.
 struct RequestTrace {
     using Time = std::chrono::steady_clock::time_point;
-    static constexpr size_t limit = 65536;
+    static constexpr size_t limit = 65536, group_limit = 262144;
     size_t lane, sequence;
     bool get;
     Time admitted{}, issued{}, submitted{}, data_done{}, flush_done{}, descriptor_done{};
     Time ready{}, sent{};
+    size_t origin = 0, owner = 0;
+    Time posted{}, dequeued{}, released{}, received{};
 };
 
 class RequestLog {
     using Time = RequestTrace::Time;
-    std::vector<RequestTrace> requests{RequestTrace::limit};
+    const size_t owners;
+    std::vector<RequestTrace> requests;
     struct Gap {
         Time start, end;
+        size_t owner;
     };
     std::vector<Gap> gaps{RequestTrace::limit};
     struct Maintenance {
         Time start, end;
         bool copying, switched;
+        size_t owner;
     };
     std::vector<Maintenance> slices{RequestTrace::limit};
-    size_t serviced = 0;
-    size_t count = 0, slow = 0;
-    bool overflow = false;
-    std::array<bool, 65> assigned{};
+    std::atomic<size_t> count = 0, slow = 0, serviced = 0;
+    std::array<std::atomic<bool>, 65> assigned{};
 
   public:
+    explicit RequestLog(size_t shards = 1)
+        : owners(shards), requests(shards > 1 ? RequestTrace::group_limit : RequestTrace::limit) {}
     bool claim(size_t lane) {
-        if (!lane || lane >= assigned.size() || assigned[lane])
-            return false;
-        assigned[lane] = true;
-        return true;
+        return lane && lane < assigned.size() && !assigned[lane].exchange(true);
     }
-    RequestTrace* start(size_t lane, size_t sequence, bool get, Time now) {
-        if (count == requests.size()) {
-            overflow = true;
+    // Reserve disjoint rows without reallocating. Inbox and promise handoffs
+    // order writes within one row. Dump only after every producer has joined.
+    RequestTrace* start(size_t lane, size_t sequence, bool get, Time now,
+                        size_t origin = 0, size_t owner = 0) {
+        auto slot = count.fetch_add(1, std::memory_order_relaxed);
+        if (slot >= requests.size())
             return nullptr;
-        }
-        auto& row = requests[count++];
+        auto& row = requests[slot];
         row = {lane, sequence, get, now};
+        row.origin = origin;
+        row.owner = owner;
         return &row;
     }
     // A socket poll may legitimately sleep for milliseconds when idle.
     // Count only time after returning and before entering the next poll.
-    void gap(Time start, Time end) {
-        if (!count || end - start < std::chrono::microseconds(250))
+    void gap(Time start, Time end, size_t owner = 0) {
+        if (end - start < std::chrono::microseconds(250) || !count.load(std::memory_order_relaxed))
             return;
-        if (slow == gaps.size())
-            overflow = true;
-        else
-            gaps[slow++] = {start, end};
+        auto i = slow.fetch_add(1, std::memory_order_relaxed);
+        if (i < gaps.size())
+            gaps[i] = {start, end, owner};
     }
-    void maintenance(Time start, Time end, bool copying, bool switched) {
-        if (!count)
+    void maintenance(Time start, Time end, bool copying, bool switched, size_t owner = 0) {
+        if (!count.load(std::memory_order_relaxed))
             return;
-        if (serviced == slices.size())
-            overflow = true;
-        else
-            slices[serviced++] = {start, end, copying, switched};
+        auto i = serviced.fetch_add(1, std::memory_order_relaxed);
+        if (i < slices.size())
+            slices[i] = {start, end, copying, switched, owner};
     }
     void dump(std::ostream& out) const {
         auto ns = [](Time t) {
             return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
         };
-        for (size_t i = 0; i < count; ++i) {
+        size_t used = std::min(requests.size(), count.load());
+        size_t stalls = std::min(gaps.size(), slow.load());
+        size_t work = std::min(slices.size(), serviced.load());
+        bool overflow = used != count || stalls != slow || work != serviced;
+        if (owners > 1)
+            out << "OWNERS " << owners << '\n';
+        for (size_t i = 0; i < used; ++i) {
             auto& r = requests[i];
             out << "SERVER " << r.lane << ' ' << r.sequence << (r.get ? " GET" : " SET")
                 << ' ' << ns(r.admitted) << ' ' << ns(r.issued) << ' ' << ns(r.submitted)
                 << ' ' << ns(r.data_done) << ' ' << ns(r.flush_done) << ' ' << ns(r.descriptor_done)
                 << ' ' << ns(r.ready) << ' ' << ns(r.sent) << '\n';
+            if (owners > 1)
+                out << "ROUTE " << r.lane << ' ' << r.sequence << ' ' << r.origin << ' '
+                    << r.owner << ' ' << ns(r.posted) << ' ' << ns(r.dequeued) << ' '
+                    << ns(r.released) << ' ' << ns(r.received) << '\n';
         }
-        for (size_t i = 0; i < slow; ++i)
+        for (size_t i = 0; i < stalls; ++i) {
+            if (owners > 1)
+                out << "OWNER_" << gaps[i].owner << ' ';
             out << "GAP " << ns(gaps[i].start) << ' ' << ns(gaps[i].end) << '\n';
-        for (size_t i = 0; i < serviced; ++i) {
+        }
+        for (size_t i = 0; i < work; ++i) {
             auto& m = slices[i];
+            if (owners > 1)
+                out << "OWNER_" << m.owner << ' ';
             out << "MAINT " << ns(m.start) << ' ' << ns(m.end) << ' ' << m.copying << ' '
                 << m.switched << '\n';
         }
-        out << "MAINT_END " << serviced << '\n';
-        out << "TRACE_END " << count << ' ' << slow << ' ' << overflow << std::endl;
+        out << "MAINT_END " << work << '\n';
+        out << "TRACE_END " << used << ' ' << stalls << ' ' << overflow << std::endl;
     }
 };
 } // namespace tower

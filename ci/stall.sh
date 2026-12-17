@@ -49,6 +49,10 @@ trial() (
     fi
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
+    if [[ $label == route-* ]]; then
+        python3 -B /src/ci/route_trial.py "$output"
+        return
+    fi
     if [[ $label == owners-* ]]; then
         python3 -B /src/tests/spdk_group.py "${label#owners-}" "$@"
         return
@@ -207,6 +211,15 @@ case "${1:-sweep}" in
                 trial "schedule-$dist-$choice" "$rate" "$dist"
             done
         done ;;
+    routes)
+        for n in 2 4; do
+            for dist in uniform hot; do
+                for case in trace-2-1 plain-4-1 trace-4-1 plain-2-1 plain-2-2 trace-4-2 plain-4-2 trace-2-2; do
+                    trial "route-$n-$dist-$case" 32000 "$dist"
+                done
+            done
+        done ;;
+    route-test) trial route-2-uniform-trace-2-0 32000 uniform ;;
     owners)
         for dist in uniform hot; do
             for pair in 1-1 2-1 4-1 4-2 2-2 1-2; do

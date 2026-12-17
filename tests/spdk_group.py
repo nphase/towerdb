@@ -38,8 +38,8 @@ def refused(n, reason, *extra, allowed=cpus):
 
 
 @contextmanager
-def serve(n, *extra, mode="durable"):
-    p = subprocess.Popen(command(n, *extra, mode=mode), env=env, stdout=subprocess.DEVNULL)
+def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL):
+    p = subprocess.Popen(command(n, *extra, mode=mode), env=env, stdout=stdout)
     try:
         wait_port("127.0.0.1", 6380, 15, p)
         with redis.Redis(host="127.0.0.1", port=6380, password=env["TOWER_PASSWORD"],

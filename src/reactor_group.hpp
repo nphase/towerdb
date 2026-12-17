@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "resp.hpp"
+#include "request_trace.hpp"
 #include <atomic>
 #include <barrier>
 #include <cerrno>
@@ -13,13 +14,14 @@
 #include <unistd.h>
 
 namespace tower {
-// Only the argument vector and a promise cross the ownership boundary.
+// Forward owned arguments, a promise and an optional stable trace row.
 // The originating socket, parser and response buffer stay on their reactor.
 struct Forwarded {
     size_t origin;
     Args args;
     bool resp3, get;
     std::promise<std::string> reply;
+    RequestTrace* request;
 };
 
 struct Inbox {
@@ -51,14 +53,17 @@ struct Inbox {
         // EAGAIN means the inbox is already readable.
         while (write(event[1], &c, 1) < 0 && errno == EINTR) {}
     }
-    std::future<std::string> post(size_t origin, Args args, bool resp3, bool get) {
+    std::future<std::string> post(size_t origin, Args args, bool resp3, bool get,
+                                  RequestTrace* request = nullptr) {
         std::future<std::string> result;
         {
             std::lock_guard lock(mutex);
             if (jobs.size() + inflight >= limit)
                 return {};
-            jobs.push_back({origin, std::move(args), resp3, get, {}});
+            jobs.push_back({origin, std::move(args), resp3, get, {}, request});
             result = jobs.back().reply.get_future();
+            if (request)
+                request->posted = std::chrono::steady_clock::now();
             depth = jobs.size();
             ++forwarded;
         }
@@ -70,6 +75,8 @@ struct Inbox {
             return {};
         std::lock_guard lock(mutex);
         auto job = std::move(jobs.front());
+        if (job.request)
+            job.request->dequeued = std::chrono::steady_clock::now();
         jobs.pop_front();
         ++inflight;
         depth = jobs.size();
