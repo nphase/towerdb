@@ -1246,29 +1246,33 @@ struct VirtualClock {
 };
 
 // Match the heavily overwritten owner of a 64 MiB four-owner log. Its
-// first record goes stale immediately. The next 1,148 stay live while a
-// long run of obsolete versions builds up behind them.
-void hot_prefix(bool oldest, bool scale) {
+// first record goes stale immediately. The cold prefix stays live.
+// Mixed widths increase source extent count at identical live pages.
+void hot_prefix(bool oldest, bool scale, bool mixed = false) {
     Media io;
     io.blocks = 4096;
     io.bytes.resize(io.blocks * page);
     io.oldest_first = oldest;
     Engine db(io, 2048, true, Engine::Format::ring);
-    db.ring_start(94);
+    db.ring_start(mixed ? 90 : 94);
     db.enable_expiry_budget(8);
-    auto key = [](size_t id) {
+    const size_t count = mixed ? 1716 : 1149;
+    auto width = [mixed](size_t id) { return !mixed || id < 16 ? 2 : (id - 16) % 3; };
+    auto key = [width](size_t id) {
         auto k = std::to_string(id);
-        k.resize(256, '\0');
+        k.resize(std::array{8, 64, 256}[width(id)], '\0');
         return k;
     };
-    auto value = [](size_t version) {
+    auto value = [width](size_t version, size_t id = 0) {
         auto v = std::to_string(version);
-        v.resize(8192, 'v');
+        v.resize(std::array{1024, 4096, 8192}[width(id)], 'v');
         return v;
     };
-    for (size_t id = 0; id < 1149; ++id)
-        db.put({key(id), value(0)});
-    db.commit();
+    for (size_t id = 0; id < count; ++id) {
+        db.put({key(id), value(0, id)});
+        db.commit();
+    }
+    require(db.ring_extents() == count);
     require(db.pages() == 3447 && !db.needs_cleaning());
     VirtualClock::State time;
     BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
@@ -1296,16 +1300,18 @@ void hot_prefix(bool oldest, bool scale) {
         require(dependent.output == bulk(value(latest)));
     }
     r.shutdown();
-    require(r.storage_refusals == (scale ? 0u : 4u) && r.reclaim_limit_hits == r.storage_refusals);
+    require(r.reclaim_limit_hits == r.storage_refusals);
+    require(scale ? !r.storage_refusals : (mixed ? r.storage_refusals > 4 : r.storage_refusals == 4));
     require(!r.key_limit_refusals && latest == 320 && r.paced_groups && r.joined_sets);
     require((r.reclaim_scaled_slices > 0) == scale);
     if (scale)
         require(r.reclaim_extra_slices == r.reclaim_early_slices);
     require(r.commits + r.joined_sets + r.storage_refusals == 320);
     Engine recovered(io, 2048, false, Engine::Format::ring);
-    require(recovered.size() == 1149 && recovered.get(key(0), 0)->value == value(latest));
-    for (size_t id = 1; id < 1149; ++id)
-        require(recovered.get(key(id), 0)->value == value(0));
+    require(recovered.ring_extents() == db.ring_extents());
+    require(recovered.size() == count && recovered.get(key(0), 0)->value == value(latest));
+    for (size_t id = 1; id < count; ++id)
+        require(recovered.get(key(id), 0)->value == value(0, id));
 }
 
 // Each of the four publication operations completes on its second poll.
@@ -2605,6 +2611,8 @@ int main() {
     hot_prefix(true, false);
     hot_prefix(false, true);
     hot_prefix(true, true);
+    hot_prefix(false, false, true);
+    hot_prefix(true, true, true);
     reclaim_early(true);
     reclaim_early(false);
     reclaim_group(true, true);

@@ -11,6 +11,9 @@ from fill_report import read
 ARMS = ("fixed-1", "scaled-1", "scaled-2", "fixed-2")
 MIXED = [f"prefix-{mix}-{arm}" for mix in ("uniform", "skew") for arm in ARMS]
 BURST = [f"prefix-burst-{runtime}-{arm}" for runtime in ("native", "seastar") for arm in ARMS]
+PAGES = [name.replace("-burst-", "-mixed-") for name in BURST]
+WIDTH = [f"prefix-width-{runtime}-{arm}" for runtime in ("native", "seastar") for arm in
+         ("fixed-1", "scaled-1", "both-1", "low-1", "low-2", "both-2", "scaled-2", "fixed-2")]
 
 
 def counters(o, scaled):
@@ -53,18 +56,29 @@ def mixed(rows):
               f"{r['LOAD']['in_window']:,} | {m['pages_written']:,} |")
 
 
-def burst(rows):
-    check([r["case"] for r in rows] == BURST, "unexpected burst trial order")
-    print("| Run | Accepted | Refused | Early | Scaled | At reserve | Limit hits | Joined SETs | Cleaning commits | Recovered |")
-    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+def burst(rows, *, order=BURST):
+    check([r["case"] for r in rows] == order, "unexpected burst trial order")
+    count = 1149 if order == BURST else 1716
+    # Length includes the 20-byte header and CRC. Each initial SET seals
+    # one extent. The burst still rewrites only the 16 largest records.
+    initial_bytes = 1149 * 8468 if order == BURST else (
+        16 * 8468 + 567 * (8+1024+20) + 567 * (64+4096+20) + 566 * 8468)
+    if order == BURST:
+        print("| Run | Accepted | Refused | Early | Scaled | At reserve | Limit hits | Joined SETs | Cleaning commits | Recovered |")
+        print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    else:
+        print("| Run | Trigger | Accepted | Refused | Limit hits | Joined SETs | Pages relocated | Pages written | Recovered |")
+        print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
     for r in rows:
         m = r["info"]
-        scaled = "-scaled-" in r["case"]
-        expected = dict(durability="durable", ring=1, keys=1149, cache_mib=0, async_reclaim=1,
-                        group_sets=8, pace_groups=1, scale_reclaim=int(scaled), ring_start_pct=94,
+        _, _, runtime, policy, rep = r["case"].split("-")
+        scaled = policy in ("scaled", "both")
+        trigger = 90 if policy in ("low", "both") else 94
+        expected = dict(durability="durable", ring=1, keys=count, cache_mib=0, async_reclaim=1,
+                        group_sets=8, pace_groups=1, scale_reclaim=int(scaled), ring_start_pct=trigger,
                         rejected_commands=0, expiry_budget=8, async_expiry=1)
         check(all(m[k] == v for k, v in expected.items()) and r["pages"] == 4096 and
-              r["seastar"] == int("seastar" in r["case"]) and r["checked"] == 1149,
+              r["seastar"] == int("seastar" in r["case"]) and r["checked"] == count,
               "burst layout or runtime")
         counters(m, scaled)
         errors = [tuple(pair) for pair in r["refused"]]
@@ -72,15 +86,25 @@ def burst(rows):
               len(set(errors)) == len(errors) == m["storage_refusals"], "invalid refusals")
         check(r["latest"] == [max(v for v in range(21) if (lane, v) not in errors)
                               for lane in range(16)], "stale version")
-        written = 1149 + 320 - len(errors)
+        accepted = 320 - len(errors)
         gen = m["commit_generations"]
-        check(written == m["async_commits"] + m["joined_sets"] and
-              written * 8468 == m["logical_bytes"] and m["ring_wraps"] > 0 and
+        moved, extents = m["ring_relocated_pages"], m["ring_async_extents"]
+        check(count + accepted == m["async_commits"] + m["joined_sets"] and
+              initial_bytes + accepted * 8468 == m["logical_bytes"] and m["ring_wraps"] > 0 and
               m["checkpoints"] == m["ring_async_commits"] and
               gen == 1 + m["async_commits"] + m["checkpoints"] and r["reopened"] >= gen and
-              m["ring_relocated_pages"] == 3 * m["ring_async_extents"] and
-              m["pages_written"] == gen + 3 * written + m["ring_relocated_pages"],
+              extents <= moved <= 3 * extents and (order != BURST or moved == 3 * extents) and
+              m["pages_written"] == gen + 3447 + 3 * accepted + moved,
               "burst publication balance")
+        if order == WIDTH or "initial_extents" in r:
+            check(r["initial_extents"] == count and r["initial_pages"] == 3447 and
+                  count <= r["recovered_extents"] <= count + accepted, "extent accounting")
+        if order != BURST:
+            name = ("scaled" if scaled else "fixed")
+            print(f"| {runtime}-{name}-{rep} | {trigger}% | {accepted} | {len(errors)} | "
+                  f"{m['ring_limit_hits']} | {m['joined_sets']} | {moved:,} | "
+                  f"{m['pages_written']:,} | {r['checked']:,} |")
+            continue
         early = m["ring_early_slices"]
         print(f"| {r['case'][13:]} | {320-len(errors)} | {len(errors)} | {early} | "
               f"{m['ring_scaled_slices']} | {m['ring_extra_slices']-early} | "
@@ -90,15 +114,21 @@ def burst(rows):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
-    parser.add_argument("--burst", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--burst", dest="order", action="store_const", const=BURST)
+    modes.add_argument("--pages", dest="order", action="store_const", const=PAGES)
+    modes.add_argument("--width", dest="order", action="store_const", const=WIDTH)
     parser.add_argument("--save", type=Path)
     args = parser.parse_args()
     if args.source.is_file():
         rows = [json.loads(line) for line in args.source.read_text().splitlines()]
-    elif args.burst:
-        rows = [json.loads((args.source / name / "result").read_text()) for name in BURST]
+    elif args.order:
+        rows = [json.loads((args.source / name / "result").read_text()) for name in args.order]
     else:
         rows = [read(args.source / name) for name in MIXED]
-    (burst if args.burst else mixed)(rows)
+    if args.order:
+        burst(rows, order=args.order)
+    else:
+        mixed(rows)
     if args.save:
         args.save.write_text("".join(json.dumps(r, separators=(",", ":"))+"\n" for r in rows))

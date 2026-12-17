@@ -59,6 +59,9 @@ class Engine {
     bool ring;
     struct Ring {
         size_t head = 0, occupied = 0, gap = 0, remaining = 0, start = 0;
+        // Rebuilt during replay. One extent can hold several records or
+        // span several pages. Wrap padding never contributes an extent.
+        size_t extents = 0, remaining_extents = 0;
         bool automatic = false, changed = false;
     } log;
     static constexpr size_t relocation_reserve = 3, wrap_reserve = 2, slice_extents = 4;
@@ -262,6 +265,7 @@ class Engine {
         uint64_t scanned = 0, relocated = 0, wraps = 0, skipped_pages = 0, released_padding = 0;
     } ring_stats;
     size_t bank_pages() const { return span; }
+    size_t ring_extents() const { return log.extents; }
     uint64_t read_ns() const { return io.read_ns; }
     uint64_t epoch() const { return generation; }
     struct CheckpointStats {

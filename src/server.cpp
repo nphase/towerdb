@@ -823,6 +823,7 @@ struct Server {
                 field("ring_gets_during_reclaim", reactor->gets_during_reclaim);
                 field("ring_gets_completed", reactor->completed_during_reclaim);
                 field("ring_inline_gets", reactor->reclaim_inline_gets);
+                field("ring_extents", engine->ring_extents());
                 field("ring_scanned_extents", log.scanned);
                 field("ring_relocated_pages", log.relocated);
                 field("ring_wraps", log.wraps);

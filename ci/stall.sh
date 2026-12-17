@@ -7,7 +7,7 @@ export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
 cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build . -j5 --target towerd latency
 case "${1:-}" in
-    prefix-burst*|runtime*|expiry*|progress*|replace-*|ring-recovery|flow-recovery|fuse-recovery|queue-recovery|queue-paced-recovery|queue-trigger|queued-recovery)
+    prefix-burst*|prefix-width*|runtime*|expiry*|progress*|replace-*|ring-recovery|flow-recovery|fuse-recovery|queue-recovery|queue-paced-recovery|queue-trigger|queued-recovery)
         cmake -S /src -B . -DTOWER_SEASTAR=ON
         cmake --build . -j3 --target towerd_seastar ;;
 esac
@@ -39,7 +39,7 @@ trial() (
         export-interrupt-*) size=4 ;;
         export-replace-ring-*) size=$((9 * $1)) ;;
         export-replace-banks-*) size=$((16 * $1)) ;;
-        prefix-burst-*) size=16 ;;
+        prefix-burst-*|prefix-width-*) size=16 ;;
         alloc-*|footprint-*|prefix-*) size=64 ;;
         progress-cal-*|poll-alloc) size=32 ;;
         progress-*-tight-*) size=224 ;;
@@ -80,7 +80,7 @@ trial() (
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     case "$label" in
-        prefix-burst-*)
+        prefix-burst-*|prefix-width-*)
             python3 -B /src/ci/prefix_burst.py "$output"
             return ;;
         alloc-*|footprint-*|prefix-*)
@@ -544,13 +544,17 @@ case "${1:-sweep}" in
                 trial "prefix-$mix-$choice" 16000 "$mix"
             done
         done ;;
-    prefix-burst)
+    prefix-burst|prefix-width)
+        choices=(fixed-1 scaled-1 scaled-2 fixed-2)
+        if [[ $1 == prefix-width ]]; then
+            choices=(fixed-1 scaled-1 both-1 low-1 low-2 both-2 scaled-2 fixed-2)
+        fi
         for runtime in native seastar; do
-            for choice in fixed-1 scaled-1 scaled-2 fixed-2; do
-                trial "prefix-burst-$runtime-$choice" 0 burst
+            for choice in "${choices[@]}"; do
+                trial "$1-$runtime-$choice" 0 burst
             done
         done ;;
-    prefix-burst-*) trial "$1" 0 burst ;;
+    prefix-burst-*|prefix-width-*) trial "$1" 0 burst ;;
     prefix-*-*-*)
         dist=${1#prefix-}
         trial "$1" 16000 "${dist%%-*}" ;;

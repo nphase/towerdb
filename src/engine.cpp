@@ -280,6 +280,8 @@ void Engine::replay(std::optional<ReplayOwner> owner) {
                 active.note(p.pos, r.expires);
             }
         });
+        if (ring)
+            ++log.extents;
         left -= pages;
         block += pages;
         if (ring && block == span - log.gap) {
@@ -301,6 +303,7 @@ void Engine::drain(Bank& b) {
     b.pending.clear();
     b.used += n;
     if (ring) {
+        ++log.extents;
         log.occupied += n;
         if (b.used == span) {
             b.used = 0;
@@ -618,6 +621,7 @@ void Engine::checkpoint() {
     if (ring) {
         drain(active);
         log.remaining = log.occupied - log.gap;
+        log.remaining_extents = log.extents;
         log.automatic = log.changed = false;
         return;
     }
@@ -698,12 +702,13 @@ bool Engine::needs_set_space(size_t key, size_t value, bool early, size_t extent
     constexpr auto slack = 64 * relocation_reserve;
     auto extra = early ? std::min(slack, span / 32) : 0;
     if (early && extents_per_turn) {
-        // With equal-size records, one foreground extent consumes as many
-        // pages as one source extent. At this distance even an all-live
-        // prefix needs the full early budget to finish before the reserve.
-        // Mixed sizes make this a hint only. Admission still uses append().
+        // Cleaning is bounded by extent count. If short source extents
+        // precede large overwrites, pages alone underestimate the work.
+        // Keep the original page estimate as a floor when writes shrink.
         const auto source = log.remaining ? log.remaining : log.occupied - log.gap;
-        extra = std::max(extra, (source + extents_per_turn - 1) / extents_per_turn);
+        const auto extents = log.remaining ? log.remaining_extents : log.extents;
+        const auto demand = std::max(source, extents * needed);
+        extra = std::max(extra, (demand + extents_per_turn - 1) / extents_per_turn);
     }
     return log.occupied - log.gap + needed + put_reserve() + extra > data_limit();
 }
@@ -898,6 +903,8 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
         retired += pages;
         head += pages;
         log.remaining -= pages;
+        --log.extents;
+        --log.remaining_extents;
         if (head == span - log.gap) {
             released = log.gap;
             head = 0;
@@ -935,7 +942,7 @@ void Engine::finish_reclaim() {
     ++cleaned;
     const auto data = log.occupied - log.gap;
     if (log.automatic && data < log.start)
-        log.remaining = 0;
+        log.remaining = log.remaining_extents = 0;
     // A concurrent overwrite can invalidate a copy behind the head. It
     // may also have consumed the last foreground pages. Never depend on a
     // subsequent write to wake reclamation until a quiet lap has finished.

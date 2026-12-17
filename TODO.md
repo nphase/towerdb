@@ -77,7 +77,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Count hash routing for 100 billion IDs](docs/route-capacity.md), size equal slices and verify admission and recovery on small live reactors.
 - [x] [Allocate all expiry metadata](docs/expiry.md#full-size-deadline-arrays) for both the four- and 64-owner layouts from the 100 billion ID scan and verify deadlines and resident memory.
 - [x] [Reproduce refusals behind a long run of live records](docs/prefix.md) and compare scaled cleaning on native and Seastar. Check versions and publication faults.
-- [ ] Repeat scaled cleaning with different key and value lengths, including mixed-size extents. Check refusals, SET group sizes and the time independent reads wait for a cleaner before changing the default.
+- [x] [Compare mixed record sizes](docs/prefix.md#mixed-record-sizes) at equal occupied pages with 90% and 94% triggers. Count remaining extents, compare group sizes and reconcile versions on native and Seastar.
+- [ ] Measure scheduled independent reads and steady-state wear with mixed record sizes at 90% and 94%. Verify the tradeoff between relocation cost and admission on a physical device.
 - [x] [Compare glibc and mimalloc under shard imbalance](docs/allocator.md). Measure RSS, bytes per configured key, cross-thread frees, reply reuse and scheduled latency.
 - [x] [Reuse the native poll descriptor array](docs/allocator.md#polling-while-a-read-is-outstanding) and check C++ allocations while a GET is waiting for delayed storage.
 - [ ] Repeat the allocator comparison on dedicated CPUs with a separate client and a larger working set. Measure full-process RSS with live keys and during recovery. Keep the allocator and the reply policy independent.

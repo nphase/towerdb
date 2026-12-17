@@ -549,6 +549,7 @@ static void ring_replay() {
     std::string first = "88274", other = "45500", key(256, '\0');
     db.batch({{first, "old"}, {other, "safe"}, {"ttl", "gone", 8}, {first, "current"}});
     db.commit();
+    check_ring(db.ring_extents() == 1); // four packed records
     db.checkpoint();
     db.maintain(10, 4);
     check_ring(!db.get("ttl", 0) && db.expired == 1 && db.size() == 2);
@@ -568,6 +569,7 @@ static void ring_replay() {
         if (i % 31 == 0 || i == 8192) {
             media.configure_cache(24);
             Engine reopened(media, 4, false, ring);
+            check_ring(reopened.ring_extents() == db.ring_extents());
             check_ring(reopened.size() == 3 && reopened.pages() == db.pages() &&
                        reopened.get(key, 0)->value == value &&
                        reopened.get(first, 0)->value == "current" &&
@@ -581,6 +583,7 @@ static void ring_replay() {
         db.commit();
         db.maintain(10, 4);
         Engine reopened(media, 4, false, ring);
+        check_ring(reopened.ring_extents() == db.ring_extents());
         check_ring(reopened.get(key, 0)->value == std::string(8192, char(i)));
     }
     check_ring(db.ring_stats.wraps > 100 && db.ring_stats.skipped_pages &&

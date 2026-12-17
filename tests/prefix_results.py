@@ -2,6 +2,7 @@
 """Reconcile both policies and verify that the published tables match the raw results."""
 from contextlib import redirect_stdout
 from copy import deepcopy
+from functools import partial
 from io import StringIO
 import json
 from pathlib import Path
@@ -9,7 +10,7 @@ import sys
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
-from prefix_report import mixed, burst
+from prefix_report import mixed, burst, PAGES, WIDTH
 
 
 def replay(name, report):
@@ -35,6 +36,28 @@ def reject(report, rows, path, value):
     raise AssertionError(f"corrupt result accepted at {path}")
 
 
+width_report = partial(burst, order=WIDTH)
+width = replay("-width", width_report)
+pages = replay("-pages", partial(burst, order=PAGES))
+for r in pages:
+    assert len(r["refused"]) == (6 if r["info"]["scale_reclaim"] else 12)
+for r in width:
+    m = r["info"]
+    expected = (0 if m["ring_start_pct"] == 90 else 2) if m["scale_reclaim"] else 12
+    assert len(r["refused"]) == m["ring_limit_hits"] == expected
+reject(width_report, width, (0, "initial_extents"), 1149)
+reject(width_report, width, (1, "initial_pages"), 3446)
+reject(width_report, width, (2, "recovered_extents"), 1700)
+reject(width_report, width, (3, "info", "ring_start_pct"), 94)
+reject(width_report, width, (4, "info", "logical_bytes"), 0)
+reject(width_report, width, (5, "info", "ring_relocated_pages"), 0)
+reject(width_report, width, (6, "latest", 1), 0)
+
+again = (repo / "docs/results/docker-prefix-recheck.jsonl").read_text().splitlines()
+recheck = list(map(json.loads, again))
+with redirect_stdout(StringIO()):
+    burst(recheck)
+assert all(len(r["refused"]) == (0 if r["info"]["scale_reclaim"] else 4) for r in recheck)
 timed = replay("", mixed)
 bursts = replay("-burst", burst)
 for r in bursts:
