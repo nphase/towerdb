@@ -5,6 +5,7 @@ from contextlib import ExitStack, closing
 from hashlib import shake_256
 import signal
 import subprocess
+import time
 
 from network import encode, reply
 
@@ -37,7 +38,8 @@ def mixed_commands(slot, version):
         yield "GET", COLD + (slot - COLD + 97 * LANES) % (COUNT - COLD)
 
 
-def run(root, mode, snapshot, stats, *, n=4, seastar=False, pace_groups=False):
+def run(root, mode, snapshot, stats, *, n=4, seastar=False, pace_groups=False,
+        trigger=None):
     import redis
     from network_trial import process, wait_port
     from spdk_group import serve, connect, env, TRANSPORT
@@ -45,7 +47,7 @@ def run(root, mode, snapshot, stats, *, n=4, seastar=False, pace_groups=False):
 
     ring = mode != "banks"
     layout = ["--ring"] if ring else []
-    options = (["--ring", "--async-reclaim", "--coalesce-reclaim", "--ring-start-pct", "94"]
+    options = (["--ring", "--async-reclaim", "--coalesce-reclaim", "--ring-start-pct", str(trigger or 94)]
                if ring else ["--async-checkpoint", "--async-appends", "--defer-mirrors"])
     parts = groups(n, COUNT)
     mixed = mode in ("clean", "commit")
@@ -96,7 +98,19 @@ def run(root, mode, snapshot, stats, *, n=4, seastar=False, pace_groups=False):
                     checked += reads
                 if not version:
                     assert acked == COUNT
+                    if trigger:
+                        base = client.info()
+                        assert base["ring_start_pct"] == trigger and base["checkpoints"] == 0
+                        assert base["keys"] == COUNT and base["logical_bytes"] == COUNT * 8468
         info = client.info()
+        if trigger and n > 1:
+            # GETs may complete before the cleaner's final flush. Sample
+            # whole publications, without admitting further writes.
+            end = time.monotonic() + 10
+            while any(info[f"reactor_{i}_publishing"] for i in range(n)):
+                assert time.monotonic() < end, "cleaner still publishing"
+                time.sleep(.005)
+                info = client.info()
         refused = COUNT + (COUNT - COLD) * ROUNDS - acked
         assert info["keys"] == COUNT and info["storage_refusals"] == refused
         assert info.get("adaptive_wake", 0) == int(n > 1) and not info["rejected_commands"]
@@ -122,6 +136,15 @@ def run(root, mode, snapshot, stats, *, n=4, seastar=False, pace_groups=False):
             assert info["resume_gets"] == 1 and info["commit_gets"] == (mode == "commit")
             assert reads == checked == (17 * (COUNT - COLD) * ROUNDS + 2) // 3
             assert resumed > 0 and (before_clean > 0) == (mode == "commit")
+        if trigger:
+            pages = info["pages_written"] - base["pages_written"]
+            generations = info["commit_generations"] - base["commit_generations"]
+            relocated = sum(info[(f"reactor_{i}_" if n > 1 else "") + "ring_async_extents"]
+                            for i in range(n))
+            assert info["logical_bytes"] - base["logical_bytes"] == (acked - COUNT) * 8468
+            assert generations == commits + info["checkpoints"] + n - base["commit_generations"]
+            assert pages == generations + 3 * (acked - COUNT + relocated), (
+                pages, generations, acked - COUNT, relocated)
         assert all(any(last[i] for i in part) for part in parts)
         # Issue a final partial wave. Read exactly one response. Its result
         # is binding. Never infer the outcome of another lane from it.
@@ -163,8 +186,8 @@ def run(root, mode, snapshot, stats, *, n=4, seastar=False, pace_groups=False):
     reopen = layout if mixed else options
     with serve(n, *wake, *reopen) as (_, client):
         found = verify(client)
-    pages = (16384 if ring else 32768) // n
-    cmd = ["./towerd", "--file", root/"restored/data/db", "--pages", str(pages),
+    file_pages = (16384 if ring else 32768) // n
+    cmd = ["./towerd", "--file", root/"restored/data/db", "--pages", str(file_pages),
            "--keys", str(8192 // n), "--shards", str(n), "--reactor", *wake, *layout]
     with process(cmd, env=env, stdout=subprocess.DEVNULL) as server:
         wait_port("127.0.0.1", 6380, 10, server)
@@ -179,6 +202,9 @@ def run(root, mode, snapshot, stats, *, n=4, seastar=False, pace_groups=False):
               f"limit={info['ring_limit_hits']}", flush=True)
     detail = (f"runtime={'seastar' if seastar else 'native'} owners={n} checked={checked} "
               f"resumed={resumed} before_clean={before_clean} " if mixed else "")
+    if trigger:
+        detail += (f"trigger={trigger} pages={pages} generations={generations} "
+                   f"cleanings={info['checkpoints']} relocated={relocated} ")
     print(f"DENSE layout={mode} {detail}paced={stops} acked={acked} refused={refused} "
           f"joined={joined} older={older} final_ack={int(status == b'+OK')} "
           f"unresolved={len(unresolved)} survived={survived} verified={COUNT} restored={COUNT} "

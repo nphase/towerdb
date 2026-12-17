@@ -7,7 +7,7 @@ export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
 cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build . -j5 --target towerd latency
 case "${1:-}" in
-    runtime*|ring-recovery|flow-recovery|fuse-recovery|queue-recovery|queue-paced-recovery)
+    runtime*|ring-recovery|flow-recovery|fuse-recovery|queue-recovery|queue-paced-recovery|queue-trigger)
         cmake -S /src -B . -DTOWER_SEASTAR=ON
         cmake --build . -j3 --target towerd_seastar ;;
 esac
@@ -445,6 +445,13 @@ case "${1:-sweep}" in
         cmake --build . -j4 --target towerctl
         for n in 1 2 4; do
             trial "export-witness-$n" 0 recovery "$n" witness
+        done ;;
+    queue-trigger)
+        cmake --build . -j4 --target towerctl
+        for runtime in native-4 native-1 seastar-1; do
+            for policy in clean-paced-94 clean-paced-90 commit-paced-90 commit-paced-94; do
+                trial "export-queue-$runtime-$policy" 0 recovery "${runtime#*-}" "queue-${runtime%-*}-$policy"
+            done
         done ;;
     queue-recovery|queue-paced-recovery)
         cmake --build . -j4 --target towerctl

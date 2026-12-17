@@ -68,7 +68,30 @@ The repeat also recorded the single-owner cleaner counters. The cleaner may perf
 
 In all eight single-owner repeats the number of limit hits matched the number of refused SETs. With pacing off there were 122 of each. With pacing on there was one of each. These are aggregate counts. A per-command trace would be needed to associate individual events. Across both passes, the four-owner native runs had five refusals without pacing and zero with it. Two single-owner paced runs still refused writes, so pacing alone does not ensure admission.
 
-An earlier automatic cleaning trigger is a candidate for the next comparison. This can leave more free space before a long stretch of live records. It can also increase the number of relocation writes. Compare refused replies and cumulative engine bytes written on the same population before changing any defaults.
+## Earlier cleaning and write cost
+
+In [twelve additional crash tests](results/docker-queue-trigger.txt) we kept pacing on and compared the 94% trigger with 90%. Each runtime uses both read policies, reversing trigger order between clean and commit. The population, devices, seven rounds of versioned overwrites and final crash procedure are unchanged. Each trigger saw 172,032 overwrite attempts. These runs are separate from the 24 above.
+
+**Earlier cleaning increased page writes in all six pairs** by 27% to 105%. No pair had fewer refusals at 90%. The 94% cases refused 3 overwrites in total and wrote 1,886,361 pages. At 90% there were 6 refusals and 3,164,946 pages. The extra space before the relocation reserve came at the cost of copying more live data. These short tests do not justify moving the trigger earlier. Both settings are experimental. The default circular trigger remains 75%.
+
+Page accounting starts after preload and stops before the last 16 operations. Every accepted overwrite and each relocated record occupies three pages. Each foreground or cleaner publication adds one descriptor page. The [report](../ci/queue_trigger.py) checks the page counter against these independent counts before dividing engine bytes written by 8,468 bytes per accepted overwrite. Engine write amplification (WA) excludes drive-internal writes. The client verified 1,949,700 GET replies against exact versions. Each recovery path passed all 55,296 checks.
+
+An initial pair of four-owner clean runs had valid in-process checks but the printed page counter was overwritten by the file restore size. Both had zero refusals. The 94% run relocated 82,178 records and the 90% run relocated 207,748. We corrected the logger and repeated the pair after the other ten runs. The table and retained rows use the replacement pair in the original comparison positions.
+
+| Runtime | Owners | Reads | Trigger | Refused | Relocated | Cleaner commits | Pages written | Engine WA |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| native | 4 | clean | 94% | 0 | 79,896 | 27,013 | 379,902 | 6.41× |
+| native | 4 | clean | 90% | 0 | 202,712 | 57,774 | 778,450 | 13.13× |
+| native | 4 | commit | 90% | 0 | 204,771 | 58,290 | 785,109 | 13.24× |
+| native | 4 | commit | 94% | 0 | 82,464 | 27,655 | 388,396 | 6.55× |
+| native | 1 | clean | 94% | 3 | 54,860 | 20,750 | 289,608 | 4.89× |
+| native | 1 | clean | 90% | 4 | 79,554 | 26,983 | 368,874 | 6.22× |
+| native | 1 | commit | 90% | 0 | 97,925 | 31,567 | 428,662 | 7.23× |
+| native | 1 | commit | 94% | 0 | 66,731 | 23,724 | 327,281 | 5.52× |
+| seastar | 1 | clean | 94% | 0 | 35,988 | 16,035 | 229,260 | 3.87× |
+| seastar | 1 | clean | 90% | 0 | 91,376 | 29,917 | 407,668 | 6.88× |
+| seastar | 1 | commit | 90% | 2 | 87,706 | 28,998 | 396,183 | 6.68× |
+| seastar | 1 | commit | 94% | 0 | 49,335 | 19,372 | 271,914 | 4.59× |
 
 ## Reproduce
 
@@ -79,5 +102,7 @@ out=$(mktemp -d)
 for suite in queue-recovery queue-paced-recovery queue-paced-recovery queue-recovery; do
     docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-seastar bash /src/ci/stall.sh "$suite"
 done
+docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-seastar bash /src/ci/stall.sh queue-trigger > "$out/trigger.log"
+python3 -B ci/queue_trigger.py "$out/trigger.log"
 python3 -B tests/wide_results.py
 ```

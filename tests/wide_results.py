@@ -10,6 +10,7 @@ import sys
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
 from wide_report import report, validate
+import queue_trigger
 from dense_recovery import COUNT, COLD, LANES, ROUNDS, mixed_commands, payload, reconcile
 
 
@@ -166,3 +167,22 @@ for index, event in enumerate(events):
             f"{stops} | {r['refused']} | {r['resumed']:,} | {r['before_clean']:,} | "
             f"{r['survived']} |") in doc
 assert f"**{totals[0]} refusals without pacing and {totals[1]} with pacing**" in doc
+
+
+source = (repo / "docs/results/docker-queue-trigger.txt").read_text().splitlines()
+rows = queue_trigger.parse(source)
+with redirect_stdout(StringIO()) as table:
+    queue_trigger.report(rows)
+assert table.getvalue().strip() in doc
+reject(queue_trigger.parse, source[:-1])
+reject(queue_trigger.parse, source[1:])
+reject(queue_trigger.parse, [source[0], source[1].rsplit(" ", 1)[0], *source[2:]])
+reject(queue_trigger.parse, [source[0], source[1] + " pages=4096", *source[2:]])
+reject(queue_trigger.parse, [line for line in source if not line.startswith("RESERVE ")])
+for key in ("pages", "generations", "relocated", "acked", "checked", "trigger", "restored",
+            "before_clean", "refused", "verified", "survived", "unresolved", "export_writes"):
+    malformed = source.copy()
+    field = f"{key}={rows[0][key]}"
+    malformed[1] = malformed[1].replace(" " + field, f" {key}=99999999")
+    assert malformed != source
+    reject(queue_trigger.parse, malformed)

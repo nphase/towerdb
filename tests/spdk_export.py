@@ -210,7 +210,7 @@ def witness(root):
 if mode and mode.startswith("queue-"):
     from dense_recovery import run
     _, runtime, policy, *extra = mode.split("-")
-    assert extra in ([], ["paced"])
+    assert extra in ([], ["paced"], ["paced", "90"], ["paced", "94"])
     assert policy in ("clean", "commit") and (runtime, n) in (
         ("native", 4), ("native", 1), ("seastar", 1))
     device, = json.loads(subprocess.check_output(["rpc.py", "bdev_get_bdevs", "-b", "scratch"],
@@ -218,7 +218,7 @@ if mode and mode.startswith("queue-"):
     assert device["block_size"] == 4096 and device["num_blocks"] == 16384
     with tempfile.TemporaryDirectory() as d:
         run(Path(d), policy, snapshot, stats, n=n, seastar=runtime == "seastar",
-            pace_groups=bool(extra))
+            pace_groups=bool(extra), trigger=int(extra[1]) if len(extra) == 2 else None)
     sys.exit(0)
 
 

@@ -20,6 +20,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Trace the first late reply at high occupancy](docs/read-queue.md#where-reads-wait) with the same four-owner workload. Separate client dispatch, cross-owner delay and cleaner publications.
 - [x] [Test bounded GET progress during cleaning and foreground commits](docs/read-queue.md) against the original queue policy with ordered reads, disconnected clients and restart checks.
 - [x] [Verify versioned GETs and SETs](docs/queue-recovery.md) on native and Seastar reactors under storage pressure, including unresolved replies and offline restore.
+- [x] [Compare 90% and 94% triggers](docs/queue-recovery.md#earlier-cleaning-and-write-cost) with version-changing mixed pipelines and check page writes against relocation counts.
 - [ ] Trace the remaining foreground commit delay with the same queue policy and vary the client CPU allocation separately. Check scheduled P99 and P99.9 before changing any default.
 - [ ] Identify the cause of the [earlier failed request and shutdown timeout](docs/appends.md#recovery-under-load). Preserve the first client failure and pending publications if it recurs.
 - [ ] Repeat on dedicated CPUs to check for VM scheduling effects and measure long gaps under sustained pressure.
