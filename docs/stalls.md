@@ -63,3 +63,40 @@ python3 -B ci/stall_report.py "$out"/{uniform,hot}-1000 "$out"/{uniform,hot}-300
 ```
 
 Replace `sweep` with `pacing` for the second experiment. Analyze the subdirectories in run order using `"$out"/1000-{base-1,early-1,early-2,base-2} "$out"/4500-{base-1,early-1,early-2,base-2}` in Bash. Add `--json` to export compact summaries. The first blocked operation in schedule order and the first SET to block a successor are reported separately. To find the onset of the largest backlog, the analyzer starts at the greatest wait for a preceding reply and walks backward on that connection until reaching a request whose predecessor had finished in time. The resulting operation need not be the longest round trip.
+
+## Yielding between read batches
+
+**Keep the current policy as the default.** The experimental `--yield-reads` setting improved the two cleaning passes but gave inconsistent results with uniform traffic. It can trade a wait in the reactor for a longer wait in the command queue. The largest queue on the two untraced uniform passes rose from 4 and 6 commands to 15 and 15.
+
+The [reactor](../src/reactor.hpp) can normally wait for a read slot or finish earlier reads before issuing a write. With `--yield-reads`, an ineligible command joins the existing bounded FIFO. The reactor services sockets between completion polls. It stops admitting new reads ahead of the queue once the active publication finishes. At most one read depth's worth of submissions can be outstanding or complete before the batch must drain. Newly arriving work cannot continually reuse the same slot while an older read waits. When maintenance is due it takes priority after the outstanding work completes. The policy requires `--reactor --overlap-reads`. Both barriers and the dependency filter remain in force. Reaching the admission limit still returns BUSY.
+
+The [deterministic test](../tests/reactor.cpp) completes the newest read first. Without a batch limit, refilling its slot could indefinitely delay the oldest read on this simulated device. The test checks a full queue of read slots, old and new values around a SET, two maintenance ticks, sustained unrelated reads and recovery. A separate 10,000-operation run compares replies with a version history across bank reuse. This policy bounds admissions. It cannot force a device to complete a stuck operation.
+
+### Forward and reverse trials
+
+The [results](results/docker-yield.jsonl) cover 20 fresh SPDK RAM targets and 720,000 verified operations. All trials used the same placement and workload as the rate sweep at 4,500/s. Plain runs had tracing off. Traced runs measured gaps at least 250 µs long. Clean used uniform traffic on a smaller 192 MiB target. Each clean run switched banks twice. The 512 MiB runs had no checkpoints. The CPU column measures server process time divided by wall time over preload and execution, including the trace client's final output. Deferred counts commands delayed specifically by the new admission rule. P99.9 is for GET. All timings are µs.
+
+| Workload | Mode | GET P99 | P99.9 | SET P99 | Ops/s | vCPU | Deferred | Queue peak | Max gap |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| uniform | base-1 | 269.3 | 725.0 | 458.8 | 4,500.000 | 0.285 | 0 | 4 | — |
+| uniform | yield-1 | 1,042.4 | 6,791.2 | 1,808.4 | 4,499.750 | 0.291 | 231 | 15 | — |
+| uniform | yield-2 | 281.6 | 2,338.8 | 474.6 | 4,500.000 | 0.289 | 63 | 15 | — |
+| uniform | base-2 | 329.7 | 5,546.0 | 573.4 | 4,500.000 | 0.281 | 0 | 6 | — |
+| hot | base-1 | 24,150.0 | 65,077.2 | 31,096.8 | 4,500.000 | 0.232 | 0 | 15 | — |
+| hot | yield-1 | 19,431.4 | 55,377.9 | 20,578.3 | 4,500.000 | 0.209 | 301 | 15 | — |
+| hot | yield-2 | 242.2 | 4,562.9 | 338.4 | 4,500.000 | 0.166 | 46 | 15 | — |
+| hot | base-2 | 3,039.2 | 22,085.6 | 5,054.5 | 4,499.750 | 0.208 | 0 | 8 | — |
+| uniform traced | base-1 | 229.9 | 820.2 | 310.8 | 4,499.875 | 0.221 | 0 | 2 | 1,685.7 |
+| uniform traced | yield-1 | 297.5 | 3,883.0 | 426.5 | 4,500.000 | 0.200 | 106 | 13 | 2,733.8 |
+| uniform traced | yield-2 | 230.1 | 413.7 | 321.0 | 4,500.000 | 0.205 | 19 | 9 | 843.5 |
+| uniform traced | base-2 | 240.4 | 983.0 | 349.7 | 4,500.000 | 0.201 | 0 | 3 | 1,204.8 |
+| hot traced | base-1 | 214.5 | 847.9 | 297.0 | 4,500.000 | 0.159 | 0 | 2 | 356.0 |
+| hot traced | yield-1 | 229.9 | 652.3 | 310.8 | 4,500.000 | 0.155 | 21 | 11 | 581.5 |
+| hot traced | yield-2 | 1,599.5 | 22,183.9 | 6,840.3 | 4,500.000 | 0.174 | 115 | 15 | 6,218.0 |
+| hot traced | base-2 | 466.4 | 4,300.8 | 848.9 | 4,500.000 | 0.183 | 0 | 5 | 2,872.4 |
+| clean | base-1 | 612.4 | 5,505.0 | 911.4 | 4,500.000 | 0.240 | 0 | 7 | — |
+| clean | yield-1 | 228.6 | 297.5 | 359.9 | 4,500.000 | 0.215 | 37 | 2 | — |
+| clean | yield-2 | 299.5 | 4,050.9 | 466.4 | 4,500.000 | 0.221 | 97 | 11 | — |
+| clean | base-2 | 29,196.3 | 74,842.1 | 37,158.9 | 4,500.000 | 0.264 | 0 | 14 | — |
+
+Rerun the container command above with `fairness` and `cleaning` in separate fresh output directories. Run `python3 -B ci/yield_report.py "$fairness" "$cleaning"` to [check all passes](../ci/yield_report.py). The report requires verified counts, no rejections, both checkpoint completions on the smaller device and no full-slot spin waits with yielding enabled. Compare with larger devices and longer runs before drawing a conclusion about steady-state cleaning.

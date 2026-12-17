@@ -13,6 +13,7 @@ import time
 from network import Client, free_port
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 from stall_report import parse, summarize, report, Request
+from yield_report import report as yield_report
 
 
 def main():
@@ -31,6 +32,21 @@ def main():
                 if row:
                     assert sum(row[k] for k in ("queue", "prepare", "data", "first_flush",
                                                  "descriptor", "final_flush", "decode", "send")) == row["server"]
+    results = [json.loads(line) for line in (docs / "results/docker-yield.jsonl").read_text().splitlines()]
+    output = StringIO()
+    with redirect_stdout(output):
+        yield_report(results)
+    assert output.getvalue().strip() in (docs / "stalls.md").read_text()
+    for i, key, wrong in [(1, "async_read_full", 1), (2, "yield_reads", 0), (0, "rejected_commands", 1),
+                          (16, "checkpoints", 0), (3, "async_commits", 9456)]:
+        corrupted = results.copy()
+        corrupted[i] = dict(results[i], **{key: wrong})
+        try:
+            with redirect_stdout(StringIO()):
+                yield_report(corrupted)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted invalid {key}")
     env = dict(os.environ, TOWER_PASSWORD="test-trace-secret")
     with tempfile.TemporaryDirectory() as d:
         port = free_port()

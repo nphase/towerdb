@@ -23,7 +23,9 @@ trial() (
         sleep .1
     done
     rpc.py -t 10 nvmf_create_transport -t TCP
-    rpc.py bdev_malloc_create -b scratch 512 4096
+    local size=512
+    if [[ $label == *-clean-* ]]; then size=192; fi
+    rpc.py bdev_malloc_create -b scratch "$size" 4096
     rpc.py nvmf_create_subsystem "$nqn" -a -s TOWER0001
     rpc.py nvmf_subsystem_add_ns "$nqn" scratch
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
@@ -42,8 +44,14 @@ trial() (
         sleep .05
     done
     test "$(redis-cli -p 6380 PING)" = PONG
+    local start before elapsed cpu
+    start=$(date +%s%N)
+    before=$(awk '{print $14 + $15}' "/proc/$server/stat")
     taskset -c 6-7 timeout 90 ./latency "${trace[@]}" "${spin[@]}" 6380 16 "$rate" 8 4096 8192 "${mix[@]}" > "$output/client"
+    elapsed=$(( $(date +%s%N) - start ))
+    cpu=$(( $(awk '{print $14 + $15}' "/proc/$server/stat") - before ))
     redis-cli -p 6380 INFO | tr -d '\r' > "$output/info"
+    echo "server_millicpu:$(( cpu * 1000000000000 / $(getconf CLK_TCK) / elapsed ))" >> "$output/info"
     grep -qx 'rejected_commands:0' "$output/info"
     grep -qx 'keys:4096' "$output/info"
     kill -TERM "$server"
@@ -64,5 +72,19 @@ case "${1:-sweep}" in
             trial "$rate-early-2" "$rate" uniform
             trial "$rate-base-2" "$rate" uniform
         done ;;
+    fairness)
+        for group in plain trace; do
+            for dist in uniform hot; do
+                trial "$group-$dist-base-1" 4500 "$dist"
+                trial "$group-$dist-yield-1" 4500 "$dist" --yield-reads
+                trial "$group-$dist-yield-2" 4500 "$dist" --yield-reads
+                trial "$group-$dist-base-2" 4500 "$dist"
+            done
+        done ;;
+    cleaning)
+        trial "plain-clean-base-1" 4500 uniform
+        trial "plain-clean-yield-1" 4500 uniform --yield-reads
+        trial "plain-clean-yield-2" 4500 uniform --yield-reads
+        trial "plain-clean-base-2" 4500 uniform ;;
     *) exit 2 ;;
 esac

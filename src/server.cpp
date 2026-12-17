@@ -41,7 +41,7 @@ struct Config {
     std::string file, mode = "durable", tcp, pci;
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1;
-    bool reactor = false, async_writes = false;
+    bool reactor = false, async_writes = false, yield_reads = false;
     bool profile_get = false, trace_requests = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
@@ -63,6 +63,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--prefill") {
             c.prefill = true;
+            continue;
+        }
+        if (k == "--yield-reads") {
+            c.yield_reads = true;
             continue;
         }
         if (k == "--async-writes") {
@@ -124,6 +128,8 @@ Config options(int argc, char** argv) {
         (c.mode != "durable" || (c.file.empty() ? !c.reactor || c.read_depth < 2 : c.reactor)))
         throw std::invalid_argument(
             "--overlap-reads requires durable mode and a file worker or concurrent SPDK reactor");
+    if (c.yield_reads && (!c.reactor || !c.overlap))
+        throw std::invalid_argument("--yield-reads requires --reactor and --overlap-reads");
     if (c.trace_requests && !c.reactor)
         throw std::invalid_argument("--trace-requests requires --reactor");
     if (c.reactor && c.shards != 1)
@@ -331,6 +337,9 @@ struct Server {
         field("overlap_reads", cfg.overlap);
         field("gets_during_commit", overlapped);
         field("async_writes", cfg.async_writes);
+        field("yield_reads", cfg.yield_reads);
+        field("reactor_read_yields", reactor ? reactor->read_yields : 0);
+        field("reactor_maintenance_yields", reactor ? reactor->maintenance_yields : 0);
         field("async_commits", reactor ? reactor->commits : 0);
         field("async_data_writes", reactor ? reactor->data_writes : 0);
         field("async_data_pages", reactor ? reactor->data_pages : 0);
@@ -567,7 +576,7 @@ struct Server {
             device->configure_cache(cfg.cache_mib * (1048576 / page));
             reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), cfg.mode,
                                                 cfg.flush_ms, cfg.read_depth, cfg.overlap,
-                                                cfg.async_writes);
+                                                cfg.async_writes, ReactorClock{}, cfg.yield_reads);
         } else {
             for (size_t i = 0; i < cfg.shards; ++i)
                 workers.emplace_back(std::make_unique<Worker>(cfg, i, wake[1]));

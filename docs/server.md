@@ -68,6 +68,10 @@ Each pass resumes up to 16 queued commands in order, stopping when another publi
 
 See [the publication sequence](storage.md#durable-read-overlap) and [failure and recovery tests](operations.md#asynchronous-commit-tests). Periodic and buffered modes reject `--overlap-reads`.
 
+### Yielding outstanding reads
+
+The experimental `--yield-reads` option requires `--reactor --overlap-reads`. Once a read batch reaches the configured depth, it drains over successive socket passes. A write waiting for outstanding reads and a due maintenance pass prevent continuous refill. INFO reports `yield_reads`, `reactor_read_yields` (commands held by this rule) and `reactor_maintenance_yields` (new maintenance deferrals with reads outstanding). The [comparison under load](stalls.md#yielding-between-read-batches) found mixed effects. The default still waits for slots inline.
+
 ## Reactor stall timing
 
 For paired timestamps from both ends of a connection, use the [bounded request trace](stalls.md). It can run independently of GET profiling.

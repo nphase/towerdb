@@ -81,7 +81,16 @@ template <class Clock> class BasicReactor {
     }
     AsyncCommit* writer = nullptr;
     std::optional<Write> writing;
-    bool durable, async_data;
+    bool durable, async_data, yield_reads;
+    size_t read_batch = 0;
+    // Quiesce outstanding read plans before a mutation or a maintenance
+    // slice. Once a waiter is present no new GET can refill the slots
+    // ahead of it. During publication the original dependency filter holds.
+    bool wait_for_reads(bool get, bool query) const {
+        // Even a device that completes newest-first must see the oldest
+        // read drain. Limit admissions since the last empty read set.
+        return yield_reads && pending && !query && (!get || read_batch >= slots.size());
+    }
     bool maintenance_due = false;
     Ms interval;
     Time tick = clock.now() + Ms(10), flush;
@@ -183,7 +192,8 @@ template <class Clock> class BasicReactor {
             if (!done)
                 continue;
             s = {};
-            --pending;
+            if (!--pending)
+                read_batch = 0;
         }
     }
     void drain() {
@@ -212,12 +222,16 @@ template <class Clock> class BasicReactor {
     size_t commits = 0, overlapped = 0, completed_during_commit = 0, deferred = 0;
     size_t queued = 0, queue_peak = 0;
     size_t data_writes = 0, data_pages = 0, completed_during_data = 0;
+    size_t read_yields = 0, maintenance_yields = 0;
     size_t waiting() const { return queue.size(); }
     BasicReactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
-                 size_t depth, bool overlap = false, bool async_writes = false, Clock source = {})
+                 size_t depth, bool overlap = false, bool async_writes = false, Clock source = {},
+                 bool yield = false)
         : clock(source), device(io), db(engine), profile(timing), durable(mode == "durable"),
-          async_data(async_writes), interval(flush_ms),
+          async_data(async_writes), yield_reads(yield), interval(flush_ms),
           flush(mode == "periodic" ? clock.now() + interval : Time::max()) {
+        if (yield_reads && !overlap)
+            throw std::invalid_argument("yielding reads requires read overlap");
         if (async_data && !overlap)
             throw std::invalid_argument("async data requires read overlap");
         if (!depth || depth > AsyncReader::limit)
@@ -252,16 +266,20 @@ template <class Clock> class BasicReactor {
         std::optional<ReadTrace> trace;
         if (profile && get)
             trace.emplace(ReadTrace{clock.now()});
-        if (writing || !queue.empty()) {
+        bool pause = wait_for_reads(get, bool(query)) ||
+                     (yield_reads && (maintenance_due || (!writing && !queue.empty())));
+        if (pause || writing || !queue.empty()) {
             // Neither the current commit nor an earlier queued command may
             // change this key. Check before any cache or index access.
-            if (get && (!writing || db.unchanged(args[1])) &&
+            if (!pause && get && (!writing || db.unchanged(args[1])) &&
                 (queue.empty() || !queued_keys[hash_key(args[1]) % queued_keys.size()])) {
                 if (writing)
                     ++overlapped;
             } else {
                 if (queue.size() == limit)
                     return false;
+                if (pause)
+                    ++read_yields;
                 queue.push_back({&target, std::move(args), resp3, get, trace, std::move(query)});
                 track(queue.back(), 1);
                 target.awaiting_reply = true;
@@ -287,6 +305,8 @@ template <class Clock> class BasicReactor {
         for (size_t n = 0; n < 16 && !writing && !queue.empty(); ++n) {
             // Give the socket loop a turn before another engine command.
             if (n && !queue.front().get && !queue.front().query)
+                break;
+            if (wait_for_reads(queue.front().get, bool(queue.front().query)))
                 break;
             auto command = std::move(queue.front());
             queue.pop_front();
@@ -347,6 +367,8 @@ template <class Clock> class BasicReactor {
                     target.request->submitted = clock.now();
                 target.awaiting_reply = true;
                 ++submitted;
+                if (yield_reads)
+                    ++read_batch;
                 peak = std::max(peak, ++pending);
                 return;
             }
@@ -411,6 +433,7 @@ template <class Clock> class BasicReactor {
     // Called even when sockets stay busy. Timers never depend on an idle poll.
     void advance() {
         bool publishing = writing.has_value();
+        bool had_reads = pending != 0;
         progress();
         auto now = clock.now();
         if (now >= flush) {
@@ -421,17 +444,22 @@ template <class Clock> class BasicReactor {
         if (maintenance_due || now >= tick || db.copying() || db.needs_cleaning()) {
             // Draining a slow commit here would strand ready read replies
             // in their output buffers until the final flush.
-            if (writing)
+            if (writing || (yield_reads && had_reads)) {
+                if (yield_reads && had_reads && !maintenance_due)
+                    ++maintenance_yields;
                 maintenance_due = true;
-            else
+            } else
                 maintain(now);
         }
         // Send the previous ACK before starting another queued mutation.
-        if (!publishing && !queue.empty())
+        // Yield one pass after draining the last read so a completed
+        // reply can be sent before starting the next queued write.
+        if (!publishing && !queue.empty() && !(yield_reads &&
+            (maintenance_due || (had_reads && !pending))))
             resume();
     }
     int timeout_ms() const {
-        if (pending || writing || !queue.empty() || db.copying())
+        if (pending || writing || !queue.empty() || maintenance_due || db.copying())
             return 0;
         return std::max<int>(0,
                              std::chrono::ceil<Ms>(std::min(tick, flush) - clock.now()).count());

@@ -292,11 +292,11 @@ void cached() {
 
 // A cache smaller than the live set forces eviction during overwrites and
 // bank reuse. Check replies against an independent per-key version history.
-void churn(View mode, bool overlap = false, bool async_writes = false) {
+void churn(View mode, bool overlap = false, bool async_writes = false, bool yield = false) {
     Media io;
     Engine db(io, 32, true);
     io.configure_cache(8);
-    Reactor r(io, db, nullptr, mode, 10, 2, overlap, async_writes);
+    Reactor r(io, db, nullptr, mode, 10, 2, overlap, async_writes, {}, yield);
     std::mt19937 rng(704);
     std::array<std::optional<std::string>, 16> values;
     std::array<ReplyTarget, 8> clients;
@@ -332,7 +332,8 @@ void churn(View mode, bool overlap = false, bool async_writes = false) {
     r.shutdown();
     for (size_t i = 0; i < clients.size(); ++i)
         require(!clients[i].awaiting_reply && clients[i].output == expected[i]);
-    require(db.cleaned > 2 && r.peak == 2 && r.full && io.cache_hits && io.cache_misses);
+    require(db.cleaned > 2 && r.peak == 2 && io.cache_hits && io.cache_misses);
+    require(yield ? (!r.full && r.read_yields) : (r.full && !r.read_yields));
     if (overlap) {
         require(r.commits && r.overlapped && r.completed_during_commit && r.deferred);
         require(io.sequence.size() == r.data_writes + 3 * r.commits);
@@ -555,6 +556,53 @@ void trace_publication() {
     r.shutdown();
 }
 
+void yielding_reads() {
+    Media io;
+    Engine db(io, 16, true);
+    db.put({"key", "old"});
+    db.put({"safe", "ok"});
+    db.commit();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time}, true);
+    ReplyTarget a, b, full, writer, follow, other;
+    send(r, a, {"GET", "key"});
+    send(r, b, {"GET", "safe"});
+    send(r, full, {"GET", "key"});
+    send(r, writer, {"SET", "key", "new"});
+    send(r, follow, {"GET", "key"});
+    send(r, other, {"GET", "safe"});
+    require(!io.released && r.waiting() == 4 && r.read_yields == 4 && !r.full);
+    time.steady = 10;
+    r.advance();
+    require(io.released == 1 && !io.services && r.maintenance_yields == 1);
+    require(b.output == bulk("ok") && a.awaiting_reply);
+    r.advance();
+    require(io.released == 2 && a.output == bulk("old") && !io.services);
+    r.advance();
+    require(io.services == 1 && r.waiting() == 3 && !io.submitted);
+    r.advance();
+    require(full.output == bulk("old") && !io.submitted && writer.awaiting_reply);
+    r.advance();
+    require(io.submitted && writer.awaiting_reply && follow.awaiting_reply);
+    // Keep an unrelated read arriving on every poll. Neither the accepted
+    // write nor the second maintenance tick may starve under this pressure.
+    std::array<ReplyTarget, 24> arrivals;
+    time.steady = 20;
+    for (auto& client : arrivals) {
+        send(r, client, {"GET", "safe"});
+        r.advance();
+    }
+    require(io.services == 2 && r.commits == 1 && !r.full);
+    require(follow.output == bulk("new") && other.output == bulk("ok"));
+    require(writer.output == "+OK\r\n");
+    r.shutdown();
+    for (auto& client : arrivals)
+        require(client.output == bulk("ok"));
+    require(!r.waiting());
+    Engine recovered(io, 16);
+    require(recovered.get("key", 0)->value == "new");
+}
+
 void virtual_deadlines() {
     for (unsigned step = 0; step < 8; ++step)
         for (unsigned elapsed : {9, 10, 11, 500})
@@ -769,6 +817,8 @@ int main() {
     deferred_maintenance();
     virtual_deadlines();
     trace_publication();
+    yielding_reads();
+    churn("durable", true, true, true);
     waiting_commands();
     saturation();
     for (int i = -1; i < 10; ++i)
