@@ -16,7 +16,7 @@ The sizing tables use planning assumptions and arithmetic. The benchmark section
 | 12 | 12 GB | 120 GB | 1.2 TB |
 | 8 | 8 GB | 80 GB | 800 GB |
 
-Each extra byte costs 100 GB at full scale. Account for all per-key side structures, memory fragmentation, checkpoint buffers, cache and DMA pools. The index-only benchmark measures allocated slots at maximum population. The server additionally reserves [expiry metadata](storage.md#expiration-and-foreground-requests) and can allocate a bounded page cache.
+The [100-billion-entry run](experiments.md#concurrent-100-billion-entry-index-check) measured the 15-byte row across two hosts. During a checkpoint [the engine](../src/engine.cpp) allocates a second bank with the same index capacity. Simultaneous checkpoints across all partitions would need about 3 TB for slots alone. Each extra byte costs 100 GB at full scale. Account for all per-key side structures, memory fragmentation, checkpoint buffers, cache and DMA pools. The index-only benchmark measures allocated slots at maximum population. The server additionally reserves [expiry metadata](storage.md#expiration-and-foreground-requests) and can allocate a bounded page cache.
 
 ## SSD sizing
 

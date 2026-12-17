@@ -1,0 +1,5 @@
+RESIDENT start epoch_ms=1797496247199 first=0 keys=50000000000 partitions=50000 workers=16 bytes=0 rss_kib=4028 anon_kib=596 swap_kib=0 checked=0 misses=0 checksum=0
+RESIDENT populated epoch_ms=1797496889602 first=0 keys=50000000000 partitions=50000 workers=16 bytes=750000000000 rss_kib=732606948 anon_kib=732603068 swap_kib=0 checked=0 misses=0 checksum=0
+RESIDENT verified epoch_ms=1797497376719 first=0 keys=50000000000 partitions=50000 workers=16 bytes=750000000000 rss_kib=732606948 anon_kib=732603072 swap_kib=0 checked=50000000000 misses=50000 checksum=4952069388784560128
+RESIDENT release epoch_ms=1797497496719 first=0 keys=50000000000 partitions=50000 workers=16 bytes=750000000000 rss_kib=732607016 anon_kib=732603072 swap_kib=0 checked=50000000000 misses=50000 checksum=4952069388784560128
+RESIDENT_EXIT_0

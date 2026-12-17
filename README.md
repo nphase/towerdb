@@ -64,6 +64,8 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 [Three million loopback requests](docs/performance.md#background-periodic-publication) at 5,000 ops/sec produced a 143 µs GET P99 over ten minutes in periodic mode. The test used 1,000 hot keys and included 32 checkpoints. Durable mode measured 3.13 ms GET P99 in a separate short run. Periodic replies can precede persistence. See the [flush interval comparison](docs/performance.md#small-writes-and-flush-intervals) for the corresponding wear tradeoff.
 
+[100 billion concurrent index entries](docs/experiments.md#concurrent-100-billion-entry-index-check) occupied **1.50 TB** across two VMs. Both workers held their full ranges simultaneously for 530 seconds and verified every ID. This is index-only evidence. The single-node database, full records and checkpoint memory remain untested at this scale.
+
 [One billion resident index keys](docs/experiments.md#fully-resident-linux-run) used 15 GB of slots on Linux. Uniform P99 was 650 ns for linear probing. This measures the index alone. [Raw CSV](docs/results/resident-1b.csv)
 
 [Compare the two index layouts and reproduce the fault tests](docs/experiments.md). The partitioned benchmark processed one billion distinct keys per layout with up to 62.5 million resident at once. [Raw CSV](docs/results/partitioned-1b.csv)

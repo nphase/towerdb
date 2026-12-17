@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "engine.hpp"
+#include "record_location.hpp"
 #include "crc32c.hpp"
 #include <set>
 #include <algorithm>
@@ -7,22 +8,6 @@
 namespace tower {
 namespace {
 constexpr size_t header = 20;
-// A bank occupies at most 2^51 bytes. The two reserved index sentinels
-// fit alongside the offset in 52 bits. These hints never go on disk.
-constexpr uint64_t address_mask = (1ULL << 52) - 1;
-constexpr uint64_t has_ttl = 1ULL << 54;
-size_t position(uint64_t entry) {
-    return (entry & address_mask) - 2;
-}
-size_t extent(uint64_t entry) {
-    return 1 + ((entry >> 52) & 3);
-}
-uint64_t location(size_t pos, size_t bytes, uint64_t expires) {
-    const uint64_t extra = (pos % page + bytes - 1) / page;
-    if (extra > 2 || pos + 2 > address_mask)
-        throw std::runtime_error("invalid record extent");
-    return (pos + 2) | (extra << 52) | (expires ? has_ttl : 0);
-}
 void add(std::string& s, uint64_t v, int n) {
     for (int i = 0; i < n; ++i)
         s.push_back(char(v >> (8 * i)));

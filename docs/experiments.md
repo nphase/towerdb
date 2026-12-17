@@ -61,3 +61,37 @@ Separately, one local run of tower_bench with 1M keys, 1M operations and 128-byt
 | Churn | 752 ns | 1,281 ns |
 
 Linear probing won each P99 measurement on this VM, including misses. Bucket4 still visited fewer slots. The smaller second run turned over about 15% of its population. Neither trial characterizes unlimited tombstone accumulation or establishes full database capacity.
+
+## Concurrent 100-billion-entry index check
+
+**100 billion index entries fit concurrently in 1.50 TB of slot storage across two VMs.** This exercises the active index in isolation. The two processes used disjoint numeric key ranges, with all partitions allocated through verification. Guest wall clocks indicate 530.070 seconds with both ranges fully populated. Every lookup succeeded and each partition returned a miss for one extra ID. The [first half](results/resident-100b-0.txt) and [second half](results/resident-100b-1.txt) record four phase boundaries each. Each populated, verified and release sample showed at least 750 GB of anonymous resident memory per process and zero swap. These are point samples.
+
+| First ID | Entries | Slots | Bytes per live entry | Lookups checked | Misses checked | Fill seconds | Verify seconds |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 50B | 62.5B | 15 | 50B | 50,000 | 642.403 | 487.117 |
+| 50,000,000,000 | 50B | 62.5B | 15 | 50B | 50,000 | 635.538 | 485.238 |
+
+The [driver](../tools/resident_check.cpp) uses the engine's linear [Index](../src/index.hpp), hash function and [packed record locations](../src/record_location.hpp). Each of the 100,000 partitions contains exactly one million eight-byte little-endian IDs in 1.25 million 12-byte slots. Sixteen workers on each host insert in ascending order, then probe in reverse order within each partition. Each probe checks the expected address, the extent of three pages for an 8 KiB value and the alternating TTL hint. The [report](../ci/resident_report.py) checks the ranges, counters, timestamps, RSS and an independent closed-form sum of all returned addresses modulo 2⁶⁴.
+
+**What remains unproven** includes the single-node goal, skew across production shards, retrieval by comparing complete keys on disk, actual values, expiration, network latency, recovery and checkpointing at this scale. The fixture uses balanced ID ranges and synthetic offsets. It does not keep the key or value bytes. The engine can allocate [another full index](../src/engine.cpp) during cleaning. At this population, simultaneous checkpoints could therefore need about **3 TB of slots** plus expiry metadata, cache, DMA and process memory. [Disk sizing](performance.md#capacity-with-one-durable-set-per-commit) is a separate estimate.
+
+### Reproduce the index check
+
+The full run used two Ubuntu 24.04 x86-64 Google Cloud N2 custom VMs with 16 vCPUs and 736 GiB each. Each process needs at least 750 decimal GB free for slots, plus headroom. The small CTest uses the upper 100,000 IDs. It exercises addressing without allocating large arrays.
+
+```sh
+g++ -std=c++23 -O3 -DNDEBUG -pthread -Isrc tools/resident_check.cpp src/store.cpp -o check
+./check 99999900000 100000 10 2 0
+```
+
+For the full check run the following command at the same time on two suitable hosts with synchronized clocks. Set FIRST to 0 on one and 50000000000 on the other. The last argument keeps the slots allocated for an additional 120 seconds after verification. Save stdout from each host separately.
+
+```sh
+(./check "${FIRST:?set the start ID}" 50000000000 50000 16 120; rc=$?; echo RESIDENT_EXIT_$rc; exit "$rc") > worker.log
+```
+
+Validate both files in ascending ID order, or replay the saved measurements.
+
+```sh
+python3 -B ci/resident_report.py docs/results/resident-100b-0.txt docs/results/resident-100b-1.txt
+```
