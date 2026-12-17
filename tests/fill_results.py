@@ -117,7 +117,8 @@ for suite in ("dest", "dest-repeat"):
         reject(validate, trials[i])
         target[key] = before
 
-for suite, order in {**RINGS, "flow-repeat": RINGS["flow"]}.items():
+repeats = ("flow-repeat", "flow-early")
+for suite, order in {**RINGS, **dict.fromkeys(repeats, RINGS["flow"])}.items():
     path = repo / f"docs/results/docker-{suite}.jsonl"
     if not path.exists():
         continue
@@ -125,14 +126,21 @@ for suite, order in {**RINGS, "flow-repeat": RINGS["flow"]}.items():
     with redirect_stdout(StringIO()) as table:
         report(trials, order)
     doc = "ring-density.md" if suite in ("size", "gate") else "ring.md"
-    if suite == "flow-repeat":
+    if suite == "flow-early":
+        for t in trials:
+            meta = t["info"]
+            for key in ("ring_early_slices", "ring_limit_hits"):
+                before, meta[key] = meta[key], meta["ring_extra_slices"] + 1
+                reject(validate, t)
+                meta[key] = before
+    if suite in repeats:
         assert all("ring_extra_slices" in t["info"] for t in trials)
         for t in trials:
             meta = t["info"]
             before, meta["ring_extra_slices"] = meta["ring_extra_slices"], meta["checkpoints"]
             reject(validate, t)
             meta["ring_extra_slices"] = before
-    if suite in ("flow", "flow-repeat"):
+    if suite in ("flow", *repeats):
         doc = "async-reclaim.md"
         for key in ("async_reclaim", "ring_async_commits", "ring_async_extents",
                     "ring_inline_gets", "checkpoint_reads", "checkpoint_read_peak", "pages_read"):
@@ -167,7 +175,7 @@ for suite, order in {**RINGS, "flow-repeat": RINGS["flow"]}.items():
 
 # Compare the joint acceptance condition per run. A fast run with failed
 # writes cannot qualify by borrowing a success count from a slower trial.
-suites = ("work", "probes", "fill", "step", "scan", "refusals", "dest", "dest-repeat", *RINGS, "flow-repeat")
+suites = ("work", "probes", "fill", "step", "scan", "refusals", "dest", "dest-repeat", *RINGS, *repeats)
 sources = [repo / f"docs/results/docker-{suite}.jsonl" for suite in suites]
 if all(path.exists() for path in sources):
     register = (repo / "docs/validation.md").read_text()

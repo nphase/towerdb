@@ -50,7 +50,7 @@ The two hot asynchronous runs reached the 15-page reserve, with 141 and 137 expl
 
 ## Waiting for space
 
-The [repeat](results/docker-flow-repeat.jsonl) saw six and four refused SETs in the two hot asynchronous runs, down from 141 and 137. The hot runs made 271 and 211 extra reclamation passes. Both synchronous controls accepted every write and still needed about 1.5–1.8 s to drain. The two uniform asynchronous runs never needed an extra pass. One recorded a GET P99 of 589 ms, the other 4.1 ms. The large spread precludes a reliable latency estimate.
+The [bounded wait revision](https://github.com/nphase/towerdb/commit/ed9044181d8de1406cafeb1c668ac73391ea2a4c) [repeat](results/docker-flow-repeat.jsonl) saw six and four refused SETs in the two hot asynchronous runs, down from 141 and 137. The hot runs made 271 and 211 extra reclamation passes. Both synchronous controls accepted every write and still needed about 1.5–1.8 s to drain. The two uniform asynchronous runs never needed an extra pass. One recorded a GET P99 of 589 ms, the other 4.1 ms. The large spread precludes a reliable latency estimate.
 
 A three-argument SET arriving at the limit joins the queue when cleaning can still make progress. When the SET is first in line, the owner checks the exact encoded size against space outside the relocation and deletion reserves after each flush. If it cannot fit, the cleaner can take up to 16 additional slices, each at most four extents. It stops earlier when the SET fits or no more maintenance is due. It then executes the SET once. The work limit does not bound wall time. The owner never retries a mutation after executing it. The rule does not apply to MSET, deletes, conditional writes or a key-count limit. Each additional slice counts toward `ring_extra_slices` in single-owner INFO.
 
@@ -84,6 +84,43 @@ The [deterministic test](../tests/reactor.cpp) fills an arc with 82 three-page e
 | 2304-uniform-async-2 | 144,540 | 115,922 | 97,357 | 92,185 | 114 | 0 |
 | 2304-hot-async-1 | 175,404 | 146,791 | 125,810 | 118,529 | 39 | 271 |
 | 2304-hot-async-2 | 182,367 | 153,753 | 127,287 | 121,179 | 38 | 211 |
+
+## One early slice
+
+This [third comparison](results/docker-flow-early.jsonl) allowed one extra slice before the waiting SET would consume the last 48 data pages outside the admission reserve. The early threshold was capped at 1% of the data span. This was a scheduling change. It preserved the same storage reserves, the 94% trigger and the maximum of 16 extra slices.
+
+The hot runs took 44 and 40 early slices and refused three SETs each. All six refusals coincided with reaching the 16-slice cap while the queued SET still could not fit. The synchronous controls again had no refusals. Neither uniform run took an early slice. Both were well above the target even though one reached 2.56 ms. The [large-address tests](performance.md#circular-log-sizing-at-100-billion-keys) also forced a wrapped source spanning five DMA slots at the maximum supported address.
+
+The early column counts a subset of the extra slices. Limit hits count times the SET at the head still needed more space after all 16 extra slices. Both counters cover only the optional asynchronous cleaner.
+
+| Case | GET P99 | GET P99.9 | SET P99 | SET OK | Refused | In window | Good ops/s | CPU µs/attempt |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2304-uniform-sync-1 | 23,625.7 | 37,486.6 | 24,477.7 | 28,878 | 0 | 191,966 | 15,998 | 60.94 |
+| 2304-uniform-async-1 | 269,484.0 | 289,931.3 | 271,581.2 | 28,878 | 0 | 191,996 | 16,000 | 59.13 |
+| 2304-uniform-async-2 | 2,555.9 | 10,289.2 | 4,718.6 | 28,878 | 0 | 191,997 | 15,999 | 57.74 |
+| 2304-uniform-sync-2 | 25,624.6 | 37,683.2 | 26,902.5 | 28,878 | 0 | 191,996 | 15,999 | 60.58 |
+| 2304-hot-sync-1 | 1,977,614.3 | 2,076,180.5 | 1,975,517.2 | 28,878 | 0 | 168,164 | 13,985 | 71.13 |
+| 2304-hot-async-1 | 212,860.9 | 230,162.4 | 215,744.5 | 28,875 | 3 | 191,982 | 15,998 | 61.91 |
+| 2304-hot-async-2 | 321,912.8 | 338,165.8 | 323,485.7 | 28,875 | 3 | 191,262 | 15,940 | 62.63 |
+| 2304-hot-sync-2 | 1,698,693.1 | 1,845,493.8 | 1,700,790.3 | 28,878 | 0 | 172,306 | 14,191 | 70.20 |
+
+| Case | GC commits | Pages retired | Data pages copied or mirrored | Min free pages | Wraps | Pages written | WA | Drain ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2304-uniform-sync-1 | 36,263 | 435,156 | 349,302 | 477 | 54 | 510,293 | 7.92 | 1.37 |
+| 2304-uniform-async-1 | 36,182 | 434,184 | 348,330 | 342 | 53 | 509,240 | 7.90 | 0.21 |
+| 2304-uniform-async-2 | 36,139 | 433,668 | 347,814 | 345 | 53 | 508,681 | 7.89 | 0.44 |
+| 2304-uniform-sync-2 | 36,278 | 435,336 | 349,482 | 480 | 54 | 510,488 | 7.92 | 0.46 |
+| 2304-hot-sync-1 | 47,999 | 575,988 | 490,134 | 156 | 71 | 662,861 | 10.28 | 1,728.63 |
+| 2304-hot-async-1 | 44,947 | 539,154 | 453,309 | 15 | 66 | 622,972 | 9.66 | 1.65 |
+| 2304-hot-async-2 | 43,328 | 519,672 | 433,827 | 15 | 64 | 601,871 | 9.34 | 44.68 |
+| 2304-hot-sync-2 | 48,046 | 576,552 | 490,695 | 162 | 71 | 663,469 | 10.29 | 1,529.72 |
+
+| Case | Source reads | Data writes | GETs admitted | GETs ready | Inline GETs | Extra slices | Early | Limit hits |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2304-uniform-async-1 | 144,728 | 116,110 | 102,700 | 96,753 | 133 | 0 | 0 | 0 |
+| 2304-uniform-async-2 | 144,556 | 115,938 | 97,470 | 92,124 | 127 | 0 | 0 | 0 |
+| 2304-hot-async-1 | 179,718 | 151,103 | 125,899 | 119,114 | 54 | 233 | 44 | 3 |
+| 2304-hot-async-2 | 173,224 | 144,609 | 126,315 | 118,631 | 29 | 228 | 40 | 3 |
 
 ## Recovery
 

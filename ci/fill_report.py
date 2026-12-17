@@ -116,8 +116,14 @@ def validate(r):
             check(info["pages_read"] == 3 * (info["async_gets"] + 28878 + scanned),
                   "foreground, overwrite and cleaner read balance")
             extra = info.get("ring_extra_slices", 0)
-            check(0 <= extra <= (switches * 16 // 17 if overlap else 0) and
-                  (not extra or s["min_free_pages"] == 15), "extra cleaner work")
+            early = info.get("ring_early_slices", 0)
+            limits = info.get("ring_limit_hits", 0)
+            check(0 <= early <= min(extra, switches - extra) and
+                  extra <= (switches * 16 // 17 if overlap else 0) and
+                  (not early or s["min_free_pages"] <= 63) and
+                  (early == extra or s["min_free_pages"] == 15) and
+                  0 <= limits <= min((extra - early) // 16, rejected),
+                  "extra cleaner work")
         if overlap:
             admitted = info["ring_gets_during_reclaim"]
             completed = info["ring_gets_completed"]
@@ -224,15 +230,23 @@ def report(rows, order=ORDER):
         if order == RINGS["flow"]:
             print()
             pressure = "ring_extra_slices" in rows[0]["info"]
-            check(all(("ring_extra_slices" in r["info"]) == pressure for r in rows),
+            proactive = "ring_early_slices" in rows[0]["info"]
+            check((pressure or not proactive) and
+                  all(("ring_extra_slices" in r["info"]) == pressure and
+                      ("ring_early_slices" in r["info"]) == proactive and
+                      ("ring_limit_hits" in r["info"]) == proactive for r in rows),
                   "mixed cleaner versions")
             column = " Extra slices |" if pressure else ""
+            if proactive:
+                column += " Early | Limit hits |"
             print("| Case | Source reads | Data writes | GETs admitted | GETs ready | Inline GETs |" + column)
-            print("|---|" + "---:|"*(5 + pressure))
+            print("|---|" + "---:|"*(5 + pressure + 2 * proactive))
             for r in rows:
                 m = r["info"]
                 if m["async_reclaim"]:
                     extra = f" {m['ring_extra_slices']:,} |" if pressure else ""
+                    if proactive:
+                        extra += f" {m['ring_early_slices']:,} | {m['ring_limit_hits']:,} |"
                     print(f"| {r['case'][5:]} | {m['checkpoint_reads']:,} | {m['ring_async_extents']:,} | "
                           f"{m['ring_gets_during_reclaim']:,} | {m['ring_gets_completed']:,} | "
                           f"{m['ring_inline_gets']:,} |{extra}")

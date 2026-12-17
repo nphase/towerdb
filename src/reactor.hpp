@@ -123,9 +123,9 @@ template <class Clock> class BasicReactor {
         return a.size() == 3 && a[0].size() == 3 && a[1].size() <= 256 && a[2].size() <= 8192 &&
                upper(a[0]) == "SET";
     }
-    bool space_pressure(const Args& a) const {
+    bool space_pressure(const Args& a, bool early = false) const {
         return reclamation == Reclaim::idle && a.size() == 3 &&
-               db.needs_set_space(a[1].size(), a[2].size()) && simple_set(a) &&
+               db.needs_set_space(a[1].size(), a[2].size(), early) && simple_set(a) &&
                (db.copying() || db.needs_cleaning());
     }
     void join_waiting_sets() {
@@ -355,12 +355,18 @@ template <class Clock> class BasicReactor {
             // A queued SET can reach the reserve while the cleaner is
             // relocating a run of live records. Try bounded extra slices
             // before executing that SET once. Never retry a mutation.
-            if (!queue.empty() && space_pressure(queue.front().args) &&
-                extra_slices < max_extra_slices) {
+            const bool blocked = !queue.empty() && space_pressure(queue.front().args);
+            // Give the cleaner one extra turn while a SET still fits.
+            // Account for this separately from waiting at the reserve.
+            const bool early = !blocked && !extra_slices && !queue.empty() &&
+                               space_pressure(queue.front().args, true);
+            if ((blocked || early) && extra_slices < max_extra_slices) {
+                reclaim_early_slices += early;
                 ++extra_slices;
                 ++reclaim_extra_slices;
                 start_reclaim();
             } else {
+                reclaim_limit_hits += blocked;
                 // A pending GET can defer resume() past this pass.
                 foreground_due = !queue.empty();
             }
@@ -489,6 +495,7 @@ template <class Clock> class BasicReactor {
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
     size_t reclaim_commits = 0, reclaim_extents = 0, reclaim_extra_slices = 0;
+    size_t reclaim_early_slices = 0, reclaim_limit_hits = 0;
     size_t gets_during_reclaim = 0, completed_during_reclaim = 0, reclaim_inline_gets = 0;
     bool reclaiming() const {
         return reclamation == Reclaim::reading || reclamation == Reclaim::publishing;

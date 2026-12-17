@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "reactor.hpp"
 #include "reactor_group.hpp"
+#include "crc32c.hpp"
+#include "record_location.hpp"
 #include <cstring>
 #include <source_location>
 #include <random>
@@ -23,6 +25,16 @@ struct Media final : Device, AsyncReader, AsyncCommit {
     bool forbid_sync = false;
     bool hold_copy = false, fail_shadow = false, hold_shadow = false;
     size_t truncate_slot = SIZE_MAX;
+    // Normal tests use every byte. For very large logical namespaces
+    // retain only the first and last 128 pages. Reject middle addresses.
+    size_t byte_offset(uint64_t block, size_t count) const {
+        require(block < blocks && count && count <= blocks - block);
+        const auto capacity = bytes.size() / page;
+        if (blocks == capacity || block + count <= capacity / 2)
+            return block * page;
+        require(blocks - block <= capacity / 2);
+        return (capacity - (blocks - block)) * page;
+    }
     void check_writes(uint64_t block, size_t count) {
         for (auto i : order)
             require(block + count <= blocks_read[i] ||
@@ -75,7 +87,8 @@ struct Media final : Device, AsyncReader, AsyncCommit {
         if (fault == int(sequence.size()) * 2 - 1)
             throw Fault{};
         if (sequence.back() != 'F')
-            bytes.replace(slot * page, submitted_bytes.size(), submitted_bytes);
+            bytes.replace(byte_offset(slot, submitted_bytes.size() / page),
+                          submitted_bytes.size(), submitted_bytes);
         submitted = false;
         return true;
     }
@@ -86,7 +99,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
     }
     void transfer(uint64_t block, char* buffer, size_t count, bool writing) override {
         require(!forbid_sync);
-        auto base = bytes.data() + block * page;
+        auto base = bytes.data() + byte_offset(block, count);
         if (writing) {
             require(order.empty());
             std::memcpy(base, buffer, count * page);
@@ -112,7 +125,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
         require(slot < read_depth && data[slot].empty());
         blocks_read[slot] = block;
         order.push_back(slot);
-        data[slot] = bytes.substr(block * page, count * page);
+        data[slot] = bytes.substr(byte_offset(block, count), count * page);
         if (corrupt)
             data[slot][0] ^= 1;
     }
@@ -425,6 +438,90 @@ void churn(View mode, bool overlap = false, bool async_writes = false, bool yiel
     }
 }
 
+// Exercise full-width block arithmetic through the real descriptor, replay,
+// GET and cleaner paths. Only five live records are materialized per case.
+void high_ring_addresses() {
+    constexpr auto ring = Engine::Format::ring;
+    constexpr uint64_t spans[] = {300'000'000'000, 400'000'000'000, max_bank_bytes / page};
+    for (auto span : spans) {
+        for (size_t gap = 0; gap <= 2; ++gap) {
+            Media io;
+            io.blocks = span + 2;
+            io.slice = NamespaceSlice{64 * io.blocks + 63, 64, 63};
+            Engine::preflight_slice(io, true, ring);
+            { Engine seed(io, 16, true, ring); }
+            // An empty retained interval can start anywhere. Position it
+            // just before the wrap without writing hundreds of billions of pages.
+            auto desc = io.read(1);
+            auto put = [&](size_t at, uint64_t value, size_t bytes) {
+                for (size_t i = 0; i < bytes; ++i)
+                    desc[at + i] = char(value >> (i * 8));
+            };
+            put(16, span - 4 - gap, 8);
+            put(page - 4, crc32c::compute(View(desc).substr(0, page - 4)), 4);
+            io.write(1, desc);
+            const std::string key(256, '\xff'), value(8192, 'v');
+            {
+                Engine seed(io, 16, false, ring);
+                seed.put({"first", "one page"});
+                seed.commit();
+                seed.put({key, value, UINT64_MAX});
+                for (auto k : {"c", "d", "e"})
+                    seed.put({k, value});
+                seed.commit();
+                require(seed.gap_pages() == gap && seed.pages() == 13 + gap);
+            }
+            Engine::preflight_slice(io, false, ring);
+            auto f = Engine::file_image(io);
+            require(f.first == io.blocks - 4 - gap && f.pages == 4 &&
+                    f.low_pages == 9 && f.format == ring);
+            Media flat;
+            flat.blocks = io.blocks;
+            for (size_t i = 0; i < f.pages; ++i)
+                flat.write(f.first + i, io.read(f.first + i));
+            for (size_t i = 0; i < f.low_pages; ++i)
+                flat.write(2 + i, io.read(2 + i));
+            flat.write(f.slot, f.descriptor);
+            Engine restored(flat, 16, false, ring);
+            require(restored.get(key, 0)->value == value && restored.get("e", 0)->value == value);
+            Engine db(io, 16, false, ring);
+            auto plan = db.plan_get(key);
+            require(plan && plan->block == io.blocks - gap - 3 && plan->pages == 3);
+            require(position(plan->address) == (span - gap - 3) * page && (plan->address & has_ttl));
+            db.checkpoint();
+            Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+                      1, false, false, false, false, true);
+            io.forbid_sync = true;
+            r.advance();
+            require(r.copy_inflight() == 5 && r.copy_peak == 5);
+            ReplyTarget high, low;
+            send(r, high, {"GET", key});
+            send(r, low, {"GET", "c"});
+            r.shutdown();
+            require(high.output == bulk(value) && low.output == bulk(value));
+            require(db.ring_stats.released_padding == gap && !db.gap_pages() &&
+                    r.reclaim_commits == 1 && db.checkpoints.retired_pages == 10);
+            io.forbid_sync = false;
+            Engine reopened(io, 16, false, ring);
+            auto moved = reopened.get(key, 0);
+            require(moved && moved->expires == UINT64_MAX && moved->value == value);
+            require(reopened.plan_get(key)->block == 12 && reopened.size() == 5);
+            require(reopened.get("first", 0)->value == "one page");
+            for (auto k : {"c", "d", "e"})
+                require(reopened.get(k, 0)->value == value);
+        }
+    }
+    Media too_large;
+    too_large.blocks = max_bank_bytes / page + 3;
+    bool refused = false;
+    try {
+        Engine invalid(too_large, 16, true, ring);
+    } catch (const std::invalid_argument&) {
+        refused = true;
+    }
+    require(refused && !too_large.writes);
+}
+
 void async_reclamation() {
     Media io;
     Engine db(io, 32, true, Engine::Format::ring);
@@ -547,6 +644,7 @@ void reclaim_pressure(bool space) {
     while (set.awaiting_reply && !r.storage_refusals)
         r.advance();
     require(r.reclaim_extra_slices == (space ? 2 : 16));
+    require(!r.reclaim_early_slices && r.reclaim_limit_hits == !space);
     r.shutdown();
     require(unrelated.output == bulk(old) && after.output == bulk(space ? next : old));
     require(set.output == (space ? "+OK\r\n" : "-OOM storage capacity reached\r\n"));
@@ -554,6 +652,28 @@ void reclaim_pressure(bool space) {
     Engine recovered(io, 100, false, Engine::Format::ring);
     require(recovered.get("0", 0)->value == (space ? next : old));
     require(recovered.get("4", 0)->value == old);
+}
+
+void reclaim_early() {
+    Media io;
+    Engine db(io, 100, true, Engine::Format::ring);
+    const std::string value(8192, 'v');
+    for (size_t i = 0; i < 81; ++i)
+        db.put({std::to_string(i), value});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              1, true, false, false, false, true);
+    // One ordinary three-page append still fits. Despite an entirely
+    // live arc, give the queued writer its turn after one extra slice.
+    r.advance();
+    ReplyTarget set;
+    send(r, set, {"SET", "0", std::string(8192, 'z')});
+    r.shutdown();
+    require(set.output == "+OK\r\n" && r.reclaim_commits == 2);
+    require(r.reclaim_early_slices == 1 && r.reclaim_extra_slices == 1);
+    require(!r.reclaim_limit_hits && !r.storage_refusals && r.commits == 1);
+    Engine recovered(io, 100, false, Engine::Format::ring);
+    require(recovered.get("0", 0)->value == std::string(8192, 'z'));
 }
 
 void reclaim_failure(int fault) {
@@ -1667,9 +1787,11 @@ int main() {
     exercise();
     page_boundaries();
     cached();
+    high_ring_addresses();
     async_reclamation();
     reclaim_expiry();
     reclaim_collision();
+    reclaim_early();
     reclaim_pressure(true);
     reclaim_pressure(false);
     for (int fault = -3; fault < 14; ++fault)

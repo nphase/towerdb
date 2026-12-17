@@ -117,7 +117,7 @@ class Engine {
     uint64_t checkpoint_id = 0;
     bool defer_unscanned = false, skip_empty = false;
     size_t planned_end = 0;
-    bool needs_set_space(size_t key, size_t value) const;
+    bool needs_set_space(size_t key, size_t value, bool early = false) const;
     void plan_reclaim(CopyBatch& batch);
     void stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer);
     void plan_copy(CopyBatch& batch, size_t budget);
