@@ -191,6 +191,8 @@ class SeastarShard {
         }
         co_await connections.close();
         db.reactor->shutdown();
+        if (db.device->progress_trace)
+            db.device->progress_trace->dump(std::cout, 0);
         if (db.requests)
             db.requests->dump(std::cout);
     }

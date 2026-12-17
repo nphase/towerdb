@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: BUSL-1.1
+#pragma once
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <mutex>
+#include <ostream>
+#include <stdexcept>
+#include <vector>
+
+namespace tower {
+// Optional, single-writer diagnostics. All timestamps use steady_clock on
+// the same host as the local arrival recorder. No I/O during measurement.
+class ProgressTrace {
+  public:
+    static constexpr uint64_t quantum = 10'000'000; // 10 ms
+    static constexpr size_t capacity = 16384;
+    static constexpr size_t tickets = 80;
+    static uint64_t now() {
+        using namespace std::chrono;
+        return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+    }
+    struct Interval {
+        uint64_t end = 0, ns = 0;
+        bool note(uint64_t at, uint64_t elapsed) {
+            if (end && elapsed <= ns)
+                return false;
+            end = at;
+            ns = elapsed;
+            return true;
+        }
+    };
+    struct Window {
+        uint64_t tick = 0, turns = 0, polls = 0, queued = 0, inflight = 0;
+        uint64_t reads = 0, writes = 0, flushes = 0, groups = 0, cleanings = 0;
+        Interval loop, io, poll;
+        uint64_t checks = 0, gap = 0;
+        char op = '-';
+    };
+    struct Watch {
+        ProgressTrace* log = nullptr;
+        uint64_t start = 0, last = 0, gap = 0, checks = 0;
+        char op = '-';
+        size_t index = 0;
+        void sample(uint64_t at) {
+            gap = std::max(gap, at - last);
+            last = at;
+        }
+        void finish(uint64_t at) {
+            sample(at);
+            auto& w = log->window(at);
+            ++(op == 'R' ? w.reads : op == 'W' ? w.writes : w.flushes);
+            if (w.io.note(at, at - start)) {
+                w.checks = checks;
+                w.gap = gap;
+                w.op = op;
+            }
+            release();
+        }
+        // Submission failures return their slot without a completion.
+        void release() {
+            // Return this slot even if completions arrive in reverse order.
+            auto& active = log->active;
+            auto last_index = --log->outstanding;
+            active[index] = active[last_index];
+            active[index]->index = index;
+            active[last_index] = this;
+        }
+    };
+
+  private:
+    // Cover a full concurrent reader, publication and synchronous gather.
+    std::array<Watch, tickets> pool{};
+    std::array<Watch*, tickets> active{};
+    size_t outstanding = 0;
+    uint64_t last_turn = 0, last_groups = 0, last_cleanings = 0;
+    std::vector<Window> data;
+    uint64_t first_tick = 0, last_tick = 0;
+    bool started = false;
+    Window& window(uint64_t at) {
+        auto tick = at / quantum;
+        if (!started) {
+            started = true;
+            first_tick = tick;
+        }
+        last_tick = tick;
+        if (tick - first_tick >= data.size())
+            first_tick = tick - data.size() + 1;
+        auto& w = data[tick % data.size()];
+        if (w.tick != tick) {
+            w = {};
+            w.tick = tick;
+        }
+        return w;
+    }
+
+  public:
+    explicit ProgressTrace(size_t limit = capacity) {
+        if (!limit || limit > capacity)
+            throw std::invalid_argument("invalid progress trace size");
+        data.resize(limit);
+        for (size_t i = 0; i < pool.size(); ++i)
+            active[i] = &pool[i];
+    }
+    ProgressTrace(const ProgressTrace&) = delete;
+    ProgressTrace& operator=(const ProgressTrace&) = delete;
+    Watch* issue(char op, uint64_t at) {
+        if (outstanding == active.size())
+            throw std::logic_error("too many traced commands");
+        auto* ticket = active[outstanding];
+        *ticket = {this, at, at, 0, 0, op, outstanding};
+        ++outstanding;
+        auto& w = window(at);
+        w.inflight = std::max<uint64_t>(w.inflight, outstanding);
+        return ticket;
+    }
+    void poll_begin(uint64_t at) {
+        auto& w = window(at);
+        ++w.polls;
+        w.inflight = std::max<uint64_t>(w.inflight, outstanding);
+        for (size_t i = 0; i < outstanding; ++i) {
+            active[i]->sample(at);
+            ++active[i]->checks;
+        }
+    }
+    void poll_end(uint64_t begin, uint64_t at) {
+        window(at).poll.note(at, at - begin);
+    }
+    void turn(uint64_t at, size_t queued, size_t groups, size_t cleanings) {
+        auto& w = window(at);
+        ++w.turns;
+        w.queued = std::max<uint64_t>(w.queued, queued);
+        if (last_turn)
+            w.loop.note(at, at - last_turn);
+        last_turn = at;
+        w.groups += groups - last_groups;
+        w.cleanings += cleanings - last_cleanings;
+        last_groups = groups;
+        last_cleanings = cleanings;
+    }
+    template <class Visitor> void visit(Visitor fn) const {
+        if (!started)
+            return;
+        for (auto tick = first_tick; tick <= last_tick; ++tick) {
+            const auto& w = data[tick % data.size()];
+            if (w.tick == tick)
+                fn(w);
+        }
+    }
+    void dump(std::ostream& out, size_t owner) const {
+        static std::mutex mutex;
+        std::lock_guard lock(mutex);
+        visit([&](const Window& w) {
+            out << "PROGRESS " << owner << ' ' << w.tick << ' ' << w.turns << ' ' << w.polls
+                << ' ' << w.queued << ' ' << w.inflight << ' ' << w.reads << ' ' << w.writes
+                << ' ' << w.flushes << ' ' << w.groups << ' ' << w.cleanings << ' ' << w.loop.end
+                << ' ' << w.loop.ns << ' ' << w.io.end << ' ' << w.io.ns << ' ' << w.op
+                << ' ' << w.checks << ' ' << w.gap << ' ' << w.poll.end << ' ' << w.poll.ns << '\n';
+        });
+    }
+};
+} // namespace tower

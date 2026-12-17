@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "io.hpp"
+#include "progress_trace.hpp"
 #include <spdk/env.h>
 #include <spdk/nvme.h>
 #include <cstring>
@@ -40,9 +41,34 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
     spdk_nvme_qpair* queue = nullptr;
     struct Completion {
         bool done = false, error = false;
+        ProgressTrace::Watch* watch = nullptr;
+        bool submit_failed(int rc) {
+            if (rc && watch) {
+                watch->release();
+                watch = nullptr;
+            }
+            return rc != 0;
+        }
     };
+    void arm(Completion& c, char op) {
+        c = {};
+        if (progress_trace)
+            c.watch = progress_trace->issue(op, ProgressTrace::now());
+    }
+    int poll_queue(uint32_t maximum) {
+        auto* trace = progress_trace.get();
+        if (!trace)
+            return spdk_nvme_qpair_process_completions(queue, maximum);
+        auto start = ProgressTrace::now();
+        trace->poll_begin(start);
+        auto rc = spdk_nvme_qpair_process_completions(queue, maximum);
+        trace->poll_end(start, ProgressTrace::now());
+        return rc;
+    }
     static void callback(void* arg, const spdk_nvme_cpl* result) {
         auto& c = *static_cast<Completion*>(arg);
+        if (c.watch)
+            c.watch->finish(ProgressTrace::now());
         c.error = spdk_nvme_cpl_is_error(result);
         c.done = true;
     }
@@ -56,11 +82,11 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         return (base + block) * factor;
     }
     void wait(int rc, Completion& c) {
-        if (rc)
+        if (c.submit_failed(rc))
             throw std::runtime_error("NVMe submit failed");
         while (!c.done) {
             service();
-            if (spdk_nvme_qpair_process_completions(queue, 32) < 0)
+            if (poll_queue(32) < 0)
                 throw std::runtime_error("NVMe controller disconnected");
         }
         if (c.error)
@@ -85,18 +111,19 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         return this;
     }
     void submit_flush() override {
-        publication = {};
-        if (spdk_nvme_ns_cmd_flush(ns, queue, callback, &publication))
+        arm(publication, 'F');
+        if (publication.submit_failed(spdk_nvme_ns_cmd_flush(ns, queue, callback, &publication)))
             throw std::runtime_error("NVMe commit flush submission failed");
     }
     void submit_write(uint64_t block, std::string_view data) override {
         size_t count = data.size() / page;
         if (!count || count > 3 || data.size() % page || block >= blocks || count > blocks - block)
             throw std::logic_error("invalid NVMe publication extent");
-        publication = {};
         std::memcpy(commit_dma, data.data(), data.size());
-        if (spdk_nvme_ns_cmd_write(ns, queue, commit_dma, lba(block, count), count * factor,
-                                   callback, &publication, 0))
+        arm(publication, 'W');
+        int rc = spdk_nvme_ns_cmd_write(ns, queue, commit_dma, lba(block, count), count * factor,
+                                        callback, &publication, 0);
+        if (publication.submit_failed(rc))
             throw std::runtime_error("NVMe commit write submission failed");
     }
     void submit_run(std::span<const DataWrite> run) override {
@@ -115,9 +142,10 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         }
         const auto count = used / page;
         auto sector = lba(block, count, commit_pages);
-        publication = {};
-        if (spdk_nvme_ns_cmd_write(ns, queue, commit_dma, sector, count * factor,
-                                   callback, &publication, 0))
+        arm(publication, 'W');
+        int rc = spdk_nvme_ns_cmd_write(ns, queue, commit_dma, sector, count * factor,
+                                        callback, &publication, 0);
+        if (publication.submit_failed(rc))
             throw std::runtime_error("NVMe relocation submission failed");
     }
     bool step_done() override {
@@ -133,6 +161,9 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
     char* async_dma = nullptr;
     size_t slots = 0;
     static constexpr size_t max_slots = limit + copy_slots;
+    // One foreground publication and one inline transfer in addition to
+    // all asynchronous reader slots and the synchronous gather buffer.
+    static_assert(max_slots + depth + 2 <= ProgressTrace::tickets);
     std::array<Completion, max_slots> pending{};
     std::array<size_t, max_slots> lengths{};
     AsyncReader* async_reader(size_t n) override {
@@ -148,15 +179,16 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         if (slot >= slots || lengths[slot] || !count || count > 3 || block >= blocks ||
             count > blocks - block)
             throw std::logic_error("invalid NVMe read slot or extent");
-        pending[slot] = {};
-        if (spdk_nvme_ns_cmd_read(ns, queue, async_dma + slot * 3 * page, lba(block, count),
-                                  count * factor, callback, &pending[slot], 0))
+        arm(pending[slot], 'R');
+        int rc = spdk_nvme_ns_cmd_read(ns, queue, async_dma + slot * 3 * page, lba(block, count),
+                                       count * factor, callback, &pending[slot], 0);
+        if (pending[slot].submit_failed(rc))
             throw std::runtime_error("NVMe read submission failed");
         lengths[slot] = count;
     }
     void poll_reads() override {
         service();
-        if (spdk_nvme_qpair_process_completions(queue, limit) < 0)
+        if (poll_queue(limit) < 0)
             throw std::runtime_error("NVMe disconnected during read");
     }
     std::optional<std::string_view> completed(size_t slot) override {
@@ -181,10 +213,11 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
             const size_t n = std::min(depth, addresses.size() - pos);
             size_t issued = 0;
             for (; issued < n; ++issued) {
-                completions[issued] = {};
-                if (spdk_nvme_ns_cmd_read(ns, queue, dma + issued * page,
-                                          lba(addresses[pos + issued], 1), factor, callback,
-                                          &completions[issued], 0))
+                arm(completions[issued], 'R');
+                int rc = spdk_nvme_ns_cmd_read(ns, queue, dma + issued * page,
+                                               lba(addresses[pos + issued], 1), factor, callback,
+                                               &completions[issued], 0);
+                if (completions[issued].submit_failed(rc))
                     break;
             }
             // Drain every submitted command before any DMA slot can be reused.
@@ -192,7 +225,7 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
             for (size_t i = 0; i < issued; ++i) {
                 while (!completions[i].done) {
                     service();
-                    if (spdk_nvme_qpair_process_completions(queue, depth) < 0)
+                    if (poll_queue(depth) < 0)
                         throw std::runtime_error("NVMe disconnected during gather");
                 }
                 failed |= completions[i].error;
@@ -221,12 +254,14 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         if (w)
             std::memcpy(dma, data, page * n);
         auto submit = w ? spdk_nvme_ns_cmd_write : spdk_nvme_ns_cmd_read;
+        arm(c, w ? 'W' : 'R');
         wait(submit(ns, queue, dma, sector, n * factor, callback, &c, 0), c);
         if (!w)
             std::memcpy(data, dma, page * n);
     }
     void sync() override {
         Completion c;
+        arm(c, 'F');
         wait(spdk_nvme_ns_cmd_flush(ns, queue, callback, &c), c);
         ++barriers;
     }

@@ -9,7 +9,7 @@ MINUTE = 60 * SECOND
 PROCESSES = ("target", "server", "client")
 
 
-def match(lines, row):
+def match(lines, row, *, keep_gap_end=False):
     stamps = [tuple(map(int, line.split())) for line in lines]
     check(len(stamps) > 1 and all(len(s) == 6 and 0 <= s[0] <= s[5] for s in stamps)
           and all(a[5] < b[0] for a, b in zip(stamps, stamps[1:])), "clock sample order")
@@ -31,10 +31,13 @@ def match(lines, row):
         j = bisect_left(first, end)
         check(0 <= i < j < len(stamps), "incomplete clock coverage")
         a, b = stamps[i], stamps[j]
+        longest = max(range(i, j), key=lambda k: first[k+1]-first[k])
         w["clock"] = dict(begin_ns=a[0] - origin, end_ns=b[5] - origin,
                           phase_ns=a[1] % MINUTE, steps=j-i,
-                          gap_ns=max(first[k+1]-first[k] for k in range(i, j)),
+                          gap_ns=first[longest+1]-first[longest],
                           **{k: b[n]-a[n] for n, k in enumerate(PROCESSES, 2)})
+        if keep_gap_end:
+            w["clock"]["gap_end_ns"] = first[longest+1] - origin
 
 
 def validate_clocks(row):

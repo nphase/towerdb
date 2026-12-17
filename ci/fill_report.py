@@ -17,11 +17,11 @@ def read(path):
         key, *parts = line.split()
         if path.name.startswith(("mark-", "span-", "tick-", "pair-", "path-", "resume-", "hold-", "issued-")) and key in ("CLIENT", "LOOPBACK_START"):
             continue
-        if path.name.startswith(("watch-", "expiry-", "expiry100-", "expirywait-", "expiryio-")) and key == "LOOPBACK_START":
+        if path.name.startswith(("watch-", "progress-", "expiry-", "expiry100-", "expirywait-", "expiryio-")) and key == "LOOPBACK_START":
             check("start_ns" not in row and len(parts) == 1, "wrong local clock")
             row["start_ns"] = int(parts[0])
             continue
-        if key == "WINDOW" and path.name.startswith(("steady-", "ramp-", "watch-", "expiry-", "expiry100-", "expirywait-", "expiryio-")):
+        if key == "WINDOW" and path.name.startswith(("steady-", "ramp-", "watch-", "progress-", "expiry-", "expiry100-", "expirywait-", "expiryio-")):
             row.setdefault("windows", []).append({k: int(v) for k, v in (p.split("=") for p in parts)})
             continue
         if key == "TIMING" and path.name.startswith("dispatch-"):
@@ -44,7 +44,6 @@ def check_capacity(r, n, mix, peak, gets, *, spin_us=60, poll_workers=0, dispatc
         rate, seconds, expected_gets = schedule
         plan.update(rate=rate, seconds=seconds, windows=1)
     offered = plan["rate"] * plan["seconds"]
-    expected_sets = offered - expected_gets
     if poll_workers:
         plan["poll_workers"] = poll_workers
     if dispatch:
@@ -55,7 +54,13 @@ def check_capacity(r, n, mix, peak, gets, *, spin_us=60, poll_workers=0, dispatc
         plan.update(hot_keys=128, hot_percent=90)
         check(r["GET_HOT"]["samples"] + r["GET_COLD"]["samples"] == expected_gets, "hot sample counts")
     check(r["plan"] == plan and r["checked"] == n, "workload or recovery")
-    c, info, load = r["CAPACITY"], r["info"], r["LOAD"]
+    check(r["ticks"] > 0 and r["hz"] > 0 and r["elapsed_ns"] >= plan["seconds"]*10**9, "process counters")
+    return check_replies(r, r["info"], gets, expected_gets, offered)
+
+
+def check_replies(r, info, gets, expected_gets, offered):
+    expected_sets = offered - expected_gets
+    c, load = r["CAPACITY"], r["LOAD"]
     rejected, accepted = r["REFUSED"]["samples"], r["SET"]["samples"]
     check(r["status"] == (3 if rejected else 0) and 0 <= c["refused_in_window"] <= rejected ==
           c["refused"] <= expected_sets and accepted + rejected == expected_sets, "refusal counts")
@@ -77,7 +82,6 @@ def check_capacity(r, n, mix, peak, gets, *, spin_us=60, poll_workers=0, dispatc
               min(times.values()) >= 0 and
               0 <= m["p50_ns"] <= m["p99_ns"] <= m["p999_ns"] <= m["max_ns"] and
               bool(m["samples"]) == bool(m["max_ns"]) == bool(times["elapsed_ns"]), "latency")
-    check(r["ticks"] > 0 and r["hz"] > 0 and r["elapsed_ns"] >= plan["seconds"]*10**9, "process counters")
     return accepted, rejected
 
 

@@ -47,7 +47,7 @@ struct Config {
     size_t poll_us = 0, read_depth = 1, group_sets = 1, checkpoint_step_pct = 50;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
     bool adaptive_wake = false, rotate_accept = false;
-    bool trace_cpu = false, trace_work = false, trace_capacity = false;
+    bool trace_cpu = false, trace_work = false, trace_capacity = false, trace_progress = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
@@ -116,6 +116,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--rotate-accept") {
             c.rotate_accept = true;
+            continue;
+        }
+        if (k == "--trace-progress") {
+            c.trace_progress = true;
             continue;
         }
         if (k == "--trace-work") {
@@ -285,6 +289,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--trace-cpu requires --trace-owners");
     if (c.trace_owners && (!c.reactor || c.shards < 2))
         throw std::invalid_argument("--trace-owners requires multiple reactors");
+    if (c.trace_progress && (!c.reactor || !c.file.empty()))
+        throw std::invalid_argument("--trace-progress requires a reactor on SPDK");
     if (c.trace_requests && !c.reactor)
         throw std::invalid_argument("--trace-requests requires --reactor");
     if (c.reactor && c.shards > 1 && (c.profile_get || c.trace_requests))
@@ -1125,6 +1131,8 @@ struct Server {
             engine->defer_mirrors();
         if (cfg.skip_empty)
             engine->skip_empty_slots();
+        if (cfg.trace_progress)
+            device->progress_trace = std::make_shared<ProgressTrace>();
         device->profile_reads = cfg.profile_get;
         device->configure_cache(cfg.cache_mib * (1048576 / page));
         reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), cfg.mode,
@@ -1296,6 +1304,8 @@ struct Server {
             if (inbox->depth || inbox->inflight || !deliveries.empty())
                 throw std::logic_error("incomplete reactor drain");
         }
+        if (reactor && device->progress_trace)
+            device->progress_trace->dump(std::cout, owner);
         for (auto& [fd, c] : clients)
             close(fd);
         workers.clear();

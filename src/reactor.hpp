@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "resp.hpp"
+#include "progress_trace.hpp"
 #include "read_profile.hpp"
 #include "request_trace.hpp"
 #include <array>
@@ -1014,6 +1015,8 @@ template <class Clock> class BasicReactor {
   public:
     // Called even when sockets stay busy. Timers never depend on an idle poll.
     void advance() {
+        if (auto* trace = device.progress_trace.get())
+            trace->turn(ProgressTrace::now(), queue.size(), commits, reclaim_commits);
         if (work_budgets)
             left = {};
         bool was_appending = appending;

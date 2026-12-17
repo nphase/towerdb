@@ -45,6 +45,8 @@ The [two-host comparison](network.md#two-host-spdk-comparison) gives us two dist
 
 The [fixed-budget comparison](scheduling.md) tests the simpler case of limiting work by count. It retains the existing command queue and key dependencies. The limits reset each pass. A deficit scheduler would also need a cost model and carry unused credit between passes.
 
+The [queue progress experiment](progress.md) puts a limit on what a work budget can fix. In a native run with no cleaning, a 73.6 ms read included 68.8 ms between checks. The client, storage reactor and an independent timer on separate guest CPUs shared a 67.6 ms gap. A scheduler change can only redistribute work while the reactor runs. Before comparing another scheduling policy, check whether independent clocks still stall on the target machine and measure how quickly the queue recovers.
+
 ### What changed after the replay
 
 The [paired two-host experiment](network.md#two-host-replay-with-paired-traces) separated two problems. At 3,000/s no connection had to wait for a late predecessor, but even the hot run missed 250 µs. At 4,500/s the longest short backlog on each of four traced passes began with a queued SET and a slow descriptor write. The [response controls](network.md#ping-and-cached-get-controls) found PING P99 above 340 µs even when there were no storage operations. Repeat that control with each runtime before attributing an end-to-end gain to storage scheduling. Record the first blocking operation, key distribution and actual in-window completion count alongside each latency histogram.

@@ -195,7 +195,7 @@ for suite, order in {**RINGS, **dict.fromkeys(repeats, RINGS["flow"])}.items():
 suites = ("work", "probes", "fill", "step", "scan", "refusals", "dest", "dest-repeat", *RINGS, *repeats, "span", "tick", "contention", "wide", "wake", "density", "headroom", "pace",
           "path", "front", "resume", "pending", "pending-repeat",
           "spread", "spread-repeat", "hold", "admit", "admit-repeat", "issued", "margin", "margin-repeat",
-          "drivers", "drivers-repeat", "dispatch", "steady", "ramp", "watch")
+          "drivers", "drivers-repeat", "dispatch", "steady", "ramp", "watch", "progress")
 sources = [repo / f"docs/results/docker-{suite}.jsonl" for suite in suites]
 if all(path.exists() for path in sources):
     register = (repo / "docs/validation.md").read_text()
@@ -205,13 +205,13 @@ if all(path.exists() for path in sources):
         offered = sum(t["plan"]["rate"] * t["plan"]["seconds"] for t in group)
         good = sum(t["LOAD"]["completed"] for t in group)
         refused = sum(t.get("CAPACITY", {}).get("refused", 0) for t in group)
-        checked = sum(t["checked"] for t in group)
+        checked = sum(t["recovered"] if t["case"].startswith("progress-") else t["checked"] for t in group)
         assert offered == good + refused
         assert f"| {len(group)} | {offered:,} | {good:,} | {refused:,} | {checked:,} |" in register
     fast = [r for r in trials if r["GET"]["p99_ns"] < 250000]
     qualified = [r for r in fast if r["LOAD"]["completed"] == r["plan"]["rate"] * r["plan"]["seconds"]]
-    assert len(fast) == 56 and len(qualified) == 49
+    assert len(trials) == 416 and len(fast) == 61 and len(qualified) == 54
     assert {r["case"].split("-")[0] for r in qualified} == {
-        "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp"}
+        "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp", "progress"}
     assert all(r["CAPACITY"]["refused"] == 0 for r in qualified)
-    assert "49 of 404 runs" in register
+    assert f"{len(qualified)} of {len(trials)} runs" in register

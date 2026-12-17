@@ -99,7 +99,11 @@ raw = ["1 1 0 0 0 2", "98 98 20 80 40 104", "116 116 40 160 80 119",
 test = {"start_ns": 100, "windows": [{"peak_sent_ns": 2, "peak_end_ns": 14}]}
 for invalid in (raw[1:], raw[:-1], raw[:2] + raw[1:]):
     reject(match, invalid, deepcopy(test))
+timed = deepcopy(test)
+match(raw, timed, keep_gap_end=True)
+assert timed["windows"][0]["clock"].pop("gap_end_ns") == -2
 match(raw, test)
+assert timed == test
 assert test["windows"][0]["clock"] == dict(begin_ns=-99, end_ns=19, phase_ns=1,
                                           steps=2, gap_ns=97, target=40, server=160, client=80)
 

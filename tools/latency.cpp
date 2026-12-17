@@ -193,6 +193,12 @@ int main(int argc, char** argv) try {
     };
     std::vector<Sample> samples(trace || dispatch_trace || windows ? operations : 0);
     std::vector<Pacing> pacing(dispatch_trace ? operations : 0);
+    // In the loopback diagnostic retain the largest interval between
+    // attempts to progress this exchange, including the final socket call.
+    struct CheckGap {
+        int64_t ns = 0, end = 0;
+    };
+    std::vector<CheckGap> gaps(local_windows && poll_workers ? operations : 0);
     if (probe)
         std::cout << (ping ? "ping_only=1 " : "get_only=1 ");
     std::cout << "keys=" << (ping ? 0 : keys) << " value_bytes=" << (ping ? 0 : bytes) << " clients=" << clients
@@ -262,7 +268,7 @@ int main(int argc, char** argv) try {
         int64_t slot;
         std::mt19937 rng, cohort;
         bool read = false, popular = false, previous_read = false;
-        Clock::time_point target, sent;
+        Clock::time_point target, sent, last_check;
         std::string command, data;
         std::optional<bench::Connection::Exchange> pending;
         explicit Lane(int i) : slot(i), rng(42 + i), cohort(1042 + i) {}
@@ -318,6 +324,13 @@ int main(int argc, char** argv) try {
         }
         l.slot += clients;
     };
+    auto check_gap = [&](Lane& l, Clock::time_point at) {
+        auto& gap = gaps[l.slot];
+        auto elapsed = ns(at - l.last_check);
+        if (elapsed > gap.ns)
+            gap = {elapsed, ns(at - start)};
+        l.last_check = at;
+    };
     const int workers = poll_workers ? poll_workers : clients;
     for (int w = 0; w < workers; ++w)
         pool.emplace_back([&, w] {
@@ -366,10 +379,15 @@ int main(int argc, char** argv) try {
                             if (dispatch_trace)
                                 pacing[l.slot].awake = ns(now - start);
                             l.pending.emplace(l.command, l.read ? l.data : ok, capacity && !l.read, true, now);
-                        }
+                            l.last_check = now;
+                        } else if (!gaps.empty())
+                            check_gap(l, now);
                         if (!connections[i]->advance(*l.pending, now))
                             continue;
-                        complete(i, l, l.pending->accepted, Clock::now());
+                        auto finish = Clock::now();
+                        if (!gaps.empty())
+                            check_gap(l, finish);
+                        complete(i, l, l.pending->accepted, finish);
                         l.pending.reset();
                         if (l.slot < operations)
                             prepare(l);
@@ -417,7 +435,7 @@ int main(int argc, char** argv) try {
         for (int i = 0; i < seconds; ++i) {
             auto reads = std::make_unique<Samples>();
             auto writes = std::make_unique<tower::Histogram>();
-            uint64_t late = 0, rejected = 0;
+            uint64_t late = 0, rejected = 0, blocked = 0, dispatch = 0;
             const Sample* longest = nullptr;
             for (int64_t j = int64_t(i)*rate; j < int64_t(i+1)*rate; ++j) {
                 auto& s = samples[j];
@@ -425,6 +443,11 @@ int main(int argc, char** argv) try {
                 if (local_windows && (!longest || s.finish - s.sent > longest->finish - longest->sent))
                     longest = &s;
                 if (s.get) {
+                    if (local_windows) {
+                        auto prior = j < clients ? 0 : samples[j - clients].finish;
+                        blocked += std::max(prior, s.scheduled) - s.scheduled;
+                        dispatch += s.sent - s.scheduled;
+                    }
                     reads->elapsed.add(elapsed);
                     reads->schedule.add(s.sent - s.scheduled);
                     reads->roundtrip.add(s.finish - s.sent);
@@ -448,7 +471,12 @@ int main(int argc, char** argv) try {
                       << " set_p99_ns=" << writes->percentile(9900);
             if (longest)
                 std::cout << " peak_due_ns=" << longest->scheduled << " peak_sent_ns=" << longest->sent
-                          << " peak_end_ns=" << longest->finish << " peak_get=" << int(longest->get);
+                          << " peak_end_ns=" << longest->finish << " peak_get=" << int(longest->get)
+                          << " blocked_ns=" << blocked << " other_ns=" << dispatch - blocked;
+            if (longest && !gaps.empty()) {
+                auto gap = gaps[longest - samples.data()];
+                std::cout << " peak_gap_ns=" << gap.ns << " peak_gap_end_ns=" << gap.end;
+            }
             std::cout << '\n';
         }
     }

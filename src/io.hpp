@@ -188,7 +188,9 @@ struct NamespaceSlice {
     uint64_t base() const { return length() * owner; }
     bool operator==(const NamespaceSlice&) const = default;
 };
+class ProgressTrace;
 struct Device : CommitPublisher {
+    std::shared_ptr<ProgressTrace> progress_trace;
     std::optional<NamespaceSlice> slice;
     virtual AsyncCommit* async_commit(bool = false) { return nullptr; }
     virtual AsyncReader* async_reader(size_t) { return nullptr; }

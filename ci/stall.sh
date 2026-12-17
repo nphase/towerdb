@@ -7,7 +7,7 @@ export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
 cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build . -j5 --target towerd latency
 case "${1:-}" in
-    runtime*|expiry*|ring-recovery|flow-recovery|fuse-recovery|queue-recovery|queue-paced-recovery|queue-trigger|queued-recovery)
+    runtime*|expiry*|progress*|ring-recovery|flow-recovery|fuse-recovery|queue-recovery|queue-paced-recovery|queue-trigger|queued-recovery)
         cmake -S /src -B . -DTOWER_SEASTAR=ON
         cmake --build . -j3 --target towerd_seastar ;;
 esac
@@ -23,6 +23,7 @@ trial() (
     echo "RUN $label $rate $dist"
     local memory=1024
     if [[ $label == plain-group-* ]]; then memory=1536; fi
+    if [[ $label == progress-*-room-* ]]; then memory=3072; fi
     /opt/spdk/build/bin/nvmf_tgt --no-pci --no-huge -s "$memory" -m 0x2 > /tmp/target.log 2>&1 &
     pid=$!
     trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
@@ -35,6 +36,9 @@ trial() (
     # Specific layouts take priority over workload tags like "-clean-".
     local size=512 capacity=8192
     case "$label" in
+        progress-cal-*) size=32 ;;
+        progress-*-tight-*) size=224 ;;
+        progress-*-room-*) size=2304 ;;
         expirehold-*) size=32 ;;
         expiry-*|expiry100-*|expiryio-*|expirywait-*) size=224 ;;
         plain-group-*) size=704 ;;
@@ -48,6 +52,10 @@ trial() (
     rpc.py bdev_malloc_create -b scratch "$size" 4096
     rpc.py nvmf_create_subsystem "$nqn" -a -s TOWER0001
     local target=scratch
+    if [[ $label == progress-cal-* ]]; then
+        rpc.py bdev_delay_create -b scratch -d delayed -r 100000 -t 100000 -w 0 -n 0
+        target=delayed
+    fi
     if [[ $label == expirehold-* ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 50000 -t 50000 -w 0 -n 0
         target=delayed
@@ -67,6 +75,9 @@ trial() (
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     case "$label" in
+        progress-*)
+            python3 -B /src/tests/progress_trial.py "$output" "$pid"
+            return ;;
         expirehold-*)
             python3 -B /src/tests/expiry_delay.py "$output"
             return ;;
@@ -496,6 +507,18 @@ case "${1:-sweep}" in
         trial "$1" 0 expiry ;;
     expiryio-*-*-*-*|expirywait-*-*-*-*)
         trial "$1" 0 expiry ;;
+    progress-cal)
+        for runtime in native seastar; do
+            trial "progress-cal-$runtime" 0 calibration
+        done ;;
+    progress-native-[14]-*-*|progress-seastar-1-*-*)
+        trial "$1" 16000 uniform ;;
+    progress)
+        for variant in native-1 seastar-1 native-4; do
+            for layout in tight-1 room-1 room-2 tight-2; do
+                trial "progress-$variant-$layout" 16000 uniform
+            done
+        done ;;
     expiry-delay)
         for runtime in native seastar; do
             for mode in wait-1 io-1 io-2 wait-2; do

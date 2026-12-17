@@ -105,6 +105,17 @@ def run(workers):
             peak = max((s.split() for s in part), key=lambda s: int(s[-1]) - int(s[-2]))
             assert win["peak_due_ns"] == int(peak[4]) and win["peak_sent_ns"] == int(peak[-2])
             assert win["peak_end_ns"] == int(peak[-1]) and win["peak_get"] == int(peak[3] == "GET")
+            assert 0 < win["peak_gap_ns"] <= win["peak_gap_end_ns"] - win["peak_sent_ns"]
+            assert win["peak_gap_end_ns"] <= win["peak_end_ns"]
+            blocked = dispatch = 0
+            for j, line in enumerate(part, i * rate):
+                fields = line.split()
+                if fields[3] == "GET":
+                    due = int(fields[4])
+                    prior = int(times[j - clients].split()[-1]) if j >= clients else 0
+                    blocked += max(0, prior - due)
+                    dispatch += int(fields[-2]) - due
+            assert win["blocked_ns"] == blocked and win["other_ns"] == dispatch - blocked
         else:
             assert not any(k.startswith("peak_") for k in win)
         assert win["second"] == i + 1 and win["gets"] == len(elapsed)
