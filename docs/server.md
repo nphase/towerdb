@@ -120,6 +120,8 @@ The experimental [`--ring` layout](ring.md) requires `--reactor --durability dur
 
 The [`--checkpoint-step-pct` option](step.md) controls how much free space to use between copies when a newly published bank is already at least 75% full. Values 1 through 50 are supported. The default of 50 preserves the previous behavior. INFO reports `checkpoint_step_pct`. A smaller step can increase write amplification. The ordinary first trigger and publication rules are unchanged.
 
+Single-owner INFO reports [`ring_deleted_slots`](ring-churn.md) for the circular index. A deleted slot stays occupied while a live key depends on it or its counter is saturated.
+
 Use [`--coalesce-reclaim`](coalesce.md) with `--async-reclaim` to submit adjacent relocation extents together. It increases the publication buffer by 36 KiB per owner. The default still submits one write per extent. In INFO, compare `ring_async_writes` with `ring_async_extents` on an idle owner. With multiple owners use the `reactor_I_` prefix.
 
 With asynchronous reclamation, request tracing also captures [cleaner boundaries](reclaim-traces.md). Add `--trace-reclaim-cpu` for thread CPU samples. It requires `--async-reclaim` and one of `--trace-requests`, `--trace-capacity` or `--trace-owners`. Keep these diagnostics off in baseline runs.

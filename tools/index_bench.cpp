@@ -24,7 +24,7 @@ uint64_t mix(uint64_t x) {
     return x ^ (x >> 31);
 }
 
-void run(Results& out, Layout layout, size_t part, size_t n, size_t ops) {
+void run(Results& out, Layout layout, size_t part, size_t n, size_t ops, bool ring) {
     Index index(n, layout);
     out.bytes += index.bytes();
     const uint64_t base = part * n;
@@ -37,7 +37,9 @@ void run(Results& out, Layout layout, size_t part, size_t n, size_t ops) {
     }
     std::mt19937_64 rng(42 + part);
     // The churn phase replaces a fresh prefix with IDs in a disjoint range.
-    constexpr uint64_t replacement = 1ULL << 60, absent = 1ULL << 61;
+    // Keep both sides of the circular comparison inside the 55-bit
+    // location payload. Retain the original IDs in the bucket experiment.
+    const uint64_t replacement = 1ULL << (ring ? 48 : 60), absent = replacement * 2;
     size_t next = 0;
     for (size_t phase = 0; phase < 4; ++phase) {
         auto& stats = out.stats[phase];
@@ -89,18 +91,23 @@ int main(int argc, char** argv) try {
     size_t parts = argc > 2 ? parse(argv[2]) : 4;
     size_t ops = argc > 3 ? parse(argv[3]) : 100000;
     size_t workers = argc > 4 ? parse(argv[4]) : 1;
-    if (argc > 5 || keys % parts || ops > keys / parts || workers > parts || workers > 64)
+    const bool reverse = argc == 6 && std::string_view(argv[5]) == "--compare-ring-reverse";
+    const bool ring = reverse || (argc == 6 && std::string_view(argv[5]) == "--compare-ring");
+    if ((argc > 5 && !ring) || keys % parts || ops > keys / parts || workers > parts || workers > 64)
         throw std::invalid_argument(
             "need equal partitions, ops <= keys/partition, workers <= min(64, partitions)");
     std::cout << "layout,phase,keys,parts,workers,slot_bytes,samples,p50_ns,p99_ns,p999_ns,p9999_"
                  "ns,max_ns,p50_slots,p99_slots,max_slots\n";
-    for (auto layout : {Layout::linear, Layout::bucket4}) {
+    auto a = Layout::linear, b = ring ? Layout::counted_linear : Layout::bucket4;
+    if (reverse)
+        std::swap(a, b);
+    for (auto layout : {a, b}) {
         auto results = std::make_unique<Results[]>(workers);
         std::vector<std::jthread> pool;
         for (size_t w = 0; w < workers; ++w)
             pool.emplace_back([&, w] {
                 for (size_t p = w; p < parts; p += workers)
-                    run(results[w], layout, p, keys / parts, ops);
+                    run(results[w], layout, p, keys / parts, ops, ring);
             });
         pool.clear();
         const char* names[] = {"uniform", "miss", "hot", "churn"};
@@ -114,7 +121,9 @@ int main(int argc, char** argv) try {
             }
             auto& t = total->ns;
             auto& p = total->probes;
-            std::cout << (layout == Layout::linear ? "linear" : "bucket4") << ',' << names[i] << ','
+            auto label = layout == Layout::linear ? "linear" :
+                         layout == Layout::counted_linear ? "counted" : "bucket4";
+            std::cout << label << ',' << names[i] << ','
                       << keys << ',' << parts << ',' << workers << ',' << bytes << ',' << t.count
                       << ',' << t.percentile(5000) << ',' << t.percentile(9900) << ','
                       << t.percentile(9990) << ',' << t.percentile(9999) << ',' << t.maximum << ','

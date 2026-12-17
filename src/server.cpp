@@ -652,6 +652,7 @@ struct Server {
             auto& stats = engine->checkpoints;
             if (cfg.format == Engine::Format::ring) {
                 auto& log = engine->ring_stats;
+                field("ring_deleted_slots", engine->deleted_slots());
                 field("ring_async_commits", reactor->reclaim_commits);
                 field("ring_async_extents", reactor->reclaim_extents);
                 field("ring_async_writes", reactor->reclaim_writes);

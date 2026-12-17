@@ -27,8 +27,8 @@ class Engine {
   private:
     struct Bank {
         static constexpr size_t region = 256;
-        Bank(size_t capacity, unsigned id)
-            : index(capacity), id(id), earliest((index.slots() + region - 1) / region) {}
+        Bank(size_t capacity, unsigned id, Layout layout = Layout::linear)
+            : index(capacity, layout), id(id), earliest((index.slots() + region - 1) / region) {}
         // A stale lower bound may prompt an early scan. Insertions must
         // lower it even if the sweep has already passed this slot.
         void note(size_t slot, uint64_t expires) {

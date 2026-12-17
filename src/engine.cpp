@@ -131,7 +131,9 @@ void Engine::preflight_slice(Device& device, bool initialize, Format format) {
 
 Engine::Engine(Device& device, size_t max_keys, bool initialize, Format format)
     : io(device), capacity(max_keys), span((io.blocks - 2) / (format == Format::ring ? 1 : 2)),
-      active(max_keys, 0), ring(format == Format::ring) {
+      active(max_keys, 0, format == Format::ring ? Layout::counted_linear : Layout::linear),
+      ring(format == Format::ring) {
+    static_assert(Index::location_mask == ((has_ttl << 1) - 1));
     auto s = read_descriptor(device, initialize, ring);
     if (ring)
         ring_start(75);
@@ -913,7 +915,8 @@ void Engine::maintenance(uint64_t now, size_t budget, const std::atomic<bool>* w
                 } else {
                     // We already validated the indexed record. Avoid a
                     // second read to locate the same key for deletion.
-                    append(active, {r.key, "", 0, true}, {i, 0, true, 0});
+                    const auto home = ring ? hash_key(r.key) % n : 0;
+                    append(active, {r.key, "", 0, true}, {i, 0, true, 0, home});
                     dirty = true;
                     logical_bytes += header + r.key.size();
                 }

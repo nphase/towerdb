@@ -75,8 +75,58 @@ void exercise(Layout layout) {
     }
 }
 
-int main() {
+static void counted_paths() {
+    Index index(514, Layout::counted_linear);
+    CHECK(index.bytes() == index.slots() * 12);
+    const auto home = index.slots() - 2;
+    auto find = [&](uint64_t id) {
+        return index.find(home, [=](uint64_t a) { return a == id; });
+    };
+    // Two crossing paths wrap around slot zero. Reusing the first hole
+    // must keep its old continuation count, even after an overwrite.
+    for (auto id : {2, 3, 4})
+        index.set(find(id), id);
+    index.erase(find(2));
+    index.erase(find(3));
+    CHECK(index.deleted() == 2 && find(4).found && index.at(home) == 1);
+    index.set(find(5), 5);
+    index.set(find(5), Index::location_mask);
+    CHECK(index.address(find(Index::location_mask)) == Index::location_mask);
+    index.erase(find(Index::location_mask));
+    CHECK(find(4).found && index.deleted() == 2);
+    index.erase(find(4));
+    CHECK(!index.deleted() && find(4).probes == 1);
+    bool rejected = false;
+    try {
+        index.set(find(6), Index::location_mask + 1);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    CHECK(rejected && index.at(home) == 0);
+
+    // All keys share both fingerprint and origin. Three slots reach
+    // saturation and must retain their markers until the next reset.
+    for (size_t id = 2; id < 516; ++id)
+        index.set(find(id), id);
+    for (size_t id = 2; id < 515; ++id) {
+        index.erase(find(id));
+        CHECK(find(515).found);
+    }
+    index.erase(find(515));
+    CHECK(index.deleted() == 3 && find(515).probes == 4);
+    index.clear();
+    CHECK(!index.deleted() && find(515).probes == 1);
     for (auto layout : {Layout::linear, Layout::bucket4}) {
+        Index other(1, layout);
+        auto missing = other.find(0, [](auto) { return false; });
+        other.set(missing, UINT64_MAX);
+        CHECK(other.at(missing.pos) == UINT64_MAX);
+    }
+}
+
+int main() {
+    counted_paths();
+    for (auto layout : {Layout::linear, Layout::bucket4, Layout::counted_linear}) {
         exercise(layout);
         Store collisions(100, [](View) -> uint64_t { return 0x300000001ULL; }, layout);
         for (int i = 0; i < 100; ++i)

@@ -39,6 +39,8 @@ Each owner keeps one index. It uses the same [packed records, CRC32C and locator
 
 The append position is the oldest position plus the retained count modulo the span. Each sealed extent occupies one to three contiguous pages. If the last page or two cannot hold it, the owner charges that unused suffix to the retained count and begins the extent at zero. Replay walks forward in time, validates the packed records and skips the suffix. A valid descriptor in the wrong format or slice prevents opening, even when it is the older alternate. A torn descriptor can fall back to the last valid generation.
 
+The active index [clears unused deletion markers](ring-churn.md) when no live key needs them. Replay rebuilds the counts. The log format is unchanged.
+
 ### Reclamation and durability
 
 1. Reserve three pages for relocation, two for a possible wrap and one for a deletion. The follow-up [density sweep](#physical-occupancy) added up to nine more pages of headroom on ordinary puts. Automatic maintenance starts once data occupies at least 75% of the span less the five relocation and wrap pages. A foreground batch checks capacity before applying a mutation.

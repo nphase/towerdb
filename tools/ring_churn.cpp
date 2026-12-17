@@ -34,6 +34,32 @@ std::string bytes(size_t id, size_t length) {
         result[j] = char(id >> (j * 8));
     return result;
 }
+void sweep() {
+    // All three records hash to the final slot. A TTL sweep can erase a
+    // middle record without looking up its key a second time.
+    Memory io(128);
+    Engine db(io, 8, true, Engine::Format::ring);
+    std::vector<std::string> keys;
+    for (size_t i = 0; keys.size() < 3; ++i)
+        if (hash_key(bytes(i, 256)) % 10 == 9)
+            keys.push_back(bytes(i, 256));
+    db.put({keys[0], "a"});
+    db.put({keys[1], "b", 10});
+    db.put({keys[2], "c"});
+    db.commit();
+    db.maintain(10, 10);
+    db.commit();
+    require(db.expired == 1 && db.deleted_slots() == 1 && db.get(keys[2], 10)->value == "c");
+    db.put({keys[0], "", 0, true});
+    db.commit();
+    require(db.deleted_slots() == 2 && db.get(keys[2], 10)->value == "c");
+    db.put({keys[2], "", 0, true});
+    db.commit();
+    require(db.deleted_slots() == 0 && db.miss_probes(9) == 1);
+    Engine reopened(io, 8, false, Engine::Format::ring);
+    require(!reopened.size() && !reopened.deleted_slots());
+}
+
 void run(size_t live, size_t rounds, bool ttl) {
     constexpr auto ring = Engine::Format::ring;
     const auto batch = live / 4, slots = live + batch;
@@ -69,6 +95,7 @@ void run(size_t live, size_t rounds, bool ttl) {
         for (size_t h = 0; h < slots; ++h)
             probes.push_back(db.miss_probes(h));
         std::sort(probes.begin(), probes.end());
+        require(probes.back() < slots && db.deleted_slots() < slots - live);
         std::cout << (ttl ? "expiry" : "delete") << " turn=" << turn << " live=" << live
                   << " slots=" << slots << " deleted=" << db.deleted_slots()
                   << " median=" << probes[(slots-1)/2] << " p99=" << probes[(slots*99+99)/100-1]
@@ -94,6 +121,7 @@ int main(int argc, char** argv) {
     bool full = argc == 2 && View(argv[1]) == "--full";
     if (argc != 1 && !full)
         return 2;
+    sweep();
     for (bool ttl : {false, true})
         run(full ? 4096 : 256, 16, ttl);
 }
