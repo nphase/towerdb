@@ -24,8 +24,12 @@ def read(path):
 
 
 def validate(r):
-    _, live, mix, mode, _ = r["case"].split("-")
+    kind, live, mix, mode, _ = r["case"].split("-")
     n, deferred = int(live), mode == "defer"
+    if kind == "step":
+        deferred = True
+        check(r["info"]["checkpoint_step_pct"] == int(mode) and
+              "storage_refusals" in r["info"], "step or counter missing")
     plan = dict(keys=n, value_bytes=8192, clients=16, rate=16000, seconds=12, capacity=1, key_bytes=256)
     if mix == "hot":
         plan.update(hot_keys=128, hot_percent=90)
@@ -76,8 +80,12 @@ def validate(r):
     return s
 
 
-def report(rows):
-    check([r["case"] for r in rows] == ORDER, "fill trial coverage")
+STEPS = [f"step-2304-{mix}-{policy}" for mix in ("uniform", "hot")
+         for policy in ("50-1", "25-1", "10-1", "10-2", "25-2", "50-2")]
+
+
+def report(rows, order=ORDER):
+    check([r["case"] for r in rows] == order, "fill trial coverage")
     print("| Case | GET P99 | GET P99.9 | SET P99 | SET OK | Refused | In window | Good ops/s | CPU µs/attempt |")
     print("|---|" + "---:|"*8)
     for r in rows:
@@ -106,10 +114,12 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("input", type=Path)
     cli.add_argument("--save", type=Path)
+    cli.add_argument("--step", action="store_true")
     args = cli.parse_args()
-    rows = ([read(args.input / name) for name in ORDER] if args.input.is_dir()
+    order = STEPS if args.step else ORDER
+    rows = ([read(args.input / name) for name in order] if args.input.is_dir()
             else [json.loads(line) for line in args.input.read_text().splitlines()])
-    report(rows)
+    report(rows, order)
     if args.save:
         with args.save.open("x") as f:
             for row in rows:

@@ -49,6 +49,19 @@ For **100 billion 256-byte keys**, assuming every value falls in the indicated r
 
 An 8 KiB value takes three pages even with a short key. That puts the initial load at **3.28 PB** including both banks and headroom. The two fixed commit pages per shard are reused. The [engine test](../tests/engine.cpp) checks both endpoints of each range, reopens after each commit and verifies the 75% cleaning threshold on a small simulated disk. The estimates exclude replication, stale versions, tombstones and writes arriving during cleaning. Smaller records can share pages when grouped or copied during a checkpoint. These are capacity equivalents only. The current SPDK reactor serves one namespace and has not been tested with a 100-billion-key population.
 
+### Headroom at maximum record size
+
+The [maximum-record test](fill.md) measured how foreground traffic competed with copying on a 64 MiB NVMe/TCP fixture. Scaling the same live occupancy to 100 billion records gives the following **capacity equivalents**. Each row uses `2 × 100 billion × 12,288 bytes / live fraction` before the two commit pages per owner and rounding for shard imbalance.
+
+| Live fraction of one bank | Two banks at 100B | 15.36 TB drive equivalents | Refused SETs in eight local passes |
+|---|---:|---:|---:|
+| 4,608 / 8,191 (56.3%) | 4.369 PB | 285 | 43 of 231,024 |
+| 6,912 / 8,191 (84.4%) | 2.912 PB | 190 | 66,368 of 231,024 |
+
+These trials used 1,536 and 2,304 keys, respectively. Neither fill level established uninterrupted write admission. The 75% trigger in the first-load calculation specifies when copying can begin. It does not guarantee enough time to finish a copy. [Changing the delay between copies](step.md) changes write load and available headroom. There is no measured safe occupancy for a production device yet.
+
+The one-owner limit is 2⁴⁰ pages, about 4.504 decimal PB including both banks. A 100-billion-key layout at maximum record size and 50% live occupancy alone requires 4.9152 PB across both banks. It exceeds the current per-owner address range. Multiple owners can use separate slices, each subject to that limit. The current SPDK group still requires a single namespace. An array with the same aggregate capacity has not been demonstrated. A standalone full node would also have to host the [active and checkpoint indexes](#cost-per-billion-records) and sustain recovery and cleaning while serving the scheduled mix.
+
 ## Throughput and wear
 
 At 10M ops/s and 85/15, expect 8.5M reads/s and 1.5M writes/s, or 129.6B writes/day. With one returned value per read, 1 KiB consumes 69.6 Gbit/s of response payload and 4 KiB consumes 278.5 Gbit/s. Allow additional protocol overhead. At 4 KiB even dual 100 GbE cannot sustain this target.

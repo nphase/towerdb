@@ -50,7 +50,7 @@ size_t number(View v, size_t maximum) {
 struct Config {
     std::string file, mode = "durable", tcp, pci;
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
-    size_t poll_us = 0, read_depth = 1, group_sets = 1;
+    size_t poll_us = 0, read_depth = 1, group_sets = 1, checkpoint_step_pct = 50;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
     bool rotate_accept = false, trace_cpu = false, trace_work = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
@@ -152,6 +152,8 @@ Config options(int argc, char** argv) {
             c.pages = number(v, 1ULL << 40);
         else if (k == "--cache-mib")
             c.cache_mib = v == "0" ? 0 : number(v, 1ULL << 20);
+        else if (k == "--checkpoint-step-pct")
+            c.checkpoint_step_pct = number(v, 50);
         else if (k == "--group-sets")
             c.group_sets = number(v, 8);
         else if (k == "--read-depth")
@@ -253,6 +255,7 @@ struct Worker : JobQueue {
                 pin(id);
                 auto io = open_shard(cfg, id);
                 Engine db(*io, cfg.keys, io->created || (cfg.file.empty() && cfg.initialize));
+                db.checkpoint_step(cfg.checkpoint_step_pct);
                 if (cfg.reserve_checkpoint)
                     db.reserve_checkpoint();
                 io->profile_reads = cfg.profile_get;
@@ -537,6 +540,7 @@ struct Server {
         field("reactor_read_budget_stops", reactor ? reactor->read_budget_stops : 0);
         field("reactor_group_budget_stops", reactor ? reactor->group_budget_stops : 0);
         field("reserve_checkpoint", cfg.reserve_checkpoint);
+        field("checkpoint_step_pct", cfg.checkpoint_step_pct);
         field("async_checkpoint", cfg.async_checkpoint);
         field("defer_mirrors", cfg.defer_mirrors);
         field("skip_empty", cfg.skip_empty);
@@ -906,6 +910,7 @@ struct Server {
             device = open_shard(cfg, owner);
         engine = std::make_unique<Engine>(
             *device, cfg.keys, device->created || (!group && cfg.file.empty() && cfg.initialize));
+        engine->checkpoint_step(cfg.checkpoint_step_pct);
         if (cfg.reserve_checkpoint)
             engine->reserve_checkpoint();
         if (cfg.defer_mirrors)

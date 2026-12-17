@@ -14,13 +14,15 @@ from durable_report import check
 
 
 def run(output):
-    _, live, mix, mode, _ = output.name.split("-")
+    kind, live, mix, mode, _ = output.name.split("-")
     count = int(live)
     command = ["taskset", "-c", "10-11", "./latency", "--capacity", "--auth",
                "6380", "16", "16000", "12", live, "8192"]
     if mix == "hot":
         command += ["128", "90"]
     extra = ["--defer-mirrors"] if mode == "defer" else []
+    if kind == "step":
+        extra = ["--defer-mirrors", "--checkpoint-step-pct", mode]
     with serve(1, "--initialize", "--async-checkpoint", "--work-budgets", *extra) as (p, client):
         base = client.info()
         check(not base["keys"] and not base["checkpoints"], "fresh target")

@@ -8,7 +8,7 @@ import sys
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
-from fill_report import report, validate
+from fill_report import STEPS, report, validate
 
 
 def reject(fn, data):
@@ -41,3 +41,18 @@ for item, key, wrong in (
     original, item[key] = item[key], wrong
     reject(validate, r)
     item[key] = original
+
+steps = repo / "docs/results/docker-step.jsonl"
+if steps.exists():
+    trials = list(map(json.loads, steps.read_text().splitlines()))
+    with redirect_stdout(StringIO()) as table:
+        report(trials, STEPS)
+    assert table.getvalue().strip() in (repo / "docs/step.md").read_text()
+    first = trials[0]
+    for k in ("checkpoint_step_pct", "defer_mirrors", "storage_refusals"):
+        before = first["info"][k]
+        first["info"][k] = before + 1
+        reject(validate, first)
+        first["info"][k] = before
+    del first["info"]["storage_refusals"]
+    reject(validate, first)

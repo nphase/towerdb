@@ -49,6 +49,7 @@ class Engine {
     size_t reset_region = 0;
     void retire_shadow();
     size_t cursor = 0, sweep = 0, retry_after = 0;
+    size_t step_pct = 50;
     bool dirty = false;
     // Collisions can only postpone an unrelated GET. No key bytes retained.
     using Pending = std::bitset<4096>;
@@ -142,6 +143,13 @@ class Engine {
         if (copying())
             throw std::logic_error("cannot change scanning during a checkpoint");
         skip_empty = true;
+    }
+    // When the new bank still exceeds the high-water mark, wait for
+    // this fraction of the remaining pages before starting another copy.
+    void checkpoint_step(size_t percent) {
+        if (!percent || percent > 50)
+            throw std::invalid_argument("invalid checkpoint step");
+        step_pct = percent;
     }
     void checkpoint();
     template <class Visitor> void visit(Visitor visitor) {

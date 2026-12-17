@@ -91,6 +91,10 @@ for mode in ("preload", "get", "strict", "partial", "wrong", "busy", "mixed"):
 exercise("split", 3)
 with tempfile.TemporaryDirectory() as root:
     with serve(root + "/db", reactor=True, password="fill-test") as (port, _):
+        for bad in ("0", "51", "-1", "25x"):
+            invalid = subprocess.run([tower, "--file", root + "/invalid", "--checkpoint-step-pct", bad],
+                                     capture_output=True, timeout=5)
+            assert invalid.returncode and b"invalid numeric option" in invalid.stderr
         for args in (("--trace-client", "--capacity"), ("--probe", "get", "--capacity")):
             run(port, *args, status=2)
         data = run(port, "--capacity", "--auth")
@@ -98,6 +102,7 @@ with tempfile.TemporaryDirectory() as root:
         assert data["SET"]["samples"] > 0 and not data["REFUSED"]["samples"]
         peer = Client(port)
         assert peer("AUTH", "fill-test") == b"+OK"
+        assert info(peer)[b"checkpoint_step_pct"] == 50
         assert peer("GET", bytes(8) + bytes(range(248))) == bytes(8) + b"x"*8184
         peer.close()
 
@@ -105,9 +110,11 @@ with tempfile.TemporaryDirectory() as root:
         if width == 2 and hasattr(os, "sched_getaffinity") and len(os.sched_getaffinity(0)) < 2:
             continue
         path = root + f"/refuse-{reactor}-{width}"
-        with serve(path, reactor=reactor, shards=width, rotate=reactor and width > 1, keys=1) as (port, _):
+        with serve(path, reactor=reactor, shards=width, rotate=reactor and width > 1,
+                   keys=1, step=10) as (port, _):
             peer = Client(port)
             assert not info(peer)[b"storage_refusals"]
+            assert info(peer)[b"checkpoint_step_pct"] == 10
             for owner in range(width):
                 keys = [bytes([j]) for j in range(256) if shard(bytes([j]), width) == owner]
                 assert peer("SET", keys[0], b"first") == b"+OK"

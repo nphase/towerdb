@@ -116,6 +116,8 @@ See [the publication sequence](storage.md#durable-read-overlap) and [failure and
 
 ### Yielding outstanding reads
 
+The [`--checkpoint-step-pct` option](step.md) controls how much free space to use between copies when a newly published bank is already at least 75% full. Values 1 through 50 are supported. The default of 50 preserves the previous behavior. INFO reports `checkpoint_step_pct`. A smaller step can increase write amplification. The ordinary first trigger and publication rules are unchanged.
+
 The experimental `--async-checkpoint` flag requires `--async-writes`. It reserves eight separate DMA slots for checkpoint reads and returns to the socket loop between submission and completion. See the [limitations, INFO counters and measurements](async-checkpoint.md). With this flag, `--defer-mirrors` can [leave unplanned positions for the scan](mirrors.md).
 
 The experimental `--yield-reads` option requires `--reactor --overlap-reads`. Once a read batch reaches the configured depth, it drains over successive socket passes. A write waiting for outstanding reads and a due maintenance pass prevent continuous refill. INFO reports `yield_reads`, `reactor_read_yields` (commands held by this rule) and `reactor_maintenance_yields` (new maintenance deferrals with reads outstanding). The [comparison under load](stalls.md#yielding-between-read-batches) found mixed effects. The default still waits for slots inline.

@@ -403,6 +403,61 @@ static void copy_cuts(bool defer, bool pair = false, bool skip = false, bool pro
               << " after acknowledgment) and " << succeeded << " completions passed\n";
 }
 
+static void step_cuts() {
+    // At 24/31 live pages, the 50% step needs three pages, 25% and 10%
+    // each need one. Six one-page and six three-page extents always fit.
+    size_t cuts = 0, completed = 0;
+    for (size_t pct : {10, 25, 50})
+        for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288})
+            for (int boundary = 0; boundary <= 15; ++boundary) {
+                Media d;
+                auto value = [](size_t i) {
+                    return std::string(i < 6 ? 4075 : 8192, char('a' + i));
+                };
+                auto key = [](size_t i) { return std::string(1, char(i)); };
+                auto latest = value(0);
+                {
+                    Engine db(d, 16, true);
+                    db.checkpoint_step(pct);
+                    for (size_t i = 0; i < 12; ++i)
+                        db.put({key(i), value(i)});
+                    db.commit();
+                    db.maintain(1, 128);
+                    if (db.cleaned != 1 || db.pages() != 24 || db.needs_cleaning())
+                        throw std::runtime_error("first high-fill switch");
+                    for (int j = 0; j < (pct == 50 ? 3 : 1); ++j) {
+                        if (db.needs_cleaning())
+                            throw std::runtime_error("early high-fill copy");
+                        ++latest.front();
+                        db.put({key(0), latest});
+                        db.commit();
+                    }
+                    if (!db.needs_cleaning())
+                        throw std::runtime_error("missing high-fill copy");
+                    d.remaining = boundary;
+                    d.tear = tear;
+                    try {
+                        db.maintain(2, 128);
+                        if (db.cleaned != 2 || boundary != 15)
+                            throw std::runtime_error("missing high-fill reuse");
+                        ++completed;
+                    } catch (const Loss&) {
+                        ++cuts;
+                    }
+                }
+                d.cache = d.stable;
+                d.remaining = -1;
+                // Recovery uses the default step, independent of the source.
+                Engine check(d, 16);
+                for (size_t i = 0; i < 12; ++i)
+                    if (check.get(key(i), 0).value().value != (i ? value(i) : latest))
+                        throw std::runtime_error("lost high-fill value");
+            }
+    if (cuts != 405 || completed != 27)
+        throw std::runtime_error("high-fill cut coverage");
+    std::cout << cuts << " high-fill reuse cuts and " << completed << " completions passed\n";
+}
+
 static void grouped_cuts(bool probes = false) {
     size_t traces = 0;
     for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288}) {
@@ -462,6 +517,7 @@ int main() {
     copy_cuts(true, true, true);
     reuse_cuts(false, true, true);
     reuse_cuts(true, true, true);
+    step_cuts();
     grouped_cuts();
     grouped_cuts(true);
     copy_cuts(true, false, false, true);

@@ -60,6 +60,46 @@ void durable_page_boundaries() {
     CHECK(used == 12 && db.needs_cleaning());
 }
 
+static void checkpoint_steps() {
+    // At 75% live occupancy, a new bank has 40 free pages. The delay
+    // must not change the first trigger or cause re-copying without writes.
+    for (size_t pct : {1, 10, 25, 50}) {
+        Disk disk;
+        disk.blocks = 322;
+        Engine db(disk, 160, true);
+        for (auto bad : {0, 51}) {
+            try {
+                db.checkpoint_step(bad);
+                CHECK(false);
+            } catch (const std::invalid_argument&) {
+            }
+        }
+        db.checkpoint_step(pct);
+        std::string payload(4075, 'x');
+        for (size_t i = 0; i < 120; ++i) {
+            CHECK(!db.needs_cleaning());
+            db.put({std::string(1, char(i)), payload});
+            db.commit();
+        }
+        CHECK(db.needs_cleaning());
+        for (size_t round = 1; round <= 3; ++round) {
+            db.maintain(10, 256);
+            CHECK(db.cleaned == round && db.pages() == 120);
+            db.maintain(20, 256);
+            CHECK(db.cleaned == round && !db.copying());
+            for (size_t i = 0; i < std::max<size_t>(1, 40*pct/100); ++i) {
+                CHECK(!db.needs_cleaning());
+                payload.front() = char(i + round);
+                db.put({"w", payload}); // Replace a live key.
+                db.commit();
+            }
+            CHECK(db.needs_cleaning());
+            Engine reopened(disk, 160);
+            CHECK(reopened.size() == 120 && reopened.get("w", 0)->value == payload);
+        }
+    }
+}
+
 static void reserved_checkpoints() {
     Disk disk;
     // 1,252 slots, five regions including a partial last one.
@@ -212,6 +252,7 @@ static void offline_export(const std::string& prefix) {
 
 int main(int argc, char**) {
     namespace_layout();
+    checkpoint_steps();
     reserved_checkpoints();
     durable_page_boundaries();
     Disk d;

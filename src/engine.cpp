@@ -616,7 +616,7 @@ void Engine::maintenance(uint64_t now, size_t budget, const std::atomic<bool>* w
             // A mostly-live bank can remain above the high-water mark.
             // Avoid copying it again on every idle tick until more data arrives.
             retry_after = active.used * 4 >= span * 3
-                              ? active.used + std::max<size_t>(1, (span - active.used) / 2)
+                              ? active.used + std::max<size_t>(1, (span - active.used) * step_pct / 100)
                               : 0;
             ++cleaned;
             break;
