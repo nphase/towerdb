@@ -125,6 +125,21 @@ for suite, order in RINGS.items():
     with redirect_stdout(StringIO()) as table:
         report(trials, order)
     doc = "ring-density.md" if suite in ("size", "gate") else "ring.md"
+    if suite == "flow":
+        doc = "async-reclaim.md"
+        for key in ("async_reclaim", "ring_async_commits", "ring_async_extents",
+                    "ring_inline_gets", "checkpoint_reads", "checkpoint_read_peak", "pages_read"):
+            meta = trials[1]["info"]
+            meta[key] += 1
+            reject(validate, trials[1])
+            meta[key] -= 1
+        for key in ("ring_gets_during_reclaim", "ring_gets_completed"):
+            prev, meta[key] = meta[key], 163123
+            reject(validate, trials[1])
+            meta[key] = prev
+        trials[0]["info"]["checkpoint_reads"] = 1
+        reject(validate, trials[0])
+        trials[0]["info"]["checkpoint_reads"] = 0
     assert table.getvalue().strip() in (repo / "docs" / doc).read_text()
     if suite == "gate":
         meta = trials[1]["info"]

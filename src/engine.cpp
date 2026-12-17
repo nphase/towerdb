@@ -204,8 +204,21 @@ Index::Probe Engine::probe(const Bank& b, View key, Record* out) {
 // Replay and reclamation must agree about exactly which bytes make up a
 // sealed extent. Only the last record can continue beyond the first page.
 template <class Visitor>
-static size_t walk_extent(Device& io, size_t first, size_t limit, Visitor visit) {
-    auto data = io.read(first);
+static size_t walk_extent(Device& io, size_t first, size_t limit, Visitor visit, View window = {}) {
+    std::string owned;
+    auto read = [&](size_t pages) -> View {
+        if (!window.empty()) {
+            if (window.size() < pages * page)
+                throw std::runtime_error("short reclamation window");
+            return window.substr(0, pages * page);
+        }
+        if (pages == 1)
+            owned = io.read(first);
+        else
+            owned += io.read(first + 1, pages - 1);
+        return owned;
+    };
+    auto data = read(1);
     size_t pos = 0;
     while (pos < page && data[pos]) {
         auto n = length(View(data).substr(pos));
@@ -213,7 +226,7 @@ static size_t walk_extent(Device& io, size_t first, size_t limit, Visitor visit)
         if (pages > limit || pages > 3)
             throw std::runtime_error("torn record");
         if (pages > 1)
-            data += io.read(first + 1, pages - 1);
+            data = read(pages);
         auto bytes = View(data).substr(pos, n);
         visit(decode(bytes), pos, bytes);
         pos += n;
@@ -646,14 +659,68 @@ bool Engine::apply_copy(uint64_t now, CopyBatch& batch, AsyncCommit* writer) {
     return true;
 }
 
+// Read a bounded prefix in parallel, before decoding its extent boundaries.
+// Each record is at most three pages. A wrapped prefix can need one extra
+// DMA slot, since neither the device end nor a skipped suffix is readable.
+void Engine::plan_reclaim(CopyBatch& batch) {
+    if (!ring || dirty || !staged.empty() || batch.count || retirement.retired)
+        throw std::logic_error("invalid reclamation source");
+    io.service();
+    if (needs_cleaning()) {
+        checkpoint();
+        log.automatic = true;
+    }
+    if (!log.remaining)
+        throw std::logic_error("empty reclamation source");
+    static_assert(slice_extents + 1 <= AsyncReader::copy_slots);
+    batch.start = log.head;
+    batch.checkpoint = generation;
+    size_t block = log.head;
+    size_t left = std::min(log.remaining, slice_extents * relocation_reserve);
+    while (left) {
+        auto& s = batch.sources.at(batch.count++);
+        s.block = offset(active) + block;
+        s.pages = std::min({left, relocation_reserve, span - log.gap - block});
+        if (!s.pages || !contains(active, block, s.pages))
+            throw std::logic_error("reclamation outside live arc");
+        s.bytes.clear();
+        block += s.pages;
+        if (block == span - log.gap)
+            block = 0;
+        left -= s.pages;
+    }
+}
+
+void Engine::stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer) {
+    if (!ring || !batch.count || batch.start != log.head || batch.checkpoint != generation)
+        throw std::logic_error("stale reclamation source");
+    std::string window;
+    window.reserve(slice_extents * relocation_reserve * page);
+    for (size_t j = 0; j < batch.count; ++j) {
+        auto& s = batch.sources[j];
+        if (s.reading || s.bytes.size() != s.pages * page)
+            throw std::logic_error("incomplete reclamation read");
+        window += s.bytes;
+    }
+    if (window.size() != std::min(log.remaining, slice_extents * relocation_reserve) * page)
+        throw std::logic_error("invalid reclamation window");
+    reclaim(now, slice_extents, nullptr, window);
+    if (!begin_publication(writer))
+        throw std::logic_error("missing reclamation descriptor");
+    batch.count = 0;
+}
+
 // Move a bounded FIFO prefix. A live subset of one packed extent still
 // fits in that extent's page count. Reserve three pages plus the possible
 // wrap gap even when the last available foreground page holds a tombstone.
-void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiting) {
-    if (collecting || !staged.empty())
+void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiting,
+                     View prefetched) {
+    if (collecting || !staged.empty() || retirement.retired)
         throw std::logic_error("ring reclamation during publication");
     finish_commit();
     drain(active);
+    if (!prefetched.empty())
+        begin_command(true);
     const auto before = log.occupied, old_gap = log.gap;
     size_t retired = 0, released = 0, head = log.head;
     struct Move {
@@ -688,7 +755,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
             }
             moves.push_back({p, packed.size(), bytes.size(), r.expires});
             packed.append(bytes);
-        });
+        }, prefetched.empty() ? View{} : prefetched.substr(retired * page));
         if (!packed.empty()) {
             wrap((packed.size() + page - 1) / page);
             for (auto& m : moves)
@@ -715,7 +782,20 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
     log.occupied -= retired + released;
     log.gap -= released;
     dirty = true;
-    commit(); // No later command can reuse the retired prefix before the final flush.
+    retirement = {before, retired, released, written};
+    if (!prefetched.empty())
+        return; // The owner permits only GETs until poll_publication completes.
+    commit();
+    finish_reclaim();
+}
+
+// Count a slice only after the descriptor's final flush. Until this point
+// the old prefix is still pinned, including when every source was obsolete.
+void Engine::finish_reclaim() {
+    if (dirty || !retirement.retired || !staged.empty())
+        throw std::logic_error("unpublished reclamation");
+    const auto [before, retired, released, written] = retirement;
+    retirement = {};
     ring_stats.released_padding += released;
     ring_stats.relocated += written;
     checkpoints.retired_pages += retired;

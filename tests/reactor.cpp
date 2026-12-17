@@ -20,6 +20,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
     std::array<std::string, 2 + AsyncReader::copy_slots> data;
     std::array<uint64_t, 2 + AsyncReader::copy_slots> blocks_read{};
     size_t read_depth = 0;
+    bool forbid_sync = false;
     bool hold_copy = false, fail_shadow = false, hold_shadow = false;
     size_t truncate_slot = SIZE_MAX;
     void check_writes(uint64_t block, size_t count) {
@@ -84,6 +85,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
         bytes.resize(blocks * page);
     }
     void transfer(uint64_t block, char* buffer, size_t count, bool writing) override {
+        require(!forbid_sync);
         auto base = bytes.data() + block * page;
         if (writing) {
             require(order.empty());
@@ -95,7 +97,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
         }
     }
     void sync() override {
-        require(order.empty());
+        require(!forbid_sync && order.empty());
         if (fail_barrier == 0)
             throw Fault{};
         --fail_barrier;
@@ -344,14 +346,15 @@ void cached() {
 // bank reuse. Check replies against an independent per-key version history.
 void churn(View mode, bool overlap = false, bool async_writes = false, bool yield = false,
            bool budgets = false, bool checkpoint = false, bool defer = false, bool probes = false,
-           bool appends = false) {
+           bool appends = false, bool reclaim = false) {
     Media io;
-    Engine db(io, 32, true);
+    auto format = reclaim ? Engine::Format::ring : Engine::Format::banks;
+    Engine db(io, 32, true, format);
     io.configure_cache(8);
     if (defer)
         db.defer_mirrors();
     Reactor r(io, db, nullptr, mode, 10, 2, overlap, async_writes, {}, yield, 1, budgets,
-              checkpoint, probes, appends);
+              checkpoint, probes, appends, reclaim);
     std::mt19937 rng(704);
     std::array<std::optional<std::string>, 16> values;
     std::array<ReplyTarget, 8> clients;
@@ -390,16 +393,22 @@ void churn(View mode, bool overlap = false, bool async_writes = false, bool yiel
     require(db.cleaned > 2 && r.peak == 2 && io.cache_hits && io.cache_misses);
     require((yield || budgets) ? (!r.full && r.read_yields) : (r.full && !r.read_yields));
     require(bool(r.read_budget_stops + r.group_budget_stops) == budgets);
-    require(!r.copy_inflight() && io.order.empty() && bool(r.copy_reads) == checkpoint);
+    require(!r.copy_inflight() && io.order.empty() && bool(r.copy_reads) == (checkpoint || reclaim));
+    if (reclaim) {
+        require(r.reclaim_commits == db.cleaned && r.reclaim_extents && r.copy_peak <= 5);
+        require(db.ring_stats.wraps && db.ring_stats.skipped_pages);
+    }
     require(bool(db.checkpoints.deferred) == defer);
     require(bool(r.probe_reads) == probes);
     require(!r.shadow_pending() && bool(r.append_batches) == appends);
     require(std::erase(io.sequence, 'S') == r.append_extents);
     if (overlap) {
         require(r.commits && r.overlapped && r.completed_during_commit && r.deferred);
-        require(io.sequence.size() == r.data_writes + 3 * r.commits);
+        require(io.sequence.size() == r.data_writes + r.reclaim_extents +
+                                      3 * (r.commits + r.reclaim_commits));
         for (size_t i = 0; i < io.sequence.size();) {
-            require((io.sequence[i] == 'D') == async_writes);
+            if (!reclaim)
+                require((io.sequence[i] == 'D') == async_writes);
             while (i < io.sequence.size() && io.sequence[i] == 'D')
                 ++i;
             require(io.sequence.substr(i, 3) == "FWF");
@@ -407,13 +416,139 @@ void churn(View mode, bool overlap = false, bool async_writes = false, bool yiel
         }
     }
     io.configure_cache(0);
-    Engine recovered(io, 32);
+    Engine recovered(io, 32, false, format);
     for (size_t i = 0; i < values.size(); ++i) {
         auto record = recovered.get(std::string(256, char(i)), 0);
         require(record.has_value() == values[i].has_value());
         if (record)
             require(record->value == *values[i]);
     }
+}
+
+void async_reclamation() {
+    Media io;
+    Engine db(io, 32, true, Engine::Format::ring);
+    const std::string value(8192, 'v');
+    for (auto k : {"a", "b", "c", "d", "e"})
+        db.put({k, value});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true, 1, false,
+              false, false, false, true);
+    auto epoch = db.epoch();
+    db.checkpoint();
+    io.hold_copy = io.forbid_sync = true;
+    r.advance();
+    require(r.copy_inflight() == 4 && r.reclaiming() && !io.submitted);
+    ReplyTarget set, after, before, independent, relocated, unrelated, queued;
+    send(r, before, {"GET", "a"});
+    send(r, set, {"SET", "a", "new"});
+    send(r, after, {"GET", "a"});
+    send(r, independent, {"GET", "e"});
+    r.advance();
+    r.advance();
+    require(before.output == bulk(value) && independent.output == bulk(value));
+    require(r.waiting() == 2 && r.copy_inflight() == 4 && !io.submitted);
+    send(r, queued, {"GET", "e"});
+    require(r.copy_yields == 1 && r.waiting() == 3);
+    io.hold_copy = false;
+    while (r.copy_inflight())
+        r.advance();
+    require(io.sequence == "D" && db.cleaned == 0);
+    send(r, relocated, {"GET", "b"});
+    send(r, unrelated, {"GET", "e"});
+    require(relocated.output == bulk(value) && unrelated.awaiting_reply);
+    r.advance();
+    require(unrelated.output == bulk(value) && r.completed_during_reclaim == 4);
+    while (io.current_stage() != AsyncCommit::Stage::final_flush)
+        r.advance();
+    require(io.sequence == "DDDDFWF" && db.epoch() == epoch && db.cleaned == 0);
+    require(r.gets_during_reclaim == 4 && r.reclaim_inline_gets == 1);
+    require(set.awaiting_reply && after.awaiting_reply && queued.awaiting_reply);
+    io.forbid_sync = false;
+    while (!r.reclaim_commits)
+        r.advance();
+    require(db.cleaned == 1 && db.epoch() == epoch + 1 && r.reclaim_extents == 4);
+    r.disconnect(set);
+    r.shutdown();
+    require(set.output.empty() && after.output == bulk("new") && queued.output == bulk(value));
+    require(!r.reclaiming() && io.order.empty());
+    Engine recovered(io, 32, false, Engine::Format::ring);
+    require(recovered.get("a", 0)->value == "new" && recovered.get("e", 0)->value == value);
+}
+
+void reclaim_expiry() {
+    Media io;
+    io.configure_cache(128);
+    Engine db(io, 32, true, Engine::Format::ring);
+    db.batch({{"gone", "past", 1}, {"old", "stale"}});
+    db.commit();
+    db.put({"old", "", 0, true});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, false, 1, false,
+              false, false, false, true);
+    db.checkpoint();
+    io.forbid_sync = true;
+    r.advance();
+    require(r.reclaiming() && !r.copy_inflight());
+    r.shutdown();
+    require(io.sequence == "FWF" && !r.copy_reads && db.expired == 1 && db.pages() == 0);
+    io.forbid_sync = false;
+    io.configure_cache(0);
+    Engine recovered(io, 32, false, Engine::Format::ring);
+    require(!recovered.get("gone", 0) && !recovered.get("old", 0));
+}
+
+// A shared fingerprint can direct a GET to a different staged record.
+// Decode and compare the full binary key before using the borrowed bytes.
+void reclaim_collision() {
+    Media io;
+    Engine db(io, 4, true, Engine::Format::ring);
+    db.batch({{"88274", "first"}, {"45500", "second"}});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, false, 1, false,
+              false, false, false, true);
+    db.checkpoint();
+    r.advance();
+    r.advance();
+    require(io.sequence == "D" && r.reclaiming() && !db.plan_get("45500"));
+    ReplyTarget one, two;
+    send(r, two, {"GET", "45500"});
+    send(r, one, {"GET", "88274"});
+    require(two.output == bulk("second") && one.output == bulk("first"));
+    r.shutdown();
+    require(r.reclaim_inline_gets == 2 && r.reclaim_extents == 1 && db.cleaned == 1);
+}
+
+void reclaim_failure(int fault) {
+    Media io;
+    Engine db(io, 32, true, Engine::Format::ring);
+    for (auto k : {"a", "b", "c", "d"})
+        db.put({k, std::string(8192, 'v')});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, false, 1, false,
+              false, false, false, true);
+    io.corrupt = fault == -1;
+    io.fail_read = fault == -2;
+    if (fault == -3)
+        io.truncate_slot = 2;
+    io.fault = fault;
+    db.checkpoint();
+    r.advance();
+    ReplyTarget set;
+    send(r, set, {"SET", "a", "unpublished"});
+    bool failed = false;
+    try {
+        r.shutdown();
+    } catch (const Fault&) {
+        require(fault == -2 || fault >= 0);
+        failed = true;
+    } catch (const std::runtime_error&) {
+        require(fault == -1 || fault == -3);
+        failed = true;
+    }
+    require(failed && set.output.empty() && !r.reclaim_commits && !db.cleaned);
+    if (fault < 0)
+        require(io.sequence.empty());
 }
 
 void publication(int fault) {
@@ -1495,6 +1630,13 @@ int main() {
     exercise();
     page_boundaries();
     cached();
+    async_reclamation();
+    reclaim_expiry();
+    reclaim_collision();
+    for (int fault = -3; fault < 14; ++fault)
+        reclaim_failure(fault);
+    churn("durable", true, true, true, true, false, false, true, false, true);
+    churn("durable", true, true, false, false, false, false, false, false, true);
     churn("durable");
     churn("buffered");
     churn("durable", true);

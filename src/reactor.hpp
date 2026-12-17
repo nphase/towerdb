@@ -95,6 +95,9 @@ template <class Clock> class BasicReactor {
     std::optional<Overwrite> probing;
     bool durable, async_data, yield_reads, work_budgets, async_probes, async_appends;
     bool appending = false;
+    enum class Reclaim { off, idle, reading, publishing };
+    Reclaim reclamation = Reclaim::off;
+    bool foreground_due = false;
     // A pass covers both resuming queued commands and fresh socket dispatch.
     // Charge hits and misses alike, even when no DMA slot is needed.
     struct Pass {
@@ -148,7 +151,7 @@ template <class Clock> class BasicReactor {
     // slice. Once a waiter is present no new GET can refill the slots
     // ahead of it. During publication the original dependency filter holds.
     bool wait_for_copy(bool get) const {
-        return get && (copy_pending || appending) && reads_since_copy >= slots.size();
+        return get && (copy_pending || appending || reclaiming()) && reads_since_copy >= slots.size();
     }
     bool wait_for_reads(bool get, bool query) const {
         // Even a device that completes newest-first must see the oldest
@@ -168,11 +171,14 @@ template <class Clock> class BasicReactor {
     // These DMA slots are separate from the GET pool. Only the owner moves
     // the cursor, after every slot is released and no command is publishing.
     void submit_copy(size_t steps) {
-        db.plan_copy(*copy, steps);
+        if (reclamation == Reclaim::reading)
+            db.plan_reclaim(*copy);
+        else
+            db.plan_copy(*copy, steps);
         reads_since_copy = 0;
         for (size_t j = 0; j < copy->count; ++j) {
             auto& s = copy->sources[j];
-            if (s.address < 2)
+            if (reclamation == Reclaim::off && s.address < 2)
                 continue;
             if (auto hit = device.cached_read(s.block, s.pages)) {
                 s.bytes = std::move(*hit);
@@ -232,6 +238,8 @@ template <class Clock> class BasicReactor {
             profile->record(*trace, trace->published);
         }
         // The only replies allowed during publication are independent GETs.
+        if (reclaiming())
+            ++completed_during_reclaim;
         if (writing) {
             ++completed_during_commit;
             if (writer->writing_data())
@@ -329,6 +337,14 @@ template <class Clock> class BasicReactor {
             disconnect(discarded);
     }
     void progress() {
+        if (reclamation == Reclaim::publishing && db.poll_publication(*writer)) {
+            db.finish_reclaim();
+            reclamation = Reclaim::idle;
+            ++reclaim_commits;
+            // A pending GET may defer resume() past this pass. Do not start
+            // another slice until queued foreground work gets a turn.
+            foreground_due = !queue.empty();
+        }
         if (appending && writer->poll_shadow()) {
             db.finish_extents();
             appending = false;
@@ -354,8 +370,18 @@ template <class Clock> class BasicReactor {
             writing.reset();
             ++commits;
         }
-        if (!pending && !copy_pending && !probing)
-            return;
+        if (pending || copy_pending || probing)
+            poll_reads();
+        // Drain plans on old locators before moving any index entry. This
+        // also runs when the entire source window was in cache.
+        if (reclamation == Reclaim::reading && !copy_pending && !pending) {
+            db.stage_reclaim(clock.wall_ms(), *copy, *writer);
+            reclaim_extents += db.staged.size();
+            reads_since_copy = 0;
+            reclamation = Reclaim::publishing;
+        }
+    }
+    void poll_reads() {
         reader->poll_reads();
         if (probing && !probing->ready)
             poll_probe();
@@ -415,11 +441,18 @@ template <class Clock> class BasicReactor {
             cleaned = db.cleaned;
             begin = clock.now();
         }
-        if (copy)
+        if (reclamation != Reclaim::off && (db.copying() || db.needs_cleaning())) {
+            // Inline maintenance in issue() must leave the writer available.
+            if (allow_append) {
+                reclamation = Reclaim::reading;
+                submit_copy(steps);
+            }
+        } else if (reclamation == Reclaim::off && copy) {
             service_copy(clock.wall_ms(), steps, allow_append);
-        else
+        } else {
             db.maintain(clock.wall_ms(), steps);
-        if (durable)
+        }
+        if (durable && !reclaiming())
             db.commit();
         if (requests)
             requests->maintenance(begin, clock.now(), copying, db.cleaned != cleaned, trace_owner);
@@ -435,6 +468,11 @@ template <class Clock> class BasicReactor {
     size_t probe_reads = 0, gets_during_probe = 0;
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
+    size_t reclaim_commits = 0, reclaim_extents = 0;
+    size_t gets_during_reclaim = 0, completed_during_reclaim = 0, reclaim_inline_gets = 0;
+    bool reclaiming() const {
+        return reclamation == Reclaim::reading || reclamation == Reclaim::publishing;
+    }
     bool shadow_pending() const { return appending; }
     size_t copy_inflight() const { return copy_pending; }
     size_t commits = 0, overlapped = 0, completed_during_commit = 0, deferred = 0;
@@ -444,11 +482,12 @@ template <class Clock> class BasicReactor {
     size_t read_budget_stops = 0, group_budget_stops = 0;
     size_t shared_commits = 0, joined_sets = 0, largest_group = 0;
     size_t waiting() const { return queue.size(); }
-    bool publishing() const { return writing.has_value() || probing.has_value() || appending; }
+    bool publishing() const { return writing || probing || appending || reclaiming(); }
     BasicReactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
                  size_t depth, bool overlap = false, bool async_writes = false, Clock source = {},
                  bool yield = false, size_t group_sets = 1, bool budgets = false,
-                 bool async_checkpoint = false, bool probes = false, bool appends = false)
+                 bool async_checkpoint = false, bool probes = false, bool appends = false,
+                 bool async_reclaim = false)
         : clock(source), device(io), db(engine), profile(timing), durable(mode == "durable"),
           async_data(async_writes), yield_reads(yield || budgets), work_budgets(budgets),
           async_probes(probes), async_appends(appends), group_limit(group_sets), interval(flush_ms),
@@ -467,7 +506,12 @@ template <class Clock> class BasicReactor {
             throw std::invalid_argument("shadow writes require asynchronous checkpoint reads");
         if (db.ring && (async_checkpoint || !durable))
             throw std::invalid_argument("ring layout requires durable foreground publication");
-        if (async_checkpoint) {
+        if (async_reclaim) {
+            if (!db.ring || !async_data)
+                throw std::invalid_argument("async reclamation requires ring and async writes");
+            reclamation = Reclaim::idle;
+        }
+        if (async_checkpoint || async_reclaim) {
             if (!async_data)
                 throw std::invalid_argument("checkpoint reads require asynchronous writes");
             copy = std::make_unique<Engine::CopyBatch>();
@@ -564,6 +608,7 @@ template <class Clock> class BasicReactor {
                 break;
             }
             charge(read);
+            foreground_due = false;
             auto command = std::move(queue.front());
             queue.pop_front();
             track(command, -1);
@@ -588,11 +633,15 @@ template <class Clock> class BasicReactor {
         if (target.request)
             target.request->issued = clock.now();
         if (reader && get) {
+            if (reclaiming())
+                ++gets_during_reclaim;
             if (trace)
                 trace->started = clock.now();
             auto now = clock.wall_ms();
             if (auto plan = db.plan_get(args[1])) {
                 if (auto hit = device.cached_pages(plan->block, plan->pages)) {
+                    if (reclaiming())
+                        ++reclaim_inline_gets;
                     complete(*plan, args[1], now, *hit, &target, resp3, trace);
                     return;
                 }
@@ -629,7 +678,7 @@ template <class Clock> class BasicReactor {
                     ++probing->reads;
                     ++gets_during_probe;
                 }
-                if (copy_pending || appending)
+                if (copy_pending || appending || reclaiming())
                     ++reads_since_copy;
                 if (appending)
                     ++gets_during_append;
@@ -638,6 +687,8 @@ template <class Clock> class BasicReactor {
                 peak = std::max(peak, ++pending);
                 return;
             }
+            if (reclaiming())
+                ++reclaim_inline_gets;
         }
         // Never allow writes, explicit commits, MGET or maintenance to
         // invalidate a planned read. Index misses and unsealed reads are safe.
@@ -737,7 +788,8 @@ template <class Clock> class BasicReactor {
         if (work_budgets)
             left = {};
         bool was_appending = appending;
-        bool was_publishing = publishing() && !appending;
+        bool was_reclaiming = reclaiming();
+        bool was_publishing = publishing() && !appending && !was_reclaiming;
         bool had_reads = pending != 0;
         {
             WorkProfile::Scope poll(db.work, WorkProfile::progress);
@@ -752,7 +804,8 @@ template <class Clock> class BasicReactor {
         // The shared writer gates mutation, publication and maintenance.
         // On shadow completion give queued work a turn before the next
         // window. An inline maintenance call from issue() stays synchronous.
-        if (!copy_pending && !appending && (!was_appending || queue.empty()) &&
+        if (!was_reclaiming && !foreground_due && !copy_pending && !appending &&
+            (!was_appending || queue.empty()) &&
             (maintenance_due || now >= tick || (copy && copy->count) ||
              db.copying() || db.needs_cleaning())) {
             // Draining a slow commit here would strand ready read replies

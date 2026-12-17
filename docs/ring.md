@@ -21,7 +21,7 @@ The new owner processed 374,004 extents and moved 471,879 data pages over 68 wra
 
 ## Disk layout
 
-Start a fresh local experiment with `./build/towerd --file /tmp/new-tower-ring --pages 16384 --keys 8192 --reactor --durability durable --ring`. Use a unique prefix and keep the same settings on reopen. Files and SPDK both support this opt-in format. The normal bank options for shadow reservation, asynchronous checkpointing, deferred mirroring and scanning are incompatible. Foreground asynchronous SPDK writes, reads and probes still work. Old servers cannot open the new layout. No automatic migration or downgrade is provided.
+Start a fresh local experiment with `./build/towerd --file /tmp/new-tower-ring --pages 16384 --keys 8192 --reactor --durability durable --ring`. Use a unique prefix and keep the same settings on reopen. Files and SPDK both support this opt-in format. The normal bank options for shadow reservation, asynchronous checkpointing, deferred mirroring and scanning are incompatible. Foreground asynchronous SPDK writes, reads and probes still work. The optional [asynchronous cleaner](async-reclaim.md) uses the same disk format and barriers. Old servers cannot open the new layout. No automatic migration or downgrade is provided.
 
 Each owner keeps one index. It uses the same [packed records, CRC32C and locator](storage.md) as the bank format. Local blocks 0 and 1 still alternate as commit pages. The remaining span starts at block 2 and is limited to 2³⁹ − 1 pages. All offsets below are bytes within one commit page. Integers are unsigned and little-endian.
 

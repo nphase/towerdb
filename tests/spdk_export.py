@@ -69,9 +69,11 @@ def witness(root):
     ledger = root / "witness.db"
     # Three complete versions fill both sides of the circular log, including
     # layouts with four independently wrapped slices on this 64 MiB fixture.
-    layout = ["--ring"] if mode == "ring" else []
+    layout = ["--ring"] if mode in ("ring", "flow") else []
     versions = 3 if layout else 2
-    options = layout or ["--async-checkpoint", "--defer-mirrors", "--checkpoint-step-pct", "10"]
+    options = layout.copy() or ["--async-checkpoint", "--defer-mirrors", "--checkpoint-step-pct", "10"]
+    if mode == "flow":
+        options.append("--async-reclaim")
     if mode == "appends":
         options.append("--async-appends")
     with serve(n, "--initialize", "--work-budgets", "--async-probes", *options) as (p, client):
@@ -91,6 +93,7 @@ def witness(root):
         seed, = db.execute("SELECT seed FROM run").fetchone()
         assert db.execute("SELECT COUNT(*), SUM(ack) FROM events").fetchone() == (versions * slots, versions * slots)
     population = [0] * n
+    cleanings = 0
     for i in range(slots):
         population[shard(powercheck.key(seed, i), n)] += 1
     for i, count in enumerate(population):
@@ -100,7 +103,12 @@ def witness(root):
         assert meta[prefix + "probe_reads"] == (versions - 1) * count
         if mode == "appends":
             assert meta[prefix + "append_extents"] > 0
+        if mode == "flow":
+            assert meta[prefix + "ring_async_commits"] > 0
+            cleanings += meta[prefix + "ring_async_commits"]
     assert meta["async_appends"] == int(mode == "appends")
+    if mode == "flow":
+        assert meta["async_reclaim"] == 1 and cleanings == meta["checkpoints"]
     if layout:
         assert meta["ring"] == 1
         if n == 1:
@@ -121,10 +129,17 @@ def witness(root):
 
     if layout and n == 1:
         from runtime_trial import serve as runtime
-        with runtime("seastar", env, False, layout, stdout=subprocess.DEVNULL) as (_, client):
+        with runtime("seastar", env, False, options, stdout=subprocess.DEVNULL) as (_, client):
+            if mode == "flow":
+                initial = client.info()["ring_async_commits"]
+                assert client.execute_command("TOWER.CHECKPOINT") == b"QUEUED"
             check_recovery(client)
+            if mode == "flow":
+                commits = client.info()["ring_async_commits"] - initial
+                assert commits > 0
+                print(f"FLOW_SEASTAR gc_commits={commits} checked={slots}", flush=True)
             assert client.set(b"seastar-marker", b"from-seastar")
-    with serve(n, *layout) as (_, client):
+    with serve(n, *(options if layout else [])) as (_, client):
         if layout and n == 1:
             assert client.get(b"seastar-marker") == b"from-seastar"
             assert client.delete(b"seastar-marker") == 1
@@ -153,14 +168,14 @@ def witness(root):
                     assert client.set(k, powercheck.value(seed, 0, (versions - 1) * slots + 1))
     label = "APPEND_WITNESS" if mode == "appends" else "WITNESS"
     if layout:
-        label = "RING_WITNESS"
+        label = "FLOW_WITNESS" if mode == "flow" else "RING_WITNESS"
     counter = "gc_commits" if layout else "switches"
     print(f"{label} owners={n} keys={slots} largest_owner={max(population)} "
           f"acked={versions*slots} probes={(versions-1)*slots} {counter}={meta['checkpoints']} "
           "refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3", flush=True)
 
 
-if mode in ("witness", "appends", "ring"):
+if mode in ("witness", "appends", "ring", "flow"):
     with tempfile.TemporaryDirectory() as d:
         witness(Path(d))
     sys.exit(0)

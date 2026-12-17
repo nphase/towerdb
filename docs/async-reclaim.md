@@ -1,0 +1,59 @@
+# GETs during circular log reclamation
+
+**Independent GETs made progress through the cleaner's storage waits. The initial implementation refused 278 hot writes.** All four paired GET P99s improved, yet none reached 250 µs. A drop in latency accompanied by write refusals does not qualify the workload.
+
+## Ordering and resource bounds
+
+Add `--async-reclaim` to a durable SPDK owner running `--reactor --ring --overlap-reads --read-depth 8 --async-writes`. It defaults off. The [disk layout](ring.md#disk-layout) and recovery procedure are identical with either setting. A file restore needs `--ring` alone as its format option. Native and Seastar owners use the same [reactor](../src/reactor.hpp).
+
+* The owner takes a snapshot of the generation and log head. It reads up to twelve retained pages to cover four extents. A read covers at most three pages. A wrapped window can occupy five of the eight separate maintenance DMA slots. A partial extent at the end can be read again next time. Small records can therefore add read traffic.
+* Independent GETs can finish on the original locations. The owner drains every outstanding read plan before changing the index, rechecks the window, validates record checksums and copies only records at their current indexed address. Expired and superseded records drop out. A cache-only window follows the same path.
+* During publication, reads of a moved record can use the staged bytes. A fingerprint collision still needs a full key check. Data writes, the data flush, the alternate descriptor and the final flush advance by completion. Even an entirely obsolete prefix needs both barriers. The old prefix stays protected until final completion. Any I/O error stops the owner.
+* Mutations wait in the command queue. A GET behind a queued mutation of the same key waits too. Each phase admits at most one read depth of new GET device submissions, so a newest-first device can still finish older work. The first implementation gave the queue a turn after every slice. Expiry sweeps, collision fallbacks and CPU work such as decoding can still occupy the owner synchronously.
+
+Single-owner INFO reports source DMA requests in `checkpoint_reads`, peak and pending in `checkpoint_read_peak` and `checkpoint_read_pending`, and deferrals in `checkpoint_read_yields`. `ring_async_extents` counts staged relocation writes. `ring_async_commits` counts completed reclamation publications separately from client commits. `ring_gets_during_reclaim` counts admitted GETs, `ring_inline_gets` counts those that did not submit foreground DMA, and `ring_gets_completed` counts replies ready before final completion. Socket delivery can be later. Multiple owners expose the commits and completed GETs as `reactor_I_ring_async_commits` and `reactor_I_ring_gets_completed`.
+
+## Paired load at 84.4% physical fill
+
+The [retained trials](results/docker-flow.jsonl) used the [32 MiB workload](ring-density.md#cleaning-trigger) and a 94% trigger. Each distribution ran synchronous, asynchronous, asynchronous and synchronous reclamation on separate RAM-backed SPDK NVMe/TCP targets. Sixteen authenticated clients scheduled 16,000 operations/s over twelve seconds with 256-byte keys and 8 KiB values. Each run checked 2,304 values after SIGKILL and restart. The client reused each key's payload. See the separate version check below.
+
+The two hot asynchronous runs reached the 15-page reserve, with 141 and 137 explicit storage refusals. The hot controls retained at least 150 free pages at sampled slice starts. Their queues drained 1.58–1.89 seconds beyond the scheduled window. Uniform GET P99 varied from 31.8 to 359 ms in the controls and 14.8 to 59.4 ms with the option. These short virtualized runs do not establish device latency. Latencies below start at scheduled arrival and use µs. The write ratio includes preload and descriptors. Source reads and relocation data writes are command counts.
+
+| Case | GET P99 | GET P99.9 | SET P99 | SET OK | Refused | In window | Good ops/s | CPU µs/attempt |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2304-uniform-sync-1 | 359,137.3 | 418,906.1 | 359,137.3 | 28,878 | 0 | 191,864 | 15,984 | 62.07 |
+| 2304-uniform-async-1 | 59,441.2 | 74,186.8 | 62,128.1 | 28,878 | 0 | 191,997 | 16,000 | 58.21 |
+| 2304-uniform-async-2 | 14,827.5 | 29,851.6 | 19,169.3 | 28,878 | 0 | 191,998 | 16,000 | 57.80 |
+| 2304-uniform-sync-2 | 31,817.7 | 40,239.1 | 32,342.0 | 28,878 | 0 | 191,999 | 16,000 | 61.09 |
+| 2304-hot-sync-1 | 2,143,289.3 | 2,315,255.8 | 2,143,289.3 | 28,878 | 0 | 165,778 | 13,828 | 72.10 |
+| 2304-hot-async-1 | 14,762.0 | 31,621.1 | 16,875.5 | 28,737 | 141 | 191,855 | 15,988 | 61.66 |
+| 2304-hot-async-2 | 14,008.3 | 25,428.0 | 16,433.2 | 28,741 | 137 | 191,861 | 15,988 | 61.81 |
+| 2304-hot-sync-2 | 1,851,785.2 | 2,011,168.8 | 1,851,785.2 | 28,878 | 0 | 170,162 | 14,141 | 70.46 |
+
+| Case | GC commits | Pages retired | Data pages copied or mirrored | Min free pages | Wraps | Pages written | WA | Drain ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2304-uniform-sync-1 | 36,432 | 437,184 | 351,330 | 480 | 54 | 512,490 | 7.95 | 11.77 |
+| 2304-uniform-async-1 | 36,095 | 433,140 | 347,286 | 360 | 53 | 508,109 | 7.88 | 0.17 |
+| 2304-uniform-async-2 | 36,108 | 433,296 | 347,442 | 345 | 53 | 508,278 | 7.88 | 0.12 |
+| 2304-uniform-sync-2 | 36,221 | 434,652 | 348,798 | 480 | 54 | 509,747 | 7.91 | 0.02 |
+| 2304-hot-sync-1 | 47,999 | 575,988 | 490,134 | 159 | 71 | 662,861 | 10.28 | 1,885.08 |
+| 2304-hot-async-1 | 45,243 | 542,706 | 457,275 | 15 | 67 | 626,682 | 9.77 | 0.38 |
+| 2304-hot-async-2 | 45,360 | 544,098 | 458,655 | 15 | 67 | 628,195 | 9.79 | 0.31 |
+| 2304-hot-sync-2 | 47,984 | 575,808 | 489,954 | 150 | 71 | 662,666 | 10.28 | 1,577.76 |
+
+| Case | Source reads | Data writes | GETs admitted | GETs ready | Inline GETs |
+|---|---:|---:|---:|---:|---:|
+| 2304-uniform-async-1 | 144,380 | 115,762 | 99,096 | 93,773 | 106 |
+| 2304-uniform-async-2 | 144,432 | 115,814 | 98,005 | 92,736 | 110 |
+| 2304-hot-async-1 | 180,902 | 152,425 | 127,066 | 121,057 | 39 |
+| 2304-hot-async-2 | 181,366 | 152,885 | 127,087 | 120,757 | 41 |
+
+## Recovery
+
+The [reactor tests](../tests/reactor.cpp) hold source reads, complete them out of order, force collisions and expiry, exercise cache-only windows, and queue a disconnected writer followed by a dependent GET. Faults cover corrupt, short and failed source reads plus all fourteen submission and completion boundaries of four data writes, two flushes and one descriptor. The [crash simulator](../tests/crash.cpp) interrupted reads, relocation and an atomic MSET across 32 starting positions. It checked 8,990 cuts, including 3,550 after acknowledgment. Every acknowledged version and both untouched witnesses survived. The synchronous sweep still covers 4,010 cuts. These are simulated interruptions.
+
+The [versioned SPDK drill](results/docker-flow-recovery.txt) recorded 19,200 acknowledged writes and 1,735 asynchronous cleaner commits on one, two and four owners. After killing each server, export left source write and unmap counters unchanged. [The independent ledger](../tests/spdk_export.py) verified the latest version of all 6,400 keys on native restart, file restore and corrected file reopen. It rejected a deliberately stale valid value at each width. Seastar reopened the single-owner device, performed 1,023 asynchronous reclamation commits during verification of 2,304 keys and wrote a marker read back by native. The container used the timer fallback. This tests interoperability. Physical power loss, real NAND wear and a separate failure domain remain open.
+
+## Reproduction
+
+Run `bash /src/ci/stall.sh flow` and `bash /src/ci/stall.sh flow-recovery` in the [isolated fixture](ring.md#reproduce) with a fresh output directory. Generate the tables with `python3 -B ci/fill_report.py --ring flow OUTPUT`. The [accounting test](../tests/fill_results.py) rechecks the stored tables, generations, queue and storage errors, read and write counts, page geometry and restart totals.

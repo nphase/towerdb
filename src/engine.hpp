@@ -67,7 +67,12 @@ class Engine {
     }
     bool contains(const Bank& b, size_t block, size_t count) const;
     void wrap(size_t pages);
-    void reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiting);
+    struct Retirement {
+        size_t before = 0, retired = 0, released = 0, written = 0;
+    } retirement;
+    void reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiting,
+                 View prefetched = {});
+    void finish_reclaim();
     std::unique_ptr<Bank> shadow, spare;
     bool reserved = false, preparing = false;
     size_t reset_region = 0;
@@ -86,7 +91,7 @@ class Engine {
     void finish_commit();
     // Only the reactor may interleave unchanged GETs between these calls.
     template <class> friend class BasicReactor;
-    // A foreground command or one non-final checkpoint window owns
+    // A foreground command, checkpoint window or reclamation slice owns
     // these bytes exclusively until its last DMA completion.
     bool collecting = false;
     std::vector<DataWrite> staged;
@@ -112,6 +117,8 @@ class Engine {
     uint64_t checkpoint_id = 0;
     bool defer_unscanned = false, skip_empty = false;
     size_t planned_end = 0;
+    void plan_reclaim(CopyBatch& batch);
+    void stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer);
     void plan_copy(CopyBatch& batch, size_t budget);
     bool apply_copy(uint64_t now, CopyBatch& batch, AsyncCommit* writer);
     void maintenance(uint64_t now, size_t budget, const std::atomic<bool>* waiting, CopyBatch* batch);

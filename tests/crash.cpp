@@ -753,7 +753,7 @@ static void ring_format() {
     reject(slice, ring);
 }
 
-static void ring_cuts() {
+static void ring_cuts(bool async) {
     // Roll the log one generation at a time. At each starting offset cut
     // every data write, flush and descriptor during a relocation, an atomic
     // update, then another relocation that can reuse the retired prefix.
@@ -772,30 +772,52 @@ static void ring_cuts() {
         seed.maintain(0, 4);
         for (size_t tear : {0, 1, 16, 64, 512, 4092, 4095, 4096, 8192, 12288}) {
             for (int boundary = 0; ; ++boundary) {
-                check_ring(boundary < 32);
-                auto media = base;
+                check_ring(boundary < 64);
+                CopyMedia media;
+                media.cache = media.stable = base.stable;
+                media.paused = false;
                 Engine db(media, 8, false, ring);
                 media.remaining = boundary;
                 media.tear = tear;
                 bool ack = false, done = false;
+                ReplyTarget writer;
                 try {
                     db.checkpoint();
-                    db.maintain(0, 4);
-                    db.batch({{"first", cold}, {"second", "new"}, {"dead", "", 0, true}});
-                    db.commit();
-                    ack = true;
-                    db.checkpoint();
-                    db.maintain(0, 4);
+                    if (async) {
+                        Reactor owner(media, db, nullptr, "durable", 10, 2, true, true, {}, true,
+                                      1, false, false, false, false, true);
+                        owner.advance();
+                        Args set{"MSET", "first", cold, "second", "new", "dead", "new"};
+                        check_ring(owner.reclaiming() && owner.dispatch(writer, set, false, false));
+                        while (writer.awaiting_reply)
+                            owner.advance();
+                        check_ring(writer.output == "+OK\r\n");
+                        if (!owner.reclaiming())
+                            db.checkpoint();
+                        while (owner.reclaim_commits < 2)
+                            owner.advance();
+                        owner.shutdown();
+                    } else {
+                        db.maintain(0, 4);
+                        db.batch({{"first", cold}, {"second", "new"}, {"dead", "", 0, true}});
+                        db.commit();
+                        ack = true;
+                        db.checkpoint();
+                        db.maintain(0, 4);
+                    }
                     done = true;
                 } catch (const Loss&) {
                 }
+                if (async)
+                    ack = writer.output == "+OK\r\n";
                 media.remaining = -1;
                 media.cache = media.stable;
                 Engine r(media, 8, false, ring);
                 auto a = r.get("first", 0), b = r.get("second", 0), gone = r.get("dead", 0);
                 bool before = a && b && gone && a->value == "old" && b->value == "old" &&
                               gone->value == "old";
-                bool after = a && b && !gone && a->value == cold && b->value == "new";
+                bool after = a && b && a->value == cold && b->value == "new" &&
+                             (async ? gone && gone->value == "new" : !gone);
                 check_ring((after || (!ack && before)) && r.get("cold", 0)->value == cold &&
                            r.get("hot", 0)->value == v);
                 if (done)
@@ -806,7 +828,7 @@ static void ring_cuts() {
         }
     }
     check_ring(seed.ring_stats.wraps && seed.ring_stats.skipped_pages);
-    std::cout << traces << " ring cuts, " << acks << " after ACK passed\n";
+    std::cout << (async ? "async " : "") << traces << " ring cuts, " << acks << " after ACK passed\n";
 }
 
 int main() {
@@ -816,7 +838,8 @@ int main() {
     ring_slice_reserve();
     ring_start();
     ring_replay();
-    ring_cuts();
+    ring_cuts(false);
+    ring_cuts(true);
     copy_cuts(false);
     copy_cuts(true);
     copy_cuts(true, true);

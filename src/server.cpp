@@ -57,7 +57,7 @@ struct Config {
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
     size_t ring_start_pct = 0;
-    bool async_appends = false;
+    bool async_appends = false, async_reclaim = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
 Config options(int argc, char** argv) {
@@ -70,6 +70,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--ring") {
             c.format = Engine::Format::ring;
+            continue;
+        }
+        if (k == "--async-reclaim") {
+            c.async_reclaim = true;
             continue;
         }
         if (k == "--async-appends") {
@@ -203,6 +207,8 @@ Config options(int argc, char** argv) {
         (!c.reactor || c.mode != "durable" || c.async_checkpoint ||
          c.reserve_checkpoint || c.checkpoint_step_pct != 50))
         throw std::invalid_argument("--ring requires a durable reactor without bank options");
+    if (c.async_reclaim && (c.format != Engine::Format::ring || !c.async_writes))
+        throw std::invalid_argument("--async-reclaim requires --ring and --async-writes");
     if (c.async_probes && !c.async_writes)
         throw std::invalid_argument("--async-probes requires --async-writes");
     if (c.async_appends && !c.async_checkpoint)
@@ -420,6 +426,10 @@ struct Server {
             inbox->append_extents = reactor->append_extents;
             inbox->gets_during_append = reactor->gets_during_append;
         }
+        if (cfg.async_reclaim) {
+            inbox->reclaim_commits = reactor->reclaim_commits;
+            inbox->completed_during_reclaim = reactor->completed_during_reclaim;
+        }
         if (cfg.async_probes) {
             inbox->probes = reactor->probe_reads;
             inbox->concurrent_gets = reactor->gets_during_probe;
@@ -540,6 +550,10 @@ struct Server {
                     field(prefix + "append_extents", peer.append_extents);
                     field(prefix + "gets_during_append", peer.gets_during_append);
                 }
+                if (cfg.async_reclaim) {
+                    field(prefix + "ring_async_commits", peer.reclaim_commits);
+                    field(prefix + "ring_gets_completed", peer.completed_during_reclaim);
+                }
                 field(prefix + "async_gets", peer.submitted);
                 field(prefix + "joined_sets", peer.joined_sets);
                 field(prefix + "probe_reads", peer.probes);
@@ -576,6 +590,7 @@ struct Server {
         field("checkpoint_step_pct", cfg.checkpoint_step_pct);
         field("async_checkpoint", cfg.async_checkpoint);
         field("async_appends", cfg.async_appends);
+        field("async_reclaim", cfg.async_reclaim);
         field("ring", cfg.format == Engine::Format::ring);
         if (cfg.format == Engine::Format::ring)
             field("ring_start_pct", cfg.ring_start_pct ? cfg.ring_start_pct : 75);
@@ -624,6 +639,11 @@ struct Server {
             auto& stats = engine->checkpoints;
             if (cfg.format == Engine::Format::ring) {
                 auto& log = engine->ring_stats;
+                field("ring_async_commits", reactor->reclaim_commits);
+                field("ring_async_extents", reactor->reclaim_extents);
+                field("ring_gets_during_reclaim", reactor->gets_during_reclaim);
+                field("ring_gets_completed", reactor->completed_during_reclaim);
+                field("ring_inline_gets", reactor->reclaim_inline_gets);
                 field("ring_scanned_extents", log.scanned);
                 field("ring_relocated_pages", log.relocated);
                 field("ring_wraps", log.wraps);
@@ -977,7 +997,7 @@ struct Server {
                                             cfg.flush_ms, cfg.read_depth, cfg.overlap,
                                             cfg.async_writes, ReactorClock{}, cfg.yield_reads,
                                             cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint,
-                                            cfg.async_probes, cfg.async_appends);
+                                            cfg.async_probes, cfg.async_appends, cfg.async_reclaim);
         if (requests)
             engine->work = requests->profile(owner);
         reactor->requests = requests.get();

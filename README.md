@@ -36,7 +36,9 @@ The opt-in [circular log](docs/ring.md) accepted all **231,024 scheduled writes*
 
 [Doubling physical live fill](docs/ring-density.md) from 42.2% to 84.4% exposed multi-second queues. At 84.4%, raising the cleaning trigger to 94% reduced uniform GET P99 to 35–43 ms. Hot traffic still took 1.62–1.68 seconds to drain. The [engine-only density sweep](docs/ring.md#physical-occupancy) checks refusal and recovery separately.
 
-In [132 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), seven met the 250 µs GET P99 target. All seven refused writes. [Paired request traces](docs/refusals.md) show when the bank filled. [Asynchronous destination writes](docs/appends.md) improved six of eight latency comparisons but still refused 30.5% of writes at high fill. The default remains synchronous.
+[Asynchronous reclamation](docs/async-reclaim.md) lowered GET P99 in four paired trials. Hot GET P99 fell from seconds to 14–15 ms, but 278 writes were refused across the two hot runs. The option stays off by default.
+
+In [140 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), seven met the 250 µs GET P99 target. All seven refused writes. [Paired request traces](docs/refusals.md) show when the bank filled. [Asynchronous destination writes](docs/appends.md) improved six of eight latency comparisons but still refused 30.5% of writes at high fill. The default remains synchronous.
 
 [Per-owner timing](docs/work.md) identified blocking key checks during SET. [Asynchronous overwrite verification](docs/probes.md) let unrelated GETs run during those checks, but lowered GET P99 in just three of eight untraced comparisons. It remains optional. Both the native and Seastar runtimes recovered disconnected writes on the delayed SPDK fixture.
 

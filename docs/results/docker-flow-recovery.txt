@@ -1,0 +1,21 @@
+RUN export-flow-1 0 recovery
+recorded=6912 workload finished
+verified_keys=2304 recorded=6912 unresolved=0
+FLOW_SEASTAR gc_commits=1023 checked=2304
+RING_SEASTAR checked=2304 native_marker_verified=1
+verified_keys=2304 recorded=6912 unresolved=0
+verified_keys=2304 recorded=6912 unresolved=0
+verified_keys=2304 recorded=6912 unresolved=0
+FLOW_WITNESS owners=1 keys=2304 largest_owner=2304 acked=6912 probes=4608 gc_commits=705 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3
+RUN export-flow-2 0 recovery
+recorded=6144 workload finished
+verified_keys=2048 recorded=6144 unresolved=0
+verified_keys=2048 recorded=6144 unresolved=0
+verified_keys=2048 recorded=6144 unresolved=0
+FLOW_WITNESS owners=2 keys=2048 largest_owner=1029 acked=6144 probes=4096 gc_commits=514 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3
+RUN export-flow-4 0 recovery
+recorded=6144 workload finished
+verified_keys=2048 recorded=6144 unresolved=0
+verified_keys=2048 recorded=6144 unresolved=0
+verified_keys=2048 recorded=6144 unresolved=0
+FLOW_WITNESS owners=4 keys=2048 largest_owner=532 acked=6144 probes=4096 gc_commits=516 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3

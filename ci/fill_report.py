@@ -28,7 +28,12 @@ def read(path):
 def validate(r):
     kind, live, mix, mode, _ = r["case"].split("-")
     n, deferred = int(live), mode == "defer"
-    circular = kind in ("size", "gate") or (kind in ("ring", "peak") and mode == "fifo")
+    circular = kind in ("size", "gate", "flow") or (kind in ("ring", "peak") and mode == "fifo")
+    overlap = kind == "flow" and mode == "async"
+    if kind == "flow":
+        check(mode in ("sync", "async") and r["info"]["ring"] == 1 and
+              r["info"]["ring_start_pct"] == 94 and r["info"]["async_reclaim"] == int(overlap)
+              and "storage_refusals" in r["info"], "reclamation settings")
     if kind == "gate":
         check(mode in ("75", "94") and r["info"]["ring"] == 1 and
               r["info"]["ring_start_pct"] == int(mode) and
@@ -68,7 +73,7 @@ def validate(r):
           c["refused"] <= 28878 and accepted + rejected == 28878, "refusal counts")
     if "storage_refusals" in info:
         check(info["storage_refusals"] == rejected, "storage refusal counter")
-    check(info["async_gets"] == r["GET"]["samples"] == 163122 and
+    check(info["async_gets"] + info.get("ring_inline_gets", 0) == r["GET"]["samples"] == 163122 and
           load["completed"] == 163122 + accepted and
           load["completed"] + rejected == c["offered"] == 192000 and
           0 <= load["in_window"] <= load["completed"] and load["drain_ns"] >= 0 and
@@ -97,15 +102,33 @@ def validate(r):
           r["reopened"] >= r["last_epoch"], "publication or generation")
     s = {k[11:]: v for k, v in info.items() if k.startswith("checkpoint_")}
     if circular:
-        span = 8190 if mode == "32m" or kind == "gate" else 16382
+        span = 8190 if mode == "32m" or kind in ("gate", "flow") else 16382
         records, padding = divmod(span, 3)
         check(min(s.values()) >= 0 and s["bank_pages"] == span and
-              not any(s[k] for k in ("read_peak", "reads", "read_pending", "skipped_slots",
+              not any(s[k] for k in ("read_pending", "skipped_slots",
                                      "deferred_records", "mirrored_records", "aborts", "shadow_pages")),
               "unexpected shadow work")
         scanned = info["ring_scanned_extents"]
         copied = info["ring_relocated_pages"]
         gap = info["ring_gap_pages"]
+        if kind == "flow":
+            # Exactly one three-page probe per SET attempt, even on refusal.
+            check(info["pages_read"] == 3 * (info["async_gets"] + 28878 + scanned),
+                  "foreground, overwrite and cleaner read balance")
+        if overlap:
+            admitted = info["ring_gets_during_reclaim"]
+            completed = info["ring_gets_completed"]
+            check(s["read_peak"] == 4 and s["reads"] == scanned and
+                  info["ring_async_commits"] == switches and
+                  3 * info["ring_async_extents"] == copied and
+                  0 <= info["ring_inline_gets"] <= completed <= admitted <= 163122 and
+                  admitted - info["ring_inline_gets"] <= 2 * switches * info["read_depth"],
+                  "async source or publication accounting")
+        else:
+            check(not s["read_peak"] and not s["reads"] and
+                  not any(info.get(k, 0) for k in ("ring_async_commits", "ring_async_extents",
+                          "ring_gets_during_reclaim", "ring_gets_completed", "ring_inline_gets")),
+                  "unexpected async reclamation")
         # Three-page records wrap immediately on an exact fit. Otherwise
         # the first subsequent append accounts for the skipped suffix.
         check(0 < switches <= scanned <= 4 * switches and
@@ -116,7 +139,7 @@ def validate(r):
         check(0 < info["ring_wraps"] == wraps and
               info["ring_skipped_pages"] == padding * wraps ==
               info["ring_released_padding"] + gap and gap in (0, padding), "wrap accounting")
-        reserve = 15 if kind in ("size", "gate") else 6
+        reserve = 15 if kind in ("size", "gate", "flow") else 6
         check(3 * n <= s["active_pages"] - gap == 3 * count + copied - 3 * scanned <= span - reserve
               and reserve - padding <= s["min_free_pages"] <= span - 3 * n, "ring page balance")
         return s
@@ -158,6 +181,8 @@ def validate(r):
 RINGS = {kind: [f"{kind}-2304-{mix}-{policy}" for mix in ("uniform", "hot")
                 for policy in ("bank-1", "fifo-1", "fifo-2", "bank-2")]
          for kind in ("ring", "peak")}
+RINGS["flow"] = [f"flow-2304-{mix}-{policy}" for mix in ("uniform", "hot")
+                 for policy in ("sync-1", "async-1", "async-2", "sync-2")]
 RINGS["gate"] = [f"gate-2304-{mix}-{policy}" for mix in ("uniform", "hot")
                  for policy in ("75-1", "94-1", "94-2", "75-2")]
 RINGS["size"] = [f"size-2304-{mix}-{policy}" for mix in ("uniform", "hot")
@@ -193,6 +218,16 @@ def report(rows, order=ORDER):
             print(f"| {r['case'][5:]} | {info['checkpoints']:,} | {s['retired_pages']:,} | "
                   f"{copies:,} | {s['min_free_pages']:,} | {info.get('ring_wraps', '–')} | "
                   f"{info['pages_written']:,} | {wa:.2f} | {r['LOAD']['drain_ns']/1e6:,.2f} |")
+        if order == RINGS["flow"]:
+            print()
+            print("| Case | Source reads | Data writes | GETs admitted | GETs ready | Inline GETs |")
+            print("|---|" + "---:|"*5)
+            for r in rows:
+                m = r["info"]
+                if m["async_reclaim"]:
+                    print(f"| {r['case'][5:]} | {m['checkpoint_reads']:,} | {m['ring_async_extents']:,} | "
+                          f"{m['ring_gets_during_reclaim']:,} | {m['ring_gets_completed']:,} | "
+                          f"{m['ring_inline_gets']:,} |")
         return
     scan = order == SCANS or order[0].startswith("mark-")
     columns = " Skipped | Source reads |" if scan else ""

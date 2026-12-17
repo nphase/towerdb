@@ -15,6 +15,8 @@ with tempfile.TemporaryDirectory() as d:
     for flags in (["--ring"], ["--ring", "--reactor", "--durability", "periodic"],
                   ["--ring", "--reactor", "--reserve-checkpoint"],
                   ["--ring", "--reactor", "--async-checkpoint"],
+                  ["--reactor", "--async-reclaim"],
+                  ["--ring", "--reactor", "--async-reclaim"],
                   ["--ring", "--reactor", "--checkpoint-step-pct", "10"],
                   ["--ring-start-pct", "94", "--reactor"],
                   ["--ring", "--reactor", "--ring-start-pct", "74"],
