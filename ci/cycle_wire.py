@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from cycle_report import PROFILED, WIRE_SUITES, validate, wire_arguments, wire_order
+from cycle_report import PROFILED, STREAMING, WIRE_SUITES, proxy_mode, validate, wire_arguments, wire_order
 from cycle_trial import run
 from durable_report import check
 from network_trial import ROOT, process, retransmits, ticks
@@ -39,10 +39,12 @@ def issue(args, case):
     trace = ["--trace-requests"] if WIRE_SUITES[case] == "clock" else []
     seconds = "6" if trace or WIRE_SUITES[case] == "wire" else "60"
     window = "--windows-gaps" if WIRE_SUITES[case] == "gaps" else "--windows"
-    if WIRE_SUITES[case] == "stream":
+    if WIRE_SUITES[case] in STREAMING:
         seconds, window = "300", "--windows-stream"
-    cmd = ["taskset", "-c", "10,11", "./latency", *trace, "--churn-ms", "100", window,
-           "--poll-workers", "2", *auth, port, "20", rate, seconds, count]
+    watch = ["--watch-cpu", "7"] if WIRE_SUITES[case] == "pulse" else []
+    cpus = "7,10,11" if watch else "10,11"
+    cmd = ["taskset", "-c", cpus, "./latency", *trace, "--churn-ms", "100", window,
+           "--poll-workers", "2", *watch, *auth, port, "20", rate, seconds, count]
 
     def cpu():
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -112,7 +114,7 @@ def proxy(args, stack, route, work, path):
     host = args.host if route == "peer" else LOOPBACK
     cpus = "3"
     if WIRE_SUITES[case] in PROFILED:
-        mode = case.split("-")[1].removeprefix("clock").removeprefix("stream")
+        mode = proxy_mode(case)
         workers = "    nbthread " + mode[-1] + "\n"
         if mode.endswith("2"):
             cpus = "3,5"
@@ -162,7 +164,7 @@ def measure(args, path, db):
         t0, p0 = ticks(db), ticks(px) if px else 0
         start = time.monotonic_ns()
         if route == "peer":
-            if WIRE_SUITES[case] == "stream":
+            if WIRE_SUITES[case] in STREAMING:
                 link.settimeout(390)
             link.sendall((case + "\n").encode())
             meta = json.loads(stream.readline(1024))

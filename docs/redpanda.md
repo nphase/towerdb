@@ -39,6 +39,8 @@ Run `bash ci/publication-model.sh /path/to/tla2tools.jar` with Java and the [TLA
 
 ### Applying R2 to the client latency budget
 
+The [five-minute client measurements](pulse.md) separate time spent waiting on previous replies from new delays. Using one clock for both polling workers and an independent observer lets us test whether they stopped checking for work together. Keep the end-to-end scheduled percentile as the release criterion. Before adding a scheduling policy, check whether the slow path is inside the work that policy controls.
+
 R2 takes completed work from several queues and limits how much runs before the next reactor pass. Its [deficit-weighted round robin scheduler](https://www.redpanda.com/blog/r2-the-engine-of-engines) is worth testing for TowerDB because a cheap cache hit and an 8 KiB durable mutation consume different amounts of work. Track service cost by class, reserve progress for maintenance and measure the longest time until sockets are serviced. A scheduler must keep writes ordered with reads of the same key even when the read queue has credit left.
 
 The [two-host comparison](network.md#two-host-spdk-comparison) gives us two distinct tests. On the hot set, no GET had to wait for the preceding reply on its connection, yet both direct passes reached 314 µs GET P99. Trace the time from socket readiness through reply transmission, including cold reads in the skewed workload. In one uniform run, 10,081 GETs were already due when the previous operation finished. Try to reproduce the first long operation with delayed completions and replay the resulting backlog at several arrival rates. Compare schedulers on both workloads with the same durability barriers. Neither observation establishes that a different scheduler will help.

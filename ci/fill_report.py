@@ -25,6 +25,10 @@ def read(path):
         if key == "WINDOW" and path.name.startswith(("steady-", "ramp-", "watch-", "cycle-", "alloc-", "prefix-", "progress-", "expiry-", "expiry100-", "expirywait-", "expiryio-")):
             row.setdefault("windows", []).append({k: int(v) for k, v in (p.split("=") for p in parts)})
             continue
+        if key == "WATCH":
+            check("watch_cpu" in row["plan"] and key not in row and len(parts) == 1, "unexpected watch")
+            row[key] = json.loads(parts[0])
+            continue
         if key == "REFUSED_SLOT":
             check(row["plan"].get("stream_slots") and len(parts) == 1 and
                   parts[0].startswith("slot=") and "REFUSED_SLOTS" not in row, "unexpected refusal")

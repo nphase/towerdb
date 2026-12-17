@@ -4,7 +4,8 @@ import argparse
 import json
 from pathlib import Path
 
-from cycle_report import PROFILED, WIRE_SUITES, validate, wire_arguments, wire_order
+from cycle_report import PROFILED, STREAMING, WIRE_SUITES, proxy_mode, validate, wire_arguments, wire_order
+import pulse_report
 from proxy_clock import combine, print_clock, verify_clock
 from durable_report import check
 
@@ -36,7 +37,7 @@ def verify_gaps(row, late):
 
 
 def verify_proxy(row):
-    mode = row["case"].split("-")[1].removeprefix("clock").removeprefix("stream")
+    mode = proxy_mode(row["case"])
     threads = int(mode[-1])
     cfg = row["proxy"]
     check(cfg["threads"] == threads and cfg["busy"] == int(mode.startswith("poll")) and
@@ -55,7 +56,7 @@ def verify(row):
     check(row["case"] in WIRE_SUITES, "unexpected path")
     # The streaming client reports resident memory. Absolute peak exchange
     # timestamps and all other peak diagnostics remain loopback-only.
-    allowed = {"peak_kib"} if WIRE_SUITES[row["case"]] == "stream" else set()
+    allowed = {"peak_kib"} if WIRE_SUITES[row["case"]] in STREAMING else set()
     check(all({k for k in w if k.startswith("peak_")} == allowed for w in row["windows"]), "local timing")
     validate(row)
     check(("proxy" in row) == (WIRE_SUITES[row["case"]] in PROFILED), "unexpected proxy profile")
@@ -86,6 +87,8 @@ def verify(row):
           bool(late["blocked"]) == bool(late["blocked_ns"]) and
           late["blocked_ns"] <= min(late["dispatch_ns"], d["blocked_ns"]) and
           late["dispatch_ns"] - late["blocked_ns"] <= d["other_ns"], "late counts")
+    if "WATCH" in row:
+        pulse_report.verify_watch(row["plan"], row["WATCH"], row)
     if "clock" in row:
         verify_clock(row)
     for k in ("dispatch", "rtt"):
@@ -115,7 +118,7 @@ def report(rows, suite="wire"):
     if suite == "clock":
         print("| Mode | GET p99 µs | Slow RTT | Outside | Admission | DB | Return | Outside µs | Admission µs | DB µs | Return µs |")
         print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
-    elif suite == "stream":
+    elif suite in STREAMING:
         print("| Worker | GET p99 µs | GET p99.9 ms | SET p99 µs | Seconds over budget | Late GETs | Peak backlog | Peak queue | Client peak KiB, first → last | Refused |")
         print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     elif suite == "proxy":
@@ -136,7 +139,7 @@ def report(rows, suite="wire"):
         if suite == "clock":
             print_clock(r)
             continue
-        if suite == "stream":
+        if suite in STREAMING:
             items = r["windows"]
             n = sum(w["late"] for w in items)
             late_seconds = sum(w["p99_ns"] >= 250000 for w in items)
@@ -175,7 +178,9 @@ def report(rows, suite="wire"):
         print(f'| {r["plan"]["rate"]:,} | {r["route"]} {r["case"][-1]} | {g["p99_ns"]/1000:,.1f} | '
               f'{g["p999_ns"]/1000:,.1f} | {s["p99_ns"]/1000:,.1f} | {n:,} | '
               f'{late["blocked"]:,} | {late["rtt_only"]:,} | {r["CAPACITY"]["refused"]:,} |')
-    if suite == "stream":
+    if suite == "pulse":
+        pulse_report.report(rows)
+    elif suite == "stream":
         minute_detail(rows)
 
 

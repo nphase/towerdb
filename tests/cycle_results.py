@@ -13,6 +13,7 @@ sys.path.insert(0, str(repo / "ci"))
 from control_report import report as control_report
 from cycle_report import comparison, report, validate
 from cycle_trace import live_report, report as trace_report, verify
+from pulse_report import MINUTE, SECOND, analyze, control_phase, intersect, overlaps, verify_watch
 from proxy_clock import frames, intervals, verify_clock
 from wire_report import report as wire_report, verify as wire_verify, verify_gaps, verify_proxy
 
@@ -132,6 +133,72 @@ for trial in long_runs:
         saved, obj[key] = obj[key], wrong
         reject(wire_verify, trial)
         obj[key] = saved
+
+# Clock-only controls determine the one-second band before any database
+# data is used. A window that merely touches the boundary does not count.
+assert {r["phase_ns"] // 10**9 for r in series("clock-control")} == {13}
+sample_row = {"windows": [{"second": i + 1, "late": 1} for i in range(60)], "GET": {"samples": 1000},
+              "GET_LATE": {"rtt_only": 19, "both": 2},
+              "WATCH": {"phase_ns": 0, "exchanges": [[0, 13 * 10**9, 0, 0, 0, 1, 200],
+                                                      [1, 14 * 10**9, 0, 0, 0, 2, 100]]}}
+assert control_phase(sample_row) == dict(hits=1, other=1, reads=1, wait=200, windows=1, outside=59, rtt_floor=20, percent=5.9)
+sample_row["WATCH"]["phase_ns"] = 1
+assert control_phase(sample_row)["windows"] == 2
+assert control_phase(sample_row)["rtt_floor"] == 19
+sample_row["GET_LATE"] = {"rtt_only": 1, "both": 0}
+assert control_phase(sample_row)["rtt_floor"] == 0
+
+pulses = series("cycle-pulse")
+with redirect_stdout(StringIO()) as table:
+    wire_report(pulses, "pulse")
+assert table.getvalue().strip() in (repo / "docs/pulse.md").read_text()
+reject(lambda rows: wire_report(rows, "pulse"), long_runs)
+for trial in pulses:
+    p, log = trial["plan"], trial["WATCH"]
+    clock = log["observer"]
+    # Recheck the two claims about the worst windows and socket coverage
+    # directly from the saved schedule, independently of the summary table.
+    for minute in range(5):
+        windows = trial["windows"][minute * 60:(minute + 1) * 60]
+        worst = max(windows, key=lambda w: w["p99_ns"])
+        start = (log["phase_ns"] + (worst["second"] - 1) * SECOND) % MINUTE
+        assert 12 * SECOND < start < 14 * SECOND
+        affected = {slot % p["clients"] for slot, ready, *_ in log["exchanges"]
+                    if ready // MINUTE == minute and (log["phase_ns"] + ready) % MINUTE // SECOND == 13}
+        assert affected == set(range(p["clients"]))
+    phase = control_phase(trial)
+    expected = (524, 30110, 21204) if trial["proxy"]["busy"] else (319, 60388, 56167)
+    assert (phase["hits"], phase["outside"], phase["rtt_floor"]) == expected
+    assert trial["digest"] == long_runs[0]["digest"] and not trial["CAPACITY"]["refused"]
+    for obj, key, wrong in ((log, "phase_ns", 60_000_000_000),
+                            (log, "threshold_ns", 1_000), (log, "workers", log["workers"][:1]),
+                            (clock, "gaps", [[0, 9_000_000], [8_000_000, 17_000_000]]),
+                            (clock, "first", 1), (log["workers"][0], "visits", 1)):
+        saved, obj[key] = obj[key], wrong
+        reject(lambda data: verify_watch(p, data, trial), log)
+        obj[key] = saved
+    first = log["exchanges"][0]
+    for index, wrong in ((0, -1), (1, first[2]+1), (2, first[3]+1), (3, first[1]+4_999_999),
+                         (4, 4800000), (5, first[4]+1), (6, 10**18)):
+        saved, first[index] = first[index], wrong
+        reject(lambda data: verify_watch(p, data, trial), log)
+        first[index] = saved
+    _, _, shared, groups = analyze(trial)
+    assert sum(c["heads"] for c in groups) == len(log["exchanges"])
+    assert sum(c["reads"] for c in groups) == sum(e[5] for e in log["exchanges"])
+    assert sum(c["wait"] for c in groups) == sum(e[6] for e in log["exchanges"])
+
+# An observer interval can span two worker gaps. Never add two shorter
+# pieces to count them as a single pause.
+ms = 1_000_000
+left = [(0, 20*ms), (30*ms, 42*ms)]
+right = [(0, 5*ms), (6*ms, 11*ms), (16*ms, 22*ms), (24*ms, 34*ms)]
+assert intersect(left, right) == right[:2] == intersect(right, left)
+assert intersect([(0, 10*ms)], [(5*ms + 1, 15*ms)]) == []
+for start in range(45):
+    for end in range(start, 46):
+        assert overlaps([a for a, _ in left], left, start*ms, end*ms) == any(
+            min(end*ms, b) - max(start*ms, a) >= 5*ms for a, b in left)
 
 proxies = series("cycle-proxy")
 with redirect_stdout(StringIO()) as table:

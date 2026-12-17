@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 from cycle_ledger import expires, key, key_id, value
 from durable_report import check
 from fill_report import check_replies
+from pulse_report import verify_watch
 
 
 def latest(keys, operations):
@@ -79,7 +80,9 @@ def verify(path, client=None):
                 over += w["p99_ns"] >= 250000
                 continue
             check(seconds == duration and name not in rows, "incomplete windows or duplicate summary")
-            if name == "VERSIONS":
+            if name == "WATCH":
+                rows[name] = json.loads(" ".join(parts))
+            elif name == "VERSIONS":
                 check(len(parts) == keys, "wrong ledger size")
                 versions = latest(keys, offered)
                 digest = hashlib.sha256()
@@ -90,6 +93,9 @@ def verify(path, client=None):
             else:
                 rows[name] = fields(parts)
 
+    if "watch_cpu" in p:
+        check("WATCH" in rows, "missing watch data")
+        verify_watch(p, rows.pop("WATCH"), rows)
     groups = {"GET", "SET", "REFUSED", "GET_HIT", "GET_MISS", "GET_1024", "GET_4096", "GET_8192"}
     check(set(rows) == groups | {k + "_SUM" for k in groups} |
           {"STREAM", "LOAD", "DISPATCH", "CAPACITY", "GET_LATE", "REFUSED_SLOTS",

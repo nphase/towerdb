@@ -5,6 +5,7 @@
 #include "latency_connection.hpp"
 #include "poll_gaps.hpp"
 #include "sample_queue.hpp"
+#include "poll_watch.hpp"
 #include <csignal>
 #include <cstdlib>
 #include <algorithm>
@@ -147,6 +148,15 @@ int main(int argc, char** argv) try {
         argc -= 2;
         argv += 2;
     }
+    int watch_cpu = -1;
+    if (argc > 2 && std::string_view(argv[1]) == "--watch-cpu") {
+        size_t used = 0;
+        watch_cpu = std::stoi(argv[2], &used);
+        if (argv[2][used] || watch_cpu < 0 || !streaming || !poll_workers)
+            return 2;
+        argc -= 2;
+        argv += 2;
+    }
     int spin_us = 60;
     if (argc > 2 && std::string_view(argv[1]) == "--spin-us") {
         size_t used = 0;
@@ -175,7 +185,7 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
-               "latency [--trace-capacity | --trace-requests] --churn-ms N {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N "
+               "latency [--trace-capacity | --trace-requests] --churn-ms N {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n";
         return 2;
     }
@@ -200,6 +210,8 @@ int main(int argc, char** argv) try {
         port > 65535 || clients < 1 || clients > 64 || poll_workers > clients || rate < 1 || rate > 10000000 || seconds < 1 ||
         seconds > 604800)
         return 2;
+    if (watch_cpu >= 0)
+        bench::PollWatch::validate(poll_workers, watch_cpu);
     auto operations = int64_t(rate) * seconds;
     const auto limit = owners || client_only || trace_capacity || dispatch_trace || (relative_trace && churn)
                            ? tower::RequestTrace::group_limit
@@ -257,6 +269,8 @@ int main(int argc, char** argv) try {
         std::cout << " windows=1";
     if (streaming)
         std::cout << " stream_slots=" << Queue::capacity;
+    if (watch_cpu >= 0)
+        std::cout << " watch_cpu=" << watch_cpu;
     if (poll_gaps)
         std::cout << " poll_gaps=1";
     if (poll_workers)
@@ -433,6 +447,9 @@ int main(int argc, char** argv) try {
     uint64_t late_blocked = 0, prior_ns = 0;
     std::array<int64_t, mix::mutable_keys> latest{};
     const int workers = poll_workers ? poll_workers : clients;
+    std::unique_ptr<bench::PollWatch> watch;
+    if (watch_cpu >= 0)
+        watch = std::make_unique<bench::PollWatch>(workers, watch_cpu, start);
     std::vector<std::jthread> pool;
     for (int w = 0; w < workers; ++w)
         pool.emplace_back([&, w] {
@@ -459,6 +476,7 @@ int main(int argc, char** argv) try {
                     }
                     return;
                 }
+                auto* progress = watch ? &watch->workers[w] : nullptr;
                 int active = 0;
                 for (i = w; i < clients; i += workers) {
                     if (lanes[i].slot < operations) {
@@ -474,6 +492,8 @@ int main(int argc, char** argv) try {
                         if (l.slot >= operations)
                             continue;
                         const auto now = Clock::now();
+                        if (progress)
+                            progress->sample(now);
                         if (!l.pending) {
                             if (now < l.target)
                                 continue;
@@ -499,6 +519,8 @@ int main(int argc, char** argv) try {
                             --active;
                     }
                 }
+                if (progress)
+                    progress->sample(Clock::now());
             } catch (const std::exception& e) {
                 // One writer, read by main only after every jthread joins.
                 if (!failed.exchange(true))
@@ -545,6 +567,8 @@ int main(int argc, char** argv) try {
                     sum += elapsed;
                 }
                 const auto wait = std::max(previous[lane], s.scheduled) - s.scheduled;
+                if (watch)
+                    watch->exchange(j, s.get, s.scheduled, s.scheduled + wait, s.sent, s.finish);
                 previous[lane] = s.finish;
                 if (poll_gaps)
                     visits.add(heads[j % clients], s.get, s.scheduled, s.sent, s.finish, gaps[j].ns);
@@ -637,6 +661,8 @@ int main(int argc, char** argv) try {
     pool.clear();
     if (failed)
         throw std::runtime_error("benchmark request failed, incomplete results, " + first_error);
+    if (watch)
+        watch->report(std::cout);
     // Only the isolated same-host experiment can relate these times to
     // the server's steady clock. Ordinary traces stay relative to start.
     if (loopback || local_windows)

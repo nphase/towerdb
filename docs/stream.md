@@ -36,6 +36,8 @@ Ordinary waiting missed the target in more one-second intervals but had fewer la
 
 Earlier [clock controls](client-pacing.md#timing-without-towerdb) saw recurring pauses even without the database running. These new runs did not sample independent CPU clocks or correlate absolute timestamps. The fixed order and shared VM limit the proxy comparison. Keep both policies available for dedicated-host measurements.
 
+The [next comparison](pulse.md) checks both polling workers against a continuously sampling observer on another client CPU. It reverses the order of the two proxy policies and checks the recurring interval against earlier timing controls.
+
 ## What the client retains
 
 The existing `--windows` report stores every request until the end of the run. Its 4,194,304-request limit allows 262 complete seconds at 16,000 commands/s. [The client](../tools/latency.cpp) accepts `--churn-ms N --windows-stream --poll-workers W` for schedules up to seven days. It can use the same plaintext loopback or authenticated TLS connections. This mode excludes request traces and poll gap history.
