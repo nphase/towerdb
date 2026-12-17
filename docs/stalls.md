@@ -100,3 +100,45 @@ The [results](results/docker-yield.jsonl) cover 20 fresh SPDK RAM targets and 72
 | clean | base-2 | 29,196.3 | 74,842.1 | 37,158.9 | 4,500.000 | 0.264 | 0 | 14 | — |
 
 Rerun the container command above with `fairness` and `cleaning` in separate fresh output directories. Run `python3 -B ci/yield_report.py "$fairness" "$cleaning"` to [check all passes](../ci/yield_report.py). The report requires verified counts, no rejections, both checkpoint completions on the smaller device and no full-slot spin waits with yielding enabled. Compare with larger devices and longer runs before drawing a conclusion about steady-state cleaning.
+
+## Separating proxy and TLS costs
+
+**The local control showed extra CPU consumption for TLS, with substantial variability in latency even on direct TCP.** The untraced HAProxy process used 0.135–0.142 vCPU forwarding plaintext over loopback and 0.174–0.201 vCPU terminating mutual TLS. All 12 proxy passes reported zero connections queued for the backend and zero backend connection or response errors. This counter measures pending connections. It cannot rule out delays moving data through established sockets.
+
+The [trial](../ci/proxy_trial.py) keeps AUTH enabled for all three routes. Direct uses the TowerDB listener. Proxy adds HAProxy with a plaintext listener restricted to the isolated container's loopback interface. TLS uses the [deployment configuration](../deploy/haproxy.cfg) with disposable certificates. Each pass uses a fresh RAM-backed SPDK namespace and the same 4,500/s workload as the rate sweep. HAProxy 2.8 runs on CPU 4. Each distribution runs in forward and reverse order followed by one traced pass per route. All 648,000 operations completed with checked replies and zero rejections.
+
+Client percentiles below are µs from scheduled arrival. CPU is average vCPUs during the client process including preload. In window counts verified operations within the eight-second schedule. Max queued comes from the HAProxy backend qmax counter over its lifetime.
+
+| Workload | Route | GET P99 | P99.9 | SET P99 | In window | Server CPU | Proxy CPU | Max queued |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| uniform | direct 1 | 359.4 | 477.7 | 426.5 | 36,000 | 0.210 | 0.000 | — |
+| uniform | proxy 1 | 316.9 | 557.1 | 390.7 | 35,999 | 0.197 | 0.137 | 0 |
+| uniform | tls 1 | 9,322.5 | 37,027.8 | 13,090.8 | 35,999 | 0.238 | 0.186 | 0 |
+| uniform | tls 2 | 366.6 | 1,435.6 | 434.7 | 36,000 | 0.202 | 0.174 | 0 |
+| uniform | proxy 2 | 1,910.8 | 14,975.0 | 3,493.9 | 35,999 | 0.214 | 0.142 | 0 |
+| uniform | direct 2 | 369.2 | 921.6 | 430.6 | 36,000 | 0.203 | 0.000 | — |
+| uniform traced | direct 1 | 34,668.5 | 75,104.3 | 45,613.1 | 35,999 | 0.277 | 0.000 | — |
+| uniform traced | proxy 1 | 816.1 | 16,564.2 | 1,343.5 | 36,000 | 0.214 | 0.137 | 0 |
+| uniform traced | tls 1 | 36,831.2 | 84,279.3 | 25,198.6 | 35,999 | 0.215 | 0.182 | 0 |
+| hot | direct 1 | 330.2 | 573.4 | 407.0 | 35,999 | 0.161 | 0.000 | — |
+| hot | proxy 1 | 434.2 | 12,550.1 | 577.5 | 35,998 | 0.166 | 0.139 | 0 |
+| hot | tls 1 | 1,452.0 | 5,070.8 | 1,800.2 | 36,000 | 0.201 | 0.201 | 0 |
+| hot | tls 2 | 311.8 | 817.2 | 422.4 | 36,000 | 0.170 | 0.178 | 0 |
+| hot | proxy 2 | 302.6 | 13,402.1 | 410.6 | 35,999 | 0.163 | 0.135 | 0 |
+| hot | direct 2 | 223.0 | 1,124.4 | 320.0 | 36,000 | 0.162 | 0.000 | — |
+| hot traced | direct 1 | 232.7 | 1,304.6 | 368.6 | 36,000 | 0.173 | 0.000 | — |
+| hot traced | proxy 1 | 280.6 | 3,543.0 | 450.6 | 35,999 | 0.171 | 0.137 | 0 |
+| hot traced | tls 1 | 289.3 | 2,170.9 | 389.1 | 36,000 | 0.161 | 0.167 | 0 |
+
+The [paired measurements](results/docker-proxy.jsonl) show different starts to the longest backlogs. On direct uniform traffic, the first blocking GET on that connection took 5.231 ms round trip with 5.058 ms between read submission and observed completion. On uniform TLS, the initial GET was dispatched 3.510 ms late and took another 11.530 ms round trip. The server measured 1.624 ms from admission through send. Time outside those boundaries can include both hosts' scheduling, network buffers and proxy work. The direct and TLS examples show why aggregate percentiles cannot locate the first delay.
+
+The untraced uniform TLS result changed from 9.323 ms to 367 µs when repeating the same route. No route met 250 µs consistently. Keep mutual TLS and measure both hosts during the next [remote run](network.md#two-host-spdk-comparison). This control cannot explain the earlier multi-second backlog or establish that a different TCP stack would help.
+
+Run inside the isolated SPDK container as described under [reproduction](#reproduce). The image needs HAProxy, redis-py and OpenSSL. The test only initializes its own new loopback RAM namespace.
+
+```sh
+out=$(mktemp -d)
+docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-spdk bash /src/ci/stall.sh transport
+python3 -B ci/proxy_report.py "$out"
+python3 -B ci/proxy_report.py docs/results/docker-proxy.jsonl
+```

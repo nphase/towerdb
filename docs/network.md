@@ -2,6 +2,8 @@
 
 TowerDB binds its plaintext TCP socket to 127.0.0.1. The optional [HAProxy configuration](../deploy/haproxy.cfg) runs alongside one single-node server. It accepts TLS 1.3, requires a certificate issued by the configured client CA and forwards RESP over loopback. The server sees a local connection and still checks its own AUTH password. See the [HAProxy bind options](https://docs.haproxy.org/2.8/configuration.html#5.1-verify).
 
+See also the [loopback proxy and TLS comparison](stalls.md#separating-proxy-and-tls-costs) with independent plaintext controls and connection queue counters.
+
 ## Isolated test
 
 From the repository root with Docker running, build the test image and start two containers on a private internal network.

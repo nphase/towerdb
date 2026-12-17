@@ -29,6 +29,10 @@ trial() (
     rpc.py nvmf_create_subsystem "$nqn" -a -s TOWER0001
     rpc.py nvmf_subsystem_add_ns "$nqn" scratch
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
+    if [[ $label == *-proxy-* || $label == *-tls-* || $label == *-direct-* ]]; then
+        python3 -B /src/ci/proxy_trial.py "$output"
+        return
+    fi
     local trace=(--trace-requests) mix=() spin=()
     if [[ $dist == hot ]]; then mix=(128 90); fi
     if [[ $label == plain* ]]; then trace=(); fi
@@ -86,5 +90,14 @@ case "${1:-sweep}" in
         trial "plain-clean-yield-1" 4500 uniform --yield-reads
         trial "plain-clean-yield-2" 4500 uniform --yield-reads
         trial "plain-clean-base-2" 4500 uniform ;;
+    transport)
+        for dist in uniform hot; do
+            for route in direct-1 proxy-1 tls-1 tls-2 proxy-2 direct-2; do
+                trial "plain-$dist-$route" 4500 "$dist"
+            done
+            for route in direct-1 proxy-1 tls-1; do
+                trial "trace-$dist-$route" 4500 "$dist"
+            done
+        done ;;
     *) exit 2 ;;
 esac
