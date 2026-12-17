@@ -64,7 +64,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare adjacent relocation writes in one transfer with separate submissions](docs/coalesce.md). Retain the same recovery protocol and measure scheduled GET P99, errors and write cost.
 - [x] [Check the circular cleaner across eight physical fill levels](docs/ring.md#physical-occupancy). Restore progress after a mutation behind the scan cursor and reserve space for a full relocation pass.
 - [x] [Measure admission and index probes through repeated delete and expiry cycles](docs/ring-churn.md) at a fixed population. Verify the same keys after restart.
-- [ ] Repeat expiry and delete churn over the network during automatic cleaning. Check miss latency, saturation and admission at higher key counts.
+- [x] [Check admission during network deletes and expiry](docs/route-capacity.md#expired-keys-and-replacement-writes) with automatic cleaning and replacement keys on the same owners. Count refusals by cause and verify recovery.
+- [ ] Measure miss latency and time to release expired slots across repeated churn at higher populations. Track skew and compare sweep budgets with concurrent cleaning.
 - [ ] Measure the cost of each work class and the gap between socket polls on dedicated hardware before testing a deficit scheduler.
 - [x] [Compare up-front checkpoint memory and incremental reset](docs/operations.md#reserving-checkpoint-memory) with allocation on demand.
 - [x] [Count hash routing for 100 billion IDs](docs/route-capacity.md), size equal slices and verify admission and recovery on small live reactors.

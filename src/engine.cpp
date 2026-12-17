@@ -251,7 +251,7 @@ void Engine::replay() {
                 active.index.erase(p);
             } else {
                 if (!p.found && ++active.count > capacity)
-                    throw Full("increase recovery capacity");
+                    throw Full("increase recovery capacity", Full::Limit::keys);
                 active.index.set(p, location(block * page + pos, bytes.size(), r.expires));
                 active.note(p.pos, r.expires);
             }
@@ -454,7 +454,9 @@ void Engine::batch(std::vector<Record> records) {
             added.insert(r.key);
         reserve += (header + r.key.size() + r.value.size() + page - 1) / page;
     }
-    if (reserve > data_limit() || added.size() > capacity - active.count)
+    if (added.size() > capacity - active.count)
+        throw Full("batch too large", Full::Limit::keys);
+    if (reserve > data_limit())
         throw Full("batch too large");
     for (auto& r : records)
         put(std::move(r));
@@ -471,7 +473,7 @@ void Engine::put_checked(Record r, std::optional<uint64_t> verified) {
     if (!p.found && r.deleted)
         return;
     if (!p.found && active.count == capacity)
-        throw Full("key limit");
+        throw Full("key limit", Full::Limit::keys);
     append(active, r, p);
     if (log.remaining)
         log.changed = true;

@@ -559,7 +559,7 @@ template <class Clock> class BasicReactor {
     ReactorTiming timing;
     RequestLog* requests = nullptr;
     size_t trace_owner = 0;
-    size_t submitted = 0, peak = 0, full = 0, storage_refusals = 0;
+    size_t submitted = 0, peak = 0, full = 0, storage_refusals = 0, key_limit_refusals = 0;
     size_t probe_reads = 0, gets_during_probe = 0;
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
@@ -879,8 +879,10 @@ template <class Clock> class BasicReactor {
                 reply = "+OK\r\n";
             } else
                 reply = execute(db, args, clock.wall_ms(), resp3);
-        } catch (const Full&) {
+        } catch (const Full& failure) {
             ++storage_refusals;
+            if (failure.limit == Full::Limit::keys)
+                ++key_limit_refusals;
             if (target.request) {
                 target.request->refused = true;
                 target.request->free_pages = db.bank_pages() - db.pages();

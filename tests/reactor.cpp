@@ -932,7 +932,7 @@ void reclaim_pressure(bool space) {
     r.shutdown();
     require(unrelated.output == bulk(old) && after.output == bulk(space ? next : old));
     require(set.output == (space ? "+OK\r\n" : "-OOM storage capacity reached\r\n"));
-    require(r.storage_refusals == !space && r.commits == space);
+    require(r.storage_refusals == !space && !r.key_limit_refusals && r.commits == space);
     Engine recovered(io, 100, false, Engine::Format::ring);
     require(recovered.get("0", 0)->value == (space ? next : old));
     require(recovered.get("4", 0)->value == old);
@@ -2077,7 +2077,7 @@ void grouped_sets() {
     require(!limited.shared_commits && limited.commits == 3 && !small.get("c", 0));
     // A follower that cannot join is retried at the head. Count only the
     // final refusal, never the speculative attempt to join a group.
-    require(limited.storage_refusals == 1);
+    require(limited.storage_refusals == 1 && limited.key_limit_refusals == 1);
 }
 
 void saturation() {

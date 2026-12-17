@@ -207,6 +207,14 @@ def witness(root):
           "refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3", flush=True)
 
 
+if mode in ("routing", "routing-spare"):
+    from route_recovery import run
+    assert n == 4
+    with tempfile.TemporaryDirectory() as d:
+        run(Path(d), snapshot, stats, 64 if mode == "routing-spare" else 0)
+    sys.exit(0)
+
+
 if mode and mode.startswith("queue-"):
     from dense_recovery import run
     _, runtime, policy, *extra = mode.split("-")

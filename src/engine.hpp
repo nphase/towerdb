@@ -16,7 +16,10 @@ struct Record {
     bool deleted = false;
 };
 struct Full : std::runtime_error {
-    using std::runtime_error::runtime_error;
+    enum class Limit { pages, keys };
+    Limit limit;
+    explicit Full(const char* message, Limit which = Limit::pages)
+        : std::runtime_error(message), limit(which) {}
 };
 
 // One reactor owns the engine. Device errors are fatal and must fence the owner.

@@ -464,6 +464,11 @@ case "${1:-sweep}" in
         for n in 1 2 4; do
             trial "export-witness-$n" 0 recovery "$n" witness
         done ;;
+    route-recovery)
+        cmake --build . -j4 --target route_counts towerctl
+        for mode in routing routing-spare routing-spare routing; do
+            trial "export-$mode" 0 recovery 4 "$mode"
+        done ;;
     queue-trigger)
         cmake --build . -j4 --target towerctl
         for runtime in native-4 native-1 seastar-1; do

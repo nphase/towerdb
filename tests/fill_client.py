@@ -136,13 +136,18 @@ with tempfile.TemporaryDirectory() as root:
                 assert peer("SET", keys[0], b"second") == b"+OK"
                 assert peer("GET", keys[0]) == b"second" and peer("GET", keys[1]) is None
             meta = info(peer)
-            assert meta[b"storage_refusals"] == width * (width + 1) // 2
+            assert meta[b"storage_refusals"] == meta[b"key_limit_refusals"] == width * (width + 1) // 2
             assert meta[b"rejected_commands"] == 0
             if reactor and width == 2:
                 assert meta[b"reactor_0_storage_refusals"] == 1
                 assert meta[b"reactor_1_storage_refusals"] == 2
+                assert meta[b"reactor_0_key_limit_refusals"] == 1
+                assert meta[b"reactor_1_key_limit_refusals"] == 2
+            assert peer("MSET", keys[0], b"x", keys[1], b"y") == oom[:-2]
+            assert peer("GET", keys[0]) == b"second"
+            assert info(peer)[b"key_limit_refusals"] == meta[b"key_limit_refusals"] + 1
             peer.close()
         with serve(path, reactor=reactor, shards=width, keys=1) as (port, _):
             peer = Client(port)
-            assert not info(peer)[b"storage_refusals"]
+            assert not info(peer)[b"storage_refusals"] and not info(peer)[b"key_limit_refusals"]
             peer.close()

@@ -314,7 +314,7 @@ std::unique_ptr<Device> open_shard(const Config& cfg, size_t id) {
 struct Worker : JobQueue {
     std::promise<void> ready;
     std::atomic<size_t> count = 0, reads = 0, writes = 0, commits = 0, gc = 0, logical = 0;
-    std::atomic<size_t> hits = 0, misses = 0, storage_refusals = 0;
+    std::atomic<size_t> hits = 0, misses = 0, storage_refusals = 0, key_limit_refusals = 0;
     std::jthread thread;
     Worker(const Config& cfg, size_t id, int wake) {
         thread = std::jthread([&, id, wake](std::stop_token token) {
@@ -357,8 +357,10 @@ struct Worker : JobQueue {
                     for (auto& job : batch) {
                         try {
                             replies.push_back(job.run(db, now_ms()));
-                        } catch (const Full&) {
+                        } catch (const Full& failure) {
                             ++storage_refusals;
+                            if (failure.limit == Full::Limit::keys)
+                                ++key_limit_refusals;
                             replies.push_back("-OOM storage capacity reached\r\n");
                         }
                     }
@@ -454,8 +456,10 @@ struct Server {
             inbox->logical = engine->logical_bytes;
         }
         inbox->publishing = reactor->publishing();
-        if (inbox->storage_refusals.load(std::memory_order_relaxed) != reactor->storage_refusals)
+        if (inbox->storage_refusals.load(std::memory_order_relaxed) != reactor->storage_refusals) {
             inbox->storage_refusals = reactor->storage_refusals;
+            inbox->key_limit_refusals = reactor->key_limit_refusals;
+        }
         inbox->submitted = reactor->submitted;
         inbox->joined_sets = reactor->joined_sets;
         if (cfg.async_appends) {
@@ -525,7 +529,8 @@ struct Server {
     }
     std::string info(bool size_only) {
         size_t keys = 0, r = 0, w = 0, c = 0, g = 0, l = 0;
-        size_t hits = 0, misses = 0, overlapped = 0, deferred = 0, storage_refusals = 0;
+        size_t hits = 0, misses = 0, overlapped = 0, deferred = 0;
+        size_t storage_refusals = 0, key_limit_refusals = 0;
         for (auto& worker : workers) {
             keys += worker->count;
             r += worker->reads;
@@ -534,6 +539,7 @@ struct Server {
             g += worker->gc;
             l += worker->logical;
             storage_refusals += worker->storage_refusals;
+            key_limit_refusals += worker->key_limit_refusals;
             hits += worker->hits;
             misses += worker->misses;
             overlapped += worker->overlapped;
@@ -550,6 +556,7 @@ struct Server {
                 g += peer.cleaned;
                 l += peer.logical;
                 storage_refusals += peer.storage_refusals;
+                key_limit_refusals += peer.key_limit_refusals;
                 hits += peer.hits;
                 misses += peer.misses;
                 total += peer.commands;
@@ -559,6 +566,7 @@ struct Server {
             }
         } else if (reactor) {
             storage_refusals = reactor->storage_refusals;
+            key_limit_refusals = reactor->key_limit_refusals;
             overlapped = reactor->overlapped;
             deferred = reactor->deferred;
             keys = engine->size();
@@ -580,6 +588,7 @@ struct Server {
         field("total_commands_processed", total);
         field("rejected_commands", errors);
         field("storage_refusals", storage_refusals);
+        field("key_limit_refusals", key_limit_refusals);
         if (group) {
             field("adaptive_wake", cfg.adaptive_wake);
             field("rotate_accept", cfg.rotate_accept);
@@ -596,6 +605,7 @@ struct Server {
                 field(prefix + "accepted", peer.accepted);
                 field(prefix + "keys", peer.keys);
                 field(prefix + "storage_refusals", peer.storage_refusals);
+                field(prefix + "key_limit_refusals", peer.key_limit_refusals);
                 if (cfg.async_appends) {
                     field(prefix + "append_extents", peer.append_extents);
                     field(prefix + "gets_during_append", peer.gets_during_append);

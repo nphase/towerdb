@@ -25,7 +25,7 @@ The [driver](../tools/ring_churn.cpp) uses an in-memory device with 14,563 data 
 | 12 | 1,023 | 700 | 2,560 | 35 | 5,069 | 584 |
 | 16 | 1,024 | 726 | 5,120 | 38 | 5,120 | 294 |
 
-[Original results](results/ring-churn-before.txt) and [counted results](results/ring-churn-counted.txt) have identical page totals at every turn. Explicit deletes took 282,625 page writes and 15 wraps. Expiry during cleaning took 245,761 writes and 14 wraps. The test also checks an idle expiry sweep in a collision chain crossing the end of the table. These workloads establish neither a worst-case probe bound nor admission under concurrent network traffic.
+[Original results](results/ring-churn-before.txt) and [counted results](results/ring-churn-counted.txt) have identical page totals at every turn. Explicit deletes took 282,625 page writes and 15 wraps. Expiry during cleaning took 245,761 writes and 14 wraps. The test also checks an idle expiry sweep in a collision chain crossing the end of the table. These workloads establish neither a worst-case probe bound nor admission under concurrent network traffic. A [four-owner network test](route-capacity.md#expired-keys-and-replacement-writes) checks whether expired keys leave room for their replacements during automatic cleaning.
 
 ## Ten million resident entries
 

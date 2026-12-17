@@ -1,0 +1,8 @@
+CHURN limit=1212 retained=[43, 49, 55, 51] refused=[0, 0, 42, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1212 replacement_refusals=42 cleanings=3835 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0
+CHURN limit=1276 retained=[49, 50, 56, 59] refused=[0, 0, 0, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1276 replacement_refusals=0 cleanings=3836 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0
+CHURN limit=1276 retained=[48, 46, 55, 56] refused=[0, 0, 0, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1276 replacement_refusals=0 cleanings=3836 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0
+CHURN limit=1212 retained=[46, 49, 56, 54] refused=[0, 0, 47, 0]
+ROUTING keys=4608 mean_limit=1152 refused=60 limit=1212 replacement_refusals=47 cleanings=3836 replaced=512 checked=5120 restored=5120 page_refusals=0 export_writes=0 export_unmaps=0

@@ -38,6 +38,28 @@ At four owners the modeled circular layout requires about 1.504 TB for slots and
 
 The [integration test](../tests/route_capacity.py) sends IDs 0 through 256 with distinct 8 KiB values to two file-backed ring reactors. They split 133 and 124. With a limit of 129 the server refuses exactly four SETs. With 133 per owner it accepts all 257. At 540 pages per owner there is no cleaning on first load. Reducing the slice to 539 pages triggers cleaning on the busier owner. The test kills the server in each case, reopens the files and verifies every value and every expected miss. A separate Python hash checks all 65,536 bins for small ranges near both ends of the full ID space, including uneven worker splits.
 
+## Expired keys and replacement writes
+
+**A key can already miss on GET and still consume a position in the index.** In this four-owner trial, reserving 64 more key positions per owner let all 512 replacement SETs succeed on the first attempt. With just enough space for the original keys, 42 and 47 replacements were refused. The [server counters](server.md#options-and-semantics) identified every refusal as a key limit. None came from the storage page budget.
+
+The [network test](../tests/route_recovery.py) uses a fresh 64 MiB RAM-backed SPDK NVMe/TCP namespace in each run. Each native owner has 4,096 pages. It uses durable replies, asynchronous overwrites, a 94% circular cleaning trigger, paced SET groups of up to eight and [queued GETs](write-delays.md#serving-independent-queued-gets). It sends eight-byte IDs with versioned 8 KiB values. This is an admission and recovery test with bursts of writes. It has no scheduled latency target.
+
+1. The 4,608 IDs split 1,132 / 1,131 / 1,212 / 1,133. At the mean limit of 1,152, the server refuses exactly 60 SETs on owner 2. Kill the server. Reopen with a higher key limit and confirm all 4,548 acknowledged payloads and 60 misses.
+2. Insert the missing keys and overwrite the entire population three times. On each owner delete 64 keys and give 64 others a one-millisecond TTL. Wait 20 ms and confirm all 512 GETs miss.
+3. Record how many expired keys still count toward each owner's limit. Attempt 128 fresh IDs on each owner with the same page budget. Recheck every value and miss after the index counts settle. Retry only explicitly refused writes, with a different value version.
+4. Kill the server again. Export the namespace while offline and verify that the export issued no writes or unmaps. On both the original namespace and restored files, check 4,608 current values and 512 misses.
+
+An [initial comparison](results/docker-routing-pilot.txt) observed 43 and 46 replacement refusals at the smaller limit. A [repeat with the new counter](results/docker-routing-limits.txt) separated key limits from page pressure. In each series the second pair reverses the order. The table shows the instrumented repeat. The retained count is a sample before replacement begins. Sweeps can free more positions as writes arrive.
+
+| Key limit per owner | Retained on owner 2 | Refused replacements | Other owners refused | Cleaning publications | Final checks per copy |
+|---:|---:|---:|---:|---:|---:|
+| 1,212 | 55 | 42 | 0 | 3,835 | 5,120 |
+| 1,276 | 56 | 0 | 0 | 3,836 | 5,120 |
+| 1,276 | 55 | 0 | 0 | 3,836 | 5,120 |
+| 1,212 | 56 | 47 | 0 | 3,836 | 5,120 |
+
+All retries succeeded. Adding 64 positions covers this specific 64-key expiry burst on each owner. For a real deployment, measure the largest number of expired records awaiting a sweep alongside the live population and expected growth on each owner. A slower sweep or larger burst can exceed this allowance. The experiment does not bound expiry latency at full scale.
+
 ## Reproduce
 
 The saved scan used eight workers on Apple silicon with Apple Clang 21. For the Linux repeat, change the worker count to 11 and compare all JSON fields except `workers`. For a smaller run, reduce the count and choose no more workers than IDs. The last command runs the live boundary checks against loopback.
@@ -49,4 +71,11 @@ build/route_counts 0 100000000000 8 > build/routes-100b.json
 python3 -B ci/route_capacity.py build/routes-100b.json
 python3 -B ci/route_capacity.py docs/results/routes-100b.json --owners 4 16 32 --ring-start-pct 94
 ctest --test-dir build -R '^route_capacity$' --output-on-failure
+```
+
+For the four-owner expiry and recovery checks, build the [isolated SPDK fixture](ring.md#reproduce). The test requires CPUs 1, 2, 4, 6 and 8 in the container. Every run creates a new in-memory target. The exact counts at the time of the sweep depend on timing.
+
+```sh
+out=$(mktemp -d)
+docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-spdk bash /src/ci/stall.sh route-recovery
 ```

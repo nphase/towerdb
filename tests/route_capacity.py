@@ -4,6 +4,7 @@ from contextlib import redirect_stdout, closing
 from io import StringIO
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -109,9 +110,33 @@ def check_full(path):
     assert table.getvalue().strip() in (root / "docs/route-capacity.md").read_text()
 
 
+def check_replacements(path, instrumented):
+    lines = path.read_text().splitlines()
+    assert len(lines) == 8
+    for i, limit in enumerate((1212, 1276, 1276, 1212)):
+        match = re.fullmatch(r"CHURN limit=(\d+) retained=(\[.*\]) refused=(\[.*\])", lines[2*i])
+        assert match and int(match[1]) == limit
+        lag, failed = json.loads(match[2]), json.loads(match[3])
+        assert len(lag) == len(failed) == 4 and all(0 <= n <= 64 for n in lag)
+        assert failed == [0, 0, sum(failed), 0] and 0 <= sum(failed) <= max(0, 1212 + lag[2] - limit)
+        name, *fields = lines[2*i+1].split()
+        values = {k: int(v) for k, v in (s.split("=") for s in fields)}
+        cleaned = values.pop("cleanings")
+        assert name == "ROUTING" and cleaned > 0
+        if instrumented:
+            assert values.pop("page_refusals") == 0
+            assert (f"| {limit:,} | {lag[2]} | {sum(failed)} | 0 | {cleaned:,} | 5,120 |"
+                    in (root / "docs/route-capacity.md").read_text())
+        assert values == dict(keys=4608, mean_limit=1152, refused=60, limit=limit,
+                              replacement_refusals=sum(failed), replaced=512, checked=5120,
+                              restored=5120, export_writes=0, export_unmaps=0)
+
+
 data = root / "docs/results/routes-100b.json"
 if data.exists():
     check_full(data)
+    for series in ("pilot", "limits"):
+        check_replacements(data.with_name(f"docker-routing-{series}.txt"), series == "limits")
 r = check_counts()
 assert sorted(r["counts"]) == [124, 133] and r["mean_limit"] == 129 and r["overflow"] == 4
 assert r["pages"] == 540 and r["spare"] == 9 and r["slot_bytes"] + r["expiry_bytes"] == 4024
