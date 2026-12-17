@@ -42,10 +42,14 @@ def layout(count):
     return [shard(key(i), 4) for i in range(count)]
 
 
+def requests(count, operations):
+    for slot in range(operations):
+        yield key_id(slot, count), (slot % 20 + slot // 20) % 20 in (0, 7, 14)
+
+
 @lru_cache(maxsize=4)
 def stream(count, operations):
-    return [(key_id(slot, count), (slot % 20 + slot // 20) % 20 in (0, 7, 14))
-            for slot in range(operations)]
+    return list(requests(count, operations))
 
 
 def replay(row):
@@ -63,7 +67,10 @@ def replay(row):
         events[owner]["initial"] += 1
         events[owner]["pages"] += width(i)+1
     errors = [0] * p["seconds"]
-    for slot, (i, write) in enumerate(stream(count, p["rate"] * p["seconds"])):
+    # Traces need indexed access. A long verification pass must not build
+    # or cache one Python tuple per request.
+    schedule = requests if p.get("stream_slots") else stream
+    for slot, (i, write) in enumerate(schedule(count, p["rate"] * p["seconds"])):
         e = events[owners[i]]
         if write:
             if f"s{slot}" in slots:

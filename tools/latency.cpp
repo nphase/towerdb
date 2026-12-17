@@ -4,6 +4,7 @@
 #include "request_trace.hpp"
 #include "latency_connection.hpp"
 #include "poll_gaps.hpp"
+#include "sample_queue.hpp"
 #include <csignal>
 #include <cstdlib>
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <optional>
 #include <random>
 #include <thread>
+#include <sys/resource.h>
 #include <vector>
 
 using namespace std::chrono;
@@ -124,9 +126,10 @@ int main(int argc, char** argv) try {
     }
     bool local_windows = argc > 1 && std::string_view(argv[1]) == "--windows-local";
     const bool poll_gaps = argc > 1 && std::string_view(argv[1]) == "--windows-gaps";
-    if (poll_gaps && (!churn || trace))
+    const bool streaming = argc > 1 && std::string_view(argv[1]) == "--windows-stream";
+    if ((poll_gaps || streaming) && (!churn || trace))
         return 2;
-    bool windows = local_windows || poll_gaps || (argc > 1 && std::string_view(argv[1]) == "--windows");
+    bool windows = local_windows || poll_gaps || streaming || (argc > 1 && std::string_view(argv[1]) == "--windows");
     if (windows) {
         --argc;
         ++argv;
@@ -172,7 +175,7 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
-               "latency [--trace-capacity | --trace-requests] --churn-ms N {--windows | --windows-local | --windows-gaps} --poll-workers N "
+               "latency [--trace-capacity | --trace-requests] --churn-ms N {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n";
         return 2;
     }
@@ -206,9 +209,8 @@ int main(int argc, char** argv) try {
     if (pause_us && pause_slot + clients >= operations)
         return 2;
     int64_t pause_begin = 0, pause_end = 0;
-    // Bound the optional arrival history independently of the untraced
-    // benchmark. The window report is calculated after the timed run.
-    if ((windows && (operations > 4194304 || seconds > 3600)) ||
+    // Bound full arrival histories. Streaming instead uses one fixed queue per lane.
+    if ((windows && !streaming && (operations > 4194304 || seconds > 3600)) ||
         (dispatch_trace && operations > int64_t(limit)))
         return 2;
     if (trace && operations > int64_t(limit))
@@ -222,7 +224,9 @@ int main(int argc, char** argv) try {
     struct Pacing {
         int64_t prepared, awake;
     };
-    std::vector<Sample> samples(trace || dispatch_trace || windows ? operations : 0);
+    using Queue = bench::SampleQueue<Sample>;
+    auto queues = streaming ? std::make_unique<Queue[]>(clients) : nullptr;
+    std::vector<Sample> samples(trace || dispatch_trace || (windows && !streaming) ? operations : 0);
     std::vector<Pacing> pacing(dispatch_trace ? operations : 0);
     // For gap diagnostics retain the largest interval between
     // attempts to progress this exchange, including the final socket call.
@@ -230,6 +234,10 @@ int main(int argc, char** argv) try {
         int64_t ns = 0, end = 0;
     };
     std::vector<CheckGap> gaps((local_windows || poll_gaps) && poll_workers ? operations : 0);
+    auto flush_stream = [&] {
+        if (streaming && !std::cout.flush())
+            throw std::runtime_error("incomplete streaming output");
+    };
     if (probe)
         std::cout << (ping ? "ping_only=1 " : "get_only=1 ");
     std::cout << "keys=" << (ping ? 0 : keys)
@@ -247,6 +255,8 @@ int main(int argc, char** argv) try {
         std::cout << " trace_dispatch=1";
     if (windows)
         std::cout << " windows=1";
+    if (streaming)
+        std::cout << " stream_slots=" << Queue::capacity;
     if (poll_gaps)
         std::cout << " poll_gaps=1";
     if (poll_workers)
@@ -256,6 +266,7 @@ int main(int argc, char** argv) try {
     if (hot_keys)
         std::cout << " hot_keys=" << hot_keys << " hot_percent=" << hot_pct;
     std::cout << std::endl;
+    flush_stream();
     const std::string get = "*2\r\n$3\r\nGET\r\n", set = "*3\r\n$3\r\nSET\r\n", ok = "+OK\r\n";
     const auto key = [capacity, mixed](uint64_t id) {
         if (!capacity)
@@ -306,7 +317,6 @@ int main(int argc, char** argv) try {
     }
     std::atomic<bool> failed{false};
     std::string first_error;
-    std::vector<std::jthread> pool;
     auto start = Clock::now() + milliseconds(300);
     const auto deadline = start + std::chrono::seconds(seconds);
     // A lane always owns exactly one connection, its deterministic request
@@ -366,11 +376,13 @@ int main(int argc, char** argv) try {
     };
     auto complete = [&](int i, Lane& l, bool accepted, Clock::time_point finish) {
         const auto target = l.target, sent = l.sent;
-        if (!samples.empty())
-            samples[l.slot] = {ns(target - start), ns(sent - start), ns(finish - start),
-                               l.read, accepted, l.width};
+        Sample current;
+        if (!samples.empty() || streaming) {
+            auto& s = streaming ? current : samples[l.slot];
+            s = {ns(target - start), ns(sent - start), ns(finish - start), l.read, accepted, l.width};
+        }
         if (churn) {
-            auto& s = samples[l.slot];
+            auto& s = streaming ? current : samples[l.slot];
             if (l.read) {
                 s.updated = l.state->version != 0;
                 s.expiring = l.state->expiring;
@@ -381,6 +393,8 @@ int main(int argc, char** argv) try {
                 l.state->acknowledge(l.slot + 1, l.ttl, sent, finish);
             }
         }
+        if (streaming)
+            queues[i].push(current);
         // Only the previous verified reply can occupy this part of dispatch.
         auto& m = stats[i];
         if (l.read) {
@@ -413,7 +427,13 @@ int main(int argc, char** argv) try {
             gap = {elapsed, ns(at - start)};
         l.last_check = at;
     };
+    std::vector<Samples> widths(mixed ? mix::value_sizes.size() : 0), outcomes(churn ? 2 : 0);
+    uint64_t ttl_writes = 0, ttl_reads = 0, updated = 0, uncertain = 0;
+    LateGets late_gets;
+    uint64_t late_blocked = 0, prior_ns = 0;
+    std::array<int64_t, mix::mutable_keys> latest{};
     const int workers = poll_workers ? poll_workers : clients;
+    std::vector<std::jthread> pool;
     for (int w = 0; w < workers; ++w)
         pool.emplace_back([&, w] {
             int i = w;
@@ -487,34 +507,14 @@ int main(int argc, char** argv) try {
                                   (ping ? " PING " : lanes[i].read ? " GET " : " SET ") + e.what();
             }
         });
-    pool.clear();
-    if (failed)
-        throw std::runtime_error("benchmark request failed, no results reported, " + first_error);
-    // Only the isolated same-host experiment can relate these times to
-    // the server's steady clock. Ordinary traces stay relative to start.
-    if (loopback || local_windows)
-        std::cout << "LOOPBACK_START " << ns(start.time_since_epoch()) << '\n';
-    if (pause_us)
-        std::cout << "PAUSE " << pause_slot << ' ' << pause_us << ' ' << pause_begin << ' '
-                  << pause_end << '\n';
-    for (size_t j = 0; (trace || dispatch_trace) && j < samples.size(); ++j) {
-        auto& s = samples[j];
-        std::cout << (dispatch_trace ? "TIMING " : "CLIENT ") << j % clients + 1 << ' ' << j / clients
-                  << (s.get ? " GET" : s.accepted ? " SET" : " REFUSED")
-                  << ' ' << s.scheduled;
-        if (dispatch_trace)
-            std::cout << ' ' << pacing[j].prepared << ' ' << pacing[j].awake;
-        std::cout << ' ' << s.sent << ' ' << s.finish << '\n';
-    }
-    if (windows) {
+    auto report_windows = [&] {
         // Attribute latency to the scheduled second even when an operation
         // does not start until much later. Count carry-over at each deadline.
         std::vector<uint64_t> completions(seconds);
-        for (auto& s : samples) {
-            auto bucket = std::max(s.scheduled / 1000000000, (s.finish - 1) / 1000000000);
-            if (bucket < seconds)
-                ++completions[bucket];
-        }
+        // One counter per second (at most seven days), even if a reply
+        // crosses many boundaries. No later slot can finish before its due time.
+        std::array<int64_t, 64> previous{};
+        std::array<uint64_t, 3> sums{};
         std::vector<bench::PollHead> heads(poll_gaps ? clients : 0);
         uint64_t backlog = 0;
         for (int i = 0; i < seconds; ++i) {
@@ -524,26 +524,70 @@ int main(int argc, char** argv) try {
             bench::PollWindow visits;
             const Sample* longest = nullptr;
             for (int64_t j = int64_t(i)*rate; j < int64_t(i+1)*rate; ++j) {
-                auto& s = samples[j];
-                auto elapsed = s.finish - s.scheduled;
+                const auto lane = j % clients;
+                Sample current;
+                if (streaming) {
+                    while (!queues[lane].pop(current)) {
+                        if (failed)
+                            return;
+                        std::this_thread::sleep_for(milliseconds(1));
+                    }
+                }
+                const auto& s = streaming ? current : samples[j];
+                const auto elapsed = s.finish - s.scheduled;
+                const auto bucket = std::max<int64_t>(i, (s.finish - 1) / 1000000000);
+                if (bucket < seconds)
+                    ++completions[bucket];
+                if (streaming) {
+                    auto& sum = sums[s.get ? 0 : s.accepted ? 1 : 2];
+                    if (UINT64_MAX - sum < uint64_t(elapsed))
+                        throw std::overflow_error("latency total overflow");
+                    sum += elapsed;
+                }
+                const auto wait = std::max(previous[lane], s.scheduled) - s.scheduled;
+                previous[lane] = s.finish;
                 if (poll_gaps)
                     visits.add(heads[j % clients], s.get, s.scheduled, s.sent, s.finish, gaps[j].ns);
                 if (local_windows && (!longest || s.finish - s.sent > longest->finish - longest->sent))
-                    longest = &s;
+                    longest = &samples[j];
                 if (s.get) {
                     if (local_windows || churn) {
-                        auto prior = j < clients ? 0 : samples[j - clients].finish;
-                        blocked += std::max(prior, s.scheduled) - s.scheduled;
+                        blocked += wait;
                         dispatch += s.sent - s.scheduled;
                     }
                     reads->elapsed.add(elapsed);
                     reads->schedule.add(s.sent - s.scheduled);
                     reads->roundtrip.add(s.finish - s.sent);
                     late += elapsed >= 250000;
+                    if (mixed) {
+                        auto add = [&](Samples& group) {
+                            group.schedule.add(s.sent - s.scheduled);
+                            group.elapsed.add(elapsed);
+                            group.roundtrip.add(s.finish - s.sent);
+                        };
+                        add(widths[s.width]);
+                        if (churn) {
+                            updated += s.updated;
+                            ttl_reads += s.expiring;
+                            uncertain += s.uncertain;
+                            add(outcomes[s.missed]);
+                            if (!local_windows && elapsed >= 250000) {
+                                late_gets.add(s.sent - s.scheduled, s.finish - s.sent);
+                                late_blocked += wait > 0;
+                                prior_ns += wait;
+                            }
+                        }
+                    }
                 } else if (s.accepted) {
                     writes->add(elapsed);
+                    if (churn)
+                        ttl_writes += s.expiring;
+                    else if (mixed)
+                        latest.at(mix::write_key(j)) = j + 1;
                 } else {
                     ++rejected;
+                    if (streaming)
+                        std::cout << "REFUSED_SLOT slot=" << j << '\n';
                 }
             }
             backlog += rate;
@@ -562,6 +606,16 @@ int main(int argc, char** argv) try {
                           << " peak_end_ns=" << longest->finish << " peak_get=" << int(longest->get);
             if (local_windows || churn)
                 std::cout << " blocked_ns=" << blocked << " other_ns=" << dispatch - blocked;
+            if (streaming) {
+                rusage usage{};
+                if (getrusage(RUSAGE_SELF, &usage))
+                    throw std::runtime_error("getrusage failed");
+                auto peak_kib = usage.ru_maxrss;
+#ifdef __APPLE__
+                peak_kib /= 1024;
+#endif
+                std::cout << " peak_kib=" << peak_kib;
+            }
             if (poll_gaps)
                 std::cout << visits;
             if (longest && !gaps.empty()) {
@@ -569,7 +623,43 @@ int main(int argc, char** argv) try {
                 std::cout << " peak_gap_ns=" << gap.ns << " peak_gap_end_ns=" << gap.end;
             }
             std::cout << '\n';
+            flush_stream();
         }
+    };
+    if (streaming) {
+        try {
+            report_windows();
+        } catch (...) {
+            failed = true;
+            throw;
+        }
+    }
+    pool.clear();
+    if (failed)
+        throw std::runtime_error("benchmark request failed, incomplete results, " + first_error);
+    // Only the isolated same-host experiment can relate these times to
+    // the server's steady clock. Ordinary traces stay relative to start.
+    if (loopback || local_windows)
+        std::cout << "LOOPBACK_START " << ns(start.time_since_epoch()) << '\n';
+    if (pause_us)
+        std::cout << "PAUSE " << pause_slot << ' ' << pause_us << ' ' << pause_begin << ' '
+                  << pause_end << '\n';
+    for (size_t j = 0; (trace || dispatch_trace) && j < samples.size(); ++j) {
+        auto& s = samples[j];
+        std::cout << (dispatch_trace ? "TIMING " : "CLIENT ") << j % clients + 1 << ' ' << j / clients
+                  << (s.get ? " GET" : s.accepted ? " SET" : " REFUSED")
+                  << ' ' << s.scheduled;
+        if (dispatch_trace)
+            std::cout << ' ' << pacing[j].prepared << ' ' << pacing[j].awake;
+        std::cout << ' ' << s.sent << ' ' << s.finish << '\n';
+    }
+    if (windows && !streaming)
+        report_windows();
+    if (streaming) {
+        uint64_t peak = 0;
+        for (int i = 0; i < clients; ++i)
+            peak = std::max(peak, queues[i].high_water());
+        std::cout << "STREAM peak_per_lane=" << peak << '\n';
     }
     auto all = std::make_unique<Pair>();
     for (auto& p : stats) {
@@ -628,56 +718,17 @@ int main(int argc, char** argv) try {
         }
     }
     if (mixed) {
-        // Reconstruct from verified responses outside the timed interval.
-        // Keep remote timings relative to the client's own schedule.
         if (churn && !local_windows) {
-            LateGets m;
-            uint64_t blocked = 0, prior_ns = 0;
-            for (size_t j = 0; j < samples.size(); ++j) {
-                const auto& s = samples[j];
-                if (!s.get || s.finish - s.scheduled < 250000)
-                    continue;
-                m.add(s.sent - s.scheduled, s.finish - s.sent);
-                if (j >= size_t(clients) && samples[j - clients].finish > s.scheduled) {
-                    ++blocked;
-                    prior_ns += samples[j - clients].finish - s.scheduled;
-                }
-            }
+            const auto& m = late_gets;
             std::cout << "GET_LATE dispatch_only=" << m.dispatch_only << " rtt_only=" << m.rtt_only
                       << " both=" << m.both << " combined=" << m.combined
                       << " dispatch_ns=" << m.dispatch_ns << " rtt_ns=" << m.rtt_ns
-                      << " blocked=" << blocked << " blocked_ns=" << prior_ns << '\n';
+                      << " blocked=" << late_blocked << " blocked_ns=" << prior_ns << '\n';
         }
-        std::vector<Samples> widths(mix::value_sizes.size());
-        std::vector<Samples> outcomes(churn ? 2 : 0);
-        uint64_t ttl_writes = 0, ttl_reads = 0, updated = 0, uncertain = 0;
-        std::array<int64_t, mix::mutable_keys> latest{};
         std::cout << "REFUSED_SLOTS";
-        for (size_t slot = 0; slot < samples.size(); ++slot) {
-            const auto& s = samples[slot];
-            if (s.get) {
-                auto& w = widths[s.width];
-                w.schedule.add(s.sent - s.scheduled);
-                w.elapsed.add(s.finish - s.scheduled);
-                w.roundtrip.add(s.finish - s.sent);
-                if (churn) {
-                    updated += s.updated;
-                    ttl_reads += s.expiring;
-                    uncertain += s.uncertain;
-                    auto& h = outcomes[s.missed];
-                    h.schedule.add(s.sent - s.scheduled);
-                    h.elapsed.add(s.finish - s.scheduled);
-                    h.roundtrip.add(s.finish - s.sent);
-                }
-            } else if (s.accepted) {
-                if (churn)
-                    ttl_writes += s.expiring;
-                else
-                    latest.at(mix::write_key(slot)) = slot + 1;
-            } else {
+        for (size_t slot = 0; slot < samples.size(); ++slot)
+            if (!samples[slot].accepted)
                 std::cout << " s" << slot << "=1";
-            }
-        }
         std::cout << "\nVERSIONS";
         for (size_t i = 0; i < (churn ? states.size() : latest.size()); ++i)
             std::cout << " k" << i << '=' << (churn ? states[i].version : latest[i]);
@@ -693,6 +744,7 @@ int main(int argc, char** argv) try {
             report(label.c_str(), &widths[i]);
         }
     }
+    flush_stream();
     return rejections ? 3 : 0;
 } catch (const std::exception& e) {
     std::cerr << "latency: " << e.what() << '\n';

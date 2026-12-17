@@ -2,6 +2,7 @@
 """Record a client-side witness for a disposable durable TowerDB power-loss drill."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import secrets
@@ -96,7 +97,7 @@ def verify(client, path):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("action", choices=["write", "verify"])
+    cli.add_argument("action", choices=["write", "verify", "verify-stream"])
     cli.add_argument("ledger", type=Path)
     cli.add_argument("host", help="private host matching the server certificate")
     cli.add_argument("port", type=int)
@@ -115,6 +116,9 @@ def main():
                      ssl_keyfile=str(args.certs / "client.key")) as client:
         if args.action == "write":
             write(client, args.ledger, args.keys, args.writes)
+        elif args.action == "verify-stream":
+            from stream_check import verify as verify_stream
+            print(json.dumps(verify_stream(args.ledger, client), sort_keys=True))
         else:
             verify(client, args.ledger)
 
@@ -122,5 +126,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, sqlite3.Error, redis.RedisError, ValueError) as error:
+    except (OSError, sqlite3.Error, redis.RedisError, KeyError, ValueError) as error:
         sys.exit(f"drill stopped: {error}")

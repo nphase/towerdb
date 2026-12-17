@@ -223,6 +223,30 @@ The native load generator accepts durations up to seven days. For a 72-hour expe
 
 From another shell on the same host run `./build/latency 6380 4 5000 259200`. At full rate this schedules 1.296 billion requests, approximately 194 million updates. The load generator fails on a mismatched reply or timeout. This is a hot-set endurance test only. Run separate high-fill and cold-data trials before extrapolating. The command documents a future experiment and is not a recorded result.
 
+### Versioned 72-hour workload
+
+Use [streaming windows](stream.md) to rotate writes over the whole population, verify the bytes on each GET and check the last version of every key after a restart. This is a separate proposed hardware run. Use a disposable empty target, a durable server and a separate load host. Reserve the device write budget before starting. At 16,000 commands/s for 259,200 seconds this schedules 4,147,200,000 commands and 622,080,000 SETs plus preload. Record drive counters before, during and after the run. Server page counts measure engine writes. They cannot establish physical NAND wear.
+
+Set HOST to the private name from the server certificate, CERTS to the client certificate directory and TOWER_PASSWORD in the client environment. The example uses 7,820 records and the [mixed-width workload](cycle.md). Match the live population and spare space to the target device before interpreting wear. Keep the log on the client and check the driver exit code.
+
+```sh
+set -eu
+out=$(mktemp -d)
+echo "$out"
+./build/latency --churn-ms 100 --windows-stream --poll-workers 2 \
+  --tls "$HOST" "$CERTS/server-ca.crt" "$CERTS/client.crt" "$CERTS/client.key" \
+  6502 20 16000 259200 7820 > "$out/client"
+python3 -B tools/stream_check.py "$out/client"
+```
+
+After the schedule drains, stop all writers. Restart TowerDB with the original storage geometry. Keep other writers off the recovered instance and run the following command using the same client log. Repeat against a restored copy with its own host and credentials.
+
+```sh
+python3 -B tools/powercheck.py verify-stream "$out/client" "$HOST" 6502 "$CERTS"
+```
+
+Require checked to match the key count, a zero exit from each command and scheduled GET p99 below 250,000 ns for the latency target. Check p99.9, individual slow seconds, missed deadlines and backlog separately. The command waits out the final TTL and reads every expected key over authenticated TLS. It requires the complete client log and rejects any storage refusal. Use the [separate acknowledgment witness](#independent-acknowledgment-ledger) when interrupting power during writes. A completed schedule cannot witness an in-flight write.
+
 ## Cache and expiration regression tests
 
 [Two 10M-operation runs](results/cache-soak.txt) on ARM64 Linux in Docker used the same deterministic stream on separate temporary files. Run `./build/soak 10000000 --cache` and `./build/soak 10000000`. The cache variant allocates 256 pages (1 MiB) and clears the cache before every recovery. Both runs applied 1,501,758 updates, performed 93 bank switches and verified all 2,048 keys against the model on 21 reopens. Both wrote 376,840,192 bytes at 1.655× engine write amplification.

@@ -29,6 +29,8 @@ def live_order():
 
 
 def wire_order(suite="wire"):
+    if suite == "stream":
+        return [f"cycle-stream{mode}1-16000-peer-7820-packed-1" for mode in ("poll", "wait")]
     if suite in ("proxy", "clock"):
         modes = (("wait1", "poll1", "wait2", "poll2") if suite == "proxy"
                  else ("clockwait1", "clockpoll1"))
@@ -44,7 +46,8 @@ def wire_order(suite="wire"):
             for route in (routes if rep == 1 else reversed(routes))]
 
 
-WIRE_MODES = ("minute", "gaps", "proxy", "clock")
+WIRE_MODES = ("minute", "gaps", "proxy", "clock", "stream")
+PROFILED = ("proxy", "clock", "stream")
 WIRE_SUITES = {case: suite for suite in ("wire", *WIRE_MODES) for case in wire_order(suite)}
 
 
@@ -94,10 +97,17 @@ def validate(row):
     live = row["case"] in live_order() or wire
     rate = int(row["case"].split("-")[2]) if wire else 16000
     check(traced or live or row["case"] in order(timed), "unknown trial")
-    seconds = 60 if minute else 6 if traced or live else 12
+    seconds = 300 if suite == "stream" else 60 if minute else 6 if traced or live else 12
     label, keys, policy, _ = row["case"].rsplit("-", 3)
     n, pack = int(keys), policy == "packed"
     flags = {"poll_gaps": 1} if gaps else {}
+    check(("STREAM" in row) == (suite == "stream"), "unexpected stream mode")
+    if suite == "stream":
+        flags["stream_slots"] = 16384
+        peaks = [w["peak_kib"] for w in row["windows"]]
+        check(0 < row["STREAM"]["peak_per_lane"] <= flags["stream_slots"] and
+              len(peaks) == seconds and min(peaks) > 0 and peaks == sorted(peaks),
+              "stream queue or resident memory")
     check(row["plan"] == dict(keys=n, clients=20, rate=rate, seconds=seconds, windows=1, poll_workers=2,
                               mixed_records=1, write_keys=n, max_value_bytes=8192, max_key_bytes=256,
                               capacity=1, churn_ms=100, **flags) and row["checked"] == n and

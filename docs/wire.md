@@ -12,6 +12,8 @@ The [TLS tests](../tests/tls.py) withhold the end of one response until a second
 
 The client measures all durations locally. Dispatch runs from scheduled arrival to the first send attempt. RTT runs from that attempt through reply verification. The `--windows` option with `--churn-ms` reports per-second dispatch time spent waiting for a previous response on the same connection, plus other dispatch delay. No server timestamp enters either calculation. Use `--windows-local` only on loopback. TTL validation compares client-side elapsed time against the interval from SET send to ACK plus the requested TTL, allowing 1 ms at either boundary. It assumes no significant clock steps or rate drift during a TTL.
 
+The [streaming mode](stream.md) processes the same scheduled windows during long versioned runs. It adds a fixed queue per connection and reports client memory use alongside the latency distribution.
+
 ## PING and cached reads
 
 The [paired controls](results/docker-wire-controls.jsonl) use the [two-host harness](../ci/peer_trial.py) on an internal Docker bridge. The client runs on CPUs 6 and 7. A single native file-backed reactor runs within CPUs 0–3 and HAProxy uses CPU 4. Every pass uses a fresh database and 16 authenticated connections at 4,500 operations/s for eight seconds. PING has no keys. Each GET workload preloads 128 keys. Every GET hit the 4 MiB cache. No timed read required storage. The rows are in execution order and all latency columns are in microseconds. The CPU column estimates core equivalents for the server and proxy over the whole client invocation, including setup.

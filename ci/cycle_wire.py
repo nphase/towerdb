@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from cycle_report import WIRE_SUITES, validate, wire_arguments, wire_order
+from cycle_report import PROFILED, WIRE_SUITES, validate, wire_arguments, wire_order
 from cycle_trial import run
 from durable_report import check
 from network_trial import ROOT, process, retransmits, ticks
@@ -39,6 +39,8 @@ def issue(args, case):
     trace = ["--trace-requests"] if WIRE_SUITES[case] == "clock" else []
     seconds = "6" if trace or WIRE_SUITES[case] == "wire" else "60"
     window = "--windows-gaps" if WIRE_SUITES[case] == "gaps" else "--windows"
+    if WIRE_SUITES[case] == "stream":
+        seconds, window = "300", "--windows-stream"
     cmd = ["taskset", "-c", "10,11", "./latency", *trace, "--churn-ms", "100", window,
            "--poll-workers", "2", *auth, port, "20", rate, seconds, count]
 
@@ -47,7 +49,7 @@ def issue(args, case):
         return round((usage.ru_utime + usage.ru_stime) * 1e9)
     before, initial = cpu(), retransmits()
     start = time.monotonic_ns()
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, timeout=90)
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, timeout=max(90, int(seconds) + 60))
     meta = dict(case=case, route=route, tls=tls, elapsed_ns=time.monotonic_ns() - start,
                 client_cpu_ns=cpu() - before, client_retransmits=retransmits() - initial,
                 status=result.returncode, size=len(result.stdout))
@@ -109,8 +111,8 @@ def proxy(args, stack, route, work, path):
         "global\n", f"global\n    stats socket {stats} mode 600 level user\n")
     host = args.host if route == "peer" else LOOPBACK
     cpus = "3"
-    if WIRE_SUITES[case] in ("proxy", "clock"):
-        mode = case.split("-")[1].removeprefix("clock")
+    if WIRE_SUITES[case] in PROFILED:
+        mode = case.split("-")[1].removeprefix("clock").removeprefix("stream")
         workers = "    nbthread " + mode[-1] + "\n"
         if mode.endswith("2"):
             cpus = "3,5"
@@ -154,12 +156,14 @@ def measure(args, path, db):
         if route == "peer":
             link = channel(args, stack, 0)
             stream = stack.enter_context(link.makefile("rb"))
-        if WIRE_SUITES[case] in ("proxy", "clock"):
+        if WIRE_SUITES[case] in PROFILED:
             snapshot = proxy_state(stats, px)
         initial = retransmits()
         t0, p0 = ticks(db), ticks(px) if px else 0
         start = time.monotonic_ns()
         if route == "peer":
+            if WIRE_SUITES[case] == "stream":
+                link.settimeout(390)
             link.sendall((case + "\n").encode())
             meta = json.loads(stream.readline(1024))
             check(0 < meta["size"] <= MAX_LOG and meta["case"] == case and
@@ -179,7 +183,7 @@ def measure(args, path, db):
                    proxy_ticks=ticks(px)-p0 if px else 0)
         if px:
             row["backend"] = backend_stats(stats)
-        if WIRE_SUITES[case] in ("proxy", "clock"):
+        if WIRE_SUITES[case] in PROFILED:
             row["proxy"] = proxy_delta(snapshot, proxy_state(stats, px))
         (path / "client").write_bytes(data)
         return row

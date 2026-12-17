@@ -2,6 +2,7 @@
 #include "../tools/latency_connection.hpp"
 #include "../tools/mixed_records.hpp"
 #include "../tools/poll_gaps.hpp"
+#include "../tools/sample_queue.hpp"
 
 using namespace std::chrono_literals;
 using bench::mixed::State;
@@ -21,6 +22,22 @@ void reject(auto fn) {
 }
 
 int main() {
+    // Overflow must preserve the unread entries. Exercise repeated reuse.
+    bench::SampleQueue<int, 3> queue;
+    int sample = -1;
+    require(!queue.pop(sample));
+    for (int i = 0; i < 100; ++i) {
+        queue.push(i);
+        queue.push(i + 1);
+        queue.push(i + 2);
+        reject([&] { queue.push(-1); });
+        for (int j = 0; j < 3; ++j)
+            require(queue.pop(sample) && sample == i + j);
+        require(!queue.pop(sample) && queue.high_water() == 3);
+    }
+    require(bench::mixed::churn_key(4147200000ULL, 7820) % 20 == 0);
+    require(bench::mixed::churn_key(9676800001ULL, 7820) % 20 == 1);
+
     // Carry a blocked SET into the next second and count both late
     // followers against the first GET. A tie frees this lane on time.
     bench::PollHead head;

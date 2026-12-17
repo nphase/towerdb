@@ -13,6 +13,7 @@ ORDER = [f"fill-{n}-{mix}-{policy}" for n in (1536, 2304) for mix in ("uniform",
 def read(path):
     row = json.loads((path / "result").read_text())
     check(row["case"] == path.name, "wrong case")
+    streamed = {}
     for line in (path / "client").read_text().splitlines():
         key, *parts = line.split()
         if path.name.startswith(("mark-", "span-", "tick-", "pair-", "path-", "resume-", "hold-", "issued-")) and key in ("CLIENT", "LOOPBACK_START"):
@@ -24,6 +25,17 @@ def read(path):
         if key == "WINDOW" and path.name.startswith(("steady-", "ramp-", "watch-", "cycle-", "alloc-", "prefix-", "progress-", "expiry-", "expiry100-", "expirywait-", "expiryio-")):
             row.setdefault("windows", []).append({k: int(v) for k, v in (p.split("=") for p in parts)})
             continue
+        if key == "REFUSED_SLOT":
+            check(row["plan"].get("stream_slots") and len(parts) == 1 and
+                  parts[0].startswith("slot=") and "REFUSED_SLOTS" not in row, "unexpected refusal")
+            slot = int(parts[0][5:])
+            check(slot >= 0 and f"s{slot}" not in streamed, "duplicate or invalid refusal")
+            streamed[f"s{slot}"] = 1
+            continue
+        if key == "REFUSED_SLOTS" and row["plan"].get("stream_slots"):
+            check(not parts and key not in row, "invalid streaming footer")
+            row[key] = streamed
+            continue
         if key == "CLIENT" and path.name.startswith(("cycle-trace-", "cycle-clock")):
             continue
         if key == "TIMING" and path.name.startswith("dispatch-"):
@@ -33,6 +45,8 @@ def read(path):
             key = "plan"
         check(key not in row, "duplicate client record")
         row[key] = {k: int(v) for k, v in (p.split("=") for p in parts)}
+    if row.get("plan", {}).get("stream_slots"):
+        check("REFUSED_SLOTS" in row and "STREAM" in row and "VERSIONS" in row, "incomplete stream")
     return row
 
 

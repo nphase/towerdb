@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from cycle_report import WIRE_SUITES, validate, wire_arguments, wire_order
+from cycle_report import PROFILED, WIRE_SUITES, validate, wire_arguments, wire_order
 from proxy_clock import combine, print_clock, verify_clock
 from durable_report import check
 
@@ -36,7 +36,7 @@ def verify_gaps(row, late):
 
 
 def verify_proxy(row):
-    mode = row["case"].split("-")[1].removeprefix("clock")
+    mode = row["case"].split("-")[1].removeprefix("clock").removeprefix("stream")
     threads = int(mode[-1])
     cfg = row["proxy"]
     check(cfg["threads"] == threads and cfg["busy"] == int(mode.startswith("poll")) and
@@ -52,9 +52,13 @@ def verify_proxy(row):
 
 
 def verify(row):
-    validate(row)
     check(row["case"] in WIRE_SUITES, "unexpected path")
-    check(("proxy" in row) == (WIRE_SUITES[row["case"]] in ("proxy", "clock")), "unexpected proxy profile")
+    # The streaming client reports resident memory. Absolute peak exchange
+    # timestamps and all other peak diagnostics remain loopback-only.
+    allowed = {"peak_kib"} if WIRE_SUITES[row["case"]] == "stream" else set()
+    check(all({k for k in w if k.startswith("peak_")} == allowed for w in row["windows"]), "local timing")
+    validate(row)
+    check(("proxy" in row) == (WIRE_SUITES[row["case"]] in PROFILED), "unexpected proxy profile")
     check(("clock" in row) == (WIRE_SUITES[row["case"]] == "clock"), "unexpected proxy timings")
     if "proxy" in row:
         verify_proxy(row)
@@ -68,7 +72,6 @@ def verify(row):
         px = row["backend"]
         check(px["stot"] == 21 and 20 <= px["smax"] <= 21 and px["qmax"] >= 0 and
               px["econ"] == px["eresp"] == 0 and row["proxy_ticks"] > 0, "proxy totals")
-    check(all(not any(k.startswith("peak_") for k in w) for w in row["windows"]), "local timing")
     late = row["GET_LATE"]
     if row["plan"].get("poll_gaps"):
         verify_gaps(row, late)
@@ -93,11 +96,28 @@ def verify(row):
           0 <= total["elapsed_ns"] - elapsed <= fast * (budget - 1), "late latency sum")
 
 
+def minute_detail(rows):
+    print()
+    print("| Worker | Minute | Slow seconds | Late GETs | Worst second | GET p99 then (ms) | Peak backlog | Waiting for prior replies (s) |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|")
+    for row in rows:
+        mode = "Poll" if row["proxy"]["busy"] else "Wait"
+        for start in range(0, 300, 60):
+            group = row["windows"][start:start + 60]
+            worst = max(group, key=lambda w: w["p99_ns"])
+            print(f'| {mode} | {start // 60 + 1} | {sum(w["p99_ns"] >= 250000 for w in group)} | '
+                  f'{sum(w["late"] for w in group):,} | {worst["second"]} | {worst["p99_ns"]/1e6:,.3f} | '
+                  f'{max(w["backlog"] for w in group):,} | {sum(w["blocked_ns"] for w in group)/1e9:,.2f} |')
+
+
 def report(rows, suite="wire"):
     check([r["case"] for r in rows] == wire_order(suite), "missing or reordered trial")
     if suite == "clock":
         print("| Mode | GET p99 µs | Slow RTT | Outside | Admission | DB | Return | Outside µs | Admission µs | DB µs | Return µs |")
         print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    elif suite == "stream":
+        print("| Worker | GET p99 µs | GET p99.9 ms | SET p99 µs | Seconds over budget | Late GETs | Peak backlog | Peak queue | Client peak KiB, first → last | Refused |")
+        print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     elif suite == "proxy":
         print("| Mode | GET p99 µs | GET p99.9 ms | SET p99 µs | Seconds over budget | Late GETs | Proxy CPU | Wait ms | Slices | Refused |")
         print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
@@ -115,6 +135,16 @@ def report(rows, suite="wire"):
         g, s, late = r["GET"], r["SET"], r["GET_LATE"]
         if suite == "clock":
             print_clock(r)
+            continue
+        if suite == "stream":
+            items = r["windows"]
+            n = sum(w["late"] for w in items)
+            late_seconds = sum(w["p99_ns"] >= 250000 for w in items)
+            mode = "Poll" if r["proxy"]["busy"] else "Wait"
+            print(f'| {mode} | {g["p99_ns"]/1000:,.1f} | {g["p999_ns"]/1e6:,.2f} | '
+                  f'{s["p99_ns"]/1000:,.1f} | {late_seconds} | {n:,} | '
+                  f'{max(w["backlog"] for w in items):,} | {r["STREAM"]["peak_per_lane"]:,} | '
+                  f'{items[0]["peak_kib"]:,} → {items[-1]["peak_kib"]:,} | {r["CAPACITY"]["refused"]:,} |')
             continue
         if suite == "proxy":
             workers = r["proxy"]["workers"]
@@ -145,6 +175,8 @@ def report(rows, suite="wire"):
         print(f'| {r["plan"]["rate"]:,} | {r["route"]} {r["case"][-1]} | {g["p99_ns"]/1000:,.1f} | '
               f'{g["p999_ns"]/1000:,.1f} | {s["p99_ns"]/1000:,.1f} | {n:,} | '
               f'{late["blocked"]:,} | {late["rtt_only"]:,} | {r["CAPACITY"]["refused"]:,} |')
+    if suite == "stream":
+        minute_detail(rows)
 
 
 if __name__ == "__main__":

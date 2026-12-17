@@ -2,6 +2,7 @@
 """Reject unaccounted commands, stale versions and owner attribution errors."""
 from contextlib import redirect_stdout
 from io import StringIO
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -103,6 +104,34 @@ assert frames((0, 0, 277, 8201), "GET", 0, False, False) == 0
 assert frames((0, 0, 277, 5), "GET", 0, False, True) == 1
 reject(lambda v: frames(v, "GET", 0, False, False), (0, 0, 277, 5))
 reject(lambda v: frames(v, "GET", 0, False, False), (0, 0, 278, 8201))
+
+sys.path.insert(0, str(repo / "tools"))
+from stream_check import latest
+
+# Only the streaming memory measurement may use the peak_ prefix on
+# network trials. Local exchange timestamps must stay out of these logs.
+long_runs = series("cycle-stream")
+with redirect_stdout(StringIO()) as table:
+    wire_report(long_runs, "stream")
+assert table.getvalue().strip() in (repo / "docs/stream.md").read_text()
+reject(lambda rows: wire_report(rows, "stream"), list(reversed(long_runs)))
+for trial in long_runs:
+    assert trial["CAPACITY"]["offered"] == 4800000 and trial["CAPACITY"]["refused"] == 0
+    versions = latest(trial["checked"], trial["CAPACITY"]["offered"])
+    assert hashlib.sha256(b"".join(v.to_bytes(8, "little") for v in versions)).hexdigest() == trial["digest"]
+    first = trial["windows"][0]
+    first["peak_due_ns"] = 1
+    reject(wire_verify, trial)
+    del first["peak_due_ns"]
+    rss = first.pop("peak_kib")
+    reject(wire_verify, trial)
+    first["peak_kib"] = rss
+    for obj, key, wrong in ((trial["STREAM"], "peak_per_lane", 16385),
+                            (trial["windows"][1], "peak_kib", 1),
+                            (trial["plan"], "stream_slots", 1)):
+        saved, obj[key] = obj[key], wrong
+        reject(wire_verify, trial)
+        obj[key] = saved
 
 proxies = series("cycle-proxy")
 with redirect_stdout(StringIO()) as table:

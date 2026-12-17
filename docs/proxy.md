@@ -23,6 +23,8 @@ The runner checks HAProxy's live worker count, polling setting and CPU affinity 
 | poll1 2 | 121.5 | 5.44 | 243.2 | 6 | 5,332 | 1.00 | 3.0 | 9 | 0 |
 | wait1 2 | 284.7 | 36.18 | 387.1 | 13 | 9,282 | 0.49 | 377.0 | 969,427 | 0 |
 
+The [five-minute follow-up](stream.md) ran beyond the original client history limit. A polling run reached 374.34 ms GET p99. Keep that longer workload in the comparison when deciding whether to dedicate a CPU.
+
 ## What changed
 
 With one worker, busy polling reduced GET p99 from 273.9 to 126.3 µs in the first pass and from 284.7 to 121.5 µs in the second. Its guest run queue wait was 0.7 and 3.0 ms across the entire observation, compared with 234.0 and 377.0 ms with ordinary waiting. Waking up less often and spending less time on the guest run queue are plausible contributors. Neither aggregate identifies the cause of any one delay.

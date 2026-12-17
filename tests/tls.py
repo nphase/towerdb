@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 """HAProxy and redis-py with ephemeral credentials. No host ports required."""
 from contextlib import ExitStack
+import json
 import os
 from pathlib import Path
 import secrets
@@ -145,6 +146,18 @@ def benchmark(binary, root, port, password, host):
     assert "LOAD completed=400 " in churn and "GET samples=340 " in churn and "SET samples=60 " in churn
     assert " ttl_writes=6 " in churn and " blocked_ns=" in churn and "LOOPBACK_START" not in churn
     assert password not in churn
+    if host == "127.0.0.1":
+        log = root / "stream.log"
+        env = dict(os.environ, TOWER_PASSWORD=password)
+        with log.open("x") as f:
+            subprocess.run([binary, "--churn-ms", "100", "--windows-stream", "--poll-workers", "2",
+                            "--tls", host, root / "server-ca.crt", root / "client.crt", root / "client.key",
+                            str(port), "20", "400", "1", "40"], stdout=f, check=True, env=env, timeout=15)
+        witness = Path(__file__).resolve().parents[1] / "tools/powercheck.py"
+        report = subprocess.check_output([sys.executable, "-B", witness, "verify-stream", log, host,
+                                          str(port), root], env=env, timeout=15, text=True)
+        assert json.loads(report)["checked"] == 40 and password not in report + log.read_text()
+        print("verified streaming ledger over mutual TLS")
     print("verified blocking and polling TLS clients, timed writes, identity and credential failures")
 
 
