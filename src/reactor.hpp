@@ -134,9 +134,14 @@ template <class Clock> class BasicReactor {
     // Quiesce outstanding read plans before a mutation or a maintenance
     // slice. Once a waiter is present no new GET can refill the slots
     // ahead of it. During publication the original dependency filter holds.
+    bool wait_for_copy(bool get) const {
+        return get && copy_pending && reads_since_copy >= slots.size();
+    }
     bool wait_for_reads(bool get, bool query) const {
         // Even a device that completes newest-first must see the oldest
         // read drain. Limit admissions since the last empty read set.
+        if (wait_for_copy(get))
+            return true;
         return yield_reads && pending && !query && (!get || read_batch >= slots.size());
     }
     bool maintenance_due = false;
@@ -144,6 +149,63 @@ template <class Clock> class BasicReactor {
     Time tick = clock.now() + Ms(10), flush;
     std::vector<Slot> slots;
     size_t pending = 0;
+    std::unique_ptr<Engine::CopyBatch> copy;
+    size_t copy_pending = 0, reads_since_copy = 0;
+
+    // These DMA slots are separate from the GET pool. Only the owner moves
+    // the cursor, after every slot is released and no command is publishing.
+    void submit_copy(size_t steps) {
+        db.plan_copy(*copy, steps);
+        reads_since_copy = 0;
+        for (size_t j = 0; j < copy->count; ++j) {
+            auto& s = copy->sources[j];
+            if (s.address < 2)
+                continue;
+            if (auto hit = device.cached_read(s.block, s.pages)) {
+                s.bytes = std::move(*hit);
+                continue;
+            }
+            reader->submit(slots.size() + j, s.block, s.pages);
+            s.reading = true;
+            ++copy_pending;
+            ++copy_reads;
+        }
+        copy_peak = std::max(copy_peak, copy_pending);
+    }
+    void poll_copy() {
+        for (size_t j = 0; j < copy->count; ++j) {
+            auto& s = copy->sources[j];
+            if (!s.reading)
+                continue;
+            if (reader->consume(slots.size() + j, [&](View data) {
+                    if (data.size() != s.pages * page)
+                        throw std::runtime_error("invalid checkpoint DMA size");
+                    s.bytes.assign(data);
+                    device.cache_fill(s.block, data);
+                })) {
+                s.reading = false;
+                --copy_pending;
+            }
+        }
+    }
+    void service_copy(uint64_t now, size_t steps) {
+        if (!copy->count) {
+            if (db.needs_cleaning())
+                db.checkpoint();
+            if (!db.copying() || db.resetting()) {
+                // A reset step may make the destination ready. Return before
+                // the normal maintenance loop starts a synchronous copy.
+                db.maintain(now, db.resetting() ? 1 : steps);
+                return;
+            }
+            submit_copy(steps);
+            if (copy_pending)
+                return;
+        }
+        db.maintenance(now, copy->count, nullptr, copy.get());
+        copy_changed += copy->changed;
+        copy->count = 0;
+    }
 
     void reply_ready(std::optional<ReadTrace>& trace) {
         if (trace) {
@@ -233,9 +295,11 @@ template <class Clock> class BasicReactor {
             writing.reset();
             ++commits;
         }
-        if (!pending)
+        if (!pending && !copy_pending)
             return;
         reader->poll_reads();
+        if (copy_pending)
+            poll_copy();
         for (size_t i = 0; i < slots.size(); ++i) {
             auto& s = slots[i];
             if (!s.active)
@@ -286,7 +350,10 @@ template <class Clock> class BasicReactor {
             cleaned = db.cleaned;
             begin = clock.now();
         }
-        db.maintain(clock.wall_ms(), steps);
+        if (copy)
+            service_copy(clock.wall_ms(), steps);
+        else
+            db.maintain(clock.wall_ms(), steps);
         if (durable)
             db.commit();
         if (requests)
@@ -299,6 +366,8 @@ template <class Clock> class BasicReactor {
     ReactorTiming timing;
     RequestLog* requests = nullptr;
     size_t submitted = 0, peak = 0, full = 0;
+    size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
+    size_t copy_inflight() const { return copy_pending; }
     size_t commits = 0, overlapped = 0, completed_during_commit = 0, deferred = 0;
     size_t queued = 0, queue_peak = 0;
     size_t data_writes = 0, data_pages = 0, completed_during_data = 0;
@@ -308,7 +377,8 @@ template <class Clock> class BasicReactor {
     size_t waiting() const { return queue.size(); }
     BasicReactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
                  size_t depth, bool overlap = false, bool async_writes = false, Clock source = {},
-                 bool yield = false, size_t group_sets = 1, bool budgets = false)
+                 bool yield = false, size_t group_sets = 1, bool budgets = false,
+                 bool async_checkpoint = false)
         : clock(source), device(io), db(engine), profile(timing), durable(mode == "durable"),
           async_data(async_writes), yield_reads(yield || budgets), work_budgets(budgets),
           group_limit(group_sets), interval(flush_ms),
@@ -321,8 +391,13 @@ template <class Clock> class BasicReactor {
             throw std::invalid_argument("async data requires read overlap");
         if (!depth || depth > AsyncReader::limit)
             throw std::invalid_argument("invalid read depth");
+        if (async_checkpoint) {
+            if (!async_data)
+                throw std::invalid_argument("checkpoint reads require asynchronous writes");
+            copy = std::make_unique<Engine::CopyBatch>();
+        }
         if (depth > 1) {
-            reader = io.async_reader(depth);
+            reader = io.async_reader(depth + (copy ? AsyncReader::copy_slots : 0));
             if (!reader)
                 throw std::invalid_argument("async reads unavailable");
             slots.resize(depth);
@@ -368,7 +443,9 @@ template <class Clock> class BasicReactor {
             } else {
                 if (queue.size() == limit)
                     return false;
-                if (pause)
+                if (wait_for_copy(get))
+                    ++copy_yields;
+                if (pause && yield_reads)
                     ++read_yields;
                 if (spent)
                     ++(read ? read_budget_stops : group_budget_stops);
@@ -466,6 +543,8 @@ template <class Clock> class BasicReactor {
                     target.request->submitted = clock.now();
                 target.awaiting_reply = true;
                 ++submitted;
+                if (copy_pending)
+                    ++reads_since_copy;
                 if (yield_reads)
                     ++read_batch;
                 peak = std::max(peak, ++pending);
@@ -547,7 +626,8 @@ template <class Clock> class BasicReactor {
             db.periodic();
             flush = clock.now() + interval;
         }
-        if (maintenance_due || now >= tick || db.copying() || db.needs_cleaning()) {
+        if (!copy_pending && (maintenance_due || now >= tick || (copy && copy->count) ||
+                              db.copying() || db.needs_cleaning())) {
             // Draining a slow commit here would strand ready read replies
             // in their output buffers until the final flush.
             if (writing || (yield_reads && had_reads)) {
@@ -565,7 +645,8 @@ template <class Clock> class BasicReactor {
             resume();
     }
     int timeout_ms() const {
-        if (pending || writing || !queue.empty() || maintenance_due || db.copying())
+        if (pending || writing || !queue.empty() || maintenance_due || db.copying() ||
+            (copy && copy->count))
             return 0;
         return std::max<int>(0,
                              std::chrono::ceil<Ms>(std::min(tick, flush) - clock.now()).count());
@@ -574,9 +655,14 @@ template <class Clock> class BasicReactor {
         while (!queue.empty()) {
             left = {};
             drain();
+            while (copy_pending)
+                progress();
             resume();
         }
         drain();
+        // Return DMA even if shutdown leaves an unpublished shadow bank.
+        while (copy_pending)
+            progress();
         db.commit();
     }
 };

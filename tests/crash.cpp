@@ -36,7 +36,7 @@ struct Media : Device {
 
 // Use the same volatile/stable image model for asynchronous publication.
 // Only a warm independent GET is allowed to bypass the committing MSET.
-struct ReactorMedia final : Media, AsyncReader, AsyncCommit {
+struct ReactorMedia : Media, AsyncReader, AsyncCommit {
     std::string pending;
     uint64_t slot = 0;
     AsyncCommit* async_commit() override { return this; }
@@ -251,6 +251,114 @@ static void reuse_cuts(bool reserved, bool repeat) {
               << " checkpoint and bank reuse traces passed" << std::endl;
 }
 
+// Suspend the entire source batch until after a durable mutation, then
+// release one read per poll in reverse slot order. Power loss may also
+// happen at read submission and completion, before any destination write.
+struct CopyMedia final : ReactorMedia {
+    std::array<std::string, copy_slots> reads_in_flight;
+    bool paused = true;
+    size_t ready = SIZE_MAX;
+    void submit(size_t slot, uint64_t block, size_t count) override {
+        auto& bytes = reads_in_flight.at(slot - 2);
+        if (!bytes.empty() || !count || block + count > blocks)
+            throw std::logic_error("invalid checkpoint read");
+        if (cut())
+            throw Loss{};
+        bytes = cache.substr(block * page, count * page);
+    }
+    void poll_reads() override {
+        if (paused)
+            return;
+        if (cut())
+            throw Loss{};
+        for (size_t i = copy_slots; i; --i)
+            if (!reads_in_flight[i - 1].empty()) {
+                ready = i - 1;
+                return;
+            }
+        throw std::logic_error("empty checkpoint poll");
+    }
+    std::optional<View> completed(size_t slot) override {
+        if (ready != slot - 2)
+            return {};
+        return reads_in_flight.at(ready);
+    }
+    void release(size_t slot) noexcept override {
+        reads_in_flight[slot - 2].clear();
+        ready = SIZE_MAX;
+    }
+};
+
+static void copy_cuts() {
+    size_t traces = 0, succeeded = 0, acknowledged = 0;
+    const std::string before(8192, 'b'), after(8192, 'a'), keep(8192, 'k');
+    for (bool reserved : {false, true})
+        for (bool remove : {false, true})
+            for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288}) {
+                for (int boundary = 0; boundary < 40; ++boundary) {
+                    CopyMedia media;
+                    ReplyTarget writer;
+                    bool finished = false;
+                    {
+                        Engine db(media, 6, true);
+                        if (reserved)
+                            db.reserve_checkpoint();
+                        db.batch({{"victim", before}, {"other", keep}});
+                        db.commit();
+                        Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, false,
+                                  1, false, true);
+                        db.checkpoint();
+                        media.tear = tear;
+                        media.remaining = boundary;
+                        try {
+                            r.advance();
+                            if (r.copy_inflight() != 2)
+                                throw std::runtime_error("expected both source reads");
+                            Args cmd = remove ? Args{"DEL", "victim"} : Args{"SET", "victim", after};
+                            r.dispatch(writer, cmd, false, false);
+                            for (int i = 0; i < 16 && writer.awaiting_reply; ++i)
+                                r.advance();
+                            if (writer.output != (remove ? ":1\r\n" : "+OK\r\n") ||
+                                r.copy_inflight() != 2)
+                                throw std::runtime_error("foreground write stalled behind copy");
+                            media.paused = false;
+                            for (size_t expected : {1, 2}) {
+                                db.checkpoint();
+                                for (int i = 0; i < 16 && db.copying(); ++i)
+                                    r.advance();
+                                if (db.cleaned != expected || r.copy_inflight())
+                                    throw std::runtime_error("checkpoint or reuse stalled");
+                            }
+                            if (r.copy_changed != 1)
+                                throw std::runtime_error("missed changed checkpoint entry");
+                            r.shutdown();
+                            finished = true;
+                        } catch (const Loss&) {
+                        }
+                    }
+                    media.cache = media.stable;
+                    media.remaining = -1;
+                    Engine reopened(media, 6);
+                    auto victim = reopened.get("victim", 0);
+                    bool old = victim && victim->value == before;
+                    bool changed = remove ? !victim : victim && victim->value == after;
+                    if (!(changed || (old && writer.output.empty())) ||
+                        reopened.get("other", 0).value().value != keep)
+                        throw std::runtime_error("lost acknowledged mutation during asynchronous copy");
+                    ++traces;
+                    if (finished) {
+                        ++succeeded;
+                        break;
+                    }
+                    acknowledged += !writer.output.empty();
+                }
+            }
+    if (succeeded != 36 || traces - succeeded != 720 || acknowledged != 486)
+        throw std::runtime_error("missing asynchronous checkpoint coverage");
+    std::cout << traces - succeeded << " asynchronous checkpoint cuts (" << acknowledged
+              << " after acknowledgment) and " << succeeded << " completions passed\n";
+}
+
 static void grouped_cuts() {
     size_t traces = 0;
     for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288}) {
@@ -299,6 +407,7 @@ static void grouped_cuts() {
 }
 
 int main() {
+    copy_cuts();
     grouped_cuts();
     for (bool repeat : {false, true}) {
         reuse_cuts(false, repeat);

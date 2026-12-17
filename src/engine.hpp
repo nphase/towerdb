@@ -5,6 +5,7 @@
 #include <memory>
 #include <future>
 #include <atomic>
+#include <array>
 #include <bitset>
 
 namespace tower {
@@ -66,6 +67,23 @@ class Engine {
     void begin_command(bool stage_data);
     bool begin_publication(AsyncCommit& writer);
     bool poll_publication(AsyncCommit& writer);
+    // Planning doesn't move the copy cursor. Collect a small window of sealed
+    // extents, then validate the window again on the owner before applying it.
+    struct CopyBatch {
+        struct Source {
+            uint64_t address = 0, block = 0;
+            size_t pages = 0;
+            std::string bytes;
+            bool reading = false;
+        };
+        std::array<Source, AsyncReader::copy_slots> sources;
+        uint64_t checkpoint = 0;
+        unsigned bank = 0;
+        size_t start = 0, count = 0, changed = 0;
+    };
+    uint64_t checkpoint_id = 0;
+    void plan_copy(CopyBatch& batch, size_t budget) const;
+    void maintenance(uint64_t now, size_t budget, const std::atomic<bool>* waiting, CopyBatch* batch);
     void replay();
     Record load(const Bank& b, size_t addr, View first = {});
     Index::Probe probe(const Bank& b, View key, Record* out = nullptr);
@@ -121,6 +139,12 @@ class Engine {
     size_t bank_pages() const { return span; }
     uint64_t read_ns() const { return io.read_ns; }
     uint64_t epoch() const { return generation; }
+    struct CheckpointStats {
+        // Cumulative since open. Counts include an abandoned destination's
+        // work, except for the three fields sampled only at publication.
+        uint64_t copied = 0, mirrored = 0, shadow_pages = 0, aborted = 0;
+        uint64_t retired_pages = 0, published_pages = 0, min_free_pages = 0;
+    } checkpoints;
     uint64_t expired = 0, cleaned = 0, logical_bytes = 0;
 };
 } // namespace tower

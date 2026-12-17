@@ -153,6 +153,8 @@ void Engine::drain(Bank& b) {
         io.write(offset(b) + b.used, std::move(b.pending));
     b.pending.clear();
     b.used += n;
+    if (&b != &active)
+        checkpoints.shadow_pages += n;
 }
 
 std::string Engine::descriptor(const Bank& b) const {
@@ -305,7 +307,9 @@ void Engine::put(Record r) {
     if (shadow) {
         try {
             append(*shadow, r, probe(*shadow, r.key));
+            ++checkpoints.mirrored;
         } catch (const Full&) {
+            ++checkpoints.aborted;
             retire_shadow();
             retry_after = 0;
         }
@@ -401,6 +405,7 @@ void Engine::retire_shadow() {
 void Engine::checkpoint() {
     if (copying())
         return;
+    ++checkpoint_id;
     cursor = 0;
     if (!reserved)
         shadow = std::make_unique<Bank>(capacity, 1 - active.id);
@@ -409,8 +414,44 @@ void Engine::checkpoint() {
     else
         preparing = true;
 }
-void Engine::maintain(uint64_t now, size_t budget, const std::atomic<bool>* waiting) try {
+void Engine::plan_copy(CopyBatch& batch, size_t budget) const {
+    if (!shadow || dirty || !staged.empty() || !budget || cursor >= active.index.slots())
+        throw std::logic_error("checkpoint requires a published source");
+    batch.checkpoint = checkpoint_id;
+    batch.bank = active.id;
+    batch.start = cursor;
+    batch.count = std::min({batch.sources.size(), budget, active.index.slots() - cursor});
+    batch.changed = 0;
+    for (size_t j = 0; j < batch.count; ++j) {
+        auto& source = batch.sources[j];
+        source.address = active.index.at(cursor + j);
+        source.bytes.clear();
+        if (source.address < 2)
+            continue;
+        auto block = position(source.address) / page;
+        source.pages = extent(source.address);
+        if (block + source.pages > active.used)
+            throw std::runtime_error("checkpoint past sealed records");
+        source.block = offset(active) + block;
+    }
+}
+
+void Engine::maintain(uint64_t now, size_t budget, const std::atomic<bool>* waiting) {
+    maintenance(now, budget, waiting, nullptr);
+}
+
+void Engine::maintenance(uint64_t now, size_t budget, const std::atomic<bool>* waiting,
+                         CopyBatch* batch) try {
     io.service();
+    if (batch) {
+        // A foreground append can run out of space in the destination and
+        // abandon it. A new copy can already be at the same cursor and bank.
+        if (!shadow || batch->checkpoint != checkpoint_id)
+            return;
+        if (batch->bank != active.id || batch->start != cursor || budget != batch->count ||
+            dirty || !staged.empty())
+            throw std::logic_error("invalid checkpoint window");
+    }
     if (needs_cleaning())
         checkpoint();
     while (budget--) {
@@ -446,14 +487,29 @@ void Engine::maintain(uint64_t now, size_t budget, const std::atomic<bool>* wait
         if (sweep == n)
             sweep = 0;
         auto addr = active.index.at(i);
+        View bytes;
+        if (batch) {
+            auto& source = batch->sources[i - batch->start];
+            if (source.address != addr) {
+                // All such changes were mirrored by put(). Never resurrect
+                // a deleted record or overwrite an updated one with old DMA.
+                ++batch->changed;
+                addr = 0;
+            } else if (addr >= 2) {
+                if (source.reading || source.bytes.size() != source.pages * page)
+                    throw std::logic_error("incomplete checkpoint source");
+                bytes = source.bytes;
+            }
+        }
         if (addr >= 2 && (shadow || (addr & has_ttl))) {
-            auto r = load(active, addr);
+            auto r = load(active, addr, bytes);
             if (r.expires && r.expires <= now) {
                 if (shadow) {
                     auto p = probe(*shadow, r.key);
                     if (p.found) {
                         r.deleted = true;
                         append(*shadow, r, p);
+                        ++checkpoints.copied;
                     }
                 } else {
                     // We already validated the indexed record. Avoid a
@@ -467,14 +523,21 @@ void Engine::maintain(uint64_t now, size_t budget, const std::atomic<bool>* wait
                     break;
             } else if (shadow) {
                 auto p = probe(*shadow, r.key);
-                if (!p.found)
+                if (!p.found) {
                     append(*shadow, r, p);
+                    ++checkpoints.copied;
+                }
             } else {
                 active.note(i, r.expires);
             }
         }
         if (shadow && cursor == n) {
             publish(*shadow);
+            auto source_pages = pages();
+            checkpoints.retired_pages += source_pages;
+            checkpoints.published_pages += shadow->used;
+            if (!cleaned || span - source_pages < checkpoints.min_free_pages)
+                checkpoints.min_free_pages = span - source_pages;
             std::swap(active, *shadow);
             sweep = 0;
             retire_shadow();
@@ -500,6 +563,7 @@ void Engine::maintain(uint64_t now, size_t budget, const std::atomic<bool>* wait
         active.note(failed, 1);
         checkpoint();
     } else {
+        ++checkpoints.aborted;
         retire_shadow();
         retry_after = pages() + 1;
     }

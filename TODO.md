@@ -27,7 +27,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare bounded read batches with inline waits](docs/stalls.md#yielding-between-read-batches) during mixed traffic and cleaning. Keep the experimental option off by default.
 - [x] [Compare work budgets against both policies](docs/scheduling.md) under sustained demand. Check out-of-order read completions and expiry progress.
 - [x] [Compare high-rate backlog with and without checkpoint activity](docs/pressure.md) and pair client delays with maintenance intervals.
-- [ ] Compare asynchronous checkpoint reads against synchronous slices using the same two target sizes. Retain the mutation mirror, safe bank switch and recovery checks.
+- [x] [Compare asynchronous checkpoint reads](docs/async-checkpoint.md) against synchronous slices at both target sizes. Test foreground mutations, shadow abandonment, bank reuse and recovery.
+- [ ] Isolate shadow writes and key probes during asynchronous copying. Track copied bytes, foreground mirroring and the free-space margin at each switch.
 - [ ] Measure the cost of each work class and the gap between socket polls on dedicated hardware before testing a deficit scheduler.
 - [x] [Compare up-front checkpoint memory and incremental reset](docs/operations.md#reserving-checkpoint-memory) with allocation on demand.
 - [ ] Measure allocator overhead under shard imbalance, including RSS, bytes per key and cross-thread frees.

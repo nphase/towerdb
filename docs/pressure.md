@@ -8,7 +8,7 @@ During the four traced cleaning trials the owner spent 385–403 ms inside check
 
 The [trace join](../ci/stall_report.py) follows the largest backlog on any one connection back to the first reply that missed the next scheduled arrival in that chain. The first uniform cleaning chain began with a SET whose round trip overlapped 2.34 ms of checkpoint work. Both hot chains began with GETs overlapping 2.16 and 1.35 ms of that work. The worst uniform backlog reached 212 ms in the other pass. Its first GET spent 643 µs after the server send and had zero checkpoint overlap. A single cause does not explain all four stalls.
 
-The next experiment should move checkpoint reads off the synchronous path and recheck foreground latency, recovery and cleaning progress. A read that was current at submission can be stale by completion. Before copying, check that the source bank and indexed location are still current, preserve foreground mutations in the destination and drain outstanding plans before reusing a bank. Keep the two durable barriers and [interruption tests](operations.md#checkpoint-interruption-and-extent-reuse).
+The [asynchronous checkpoint experiment](async-checkpoint.md) follows up on these observations with separate read slots, paired measurements and recovery tests. A read that was current at submission can be stale by completion. Before copying, check that the source bank and indexed location are still current, preserve foreground mutations in the destination and drain outstanding plans before reusing a bank. Keep the two durable barriers and [interruption tests](operations.md#checkpoint-interruption-and-extent-reuse).
 
 ## Matched trials
 

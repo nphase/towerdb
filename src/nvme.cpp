@@ -87,10 +87,11 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
     // use a synchronous probe without touching any outstanding read.
     char* async_dma = nullptr;
     size_t slots = 0;
-    std::array<Completion, limit> pending{};
-    std::array<size_t, limit> lengths{};
+    static constexpr size_t max_slots = limit + copy_slots;
+    std::array<Completion, max_slots> pending{};
+    std::array<size_t, max_slots> lengths{};
     AsyncReader* async_reader(size_t n) override {
-        if (!n || n > limit || async_dma)
+        if (!n || n > max_slots || async_dma)
             throw std::invalid_argument("NVMe read depth");
         async_dma = static_cast<char*>(spdk_dma_zmalloc(n * 3 * page, page, nullptr));
         if (!async_dma)

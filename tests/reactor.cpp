@@ -13,11 +13,20 @@ void require(bool ok, std::source_location loc = std::source_location::current()
 }
 
 struct Fault {};
-// Deterministic two-slot device. Poll releases only the newest issued slot.
+// Two foreground slots plus an optional checkpoint window. Poll normally releases the newest.
 // Synchronous writes or barriers while any slot is occupied are test failures.
 struct Media final : Device, AsyncReader, AsyncCommit {
     std::string bytes;
-    std::array<std::string, 2> data;
+    std::array<std::string, 2 + AsyncReader::copy_slots> data;
+    std::array<uint64_t, 2 + AsyncReader::copy_slots> blocks_read{};
+    size_t read_depth = 0;
+    bool hold_copy = false, fail_shadow = false;
+    size_t truncate_slot = SIZE_MAX;
+    void check_writes(uint64_t block, size_t count) {
+        for (auto i : order)
+            require(block + count <= blocks_read[i] ||
+                    blocks_read[i] + data[i].size() / page <= block);
+    }
     std::vector<size_t> order;
     int ready = -1;
     bool fail_read = false, corrupt = false, oldest_first = false;
@@ -45,6 +54,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
     void submit_write(uint64_t block, View data) override {
         require(data.size() && data.size() % page == 0 && data.size() <= 3 * page);
         require(block + data.size() / page <= blocks);
+        check_writes(block, data.size() / page);
         if (block < 2)
             require(data.size() == page);
         slot = block;
@@ -76,8 +86,11 @@ struct Media final : Device, AsyncReader, AsyncCommit {
         if (writing) {
             require(order.empty());
             std::memcpy(base, buffer, count * page);
-        } else
+        } else {
+            if (fail_shadow && block >= 2 + (blocks - 2) / 2)
+                throw Full("injected destination capacity failure");
             std::memcpy(buffer, base, count * page);
+        }
     }
     void sync() override {
         require(order.empty());
@@ -87,11 +100,13 @@ struct Media final : Device, AsyncReader, AsyncCommit {
         ++barriers;
     }
     AsyncReader* async_reader(size_t depth) override {
-        require(depth == 2);
+        require(depth == 2 || depth == data.size());
+        read_depth = depth;
         return this;
     }
     void submit(size_t slot, uint64_t block, size_t count) override {
-        require(slot < 2 && data[slot].empty());
+        require(slot < read_depth && data[slot].empty());
+        blocks_read[slot] = block;
         order.push_back(slot);
         data[slot] = bytes.substr(block * page, count * page);
         if (corrupt)
@@ -101,6 +116,10 @@ struct Media final : Device, AsyncReader, AsyncCommit {
         require(!order.empty());
         if (oldest_first)
             std::swap(order.front(), order.back());
+        if (hold_copy && order.back() >= 2) {
+            ready = -1;
+            return;
+        }
         ready = int(order.back());
     }
     size_t released = 0;
@@ -110,7 +129,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
             return {};
         if (fail_read)
             throw Fault{};
-        return data[slot];
+        return View(data[slot]).substr(0, slot == truncate_slot ? 1 : std::string::npos);
     }
     void release(size_t slot) noexcept override {
         ready = -1;
@@ -316,11 +335,11 @@ void cached() {
 // A cache smaller than the live set forces eviction during overwrites and
 // bank reuse. Check replies against an independent per-key version history.
 void churn(View mode, bool overlap = false, bool async_writes = false, bool yield = false,
-           bool budgets = false) {
+           bool budgets = false, bool checkpoint = false) {
     Media io;
     Engine db(io, 32, true);
     io.configure_cache(8);
-    Reactor r(io, db, nullptr, mode, 10, 2, overlap, async_writes, {}, yield, 1, budgets);
+    Reactor r(io, db, nullptr, mode, 10, 2, overlap, async_writes, {}, yield, 1, budgets, checkpoint);
     std::mt19937 rng(704);
     std::array<std::optional<std::string>, 16> values;
     std::array<ReplyTarget, 8> clients;
@@ -359,6 +378,7 @@ void churn(View mode, bool overlap = false, bool async_writes = false, bool yiel
     require(db.cleaned > 2 && r.peak == 2 && io.cache_hits && io.cache_misses);
     require((yield || budgets) ? (!r.full && r.read_yields) : (r.full && !r.read_yields));
     require(bool(r.read_budget_stops + r.group_budget_stops) == budgets);
+    require(!r.copy_inflight() && io.order.empty() && bool(r.copy_reads) == checkpoint);
     if (overlap) {
         require(r.commits && r.overlapped && r.completed_during_commit && r.deferred);
         require(io.sequence.size() == r.data_writes + 3 * r.commits);
@@ -579,6 +599,121 @@ void trace_publication() {
     require(ms(g->data_done) == 11 && ms(g->ready) == 11 && !reader.awaiting_reply);
     require(reader.output == bulk("committed") && writer.output == "+OK\r\n");
     r.shutdown();
+}
+
+void checkpoint_reads(bool reserved, bool oldest, bool abort) {
+    Media io;
+    Engine db(io, 6, true); // Eight index positions fit in one copy window.
+    if (reserved)
+        db.reserve_checkpoint();
+    const std::string blob(8192, 'v');
+    db.batch({{"keep", blob}, {"update", "v1"}, {"gone", "delete"}, {"ttl", "soon", 1001}});
+    db.commit();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 false, 1, false, true);
+    db.checkpoint();
+    r.advance();
+    require(db.copying() && !db.cleaned && r.copy_inflight() == 4 && r.copy_reads == 4);
+    io.hold_copy = true;
+    ReplyTarget reader, writer;
+    send(r, reader, {"GET", "keep"});
+    r.advance();
+    require(reader.output == bulk(blob) && r.copy_inflight() == 4);
+    auto mutation = [&](Args args, View reply) {
+        writer.output.clear();
+        send(r, writer, std::move(args));
+        for (size_t i = 0; writer.awaiting_reply && i < 32; ++i)
+            r.advance();
+        require(!writer.awaiting_reply && writer.output == reply && r.copy_inflight() == 4);
+    };
+    mutation({"SET", "update", blob}, "+OK\r\n");
+    if (abort) {
+        // Abandon the current shadow and immediately request the same bank
+        // again. The old completion must not advance the replacement cursor.
+        io.fail_shadow = true;
+        mutation({"SET", "update", "v3"}, "+OK\r\n");
+        io.fail_shadow = false;
+        require(!db.copying());
+        mutation({"TOWER.CHECKPOINT"}, "+QUEUED\r\n");
+    }
+    mutation({"DEL", "gone"}, ":1\r\n");
+    mutation({"SET", "new", "added"}, "+OK\r\n");
+    mutation({"TOWER.CHECKPOINT"}, "+QUEUED\r\n");
+    time.wall = 1001;
+    io.hold_copy = false;
+    io.oldest_first = oldest;
+    for (size_t i = 0; i < 64 && db.copying(); ++i)
+        r.advance();
+    require(!r.copy_inflight() && db.cleaned == 1 && db.expired == 1);
+    require(abort ? (r.copy_reads > 4 && !r.copy_changed) : r.copy_changed >= 2);
+    auto& cost = db.checkpoints;
+    require(cost.aborted == abort && cost.published_pages == db.pages() &&
+            cost.retired_pages + cost.min_free_pages == db.bank_pages());
+    if (!abort)
+        require(cost.copied == 1 && cost.mirrored == 3 && cost.shadow_pages == db.pages());
+    else
+        require(cost.shadow_pages > db.pages());
+    r.shutdown();
+    Engine reopened(io, 6);
+    require(reopened.size() == 3 && !reopened.get("gone", 0) && !reopened.get("ttl", 0));
+    require(reopened.get("update", 0)->value == (abort ? "v3" : blob));
+    require(reopened.get("keep", 0)->value == blob && reopened.get("new", 0)->value == "added");
+}
+
+void copy_pressure() {
+    Media io;
+    Engine db(io, 6, true);
+    for (int i = 0; i < 6; ++i)
+        db.put({std::to_string(i), "value"});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, false, 1, false, true);
+    db.checkpoint();
+    r.advance();
+    require(r.copy_peak == 6);
+    std::array<ReplyTarget, 14> peers;
+    for (auto& peer : peers) {
+        send(r, peer, {"GET", "0"});
+        r.advance();
+    }
+    require(db.cleaned == 1 && r.copy_yields > 0);
+    r.shutdown();
+    for (auto& peer : peers)
+        require(peer.output == bulk("value"));
+    require(io.order.empty());
+}
+
+void copy_failure(int mode) {
+    Media io;
+    Engine db(io, 6, true);
+    db.put({"key", "persist"});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, false, 1, false, true);
+    db.checkpoint();
+    io.corrupt = mode == 1;
+    io.fail_read = mode == 2;
+    r.advance();
+    require(io.order.size() == 1);
+    if (mode == 3)
+        io.truncate_slot = io.order.front();
+    bool failed = false;
+    try {
+        if (mode == 0)
+            r.shutdown();
+        else
+            r.advance();
+    } catch (const Fault&) {
+        require(mode == 2);
+        failed = true;
+    } catch (const std::runtime_error& error) {
+        require(View(error.what()).starts_with(mode == 1 ? "invalid record" : "invalid checkpoint DMA"));
+        failed = true;
+    }
+    require(failed == (mode != 0) && db.cleaned == 0);
+    if (!mode)
+        require(io.order.empty() && r.copy_inflight() == 0);
+    Engine recovered(io, 6);
+    require(recovered.get("key", 0)->value == "persist");
 }
 
 void pass_budgets() {
@@ -946,6 +1081,15 @@ int main() {
     yielding_reads(false);
     yielding_reads(true);
     pass_budgets();
+    for (bool reserved : {false, true})
+        for (bool oldest : {false, true})
+            for (bool abort : {false, true})
+                checkpoint_reads(reserved, oldest, abort);
+    copy_pressure();
+    for (int mode = 0; mode < 4; ++mode)
+        copy_failure(mode);
+    churn("durable", true, true, false, false, true);
+    churn("durable", true, true, true, true, true);
     churn("durable", true, true, false, true);
     churn("durable", true, true, true);
     waiting_commands();

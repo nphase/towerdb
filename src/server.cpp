@@ -45,6 +45,7 @@ struct Config {
     size_t poll_us = 0, read_depth = 1, group_sets = 1;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
     bool profile_get = false, trace_requests = false, reserve_checkpoint = false;
+    bool async_checkpoint = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
 Config options(int argc, char** argv) {
@@ -53,6 +54,10 @@ Config options(int argc, char** argv) {
         View k = argv[i];
         if (k == "--reactor") {
             c.reactor = true;
+            continue;
+        }
+        if (k == "--async-checkpoint") {
+            c.async_checkpoint = true;
             continue;
         }
         if (k == "--reserve-checkpoint") {
@@ -134,6 +139,8 @@ Config options(int argc, char** argv) {
     if ((!c.file.empty() + !c.tcp.empty() + !c.pci.empty()) != 1 ||
         (c.file.empty() && (c.direct || c.prefill || c.shards != 1)))
         throw std::invalid_argument("choose --file PATH or one explicit single-shard NVMe target");
+    if (c.async_checkpoint && !c.async_writes)
+        throw std::invalid_argument("--async-checkpoint requires --async-writes");
     if (c.group_sets > 1 && !c.async_writes)
         throw std::invalid_argument("--group-sets requires --async-writes");
     if (c.async_writes && (!c.overlap || !c.file.empty()))
@@ -420,6 +427,12 @@ struct Server {
         field("reactor_read_budget_stops", reactor ? reactor->read_budget_stops : 0);
         field("reactor_group_budget_stops", reactor ? reactor->group_budget_stops : 0);
         field("reserve_checkpoint", cfg.reserve_checkpoint);
+        field("async_checkpoint", cfg.async_checkpoint);
+        field("checkpoint_reads", reactor ? reactor->copy_reads : 0);
+        field("checkpoint_read_peak", reactor ? reactor->copy_peak : 0);
+        field("checkpoint_read_pending", reactor ? reactor->copy_inflight() : 0);
+        field("checkpoint_changed_slots", reactor ? reactor->copy_changed : 0);
+        field("checkpoint_read_yields", reactor ? reactor->copy_yields : 0);
         field("reactor_read_yields", reactor ? reactor->read_yields : 0);
         field("reactor_maintenance_yields", reactor ? reactor->maintenance_yields : 0);
         field("group_sets", cfg.group_sets);
@@ -445,8 +458,19 @@ struct Server {
         field("periodic_flush_ms", cfg.mode == "periodic" ? cfg.flush_ms : 0);
         field("commit_generations", c);
         field("checkpoints", g);
-        if (reactor && !group)
+        if (reactor && !group) {
             field("reactor_expired", engine->expired);
+            auto& stats = engine->checkpoints;
+            field("checkpoint_bank_pages", engine->bank_pages());
+            field("checkpoint_active_pages", engine->pages());
+            field("checkpoint_copied_records", stats.copied);
+            field("checkpoint_mirrored_records", stats.mirrored);
+            field("checkpoint_shadow_pages", stats.shadow_pages);
+            field("checkpoint_aborts", stats.aborted);
+            field("checkpoint_retired_pages", stats.retired_pages);
+            field("checkpoint_published_pages", stats.published_pages);
+            field("checkpoint_min_free_pages", stats.min_free_pages);
+        }
         field("logical_bytes", l);
         if (profile) {
             profile->report(field);
@@ -709,7 +733,7 @@ struct Server {
         reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), cfg.mode,
                                             cfg.flush_ms, cfg.read_depth, cfg.overlap,
                                             cfg.async_writes, ReactorClock{}, cfg.yield_reads,
-                                            cfg.group_sets, cfg.work_budgets);
+                                            cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint);
         reactor->requests = requests.get();
     }
     void loop(int listener, int read_fd = -1, int write_fd = -1) {

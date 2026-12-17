@@ -23,6 +23,8 @@ using PageViews = std::array<std::string_view, 3>;
 // any bytes needed for socket output before releasing the slot.
 struct AsyncReader {
     static constexpr size_t limit = 32;
+    // Keep foreground depth unchanged when checkpoint reads are enabled.
+    static constexpr size_t copy_slots = 8;
     virtual ~AsyncReader() = default;
     virtual void submit(size_t slot, uint64_t block, size_t count) = 0;
     virtual void poll_reads() = 0;

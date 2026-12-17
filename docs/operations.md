@@ -107,6 +107,8 @@ python3 -B ci/endurance_report.py endurance.log
 
 ## Checkpoint interruption and extent reuse
 
+The [asynchronous checkpoint sweep](async-checkpoint.md#correctness) adds interrupted source reads and stale completion checks to the coverage below.
+
 The [checkpoint model](../model/Checkpoint.tla) follows one logical record through a bank switch and reuse of its old extent. A foreground overwrite or deletion can finish on the source before or after the copy cursor reaches the key. A reader can hold a source plan and the new descriptor can reach stable storage before its flush returns. At every crash the model checks that recovery preserves the acknowledged value or deletion. A live read must never observe reuse of its extent.
 
 A second checkpoint request during a copy joins the current work. It must preserve the copy cursor and the destination. The model admits up to two such requests during the copy. TLC explored **252 distinct states** and found no violation with the normal rules. Six controls dropped the foreground mirror, skipped the destination flush, reused the old bank before the new descriptor was durable, allowed reuse with a live read, reset the cursor or erased the destination on a retry. Each produced the expected counterexample. A reachability test requires both retries, successful deletion, release, reuse and recovery in one execution. The [CI runner](../ci/publication-model.sh) checks this model alongside [single-group publication](redpanda.md#checking-publication-order-with-tla).

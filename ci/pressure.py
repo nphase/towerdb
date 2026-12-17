@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BUSL-1.1
-"""Repeat the same authenticated two-second schedule at two namespace sizes."""
+"""Repeat authenticated schedules on fresh RAM targets with mandatory recovery."""
 import json
 import os
 from pathlib import Path
@@ -13,13 +13,18 @@ from runtime_trial import FIELDS, serve, ticks, verify
 
 
 def run(output):
-    _, mode, mix, size, _ = output.name.split("-")
+    kind, mode, mix, size, *variant = output.name.split("-")
+    asynchronous = kind == "copy" and variant[0] == "async"
     trace = mode == "trace"
     options = ["--trace-requests"] if trace else []
+    if asynchronous:
+        options.append("--async-checkpoint")
     cmd = ["taskset", "-c", "6-7", "./latency"]
     if trace:
         cmd.append("--trace-loopback")
-    cmd.extend(["--auth", "6380", "16", "32000", "2", "4096", "8192"])
+    rate, seconds = {"steady": (4500, 8), "long": (32000, 12),
+                     "cost": (32000, 4)}.get(mode, (32000, 2))
+    cmd.extend(["--auth", "6380", "16", str(rate), str(seconds), "4096", "8192"])
     if mix == "hot":
         cmd.extend(["128", "90"])
     env = dict(os.environ, TOWER_PASSWORD=secrets.token_hex(24))
@@ -34,6 +39,16 @@ def run(output):
         check(os.sched_getaffinity(db.pid) == {0}, "server moved")
         info = client.info()
         fields = {k: info[k] for k in (*FIELDS, "work_budgets", "async_read_full")}
+        if kind == "copy":
+            for k in ("async_checkpoint", "checkpoint_reads", "checkpoint_changed_slots",
+                      "checkpoint_read_peak", "checkpoint_read_pending", "checkpoint_read_yields"):
+                fields[k] = info[k]
+            check(info["async_checkpoint"] == int(asynchronous), "checkpoint mode")
+            check(bool(info["checkpoint_reads"]) == (asynchronous and size == "clean"), "source I/O")
+        if mode == "cost":
+            for k in ("bank_pages", "active_pages", "copied_records", "mirrored_records", "shadow_pages",
+                      "aborts", "retired_pages", "published_pages", "min_free_pages"):
+                fields["checkpoint_" + k] = info["checkpoint_" + k]
         for k in ("commit_generations", "pages_written", "pages_read", "cache_page_hits", "cache_page_misses"):
             fields[k] -= base[k]
         check(info["keys"] == 4096 and not info["rejected_commands"], "server totals")
