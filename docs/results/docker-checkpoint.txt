@@ -1,0 +1,12 @@
+SWITCH keys=10000000 reserved=0 round=1 startup_ns=5576917 begin_ns=5423541 steps=1562500 max_step_ns=372584 steps_ge250us=1 reset_steps=0 max_reset_ns=0 total_ns=63453541
+SWITCH keys=10000000 reserved=0 round=2 startup_ns=5576917 begin_ns=5675417 steps=1562500 max_step_ns=282542 steps_ge250us=1 reset_steps=0 max_reset_ns=0 total_ns=64021750
+SWITCH keys=10000000 reserved=0 round=3 startup_ns=5576917 begin_ns=5456209 steps=1562500 max_step_ns=348542 steps_ge250us=1 reset_steps=0 max_reset_ns=0 total_ns=63704792
+SWITCH keys=10000000 reserved=1 round=1 startup_ns=11217167 begin_ns=125 steps=1562500 max_step_ns=35709 steps_ge250us=0 reset_steps=0 max_reset_ns=0 total_ns=55963000
+SWITCH keys=10000000 reserved=1 round=2 startup_ns=11217167 begin_ns=166 steps=1568604 max_step_ns=65333 steps_ge250us=0 reset_steps=6104 max_reset_ns=20458 total_ns=59027375
+SWITCH keys=10000000 reserved=1 round=3 startup_ns=11217167 begin_ns=166 steps=1568604 max_step_ns=32875 steps_ge250us=0 reset_steps=6104 max_reset_ns=10583 total_ns=60528666
+SWITCH keys=10000000 reserved=1 round=1 startup_ns=10762084 begin_ns=125 steps=1562500 max_step_ns=32250 steps_ge250us=0 reset_steps=0 max_reset_ns=0 total_ns=56111791
+SWITCH keys=10000000 reserved=1 round=2 startup_ns=10762084 begin_ns=167 steps=1568604 max_step_ns=46792 steps_ge250us=0 reset_steps=6104 max_reset_ns=9875 total_ns=59453834
+SWITCH keys=10000000 reserved=1 round=3 startup_ns=10762084 begin_ns=166 steps=1568604 max_step_ns=31292 steps_ge250us=0 reset_steps=6104 max_reset_ns=29000 total_ns=58724666
+SWITCH keys=10000000 reserved=0 round=1 startup_ns=5513000 begin_ns=5134375 steps=1562500 max_step_ns=393083 steps_ge250us=1 reset_steps=0 max_reset_ns=0 total_ns=62670709
+SWITCH keys=10000000 reserved=0 round=2 startup_ns=5513000 begin_ns=5775084 steps=1562500 max_step_ns=272250 steps_ge250us=1 reset_steps=0 max_reset_ns=0 total_ns=61955334
+SWITCH keys=10000000 reserved=0 round=3 startup_ns=5513000 begin_ns=5425834 steps=1562500 max_step_ns=353750 steps_ge250us=1 reset_steps=0 max_reset_ns=0 total_ns=62125167

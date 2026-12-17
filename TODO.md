@@ -21,6 +21,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Model bank switching and reuse](docs/operations.md#checkpoint-interruption-and-extent-reuse) and replay 342 cuts against the engine.
 - [x] [Compare bounded read batches with inline waits](docs/stalls.md#yielding-between-read-batches) during mixed traffic and cleaning. Keep the experimental option off by default.
 - [ ] Compare work-class budgets against both policies at sustained saturation. Check a device that completes reads out of order and verify expiry progress.
+- [x] [Compare up-front checkpoint memory and incremental reset](docs/operations.md#reserving-checkpoint-memory) with allocation on demand.
 - [ ] Measure allocator overhead under shard imbalance, including RSS, bytes per key and cross-thread frees.
 
 ## Measurement protocol

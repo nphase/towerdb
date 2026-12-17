@@ -306,7 +306,7 @@ void Engine::put(Record r) {
         try {
             append(*shadow, r, probe(*shadow, r.key));
         } catch (const Full&) {
-            shadow.reset();
+            retire_shadow();
             retry_after = 0;
         }
     }
@@ -380,17 +380,53 @@ Engine::Candidate Engine::inspect_get(const ReadPlan& plan, View key, uint64_t n
     return result;
 }
 
-void Engine::checkpoint() {
-    if (!shadow) {
-        shadow = std::make_unique<Bank>(capacity, 1 - active.id);
-        cursor = 0;
+void Engine::reserve_checkpoint() {
+    if (copying())
+        throw std::logic_error("checkpoint already in progress");
+    if (reserved)
+        return;
+    spare = std::make_unique<Bank>(capacity, 1 - active.id);
+    reset_region = spare->earliest.size(); // initially zeroed
+    reserved = true;
+}
+void Engine::retire_shadow() {
+    if (reserved) {
+        spare = std::move(shadow);
+        spare->used = spare->count = reset_region = 0;
+        spare->pending.clear();
+    } else {
+        shadow.reset();
     }
+}
+void Engine::checkpoint() {
+    if (copying())
+        return;
+    cursor = 0;
+    if (!reserved)
+        shadow = std::make_unique<Bank>(capacity, 1 - active.id);
+    else if (reset_region == spare->earliest.size())
+        shadow = std::move(spare);
+    else
+        preparing = true;
 }
 void Engine::maintain(uint64_t now, size_t budget, const std::atomic<bool>* waiting) try {
     io.service();
     if (needs_cleaning())
         checkpoint();
     while (budget--) {
+        if (preparing) {
+            // Foreground changes still go only to active. No entry has
+            // crossed the copy cursor, so none needs mirroring yet.
+            spare->index.reset_region(reset_region * Bank::region, Bank::region);
+            spare->earliest[reset_region++] = 0;
+            if (reset_region == spare->earliest.size()) {
+                shadow = std::move(spare);
+                preparing = false;
+            }
+            if (waiting && waiting->load(std::memory_order_relaxed))
+                break;
+            continue;
+        }
         auto n = active.index.slots();
         if (!shadow && sweep % Bank::region == 0) {
             auto& earliest = active.earliest[sweep / Bank::region];
@@ -439,9 +475,9 @@ void Engine::maintain(uint64_t now, size_t budget, const std::atomic<bool>* wait
         }
         if (shadow && cursor == n) {
             publish(*shadow);
-            active = std::move(*shadow);
+            std::swap(active, *shadow);
             sweep = 0;
-            shadow.reset();
+            retire_shadow();
             // A mostly-live bank can remain above the high-water mark.
             // Avoid copying it again on every idle tick until more data arrives.
             retry_after = active.used * 4 >= span * 3
@@ -464,7 +500,7 @@ void Engine::maintain(uint64_t now, size_t budget, const std::atomic<bool>* wait
         active.note(failed, 1);
         checkpoint();
     } else {
-        shadow.reset();
+        retire_shadow();
         retry_after = pages() + 1;
     }
 }

@@ -21,6 +21,15 @@ class Index {
     size_t width_, deleted_ = 0;
     std::vector<Slot> slots_;
 
+    // Engine resets only an inaccessible, retired index. It must finish
+    // every region before publishing this index to readers or writers.
+    friend class Engine;
+    void reset_region(size_t start, size_t width) {
+        std::fill_n(slots_.begin() + start, std::min(width, slots_.size() - start), Slot{});
+        if (!start)
+            deleted_ = 0;
+    }
+
   public:
     struct Probe {
         size_t pos;

@@ -55,11 +55,13 @@ def free_port():
 
 @contextlib.contextmanager
 def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=False, cache_mib=None, overlap=False, prefill=False,
-          profile=False, poll_us=None, reactor=False):
+          profile=False, poll_us=None, reactor=False, reserve=False):
     port = free_port()
     extra = [] if flush_ms is None else ["--flush-ms", str(flush_ms)]
     if cache_mib is not None:
         extra += ["--cache-mib", str(cache_mib)]
+    if reserve:
+        extra.append("--reserve-checkpoint")
     if reactor:
         extra.append("--reactor")
     if profile:
@@ -162,12 +164,13 @@ def main():
             c=Client(port)
             assert c("GET","published")==b"yes"
             c.close()
-        with serve(d+"/cached", shards=2, mode="periodic", cache_mib=1) as (port, _):
+        with serve(d+"/cached", shards=2, mode="periodic", cache_mib=1, reserve=True) as (port, _):
             c = Client(port)
             assert c("CONFIG", "GET", "tower-cache-mib") == [b"tower-cache-mib", b"1"]
             assert c("SET", "max", value) == b"+OK"
             assert c("GET", "max") == value
             info = c("INFO")
+            assert b"reserve_checkpoint:1\r\n" in info
             assert b"cache_mib:2\r\n" in info and b"cache_page_hits:3\r\n" in info, info
             assert b"cache_page_misses:0\r\n" in info
             c.close()

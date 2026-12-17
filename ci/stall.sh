@@ -23,7 +23,8 @@ trial() (
         sleep .1
     done
     rpc.py -t 10 nvmf_create_transport -t TCP
-    local size=512
+    local size=512 capacity=8192
+    if [[ $label == plain-clean-bank-* ]]; then capacity=1000000; fi
     if [[ $label == *-clean-* ]]; then size=192; fi
     rpc.py bdev_malloc_create -b scratch "$size" 4096
     rpc.py nvmf_create_subsystem "$nqn" -a -s TOWER0001
@@ -37,7 +38,7 @@ trial() (
     if [[ $dist == hot ]]; then mix=(128 90); fi
     if [[ $label == plain* ]]; then trace=(); fi
     if [[ $label == *-early-* ]]; then spin=(--spin-us 300); fi
-    taskset -c 0-3 ./towerd --nvme-tcp "$transport" --keys 8192 --initialize \
+    taskset -c 0-3 ./towerd --nvme-tcp "$transport" --keys "$capacity" --initialize \
         --reactor --durability durable --read-depth 8 --cache-mib 4 --overlap-reads \
         --async-writes "${trace[@]}" "$@" > "$output/server" &
     server=$!
@@ -85,6 +86,11 @@ case "${1:-sweep}" in
                 trial "$group-$dist-base-2" 4500 "$dist"
             done
         done ;;
+    reserve)
+        trial "plain-clean-bank-default-1" 4500 uniform
+        trial "plain-clean-bank-reserved-1" 4500 uniform --reserve-checkpoint
+        trial "plain-clean-bank-reserved-2" 4500 uniform --reserve-checkpoint
+        trial "plain-clean-bank-default-2" 4500 uniform ;;
     cleaning)
         trial "plain-clean-base-1" 4500 uniform
         trial "plain-clean-yield-1" 4500 uniform --yield-reads

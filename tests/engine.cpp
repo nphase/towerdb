@@ -59,7 +59,56 @@ void durable_page_boundaries() {
     CHECK(used == 12 && db.needs_cleaning());
 }
 
+static void reserved_checkpoints() {
+    Disk disk;
+    // 1,252 slots, five regions including a partial last one.
+    Engine db(disk, 1001, true);
+    db.reserve_checkpoint();
+    db.reserve_checkpoint();
+    db.put({"old", "a", 100});
+    db.put({"gone", "b"});
+    db.put({"soon", "c", 30});
+    db.commit();
+    db.checkpoint();
+    db.maintain(10, 1252);
+    CHECK(db.cleaned == 1 && !db.copying());
+    for (size_t round = 2; round <= 8; ++round) {
+        db.checkpoint();
+        CHECK(db.resetting() && db.copying() && !db.needs_cleaning());
+        std::atomic<bool> waiting{true};
+        db.maintain(20, 100, &waiting);
+        CHECK(db.resetting());
+        db.put({"old", std::to_string(round)});
+        db.put({"gone", "", 0, true});
+        db.put({"fresh", std::string(8192, char(round)), 1000});
+        db.commit();
+        // An interruption before copying always replays the active bank.
+        Engine interrupted(disk, 1001);
+        CHECK(interrupted.get("old", 20)->value == std::to_string(round));
+        CHECK(!interrupted.get("gone", 20));
+        db.checkpoint(); // Do not restart the reset.
+        db.maintain(30, 3);
+        CHECK(db.resetting());
+        db.maintain(30, 1);
+        CHECK(!db.resetting() && db.copying());
+        db.maintain(30, 1251);
+        CHECK(db.copying());
+        db.put({"final", std::to_string(round)});
+        db.maintain(30, 1);
+        CHECK(!db.copying() && db.cleaned == round && db.size() == 3);
+        Engine reopened(disk, 1001);
+        for (auto current : {&db, &reopened}) {
+            CHECK(current->size() == 3 && !current->get("gone", 1) && !current->get("soon", 1));
+            CHECK(current->get("old", 100)->value == std::to_string(round));
+            CHECK(current->get("final", 100)->value == std::to_string(round));
+            CHECK(current->get("fresh", 999)->value == std::string(8192, char(round)));
+            CHECK(!current->get("fresh", 1000));
+        }
+    }
+}
+
 int main(int argc, char**) {
+    reserved_checkpoints();
     durable_page_boundaries();
     Disk d;
     Engine db(d, 100, true);

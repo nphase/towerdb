@@ -176,7 +176,7 @@ static void periodic_cut(bool failure) {
 // Mutate a key before and after the copy cursor reaches it. Once the
 // source commit is acknowledged, cut both the bank switch and the following
 // reuse of that original bank. No recovery may resurrect a removed key.
-static void reuse_cuts() {
+static void reuse_cuts(bool reserved) {
     size_t traces = 0;
     for (bool copied : {false, true}) {
         std::string key = "victim";
@@ -190,6 +190,8 @@ static void reuse_cuts() {
                     bool finished = false;
                     {
                         Engine db(d, 128, true);
+                        if (reserved)
+                            db.reserve_checkpoint();
                         db.put({key, std::string(8192, 'o')});
                         db.put({"sentinel", std::string(8192, 's')});
                         db.commit();
@@ -204,7 +206,7 @@ static void reuse_cuts() {
                         try {
                             db.maintain(10, 160);
                             db.checkpoint();
-                            db.maintain(10, 160);
+                            db.maintain(10, reserved ? 161 : 160);
                             if (db.cleaned != 2)
                                 throw std::runtime_error("bank reuse was not reached");
                             finished = true;
@@ -227,11 +229,14 @@ static void reuse_cuts() {
             }
         }
     }
-    std::cout << traces << " checkpoint and bank reuse fault traces passed" << std::endl;
+    if (traces != 342)
+        throw std::runtime_error("unexpected reuse fault coverage");
+    std::cout << traces << (reserved ? " reserved" : "") << " checkpoint and bank reuse fault traces passed" << std::endl;
 }
 
 int main() {
-    reuse_cuts();
+    reuse_cuts(false);
+    reuse_cuts(true);
     reactor_cuts();
     periodic_cut(false);
     periodic_cut(true);

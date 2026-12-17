@@ -44,7 +44,7 @@ struct Config {
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1;
     bool reactor = false, async_writes = false, yield_reads = false;
-    bool profile_get = false, trace_requests = false;
+    bool profile_get = false, trace_requests = false, reserve_checkpoint = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
 Config options(int argc, char** argv) {
@@ -53,6 +53,10 @@ Config options(int argc, char** argv) {
         View k = argv[i];
         if (k == "--reactor") {
             c.reactor = true;
+            continue;
+        }
+        if (k == "--reserve-checkpoint") {
+            c.reserve_checkpoint = true;
             continue;
         }
         if (k == "--trace-requests") {
@@ -181,6 +185,8 @@ struct Worker : JobQueue {
                 pin(id);
                 auto io = open_shard(cfg, id);
                 Engine db(*io, cfg.keys, io->created || (cfg.file.empty() && cfg.initialize));
+                if (cfg.reserve_checkpoint)
+                    db.reserve_checkpoint();
                 io->profile_reads = cfg.profile_get;
                 io->configure_cache(cfg.cache_mib * (1048576 / page));
                 std::unique_ptr<OverlapPublisher> helper;
@@ -399,6 +405,7 @@ struct Server {
         field("gets_during_commit", overlapped);
         field("async_writes", cfg.async_writes);
         field("yield_reads", cfg.yield_reads);
+        field("reserve_checkpoint", cfg.reserve_checkpoint);
         field("reactor_read_yields", reactor ? reactor->read_yields : 0);
         field("reactor_maintenance_yields", reactor ? reactor->maintenance_yields : 0);
         field("async_commits", reactor ? reactor->commits : 0);
@@ -684,6 +691,8 @@ struct Server {
             device = open_shard(cfg, owner);
             engine = std::make_unique<Engine>(
                 *device, cfg.keys, device->created || (cfg.file.empty() && cfg.initialize));
+            if (cfg.reserve_checkpoint)
+                engine->reserve_checkpoint();
             device->profile_reads = cfg.profile_get;
             device->configure_cache(cfg.cache_mib * (1048576 / page));
             reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), cfg.mode,

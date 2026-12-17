@@ -42,7 +42,10 @@ class Engine {
     size_t capacity, span;
     uint64_t generation = 0;
     Bank active;
-    std::unique_ptr<Bank> shadow;
+    std::unique_ptr<Bank> shadow, spare;
+    bool reserved = false, preparing = false;
+    size_t reset_region = 0;
+    void retire_shadow();
     size_t cursor = 0, sweep = 0, retry_after = 0;
     bool dirty = false;
     // Collisions can only postpone an unrelated GET. No key bytes retained.
@@ -97,6 +100,8 @@ class Engine {
         return pending_keys && !pending_keys->test(hash_key(key) % pending_keys->size());
     }
     void periodic();
+    // Optional startup allocation. Keep both banks through subsequent switches.
+    void reserve_checkpoint();
     void checkpoint();
     template <class Visitor> void visit(Visitor visitor) {
         for (size_t i = 0; i < active.index.slots(); ++i)
@@ -106,10 +111,11 @@ class Engine {
     std::vector<Record> records();
     void maintain(uint64_t now, size_t budget, const std::atomic<bool>* waiting = nullptr);
     bool needs_cleaning() const {
-        return !shadow && pages() >= retry_after &&
+        return !copying() && pages() >= retry_after &&
                (pages() * 4 >= span * 3 || active.index.deleted() * 8 > active.index.slots());
     }
-    bool copying() const { return bool(shadow); }
+    bool copying() const { return preparing || bool(shadow); }
+    bool resetting() const { return preparing; }
     size_t size() const { return active.count; }
     size_t pages() const { return active.used + (active.pending.size() + page - 1) / page; }
     size_t bank_pages() const { return span; }

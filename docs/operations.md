@@ -78,6 +78,47 @@ TLC explored 84 distinct states and found no violation with the normal rules. Fo
 
 The [C++ crash test](../tests/crash.cpp) exercised 342 additional cuts. It places an 8 KiB record before or after the copy cursor, acknowledges its update or deletion, then interrupts the switch or the next reuse of the original bank. It drops volatile bytes, varies torn-write prefixes from zero to three pages, reopens and checks the acknowledged record and an unrelated sentinel. A separate [reactor test](../tests/reactor.cpp) holds reads across maintenance deadlines. The model abstracts foreground publication as an already durable operation. It does not prove equivalence to the implementation or storage controller.
 
+## Reserving checkpoint memory
+
+**Keep the reservation off by default.** With a ten-million-key capacity the new option eliminated a 5.13–5.78 ms allocation at each checkpoint in a sparse microbenchmark. At one-million-key capacity it gave slower client GET P99 on both SPDK traffic passes. Neither test represents full-scale storage.
+
+With `--reserve-checkpoint` each owner allocates both banks before accepting traffic. This reserves roughly 30 bytes per configured key for slots alone, plus two sets of expiry bounds. On successful publication the previous active index becomes a spare. If copying instead runs out of space, the engine recycles the abandoned destination. Neither can be read as a spare. On the next checkpoint each maintenance budget unit resets one group of up to 256 slots and its expiry bound. Once all groups are clear, normal copying starts at slot zero. During reset, writes only change the active bank. During copying, the usual mirroring rules apply.
+
+This moves work into startup and the beginning of cleaning. A delayed copy may leave less space for incoming writes. Budget limits bound slots per call, with no bound on elapsed time. The [engine test](../tests/engine.cpp) interrupts resets, modifies and deletes keys, checks TTL and repeatedly reopens across switches. The [checkpoint fault suite](../tests/crash.cpp) repeats all 342 cuts in both modes.
+
+### Allocation and reset timing
+
+The [microbenchmark](../tools/checkpoint_bench.cpp) used a memory device with 128 live 8 KiB values and 12.5 million slots. The owner started three checkpoints on each fresh engine. Startup includes initial allocation. Begin times the checkpoint call itself. The longest step is the maximum of all eight-unit maintenance calls, including publication. The two later switches in each reserved run needed 6,104 reset calls apiece, including the last partial group. All values were checked after each switch. [Raw measurements](results/docker-checkpoint.txt)
+
+| Policy | Startup ms | Begin µs | Longest step µs | Longest reset step µs | Total ms |
+|---|---:|---:|---:|---:|---:|
+| default-1 | 5.577 | 5,423.541–5,675.417 | 372.584 | — | 63.454–64.022 |
+| reserved-1 | 11.217 | 0.125–0.166 | 65.333 | 20.458 | 55.963–60.529 |
+| reserved-2 | 10.762 | 0.125–0.167 | 46.792 | 29.000 | 56.112–59.454 |
+| default-2 | 5.513 | 5,134.375–5,775.084 | 393.083 | — | 61.955–62.671 |
+
+### Client latency during cleaning
+
+These four untraced runs used the [same isolated SPDK setup](stalls.md#yielding-between-read-batches) and 192 MiB RAM namespaces. Index capacity was one million keys, with 4,096 preloaded 8 KiB values, durable writes, 16 connections and 4,500 scheduled operations/sec at 85/15. All 144,000 replies were checked and each run switched twice. Times are µs from scheduled arrival. The [client metrics](results/docker-reserve.jsonl) cover only this workload. They do not prove which individual operations were delayed by cleaning.
+
+| Policy | GET P99 | P99.9 | Max GET | SET P99 | In window | Switches | Server vCPU |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| default-1 | 221.7 | 589.8 | 2,534.6 | 297.0 | 36,000 | 2 | 0.245 |
+| reserved-1 | 237.3 | 404.5 | 4,748.2 | 300.5 | 36,000 | 2 | 0.237 |
+| reserved-2 | 246.8 | 745.5 | 5,389.6 | 300.5 | 36,000 | 2 | 0.239 |
+| default-2 | 226.8 | 443.9 | 1,530.7 | 277.0 | 36,000 | 2 | 0.243 |
+
+Both experiments ran on Linux ARM64 in Docker. Reproduce in a fresh container with at least eight available CPUs.
+
+```sh
+out=$(mktemp -d)
+docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-spdk bash -ec '
+  bash /src/ci/stall.sh reserve
+  cmake --build . -j5 --target checkpoint_bench
+  LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib taskset -c 2 ./checkpoint_bench 10000000 > /out/index.log'
+python3 -B ci/checkpoint_report.py "$out/index.log" "$out"
+```
+
 ## Longer qualification runs
 
 The native load generator accepts durations up to seven days. For a 72-hour experiment on an isolated Linux test machine, use a monitored local durable test volume, an empty database and a configured write budget. A four-shard periodic example appears below. Estimate available SSD endurance, leave sufficient disk capacity and monitor INFO plus host write counters during the run.
