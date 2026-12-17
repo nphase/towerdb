@@ -12,7 +12,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Trace the first late reply per connection](docs/routes.md) during the [multicore repeats](docs/owners.md). Measure time in each inbox, time on the owning reactor and time waiting for the originating socket. Vary client CPU allocation separately.
 - [x] [Compare shared and rotating socket acceptance](docs/accept.md) with the same keys, owner count and client CPUs. Distinguish the first arrival from later backlog.
 - [x] [Compare paced loopback with authenticated in-memory Redis](docs/pause.md). Measure thread CPU across long gaps and recovery from a missed arrival under continuous load.
-- [ ] Attribute long active gaps to storage progress, inbox handling, socket work and the drain before maintenance. Repeat with dedicated CPUs to check for VM scheduling effects.
+- [x] [Attribute active gaps on loopback](docs/work.md) to storage progress, inbox handling, socket work and synchronous drains.
+- [ ] Repeat on dedicated CPUs to check for VM scheduling effects and measure long gaps under sustained pressure.
 - [ ] Repeat the Seastar comparison on dedicated CPUs with a physical NVMe target before choosing a production multicore runtime. Preserve ordering, shutdown, recovery, bounded admission and background progress.
 - [x] [Compare direct TCP, local mutual TLS and two-host mutual TLS](docs/network.md#two-host-spdk-comparison) on the same SPDK server with verified replies. Retain all trials, including the uniform run with a multi-second backlog.
 - [x] [Pair client and server request traces](docs/stalls.md) across a rate sweep. Record both publication barriers, dispatch lateness and gaps between socket polls.
@@ -35,7 +36,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare asynchronous checkpoint reads](docs/async-checkpoint.md) against synchronous slices at both target sizes. Test foreground mutations, shadow abandonment, bank reuse and recovery.
 - [x] [Compare full and selective mirroring](docs/mirrors.md), check collisions, paired updates and deletes during checkpoint reads, and account for destination writes and minimum source headroom.
 - [x] [Compare bounded scans of vacant index positions](docs/sparse.md) with the normal checkpoint cursor during a repeatable burst and the 85/15 workload.
-- [ ] Isolate time spent probing and writing the destination during asynchronous copying. Check sustained high live fill and burst headroom before adopting a default.
+- [x] [Separate destination probes, appends and publication](docs/work.md) during asynchronous copying.
+- [ ] Check sustained high live fill and burst headroom before adopting a default.
 - [ ] Measure the cost of each work class and the gap between socket polls on dedicated hardware before testing a deficit scheduler.
 - [x] [Compare up-front checkpoint memory and incremental reset](docs/operations.md#reserving-checkpoint-memory) with allocation on demand.
 - [ ] Measure allocator overhead under shard imbalance, including RSS, bytes per key and cross-thread frees.

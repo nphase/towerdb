@@ -55,7 +55,7 @@ The optional [`--skip-empty` experiment](sparse.md) requires `--async-checkpoint
 
 ### Measuring long stalls
 
-For isolated native multicore runs, [`--trace-owners --trace-cpu`](pause.md) records guest thread CPU time during gaps of at least 250 µs between socket polls. The client can inject one missed arrival with `--pause-us` in loopback tracing modes. Keep both options off when measuring uninstrumented performance.
+For isolated native multicore runs, [`--trace-owners --trace-cpu`](pause.md) records guest thread CPU time during gaps of at least 250 µs between socket polls. The client can inject one missed arrival with `--pause-us` in loopback tracing modes. Use [`--trace-owners --trace-work`](work.md) for exclusive time by activity on each owner. This also enables the thread CPU clock. Keep all tracing off when measuring uninstrumented performance.
 
 ### Optional listener rotation
 

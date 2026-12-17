@@ -63,6 +63,8 @@ def run(output):
     n = int(width)
     trace = ["--trace-owners"] if mode == "trace" else []
     client_trace = trace
+    if suite == "work" and trace:
+        trace = [*trace, "--trace-work"]
     if suite == "pause" and trace:
         client_trace = ["--trace-client" if variant == "redis" else "--trace-owners",
                         "--pause-us", "5000"]
@@ -94,7 +96,7 @@ def run(output):
         info["owners"] = [{k: meta[f"reactor_{i}_{k}"] for k in
                            ("cpu", "keys", "inflight", "async_commits", "async_gets", "forwarded")}
                           for i in range(n)]
-        if suite in ("accept", "pause"):
+        if suite in ("accept", "pause", "work"):
             info["rotate_accept"] = meta["rotate_accept"]
             info["accepted"] = [meta[f"reactor_{i}_accepted"] - base[f"reactor_{i}_accepted"]
                                 for i in range(n)]

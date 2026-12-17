@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
+#include "work_profile.hpp"
 #include <array>
 #include <algorithm>
 #include <atomic>
@@ -33,6 +34,8 @@ class RequestLog {
         uint64_t cpu_ns;
     };
     std::vector<Gap> gaps{RequestTrace::limit};
+    std::vector<WorkProfile> profiles;
+    std::vector<WorkProfile::Counters> details;
     struct Maintenance {
         Time start, end;
         bool copying, switched;
@@ -43,9 +46,13 @@ class RequestLog {
     std::array<std::atomic<bool>, 65> assigned{};
 
   public:
-    explicit RequestLog(size_t shards = 1, bool measure_cpu = false)
+    explicit RequestLog(size_t shards = 1, bool measure_cpu = false, bool work = false)
         : owners(shards), cpu(measure_cpu),
-          requests(shards > 1 ? RequestTrace::group_limit : RequestTrace::limit) {}
+          requests(shards > 1 ? RequestTrace::group_limit : RequestTrace::limit),
+          profiles(work ? shards : 0), details(work ? RequestTrace::limit : 0) {}
+    WorkProfile* profile(size_t owner) {
+        return profiles.empty() ? nullptr : &profiles.at(owner);
+    }
     bool claim(size_t lane) {
         return lane && lane < assigned.size() && !assigned[lane].exchange(true);
     }
@@ -65,11 +72,21 @@ class RequestLog {
     // A socket poll may legitimately sleep for milliseconds when idle.
     // Count only time after returning and before entering the next poll.
     void gap(Time start, Time end, size_t owner = 0, uint64_t cpu_ns = 0) {
+        if (!profiles.empty()) {
+            if (!count.load(std::memory_order_relaxed)) {
+                profiles[owner].running = false;
+                return;
+            }
+            profiles[owner].end(start, end);
+        }
         if (end - start < std::chrono::microseconds(250) || !count.load(std::memory_order_relaxed))
             return;
         auto i = slow.fetch_add(1, std::memory_order_relaxed);
-        if (i < gaps.size())
+        if (i < gaps.size()) {
             gaps[i] = {start, end, owner, cpu_ns};
+            if (!profiles.empty())
+                details[i] = profiles[owner].sample.ns;
+        }
     }
     void maintenance(Time start, Time end, bool copying, bool switched, size_t owner = 0) {
         if (!count.load(std::memory_order_relaxed))
@@ -106,6 +123,26 @@ class RequestLog {
             if (cpu)
                 out << ' ' << gaps[i].cpu_ns;
             out << '\n';
+        }
+        if (!profiles.empty()) {
+            out << "WORK_FIELDS other sockets inbox progress command drain maintenance "
+                   "source_probe shadow_probe shadow_append shadow_publish\n";
+            for (size_t i = 0; i < stalls; ++i) {
+                out << "WORK " << gaps[i].owner << ' ' << ns(gaps[i].start);
+                for (auto v : details[i])
+                    out << ' ' << v;
+                out << '\n';
+            }
+            for (size_t i = 0; i < profiles.size(); ++i) {
+                auto& t = profiles[i].total;
+                out << "WORK_TOTAL " << i << ' ' << t.passes << ' ' << t.active_ns;
+                for (auto v : t.ns)
+                    out << ' ' << v;
+                for (auto v : t.calls)
+                    out << ' ' << v;
+                out << '\n';
+            }
+            out << "WORK_END " << stalls << '\n';
         }
         if (cpu)
             out << "CPU_END " << stalls << '\n';

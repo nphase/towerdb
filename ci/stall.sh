@@ -50,7 +50,7 @@ trial() (
     fi
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
-    if [[ $label == route-* || $label == accept-* || $label == pause-* ]]; then
+    if [[ $label == route-* || $label == accept-* || $label == pause-* || $label == work-* ]]; then
         python3 -B /src/ci/route_trial.py "$output"
         return
     fi
@@ -224,6 +224,14 @@ case "${1:-sweep}" in
             if [[ $dist == overload || $dist == skewed ]]; then rate=32000; fi
             for choice in inline-1 yield-1 budget-1 budget-2 yield-2 inline-2; do
                 trial "schedule-$dist-$choice" "$rate" "$dist"
+            done
+        done ;;
+    work)
+        for n in 2 4; do
+            for dist in uniform hot; do
+                for setting in plain-rotate-1 trace-rotate-1 trace-rotate-2 plain-rotate-2; do
+                    trial "work-$n-$dist-$setting" 32000 "$dist"
+                done
             done
         done ;;
     pause)

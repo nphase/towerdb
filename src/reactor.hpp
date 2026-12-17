@@ -326,6 +326,7 @@ template <class Clock> class BasicReactor {
         }
     }
     void drain() {
+        WorkProfile::Scope draining((pending || writing) ? db.work : nullptr, WorkProfile::drain);
         while (pending || writing)
             progress();
     }
@@ -335,6 +336,7 @@ template <class Clock> class BasicReactor {
         if (profile)
             start = clock.now();
         drain();
+        WorkProfile::Scope slice(db.work, WorkProfile::maintenance);
         maintenance_due = false;
         if (now >= tick)
             tick = clock.now() + Ms(10);
@@ -506,6 +508,7 @@ template <class Clock> class BasicReactor {
     }
     void issue(ReplyTarget& target, Args& args, bool resp3, bool get,
                std::optional<ReadTrace> trace) {
+        WorkProfile::Scope issuing(db.work, WorkProfile::command);
         if (target.request)
             target.request->issued = clock.now();
         if (reader && get) {
@@ -518,6 +521,7 @@ template <class Clock> class BasicReactor {
                     return;
                 }
                 if (pending == slots.size()) {
+                    WorkProfile::Scope waiting_slot(db.work, WorkProfile::drain);
                     ++full;
                     Time waiting;
                     if (trace)
@@ -621,7 +625,10 @@ template <class Clock> class BasicReactor {
             left = {};
         bool publishing = writing.has_value();
         bool had_reads = pending != 0;
-        progress();
+        {
+            WorkProfile::Scope poll(db.work, WorkProfile::progress);
+            progress();
+        }
         auto now = clock.now();
         if (now >= flush) {
             drain();

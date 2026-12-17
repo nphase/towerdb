@@ -140,6 +140,8 @@ Record Engine::load(const Bank& b, size_t addr, View first) {
 }
 
 Index::Probe Engine::probe(const Bank& b, View key, Record* out) {
+    WorkProfile::Scope timing(work, &b == &active ? WorkProfile::source_probe
+                                                 : WorkProfile::shadow_probe);
     return b.index.find(hash_key(key), [&](uint64_t addr) {
         auto r = load(b, addr);
         if (r.key != key)
@@ -272,6 +274,7 @@ void Engine::periodic() {
     dirty = false;
 }
 void Engine::publish(Bank& b, CommitPublisher* helper) {
+    WorkProfile::Scope timing(&b == &active ? nullptr : work, WorkProfile::shadow_publish);
     finish_commit();
     drain(b);
     auto slot = (generation + 1) % 2;
@@ -294,6 +297,7 @@ void Engine::commit(CommitPublisher* helper) {
 }
 
 void Engine::append(Bank& b, const Record& r, Index::Probe p) {
+    WorkProfile::Scope timing(&b == &active ? nullptr : work, WorkProfile::shadow_append);
     auto data = encode(r);
     // Keep every record header in its first page and extents within three pages.
     if (b.pending.size() + 16 > page || b.pending.size() + data.size() > 3 * page)

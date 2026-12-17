@@ -11,6 +11,7 @@ from network import Client, free_port
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 from route_report import join, stages, STAGES
 from stall_report import Request
+from work_report import breakdown, verify
 
 
 def reject(fn, *args):
@@ -43,7 +44,10 @@ def exercise():
         invalid.remove("--trace-owners")
         failed = subprocess.run(invalid, capture_output=True, timeout=5)
         assert failed.returncode and b"--trace-cpu requires --trace-owners" in failed.stderr
-        cmd.append("--trace-cpu")
+        invalid[-1] = "--trace-work"
+        failed = subprocess.run(invalid, capture_output=True, timeout=5)
+        assert failed.returncode and b"--trace-work requires --trace-owners" in failed.stderr
+        cmd.append("--trace-work")
         log = Path(d, "server")
         with log.open("w") as out:
             p = subprocess.Popen(cmd, env=env, stdout=out)
@@ -80,6 +84,12 @@ def exercise():
     assert f"CPU_END {result['gaps']}\n" in server
     assert all(p["cpu_ns"] >= 0 for p in result["polling"])
     reject(join, data, server.replace("CPU_END ", "CPU_END 1 "), 2)
+    work = breakdown(server, 2)
+    verify(work, result["polling"])
+    assert sum(o["calls"]["source_probe"] for o in work) >= stats["SET"]["samples"]
+    for bad in (server.replace("WORK_END ", "LOST "), server.replace("WORK_FIELDS ", "LOST "),
+                server.replace("WORK_TOTAL 0 ", "WORK_TOTAL 1 ")):
+        reject(breakdown, bad, 2)
     assert result["paired"] == 1024 and all(s["count"] for s in result["groups"].values())
     assert sum(result["gets"]) == stats["GET"]["samples"]
     for op in ("GET", "SET"):

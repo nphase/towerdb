@@ -52,7 +52,7 @@ struct Config {
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
-    bool rotate_accept = false, trace_cpu = false;
+    bool rotate_accept = false, trace_cpu = false, trace_work = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
@@ -83,6 +83,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--rotate-accept") {
             c.rotate_accept = true;
+            continue;
+        }
+        if (k == "--trace-work") {
+            c.trace_work = c.trace_cpu = true;
             continue;
         }
         if (k == "--trace-cpu") {
@@ -188,6 +192,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--yield-reads and --work-budgets require --reactor and --overlap-reads");
     if (c.rotate_accept && (!c.reactor || c.shards < 2))
         throw std::invalid_argument("--rotate-accept requires multiple reactors");
+    if (c.trace_work && !c.trace_owners)
+        throw std::invalid_argument("--trace-work requires --trace-owners");
     if (c.trace_cpu && !c.trace_owners)
         throw std::invalid_argument("--trace-cpu requires --trace-owners");
     if (c.trace_owners && (!c.reactor || c.shards < 2))
@@ -757,7 +763,7 @@ struct Server {
     }
     void run() {
         if (cfg.trace_requests || cfg.trace_owners)
-            requests = std::make_shared<RequestLog>(cfg.shards, cfg.trace_cpu);
+            requests = std::make_shared<RequestLog>(cfg.shards, cfg.trace_cpu, cfg.trace_work);
         if (cfg.profile_get)
             profile = std::make_unique<ReadProfile>();
         int wake[2] = {-1, -1};
@@ -887,6 +893,8 @@ struct Server {
                                             cfg.flush_ms, cfg.read_depth, cfg.overlap,
                                             cfg.async_writes, ReactorClock{}, cfg.yield_reads,
                                             cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint);
+        if (requests)
+            engine->work = requests->profile(owner);
         reactor->requests = requests.get();
         reactor->trace_owner = owner;
     }
@@ -928,6 +936,7 @@ struct Server {
         const bool time_pass = reactor && profile;
         std::optional<steady_clock::time_point> poll_return;
         uint64_t cpu_at_return = 0;
+        auto* work = cfg.trace_work ? engine->work : nullptr;
         while (!stopping) {
             steady_clock::time_point started, before_poll, after_poll;
             if (time_pass)
@@ -938,6 +947,7 @@ struct Server {
                                    group->accept_turn.load(std::memory_order_acquire) == owner;
             std::vector<pollfd> fds{{accepting ? listener : -1, POLLIN, 0}, {wake[0], POLLIN, 0}};
             if (inbox) {
+                WorkProfile::Scope servicing(work, WorkProfile::inbox);
                 snapshot();
                 receive(16);
             }
@@ -974,6 +984,9 @@ struct Server {
                 cpu_at_return = thread_cpu_ns();
             if (requests)
                 poll_return = after_poll;
+            if (work)
+                work->begin(after_poll);
+            WorkProfile::Scope io(work, WorkProfile::sockets);
             if (events < 0) {
                 if (errno == EINTR)
                     continue;

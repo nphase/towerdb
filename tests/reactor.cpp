@@ -718,6 +718,43 @@ void mirror_reinsert(bool wrap, bool reserved) {
     require(reopened.get(b, 0)->value == "v3" && reopened.get(c, 0)->value == "inserted");
 }
 
+void work_clock() {
+    using namespace std::chrono;
+    WorkProfile p;
+    auto start = WorkProfile::Time{} + seconds(1);
+    p.begin(start);
+    p.change(WorkProfile::inbox, start + microseconds(1));
+    p.change(WorkProfile::command, start + microseconds(10));
+    p.change(WorkProfile::source_probe, start + microseconds(13));
+    p.change(WorkProfile::command, start + microseconds(313));
+    p.change(WorkProfile::inbox, start + microseconds(315));
+    p.change(WorkProfile::other, start + microseconds(320));
+    p.end(start, start + microseconds(325));
+    auto& t = p.total;
+    require(t.passes == 1 && t.active_ns == 325000);
+    require(t.ns[WorkProfile::source_probe] == 300000 && t.ns[WorkProfile::command] == 5000);
+    require(t.ns[WorkProfile::inbox] == 14000 && t.ns[WorkProfile::other] == 6000);
+    p.begin(start + seconds(1));
+    p.end(start + seconds(1), start + seconds(1) + microseconds(3));
+    require(t.passes == 2 && t.active_ns == 328000 && t.ns[WorkProfile::other] == 9000);
+    // Disabled intervals and stack unwinding must not leak a scope into the next poll.
+    {
+        WorkProfile::Scope off(&p, WorkProfile::maintenance);
+        require(!p.running && !t.calls[WorkProfile::maintenance]);
+    }
+    start = WorkProfile::Clock::now();
+    p.begin(start);
+    try {
+        WorkProfile::Scope scope(&p, WorkProfile::maintenance);
+        WorkProfile::Scope inner(&p, WorkProfile::shadow_append);
+        throw Fault{};
+    } catch (const Fault&) {
+        require(p.part == WorkProfile::other);
+    }
+    p.end(start, WorkProfile::Clock::now());
+    require(t.calls[WorkProfile::maintenance] == 1 && t.calls[WorkProfile::shadow_append] == 1);
+}
+
 void sparse_copy(bool reserved, bool defer) {
     Media io;
     Engine db(io, 256, true); // 320 index positions.
@@ -1186,6 +1223,7 @@ void buffered() {
 }
 } // namespace
 int main() {
+    work_clock();
     admission_limits();
     exercise();
     page_boundaries();

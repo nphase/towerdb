@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "io.hpp"
+#include "work_profile.hpp"
 #include "store.hpp"
 #include <memory>
 #include <future>
@@ -92,6 +93,7 @@ class Engine {
     void append(Bank& b, const Record& r, Index::Probe p);
 
   public:
+    WorkProfile* work = nullptr;
     static void preflight_slice(Device& device, bool initialize);
     struct FileImage {
         uint64_t first, pages, slot;
