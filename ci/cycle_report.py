@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Check all four owners against an independent replay and summarize the runs."""
+import argparse
+import json
+from pathlib import Path
+
+from cycle_ledger import expires, replay
+from dispatch_report import windows
+from durable_report import check
+from fill_report import check_replies
+from independent_report import widths
+
+ORDER = [f"cycle-{keys}-{arm}" for keys in (6600, 7780)
+         for arm in ("single-1", "packed-1", "packed-2", "single-2")]
+
+
+def outcomes(row):
+    hit, miss = row["GET_HIT"], row["GET_MISS"]
+    c = row["CHURN"]
+    check(hit["samples"] + miss["samples"] == row["GET"]["samples"] and
+          0 <= miss["samples"] <= c["ttl_reads"] <= c["updated_reads"] and
+          0 <= c["uncertain"] <= c["ttl_reads"] and
+          max(hit["max_ns"], miss["max_ns"]) == row["GET"]["max_ns"], "hit and miss counts")
+    for kind in ("GET_HIT", "GET_MISS"):
+        g, t = row[kind], row[kind + "_SUM"]
+        check(0 <= g["p50_ns"] <= g["p99_ns"] <= g["p999_ns"] <= g["p9999_ns"] <= g["max_ns"]
+              and 0 <= max(g["dispatch_p99_ns"], g["rtt_p99_ns"]) <= g["p99_ns"]
+              and min(t.values()) >= 0 and t["dispatch_ns"] + t["rtt_ns"] == t["elapsed_ns"]
+              and 0 <= t["elapsed_ns"] <= g["samples"] * g["max_ns"], "outcome latency")
+    for field, t in row["GET_SUM"].items():
+        check(row["GET_HIT_SUM"][field] + row["GET_MISS_SUM"][field] == t, "latency totals")
+
+
+def validate(row):
+    check(row["case"] in ORDER, "unknown trial")
+    _, keys, policy, _ = row["case"].split("-")
+    n, pack = int(keys), policy == "packed"
+    check(row["plan"] == dict(keys=n, clients=20, rate=16000, seconds=12, windows=1, poll_workers=2,
+                              mixed_records=1, write_keys=n, max_value_bytes=8192, max_key_bytes=256,
+                              capacity=1, churn_ms=100) and row["checked"] == n and
+          min(row[k] for k in ("start_ns", "ticks", "hz", "client_cpu_ns")) > 0 and
+          row["elapsed_ns"] >= 12*10**9 + row["LOAD"]["drain_ns"], "benchmark setup")
+    m = row["info"]
+    expected = dict(durability="durable", shards=4, ring=1, cache_mib=0, nvme_namespace_pages=16384,
+                    nvme_shard_pages=4096, reactor_inbox_depth=0, read_depth=8, async_writes=1,
+                    async_probes=1, async_reclaim=1, coalesce_reclaim=1, scale_reclaim=1,
+                    pack_reclaim=int(pack), group_sets=8, pace_groups=1, queued_commit_gets=1,
+                    work_budgets=1, adaptive_wake=1, poll_us=250, rotate_accept=1, expiry_budget=8,
+                    async_expiry=1, ring_start_pct=93, rejected_commands=0)
+    check(all(m[k] == v for k, v in expected.items()), "server settings")
+    owners = m["owners"]
+    check([o["cpu"] for o in owners] == [2, 4, 6, 8], "owner layout")
+    check_replies(row, m, row["GET"]["samples"], 163200, 192000)
+    windows(row)
+    check(all(w["gets"] == 13600 for w in row["windows"]) and
+          all(sum(w[k] for w in row["windows"]) == row["DISPATCH"][k]
+              for k in ("blocked_ns", "other_ns")), "window mix or scheduling")
+    widths(row)
+    outcomes(row)
+    events, _, digest = replay(row)
+    check(events == row["model"] and digest == row["digest"], "reconstructed versions")
+    for e, o in zip(events, owners):
+        check(min(o.values()) >= 0 and o["storage_refusals"] == e["errors"] and
+              o["key_limit_refusals"] == 0 and
+              e["initial"] - e["expired"] <= o["keys"] <= e["initial"] and
+              o["async_commits"] + o["joined_sets"] == e["initial"] + e["writes"] and
+              o["async_gets"] + o["ring_inline_gets"] <= e["reads"] and
+              0 < o["expiry_commits"] <= min(o["expiry_reads"], e["ttl"]) and
+              (o["saved"] > 0) == pack, "owner activity")
+
+    def total(k):
+        return sum(o[k] for o in owners)
+
+    # An absent key can complete inline without even a read plan.
+    check(row["GET_HIT"]["samples"] <= total("async_gets") + total("ring_inline_gets") and
+          total("accepted") == 21 and total("forwarded") == m["reactor_forwarded"] and
+          total("keys") == m["keys"] and total("ring_async_commits") == m["checkpoints"] and
+          4 + total("async_commits") + total("expiry_commits") + m["checkpoints"] ==
+          m["commit_generations"] <= row["reopened"], "publication or read accounting")
+
+
+def report(rows):
+    check([r["case"] for r in rows] == ORDER, "missing or reordered trial")
+    print("| Keys | Run | Refused | Of which PX | GET p99 µs | GET p99.9 ms | SET p99 µs | Misses | Pages written |")
+    print("|---:|---|---:|---:|---:|---:|---:|---:|---:|")
+    for r in rows:
+        validate(r)
+        px = sum(expires(int(k[1:])+1) for k in r["REFUSED_SLOTS"])
+        print(f'| {r["checked"]:,} | {r["case"].split("-", 2)[2]} | {r["CAPACITY"]["refused"]} | '
+              f'{px} | {r["GET"]["p99_ns"]/1000:.1f} | {r["GET"]["p999_ns"]/1e6:.3f} | '
+              f'{r["SET"]["p99_ns"]/1000:.1f} | {r["GET_MISS"]["samples"]:,} | '
+              f'{r["info"]["pages_written"]:,} |')
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--collect", type=Path, help="directory with verified trials, emit JSONL")
+    parser.add_argument("--results", type=Path, default=Path(__file__).resolve().parents[1] /
+                        "docs/results/docker-cycle.jsonl")
+    args = parser.parse_args()
+    if args.collect:
+        for name in ORDER:
+            row = json.loads((args.collect/name/"verified").read_text())
+            check(row["case"] == name, "wrong case")
+            validate(row)
+            print(json.dumps(row, separators=(",", ":")))
+    else:
+        report(list(map(json.loads, args.results.read_text().splitlines())))

@@ -40,7 +40,7 @@ trial() (
         export-replace-ring-*) size=$((9 * $1)) ;;
         export-replace-banks-*) size=$((16 * $1)) ;;
         prefix-burst-*|prefix-width-*|prefix-reads-*) size=16 ;;
-        alloc-*|footprint-*|prefix-*) size=64 ;;
+        alloc-*|footprint-*|prefix-*|cycle-*) size=64 ;;
         progress-cal-*|poll-alloc) size=32 ;;
         progress-*-tight-*) size=224 ;;
         progress-*-room-*) size=2304 ;;
@@ -80,6 +80,9 @@ trial() (
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     case "$label" in
+        cycle-*)
+            python3 -B /src/ci/cycle_trial.py "$output"
+            return ;;
         prefix-reads-*)
             python3 -B /src/ci/independent_trial.py "$output"
             return ;;
@@ -547,6 +550,13 @@ case "${1:-sweep}" in
                 trial "prefix-$mix-$choice" 16000 "$mix"
             done
         done ;;
+    cycle)
+        for count in 6600 7780; do
+            for choice in single-1 packed-1 packed-2 single-2; do
+                trial "cycle-$count-$choice" 16000 churn
+            done
+        done ;;
+    cycle-*-*-*) trial "$1" 16000 churn ;;
     prefix-reads-middle|prefix-width-middle|prefix-reads-pack|prefix-width-pack)
         choices=(mid-1 lead-1 lead-2 mid-2)
         if [[ $1 == *-pack ]]; then

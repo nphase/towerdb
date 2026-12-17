@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include <array>
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 
 namespace bench::mixed {
 // One request in flight per socket. Separate read and write sockets prevent
@@ -27,4 +30,48 @@ inline int write_key(int64_t slot) {
     const int count = 1 + (mutable_keys - 1 - writer) / writers;
     return writer + writers * ((slot / clients) % count);
 }
+
+// Rotate the same three writes through all lanes. Each key belongs to one
+// lane, which sees every accepted change to that key in connection order.
+inline bool churn_write(uint64_t slot) {
+    return ((slot % clients + slot / clients) % clients) % 7 == 0;
+}
+
+inline bool timed(uint64_t slot) { return slot / clients % 16 == 0; }
+
+inline size_t churn_key(uint64_t slot, size_t count) {
+    // SplitMix64 of the absolute slot, replayable without per-thread RNG state.
+    uint64_t z = slot + 0x9e3779b97f4a7c15ULL;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    z ^= z >> 31;
+    return slot % clients + clients * (z % (count / clients));
+}
+
+struct State {
+    using Time = std::chrono::steady_clock::time_point;
+    uint64_t version = 0;
+    Time earliest{}, latest{};
+    bool expiring = false, missing = false;
+
+    void acknowledge(uint64_t v, int ttl_ms, Time sent, Time finish) {
+        using std::chrono::milliseconds;
+        version = v;
+        missing = false;
+        expiring = ttl_ms != 0;
+        // The server samples millisecond wall time within the request.
+        // Allow one tick at either edge on the shared loopback host.
+        earliest = sent + milliseconds(ttl_ms - 1);
+        latest = finish + milliseconds(ttl_ms + 1);
+    }
+    bool check(bool nil, Time sent, Time finish) {
+        if (nil && (!expiring || finish < earliest))
+            throw std::runtime_error("premature expiry");
+        if (!nil && expiring && (missing || sent >= latest))
+            throw std::runtime_error("expired version returned");
+        const bool uncertain = expiring && !missing && sent < latest && finish >= earliest;
+        missing = nil;
+        return uncertain;
+    }
+};
 } // namespace bench::mixed

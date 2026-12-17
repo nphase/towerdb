@@ -95,7 +95,17 @@ int main(int argc, char** argv) try {
         argv += 2;
     }
     bool capacity = trace_capacity;
-    const bool mixed = argc > 1 && std::string_view(argv[1]) == "--mixed-records";
+    const bool churn = argc > 2 && std::string_view(argv[1]) == "--churn-ms";
+    int ttl_ms = 0;
+    if (churn) {
+        size_t used = 0;
+        ttl_ms = std::stoi(argv[2], &used);
+        if (argv[2][used] || ttl_ms < 0 || ttl_ms > 60000)
+            return 2;
+        --argc;
+        ++argv;
+    }
+    const bool mixed = churn || (argc > 1 && std::string_view(argv[1]) == "--mixed-records");
     if (mixed || (argc > 1 && std::string_view(argv[1]) == "--capacity")) {
         capacity = true;
         if (trace || probe)
@@ -140,7 +150,7 @@ int main(int argc, char** argv) try {
     }
     const auto flag = argc > 1 ? std::string_view(argv[1]) : std::string_view{};
     bool tls = flag == "--tls", auth = tls || flag == "--auth";
-    if (poll_workers && tls)
+    if ((poll_workers && tls) || (churn && (!poll_workers || !local_windows)))
         return 2;
     auto options = argv;
     int skip = tls ? 5 : auth ? 1 : 0;
@@ -156,7 +166,9 @@ int main(int argc, char** argv) try {
                "[--auth | --tls HOST CA CERT KEY] "
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
-               "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n";
+               "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
+               "latency --churn-ms N --windows-local --poll-workers N [--auth] "
+               "PORT 20 RATE SECONDS KEYS\n";
         return 2;
     }
     int port = std::stoi(argv[1]), clients = std::stoi(argv[2]), rate = std::stoi(argv[3]),
@@ -164,6 +176,8 @@ int main(int argc, char** argv) try {
     const auto keys = argc > 5 ? std::stoll(argv[5]) : 1000;
     if (mixed && (argc != 6 || clients != mix::clients || rate % mix::clients ||
                   keys < mix::mutable_keys + 3))
+        return 2;
+    if (churn && (keys % mix::clients || keys > 4194304))
         return 2;
     const auto bytes = mixed ? 8192 : argc > 6 ? std::stoi(argv[6]) : 128;
     const auto hot_keys = argc == 9 ? std::stoll(argv[7]) : 0;
@@ -198,6 +212,7 @@ int main(int argc, char** argv) try {
         int64_t scheduled, sent, finish;
         bool get, accepted;
         uint8_t width;
+        bool updated = false, expiring = false, missed = false, uncertain = false;
     };
     struct Pacing {
         int64_t prepared, awake;
@@ -216,7 +231,10 @@ int main(int argc, char** argv) try {
               << (mixed ? " max_value_bytes=" : " value_bytes=") << (ping ? 0 : bytes)
               << " clients=" << clients
               << " rate=" << rate << " seconds=" << seconds;
-    if (mixed)
+    if (churn)
+        std::cout << " capacity=1 mixed_records=1 max_key_bytes=256 write_keys=" << keys
+                  << " churn_ms=" << ttl_ms;
+    else if (mixed)
         std::cout << " capacity=1 mixed_records=1 max_key_bytes=256 write_keys=" << mix::mutable_keys;
     else if (capacity)
         std::cout << " capacity=1 key_bytes=256";
@@ -265,6 +283,8 @@ int main(int argc, char** argv) try {
     bench::Connection preload(endpoint);
     for (int64_t i = 0; !ping && i < keys; ++i)
         preload.request(set + key(i) + value(i), ok);
+    std::vector<mix::State> states(churn ? keys : 0);
+    const auto px = bulk("PX") + bulk(std::to_string(ttl_ms));
     std::vector<Pair> stats(clients);
     std::vector<Samples> refused(capacity ? clients : 0);
     std::vector<Samples> hot(hot_keys ? clients : 0), cold(hot_keys ? clients : 0);
@@ -287,6 +307,8 @@ int main(int argc, char** argv) try {
         std::mt19937 rng, cohort;
         bool read = false, popular = false, previous_read = false;
         uint8_t width = 0;
+        mix::State* state = nullptr;
+        int ttl = 0;
         Clock::time_point target, sent, last_check;
         std::string command, data;
         std::optional<bench::Connection::Exchange> pending;
@@ -302,7 +324,14 @@ int main(int argc, char** argv) try {
         uint64_t k = l.rng();
         if (keys > UINT32_MAX)
             k = (k << 32) | l.rng();
-        if (mixed) {
+        if (churn) {
+            k = mix::churn_key(j, keys);
+            l.state = &states[k];
+            l.read = !mix::churn_write(j);
+            l.width = mix::width(k);
+            l.ttl = !l.read && mix::timed(j) ? ttl_ms : 0;
+            l.data = value(k, l.read ? l.state->version : j + 1);
+        } else if (mixed) {
             const int id = mix::write_key(j);
             l.read = id < 0;
             k = l.read ? mix::mutable_keys + k % (keys - mix::mutable_keys) : uint64_t(id);
@@ -319,6 +348,10 @@ int main(int argc, char** argv) try {
         }
         l.command = ping ? std::string("*1\r\n$4\r\nPING\r\n")
                          : l.read ? get + key(k) : set + key(k) + l.data;
+        if (l.ttl) {
+            l.command[1] = '5';
+            l.command += px;
+        }
         if (dispatch_trace)
             pacing[j].prepared = ns(Clock::now() - start);
     };
@@ -327,6 +360,18 @@ int main(int argc, char** argv) try {
         if (!samples.empty())
             samples[l.slot] = {ns(target - start), ns(sent - start), ns(finish - start),
                                l.read, accepted, l.width};
+        if (churn) {
+            auto& s = samples[l.slot];
+            if (l.read) {
+                s.updated = l.state->version != 0;
+                s.expiring = l.state->expiring;
+                s.missed = l.pending->missed;
+                s.uncertain = l.state->check(s.missed, sent, finish);
+            } else if (accepted) {
+                s.expiring = l.ttl != 0;
+                l.state->acknowledge(l.slot + 1, l.ttl, sent, finish);
+            }
+        }
         // Only the previous verified reply can occupy this part of dispatch.
         auto& m = stats[i];
         if (l.read) {
@@ -407,6 +452,8 @@ int main(int argc, char** argv) try {
                             if (dispatch_trace)
                                 pacing[l.slot].awake = ns(now - start);
                             l.pending.emplace(l.command, l.read ? l.data : ok, capacity && !l.read, true, now);
+                            if (churn && l.read)
+                                l.pending->may_miss = l.state->expiring;
                             l.last_check = now;
                         } else if (!gaps.empty())
                             check_gap(l, now);
@@ -567,6 +614,8 @@ int main(int argc, char** argv) try {
     if (mixed) {
         // Reconstruct from verified responses outside the timed interval.
         std::vector<Samples> widths(mix::value_sizes.size());
+        std::vector<Samples> outcomes(churn ? 2 : 0);
+        uint64_t ttl_writes = 0, ttl_reads = 0, updated = 0, uncertain = 0;
         std::array<int64_t, mix::mutable_keys> latest{};
         std::cout << "REFUSED_SLOTS";
         for (size_t slot = 0; slot < samples.size(); ++slot) {
@@ -576,16 +625,34 @@ int main(int argc, char** argv) try {
                 w.schedule.add(s.sent - s.scheduled);
                 w.elapsed.add(s.finish - s.scheduled);
                 w.roundtrip.add(s.finish - s.sent);
+                if (churn) {
+                    updated += s.updated;
+                    ttl_reads += s.expiring;
+                    uncertain += s.uncertain;
+                    auto& h = outcomes[s.missed];
+                    h.schedule.add(s.sent - s.scheduled);
+                    h.elapsed.add(s.finish - s.scheduled);
+                    h.roundtrip.add(s.finish - s.sent);
+                }
             } else if (s.accepted) {
-                latest.at(mix::write_key(slot)) = slot + 1;
+                if (churn)
+                    ttl_writes += s.expiring;
+                else
+                    latest.at(mix::write_key(slot)) = slot + 1;
             } else {
                 std::cout << " s" << slot << "=1";
             }
         }
         std::cout << "\nVERSIONS";
-        for (size_t i = 0; i < latest.size(); ++i)
-            std::cout << " k" << i << '=' << latest[i];
+        for (size_t i = 0; i < (churn ? states.size() : latest.size()); ++i)
+            std::cout << " k" << i << '=' << (churn ? states[i].version : latest[i]);
         std::cout << '\n';
+        if (churn) {
+            std::cout << "CHURN updated_reads=" << updated << " ttl_writes=" << ttl_writes
+                      << " ttl_reads=" << ttl_reads << " uncertain=" << uncertain << '\n';
+            report("GET_HIT", &outcomes[0]);
+            report("GET_MISS", &outcomes[1]);
+        }
         for (size_t i = 0; i < widths.size(); ++i) {
             const auto label = "GET_" + std::to_string(mix::value_sizes[i]);
             report(label.c_str(), &widths[i]);

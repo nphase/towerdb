@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Versioned reads, overwrites and expiry across four SPDK owners."""
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+
+from allocator_trial import OPTIONS
+from cycle_ledger import expires, key, layout, replay, value
+from durable_report import check
+from fill_report import read
+from route_trial import measure, serve
+
+FIELDS = ("durability", "shards", "ring", "cache_mib", "keys", "checkpoints", "logical_bytes",
+          "nvme_namespace_pages", "nvme_shard_pages", "reactor_inbox_depth", "rejected_commands",
+          "storage_refusals", "reactor_forwarded", "pages_written", "pages_read", "commit_generations",
+          "read_depth", "async_writes", "async_probes", "async_reclaim", "coalesce_reclaim",
+          "group_sets", "pace_groups", "queued_commit_gets", "work_budgets", "adaptive_wake",
+          "poll_us", "rotate_accept", "expiry_budget", "async_expiry", "ring_start_pct",
+          "scale_reclaim", "pack_reclaim")
+PER_OWNER = ("cpu", "keys", "async_gets", "ring_inline_gets", "forwarded", "async_commits",
+             "joined_sets", "storage_refusals", "key_limit_refusals", "probe_reads",
+             "ring_limit_hits", "ring_scaled_slices", "ring_early_slices", "ring_extra_slices",
+             "ring_paced_groups", "ring_async_commits", "ring_async_extents", "expiry_reads",
+             "expiry_commits", "gets_during_expiry_reads", "gets_during_expiry_commit")
+
+
+def run(path):
+    _, count, policy, rep = path.name.split("-")
+    check(policy in ("single", "packed") and rep in ("1", "2"), "workload")
+    options = list(OPTIONS)
+    options[options.index("--ring-start-pct")+1] = "93"
+    options.append("--scale-reclaim")
+    if policy == "packed":
+        options.append("--pack-reclaim")
+    cmd = ["taskset", "-c", "10,11", "./latency", "--churn-ms", "100", "--windows-local",
+           "--poll-workers", "2", "--auth", "6380", "20", "16000", "12", count]
+    count = int(count)
+    with serve(4, "--initialize", *options, limit=2048) as (p, client):
+        base = client.info()
+        check(base["keys"] == base["checkpoints"] == 0 and base["commit_generations"] == 4,
+              "fresh target")
+        result = measure(path, cmd, p, capacity=True)
+        end = time.monotonic() + 10
+        m = client.info()
+        while any(m[f"reactor_{i}_publishing"] for i in range(4)):
+            check(time.monotonic() < end, "publication did not drain")
+            time.sleep(.005)
+            m = client.info()
+        info = {k: m[k] for k in FIELDS}
+        info["owners"] = []
+        for i in range(4):
+            prefix = f"reactor_{i}_"
+            o = {k: m[prefix+k] for k in PER_OWNER}
+            o["accepted"] = m[prefix+"accepted"] - base[prefix+"accepted"]
+            o["saved"] = m.get(prefix+"ring_packed_pages_saved", 0)
+            info["owners"].append(o)
+        result["info"] = info
+        p.kill()
+        check(p.wait(12) == -signal.SIGKILL, "expected process loss")
+    (path/"result").write_text(json.dumps(result) + "\n")
+    row = read(path)
+    events, versions, digest = replay(row)
+    check(row.pop("VERSIONS") == {f"k{i}": v for i, v in enumerate(versions)}, "client ledger")
+    row.update(digest=digest, model=events)
+    time.sleep(.12)  # Every acknowledged PX 100 deadline has now elapsed.
+    with serve(4, "--ring", limit=2048) as (_, client):
+        after = client.info()
+        check(not after["pack_reclaim"] and after["commit_generations"] >= info["commit_generations"],
+              "reopen settings")
+        for owner in range(4):
+            ids = [i for i, s in enumerate(layout(count)) if s == owner]
+            for start in range(0, len(ids), 32):
+                part = ids[start:start+32]
+                got = client.mget([key(i) for i in part])
+                expected = [None if expires(versions[i]) else value(i, versions[i]) for i in part]
+                check(got == expected, "recovery value or expiry mismatch")
+        row.update(checked=count, reopened=after["commit_generations"])
+    return row
+
+
+if __name__ == "__main__":
+    path = Path(sys.argv[1])
+    os.sched_setaffinity(0, {9})
+    result = run(path)
+    (path / "verified").write_text(json.dumps(result, separators=(",", ":"))+"\n")
+    print("verified", path.name, result["info"]["storage_refusals"], "refused,",
+          result["checked"], "recovered", flush=True)

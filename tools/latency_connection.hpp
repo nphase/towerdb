@@ -129,12 +129,30 @@ class Connection {
         std::string_view remaining, expected;
         bool count_full, accepted = true;
         std::chrono::steady_clock::time_point progress{};
+        bool may_miss = false, missed = false;
 
         // Capacity experiments explicitly allow one complete negative SET
         // reply. Partial and mixed frames still fail byte verification.
         void consume(std::string_view part) {
             if (part.empty())
                 throw std::runtime_error("connection closed before complete reply");
+            // Only a version with a known TTL can return RESP2 null. A
+            // fragmented reply may share just the leading '$' with a hit.
+            if (may_miss) {
+                if (expected.front() == '$') {
+                    if (part.front() != '$')
+                        throw std::runtime_error("invalid bulk reply");
+                    part.remove_prefix(1);
+                    expected.remove_prefix(1);
+                    if (part.empty())
+                        return;
+                }
+                may_miss = false;
+                if (part.front() == '-') {
+                    expected = "-1\r\n";
+                    missed = true;
+                }
+            }
             if (count_full && part.front() == '-') {
                 expected = "-OOM storage capacity reached\r\n";
                 accepted = false;
