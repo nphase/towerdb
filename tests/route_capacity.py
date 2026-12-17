@@ -96,7 +96,8 @@ def exercise(path, r, limit, pages):
 
 
 def replacement_at_limit(path):
-    for args in (["--trace-progress"], ["--ring", "--async-expiry", "--expiry-budget", "8"],
+    for args in (["--reuse-replies"], ["--shards", "2", "--reuse-replies"], ["--trace-progress"],
+                 ["--ring", "--async-expiry", "--expiry-budget", "8"],
                  ["--ring", "--async-expiry", "--async-reclaim"],
                  ["--ring", "--async-expiry", "--async-reclaim", "--expiry-budget", "9"],
                  ["--expiry-budget", "8"], ["--ring", "--expiry-budget", "0"],

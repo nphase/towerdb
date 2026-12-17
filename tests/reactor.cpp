@@ -228,6 +228,11 @@ void admission_limits() {
     for (size_t i = 0; i < Inbox::limit; ++i)
         replies.push_back(owner.post(0, {"GET", std::to_string(i)}, true, true));
     require(!owner.post(0, {"SET", "blocked", "write"}, false, false).valid());
+    std::string ready;
+    ready.reserve(8201);
+    auto* buffer = ready.data();
+    require(!owner.post(0, {"GET", "blocked"}, false, true, nullptr, &ready).valid());
+    require(!owner.loans && ready.data() == buffer);
     require(owner.depth == Inbox::limit && owner.forwarded == Inbox::limit);
     for (size_t i = 0; i < replies.size(); ++i) {
         auto job = owner.pop();
@@ -242,6 +247,59 @@ void admission_limits() {
     }
     require(!owner.pop() && !owner.depth && !owner.inflight);
     require(owner.post(0, {"GET", "new"}, false, true).valid());
+}
+
+void reply_loans() {
+    ReactorGroup peers(2);
+    auto& owner = peers.inboxes[1];
+    std::string out;
+    auto skipped = [&](bool get) {
+        auto* data = out.data();
+        auto bytes = out;
+        auto future = owner.post(0, get ? Args{"GET", "k"} : Args{"SET", "k", "v"},
+                                 false, get, nullptr, &out);
+        auto job = owner.pop();
+        require(future.valid() && job && !owner.loans && job->spare.empty());
+        require(out == bytes && out.data() == data);
+        job->reply.set_value("ok");
+        --owner.inflight;
+        require(future.get() == "ok");
+    };
+    skipped(true); // small string
+    out.reserve(20000);
+    skipped(true); // previous MGET
+    std::string{}.swap(out);
+    out.reserve(8201);
+    skipped(false);
+    out += "+PONG\r\n";
+    skipped(true); // unsent pipeline prefix
+    out.clear();
+    auto* buffer = out.data();
+    auto future = owner.post(0, {"GET", "k"}, false, true, nullptr, &out);
+    auto job = owner.pop();
+    require(job && job->spare.data() == buffer && out.empty() && owner.loans == 1);
+    ReplyTarget target;
+    target.output.swap(job->spare);
+    std::string value(8192, 'x');
+    std::array<View, 1> pieces{value};
+    append_bulk(target.output, pieces);
+    require(target.output.data() == buffer);
+    job->reply.set_value(std::move(target.output));
+    --owner.inflight;
+    out = future.get();
+    require(out.data() == buffer && out == bulk(value));
+
+    // The origin can abandon its future and reuse the socket slot. The
+    // pending job still has exclusive access to the original allocation.
+    out.clear();
+    require(owner.post(0, {"GET", "k"}, true, true, nullptr, &out).valid());
+    out = "+OK\r\n";
+    auto dropped = owner.pop();
+    require(dropped && dropped->spare.data() == buffer && owner.loans == 2);
+    append_bulk(dropped->spare, pieces);
+    dropped->reply.set_value(std::move(dropped->spare));
+    --owner.inflight;
+    require(out == "+OK\r\n" && !owner.depth && !owner.inflight);
 }
 
 void exercise() {
@@ -2452,6 +2510,7 @@ int main() {
     work_clock();
     adaptive_notifications();
     admission_limits();
+    reply_loans();
     exercise();
     page_boundaries();
     cached();

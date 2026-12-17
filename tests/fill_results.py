@@ -195,11 +195,16 @@ for suite, order in {**RINGS, **dict.fromkeys(repeats, RINGS["flow"])}.items():
 suites = ("work", "probes", "fill", "step", "scan", "refusals", "dest", "dest-repeat", *RINGS, *repeats, "span", "tick", "contention", "wide", "wake", "density", "headroom", "pace",
           "path", "front", "resume", "pending", "pending-repeat",
           "spread", "spread-repeat", "hold", "admit", "admit-repeat", "issued", "margin", "margin-repeat",
-          "drivers", "drivers-repeat", "dispatch", "steady", "ramp", "watch", "progress")
+          "drivers", "drivers-repeat", "dispatch", "steady", "ramp", "watch", "progress", "allocator", "allocator-repeat")
 sources = [repo / f"docs/results/docker-{suite}.jsonl" for suite in suites]
 if all(path.exists() for path in sources):
     register = (repo / "docs/validation.md").read_text()
     groups = [list(map(json.loads, path.read_text().splitlines())) for path in sources]
+    # Exclude idle controls and the instrumented build from timing totals.
+    for i, suite in enumerate(suites):
+        if suite.startswith("allocator"):
+            groups[i] = [r for r in groups[i] if r["case"].startswith("alloc-") and "meter" not in r]
+            assert len(groups[i]) == 16
     trials = [r for group in groups for r in group]
     for group in [*groups, trials]:
         offered = sum(t["plan"]["rate"] * t["plan"]["seconds"] for t in group)
@@ -210,8 +215,8 @@ if all(path.exists() for path in sources):
         assert f"| {len(group)} | {offered:,} | {good:,} | {refused:,} | {checked:,} |" in register
     fast = [r for r in trials if r["GET"]["p99_ns"] < 250000]
     qualified = [r for r in fast if r["LOAD"]["completed"] == r["plan"]["rate"] * r["plan"]["seconds"]]
-    assert len(trials) == 416 and len(fast) == 61 and len(qualified) == 54
+    assert len(trials) == 448 and len(fast) == 62 and len(qualified) == 55
     assert {r["case"].split("-")[0] for r in qualified} == {
-        "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp", "progress"}
+        "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp", "progress", "alloc"}
     assert all(r["CAPACITY"]["refused"] == 0 for r in qualified)
     assert f"{len(qualified)} of {len(trials)} runs" in register

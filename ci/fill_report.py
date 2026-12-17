@@ -21,7 +21,7 @@ def read(path):
             check("start_ns" not in row and len(parts) == 1, "wrong local clock")
             row["start_ns"] = int(parts[0])
             continue
-        if key == "WINDOW" and path.name.startswith(("steady-", "ramp-", "watch-", "progress-", "expiry-", "expiry100-", "expirywait-", "expiryio-")):
+        if key == "WINDOW" and path.name.startswith(("steady-", "ramp-", "watch-", "alloc-", "progress-", "expiry-", "expiry100-", "expirywait-", "expiryio-")):
             row.setdefault("windows", []).append({k: int(v) for k, v in (p.split("=") for p in parts)})
             continue
         if key == "TIMING" and path.name.startswith("dispatch-"):
@@ -35,7 +35,7 @@ def read(path):
 
 
 def check_capacity(r, n, mix, peak, gets, *, spin_us=60, poll_workers=0, dispatch=False,
-                   schedule=None):
+                   schedule=None, hot_keys=128):
     plan = dict(keys=n, value_bytes=8192, clients=16, rate=16000, seconds=12, capacity=1, key_bytes=256)
     if peak:
         plan.update(rate=32000, seconds=6)
@@ -51,7 +51,7 @@ def check_capacity(r, n, mix, peak, gets, *, spin_us=60, poll_workers=0, dispatc
     if spin_us != 60:
         plan['spin_us'] = spin_us
     if mix == "hot":
-        plan.update(hot_keys=128, hot_percent=90)
+        plan.update(hot_keys=hot_keys, hot_percent=90)
         check(r["GET_HOT"]["samples"] + r["GET_COLD"]["samples"] == expected_gets, "hot sample counts")
     check(r["plan"] == plan and r["checked"] == n, "workload or recovery")
     check(r["ticks"] > 0 and r["hz"] > 0 and r["elapsed_ns"] >= plan["seconds"]*10**9, "process counters")

@@ -39,7 +39,8 @@ trial() (
         export-interrupt-*) size=4 ;;
         export-replace-ring-*) size=$((9 * $1)) ;;
         export-replace-banks-*) size=$((16 * $1)) ;;
-        progress-cal-*) size=32 ;;
+        alloc-*|footprint-*) size=64 ;;
+        progress-cal-*|poll-alloc) size=32 ;;
         progress-*-tight-*) size=224 ;;
         progress-*-room-*) size=2304 ;;
         expirehold-*) size=32 ;;
@@ -59,7 +60,7 @@ trial() (
         rpc.py bdev_delay_create -b scratch -d delayed -r 100000 -t 100000 -w 0 -n 0
         target=delayed
     fi
-    if [[ $label == expirehold-* ]]; then
+    if [[ $label == expirehold-* || $label == owners-loans || $label == poll-alloc ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 50000 -t 50000 -w 0 -n 0
         target=delayed
     fi
@@ -78,6 +79,12 @@ trial() (
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     case "$label" in
+        alloc-*|footprint-*)
+            python3 -B /src/ci/allocator_trial.py "$output"
+            return ;;
+        poll-alloc)
+            python3 -B /src/tests/poll_alloc.py "$output"
+            return ;;
         progress-*)
             python3 -B /src/tests/progress_trial.py "$output" "$pid"
             return ;;
@@ -118,6 +125,10 @@ trial() (
     fi
     if [[ $label == export-* ]]; then
         python3 -B /src/tests/spdk_export.py "$@"
+        return
+    fi
+    if [[ $label == owners-loans ]]; then
+        python3 -B /src/tests/reply_loans.py
         return
     fi
     if [[ $label == owners-* ]]; then
@@ -523,6 +534,39 @@ case "${1:-sweep}" in
         trial "$1" 0 expiry ;;
     expiryio-*-*-*-*|expirywait-*-*-*-*)
         trial "$1" 0 expiry ;;
+    alloc-poll)
+        for mix in uniform skew; do
+            for choice in base-poll1 reuse-poll1 reuse-poll2 base-poll2; do
+                trial "alloc-$mix-glibc-$choice" 16000 "$mix"
+            done
+        done ;;
+    alloc-test|alloc-timed|alloc-meter|footprint)
+        cmake --build . -j4 --target towerd_meter
+        if [[ $1 == footprint ]]; then
+            for mem in glibc mimalloc; do
+                for cap in 2048 2500000 25000000; do
+                    trial "footprint-$mem-$cap" 0 idle
+                done
+            done
+        else
+            for mix in uniform skew; do
+                if [[ $1 != alloc-meter ]]; then
+                    for choice in glibc-base-1 glibc-reuse-1 mimalloc-reuse-1 mimalloc-base-1 mimalloc-base-2 mimalloc-reuse-2 glibc-reuse-2 glibc-base-2; do
+                        trial "alloc-$mix-$choice" 16000 "$mix"
+                    done
+                fi
+                if [[ $1 != alloc-timed ]]; then
+                    for choice in glibc-base glibc-reuse mimalloc-reuse mimalloc-base; do
+                        trial "alloc-$mix-$choice-meter" 16000 "$mix"
+                    done
+                fi
+            done
+        fi ;;
+    alloc-*-*-*-*)
+        if [[ $1 == *-meter ]]; then cmake --build . -j4 --target towerd_meter; fi
+        dist=${1#alloc-}
+        trial "$1" 16000 "${dist%%-*}" ;;
+    footprint-*-*) trial "$1" 0 idle ;;
     progress-cal)
         for runtime in native seastar; do
             trial "progress-cal-$runtime" 0 calibration
@@ -625,7 +669,13 @@ case "${1:-sweep}" in
     owners-sparse)
         trial owners-sparse 32000 uniform 2
         trial owners-sparse 32000 uniform 4 ;;
+    poll-alloc)
+        cmake --build . -j4 --target towerd_meter
+        trial poll-alloc 0 delayed ;;
+    reply-loans)
+        trial owners-loans 0 recovery ;;
     owners-test)
+        trial owners-loans 0 recovery
         trial owners-order 0 ordering
         trial owners-relaxed 0 idle
         trial owners-mixed 0 recovery 2

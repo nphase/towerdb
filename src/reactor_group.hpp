@@ -15,13 +15,15 @@
 
 namespace tower {
 // Forward owned arguments, a promise and an optional stable trace row.
-// The originating socket, parser and response buffer stay on their reactor.
+// Socket and parser stay with the origin. A remote GET can take
+// ownership of empty string storage until its reply is delivered.
 struct Forwarded {
     size_t origin;
     Args args;
     bool resp3, get;
     std::promise<std::string> reply;
     RequestTrace* request;
+    std::string spare;
 };
 
 struct Inbox {
@@ -30,6 +32,7 @@ struct Inbox {
     std::mutex mutex;
     std::deque<Forwarded> jobs;
     std::atomic<size_t> depth = 0, forwarded = 0, accepted = 0;
+    std::atomic<size_t> loans = 0;
     std::atomic<size_t> keys = 0, reads = 0, writes = 0, epoch = 0, cleaned = 0;
     std::atomic<size_t> logical = 0, hits = 0, misses = 0, commands = 0, rejected = 0;
     std::atomic<size_t> inflight = 0, submitted = 0, commits = 0, publishing = 0;
@@ -87,13 +90,21 @@ struct Inbox {
         while (write(event[1], &c, 1) < 0 && errno == EINTR) {}
     }
     std::future<std::string> post(size_t origin, Args args, bool resp3, bool get,
-                                  RequestTrace* request = nullptr) {
+                                  RequestTrace* request = nullptr, std::string* output = nullptr) {
         std::future<std::string> result;
         {
             std::lock_guard lock(mutex);
             if (jobs.size() + inflight >= limit)
                 return {};
-            jobs.push_back({origin, std::move(args), resp3, get, {}, request});
+            jobs.push_back({origin, std::move(args), resp3, get, {}, request, {}});
+            // Transfer exclusive ownership only after admission. The socket
+            // may still have unsent pipeline output. Never borrow those bytes
+            // or retain a large MGET allocation for single-key replies.
+            if (get && output && output->empty() && output->capacity() >= 64 &&
+                output->capacity() <= 16384) {
+                jobs.back().spare.swap(*output);
+                loans.fetch_add(1, std::memory_order_relaxed);
+            }
             result = jobs.back().reply.get_future();
             if (request)
                 request->posted = std::chrono::steady_clock::now();
@@ -118,6 +129,7 @@ struct Inbox {
 };
 
 struct ReactorGroup {
+    static constexpr size_t max_clients = 512;
     explicit ReactorGroup(size_t owners, bool adaptive = false) : inboxes(owners), fence(owners) {
         for (auto& inbox : inboxes)
             inbox.adaptive = adaptive;
@@ -135,7 +147,7 @@ struct ReactorGroup {
     }
 
     bool admit() {
-        if (connected.fetch_add(1) < 512)
+        if (connected.fetch_add(1) < max_clients)
             return true;
         --connected;
         return false;

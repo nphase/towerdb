@@ -3,6 +3,9 @@
 #include "reactor.hpp"
 #include "reactor_group.hpp"
 #include "crc32c.hpp"
+#ifdef TOWER_ALLOC_METER
+#include "../tools/alloc_meter.hpp"
+#endif
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/tcp.h>
@@ -46,7 +49,7 @@ struct Config {
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1, checkpoint_step_pct = 50;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
-    bool adaptive_wake = false, rotate_accept = false;
+    bool adaptive_wake = false, rotate_accept = false, reuse_replies = false;
     bool trace_cpu = false, trace_work = false, trace_capacity = false, trace_progress = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
@@ -112,6 +115,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--adaptive-wake") {
             c.adaptive_wake = true;
+            continue;
+        }
+        if (k == "--reuse-replies") {
+            c.reuse_replies = true;
             continue;
         }
         if (k == "--rotate-accept") {
@@ -275,6 +282,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--yield-reads and --work-budgets require --reactor and --overlap-reads");
     if (c.adaptive_wake && (!c.reactor || c.shards < 2))
         throw std::invalid_argument("--adaptive-wake requires multiple reactors");
+    if (c.reuse_replies && (!c.reactor || !c.file.empty() || c.shards < 2))
+        throw std::invalid_argument("--reuse-replies requires multiple SPDK reactors");
     if (c.rotate_accept && (!c.reactor || c.shards < 2))
         throw std::invalid_argument("--rotate-accept requires multiple reactors");
     // Capacity sets the larger maintenance and reclamation trace bounds.
@@ -540,6 +549,8 @@ struct Server {
                 break;
             auto& target = deliveries.emplace_back(job->origin, std::move(job->reply),
                                                     ReplyTarget{}).target;
+            if (cfg.reuse_replies)
+                target.output.swap(job->spare);
             target.request = job->request;
             bool publishing = reactor->publishing();
             if (!reactor->dispatch(target, job->args, job->resp3, job->get)) {
@@ -613,6 +624,17 @@ struct Server {
         auto field = [&](View name, size_t value) {
             s += std::string(name) + ":" + std::to_string(value) + "\r\n";
         };
+#ifdef TOWER_ALLOC_METER
+        const auto m = meter::sample();
+        field("meter_mimalloc", meter::mimalloc());
+        field("meter_calls", m.calls);
+        field("meter_bytes", m.bytes);
+        field("meter_frees", m.frees);
+        field("meter_cross", m.cross);
+        field("meter_cross_bytes", m.cross_bytes);
+        field("meter_wide", m.wide);
+        field("meter_wide_cross", m.wide_cross);
+#endif
         field("connected_clients", group ? group->connected.load() : clients.size());
         field("total_commands_processed", total);
         field("rejected_commands", errors);
@@ -621,6 +643,7 @@ struct Server {
         if (group) {
             field("adaptive_wake", cfg.adaptive_wake);
             field("rotate_accept", cfg.rotate_accept);
+            field("reuse_replies", cfg.reuse_replies);
             field("reactor_owner", owner);
             field("reactor_forwarded", routed);
             field("reactor_inbox_depth", depth);
@@ -670,6 +693,8 @@ struct Server {
                 field(prefix + "publishing", peer.publishing);
                 field(prefix + "inflight", peer.inflight);
                 field(prefix + "forwarded", peer.forwarded);
+                if (cfg.reuse_replies)
+                    field(prefix + "reply_loans", peer.loans);
             }
         }
         field("keys", keys);
@@ -850,7 +875,7 @@ struct Server {
             for (auto& [key, value] : std::map<std::string, std::string>{
                      {"port", std::to_string(cfg.port)},
                      {"databases", "1"},
-                     {"maxclients", "512"},
+                     {"maxclients", std::to_string(ReactorGroup::max_clients)},
                      {"tower-durability", cfg.mode},
                      {"tower-cache-mib", std::to_string(cfg.cache_mib)},
                      {"tower-flush-ms", std::to_string(cfg.flush_ms)},
@@ -913,7 +938,7 @@ struct Server {
                                              steady_clock::now(), owner, id);
         if (group && id != owner) {
             client.pending = group->inboxes[id].post(owner, std::move(a), client.resp3, get,
-                                                     client.request);
+                                                     client.request, cfg.reuse_replies ? &out : nullptr);
             if (!client.pending.valid()) {
                 inbox->rejected = ++rejected;
                 out += "-BUSY reactor inbox full\r\n";
@@ -1187,6 +1212,11 @@ struct Server {
         const bool time_pass = reactor && profile;
         std::optional<steady_clock::time_point> poll_return;
         uint64_t cpu_at_return = 0;
+        // A pending NVMe command may keep the owner polling for many turns.
+        // Keep one descriptor array per owner and rebuild its contents each
+        // time so neither stale events nor closed sockets survive a turn.
+        std::vector<pollfd> fds;
+        fds.reserve(2 + ReactorGroup::max_clients);
         auto* work = cfg.trace_work ? engine->work : nullptr;
         while (!stopping) {
             steady_clock::time_point started, before_poll, after_poll;
@@ -1196,7 +1226,9 @@ struct Server {
                 reactor->advance();
             const bool accepting = !cfg.rotate_accept ||
                                    group->accept_turn.load(std::memory_order_acquire) == owner;
-            std::vector<pollfd> fds{{accepting ? listener : -1, POLLIN, 0}, {wake[0], POLLIN, 0}};
+            fds.clear();
+            fds.push_back({accepting ? listener : -1, POLLIN, 0});
+            fds.push_back({wake[0], POLLIN, 0});
             if (inbox) {
                 WorkProfile::Scope servicing(work, WorkProfile::inbox);
                 snapshot();
@@ -1259,7 +1291,7 @@ struct Server {
             if (fds[0].revents & POLLIN) {
                 int fd = accept(listener, nullptr, nullptr);
                 if (fd >= 0) {
-                    if (group ? !group->admit() : clients.size() >= 512)
+                    if (group ? !group->admit() : clients.size() >= ReactorGroup::max_clients)
                         close(fd);
                     else {
                         nonblocking(fd);
