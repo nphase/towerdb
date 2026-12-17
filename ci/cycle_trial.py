@@ -29,10 +29,10 @@ PER_OWNER = ("cpu", "keys", "async_gets", "ring_inline_gets", "forwarded", "asyn
              "expiry_commits", "gets_during_expiry_reads", "gets_during_expiry_commit")
 
 
-def run(path):
+def run(path, driver=None):
     label, count, policy, rep = path.name.rsplit("-", 3)
     traced = label.startswith("cycle-trace-")
-    live = label == "cycle-live"
+    live = label == "cycle-live" or driver is not None
     switches = {"base": [], "probe": ["--ttl-probes"], "space": ["--ttl-reclaim"],
                 "both": ["--async-ttl-sets"]}
     mode = label.removeprefix("cycle-trace-") if traced else "both"
@@ -59,7 +59,7 @@ def run(path):
               base["keys"] == base["checkpoints"] == 0 and
               base["commit_generations"] == 4,
               "fresh target")
-        result = measure(path, cmd, p, capacity=True)
+        result = driver(path, p) if driver else measure(path, cmd, p, capacity=True)
         end = time.monotonic() + 10
         m = client.info()
         while any(m[f"reactor_{i}_publishing"] for i in range(4)):

@@ -150,7 +150,7 @@ int main(int argc, char** argv) try {
     }
     const auto flag = argc > 1 ? std::string_view(argv[1]) : std::string_view{};
     bool tls = flag == "--tls", auth = tls || flag == "--auth";
-    if ((poll_workers && tls) || (churn && (!poll_workers || !local_windows)))
+    if (churn && !poll_workers)
         return 2;
     auto options = argv;
     int skip = tls ? 5 : auth ? 1 : 0;
@@ -167,8 +167,8 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
-               "latency [--trace-capacity] --churn-ms N --windows-local --poll-workers N [--auth] "
-               "PORT 20 RATE SECONDS KEYS\n";
+               "latency [--trace-capacity] --churn-ms N {--windows | --windows-local} --poll-workers N "
+               "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n";
         return 2;
     }
     int port = std::stoi(argv[1]), clients = std::stoi(argv[2]), rate = std::stoi(argv[3]),
@@ -294,6 +294,8 @@ int main(int argc, char** argv) try {
         connections.push_back(std::make_unique<bench::Connection>(endpoint));
         if (trace && !client_only)
             connections.back()->request("*2\r\n" + bulk("TOWER.TRACE") + bulk(std::to_string(i + 1)), ok);
+        if (poll_workers)
+            connections.back()->enable_polling();
     }
     std::atomic<bool> failed{false};
     std::string first_error;
@@ -518,7 +520,7 @@ int main(int argc, char** argv) try {
                 if (local_windows && (!longest || s.finish - s.sent > longest->finish - longest->sent))
                     longest = &s;
                 if (s.get) {
-                    if (local_windows) {
+                    if (local_windows || churn) {
                         auto prior = j < clients ? 0 : samples[j - clients].finish;
                         blocked += std::max(prior, s.scheduled) - s.scheduled;
                         dispatch += s.sent - s.scheduled;
@@ -546,8 +548,9 @@ int main(int argc, char** argv) try {
                       << " set_p99_ns=" << writes->percentile(9900);
             if (longest)
                 std::cout << " peak_due_ns=" << longest->scheduled << " peak_sent_ns=" << longest->sent
-                          << " peak_end_ns=" << longest->finish << " peak_get=" << int(longest->get)
-                          << " blocked_ns=" << blocked << " other_ns=" << dispatch - blocked;
+                          << " peak_end_ns=" << longest->finish << " peak_get=" << int(longest->get);
+            if (local_windows || churn)
+                std::cout << " blocked_ns=" << blocked << " other_ns=" << dispatch - blocked;
             if (longest && !gaps.empty()) {
                 auto gap = gaps[longest - samples.data()];
                 std::cout << " peak_gap_ns=" << gap.ns << " peak_gap_end_ns=" << gap.end;
@@ -613,6 +616,25 @@ int main(int argc, char** argv) try {
     }
     if (mixed) {
         // Reconstruct from verified responses outside the timed interval.
+        // Keep remote timings relative to the client's own schedule.
+        if (churn && !local_windows) {
+            LateGets m;
+            uint64_t blocked = 0, prior_ns = 0;
+            for (size_t j = 0; j < samples.size(); ++j) {
+                const auto& s = samples[j];
+                if (!s.get || s.finish - s.scheduled < 250000)
+                    continue;
+                m.add(s.sent - s.scheduled, s.finish - s.sent);
+                if (j >= size_t(clients) && samples[j - clients].finish > s.scheduled) {
+                    ++blocked;
+                    prior_ns += samples[j - clients].finish - s.scheduled;
+                }
+            }
+            std::cout << "GET_LATE dispatch_only=" << m.dispatch_only << " rtt_only=" << m.rtt_only
+                      << " both=" << m.both << " combined=" << m.combined
+                      << " dispatch_ns=" << m.dispatch_ns << " rtt_ns=" << m.rtt_ns
+                      << " blocked=" << blocked << " blocked_ns=" << prior_ns << '\n';
+        }
         std::vector<Samples> widths(mix::value_sizes.size());
         std::vector<Samples> outcomes(churn ? 2 : 0);
         uint64_t ttl_writes = 0, ttl_reads = 0, updated = 0, uncertain = 0;

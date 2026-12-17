@@ -138,7 +138,7 @@ assert split(100, 70, 75, 110, 120, 130, 10, False) == ((0, 0, 10, 0, 10, 10), T
 assert split(100, None, -1, 102, 102, 109, 10, True) == ((0, 0, 0, 2, 0, 7), False)
 for flags in (["--poll-workers", "0"], ["--poll-workers", "2"], ["--poll-workers", "1x"],
               ["--poll-workers", "1", "--spin-us", "0"], ["--trace-client", "--trace-dispatch"],
-              ["--poll-workers", "1", "--tls", "host", "ca", "cert", "key"]):
+              ["--poll-workers", "2", "--tls", "host", "ca", "cert", "key"]):
     assert subprocess.run([exe, *flags, "1", "1", "10", "1"], capture_output=True).returncode == 2
 for flag in ("--windows", "--trace-dispatch"):
     assert subprocess.run([exe, flag, "1", "1", "5000000", "1"], capture_output=True).returncode == 2

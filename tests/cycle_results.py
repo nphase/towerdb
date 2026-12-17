@@ -8,8 +8,10 @@ import sys
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
+from control_report import report as control_report
 from cycle_report import comparison, report, validate
 from cycle_trace import live_report, report as trace_report, verify
+from wire_report import report as wire_report, verify as wire_verify
 
 
 def reject(fn, data):
@@ -31,6 +33,42 @@ for suite, fn in (("trace", trace_report), ("compare", lambda rows: trace_report
         fn(group)
     assert table.getvalue().strip() in (repo / "docs/backlog.md").read_text()
     reject(fn, group[:-1])
+
+controls = series("wire-controls")
+with redirect_stdout(StringIO()) as table:
+    control_report(controls, True)
+assert table.getvalue().strip() in (repo / "docs/wire.md").read_text()
+reject(control_report, controls)
+with redirect_stdout(StringIO()):
+    controls[1]["plan"]["poll_workers"] = 1
+    reject(lambda rows: control_report(rows, True), controls)
+minutes = series("cycle-minute")
+with redirect_stdout(StringIO()) as table:
+    wire_report(minutes, minute=True)
+assert table.getvalue().strip() in (repo / "docs/wire.md").read_text()
+reject(wire_report, minutes)
+assert len(minutes) == 4 and all(len(r["windows"]) == 60 for r in minutes)
+wire = series("cycle-wire")
+with redirect_stdout(StringIO()) as table:
+    wire_report(wire)
+assert table.getvalue().strip() in (repo / "docs/wire.md").read_text()
+reject(wire_report, list(reversed(wire)))
+peer = wire[3]
+for obj, key, wrong in ((peer, "tls", False), (peer, "route", "direct"),
+                        (peer, "proxy_ticks", 0), (peer["backend"], "stot", 20),
+                        (peer["backend"], "eresp", 1), (peer["plan"], "rate", 16000),
+                        (peer["GET_LATE"], "blocked_ns", 10**18),
+                        (peer["GET_LATE"], "rtt_only", 0),
+                        (peer["GET_LATE"], "rtt_ns", 0), (peer["windows"][0], "late", 5000)):
+    old, obj[key] = obj[key], wrong
+    reject(wire_verify, peer)
+    obj[key] = old
+peer["start_ns"] = 1
+reject(wire_verify, peer)
+del peer["start_ns"]
+peer["windows"][0]["peak_end_ns"] = 42
+reject(wire_verify, peer)
+del peer["windows"][0]["peak_end_ns"]
 
 row = series("cycle-trace")[0]
 t = row["trace"]

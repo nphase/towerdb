@@ -15,7 +15,7 @@ from fill_report import read
 latency = sys.argv[2]
 for ttl, mode, workers, count in (("-1", "--windows-local", 2, 40),
                                   ("60001", "--windows-local", 2, 40),
-                                  ("1", "--windows", 2, 40),
+                                  ("1", "--windows", 0, 40),
                                   ("1", "--windows-local", 0, 40),
                                   ("1", "--windows-local", 2, 41),
                                   ("1", "--windows-local", 2, 4194320)):
@@ -24,17 +24,22 @@ for ttl, mode, workers, count in (("-1", "--windows-local", 2, 40),
         cmd.extend(["--poll-workers", str(workers)])
     assert subprocess.run([*cmd, "1", "20", "400", "1", str(count)], timeout=5).returncode == 2
 
-for ttl in (0, 100):
+for ttl, window in ((0, "--windows-local"), (100, "--windows-local"), (100, "--windows")):
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / f"cycle-{ttl}"
         path.mkdir()
         (path/"result").write_text('{"case":"' + path.name + '"}')
         with serve(str(path/"data"), mode="periodic", flush_ms=10) as (port, _):
             with (path/"client").open("x") as out:
-                subprocess.run([latency, "--churn-ms", str(ttl), "--windows-local", "--poll-workers",
+                subprocess.run([latency, "--churn-ms", str(ttl), window, "--poll-workers",
                                 "2", str(port), "20", "400", "1", "40"], stdout=out, check=True, timeout=12)
         row = read(path)
         _, versions, _ = replay(row)
+        assert ("start_ns" in row) == (window == "--windows-local")
+        if window == "--windows":
+            late = row["GET_LATE"]
+            assert sum(late[k] for k in ("both", "combined", "rtt_only", "dispatch_only")) == row["windows"][0]["late"]
+            assert late["blocked_ns"] <= min(late["dispatch_ns"], row["DISPATCH"]["blocked_ns"])
         assert row["VERSIONS"] == {f"k{i}": v for i, v in enumerate(versions)}
         assert row["CHURN"]["updated_reads"] > 0
         assert row["CHURN"]["ttl_writes"] == (6 if ttl else 0)

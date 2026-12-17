@@ -12,6 +12,8 @@
 #include <string>
 #include <string_view>
 #ifdef TOWER_CLIENT_TLS
+#include <fcntl.h>
+#include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 #endif
@@ -71,6 +73,7 @@ class Connection {
     } sock;
 #ifdef TOWER_CLIENT_TLS
     std::unique_ptr<SSL, decltype(&SSL_free)> session{nullptr, SSL_free};
+    std::unique_ptr<char[]> tls_reply;
 #endif
 
     ssize_t write_some(std::string_view data) {
@@ -185,24 +188,57 @@ class Connection {
         return x.accepted;
     }
 
+    // Connect, validate the peer, authenticate and register any trace before
+    // switching the TLS socket to nonblocking I/O on its sole worker.
+    void enable_polling() {
+#ifdef TOWER_CLIENT_TLS
+        if (session) {
+            const int flags = fcntl(sock.fd, F_GETFL);
+            if (flags < 0 || fcntl(sock.fd, F_SETFL, flags | O_NONBLOCK) < 0)
+                throw std::runtime_error("cannot set TLS socket nonblocking");
+            tls_reply = std::make_unique<char[]>(max_reply);
+        }
+#endif
+    }
+
     // One nonblocking transfer per visit. Never bypass SSL on a TLS socket.
     bool advance(Exchange& x, std::chrono::steady_clock::time_point now) {
-#ifdef TOWER_CLIENT_TLS
-        if (session)
-            throw std::logic_error("polling TLS is unsupported");
-#endif
-        char buf[max_reply];
-        if (x.expected.empty() || x.expected.size() > sizeof(buf))
+        char plain[max_reply];
+        char* buf = plain;
+        if (x.expected.empty() || x.expected.size() > max_reply)
             throw std::length_error("invalid reply length");
         const bool writing = !x.remaining.empty();
         if (now - x.progress >= std::chrono::seconds(5))
             throw std::runtime_error(writing ? "TCP send timeout" : "TCP receive timeout");
-        auto n = writing ? send(sock.fd, x.remaining.data(), x.remaining.size(), MSG_DONTWAIT)
-                         : recv(sock.fd, buf, x.expected.size(), MSG_DONTWAIT);
-        if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
-                return false;
-            throw std::runtime_error(writing ? "send failed" : "receive failed");
+        ssize_t n;
+#ifdef TOWER_CLIENT_TLS
+        if (session) {
+            if (!tls_reply)
+                throw std::logic_error("TLS polling was not enabled");
+            buf = tls_reply.get();
+            // The thread rotates across sessions. Clear its error queue
+            // before each call and inspect the result before any other SSL
+            // operation. A WANT leaves both buffers and lengths unchanged.
+            ERR_clear_error();
+            const int rc = writing ? SSL_write(session.get(), x.remaining.data(), int(x.remaining.size()))
+                                   : SSL_read(session.get(), buf, int(x.expected.size()));
+            if (rc <= 0) {
+                const int error = SSL_get_error(session.get(), rc);
+                if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE)
+                    return false;
+                throw std::runtime_error(writing ? "TLS send failed" : "TLS receive failed");
+            }
+            n = rc;
+        } else
+#endif
+        {
+            n = writing ? send(sock.fd, x.remaining.data(), x.remaining.size(), MSG_DONTWAIT)
+                        : recv(sock.fd, buf, x.expected.size(), MSG_DONTWAIT);
+            if (n < 0) {
+                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+                    return false;
+                throw std::runtime_error(writing ? "send failed" : "receive failed");
+            }
         }
         if (writing) {
             if (!n)

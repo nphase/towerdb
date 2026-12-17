@@ -54,9 +54,12 @@ Use only a disposable test fixture. The [load generator](../tools/latency.cpp) p
 ```bash
 ./build/latency --auth 6380 16 4500 8 4096 8192
 ./build/latency --tls tower-test server-ca.crt client.crt client.key 6381 16 4500 8 4096 8192
+./build/latency --poll-workers 2 --tls tower-test server-ca.crt client.crt client.key 6381 16 4500 8 4096 8192
 ```
 
 CMake enables the remote path when OpenSSL 1.1.1 or later is available. The [client](../tools/latency_connection.hpp) requires TLS 1.3, verifies the server certificate chain and checks the requested DNS name or IP against the certificate. It sends AUTH after verification. The [integration test](../tests/tls.py) includes an untrusted client certificate, incorrect CA, wrong server name, incorrect password and missing password. Connections, authentication and preload precede the timed schedule. A request failure ends the trial without printing latency distributions.
+
+The optional [polling client](wire.md) assigns each connection to one worker. Use `--windows` for client-relative observations on either side of a network. Loopback-only tracing and `--windows-local` still reject nonlocal addresses. On a fresh disposable server, the mixed-width mode uses binary keys and overwrites their versions, including SET PX. For example, run `./build/latency --churn-ms 100 --windows --poll-workers 2 --tls tower-test server-ca.crt client.crt client.key 6381 20 16000 60 7820`. The client verifies expected versions and expiry bounds and exits 3 on a capacity refusal.
 
 Every connection sends one request at a time. The `DISPATCH` row splits GET dispatch delay into time occupied by the previous reply (`blocked_ns`) and the remaining time before the client calls send (`other_ns`). These two sums must equal `GET_SUM dispatch_ns`. The counters `after_get` and `after_set` count GETs already due when the preceding reply on that connection was verified. The remaining delay can include client scheduling and request construction. It cannot identify either cause on its own.
 
@@ -189,7 +192,7 @@ python3 -B ci/peer_report.py server.log client.log
 python3 -B ci/peer_report.py docs/results/gce-peer.jsonl
 ```
 
-For a local test with no hardware access, use the [SPDK container](stalls.md#reproduce) with `bash /src/ci/stall.sh peer-test` and a fresh output directory. Run `python3 -B ci/peer_report.py --ram-test "$out/peer-test/server" "$out/peer-test/client"`. This checks the control connection and a traced and untraced workload on loopback.
+For a local test with no hardware access, use the [SPDK container](stalls.md#reproduce) with `bash /src/ci/stall.sh peer-test` and a fresh output directory. Run `python3 -B ci/peer_report.py --ram-test "$out/peer-test/server" "$out/peer-test/client"`. This checks the control connection and a traced and untraced workload on loopback. For two polling workers, use `bash /src/ci/stall.sh peer-poll` and `python3 -B ci/peer_report.py --ram-test --poll-workers 2 "$out/peer-poll/server" "$out/peer-poll/client"`. On two hosts, pass `--poll-workers 2` to both roles and to the report command. Both peers must use the same code revision. See the [paired controls](wire.md#ping-and-cached-reads) for a driver comparison on an internal container network.
 
 ## PING and cached GET controls
 

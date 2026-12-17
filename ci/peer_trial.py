@@ -57,17 +57,19 @@ def channel(args, stack, i):
     return stack.enter_context(ctx.wrap_socket(sock, server_hostname=args.host))
 
 
-def signal(i, rate, hot, trace, probe):
-    return f"{i} {rate} {int(hot)} {int(trace)} {probe or 'mixed'}\n".encode()
+def signal(i, rate, hot, trace, probe, workers):
+    return f"{i} {rate} {int(hot)} {int(trace)} {probe or 'mixed'} {workers}\n".encode()
 
 
-def client(args, i, rate, hot, trace, probe=None):
+def client(args, i, rate, hot, trace, probe, workers):
     root = args.certs
     cmd = ["taskset", "-c", "6-7", "./latency"]
     if trace:
         cmd.append("--trace-requests")
     if probe:
         cmd.extend(["--probe", "ping" if probe == "ping" else "get"])
+    if workers:
+        cmd.extend(["--poll-workers", str(workers)])
     cmd.extend(["--tls", args.host, root / "server-ca.crt", root / "client.crt", root / "client.key",
                 "6502", "16", str(rate), "8"])
     if probe != "ping":
@@ -77,7 +79,7 @@ def client(args, i, rate, hot, trace, probe=None):
     with ExitStack() as stack:
         control = channel(args, stack, i)
         stream = stack.enter_context(control.makefile("rb"))
-        if stream.readline(100) != signal(i, rate, hot, trace, probe):
+        if stream.readline(100) != signal(i, rate, hot, trace, probe, workers):
             raise ValueError("trial plan mismatch")
         start = retransmits()
         data = subprocess.check_output(cmd, timeout=90)
@@ -86,7 +88,7 @@ def client(args, i, rate, hot, trace, probe=None):
             raise ValueError("trace transfer failed")
 
 
-def server(args, i, rate, hot, trace, probe=None):
+def server(args, i, rate, hot, trace, probe, workers):
     cmd = ["taskset", "-c", "0-3", "./towerd", "--reactor", "--keys", "8192", "--read-depth", "8",
            "--cache-mib", "4", "--durability", "durable", "--overlap-reads", "--async-writes"]
     if probe:
@@ -128,7 +130,7 @@ def server(args, i, rate, hot, trace, probe=None):
             initial = admin.info() if probe else None
             r0, t0, p0 = retransmits(), ticks(db), ticks(proxy)
             begin = time.monotonic_ns()
-            control.sendall(signal(i, rate, hot, trace, probe))
+            control.sendall(signal(i, rate, hot, trace, probe, workers))
             remote, length = map(int, stream.readline(100).split())
             factor = 1e12 / ((time.monotonic_ns() - begin) * os.sysconf("SC_CLK_TCK"))
             metrics = dict(retransmits=retransmits() - r0, client_retransmits=remote,
@@ -162,6 +164,8 @@ def server(args, i, rate, hot, trace, probe=None):
                     fields.insert(0, key)
                     key = "plan"
                 summary[key.lower()] = {k: int(v) for k, v in (f.split("=") for f in fields)}
+        if summary["plan"].get("poll_workers", 0) != workers:
+            raise ValueError("unexpected client scheduling policy")
         metrics.update(index=i, trace=trace, commits=info["async_commits"], checkpoints=info["checkpoints"])
         print("PEER_RESULT", json.dumps(dict(**metrics, **summary), separators=(",", ":")), flush=True)
 
@@ -174,15 +178,26 @@ if __name__ == "__main__":
     cli.add_argument("--transport", help="empty initialized disposable PCIe test fixture")
     cli.add_argument("--ram-test", action="store_true", help="only inside the isolated stall.sh fixture")
     cli.add_argument("--controls", action="store_true", help="compare PING and cached GETs on temporary files")
+    cli.add_argument("--poll-workers", type=int, choices=range(1, 17), default=0,
+                     help="use polling workers for the mixed two-host schedule")
+    cli.add_argument("--compare-clients", action="store_true", help="pair both drivers on each control")
     args = cli.parse_args()
+    if args.compare_clients and not args.controls or args.controls and args.poll_workers:
+        cli.error("use --compare-clients with --controls or --poll-workers for mixed traffic")
     if args.controls and (args.ram_test or args.transport):
         cli.error("the controls always use temporary files")
     if args.role == "server" and not (args.controls or args.ram_test or args.transport):
         cli.error("specify a disposable --transport")
     probes = ("ping", "8", "8192", "8192", "8", "ping")
-    trials = ([(4500, False, False, p) for p in probes] if args.controls else
-              [(*t, None) for t in plan(args.ram_test)])
-    for number, (rate, hot, trace, probe) in enumerate(trials):
+    if args.controls:
+        trials = []
+        for i, probe in enumerate(probes):
+            order = (0, 2) if i < 3 else (2, 0)
+            for workers in order if args.compare_clients else (0,):
+                trials.append((4500, False, False, probe, workers))
+    else:
+        trials = [(*t, None, args.poll_workers) for t in plan(args.ram_test)]
+    for number, (rate, hot, trace, probe, workers) in enumerate(trials):
         print("PEER_START", number, rate, hot, trace, flush=True)
-        (server if args.role == "server" else client)(args, number, rate, hot, trace, probe)
+        (server if args.role == "server" else client)(args, number, rate, hot, trace, probe, workers)
     print("PEER_COMPLETE", args.role, flush=True)

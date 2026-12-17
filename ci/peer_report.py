@@ -21,7 +21,7 @@ def collect(server, client):
     return rows
 
 
-def report(rows, smoke=False):
+def report(rows, smoke=False, workers=0):
     rates = [1000, 1000] if smoke else [4500, 4500, 1000, 1000, 3000, 3000, 4500, 4500, 4500, 4500, 4500, 4500]
     check(len(rows) == len(rates), "incomplete comparison")
     print("| Mix | Ops/s | Trace | GET P99 | P99.9 | RTT P99 | SET P99 | In window | Max block | DB / proxy CPU |")
@@ -30,6 +30,8 @@ def report(rows, smoke=False):
         hot = i in (1, 3, 5, 7, 9, 10)
         tracing = i == 0 if smoke else 2 <= i <= 9
         expected = dict(rate=rate, keys=4096, value_bytes=8192, clients=16, seconds=8)
+        if workers:
+            expected["poll_workers"] = workers
         if hot:
             expected.update(hot_keys=128, hot_percent=90)
         check(r["index"] == i and r["trace"] is tracing and r["plan"] == expected, "schedule")
@@ -81,10 +83,11 @@ if __name__ == "__main__":
     cli.add_argument("client", type=Path, nargs="?")
     cli.add_argument("--save", type=Path)
     cli.add_argument("--ram-test", action="store_true")
+    cli.add_argument("--poll-workers", type=int, choices=range(1, 17), default=0)
     args = cli.parse_args()
     text = args.server.read_text()
     rows = (collect(text, args.client.read_text()) if args.client else
             [json.loads(line) for line in text.splitlines()])
-    report(rows, args.ram_test)
+    report(rows, args.ram_test, args.poll_workers)
     if args.save:
         args.save.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))

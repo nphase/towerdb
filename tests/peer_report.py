@@ -20,6 +20,17 @@ out = StringIO()
 with redirect_stdout(out):
     report(rows)
 assert out.getvalue().strip() in (root / "docs/network.md").read_text()
+poll = deepcopy(rows)
+for r in poll:
+    r["plan"]["poll_workers"] = 2
+with redirect_stdout(StringIO()):
+    report(poll, workers=2)
+    for data, workers in ((poll, 0), (rows, 2)):
+        try:
+            report(data, workers=workers)
+        except ValueError:
+            continue
+        raise AssertionError("incorrect polling mode accepted")
 for i in range(7):
     changed = deepcopy(rows)
     try:

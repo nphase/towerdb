@@ -32,6 +32,8 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
+The [polling client now supports mutual TLS](docs/wire.md). At 16,000 operations/s with 85% reads, four native owners and rotating expiry, scheduled GET p99 across an internal container bridge measured **161–184 µs in six-second runs** and **251–282 µs in one-minute runs**. Both longer runs missed the 250 µs target. All 723,600 writes across the 20 network trials succeeded, and all 156,400 key checks after process loss passed. These tests use one Linux VM and a RAM-backed target. See the [separate-host results](docs/network.md#two-host-spdk-comparison) for the cloud measurements.
+
 [Deleting or expiring a quarter of the keys per turn](docs/ring-churn.md) eventually made every missing-key lookup scan all 5,120 index slots. The circular log now clears an unused slot once no lookup needs to pass through it. In the last turn, miss P99 fell to **294 slots**. Each slot still occupies 12 bytes. The [10-million-entry comparison](docs/ring-churn.md#ten-million-resident-entries) measures the additional bookkeeping on shorter runs.
 
 The opt-in [circular log](docs/ring.md) accepted all **231,024 scheduled writes** across eight local SPDK runs with maximum-size records. The two-bank controls refused 115,672. Engine write amplification averaged 3.03× with the circular log. At 16,000 operations/s, GET P99 ranged from 447 µs to 23.9 ms. At 32,000/s the owner fell behind. The default format is unchanged.
@@ -50,7 +52,7 @@ The opt-in [circular log](docs/ring.md) accepted all **231,024 scheduled writes*
 
 In separate [versioned pipeline tests](docs/queue-recovery.md), all 24 crashes recovered the expected values on the original namespace and restored files. Ending write groups earlier near the reserve reduced refusals from 192 to 10 across 344,064 overwrite attempts per setting. The tests covered one and four native owners and one Seastar shard on a RAM target.
 
-In [540 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), 95 met the 250 µs GET p99 target with every write accepted. [Twelve one-minute runs](docs/progress.md) at 16,000 requests/s added 5 passes. Four native owners passed all four runs at **177–247 µs GET p99** with no refusals. GET p99.9 reached 35.7–91.1 ms. Seastar reached 167 µs without cleaning, then 10.75 ms in the repeat. These are loopback measurements on RAM-backed NVMe/TCP.
+In [560 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), 108 met the 250 µs GET p99 target with every write accepted. [Twelve one-minute runs](docs/progress.md) at 16,000 requests/s added 5 passes. Four native owners passed all four runs at **177–247 µs GET p99** with no refusals. GET p99.9 reached 35.7–91.1 ms. Seastar reached 167 µs without cleaning, then 10.75 ms in the repeat. These are loopback measurements on RAM-backed NVMe/TCP.
 
 [Starting cleanup earlier for a hot shard](docs/prefix.md) eliminated four refused writes per 320-write burst on both native and Seastar reactors. The two scaled 85/15 hot-key runs reached 537 and 547 µs GET p99. All eight timed runs missed 250 µs. [Mixed-size bursts](docs/prefix.md#mixed-record-sizes) avoided refusals with extent counting at both 90% and 93%. The option remains experimental.
 

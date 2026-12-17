@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
 """HAProxy and redis-py with ephemeral credentials. No host ports required."""
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import secrets
@@ -11,8 +12,7 @@ import subprocess
 import tempfile
 import time
 
-import redis
-from network import free_port, serve
+from network import free_port, reply, serve
 
 config = Path(__file__).resolve().parents[1] / "deploy/haproxy.cfg"
 
@@ -40,6 +40,8 @@ def certificates(root):
 
 
 def check(root, port, password, host="127.0.0.1"):
+    import redis
+
     for name in (None, "untrusted"):
         context = ssl.create_default_context(cafile=root / "server-ca.crt")
         if name:
@@ -69,9 +71,53 @@ def check(root, port, password, host="127.0.0.1"):
     print("mutual TLS, AUTH and binary pipeline passed")
 
 
+def polling_progress(binary, root, password):
+    # A single worker has to send lane two's request while waiting for
+    # lane one. A blocking SSL_read here would stall both lanes.
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(root / "server.pem")
+    ctx.load_verify_locations(root / "client-ca.crt")
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    for finish in ("fragmented", "wrong", "truncated"):
+        with socket.create_server(("127.0.0.1", 0)) as listener, ExitStack() as stack:
+            listener.settimeout(8)
+            cmd = [binary, "--probe", "ping", "--poll-workers", "1", "--tls", "127.0.0.1",
+                   root / "server-ca.crt", root / "client.crt", root / "client.key",
+                   str(listener.getsockname()[1]), "2", "2", "1"]
+            proc = stack.enter_context(subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, env=dict(os.environ, TOWER_PASSWORD=password)))
+            peers = []
+            for _ in range(3):  # preload, lane one, lane two
+                raw = stack.enter_context(listener.accept()[0])
+                raw.settimeout(4)
+                sock = stack.enter_context(ctx.wrap_socket(raw, server_side=True))
+                stream = stack.enter_context(sock.makefile("rb"))
+                assert reply(stream) == [b"AUTH", password.encode()]
+                sock.sendall(b"+OK\r\n")
+                peers.append((sock, stream))
+            first, second = peers[1:]
+            assert reply(first[1]) == [b"PING"]
+            first[0].sendall(b"+PO")
+            assert reply(second[1]) == [b"PING"]
+            second[0].sendall(b"+PONG\r\n")
+            if finish == "truncated":
+                first[0].shutdown(socket.SHUT_RDWR)
+            else:
+                first[0].sendall(b"NG\r\n" if finish == "fragmented" else b"NX\r\n")
+            out, err = proc.communicate(timeout=8)
+            assert password.encode() not in out + err
+            if finish == "fragmented":
+                assert proc.returncode == 0 and b"PING samples=2 " in out, err
+            else:
+                assert proc.returncode == 1 and b"lane=1 seq=0 PING" in err and b"LOAD " not in out
+    print("TLS polling made independent progress and rejected corrupt and truncated records")
+
+
 def benchmark(binary, root, port, password, host):
-    def run(name, ca, client, secret, success=False):
-        result = subprocess.run([binary, "--tls", name, root / (ca + ".crt"),
+    def run(name, ca, client, secret, success=False, poll=False):
+        flags = ["--poll-workers", "1"] if poll else []
+        result = subprocess.run([binary, *flags, "--tls", name, root / (ca + ".crt"),
                                  root / (client + ".crt"), root / (client + ".key"),
                                  str(port), "2", "100", "1", "16", "8192", "4", "90"],
                                 env=dict(os.environ, TOWER_PASSWORD=secret),
@@ -86,7 +132,20 @@ def benchmark(binary, root, port, password, host):
         run("localhost", "server-ca", "client", password)  # Valid CA, wrong identity.
         run(host, "client-ca", "client", password)
     run(host, "server-ca", "client", password, True)
-    print("verified latency client, wrong identity and credential failures passed")
+    run(host, "server-ca", "untrusted", password, poll=True)
+    run(host, "server-ca", "client", "wrong", poll=True)
+    if host == "127.0.0.1":
+        run("localhost", "server-ca", "client", password, poll=True)
+    run(host, "server-ca", "client", password, True, poll=True)
+    churn = subprocess.check_output(
+        [binary, "--churn-ms", "100", "--windows", "--poll-workers", "2", "--tls", host,
+         root / "server-ca.crt", root / "client.crt", root / "client.key",
+         str(port), "20", "400", "1", "40"],
+        env=dict(os.environ, TOWER_PASSWORD=password), timeout=15, text=True)
+    assert "LOAD completed=400 " in churn and "GET samples=340 " in churn and "SET samples=60 " in churn
+    assert " ttl_writes=6 " in churn and " blocked_ns=" in churn and "LOOPBACK_START" not in churn
+    assert password not in churn
+    print("verified blocking and polling TLS clients, timed writes, identity and credential failures")
 
 
 def main():
@@ -144,6 +203,8 @@ def main():
                                    env=dict(os.environ, TOWER_PASSWORD=password), check=True, timeout=15)
                 if len(sys.argv) > 2:
                     benchmark(sys.argv[2], root, port, password, host)
+                    if not group:
+                        polling_progress(sys.argv[2], root, password)
         finally:
             proxy.terminate()
             proxy.wait(10)

@@ -85,6 +85,9 @@ trial() (
         replay-fill-*)
             taskset -c 2 ./replay_fill "${label#replay-fill-}" | tee "$output/result"
             return ;;
+        cycle-wire-*|cycle-minute-*)
+            python3 -B /src/ci/cycle_wire.py server tower-test /tmp/pki "$output"
+            return ;;
         cycle-*)
             python3 -B /src/ci/cycle_trial.py "$output"
             return ;;
@@ -162,15 +165,17 @@ trial() (
         python3 -B /src/ci/runtime_trial.py "$output"
         return
     fi
-    if [[ $label == peer-test ]]; then
+    if [[ $label == peer-test || $label == peer-poll ]]; then
+        local peer_opts=()
+        if [[ $label == peer-poll ]]; then peer_opts+=(--poll-workers 2); fi
         local certs
         certs=$(mktemp -d)
         export TOWER_PASSWORD=$(openssl rand -hex 24)
         PYTHONPATH=/src/tests python3 -B -c "from tls import certificates, Path; certificates(Path('$certs'))"
-        python3 -B /src/ci/peer_trial.py server 127.0.0.1 "$certs" --ram-test > "$output/server" &
+        python3 -B /src/ci/peer_trial.py server 127.0.0.1 "$certs" --ram-test "${peer_opts[@]}" > "$output/server" &
         server=$!
         trap 'kill "$server" "$pid" 2>/dev/null || true' EXIT
-        timeout 90 python3 -B /src/ci/peer_trial.py client 127.0.0.1 "$certs" --ram-test > "$output/client"
+        timeout 90 python3 -B /src/ci/peer_trial.py client 127.0.0.1 "$certs" --ram-test "${peer_opts[@]}" > "$output/client"
         wait "$server"
         trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
         grep -qx 'PEER_COMPLETE server' "$output/server"
@@ -570,6 +575,14 @@ case "${1:-sweep}" in
         for option in base-1 probe-1 space-1 both-1 both-2 space-2 probe-2 base-2; do
             trial "cycle-trace-${option%-*}-7780-single-${option#*-}" 16000 churn
         done ;;
+    cycle-wire|cycle-minute)
+        opts=()
+        if [[ $1 == cycle-minute ]]; then opts+=(--minute); fi
+        labels=$(python3 -B /src/ci/cycle_wire.py order "${opts[@]}")
+        for label in $labels; do
+            rate=${label#cycle-*-}
+            trial "$label" "${rate%%-*}" churn
+        done ;;
     cycle-live)
         for arm in single-1 packed-1 packed-2 single-2; do
             trial "cycle-live-7820-$arm" 16000 churn
@@ -794,7 +807,7 @@ case "${1:-sweep}" in
                 trial "runtime-$dist-$choice" "$rate" "$dist"
             done
         done ;;
-    peer-test) trial peer-test 1000 uniform ;;
+    peer-test|peer-poll) trial "$1" 1000 uniform ;;
     loopback)
         for dist in uniform hot; do
             for route in direct-1 proxy-1 tls-1 tls-2 proxy-2 direct-2; do

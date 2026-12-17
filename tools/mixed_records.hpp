@@ -60,7 +60,8 @@ struct State {
         missing = false;
         expiring = ttl_ms != 0;
         // The server samples millisecond wall time within the request.
-        // Allow one tick at either edge on the shared loopback host.
+        // Only durations are compared across hosts. Allow one millisecond
+        // of rounding at either edge, assuming no clock jumps during a TTL.
         earliest = sent + milliseconds(ttl_ms - 1);
         latest = finish + milliseconds(ttl_ms + 1);
     }
