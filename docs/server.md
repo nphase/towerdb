@@ -148,6 +148,12 @@ The load generator prints GET_SUM and SET_SUM in nanoseconds. For each operation
 
 PING, HELLO 2/3, AUTH, SELECT 0, QUIT, INFO, DBSIZE, CONFIG GET, GET, GETDEL, SET with EX/PX and NX/XX, MGET, MSET, EXISTS, DEL, UNLINK, TTL, PTTL, EXPIRE, PEXPIRE, PERSIST, INCR, INCRBY, DECR and DECRBY. HELLO switches reply encoding. This is a partial Redis interface. There is no transaction, scripting, data structure, RESP3 push or Redis Cluster support. Multi-key operations require one owner or return CROSSSLOT. Conservative space reservation can reject a batch near capacity. UNLINK uses the same logical tombstone as DEL. The absolute expiry clock is Unix milliseconds.
 
+### Expiry limits
+
+SET with EX or PX requires a positive decimal integer. EXPIRE and PEXPIRE delete an existing key for a valid nonpositive duration. A malformed integer, a seconds value that cannot be converted to signed 64-bit milliseconds, or a deadline above 9,223,372,036,854,775,807 ms returns an error and leaves the record unchanged. In particular, EXPIRE with -9223372036854776 seconds must preserve the key. An older build incorrectly deleted it. Expiry arguments with leading zeros or negative zero are rejected.
+
+The [Redis differential suite](../tests/redis_compat.py) checks 60 boundary cases against Redis 7.0.15, including the response class and the surviving bytes. Worker, single-reactor, two-reactor and Seastar runs all passed locally. The [in-process tests](../tests/read_path.cpp) check exact deadlines at the signed limit, simulated clocks beyond it, recovery, TTL rounding and PTTL overflow.
+
 INFO aggregates worker counters, including logical mutation bytes, written 4 KiB pages, checkpoint counts, commit generations and rejected jobs. DBSIZE is an approximate count across shards. Single-shard TOWER.COMMIT forces a commit. TOWER.CHECKPOINT queues a bank copy and returns before completion.
 
 INFO reports `hardware_crc32c`, total `cache_mib`, `cache_page_hits` and `cache_page_misses`. The counters refer to data pages, including reads for overwrite checks and maintenance. They exclude replay, metadata and pending records. A partial extent miss charges every page in that transfer as a miss. With the cache disabled, both cache counters remain zero. `pages_read` includes startup and counts pages fetched from the backend. CONFIG GET tower-cache-mib reports the per-shard setting.

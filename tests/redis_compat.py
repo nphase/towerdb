@@ -48,6 +48,25 @@ with tempfile.TemporaryDirectory() as d, serve(d+"/db", mode="periodic", shards=
                 results.append(pipe.execute())
             assert results[0]==results[1],results
         print("1200 differential commands passed")
+        # Compare result vs rejection, then check whether the old key survived.
+        # Redis error text varies across versions.
+        boundary = ("-9223372036854775809", "-9223372036854775808", "-9223372036854776",
+                    "-9223372036854775", "-1", "-0", "00", "-01", "01", "+1", "0", "60000",
+                    "9223372036854775", "9223372036854775807", "9223372036854775808")
+        for op in ("EXPIRE", "PEXPIRE", "EX", "PX"):
+            for value in boundary:
+                results = []
+                for client in clients:
+                    client.set("edge", "old")
+                    args = (("SET", "edge", "new", op, value) if op in ("EX", "PX")
+                            else (op, "edge", value))
+                    try:
+                        result = client.execute_command(*args)
+                    except redis.ResponseError:
+                        result = "error"
+                    results.append((result, client.get("edge")))
+                assert results[0] == results[1], (op, value, results)
+        print("60 expiry boundary comparisons passed")
     finally:
         p.terminate()
         p.wait(5)

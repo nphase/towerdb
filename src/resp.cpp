@@ -2,12 +2,28 @@
 #include "resp.hpp"
 #include <charconv>
 #include <limits>
+#include <optional>
 namespace tower {
 namespace {
 template <class T> bool number(View s, T& value) {
     auto end = s.data() + s.size();
     auto r = std::from_chars(s.data(), end, value);
     return r.ec == std::errc{} && r.ptr == end;
+}
+// Invalid input is distinct from a valid immediate deletion. Check the
+// signed seconds conversion even for negative values before deleting a key.
+std::optional<uint64_t> expiry(View input, uint64_t now, bool seconds) {
+    int64_t value;
+    if (!number(input, value) || (input.size() > 1 && input.front() == '0') || input.starts_with("-0"))
+        return std::nullopt;
+    const int64_t scale = seconds ? 1000 : 1;
+    if (value < INT64_MIN / scale)
+        return std::nullopt;
+    if (value <= 0)
+        return 0;
+    if (now > INT64_MAX || uint64_t(value) > (INT64_MAX - now) / uint64_t(scale))
+        return std::nullopt;
+    return now + uint64_t(value) * uint64_t(scale);
 }
 } // namespace
 size_t parse(View s, Args& out) {
@@ -151,10 +167,10 @@ std::string execute(Engine& db, const Args& a, uint64_t now, bool resp3) {
             else if (f == "XX" && !nx)
                 xx = true;
             else if ((f == "EX" || f == "PX") && !ttl && i + 1 < n) {
-                uint64_t t, scale = f == "EX" ? 1000 : 1;
-                if (!number(a[++i], t) || !t || t > (INT64_MAX - now) / scale)
+                auto deadline = expiry(a[++i], now, f == "EX");
+                if (!deadline || !*deadline)
                     return "-ERR invalid expire time in set\r\n";
-                ttl = now + t * scale;
+                ttl = *deadline;
             } else
                 return syntax;
         }
@@ -177,7 +193,9 @@ std::string execute(Engine& db, const Args& a, uint64_t now, bool resp3) {
         if (!r->expires)
             return integer(-1);
         auto ms = r->expires - now;
-        return integer(op == "TTL" ? (ms + 500) / 1000 : ms);
+        if (op == "TTL")
+            return integer(ms / 1000 + (ms % 1000 >= 500));
+        return ms <= INT64_MAX ? integer(int64_t(ms)) : range;
     }
     if (op == "PERSIST" && n == 2) {
         if (!r || !r->expires)
@@ -187,15 +205,15 @@ std::string execute(Engine& db, const Args& a, uint64_t now, bool resp3) {
         return integer(1);
     }
     if ((op == "EXPIRE" || op == "PEXPIRE") && n == 3) {
-        int64_t t, scale = op == "EXPIRE" ? 1000 : 1;
-        if (!number(a[2], t) || t > (INT64_MAX - int64_t(now)) / scale)
+        auto deadline = expiry(a[2], now, op == "EXPIRE");
+        if (!deadline)
             return range;
         if (!r)
             return integer(0);
-        if (t <= 0)
+        if (!*deadline)
             r->deleted = true;
         else
-            r->expires = now + t * scale;
+            r->expires = *deadline;
         db.put(*r);
         return integer(1);
     }

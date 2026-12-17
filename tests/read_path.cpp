@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "engine.hpp"
 #include "read_profile.hpp"
+#include "record_location.hpp"
+#include "resp.hpp"
 #include <memory>
 #include <cstring>
 #include <stdexcept>
@@ -111,6 +113,89 @@ void cache_test() {
     Engine recovered(media, 100);
     require(recovered.get("key", 10)->value == bytes(6) + bytes(7));
 }
+void expiry_boundaries() {
+    Counted disk;
+    Engine db(disk, 32, true);
+    auto run = [&](uint64_t now, Args args) { return execute(db, args, now, false); };
+    constexpr uint64_t limit = INT64_MAX;
+    for (bool seconds : {false, true}) {
+        auto unit = seconds ? "EX" : "PX";
+        auto command = seconds ? "EXPIRE" : "PEXPIRE";
+        uint64_t scale = seconds ? 1000 : 1;
+        db.put({"x", "stable"});
+        for (auto now : std::array<uint64_t, 4>{limit - scale + 1, limit, limit + 1, UINT64_MAX}) {
+            require(run(now, {"SET", "x", "wrong", unit, "1"}).starts_with("-ERR"));
+            require(run(now, {command, "x", "1"}).starts_with("-ERR"));
+            require(run(now, {"GET", "x"}) == bulk("stable"));
+            require(run(now, {"PTTL", "x"}) == integer(-1));
+        }
+        require(run(limit - scale, {"SET", "x", "edge", unit, "1"}) == "+OK\r\n");
+        require(run(limit - scale, {command, "x", "1"}) == integer(1));
+        require(run(limit - 1, {"PTTL", "x"}) == integer(1));
+        require(run(limit - 1, {command, "x", "2"}).starts_with("-ERR"));
+        auto max_delta = std::to_string(limit / scale);
+        require(run(limit % scale, {command, "x", max_delta}) == integer(1));
+        require(run(limit % scale + 1, {command, "x", max_delta}).starts_with("-ERR"));
+        require(run(0, {"PTTL", "x"}) == integer(INT64_MAX));
+        require(run(limit - 500, {"TTL", "x"}) == integer(1));
+        require(run(limit - 499, {"TTL", "x"}) == integer(0));
+        require(run(limit, {"PTTL", "x"}) == integer(-2));
+        for (auto bad : {"-0", "00", "01", "-01", "+1", "9223372036854775808"}) {
+            require(run(0, {command, "x", bad}).starts_with("-ERR"));
+            require(run(0, {"SET", "x", "wrong", unit, bad}).starts_with("-ERR"));
+        }
+        db.commit();
+        Engine replay(disk, 32);
+        auto r = replay.get("x", limit - 1);
+        require(r && r->expires == limit && r->value == "edge");
+        require(!replay.get("x", limit));
+    }
+    require(run(0, {"EXPIRE", "x", "-9223372036854776"}).starts_with("-ERR"));
+    require(run(0, {"PTTL", "x"}) == integer(INT64_MAX));
+    require(run(0, {"EXPIRE", "x", "-9223372036854775"}) == integer(1));
+    require(!db.get("x", 0));
+    db.put({"x", "raw", UINT64_MAX});
+    require(run(0, {"PTTL", "x"}).starts_with("-ERR"));
+    require(run(0, {"TTL", "x"}) == integer(18446744073709552LL));
+    require(run(0, {"PEXPIRE", "x", "-9223372036854775808"}) == integer(1));
+    require(!db.get("x", 0));
+}
+
+void packed_addresses() {
+    constexpr uint64_t end = (((1ULL << 40) - 2) / 2) * 4096;
+    static_assert(end == max_bank_bytes);
+    auto rejects = [](size_t pos, size_t bytes) {
+        try {
+            (void)location(pos, bytes, 0);
+        } catch (const std::runtime_error&) {
+            return;
+        }
+        throw std::runtime_error("invalid location accepted");
+    };
+    for (size_t off = 0; off < page; ++off) {
+        // Check the complete record size range at each offset in the last
+        // three pages. The oracle uses the absolute first and last pages.
+        const size_t pos = end - 3 * page + off;
+        for (size_t bytes = 20; bytes <= 20 + 256 + 8192; ++bytes) {
+            if (bytes > end - pos)
+                break;
+            auto ttl = (bytes & 1) ? UINT64_MAX : 0;
+            auto word = location(pos, bytes, ttl);
+            require(position(word) == pos && (word & address_mask) > 1);
+            require(extent(word) == 1 + (pos + bytes - 1) / page - pos / page);
+            require(bool(word & has_ttl) == bool(ttl) && (word >> 55) == 0);
+        }
+    }
+    require(location(0, 20, 0) == 2);
+    require(extent(location(end - 3 * page, 3 * page, 0)) == 3);
+    rejects(0, 0);
+    rejects(0, SIZE_MAX);
+    rejects(1, 3 * page);
+    rejects(end - 19, 20);
+    rejects(end, 1);
+    rejects(SIZE_MAX, 1);
+}
+
 void ttl_test() {
     Counted disk;
     Engine db(disk, 1000, true);
@@ -161,6 +246,8 @@ void ttl_test() {
 
 int main() {
     profile_boundaries();
+    expiry_boundaries();
+    packed_addresses();
     ttl_test();
     cache_test();
     Counted disk;
