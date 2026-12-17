@@ -136,3 +136,57 @@ python3 -B ../ci/network_trial.py client tower-test /path/to/creds > driver.log
 ```
 
 Collect the two logs privately. From the repository root, run `python3 -B ci/network_report.py server.log driver.log --clean measurements.txt`. The [report generator](../ci/network_report.py) checks both completion markers, workload parameters, sample counts, cache activity, dispatch totals and server state before exporting measurement fields. To regenerate this table, run `python3 -B ci/network_report.py docs/results/gce-network.txt`.
+
+## Two-host replay with paired traces
+
+The [earlier multi-second backlog](#two-host-spdk-comparison) did not recur. **All four traced runs at 4,500/s had the same pattern at the start of their largest backlog. A SET spent milliseconds queued and then milliseconds in descriptor publication.** This is a new finding about short stalls. The cause of the earlier four-second P99 is still unknown.
+
+The [runner](../ci/peer_trial.py) used the same two n2-standard-8 machine types in us-central1-a, Ubuntu 24.04, SPDK v25.05, dedicated virtual PCIe Local SSD, durable acknowledgments, async writes, overlapping reads, read depth 8, 4 MiB cache, 16 connections and 4,096 preloaded 8 KiB values. The [server and latency client](https://github.com/nphase/towerdb/tree/4111345) used the default read policy. All requests passed through AUTH and HAProxy mutual TLS over the private network. Hot directs 90% of operations to 128 keys. Every trial preloaded the fixture, ran the deterministic 85/15 schedule for eight seconds and checked every reply. Tracing was off for the first two and last two passes.
+
+Times are µs. GET and SET percentiles include dispatch lateness. RTT starts at client dispatch. Max block is how late an earlier reply kept the next scheduled operation on that connection waiting, across both GETs and SETs. In window counts requests completed within the eight-second schedule. CPU figures are average vCPUs during client execution, including preload. The [results](results/gce-peer.jsonl) include total counts, queue maxima, retransmission deltas and events from the [paired analyzer](stalls.md#how-to-read-a-trace).
+
+| Mix | Ops/s | Trace | GET P99 | P99.9 | RTT P99 | SET P99 | In window | Max block | DB / proxy CPU |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| uniform | 4,500 | no | 803.8 | 1,198.1 | 791.6 | 2,449.4 | 35,998 | — | 0.743 / 0.248 |
+| hot | 4,500 | no | 585.7 | 817.2 | 575.5 | 1,615.9 | 35,998 | — | 0.423 / 0.234 |
+| uniform | 1,000 | yes | 743.4 | 1,065.0 | 720.9 | 954.4 | 8,000 | 0.0 | 0.323 / 0.088 |
+| hot | 1,000 | yes | 747.5 | 816.1 | 721.9 | 947.2 | 8,000 | 0.0 | 0.225 / 0.099 |
+| uniform | 3,000 | yes | 653.3 | 969.7 | 640.0 | 969.7 | 23,999 | 0.0 | 0.610 / 0.177 |
+| hot | 3,000 | yes | 640.0 | 728.1 | 622.6 | 900.1 | 24,000 | 0.0 | 0.345 / 0.188 |
+| uniform | 4,500 | yes | 756.7 | 972.8 | 742.4 | 1,916.9 | 35,998 | 639.0 | 0.749 / 0.227 |
+| hot | 4,500 | yes | 579.6 | 1,134.6 | 565.2 | 1,876.0 | 35,998 | 643.5 | 0.411 / 0.231 |
+| uniform | 4,500 | yes | 745.5 | 1,062.9 | 730.1 | 2,433.0 | 35,997 | 1,591.9 | 0.756 / 0.233 |
+| hot | 4,500 | yes | 565.2 | 785.4 | 554.0 | 1,923.1 | 35,998 | 1,107.8 | 0.413 / 0.231 |
+| hot | 4,500 | no | 567.3 | 1,003.5 | 555.0 | 2,125.8 | 35,998 | — | 0.413 / 0.233 |
+| uniform | 4,500 | no | 735.2 | 964.6 | 725.0 | 2,388.0 | 35,998 | — | 0.749 / 0.228 |
+
+All 352,000 operations completed, with 351,982 within their scheduled windows. The longest drain was 632 µs. HAProxy recorded zero backend connection queueing, connection errors and response errors. Host-wide TCP counters recorded four server retransmissions and zero client retransmissions. The counters include other traffic. No run met the 250 µs client GET P99 target.
+
+### Where the delays began
+
+| Pass at 4,500/s | First blocking request | Queue ms | Descriptor ms | Total server ms | Client RTT ms |
+|---|---|---:|---:|---:|---:|
+| Uniform 1 | SET | 1.689 | 1.837 | 3.912 | 4.191 |
+| Hot 1 | SET | 1.967 | 1.851 | 3.946 | 4.199 |
+| Uniform 2 | SET | 2.573 | 2.018 | 4.882 | 5.131 |
+| Hot 2 | SET | 2.225 | 1.996 | 4.377 | 4.663 |
+
+Each row describes the first blocking request in the chain leading to the largest backlog on one connection. Interval endpoints come from individual requests. The descriptor interval spans completion of the first flush through observation of the descriptor write completion. Scheduling and polling can contribute. These numbers do not isolate device service time. A comparison of bounded durable write groups against individual publication should keep both barriers and validate acknowledgments after restart.
+
+At 3,000/s there was no blocked successor on either traced run. For uniform traffic, 20,375 GETs spent at least 250 µs in the client round trip and only 1,682 measured at least 250 µs inside the reactor from admission through send. This leaves at least 18,693 round trips over budget with under 250 µs in that server interval. Both directions of the network, client scheduling, TLS, socket buffers and time before admission are all possible contributors. The next control should measure a small fixed response and a cache hit with the same 8 KiB response over the same authenticated route. None of these measurements establishes a need for a new TCP stack.
+
+### Reproduce the paired run
+
+Use the [same isolated fixture setup](#reproduce-the-comparison). The driver and server need redis-py and the benchmark credentials. Permit private TCP 6502 for the mutual TLS database path and 6590 for a separate, mutually authenticated control socket. Do not expose either port publicly. Each server trial is restarted with the prior fixture, and only the first requires an empty database. No client trace is written to the database. The control socket sends the release signal and transfers client timestamps after the measured run.
+
+```sh
+# Server build directory, dedicated initialized scratch controller
+python3 -B ../ci/peer_trial.py server tower-test /path/to/creds --transport "trtype:PCIe traddr:$BDF" > server.log
+# Driver build directory, concurrently
+python3 -B ../ci/peer_trial.py client tower-test /path/to/creds > client.log
+# Repository root, with both logs
+python3 -B ci/peer_report.py server.log client.log
+python3 -B ci/peer_report.py docs/results/gce-peer.jsonl
+```
+
+For a local test with no hardware access, use the [SPDK container](stalls.md#reproduce) with `bash /src/ci/stall.sh peer-test` and a fresh output directory. Run `python3 -B ci/peer_report.py --ram-test "$out/peer-test/server" "$out/peer-test/client"`. This checks the control connection and a traced and untraced workload on loopback.

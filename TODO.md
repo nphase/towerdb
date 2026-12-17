@@ -11,7 +11,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare direct TCP, local mutual TLS and two-host mutual TLS](docs/network.md#two-host-spdk-comparison) on the same SPDK server with verified replies. Retain all trials, including the uniform run with a multi-second backlog.
 - [x] [Pair client and server request traces](docs/stalls.md) across a rate sweep. Record both publication barriers, dispatch lateness and gaps between socket polls.
 - [x] [Separate proxy and TLS costs](docs/stalls.md#separating-proxy-and-tls-costs) on loopback. Compare backend queue counts with paired stalls on direct TCP.
-- [ ] **Locate the first stall between VMs.** Repeat with paired traces and monitor proxy queues. Check whether a rate the client sustains on the hot set also works for uniform traffic.
+- [x] [Replay both workloads between VMs](docs/network.md#two-host-replay-with-paired-traces) and identify the first blocking SET in each high-rate trace. The earlier multi-second backlog remains unexplained.
+- [ ] Compare small fixed responses and 8 KiB cache hits over the same authenticated two-host connection. Separate pre-admission and network costs.
+- [ ] Compare bounded groups of queued SETs with individual publication, retaining both flushes and crash recovery checks.
 - [ ] **Evaluate [DPDK networking](https://doc.dpdk.org/guides/prog_guide/ethdev/ethdev.html) only if the two-host measurements show a network bottleneck.** Compare a userspace TCP implementation with tuned Linux TCP on the same hosts. Require Redis client compatibility, equivalent transport security and a repeatable end-to-end benefit that justifies dedicated cores and NIC ownership.
 
 ## Reactor reliability

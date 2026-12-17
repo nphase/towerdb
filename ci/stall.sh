@@ -30,6 +30,21 @@ trial() (
     rpc.py nvmf_create_subsystem "$nqn" -a -s TOWER0001
     rpc.py nvmf_subsystem_add_ns "$nqn" scratch
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
+    if [[ $label == peer-test ]]; then
+        local certs
+        certs=$(mktemp -d)
+        export TOWER_PASSWORD=$(openssl rand -hex 24)
+        PYTHONPATH=/src/tests python3 -B -c "from tls import certificates, Path; certificates(Path('$certs'))"
+        python3 -B /src/ci/peer_trial.py server 127.0.0.1 "$certs" --ram-test > "$output/server" &
+        server=$!
+        trap 'kill "$server" "$pid" 2>/dev/null || true' EXIT
+        timeout 90 python3 -B /src/ci/peer_trial.py client 127.0.0.1 "$certs" --ram-test > "$output/client"
+        wait "$server"
+        trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
+        grep -qx 'PEER_COMPLETE server' "$output/server"
+        grep -qx 'PEER_COMPLETE client' "$output/client"
+        return
+    fi
     if [[ $label == *-proxy-* || $label == *-tls-* || $label == *-direct-* ]]; then
         python3 -B /src/ci/proxy_trial.py "$output"
         return
@@ -96,6 +111,7 @@ case "${1:-sweep}" in
         trial "plain-clean-yield-1" 4500 uniform --yield-reads
         trial "plain-clean-yield-2" 4500 uniform --yield-reads
         trial "plain-clean-base-2" 4500 uniform ;;
+    peer-test) trial peer-test 1000 uniform ;;
     transport)
         for dist in uniform hot; do
             for route in direct-1 proxy-1 tls-1 tls-2 proxy-2 direct-2; do

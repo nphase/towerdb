@@ -2,6 +2,8 @@
 
 A client can finish all requests by the end of a run after falling hundreds of milliseconds behind. To see where each delay starts, the [latency client](../tools/latency.cpp) and [reactor](../src/reactor.hpp) can record the same individual requests. This diagnostic is off by default. It records no keys, payloads, credentials or addresses.
 
+See the [subsequent two-host run](network.md#two-host-replay-with-paired-traces) for the actual client, proxy, virtual PCIe and publication measurements.
+
 ## How to read a trace
 
 Pass `--trace-requests` to both `towerd --reactor` and `latency` (before any other client option). Each timed connection reserves a unique number with `TOWER.TRACE n` after authentication. Only an explicitly tracing reactor accepts this command. Connections 1 through 64 each have a sequence starting at zero. Preload uses an unmarked connection. Use a fresh process for each trial, one outstanding request per connection, and at most 65,536 timed operations. The client also accepts `--spin-us N` between the trace option and any auth options. It asks to wake that many microseconds before the deadline and busy waits the remainder. The default is 60 µs.
