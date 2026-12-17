@@ -9,17 +9,14 @@ import redis
 from network import free_port, serve
 from reactor_group import shard
 
-group = "--reactor-group" in sys.argv
-if group and hasattr(os, "sched_getaffinity") and len(os.sched_getaffinity(0)) < 2:
-    print("two allowed CPUs required for group comparison")
-    sys.exit(0)
-with tempfile.TemporaryDirectory() as d, serve(d+"/db", mode="periodic", shards=2 if group else 1,
-                                             reactor=group or "--reactor" in sys.argv) as (port, _):
+
+def compare(d, port, shards, password=None):
     reference = free_port()
     p = subprocess.Popen(["redis-server","--bind","127.0.0.1","--port",str(reference),
                           "--save","","--dir",d,"--appendonly","no"],stdout=subprocess.DEVNULL)
     try:
-        clients = [redis.Redis(port=n, socket_timeout=5) for n in (reference,port)]
+        clients = [redis.Redis(port=reference, socket_timeout=5),
+                   redis.Redis(port=port, password=password, socket_timeout=5)]
         for _ in range(100):
             try:
                 if clients[0].ping():
@@ -29,7 +26,7 @@ with tempfile.TemporaryDirectory() as d, serve(d+"/db", mode="periodic", shards=
         for i in range(100):
             key = b"key\x00"+str(i).encode()
             missing = next(k for k in (b"missing" + bytes([n]) for n in range(256))
-                           if not group or shard(k) == shard(key))
+                           if shard(k, shards) == shard(key, shards))
             results=[]
             for client in clients:
                 pipe=client.pipeline(transaction=False)
@@ -70,3 +67,13 @@ with tempfile.TemporaryDirectory() as d, serve(d+"/db", mode="periodic", shards=
     finally:
         p.terminate()
         p.wait(5)
+
+
+if __name__ == "__main__":
+    group = "--reactor-group" in sys.argv
+    if group and hasattr(os, "sched_getaffinity") and len(os.sched_getaffinity(0)) < 2:
+        print("two allowed CPUs required for group comparison")
+        sys.exit(0)
+    with tempfile.TemporaryDirectory() as d, serve(d+"/db", mode="periodic", shards=2 if group else 1,
+                                                 reactor=group or "--reactor" in sys.argv) as (port, _):
+        compare(d, port, 2 if group else 1)

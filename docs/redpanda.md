@@ -6,7 +6,7 @@
 
 ## What we already have
 
-[Redpanda uses pinned threads and asynchronous messages between cores](https://docs.redpanda.com/streaming/current/get-started/architecture/). TowerDB's [single-shard reactor](server.md#single-shard-reactor) already keeps sockets, index, [page cache](../src/page_cache.hpp) and [NVMe queue pair and DMA buffers](../src/nvme.cpp) under one owner. The [file workers](../src/server.cpp) can distribute keys across cores. The SPDK reactor still serves one shard. The [optional Seastar build](runtime.md) replaces the outer event loop while keeping the SPDK path and Linux TCP.
+[Redpanda uses pinned threads and asynchronous messages between cores](https://docs.redpanda.com/streaming/current/get-started/architecture/). TowerDB's [single-shard reactor](server.md#single-shard-reactor) already keeps sockets, index, [page cache](../src/page_cache.hpp) and [NVMe queue pair and DMA buffers](../src/nvme.cpp) under one owner. The [file workers](../src/server.cpp) can distribute keys across cores. The [native multicore SPDK experiment](owners.md) uses one queue pair per pinned owner and includes outstanding remote replies in the admission limit. Each owner has an independent checkpoint. A namespace flush may also cover writes from other owners. The [optional Seastar build](runtime.md) replaces the outer event loop while keeping the SPDK path and Linux TCP.
 
 ## R2 and TowerDB
 

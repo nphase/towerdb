@@ -16,7 +16,7 @@ trial() (
     local label=$1 rate=$2 dist=$3
     shift 3
     local output="/out/$label"
-    if [[ $label != runtime-signals && $label != runtime-order && $label != runtime-copy ]]; then
+    if [[ $label != owners-* && $label != runtime-signals && $label != runtime-order && $label != runtime-copy ]]; then
         mkdir "$output"
     fi
     echo "RUN $label $rate $dist"
@@ -43,12 +43,16 @@ trial() (
         rpc.py bdev_delay_create -b scratch -d delayed -r 1000 -t 1000 -w 0 -n 0
         target=delayed
     fi
-    if [[ $label == runtime-order ]]; then
+    if [[ $label == runtime-order || $label == owners-order ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 0 -t 0 -w 300000 -n 300000
         target=delayed
     fi
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
+    if [[ $label == owners-* ]]; then
+        python3 -B /src/tests/spdk_group.py "${label#owners-}" "$@"
+        return
+    fi
     if [[ $label == runtime-signals || $label == runtime-order || $label == runtime-copy ]]; then
         python3 -B "/src/tests/runtime_${label#runtime-}.py" "$@"
         return
@@ -203,6 +207,16 @@ case "${1:-sweep}" in
                 trial "schedule-$dist-$choice" "$rate" "$dist"
             done
         done ;;
+    owners)
+        for dist in uniform hot; do
+            for pair in 1-1 2-1 4-1 4-2 2-2 1-2; do
+                trial owners-compare 32000 "$dist" "${pair%-*}" "$dist" "${pair#*-}"
+            done
+        done ;;
+    owners-test)
+        trial owners-order 0 ordering
+        trial owners-mixed 0 recovery 2
+        trial owners-mixed 0 recovery 4 ;;
     runtime-test)
         timeout 40 python3 -B /src/tests/runtime_files.py ./towerd_seastar
         timeout 30 python3 -B /src/tests/redis_compat.py ./towerd_seastar --reactor

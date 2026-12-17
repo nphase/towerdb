@@ -5,20 +5,18 @@
 #include <cstring>
 #include <stdexcept>
 #include <array>
+#include <sched.h>
 
 namespace tower {
 namespace {
-struct Nvme final : Device, AsyncReader, AsyncCommit {
+struct Controller final : NvmeAdmin {
     spdk_nvme_ctrlr* controller = nullptr;
-    spdk_nvme_ns* ns = nullptr;
-    spdk_nvme_qpair* queue = nullptr;
-    struct Completion {
-        bool done = false, error = false;
-    };
-    static void callback(void* arg, const spdk_nvme_cpl* result) {
-        auto& c = *static_cast<Completion*>(arg);
-        c.error = spdk_nvme_cpl_is_error(result);
-        c.done = true;
+    bool initialized = false;
+    ~Controller() override {
+        if (controller)
+            spdk_nvme_detach(controller);
+        if (initialized)
+            spdk_env_fini();
     }
     // TCP keep-alives are submitted by SPDK's admin poller. Check the
     // deadline during long replays and I/O waits as well as on idle ticks.
@@ -32,6 +30,30 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         if (spdk_nvme_ctrlr_process_admin_completions(controller) < 0)
             throw std::runtime_error("NVMe admin queue disconnected");
         next_admin = now + admin_interval;
+    }
+};
+
+struct Nvme final : Device, AsyncReader, AsyncCommit {
+    std::shared_ptr<Controller> admin;
+    uint64_t base = 0;
+    spdk_nvme_ns* ns = nullptr;
+    spdk_nvme_qpair* queue = nullptr;
+    struct Completion {
+        bool done = false, error = false;
+    };
+    static void callback(void* arg, const spdk_nvme_cpl* result) {
+        auto& c = *static_cast<Completion*>(arg);
+        c.error = spdk_nvme_cpl_is_error(result);
+        c.done = true;
+    }
+    void service() override {
+        if (!slice)
+            admin->service();
+    }
+    uint64_t lba(uint64_t block, size_t count) const {
+        if (!count || count > 3 || block >= blocks || count > blocks - block)
+            throw std::out_of_range("NVMe slice boundary");
+        return (base + block) * factor;
     }
     void wait(int rc, Completion& c) {
         if (rc)
@@ -71,7 +93,7 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
             throw std::logic_error("invalid NVMe publication extent");
         publication = {};
         std::memcpy(commit_dma, data.data(), data.size());
-        if (spdk_nvme_ns_cmd_write(ns, queue, commit_dma, block * factor, count * factor,
+        if (spdk_nvme_ns_cmd_write(ns, queue, commit_dma, lba(block, count), count * factor,
                                    callback, &publication, 0))
             throw std::runtime_error("NVMe commit write submission failed");
     }
@@ -104,7 +126,7 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
             count > blocks - block)
             throw std::logic_error("invalid NVMe read slot or extent");
         pending[slot] = {};
-        if (spdk_nvme_ns_cmd_read(ns, queue, async_dma + slot * 3 * page, block * factor,
+        if (spdk_nvme_ns_cmd_read(ns, queue, async_dma + slot * 3 * page, lba(block, count),
                                   count * factor, callback, &pending[slot], 0))
             throw std::runtime_error("NVMe read submission failed");
         lengths[slot] = count;
@@ -138,7 +160,7 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
             for (; issued < n; ++issued) {
                 completions[issued] = {};
                 if (spdk_nvme_ns_cmd_read(ns, queue, dma + issued * page,
-                                          addresses[pos + issued] * factor, factor, callback,
+                                          lba(addresses[pos + issued], 1), factor, callback,
                                           &completions[issued], 0))
                     break;
             }
@@ -160,7 +182,6 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         return result;
     }
     unsigned factor = 0;
-    bool initialized = false;
     ~Nvme() override {
         if (queue)
             spdk_nvme_ctrlr_free_io_qpair(queue);
@@ -170,17 +191,14 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
             spdk_dma_free(async_dma);
         if (dma)
             spdk_dma_free(dma);
-        if (controller)
-            spdk_nvme_detach(controller);
-        if (initialized)
-            spdk_env_fini();
     }
     void transfer(uint64_t block, char* data, size_t n, bool w) override {
         Completion c;
+        auto sector = lba(block, n);
         if (w)
             std::memcpy(dma, data, page * n);
         auto submit = w ? spdk_nvme_ns_cmd_write : spdk_nvme_ns_cmd_read;
-        wait(submit(ns, queue, dma, block * factor, n * factor, callback, &c, 0), c);
+        wait(submit(ns, queue, dma, sector, n * factor, callback, &c, 0), c);
         if (!w)
             std::memcpy(data, dma, page * n);
     }
@@ -191,8 +209,10 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
     }
 };
 } // namespace
-std::unique_ptr<Device> open_nvme(const std::string& transport, unsigned nsid, bool no_pci) {
-    auto io = std::make_unique<Nvme>();
+NvmeSet open_nvme_set(const std::string& transport, unsigned nsid, bool no_pci, size_t count) {
+    if (!count || count > 64)
+        throw std::invalid_argument("NVMe owner count");
+    auto admin = std::make_shared<Controller>();
     spdk_nvme_transport_id tr{};
     if (spdk_nvme_transport_id_parse(&tr, transport.c_str()) || !tr.traddr[0] ||
         (no_pci ? tr.trtype != SPDK_NVME_TRANSPORT_TCP : tr.trtype != SPDK_NVME_TRANSPORT_PCIE))
@@ -201,6 +221,13 @@ std::unique_ptr<Device> open_nvme(const std::string& transport, unsigned nsid, b
     options.opts_size = sizeof(options);
     spdk_env_opts_init(&options);
     options.name = "towerdb";
+    // Do not silently run DPDK on CPU 0 outside the requested cpuset.
+    auto cpu = sched_getcpu();
+    if (cpu < 0)
+        throw std::runtime_error("get NVMe admin CPU");
+    std::string mapping = "0@" + std::to_string(cpu);
+    options.core_mask = nullptr;
+    options.lcore_map = mapping.c_str();
     options.no_pci = no_pci;
     options.no_huge = no_pci;
     if (no_pci)
@@ -214,25 +241,42 @@ std::unique_ptr<Device> open_nvme(const std::string& transport, unsigned nsid, b
     }
     if (spdk_env_init(&options) < 0)
         throw std::runtime_error("SPDK environment");
-    io->initialized = true;
-    io->controller = spdk_nvme_connect(&tr, nullptr, 0);
-    if (!io->controller)
+    admin->initialized = true;
+    admin->controller = spdk_nvme_connect(&tr, nullptr, 0);
+    if (!admin->controller)
         throw std::runtime_error("NVMe connect failed");
     if (no_pci)
-        io->admin_interval = spdk_get_ticks_hz() / 10;
-    io->ns = spdk_nvme_ctrlr_get_ns(io->controller, nsid);
-    if (!io->ns || !spdk_nvme_ns_is_active(io->ns))
+        admin->admin_interval = spdk_get_ticks_hz() / 10;
+    auto ns = spdk_nvme_ctrlr_get_ns(admin->controller, nsid);
+    if (!ns || !spdk_nvme_ns_is_active(ns))
         throw std::runtime_error("inactive namespace");
-    auto sector = spdk_nvme_ns_get_sector_size(io->ns);
-    if (!sector || page % sector || spdk_nvme_ns_get_md_size(io->ns) ||
-        spdk_nvme_ns_get_max_io_xfer_size(io->ns) < 3 * page)
+    auto sector = spdk_nvme_ns_get_sector_size(ns);
+    if (!sector || page % sector || spdk_nvme_ns_get_md_size(ns) ||
+        spdk_nvme_ns_get_max_io_xfer_size(ns) < 3 * page)
         throw std::runtime_error("unsupported geometry");
-    io->factor = page / sector;
-    io->blocks = spdk_nvme_ns_get_num_sectors(io->ns) / io->factor;
-    io->queue = spdk_nvme_ctrlr_alloc_io_qpair(io->controller, nullptr, 0);
-    io->dma = static_cast<char*>(spdk_dma_zmalloc(Nvme::depth * page, page, nullptr));
-    if (!io->dma || !io->queue)
-        throw std::runtime_error("SPDK DMA/queue allocation");
-    return io;
+    NvmeSet devices{admin, {}};
+    for (size_t id = 0; id < count; ++id) {
+        auto io = std::make_unique<Nvme>();
+        io->admin = admin;
+        io->ns = ns;
+        io->factor = page / sector;
+        io->blocks = spdk_nvme_ns_get_num_sectors(ns) / io->factor;
+        if (count > 1) {
+            io->slice = NamespaceSlice{io->blocks, count, id};
+            io->base = io->slice->base();
+            io->blocks = io->slice->length();
+        }
+        io->queue = spdk_nvme_ctrlr_alloc_io_qpair(admin->controller, nullptr, 0);
+        io->dma = static_cast<char*>(spdk_dma_zmalloc(Nvme::depth * page, page, nullptr));
+        if (!io->dma || !io->queue)
+            throw std::runtime_error("SPDK DMA/queue allocation");
+        devices.owners.push_back(std::move(io));
+    }
+    return devices;
+}
+
+std::unique_ptr<Device> open_nvme(const std::string& transport, unsigned nsid, bool no_pci) {
+    auto devices = open_nvme_set(transport, nsid, no_pci, 1);
+    return std::move(devices.owners.front());
 }
 } // namespace tower

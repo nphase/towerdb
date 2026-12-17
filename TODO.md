@@ -8,7 +8,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 
 - [x] [Run pinned multicore file reactors](docs/server.md#multicore-file-reactors) with bounded forwarding, crash recovery and Redis compatibility checks.
 - [x] [Compare one Seastar shard with the native SPDK reactor](docs/runtime.md) on loopback. Keep the native default. Both exceeded the latency budget.
-- [ ] Repeat the Seastar comparison on dedicated CPUs with a physical NVMe target before choosing a multicore SPDK implementation. Preserve ordering, shutdown, recovery, bounded admission and background progress.
+- [x] [Run pinned native SPDK groups with one queue pair per owner](docs/owners.md). Compare one, two and four owners and check recovery under each layout.
+- [ ] Trace the first late reply per connection during the [multicore repeats](docs/owners.md). Measure time in each inbox, time on the owning reactor and time waiting for the originating socket. Vary client CPU allocation separately.
+- [ ] Repeat the Seastar comparison on dedicated CPUs with a physical NVMe target before choosing a production multicore runtime. Preserve ordering, shutdown, recovery, bounded admission and background progress.
 - [x] [Compare direct TCP, local mutual TLS and two-host mutual TLS](docs/network.md#two-host-spdk-comparison) on the same SPDK server with verified replies. Retain all trials, including the uniform run with a multi-second backlog.
 - [x] [Pair client and server request traces](docs/stalls.md) across a rate sweep. Record both publication barriers, dispatch lateness and gaps between socket polls.
 - [x] [Separate proxy and TLS costs](docs/stalls.md#separating-proxy-and-tls-costs) on loopback. Compare backend queue counts with paired stalls on direct TCP.

@@ -17,6 +17,7 @@
 #include <iostream>
 #include <thread>
 #include <map>
+#include <list>
 #include <atomic>
 #include <cstdlib>
 #include <filesystem>
@@ -141,8 +142,10 @@ Config options(int argc, char** argv) {
     if (c.mode != "durable" && c.mode != "periodic" && c.mode != "buffered")
         throw std::invalid_argument("unknown durability");
     if ((!c.file.empty() + !c.tcp.empty() + !c.pci.empty()) != 1 ||
-        (c.file.empty() && (c.direct || c.prefill || c.shards != 1)))
-        throw std::invalid_argument("choose --file PATH or one explicit single-shard NVMe target");
+        (c.file.empty() && (c.direct || c.prefill)))
+        throw std::invalid_argument("choose --file PATH or one explicit NVMe target");
+    if (c.file.empty() && c.shards > 1 && !c.reactor)
+        throw std::invalid_argument("multiple NVMe shards require --reactor");
     if (c.defer_mirrors && !c.async_checkpoint)
         throw std::invalid_argument("--defer-mirrors requires --async-checkpoint");
     if (c.async_checkpoint && !c.async_writes)
@@ -319,33 +322,62 @@ struct Server {
     std::unique_ptr<Device> device;
     std::unique_ptr<Engine> engine;
     std::unique_ptr<Reactor> reactor;
+    // Stable across asynchronous reads, publication and origin disconnects.
+    struct Delivery {
+        size_t origin;
+        std::promise<std::string> reply;
+        ReplyTarget target;
+    };
+    std::list<Delivery> deliveries;
     size_t commands = 0, rejected = 0;
     size_t shard(View key) const { return (hash_key(key) >> 48) % cfg.shards; }
     void snapshot() {
-        inbox->keys = engine->size();
+        // An asynchronous mutation has changed the index but may not yet
+        // have crossed its final barrier. Keep the last published counts.
+        if (!reactor->publishing()) {
+            inbox->keys = engine->size();
+            inbox->logical = engine->logical_bytes;
+        }
+        inbox->publishing = reactor->publishing();
+        inbox->submitted = reactor->submitted;
+        inbox->commits = reactor->commits;
         inbox->reads = device->reads;
         inbox->writes = device->writes;
         inbox->epoch = engine->epoch();
         inbox->cleaned = engine->cleaned;
-        inbox->logical = engine->logical_bytes;
         inbox->hits = device->cache_hits;
         inbox->misses = device->cache_misses;
+    }
+    void deliver() {
+        for (auto it = deliveries.begin(); it != deliveries.end();) {
+            if (it->target.awaiting_reply) {
+                ++it;
+                continue;
+            }
+            --inbox->inflight;
+            it->reply.set_value(std::move(it->target.output));
+            group->inboxes[it->origin].wake();
+            it = deliveries.erase(it);
+        }
     }
     void receive(size_t budget) {
         while (budget--) {
             auto job = inbox->pop();
             if (!job)
-                return;
-            ReplyTarget target;
-            // Group mode currently has synchronous file I/O only. Never
-            // allow an asynchronous owner to retain a stack reply target.
-            if (!reactor->dispatch(target, job->args, job->resp3, job->get) ||
-                target.awaiting_reply)
-                throw std::logic_error("unexpected asynchronous transfer");
-            snapshot();
-            job->reply.set_value(std::move(target.output));
-            group->inboxes[job->origin].wake();
+                break;
+            auto& target = deliveries.emplace_back(job->origin, std::move(job->reply),
+                                                    ReplyTarget{}).target;
+            bool publishing = reactor->publishing();
+            if (!reactor->dispatch(target, job->args, job->resp3, job->get)) {
+                inbox->rejected = ++rejected;
+                target.append("-BUSY shard queue full\r\n");
+            }
+            // Dispatch can poll a different writer to completion while
+            // reserving a GET slot. Publish its counts before waking anyone.
+            if (!target.awaiting_reply || (publishing && !reactor->publishing()))
+                snapshot();
         }
+        deliver();
     }
     std::string info(bool size_only) {
         size_t keys = 0, r = 0, w = 0, c = 0, g = 0, l = 0;
@@ -410,6 +442,10 @@ struct Server {
                 if (peer.cpu >= 0)
                     field(prefix + "cpu", peer.cpu);
                 field(prefix + "keys", peer.keys);
+                field(prefix + "async_gets", peer.submitted);
+                field(prefix + "async_commits", peer.commits);
+                field(prefix + "publishing", peer.publishing);
+                field(prefix + "inflight", peer.inflight);
                 field(prefix + "forwarded", peer.forwarded);
             }
         }
@@ -465,6 +501,10 @@ struct Server {
         field("periodic_flush_ms", cfg.mode == "periodic" ? cfg.flush_ms : 0);
         field("commit_generations", c);
         field("checkpoints", g);
+        if (device && device->slice) {
+            field("nvme_namespace_pages", device->slice->pages);
+            field("nvme_shard_pages", device->blocks);
+        }
         if (reactor && !group) {
             field("reactor_expired", engine->expired);
             auto& stats = engine->checkpoints;
@@ -567,6 +607,8 @@ struct Server {
             else if (!reactor->dispatch(client, a, client.resp3, false,
                                         [this, size_only] { return info(size_only); })) {
                 ++rejected;
+                if (inbox)
+                    inbox->rejected = rejected;
                 out += "-BUSY shard queue full\r\n";
             }
             return;
@@ -599,8 +641,10 @@ struct Server {
                 ++rejected;
                 out += "-BUSY shard queue full\r\n";
             }
-            if (inbox)
+            if (inbox) {
+                inbox->rejected = rejected;
                 snapshot();
+            }
             return;
         }
         if (profile && get)
@@ -707,19 +751,69 @@ struct Server {
                 throw std::runtime_error("one allowed CPU required per reactor");
 #endif
             ReactorGroup peers(cfg.shards);
+#ifdef TOWER_SPDK
+            NvmeSet nvme;
+            std::atomic<size_t> running = cfg.shards;
+            if (cfg.file.empty()) {
+                // Initializing DPDK pins this thread. Children must inherit
+                // the original affinity, including noncontiguous cpusets.
+                pin(0);
+                nvme = open_nvme_set(cfg.tcp.empty() ? cfg.pci : cfg.tcp, 1,
+                                     !cfg.tcp.empty(), cfg.shards);
+                // Check layouts in order before parallel recovery or any writes.
+                for (auto& io : nvme.owners) {
+                    nvme.admin->service();
+                    Engine::preflight_slice(*io, cfg.initialize);
+                }
+                if (cfg.initialize) {
+                    // Publish owner zero first so a partial format cannot
+                    // subsequently open as a blank single-owner namespace.
+                    for (auto& io : nvme.owners) {
+                        nvme.admin->service();
+                        Engine empty(*io, 1, true);
+                    }
+                }
+                if (sched_setaffinity(0, sizeof(allowed), &allowed))
+                    throw std::runtime_error("restore reactor affinity");
+            }
+#endif
             std::vector<std::jthread> threads;
             try {
                 for (size_t i = 0; i < cfg.shards; ++i) {
                     threads.emplace_back([&, i] {
                         try {
                             Server shard{cfg, &peers, i, &peers.inboxes[i]};
+#ifdef TOWER_SPDK
+                            if (nvme.admin)
+                                shard.device = std::move(nvme.owners[i]);
+#endif
                             shard.loop(listener);
+#ifdef TOWER_SPDK
+                            if (nvme.admin) {
+                                // Free qpairs serially after every owner exits.
+                                shard.reactor.reset();
+                                shard.engine.reset();
+                                nvme.owners[i] = std::move(shard.device);
+                                --running;
+                            }
+#endif
                         } catch (const std::exception& e) {
                             std::cerr << "reactor fenced: " << e.what() << std::endl;
                             std::_Exit(2);
                         }
                     });
                 }
+#ifdef TOWER_SPDK
+                // Exactly one TCP admin poller, including during parallel
+                // recovery, startup barriers and the final shutdown drain.
+                if (nvme.admin) {
+                    pin(0);
+                    while (running) {
+                        nvme.admin->service();
+                        std::this_thread::sleep_for(milliseconds(20));
+                    }
+                }
+#endif
             } catch (...) {
                 // A partially started group cannot cross the startup barrier.
                 std::_Exit(2);
@@ -731,9 +825,10 @@ struct Server {
         close(listener);
     }
     void start_reactor() {
-        device = open_shard(cfg, owner);
+        if (!device)
+            device = open_shard(cfg, owner);
         engine = std::make_unique<Engine>(
-            *device, cfg.keys, device->created || (cfg.file.empty() && cfg.initialize));
+            *device, cfg.keys, device->created || (!group && cfg.file.empty() && cfg.initialize));
         if (cfg.reserve_checkpoint)
             engine->reserve_checkpoint();
         if (cfg.defer_mirrors)
@@ -865,10 +960,19 @@ struct Server {
             // No producer can enqueue after the fence. Drain all previously
             // accepted requests before the last commit and before pipes close.
             group->fence.arrive_and_wait();
+            reactor->shutdown();
+            snapshot();
+            deliver();
             receive(Inbox::limit);
         }
         if (reactor)
             reactor->shutdown();
+        if (group) {
+            snapshot();
+            deliver();
+            if (inbox->depth || inbox->inflight || !deliveries.empty())
+                throw std::logic_error("incomplete reactor drain");
+        }
         for (auto& [fd, c] : clients)
             close(fd);
         workers.clear();

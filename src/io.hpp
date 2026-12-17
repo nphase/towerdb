@@ -113,7 +113,20 @@ class AsyncCommit {
         return true;
     }
 };
+// All addresses above the transport are local to the owning engine.
+struct NamespaceSlice {
+    uint64_t pages, count, owner;
+    uint64_t length() const {
+        if (count < 2 || count > 64 || owner >= count || pages / count < 32 ||
+            pages / count > (1ULL << 40))
+            throw std::invalid_argument("NVMe slice geometry");
+        return pages / count;
+    }
+    uint64_t base() const { return length() * owner; }
+    bool operator==(const NamespaceSlice&) const = default;
+};
 struct Device : CommitPublisher {
+    std::optional<NamespaceSlice> slice;
     virtual AsyncCommit* async_commit() { return nullptr; }
     virtual AsyncReader* async_reader(size_t) { return nullptr; }
     bool created = false, profile_reads = false;
@@ -154,6 +167,15 @@ enum class OpenMode { regular, existing, create };
 std::unique_ptr<Device> open_file(const std::string& path, uint64_t blocks, bool direct,
                                   OpenMode mode = OpenMode::regular, bool prefill = false);
 #ifdef TOWER_SPDK
+struct NvmeAdmin {
+    virtual ~NvmeAdmin() = default;
+    virtual void service() = 0;
+};
+struct NvmeSet {
+    std::shared_ptr<NvmeAdmin> admin;
+    std::vector<std::unique_ptr<Device>> owners;
+};
+NvmeSet open_nvme_set(const std::string& transport, unsigned nsid, bool no_pci, size_t count);
 std::unique_ptr<Device> open_nvme(const std::string& transport, unsigned nsid, bool no_pci);
 #endif
 } // namespace tower

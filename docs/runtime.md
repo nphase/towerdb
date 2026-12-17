@@ -49,7 +49,7 @@ Read is PING for the first four passes and GET elsewhere. Latencies in µs run f
 
 All 1,232,000 responses verified. Of these, 1,178,188 finished within the arrival windows. The [saved results](results/docker-runtime.jsonl) cover 66,048 value comparisons after reopening across runtimes. All cleaning passes switched banks twice and all overload passes switched eight times. The worst native overload pass drained for 2.59 seconds. Even the best Seastar overload run still had 1,874 requests outstanding at the deadline.
 
-Both approaches preserved progress under this load. The PING variance and high client dispatch delays make the size of the runtime effect uncertain. No claim follows about remote clients, physical NVMe or the source of those delays. Repeat on dedicated hardware with separate client CPUs and the same controls before extending a runtime across SPDK owners. The optional code adds one coroutine per connection, a poller tied to a specific Seastar API and explicit coordination between reactor and DPDK startup.
+Both approaches preserved progress under this load. The PING variance and high client dispatch delays make the size of the runtime effect uncertain. No claim follows about remote clients, physical NVMe or the source of those delays. The [native multicore experiment](owners.md) exercises the existing inbox and owner model. Repeat on dedicated hardware with separate client CPUs and the same controls before selecting a production runtime. The optional code adds one coroutine per connection, a poller tied to a specific Seastar API and explicit coordination between reactor and DPDK startup.
 
 ## Recovery and lifecycle tests
 

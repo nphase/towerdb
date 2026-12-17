@@ -1,0 +1,197 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Use only with the disposable loopback RAM namespace in ci/stall.sh."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import secrets
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+import redis
+from network import Client, encode, reply
+from reactor_group import shard, info
+from redis_compat import compare
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+from runtime_trial import TRANSPORT, ticks, wait_port
+
+env = dict(os.environ, TOWER_PASSWORD=secrets.token_hex(24))
+cpus = (2, 4, 6, 8)
+value = bytes(range(256)) * 32
+
+
+def command(n, *extra):
+    return ["taskset", "-c", ",".join(map(str, cpus)), "./towerd", "--reactor",
+            "--nvme-tcp", TRANSPORT, "--shards", str(n), "--keys", str(8192 // n),
+            "--read-depth", "8", "--overlap-reads", "--async-writes", *extra]
+
+
+def refused(n, reason, *extra):
+    result = subprocess.run(command(n, *extra), env=env, capture_output=True, timeout=15)
+    assert result.returncode and reason in result.stderr, result.stderr
+
+
+@contextmanager
+def serve(n, *extra):
+    p = subprocess.Popen(command(n, *extra), env=env, stdout=subprocess.DEVNULL)
+    try:
+        wait_port("127.0.0.1", 6380, 15, p)
+        with redis.Redis(host="127.0.0.1", port=6380, password=env["TOWER_PASSWORD"],
+                         socket_timeout=12) as client:
+            meta = client.info()
+            assert meta["shards"] == n
+            if n > 1:
+                assert meta["nvme_namespace_pages"] // n == meta["nvme_shard_pages"]
+                assert [meta[f"reactor_{i}_cpu"] for i in range(n)] == list(cpus[:n])
+            else:
+                assert os.sched_getaffinity(p.pid) == {cpus[0]}
+            yield p, client
+    finally:
+        if p.poll() is None:
+            p.terminate()
+            assert p.wait(12) == 0
+        else:
+            assert p.returncode in (0, -signal.SIGKILL)
+
+
+def connect():
+    peer = Client(6380)
+    assert peer("AUTH", env["TOWER_PASSWORD"]) == b"+OK"
+    return peer
+
+
+def pending(observer, owner):
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        meta = info(observer)
+        if meta[f"reactor_{owner}_publishing".encode()]:
+            assert meta[f"reactor_{owner}_inflight".encode()] > 0
+            return
+    raise AssertionError("no remote publication observed")
+
+
+def delayed():
+    with serve(2, "--initialize") as (p, _):
+        # Three sockets ensure a pair has the same origin. The peer owner
+        # deliberately stalls each data and descriptor completion by 300 ms.
+        peers = [connect() for _ in range(3)]
+        owners = [info(c)[b"reactor_owner"] for c in peers]
+        origin = next(i for i in owners if owners.count(i) > 1)
+        writer, observer = [c for c, i in zip(peers, owners) if i == origin][:2]
+        remote = 1 - origin
+        a, b = [bytes([i]) * 256 for i in range(256) if shard(bytes([i]) * 256) == remote][:2]
+        local = next(bytes([i]) for i in range(256) if shard(bytes([i])) == origin)
+        assert writer("SET", local, value) == b"+OK"
+        writer.socket.sendall(encode("MSET", a, "1", b, "1") + encode("GET", b))
+        pending(observer, remote)
+        assert observer("DBSIZE") == b":1"
+        assert observer("GET", local) == value
+        assert not select.select([writer.socket], [], [], 0)[0]
+        observer.socket.sendall(encode("GET", a))
+        assert not select.select([observer.socket], [], [], .01)[0]
+        assert reply(writer.stream) == b"+OK" and reply(writer.stream) == b"1"
+        assert reply(observer.stream) == b"1" and observer("DBSIZE") == b":3"
+        writer.socket.sendall(encode("MSET", a, "2", b, "2"))
+        pending(observer, remote)
+        writer.close()
+        for c in peers:
+            c.close()
+        p.terminate()
+        assert p.wait(10) == 0
+    with serve(2) as (_, client):
+        assert client.mget([a, b]) == [b"2", b"2"] and client.get(local) == value
+    print("Remote publication visibility, dependency, disconnect and shutdown passed", flush=True)
+
+
+def mixed(n, mix="uniform", repeat=0):
+    count = 4096
+    keys = [[f"bench:{i}" for i in range(count) if shard(f"bench:{i}".encode(), n) == owner]
+            for owner in range(n)]
+    if not repeat:
+        refused(n, b"no valid commit page")
+    with serve(n, "--initialize", "--async-checkpoint", "--defer-mirrors",
+               "--work-budgets", "--group-sets", "8") as (p, client):
+        c = connect()
+        if n > 1:
+            assert c("MSET", keys[0][0], "x", keys[1][0], "y").startswith(b"-CROSSSLOT")
+        assert c("DBSIZE") == b":0"
+        assert c("HELLO", 3)[b"proto"] == b":3"
+        assert c("GET", "missing") == b"_"
+        c.close()
+        base = client.info()
+        skew = ["128", "90"] if mix == "hot" else []
+        begin, cpu = time.monotonic_ns(), ticks(p)
+        data = subprocess.check_output(["taskset", "-c", "10-11", "./latency", "--auth",
+                                        "6380", "16", "32000", "6", str(count), "8192", *skew],
+                                       env=env, text=True, timeout=75)
+        cpu, elapsed = ticks(p) - cpu, time.monotonic_ns() - begin
+        print(data, flush=True)
+        meta = client.info()
+        assert meta["keys"] == count and not meta["rejected_commands"]
+        assert meta["checkpoints"] >= n
+        if n > 1:
+            assert meta["reactor_forwarded"] > 0 and not meta["reactor_inbox_depth"]
+            for i in range(n):
+                assert meta[f"reactor_{i}_keys"] == len(keys[i])
+                assert meta[f"reactor_{i}_async_commits"] > 0 and meta[f"reactor_{i}_async_gets"] > 0
+                assert meta[f"reactor_{i}_inflight"] == 0
+        fields = {k: meta[k] for k in ("durability", "read_depth", "cache_mib", "async_writes",
+                  "async_checkpoint", "defer_mirrors", "group_sets", "work_budgets",
+                  "shards", "keys", "rejected_commands", "checkpoints")}
+        for k in ("pages_read", "pages_written", "commit_generations"):
+            fields[k] = meta[k] - base[k]
+        fields["forwarded"] = meta.get("reactor_forwarded", 0) - base.get("reactor_forwarded", 0)
+        fields["owners"] = [{k: meta[(f"reactor_{i}_" if n > 1 else "") + k]
+                             for k in ("keys", "async_commits", "async_gets")} for i in range(n)]
+        print("OWNERS", n, "forwarded", fields["forwarded"], "switches", meta["checkpoints"],
+              "rejected", meta["rejected_commands"], flush=True)
+        # Unique acknowledged values distinguish the last commit from older
+        # generations containing the latency client's deterministic payloads.
+        for i, group in enumerate(keys):
+            assert client.set(group[0], bytes([i]) * 8192)
+        p.kill()
+        assert p.wait(10) == -signal.SIGKILL
+    if not repeat:
+        refused(1, b"NVMe slice mismatch")
+        refused(3, b"NVMe slice mismatch")
+        refused(n, b"requires blank commit pages", "--initialize")
+    with serve(n) as (_, client):
+        assert client.dbsize() == count
+        for i, group in enumerate(keys):
+            for start in range(0, len(group), 32):
+                part = group[start:start + 32]
+                expected = [bytes([i]) * 8192 if k == group[0] else
+                            int(k[6:]).to_bytes(8, "little") + b"x" * 8184 for k in part]
+                assert client.mget(part) == expected
+        print("REOPEN", n, count, "values matched after SIGKILL", flush=True)
+        if not repeat:
+            with tempfile.TemporaryDirectory() as d:
+                compare(d, 6380, n, env["TOWER_PASSWORD"])
+            cli = subprocess.check_output(["redis-cli", "-p", "6380", "--raw", "GET", keys[0][0]],
+                                          env=dict(env, REDISCLI_AUTH=env["TOWER_PASSWORD"]))
+            assert cli == bytes(8192) + b"\n"
+    if repeat:
+        row = dict(mix=mix, repeat=repeat, info=fields, checked=count, ticks=cpu,
+                   hz=os.sysconf("SC_CLK_TCK"), elapsed_ns=elapsed)
+        for line in data.splitlines():
+            label, *items = line.split()
+            if "=" in label:
+                items.insert(0, label)
+                label = "plan"
+            assert label not in row
+            row[label] = {k: int(v) for k, v in (f.split("=") for f in items)}
+        print("RESULT", json.dumps(row, separators=(",", ":")), flush=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "order":
+        delayed()
+    elif sys.argv[1] == "compare":
+        mixed(int(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
+    else:
+        mixed(int(sys.argv[2]))

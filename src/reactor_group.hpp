@@ -30,6 +30,7 @@ struct Inbox {
     std::atomic<size_t> depth = 0, forwarded = 0;
     std::atomic<size_t> keys = 0, reads = 0, writes = 0, epoch = 0, cleaned = 0;
     std::atomic<size_t> logical = 0, hits = 0, misses = 0, commands = 0, rejected = 0;
+    std::atomic<size_t> inflight = 0, submitted = 0, commits = 0, publishing = 0;
     int cpu = -1; // Set before the startup barrier and constant thereafter.
 
     Inbox() {
@@ -54,7 +55,7 @@ struct Inbox {
         std::future<std::string> result;
         {
             std::lock_guard lock(mutex);
-            if (jobs.size() >= limit)
+            if (jobs.size() + inflight >= limit)
                 return {};
             jobs.push_back({origin, std::move(args), resp3, get, {}});
             result = jobs.back().reply.get_future();
@@ -70,6 +71,7 @@ struct Inbox {
         std::lock_guard lock(mutex);
         auto job = std::move(jobs.front());
         jobs.pop_front();
+        ++inflight;
         depth = jobs.size();
         return job;
     }

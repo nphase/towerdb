@@ -92,6 +92,7 @@ class Engine {
     void append(Bank& b, const Record& r, Index::Probe p);
 
   public:
+    static void preflight_slice(Device& device, bool initialize);
     Engine(Device& device, size_t max_keys, bool initialize = false);
     std::optional<Record> get(View key, uint64_t now);
     // Valid only until the next mutation, maintenance pass or bank switch.

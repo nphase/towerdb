@@ -161,10 +161,16 @@ void admission_limits() {
     for (size_t i = 0; i < replies.size(); ++i) {
         auto job = owner.pop();
         require(job && job->get && job->resp3 && job->origin == 0);
+        // Popping a message does not release admission until the reply
+        // is ready, even if the originating client has disconnected.
+        if (!i)
+            require(!owner.post(0, {"SET", "blocked", "write"}, false, false).valid());
+        --owner.inflight;
         job->reply.set_value(std::move(job->args[1]));
         require(replies[i].get() == std::to_string(i));
     }
-    require(!owner.pop() && !owner.depth);
+    require(!owner.pop() && !owner.depth && !owner.inflight);
+    require(owner.post(0, {"GET", "new"}, false, true).valid());
 }
 
 void exercise() {

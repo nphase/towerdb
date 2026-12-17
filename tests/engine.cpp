@@ -107,7 +107,44 @@ static void reserved_checkpoints() {
     }
 }
 
+static void namespace_layout() {
+    Disk d;
+    d.slice = NamespaceSlice{2049, 2, 1};
+    CHECK(d.slice->base() == 1024 && d.slice->length() == d.blocks);
+    Engine db(d, 8, true);
+    db.put({"key", "committed"});
+    db.commit();
+    auto image = d.cache;
+    auto reject = [&] {
+        try {
+            Engine wrong(d, 8, true);
+        } catch (const std::runtime_error&) {
+            CHECK(d.cache == image);
+            return;
+        }
+        throw std::runtime_error("accepted a different namespace layout");
+    };
+    d.slice.reset();
+    reject();
+    for (auto layout : {NamespaceSlice{2049, 2, 0}, NamespaceSlice{2048, 2, 1},
+                        NamespaceSlice{3072, 3, 1}}) {
+        d.slice = layout;
+        reject();
+    }
+    d.slice = NamespaceSlice{2049, 2, 1};
+    CHECK(Engine(d, 8).get("key", 0)->value == "committed");
+    Disk original;
+    Engine legacy(original, 8, true);
+    // A checksum-valid foreign alternate fences the entire image.
+    image.replace(page, page, original.cache, page, page);
+    d.cache = image;
+    reject();
+    // A torn alternate still permits recovery from the newer slot.
+    d.cache[page + 16] ^= 1;
+    CHECK(Engine(d, 8).get("key", 0)->value == "committed");
+}
 int main(int argc, char**) {
+    namespace_layout();
     reserved_checkpoints();
     durable_page_boundaries();
     Disk d;

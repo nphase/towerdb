@@ -44,30 +44,57 @@ Record decode(View s) {
     return {std::string(s.substr(16, k)), std::string(s.substr(16 + k, n - header - k)),
             number(s, 8, 8), number(s, 6, 2) == 65535};
 }
-bool valid(View s) {
-    return s.starts_with("TOWER001") &&
-           crc32c::compute(s.substr(0, page - 4)) == number(s, page - 4, 4);
+bool valid(View s, const Device& io) {
+    if ((!s.starts_with("TOWER001") && !s.starts_with("TOWERS01")) ||
+        crc32c::compute(s.substr(0, page - 4)) != number(s, page - 4, 4))
+        return false;
+    // A valid descriptor for a different layout is not a torn write.
+    // Even the older alternate must agree before we can reuse its slot.
+    if (s.starts_with("TOWERS01") != io.slice.has_value() ||
+        (io.slice && *io.slice != NamespaceSlice{number(s, 40, 8), number(s, 48, 8),
+                                                  number(s, 56, 8)}))
+        throw std::runtime_error("NVMe slice mismatch");
+    return true;
 }
-} // namespace
-
-Engine::Engine(Device& device, size_t max_keys, bool initialize)
-    : io(device), capacity(max_keys), span((io.blocks - 2) / 2), active(max_keys, 0) {
+std::string read_descriptor(Device& io, bool initialize) {
     if (io.blocks < 32 || io.blocks > (1ULL << 40))
         throw std::invalid_argument("device size");
     auto a = io.read(0), b = io.read(1);
-    if (!valid(a) && !valid(b)) {
+    if (io.slice && io.slice->length() != io.blocks)
+        throw std::invalid_argument("NVMe slice length");
+    const bool first = valid(a, io), second = valid(b, io);
+    if (!first && !second) {
         if (!initialize || a != std::string(page, 0) || b != a)
             throw std::runtime_error("no valid commit page");
+        return {};
+    }
+    auto& s = (!first || (second && number(b, 8, 8) > number(a, 8, 8))) ? b : a;
+    if (number(s, 16, 8) > 1 || number(s, 24, 8) > (io.blocks - 2) / 2 ||
+        number(s, 32, 8) != io.blocks || !number(s, 8, 8))
+        throw std::runtime_error("commit geometry");
+    return std::move(s);
+}
+} // namespace
+
+void Engine::preflight_slice(Device& device, bool initialize) {
+    if (!device.slice)
+        throw std::invalid_argument("missing NVMe slice");
+    if (!initialize)
+        (void)read_descriptor(device, false);
+    else if (device.read(0, 2) != std::string(2 * page, 0))
+        throw std::runtime_error("NVMe group requires blank commit pages");
+}
+
+Engine::Engine(Device& device, size_t max_keys, bool initialize)
+    : io(device), capacity(max_keys), span((io.blocks - 2) / 2), active(max_keys, 0) {
+    auto s = read_descriptor(device, initialize);
+    if (s.empty()) {
         publish(active);
         return;
     }
-    View s = (!valid(a) || (valid(b) && number(b, 8, 8) > number(a, 8, 8))) ? b : a;
     generation = number(s, 8, 8);
-    auto id = number(s, 16, 8);
+    active.id = number(s, 16, 8);
     active.used = number(s, 24, 8);
-    if (id > 1 || active.used > span || number(s, 32, 8) != io.blocks || !generation)
-        throw std::runtime_error("commit geometry");
-    active.id = id;
     replay();
 }
 
@@ -158,11 +185,16 @@ void Engine::drain(Bank& b) {
 }
 
 std::string Engine::descriptor(const Bank& b) const {
-    std::string s("TOWER001");
+    std::string s(io.slice ? "TOWERS01" : "TOWER001");
     add(s, generation + 1, 8);
     add(s, b.id, 8);
     add(s, b.used, 8);
     add(s, io.blocks, 8);
+    if (io.slice) {
+        add(s, io.slice->pages, 8);
+        add(s, io.slice->count, 8);
+        add(s, io.slice->owner, 8);
+    }
     s.resize(page - 4, 0);
     add(s, crc32c::compute(s), 4);
     return s;
