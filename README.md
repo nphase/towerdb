@@ -75,7 +75,7 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 - [Start the server](docs/server.md) covers the supported Redis subset and durability settings.
 - [Persistent storage](docs/storage.md) covers the commit protocol, file format and optional NVMe backend.
 - [Replicated service](docs/cluster.md) covers three Linux voters, elections, snapshot transfer and network isolation tests.
-- [Verification and recovery](docs/operations.md) covers offline verification, copy, fuzzing and upgrade drills.
+- [Verification and recovery](docs/operations.md) covers offline verification, [multi-shard backup and restore](docs/operations.md#offline-shard-set-backup-and-restore), fuzzing and upgrade drills.
 - [Prototype and recovery model](docs/prototype.md) covers the API, binary layout, invariants, tests and a reproducible measurement.
 - [Architecture](docs/architecture.md) covers NVMe bypass, partitions, indexing alternatives, durability, expiry, scheduling and recovery.
 - [Capacity and performance](docs/performance.md) sizes 100 billion records and defines the benchmark against Aerospike.

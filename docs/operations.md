@@ -12,6 +12,24 @@ The tool acquires an exclusive lock on the read-only source, validates the selec
 
 [Upgrade test](../ci/upgrade.sh) builds the first disk-backed network version bd71503 from Git history, opens its data with the current binary, checkpoints and verifies an older binary can read the new state. Requires a non-shallow clone. Changes that invalidate this test require a new version and explicit migration plan. The initial volatile Store experiment did not have this disk format.
 
+## Offline shard-set backup and restore
+
+Use [snapshot.py](../tools/snapshot.py) with Python 3.8+ and the matching build of towerctl. Stop the file-backed server and keep it stopped until backup completes. Supply the original per-shard capacity and shard count. Use new paths under trusted directories. In this example the original files are db.2.0 and db.2.1, with 4,096 pages and 1,024 keys per shard.
+
+```sh
+python3 tools/snapshot.py backup build/demo/db /backup/run01 --towerctl build/towerctl --keys 1024 --shards 2
+python3 tools/snapshot.py restore /backup/run01 /recovery/run01 --towerctl build/towerctl --keys 1024 --shards 2
+./build/towerd --file /recovery/run01/data/db --keys 1024 --shards 2 --pages 4096 --durability durable
+```
+
+Backup takes exclusive, nonblocking locks on every regular file before copying. The tool refuses a missing shard, a final path component that is a symlink, inconsistent lengths and an existing destination directory. It copies both banks, checks SHA-256 over all bytes of the source and staged copy and runs towerctl verify on each staged file. The manifest records shard IDs, file lengths, digests, selected commit generations, page counts, index counts and the supplied geometry. Restore requires a byte-for-byte match against the regenerated manifest. It never uses input manifest fields for paths or memory limits.
+
+Files are synced before publishing the complete set by renaming the staging directory to data within a new private destination. Check the exit status. A failed operation may leave an unusable directory. Investigate it and retry with a fresh path. Keep the backup on independent storage. Verify the reported page count, expected generations and application data before directing traffic to the restored prefix. Keep the original and the verified backup until the recovery is accepted.
+
+The [drill](../tests/snapshot.py) deletes both disposable original files after backup, restores the set, starts a new server and checks binary 256-byte keys, 8 KiB values, deletion and TTL. It also checks lock refusal, incomplete sets, symlinks, altered manifests, changed capacity and a one-byte error at the end of an unused bank.
+
+The manifest detects accidental changes. An attacker able to replace both data and manifest could forge the set. Protect backups separately and encrypt them at rest. Raw copies include deleted and superseded data. The tool cannot detect stale but internally valid originals, prove that all files came from the same server, or protect against actors bypassing advisory locks. This test is local and covers stopped file databases only. Recovery across independent failure domains, live snapshots, SPDK namespaces and replicated groups require separate drills.
+
 ## Failure and wear experiments
 
 - Run ctest --test-dir build --output-on-failure for commit cuts, stale reads, corruption, checkpoint races, process loss, multi-owner network requests, offline verification and copy tests.

@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Restore a separate copy with no access to the original database."""
+from network import Client, serve
+from pathlib import Path
+import json
+import subprocess
+import sys
+import tempfile
+
+script = Path(__file__).resolve().parents[1] / "tools/snapshot.py"
+
+
+def run(mode, source, out, *, keys=1024, error=None):
+    p = subprocess.run([sys.executable, "-B", script, mode, source, out, "--towerctl", sys.argv[2],
+                        "--shards", "2", "--keys", str(keys)], text=True, capture_output=True, timeout=30)
+    if error is None:
+        assert p.returncode == 0 and "verified 2 shards" in p.stdout, p.stderr
+    else:
+        assert p.returncode != 0 and error in p.stderr, (p.returncode, p.stderr)
+        assert not (out / "data").exists()
+
+
+with tempfile.TemporaryDirectory() as name:
+    root = Path(name)
+    db, saved, restored = root / "store", root / "backup", root / "recovery"
+    pairs = [(bytes([i]) * 256, bytes([255 - i, 0, 10, 13]) * 2048) for i in range(32)]
+    with serve(str(db), shards=2) as (port, _):
+        c = Client(port)
+        for key, value in pairs:
+            assert c("SET", key, value) == b"+OK"
+        assert c("PEXPIRE", pairs[1][0], 300000) == b":1"
+        assert c("DEL", pairs[0][0]) == b":1"
+        c.close()
+        run("backup", db, root / "busy", error="failed")
+    last = root / "store.2.1"
+    moved = last.rename(root / "hidden")
+    run("backup", db, root / "partial", error="store.2.1")
+    last.symlink_to(moved)
+    run("backup", db, root / "symlink", error="store.2.1")
+    last.unlink()
+    moved.rename(last)
+    run("backup", db, saved)
+    manifest = saved / "data/manifest.json"
+    initial = manifest.read_bytes()
+    rows = json.loads(initial)["files"]
+    assert len(rows) == 2 and all("indexed=0" not in row["commit"] for row in rows)
+    # Remove the disposable originals. Only backup files remain at restore time.
+    for i in range(2):
+        (root / f"store.2.{i}").unlink()
+    run("restore", saved, root / "wrong", keys=1025, error="manifest mismatch")
+    manifest.write_bytes(initial + b"\n")
+    run("restore", saved, root / "changed", error="manifest mismatch")
+    manifest.write_bytes(initial)
+    shard = saved / "data/db.2.1"
+    with shard.open("r+b") as f:
+        f.seek(-1, 2)
+        f.write(b"!")
+    run("restore", saved, root / "damaged", error="manifest mismatch")
+    with shard.open("r+b") as f:
+        f.seek(-1, 2)
+        f.write(b"\0")
+    existing = root / "existing"
+    existing.mkdir()
+    (existing / "guard").write_text("keep")
+    run("restore", saved, existing, error="exists")
+    assert (existing / "guard").read_text() == "keep"
+    run("restore", saved, restored)
+    with serve(str(restored / "data/db"), shards=2) as (port, _):
+        c = Client(port)
+        assert c("GET", pairs[0][0]) is None
+        for key, value in pairs[1:]:
+            assert c("GET", key) == value
+        assert 0 < int(c("PTTL", pairs[1][0])[1:]) <= 300000
+        c.close()
+    assert manifest.read_bytes() == initial
