@@ -30,6 +30,8 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
+[Paired request traces](docs/stalls.md) follow individual GETs and SETs from scheduled arrival through both durability barriers and socket output. The 312,000-operation local comparison found delays before send, during publication and in the server queue. Changing the client's wake time produced inconsistent results.
+
 [Two-host SPDK trials](docs/network.md#two-host-spdk-comparison) measured **561 and 653 µs GET P99** with a hot set, mutual TLS and durable writes at 4,500 requests/s. Uniform access produced 1.78 ms on one pass and a 4.09 s P99 on the other as requests backed up. The 250 µs goal remains open. [Replay tests and a TLA+ model](docs/redpanda.md#r2-and-towerdb) now check ordering, recovery and buffer reuse before further scheduling changes.
 
 [Linux ARM64 checksum selection](docs/get.md#linux-arm64-checksum-selection) reduced the mean 8 KiB CRC32C time from about 15 µs to 0.74 µs in a Docker VM. Server CPU fell in all four paired comparisons. With hardware CRC enabled, scheduled GET P99 was 318–385 µs for uniform traffic and 234–507 µs for a hot set at 4,500 requests/s. The hot-set control had lower P99 on both passes. The 250 µs target remains open.

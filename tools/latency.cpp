@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "histogram.hpp"
+#include "request_trace.hpp"
 #include "latency_connection.hpp"
 #include <csignal>
 #include <cstdlib>
@@ -63,6 +64,20 @@ static auto ns(Clock::duration d) {
 }
 int main(int argc, char** argv) try {
     std::signal(SIGPIPE, SIG_IGN);
+    bool trace = argc > 1 && std::string_view(argv[1]) == "--trace-requests";
+    if (trace) {
+        --argc;
+        ++argv;
+    }
+    int spin_us = 60;
+    if (argc > 2 && std::string_view(argv[1]) == "--spin-us") {
+        size_t used = 0;
+        spin_us = std::stoi(argv[2], &used);
+        if (argv[2][used] || spin_us < 0 || spin_us > 10000)
+            return 2;
+        argc -= 2;
+        argv += 2;
+    }
     const auto flag = argc > 1 ? std::string_view(argv[1]) : std::string_view{};
     bool tls = flag == "--tls", auth = tls || flag == "--auth";
     auto options = argv;
@@ -73,7 +88,7 @@ int main(int argc, char** argv) try {
     argv += skip;
     if (argc < 5 || (argc > 7 && argc != 9)) {
         std::cerr
-            << "latency [--auth | --tls HOST CA CERT KEY] PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
+            << "latency [--trace-requests] [--spin-us N] [--auth | --tls HOST CA CERT KEY] PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
         return 2;
     }
     int port = std::stoi(argv[1]), clients = std::stoi(argv[2]), rate = std::stoi(argv[3]),
@@ -88,8 +103,18 @@ int main(int argc, char** argv) try {
         port > 65535 || clients < 1 || clients > 64 || rate < 1 || rate > 10000000 || seconds < 1 ||
         seconds > 604800)
         return 2;
+    auto operations = int64_t(rate) * seconds;
+    if (trace && operations > int64_t(tower::RequestTrace::limit))
+        throw std::invalid_argument("trace limited to 65536 timed operations");
+    struct Sample {
+        int64_t scheduled, sent, finish;
+        bool get;
+    };
+    std::vector<Sample> samples(trace ? operations : 0);
     std::cout << "keys=" << keys << " value_bytes=" << bytes << " clients=" << clients
               << " rate=" << rate << " seconds=" << seconds;
+    if (spin_us != 60)
+        std::cout << " spin_us=" << spin_us;
     if (hot_keys)
         std::cout << " hot_keys=" << hot_keys << " hot_percent=" << hot_pct;
     std::cout << std::endl;
@@ -117,8 +142,11 @@ int main(int argc, char** argv) try {
     std::vector<Samples> hot(hot_keys ? clients : 0), cold(hot_keys ? clients : 0);
     // Finish handshakes and AUTH before starting the arrival schedule.
     std::vector<std::unique_ptr<bench::Connection>> connections;
-    for (int i = 0; i < clients; ++i)
+    for (int i = 0; i < clients; ++i) {
         connections.push_back(std::make_unique<bench::Connection>(endpoint));
+        if (trace)
+            connections.back()->request("*2\r\n" + bulk("TOWER.TRACE") + bulk(std::to_string(i + 1)), ok);
+    }
     std::atomic<bool> failed{false};
     std::vector<std::jthread> pool;
     auto start = Clock::now() + milliseconds(300);
@@ -143,7 +171,7 @@ int main(int argc, char** argv) try {
                 bool read = rng() % 100 < 85;
                 auto data = value(k);
                 auto command = read ? get + key(k) : set + key(k) + data;
-                std::this_thread::sleep_until(target - microseconds(60));
+                std::this_thread::sleep_until(target - microseconds(spin_us));
                 while (Clock::now() < target) {
                 }
                 auto sent = Clock::now();
@@ -156,6 +184,8 @@ int main(int argc, char** argv) try {
                 auto finish = Clock::now();
                 if (failed)
                     return;
+                if (trace)
+                    samples[j] = {ns(target - start), ns(sent - start), ns(finish - start), read};
                 // At most one outstanding request per connection. Only the
                 // previous verified reply can occupy this part of dispatch.
                 if (read) {
@@ -183,6 +213,11 @@ int main(int argc, char** argv) try {
     pool.clear();
     if (failed)
         throw std::runtime_error("benchmark request failed, no results reported");
+    for (size_t j = 0; j < samples.size(); ++j) {
+        auto& s = samples[j];
+        std::cout << "CLIENT " << j % clients + 1 << ' ' << j / clients << (s.get ? " GET" : " SET")
+                  << ' ' << s.scheduled << ' ' << s.sent << ' ' << s.finish << '\n';
+    }
     auto all = std::make_unique<Pair>();
     for (auto& p : stats) {
         all->last = std::max(all->last, p.last);

@@ -525,6 +525,36 @@ void schedule(unsigned step, unsigned elapsed, bool oldest, bool detach) {
     require(!recovered.get("short", time.wall));
 }
 
+// A complete trace retains the two durability barriers even if polling
+// sees no completion on the first attempt at each stage.
+void trace_publication() {
+    Media io;
+    Engine db(io, 16, true);
+    VirtualClock::State time{1, 1000};
+    VirtualClock clock{time};
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, clock);
+    RequestLog log;
+    require(log.claim(1) && !log.claim(1) && !log.claim(65) && !log.claim(0));
+    ReplyTarget writer, reader;
+    auto* w = writer.request = log.start(1, 0, false, clock.now());
+    auto* g = reader.request = log.start(2, 0, true, clock.now());
+    send(r, writer, {"SET", "key", "committed"});
+    send(r, reader, {"GET", "key"});
+    for (int i = 0; i < 10; ++i) {
+        ++time.steady;
+        r.advance();
+    }
+    auto ms = [](auto point) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(point.time_since_epoch()).count();
+    };
+    require(ms(w->issued) == 1 && ms(w->submitted) == 1 && ms(w->data_done) == 3);
+    require(ms(w->flush_done) == 5 && ms(w->descriptor_done) == 7 && ms(w->ready) == 9);
+    require(ms(g->admitted) == 1 && ms(g->issued) == 10 && ms(g->submitted) == 10);
+    require(ms(g->data_done) == 11 && ms(g->ready) == 11 && !reader.awaiting_reply);
+    require(reader.output == bulk("committed") && writer.output == "+OK\r\n");
+    r.shutdown();
+}
+
 void virtual_deadlines() {
     for (unsigned step = 0; step < 8; ++step)
         for (unsigned elapsed : {9, 10, 11, 500})
@@ -738,6 +768,7 @@ int main() {
     staged_collision(true);
     deferred_maintenance();
     virtual_deadlines();
+    trace_publication();
     waiting_commands();
     saturation();
     for (int i = -1; i < 10; ++i)

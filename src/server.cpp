@@ -42,7 +42,7 @@ struct Config {
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1;
     bool reactor = false, async_writes = false;
-    bool profile_get = false;
+    bool profile_get = false, trace_requests = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
 Config options(int argc, char** argv) {
@@ -51,6 +51,10 @@ Config options(int argc, char** argv) {
         View k = argv[i];
         if (k == "--reactor") {
             c.reactor = true;
+            continue;
+        }
+        if (k == "--trace-requests") {
+            c.trace_requests = true;
             continue;
         }
         if (k == "--profile-get") {
@@ -120,6 +124,8 @@ Config options(int argc, char** argv) {
         (c.mode != "durable" || (c.file.empty() ? !c.reactor || c.read_depth < 2 : c.reactor)))
         throw std::invalid_argument(
             "--overlap-reads requires durable mode and a file worker or concurrent SPDK reactor");
+    if (c.trace_requests && !c.reactor)
+        throw std::invalid_argument("--trace-requests requires --reactor");
     if (c.reactor && c.shards != 1)
         throw std::invalid_argument("--reactor requires one shard");
     if (c.read_depth > 1 && (!c.reactor || !c.file.empty()))
@@ -254,6 +260,7 @@ struct Worker : JobQueue {
     }
 };
 struct Client : ReplyTarget {
+    size_t lane = 0, sequence = 0;
     bool busy() const { return awaiting_reply || pending.valid(); }
     std::string input;
     bool resp3 = false, auth = false, quit = false, eof = false, needs_parse = false;
@@ -270,6 +277,7 @@ struct Server {
     std::map<int, Client> clients;
     std::string password;
     std::unique_ptr<ReadProfile> profile;
+    std::unique_ptr<RequestLog> requests;
     std::unique_ptr<Device> device;
     std::unique_ptr<Engine> engine;
     std::unique_ptr<Reactor> reactor;
@@ -369,6 +377,20 @@ struct Server {
             out += "-NOAUTH Authentication required\r\n";
             return;
         }
+        if (requests && op == "TOWER.TRACE") {
+            size_t lane = 0;
+            if (!client.lane && a.size() == 2) {
+                auto end = a[1].data() + a[1].size();
+                auto result = std::from_chars(a[1].data(), end, lane);
+                if (result.ec == std::errc{} && result.ptr == end && requests->claim(lane)) {
+                    client.lane = lane;
+                    out += "+OK\r\n";
+                    return;
+                }
+            }
+            out += "-ERR invalid or duplicate trace lane\r\n";
+            return;
+        }
         if (op == "CONFIG" && a.size() == 3 && upper(a[1]) == "GET") {
             std::string fields;
             int n = 0;
@@ -432,6 +454,8 @@ struct Server {
         }
         bool get = op == "GET" && a.size() == 2 && a[1].size() <= 256;
         if (reactor) {
+            if (client.lane && (get || op == "SET"))
+                client.request = requests->start(client.lane, client.sequence++, get, steady_clock::now());
             if (!reactor->dispatch(client, a, client.resp3, get)) {
                 ++rejected;
                 out += "-BUSY shard queue full\r\n";
@@ -470,7 +494,10 @@ struct Server {
             }
             c.append(std::move(reply));
         }
-        if (!c.busy() && !c.quit && c.needs_parse && c.output.size() < 65536) {
+        // Traced lanes have one outstanding request. Finish a partial send
+        // before starting another record, even if a client pipelines.
+        if (!c.busy() && !c.quit && c.needs_parse && c.output.size() < 65536 &&
+            (!c.lane || c.output.empty())) {
             try {
                 Args a;
                 size_t used = parse(c.input, a);
@@ -491,12 +518,18 @@ struct Server {
                 return false;
             if (n > 0)
                 c.output.erase(0, n);
+            if (c.request && c.output.empty()) {
+                c.request->sent = steady_clock::now();
+                c.request = nullptr;
+            }
         }
         if (c.eof && !c.busy() && !c.needs_parse)
             c.quit = true;
         return !c.quit || !c.output.empty();
     }
     void run() {
+        if (cfg.trace_requests)
+            requests = std::make_unique<RequestLog>();
         if (cfg.profile_get)
             profile = std::make_unique<ReadProfile>();
         int wake[2] = {-1, -1};
@@ -547,6 +580,7 @@ struct Server {
         if (cfg.poll_us && !reactor)
             pin(cfg.shards);
         const bool time_pass = reactor && profile;
+        std::optional<steady_clock::time_point> poll_return;
         while (!stopping) {
             steady_clock::time_point started, before_poll, after_poll;
             if (time_pass)
@@ -559,13 +593,16 @@ struct Server {
                 short mask = c.input.size() < 65536 && !c.quit && !c.eof ? POLLIN : 0;
                 if (!c.output.empty())
                     mask |= POLLOUT;
-                if (!c.busy() && !c.quit && c.output.size() < 65536 && c.needs_parse)
+                if (!c.busy() && !c.quit && c.output.size() < 65536 && c.needs_parse &&
+                    (!c.lane || c.output.empty()))
                     buffered = true;
                 fds.push_back({fd, mask, 0});
             }
             int events;
-            if (time_pass)
+            if (time_pass || requests)
                 before_poll = steady_clock::now();
+            if (poll_return)
+                requests->gap(*poll_return, before_poll);
             do {
                 bool spin = cfg.poll_us && steady_clock::now() < poll_until;
                 auto timeout = reactor ? reactor->timeout_ms() : 100;
@@ -575,8 +612,10 @@ struct Server {
                 if (events || buffered || !spin)
                     break;
             } while (!stopping);
-            if (time_pass)
+            if (time_pass || requests)
                 after_poll = steady_clock::now();
+            if (requests)
+                poll_return = after_poll;
             if (events < 0) {
                 if (errno == EINTR)
                     continue;
@@ -620,6 +659,8 @@ struct Server {
         for (auto& [fd, c] : clients)
             close(fd);
         workers.clear();
+        if (requests)
+            requests->dump(std::cout);
         if (!reactor) {
             close(wake[0]);
             close(wake[1]);

@@ -70,6 +70,8 @@ See [the publication sequence](storage.md#durable-read-overlap) and [failure and
 
 ## Reactor stall timing
 
+For paired timestamps from both ends of a connection, use the [bounded request trace](stalls.md). It can run independently of GET profiling.
+
 With `--reactor --profile-get`, INFO reports cumulative interval counts, maximum nanoseconds and counts at or above 25, 50, 100 and 250 µs. For example, `reactor_active_ge250us` counts long passes and `reactor_active_max_ns` records the longest. Wall time includes descheduling. The following intervals can overlap and should be interpreted separately.
 
 | Prefix | Interval |

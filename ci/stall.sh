@@ -1,0 +1,68 @@
+#!/bin/bash
+# SPDX-License-Identifier: BUSL-1.1
+# Isolated SPDK RAM target. Do not mount any host device in the test container.
+set -euo pipefail
+export PATH="/opt/spdk/scripts:$PATH"
+export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
+cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build . -j5 --target towerd latency
+nqn=nqn.2025-01.io.towerdb:stall
+transport="trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:$nqn"
+trial() (
+    local label=$1 rate=$2 dist=$3
+    shift 3
+    local output="/out/$label"
+    mkdir "$output"
+    echo "RUN $label $rate $dist"
+    /opt/spdk/build/bin/nvmf_tgt --no-pci --no-huge -s 1024 -m 0x2 > /tmp/target.log 2>&1 &
+    pid=$!
+    trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
+    for _ in {1..100}; do
+        kill -0 "$pid"
+        if rpc.py rpc_get_methods > /dev/null 2>&1; then break; fi
+        sleep .1
+    done
+    rpc.py -t 10 nvmf_create_transport -t TCP
+    rpc.py bdev_malloc_create -b scratch 512 4096
+    rpc.py nvmf_create_subsystem "$nqn" -a -s TOWER0001
+    rpc.py nvmf_subsystem_add_ns "$nqn" scratch
+    rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
+    local trace=(--trace-requests) mix=() spin=()
+    if [[ $dist == hot ]]; then mix=(128 90); fi
+    if [[ $label == plain* ]]; then trace=(); fi
+    if [[ $label == *-early-* ]]; then spin=(--spin-us 300); fi
+    taskset -c 0-3 ./towerd --nvme-tcp "$transport" --keys 8192 --initialize \
+        --reactor --durability durable --read-depth 8 --cache-mib 4 --overlap-reads \
+        --async-writes "${trace[@]}" "$@" > "$output/server" &
+    server=$!
+    trap 'kill "$server" "$pid" 2>/dev/null || true' EXIT
+    for _ in {1..200}; do
+        kill -0 "$server"
+        if [[ $(redis-cli -p 6380 PING 2>/dev/null) == PONG ]]; then break; fi
+        sleep .05
+    done
+    test "$(redis-cli -p 6380 PING)" = PONG
+    taskset -c 6-7 timeout 90 ./latency "${trace[@]}" "${spin[@]}" 6380 16 "$rate" 8 4096 8192 "${mix[@]}" > "$output/client"
+    redis-cli -p 6380 INFO | tr -d '\r' > "$output/info"
+    grep -qx 'rejected_commands:0' "$output/info"
+    grep -qx 'keys:4096' "$output/info"
+    kill -TERM "$server"
+    wait "$server"
+    trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
+    grep -E '^(GET |LOAD |DISPATCH )' "$output/client"
+)
+case "${1:-sweep}" in
+    sweep)
+        for rate in 1000 3000 4500; do
+            trial "uniform-$rate" "$rate" uniform
+            trial "hot-$rate" "$rate" hot
+        done ;;
+    pacing)
+        for rate in 1000 4500; do
+            trial "$rate-base-1" "$rate" uniform
+            trial "$rate-early-1" "$rate" uniform
+            trial "$rate-early-2" "$rate" uniform
+            trial "$rate-base-2" "$rate" uniform
+        done ;;
+    *) exit 2 ;;
+esac

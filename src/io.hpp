@@ -51,7 +51,11 @@ struct DataWrite {
 // One command at a time. The owner polls until the final flush
 // completes. A submission or completion error is fatal at every stage.
 class AsyncCommit {
+  public:
     enum class Stage { idle, data, data_flush, descriptor, final_flush };
+    Stage current_stage() const { return stage; }
+
+  private:
     Stage stage = Stage::idle;
     uint64_t slot = 0;
     std::string bytes;

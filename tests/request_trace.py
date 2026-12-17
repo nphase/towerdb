@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Use the real socket service, admission guards, trace join and loss controls."""
+import os
+import json
+from io import StringIO
+from contextlib import redirect_stdout
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+from network import Client, free_port
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+from stall_report import parse, summarize, report, Request
+
+
+def main():
+    server, latency = sys.argv[1:]
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    for name in ("sweep", "pacing"):
+        trials = json.loads((docs / f"results/docker-stall-{name}.json").read_text())
+        output = StringIO()
+        with redirect_stdout(output):
+            report(trials)
+        assert output.getvalue().strip() in (docs / "stalls.md").read_text()
+        for trial in trials:
+            assert trial["load"]["completed"] == trial["plan"]["rate"] * 8
+            for event in ("first", "onset", "longest", "first_set"):
+                row = trial[event]
+                if row:
+                    assert sum(row[k] for k in ("queue", "prepare", "data", "first_flush",
+                                                 "descriptor", "final_flush", "decode", "send")) == row["server"]
+    env = dict(os.environ, TOWER_PASSWORD="test-trace-secret")
+    with tempfile.TemporaryDirectory() as d:
+        port = free_port()
+        base = [server, "--file", d + "/data", "--port", str(port),
+                "--keys", "1024", "--pages", "4096", "--trace-requests"]
+        assert subprocess.run(base, capture_output=True).returncode != 0
+        with open(d + "/trace", "w") as out:
+            proc = subprocess.Popen([*base, "--reactor"], env=env, stdout=out)
+            try:
+                for _ in range(500):
+                    assert proc.poll() is None
+                    try:
+                        c = Client(port)
+                        break
+                    except ConnectionRefusedError:
+                        time.sleep(.01)
+                else:
+                    raise RuntimeError("trace service did not start")
+                assert c("TOWER.TRACE", 1).startswith(b"-NOAUTH")
+                assert c("AUTH", env["TOWER_PASSWORD"]) == b"+OK"
+                for bad in ["", "0", "1a", "65", "-1", "99999999999999999999999999"]:
+                    assert c("TOWER.TRACE", bad).startswith(b"-ERR")
+                assert c("TOWER.TRACE", 64) == b"+OK"
+                assert c("TOWER.TRACE", 63).startswith(b"-ERR")
+                c.close()
+                for bad in [["--spin-us", "10001"], ["--spin-us", "-1"], ["--spin-us", "6x"]]:
+                    assert subprocess.run([latency, *bad, str(port), "1", "1", "1"],
+                                          capture_output=True).returncode == 2
+                command = [latency, "--trace-requests", "--spin-us", "300", "--auth", str(port)]
+                failed = subprocess.run([*command, "2", "65537", "1"], env=env, capture_output=True)
+                assert failed.returncode and b"65536" in failed.stderr
+                client = subprocess.check_output([*command, "2", "500", "1", "32", "8192"],
+                                                 env=env, text=True, timeout=15)
+            finally:
+                proc.terminate()
+                proc.wait(timeout=10)
+        assert not proc.returncode
+        logs = Path(d + "/trace").read_text()
+        assert all(x not in logs + client for x in ["bench:", env["TOWER_PASSWORD"], "xxxx"])
+        rows, gaps, stats = parse(client, logs)
+        assert len(rows) == 500 and stats["plan"]["spin_us"] == 300
+        assert summarize(rows, gaps, stats)["get"]["samples"] == 429
+        sample = next(line for line in logs.splitlines() if line.startswith("SERVER "))
+        for old, new in [(sample, ""), (sample, sample + "\n" + sample),
+                         ("TRACE_END ", "LOST "), ("SERVER ", "SERVER 7"),
+                         ("TRACE_END 500", "TRACE_END 499")]:
+            try:
+                parse(client, logs.replace(old, new, 1))
+            except ValueError:
+                continue
+            raise AssertionError("invalid server trace accepted")
+    # Two overlapping delays then a later independent stall. Origin must
+    # walk backward along the same connection, never migrate to another.
+    def sample(lane, n, due, sent, finish):
+        return Request(lane, n, "GET", due, sent, finish, 1, 2, 0, 0, 0, 0, 3, 4)
+    rows = [sample(1, 0, 0, 0, 11), sample(2, 0, 5, 5, 6),
+            sample(1, 1, 10, 11, 34), sample(2, 1, 15, 15, 30),
+            sample(1, 2, 20, 34, 35), sample(2, 2, 25, 30, 31)]
+    result = summarize(rows, [], {"plan": {"clients": 2}, "GET": {}, "SET": {}, "LOAD": {}})
+    assert result["blocked"] == 3 and result["max_block_ns"] == 14
+    assert result["onset"]["lane"] == 1 and result["onset"]["seq"] == 0
+
+
+if __name__ == "__main__":
+    main()

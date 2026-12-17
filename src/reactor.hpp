@@ -2,6 +2,7 @@
 #pragma once
 #include "resp.hpp"
 #include "read_profile.hpp"
+#include "request_trace.hpp"
 #include <array>
 #include <algorithm>
 #include <chrono>
@@ -14,6 +15,7 @@ namespace tower {
 struct ReplyTarget {
     std::string output;
     bool awaiting_reply = false;
+    RequestTrace* request = nullptr;
     void append(std::string reply) {
         if (output.empty())
             output = std::move(reply);
@@ -123,10 +125,33 @@ template <class Clock> class BasicReactor {
             append_bulk(target->output, candidate.value);
         else
             target->output += resp3 ? "_\r\n" : "$-1\r\n";
+        if (target->request)
+            target->request->ready = clock.now();
         reply_ready(trace);
     }
+    bool poll_write() {
+        auto* request = writing->target ? writing->target->request : nullptr;
+        if (!request)
+            return db.poll_publication(*writer);
+        auto before = writer->current_stage();
+        auto done = db.poll_publication(*writer);
+        // An extent may be followed by another extent. Charge them all to
+        // the data interval. Each boundary includes submission of the next step.
+        if (before != writer->current_stage()) {
+            auto now = clock.now();
+            using Stage = AsyncCommit::Stage;
+            switch (before) {
+            case Stage::data: request->data_done = now; break;
+            case Stage::data_flush: request->flush_done = now; break;
+            case Stage::descriptor: request->descriptor_done = now; break;
+            case Stage::final_flush: request->ready = now; break;
+            case Stage::idle: break;
+            }
+        }
+        return done;
+    }
     void progress() {
-        if (writing && db.poll_publication(*writer)) {
+        if (writing && poll_write()) {
             if (auto* target = writing->target) {
                 target->awaiting_reply = false;
                 target->append(std::move(writing->reply));
@@ -142,6 +167,8 @@ template <class Clock> class BasicReactor {
             if (!s.active)
                 continue;
             bool done = reader->consume(i, [&](View data) {
+                if (s.target && s.target->request)
+                    s.target->request->data_done = clock.now();
                 if (s.trace)
                     s.trace->storage_ns =
                         std::chrono::duration_cast<std::chrono::nanoseconds>(clock.now() - s.issued)
@@ -281,6 +308,8 @@ template <class Clock> class BasicReactor {
     }
     void issue(ReplyTarget& target, Args& args, bool resp3, bool get,
                std::optional<ReadTrace> trace) {
+        if (target.request)
+            target.request->issued = clock.now();
         if (reader && get) {
             if (trace)
                 trace->started = clock.now();
@@ -314,6 +343,8 @@ template <class Clock> class BasicReactor {
                 if (trace)
                     s.issued = clock.now();
                 reader->submit(i, plan->block, plan->pages);
+                if (target.request)
+                    target.request->submitted = clock.now();
                 target.awaiting_reply = true;
                 ++submitted;
                 peak = std::max(peak, ++pending);
@@ -354,6 +385,11 @@ template <class Clock> class BasicReactor {
             if (writer && db.begin_publication(*writer)) {
                 target.awaiting_reply = true;
                 writing.emplace(&target, std::move(reply));
+                if (target.request) {
+                    target.request->submitted = clock.now();
+                    if (!writer->writing_data())
+                        target.request->data_done = target.request->submitted;
+                }
                 if (profile)
                     timing.command.add(clock.now() - started);
                 data_writes += db.staged.size();
@@ -366,6 +402,8 @@ template <class Clock> class BasicReactor {
         if (profile && !get)
             timing.command.add(clock.now() - started);
         target.append(std::move(reply));
+        if (target.request)
+            target.request->ready = clock.now();
         reply_ready(trace);
     }
 
