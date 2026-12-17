@@ -318,13 +318,13 @@ void Engine::begin_command(bool stage_data) {
         throw std::logic_error("invalid publication mode");
     collecting = stage_data;
 }
-bool Engine::begin_publication(AsyncCommit& writer) {
+bool Engine::begin_publication(AsyncCommit& writer, bool coalesce) {
     if (dirty)
         drain(active);
     collecting = false;
     if (!dirty)
         return false;
-    writer.start((generation + 1) % 2, descriptor(active), staged);
+    writer.start((generation + 1) % 2, descriptor(active), staged, coalesce);
     return true;
 }
 bool Engine::poll_publication(AsyncCommit& writer) {
@@ -702,7 +702,8 @@ void Engine::plan_reclaim(CopyBatch& batch) {
     }
 }
 
-void Engine::stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer) {
+void Engine::stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, bool coalesce) {
+    static_assert(slice_extents * relocation_reserve == AsyncCommit::max_reclaim_pages);
     if (!ring || !batch.count || batch.start != log.head || batch.checkpoint != generation)
         throw std::logic_error("stale reclamation source");
     std::string window;
@@ -716,7 +717,7 @@ void Engine::stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer) 
     if (window.size() != std::min(log.remaining, slice_extents * relocation_reserve) * page)
         throw std::logic_error("invalid reclamation window");
     reclaim(now, slice_extents, nullptr, window);
-    if (!begin_publication(writer))
+    if (!begin_publication(writer, coalesce))
         throw std::logic_error("missing reclamation descriptor");
     batch.count = 0;
 }

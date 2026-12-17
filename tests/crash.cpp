@@ -41,7 +41,25 @@ struct Media : Device {
 struct ReactorMedia : Media, AsyncReader, AsyncCommit {
     std::string pending;
     uint64_t slot = 0;
-    AsyncCommit* async_commit() override { return this; }
+    bool allow_runs = false;
+    AsyncCommit* async_commit(bool coalesce = false) override {
+        allow_runs = coalesce;
+        return this;
+    }
+    void submit_run(std::span<const DataWrite> run) override {
+        if (!allow_runs || run.size() < 2 || run.size() > 4 || current_stage() != Stage::data)
+            throw std::logic_error("unexpected relocation run");
+        std::string data;
+        auto block = run.front().block;
+        for (auto& e : run) {
+            if (block < 2 || e.block != block + data.size() / page)
+                throw std::logic_error("non-contiguous relocation");
+            data += e.data;
+        }
+        if (block + data.size() / page > blocks || data.size() > max_reclaim_pages * page)
+            throw std::logic_error("relocation outside device");
+        submit_write(block, data);
+    }
     AsyncReader* async_reader(size_t) override { return this; }
     void submit(size_t, uint64_t, size_t) override {
         throw std::logic_error("unexpected cold read");
@@ -756,7 +774,7 @@ static void ring_format() {
 // With 62 pages, the SET needs one page more than is available.
 // With 64 pages it fits, but it arrives during an unproductive slice.
 // In both cases the only stale extent is fifth.
-static void reclaim_pressure_cuts(bool early) {
+static void reclaim_pressure_cuts(bool early, bool coalesce = false) {
     CopyMedia base;
     if (early) {
         base.blocks += 2;
@@ -770,7 +788,10 @@ static void reclaim_pressure_cuts(bool early) {
     seed.put({"4", latest});
     seed.commit();
     size_t traces = 0, acks = 0;
-    for (size_t tear : {0, 1, 16, 64, 512, 4092, 4095, 4096, 8192, 12288}) {
+    for (size_t tear : {0, 1, 16, 64, 512, 4092, 4095, 4096, 8192, 12288,
+                        12289, 24576, 36864, 49151, 49152}) {
+        if (!coalesce && tear > 12288)
+            continue;
         for (int boundary = 0; ; ++boundary) {
             check_ring(boundary < 100);
             CopyMedia media;
@@ -782,7 +803,7 @@ static void reclaim_pressure_cuts(bool early) {
             try {
                 Engine db(media, 20, false, ring);
                 Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, true,
-                          1, true, false, false, false, true);
+                          1, true, false, false, false, true, coalesce);
                 Args set{"SET", "0", next};
                 media.remaining = boundary;
                 media.tear = tear;
@@ -819,10 +840,11 @@ static void reclaim_pressure_cuts(bool early) {
         }
     }
     check_ring(acks > 0 && traces > acks);
-    std::cout << (early ? "early " : "") << traces << " reclamation pressure cuts, " << acks << " after ACK passed\n";
+    std::cout << (coalesce ? "combined " : "") << (early ? "early " : "") << traces
+              << " reclamation pressure cuts, " << acks << " after ACK passed\n";
 }
 
-static void ring_cuts(bool async) {
+static void ring_cuts(bool async, bool coalesce = false) {
     // Roll the log one generation at a time. At each starting offset cut
     // every data write, flush and descriptor during a relocation, an atomic
     // update, then another relocation that can reuse the retired prefix.
@@ -839,7 +861,10 @@ static void ring_cuts(bool async) {
         seed.put({"hot", v});
         seed.commit();
         seed.maintain(0, 4);
-        for (size_t tear : {0, 1, 16, 64, 512, 4092, 4095, 4096, 8192, 12288}) {
+        for (size_t tear : {0, 1, 16, 64, 512, 4092, 4095, 4096, 8192, 12288,
+                            12289, 24576, 36864, 49151, 49152}) {
+            if (!coalesce && tear > 12288)
+                continue;
             for (int boundary = 0; ; ++boundary) {
                 check_ring(boundary < 64);
                 CopyMedia media;
@@ -854,7 +879,7 @@ static void ring_cuts(bool async) {
                     db.checkpoint();
                     if (async) {
                         Reactor owner(media, db, nullptr, "durable", 10, 2, true, true, {}, true,
-                                      1, false, false, false, false, true);
+                                      1, false, false, false, false, true, coalesce);
                         owner.advance();
                         Args set{"MSET", "first", cold, "second", "new", "dead", "new"};
                         check_ring(owner.reclaiming() && owner.dispatch(writer, set, false, false));
@@ -897,7 +922,8 @@ static void ring_cuts(bool async) {
         }
     }
     check_ring(seed.ring_stats.wraps && seed.ring_stats.skipped_pages);
-    std::cout << (async ? "async " : "") << traces << " ring cuts, " << acks << " after ACK passed\n";
+    std::cout << (coalesce ? "combined " : "") << (async ? "async " : "") << traces
+              << " ring cuts, " << acks << " after ACK passed\n";
 }
 
 int main() {
@@ -909,6 +935,9 @@ int main() {
     ring_replay();
     ring_cuts(false);
     ring_cuts(true);
+    ring_cuts(true, true);
+    reclaim_pressure_cuts(false, true);
+    reclaim_pressure_cuts(true, true);
     reclaim_pressure_cuts(false);
     reclaim_pressure_cuts(true);
     copy_cuts(false);

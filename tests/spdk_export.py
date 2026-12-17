@@ -67,19 +67,37 @@ def witness(root):
 
     slots = 2304 if n == 1 else 2048
     ledger = root / "witness.db"
+    # Sequential rewrites otherwise leave only obsolete data at the head
+    # when cleaning starts. Verify the relocated prefix independently.
+    cold = 512 if mode == "fuse" else 0
+    prefix_seed = b"TowerDB relocation recovery test"
+    prefix_data = [(powercheck.key(prefix_seed, i), powercheck.value(prefix_seed, i, 1))
+                   for i in range(cold)]
+    total = slots + cold
     # Three complete versions fill both sides of the circular log, including
     # layouts with four independently wrapped slices on this 64 MiB fixture.
-    layout = ["--ring"] if mode in ("ring", "flow") else []
+    layout = ["--ring"] if mode in ("ring", "flow", "fuse") else []
     versions = 3 if layout else 2
     options = layout.copy() or ["--async-checkpoint", "--defer-mirrors", "--checkpoint-step-pct", "10"]
-    if mode == "flow":
+    if mode in ("flow", "fuse"):
         options.append("--async-reclaim")
+        if mode == "fuse":
+            options.append("--coalesce-reclaim")
     if mode == "appends":
         options.append("--async-appends")
     with serve(n, "--initialize", "--work-budgets", "--async-probes", *options) as (p, client):
         send = client.set
 
+        # Let the independent ledger enforce its empty-target check before
+        # inserting the fixed prefix alongside the first versioned SET.
+        first_write = True
+
         def paced(k, v):
+            nonlocal first_write
+            if first_write:
+                first_write = False
+                for key, payload in prefix_data:
+                    assert send(key, payload)
             time.sleep(.001)
             return send(k, v)
 
@@ -92,29 +110,38 @@ def witness(root):
     with closing(powercheck.ledger(ledger, False)) as db:
         seed, = db.execute("SELECT seed FROM run").fetchone()
         assert db.execute("SELECT COUNT(*), SUM(ack) FROM events").fetchone() == (versions * slots, versions * slots)
+    live_prefix = [0] * n
+    for key, _ in prefix_data:
+        live_prefix[shard(key, n)] += 1
     population = [0] * n
     cleanings = 0
     for i in range(slots):
         population[shard(powercheck.key(seed, i), n)] += 1
     for i, count in enumerate(population):
         prefix = f"reactor_{i}_" if n > 1 else ""
-        assert meta[prefix + "keys"] == count
-        assert meta[prefix + "async_commits"] == versions * count
+        assert meta[prefix + "keys"] == count + live_prefix[i]
+        assert meta[prefix + "async_commits"] == versions * count + live_prefix[i]
         assert meta[prefix + "probe_reads"] == (versions - 1) * count
         if mode == "appends":
             assert meta[prefix + "append_extents"] > 0
-        if mode == "flow":
+        if mode in ("flow", "fuse"):
             assert meta[prefix + "ring_async_commits"] > 0
             cleanings += meta[prefix + "ring_async_commits"]
+            if mode == "fuse":
+                assert meta["coalesce_reclaim"] == 1
+                extents, writes = (meta[prefix + "ring_async_" + k] for k in ("extents", "writes"))
+                assert 0 < writes < extents <= 4 * writes and extents >= live_prefix[i], (
+                    i, live_prefix[i], writes, extents)
+                print(f"FUSE_OWNER owners={n} owner={i} extents={extents} writes={writes}", flush=True)
     assert meta["async_appends"] == int(mode == "appends")
-    if mode == "flow":
+    if mode in ("flow", "fuse"):
         assert meta["async_reclaim"] == 1 and cleanings == meta["checkpoints"]
     if layout:
         assert meta["ring"] == 1
         if n == 1:
             assert meta["ring_wraps"] >= 1 and meta["ring_skipped_pages"] > 0
-    assert meta["keys"] == slots and meta["checkpoints"] >= n
-    assert meta["commit_generations"] == n + versions * slots + meta["checkpoints"]
+    assert meta["keys"] == total and meta["checkpoints"] >= n
+    assert meta["commit_generations"] == n + versions * slots + cold + meta["checkpoints"]
     assert meta["rejected_commands"] == meta["storage_refusals"] == 0
 
     before = stats()
@@ -124,26 +151,30 @@ def witness(root):
 
     def check_recovery(c):
         assert c.info()["commit_generations"] >= meta["commit_generations"]
-        assert c.dbsize() == slots
+        assert c.dbsize() == total
+        for key, payload in prefix_data:
+            assert c.get(key) == payload
         powercheck.verify(c, ledger)
 
     if layout and n == 1:
         from runtime_trial import serve as runtime
         with runtime("seastar", env, False, options, stdout=subprocess.DEVNULL) as (_, client):
-            if mode == "flow":
+            if mode in ("flow", "fuse"):
                 initial = client.info()["ring_async_commits"]
                 assert client.execute_command("TOWER.CHECKPOINT") == b"QUEUED"
             check_recovery(client)
-            if mode == "flow":
+            if mode in ("flow", "fuse"):
                 commits = client.info()["ring_async_commits"] - initial
                 assert commits > 0
-                print(f"FLOW_SEASTAR gc_commits={commits} checked={slots}", flush=True)
+                if mode == "fuse":
+                    assert client.info()["coalesce_reclaim"] == 1
+                print(f"{mode.upper()}_SEASTAR gc_commits={commits} checked={total}", flush=True)
             assert client.set(b"seastar-marker", b"from-seastar")
     with serve(n, *(options if layout else [])) as (_, client):
         if layout and n == 1:
             assert client.get(b"seastar-marker") == b"from-seastar"
             assert client.delete(b"seastar-marker") == 1
-            print(f"RING_SEASTAR checked={slots} native_marker_verified=1", flush=True)
+            print(f"RING_SEASTAR checked={total} native_marker_verified=1", flush=True)
         check_recovery(client)
     snapshot("restore", root/"saved", root/"restored")
     cmd = ["./towerd", "--file", root/"restored/data/db", "--pages", str(16384 // n),
@@ -168,14 +199,15 @@ def witness(root):
                     assert client.set(k, powercheck.value(seed, 0, (versions - 1) * slots + 1))
     label = "APPEND_WITNESS" if mode == "appends" else "WITNESS"
     if layout:
-        label = "FLOW_WITNESS" if mode == "flow" else "RING_WITNESS"
+        label = mode.upper() + "_WITNESS"
     counter = "gc_commits" if layout else "switches"
-    print(f"{label} owners={n} keys={slots} largest_owner={max(population)} "
-          f"acked={versions*slots} probes={(versions-1)*slots} {counter}={meta['checkpoints']} "
+    largest = max(a+b for a, b in zip(population, live_prefix))
+    print(f"{label} owners={n} keys={total} largest_owner={largest} "
+          f"acked={versions*slots+cold} probes={(versions-1)*slots} {counter}={meta['checkpoints']} "
           "refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3", flush=True)
 
 
-if mode in ("witness", "appends", "ring", "flow"):
+if mode in ("witness", "appends", "ring", "flow", "fuse"):
     with tempfile.TemporaryDirectory() as d:
         witness(Path(d))
     sys.exit(0)

@@ -50,8 +50,8 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         if (!slice)
             admin->service();
     }
-    uint64_t lba(uint64_t block, size_t count) const {
-        if (!count || count > 3 || block >= blocks || count > blocks - block)
+    uint64_t lba(uint64_t block, size_t count, size_t max_pages = 3) const {
+        if (!count || count > max_pages || block >= blocks || count > blocks - block)
             throw std::out_of_range("NVMe slice boundary");
         return (base + block) * factor;
     }
@@ -74,10 +74,12 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
     // paths. Synchronous probes can process this completion on the same qpair.
     char* commit_dma = nullptr;
     Completion publication;
-    AsyncCommit* async_commit() override {
+    size_t commit_pages = 3;
+    AsyncCommit* async_commit(bool coalesce = false) override {
         if (commit_dma)
             throw std::logic_error("duplicate async publisher");
-        commit_dma = static_cast<char*>(spdk_dma_zmalloc(3 * page, page, nullptr));
+        commit_pages = coalesce ? max_reclaim_pages : 3;
+        commit_dma = static_cast<char*>(spdk_dma_zmalloc(commit_pages * page, page, nullptr));
         if (!commit_dma)
             throw std::runtime_error("NVMe commit DMA allocation");
         return this;
@@ -96,6 +98,27 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         if (spdk_nvme_ns_cmd_write(ns, queue, commit_dma, lba(block, count), count * factor,
                                    callback, &publication, 0))
             throw std::runtime_error("NVMe commit write submission failed");
+    }
+    void submit_run(std::span<const DataWrite> run) override {
+        // Copy straight into the one publication DMA buffer. A run can
+        // never include either descriptor or cross a namespace slice.
+        if (!commit_dma || run.size() < 2 || run.size() > 4 || current_stage() != Stage::data)
+            throw std::logic_error("unexpected NVMe relocation run");
+        const auto block = run.front().block;
+        size_t used = 0;
+        for (const auto& e : run) {
+            if (block < 2 || e.block != block + used / page ||
+                e.data.size() > commit_pages * page - used)
+                throw std::logic_error("invalid NVMe relocation run");
+            std::memcpy(commit_dma + used, e.data.data(), e.data.size());
+            used += e.data.size();
+        }
+        const auto count = used / page;
+        auto sector = lba(block, count, commit_pages);
+        publication = {};
+        if (spdk_nvme_ns_cmd_write(ns, queue, commit_dma, sector, count * factor,
+                                   callback, &publication, 0))
+            throw std::runtime_error("NVMe relocation submission failed");
     }
     bool step_done() override {
         if (!publication.done)

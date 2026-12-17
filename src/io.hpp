@@ -55,9 +55,11 @@ struct DataWrite {
 // completes. A submission or completion error is fatal at every stage.
 class AsyncCommit {
   public:
+    static constexpr size_t max_reclaim_pages = 12;
     enum class Stage { idle, shadow, data, data_flush, descriptor, final_flush };
     Stage current_stage() const { return stage; }
     size_t unissued_extents() const { return unissued.size(); }
+    size_t data_commands() const { return commands; }
 
   private:
     Stage stage = Stage::idle;
@@ -65,10 +67,27 @@ class AsyncCommit {
     std::string bytes;
 
     std::span<const DataWrite> unissued;
+    bool combine = false;
+    size_t commands = 0;
     void issue_extent() {
-        const auto& extent = unissued.front();
-        unissued = unissued.subspan(1);
-        submit_write(extent.block, extent.data);
+        const auto& first = unissued.front();
+        size_t count = 1;
+        if (combine) {
+            // Stop at a physical discontinuity, including the end of
+            // the owner's circular range. The logical extents stay intact.
+            size_t pages = first.data.size() / page;
+            while (count < unissued.size() && unissued[count].block == first.block + pages) {
+                pages += unissued[count].data.size() / page;
+                ++count;
+            }
+        }
+        auto run = unissued.first(count);
+        unissued = unissued.subspan(count);
+        ++commands;
+        if (count == 1)
+            submit_write(first.block, first.data);
+        else
+            submit_run(run);
     }
     void next_extent() {
         if (unissued.empty()) {
@@ -80,6 +99,7 @@ class AsyncCommit {
         }
     }
 
+    virtual void submit_run(std::span<const DataWrite> run) = 0;
     virtual void submit_flush() = 0;
     virtual void submit_write(uint64_t block, std::string_view data) = 0;
     virtual bool step_done() = 0;
@@ -96,6 +116,8 @@ class AsyncCommit {
             if (e.block < 2)
                 throw std::logic_error("shadow extent overlaps descriptor");
         stage = Stage::shadow;
+        combine = false;
+        commands = 0;
         unissued = extents;
         issue_extent();
     }
@@ -112,9 +134,20 @@ class AsyncCommit {
         return true;
     }
     bool writing_data() const { return stage == Stage::data; }
-    void start(uint64_t block, std::string data, std::span<const DataWrite> extents) {
+    void start(uint64_t block, std::string data, std::span<const DataWrite> extents,
+               bool coalesce = false) {
         if (stage != Stage::idle || block > 1 || data.size() != page)
             throw std::logic_error("invalid async commit");
+        if (coalesce) {
+            if (extents.size() > 4)
+                throw std::logic_error("oversized reclamation slice");
+            for (const auto& e : extents)
+                if (e.block < 2 || e.block > UINT64_MAX - 3 || e.data.empty() ||
+                    e.data.size() > 3 * page || e.data.size() % page)
+                    throw std::logic_error("invalid reclamation extent");
+        }
+        combine = coalesce;
+        commands = 0;
         bytes = std::move(data);
         slot = block;
         unissued = extents;
@@ -157,7 +190,7 @@ struct NamespaceSlice {
 };
 struct Device : CommitPublisher {
     std::optional<NamespaceSlice> slice;
-    virtual AsyncCommit* async_commit() { return nullptr; }
+    virtual AsyncCommit* async_commit(bool = false) { return nullptr; }
     virtual AsyncReader* async_reader(size_t) { return nullptr; }
     bool created = false, profile_reads = false;
     uint64_t read_ns = 0;

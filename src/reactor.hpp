@@ -106,7 +106,7 @@ template <class Clock> class BasicReactor {
     bool appending = false;
     enum class Reclaim { off, idle, reading, publishing };
     Reclaim reclamation = Reclaim::off;
-    bool foreground_due = false;
+    bool foreground_due = false, coalesce_reclaim = false;
     static constexpr unsigned max_extra_slices = 16;
     unsigned extra_slices = 0;
     ReclaimTrace* reclaim_trace = nullptr;
@@ -377,7 +377,7 @@ template <class Clock> class BasicReactor {
         if (stage != writer->current_stage() || left != writer->unissued_extents()) {
             auto& r = *reclaim_trace;
             switch (stage) {
-            case Stage::data: r.data.at(r.extents++) = clock.point(); break;
+            case Stage::data: r.data.at(r.commands++) = clock.point(); break;
             case Stage::data_flush: r.flushed = clock.point(); break;
             case Stage::descriptor: r.descriptor = clock.point(); break;
             case Stage::final_flush: break; // Include retirement in the final interval.
@@ -397,6 +397,7 @@ template <class Clock> class BasicReactor {
             }
             reclamation = Reclaim::idle;
             ++reclaim_commits;
+            reclaim_writes += writer->data_commands();
             // A queued SET can reach the reserve while the cleaner is
             // relocating a run of live records. Try bounded extra slices
             // before executing that SET once. Never retry a mutation.
@@ -448,7 +449,7 @@ template <class Clock> class BasicReactor {
         if (reclamation == Reclaim::reading && !copy_pending && !pending) {
             if (reclaim_trace)
                 reclaim_trace->drained = clock.point();
-            db.stage_reclaim(clock.wall_ms(), *copy, *writer);
+            db.stage_reclaim(clock.wall_ms(), *copy, *writer, coalesce_reclaim);
             if (reclaim_trace) {
                 static_assert(Engine::slice_extents == std::tuple_size_v<decltype(ReclaimTrace::data)>);
                 reclaim_trace->staged = clock.point();
@@ -551,6 +552,7 @@ template <class Clock> class BasicReactor {
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
     size_t reclaim_commits = 0, reclaim_extents = 0, reclaim_extra_slices = 0;
+    size_t reclaim_writes = 0;
     static constexpr unsigned early_limit = 4;
     size_t reclaim_early_slices = 0, reclaim_limit_hits = 0;
     size_t gets_during_reclaim = 0, completed_during_reclaim = 0, reclaim_inline_gets = 0;
@@ -571,7 +573,7 @@ template <class Clock> class BasicReactor {
                  size_t depth, bool overlap = false, bool async_writes = false, Clock source = {},
                  bool yield = false, size_t group_sets = 1, bool budgets = false,
                  bool async_checkpoint = false, bool probes = false, bool appends = false,
-                 bool async_reclaim = false)
+                 bool async_reclaim = false, bool coalesce = false)
         : clock(source), device(io), db(engine), profile(timing), durable(mode == "durable"),
           async_data(async_writes), yield_reads(yield || budgets), work_budgets(budgets),
           async_probes(probes), async_appends(appends), group_limit(group_sets), interval(flush_ms),
@@ -590,6 +592,9 @@ template <class Clock> class BasicReactor {
             throw std::invalid_argument("shadow writes require asynchronous checkpoint reads");
         if (db.ring && (async_checkpoint || !durable))
             throw std::invalid_argument("ring layout requires durable foreground publication");
+        if (coalesce && !async_reclaim)
+            throw std::invalid_argument("coalescing requires async reclamation");
+        coalesce_reclaim = coalesce;
         if (async_reclaim) {
             if (!db.ring || !async_data)
                 throw std::invalid_argument("async reclamation requires ring and async writes");
@@ -607,7 +612,7 @@ template <class Clock> class BasicReactor {
             slots.resize(depth);
         }
         if (overlap) {
-            if (!durable || !reader || !(writer = io.async_commit()))
+            if (!durable || !reader || !(writer = io.async_commit(coalesce)))
                 throw std::invalid_argument("async publication unavailable");
             db.track_mutations();
         }

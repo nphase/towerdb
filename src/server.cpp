@@ -52,6 +52,7 @@ struct Config {
     Engine::Format format = Engine::Format::banks;
     size_t ring_start_pct = 0;
     bool async_appends = false, async_reclaim = false, trace_reclaim_cpu = false;
+    bool coalesce_reclaim = false;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
 Config options(int argc, char** argv) {
@@ -64,6 +65,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--ring") {
             c.format = Engine::Format::ring;
+            continue;
+        }
+        if (k == "--coalesce-reclaim") {
+            c.coalesce_reclaim = true;
             continue;
         }
         if (k == "--async-reclaim") {
@@ -205,6 +210,8 @@ Config options(int argc, char** argv) {
         (!c.reactor || c.mode != "durable" || c.async_checkpoint ||
          c.reserve_checkpoint || c.checkpoint_step_pct != 50))
         throw std::invalid_argument("--ring requires a durable reactor without bank options");
+    if (c.coalesce_reclaim && !c.async_reclaim)
+        throw std::invalid_argument("--coalesce-reclaim requires --async-reclaim");
     if (c.async_reclaim && (c.format != Engine::Format::ring || !c.async_writes))
         throw std::invalid_argument("--async-reclaim requires --ring and --async-writes");
     if (c.async_probes && !c.async_writes)
@@ -428,6 +435,8 @@ struct Server {
         }
         if (cfg.async_reclaim) {
             inbox->reclaim_commits = reactor->reclaim_commits;
+            inbox->reclaim_extents = reactor->reclaim_extents;
+            inbox->reclaim_writes = reactor->reclaim_writes;
             inbox->completed_during_reclaim = reactor->completed_during_reclaim;
         }
         if (cfg.async_probes) {
@@ -552,6 +561,8 @@ struct Server {
                 }
                 if (cfg.async_reclaim) {
                     field(prefix + "ring_async_commits", peer.reclaim_commits);
+                    field(prefix + "ring_async_extents", peer.reclaim_extents);
+                    field(prefix + "ring_async_writes", peer.reclaim_writes);
                     field(prefix + "ring_gets_completed", peer.completed_during_reclaim);
                 }
                 field(prefix + "async_gets", peer.submitted);
@@ -591,6 +602,7 @@ struct Server {
         field("async_checkpoint", cfg.async_checkpoint);
         field("async_appends", cfg.async_appends);
         field("async_reclaim", cfg.async_reclaim);
+        field("coalesce_reclaim", cfg.coalesce_reclaim);
         field("trace_reclaim_cpu", cfg.trace_reclaim_cpu);
         field("ring", cfg.format == Engine::Format::ring);
         if (cfg.format == Engine::Format::ring)
@@ -642,6 +654,7 @@ struct Server {
                 auto& log = engine->ring_stats;
                 field("ring_async_commits", reactor->reclaim_commits);
                 field("ring_async_extents", reactor->reclaim_extents);
+                field("ring_async_writes", reactor->reclaim_writes);
                 field("ring_extra_slices", reactor->reclaim_extra_slices);
                 field("ring_early_limit", Reactor::early_limit);
                 field("ring_early_slices", reactor->reclaim_early_slices);
@@ -1003,7 +1016,8 @@ struct Server {
                                             cfg.async_writes, ReactorClock{cfg.trace_reclaim_cpu},
                                             cfg.yield_reads,
                                             cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint,
-                                            cfg.async_probes, cfg.async_appends, cfg.async_reclaim);
+                                            cfg.async_probes, cfg.async_appends, cfg.async_reclaim,
+                                            cfg.coalesce_reclaim);
         if (requests)
             engine->work = requests->profile(owner);
         reactor->requests = requests.get();

@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 from durable_report import check
-from fill_report import SPANS, TICKS, read, report, validate
+from fill_report import RINGS, SPANS, TICKS, read, report, validate
 from stall_report import CAUSES, parse, loopback_intervals
 
 TARGET = 250_000
@@ -54,7 +54,7 @@ def parts(r, previous, base):
     return split
 
 
-def slice_rows(server):
+def slice_rows(server, coalesce=False):
     count, trailer = 0, None
     last_epoch = last_wall = last_cpu = last_extra = 0
     for line in server.splitlines():
@@ -66,7 +66,9 @@ def slice_rows(server):
             check(trailer is None and owner == 0 and epoch > last_epoch and
                   (extra == 0 or (extra == last_extra+1 <= 16 and epoch == last_epoch+1)),
                   "cleaner order")
-            check(0 <= n <= 4 and 0 <= written == 3*n <= retired <= 12 and
+            commands = (int(written > 0) <= n <= min(2, written//3) if coalesce
+                        else written == 3*n)
+            check(0 <= written <= retired <= 12 and written % 3 == 0 and commands and
                   retired in (3, 6, 9, 12) and len(pairs) == 2*(8+n), "cleaner geometry")
             wall, cpu = pairs[::2], pairs[1::2]
             check(wall[0] > 0 and wall[0] >= last_wall and cpu[0] >= last_cpu and
@@ -115,7 +117,7 @@ def inspect(client, server, trial):
              for k in PHASES}
     info = trial["info"]
     count = issued = retired = written = extra = total = 0
-    for epoch, more, old, moved, wall, cpu in slice_rows(server):
+    for epoch, more, old, moved, wall, cpu in slice_rows(server, info.get("coalesce_reclaim", False)):
         while issued < len(writes) and writes[issued][1] <= wall[0]:
             issued += 1
         check(issued == len(writes) or writes[issued][0] >= wall[-1],
@@ -130,7 +132,7 @@ def inspect(client, server, trial):
         written += moved
         extra += int(more > 0)
         total += wall[-1] - wall[0]
-        labels = PHASES[:4] + ("data",)*(moved//3) + PHASES[5:]
+        labels = PHASES[:4] + ("data",)*(len(wall)-8) + PHASES[5:]
         for j, k in enumerate(labels):
             a, b = wall[j], wall[j+1]
             dt, used = b-a, cpu[j+1]-cpu[j]
@@ -154,7 +156,7 @@ def inspect(client, server, trial):
 def collect(path):
     trial = read(path)
     validate(trial)
-    if "-trace-" in path.name or path.name.startswith("tick-"):
+    if "-trace-" in path.name or path.name.startswith(("tick-", "pair-")):
         trial["trace"] = inspect((path/"client").read_text(), (path/"server").read_text(), trial)
     else:
         check(not (path/"server").exists(), "unexpected trace in control")
@@ -168,7 +170,8 @@ def verify(r):
         return
     t, info = r["trace"], r["info"]
     s, queued = t["phases"], t["ns"]["queue"]
-    clock = "-wall-" not in r["case"]
+    # The first span suite predates the separate CPU option.
+    clock = bool(info.get("trace_reclaim_cpu", "-trace-" in r["case"]))
     check(set(t["intervals"]) == set(CAUSES), "interval names")
     check(t["paired"] == r["CAPACITY"]["offered"] and
           0 <= t["late"] == sum(t["largest"].values()) == sum(t["intervals"].values())
@@ -202,9 +205,10 @@ def verify(r):
           0 <= sum(m["gap"] for m in s.values()) <= t["gap_ns"] and
           t["gap_ns"] >= t["gaps"]*TARGET >= 0 and 0 <= t["foreground"] and
           t["foreground"] + sum(m["queued"] for m in s.values()) <= queued, "phase coverage")
+    commands = info.get("ring_async_writes", info["ring_async_extents"])
     for k, m in s.items():
         check(min(m.values()) >= 0 and
-              m["calls"] == info["ring_async_extents" if k == "data" else "checkpoints"]
+              m["calls"] == (commands if k == "data" else info["checkpoints"])
               and m["slow"] <= m["calls"] and m["slow"]*TARGET <= m["wall"] and
               bool(m["slow"]) == (m["peak"] >= TARGET) and
               m["peak_cpu"] <= m["cpu"] and m["peak"] <= m["wall"] and
@@ -215,7 +219,8 @@ def verify(r):
 def tables(rows):
     for r in rows:
         verify(r)
-    report(rows, TICKS if rows[0]["case"].startswith("tick-") else SPANS)
+    suite = rows[0]["case"].split("-")[0]
+    report(rows, {"tick": TICKS, "pair": RINGS["pair"], "span": SPANS}[suite])
     traced = [(r["case"][10:], r["trace"]) for r in rows if "trace" in r]
     print()
     print("| Case | Late GETs | Prior reply | Other dispatch | To admission | Queue | Prepare | Read | Encode | Output | Return |")
@@ -234,6 +239,11 @@ def tables(rows):
         print(f"| {name} | {q/1e6:,.1f} | {gc/1e6:,.1f} | {fg/1e6:,.1f} | {(q-gc-fg)/1e6:,.1f} | "
               f"{longest/1e6:,.1f} | {t['blocked_depth']:,} | {onset['op']} | "
               f"{max(onset['ns'], key=onset['ns'].get)} |")
+    if suite == "pair":
+        for variant in ("split", "join"):
+            print(f"\n#### {variant.title()} relocation commands")
+            stages([t for name, t in traced if f"-{variant}-" in name], False)
+        return
     for cpu in (True, False):
         group = [t for name, t in traced if ("-wall-" not in name) == cpu]
         if group:
@@ -261,11 +271,15 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("input", type=Path)
     cli.add_argument("--save", type=Path)
-    cli.add_argument("--tick", action="store_true", help="compare wall and CPU stamps")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--pair", action="store_true", help="compare split and combined writes")
+    mode.add_argument("--tick", action="store_true", help="compare wall and CPU stamps")
     args = cli.parse_args()
-    order = TICKS if args.tick else SPANS
+    order = RINGS["pair"] if args.pair else TICKS if args.tick else SPANS
     rows = ([collect(args.input / name) for name in order] if args.input.is_dir()
             else [json.loads(line) for line in args.input.read_text().splitlines()])
+    if args.pair or args.tick:
+        check([r["case"] for r in rows] == order, "reclamation experiment mismatch")
     tables(rows)
     if args.save:
         with args.save.open("x") as f:

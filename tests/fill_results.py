@@ -126,6 +126,17 @@ for suite, order in {**RINGS, **dict.fromkeys(repeats, RINGS["flow"])}.items():
     with redirect_stdout(StringIO()) as table:
         report(trials, order)
     doc = "ring-density.md" if suite in ("size", "gate") else "ring.md"
+    if suite in ("fuse", "pair"):
+        doc = "coalesce.md"
+        for t in trials:
+            meta = t["info"]
+            for key, wrong in (("coalesce_reclaim", 1-meta["coalesce_reclaim"]),
+                               ("ring_async_writes", 0), ("ring_async_writes", meta["ring_async_extents"]+1),
+                               ("ring_async_writes", meta["ring_async_extents"] if meta["coalesce_reclaim"] else 1),
+                               ("trace_reclaim_cpu", 1)):
+                before, meta[key] = meta[key], wrong
+                reject(validate, t)
+                meta[key] = before
     if suite == "flow-lead":
         assert all(t["info"]["ring_early_limit"] == 4 for t in trials)
         meta = trials[1]["info"]

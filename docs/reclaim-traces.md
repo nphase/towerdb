@@ -1,6 +1,6 @@
 # Following a GET through asynchronous cleaning
 
-**The main opportunity is to shorten the relocation write interval.** In four wall-clock runs, 76.9% of late GET queue time overlapped reclamation. Relocation writes accounted for 51.7% of that overlap. They were also the largest contributor in both sets of runs with CPU samples. These associations point to a useful experiment with contiguous writes. They do not measure raw device latency.
+**The main opportunity is to shorten the relocation write interval.** In four wall-clock runs, 76.9% of late GET queue time overlapped reclamation. Relocation writes accounted for 51.7% of that overlap. They were also the largest contributor in both sets of runs with CPU samples. The [follow-up](coalesce.md) compares separate and contiguous submissions. They do not measure raw device latency.
 
 ## Measurement boundaries
 

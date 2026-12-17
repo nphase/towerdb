@@ -1,0 +1,28 @@
+RUN export-fuse-1 0 recovery
+recorded=6912 workload finished
+FUSE_OWNER owners=1 owner=0 extents=512 writes=128
+verified_keys=2304 recorded=6912 unresolved=0
+FUSE_SEASTAR gc_commits=1023 checked=2816
+RING_SEASTAR checked=2816 native_marker_verified=1
+verified_keys=2304 recorded=6912 unresolved=0
+verified_keys=2304 recorded=6912 unresolved=0
+verified_keys=2304 recorded=6912 unresolved=0
+FUSE_WITNESS owners=1 keys=2816 largest_owner=2816 acked=7424 probes=4608 gc_commits=961 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3
+RUN export-fuse-2 0 recovery
+recorded=6144 workload finished
+FUSE_OWNER owners=2 owner=0 extents=251 writes=63
+FUSE_OWNER owners=2 owner=1 extents=261 writes=66
+verified_keys=2048 recorded=6144 unresolved=0
+verified_keys=2048 recorded=6144 unresolved=0
+verified_keys=2048 recorded=6144 unresolved=0
+FUSE_WITNESS owners=2 keys=2560 largest_owner=1284 acked=6656 probes=4096 gc_commits=770 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3
+RUN export-fuse-4 0 recovery
+recorded=6144 workload finished
+FUSE_OWNER owners=4 owner=0 extents=128 writes=32
+FUSE_OWNER owners=4 owner=1 extents=134 writes=34
+FUSE_OWNER owners=4 owner=2 extents=123 writes=31
+FUSE_OWNER owners=4 owner=3 extents=127 writes=32
+verified_keys=2048 recorded=6144 unresolved=0
+verified_keys=2048 recorded=6144 unresolved=0
+verified_keys=2048 recorded=6144 unresolved=0
+FUSE_WITNESS owners=4 keys=2560 largest_owner=658 acked=6656 probes=4096 gc_commits=772 refusals=0 export_writes=0 export_unmaps=0 stale_rejected=1 checked_passes=3

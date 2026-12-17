@@ -97,7 +97,7 @@ class Engine {
     std::vector<DataWrite> staged;
     View staged_at(uint64_t block) const;
     void begin_command(bool stage_data);
-    bool begin_publication(AsyncCommit& writer);
+    bool begin_publication(AsyncCommit& writer, bool coalesce = false);
     bool poll_publication(AsyncCommit& writer);
     void finish_extents();
     // Planning doesn't move the copy cursor. Collect a small window of sealed
@@ -119,7 +119,7 @@ class Engine {
     size_t planned_end = 0;
     bool needs_set_space(size_t key, size_t value, bool early = false) const;
     void plan_reclaim(CopyBatch& batch);
-    void stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer);
+    void stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, bool coalesce);
     void plan_copy(CopyBatch& batch, size_t budget);
     bool apply_copy(uint64_t now, CopyBatch& batch, AsyncCommit* writer);
     void maintenance(uint64_t now, size_t budget, const std::atomic<bool>* waiting, CopyBatch* batch);

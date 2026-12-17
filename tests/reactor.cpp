@@ -55,7 +55,25 @@ struct Media final : Device, AsyncReader, AsyncCommit {
     bool submitted = false, polled = false;
     ReplyTarget* observe = nullptr;
 
-    AsyncCommit* async_commit() override { return this; }
+    bool allow_runs = false;
+    AsyncCommit* async_commit(bool coalesce = false) override {
+        allow_runs = coalesce;
+        return this;
+    }
+    void submit_run(std::span<const DataWrite> run) override {
+        if (!allow_runs || run.size() < 2 || run.size() > 4 || current_stage() != Stage::data)
+            throw std::logic_error("unexpected relocation run");
+        std::string data;
+        auto block = run.front().block;
+        for (auto& e : run) {
+            if (block < 2 || e.block != block + data.size() / page)
+                throw std::logic_error("non-contiguous relocation");
+            data += e.data;
+        }
+        if (block + data.size() / page > blocks || data.size() > max_reclaim_pages * page)
+            throw std::logic_error("relocation outside device");
+        submit_write(block, data);
+    }
     void submit_step(char kind) {
         require(!submitted);
         if (fault == int(sequence.size()) * 2)
@@ -66,7 +84,8 @@ struct Media final : Device, AsyncReader, AsyncCommit {
     }
     void submit_flush() override { submit_step('F'); }
     void submit_write(uint64_t block, View data) override {
-        require(data.size() && data.size() % page == 0 && data.size() <= 3 * page);
+        require(data.size() && data.size() % page == 0 &&
+                data.size() <= (allow_runs ? max_reclaim_pages : 3) * page);
         require(block + data.size() / page <= blocks);
         check_writes(block, data.size() / page);
         if (block < 2)
@@ -360,15 +379,18 @@ void cached() {
 // bank reuse. Check replies against an independent per-key version history.
 void churn(View mode, bool overlap = false, bool async_writes = false, bool yield = false,
            bool budgets = false, bool checkpoint = false, bool defer = false, bool probes = false,
-           bool appends = false, bool reclaim = false) {
+           bool appends = false, bool reclaim = false, bool coalesce = false) {
     Media io;
+    // With only 16 keys the larger fixture hardly ever moves live records.
+    if (coalesce)
+        io.blocks = 72;
     auto format = reclaim ? Engine::Format::ring : Engine::Format::banks;
     Engine db(io, 32, true, format);
     io.configure_cache(8);
     if (defer)
         db.defer_mirrors();
     Reactor r(io, db, nullptr, mode, 10, 2, overlap, async_writes, {}, yield, 1, budgets,
-              checkpoint, probes, appends, reclaim);
+              checkpoint, probes, appends, reclaim, coalesce);
     std::mt19937 rng(704);
     std::array<std::optional<std::string>, 16> values;
     std::array<ReplyTarget, 8> clients;
@@ -411,6 +433,8 @@ void churn(View mode, bool overlap = false, bool async_writes = false, bool yiel
     if (reclaim) {
         require(r.reclaim_commits == db.cleaned && r.reclaim_extents && r.copy_peak <= 5);
         require(db.ring_stats.wraps && db.ring_stats.skipped_pages);
+        require(r.reclaim_writes && (coalesce ? r.reclaim_writes < r.reclaim_extents
+                                              : r.reclaim_writes == r.reclaim_extents));
     }
     require(bool(db.checkpoints.deferred) == defer);
     require(bool(r.probe_reads) == probes);
@@ -418,7 +442,7 @@ void churn(View mode, bool overlap = false, bool async_writes = false, bool yiel
     require(std::erase(io.sequence, 'S') == r.append_extents);
     if (overlap) {
         require(r.commits && r.overlapped && r.completed_during_commit && r.deferred);
-        require(io.sequence.size() == r.data_writes + r.reclaim_extents +
+        require(io.sequence.size() == r.data_writes + r.reclaim_writes +
                                       3 * (r.commits + r.reclaim_commits));
         for (size_t i = 0; i < io.sequence.size();) {
             if (!reclaim)
@@ -523,7 +547,47 @@ void high_ring_addresses() {
     require(refused && !too_large.writes);
 }
 
-void async_reclamation() {
+void wrap_relocation() {
+    constexpr auto ring = Engine::Format::ring;
+    for (size_t gap = 0; gap <= 2; ++gap) {
+        Media io;
+        io.blocks = max_bank_bytes / page + 2;
+        { Engine seed(io, 16, true, ring); }
+        // Five three-page records leave room for two full relocations at
+        // the high end. The other two must start after the descriptors.
+        auto desc = io.read(1);
+        auto put = [&](size_t at, uint64_t value, size_t bytes) {
+            for (size_t i = 0; i < bytes; ++i)
+                desc[at + i] = char(value >> (i * 8));
+        };
+        put(16, io.blocks - 2 - 15 - 6 - gap, 8);
+        put(page - 4, crc32c::compute(View(desc).substr(0, page - 4)), 4);
+        io.write(1, desc);
+        Engine db(io, 16, false, ring);
+        for (auto k : {"a", "b", "c", "d", "e"})
+            db.put({k, std::string(8192, k[0])});
+        db.commit();
+        Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+                  1, false, false, false, false, true, true);
+        db.checkpoint();
+        io.forbid_sync = true;
+        while (io.sequence.empty())
+            r.advance();
+        require(io.slot == io.blocks - gap - 6 && io.submitted_bytes.size() == 6 * page);
+        while (io.sequence == "D")
+            r.advance();
+        require(io.slot == 2 && io.submitted_bytes.size() == 6 * page);
+        r.shutdown();
+        require(io.sequence == "DDFWF" && db.gap_pages() == gap);
+        require(r.reclaim_commits == 1 && r.reclaim_extents == 4 && r.reclaim_writes == 2);
+        io.forbid_sync = false;
+        Engine reopened(io, 16, false, ring);
+        for (auto k : {"a", "b", "c", "d", "e"})
+            require(reopened.get(k, 0)->value == std::string(8192, k[0]));
+    }
+}
+
+void async_reclamation(bool coalesce = false) {
     Media io;
     Engine db(io, 32, true, Engine::Format::ring);
     const std::string value(8192, 'v');
@@ -531,7 +595,7 @@ void async_reclamation() {
         db.put({k, value});
     db.commit();
     Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true, 1, false,
-              false, false, false, true);
+              false, false, false, true, coalesce);
     auto epoch = db.epoch();
     db.checkpoint();
     io.hold_copy = io.forbid_sync = true;
@@ -559,13 +623,14 @@ void async_reclamation() {
     require(unrelated.output == bulk(value) && r.completed_during_reclaim == 4);
     while (io.current_stage() != AsyncCommit::Stage::final_flush)
         r.advance();
-    require(io.sequence == "DDDDFWF" && db.epoch() == epoch && db.cleaned == 0);
+    require(io.sequence == (coalesce ? "DFWF" : "DDDDFWF") && db.epoch() == epoch && db.cleaned == 0);
     require(r.gets_during_reclaim == 4 && r.reclaim_inline_gets == 1);
     require(set.awaiting_reply && after.awaiting_reply && queued.awaiting_reply);
     io.forbid_sync = false;
     while (!r.reclaim_commits)
         r.advance();
     require(db.cleaned == 1 && db.epoch() == epoch + 1 && r.reclaim_extents == 4);
+    require(r.reclaim_writes == (coalesce ? 1 : 4));
     r.disconnect(set);
     r.shutdown();
     require(set.output.empty() && after.output == bulk("new") && queued.output == bulk(value));
@@ -678,14 +743,14 @@ void reclaim_early(bool stale) {
     require(recovered.get("0", 0)->value == std::string(8192, 'z'));
 }
 
-void reclaim_failure(int fault) {
+void reclaim_failure(int fault, bool coalesce = false) {
     Media io;
     Engine db(io, 32, true, Engine::Format::ring);
     for (auto k : {"a", "b", "c", "d"})
         db.put({k, std::string(8192, 'v')});
     db.commit();
     Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, false, 1, false,
-              false, false, false, true);
+              false, false, false, true, coalesce);
     io.corrupt = fault == -1;
     io.fail_read = fault == -2;
     if (fault == -3)
@@ -912,7 +977,7 @@ void trace_publication() {
     r.shutdown();
 }
 
-void trace_reclaim(bool expired) {
+void trace_reclaim(bool expired, bool coalesce = false) {
     Media io;
     Engine db(io, 16, true, Engine::Format::ring);
     const std::string value(8192, 'v');
@@ -923,7 +988,7 @@ void trace_reclaim(bool expired) {
     VirtualClock::State time{1, 1000};
     VirtualClock clock{time};
     BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, clock,
-                                 false, 1, false, false, false, false, true);
+                                 false, 1, false, false, false, false, true, coalesce);
     RequestLog log(1, false, false, false, true);
     r.requests = &log;
     require(!log.reclaim(0, 1, 0)); // No trace requested before the first marked command.
@@ -945,11 +1010,11 @@ void trace_reclaim(bool expired) {
     require(r.reclaim_commits == 1 && db.epoch() == 3);
     std::ostringstream result, expected;
     log.dump(result);
-    expected << "RECLAIM 0 3 0 12 " << (expired ? "0 0" : "12 4");
+    expected << "RECLAIM 0 3 0 12 " << (expired ? "0 0" : coalesce ? "12 1" : "12 4");
     auto stamp = [&](int t) { expected << ' ' << t*1000000 << ' ' << t*10000; };
     for (int t : {1, 1, 5, 6, 6})
         stamp(t);
-    for (int t = 8; t <= (expired ? 12 : 20); t += 2)
+    for (int t = 8; t <= (expired ? 12 : coalesce ? 14 : 20); t += 2)
         stamp(t);
     expected << "\nRECLAIM_END 1\nTRACE_END 1 0 0\n";
     require(result.str().ends_with(expected.str()));
@@ -1834,7 +1899,12 @@ int main() {
     page_boundaries();
     cached();
     high_ring_addresses();
+    wrap_relocation();
     async_reclamation();
+    async_reclamation(true);
+    for (int fault = -3; fault < 8; ++fault)
+        reclaim_failure(fault, true);
+    churn("durable", true, true, true, true, false, false, true, false, true, true);
     reclaim_expiry();
     reclaim_collision();
     reclaim_early(true);
@@ -1857,6 +1927,8 @@ int main() {
     trace_publication();
     trace_reclaim(false);
     trace_reclaim(true);
+    trace_reclaim(false, true);
+    trace_reclaim(true, true);
     yielding_reads(false);
     yielding_reads(true);
     pass_budgets();

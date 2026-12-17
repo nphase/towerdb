@@ -17,8 +17,8 @@ from durable_report import check
 def run(output):
     kind, live, mix, mode, _ = output.name.split("-")
     count = int(live)
-    traced = kind in ("mark", "tick") or (kind == "span" and mode == "trace")
-    circular = kind in ("size", "gate", "flow", "span", "tick") or (kind in ("ring", "peak") and mode == "fifo")
+    traced = kind in ("mark", "tick", "pair") or (kind == "span" and mode == "trace")
+    circular = kind in ("size", "gate", "flow", "span", "tick", "fuse", "pair") or (kind in ("ring", "peak") and mode == "fifo")
     rate, seconds = ("32000", "6") if kind == "peak" else ("16000", "12")
     option = "--trace-capacity" if traced else "--capacity"
     command = ["taskset", "-c", "10-11", "./latency", option, "--auth",
@@ -32,10 +32,12 @@ def run(output):
             extra.append("--skip-empty")
     if kind in ("ring", "peak") and not circular:
         extra = ["--defer-mirrors"]
-    if kind in ("flow", "span", "tick"):
+    if kind in ("flow", "span", "tick", "fuse", "pair"):
         extra = ["--ring-start-pct", "94"]
-        if mode == "async" or kind in ("span", "tick"):
+        if mode == "async" or kind in ("span", "tick", "fuse", "pair"):
             extra.append("--async-reclaim")
+        if mode == "join":
+            extra.append("--coalesce-reclaim")
     if kind == "gate":
         extra = ["--ring-start-pct", mode]
     if kind == "dest":
@@ -72,11 +74,13 @@ def run(output):
             for k in ("async_appends", "append_batches", "append_extents", "append_peak",
                       "gets_during_append"):
                 fields[k] = info[k]
-        if kind in ("span", "tick"):
+        if kind in ("span", "tick", "fuse", "pair"):
             fields["trace_reclaim_cpu"] = info["trace_reclaim_cpu"]
-        if kind in ("flow", "span", "tick"):
+        if kind in ("fuse", "pair"):
+            fields["coalesce_reclaim"] = info["coalesce_reclaim"]
+        if kind in ("flow", "span", "tick", "fuse", "pair"):
             fields["async_reclaim"] = info["async_reclaim"]
-        if kind in ("ring", "peak", "size", "gate", "flow", "span", "tick"):
+        if kind in ("ring", "peak", "size", "gate", "flow", "span", "tick", "fuse", "pair"):
             fields.update((k, v) for k, v in info.items() if k.startswith("ring"))
         if "storage_refusals" in info:
             fields["storage_refusals"] = info["storage_refusals"]
@@ -87,7 +91,7 @@ def run(output):
             p.kill()
             check(p.wait(10) == -signal.SIGKILL, "expected process loss")
     reopen = ["--ring"] if circular else []
-    if kind in ("gate", "flow", "span", "tick"):
+    if kind in ("gate", "flow", "span", "tick", "fuse", "pair"):
         reopen += [flag for flag in extra if not flag.startswith("--trace")]
     with serve(1, *reopen) as (_, client):
         recovered = client.info()

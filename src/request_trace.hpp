@@ -37,7 +37,7 @@ struct ReclaimTrace {
     uint64_t generation = 0;
     Point begin, submitted, loaded, drained, staged;
     std::array<Point, 4> data;
-    size_t extents = 0;
+    size_t commands = 0;
     Point flushed, descriptor, done;
 };
 
@@ -201,13 +201,13 @@ class RequestLog {
             for (size_t i = 0; i < collected; ++i) {
                 const auto& r = reclaims[i];
                 out << "RECLAIM " << r.owner << ' ' << r.generation << ' ' << r.extra
-                    << ' ' << r.retired << ' ' << r.written << ' ' << r.extents;
+                    << ' ' << r.retired << ' ' << r.written << ' ' << r.commands;
                 point(r.begin);
                 point(r.submitted);
                 point(r.loaded);
                 point(r.drained);
                 point(r.staged);
-                for (size_t j = 0; j < r.extents; ++j)
+                for (size_t j = 0; j < r.commands; ++j)
                     point(r.data[j]);
                 point(r.flushed);
                 point(r.descriptor);

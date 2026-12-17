@@ -50,12 +50,27 @@ for text in (live+dead, live+trailer, live+dead+trailer+trailer, live+trailer+de
     reject(parse, text)
 
 
-for suite in ("span", "tick"):
+def combined(text):
+    return list(slice_rows(text, coalesce=True))
+
+
+one = event(2, 0, 100, 1).replace("12 3 1", "12 12 1")
+two = event(2, 0, 100, 2).replace("12 6 2", "12 12 2")
+for valid in (one, two):
+    assert len(combined(valid + dead + trailer)) == 2
+    reject(parse, valid + dead + trailer)
+for invalid in (live, one.replace("12 12 1", "12 0 1"), one.replace("12 12 1", "12 10 1"),
+                two.replace("12 12 2", "12 3 2"), event(2, 0, 100, 0).replace("12 0 0", "12 3 0")):
+    reject(combined, invalid + dead + trailer)
+
+
+for suite in ("span", "tick", "pair"):
     path = repo / f"docs/results/docker-{suite}.jsonl"
     trials = list(map(json.loads, path.read_text().splitlines()))
     with redirect_stdout(StringIO()) as table:
         tables(trials)
-    assert table.getvalue().strip() in (repo/"docs/reclaim-traces.md").read_text()
+    doc = "coalesce.md" if suite == "pair" else "reclaim-traces.md"
+    assert table.getvalue().strip() in (repo/"docs"/doc).read_text()
     for key, wrong in (("paired", 0), ("late", -1), ("slices", 0), ("wall", 1),
                        ("retired", 0), ("written", 0), ("extra", -1), ("blocked_depth", -1),
                        ("foreground", 10**17), ("gap_ns", -1)):
@@ -71,7 +86,7 @@ for suite in ("span", "tick"):
     bad = deepcopy(trials[1])
     bad["trace"]["worst"]["ns"]["queue"] += 1
     reject(verify, bad)
-    if suite == "tick":
+    if suite in ("tick", "pair"):
         bad = deepcopy(trials[0])
         bad["trace"]["phases"]["source"]["cpu"] = 1
         reject(verify, bad)

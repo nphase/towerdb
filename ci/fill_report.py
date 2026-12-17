@@ -15,7 +15,7 @@ def read(path):
     check(row["case"] == path.name, "wrong case")
     for line in (path / "client").read_text().splitlines():
         key, *parts = line.split()
-        if path.name.startswith(("mark-", "span-", "tick-")) and key in ("CLIENT", "LOOPBACK_START"):
+        if path.name.startswith(("mark-", "span-", "tick-", "pair-")) and key in ("CLIENT", "LOOPBACK_START"):
             continue
         if key.startswith("keys="):
             parts.insert(0, key)
@@ -28,12 +28,13 @@ def read(path):
 def validate(r):
     kind, live, mix, mode, _ = r["case"].split("-")
     n, deferred = int(live), mode == "defer"
-    circular = kind in ("size", "gate", "flow", "span", "tick") or (kind in ("ring", "peak") and mode == "fifo")
-    overlap = kind in ("span", "tick") or (kind == "flow" and mode == "async")
-    if kind in ("flow", "span", "tick"):
+    circular = kind in ("size", "gate", "flow", "span", "tick", "fuse", "pair") or (kind in ("ring", "peak") and mode == "fifo")
+    overlap = kind in ("span", "tick", "fuse", "pair") or (kind == "flow" and mode == "async")
+    if kind in ("flow", "span", "tick", "fuse", "pair"):
         choices = {"span": ("plain", "trace"), "tick": ("wall", "cpu"),
-                   "flow": ("sync", "async")}[kind]
-        if kind == "tick" or "trace_reclaim_cpu" in r["info"]:
+                   "flow": ("sync", "async"), "fuse": ("split", "join"),
+                   "pair": ("split", "join")}[kind]
+        if kind in ("tick", "fuse", "pair") or "trace_reclaim_cpu" in r["info"]:
             check(r["info"]["trace_reclaim_cpu"] == int(mode in ("trace", "cpu")), "CPU tracing")
         check(mode in choices and r["info"]["ring"] == 1 and
               r["info"]["ring_start_pct"] == 94 and r["info"]["async_reclaim"] == int(overlap)
@@ -106,7 +107,7 @@ def validate(r):
           r["reopened"] >= r["last_epoch"], "publication or generation")
     s = {k[11:]: v for k, v in info.items() if k.startswith("checkpoint_")}
     if circular:
-        span = 8190 if mode == "32m" or kind in ("gate", "flow", "span", "tick") else 16382
+        span = 8190 if mode == "32m" or kind in ("gate", "flow", "span", "tick", "fuse", "pair") else 16382
         records, padding = divmod(span, 3)
         check(min(s.values()) >= 0 and s["bank_pages"] == span and
               not any(s[k] for k in ("read_pending", "skipped_slots",
@@ -115,7 +116,7 @@ def validate(r):
         scanned = info["ring_scanned_extents"]
         copied = info["ring_relocated_pages"]
         gap = info["ring_gap_pages"]
-        if kind in ("flow", "span", "tick"):
+        if kind in ("flow", "span", "tick", "fuse", "pair"):
             # Exactly one three-page probe per SET attempt, even on refusal.
             check(info["pages_read"] == 3 * (info["async_gets"] + 28878 + scanned),
                   "foreground, overwrite and cleaner read balance")
@@ -130,6 +131,14 @@ def validate(r):
                   0 <= limits <= min((extra - early) // 16, rejected),
                   "extra cleaner work")
         if overlap:
+            if kind in ("fuse", "pair"):
+                extents, writes = info["ring_async_extents"], info["ring_async_writes"]
+                # Each live subset is appended contiguously, possibly split
+                # at the wrap. A dead-only slice issues no data commands.
+                check(info["coalesce_reclaim"] == int(mode == "join") and cap == 4 and
+                      ("ring_limit_hits" in info) and 0 < writes <= extents <= 4 * writes and
+                      (writes <= switches + info["ring_wraps"] if mode == "join" else writes == extents),
+                      "relocation command accounting")
             admitted = info["ring_gets_during_reclaim"]
             completed = info["ring_gets_completed"]
             check(s["read_peak"] == 4 and s["reads"] == scanned and
@@ -153,7 +162,7 @@ def validate(r):
         check(0 < info["ring_wraps"] == wraps and
               info["ring_skipped_pages"] == padding * wraps ==
               info["ring_released_padding"] + gap and gap in (0, padding), "wrap accounting")
-        reserve = 15 if kind in ("size", "gate", "flow", "span", "tick") else 6
+        reserve = 15 if kind in ("size", "gate", "flow", "span", "tick", "fuse", "pair") else 6
         check(3 * n <= s["active_pages"] - gap == 3 * count + copied - 3 * scanned <= span - reserve
               and reserve - padding <= s["min_free_pages"] <= span - 3 * n, "ring page balance")
         return s
@@ -195,6 +204,9 @@ def validate(r):
 RINGS = {kind: [f"{kind}-2304-{mix}-{policy}" for mix in ("uniform", "hot")
                 for policy in ("bank-1", "fifo-1", "fifo-2", "bank-2")]
          for kind in ("ring", "peak")}
+for kind in ("pair", "fuse"):
+    RINGS[kind] = [f"{kind}-2304-{mix}-{policy}" for mix in ("uniform", "hot")
+                   for policy in ("split-1", "join-1", "join-2", "split-2")]
 TICKS = [f"tick-2304-{mix}-{policy}" for mix in ("uniform", "hot")
          for policy in ("wall-1", "cpu-1", "cpu-2", "wall-2")]
 SPANS = [f"span-2304-{mix}-{policy}" for mix in ("uniform", "hot")
@@ -236,7 +248,7 @@ def report(rows, order=ORDER):
             print(f"| {r['case'][5:]} | {info['checkpoints']:,} | {s['retired_pages']:,} | "
                   f"{copies:,} | {s['min_free_pages']:,} | {info.get('ring_wraps', '–')} | "
                   f"{info['pages_written']:,} | {wa:.2f} | {r['LOAD']['drain_ns']/1e6:,.2f} |")
-        if order in (RINGS["flow"], SPANS, TICKS):
+        if order in (RINGS["flow"], RINGS["fuse"], RINGS["pair"], SPANS, TICKS):
             print()
             pressure = "ring_extra_slices" in rows[0]["info"]
             proactive = "ring_early_slices" in rows[0]["info"]
@@ -250,15 +262,18 @@ def report(rows, order=ORDER):
             column = " Extra slices |" if pressure else ""
             if proactive:
                 column += " Early | Limit hits |"
-            print("| Case | Source reads | Data writes | GETs admitted | GETs ready | Inline GETs |" + column)
-            print("|---|" + "---:|"*(5 + pressure + 2 * proactive))
+            commands = order in (RINGS["fuse"], RINGS["pair"])
+            data = "Extents | Data commands" if commands else "Data writes"
+            print(f"| Case | Source reads | {data} | GETs admitted | GETs ready | Inline GETs |" + column)
+            print("|---|" + "---:|"*(5 + commands + pressure + 2 * proactive))
             for r in rows:
                 m = r["info"]
                 if m["async_reclaim"]:
                     extra = f" {m['ring_extra_slices']:,} |" if pressure else ""
                     if proactive:
                         extra += f" {m['ring_early_slices']:,} | {m['ring_limit_hits']:,} |"
-                    print(f"| {r['case'][5:]} | {m['checkpoint_reads']:,} | {m['ring_async_extents']:,} | "
+                    count = f"{m['ring_async_writes']:,} | " if commands else ""
+                    print(f"| {r['case'][5:]} | {m['checkpoint_reads']:,} | {m['ring_async_extents']:,} | {count}"
                           f"{m['ring_gets_during_reclaim']:,} | {m['ring_gets_completed']:,} | "
                           f"{m['ring_inline_gets']:,} |{extra}")
         return
