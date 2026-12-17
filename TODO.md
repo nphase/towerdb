@@ -49,6 +49,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 
 ## Reactor reliability
 
+- [x] [Handle native shutdown outside asynchronous signal handlers](docs/server.md#shutdown-signals) and verify prior acknowledgments across worker, single-reactor and group restarts.
+
 - [x] Drive reactor deadlines and expiry from independent virtual clocks. Replay 128 commit and completion schedules and check recovery. See the [R2 review](docs/redpanda.md#r2-and-towerdb).
 - [x] Check [durable publication, dependent reads and reply lifetime](docs/redpanda.md#checking-publication-order-with-tla) in a bounded TLA+ model with fault controls.
 - [x] [Model bank switching and reuse](docs/operations.md#checkpoint-interruption-and-extent-reuse) and replay 1,368 cases with and without overlapping checkpoint requests.

@@ -18,6 +18,16 @@ redis-cli -p 6380 INFO
 
 Only IPv4 loopback is bound. Optional TOWER_PASSWORD enables AUTH with a password or default username plus password. For private clients on other hosts, see the [tested mutual TLS proxy](network.md). The server itself has no native TLS or ACL isolation. Keep it on a trusted host. SIGTERM and SIGINT drain admitted worker jobs and commit buffered data. Startup locks each file. A device error immediately fences the process.
 
+## Shutdown signals
+
+The native server blocks SIGINT and SIGTERM before starting its workers. One additional thread sleeps in sigwait and sets the shared stop flag in ordinary thread context. Startup errors wake that waiter with a thread-directed signal so an invalid configuration can still exit. The waiter needs no dedicated CPU. Seastar keeps its own reactor signal handling.
+
+An idle native worker server can take a poll interval (up to 100 ms) to notice the flag. Draining admitted work and committing pending writes can take longer. Wait for a clean exit before reusing a data directory or namespace. A graceful stop commits buffered changes. Buffered acknowledgments still have no power-loss guarantee.
+
+The change followed a macOS ThreadSanitizer crash during shutdown. The asynchronous handler interrupted an instrumented socket receive and tried to acquire a sanitizer lock again while storing the stop flag. A separate report showed the same stack inside a deallocation. These crashes are distinct from the [unresolved SPDK timeout](appends.md#recovery-under-load).
+
+The [native signal test](../tests/native_signals.py) alternates SIGINT and SIGTERM during traffic. It verifies previously acknowledged values after each reopen in durable, periodic and buffered modes. It exercises the worker pool, a single reactor and, where two CPUs are available, a two-owner group. It also checks startup failure and inherited ignored SIGINT. The original [churn test](../tests/churn_client.py) passed five consecutive times under ThreadSanitizer after the change.
+
 ## Options and semantics
 
 - `--keys` sets maximum indexed keys per shard. Size for the [busiest owner](route-capacity.md) and allow for [expired records awaiting a sweep](route-capacity.md#expired-keys-and-replacement-writes). --pages sets capacity in 4096-byte pages per file. Two banks each hold just under half. See [storage](storage.md).

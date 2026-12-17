@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
 #include <time.h>
@@ -20,6 +21,8 @@
 #include <future>
 #include <iostream>
 #include <thread>
+#include <stop_token>
+#include <system_error>
 #include <map>
 #include <list>
 #include <atomic>
@@ -29,11 +32,37 @@
 using namespace tower;
 using namespace std::chrono;
 namespace {
-static_assert(std::atomic<bool>::is_always_lock_free);
 std::atomic<bool> stopping = false;
-void stop(int) {
-    stopping = 1;
+#ifndef TOWER_SEASTAR
+// Block before creating any workers. Even a lock-free atomic store inside
+// an asynchronous handler can re-enter a sanitizer runtime lock.
+std::jthread wait_for_shutdown() {
+    sigset_t signals;
+    sigemptyset(&signals);
+    sigaddset(&signals, SIGINT);
+    sigaddset(&signals, SIGTERM);
+    if (int rc = pthread_sigmask(SIG_BLOCK, &signals, nullptr))
+        throw std::system_error(rc, std::generic_category(), "block termination signals");
+    // A parent shell may have launched the server with SIGINT ignored.
+    signal(SIGINT, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+    return std::jthread([signals](std::stop_token token) {
+        // Startup errors must also release this thread. Keep the wakeup
+        // directed at this waiter, including when stop precedes sigwait.
+        std::stop_callback wake(token, [self = pthread_self()] { pthread_kill(self, SIGTERM); });
+        int received;
+        int rc;
+        do {
+            rc = sigwait(&signals, &received);
+        } while (rc == EINTR);
+        if (rc) {
+            std::cerr << "sigwait failed: " << rc << std::endl;
+            std::_Exit(2);
+        }
+        stopping = true;
+    });
 }
+#endif
 uint64_t now_ms() {
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
@@ -1437,8 +1466,7 @@ int main(int argc, char** argv) try {
     auto cfg = options(argc, argv);
     return run_seastar(cfg);
 #else
-    signal(SIGINT, stop);
-    signal(SIGTERM, stop);
+    auto shutdown = wait_for_shutdown();
     auto cfg = options(argc, argv);
     Server server{cfg};
     server.run();
