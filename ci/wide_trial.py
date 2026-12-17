@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Maximum-size records with authenticated clients and four native SPDK owners."""
+import json
+from pathlib import Path
+import signal
+import sys
+import time
+
+import redis
+
+from durable_report import check
+from route_trial import measure, serve, shard
+
+
+def key(i):
+    return i.to_bytes(8, "little") + bytes(range(248))
+
+
+def groups(n, count):
+    ids = [[] for _ in range(n)]
+    for i in range(count):
+        ids[shard(key(i), n)].append(i)
+    return ids
+
+
+def run(output):
+    suite, width, mix, mode, _ = output.name.split("-")
+    n, count = int(width), 4608 if suite == "density" else 4096
+    ids = groups(n, count)
+    ring = mode in ("ring", "compact")
+    layout = (["--ring", "--ring-start-pct", "94", "--async-reclaim", "--coalesce-reclaim"]
+              if ring else ["--async-checkpoint", "--defer-mirrors", "--async-appends"])
+    opts = ["--work-budgets", "--group-sets", "8", "--async-probes",
+            "--poll-us", "0" if mode == "sleep" else "250", *layout]
+    if mode == "adaptive" or suite == "density":
+        opts.append("--adaptive-wake")
+    cmd = ["taskset", "-c", "10-11", "./latency", "--capacity", "--auth",
+           "6380", "16", "32000", "6", str(count), "8192"]
+    if mix == "hot":
+        cmd += ["128", "90"]
+    with serve(n, "--initialize", *opts) as (p, client):
+        base = client.info()
+        check(base["keys"] == base["checkpoints"] == 0 and base["commit_generations"] == n,
+              "fresh target")
+        result = measure(output, cmd, p, capacity=True)
+        meta = client.info()
+        # A reply can precede the end of a cleaner slice. Wait for the
+        # publication counters to settle outside the timed interval.
+        if suite == "density":
+            end = time.monotonic() + 10
+            while any(meta[f"reactor_{i}_publishing"] for i in range(n)):
+                check(time.monotonic() < end, "cleaner still publishing")
+                time.sleep(.005)
+                meta = client.info()
+        info = {k: meta[k] for k in (
+            "durability", "shards", "keys", "checkpoints", "cache_mib", "rejected_commands",
+            "storage_refusals", "reactor_inbox_depth", "read_depth", "overlap_reads", "poll_us",
+            "async_writes", "async_checkpoint", "defer_mirrors", "async_probes", "async_appends",
+            "group_sets", "work_budgets", "nvme_namespace_pages", "nvme_shard_pages",
+            "rotate_accept", "ring", "logical_bytes")}
+        for k in ("pages_read", "pages_written", "commit_generations", "reactor_forwarded"):
+            info[k] = meta[k] - base[k]
+        fields = ["cpu", "keys", "inflight", "async_commits", "async_gets", "forwarded",
+                  "joined_sets", "probe_reads", "storage_refusals"]
+        if ring:
+            for k in ("ring_start_pct", "async_reclaim", "coalesce_reclaim"):
+                info[k] = meta[k]
+            fields += ["ring_async_commits", "ring_async_extents", "ring_async_writes",
+                       "ring_gets_completed", "ring_inline_gets"]
+        else:
+            fields.append("append_extents")
+        info["owners"] = [{k: meta[f"reactor_{i}_{k}"] for k in fields} for i in range(n)]
+        if suite in ("wake", "density"):
+            info["adaptive_wake"] = meta["adaptive_wake"]
+            if info["adaptive_wake"]:
+                for i, owner in enumerate(info["owners"]):
+                    owner["pipe_signals"] = meta[f"reactor_{i}_pipe_signals"]
+        check([s["keys"] for s in info["owners"]] == list(map(len, ids)), "per-owner populations")
+        check(not info["rejected_commands"] and not info["reactor_inbox_depth"], "overload")
+        # Distinguish the last durable publication on each owner from the fixed
+        # payload used for timing. Abrupt restart never uses a graceful drain.
+        marker_refusals = 0
+        for i, group in enumerate(ids):
+            end = time.monotonic() + 5
+            while True:
+                try:
+                    check(client.set(key(group[0]), bytes([i + 1])*8192), "marker SET")
+                    break
+                except redis.ResponseError as exc:
+                    if (suite != "density" or str(exc) != "storage capacity reached" or
+                            time.monotonic() >= end):
+                        raise
+                    marker_refusals += 1
+                    time.sleep(.001)
+        if suite == "density":
+            result["marker_refusals"] = marker_refusals
+        p.kill()
+        check(p.wait(10) == -signal.SIGKILL, "expected process loss")
+    with serve(n, *(["--ring"] if ring else [])) as (_, client):
+        recovered = client.info()
+        check(recovered["keys"] == count and
+              recovered["commit_generations"] >= meta["commit_generations"]+n, "lost generation")
+        for i, group in enumerate(ids):
+            for start in range(0, len(group), 32):
+                part = group[start:start+32]
+                expected = [bytes([i + 1])*8192 if k == group[0] else
+                            k.to_bytes(8, "little") + b"x"*8184 for k in part]
+                check(client.mget([key(k) for k in part]) == expected, "recovery value mismatch")
+    result.update(checked=count, markers=n, info=info, reopened=recovered["commit_generations"])
+    (output / "result").write_text(json.dumps(result) + "\n")
+    print(output.name, "recovered", count, "keys", info["storage_refusals"], "refused", flush=True)
+
+
+if __name__ == "__main__":
+    run(Path(sys.argv[1]))

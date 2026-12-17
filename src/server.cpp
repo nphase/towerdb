@@ -46,7 +46,8 @@ struct Config {
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1, checkpoint_step_pct = 50;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
-    bool rotate_accept = false, trace_cpu = false, trace_work = false, trace_capacity = false;
+    bool adaptive_wake = false, rotate_accept = false;
+    bool trace_cpu = false, trace_work = false, trace_capacity = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
@@ -97,6 +98,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--reserve-checkpoint") {
             c.reserve_checkpoint = true;
+            continue;
+        }
+        if (k == "--adaptive-wake") {
+            c.adaptive_wake = true;
             continue;
         }
         if (k == "--rotate-accept") {
@@ -234,6 +239,8 @@ Config options(int argc, char** argv) {
             "--overlap-reads requires durable mode and a file worker or concurrent SPDK reactor");
     if (c.yield_reads && (!c.reactor || !c.overlap))
         throw std::invalid_argument("--yield-reads and --work-budgets require --reactor and --overlap-reads");
+    if (c.adaptive_wake && (!c.reactor || c.shards < 2))
+        throw std::invalid_argument("--adaptive-wake requires multiple reactors");
     if (c.rotate_accept && (!c.reactor || c.shards < 2))
         throw std::invalid_argument("--rotate-accept requires multiple reactors");
     if (c.trace_reclaim_cpu && (!c.async_reclaim || (!c.trace_requests && !c.trace_owners)))
@@ -438,6 +445,7 @@ struct Server {
             inbox->reclaim_extents = reactor->reclaim_extents;
             inbox->reclaim_writes = reactor->reclaim_writes;
             inbox->completed_during_reclaim = reactor->completed_during_reclaim;
+            inbox->inline_gets = reactor->reclaim_inline_gets;
         }
         if (cfg.async_probes) {
             inbox->probes = reactor->probe_reads;
@@ -543,6 +551,7 @@ struct Server {
         field("rejected_commands", errors);
         field("storage_refusals", storage_refusals);
         if (group) {
+            field("adaptive_wake", cfg.adaptive_wake);
             field("rotate_accept", cfg.rotate_accept);
             field("reactor_owner", owner);
             field("reactor_forwarded", routed);
@@ -552,6 +561,8 @@ struct Server {
                 std::string prefix = "reactor_" + std::to_string(n) + "_";
                 if (peer.cpu >= 0)
                     field(prefix + "cpu", peer.cpu);
+                if (cfg.adaptive_wake)
+                    field(prefix + "pipe_signals", peer.pipe_signals);
                 field(prefix + "accepted", peer.accepted);
                 field(prefix + "keys", peer.keys);
                 field(prefix + "storage_refusals", peer.storage_refusals);
@@ -564,6 +575,7 @@ struct Server {
                     field(prefix + "ring_async_extents", peer.reclaim_extents);
                     field(prefix + "ring_async_writes", peer.reclaim_writes);
                     field(prefix + "ring_gets_completed", peer.completed_during_reclaim);
+                    field(prefix + "ring_inline_gets", peer.inline_gets);
                 }
                 field(prefix + "async_gets", peer.submitted);
                 field(prefix + "joined_sets", peer.joined_sets);
@@ -918,7 +930,7 @@ struct Server {
                 size_t(CPU_COUNT(&allowed)) < cfg.shards)
                 throw std::runtime_error("one allowed CPU required per reactor");
 #endif
-            ReactorGroup peers(cfg.shards);
+            ReactorGroup peers(cfg.shards, cfg.adaptive_wake);
 #ifdef TOWER_SPDK
             NvmeSet nvme;
             std::atomic<size_t> running = cfg.shards;
@@ -1098,10 +1110,13 @@ struct Server {
             do {
                 bool spin = cfg.poll_us && steady_clock::now() < poll_until;
                 auto timeout = reactor ? reactor->timeout_ms() : 100;
-                events = poll(fds.data(), fds.size(), (buffered || spin) ? 0 : timeout);
-                if (reactor && timeout == 0)
+                int wait = buffered || spin ? 0 : timeout;
+                if (cfg.adaptive_wake && wait && !inbox->arm())
+                    wait = 0;
+                events = poll(fds.data(), fds.size(), wait);
+                if (events || buffered || !spin || (reactor && timeout == 0))
                     break;
-                if (events || buffered || !spin)
+                if (cfg.adaptive_wake && inbox->notified())
                     break;
             } while (!stopping);
             if (time_pass || requests)
@@ -1118,7 +1133,10 @@ struct Server {
                     continue;
                 throw std::runtime_error("poll failed");
             }
-            if (cfg.poll_us && events > 0)
+            // EINTR leaves the state intact. An outstanding arm forces a
+            // nonblocking retry, so no reply is consumed without service().
+            bool notified = cfg.adaptive_wake && inbox->finish_poll();
+            if (cfg.poll_us && (events > 0 || notified))
                 poll_until = steady_clock::now() + microseconds(cfg.poll_us);
             if (fds[1].revents & POLLIN) {
                 char buf[512];

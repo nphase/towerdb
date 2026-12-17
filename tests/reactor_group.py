@@ -24,16 +24,18 @@ def info(c):
             for k, v in [line.split(b":", 1)] if v.isdigit()}
 
 
-def exercise(path):
+def exercise(path, adaptive=False):
     keys = [next(bytes([i]) * 256 for i in range(256) if shard(bytes([i]) * 256) == s)
             for s in range(2)]
     values = [b"a\x00" * 4096, b"\x00b" * 4096]
-    with serve(path, shards=2, reactor=True, password="guard", cache_mib=1) as (port, p):
+    with serve(path, shards=2, reactor=True, password="guard", cache_mib=1, adaptive=adaptive) as (port, p):
         c = Client(port)
         assert c("GET", keys[0]).startswith(b"-NOAUTH")
         assert c("AUTH", "guard") == b"+OK"
         meta = info(c)
         assert meta[b"reactor"] == 1 and meta[b"shards"] == 2
+        assert meta[b"adaptive_wake"] == adaptive
+        assert (b"reactor_0_pipe_signals" in meta) == adaptive
         if sys.platform == "linux":
             assert meta[b"reactor_0_cpu"] != meta[b"reactor_1_cpu"]
         assert c("MSET", keys[0], b"x", keys[1], b"y").startswith(b"-CROSSSLOT")
@@ -60,7 +62,8 @@ def exercise(path):
         assert [c("GET", key) for key in keys] == values
         c.close()
 
-    with serve(path, shards=2, reactor=True, mode="periodic", flush_ms=5) as (port, _):
+    with serve(path, shards=2, reactor=True, mode="periodic", flush_ms=5,
+               adaptive=adaptive, rotate=adaptive, poll_us=250 if adaptive else 0) as (port, _):
         def pipeline(i):
             client = Client(port)
             client.socket.sendall((encode("INCR", "ctr") + encode("GET", keys[i % 2])) * 100)
@@ -110,3 +113,4 @@ if __name__ == "__main__":
         sys.exit(77)
     with tempfile.TemporaryDirectory() as root:
         exercise(root + "/group")
+        exercise(root + "/adaptive", adaptive=True)

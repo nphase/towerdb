@@ -25,6 +25,40 @@ def read(path):
     return row
 
 
+def check_capacity(r, n, mix, peak, gets):
+    plan = dict(keys=n, value_bytes=8192, clients=16, rate=16000, seconds=12, capacity=1, key_bytes=256)
+    if peak:
+        plan.update(rate=32000, seconds=6)
+    if mix == "hot":
+        plan.update(hot_keys=128, hot_percent=90)
+        check(r["GET_HOT"]["samples"] + r["GET_COLD"]["samples"] == 163122, "hot sample counts")
+    check(r["plan"] == plan and r["checked"] == n, "workload or recovery")
+    c, info, load = r["CAPACITY"], r["info"], r["LOAD"]
+    rejected, accepted = r["REFUSED"]["samples"], r["SET"]["samples"]
+    check(r["status"] == (3 if rejected else 0) and 0 <= c["refused_in_window"] <= rejected ==
+          c["refused"] <= 28878 and accepted + rejected == 28878, "refusal counts")
+    if "storage_refusals" in info:
+        check(info["storage_refusals"] == rejected, "storage refusal counter")
+    check(gets == r["GET"]["samples"] == 163122 and
+          load["completed"] == 163122 + accepted and
+          load["completed"] + rejected == c["offered"] == 192000 and
+          0 <= load["in_window"] <= load["completed"] and load["drain_ns"] >= 0 and
+          (load["in_window"] + c["refused_in_window"] == 192000) == (load["drain_ns"] == 0),
+          "arrival totals")
+    d = r["DISPATCH"]
+    check(min(d.values()) >= 0 and
+          d["after_get"] + d["after_set"] <= r["GET"]["samples"] and
+          d["blocked_ns"] + d["other_ns"] == r["GET_SUM"]["dispatch_ns"], "GET dispatch totals")
+    for k in ("GET", "SET", "REFUSED"):
+        m, times = r[k], r[k + "_SUM"]
+        check(times["elapsed_ns"] == times["dispatch_ns"] + times["rtt_ns"] and
+              min(times.values()) >= 0 and
+              0 <= m["p50_ns"] <= m["p99_ns"] <= m["p999_ns"] <= m["max_ns"] and
+              bool(m["samples"]) == bool(m["max_ns"]) == bool(times["elapsed_ns"]), "latency")
+    check(r["ticks"] > 0 and r["hz"] > 0 and r["elapsed_ns"] >= plan["seconds"]*10**9, "process counters")
+    return accepted, rejected
+
+
 def validate(r):
     kind, live, mix, mode, _ = r["case"].split("-")
     n, deferred = int(live), mode == "defer"
@@ -65,42 +99,15 @@ def validate(r):
         deferred = True
         check(r["info"]["checkpoint_step_pct"] == int(mode) and
               "storage_refusals" in r["info"], "step or counter missing")
-    plan = dict(keys=n, value_bytes=8192, clients=16, rate=16000, seconds=12, capacity=1, key_bytes=256)
-    if kind == "peak":
-        plan.update(rate=32000, seconds=6)
-    if mix == "hot":
-        plan.update(hot_keys=128, hot_percent=90)
-        check(r["GET_HOT"]["samples"] + r["GET_COLD"]["samples"] == 163122, "hot sample counts")
-    check(r["plan"] == plan and r["checked"] == n, "workload or recovery")
-    c, info, load = r["CAPACITY"], r["info"], r["LOAD"]
-    rejected, accepted = r["REFUSED"]["samples"], r["SET"]["samples"]
-    check(r["status"] == (3 if rejected else 0) and 0 <= c["refused_in_window"] <= rejected ==
-          c["refused"] <= 28878 and accepted + rejected == 28878, "refusal counts")
-    if "storage_refusals" in info:
-        check(info["storage_refusals"] == rejected, "storage refusal counter")
-    check(info["async_gets"] + info.get("ring_inline_gets", 0) == r["GET"]["samples"] == 163122 and
-          load["completed"] == 163122 + accepted and
-          load["completed"] + rejected == c["offered"] == 192000 and
-          0 <= load["in_window"] <= load["completed"] and load["drain_ns"] >= 0 and
-          (load["in_window"] + c["refused_in_window"] == 192000) == (load["drain_ns"] == 0),
-          "arrival totals")
-    d = r["DISPATCH"]
-    check(min(d.values()) >= 0 and
-          d["after_get"] + d["after_set"] <= r["GET"]["samples"] and
-          d["blocked_ns"] + d["other_ns"] == r["GET_SUM"]["dispatch_ns"], "GET dispatch totals")
-    for k in ("GET", "SET", "REFUSED"):
-        m, times = r[k], r[k + "_SUM"]
-        check(times["elapsed_ns"] == times["dispatch_ns"] + times["rtt_ns"] and
-              min(times.values()) >= 0 and
-              0 <= m["p50_ns"] <= m["p99_ns"] <= m["p999_ns"] <= m["max_ns"] and
-              bool(m["samples"]) == bool(m["max_ns"]) == bool(times["elapsed_ns"]), "latency")
+    info = r["info"]
+    gets = info["async_gets"] + info.get("ring_inline_gets", 0)
+    accepted, rejected = check_capacity(r, n, mix, kind == "peak", gets)
     check(info["durability"] == "durable" and info["keys"] == n and info["read_depth"] == 8 and
           info["defer_mirrors"] == int(deferred) and info["skip_empty"] == int(skip) and
           info["async_checkpoint"] == int(not circular) and
           all(info[k] == 1 for k in ("async_writes", "work_budgets", "group_sets"))
           and not any(info[k] for k in ("cache_mib", "rejected_commands", "reactor_queue_depth",
                                         "async_probes")), "server settings")
-    check(r["ticks"] > 0 and r["hz"] > 0 and r["elapsed_ns"] >= plan["seconds"]*10**9, "process counters")
     count, switches = n + accepted, info["checkpoints"]
     check(info["logical_bytes"] == 8468 * count and info["async_commits"] == count and
           count + switches == info["commit_generations"] == r["last_epoch"] - 1 and

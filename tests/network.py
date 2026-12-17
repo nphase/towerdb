@@ -56,7 +56,7 @@ def free_port():
 @contextlib.contextmanager
 def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=False, cache_mib=None, overlap=False, prefill=False,
           profile=False, poll_us=None, reactor=False, reserve=False, rotate=False, keys=1024, step=None,
-          ring=False, pages=4096):
+          ring=False, pages=4096, adaptive=False):
     port = free_port()
     extra = [] if flush_ms is None else ["--flush-ms", str(flush_ms)]
     if cache_mib is not None:
@@ -69,6 +69,8 @@ def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=Fal
         extra.append("--reserve-checkpoint")
     if reactor:
         extra.append("--reactor")
+    if adaptive:
+        extra.append("--adaptive-wake")
     if rotate:
         extra.append("--rotate-accept")
     if profile:

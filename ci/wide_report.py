@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Reconcile multicore maximum-size traffic, publication, storage and recovery."""
+import argparse
+import json
+from pathlib import Path
+
+from durable_report import check
+from fill_report import check_capacity, read
+
+VARIANTS = {
+    "wide": ("sleep", "spin"),
+    "wake": ("pipe", "adaptive"),
+    "density": ("banks", "ring", "compact"),
+}
+
+
+def order(suite):
+    modes = VARIANTS[suite]
+    return [f"{suite}-4-{mix}-{mode}-{rep}" for mix in ("uniform", "hot")
+            for rep, cases in ((1, modes), (2, reversed(modes))) for mode in cases]
+
+
+def validate(r):
+    suite, _, mix, mode, _ = r["case"].split("-")
+    check(r["case"] in order(suite), "unexpected trial")
+    ring = mode in ("ring", "compact")
+    adaptive = mode == "adaptive" or suite == "density"
+    count = 4608 if suite == "density" else 4096
+    populations = [1121, 1149, 1197, 1141] if count == 4608 else [987, 1038, 1055, 1016]
+    pages = 4096 if mode == "compact" else 8192 if suite == "density" else 32768
+    info = r["info"]
+    owners = info["owners"]
+    check(info["shards"] == len(owners) == 4 and info["keys"] == count and
+          [o["cpu"] for o in owners] == [2, 4, 6, 8] and
+          [o["keys"] for o in owners] == populations and
+          info["nvme_namespace_pages"] == 4 * info["nvme_shard_pages"] == 4 * pages,
+          "device, owner or population")
+    check(info["durability"] == "durable" and info["read_depth"] == info["group_sets"] == 8 and
+          all(info[k] == 1 for k in ("overlap_reads", "async_writes", "async_probes", "work_budgets"))
+          and not any(info[k] for k in ("cache_mib", "rotate_accept", "rejected_commands",
+                                        "reactor_inbox_depth"))
+          and info["poll_us"] == (0 if mode == "sleep" else 250) and
+          (suite == "wide" or info["adaptive_wake"] == int(adaptive)), "server settings")
+    check(info["ring"] == int(ring) and all(info[k] == int(not ring) for k in
+          ("async_checkpoint", "defer_mirrors", "async_appends")), "storage settings")
+    if ring:
+        check(info["ring_start_pct"] == 94 and info["async_reclaim"] == info["coalesce_reclaim"] == 1,
+              "reclamation policy")
+    if suite == "density":
+        check(r["marker_refusals"] >= 0, "marker refusals")
+    gets = sum(o["async_gets"] + o.get("ring_inline_gets", 0) for o in owners)
+    accepted, refused = check_capacity(r, count, mix, True, gets)
+    check(0 < r["client_cpu_ns"] and 0 <= r["LOAD"]["drain_ns"] <= r["elapsed_ns"] - 6_000_000_000
+          and 0 < r["GET"]["rtt_p99_ns"] <= r["GET"]["p99_ns"] and
+          0 <= r["GET"]["dispatch_p99_ns"] <= r["GET"]["p99_ns"], "client timing")
+    for o in owners:
+        leaders = o["async_commits"] - o["keys"]
+        check(o["inflight"] == 0 and o["storage_refusals"] >= 0 and
+              o["probe_reads"] == leaders + o["storage_refusals"] and
+              0 <= o["joined_sets"] <= 7 * leaders and 0 < o["forwarded"] <=
+              o["async_gets"] + o.get("ring_inline_gets", 0) + o["async_commits"] +
+              o["joined_sets"] + o["storage_refusals"], "owner counts")
+        check(("pipe_signals" in o) == adaptive and o.get("pipe_signals", 0) >= 0, "wake mode")
+        if ring:
+            check(0 < o["ring_async_writes"] <= o["ring_async_extents"] <= 4 * o["ring_async_writes"]
+                  and 0 <= o["ring_inline_gets"] <= o["ring_gets_completed"] <=
+                  o["async_gets"] + o["ring_inline_gets"], "owner relocation and reads")
+        else:
+            check(o["append_extents"] > 0, "missing bank copy")
+    forwarded = sum(o["forwarded"] for o in owners)
+    check(forwarded == info["reactor_forwarded"] and
+          sum(o.get("pipe_signals", 0) for o in owners) <= 2 * forwarded, "routing or signals")
+    writes = count + accepted
+    check(sum(o["storage_refusals"] for o in owners) == refused == info["storage_refusals"]
+          and sum(o["async_commits"] + o["joined_sets"] for o in owners) == writes
+          and info["logical_bytes"] == writes * 8468, "mutations")
+    switches, generations = info["checkpoints"], info["commit_generations"]
+    check(switches > 0 and generations == switches + sum(o["async_commits"] for o in owners) and
+          r["markers"] == 4 and r["reopened"] >= generations + 4 + r["markers"], "publication")
+    extra = info["pages_written"] - generations - 3 * writes
+    check(extra > 0 and extra % 3 == 0 and info["pages_read"] >= 3 * sum(o["async_gets"] for o in owners),
+          "page traffic")
+    if ring:
+        check(sum(o["ring_async_commits"] for o in owners) == switches and
+              3 * sum(o["ring_async_extents"] for o in owners) == extra, "relocation totals")
+
+
+def report(suite, rows):
+    check([r["case"] for r in rows] == order(suite), "incomplete or misordered trials")
+    print("| Case | GET P99 µs | P99.9 µs | SET P99 µs | Dispatch P99 µs | GET RTT P99 µs | "
+          "Refused | In window | Good ops/s |")
+    print("|---|" + "---:|" * 8)
+    for r in rows:
+        validate(r)
+        g, load = r["GET"], r["LOAD"]
+        rate = load["completed"] * 1e9 / (6e9 + load["drain_ns"])
+        print(f"| {r['case'].split('-4-')[1]} | {g['p99_ns']/1e3:,.1f} | {g['p999_ns']/1e3:,.1f} | "
+              f"{r['SET']['p99_ns']/1e3:,.1f} | {g['dispatch_p99_ns']/1e3:,.1f} | "
+              f"{g['rtt_p99_ns']/1e3:,.1f} | {r['REFUSED']['samples']:,} | "
+              f"{load['in_window']:,} | {rate:,.0f} |")
+    print()
+    print("| Case | Server CPU s | Client CPU s | Blocked GETs | Forwarded | Pipe signals | "
+          "Maintenance commits | Engine WA |")
+    print("|---|" + "---:|" * 7)
+    for r in rows:
+        i, d = r["info"], r["DISPATCH"]
+        signals = (sum(o["pipe_signals"] for o in i["owners"]) if i.get("adaptive_wake")
+                   else 2 * i["reactor_forwarded"])
+        print(f"| {r['case'].split('-4-')[1]} | {r['ticks']/r['hz']:.2f} | {r['client_cpu_ns']/1e9:.2f} | "
+              f"{d['after_get']+d['after_set']:,} | {i['reactor_forwarded']:,} | {signals:,} | "
+              f"{i['checkpoints']:,} | {4096*i['pages_written']/i['logical_bytes']:.2f}× |")
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("suite", choices=VARIANTS)
+    cli.add_argument("input", type=Path)
+    cli.add_argument("--save", type=Path)
+    args = cli.parse_args()
+    rows = ([read(args.input / name) for name in order(args.suite)] if args.input.is_dir()
+            else [json.loads(line) for line in args.input.read_text().splitlines()])
+    report(args.suite, rows)
+    if args.save:
+        with args.save.open("x") as f:
+            for row in rows:
+                print(json.dumps(row, separators=(",", ":")), file=f)

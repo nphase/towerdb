@@ -182,6 +182,40 @@ void send(auto& r, ReplyTarget& target, Args args, bool resp3 = false) {
     require(r.dispatch(target, args, resp3, get));
 }
 
+void adaptive_notifications() {
+    ReactorGroup peers(2, true);
+    auto& owner = peers.inboxes[1];
+    char bytes[16];
+    auto signals = [&] { return read(owner.event[0], bytes, sizeof(bytes)); };
+    // Already active, then an attempted sleep with a queued job.
+    auto reply = owner.post(0, {"GET", "remote"}, false, true);
+    require(owner.notified() && !owner.arm() && signals() < 0 && errno == EAGAIN);
+    require(owner.finish_poll() && !owner.notified());
+    auto job = owner.pop();
+    require(job.has_value() && job->args[1] == "remote");
+    // A reply arrives between arming and entering the kernel. A second
+    // notification before poll returns must share the same byte.
+    auto& origin = peers.inboxes[0];
+    require(origin.arm());
+    job->reply.set_value("value");
+    origin.wake();
+    origin.wake();
+    require(read(origin.event[0], bytes, sizeof(bytes)) == 1 && origin.pipe_signals == 1);
+    require(origin.finish_poll() && reply.get() == "value");
+    // Interrupted poll. A retry cannot sleep until we check the clients.
+    require(owner.arm() && !owner.arm() && !owner.finish_poll());
+    require(owner.arm());
+    peers.rotate(0);
+    require(peers.accept_turn == 1 && owner.notified() && !owner.arm());
+    require(owner.finish_poll());
+    // Simulate another post arriving before draining the previous byte.
+    owner.wake();
+    require(signals() == 1 && owner.pipe_signals == 1);
+    require(!owner.arm() && owner.finish_poll());
+    require(owner.arm() && !owner.finish_poll());
+    require(signals() < 0 && errno == EAGAIN);
+}
+
 void admission_limits() {
     ReactorGroup peers(2);
     auto& owner = peers.inboxes[1];
@@ -1894,6 +1928,7 @@ void buffered() {
 } // namespace
 int main() {
     work_clock();
+    adaptive_notifications();
     admission_limits();
     exercise();
     page_boundaries();

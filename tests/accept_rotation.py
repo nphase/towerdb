@@ -25,10 +25,10 @@ def wait_count(c, count):
         time.sleep(.005)
 
 
-def exercise(path):
+def exercise(path, adaptive=False):
     keys = [next(bytes([j]) * 256 for j in range(256) if shard(bytes([j]) * 256) == i)
             for i in range(2)]
-    with serve(path, shards=2, reactor=True, rotate=True, password="guard") as (port, p):
+    with serve(path, shards=2, reactor=True, rotate=True, password="guard", adaptive=adaptive) as (port, p):
         admin = connect(port)
         assert info(admin)[b"reactor_owner"] == 0 and info(admin)[b"rotate_accept"] == 1
         for seq in range(1, 16):
@@ -94,3 +94,4 @@ if __name__ == "__main__":
         sys.exit(77)
     with tempfile.TemporaryDirectory() as d:
         exercise(d + "/store")
+        exercise(d + "/adaptive", adaptive=True)

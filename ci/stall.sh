@@ -32,6 +32,8 @@ trial() (
     done
     rpc.py -t 10 nvmf_create_transport -t TCP
     local size=512 capacity=8192
+    if [[ $label == density-* ]]; then size=128; fi
+    if [[ $label == density-*-compact-* ]]; then size=64; fi
     if [[ $label == plain-group-* ]]; then size=704; fi
     if [[ $label == export-* || $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* || $label == dest-* || $label == ring-* || $label == peak-* ]]; then size=64; fi
     if [[ $label == size-*-64m-* ]]; then size=64; fi
@@ -56,6 +58,10 @@ trial() (
     fi
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
+    if [[ $label == wide-* || $label == wake-* || $label == density-* ]]; then
+        python3 -B /src/ci/wide_trial.py "$output"
+        return
+    fi
     if [[ $label == stop-* ]]; then
         python3 -B /src/ci/contended_shutdown.py "$output"
         return
@@ -238,6 +244,24 @@ case "${1:-sweep}" in
             if [[ $dist == overload || $dist == skewed ]]; then rate=32000; fi
             for choice in inline-1 yield-1 budget-1 budget-2 yield-2 inline-2; do
                 trial "schedule-$dist-$choice" "$rate" "$dist"
+            done
+        done ;;
+    density)
+        for dist in uniform hot; do
+            for setting in banks-1 ring-1 compact-1 compact-2 ring-2 banks-2; do
+                trial "density-4-$dist-$setting" 32000 "$dist"
+            done
+        done ;;
+    wake)
+        for dist in uniform hot; do
+            for setting in pipe-1 adaptive-1 adaptive-2 pipe-2; do
+                trial "wake-4-$dist-$setting" 32000 "$dist"
+            done
+        done ;;
+    wide)
+        for dist in uniform hot; do
+            for setting in sleep-1 spin-1 spin-2 sleep-2; do
+                trial "wide-4-$dist-$setting" 32000 "$dist"
             done
         done ;;
     contend-stop)

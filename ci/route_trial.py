@@ -18,15 +18,20 @@ from durable_report import check
 from network_trial import process, wait_port
 
 
-def measure(output, cmd, p):
+def measure(output, cmd, p, *, capacity=False):
     def cpu():
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
         return round((usage.ru_utime + usage.ru_stime) * 1e9)
     begin, server, client = time.monotonic_ns(), ticks(p), cpu()
     with (output / "client").open("x") as out:
-        subprocess.run(cmd, env=env, stdout=out, check=True, timeout=90)
-    return dict(case=output.name, elapsed_ns=time.monotonic_ns() - begin, ticks=ticks(p) - server,
-                hz=os.sysconf("SC_CLK_TCK"), client_cpu_ns=cpu() - client)
+        proc = subprocess.run(cmd, env=env, stdout=out, timeout=90)
+        if not (capacity and proc.returncode == 3):
+            proc.check_returncode()
+    result = dict(case=output.name, elapsed_ns=time.monotonic_ns() - begin, ticks=ticks(p) - server,
+                  hz=os.sysconf("SC_CLK_TCK"), client_cpu_ns=cpu() - client)
+    if capacity:
+        result["status"] = proc.returncode
+    return result
 
 
 def control(output, cmd):

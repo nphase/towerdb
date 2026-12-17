@@ -36,7 +36,7 @@ struct Inbox {
     std::atomic<size_t> storage_refusals = 0;
     std::atomic<size_t> append_extents = 0, gets_during_append = 0;
     std::atomic<size_t> reclaim_writes = 0, reclaim_extents = 0;
-    std::atomic<size_t> reclaim_commits = 0, completed_during_reclaim = 0;
+    std::atomic<size_t> reclaim_commits = 0, completed_during_reclaim = 0, inline_gets = 0;
     std::atomic<size_t> probes = 0, concurrent_gets = 0, joined_sets = 0;
     int cpu = -1; // Set before the startup barrier and constant thereafter.
 
@@ -53,7 +53,32 @@ struct Inbox {
         close(event[0]);
         close(event[1]);
     }
-    void wake() const {
+    // Only the owner arms a blocking poll. A producer either prevents that
+    // transition or sees the armed state and signals the pipe. Multiple posts,
+    // reply completions and listener transfers can share one notification.
+    enum class State { active, armed, pending };
+    bool adaptive = false; // Immutable after the group starts.
+    std::atomic<State> state = State::active;
+    std::atomic<size_t> pipe_signals = 0;
+
+    bool arm() {
+        auto expected = State::active;
+        return state.compare_exchange_strong(expected, State::armed);
+    }
+    bool notified() const {
+        return state.load(std::memory_order_acquire) == State::pending;
+    }
+    bool finish_poll() {
+        // After a successful poll, check every reply this pass and the inbox
+        // and listener before the next poll. Later notifications stay pending.
+        return state.exchange(State::active, std::memory_order_acq_rel) == State::pending;
+    }
+    void wake() {
+        if (adaptive) {
+            if (state.exchange(State::pending, std::memory_order_acq_rel) != State::armed)
+                return;
+            pipe_signals.fetch_add(1, std::memory_order_relaxed);
+        }
         char c = 0;
         // EAGAIN means the inbox is already readable.
         while (write(event[1], &c, 1) < 0 && errno == EINTR) {}
@@ -90,7 +115,10 @@ struct Inbox {
 };
 
 struct ReactorGroup {
-    explicit ReactorGroup(size_t owners) : inboxes(owners), fence(owners) {}
+    explicit ReactorGroup(size_t owners, bool adaptive = false) : inboxes(owners), fence(owners) {
+        for (auto& inbox : inboxes)
+            inbox.adaptive = adaptive;
+    }
     std::vector<Inbox> inboxes;
     std::barrier<> fence;
     std::atomic<size_t> connected = 0, accept_turn = 0;
