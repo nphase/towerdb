@@ -118,6 +118,25 @@ Engine::FileImage Engine::file_image(Device& device) {
     return {first, number(s, 24, 8), number(s, 8, 8) % 2, std::move(flat)};
 }
 
+std::string Engine::FileImage::descriptor_for(const Device& target) const {
+    if (descriptor.size() != page || number(descriptor, 32, 8) != target.blocks)
+        throw std::invalid_argument("replacement size mismatch");
+    if (!target.slice)
+        return descriptor;
+    const auto& slice = *target.slice;
+    if (slice.length() != target.blocks)
+        throw std::invalid_argument("replacement slice length");
+    // Match descriptor() without changing generation, bank/head, occupancy or wrap gap.
+    std::string out = format == Format::ring ? "TOWERRS2" : "TOWERS01";
+    out.append(descriptor, 8, 32);
+    add(out, slice.pages, 8);
+    add(out, slice.count, 8);
+    add(out, slice.owner, 8);
+    out.append(descriptor, 64, page - 4 - 64);
+    add(out, crc32c::compute(out), 4);
+    return out;
+}
+
 void Engine::preflight_slice(Device& device, bool initialize, Format format) {
     if (!device.slice)
         throw std::invalid_argument("missing NVMe slice");
@@ -129,11 +148,14 @@ void Engine::preflight_slice(Device& device, bool initialize, Format format) {
         throw std::runtime_error("NVMe group requires blank commit pages");
 }
 
-Engine::Engine(Device& device, size_t max_keys, bool initialize, Format format)
+Engine::Engine(Device& device, size_t max_keys, bool initialize, Format format,
+               std::optional<ReplayOwner> owner)
     : io(device), capacity(max_keys), span((io.blocks - 2) / (format == Format::ring ? 1 : 2)),
       active(max_keys, 0, format == Format::ring ? Layout::counted_linear : Layout::linear),
       ring(format == Format::ring) {
     static_assert(Index::location_mask == ((has_ttl << 1) - 1));
+    if (owner && (initialize || owner->count > 64 || owner->id >= owner->count))
+        throw std::invalid_argument("invalid replay owner");
     auto s = read_descriptor(device, initialize, ring);
     if (ring)
         ring_start(75);
@@ -151,7 +173,7 @@ Engine::Engine(Device& device, size_t max_keys, bool initialize, Format format)
         active.id = number(s, 16, 8);
         active.used = number(s, 24, 8);
     }
-    replay();
+    replay(owner);
 }
 
 // Appends may probe an earlier record of the same MSET. Fingerprint
@@ -238,12 +260,14 @@ static size_t walk_extent(Device& io, size_t first, size_t limit, Visitor visit,
     return data.size() / page;
 }
 
-void Engine::replay() {
+void Engine::replay(std::optional<ReplayOwner> owner) {
     size_t block = log.head, left = ring ? log.occupied : active.used;
     while (left) {
         const auto limit = std::min(left, span - log.gap - block);
         const auto pages = walk_extent(io, offset(active) + block, limit,
                                        [&](const Record& r, size_t pos, View bytes) {
+            if (owner && owner->count > 1 && owner_for(r.key, owner->count) != owner->id)
+                throw std::runtime_error("backup key on wrong owner");
             auto p = probe(active, r.key);
             if (r.deleted) {
                 if (p.found)

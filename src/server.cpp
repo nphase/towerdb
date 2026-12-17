@@ -465,7 +465,7 @@ struct Server {
     };
     std::list<Delivery> deliveries;
     size_t commands = 0, rejected = 0;
-    size_t shard(View key) const { return (hash_key(key) >> 48) % cfg.shards; }
+    size_t shard(View key) const { return owner_for(key, cfg.shards); }
     void snapshot() {
         auto [keys, logical] = reactor->visible_counts();
         if (inbox->keys.load(std::memory_order_relaxed) != keys)

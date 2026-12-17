@@ -27,11 +27,11 @@ cpus = (2, 4, 6, 8)
 value = bytes(range(256)) * 32
 
 
-def command(n, *extra, mode="durable", allowed=cpus, seastar=False, limit=None):
+def command(n, *extra, mode="durable", allowed=cpus, seastar=False, limit=None, transport=TRANSPORT):
     publication = ["--overlap-reads", "--async-writes"] if mode == "durable" else []
     binary = "./towerd_seastar" if seastar else "./towerd"
     return ["taskset", "-c", ",".join(map(str, allowed)), binary, "--reactor",
-            "--nvme-tcp", TRANSPORT, "--shards", str(n), "--keys", str(8192 // n if limit is None else limit),
+            "--nvme-tcp", transport, "--shards", str(n), "--keys", str(8192 // n if limit is None else limit),
             "--read-depth", "8", "--durability", mode, *publication, *extra]
 
 
@@ -41,8 +41,10 @@ def refused(n, reason, *extra, allowed=cpus):
 
 
 @contextmanager
-def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, limit=None, startup=15):
-    p = subprocess.Popen(command(n, *extra, mode=mode, seastar=seastar, limit=limit),
+def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, limit=None, startup=15,
+          transport=TRANSPORT):
+    p = subprocess.Popen(command(n, *extra, mode=mode, seastar=seastar, limit=limit,
+                                 transport=transport),
                          env=env, stdout=stdout)
     try:
         wait_port("127.0.0.1", 6380, startup, p)

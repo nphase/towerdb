@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BUSL-1.1
-"""Back up a stopped file set or SPDK namespace and restore into new files."""
+"""Back up a stopped file set or SPDK namespace and restore to new files or blank NVMe."""
 import argparse
 from contextlib import ExitStack
 import fcntl
@@ -32,16 +32,20 @@ def locked(stack, path):
     return handle
 
 
-def fingerprint(target):
+def fingerprint_stream(saved):
     # Include unused banks and padding in the manifest.
     digest = hashlib.sha256()
-    with target.open("rb") as saved:
-        size = os.fstat(saved.fileno()).st_size
-        while chunk := saved.read(1024 * 1024):
-            digest.update(chunk)
-        if saved.tell() != size:
-            raise ValueError("shard length changed")
+    size = os.fstat(saved.fileno()).st_size
+    while chunk := saved.read(1024 * 1024):
+        digest.update(chunk)
+    if saved.tell() != size:
+        raise ValueError("shard length changed")
     return dict(bytes=size, sha256=digest.hexdigest())
+
+
+def fingerprint(target):
+    with target.open("rb") as saved:
+        return fingerprint_stream(saved)
 
 
 def copy(source, target):
@@ -63,6 +67,43 @@ def copy(source, target):
     if row != dict(bytes=size, sha256=digest.hexdigest()):
         raise ValueError("shard copy mismatch")
     return row
+
+
+COMMIT = re.compile(r"format=TOWER(?:001|R02) generation=\d+ pages=\d+ indexed=\d+", re.ASCII)
+
+
+def manifest_bytes(args, entries):
+    record = dict(schema=1, keys=args.keys, shards=args.shards, files=entries)
+    return (json.dumps(record, sort_keys=True, indent=2) + "\n").encode()
+
+
+def replacement(args):
+    with ExitStack() as stack:
+        root = args.source / "data"
+        manifest = locked(stack, root / "manifest.json").read(65537)
+        if len(manifest) > 65536:
+            raise ValueError("oversized manifest")
+        record = json.loads(manifest)
+        rows = record.get("files") if isinstance(record, dict) else None
+        if not isinstance(rows, list) or len(rows) != args.shards:
+            raise ValueError("backup manifest mismatch")
+        streams = [locked(stack, root / f"db.{args.shards}.{i}") for i in range(args.shards)]
+        # Derive geometry and file identity from our open handles. Only pass
+        # canonical commit claims to towerctl, which independently replays them.
+        entries = []
+        cmd = [args.towerctl, args.operation.replace("restore-", "install-"), args.destination,
+               str(args.shards), str(args.keys), args.expect_serial]
+        for i, (file, row) in enumerate(zip(streams, rows)):
+            claim = row.get("commit") if isinstance(row, dict) else None
+            if not isinstance(claim, str) or not COMMIT.fullmatch(claim):
+                raise ValueError("invalid backup commit")
+            entries.append(dict(id=i, commit=claim, **fingerprint_stream(file)))
+            cmd.extend((str(file.fileno()), claim))
+        if manifest_bytes(args, entries) != manifest:
+            raise ValueError("backup manifest mismatch")
+        subprocess.run(cmd, check=True, pass_fds=[f.fileno() for f in streams])
+        print(f"{args.operation} verified {args.shards} shards, {args.keys} keys per shard, "
+              f"{entries[0]['bytes'] // 4096} pages per shard on replacement namespace 1")
 
 
 def transfer(args):
@@ -95,7 +136,7 @@ def transfer(args):
                 row = fingerprint(target) if export else copy(sources[i], target)
                 commit = subprocess.check_output([args.towerctl, "verify", target, str(args.keys)],
                                                   text=True).strip()
-                if not re.fullmatch(r"format=TOWER(?:001|R02) generation=\d+ pages=\d+ indexed=\d+", commit):
+                if not COMMIT.fullmatch(commit):
                     raise ValueError("unexpected towerctl output")
                 if entries and entries[0]["commit"].split()[0] != commit.split()[0]:
                     raise ValueError("inconsistent shard formats")
@@ -103,8 +144,7 @@ def transfer(args):
             sizes = {row["bytes"] for row in entries}
             if len(sizes) != 1 or next(iter(sizes)) % 4096:
                 raise ValueError("inconsistent output geometry")
-            record = dict(schema=1, keys=args.keys, shards=args.shards, files=entries)
-            data = (json.dumps(record, sort_keys=True, indent=2) + "\n").encode()
+            data = manifest_bytes(args, entries)
             if manifest:
                 # The input manifest supplies neither file names nor allocation limits.
                 if manifest.read(len(data) + 1) != data:
@@ -123,19 +163,33 @@ def transfer(args):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("operation", choices=("backup", "backup-tcp", "backup-pcie", "restore"))
+    cli.add_argument("operation", choices=("backup", "backup-tcp", "backup-pcie", "restore",
+                                               "restore-tcp", "restore-pcie"))
     cli.add_argument("source", help="stopped file prefix, explicit SPDK transport, or backup directory")
-    cli.add_argument("destination", type=Path, help="new directory under an existing trusted parent")
+    cli.add_argument("destination", help="new directory, or explicit transport for a zeroed replacement")
+    cli.add_argument("--expect-serial", help="required replacement NVMe controller serial number")
     cli.add_argument("--towerctl", required=True, help="path to the towerctl binary")
     cli.add_argument("--keys", type=int, required=True, help="original per-shard capacity")
     cli.add_argument("--shards", type=int, required=True, help="original shard count")
     args = cli.parse_args()
     if not 1 <= args.keys <= 100_000_000_000 or not 1 <= args.shards <= 64:
         cli.error("invalid keys or shard count")
-    if args.operation in ("backup", "restore"):
+    raw = args.operation in ("restore-tcp", "restore-pcie")
+    if raw:
+        serial = args.expect_serial or ""
+        if not re.fullmatch(r"[ -~]{1,20}", serial) or serial.strip() != serial:
+            cli.error("raw restore requires --expect-serial with the replacement controller serial")
+    else:
+        if args.expect_serial is not None:
+            cli.error("--expect-serial is only for raw restore")
+        args.destination = Path(args.destination)
+    if raw or args.operation in ("backup", "restore"):
         args.source = Path(args.source)
     os.umask(0o077)
     try:
-        transfer(args)
+        if raw:
+            replacement(args)
+        else:
+            transfer(args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"{args.operation} failed: {error}")

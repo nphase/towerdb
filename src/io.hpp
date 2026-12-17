@@ -231,6 +231,8 @@ struct Device : CommitPublisher {
 enum class OpenMode { regular, existing, create };
 std::unique_ptr<Device> open_file(const std::string& path, uint64_t blocks, bool direct,
                                   OpenMode mode = OpenMode::regular, bool prefill = false);
+// Inherit the exact read-only file descriptions locked and hashed by snapshot.py.
+std::unique_ptr<Device> open_backup_fd(int fd);
 #ifdef TOWER_SPDK
 struct NvmeAdmin {
     virtual ~NvmeAdmin() = default;
@@ -240,7 +242,8 @@ struct NvmeSet {
     std::shared_ptr<NvmeAdmin> admin;
     std::vector<std::unique_ptr<Device>> owners;
 };
-NvmeSet open_nvme_set(const std::string& transport, unsigned nsid, bool no_pci, size_t count);
+NvmeSet open_nvme_set(const std::string& transport, unsigned nsid, bool no_pci, size_t count,
+                      std::optional<std::string_view> restore_serial = {});
 std::unique_ptr<Device> open_nvme(const std::string& transport, unsigned nsid, bool no_pci);
 #endif
 } // namespace tower

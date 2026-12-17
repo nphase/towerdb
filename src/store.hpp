@@ -10,6 +10,9 @@ namespace tower {
 using View = std::string_view;
 using Hash = uint64_t (*)(View);
 uint64_t hash_key(View key);
+inline size_t owner_for(View key, size_t count) {
+    return (hash_key(key) >> 48) % count;
+}
 
 enum class Ack { buffered, durable };
 

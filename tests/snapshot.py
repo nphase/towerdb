@@ -2,6 +2,7 @@
 """Restore a separate copy with no access to the original database."""
 from network import Client, serve
 from pathlib import Path
+import fcntl
 import json
 import subprocess
 import sys
@@ -18,6 +19,14 @@ def run(mode, source, out, *, keys=1024, error=None):
     else:
         assert p.returncode != 0 and error in p.stderr, (p.returncode, p.stderr)
         assert not (out / "data").exists()
+
+
+def refuse_raw(saved, *extra, error):
+    # All checks here must fail before attempting to open a controller.
+    p = subprocess.run([sys.executable, "-B", script, "restore-tcp", saved, "invalid-transport",
+                        "--towerctl", sys.argv[2], "--shards", "2", "--keys", "1024", *extra],
+                       text=True, capture_output=True, timeout=30)
+    assert p.returncode and error in p.stderr, (p.returncode, p.stderr)
 
 
 with tempfile.TemporaryDirectory() as name:
@@ -42,6 +51,13 @@ with tempfile.TemporaryDirectory() as name:
     run("backup", db, saved)
     manifest = saved / "data/manifest.json"
     initial = manifest.read_bytes()
+    serial = ["--expect-serial", "test-only"]
+    refuse_raw(saved, error="requires --expect-serial")
+    refuse_raw(saved, "--expect-serial", " " * 20, error="requires --expect-serial")
+    refuse_raw(saved, "--expect-serial", "x" * 21, error="requires --expect-serial")
+    with (saved / "data/db.2.1").open("rb") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        refuse_raw(saved, *serial, error="restore-tcp failed")
     rows = json.loads(initial)["files"]
     assert len(rows) == 2 and all("indexed=0" not in row["commit"] for row in rows)
     # Remove the disposable originals. Only backup files remain at restore time.
@@ -50,12 +66,14 @@ with tempfile.TemporaryDirectory() as name:
     run("restore", saved, root / "wrong", keys=1025, error="manifest mismatch")
     manifest.write_bytes(initial + b"\n")
     run("restore", saved, root / "changed", error="manifest mismatch")
+    refuse_raw(saved, *serial, error="manifest mismatch")
     manifest.write_bytes(initial)
     shard = saved / "data/db.2.1"
     with shard.open("r+b") as f:
         f.seek(-1, 2)
         f.write(b"!")
     run("restore", saved, root / "damaged", error="manifest mismatch")
+    refuse_raw(saved, *serial, error="manifest mismatch")
     with shard.open("r+b") as f:
         f.seek(-1, 2)
         f.write(b"\0")

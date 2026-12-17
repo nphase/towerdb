@@ -267,7 +267,8 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
     }
 };
 } // namespace
-NvmeSet open_nvme_set(const std::string& transport, unsigned nsid, bool no_pci, size_t count) {
+NvmeSet open_nvme_set(const std::string& transport, unsigned nsid, bool no_pci, size_t count,
+                      std::optional<std::string_view> restore_serial) {
     if (!count || count > 64)
         throw std::invalid_argument("NVMe owner count");
     auto admin = std::make_shared<Controller>();
@@ -312,6 +313,17 @@ NvmeSet open_nvme_set(const std::string& transport, unsigned nsid, bool no_pci, 
     if (!sector || page % sector || spdk_nvme_ns_get_md_size(ns) ||
         spdk_nvme_ns_get_max_io_xfer_size(ns) < 3 * page)
         throw std::runtime_error("unsupported geometry");
+    if (restore_serial) {
+        const auto* data = spdk_nvme_ctrlr_get_data(admin->controller);
+        std::string_view serial(reinterpret_cast<const char*>(data->sn), sizeof(data->sn));
+        while (!serial.empty() && (serial.back() == ' ' || serial.back() == '\0'))
+            serial.remove_suffix(1);
+        if (serial.empty() || serial != *restore_serial)
+            throw std::runtime_error("replacement controller serial mismatch");
+        // The restore scans every byte. Never silently omit a partial page or slice.
+        if (spdk_nvme_ns_get_num_sectors(ns) % ((page / sector) * count))
+            throw std::runtime_error("replacement requires whole equal slices");
+    }
     NvmeSet devices{admin, {}};
     for (size_t id = 0; id < count; ++id) {
         auto io = std::make_unique<Nvme>();

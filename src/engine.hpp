@@ -27,6 +27,11 @@ struct Full : std::runtime_error {
 class Engine {
   public:
     enum class Format { banks, ring };
+    // A standalone backup has no embedded slice identity. Validate routing
+    // during offline replay, before any replacement writes.
+    struct ReplayOwner {
+        size_t id, count;
+    };
 
   private:
     struct Bank {
@@ -142,7 +147,7 @@ class Engine {
     void plan_copy(CopyBatch& batch, size_t budget);
     bool apply_copy(uint64_t now, CopyBatch& batch, AsyncCommit* writer);
     void maintenance(uint64_t now, size_t budget, const std::atomic<bool>* waiting, CopyBatch* batch);
-    void replay();
+    void replay(std::optional<ReplayOwner> owner);
     Record load(const Bank& b, size_t addr, View first = {});
     Index::Probe probe(const Bank& b, View key, Record* out = nullptr);
     void append(Bank& b, const Record& r, Index::Probe p);
@@ -157,10 +162,12 @@ class Engine {
         std::string descriptor;
         uint64_t low_pages = 0; // Wrapped data starting at physical page two.
         Format format = Format::banks;
+        std::string descriptor_for(const Device& target) const;
     };
     // Convert only a validated committed layout, without replay or initialization.
     static FileImage file_image(Device& device);
-    Engine(Device& device, size_t max_keys, bool initialize = false, Format format = Format::banks);
+    Engine(Device& device, size_t max_keys, bool initialize = false, Format format = Format::banks,
+           std::optional<ReplayOwner> owner = {});
     std::optional<Record> get(View key, uint64_t now);
     // Valid only until the next mutation, maintenance pass or bank switch.
     struct ReadPlan {

@@ -1,20 +1,53 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "engine.hpp"
 #include "export.hpp"
+#include "replacement.hpp"
 #include <iostream>
 #include <filesystem>
 #include <charconv>
+#include <climits>
 using namespace tower;
 
+#ifdef TOWER_SPDK
+static size_t positive(View text, size_t limit, const char* error) {
+    size_t result = 0;
+    auto end = text.data() + text.size();
+    auto parsed = std::from_chars(text.data(), end, result);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || !result || result > limit)
+        throw std::invalid_argument(error);
+    return result;
+}
+#endif
+
 int main(int argc, char** argv) try {
+    // Internal snapshot.py protocol. The parent holds the verified backup
+    // open and passes read-only descriptors, never paths from the manifest.
+    if (argc > 1 && (View(argv[1]) == "install-tcp" || View(argv[1]) == "install-pcie")) {
+#ifdef TOWER_SPDK
+        if (argc < 8)
+            throw std::invalid_argument("missing restore arguments");
+        auto shards = positive(argv[3], 64, "invalid shard count");
+        auto keys = positive(argv[4], 100'000'000'000ULL, "invalid capacity");
+        View serial = argv[5];
+        if (size_t(argc) != 6 + 2 * shards || serial.empty() || serial.size() > 20)
+            throw std::invalid_argument("invalid restore arguments");
+        std::vector<std::unique_ptr<Device>> files;
+        std::vector<std::string> commits;
+        for (size_t i = 0; i < shards; ++i) {
+            files.push_back(open_backup_fd(positive(argv[6 + 2*i], INT_MAX, "invalid backup fd")));
+            commits.emplace_back(argv[7 + 2*i]);
+        }
+        Replacement restore(std::move(files), keys, commits);
+        auto devices = open_nvme_set(argv[2], 1, View(argv[1]) == "install-tcp", shards, serial);
+        restore.install(devices.owners, [&] { devices.admin->service(); });
+        return 0;
+#else
+        throw std::invalid_argument("NVMe restore requires a TOWER_SPDK build");
+#endif
+    }
     if (argc == 5 && (View(argv[1]) == "export-tcp" || View(argv[1]) == "export-pcie")) {
 #ifdef TOWER_SPDK
-        size_t shards = 0;
-        View width = argv[3];
-        auto end = width.data() + width.size();
-        auto parsed = std::from_chars(width.data(), end, shards);
-        if (parsed.ec != std::errc{} || parsed.ptr != end || !shards || shards > 64)
-            throw std::invalid_argument("invalid shard count");
+        auto shards = positive(argv[3], 64, "invalid shard count");
         auto devices = open_nvme_set(argv[2], 1, View(argv[1]) == "export-tcp", shards);
         export_files(devices.owners, argv[4], [&] { devices.admin->service(); });
         return 0;
@@ -36,8 +69,7 @@ int main(int argc, char** argv) try {
     auto d = open_file(argv[2], pages, false, OpenMode::existing);
     const auto image = Engine::file_image(*d);
     Engine source(*d, keys, false, image.format);
-    std::cout << "format=" << image.descriptor.substr(0, 8) << " generation=" << source.epoch()
-              << " pages=" << source.pages() << " indexed=" << source.size() << std::endl;
+    std::cout << commit_summary(image, source) << std::endl;
     if (argc == 5) {
         auto target = open_file(argv[4], pages, false, OpenMode::create);
         Engine dest(*target, keys, true, image.format);

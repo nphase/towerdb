@@ -7,7 +7,7 @@ export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
 cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build . -j5 --target towerd latency
 case "${1:-}" in
-    runtime*|expiry*|progress*|ring-recovery|flow-recovery|fuse-recovery|queue-recovery|queue-paced-recovery|queue-trigger|queued-recovery)
+    runtime*|expiry*|progress*|replace-*|ring-recovery|flow-recovery|fuse-recovery|queue-recovery|queue-paced-recovery|queue-trigger|queued-recovery)
         cmake -S /src -B . -DTOWER_SEASTAR=ON
         cmake --build . -j3 --target towerd_seastar ;;
 esac
@@ -36,6 +36,9 @@ trial() (
     # Specific layouts take priority over workload tags like "-clean-".
     local size=512 capacity=8192
     case "$label" in
+        export-interrupt-*) size=4 ;;
+        export-replace-ring-*) size=$((9 * $1)) ;;
+        export-replace-banks-*) size=$((16 * $1)) ;;
         progress-cal-*) size=32 ;;
         progress-*-tight-*) size=224 ;;
         progress-*-room-*) size=2304 ;;
@@ -98,6 +101,19 @@ trial() (
     fi
     if [[ $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* || $label == dest-* || $label == ring-* || $label == peak-* || $label == size-* || $label == gate-* || $label == flow-* || $label == span-* || $label == tick-* || $label == fuse-* || $label == pair-* ]]; then
         python3 -B /src/ci/fill_trial.py "$output"
+        return
+    fi
+    if [[ $label == export-interrupt-* ]]; then
+        python3 -B /src/tests/replace_interrupt.py "$@"
+        return
+    fi
+    if [[ $label == export-replace-* ]]; then
+        local replacement="${nqn}.replacement"
+        rpc.py bdev_malloc_create -b replacement "$size" 4096
+        rpc.py nvmf_create_subsystem "$replacement" -a -s TOWER0002
+        rpc.py nvmf_subsystem_add_ns "$replacement" replacement
+        rpc.py nvmf_subsystem_add_listener "$replacement" -t tcp -a 127.0.0.1 -s 4420
+        python3 -B /src/tests/replace_nvme.py "$@"
         return
     fi
     if [[ $label == export-* ]]; then
@@ -587,6 +603,19 @@ case "${1:-sweep}" in
         layout=${1%-recovery}
         for n in 1 2 4; do
             trial "export-$layout-$n" 0 recovery "$n" "$layout"
+        done ;;
+    replace-interrupt)
+        cmake --build . -j4 --target replacement_tests
+        ./replacement_tests
+        for after in 0 1 2 3; do
+            trial "export-interrupt-$after" 0 recovery "$after"
+        done ;;
+    replace-test)
+        cmake --build . -j4 --target towerctl
+        for layout in banks ring; do
+            for n in 1 2 4; do
+                trial "export-replace-$layout-$n" 0 recovery "$n" "$layout"
+            done
         done ;;
     export-test)
         cmake --build . -j4 --target towerctl

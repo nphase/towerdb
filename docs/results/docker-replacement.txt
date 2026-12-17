@@ -1,0 +1,16 @@
+RESTORE_CUTS layout=banks owners=1 interrupted=21 partial=0 complete=2 successful=3
+RESTORE_CUTS layout=banks owners=2 interrupted=36 partial=6 complete=2 successful=3
+RESTORE_CUTS layout=banks owners=4 interrupted=66 partial=18 complete=2 successful=3
+RESTORE_CUTS layout=ring owners=1 interrupted=42 partial=0 complete=2 successful=3
+RESTORE_CUTS layout=ring owners=2 interrupted=78 partial=6 complete=2 successful=3
+RESTORE_CUTS layout=ring owners=4 interrupted=150 partial=18 complete=2 successful=3
+INTERRUPT published=0 pages_written=1 normal_refused=3 initialize_refused=3 restart_writes=0 restart_unmaps=0
+INTERRUPT published=1 pages_written=206 normal_refused=3 initialize_refused=3 restart_writes=0 restart_unmaps=0
+INTERRUPT published=2 pages_written=207 normal_refused=3 initialize_refused=3 restart_writes=0 restart_unmaps=0
+INTERRUPT published=3 pages_written=208 normal_refused=3 initialize_refused=3 restart_writes=0 restart_unmaps=0
+REPLACEMENT layout=banks owners=1 pages=4096 keys=256 writes=768 deletes=1 ttls=1 gap_pages=0 source_writes=0 rejected=5 rejected_writes=0 installed_bytes=5959680 manifest_match=1 post_restore_writes=1 verified=512
+REPLACEMENT layout=banks owners=2 pages=4096 keys=512 writes=1536 deletes=2 ttls=2 gap_pages=0 source_writes=0 rejected=5 rejected_writes=0 installed_bytes=12419072 manifest_match=1 post_restore_writes=2 verified=1024
+REPLACEMENT layout=banks owners=4 pages=4096 keys=1024 writes=3072 deletes=4 ttls=4 gap_pages=0 source_writes=0 rejected=5 rejected_writes=0 installed_bytes=25153536 manifest_match=1 post_restore_writes=4 verified=2048
+REPLACEMENT layout=ring owners=1 pages=2304 keys=288 writes=864 deletes=1 ttls=1 gap_pages=1 source_writes=0 rejected=5 rejected_writes=0 installed_bytes=7053312 manifest_match=1 post_restore_writes=1 verified=576
+REPLACEMENT layout=ring owners=2 pages=2304 keys=576 writes=1728 deletes=2 ttls=2 gap_pages=2 source_writes=0 rejected=5 rejected_writes=0 installed_bytes=14102528 manifest_match=1 post_restore_writes=2 verified=1152
+REPLACEMENT layout=ring owners=4 pages=2304 keys=1152 writes=3456 deletes=4 ttls=4 gap_pages=4 source_writes=0 rejected=5 rejected_writes=0 installed_bytes=28200960 manifest_match=1 post_restore_writes=4 verified=2304

@@ -163,6 +163,23 @@ struct File final : Device {
     }
 };
 } // namespace
+std::unique_ptr<Device> open_backup_fd(int fd) {
+    auto f = std::make_unique<File>();
+    f->fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    if (f->fd < 0)
+        fail("duplicate backup fd");
+    struct stat st {};
+    if (fstat(f->fd, &st))
+        fail("stat backup");
+    if (!S_ISREG(st.st_mode) || (fcntl(f->fd, F_GETFL) & O_ACCMODE) != O_RDONLY ||
+        st.st_size < 32 * off_t(page) || st.st_size % page || uint64_t(st.st_size) / page > (1ULL << 40))
+        throw std::invalid_argument("invalid read-only backup file");
+    if (flock(f->fd, LOCK_EX | LOCK_NB))
+        fail("lock backup");
+    f->blocks = uint64_t(st.st_size) / page;
+    return f;
+}
+
 std::unique_ptr<Device> open_file(const std::string& path, uint64_t blocks, bool direct,
                                   OpenMode mode, bool prefill) {
     if (blocks < 32 || blocks > (1ULL << 40))
