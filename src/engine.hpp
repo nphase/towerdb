@@ -55,7 +55,7 @@ class Engine {
     std::future<void> pending_commit;
     void finish_commit();
     // Only the reactor may interleave unchanged GETs between these calls.
-    friend class Reactor;
+    template <class> friend class BasicReactor;
     // Only foreground commands on the overlap reactor collect data writes.
     bool collecting = false;
     std::vector<DataWrite> staged;

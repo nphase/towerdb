@@ -19,7 +19,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
     std::array<std::string, 2> data;
     std::vector<size_t> order;
     int ready = -1;
-    bool fail_read = false, corrupt = false;
+    bool fail_read = false, corrupt = false, oldest_first = false;
     int fail_barrier = -1;
 
     size_t services = 0;
@@ -98,6 +98,8 @@ struct Media final : Device, AsyncReader, AsyncCommit {
     }
     void poll_reads() override {
         require(!order.empty());
+        if (oldest_first)
+            std::swap(order.front(), order.back());
         ready = int(order.back());
     }
     size_t released = 0;
@@ -117,7 +119,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
         ++released;
     }
 };
-void send(Reactor& r, ReplyTarget& target, Args args, bool resp3 = false) {
+void send(auto& r, ReplyTarget& target, Args args, bool resp3 = false) {
     require(!target.awaiting_reply);
     bool get = upper(args[0]) == "GET";
     require(r.dispatch(target, args, resp3, get));
@@ -460,6 +462,102 @@ void staged_collision(bool cache) {
     require(recovered.get(other, 0)->value == "safe");
 }
 
+struct VirtualClock {
+    struct State {
+        uint64_t steady = 0, wall = 1000;
+    };
+    State& time;
+    auto now() const {
+        return ReadTrace::Clock::time_point{} + std::chrono::milliseconds(time.steady);
+    }
+    uint64_t wall_ms() const { return time.wall; }
+};
+
+// Each of the four publication operations completes on its second poll.
+// Cross each poll with both read completion orders and a writer disconnect.
+void schedule(unsigned step, unsigned elapsed, bool oldest, bool detach) {
+    Media io;
+    io.oldest_first = oldest;
+    Engine db(io, 16, true);
+    db.put({"short", "live", 1001});
+    db.put({"other", "safe"});
+    db.commit();
+    auto profile = std::make_unique<ReadProfile>();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, profile.get(), "durable", 10, 2, true, true, {time});
+    ReplyTarget writer, dependent, short_lived, other;
+    require(r.timeout_ms() == 10);
+    send(r, writer, {"SET", "key", "committed"});
+    send(r, dependent, {"GET", "key"});
+    require(r.waiting() == 1);
+    for (unsigned poll = 0; poll < 8; ++poll) {
+        if (poll == step) {
+            send(r, short_lived, {"GET", "short"});
+            send(r, other, {"GET", "other"});
+            require(short_lived.awaiting_reply && other.awaiting_reply);
+            if (detach)
+                r.disconnect(writer);
+            time.steady = elapsed;
+            time.wall = 1001; // Both reads were admitted before expiry.
+        }
+        r.advance();
+        require(dependent.output.empty() && dependent.awaiting_reply);
+        if (poll == step && poll < 7)
+            require(short_lived.awaiting_reply != oldest && other.awaiting_reply == oldest);
+        if (poll < 7)
+            require(writer.output.empty() && io.services == 0 && r.timeout_ms() == 0);
+    }
+    require(writer.output == (detach ? "" : "+OK\r\n") && io.sequence == "DFWF");
+    require(io.services == (elapsed >= 10 ? 1u : 0u));
+    for (int i = 0; i < 4 && dependent.awaiting_reply; ++i)
+        r.advance();
+    require(short_lived.output == bulk("live") && other.output == bulk("safe"));
+    require(dependent.output == bulk("committed") && !r.waiting());
+    require(profile->storage.samples.sum == 2ULL * elapsed * 1000000);
+    require(profile->queue.samples.sum == 1ULL * elapsed * 1000000);
+    require(r.timeout_ms() == (elapsed < 10 ? 10 - int(elapsed) : 10));
+    ReplyTarget expired;
+    send(r, expired, {"GET", "short"});
+    r.shutdown();
+    require(expired.output == "$-1\r\n");
+    Engine recovered(io, 16);
+    require(recovered.get("key", time.wall)->value == "committed");
+    require(!recovered.get("short", time.wall));
+}
+
+void virtual_deadlines() {
+    for (unsigned step = 0; step < 8; ++step)
+        for (unsigned elapsed : {9, 10, 11, 500})
+            for (bool oldest : {false, true})
+                for (bool detach : {false, true}) {
+                    try {
+                        schedule(step, elapsed, oldest, detach);
+                    } catch (const std::exception& e) {
+                        throw std::runtime_error(std::string(e.what()) + " step=" +
+                            std::to_string(step) + " elapsed=" + std::to_string(elapsed) +
+                            " oldest=" + std::to_string(oldest) + " detach=" + std::to_string(detach));
+                    }
+                }
+    Media io;
+    Engine db(io, 16, true);
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "periodic", 7, 2, false, false, {time});
+    auto generation = db.epoch();
+    ReplyTarget writer;
+    send(r, writer, {"SET", "key", "value"});
+    time.steady = 6;
+    time.wall = 1; // A wall-clock correction must not move either deadline.
+    r.advance();
+    require(db.epoch() == generation && r.timeout_ms() == 1);
+    time.steady = 7;
+    r.advance();
+    require(db.epoch() == generation + 1 && r.timeout_ms() == 3 && !io.services);
+    time.steady = 10;
+    r.advance();
+    require(io.services == 1 && r.timeout_ms() == 4);
+    r.shutdown();
+}
+
 void deferred_maintenance() {
     Media io;
     Engine db(io, 64, true);
@@ -639,6 +737,7 @@ int main() {
     staged_collision(false);
     staged_collision(true);
     deferred_maintenance();
+    virtual_deadlines();
     waiting_commands();
     saturation();
     for (int i = -1; i < 10; ++i)

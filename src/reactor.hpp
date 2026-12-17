@@ -22,9 +22,19 @@ struct ReplyTarget {
     }
 };
 
-class Reactor {
-    using Clock = std::chrono::steady_clock;
-    using Time = Clock::time_point;
+struct ReactorClock {
+    auto now() const { return std::chrono::steady_clock::now(); }
+    uint64_t wall_ms() const {
+        using namespace std::chrono;
+        return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+    }
+};
+
+// Test clocks can advance maintenance deadlines independently of absolute
+// key expiry. Production clocks need no runtime indirection.
+template <class Clock> class BasicReactor {
+    [[no_unique_address]] Clock clock;
+    using Time = ReadTrace::Clock::time_point;
     using Ms = std::chrono::milliseconds;
     struct Slot {
         bool active = false;
@@ -72,17 +82,13 @@ class Reactor {
     bool durable, async_data;
     bool maintenance_due = false;
     Ms interval;
-    Time tick = Clock::now() + Ms(10), flush;
+    Time tick = clock.now() + Ms(10), flush;
     std::vector<Slot> slots;
     size_t pending = 0;
 
-    static uint64_t wall_ms() {
-        return std::chrono::duration_cast<Ms>(std::chrono::system_clock::now().time_since_epoch())
-            .count();
-    }
     void reply_ready(std::optional<ReadTrace>& trace) {
         if (trace) {
-            trace->published = trace->executed = Clock::now();
+            trace->published = trace->executed = clock.now();
             profile->record(*trace, trace->published);
         }
         // The only replies allowed during publication are independent GETs.
@@ -138,7 +144,7 @@ class Reactor {
             bool done = reader->consume(i, [&](View data) {
                 if (s.trace)
                     s.trace->storage_ns =
-                        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - s.issued)
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(clock.now() - s.issued)
                             .count();
                 if (data.size() != s.plan.pages * page)
                     throw std::runtime_error("invalid DMA read size");
@@ -161,16 +167,16 @@ class Reactor {
     void maintain(Time now) {
         Time start;
         if (profile)
-            start = Clock::now();
+            start = clock.now();
         drain();
         maintenance_due = false;
         if (now >= tick)
-            tick = Clock::now() + Ms(10);
-        db.maintain(wall_ms(), db.copying() ? 8 : 32);
+            tick = clock.now() + Ms(10);
+        db.maintain(clock.wall_ms(), db.copying() ? 8 : 32);
         if (durable)
             db.commit();
         if (profile)
-            timing.maintenance.add(Clock::now() - start);
+            timing.maintenance.add(clock.now() - start);
     }
 
   public:
@@ -180,11 +186,11 @@ class Reactor {
     size_t queued = 0, queue_peak = 0;
     size_t data_writes = 0, data_pages = 0, completed_during_data = 0;
     size_t waiting() const { return queue.size(); }
-    Reactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
-            size_t depth, bool overlap = false, bool async_writes = false)
-        : device(io), db(engine), profile(timing), durable(mode == "durable"),
+    BasicReactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
+                 size_t depth, bool overlap = false, bool async_writes = false, Clock source = {})
+        : clock(source), device(io), db(engine), profile(timing), durable(mode == "durable"),
           async_data(async_writes), interval(flush_ms),
-          flush(mode == "periodic" ? Clock::now() + interval : Time::max()) {
+          flush(mode == "periodic" ? clock.now() + interval : Time::max()) {
         if (async_data && !overlap)
             throw std::invalid_argument("async data requires read overlap");
         if (!depth || depth > AsyncReader::limit)
@@ -218,7 +224,7 @@ class Reactor {
     bool dispatch(ReplyTarget& target, Args& args, bool resp3, bool get, Query query = {}) {
         std::optional<ReadTrace> trace;
         if (profile && get)
-            trace.emplace();
+            trace.emplace(ReadTrace{clock.now()});
         if (writing || !queue.empty()) {
             // Neither the current commit nor an earlier queued command may
             // change this key. Check before any cache or index access.
@@ -277,8 +283,8 @@ class Reactor {
                std::optional<ReadTrace> trace) {
         if (reader && get) {
             if (trace)
-                trace->started = Clock::now();
-            auto now = wall_ms();
+                trace->started = clock.now();
+            auto now = clock.wall_ms();
             if (auto plan = db.plan_get(args[1])) {
                 if (auto hit = device.cached_pages(plan->block, plan->pages)) {
                     complete(*plan, args[1], now, *hit, &target, resp3, trace);
@@ -288,14 +294,14 @@ class Reactor {
                     ++full;
                     Time waiting;
                     if (trace)
-                        waiting = Clock::now();
+                        waiting = clock.now();
                     do {
                         progress();
                     } while (pending == slots.size());
                     // Attribute only slot wait to queue time, keeping the
                     // preceding lookup in the execution interval.
                     if (trace) {
-                        auto duration = Clock::now() - waiting;
+                        auto duration = clock.now() - waiting;
                         trace->started += duration;
                         timing.slot.add(duration);
                     }
@@ -306,7 +312,7 @@ class Reactor {
                 auto& s = slots[i];
                 s = {true, &target, resp3, *plan, std::move(args[1]), now, trace, {}};
                 if (trace)
-                    s.issued = Clock::now();
+                    s.issued = clock.now();
                 reader->submit(i, plan->block, plan->pages);
                 target.awaiting_reply = true;
                 ++submitted;
@@ -318,27 +324,27 @@ class Reactor {
         // invalidate a planned read. Index misses and unsealed reads are safe.
         if (!get) {
             if (profile && pending) {
-                auto start = Clock::now();
+                auto start = clock.now();
                 drain();
-                timing.drain.add(Clock::now() - start);
+                timing.drain.add(clock.now() - start);
             } else
                 drain();
             // Consecutive writers in one socket pass cannot starve expiry
             // or cleaning when an earlier publication crossed a deadline.
             if (maintenance_due)
-                maintain(Clock::now());
+                maintain(clock.now());
             if (writer)
                 db.begin_command(async_data);
         }
         if (trace && !reader)
-            trace->started = Clock::now();
+            trace->started = clock.now();
         Time started;
         if (profile && !get)
-            started = Clock::now();
+            started = clock.now();
         auto before = db.read_ns();
         std::string reply;
         try {
-            reply = execute(db, args, wall_ms(), resp3);
+            reply = execute(db, args, clock.wall_ms(), resp3);
         } catch (const Full&) {
             reply = "-OOM storage capacity reached\r\n";
         }
@@ -349,7 +355,7 @@ class Reactor {
                 target.awaiting_reply = true;
                 writing.emplace(&target, std::move(reply));
                 if (profile)
-                    timing.command.add(Clock::now() - started);
+                    timing.command.add(clock.now() - started);
                 data_writes += db.staged.size();
                 for (const auto& extent : db.staged)
                     data_pages += extent.data.size() / page;
@@ -358,7 +364,7 @@ class Reactor {
             db.commit();
         }
         if (profile && !get)
-            timing.command.add(Clock::now() - started);
+            timing.command.add(clock.now() - started);
         target.append(std::move(reply));
         reply_ready(trace);
     }
@@ -368,11 +374,11 @@ class Reactor {
     void advance() {
         bool publishing = writing.has_value();
         progress();
-        auto now = Clock::now();
+        auto now = clock.now();
         if (now >= flush) {
             drain();
             db.periodic();
-            flush = Clock::now() + interval;
+            flush = clock.now() + interval;
         }
         if (maintenance_due || now >= tick || db.copying() || db.needs_cleaning()) {
             // Draining a slow commit here would strand ready read replies
@@ -390,7 +396,7 @@ class Reactor {
         if (pending || writing || !queue.empty() || db.copying())
             return 0;
         return std::max<int>(0,
-                             std::chrono::ceil<Ms>(std::min(tick, flush) - Clock::now()).count());
+                             std::chrono::ceil<Ms>(std::min(tick, flush) - clock.now()).count());
     }
     void shutdown() {
         while (!queue.empty()) {
@@ -401,4 +407,5 @@ class Reactor {
         db.commit();
     }
 };
+using Reactor = BasicReactor<ReactorClock>;
 } // namespace tower

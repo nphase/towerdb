@@ -10,6 +10,13 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [ ] **Measure the Linux TCP path between two hosts.** Compare against loopback with the same client count, load and server. Measure client dispatch delay, round-trip time, server stalls, retransmissions and CPU load. Account separately for TLS and proxy overhead. Verify that the client can sustain the offered rate.
 - [ ] **Evaluate [DPDK networking](https://doc.dpdk.org/guides/prog_guide/ethdev/ethdev.html) only if the two-host measurements show a network bottleneck.** Compare a userspace TCP implementation with tuned Linux TCP on the same hosts. Require Redis client compatibility, equivalent transport security and a repeatable end-to-end benefit that justifies dedicated cores and NIC ownership.
 
+## Reactor reliability
+
+- [x] Drive reactor deadlines and expiry from independent virtual clocks. Replay 128 commit and completion schedules and check recovery. See the [R2 review](docs/redpanda.md#r2-and-towerdb).
+- [ ] Model publication safety, reader dependencies and extent reuse, then replay counterexamples against the engine.
+- [ ] Measure fair scheduling under sustained writes, reads and cleaning before changing reactor work budgets.
+- [ ] Measure allocator overhead under shard imbalance, including RSS, bytes per key and cross-thread frees.
+
 ## Measurement protocol
 
 Start with the 85/15 workload and 8 KiB values. Keep the durable acknowledgment boundary fixed. Repeat with a hot set and a working set larger than cache. Reverse trial order and publish all passes with response checks, offered and achieved load, errors and CPU use. Confirm any latency gain without profiling. The client GET P99 target is under 250 µs.

@@ -8,6 +8,26 @@
 
 [Redpanda uses pinned threads and asynchronous messages between cores](https://docs.redpanda.com/streaming/current/get-started/architecture/). TowerDB's [single-shard reactor](server.md#single-shard-reactor) already keeps sockets, index, [page cache](../src/page_cache.hpp) and [NVMe queue pair and DMA buffers](../src/nvme.cpp) under one owner. The [file workers](../src/server.cpp) can distribute keys across cores. The SPDK reactor still serves one shard. Keep the existing implementation for these tests. A Seastar port or a network stack replacement would change several variables at once.
 
+## R2 and TowerDB
+
+[Redpanda’s R2 article](https://www.redpanda.com/blog/r2-the-engine-of-engines) makes a useful distinction between the execution model and the way a team verifies it. A reactor can own a shard regardless of whether it uses coroutines, which allocator it uses or how it gets completions. TowerDB can test these choices independently. Redpanda reports results for its own workloads. Its SQL scan benchmarks do not predict the P99 of an 8 KiB durable key lookup.
+
+### First application
+
+TowerDB already had simulated storage faults and a fake completion queue. The [reactor](../src/reactor.hpp) now accepts a clock at compile time. Production uses steady time for deadlines and wall time for key expiry. The test clock advances each independently. The [reactor tests](../tests/reactor.cpp) run 128 schedules covering eight poll positions in a data write, flush, descriptor write and final flush, four elapsed times (9, 10, 11 and 500 ms), two read orders and a writer that stays or disconnects.
+
+Each schedule checks that unrelated reads can complete, a dependent read waits, a connected writer gets its acknowledgment only after the final flush, and a disconnected writer’s accepted mutation survives recovery. The tests also check exactly when maintenance runs, whether a GET admitted before expiry still returns its value and how much time the profile attributes to queueing and storage. A separate test moves wall time backward while the periodic flush and maintenance timers advance. To replay, run `ctest --test-dir build -R '^reactor$' --output-on-failure`. Failures identify the varied inputs. This is bounded coverage. The socket loop, OS scheduling, physical device and every possible interleaving remain outside it.
+
+### What to test next
+
+| Decision | TowerDB experiment | Evidence to require |
+|---|---|---|
+| Scheduling | Compare the existing bounded queue with deficit-weighted round robin between independent reads, eligible writes and maintenance. Account for work in pages or time. Keep dependency checks ahead of scheduling. | Under sustained reads, SET and expiry must make progress. Under compaction, measure the longest gap between socket polls and scheduled GET P99. Avoid copying R2’s work budget without measurement. |
+| Correctness | Model one writer, two readers, cache publication, two durability barriers and a crash in TLA+. Replay counterexamples against the C++ reactor. Start arithmetic checks with packed addresses and TTL overflow. | No early ACK, stale dependent read or reuse of a live extent. Show that changing a barrier or ownership check breaks the test. The current schedules cover a finite set of cases. |
+| Memory | Separate shard ownership from allocator choice. Compare the platform allocator and mimalloc under skew and cross-thread frees. Preserve DMA ownership and the cache budget. | Measure peak RSS and bytes per key alongside P99. At 100B keys even one extra byte per key costs 100 GB. The warmed short-key GET already avoids ordinary heap allocation. |
+| Errors | Distinguish invalid requests, backpressure, transient transport failures and uncertain writes. Try typed results at the submission boundary. | A failed device completion still fences the owner. A timeout after submission must never turn into a successful ACK or a blind retry of a counter. |
+| Runtime | Keep the SPDK queue pair. Use the same acceptance tests and benchmark to compare a Seastar shard with the existing reactor. | Measure tail latency, CPU, peak memory, overload behavior and recovery. No framework change follows from R2 alone. |
+
 ## Experiments in order
 
 ### 1. Find time spent away from sockets
