@@ -9,7 +9,7 @@ import sys
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
-from expiry_report import report, validate
+from expiry_report import report, reuse_report, validate
 
 
 def reject(fn, data):
@@ -52,3 +52,39 @@ for row in rows:
     bad = deepcopy(row)
     bad["windows"][-1]["backlog"] += 1
     reject(validate, bad)
+
+
+path = repo / "docs/results/docker-expiry100.jsonl"
+scheduled = list(map(json.loads, path.read_text().splitlines()))
+with redirect_stdout(StringIO()) as table:
+    reuse_report(scheduled)
+assert table.getvalue().strip() in (repo / "docs/expiry.md").read_text()
+reject(reuse_report, scheduled[1:])
+reject(reuse_report, scheduled[::-1])
+reject(report, scheduled)
+reject(reuse_report, rows)
+for row, original in zip(scheduled, rows):
+    bad = deepcopy(row)
+    bad["case"] = original["case"]
+    reject(validate, bad)
+    bad = deepcopy(original)
+    bad["case"] = row["case"]
+    reject(validate, bad)
+    for k in ("refused", "owner_refusals"):
+        bad = deepcopy(row)
+        bad["turns"][2][k][0] += 1
+        reject(validate, bad)
+    bad = deepcopy(row)
+    bad["final"]["storage_refusals"] += 1
+    reject(validate, bad)
+    bad = deepcopy(row)
+    bad["CAPACITY"]["refused"] += 1
+    reject(validate, bad)
+    bad = deepcopy(row)
+    bad["turns"][1]["attempts"].pop()
+    reject(validate, bad)
+    for i, j, value in ((0, 0, 99999999), (1, 0, 100000000), (2, 1, 10**12),
+                        (0, 2, -1), (-1, 2, 9)):
+        bad = deepcopy(row)
+        bad["turns"][1]["attempts"][i][j] = value
+        reject(validate, bad)

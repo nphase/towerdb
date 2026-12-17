@@ -9,6 +9,8 @@ import subprocess
 import sys
 import time
 
+import redis
+
 from spdk_group import serve, shard, connect, env
 
 KEYS, FIXED, NSEC = 16384, 12000, 10**9
@@ -49,6 +51,35 @@ def put(peer, ids):
             assert pipe.execute() == [True] * len(batch)
 
 
+def attempt(peer, batches, target):
+    # Interleave owners so a busy owner does not have to wait for every
+    # other owner's requests. The first attempt is independent of INFO.
+    order = [(j, batch[k]) for k in range(max(map(len, batches)))
+             for j, batch in enumerate(batches) if k < len(batch)]
+    pending = [[] for _ in batches]
+    stamps = []
+    for pos in range(0, len(order), 32):
+        group = order[pos:pos+32]
+        with peer.pipeline(transaction=False) as pipe:
+            for _, i in group:
+                pipe.set(key(i), value(i))
+            if not pos:
+                sleep_until(target + 100_000_000)
+            start = time.monotonic_ns() - target
+            replies = pipe.execute(raise_on_error=False)
+            end = time.monotonic_ns() - target
+            assert len(replies) == len(group)
+            refused = 0
+            for (j, i), reply in zip(group, replies):
+                if reply is not True:
+                    assert isinstance(reply, redis.ResponseError) and str(reply).endswith(
+                        "storage capacity reached"), (i, reply)
+                    pending[j].append(i)
+                    refused += 1
+            stamps.append((start, end, refused))
+    return pending, stamps
+
+
 def check_all(peer, live, gone):
     assert peer.dbsize() == KEYS
     for groups, present in ((live, True), (gone, False)):
@@ -60,7 +91,9 @@ def check_all(peer, live, gone):
 
 
 def run(directory):
-    _, runtime, owners, budget, rep = directory.name.split("-")
+    series, runtime, owners, budget, rep = directory.name.split("-")
+    assert series in ("expiry", "expiry100")
+    scheduled = series == "expiry100"
     n, budget = int(owners), int(budget)
     limit = KEYS // n
     assert runtime in ("seastar", "native") and n in (1, 4)
@@ -98,6 +131,7 @@ def run(directory):
 
         def turn(name, counts):
             before = peer.info()
+            accepted = [0] * n
             assert before["keys"] == KEYS
             victims, replacements = [], []
             for j, count in enumerate(counts):
@@ -133,7 +167,7 @@ def run(directory):
             history = []
             def sample(m):
                 elapsed = time.monotonic_ns() - target
-                left = retained(m, counts)
+                left = retained(m, [c-a for c, a in zip(counts, accepted)])
                 assert elapsed < 15 * NSEC, (name, left)
                 if history:
                     assert all(a <= b for a, b in zip(left, history[-1][1]))
@@ -151,15 +185,31 @@ def run(directory):
                 misses.append(time.monotonic_ns() - start)
                 if j % 16 == 15 and None in released:
                     sample(peer.info())
+            extra = {}
+            retry = replacements
+            if scheduled:
+                retry, batches = attempt(peer, replacements, target)
+                refused = list(map(len, retry))
+                accepted = [c-r for c, r in zip(counts, refused)]
+                sample(peer.info())
+                extra.update(attempts=batches, refused=refused)
+                print(name, "attempt_ms", batches[0][0]/1e6, batches[-1][1]/1e6,
+                      "refused", refused, flush=True)
             while None in released:
                 sample(peer.info())
                 if None in released:
                     time.sleep(.002)
             after = peer.info()
-            assert after["keys"] == KEYS - len(victims)
-            for j, batch in enumerate(replacements):
+            assert after["keys"] == KEYS - len(victims) + sum(accepted)
+            if scheduled:
+                fields = (["key_limit_refusals"] if n == 1 else
+                          [f"reactor_{i}_key_limit_refusals" for i in range(n)])
+                extra["owner_refusals"] = [after[k] - before[k] for k in fields]
+                assert extra["owner_refusals"] == refused
+                assert after["storage_refusals"] - before["storage_refusals"] == sum(refused)
+            for j, batch in enumerate(retry):
                 put(peer, batch)
-                live[j].extend(batch)
+                live[j].extend(replacements[j])
             assert peer.dbsize() == KEYS
             finish = time.monotonic_ns()
             changes = {k: after[k] - before[k] for k in ("checkpoints", "pages_read", "pages_written")}
@@ -169,7 +219,7 @@ def run(directory):
             result["turns"].append(dict(name=name, counts=counts, first=first, first_ns=at_first,
                                         latest_ns=latest-target, released_ns=released,
                                         target_ns=target, finish_ns=finish, history=history,
-                                        miss_ns=misses, **changes))
+                                        miss_ns=misses, **extra, **changes))
             print(name, "retained", first, "last_ms", max(released)/1e6,
                   "miss_p99_us", sorted(misses)[356]/1e3, changes, flush=True)
 
@@ -196,7 +246,8 @@ def run(directory):
                 if load.poll() is None:
                     load.kill()
         final = peer.info()
-        assert final["storage_refusals"] == final["rejected_commands"] == 0
+        assert final["rejected_commands"] == 0
+        assert final["storage_refusals"] == sum(sum(t.get("refused", [])) for t in result["turns"])
         assert final["keys"] == KEYS and not final["cache_mib"]
         result["final"] = {k: final[k] for k in ("keys", "checkpoints", "storage_refusals",
                            "rejected_commands", "logical_bytes", "pages_read", "pages_written")}

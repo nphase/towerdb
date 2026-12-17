@@ -12,10 +12,38 @@ NSEC = 10**9
 ORDER = ([f"expiry-native-4-{budget}-{rep}" for rep, budgets in
           ((1, (0, 1, 8, 32)), (2, (32, 8, 1, 0))) for budget in budgets] +
          [f"expiry-{engine}-1-{budget}-1" for engine in ("native", "seastar") for budget in (0, 8)])
+REUSE = [name.replace("expiry-", "expiry100-") for name in ORDER]
+
+
+def validate_attempts(t):
+    # A refused slot was still held at the last observation before the
+    # first batch. Every accepted ID occupies a slot after the last batch.
+    check({"attempts", "refused", "owner_refusals"} <= t.keys() and
+          len(t["attempts"]) == 12, "replacement batches")
+    total = 0
+    last = max(100_000_000, t["first_ns"] + sum(t["miss_ns"]))
+    for index, (start, end, failed) in enumerate(t["attempts"]):
+        size = 8 if index == 11 else 32
+        check(last <= start < end <= t["finish_ns"] - t["target_ns"] and
+              type(failed) is int and 0 <= failed <= size, "replacement timing or count")
+        last = end
+        total += failed
+    check(total == sum(t["refused"]) and t["refused"] == t["owner_refusals"] and
+          len(t["refused"]) == len(t["counts"]), "owner refusals")
+    first = t["attempts"][0][0]
+    check(all(stamp <= first or last <= stamp for stamp, _ in t["history"]),
+          "unexpected sample inside replacement pipelines")
+    prior = [left for stamp, left in t["history"] if stamp <= first]
+    check(prior and all(type(f) is int and 0 <= f <= max_left
+                        for f, max_left in zip(t["refused"], prior[-1])), "refused free slot")
+    check(all(0 <= left <= f for stamp, sample in t["history"] if stamp >= last
+              for left, f in zip(sample, t["refused"])), "retained after attempt")
+    return total
 
 
 def validate(r):
-    check(r["case"] in ORDER, "unexpected trial")
+    scheduled = r["case"] in REUSE
+    check(scheduled or r["case"] in ORDER, "unexpected trial")
     _, runtime, width, budget, _ = r["case"].split("-")
     n = int(width)
     check(r["owners"] == n and r["runtime"] == runtime and r["budget"] == int(budget) and
@@ -26,7 +54,7 @@ def validate(r):
     load, cap, end = r["LOAD"], r["CAPACITY"], r["final"]
     check(load["completed"] == cap["offered"] == 192000 and
           cap["refused"] == cap["refused_in_window"] == r["REFUSED"]["samples"] ==
-          end["storage_refusals"] == end["rejected_commands"] == 0 and
+          end["rejected_commands"] == 0 and
           0 <= load["in_window"] <= 192000 and load["drain_ns"] >= 0 and
           (load["in_window"] == 192000) == (load["drain_ns"] == 0), "foreground completion")
     for op, count in (("GET", 163122), ("SET", 28878)):
@@ -50,6 +78,7 @@ def validate(r):
     skew = [256, 64, 32, 8] if n == 4 else [360]
     check([t["name"] for t in r["turns"]] == ["quiet", "even", "skew"], "expiry turns")
     previous = None
+    failed = 0
     for t, counts in zip(r["turns"], (skew, [360//n]*n, skew[::-1])):
         start, stop = t["target_ns"], t["finish_ns"]
         check(t["counts"] == counts and t["first"] == t["history"][0][1] and
@@ -61,9 +90,12 @@ def validate(r):
                r["start_ns"] <= start-500_000_000 < stop <= r["start_ns"] + 12*NSEC),
               "burst outside its load interval")
         previous = stop
-        check(0 <= t["interleaves"] <= t["checkpoints"] + n and
+        # Only the scheduled run counts the first replacement writes here.
+        # Those writes can start a cleaning lap even during the quiet burst.
+        check(t["checkpoints"] >= 0 and 0 <= t["interleaves"] <= t["checkpoints"] + n and
               (int(budget) or not t["interleaves"]) and
-              (t["checkpoints"] > 0) == (t["name"] != "quiet") and
+              (scheduled or t["name"] != "quiet" or t["checkpoints"] == 0) and
+              (t["name"] == "quiet" or t["checkpoints"] > 0) and
               min(t["pages_read"], t["pages_written"]) > 0, "cleaner progress")
         left, offset = counts, 0
         released = [None] * n
@@ -76,6 +108,11 @@ def validate(r):
                     released[j] = elapsed
             left, offset = sample, elapsed
         check(not any(left) and released == t["released_ns"], "incomplete expiry")
+        if scheduled:
+            failed += validate_attempts(t)
+        else:
+            check(not {"attempts", "refused", "owner_refusals"}.intersection(t), "mixed schedule")
+    check(end["storage_refusals"] == failed, "first attempt refusals")
     for field in ("checkpoints", "pages_read", "pages_written"):
         check(sum(t[field] for t in r["turns"]) <= end[field], "owner totals")
 
@@ -104,14 +141,33 @@ def report(rows):
               f"{r['windows'][-1]['backlog']:,} | {end['pages_written']:,} | {tombstones:,} |")
 
 
+def reuse_report(rows):
+    check([r["case"] for r in rows] == REUSE, "missing or misordered run")
+    print("| Case | Quiet refused | Even refused | Skew refused | First batch start ms | "
+          "Last batch end ms | GET P99 µs | GET P99.9 µs | SET P99 µs | Pages written |")
+    print("|---|" + "---:|" * 9)
+    for r in rows:
+        validate(r)
+        turns = r["turns"]
+        counts = " | ".join(str(sum(t["refused"])) for t in turns)
+        def interval(index, pos):
+            times = [t["attempts"][index][pos] / 1e6 for t in turns]
+            return f"{min(times):.1f}–{max(times):.1f}"
+        print(f"| {r['case'][10:]} | {counts} | {interval(0, 0)} | {interval(-1, 1)} | "
+              f"{r['GET']['p99_ns']/1e3:,.1f} | {r['GET']['p999_ns']/1e3:,.1f} | "
+              f"{r['SET']['p99_ns']/1e3:,.1f} | {r['final']['pages_written']:,} |")
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("input", type=Path)
     cli.add_argument("--save", type=Path)
+    cli.add_argument("--reuse", action="store_true", help="check the 100 ms replacement schedule")
     args = cli.parse_args()
-    rows = ([read(args.input / name) for name in ORDER] if args.input.is_dir()
+    order = REUSE if args.reuse else ORDER
+    rows = ([read(args.input / name) for name in order] if args.input.is_dir()
             else list(map(json.loads, args.input.read_text().splitlines())))
-    report(rows)
+    (reuse_report if args.reuse else report)(rows)
     if args.save:
         with args.save.open("x") as f:
             for row in rows:

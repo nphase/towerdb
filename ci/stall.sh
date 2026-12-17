@@ -35,7 +35,7 @@ trial() (
     # Specific layouts take priority over workload tags like "-clean-".
     local size=512 capacity=8192
     case "$label" in
-        expiry-*) size=224 ;;
+        expiry-*|expiry100-*) size=224 ;;
         plain-group-*) size=704 ;;
         density-*-compact-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*|hold-*|spread-*|admit-*|issued-*|margin-*|dispatch-*|drivers-*|steady-*|ramp-*|watch-*) size=64 ;;
         density-*|export-dense-banks-*) size=128 ;;
@@ -62,7 +62,7 @@ trial() (
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     case "$label" in
-        expiry-*)
+        expiry-*|expiry100-*)
             python3 -B /src/tests/expiry_churn.py "$output"
             return ;;
         wide-*|wake-*|density-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*|hold-*|spread-*|admit-*|issued-*|margin-*|dispatch-*|drivers-*|steady-*|ramp-*|watch-*)
@@ -483,19 +483,20 @@ case "${1:-sweep}" in
         for n in 1 2 4; do
             trial "export-witness-$n" 0 recovery "$n" witness
         done ;;
-    expiry-native-[14]-[018]-[12]|expiry-native-4-32-[12]|expiry-seastar-1-[08]-1)
+    expiry-native-[14]-[018]-[12]|expiry-native-4-32-[12]|expiry-seastar-1-[08]-1|\
+    expiry100-native-[14]-[018]-[12]|expiry100-native-4-32-[12]|expiry100-seastar-1-[08]-1)
         trial "$1" 0 expiry ;;
-    expiry)
+    expiry|expiry100)
         for rep in 1 2; do
             budgets=(0 1 8 32)
             if [[ $rep == 2 ]]; then budgets=(32 8 1 0); fi
             for budget in "${budgets[@]}"; do
-                trial "expiry-native-4-$budget-$rep" 0 expiry
+                trial "$1-native-4-$budget-$rep" 0 expiry
             done
         done
         for runtime in native seastar; do
             for budget in 0 8; do
-                trial "expiry-$runtime-1-$budget-1" 0 expiry
+                trial "$1-$runtime-1-$budget-1" 0 expiry
             done
         done ;;
     route-recovery)

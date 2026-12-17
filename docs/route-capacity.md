@@ -42,7 +42,7 @@ The [optional expiry index](expiry.md#capacity-cost) adds upper levels above tho
 
 ## Expired keys and replacement writes
 
-**A key can already miss on GET and still consume a position in the index.** In this four-owner trial, reserving 64 more key positions per owner let all 512 replacement SETs succeed on the first attempt. With just enough space for the original keys, 42 and 47 replacements were refused. The [server counters](server.md#options-and-semantics) identified every refusal as a key limit. None came from the storage page budget.
+**A key can already miss on GET and still consume a position in the index.** In this four-owner trial, reserving 64 more key positions per owner let all 512 replacement SETs succeed on the first attempt. With just enough space for the original keys, 42 and 47 replacements were refused. The [server counters](server.md#options-and-semantics) identified every refusal as a key limit. None came from the storage page budget. A [separate four-owner comparison](expiry.md#replacement-writes-scheduled-at-100-ms) kept the key limit full, scheduled new IDs starting 100 ms after expiry and varied the expiry budget.
 
 The [network test](../tests/route_recovery.py) uses a fresh 64 MiB RAM-backed SPDK NVMe/TCP namespace in each run. Each native owner has 4,096 pages. It uses durable replies, asynchronous overwrites, a 94% circular cleaning trigger, paced SET groups of up to eight and [queued GETs](write-delays.md#serving-independent-queued-gets). It sends eight-byte IDs with versioned 8 KiB values. This is an admission and recovery test with bursts of writes. It has no scheduled latency target.
 

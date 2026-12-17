@@ -89,6 +89,39 @@ All twelve runs accepted every operation. They verified 196,608 live values and 
 
 The four-owner eight-read runs wrote about 1.4–2.1% more engine pages than the matched default passes. Some of that difference reflects the extra tombstones. Raw page writes do not establish device wear. The publication counts in the first table cover shorter intervals when slots return faster. Keep the existing default. These short trials in a [VM with measured scheduling gaps](client-pacing.md#timing-without-towerdb) leave the sustained remote latency and physical endurance questions open.
 
+## Replacement writes scheduled at 100 ms
+
+With four owners, the default sweep refused **2,017 of 2,160** first attempts to replace expired keys. Of those, 1,335 refusals came from 1,440 attempts during concurrent load. Each opt-in budget accepted **2,160 of 2,160** on the first attempt. All eight four-owner runs had foreground GET P99 under 250 µs, including both runs with heavy refusals. An admission check is essential when interpreting the latency results.
+
+A [second series](results/docker-expiry100.jsonl) used the same maximum-size population, TTL schedule, cleaner settings and 85/15 foreground traffic. Instead of waiting for the owner counts to fall, the second client tried to insert 360 new IDs starting 100 ms after each target deadline. It checked the 360 expired GETs first, then submitted eleven pipelines of 32 SETs and one of eight. Each batch rotated among owners with work left. Client and server ran on loopback with a RAM target.
+
+The three refusal columns count first attempts out of 360 per burst. Timing columns span all three bursts and use the same target deadline as zero. They show when the client called the first pipeline and when the last pipeline returned. Client scheduling, GET checks and earlier replies can delay submission. The results describe a sequence of requests over that interval. They cannot establish how many slots were available at precisely 100 ms.
+
+| Case | Quiet refused | Even refused | Skew refused | First batch start ms | Last batch end ms | GET P99 µs | GET P99.9 µs | SET P99 µs | Pages written |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| native-4-0-1 | 341 | 339 | 325 | 101.2–110.1 | 113.9–153.4 | 115.7 | 324.1 | 319.5 | 723,031 |
+| native-4-1-1 | 0 | 0 | 0 | 101.6–110.1 | 152.8–167.7 | 140.8 | 560.1 | 371.2 | 736,735 |
+| native-4-8-1 | 0 | 0 | 0 | 101.5–109.2 | 148.3–171.8 | 130.7 | 343.0 | 333.3 | 731,812 |
+| native-4-32-1 | 0 | 0 | 0 | 106.7–110.1 | 145.4–165.9 | 108.7 | 408.6 | 309.2 | 731,621 |
+| native-4-32-2 | 0 | 0 | 0 | 100.9–110.1 | 143.2–173.7 | 153.1 | 1,097.7 | 375.3 | 731,616 |
+| native-4-8-2 | 0 | 0 | 0 | 103.5–103.9 | 140.5–168.8 | 232.4 | 24,707.1 | 510.5 | 731,578 |
+| native-4-1-2 | 0 | 0 | 0 | 100.9–110.1 | 146.1–170.8 | 110.8 | 1,314.8 | 315.9 | 736,183 |
+| native-4-0-2 | 341 | 337 | 334 | 100.2–104.7 | 113.7–142.0 | 113.3 | 1,531.9 | 316.9 | 722,816 |
+| native-1-0-1 | 355 | 358 | 358 | 101.4–107.1 | 114.5–136.8 | 44,826.6 | 81,002.5 | 48,234.5 | 691,831 |
+| native-1-8-1 | 0 | 0 | 0 | 104.4–110.1 | 133.0–191.5 | 91.6 | 625.7 | 549.9 | 705,193 |
+| seastar-1-0-1 | 351 | 358 | 357 | 100.4–101.6 | 111.6–129.0 | 145.2 | 1,755.1 | 734.2 | 694,175 |
+| seastar-1-8-1 | 0 | 0 | 0 | 101.1–107.8 | 133.8–186.3 | 2,744.3 | 34,144.3 | 5,742.6 | 705,150 |
+
+The [validator](../ci/expiry_report.py) checks each pipeline against the clock and reconciles refusals across replies, per-owner key limits and total storage failures. The 192,000 timed foreground operations in each trial are counted separately. The client deducted accepted IDs when tracking the remaining expired slots. Only refused replacement IDs were retried, after every owner had released all the old slots. Timing of those retries is outside the foreground percentiles. Slot release can occur during the gap between INFO samples, including the time spent sending replacements. Use the first series above for release timing.
+
+With four owners and a budget of eight, engine page writes rose about 1.2% on both passes relative to the default. GET P99.9 reached 24.7 ms in one of those passes. A budget of one took more pages but held GET P99 below 250 µs in each one-second window on both passes. These short trials leave the default unchanged. They do not predict the behavior of an application with a stricter deadline or a slower device.
+
+The [one-second windows](client-pacing.md#one-minute-runs) show how dispatch delays can dominate the aggregate. In the slowest second on the native single owner with default expiry, GET P99 was 81.79 ms from scheduled arrival. The corresponding dispatch P99 was 81.13 ms and round-trip P99 was 2.82 ms. The longest exchange in that window was a SET sent 2.638 seconds into load, after the first loaded replacement round ended at 2.249 seconds. The exchange lasted 77.32 ms. In the second four-owner run at budget eight, the worst second had GET P99 of 25.49 ms, dispatch P99 of 24.77 ms and round-trip P99 of 0.75 ms. Percentiles summarize separate distributions and cannot be added. Dispatch time includes waiting for the previous reply. These measurements do not identify the cause of the stalls.
+
+The single-owner native and Seastar cases each accepted all 1,080 first attempts with budget eight. The native run measured 91.6 µs GET P99 and the Seastar run measured 2.74 ms. In Seastar's slowest second, between the two loaded bursts, dispatch P99 reached 34.21 ms and round-trip P99 reached 1.74 ms. Seastar used its POSIX timer fallback and lacked real-time timer priority in the container. Each configuration ran only once on one owner, with large stalls in different runs. Keep the native default pending dedicated CPU and physical NVMe trials.
+
+All 12 runs completed all 2,304,000 foreground operations combined. After retries and process kills, native recovery checked 196,608 live values and 12,960 absent keys, including both Seastar runs. This again leaves physical power loss untested.
+
 ## Interruptions and recovery
 
 The [cut test](../tests/crash.cpp) fills a circular index with 32 TTL records and a persistent witness. It relocates four records before the deadline, then expires all 32 between cleaner publications. Their 256-byte keys force the tombstones across several page writes. It replaces a moved key, observes its reply and publishes another cleaner slice.
@@ -109,5 +142,8 @@ docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-seastar 
 python3 -B ci/expiry_report.py "$out" --save "$out/expiry.jsonl"
 python3 -B ci/expiry_report.py docs/results/docker-expiry.jsonl
 python3 -B ci/route_capacity.py docs/results/routes-100b.json --owners 1 4 16 64 --expiry-index
+docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-seastar bash /src/ci/stall.sh expiry100
+python3 -B ci/expiry_report.py --reuse "$out" --save "$out/expiry100.jsonl"
+python3 -B ci/expiry_report.py --reuse docs/results/docker-expiry100.jsonl
 python3 -B tests/expiry_results.py
 ```

@@ -1,5 +1,7 @@
 # Comparing a Seastar shard with the native reactor
 
+The [expiry comparison](expiry.md#replacement-writes-scheduled-at-100-ms) checks how many replacement SETs each runtime can admit while serving scheduled 85/15 traffic at a full index.
+
 ## What runs on each core
 
 The optional `towerd_seastar` executable uses [Seastar 25.05](https://github.com/scylladb/seastar/tree/8df8212e53577e1d8477a5c901457cd61d88afc7) for scheduling and Linux TCP with epoll. A single pinned shard accepts authenticated connections on 127.0.0.1. Each connection runs a coroutine. It reads a bounded frame, submits one command, waits for its result and flushes the reply before processing another command from that connection. A gate keeps the shard alive while connections drain. The 513th simultaneous client is refused. Seastar's own DPDK backend is disabled. SPDK still uses DPDK for its environment. Both use the system allocator in this build.
