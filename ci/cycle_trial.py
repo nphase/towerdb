@@ -21,14 +21,14 @@ FIELDS = ("durability", "shards", "ring", "cache_mib", "keys", "checkpoints", "l
           "poll_us", "rotate_accept", "expiry_budget", "async_expiry", "ring_start_pct",
           "scale_reclaim", "pack_reclaim")
 PER_OWNER = ("cpu", "keys", "async_gets", "ring_inline_gets", "forwarded", "async_commits",
-             "joined_sets", "storage_refusals", "key_limit_refusals", "probe_reads",
+             "joined_sets", "storage_refusals", "key_limit_refusals", "probe_reads", "ttl_probe_reads",
              "ring_limit_hits", "ring_scaled_slices", "ring_early_slices", "ring_extra_slices",
              "ring_paced_groups", "ring_async_commits", "ring_async_extents", "expiry_reads",
              "expiry_commits", "gets_during_expiry_reads", "gets_during_expiry_commit")
 
 
 def run(path):
-    _, count, policy, rep = path.name.split("-")
+    _, count, policy, rep = path.name.rsplit("-", 3)
     check(policy in ("single", "packed") and rep in ("1", "2"), "workload")
     options = list(OPTIONS)
     options[options.index("--ring-start-pct")+1] = "93"

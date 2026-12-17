@@ -553,10 +553,10 @@ case "${1:-sweep}" in
     cycle)
         for count in 6600 7780; do
             for choice in single-1 packed-1 packed-2 single-2; do
-                trial "cycle-$count-$choice" 16000 churn
+                trial "cycle-ttl-$count-$choice" 16000 churn
             done
         done ;;
-    cycle-*-*-*) trial "$1" 16000 churn ;;
+    cycle-ttl-*-*-*) trial "$1" 16000 churn ;;
     prefix-reads-middle|prefix-width-middle|prefix-reads-pack|prefix-width-pack)
         choices=(mid-1 lead-1 lead-2 mid-2)
         if [[ $1 == *-pack ]]; then

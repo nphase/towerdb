@@ -537,6 +537,7 @@ struct Server {
         }
         if (cfg.async_probes) {
             inbox->probes = reactor->probe_reads;
+            inbox->ttl_probes = reactor->ttl_probe_reads;
             inbox->concurrent_gets = reactor->gets_during_probe;
         }
         inbox->commits = reactor->commits;
@@ -713,6 +714,7 @@ struct Server {
                 field(prefix + "async_gets", peer.submitted);
                 field(prefix + "joined_sets", peer.joined_sets);
                 field(prefix + "probe_reads", peer.probes);
+                field(prefix + "ttl_probe_reads", peer.ttl_probes);
                 field(prefix + "gets_during_probe", peer.concurrent_gets);
                 field(prefix + "async_commits", peer.commits);
                 field(prefix + "publishing", peer.publishing);
@@ -739,6 +741,7 @@ struct Server {
         field("async_writes", cfg.async_writes);
         field("async_probes", cfg.async_probes);
         field("probe_reads", reactor ? reactor->probe_reads : 0);
+        field("ttl_probe_reads", reactor ? reactor->ttl_probe_reads : 0);
         field("gets_during_probe", reactor ? reactor->gets_during_probe : 0);
         field("yield_reads", cfg.yield_reads);
         field("work_budgets", cfg.work_budgets);

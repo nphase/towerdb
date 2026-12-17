@@ -141,11 +141,16 @@ template <class Clock> class BasicReactor {
         return a.size() == 3 && a[0].size() == 3 && a[1].size() <= 256 && a[2].size() <= 8192 &&
                upper(a[0]) == "SET";
     }
+    // Expiring SETs can wait for space and verify an overwrite. Keep them
+    // out of plain SET groups, which stage followers without a deadline.
+    bool can_overwrite(const Args& a) const {
+        return simple_set(a) || (a.size() == 5 && timed_set_deadline(a, clock.wall_ms()));
+    }
     bool space_pressure(const Args& a, bool early = false) const {
         constexpr auto coverage = Engine::slice_extents * (1 + early_limit);
-        return reclamation == Phase::idle && a.size() == 3 &&
+        return reclamation == Phase::idle && (a.size() == 3 || a.size() == 5) &&
                db.needs_set_space(a[1].size(), a[2].size(), early, scale_reclaim ? coverage : 0) &&
-               simple_set(a) &&
+               can_overwrite(a) &&
                (db.copying() || db.needs_cleaning());
     }
     void join_waiting_sets() {
@@ -403,8 +408,8 @@ template <class Clock> class BasicReactor {
         auto& target = p.target ? *p.target : discarded;
         target.awaiting_reply = false;
         db.begin_command(true);
-        // Only the three-argument SET is eligible. Its reply is identical
-        // under RESP2 and RESP3. Detach disconnected writers after staging.
+        // Unconditional SET has the same reply under RESP2 and RESP3.
+        // Detach disconnected writers after staging.
         execute_ready(target, p.args, false, false, {}, p.verified);
         if (!p.target)
             disconnect(discarded);
@@ -639,7 +644,7 @@ template <class Clock> class BasicReactor {
     RequestLog* requests = nullptr;
     size_t trace_owner = 0;
     size_t submitted = 0, peak = 0, full = 0, storage_refusals = 0, key_limit_refusals = 0;
-    size_t probe_reads = 0, gets_during_probe = 0;
+    size_t probe_reads = 0, ttl_probe_reads = 0, gets_during_probe = 0;
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
     size_t expiry_interleaves = 0, expiry_reads = 0, expiry_commits = 0;
@@ -944,7 +949,7 @@ template <class Clock> class BasicReactor {
             // or cleaning when an earlier publication crossed a deadline.
             if (maintenance_due)
                 maintain(clock.now());
-            if (async_probes && simple_set(args)) {
+            if (async_probes && can_overwrite(args)) {
                 if (auto plan = db.plan_get(args[1])) {
                     if (auto hit = device.cached_pages(plan->block, plan->pages)) {
                         auto checked = verify_key(*plan, args[1], *hit);
@@ -955,6 +960,7 @@ template <class Clock> class BasicReactor {
                     // drain() released all foreground slots. Reserve the last
                     // one and admit at most depth - 1 independent DMA reads.
                     reader->submit(slots.size() - 1, plan->block, plan->pages);
+                    ttl_probe_reads += args.size() == 5;
                     probing.emplace(&target, std::move(args), *plan);
                     target.awaiting_reply = true;
                     ++probe_reads;
@@ -976,11 +982,19 @@ template <class Clock> class BasicReactor {
         auto before = db.read_ns();
         std::string reply;
         try {
-            if (verified) {
+            if (verified && args.size() == 3) {
                 db.put_checked({args[1], args[2]}, verified);
                 reply = "+OK\r\n";
-            } else
-                reply = execute(db, args, clock.wall_ms(), resp3);
+            } else {
+                // Start the TTL when staging the SET, after any probe wait.
+                // A deadline that now overflows follows the normal error path.
+                const auto now = clock.wall_ms();
+                if (auto deadline = verified ? timed_set_deadline(args, now) : std::nullopt) {
+                    db.put_checked({args[1], args[2], *deadline}, verified);
+                    reply = "+OK\r\n";
+                } else
+                    reply = execute(db, args, now, resp3);
+            }
         } catch (const Full& failure) {
             ++storage_refusals;
             if (failure.limit == Full::Limit::keys)

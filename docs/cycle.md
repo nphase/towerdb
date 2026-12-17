@@ -2,7 +2,7 @@
 
 **Five of eight runs accepted every write and kept scheduled GET p99 under 250 µs.** All eight passed the live reply checks and 57,520 key checks after process loss. The [raw results](results/docker-cycle.jsonl) cover 1,536,000 requests over loopback, with a RAM-backed SPDK NVMe/TCP target. They establish neither remote latency nor persistence through a physical power cut.
 
-## Results
+## Baseline results
 
 | Keys | Run | Refused | Of which PX | GET p99 µs | GET p99.9 ms | SET p99 µs | Misses | Pages written |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|
@@ -28,9 +28,15 @@ The [independent socket test](independent.md) reads keys that stay unchanged. He
 - A GET must return the entire expected payload or a valid expiry miss. The server samples millisecond time between send and receipt of the SET reply. On this shared host, the client allows one millisecond of clock granularity at each end. It rejects early disappearance, late hits and reappearance after a miss. Only one GET overlapped the resulting uncertainty interval across all eight runs. Either result was possible for that GET.
 - The [independent replay](../ci/cycle_ledger.py) checks every final version against the client ledger using the refusal positions, then records a SHA-256 digest of the ordered little-endian 64-bit versions. The [trial](../ci/cycle_trial.py) kills the server after replies and foreground publication, waits for all deadlines, reopens without packing and verifies every key by MGET. The [report](../ci/cycle_report.py) checks each owner's reads, writes, refusals and publications against the scheduled work. The NVMe/TCP target remains alive throughout.
 
+## Expiring writes under pressure
+
+The [baseline revision](https://github.com/nphase/towerdb/commit/637a7a84d208b0aa1ab6e2eb2374c3c91a6dcd48) applied bounded cleaning and asynchronous overwrite reads only to plain SET. In each unpacked high-fill run, the cleaner reached its limit 62 times. The 124 limit hits match the number of refused plain SETs. The 30 remaining refusals were SET PX commands.
+
+The reactor now includes unconditional SET EX and SET PX in both paths. It computes the expiration when staging the write, after the overwrite read. The [reactor tests](../tests/reactor.cpp) cover a device delay longer than the TTL, overflow during the wait, a hash collision, conditional and malformed commands, a dependent read, a disconnect and eleven fault cases. At the relocation reserve the tests verify both a successful write after two extra slices and a refusal that preserves the previous value after sixteen.
+
 ## Reproduce
 
-Use the [allocator image](allocator.md#reproduce) with at least twelve guest CPUs. The recorded runs used Linux ARM64, the native reactor on CPUs 2/4/6/8, the target on CPU 1, the harness on 9 and two polling client workers on 10/11. Each run starts a fresh 64 MiB namespace with durable ACKs and a 93% cleaning trigger. Preload uses one separate socket. Each 12-second timed stream offers 16,000 commands per second. The one-second windows include queueing from scheduled arrival and any final drain.
+Use the [allocator image](allocator.md#reproduce) with at least twelve guest CPUs. Check out the baseline revision and omit `--timed` to rerun the original code. The recorded runs used Linux ARM64, the native reactor on CPUs 2/4/6/8, the target on CPU 1, the harness on 9 and two polling client workers on 10/11. Each run starts a fresh 64 MiB namespace with durable ACKs and a 93% cleaning trigger. Preload uses one separate socket. Each 12-second timed stream offers 16,000 commands per second. The one-second windows include queueing from scheduled arrival and any final drain.
 
 ```sh
 python3 -B ci/cycle_report.py
@@ -38,6 +44,6 @@ python3 -B tests/cycle_results.py
 out=$(mktemp -d)
 docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" -w /out/build \
     towerdb-allocator bash /src/ci/stall.sh cycle
-python3 -B ci/cycle_report.py --collect "$out" > "$out/cycle.jsonl"
-python3 -B ci/cycle_report.py --results "$out/cycle.jsonl"
+python3 -B ci/cycle_report.py --timed --collect "$out" > "$out/cycle.jsonl"
+python3 -B ci/cycle_report.py --timed --results "$out/cycle.jsonl"
 ```

@@ -26,6 +26,18 @@ std::optional<uint64_t> expiry(View input, uint64_t now, bool seconds) {
     return now + uint64_t(value) * uint64_t(scale);
 }
 } // namespace
+
+std::optional<uint64_t> timed_set_deadline(const Args& a, uint64_t now) {
+    if (a.size() != 5 || a[0].size() != 3 || a[1].size() > 256 || a[2].size() > 8192 ||
+        a[3].size() != 2 || upper(a[0]) != "SET")
+        return {};
+    auto unit = upper(a[3]);
+    if (unit != "EX" && unit != "PX")
+        return {};
+    auto deadline = expiry(a[4], now, unit == "EX");
+    return deadline && *deadline ? deadline : std::nullopt;
+}
+
 size_t parse(View s, Args& out) {
     size_t pos = 0;
     out.clear();

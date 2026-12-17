@@ -4,14 +4,17 @@ import argparse
 import json
 from pathlib import Path
 
-from cycle_ledger import expires, replay
+from cycle_ledger import expires, key_id, layout, replay
 from dispatch_report import windows
 from durable_report import check
 from fill_report import check_replies
 from independent_report import widths
 
-ORDER = [f"cycle-{keys}-{arm}" for keys in (6600, 7780)
-         for arm in ("single-1", "packed-1", "packed-2", "single-2")]
+
+def order(timed):
+    prefix = "cycle-ttl" if timed else "cycle"
+    return [f"{prefix}-{keys}-{arm}" for keys in (6600, 7780)
+            for arm in ("single-1", "packed-1", "packed-2", "single-2")]
 
 
 def outcomes(row):
@@ -32,8 +35,9 @@ def outcomes(row):
 
 
 def validate(row):
-    check(row["case"] in ORDER, "unknown trial")
-    _, keys, policy, _ = row["case"].split("-")
+    timed = row["case"].startswith("cycle-ttl-")
+    check(row["case"] in order(timed), "unknown trial")
+    _, keys, policy, _ = row["case"].rsplit("-", 3)
     n, pack = int(keys), policy == "packed"
     check(row["plan"] == dict(keys=n, clients=20, rate=16000, seconds=12, windows=1, poll_workers=2,
                               mixed_records=1, write_keys=n, max_value_bytes=8192, max_key_bytes=256,
@@ -59,9 +63,19 @@ def validate(row):
     outcomes(row)
     events, _, digest = replay(row)
     check(events == row["model"] and digest == row["digest"], "reconstructed versions")
-    for e, o in zip(events, owners):
-        check(min(o.values()) >= 0 and o["storage_refusals"] == e["errors"] and
-              o["key_limit_refusals"] == 0 and
+    ttl_refusals = [0] * len(owners)
+    for k in row["REFUSED_SLOTS"]:
+        slot = int(k[1:])
+        if expires(slot + 1):
+            ttl_refusals[layout(n)[key_id(slot, n)]] += 1
+    for e, o, refused_px in zip(events, owners, ttl_refusals):
+        check(("ttl_probe_reads" in o) == timed, "wrong probe coverage")
+        if timed:
+            check(0 < o["ttl_probe_reads"] <= min(o["probe_reads"], e["ttl"] + refused_px),
+                  "expiring probe count")
+        check(min(o.values()) >= 0 and
+              o["ring_scaled_slices"] <= o["ring_early_slices"] <= o["ring_extra_slices"] and
+              o["storage_refusals"] == e["errors"] and o["key_limit_refusals"] == 0 and
               e["initial"] - e["expired"] <= o["keys"] <= e["initial"] and
               o["async_commits"] + o["joined_sets"] == e["initial"] + e["writes"] and
               o["async_gets"] + o["ring_inline_gets"] <= e["reads"] and
@@ -79,14 +93,15 @@ def validate(row):
           m["commit_generations"] <= row["reopened"], "publication or read accounting")
 
 
-def report(rows):
-    check([r["case"] for r in rows] == ORDER, "missing or reordered trial")
+def report(rows, timed=False):
+    check([r["case"] for r in rows] == order(timed), "missing or reordered trial")
     print("| Keys | Run | Refused | Of which PX | GET p99 µs | GET p99.9 ms | SET p99 µs | Misses | Pages written |")
     print("|---:|---|---:|---:|---:|---:|---:|---:|---:|")
     for r in rows:
         validate(r)
         px = sum(expires(int(k[1:])+1) for k in r["REFUSED_SLOTS"])
-        print(f'| {r["checked"]:,} | {r["case"].split("-", 2)[2]} | {r["CAPACITY"]["refused"]} | '
+        run = "-".join(r["case"].split("-")[-2:])
+        print(f'| {r["checked"]:,} | {run} | {r["CAPACITY"]["refused"]} | '
               f'{px} | {r["GET"]["p99_ns"]/1000:.1f} | {r["GET"]["p999_ns"]/1e6:.3f} | '
               f'{r["SET"]["p99_ns"]/1000:.1f} | {r["GET_MISS"]["samples"]:,} | '
               f'{r["info"]["pages_written"]:,} |')
@@ -95,14 +110,16 @@ def report(rows):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--collect", type=Path, help="directory with verified trials, emit JSONL")
-    parser.add_argument("--results", type=Path, default=Path(__file__).resolve().parents[1] /
-                        "docs/results/docker-cycle.jsonl")
+    parser.add_argument("--timed", action="store_true", help="use trials with asynchronous TTL probes")
+    parser.add_argument("--results", type=Path)
     args = parser.parse_args()
     if args.collect:
-        for name in ORDER:
+        for name in order(args.timed):
             row = json.loads((args.collect/name/"verified").read_text())
             check(row["case"] == name, "wrong case")
             validate(row)
             print(json.dumps(row, separators=(",", ":")))
     else:
-        report(list(map(json.loads, args.results.read_text().splitlines())))
+        file = "docker-cycle-ttl.jsonl" if args.timed else "docker-cycle.jsonl"
+        path = args.results or Path(__file__).resolve().parents[1] / "docs/results" / file
+        report(list(map(json.loads, path.read_text().splitlines())), args.timed)

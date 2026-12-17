@@ -995,7 +995,7 @@ void reclaim_collision() {
     require(r.reclaim_inline_gets == 2 && r.reclaim_extents == 1 && db.cleaned == 1);
 }
 
-void reclaim_pressure(bool space, bool scale = false) {
+void reclaim_pressure(bool space, bool scale = false, bool timed = false) {
     Media io;
     Engine db(io, 100, true, Engine::Format::ring);
     const std::string old(8192, 'o'), next(8192, 'n');
@@ -1010,7 +1010,7 @@ void reclaim_pressure(bool space, bool scale = false) {
     if (scale)
         r.enable_scaled_reclaim();
     ReplyTarget set, after, unrelated;
-    send(r, set, {"SET", "0", next});
+    send(r, set, timed ? Args{"SET", "0", next, "EX", "600"} : Args{"SET", "0", next});
     require(set.awaiting_reply && !r.storage_refusals);
     send(r, after, {"GET", "0"});
     r.advance();
@@ -1032,6 +1032,7 @@ void reclaim_pressure(bool space, bool scale = false) {
     require(r.storage_refusals == !space && !r.key_limit_refusals && r.commits == space);
     Engine recovered(io, 100, false, Engine::Format::ring);
     require(recovered.get("0", 0)->value == (space ? next : old));
+    require(bool(recovered.get("0", 0)->expires) == (timed && space));
     require(recovered.get("4", 0)->value == old);
 }
 
@@ -2347,7 +2348,7 @@ void waiting_commands() {
     require(!recovered.get("remove", 0) && recovered.get("next", 0)->value == "value");
 }
 
-void pending_overwrite(bool oldest, bool detach) {
+void pending_overwrite(bool oldest, bool detach, bool timed) {
     Media io;
     io.oldest_first = oldest;
     Engine db(io, 16, true);
@@ -2360,8 +2361,11 @@ void pending_overwrite(bool oldest, bool detach) {
     BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
                                  true, 1, true, false, true);
     ReplyTarget writer, dependent, separate, extra;
-    send(r, writer, {"set", key, next}, true);
+    send(r, writer, timed ? Args{"set", key, next, "pX", "5"} : Args{"set", key, next}, true);
     require(r.publishing() && r.probe_reads == 1 && r.timeout_ms() == 0);
+    require(r.ttl_probe_reads == timed);
+    // The entire requested TTL can pass before the device read completes.
+    time.wall += 12;
     require(io.order == std::vector<size_t>{1} && db.unchanged(key));
     send(r, dependent, {"GET", key});
     send(r, separate, {"GET", "other"});
@@ -2390,7 +2394,62 @@ void pending_overwrite(bool oldest, bool detach) {
     if (detach)
         require(writer.output == bulk(next));
     Engine reopened(io, 16);
-    require(reopened.size() == 2 && reopened.get(key, 9999)->value == next);
+    require(reopened.size() == 2 && reopened.get(key, 1016)->value == next);
+    require(reopened.get(key, 0)->expires == (timed ? 1017 : 0));
+    require(bool(reopened.get(key, 1017)) == !timed);
+}
+
+void timed_overwrite(bool cache) {
+    Media io;
+    Engine db(io, 4, true);
+    io.configure_cache(cache ? 16 : 0);
+    db.put({"88274", "untouched"});
+    db.put({"45500", "old"});
+    db.commit();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 4, false, false, true);
+    ReplyTarget invalid, conditional, first, timed, last, ttl, other;
+    for (auto v : {"-1", "00", "01", "0", "x", "9223372036854775807"}) {
+        send(r, invalid, {"SET", "45500", "bad", "EX", v});
+        require(invalid.output == "-ERR invalid expire time in set\r\n" && !r.probe_reads);
+        invalid.output.clear();
+    }
+    send(r, conditional, {"SET", "45500", "bad", "PX", "10", "NX"}, true);
+    require(conditional.output == "_\r\n" && !r.probe_reads);
+    // Two keys with the same home slot and fingerprint. The timed SET
+    // must verify the right key, including on the cache collision path.
+    send(r, first, {"SET", "88274", "changed"});
+    send(r, timed, {"SET", "45500", "new", "eX", "2"});
+    send(r, last, {"SET", "88274", "last"});
+    send(r, ttl, {"PTTL", "45500"});
+    send(r, other, {"PTTL", "88274"});
+    r.shutdown();
+    require(first.output == "+OK\r\n" && timed.output == "+OK\r\n" && last.output == "+OK\r\n");
+    require(ttl.output == ":2000\r\n" && other.output == ":-1\r\n");
+    require(!r.shared_commits && r.commits == 3 && r.ttl_probe_reads == !cache);
+    io.configure_cache(0);
+    Engine recovered(io, 4);
+    require(recovered.get("88274", 3000)->value == "last");
+    require(recovered.get("45500", 2999)->value == "new" && !recovered.get("45500", 3000));
+}
+
+void overflow_after_probe() {
+    Media io;
+    Engine db(io, 4, true);
+    db.put({"key", "prior"});
+    db.commit();
+    VirtualClock::State time;
+    time.wall = INT64_MAX - 10;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, false, false, true);
+    ReplyTarget timed;
+    send(r, timed, {"SET", "key", "bad", "PX", "10"});
+    require(timed.awaiting_reply && r.ttl_probe_reads == 1);
+    ++time.wall;
+    r.shutdown();
+    require(!r.commits && timed.output == "-ERR invalid expire time in set\r\n");
+    require(db.get("key", 0)->value == "prior");
 }
 
 void overwrite_collision(bool cache) {
@@ -2420,7 +2479,7 @@ void overwrite_collision(bool cache) {
     require(recovered.get("45500", 0)->value == "last");
 }
 
-void overwrite_failure(int fault) {
+void overwrite_failure(int fault, bool timed) {
     Media io;
     Engine db(io, 4, true);
     db.put({"k", std::string(8192, 'o')});
@@ -2430,7 +2489,8 @@ void overwrite_failure(int fault) {
     ReplyTarget writer, read;
     if (fault < 8)
         io.fault = fault;
-    send(r, writer, {"SET", "k", "new"});
+    send(r, writer, timed ? Args{"SET", "k", "new", "PX", "100"} : Args{"SET", "k", "new"});
+    require(r.ttl_probe_reads == timed);
     send(r, read, {"GET", "k"});
     io.fail_read = fault == 8;
     if (fault == 9)
@@ -2622,6 +2682,8 @@ int main() {
     reclaim_pressure(false);
     reclaim_pressure(false, true);
     reclaim_pressure(true, true);
+    reclaim_pressure(false, true, true);
+    reclaim_pressure(true, true, true);
     for (int fault = -3; fault < 14; ++fault)
         reclaim_failure(fault);
     churn("durable", true, true, true, true, false, false, true, false, true);
@@ -2688,11 +2750,15 @@ int main() {
     grouped_sets();
     for (bool oldest : {false, true}) {
         for (bool detach : {false, true})
-            pending_overwrite(oldest, detach);
+            for (bool timed : {false, true})
+                pending_overwrite(oldest, detach, timed);
         overwrite_collision(oldest);
+        timed_overwrite(oldest);
     }
+    overflow_after_probe();
     for (int fault = 0; fault <= 10; ++fault)
-        overwrite_failure(fault);
+        for (bool timed : {false, true})
+            overwrite_failure(fault, timed);
     churn("durable", true, true, true, true, true, true, true);
     churn("durable", true, true, false, false, false, false, true);
     saturation();
