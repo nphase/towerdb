@@ -144,3 +144,39 @@ docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-spdk bas
 python3 -B ci/proxy_report.py "$out"
 python3 -B ci/proxy_report.py docs/results/docker-proxy.jsonl
 ```
+
+## Sharing publication between queued SETs
+
+**Keep individual publication as the default.** The [two-host traces](network.md#where-the-delays-began) suggested reducing the number of descriptor writes while several clients wait. The [grouping option](server.md#grouping-queued-sets) saved 423 publications across 68,390 timed SETs with grouping enabled, about 0.62%. Large stalls occurred with both policies and client P99 did not improve consistently.
+
+The [reactor](../src/reactor.hpp) never starts a timer for a group. It can apply up to seven more consecutive, already queued unconditional SETs to the same pending commit. It tracks all affected keys, submits the staged extents in order and releases all successful replies only after the second flush. A request at capacity stays at the head of the queue for normal processing. This policy can only help when multiple writes are already waiting. Most SETs in these runs reached the engine individually.
+
+These are untraced local ARM64 Docker runs on fresh 704 MiB SPDK NVMe/TCP RAM namespaces with the same 16 clients, 8 KiB values, 4 MiB cache, 85/15 mix and eight-second schedule as the [rate sweep](#rate-sweep). The first and last run of each group used single publication. The middle two allowed eight SETs per commit. Groups counts only publications with multiple commands. Saved commits counts additional SETs in those groups. Each pass checked 4,096 preloaded keys and all timed replies, with 912,000 timed responses in total. Every run had zero rejections and zero bank switches. Times are µs from scheduled arrival. [All passes](results/docker-groups.jsonl)
+
+| Mix | Ops/s | Policy | GET P99 | P99.9 | SET P99 | In window | Groups | Saved commits | Largest |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| uniform | 4,500 | single-1 | 423.4 | 2,375.7 | 599.0 | 35,999 | 0 | 0 | — |
+| uniform | 4,500 | eight-1 | 233.0 | 539.6 | 321.0 | 36,000 | 1 | 1 | 2 |
+| uniform | 4,500 | eight-2 | 26,935.3 | 64,749.6 | 40,042.5 | 35,999 | 47 | 126 | 8 |
+| uniform | 4,500 | single-2 | 319.0 | 1,800.2 | 498.2 | 36,000 | 0 | 0 | — |
+| uniform | 12,000 | single-1 | 222.2 | 1,243.1 | 431.1 | 96,000 | 0 | 0 | — |
+| uniform | 12,000 | eight-1 | 164.1 | 1,212.4 | 276.0 | 95,998 | 12 | 15 | 4 |
+| uniform | 12,000 | eight-2 | 241.2 | 2,445.3 | 392.7 | 96,000 | 25 | 37 | 5 |
+| uniform | 12,000 | single-2 | 249,036.8 | 276,299.8 | 254,541.8 | 95,999 | 0 | 0 | — |
+| hot | 12,000 | single-1 | 238,551.0 | 278,396.9 | 241,958.9 | 96,000 | 0 | 0 | — |
+| hot | 12,000 | eight-1 | 736.3 | 3,252.2 | 1,402.9 | 96,000 | 95 | 148 | 6 |
+| hot | 12,000 | eight-2 | 1,095.7 | 5,873.7 | 1,398.8 | 96,000 | 48 | 96 | 8 |
+| hot | 12,000 | single-2 | 131.3 | 354.8 | 228.1 | 96,000 | 0 | 0 | — |
+
+The 12,000/s hot single runs ranged from 131 µs to 239 ms GET P99. In the slow run, dispatch P99 was 237.8 ms and RTT P99 was 836 µs. All 96,000 operations still finished by the end of that window. The count alone conceals a large temporary backlog. The two grouped runs sat between these extremes. Only one grouped uniform pass at 4,500/s met the 250 µs target. These runs cannot establish the impact on a physical controller or the earlier remote stall.
+
+[Crash tests](../tests/crash.cpp) check 54 combinations of torn writes and interruption points across two 8 KiB SETs from separate clients. Recovery must expose the entire old or new pair before acknowledgment and the new pair after acknowledgment. Neither client nor a dependent reader may receive an early reply. [Reactor tests](../tests/reactor.cpp) cover the group bound, repeated keys, conditionals, a capacity error, disconnects, target reuse and completion timestamps. The [delayed SPDK socket test](../tests/nvme_delay.py) queues three SETs behind a prior publication and checks dependent reads, pipelining, reply timing and recovery.
+
+To reproduce, use the [SPDK container](#reproduce) and a fresh output directory. The grouping comparison reserves 1,536 MiB for the RAM target process.
+
+```sh
+out=$(mktemp -d)
+docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-spdk bash /src/ci/stall.sh group
+python3 -B ci/group_report.py "$out"
+python3 -B ci/group_report.py docs/results/docker-groups.jsonl
+```

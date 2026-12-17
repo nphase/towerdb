@@ -14,7 +14,9 @@ trial() (
     local output="/out/$label"
     mkdir "$output"
     echo "RUN $label $rate $dist"
-    /opt/spdk/build/bin/nvmf_tgt --no-pci --no-huge -s 1024 -m 0x2 > /tmp/target.log 2>&1 &
+    local memory=1024
+    if [[ $label == plain-group-* ]]; then memory=1536; fi
+    /opt/spdk/build/bin/nvmf_tgt --no-pci --no-huge -s "$memory" -m 0x2 > /tmp/target.log 2>&1 &
     pid=$!
     trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
     for _ in {1..100}; do
@@ -24,6 +26,7 @@ trial() (
     done
     rpc.py -t 10 nvmf_create_transport -t TCP
     local size=512 capacity=8192
+    if [[ $label == plain-group-* ]]; then size=704; fi
     if [[ $label == plain-clean-bank-* ]]; then capacity=1000000; fi
     if [[ $label == *-clean-* ]]; then size=192; fi
     rpc.py bdev_malloc_create -b scratch "$size" 4096
@@ -100,6 +103,15 @@ case "${1:-sweep}" in
                 trial "$group-$dist-yield-2" 4500 "$dist" --yield-reads
                 trial "$group-$dist-base-2" 4500 "$dist"
             done
+        done ;;
+    group)
+        for setting in uniform-4500 uniform-12000 hot-12000; do
+            dist=${setting%-*}
+            rate=${setting#*-}
+            trial "plain-group-$setting-single-1" "$rate" "$dist"
+            trial "plain-group-$setting-eight-1" "$rate" "$dist" --group-sets 8
+            trial "plain-group-$setting-eight-2" "$rate" "$dist" --group-sets 8
+            trial "plain-group-$setting-single-2" "$rate" "$dist"
         done ;;
     reserve)
         trial "plain-clean-bank-default-1" 4500 uniform

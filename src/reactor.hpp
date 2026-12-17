@@ -55,7 +55,7 @@ template <class Clock> class BasicReactor {
     struct Write {
         ReplyTarget* target;
         std::string reply;
-        bool blocked = false;
+        bool blocked = false, traced = false;
     };
     using Query = std::function<std::string()>;
     struct Waiting {
@@ -83,6 +83,41 @@ template <class Clock> class BasicReactor {
     std::optional<Write> writing;
     bool durable, async_data, yield_reads;
     size_t read_batch = 0;
+    static constexpr size_t max_sets = 8;
+    size_t group_limit, members = 0;
+    std::array<ReplyTarget*, max_sets - 1> followers{};
+
+    // Only successful, unconditional SETs can share this reply and publication.
+    static bool simple_set(const Args& a) {
+        return a.size() == 3 && a[0].size() == 3 && a[1].size() <= 256 && a[2].size() <= 8192 &&
+               upper(a[0]) == "SET";
+    }
+    void join_waiting_sets() {
+        while (members + 1 < group_limit && !queue.empty()) {
+            auto& w = queue.front();
+            if (w.query || w.get || !simple_set(w.args))
+                break;
+            auto issued = clock.now();
+            try {
+                db.put({w.args[1], w.args[2]});
+            } catch (const Full&) {
+                // Leave the failed command at the head for normal handling.
+                break;
+            }
+            if (w.target && w.target->request)
+                w.target->request->issued = issued;
+            followers[members++] = w.target;
+            track(w, -1);
+            queue.pop_front();
+        }
+    }
+    template <class F> void each_writer(F fn) {
+        if (writing->target)
+            fn(*writing->target);
+        for (size_t i = 0; i < members; ++i)
+            if (followers[i])
+                fn(*followers[i]);
+    }
     // Quiesce outstanding read plans before a mutation or a maintenance
     // slice. Once a waiter is present no new GET can refill the slots
     // ahead of it. During publication the original dependency filter holds.
@@ -139,8 +174,7 @@ template <class Clock> class BasicReactor {
         reply_ready(trace);
     }
     bool poll_write() {
-        auto* request = writing->target ? writing->target->request : nullptr;
-        if (!request)
+        if (!writing->traced)
             return db.poll_publication(*writer);
         auto before = writer->current_stage();
         auto done = db.poll_publication(*writer);
@@ -149,13 +183,18 @@ template <class Clock> class BasicReactor {
         if (before != writer->current_stage()) {
             auto now = clock.now();
             using Stage = AsyncCommit::Stage;
-            switch (before) {
-            case Stage::data: request->data_done = now; break;
-            case Stage::data_flush: request->flush_done = now; break;
-            case Stage::descriptor: request->descriptor_done = now; break;
-            case Stage::final_flush: request->ready = now; break;
-            case Stage::idle: break;
-            }
+            each_writer([&](ReplyTarget& target) {
+                auto* request = target.request;
+                if (!request)
+                    return;
+                switch (before) {
+                case Stage::data: request->data_done = now; break;
+                case Stage::data_flush: request->flush_done = now; break;
+                case Stage::descriptor: request->descriptor_done = now; break;
+                case Stage::final_flush: request->ready = now; break;
+                case Stage::idle: break;
+                }
+            });
         }
         return done;
     }
@@ -165,6 +204,19 @@ template <class Clock> class BasicReactor {
                 target->awaiting_reply = false;
                 target->append(std::move(writing->reply));
             }
+            for (size_t i = 0; i < members; ++i) {
+                if (auto* follower = followers[i]) {
+                    follower->awaiting_reply = false;
+                    follower->append("+OK\r\n");
+                }
+                followers[i] = nullptr;
+            }
+            if (members) {
+                ++shared_commits;
+                joined_sets += members;
+                largest_group = std::max(largest_group, members + 1);
+            }
+            members = 0;
             writing.reset();
             ++commits;
         }
@@ -223,13 +275,16 @@ template <class Clock> class BasicReactor {
     size_t queued = 0, queue_peak = 0;
     size_t data_writes = 0, data_pages = 0, completed_during_data = 0;
     size_t read_yields = 0, maintenance_yields = 0;
+    size_t shared_commits = 0, joined_sets = 0, largest_group = 0;
     size_t waiting() const { return queue.size(); }
     BasicReactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
                  size_t depth, bool overlap = false, bool async_writes = false, Clock source = {},
-                 bool yield = false)
+                 bool yield = false, size_t group_sets = 1)
         : clock(source), device(io), db(engine), profile(timing), durable(mode == "durable"),
-          async_data(async_writes), yield_reads(yield), interval(flush_ms),
+          async_data(async_writes), yield_reads(yield), group_limit(group_sets), interval(flush_ms),
           flush(mode == "periodic" ? clock.now() + interval : Time::max()) {
+        if (!group_sets || group_sets > max_sets || (group_sets > 1 && !async_data))
+            throw std::invalid_argument("SET grouping requires async writes and a bound of 1 to 8");
         if (yield_reads && !overlap)
             throw std::invalid_argument("yielding reads requires read overlap");
         if (async_data && !overlap)
@@ -252,6 +307,9 @@ template <class Clock> class BasicReactor {
         if (target.awaiting_reply) {
             if (writing && writing->target == &target)
                 writing->target = nullptr;
+            for (size_t i = 0; i < members; ++i)
+                if (followers[i] == &target)
+                    followers[i] = nullptr;
             for (auto& command : queue)
                 if (command.target == &target)
                     command.target = nullptr;
@@ -404,14 +462,19 @@ template <class Clock> class BasicReactor {
         if (trace)
             trace->storage_ns = db.read_ns() - before;
         if (durable && !get) {
+            if (group_limit > 1 && !queue.empty() && reply == "+OK\r\n" && simple_set(args))
+                join_waiting_sets();
             if (writer && db.begin_publication(*writer)) {
                 target.awaiting_reply = true;
                 writing.emplace(&target, std::move(reply));
-                if (target.request) {
-                    target.request->submitted = clock.now();
-                    if (!writer->writing_data())
-                        target.request->data_done = target.request->submitted;
-                }
+                each_writer([&](ReplyTarget& w) {
+                    if (w.request) {
+                        writing->traced = true;
+                        w.request->submitted = clock.now();
+                        if (!writer->writing_data())
+                            w.request->data_done = w.request->submitted;
+                    }
+                });
                 if (profile)
                     timing.command.add(clock.now() - started);
                 data_writes += db.staged.size();

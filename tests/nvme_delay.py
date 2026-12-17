@@ -137,3 +137,34 @@ with serve("--reactor", "--read-depth", "8", "--cache-mib", "1",
 with serve() as (_, clients):
     assert clients[0]("MGET", "a", "b", "wide", "later") == [b"4", b"4", b"y" * 4096, b"5"]
     print("SPDK multi-extent recovery passed")
+
+# The first write is already publishing. The next three independent
+# connections should share one publication, with the read waiting for all.
+with serve("--reactor", "--read-depth", "8", "--cache-mib", "1",
+           "--overlap-reads", "--async-writes", "--group-sets", "8", count=6) as (proc, clients):
+    leader, a, b, overwrite, dependent, other = clients
+    assert other("GET", "warm") == warm
+    os.kill(proc.pid, signal.SIGSTOP)
+    try:
+        assert os.WIFSTOPPED(os.waitpid(proc.pid, os.WUNTRACED)[1])
+        leader.socket.sendall(encode("SET", "start", "v"))
+        a.socket.sendall(encode("SET", "ga", "first"))
+        b.socket.sendall(encode("SET", "gb", cold) + encode("GET", "ga"))
+        overwrite.socket.sendall(encode("SET", "ga", warm))
+        dependent.socket.sendall(encode("GET", "ga"))
+        other.socket.sendall(encode("GET", "warm"))
+    finally:
+        os.kill(proc.pid, signal.SIGCONT)
+    assert reply(other.stream) == warm
+    assert reply(leader.stream) == b"+OK"
+    assert not select.select([c.socket for c in clients[1:5]], [], [], 0)[0]
+    assert all(reply(c.stream) == b"+OK" for c in (a, b, overwrite))
+    assert reply(dependent.stream) == warm and reply(b.stream) == warm
+    info = leader("INFO").splitlines()
+    for field in (b"async_commits:2", b"shared_commits:1", b"joined_sets:2",
+                  b"largest_shared_commit:3", b"group_sets:8", b"reactor_queue_depth:0"):
+        assert field in info, info
+
+with serve() as (_, clients):
+    assert clients[0]("MGET", "start", "ga", "gb") == [b"v", warm, cold]
+    print("SPDK shared SET publication and recovery passed")

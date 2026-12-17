@@ -140,9 +140,14 @@ def summarize(rows, gaps, stats):
 def read_trial(path):
     rows, gaps, stats = parse((path / "client").read_text(), (path / "server").read_text())
     info = dict(line.split(":", 1) for line in (path / "info").read_text().splitlines() if ":" in line)
+    joined = int(info.get("joined_sets", 0))
+    groups = int(info.get("shared_commits", 0))
+    bound = int(info.get("group_sets", 1))
+    check(1 <= bound <= 8 and 0 <= groups <= joined <= groups * (bound - 1) and
+          joined + groups <= stats["SET"]["samples"], "invalid shared commit counts")
     required = dict(reactor=1, async_writes=1, overlap_reads=1, read_depth=8, cache_mib=4,
                     checkpoints=0, reactor_queue_depth=0, rejected_commands=0, keys=4096,
-                    async_commits=4096 + stats["SET"]["samples"])
+                    async_commits=4096 + stats["SET"]["samples"] - joined)
     check(all(info.get(k) == str(v) for k, v in required.items()) and info["durability"] == "durable",
           "wrong server configuration or incomplete commits")
     check(all(r.submitted for r in rows if r.op == "SET"), "missing asynchronous mutation")

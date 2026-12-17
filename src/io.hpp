@@ -48,7 +48,7 @@ struct DataWrite {
     uint64_t block;
     std::string data;
 };
-// One command at a time. The owner polls until the final flush
+// One publication group at a time. The owner polls until the final flush
 // completes. A submission or completion error is fatal at every stage.
 class AsyncCommit {
   public:

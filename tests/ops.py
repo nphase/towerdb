@@ -12,6 +12,10 @@ def run(op,*args,ok=True):
 
 
 with tempfile.TemporaryDirectory() as d:
+    for bound in ("0", "2", "9"):
+        invalid = subprocess.run([sys.argv[1], "--file", d + "/invalid", "--group-sets", bound],
+                                 capture_output=True, timeout=5)
+        assert invalid.returncode != 0 and not (Path(d) / "invalid.1.0").exists()
     for mode in ("buffered", "periodic"):
         invalid = subprocess.run([sys.argv[1], "--file", d + "/invalid",
                                   "--durability", mode, "--overlap-reads"],

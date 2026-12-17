@@ -86,6 +86,12 @@ Only an independent single-key GET can bypass queued engine work. Before looking
 
 Each pass resumes up to 16 queued commands in order, stopping when another publication starts. The socket loop has a chance to send the previous acknowledgment before the next queued write. Synchronous index probes, a saturated read queue, maintenance and draining outstanding reads can still delay sockets. See [the eight-connection test](operations.md#queued-commands-and-socket-progress).
 
+### Grouping queued SETs
+
+The optional --group-sets N flag accepts 1 through 8. The default of 1 keeps individual publication. Values above 1 require the durable SPDK reactor with --async-writes and --overlap-reads. A waiting SET can include up to N−1 consecutive plain SETs already at the front of the queue. The reactor never delays a request to wait for a group. Reads, state queries, conditional writes and commands with expiry options break the sequence. A capacity failure leaves the command queued for normal error handling.
+
+The engine applies members in queue order, including repeated keys, then seals one boundary and waits for both flushes. The pending key bitmap covers all members. No successful reply becomes available until the final flush completes. A disconnect discards only that connection's reply. Clients cannot request atomicity between separate SETs or predict group boundaries. Use a single supported MSET for atomic replacement. Group members' traces share publication completions, so adding their service times would double-count the shared work. See the [fault tests and comparison](stalls.md#sharing-publication-between-queued-sets).
+
 See [the publication sequence](storage.md#durable-read-overlap) and [failure and recovery tests](operations.md#asynchronous-commit-tests). Periodic and buffered modes reject `--overlap-reads`.
 
 ### Yielding outstanding reads
@@ -155,6 +161,10 @@ With `--overlap-reads`, INFO reports `overlap_reads:1`. The counters accumulate 
 | `reactor_commands_deferred` | Total commands admitted to the reactor queue, including state queries. |
 | `reactor_queue_depth` | Commands still waiting when INFO runs, excluding INFO itself and the active publication. |
 | `reactor_queue_peak` | Largest observed number of commands waiting since startup. |
+| group_sets | Maximum SETs allowed per publication. |
+| shared_commits | Successful asynchronous publications containing multiple queued SETs. |
+| joined_sets | Additional SETs joining a publication, excluding the first SET in each group. |
+| largest_shared_commit | Largest completed group, or zero when no grouping has occurred. |
 | `async_commits` | Successful asynchronous reactor publications, including writes whose clients disconnected. Excludes synchronous maintenance. |
 | `async_writes` | Whether the experimental asynchronous data stage is enabled. |
 | `async_data_writes` | Foreground data extents in asynchronous commits, including full extents written to the checkpoint bank. Excludes commit records and background work. |

@@ -761,6 +761,61 @@ void waiting_commands() {
     require(!recovered.get("remove", 0) && recovered.get("next", 0)->value == "value");
 }
 
+void grouped_sets() {
+    Media io;
+    Engine db(io, 32, true);
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, false, 3);
+    ReplyTarget first, gone, second, third, fourth, check, conditional, after, detached;
+    RequestTrace trace{2, 0, false};
+    second.request = &trace;
+    send(r, first, {"SET", "start", "v"});
+    send(r, gone, {"SET", "a", "1"});
+    send(r, second, {"set", "b", std::string(8192, 'b')});
+    send(r, third, {"SET", "a", "2"});
+    send(r, fourth, {"SET", "a", "3"});
+    send(r, check, {"GET", "a"});
+    send(r, conditional, {"SET", "b", "unexpected", "NX"});
+    send(r, after, {"SET", "last", "one"});
+    send(r, detached, {"SET", "lost", "accepted"});
+    r.disconnect(detached); // A follower disconnects before it joins a group.
+    while (r.waiting() == 8)
+        r.advance();
+    require(first.output == "+OK\r\n" && r.waiting() == 5 && r.commits == 1);
+    require(gone.awaiting_reply && second.awaiting_reply && third.awaiting_reply);
+    require(!db.unchanged("a") && !db.unchanged("b"));
+    r.disconnect(gone);  // Disconnect the leader during publication.
+    r.disconnect(third); // Reuse a follower before its shared flush.
+    send(r, third, {"GET", "b"});
+    require(third.output.empty() && third.awaiting_reply);
+    io.observe = &second;
+    while (second.awaiting_reply)
+        r.advance();
+    io.observe = nullptr;
+    require(second.output == "+OK\r\n" && gone.output.empty() && third.output.empty());
+    require(trace.issued <= trace.submitted && trace.submitted <= trace.data_done &&
+            trace.data_done <= trace.flush_done && trace.flush_done <= trace.descriptor_done &&
+            trace.descriptor_done <= trace.ready && trace.ready != RequestTrace::Time{});
+    r.shutdown();
+    require(fourth.output == "+OK\r\n" && check.output == bulk("3"));
+    require(conditional.output == "$-1\r\n" && third.output == bulk(std::string(8192, 'b')));
+    require(after.output == "+OK\r\n" && detached.output.empty());
+    require(r.commits == 4 && r.shared_commits == 2 && r.largest_group == 3 && r.joined_sets == 3);
+    Engine reopened(io, 32);
+    require(reopened.get("a", 0)->value == "3" && reopened.get("lost", 0)->value == "accepted");
+
+    Media full;
+    Engine small(full, 2, true);
+    Reactor limited(full, small, nullptr, "durable", 10, 2, true, true, {}, false, 8);
+    ReplyTarget a, b, rejected, last;
+    send(limited, a, {"SET", "a", "0"});
+    send(limited, b, {"SET", "b", "1"});
+    send(limited, rejected, {"SET", "c", "no space"});
+    send(limited, last, {"SET", "a", "2"});
+    limited.shutdown();
+    require(rejected.output.starts_with("-OOM") && b.output == "+OK\r\n" && last.output == "+OK\r\n");
+    require(!limited.shared_commits && limited.commits == 3 && !small.get("c", 0));
+}
+
 void saturation() {
     Media io;
     Engine db(io, 64, true);
@@ -844,6 +899,7 @@ int main() {
     yielding_reads();
     churn("durable", true, true, true);
     waiting_commands();
+    grouped_sets();
     saturation();
     for (int i = -1; i < 10; ++i)
         publication(i);

@@ -234,7 +234,55 @@ static void reuse_cuts(bool reserved) {
     std::cout << traces << (reserved ? " reserved" : "") << " checkpoint and bank reuse fault traces passed" << std::endl;
 }
 
+static void grouped_cuts() {
+    size_t traces = 0;
+    for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288}) {
+        for (int boundary = 0; boundary <= 5; ++boundary) {
+            ReactorMedia media;
+            ReplyTarget first, a, b, read;
+            const std::string x(8192, 'x'), y(8192, 'y');
+            {
+                Engine db(media, 32, true);
+                media.configure_cache(16);
+                db.batch({{"a", "1"}, {"b", "2"}});
+                db.commit();
+                Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, false, 8);
+                Args start{"SET", "prior", "yes"}, left{"SET", "a", x}, right{"SET", "b", y};
+                Args get{"GET", "b"};
+                r.dispatch(first, start, false, false);
+                r.dispatch(a, left, false, false);
+                r.dispatch(b, right, false, false);
+                r.dispatch(read, get, false, true);
+                while (first.awaiting_reply)
+                    r.advance();
+                if (r.waiting() != 3 || first.output != "+OK\r\n")
+                    throw std::runtime_error("missing queued group");
+                media.tear = tear;
+                media.remaining = boundary;
+                try {
+                    r.shutdown();
+                } catch (const Loss&) {
+                }
+            }
+            media.cache = media.stable;
+            media.configure_cache(0);
+            media.remaining = -1;
+            Engine reopened(media, 32);
+            auto left = reopened.get("a", 0).value().value, right = reopened.get("b", 0).value().value;
+            bool old = left == "1" && right == "2", updated = left == x && right == y;
+            bool ack = boundary == 5;
+            if (!(updated || (!ack && old)) || reopened.get("prior", 0).value().value != "yes" ||
+                a.output != (ack ? "+OK\r\n" : "") || b.output != a.output ||
+                read.output != (ack ? bulk(y) : ""))
+                throw std::runtime_error("split SET group, lost acknowledgment or early reply");
+            ++traces;
+        }
+    }
+    std::cout << traces << " shared SET publication fault traces passed" << std::endl;
+}
+
 int main() {
+    grouped_cuts();
     reuse_cuts(false);
     reuse_cuts(true);
     reactor_cuts();

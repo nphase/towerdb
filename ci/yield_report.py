@@ -15,9 +15,9 @@ COUNTERS = ("yield_reads", "reactor_read_yields", "reactor_maintenance_yields", 
             "reactor_queue_depth", "rejected_commands", "keys", "pages_written", "logical_bytes")
 
 
-def measure(path, kind, dist):
+def measure(path, kind, dist, rate=4500):
     lines = (path / "client").read_text().splitlines()
-    workload = "keys=4096 value_bytes=8192 clients=16 rate=4500 seconds=8"
+    workload = f"keys=4096 value_bytes=8192 clients=16 rate={rate} seconds=8"
     if dist == "hot":
         workload += " hot_keys=128 hot_percent=90"
     check(lines[0] == workload, "changed workload")
@@ -28,7 +28,7 @@ def measure(path, kind, dist):
     result = {k: int(info[k]) for k in COUNTERS}
     for line in lines:
         if line.startswith("LOAD "):
-            result["load"] = parse_load(line, 36000)
+            result["load"] = parse_load(line, rate * 8)
         if line.startswith("DISPATCH "):
             result["dispatch"] = parse_dispatch(line)
         if line.startswith(("GET ", "SET ", "GET_SUM ", "SET_SUM ")):
