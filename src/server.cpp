@@ -642,6 +642,7 @@ struct Server {
                 field("ring_async_commits", reactor->reclaim_commits);
                 field("ring_async_extents", reactor->reclaim_extents);
                 field("ring_extra_slices", reactor->reclaim_extra_slices);
+                field("ring_early_limit", Reactor::early_limit);
                 field("ring_early_slices", reactor->reclaim_early_slices);
                 field("ring_limit_hits", reactor->reclaim_limit_hits);
                 field("ring_gets_during_reclaim", reactor->gets_during_reclaim);

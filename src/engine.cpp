@@ -663,10 +663,10 @@ bool Engine::apply_copy(uint64_t now, CopyBatch& batch, AsyncCommit* writer) {
 // occupy its own sealed extent and cannot borrow relocation reserves.
 bool Engine::needs_set_space(size_t key, size_t value, bool early) const {
     const auto needed = (header + key + value + page - 1) / page;
-    // Four full windows of slack, capped at one percent on small arcs.
-    // This is a scheduling hint only. The admission reserve is unchanged.
-    constexpr auto runway = 4 * slice_extents * relocation_reserve;
-    const auto extra = early ? std::min(runway, span / 100) : 0;
+    // Start helping while at most 64 maximum-size SETs still fit.
+    // Cap the hint at 1/32 of the data span. Never increase the reserve.
+    constexpr auto slack = 64 * relocation_reserve;
+    const auto extra = early ? std::min(slack, span / 32) : 0;
     return log.occupied - log.gap + needed + put_reserve() + extra > data_limit();
 }
 

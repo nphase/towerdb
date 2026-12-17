@@ -349,6 +349,8 @@ template <class Clock> class BasicReactor {
     }
     void progress() {
         if (reclamation == Reclaim::publishing && db.poll_publication(*writer)) {
+            // Releasing wrap padding does not free any data allowance.
+            const bool freed = db.retirement.retired > db.retirement.written;
             db.finish_reclaim();
             reclamation = Reclaim::idle;
             ++reclaim_commits;
@@ -356,10 +358,10 @@ template <class Clock> class BasicReactor {
             // relocating a run of live records. Try bounded extra slices
             // before executing that SET once. Never retry a mutation.
             const bool blocked = !queue.empty() && space_pressure(queue.front().args);
-            // Give the cleaner one extra turn while a SET still fits.
-            // Account for this separately from waiting at the reserve.
-            const bool early = !blocked && !extra_slices && !queue.empty() &&
-                               space_pressure(queue.front().args, true);
+            // Runs of live records consume publications without freeing
+            // data pages. Stop the early work as soon as one slice helps.
+            const bool early = !blocked && !freed && extra_slices < early_limit &&
+                               !queue.empty() && space_pressure(queue.front().args, true);
             if ((blocked || early) && extra_slices < max_extra_slices) {
                 reclaim_early_slices += early;
                 ++extra_slices;
@@ -495,6 +497,7 @@ template <class Clock> class BasicReactor {
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
     size_t reclaim_commits = 0, reclaim_extents = 0, reclaim_extra_slices = 0;
+    static constexpr unsigned early_limit = 4;
     size_t reclaim_early_slices = 0, reclaim_limit_hits = 0;
     size_t gets_during_reclaim = 0, completed_during_reclaim = 0, reclaim_inline_gets = 0;
     bool reclaiming() const {

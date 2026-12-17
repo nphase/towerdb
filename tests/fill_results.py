@@ -117,7 +117,7 @@ for suite in ("dest", "dest-repeat"):
         reject(validate, trials[i])
         target[key] = before
 
-repeats = ("flow-repeat", "flow-early")
+repeats = ("flow-repeat", "flow-early", "flow-lead")
 for suite, order in {**RINGS, **dict.fromkeys(repeats, RINGS["flow"])}.items():
     path = repo / f"docs/results/docker-{suite}.jsonl"
     if not path.exists():
@@ -126,7 +126,13 @@ for suite, order in {**RINGS, **dict.fromkeys(repeats, RINGS["flow"])}.items():
     with redirect_stdout(StringIO()) as table:
         report(trials, order)
     doc = "ring-density.md" if suite in ("size", "gate") else "ring.md"
-    if suite == "flow-early":
+    if suite == "flow-lead":
+        assert all(t["info"]["ring_early_limit"] == 4 for t in trials)
+        meta = trials[1]["info"]
+        meta["ring_early_limit"] = 17
+        reject(validate, trials[1])
+        meta["ring_early_limit"] = 4
+    if suite in ("flow-early", "flow-lead"):
         for t in trials:
             meta = t["info"]
             for key in ("ring_early_slices", "ring_limit_hits"):

@@ -753,10 +753,16 @@ static void ring_format() {
     reject(slice, ring);
 }
 
-// Fill the 62-page arc with eighteen three-page records. The next SET
-// needs one more page than is available. The only stale extent is fifth.
-static void reclaim_pressure_cuts() {
+// With 62 pages, the SET needs one page more than is available.
+// With 64 pages it fits, but it arrives during an unproductive slice.
+// In both cases the only stale extent is fifth.
+static void reclaim_pressure_cuts(bool early) {
     CopyMedia base;
+    if (early) {
+        base.blocks += 2;
+        base.stable.resize(base.blocks * page);
+        base.cache = base.stable;
+    }
     Engine seed(base, 20, true, ring);
     const std::string old(8192, 'o'), next(8192, 'n'), latest(8192, 'v');
     for (size_t i = 0; i < 17; ++i)
@@ -768,6 +774,7 @@ static void reclaim_pressure_cuts() {
         for (int boundary = 0; ; ++boundary) {
             check_ring(boundary < 100);
             CopyMedia media;
+            media.blocks = base.blocks;
             media.cache = media.stable = base.stable;
             media.paused = false;
             ReplyTarget writer;
@@ -779,10 +786,15 @@ static void reclaim_pressure_cuts() {
                 Args set{"SET", "0", next};
                 media.remaining = boundary;
                 media.tear = tear;
+                if (early) {
+                    r.advance();
+                    check_ring(r.reclaiming());
+                }
                 check_ring(r.dispatch(writer, set, false, false) && writer.awaiting_reply);
                 while (writer.awaiting_reply)
                     r.advance();
                 check_ring(r.reclaim_extra_slices == 2 && writer.output == "+OK\r\n");
+                check_ring(r.reclaim_early_slices == (early ? 2 : 0));
                 // Reuse a retired location after acknowledging the new value.
                 while (r.reclaim_commits < 4)
                     r.advance();
@@ -807,7 +819,7 @@ static void reclaim_pressure_cuts() {
         }
     }
     check_ring(acks > 0 && traces > acks);
-    std::cout << traces << " reclamation pressure cuts, " << acks << " after ACK passed\n";
+    std::cout << (early ? "early " : "") << traces << " reclamation pressure cuts, " << acks << " after ACK passed\n";
 }
 
 static void ring_cuts(bool async) {
@@ -897,7 +909,8 @@ int main() {
     ring_replay();
     ring_cuts(false);
     ring_cuts(true);
-    reclaim_pressure_cuts();
+    reclaim_pressure_cuts(false);
+    reclaim_pressure_cuts(true);
     copy_cuts(false);
     copy_cuts(true);
     copy_cuts(true, true);

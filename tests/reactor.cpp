@@ -654,23 +654,24 @@ void reclaim_pressure(bool space) {
     require(recovered.get("4", 0)->value == old);
 }
 
-void reclaim_early() {
+void reclaim_early(bool stale) {
     Media io;
     Engine db(io, 100, true, Engine::Format::ring);
     const std::string value(8192, 'v');
     for (size_t i = 0; i < 81; ++i)
-        db.put({std::to_string(i), value});
+        db.put({std::to_string(stale && i == 80 ? 4 : i), value});
     db.commit();
     Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
               1, true, false, false, false, true);
-    // One ordinary three-page append still fits. Despite an entirely
-    // live arc, give the queued writer its turn after one extra slice.
+    // One three-page append still fits. Stop early when the fifth
+    // record is stale or yield at the bound when all records are live.
     r.advance();
     ReplyTarget set;
     send(r, set, {"SET", "0", std::string(8192, 'z')});
     r.shutdown();
-    require(set.output == "+OK\r\n" && r.reclaim_commits == 2);
-    require(r.reclaim_early_slices == 1 && r.reclaim_extra_slices == 1);
+    const size_t extra = stale ? 1 : 4;
+    require(set.output == "+OK\r\n" && r.reclaim_commits == extra + 1);
+    require(r.reclaim_early_slices == extra && r.reclaim_extra_slices == extra);
     require(!r.reclaim_limit_hits && !r.storage_refusals && r.commits == 1);
     Engine recovered(io, 100, false, Engine::Format::ring);
     require(recovered.get("0", 0)->value == std::string(8192, 'z'));
@@ -1791,7 +1792,8 @@ int main() {
     async_reclamation();
     reclaim_expiry();
     reclaim_collision();
-    reclaim_early();
+    reclaim_early(true);
+    reclaim_early(false);
     reclaim_pressure(true);
     reclaim_pressure(false);
     for (int fault = -3; fault < 14; ++fault)

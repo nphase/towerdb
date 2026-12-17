@@ -118,9 +118,10 @@ def validate(r):
             extra = info.get("ring_extra_slices", 0)
             early = info.get("ring_early_slices", 0)
             limits = info.get("ring_limit_hits", 0)
-            check(0 <= early <= min(extra, switches - extra) and
+            cap = info.get("ring_early_limit", 1)
+            check(cap in (1, 4) and 0 <= early <= min(extra, cap * (switches - extra)) and
                   extra <= (switches * 16 // 17 if overlap else 0) and
-                  (not early or s["min_free_pages"] <= 63) and
+                  (not early or s["min_free_pages"] <= 15 + cap * 48) and
                   (early == extra or s["min_free_pages"] == 15) and
                   0 <= limits <= min((extra - early) // 16, rejected),
                   "extra cleaner work")
@@ -231,8 +232,10 @@ def report(rows, order=ORDER):
             print()
             pressure = "ring_extra_slices" in rows[0]["info"]
             proactive = "ring_early_slices" in rows[0]["info"]
-            check((pressure or not proactive) and
-                  all(("ring_extra_slices" in r["info"]) == pressure and
+            cap = rows[0]["info"].get("ring_early_limit")
+            check((pressure or not proactive) and (cap is None or (proactive and cap == 4)) and
+                  all(r["info"].get("ring_early_limit") == cap and
+                      ("ring_extra_slices" in r["info"]) == pressure and
                       ("ring_early_slices" in r["info"]) == proactive and
                       ("ring_limit_hits" in r["info"]) == proactive for r in rows),
                   "mixed cleaner versions")

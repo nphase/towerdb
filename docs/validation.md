@@ -16,7 +16,7 @@ The [roadmap](roadmap.md) numbers the initial model M0 and eight engineering pha
 
 ## Recent latency and capacity checks
 
-Across the fifteen local SPDK series below, seven runs had scheduled-arrival GET P99 under 250 µs. **All seven refused writes.** None of the 156 runs simultaneously accepted every scheduled operation and met the GET P99 target. This statement applies to these fixtures. It does not cover the separate cached and periodic benchmarks.
+Across the sixteen local SPDK series below, seven runs had scheduled-arrival GET P99 under 250 µs. **All seven refused writes.** None of the 164 runs simultaneously accepted every scheduled operation and met the GET P99 target. This statement applies to these fixtures. It does not cover the separate cached and periodic benchmarks.
 
 | Comparison | Runs | Scheduled | Successful | Storage refusals | Values checked after restart |
 |---|---:|---:|---:|---:|---:|
@@ -35,9 +35,10 @@ Across the fifteen local SPDK series below, seven runs had scheduled-arrival GET
 | [Asynchronous reclamation](async-reclaim.md) | 8 | 1,536,000 | 1,535,722 | 278 | 18,432 |
 | [Waiting for a free extent](async-reclaim.md#waiting-for-space) | 8 | 1,536,000 | 1,535,990 | 10 | 18,432 |
 | [One early slice](async-reclaim.md#one-early-slice) | 8 | 1,536,000 | 1,535,994 | 6 | 18,432 |
-| Total | 156 | 29,952,000 | 29,403,185 | 548,815 | 424,960 |
+| [Clean ahead when a slice frees no space](async-reclaim.md#cleaning-through-live-records) | 8 | 1,536,000 | 1,536,000 | 0 | 18,432 |
+| Total | 164 | 31,488,000 | 30,939,185 | 548,815 | 443,392 |
 
-These totals count operations across different load levels. The first two comparisons use 32,000 scheduled operations/s for six seconds on two or four owners. The other thirteen use one owner with maximum-sized records. Twelve use 16,000/s for twelve seconds. The 32k/s circular log comparison uses six seconds. The circular log accepted every write across its first 24 runs. Among the next 24, the six hot runs with asynchronous reclamation refused 294 SETs. All 115,672 refusals in the two mixed-layout comparisons came from the matched bank controls. The 84.4% physical occupancy checks still showed a large backlog. No pooled latency or extrapolated throughput is implied. [The test](../tests/fill_results.py) checks totals and the joint success criterion from the retained data.
+These totals count operations across different load levels. The first two comparisons use 32,000 scheduled operations/s for six seconds on two or four owners. The other fourteen use one owner with maximum-sized records. Thirteen use 16,000/s for twelve seconds. The 32k/s circular log comparison uses six seconds. The circular log accepted every write across its first 24 runs. Among the next 24, the six hot runs with asynchronous reclamation refused 294 SETs. The final eight runs accepted every write and still missed the latency goal. All 115,672 refusals in the two mixed-layout comparisons came from the matched bank controls. The 84.4% physical occupancy checks still showed a large backlog. No pooled latency or extrapolated throughput is implied. [The test](../tests/fill_results.py) checks totals and the joint success criterion from the retained data.
 
 ## What would qualify a single node
 
