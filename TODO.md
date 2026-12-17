@@ -47,7 +47,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare asynchronous destination writes](docs/appends.md) with the synchronous baseline and test reuse after a partially staged batch exhausts the destination.
 - [x] [Compare smaller reclamation units with whole-bank copying](docs/ring.md) on the same device under sustained load and bursts. Check admission, write amplification, tail latency and recovery.
 - [ ] Reduce synchronous work per circular-log maintenance pass. Preserve the final flush before reuse and check scheduled GET P99, refusal counts and drain time together.
-- [ ] Measure circular-log admission at higher physical fill and under heavy expiry and delete churn. Track the cost of accumulating deleted index slots.
+- [x] [Check the circular cleaner across eight physical fill levels](docs/ring.md#physical-occupancy). Restore progress after a mutation behind the scan cursor and reserve space for a full relocation pass.
+- [ ] Measure circular-log admission under heavy expiry and delete churn. Track the cost of accumulating deleted index slots.
 - [ ] Measure the cost of each work class and the gap between socket polls on dedicated hardware before testing a deficit scheduler.
 - [x] [Compare up-front checkpoint memory and incremental reset](docs/operations.md#reserving-checkpoint-memory) with allocation on demand.
 - [ ] Measure allocator overhead under shard imbalance, including RSS, bytes per key and cross-thread frees.

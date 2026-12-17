@@ -396,8 +396,7 @@ void Engine::append(Bank& b, const Record& r, Index::Probe p) {
     // Keep every record header in its first page and extents within three pages.
     if (b.pending.size() + 16 > page || b.pending.size() + data.size() > 3 * page)
         drain(b);
-    // Reserve room for a tombstone so a full bank can still reclaim a key.
-    const size_t reserve = (&b == &active && !r.deleted) ? 1 : 0;
+    const size_t reserve = (&b == &active && !r.deleted) ? put_reserve() : 0;
     auto needed = (b.pending.size() + data.size() + page - 1) / page;
     if (ring && b.used + needed > span && !b.pending.empty()) {
         drain(b);
@@ -430,7 +429,7 @@ void Engine::batch(std::vector<Record> records) {
     std::set<std::string> added;
     size_t reserve = pages() - log.gap;
     if (std::any_of(records.begin(), records.end(), [](auto& r) { return !r.deleted; }))
-        ++reserve;
+        reserve += put_reserve();
     for (const auto& r : records) {
         if (r.key.size() > 256 || r.value.size() > 8192)
             throw std::length_error("key/value limit");
@@ -664,7 +663,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
     std::string packed;
     // Keep every source page pinned until this entire slice is published.
     // The following capacity test includes all writes in this slice.
-    budget = std::min<size_t>(budget, 4);
+    budget = std::min(budget, slice_extents);
     while (budget-- && log.remaining &&
            log.occupied - log.gap + relocation_reserve + wrap_reserve <= span) {
         moves.clear();

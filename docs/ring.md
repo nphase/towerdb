@@ -41,10 +41,10 @@ The append position is the oldest position plus the retained count modulo the sp
 
 ### Reclamation and durability
 
-1. Reserve three pages for relocation, two for a possible wrap and one for a deletion. Automatic maintenance starts once data occupies at least 75% of the span less the five relocation and wrap pages. A foreground batch checks capacity before applying a mutation.
+1. Reserve three pages for relocation, two for a possible wrap and one for a deletion. The follow-up [density sweep](#physical-occupancy) added up to nine more pages of headroom on ordinary puts. Automatic maintenance starts once data occupies at least 75% of the span less the five relocation and wrap pages. A foreground batch checks capacity before applying a mutation.
 2. The owner drains pending reads and publication, then scans at most four sealed extents per turn. It validates records and compares each candidate with the exact indexed address. Overwrites, tombstones and expired versions can be discarded in oldest-first order. An earlier value for a discarded deletion has already left the retained sequence. The surviving subset of an extent fits in at most its original number of pages.
 3. All source pages remain protected while the owner appends copies. Only then can it publish the new oldest position. The owner flushes data, writes the alternate descriptor and flushes again. Reuse starts after that second flush returns. A device error fences the owner. Durable client acknowledgment still requires both foreground barriers.
-4. Automatic cleaning can stop under the threshold. An explicit `TOWER.CHECKPOINT` requests a traversal of the data present when queued. After one lap through a mostly live log, the owner waits for additional data before automatically starting another. A full live set can still exhaust usable capacity. This layout retains deleted index slots until reuse or reopen, so heavy churn and long probe chains need separate testing.
+4. Automatic cleaning can stop under the threshold. An explicit `TOWER.CHECKPOINT` requests a traversal of the data present when queued. After a full lap without intervening foreground writes, the owner waits for additional data before automatically starting another. An overwrite during the traversal may already have made a relocated record obsolete. A full live set can still exhaust usable capacity. This layout retains deleted index slots until reuse or reopen, so heavy churn and long probe chains need separate testing.
 
 In single-owner INFO, `checkpoints` counts committed reclamation slices in ring mode. `checkpoint_bank_pages` describes the whole data span and `checkpoint_active_pages` includes the gap. `checkpoint_min_free_pages` samples free space immediately before each slice, while the bank control samples the source at a switch. It is not a continuous low-water measurement. `ring_scanned_extents`, `ring_relocated_pages`, `ring_wraps`, `ring_skipped_pages` and `ring_released_padding` count work since open. `ring_gap_pages` gives the current skipped suffix.
 
@@ -60,7 +60,7 @@ The [offline tools](../tools/snapshot.py) identify formats during verification a
 
 ## Measurement method
 
-The [driver](../ci/fill_trial.py) used fresh Linux ARM64 RAM targets in an isolated Docker network. A native SPDK owner ran on CPU 2, target on CPU 1 and sixteen authenticated clients on CPUs 10–11. The owner used read depth eight, a zero-size page cache, asynchronous durable data writes, overlapping reads, work budgets and one SET per publication. The control added asynchronous checkpoint reads and deferred mirrors. The circular log used synchronous reclamation. Each distribution ran in bank, FIFO, FIFO, bank order. Hot directs 90% to 128 keys. Every trial schedules 163,122 reads and 28,878 writes without retrying refusals. Each ends with SIGKILL and a check of all 2,304 values on restart. The timing client reuses payloads. Version evidence comes from the separate drill above.
+These two series used [the initial circular implementation](https://github.com/nphase/towerdb/commit/8c30919eae87c508f1619f7c1118d06726795707), before the follow-up fixes at high physical occupancy. The [driver](../ci/fill_trial.py) used fresh Linux ARM64 RAM targets in an isolated Docker network. A native SPDK owner ran on CPU 2, target on CPU 1 and sixteen authenticated clients on CPUs 10–11. The owner used read depth eight, a zero-size page cache, asynchronous durable data writes, overlapping reads, work budgets and one SET per publication. The control added asynchronous checkpoint reads and deferred mirrors. The circular log used synchronous reclamation. Each distribution ran in bank, FIFO, FIFO, bank order. Hot directs 90% to 128 keys. Every trial schedules 163,122 reads and 28,878 writes without retrying refusals. Each ends with SIGKILL and a check of all 2,304 values on restart. The timing client reuses payloads. Version evidence comes from the separate drill above.
 
 Latency starts at scheduled arrival and is reported in µs. Good operations/s includes drain. CPU is server time per attempt including preload. Write amplification divides engine bytes written by encoded bytes of successful SETs, including preload. The [accounting test](../tests/fill_results.py) checks both page balances, descriptor generations, padding, wrap counts, operation totals and the retained tables. Neither aggregate amplification nor the short burst rates establish steady-state NAND wear.
 
@@ -115,6 +115,51 @@ At 32,000/s for six seconds, the circular owner needed another 342–1,290 ms to
 | 2304-hot-fifo-1 | 13,974 | 167,688 | 86,424 | 4,076 | 10 | 225,126 | 3.49 | 1,290.16 |
 | 2304-hot-fifo-2 | 13,976 | 167,712 | 86,445 | 4,079 | 10 | 225,149 | 3.49 | 1,200.70 |
 | 2304-hot-bank-2 | 22 | 178,902 | 153,069 | 1 | – | 197,619 | 8.59 | 0.06 |
+
+## Physical occupancy
+
+**At 95% initial live fill the original cleaner could wait for a write that no longer fit.** The [regression test](../tests/crash.cpp) starts with seven three-page values, relocates the oldest value and overwrites that key. The superseded copy sits behind the scan cursor. Previously the owner finished its lap, waited for another appended page and could reject new full-size writes indefinitely. The regression failed before the fix. The owner now tracks foreground mutations during each lap and can pause above the threshold only after a quiet lap. The test verifies that it frees the stale record, accepts another full-size SET and returns to rest when only live records remain.
+
+A separate limit appeared under pressure. A single three-page relocation reserve was enough for safety. It left too little room to move four live extents in one pass. Ordinary SETs now leave another `min(9, floor(span / 100))` pages free. The first three relocation pages, two possible wrap pages and one deletion page are unchanged. This costs up to 36 KiB per owner. The [test](../tests/crash.cpp) checks the batch preflight, deletion reserve, relocation of four full records and the subsequent cold reopen.
+
+### Engine density sweep
+
+The [endurance client](../tools/endurance.cpp) replayed the same 85/15 sequence at eight device sizes using 2,048 maximum-size records, a 1 MiB page cache and one durable publication per successful SET. Live fill divides the initial 6,144 data pages by the whole data span, rounded to the nearest percent. Each of four windows offered 200,000 operations. A subset of writes applied an expiry of 4,096 logical ticks. Each operation advanced one tick. One maintenance turn followed every four operations. No wall-clock arrival rate or socket scheduling was imposed.
+
+Each refused write retained its prior reference version and prompted an immediate read check. The client also checked all foreground reads and every key after each file close and reopen. The final sweep covered 6.4 million operations, 2,030 wraps and 65,536 cold key checks. No SET failed in the seven runs through 90% initial live fill. At 90% the log reached 99.38% occupancy, leaving little margin. At 95%, **36,715 of 120,462 offered writes still failed**. These measurements establish one schedule on a RAM filesystem. They cannot establish a safe production capacity or a latency target.
+
+| Initial live fill | Peak used | Accepted | Refused | TTL writes | Reclaimed TTLs | GC commits | Wraps | Engine GB | WA |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 42% | 75.07% | 120,462 | 0 | 945 | 695 | 41,025 | 34 | 2.69 | 2.64× |
+| 56% | 75.16% | 120,462 | 0 | 945 | 695 | 64,563 | 71 | 3.94 | 3.86× |
+| 70% | 76.90% | 120,462 | 0 | 945 | 680 | 196,263 | 268 | 10.94 | 10.73× |
+| 75% | 82.82% | 120,462 | 0 | 945 | 680 | 200,000 | 293 | 11.14 | 10.92× |
+| 80% | 88.32% | 120,462 | 0 | 945 | 680 | 200,000 | 313 | 11.14 | 10.92× |
+| 84% | 92.74% | 120,462 | 0 | 945 | 680 | 200,000 | 328 | 11.14 | 10.92× |
+| 90% | 99.38% | 120,462 | 0 | 945 | 680 | 200,000 | 352 | 11.14 | 10.92× |
+| 95% | 99.77% | 83,747 | 36,715 | 689 | 540 | 200,000 | 371 | 10.99 | 15.49× |
+
+For comparison, these are the two earlier passes at 95% with the same input. The first row uses the [original cleaner](results/docker-ring-density-before.txt). The second uses [the quiet-lap change alone](results/docker-ring-density-resume.txt). That change restored 200,000 maintenance publications. Adding the extra reserve then raised the number of scanned extents from 316,231 to 799,413 in the same number of turns.
+
+| Initial live fill | Peak used | Accepted | Refused | TTL writes | Reclaimed TTLs | GC commits | Wraps | Engine GB | WA |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 95% | 99.94% | 2,376 | 118,086 | 23 | 18 | 15,274 | 11 | 0.36 | 18.06× |
+| 95% | 99.91% | 34,549 | 85,913 | 293 | 257 | 200,000 | 147 | 4.85 | 16.57× |
+
+The [final counters](results/docker-ring-density.txt) exclude preload and verification reads from each window. Peak used includes obsolete records and padding. Engine GB counts all page writes including descriptors in decimal gigabytes. Write amplification divides those bytes by encoded successful mutations including expiry tombstones. An expired record at the head can be removed directly. [The validator](../ci/ring_report.py) checks the admitted and refused workload, starting and ending geometry, wrap padding, scanned and retired extents, expiry records, logical bytes and pages written against the change in generation.
+
+To reproduce the final sweep in the [Linux fixture](operations.md#high-fill-endurance-and-bank-reuse), use a disposable RAM filesystem. For the quiet-lap control use revision `61dba92`. The original control uses that same client and the engine from `8c30919`.
+
+```sh
+docker run --rm --network none --tmpfs /scratch:rw,size=192m -v "$PWD:/src:ro" towerdb-linux bash -ec '
+  cmake -S /src -B . -G Ninja -DCMAKE_BUILD_TYPE=Release
+  cmake --build . -j5 --target endurance
+  export TMPDIR=/scratch
+  for fill in 42 56 70 75 80 84 90 95; do
+    ./endurance "$fill" 200000 4 --ring
+  done' > density.log
+python3 -B ci/ring_report.py density.log
+```
 
 ## Reproduce
 

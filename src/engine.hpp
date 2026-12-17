@@ -55,7 +55,13 @@ class Engine {
         size_t head = 0, occupied = 0, gap = 0, remaining = 0;
         bool automatic = false, changed = false;
     } log;
-    static constexpr size_t relocation_reserve = 3, wrap_reserve = 2;
+    static constexpr size_t relocation_reserve = 3, wrap_reserve = 2, slice_extents = 4;
+    size_t put_reserve() const {
+        // Leave one deletion page. At high fill, keep enough additional
+        // space for the rest of a cleanup slice, capped at 1% on small logs.
+        constexpr auto extra = relocation_reserve * (slice_extents - 1);
+        return 1 + (ring ? std::min(extra, span / 100) : 0);
+    }
     size_t data_limit() const {
         return ring ? span - wrap_reserve - relocation_reserve : span;
     }

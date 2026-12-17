@@ -638,6 +638,40 @@ static void ring_overwrite_behind_head() {
                reopened.get("1", 0)->value == std::string(8192, 'b'));
 }
 
+static void ring_slice_reserve() {
+    Media media;
+    media.blocks = 1024;
+    media.cache.resize(media.blocks * page);
+    media.stable.resize(media.blocks * page);
+    Engine db(media, 400, true, ring);
+    auto value = std::string(8192, 'v');
+    for (size_t i = 0; i < 335; ++i)
+        db.put({std::to_string(i), value});
+    db.commit();
+    // Of the 17 unused pages, keep two for wrap, twelve for relocation
+    // and one for a deletion. A failed batch must not change its first key.
+    try {
+        db.batch({{"0", "small"}, {"1", value}});
+        check_ring(false);
+    } catch (const Full&) {
+    }
+    check_ring(db.get("0", 0)->value == value);
+    db.put({"last", std::string(4096, 'z')});
+    db.commit();
+    try {
+        db.put({"new", "denied"});
+        check_ring(false);
+    } catch (const Full&) {
+    }
+    db.put({"300", "", 0, true});
+    db.commit();
+    db.maintain(0, 4);
+    check_ring(db.ring_stats.scanned == 4 && db.ring_stats.relocated == 12);
+    Engine reopened(media, 400, false, ring);
+    check_ring(reopened.size() == 335 && !reopened.get("300", 0) && !reopened.get("new", 0) &&
+               reopened.get("0", 0)->value == value && reopened.get("last", 0)->value.size() == 4096);
+}
+
 static void ring_format() {
     Media bank, circular;
     Engine original(bank, 8, true);
@@ -743,6 +777,7 @@ int main() {
     ring_format();
     ring_full();
     ring_overwrite_behind_head();
+    ring_slice_reserve();
     ring_replay();
     ring_cuts();
     copy_cuts(false);
