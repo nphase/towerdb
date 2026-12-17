@@ -30,6 +30,23 @@ The [drill](../tests/snapshot.py) deletes both disposable original files after b
 
 The manifest detects accidental changes. An attacker able to replace both data and manifest could forge the set. Protect backups separately and encrypt them at rest. Raw copies include deleted and superseded data. The tool cannot detect stale but internally valid originals, prove that all files came from the same server, or protect against actors bypassing advisory locks. This test is local and covers stopped file databases only. Recovery across independent failure domains, live snapshots, SPDK namespaces and replicated groups require separate drills.
 
+## Restore on a second kernel
+
+The [recovery test](../tests/restore_peer.py) writes three versions of 512 binary records with 256-byte keys and 8 KiB values to two pinned file reactors. It requires at least two bank switches, deletes 47 keys, sets two expiration deadlines and kills the server after the final acknowledgment. The source job creates the offline backup, verifies it and removes the original temporary directory. Only synthetic files are used.
+
+On pushes to main the [workflow](../.github/workflows/test.yml) transfers this fixture as a one-day artifact. A second job builds its own binaries and checks the manifest and receipt digest against the source job's output. A matching kernel boot identity rejects the test. The receiver verifies all 512 keys with file workers, changes a value durably and reopens with pinned reactors to verify all keys again. One short deadline must have elapsed and one long TTL must remain live. A successful test requires the restore job to pass.
+
+A local run from Linux ARM64 in Docker to macOS ARM64 passed all 1,024 key checks after three bank switches. A restore attempt on the source kernel and a separate attempt with a wrong digest were both rejected. These checks cover cold recovery after a process kill and transfer between kernels. They do not establish power-loss safety, physical failure-domain independence or recovery of an SPDK namespace.
+
+To repeat manually, build towerd and towerctl on both systems. Start on a Linux test host with at least two allowed CPUs. Pass a new directory as BUNDLE. Transfer the resulting bundle to the second host and convey the printed digest independently. Complete the drill within 24 hours for the long TTL.
+
+```sh
+# Source
+python3 -B tests/restore_peer.py ./build/towerd ./build/towerctl create "$BUNDLE"
+# Receiver
+TOWER_BACKUP_SHA256="$DIGEST" python3 -B tests/restore_peer.py ./build/towerd ./build/towerctl restore "$BUNDLE"
+```
+
 ## Independent acknowledgment ledger
 
 [powercheck.py](../tools/powercheck.py) runs on a separate client that stays powered. Use a disposable empty database with durable acknowledgments, exclusive access, private mutual TLS, AUTH and at least the requested key capacity. The client needs Python 3, redis-py with Retry support and a reliable filesystem for its SQLite ledger. Set TOWER_PASSWORD securely. Supply a directory containing server-ca.crt, client.crt and client.key. The host name must match the server certificate.

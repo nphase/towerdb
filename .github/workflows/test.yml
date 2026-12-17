@@ -6,6 +6,9 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    outputs:
+      digest: ${{ steps.backup.outputs.digest }}
+      bundle: ${{ steps.backup.outputs.bundle }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -33,6 +36,38 @@ jobs:
       - run: python3 -B tests/concurrent_restart.py ./build/towerd --direct
       - run: python3 -B tests/ttl_idle.py ./build/towerd
       - run: bash ci/upgrade.sh
+      - name: Back up a killed two-shard test server
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: backup
+        run: |
+          echo "bundle=cold-backup-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          python3 -B tests/restore_peer.py ./build/towerd ./build/towerctl create "$RUNNER_TEMP/cold-backup"
+      - name: Retain the synthetic fixture for one day
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.backup.outputs.bundle }}
+          path: ${{ runner.temp }}/cold-backup
+          if-no-files-found: error
+          retention-days: 1
+  restore:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 4 --target towerd towerctl
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.test.outputs.bundle }}
+          path: ${{ runner.temp }}/cold-backup
+      - name: Restore on another kernel and verify the next durable mutation
+        env:
+          TOWER_BACKUP_SHA256: ${{ needs.test.outputs.digest }}
+        run: python3 -B tests/restore_peer.py ./build/towerd ./build/towerctl restore "$RUNNER_TEMP/cold-backup"
   publication-model:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
