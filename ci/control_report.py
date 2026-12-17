@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Check that the authenticated response-size controls did no timed storage work."""
+import argparse
+import json
+from pathlib import Path
+from durable_report import check
+from peer_report import collect
+
+
+def report(rows):
+    order = ("ping", "8", "8192", "8192", "8", "ping")
+    check(len(rows) == len(order), "missing control")
+    print("| Response | P50 | P99 | P99.9 | Dispatch P99 | RTT P99 | In window | Page hits | DB / proxy CPU |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for i, (row, probe) in enumerate(zip(rows, order)):
+        ping = probe == "ping"
+        keys = 0 if ping else 128
+        pages = 0 if ping else 3 if probe == "8192" else 1
+        label = "ping" if ping else "get"
+        plan = dict(keys=keys, value_bytes=0 if ping else int(probe), clients=16, rate=4500, seconds=8)
+        plan[label + "_only"] = 1
+        check(row["plan"] == plan and row["index"] == i and row["probe"] == probe and
+              not row["trace"] and "set" not in row, "unexpected schedule")
+        check(row["keys"] == keys and row["pages_read"] == row["cache_page_misses"] ==
+              row["checkpoints"] == row["commits"] == 0 and row["cache_mib"] == 4, "storage work")
+        check(row["commit_generations"] == keys and row["pages_written"] == keys * (pages + 1) and
+              row["cache_page_hits"] == 36000 * pages, "unexpected writes or incomplete cache coverage")
+        px = row["backend"]
+        check(px["stot"] >= 17 and px["smax"] >= 16 and px["eresp"] == px["econ"] == 0 and
+              px["qmax"] >= 0 and min(row["server_millicpu"], row["proxy_millicpu"]) > 0, "proxy")
+        load, data, sums, delay = row["load"], row[label], row[label + "_sum"], row["dispatch"]
+        check(load["completed"] == data["samples"] == 36000 and 0 <= load["in_window"] <= 36000
+              and load["drain_ns"] >= 0 and (load["in_window"] == 36000) == (load["drain_ns"] == 0),
+              "response count")
+        check(0 < data["p50_ns"] <= data["p99_ns"] <= data["p999_ns"] <= data["p9999_ns"]
+              <= data["max_ns"] and sums["elapsed_ns"] == sums["dispatch_ns"] + sums["rtt_ns"] and
+              delay["blocked_ns"] + delay["other_ns"] == sums["dispatch_ns"] and delay["after_set"] == 0,
+              "timings")
+        cells = ["PING" if ping else f"GET {probe} B"]
+        cells.extend(f"{data[k]/1000:,.1f}" for k in ("p50_ns", "p99_ns", "p999_ns", "dispatch_p99_ns",
+                                                    "rtt_p99_ns"))
+        cells.extend([f"{load['in_window']:,}", f"{row['cache_page_hits']:,}",
+                      f"{row['server_millicpu']/1000:.3f} / {row['proxy_millicpu']/1000:.3f}"])
+        print("| " + " | ".join(cells) + " |")
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("server", type=Path, help="server log or validated JSONL")
+    cli.add_argument("client", type=Path, nargs="?")
+    cli.add_argument("--save", type=Path)
+    args = cli.parse_args()
+    log = args.server.read_text()
+    rows = (collect(log, args.client.read_text()) if args.client else
+            [json.loads(s) for s in log.splitlines()])
+    report(rows)
+    if args.save:
+        args.save.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))

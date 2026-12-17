@@ -69,6 +69,14 @@ int main(int argc, char** argv) try {
         --argc;
         ++argv;
     }
+    bool probe = argc > 2 && std::string_view(argv[1]) == "--probe";
+    bool ping = probe && std::string_view(argv[2]) == "ping";
+    if (probe) {
+        if (trace || (!ping && std::string_view(argv[2]) != "get"))
+            return 2;
+        argc -= 2;
+        argv += 2;
+    }
     int spin_us = 60;
     if (argc > 2 && std::string_view(argv[1]) == "--spin-us") {
         size_t used = 0;
@@ -88,7 +96,7 @@ int main(int argc, char** argv) try {
     argv += skip;
     if (argc < 5 || (argc > 7 && argc != 9)) {
         std::cerr
-            << "latency [--trace-requests] [--spin-us N] [--auth | --tls HOST CA CERT KEY] PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
+            << "latency [--trace-requests | --probe get|ping] [--spin-us N] [--auth | --tls HOST CA CERT KEY] PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
         return 2;
     }
     int port = std::stoi(argv[1]), clients = std::stoi(argv[2]), rate = std::stoi(argv[3]),
@@ -97,6 +105,8 @@ int main(int argc, char** argv) try {
     const auto bytes = argc > 6 ? std::stoi(argv[6]) : 128;
     const auto hot_keys = argc == 9 ? std::stoll(argv[7]) : 0;
     const auto hot_pct = argc == 9 ? std::stoi(argv[8]) : 0;
+    if (probe && (argc == 9 || (ping && argc != 5)))
+        return 2;
     if (argc == 9 && (hot_keys < 1 || hot_keys >= keys || hot_pct < 1 || hot_pct > 99))
         return 2;
     if (keys < 1 || keys > 100000000000LL || bytes < 0 || bytes > 8192 || port < 1 ||
@@ -111,7 +121,9 @@ int main(int argc, char** argv) try {
         bool get;
     };
     std::vector<Sample> samples(trace ? operations : 0);
-    std::cout << "keys=" << keys << " value_bytes=" << bytes << " clients=" << clients
+    if (probe)
+        std::cout << (ping ? "ping_only=1 " : "get_only=1 ");
+    std::cout << "keys=" << (ping ? 0 : keys) << " value_bytes=" << (ping ? 0 : bytes) << " clients=" << clients
               << " rate=" << rate << " seconds=" << seconds;
     if (spin_us != 60)
         std::cout << " spin_us=" << spin_us;
@@ -136,7 +148,7 @@ int main(int argc, char** argv) try {
         endpoint.auth = "*2\r\n$4\r\nAUTH\r\n" + bulk(password);
     }
     bench::Connection preload(endpoint);
-    for (int64_t i = 0; i < keys; ++i)
+    for (int64_t i = 0; !ping && i < keys; ++i)
         preload.request(set + key(i) + value(i), ok);
     std::vector<Pair> stats(clients);
     std::vector<Samples> hot(hot_keys ? clients : 0), cold(hot_keys ? clients : 0);
@@ -168,9 +180,10 @@ int main(int argc, char** argv) try {
                     k %= hot_keys;
                 else
                     k = hot_keys + k % (keys - hot_keys);
-                bool read = rng() % 100 < 85;
-                auto data = value(k);
-                auto command = read ? get + key(k) : set + key(k) + data;
+                bool read = rng() % 100 < 85 || probe;
+                auto data = ping ? std::string("+PONG\r\n") : value(k);
+                auto command = ping ? std::string("*1\r\n$4\r\nPING\r\n")
+                                    : read ? get + key(k) : set + key(k) + data;
                 std::this_thread::sleep_until(target - microseconds(spin_us));
                 while (Clock::now() < target) {
                 }
@@ -248,8 +261,9 @@ int main(int argc, char** argv) try {
     };
     std::cout << "DISPATCH after_get=" << all->after_get << " after_set=" << all->after_set
               << " blocked_ns=" << all->blocked_ns << " other_ns=" << all->other_ns << std::endl;
-    report("GET", &all->gets);
-    report("SET", &all->puts);
+    report(ping ? "PING" : "GET", &all->gets);
+    if (!probe)
+        report("SET", &all->puts);
     if (hot_keys) {
         const auto& m = all->late;
         std::cout << "GET_LATE dispatch_only=" << m.dispatch_only << " rtt_only=" << m.rtt_only

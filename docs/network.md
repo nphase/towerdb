@@ -114,7 +114,7 @@ DB and proxy vCPU are average process CPU from just before the driver through th
 
 - **Uniform traffic exposed backlog.** The second peer pass completed 26,156 of 36,000 requests within the eight-second window and took another 3.031 s to drain. Its scheduled GET P99 was 4.089 s, while GET RTT P99 was 3.179 ms. Of 10,081 GETs already due at the previous reply, 8,549 followed a GET and 1,532 followed a SET. Previous requests occupied over 99.99% of total GET dispatch time. This fraction comes from the paired time sums. The percentiles cannot be subtracted. SET RTT P99 reached 250.6 ms. These measurements identify the backlog but cannot establish what caused the initial long replies.
 - **Hot traffic exposed round-trip latency.** On the two unprofiled peer passes, 30,033 and 30,263 GETs respectively spent at least 250 µs on RTT alone while dispatch remained below it. Both passes completed all but one or two requests in the window. Even at that rate the target remains open.
-- **Next experiment.** Repeat below saturation and increase the rate in steps. Record the first long reply alongside client scheduling, proxy queues, intervals between socket polls and both SPDK flushes. Require progress on writes and maintenance when testing the [R2 scheduling ideas](redpanda.md#what-to-test-next). These small virtualized runs do not establish bare-metal latency, 100B-key capacity or power-loss safety.
+- **Follow-up.** The [paired two-host replay](#two-host-replay-with-paired-traces) increased the scheduled rate in steps, recording client scheduling, proxy queues, intervals between socket polls and both SPDK flushes. Require progress on writes and maintenance when testing the [R2 scheduling ideas](redpanda.md#what-to-test-next). These small virtualized runs do not establish bare-metal latency, 100B-key capacity or power-loss safety.
 
 An earlier attempt stopped during connection readiness after five trials. Its two completed remote uniform GET P99s were 596 and 585 µs. They are outside this complete series. The runner now retries connection timeouts during readiness. It never retries a failed timed operation.
 
@@ -173,7 +173,7 @@ All 352,000 operations completed, with 351,982 within their scheduled windows. T
 
 Each row describes the first blocking request in the chain leading to the largest backlog on one connection. Interval endpoints come from individual requests. The descriptor interval spans completion of the first flush through observation of the descriptor write completion. Scheduling and polling can contribute. These numbers do not isolate device service time. A comparison of bounded durable write groups against individual publication should keep both barriers and validate acknowledgments after restart.
 
-At 3,000/s there was no blocked successor on either traced run. For uniform traffic, 20,375 GETs spent at least 250 µs in the client round trip and only 1,682 measured at least 250 µs inside the reactor from admission through send. This leaves at least 18,693 round trips over budget with under 250 µs in that server interval. Both directions of the network, client scheduling, TLS, socket buffers and time before admission are all possible contributors. The next control should measure a small fixed response and a cache hit with the same 8 KiB response over the same authenticated route. None of these measurements establishes a need for a new TCP stack.
+At 3,000/s there was no blocked successor on either traced run. For uniform traffic, 20,375 GETs spent at least 250 µs in the client round trip and only 1,682 measured at least 250 µs inside the reactor from admission through send. This leaves at least 18,693 round trips over budget with under 250 µs in that server interval. Both directions of the network, client scheduling, TLS, socket buffers and time before admission are all possible contributors. The [response controls](#ping-and-cached-get-controls) separate a small fixed response and cached GETs over an authenticated route. None of these measurements establishes a need for a new TCP stack.
 
 ### Reproduce the paired run
 
@@ -190,3 +190,51 @@ python3 -B ci/peer_report.py docs/results/gce-peer.jsonl
 ```
 
 For a local test with no hardware access, use the [SPDK container](stalls.md#reproduce) with `bash /src/ci/stall.sh peer-test` and a fresh output directory. Run `python3 -B ci/peer_report.py --ram-test "$out/peer-test/server" "$out/peer-test/client"`. This checks the control connection and a traced and untraced workload on loopback.
+
+## PING and cached GET controls
+
+**On this private two-VM route, even PING exceeded the 250 µs target.** PING P99 was 344.6 and 347.6 µs. Cached 8 KiB GET P99 was 372.7 µs on both passes. PING never accessed an index or storage. Optimizing the NVMe path alone cannot address these delays.
+
+The [mixed workload](#two-host-replay-with-paired-traces) includes device reads, writes and both publication barriers. This control removes those sources of latency during the eight-second schedule. Six fresh server processes handle PING, GET of eight bytes and GET of 8 KiB, then repeat in reverse. Each pass has 16 authenticated clients and 4,500 scheduled requests/s. As before, the latency clock starts at scheduled arrival and stops at the verified reply. The RTT interval starts at dispatch. Neither includes connection setup, authentication or preload.
+
+The initial server setup did not complete. The successful run used a direct GCC Release build of the file-backed server with C++23, -O3 and -DNDEBUG, and a CMake Release client. No timed pass was retried. The pair used two Ubuntu 24.04 n2-standard-8 VMs in us-central1-a. HAProxy handled mutual TLS on CPU 4. The client used CPUs 6–7 on the other host. The server used the file reactor on CPU 0 with a fresh temporary memory filesystem and a 4 MiB cache. The client checked all 216,000 responses. Every PING returned PONG. Each GET trial preloaded 128 distinct keys with durable SETs before timing. The page counters span preload and the measured interval. The [report](../ci/control_report.py) requires exactly 128 publications and 256 or 512 pages written for those SETs, zero page-cache misses, zero storage reads, and one or three page hits per GET. PING performs no database work. CPU is average vCPUs during client execution, including connection setup and preload.
+
+| Response | P50 | P99 | P99.9 | Dispatch P99 | RTT P99 | In window | Page hits | DB / proxy CPU |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| PING | 221.2 | 347.6 | 481.8 | 16.0 | 345.1 | 35,999 | 0 | 0.124 / 0.231 |
+| GET 8 B | 218.1 | 364.0 | 1,128.4 | 11.4 | 361.0 | 35,999 | 36,000 | 0.135 / 0.238 |
+| GET 8192 B | 249.9 | 372.7 | 482.3 | 15.2 | 369.2 | 35,999 | 108,000 | 0.163 / 0.272 |
+| GET 8192 B | 244.0 | 372.7 | 630.8 | 16.4 | 369.7 | 35,999 | 108,000 | 0.161 / 0.269 |
+| GET 8 B | 213.5 | 336.9 | 1,142.8 | 8.6 | 333.8 | 36,000 | 36,000 | 0.133 / 0.231 |
+| PING | 211.7 | 344.6 | 1,282.0 | 11.3 | 342.0 | 35,999 | 0 | 0.125 / 0.231 |
+
+No backend connection queueing, response errors or TCP retransmissions were recorded. Across six passes 215,995 of 216,000 responses finished within their scheduled windows. The longest drain was 53 µs. Dispatch P99 ranged from 8.6 to 16.4 µs. Measured round-trip P99 exceeded the target in every pass. Retain the authenticated route for subsequent experiments and first check host placement, client scheduling, socket service and proxy processing with the same PING workload. Compare the full mixed workload again after any change.
+
+The [saved data](results/gce-controls.jsonl) cover the operating system, scheduling, network, proxy, client and TowerDB together. A PING includes parsing, authorization checks and response handling. Its percentile cannot be subtracted from a GET percentile to infer storage time. The previous mixed runs used different VMs with SPDK on the server. These controls do not establish an absolute latency floor for Google Cloud or a different network topology.
+
+### Local validation of the controls
+
+The [local results](results/docker-controls.jsonl) cover six passes on Linux ARM64 in a single Docker container without an external network. The server and client used loopback with HAProxy and mutual TLS. The 216,000 replies and page counters verified the measurement protocol. This is a separate environment with different scheduling behavior. The slowest PING pass had a 488 µs dispatch P99 before network work even began.
+
+| Response | P50 | P99 | P99.9 | Dispatch P99 | RTT P99 | In window | Page hits | DB / proxy CPU |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| PING | 173.3 | 538.6 | 2,351.1 | 178.9 | 418.3 | 36,000 | 0 | 0.110 / 0.202 |
+| GET 8 B | 179.2 | 475.6 | 3,469.3 | 155.6 | 369.2 | 36,000 | 36,000 | 0.116 / 0.205 |
+| GET 8192 B | 185.9 | 507.9 | 816.1 | 155.4 | 412.2 | 36,000 | 108,000 | 0.135 / 0.225 |
+| GET 8192 B | 183.8 | 482.3 | 864.3 | 150.3 | 392.7 | 36,000 | 108,000 | 0.133 / 0.217 |
+| GET 8 B | 177.2 | 474.6 | 838.7 | 157.4 | 378.9 | 36,000 | 36,000 | 0.119 / 0.208 |
+| PING | 183.0 | 1,900.5 | 7,241.7 | 487.9 | 1,095.7 | 36,000 | 0 | 0.116 / 0.220 |
+
+### Reproduce the response controls
+
+Use the [paired setup](#reproduce-the-paired-run) without any NVMe device, running the commands concurrently from the respective Linux build directories. Build the client with OpenSSL. The runner creates temporary files under /dev/shm and does not accept a storage transport in this mode.
+
+```sh
+python3 -B ../ci/peer_trial.py server tower-test /path/to/creds --controls > server.log
+python3 -B ../ci/peer_trial.py client tower-test /path/to/creds --controls > client.log
+# From the repository root
+python3 -B ci/control_report.py server.log client.log
+python3 -B ci/control_report.py docs/results/gce-controls.jsonl
+```
+
+The client can also run each probe directly. Use `latency --probe ping` with the usual authentication options followed by PORT CLIENTS RATE SECONDS. The `--probe get` option also accepts KEYS VALUE_BYTES. **GET probes overwrite the numbered benchmark keys during preload.** Both modes reject skew arguments and request tracing. The default 85/15 workload is unchanged.

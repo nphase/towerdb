@@ -39,6 +39,12 @@ R2 takes completed work from several queues and limits how much runs before the 
 
 The [two-host comparison](network.md#two-host-spdk-comparison) gives us two distinct tests. On the hot set, no GET had to wait for the preceding reply on its connection, yet both direct passes reached 314 µs GET P99. Trace the time from socket readiness through reply transmission, including cold reads in the skewed workload. In one uniform run, 10,081 GETs were already due when the previous operation finished. Try to reproduce the first long operation with delayed completions and replay the resulting backlog at several arrival rates. Compare schedulers on both workloads with the same durability barriers. Neither observation establishes that a different scheduler will help.
 
+### What changed after the replay
+
+The [paired two-host experiment](network.md#two-host-replay-with-paired-traces) separated two problems. At 3,000/s no connection had to wait for a late predecessor, but even the hot run missed 250 µs. At 4,500/s the longest short backlog on each of four traced passes began with a queued SET and a slow descriptor write. The [response controls](network.md#ping-and-cached-get-controls) found PING P99 above 340 µs even when there were no storage operations. Repeat that control with each runtime before attributing an end-to-end gain to storage scheduling. Record the first blocking operation, key distribution and actual in-window completion count alongside each latency histogram.
+
+[Reserving a checkpoint index](operations.md#reserving-checkpoint-memory) made bank initialization much more predictable in the microbenchmark. It also kept two indexes resident and failed to improve client P99 in the small mixed test. For a runtime comparison, hold the memory policy fixed, include startup and compare socket-service gaps through bank switches. Retain the recovery tests for both policies.
+
 ### What to test next
 
 | Decision | TowerDB experiment | Evidence to require |
@@ -79,7 +85,7 @@ Choose the smallest depth that meets the tail target at the required rate. If no
 
 [Redpanda's producer batching study](https://www.redpanda.com/blog/batch-tuning-redpanda-performance-part-1) shows how queue pressure affects useful batch sizes. At 4,500 requests/s and 15% writes, the mean write interval is about 1.48 ms. Adding a timer to collect writes risks spending the latency budget waiting for an empty batch.
 
-First count consecutive queued SETs. If common, test groups of up to four already waiting independent SETs sharing one commit. Stop at any intervening read or dependency. Compare barriers per SET and both read and write tails. Keep both durability barriers, fence every changed key and run [interruption and replay tests](operations.md#asynchronous-commit-tests) before enabling any grouping.
+[TowerDB tested groups of up to eight already queued SETs](stalls.md#sharing-publication-between-queued-sets) without a timer. The two barriers remained in place, each changed key remained fenced, and 54 additional interruption cases checked recovery. Grouping eliminated only 423 of 68,390 potential timed publications and had inconsistent effects on read latency. Keep single-command publication as the SPDK default. Reconsider grouping for a workload with higher concurrent write demand and repeat under the same durability contract.
 
 ## Decision rule
 

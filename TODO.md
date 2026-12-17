@@ -12,7 +12,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Pair client and server request traces](docs/stalls.md) across a rate sweep. Record both publication barriers, dispatch lateness and gaps between socket polls.
 - [x] [Separate proxy and TLS costs](docs/stalls.md#separating-proxy-and-tls-costs) on loopback. Compare backend queue counts with paired stalls on direct TCP.
 - [x] [Replay both workloads between VMs](docs/network.md#two-host-replay-with-paired-traces) and identify the first blocking SET in each high-rate trace. The earlier multi-second backlog remains unexplained.
-- [ ] Compare small fixed responses and 8 KiB cache hits over the same authenticated two-host connection. Separate pre-admission and network costs.
+- [x] [Compare PING, cached 8-byte GETs and cached 8 KiB GETs](docs/network.md#ping-and-cached-get-controls) over the same authenticated two-host route. Even PING exceeded 250 µs at P99.
+- [ ] Measure time before server admission and after its socket send. Keep authentication, TLS and host placement fixed while isolating the client and proxy. Test closer host placement separately.
 - [x] [Compare bounded groups of queued SETs](docs/stalls.md#sharing-publication-between-queued-sets) with individual publication, retaining both flushes and crash recovery checks.
 - [ ] **Evaluate [DPDK networking](https://doc.dpdk.org/guides/prog_guide/ethdev/ethdev.html) only if the two-host measurements show a network bottleneck.** Compare a userspace TCP implementation with tuned Linux TCP on the same hosts. Require Redis client compatibility, equivalent transport security and a repeatable end-to-end benefit that justifies dedicated cores and NIC ownership.
 

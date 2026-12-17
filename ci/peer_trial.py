@@ -57,19 +57,27 @@ def channel(args, stack, i):
     return stack.enter_context(ctx.wrap_socket(sock, server_hostname=args.host))
 
 
-def client(args, i, rate, hot, trace):
+def signal(i, rate, hot, trace, probe):
+    return f"{i} {rate} {int(hot)} {int(trace)} {probe or 'mixed'}\n".encode()
+
+
+def client(args, i, rate, hot, trace, probe=None):
     root = args.certs
     cmd = ["taskset", "-c", "6-7", "./latency"]
     if trace:
         cmd.append("--trace-requests")
+    if probe:
+        cmd.extend(["--probe", "ping" if probe == "ping" else "get"])
     cmd.extend(["--tls", args.host, root / "server-ca.crt", root / "client.crt", root / "client.key",
-                "6502", "16", str(rate), "8", "4096", "8192"])
+                "6502", "16", str(rate), "8"])
+    if probe != "ping":
+        cmd.extend(["128", probe] if probe else ["4096", "8192"])
     if hot:
         cmd.extend(["128", "90"])
     with ExitStack() as stack:
         control = channel(args, stack, i)
         stream = stack.enter_context(control.makefile("rb"))
-        if stream.readline(100) != f"{i} {rate} {int(hot)} {int(trace)}\n".encode():
+        if stream.readline(100) != signal(i, rate, hot, trace, probe):
             raise ValueError("trial plan mismatch")
         start = retransmits()
         data = subprocess.check_output(cmd, timeout=90)
@@ -78,10 +86,13 @@ def client(args, i, rate, hot, trace):
             raise ValueError("trace transfer failed")
 
 
-def server(args, i, rate, hot, trace):
+def server(args, i, rate, hot, trace, probe=None):
     cmd = ["taskset", "-c", "0-3", "./towerd", "--reactor", "--keys", "8192", "--read-depth", "8",
            "--cache-mib", "4", "--durability", "durable", "--overlap-reads", "--async-writes"]
-    if args.ram_test:
+    if probe:
+        cmd = ["taskset", "-c", "0-3", "./towerd", "--reactor", "--keys", "128",
+               "--cache-mib", "4", "--durability", "durable", "--pages", "8192"]
+    elif args.ram_test:
         cmd.extend(["--nvme-tcp", "trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 "
                     "subnqn:nqn.2025-01.io.towerdb:stall"])
         if not i:
@@ -90,15 +101,17 @@ def server(args, i, rate, hot, trace):
         cmd.extend(["--nvme-pcie", args.transport])
     if trace:
         cmd.append("--trace-requests")
-    with tempfile.TemporaryDirectory() as name:
+    with tempfile.TemporaryDirectory(dir="/dev/shm" if probe else None) as name:
         work = Path(name)
+        if probe:
+            cmd.extend(["--file", str(work / "fixture")])
         with ExitStack() as stack:
             log = stack.enter_context((work / "server").open("x"))
             db = stack.enter_context(process(cmd, stdout=log))
             wait_port("127.0.0.1", 6380, 120, db)
             admin = stack.enter_context(redis.Redis(host="127.0.0.1", port=6380, socket_timeout=5,
                                                      password=os.environ["TOWER_PASSWORD"]))
-            if admin.dbsize() != (4096 if i else 0):
+            if admin.dbsize() != (4096 if i and not probe else 0):
                 raise ValueError("expected an initialized empty fixture or previous pass")
             stats = work / "stats"
             cfg = (ROOT / "deploy/haproxy.cfg").read_text().replace(
@@ -112,9 +125,10 @@ def server(args, i, rate, hot, trace):
             wait_port(args.host, 6502, 10, proxy)
             control = channel(args, stack, i)
             stream = stack.enter_context(control.makefile("rb"))
+            initial = admin.info() if probe else None
             r0, t0, p0 = retransmits(), ticks(db), ticks(proxy)
             begin = time.monotonic_ns()
-            control.sendall(f"{i} {rate} {int(hot)} {int(trace)}\n".encode())
+            control.sendall(signal(i, rate, hot, trace, probe))
             remote, length = map(int, stream.readline(100).split())
             factor = 1e12 / ((time.monotonic_ns() - begin) * os.sysconf("SC_CLK_TCK"))
             metrics = dict(retransmits=retransmits() - r0, client_retransmits=remote,
@@ -128,8 +142,14 @@ def server(args, i, rate, hot, trace):
                 raise ValueError("short client log")
             (work / "client").write_bytes(data)
             info = admin.info()
-            if info["keys"] != 4096 or info["rejected_commands"] or info["reactor_queue_depth"]:
+            keys = (0 if probe == "ping" else 128) if probe else 4096
+            if info["keys"] != keys or info["rejected_commands"] or info["reactor_queue_depth"]:
                 raise ValueError("server totals")
+            if probe:
+                metrics.update(probe=probe, keys=info["keys"], cache_mib=info["cache_mib"])
+                metrics.update({k: info[k] - initial[k] for k in
+                                ("pages_read", "pages_written", "cache_page_hits", "cache_page_misses",
+                                 "commit_generations")})
             (work / "info").write_text("".join(f"{k}:{v}\n" for k, v in info.items()))
             control.sendall(b"OK\n")
         if trace:
@@ -138,7 +158,7 @@ def server(args, i, rate, hot, trace):
             summary = {}
             for line in data.decode().splitlines():
                 key, *fields = line.split()
-                if key.startswith("keys="):
+                if key.startswith(("keys=", "ping_only=", "get_only=")):
                     fields.insert(0, key)
                     key = "plan"
                 summary[key.lower()] = {k: int(v) for k, v in (f.split("=") for f in fields)}
@@ -153,10 +173,16 @@ if __name__ == "__main__":
     cli.add_argument("certs", type=Path)
     cli.add_argument("--transport", help="empty initialized disposable PCIe test fixture")
     cli.add_argument("--ram-test", action="store_true", help="only inside the isolated stall.sh fixture")
+    cli.add_argument("--controls", action="store_true", help="compare PING and cached GETs on temporary files")
     args = cli.parse_args()
-    if args.role == "server" and not args.ram_test and not args.transport:
+    if args.controls and (args.ram_test or args.transport):
+        cli.error("the controls always use temporary files")
+    if args.role == "server" and not (args.controls or args.ram_test or args.transport):
         cli.error("specify a disposable --transport")
-    for number, (rate, hot, trace) in enumerate(plan(args.ram_test)):
+    probes = ("ping", "8", "8192", "8192", "8", "ping")
+    trials = ([(4500, False, False, p) for p in probes] if args.controls else
+              [(*t, None) for t in plan(args.ram_test)])
+    for number, (rate, hot, trace, probe) in enumerate(trials):
         print("PEER_START", number, rate, hot, trace, flush=True)
-        (server if args.role == "server" else client)(args, number, rate, hot, trace)
+        (server if args.role == "server" else client)(args, number, rate, hot, trace, probe)
     print("PEER_COMPLETE", args.role, flush=True)
