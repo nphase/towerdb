@@ -28,7 +28,7 @@ def groups(n, count):
     return ids
 
 
-def run(output):
+def run(output, target=None):
     suite, width, mix, mode, _ = output.name.split("-")
     check(output.name in order(suite), "unexpected trial")
     front = suite in READ_SUITES
@@ -59,7 +59,7 @@ def run(output):
         pacing.append("--trace-dispatch")
     rate, seconds, _ = schedule(suite, mode)
     if suite in WINDOW_SUITES:
-        pacing.append("--windows")
+        pacing.append("--windows-local" if suite == "watch" else "--windows")
     if mode == "poll" or suite in WINDOW_SUITES:
         pacing += ["--poll-workers", "2"]
     cmd = ["taskset", "-c", ",".join(map(str, cpus)), "./latency", option, *pacing, "--auth",
@@ -73,7 +73,9 @@ def run(output):
               n * shard_pages(suite, mode), "unexpected namespace size before preload")
         check(base["keys"] == base["checkpoints"] == 0 and base["commit_generations"] == n,
               "fresh target")
-        result = measure(output, cmd, p, capacity=True)
+        if suite == "watch":
+            check(target is not None, "missing SPDK target pid")
+        result = measure(output, cmd, p, capacity=True, watch_target=target if suite == "watch" else None)
         meta = client.info()
         # A reply can precede the end of a cleaner slice. Wait for the
         # publication counters to settle outside the timed interval.
@@ -165,4 +167,4 @@ def run(output):
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]))
+    run(Path(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else None)

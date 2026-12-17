@@ -195,7 +195,7 @@ for suite, order in {**RINGS, **dict.fromkeys(repeats, RINGS["flow"])}.items():
 suites = ("work", "probes", "fill", "step", "scan", "refusals", "dest", "dest-repeat", *RINGS, *repeats, "span", "tick", "contention", "wide", "wake", "density", "headroom", "pace",
           "path", "front", "resume", "pending", "pending-repeat",
           "spread", "spread-repeat", "hold", "admit", "admit-repeat", "issued", "margin", "margin-repeat",
-          "drivers", "drivers-repeat", "dispatch", "steady", "ramp")
+          "drivers", "drivers-repeat", "dispatch", "steady", "ramp", "watch")
 sources = [repo / f"docs/results/docker-{suite}.jsonl" for suite in suites]
 if all(path.exists() for path in sources):
     register = (repo / "docs/validation.md").read_text()
@@ -214,4 +214,4 @@ if all(path.exists() for path in sources):
     assert {r["case"].split("-")[0] for r in qualified} == {
         "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp"}
     assert all(r["CAPACITY"]["refused"] == 0 for r in qualified)
-    assert "49 of 400 runs" in register
+    assert "49 of 404 runs" in register

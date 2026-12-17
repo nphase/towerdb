@@ -16,7 +16,7 @@ The [roadmap](roadmap.md) numbers the initial model M0 and eight engineering pha
 
 ## Recent latency and capacity checks
 
-**49 of 400 runs** accepted every scheduled operation and had scheduled-arrival GET P99 under 250 µs. Eight used [4,096 maximum-size records at low occupancy](wide.md). With 4,608 records at 84.4% live occupancy, 19 passed in [64 write and pacing trials](write-delays.md) and 22 passed in [48 further trials](client-pacing.md). All four one-minute runs missed the target. All these passes used four owners and loopback. Another seven runs met the latency threshold while refusing writes. The dense trials still show large swings between repetitions and four SET refusals in one traced control. These 44 local SPDK series exclude the separate cached and periodic benchmarks.
+**49 of 404 runs** accepted every scheduled operation and had scheduled-arrival GET P99 under 250 µs. Eight used [4,096 maximum-size records at low occupancy](wide.md). With 4,608 records at 84.4% live occupancy, 19 passed in [64 write and pacing trials](write-delays.md) and 22 passed in [52 further trials](client-pacing.md). All eight one-minute runs missed the target. All these passes used four owners and loopback. Another seven runs met the latency threshold while refusing writes. The dense trials still show large swings between repetitions and four SET refusals in one traced control. These 45 local SPDK series exclude the separate cached and periodic benchmarks.
 
 | Comparison | Runs | Scheduled | Successful | Storage refusals | Values checked after restart |
 |---|---:|---:|---:|---:|---:|
@@ -64,7 +64,8 @@ The [roadmap](roadmap.md) numbers the initial model M0 and eight engineering pha
 | [Client timing](client-pacing.md#client-timing) | 8 | 1,536,000 | 1,536,000 | 0 | 36,864 |
 | [One-minute runs](client-pacing.md#one-minute-runs) | 4 | 7,680,000 | 7,680,000 | 0 | 18,432 |
 | [Rate sweep](client-pacing.md#rate-sweep) | 20 | 4,992,000 | 4,992,000 | 0 | 92,160 |
-| Total | 400 | 84,864,000 | 84,308,827 | 555,173 | 1,442,816 |
+| [Guest CPU observations](client-pacing.md#guest-cpu-observations) | 4 | 7,680,000 | 7,680,000 | 0 | 18,432 |
+| Total | 404 | 92,544,000 | 91,988,827 | 555,173 | 1,461,248 |
 
 These totals count operations across different load levels. The first two comparisons and the series from four-owner CPU sharing through client timing use 32,000 scheduled operations/s for six seconds on two or four owners. The one-minute trials keep 32,000/s and the sweep covers 24,000–64,000/s over six seconds. The other eighteen use one owner with maximum-sized records. Seventeen use 16,000/s for twelve seconds. The 32k/s circular log comparison uses six seconds. The circular log accepted every write across its first 24 runs. Among the next 24, the six hot runs with asynchronous reclamation refused 294 SETs. The next 40 runs accepted every write and still missed the latency goal. All 115,672 refusals in the two mixed-layout comparisons came from the matched bank controls. Some 84.4% physical occupancy trials accumulated a large backlog. No pooled latency or extrapolated throughput is implied. [The test](../tests/fill_results.py) checks totals and the joint success criterion from the retained data.
 

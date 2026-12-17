@@ -1,0 +1,16 @@
+{"cpu":0,"minute":1,"samples":22699,"stalls":2,"peak_ns":68556333,"offset_ns":51282039359,"phase_ns":13324095930}
+{"cpu":0,"minute":2,"samples":22644,"stalls":5,"peak_ns":45991917,"offset_ns":111343113386,"phase_ns":13385496013}
+{"cpu":1,"minute":1,"samples":474235807,"stalls":3,"peak_ns":15969125,"offset_ns":51288457067,"phase_ns":13330512805}
+{"cpu":1,"minute":2,"samples":469821097,"stalls":1,"peak_ns":35880542,"offset_ns":111350699386,"phase_ns":13393086221}
+{"cpu":2,"minute":1,"samples":474219093,"stalls":2,"peak_ns":29423042,"offset_ns":51300952900,"phase_ns":13343008471}
+{"cpu":2,"minute":2,"samples":468227796,"stalls":2,"peak_ns":38858542,"offset_ns":111350511678,"phase_ns":13392863763}
+{"cpu":4,"minute":1,"samples":473345537,"stalls":2,"peak_ns":37160250,"offset_ns":51281922692,"phase_ns":13323985638}
+{"cpu":4,"minute":2,"samples":468770433,"stalls":2,"peak_ns":46736542,"offset_ns":111342692886,"phase_ns":13385070013}
+{"cpu":6,"minute":1,"samples":473559207,"stalls":1,"peak_ns":11921292,"offset_ns":51335736275,"phase_ns":13377793971}
+{"cpu":6,"minute":2,"samples":468395236,"stalls":1,"peak_ns":38928541,"offset_ns":111350721470,"phase_ns":13393072347}
+{"cpu":8,"minute":1,"samples":472448959,"stalls":1,"peak_ns":61376375,"offset_ns":51286414359,"phase_ns":13328473263}
+{"cpu":8,"minute":2,"samples":469196782,"stalls":3,"peak_ns":22423917,"offset_ns":111360648178,"phase_ns":13403773471}
+{"cpu":10,"minute":1,"samples":473148556,"stalls":3,"peak_ns":22764667,"offset_ns":51281922692,"phase_ns":13323978304}
+{"cpu":10,"minute":2,"samples":468583493,"stalls":1,"peak_ns":33569542,"offset_ns":111350595386,"phase_ns":13392965179}
+{"cpu":11,"minute":1,"samples":473262234,"stalls":2,"peak_ns":26197458,"offset_ns":51324887192,"phase_ns":13366946638}
+{"cpu":11,"minute":2,"samples":468765401,"stalls":1,"peak_ns":25867709,"offset_ns":111360429761,"phase_ns":13402981387}

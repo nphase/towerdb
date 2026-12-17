@@ -6,6 +6,7 @@ from pathlib import Path
 
 from durable_report import check
 from fill_report import read
+from watch_report import match, report_clocks, validate_clocks
 from wide_report import CLIENT_SUITES, WINDOW_SUITES, order, report as wide_report, validate as wide_validate
 
 TARGET = 250_000
@@ -101,7 +102,7 @@ def windows(row):
     check(len(items) == p["seconds"] and p.get("windows") == 1, "wrong window count")
     prior = 0
     for i, win in enumerate(items, 1):
-        check(win["second"] == i and min(win.values()) >= 0 and
+        check(win["second"] == i and min(v for k, v in win.items() if k != "clock") >= 0 and
               win["gets"] + win["sets"] + win["refused"] == p["rate"] and
               win["backlog"] <= prior + p["rate"] and win["late"] <= win["gets"],
               "window arrivals")
@@ -124,6 +125,7 @@ def windows(row):
 
 def validate(row):
     wide_validate(row)
+    validate_clocks(row)
     p = row["plan"]
     check(("windows" in row) == bool(p.get("windows")), "missing or unexpected windows")
     if "windows" in row:
@@ -176,6 +178,8 @@ def report(suite, rows):
                   f"{sum(w['late'] for w in items):,} | {lo/1e3:,.1f} | {worst['p99_ns']/1e3:,.1f} | "
                   f"{worst['second']} | {max(w['backlog'] for w in items):,} | "
                   f"{items[-1]['backlog']:,} | {row['LOAD']['drain_ns']/1e3:,.1f} |")
+    if suite == "watch":
+        report_clocks(rows)
     if suite != "dispatch":
         return
     print()
@@ -192,6 +196,9 @@ def report(suite, rows):
 
 def load(path):
     row = read(path)
+    if path.name.startswith("watch-"):
+        with (path / "clocks").open() as f:
+            match(f, row)
     if path.name.startswith("dispatch-"):
         with (path / "client").open() as f:
             row["timing"] = inspect(f, row)

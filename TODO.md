@@ -25,9 +25,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare client timer margins](docs/write-delays.md#client-timer-margin) with the same absolute schedule and pacing policy.
 - [x] [Separate client wakeups from previous replies](docs/client-pacing.md#client-timing) and compare two polling workers with the sleeping client at the same offered rate.
 - [x] [Measure full minutes and sweep offered rates](docs/client-pacing.md#one-minute-runs). Record outstanding requests at second boundaries and retain slow runs.
-- [ ] Correlate the worst seconds with process CPU time and scheduling gaps on the target, owners and client. Check if these delays also occur without cleaning.
+- [x] [Compare the longest exchanges with CPU time and independent guest scheduling gaps](docs/client-pacing.md#guest-cpu-observations). Repeat with no database or storage I/O.
 - [ ] Identify the cause of the [earlier failed request and shutdown timeout](docs/appends.md#recovery-under-load). Preserve the first client failure and pending publications if it recurs.
-- [ ] Repeat on dedicated CPUs to check for VM scheduling effects and measure long gaps under sustained pressure.
+- [ ] Repeat the [independent timing control](docs/client-pacing.md#timing-without-towerdb) and sustained runs on dedicated CPUs and a separate client. Trace remaining slow windows with and without cleaning.
 - [ ] Repeat the Seastar comparison on dedicated CPUs with a physical NVMe target before choosing a production multicore runtime. Preserve ordering, shutdown, recovery, bounded admission and background progress.
 - [x] [Compare direct TCP, local mutual TLS and two-host mutual TLS](docs/network.md#two-host-spdk-comparison) on the same SPDK server with verified replies. Retain all trials, including the uniform run with a multi-second backlog.
 - [x] [Pair client and server request traces](docs/stalls.md) across a rate sweep. Record both publication barriers, dispatch lateness and gaps between socket polls.

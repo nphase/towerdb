@@ -1,6 +1,6 @@
 # Client scheduling under sustained load
 
-**Two polling workers met the scheduled GET P99 target in eight of eight six-second runs at 32,000 requests/s. All four one-minute runs missed it.** Each longer run had one or two seconds of severe delays even though all operations completed and each run's send-to-reply P99 stayed under 181 µs. A client timing only the round trip would have reported four passes.
+**Two polling workers met the scheduled GET P99 target in all eight six-second runs in the untraced driver comparison at 32,000 requests/s. All four initial one-minute runs and [four more with CPU sampling](#guest-cpu-observations) missed it.** Each initial one-minute run had one or two seconds of severe delays even though all operations completed and each run's send-to-reply P99 stayed under 181 µs. A client timing only the round trip would have reported four passes in that first series.
 
 ## Conditions
 
@@ -135,7 +135,7 @@ The [longer runs](results/docker-steady.jsonl) use the polling driver at 32,000/
 | hot-poll-2 | 51/60 | 29,556 | 135.7 | 169,869.3 | 17 | 1,033 | 1 | 163.2 |
 | uniform-poll-2 | 55/60 | 23,237 | 102.7 | 103,678.0 | 15 | 19 | 1 | 19.2 |
 
-Across four minutes, 211 of 240 seconds passed. In each run the worst second fell between seconds 15 and 22. Its scheduled GET P99 reached 104–249 ms and its RTT P99 reached 2.0–4.3 ms. In one hot run, 5,864 requests were still outstanding at the end of second 19 and only one remained at the end of second 20. The final backlog of one request per run obscures the earlier delays. The next measurement needs to match these stalls to execution gaps across the client, owners and target.
+Across four minutes, 211 of 240 seconds passed. In each run the worst second fell between seconds 15 and 22. Its scheduled GET P99 reached 104–249 ms and its RTT P99 reached 2.0–4.3 ms. In one hot run, 5,864 requests were still outstanding at the end of second 19 and only one remained at the end of second 20. The final backlog of one request per run obscures the earlier delays. The [follow-up](#guest-cpu-observations) records CPU time during the longest exchanges.
 
 ## Rate sweep
 
@@ -212,18 +212,100 @@ The [sweep](results/docker-ramp.jsonl) runs each rate for six seconds on a fresh
 
 All four 24,000/s runs passed, but only one of four 32,000/s runs did. At 40,000/s both uniform runs passed and both hot runs missed. No run at 48,000 or 64,000/s passed. At 64,000/s every run fell behind, with 29,208–124,357 requests unfinished after six seconds. The client eventually verified every reply. These short trials show overload at the top rate and considerable variation below it. They cannot establish a sustainable service rate, remote latency or physical-device performance.
 
+## Guest CPU observations
+
+The worst seconds in the four original minute-long trials moved earlier as each new trial started a little over a minute later. To test whether they coincided with stalls elsewhere in the VM, [four more trials](results/docker-watch.jsonl) repeat the same schedules with an external [sampler](../ci/watch_trial.py) pinned to guest CPU 0.
+
+The client option `--windows-local` is limited to loopback. It records the monotonic origin and the request with the longest send-to-verification interval per scheduled second, across both GETs and SETs. The sampler reads the Linux CPU clocks of the three processes and asks to sleep for 2 ms between observations. Each CPU clock counts time for all threads in that process. The [report](../ci/watch_report.py) uses the last observation fully before send and the first fully after verification. The span includes both samples. A sampler gap includes sleep, clock reads and any delay before the next observation. Guest CPU accounting alone cannot establish that the guest executed instructions continuously on the physical host.
+
+| Case | GET P99 µs | P99.9 µs | SET P99 µs | Dispatch P99 µs | GET RTT P99 µs | Refused | In window | Good ops/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| uniform-poll-1 | 668.7 | 90,964.0 | 1,726.5 | 394.2 | 151.0 | 0 | 1,919,998 | 32,000 |
+| hot-poll-1 | 1,368.1 | 83,623.9 | 1,929.2 | 1,056.8 | 172.5 | 0 | 1,919,999 | 32,000 |
+| hot-poll-2 | 48,103.4 | 112,721.9 | 49,348.6 | 47,775.7 | 240.9 | 0 | 1,919,999 | 32,000 |
+| uniform-poll-2 | 100,794.4 | 229,113.9 | 108,265.5 | 100,532.2 | 171.0 | 0 | 1,919,999 | 32,000 |
+
+| Case | Server CPU s | Client CPU s | Blocked GETs | Forwarded | Pipe signals | Maintenance commits | Engine WA | Joined SETs | Groups limited |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| uniform-poll-1 | 230.40 | 120.10 | 18,467 | 1,450,864 | 85,517 | 391,221 | 8.89× | 11,396 | 309 |
+| hot-poll-1 | 239.87 | 120.12 | 21,886 | 1,447,172 | 8,833 | 566,815 | 12.65× | 14,936 | 306 |
+| hot-poll-2 | 230.18 | 120.11 | 55,452 | 1,429,428 | 83,284 | 565,293 | 12.62× | 16,405 | 1,135 |
+| uniform-poll-2 | 228.44 | 120.11 | 31,409 | 1,435,165 | 98,311 | 390,628 | 8.88× | 12,513 | 598 |
+
+| Case | Passing seconds | Late GETs | Lowest P99 µs | Worst P99 µs | Worst second | Peak backlog | End backlog | Drain µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| uniform-poll-1 | 52/60 | 21,232 | 103.9 | 106,037.2 | 10 | 4 | 2 | 24.9 |
+| hot-poll-1 | 51/60 | 25,230 | 122.9 | 98,697.2 | 8 | 1,871 | 1 | 55.3 |
+| hot-poll-2 | 51/60 | 60,066 | 125.2 | 135,266.3 | 5 | 779 | 1 | 27.6 |
+| uniform-poll-2 | 55/60 | 34,978 | 104.8 | 241,958.9 | 3 | 2,304 | 1 | 53.6 |
+
+| Case | Samples | Gaps ≥10 ms | Largest gap ms | Clock second | Scheduled second | Worst GET second |
+|---|---:|---:|---:|---:|---:|---:|
+| uniform-poll-1 | 23,622 | 2 | 34.36 | 13.433 | 10 | 10 |
+| hot-poll-1 | 23,221 | 1 | 41.04 | 13.294 | 7 | 8 |
+| hot-poll-2 | 23,517 | 2 | 27.75 | 13.251 | 5 | 5 |
+| uniform-poll-2 | 23,513 | 9 | 34.12 | 13.545 | 3 | 3 |
+
+| Case | Second | GET P99 ms | Op | Peak RTT ms | Clock second | Span ms | Longest gap ms | Target CPU ms | Server CPU ms | Client CPU ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| uniform-poll-1 | 10 | 106.04 | SET | 48.05 | 13.424 | 51.21 | 34.36 | 51.00 | 202.31 | 103.01 |
+| uniform-poll-1 | 46 | 11.42 | GET | 10.51 | 49.274 | 14.26 | 8.82 | 14.01 | 38.70 | 28.01 |
+| hot-poll-1 | 7 | 98.44 | SET | 44.18 | 13.294 | 49.44 | 41.04 | 49.00 | 193.33 | 99.92 |
+| hot-poll-1 | 8 | 98.70 | SET | 10.20 | 13.546 | 11.89 | 2.65 | 12.00 | 47.95 | 24.00 |
+| hot-poll-2 | 5 | 135.27 | SET | 27.63 | 13.251 | 30.40 | 27.75 | 29.82 | 119.91 | 60.03 |
+| hot-poll-2 | 25 | 85.07 | GET | 15.25 | 33.740 | 19.75 | 7.07 | 19.00 | 66.53 | 38.00 |
+| hot-poll-2 | 26 | 37.16 | SET | 15.99 | 34.871 | 18.96 | 3.51 | 18.63 | 77.27 | 38.92 |
+| hot-poll-2 | 27 | 69.21 | SET | 10.90 | 35.039 | 15.69 | 3.20 | 16.00 | 62.07 | 31.99 |
+| uniform-poll-2 | 3 | 241.96 | SET | 140.45 | 13.478 | 142.87 | 34.12 | 143.30 | 532.61 | 267.99 |
+
+The first clock table locates each run's largest gap between samples. The second lists the longest exchange per scheduled second when it took at least 10 ms, plus the longest in each run. Clock second is the start of the sample interval in seconds within the wall-clock minute. All elapsed times use monotonic clocks.
+
+In all four trials the longest exchange was a SET. Each coincided with the largest gap between samples, which began 13.251–13.545 seconds into the wall-clock minute. The gaps lasted 27.75–41.04 ms. The guest still charged nearly a full CPU to the target, four to the server and two to the client during these intervals. In the second hot run, scheduled GET P99 also reached 85.07 ms at second 25 with a much smaller 7.07 ms gap around the longest exchange. Keep that slowdown separate from the recurring event.
+
+These trials passed 209 of 240 one-second windows. Across both minute-long series, 420 of 480 windows passed and all 15,360,000 operations succeeded. None of the eight whole minutes passed. Each had GET RTT P99 below 250 µs. A client measuring from send time alone would have counted eight passes.
+
+### Timing without TowerDB
+
+The [control](../ci/clock_control.py) runs alone in the same Docker image for two minutes with no database, SPDK target or client. CPU 0 repeatedly requests 2 ms sleeps. One process on each of the other seven assigned CPUs repeatedly reads the monotonic clock. The table shows gaps between observations in each process. The clock second estimates the start of the largest gap in each minute. [Control records](results/docker-clock-control.jsonl) are separate from the database trial counts.
+
+| Guest CPU | Minute | Samples | Gaps ≥10 ms | Largest gap ms | Clock second |
+|---|---:|---:|---:|---:|---:|
+| 0 | 1 | 22,699 | 2 | 68.56 | 13.324 |
+| 0 | 2 | 22,644 | 5 | 45.99 | 13.385 |
+| 1 | 1 | 474,235,807 | 3 | 15.97 | 13.331 |
+| 1 | 2 | 469,821,097 | 1 | 35.88 | 13.393 |
+| 2 | 1 | 474,219,093 | 2 | 29.42 | 13.343 |
+| 2 | 2 | 468,227,796 | 2 | 38.86 | 13.393 |
+| 4 | 1 | 473,345,537 | 2 | 37.16 | 13.324 |
+| 4 | 2 | 468,770,433 | 2 | 46.74 | 13.385 |
+| 6 | 1 | 473,559,207 | 1 | 11.92 | 13.378 |
+| 6 | 2 | 468,395,236 | 1 | 38.93 | 13.393 |
+| 8 | 1 | 472,448,959 | 1 | 61.38 | 13.328 |
+| 8 | 2 | 469,196,782 | 3 | 22.42 | 13.404 |
+| 10 | 1 | 473,148,556 | 3 | 22.76 | 13.324 |
+| 10 | 2 | 468,583,493 | 1 | 33.57 | 13.393 |
+| 11 | 1 | 473,262,234 | 2 | 26.20 | 13.367 |
+| 11 | 2 | 468,765,401 | 1 | 25.87 | 13.403 |
+
+All 16 CPU-minute observations placed their largest gap between 13.32 and 13.41 seconds on the wall clock. Even the seven continuously running loops had gaps of 11.92–61.38 ms. The recurring interruption can occur without any TowerDB, Redis or NVMe work. Its cause within the host or guest remains unknown. This control does not quantify the contribution of the interruption to any particular request, or explain the other slow periods. All latency figures include every interruption.
+
+Before tuning the production runtime, repeat both the control and the eight minute-long trials on dedicated hardware with a separate load generator. Compare the scheduled and send-to-reply distributions and the individual slow windows. Keep the same acceptance criterion and include every window.
+
 ## Reproduce
 
 Use the [isolated fixture](ring.md#reproduce) with at least twelve logical CPUs visible to Docker. Run one series at a time. The raw client timing trace stays in the temporary directory. The checked-in files retain aggregates and one-second samples where available.
 
 ```sh
 docker build -t towerdb-seastar - < ci/seastar.Dockerfile
-for series in drivers drivers-repeat dispatch steady ramp; do
+for series in drivers drivers-repeat dispatch steady ramp watch; do
     out=$(mktemp -d)
     suite=${series%-repeat}
     docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-seastar bash /src/ci/stall.sh "$suite"
     python3 -B ci/dispatch_report.py "$suite" "$out" --save "$out/$series.jsonl"
     python3 -B ci/dispatch_report.py "$suite" "docs/results/docker-$series.jsonl"
 done
+out=$(mktemp -d)
+docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-seastar python3 -B /src/ci/clock_control.py --run /out/control.jsonl
+python3 -B ci/clock_control.py docs/results/docker-clock-control.jsonl
 python3 -B tests/dispatch_results.py
 ```

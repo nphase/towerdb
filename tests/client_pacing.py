@@ -67,13 +67,19 @@ def run(workers):
         with ThreadPoolExecutor(1) as pool:
             result = pool.submit(server)
             flags = ["--poll-workers", str(workers)] if workers else []
-            proc = subprocess.run([exe, "--capacity", "--trace-dispatch", "--windows", *flags,
+            window_mode = "--windows-local" if workers == 2 else "--windows"
+            proc = subprocess.run([exe, "--capacity", "--trace-dispatch", window_mode, *flags,
                                    str(port), str(clients), str(rate), "2", str(count), "8192", "4", "90"],
                                   text=True, capture_output=True, timeout=12)
             result.result(10)
     assert proc.returncode == 3, proc.stderr
     row, times, windows = {}, [], []
+    start = None
     for line in proc.stdout.splitlines():
+        if line.startswith("LOOPBACK_START "):
+            assert start is None
+            start = int(line.split()[1])
+            continue
         if line.startswith("TIMING "):
             times.append(line)
             continue
@@ -86,6 +92,7 @@ def run(workers):
             windows.append(entry)
         else:
             row[label] = entry
+    assert bool(start) == (workers == 2)
     summary = inspect(times, row)
     assert bool(summary["all"]["armed"]) == (not workers)
     assert row["plan"].get("poll_workers", 0) == workers
@@ -94,6 +101,12 @@ def run(workers):
     for i, win in enumerate(windows):
         part = times[i * rate:(i + 1) * rate]
         elapsed = [int(s.split()[-1]) - int(s.split()[4]) for s in part if s.split()[3] == "GET"]
+        if start:
+            peak = max((s.split() for s in part), key=lambda s: int(s[-1]) - int(s[-2]))
+            assert win["peak_due_ns"] == int(peak[4]) and win["peak_sent_ns"] == int(peak[-2])
+            assert win["peak_end_ns"] == int(peak[-1]) and win["peak_get"] == int(peak[3] == "GET")
+        else:
+            assert not any(k.startswith("peak_") for k in win)
         assert win["second"] == i + 1 and win["gets"] == len(elapsed)
         assert win["refused"] == sum(" REFUSED " in s for s in part)
         assert win["late"] == sum(n >= 250000 for n in elapsed)

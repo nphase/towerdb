@@ -107,7 +107,8 @@ int main(int argc, char** argv) try {
         --argc;
         ++argv;
     }
-    bool windows = argc > 1 && std::string_view(argv[1]) == "--windows";
+    bool local_windows = argc > 1 && std::string_view(argv[1]) == "--windows-local";
+    bool windows = local_windows || (argc > 1 && std::string_view(argv[1]) == "--windows");
     if (windows) {
         --argc;
         ++argv;
@@ -146,7 +147,7 @@ int main(int argc, char** argv) try {
         std::cerr
             << "latency [--trace-requests | --trace-loopback | --trace-owners | --trace-client | "
                "--probe get|ping | --capacity | --trace-capacity] [--pause-us N] "
-               "[--trace-dispatch] [--windows] [--spin-us N | --poll-workers N] "
+               "[--trace-dispatch] [--windows | --windows-local] [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] "
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n";
         return 2;
@@ -229,8 +230,8 @@ int main(int argc, char** argv) try {
     bench::Endpoint endpoint(port);
     if (tls)
         endpoint.tls(options[2], options[3], options[4], options[5]);
-    if (loopback && endpoint.address.sin_addr.s_addr != htonl(INADDR_LOOPBACK))
-        throw std::invalid_argument("--trace-loopback requires the local 127.0.0.1 fixture");
+    if ((loopback || local_windows) && endpoint.address.sin_addr.s_addr != htonl(INADDR_LOOPBACK))
+        throw std::invalid_argument("local timing requires the 127.0.0.1 fixture");
     if (auth) {
         auto password = std::getenv("TOWER_PASSWORD");
         if (!password || !*password)
@@ -389,7 +390,7 @@ int main(int argc, char** argv) try {
         throw std::runtime_error("benchmark request failed, no results reported, " + first_error);
     // Only the isolated same-host experiment can relate these times to
     // the server's steady clock. Ordinary traces stay relative to start.
-    if (loopback)
+    if (loopback || local_windows)
         std::cout << "LOOPBACK_START " << ns(start.time_since_epoch()) << '\n';
     if (pause_us)
         std::cout << "PAUSE " << pause_slot << ' ' << pause_us << ' ' << pause_begin << ' '
@@ -417,9 +418,12 @@ int main(int argc, char** argv) try {
             auto reads = std::make_unique<Samples>();
             auto writes = std::make_unique<tower::Histogram>();
             uint64_t late = 0, rejected = 0;
+            const Sample* longest = nullptr;
             for (int64_t j = int64_t(i)*rate; j < int64_t(i+1)*rate; ++j) {
                 auto& s = samples[j];
                 auto elapsed = s.finish - s.scheduled;
+                if (local_windows && (!longest || s.finish - s.sent > longest->finish - longest->sent))
+                    longest = &s;
                 if (s.get) {
                     reads->elapsed.add(elapsed);
                     reads->schedule.add(s.sent - s.scheduled);
@@ -441,7 +445,11 @@ int main(int argc, char** argv) try {
                       << " max_ns=" << reads->elapsed.maximum
                       << " dispatch_p99_ns=" << reads->schedule.percentile(9900)
                       << " rtt_p99_ns=" << reads->roundtrip.percentile(9900)
-                      << " set_p99_ns=" << writes->percentile(9900) << '\n';
+                      << " set_p99_ns=" << writes->percentile(9900);
+            if (longest)
+                std::cout << " peak_due_ns=" << longest->scheduled << " peak_sent_ns=" << longest->sent
+                          << " peak_end_ns=" << longest->finish << " peak_get=" << int(longest->get);
+            std::cout << '\n';
         }
     }
     auto all = std::make_unique<Pair>();

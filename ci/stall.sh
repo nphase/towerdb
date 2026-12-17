@@ -36,7 +36,7 @@ trial() (
     local size=512 capacity=8192
     case "$label" in
         plain-group-*) size=704 ;;
-        density-*-compact-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*|hold-*|spread-*|admit-*|issued-*|margin-*|dispatch-*|drivers-*|steady-*|ramp-*) size=64 ;;
+        density-*-compact-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*|hold-*|spread-*|admit-*|issued-*|margin-*|dispatch-*|drivers-*|steady-*|ramp-*|watch-*) size=64 ;;
         density-*|export-dense-banks-*) size=128 ;;
         export-*|fill-*|step-*|scan-*|mark-*|dest-*|ring-*|peak-*|size-*-64m-*) size=64 ;;
         size-*-32m-*|gate-*|flow-*|span-*|tick-*|fuse-*|pair-*) size=32 ;;
@@ -61,8 +61,8 @@ trial() (
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     case "$label" in
-        wide-*|wake-*|density-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*|hold-*|spread-*|admit-*|issued-*|margin-*|dispatch-*|drivers-*|steady-*|ramp-*)
-            python3 -B /src/ci/wide_trial.py "$output"
+        wide-*|wake-*|density-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*|hold-*|spread-*|admit-*|issued-*|margin-*|dispatch-*|drivers-*|steady-*|ramp-*|watch-*)
+            python3 -B /src/ci/wide_trial.py "$output" "$pid"
             return ;;
     esac
     if [[ $label == stop-* ]]; then
@@ -249,7 +249,7 @@ case "${1:-sweep}" in
                 trial "schedule-$dist-$choice" "$rate" "$dist"
             done
         done ;;
-    steady|ramp)
+    steady|ramp|watch)
         # Use the same order as the report, including both reversed passes.
         cases=$(PYTHONPATH=/src/ci python3 -B -c 'from wide_report import order; import sys; print(*order(sys.argv[1]))' "$1")
         for label in $cases; do

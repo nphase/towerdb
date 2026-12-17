@@ -24,14 +24,15 @@ VARIANTS = {
     "margin": ("60us", "90us"),
     "drivers": ("threads", "poll"),
     "dispatch": ("threads", "poll"),
+    "watch": ("poll",),
     "steady": ("poll",),
     "ramp": ("24k", "32k", "40k", "48k", "64k"),
 }
 
 
 def order(suite):
-    if suite == "steady":
-        return [f"steady-4-{mix}-poll-{rep}" for rep, mixes in ((1, ("uniform", "hot")),
+    if suite in ("steady", "watch"):
+        return [f"{suite}-4-{mix}-poll-{rep}" for rep, mixes in ((1, ("uniform", "hot")),
                                                                (2, ("hot", "uniform"))) for mix in mixes]
     modes = VARIANTS[suite]
     return [f"{suite}-4-{mix}-{mode}-{rep}" for mix in ("uniform", "hot")
@@ -39,14 +40,14 @@ def order(suite):
 
 
 # Fixed 16-lane mt19937 streams, seeds 42..57, two draws per operation.
-WINDOW_SUITES = ("steady", "ramp")
+WINDOW_SUITES = ("steady", "ramp", "watch")
 SCHEDULES = {144000: 122494, 192000: 163122, 240000: 203919, 288000: 244711,
              384000: 326116, 1920000: 1631752}
 
 
 def schedule(suite, mode):
     rate = int(mode[:-1]) * 1000 if suite == "ramp" else 32000
-    seconds = 60 if suite == "steady" else 6
+    seconds = 60 if suite in ("steady", "watch") else 6
     return rate, seconds, SCHEDULES[rate * seconds]
 
 
