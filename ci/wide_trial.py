@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Maximum-size records with authenticated clients and four native SPDK owners."""
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import time
 
@@ -10,6 +12,7 @@ import redis
 
 from durable_report import check
 from route_trial import measure, serve, shard
+from wide_report import order, shard_pages
 
 
 def key(i):
@@ -25,10 +28,13 @@ def groups(n, count):
 
 def run(output):
     suite, width, mix, mode, _ = output.name.split("-")
-    dense = suite in ("density", "headroom", "pace")
+    check(output.name in order(suite), "unexpected trial")
+    front = suite in ("front", "resume", "pending")
+    dense = front or suite in ("density", "headroom", "pace", "path")
     n, count = int(width), 4608 if dense else 4096
     ids = groups(n, count)
-    ring = mode in ("ring", "compact", "normal", "paced")
+    traced = mode == "trace" or suite == "resume"
+    ring = front or suite == "path" or mode in ("ring", "compact", "normal", "paced")
     layout = (["--ring", "--ring-start-pct", "94", "--async-reclaim", "--coalesce-reclaim"]
               if ring else ["--async-checkpoint", "--defer-mirrors", "--async-appends"])
     opts = ["--work-budgets", "--group-sets", "8", "--async-probes",
@@ -37,12 +43,20 @@ def run(output):
         opts.append("--adaptive-wake")
     if mode == "paced" or suite == "headroom":
         opts.append("--pace-groups")
-    cmd = ["taskset", "-c", "10-11", "./latency", "--capacity", "--auth",
+    if mode in ("read", "clean", "commit"):
+        opts += ["--resume-gets", "commit" if mode == "commit" else "clean"]
+    if traced:
+        opts += ["--trace-owners", "--trace-capacity"]
+    option = "--trace-capacity" if traced else "--capacity"
+    cmd = ["taskset", "-c", "10-11", "./latency", option, "--auth",
            "6380", "16", "32000", "6", str(count), "8192"]
     if mix == "hot":
         cmd += ["128", "90"]
-    with serve(n, "--initialize", *opts) as (p, client):
+    server = (output / "server").open("x") if traced else nullcontext(subprocess.DEVNULL)
+    with server as log, serve(n, "--initialize", *opts, stdout=log) as (p, client):
         base = client.info()
+        check(base["nvme_namespace_pages"] == n * base["nvme_shard_pages"] ==
+              n * shard_pages(suite, mode), "unexpected namespace size before preload")
         check(base["keys"] == base["checkpoints"] == 0 and base["commit_generations"] == n,
               "fresh target")
         result = measure(output, cmd, p, capacity=True)
@@ -65,7 +79,15 @@ def run(output):
             info[k] = meta[k] - base[k]
         fields = ["cpu", "keys", "inflight", "async_commits", "async_gets", "forwarded",
                   "joined_sets", "probe_reads", "storage_refusals"]
-        if suite == "pace":
+        if suite == "pending":
+            info["commit_gets"] = meta["commit_gets"]
+            if info["commit_gets"]:
+                fields.append("ring_before_clean_gets")
+        if front:
+            info["resume_gets"] = meta["resume_gets"]
+            if info["resume_gets"]:
+                fields.append("ring_resumed_gets")
+        if front or suite in ("pace", "path"):
             info["pace_groups"] = meta["pace_groups"]
             if info["pace_groups"]:
                 fields.append("ring_paced_groups")
@@ -85,7 +107,7 @@ def run(output):
         check([s["keys"] for s in info["owners"]] == list(map(len, ids)), "per-owner populations")
         check(not info["rejected_commands"] and not info["reactor_inbox_depth"], "overload")
         # Distinguish the last durable publication on each owner from the fixed
-        # payload used for timing. Abrupt restart never uses a graceful drain.
+        # payload used for timing. Traced runs must drain to emit the log.
         marker_refusals = 0
         for i, group in enumerate(ids):
             end = time.monotonic() + 5
@@ -101,8 +123,12 @@ def run(output):
                     time.sleep(.001)
         if dense:
             result["marker_refusals"] = marker_refusals
-        p.kill()
-        check(p.wait(10) == -signal.SIGKILL, "expected process loss")
+        if not traced:
+            p.kill()
+            check(p.wait(10) == -signal.SIGKILL, "expected process loss")
+    if front or suite == "path":
+        result["exit"] = p.returncode
+        check(p.returncode == (0 if traced else -signal.SIGKILL), "shutdown")
     with serve(n, *(["--ring"] if ring else [])) as (_, client):
         recovered = client.info()
         check(recovered["keys"] == count and

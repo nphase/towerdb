@@ -13,6 +13,10 @@ VARIANTS = {
     "density": ("banks", "ring", "compact"),
     "headroom": ("compact",),
     "pace": ("normal", "paced"),
+    "path": ("plain", "trace"),
+    "front": ("wait", "read"),
+    "resume": ("wait", "read"),
+    "pending": ("clean", "commit"),
 }
 
 
@@ -22,16 +26,29 @@ def order(suite):
             for rep, cases in ((1, modes), (2, reversed(modes))) for mode in cases]
 
 
+def shard_pages(suite, mode):
+    if suite in ("wide", "wake"):
+        return 32768
+    if suite == "density" and mode != "compact":
+        return 8192
+    return 4096
+
+
 def validate(r):
     suite, _, mix, mode, _ = r["case"].split("-")
     check(r["case"] in order(suite), "unexpected trial")
-    ring = mode in ("ring", "compact", "normal", "paced")
-    dense = suite in ("density", "headroom", "pace")
+    front = suite in ("front", "resume", "pending")
+    ring = front or suite == "path" or mode in ("ring", "compact", "normal", "paced")
+    dense = front or suite in ("density", "headroom", "pace", "path")
     adaptive = mode == "adaptive" or dense
     count = 4608 if dense else 4096
     populations = [1121, 1149, 1197, 1141] if count == 4608 else [987, 1038, 1055, 1016]
-    pages = 4096 if mode in ("compact", "normal", "paced") else 8192 if dense else 32768
+    pages = shard_pages(suite, mode)
     info = r["info"]
+    if front or suite == "path":
+        trace = mode == "trace" or suite == "resume"
+        check(info["pace_groups"] == 0 and r["exit"] == (0 if trace else -9),
+              "trace shutdown or pacing policy")
     owners = info["owners"]
     check(info["shards"] == len(owners) == 4 and info["keys"] == count and
           [o["cpu"] for o in owners] == [2, 4, 6, 8] and
@@ -64,6 +81,17 @@ def validate(r):
               o["async_gets"] + o.get("ring_inline_gets", 0) + o["async_commits"] +
               o["joined_sets"] + o["storage_refusals"], "owner counts")
         check(("pipe_signals" in o) == adaptive and o.get("pipe_signals", 0) >= 0, "wake mode")
+        if front:
+            check(info["resume_gets"] == int(mode != "wait") and
+                  ("ring_resumed_gets" in o) == (mode != "wait") and
+                  0 <= o.get("ring_resumed_gets", 0) <= o["async_gets"] + o["ring_inline_gets"],
+                  "resumed reads")
+        if suite == "pending":
+            check(info["commit_gets"] == int(mode == "commit") and
+                  ("ring_before_clean_gets" in o) == (mode == "commit") and
+                  0 <= o.get("ring_before_clean_gets", 0) <= info["read_depth"] * o["async_commits"] and
+                  o.get("ring_before_clean_gets", 0) + o["ring_resumed_gets"] <=
+                  o["async_gets"] + o["ring_inline_gets"], "reads before cleaning")
         if suite == "pace":
             check(info["pace_groups"] == int(mode == "paced") and
                   ("ring_paced_groups" in o) == (mode == "paced") and

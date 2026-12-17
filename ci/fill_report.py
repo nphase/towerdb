@@ -15,7 +15,7 @@ def read(path):
     check(row["case"] == path.name, "wrong case")
     for line in (path / "client").read_text().splitlines():
         key, *parts = line.split()
-        if path.name.startswith(("mark-", "span-", "tick-", "pair-")) and key in ("CLIENT", "LOOPBACK_START"):
+        if path.name.startswith(("mark-", "span-", "tick-", "pair-", "path-", "resume-")) and key in ("CLIENT", "LOOPBACK_START"):
             continue
         if key.startswith("keys="):
             parts.insert(0, key)

@@ -192,7 +192,8 @@ for suite, order in {**RINGS, **dict.fromkeys(repeats, RINGS["flow"])}.items():
 
 # Compare the joint acceptance condition per run. A fast run with failed
 # writes cannot qualify by borrowing a success count from a slower trial.
-suites = ("work", "probes", "fill", "step", "scan", "refusals", "dest", "dest-repeat", *RINGS, *repeats, "span", "tick", "contention", "wide", "wake", "density", "headroom", "pace")
+suites = ("work", "probes", "fill", "step", "scan", "refusals", "dest", "dest-repeat", *RINGS, *repeats, "span", "tick", "contention", "wide", "wake", "density", "headroom", "pace",
+          "path", "front", "resume", "pending", "pending-repeat")
 sources = [repo / f"docs/results/docker-{suite}.jsonl" for suite in suites]
 if all(path.exists() for path in sources):
     register = (repo / "docs/validation.md").read_text()
@@ -210,4 +211,4 @@ if all(path.exists() for path in sources):
     assert len(fast) == 15 and len(qualified) == 8
     assert {r["case"].split("-")[0] for r in qualified} == {"wide", "wake"}
     assert all(r["CAPACITY"]["refused"] == 0 for r in qualified)
-    assert "Eight of 248 runs" in register
+    assert "Eight of 288 runs" in register

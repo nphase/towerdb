@@ -4,6 +4,8 @@
 
 The practical tradeoff is CPU versus latency. A quarter millisecond of polling after activity roughly doubled server CPU in the first comparison. Reducing cross-thread pipe traffic in the second comparison did little to lower that cost. Keep polling and adaptive notification off by default. Measure both under sustained cleaning on separate client and server hosts before choosing a production configuration.
 
+The [follow-up queue experiments](read-queue.md) trace requests and cleaner activity together at 84.4% occupancy and measure two ways of admitting independent reads.
+
 ## Setup
 
 Each [trial](../ci/wide_trial.py) used a fresh RAM-backed SPDK NVMe/TCP namespace in one isolated Linux ARM64 Docker VM. CPU 1 served the target. CPUs 2, 4, 6 and 8 ran the four native owners. Sixteen authenticated TCP connections shared CPUs 10 and 11. The server used durable replies, asynchronous writes and overwrite probes, groups of up to eight SETs, read overlap at depth eight, work budgets and no value cache. Each shard had a 2,048-key limit. The listener was shared. No physical device or external network was involved.

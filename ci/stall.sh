@@ -31,16 +31,17 @@ trial() (
         sleep .1
     done
     rpc.py -t 10 nvmf_create_transport -t TCP
+    # Specific layouts take priority over workload tags like "-clean-".
     local size=512 capacity=8192
-    if [[ $label == plain-group-* ]]; then size=704; fi
-    if [[ $label == export-* || $label == fill-* || $label == step-* || $label == scan-* || $label == mark-* || $label == dest-* || $label == ring-* || $label == peak-* ]]; then size=64; fi
-    if [[ $label == density-* || $label == export-dense-banks-* ]]; then size=128; fi
-    if [[ $label == density-*-compact-* || $label == headroom-* || $label == pace-* ]]; then size=64; fi
-    if [[ $label == size-*-64m-* ]]; then size=64; fi
-    if [[ $label == size-*-32m-* || $label == gate-* || $label == flow-* || $label == span-* || $label == tick-* || $label == fuse-* || $label == pair-* ]]; then size=32; fi
-    if [[ $label == runtime-overload-* || $label == schedule-* ]]; then size=192; fi
+    case "$label" in
+        plain-group-*) size=704 ;;
+        density-*-compact-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*) size=64 ;;
+        density-*|export-dense-banks-*) size=128 ;;
+        export-*|fill-*|step-*|scan-*|mark-*|dest-*|ring-*|peak-*|size-*-64m-*) size=64 ;;
+        size-*-32m-*|gate-*|flow-*|span-*|tick-*|fuse-*|pair-*) size=32 ;;
+        runtime-overload-*|schedule-*|*-clean-*) size=192 ;;
+    esac
     if [[ $label == plain-clean-bank-* ]]; then capacity=1000000; fi
-    if [[ $label == *-clean-* ]]; then size=192; fi
     rpc.py bdev_malloc_create -b scratch "$size" 4096
     rpc.py nvmf_create_subsystem "$nqn" -a -s TOWER0001
     local target=scratch
@@ -58,10 +59,11 @@ trial() (
     fi
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
-    if [[ $label == wide-* || $label == wake-* || $label == density-* || $label == headroom-* || $label == pace-* ]]; then
-        python3 -B /src/ci/wide_trial.py "$output"
-        return
-    fi
+    case "$label" in
+        wide-*|wake-*|density-*|headroom-*|pace-*|path-*|front-*|resume-*|pending-*)
+            python3 -B /src/ci/wide_trial.py "$output"
+            return ;;
+    esac
     if [[ $label == stop-* ]]; then
         python3 -B /src/ci/contended_shutdown.py "$output"
         return
@@ -244,6 +246,24 @@ case "${1:-sweep}" in
             if [[ $dist == overload || $dist == skewed ]]; then rate=32000; fi
             for choice in inline-1 yield-1 budget-1 budget-2 yield-2 inline-2; do
                 trial "schedule-$dist-$choice" "$rate" "$dist"
+            done
+        done ;;
+    pending)
+        for dist in uniform hot; do
+            for setting in clean-1 commit-1 commit-2 clean-2; do
+                trial "pending-4-$dist-$setting" 32000 "$dist"
+            done
+        done ;;
+    front|resume)
+        for dist in uniform hot; do
+            for setting in wait-1 read-1 read-2 wait-2; do
+                trial "$1-4-$dist-$setting" 32000 "$dist"
+            done
+        done ;;
+    path)
+        for dist in uniform hot; do
+            for setting in plain-1 trace-1 trace-2 plain-2; do
+                trial "path-4-$dist-$setting" 32000 "$dist"
             done
         done ;;
     pace)

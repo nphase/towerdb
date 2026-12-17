@@ -53,7 +53,10 @@ def exercise():
         invalid[-1] = "--async-probes"
         failed = subprocess.run(invalid, capture_output=True, timeout=5)
         assert failed.returncode and b"--async-probes requires --async-writes" in failed.stderr
-        cmd.append("--trace-work")
+        invalid[-1] = "--trace-capacity"
+        failed = subprocess.run(invalid, capture_output=True, timeout=5)
+        assert failed.returncode and b"requires one reactor" in failed.stderr
+        cmd.extend(["--trace-work", "--trace-capacity"])
         log = Path(d, "server")
         with log.open("w") as out:
             p = subprocess.Popen(cmd, env=env, stdout=out)

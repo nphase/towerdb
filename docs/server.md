@@ -59,6 +59,12 @@ For isolated native multicore runs, [`--trace-owners --trace-cpu`](pause.md) rec
 
 ### Optional listener rotation
 
+With `--async-reclaim --work-budgets`, [`--resume-gets clean`](read-queue.md#reading-during-cleaning) lets the owner resume consecutive GETs at the front of the queue during cleaner I/O. It stops at a mutation or a query such as INFO. The usual per-pass work budget and outstanding read limits apply. The cleaner drains old read plans before relocating records.
+
+[`--resume-gets commit`](read-queue.md#reading-before-cleaning) includes that behavior and lets independent incoming GETs proceed while maintenance waits for an outstanding foreground commit. It allows up to one read depth of extra arrivals per commit, including hits. A key that might change in the pending group or queued work must wait. Neither mode changes when a write receives its durable ACK. Both are experimental and disabled by default.
+
+INFO reports `resume_gets` for either mode and `commit_gets` for the second. The corresponding counters are `ring_resumed_gets` (issued from the queue during cleaning) and `ring_before_clean_gets` (admitted during the extra commit window). They appear only when enabled and use the `reactor_N_` prefix in a group.
+
 For a circular log with `--async-reclaim` and `--group-sets` above one, [`--pace-groups`](wide.md#group-size-under-storage-pressure) can end a group early near the space reserve. It leaves the next queued write in order for its own turn. INFO exposes `pace_groups` and, when enabled, `ring_paced_groups` on one owner or `reactor_N_ring_paced_groups` on multiple owners. The counter measures decisions to end a group early. The option defaults to off.
 
 With two or more native reactors, [`--adaptive-wake`](wide.md#adaptive-wakeups) lets a running owner check an atomic flag for work. A sender writes to the pipe only when the owner has armed a blocking poll. This applies to forwarded commands, their replies and listener rotation. INFO reports `adaptive_wake` and, when enabled, `reactor_N_pipe_signals` for the number of pipe notifications attempted for owner N. The flag defaults to off and works with or without `--poll-us`.
@@ -127,6 +133,8 @@ The [`--checkpoint-step-pct` option](step.md) controls how much free space to us
 Single-owner INFO reports [`ring_deleted_slots`](ring-churn.md) for the circular index. A deleted slot stays occupied while a live key depends on it or its counter is saturated.
 
 Use [`--coalesce-reclaim`](coalesce.md) with `--async-reclaim` to submit adjacent relocation extents together. It increases the publication buffer by 36 KiB per owner. The default still submits one write per extent. In INFO, compare `ring_async_writes` with `ring_async_extents` on an idle owner. With multiple owners use the `reactor_I_` prefix.
+
+For [multi-owner cleaning traces](read-queue.md#where-reads-wait), use `--trace-owners --trace-capacity` on the native server and `--trace-capacity` on the loopback latency client. This keeps routing data and reserves space for 262,144 requests, 524,288 maintenance intervals, 262,144 reclamation intervals with asynchronous cleaning, and 65,536 long poll gaps. Stop the server gracefully to collect the log.
 
 With asynchronous reclamation, request tracing also captures [cleaner boundaries](reclaim-traces.md). Add `--trace-reclaim-cpu` for thread CPU samples. It requires `--async-reclaim` and one of `--trace-requests`, `--trace-capacity` or `--trace-owners`. Keep these diagnostics off in baseline runs.
 

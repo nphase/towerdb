@@ -65,6 +65,7 @@ template <class Clock> class BasicReactor {
         ReplyTarget* target;
         std::string reply;
         bool blocked = false, traced = false;
+        size_t extra_reads = 0;
     };
     using Query = std::function<std::string()>;
     struct Waiting {
@@ -107,6 +108,7 @@ template <class Clock> class BasicReactor {
     enum class Reclaim { off, idle, reading, publishing };
     Reclaim reclamation = Reclaim::off;
     bool foreground_due = false, coalesce_reclaim = false, pace_groups = false;
+    bool resume_gets = false, commit_gets = false;
     static constexpr unsigned max_extra_slices = 16;
     unsigned extra_slices = 0;
     ReclaimTrace* reclaim_trace = nullptr;
@@ -559,7 +561,14 @@ template <class Clock> class BasicReactor {
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
     size_t reclaim_commits = 0, reclaim_extents = 0, reclaim_extra_slices = 0;
-    size_t reclaim_writes = 0, paced_groups = 0;
+    size_t reclaim_writes = 0, paced_groups = 0, resumed_gets = 0;
+    size_t before_clean_gets = 0;
+    void enable_resume_gets(bool during_commit = false) {
+        if (reclamation == Reclaim::off || !work_budgets)
+            throw std::invalid_argument("resuming queued GETs requires async reclamation and budgets");
+        resume_gets = true;
+        commit_gets = during_commit;
+    }
     static constexpr unsigned early_limit = 4;
     size_t reclaim_early_slices = 0, reclaim_limit_hits = 0;
     size_t gets_during_reclaim = 0, completed_during_reclaim = 0, reclaim_inline_gets = 0;
@@ -650,8 +659,14 @@ template <class Clock> class BasicReactor {
         std::optional<ReadTrace> trace;
         if (profile && get)
             trace.emplace(ReadTrace{clock.now()});
+        // The cleaner cannot start until this publication finishes. Permit
+        // one read depth of independent arrivals during that wait, including
+        // cache hits. Completion closes this window even if the budget remains.
+        const bool before_clean = commit_gets && maintenance_due && get && writing &&
+                                  writing->extra_reads < slots.size();
         bool pause = wait_for_reads(get, bool(query)) ||
-                     (yield_reads && (maintenance_due || (!publishing() && !queue.empty())));
+                     (yield_reads && ((maintenance_due && !before_clean) ||
+                                      (!publishing() && !queue.empty())));
         bool read = get || bool(query);
         bool spent = exhausted(read);
         if (pause || spent || publishing() || !queue.empty() || space_pressure(args)) {
@@ -663,6 +678,10 @@ template <class Clock> class BasicReactor {
                 (queue.empty() || !queued_keys[hash_key(args[1]) % queued_keys.size()])) {
                 if (writing)
                     ++overlapped;
+                if (before_clean) {
+                    ++writing->extra_reads;
+                    ++before_clean_gets;
+                }
             } else {
                 if (queue.size() == limit)
                     return false;
@@ -695,7 +714,13 @@ template <class Clock> class BasicReactor {
   private:
     void resume() {
         // Bound each pass even when many cheap commands become eligible.
-        for (size_t n = 0; n < 16 && !publishing() && !queue.empty(); ++n) {
+        for (size_t n = 0; n < 16 && !queue.empty(); ++n) {
+            // A GET at the head has no pending predecessor during a cleaner
+            // slice. Admit only consecutive GETs, with the same per-pass
+            // and per-phase read bounds as fresh arrivals. Never pass a
+            // mutation or issue a read during a foreground publication.
+            if (publishing() && !(resume_gets && reclaiming() && queue.front().get))
+                break;
             // Give the socket loop a turn before another engine command.
             if (n && !queue.front().get && !queue.front().query)
                 break;
@@ -712,6 +737,8 @@ template <class Clock> class BasicReactor {
             queue.pop_front();
             track(command, -1);
             if (command.target) {
+                if (reclaiming())
+                    ++resumed_gets;
                 command.target->awaiting_reply = false;
                 if (command.query)
                     command.target->append(command.query());

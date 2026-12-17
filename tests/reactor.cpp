@@ -413,7 +413,7 @@ void cached() {
 // bank reuse. Check replies against an independent per-key version history.
 void churn(View mode, bool overlap = false, bool async_writes = false, bool yield = false,
            bool budgets = false, bool checkpoint = false, bool defer = false, bool probes = false,
-           bool appends = false, bool reclaim = false, bool coalesce = false) {
+           bool appends = false, bool reclaim = false, bool coalesce = false, bool resume = false, bool commit = false) {
     Media io;
     // With only 16 keys the larger fixture hardly ever moves live records.
     if (coalesce)
@@ -425,6 +425,8 @@ void churn(View mode, bool overlap = false, bool async_writes = false, bool yiel
         db.defer_mirrors();
     Reactor r(io, db, nullptr, mode, 10, 2, overlap, async_writes, {}, yield, 1, budgets,
               checkpoint, probes, appends, reclaim, coalesce);
+    if (resume)
+        r.enable_resume_gets(commit);
     std::mt19937 rng(704);
     std::array<std::optional<std::string>, 16> values;
     std::array<ReplyTarget, 8> clients;
@@ -671,6 +673,96 @@ void async_reclamation(bool coalesce = false) {
     require(!r.reclaiming() && io.order.empty());
     Engine recovered(io, 32, false, Engine::Format::ring);
     require(recovered.get("a", 0)->value == "new" && recovered.get("e", 0)->value == value);
+}
+
+void reclaim_resume(bool enable) {
+    Media io;
+    Engine db(io, 32, true, Engine::Format::ring);
+    const std::string value(8192, 'v');
+    for (auto k : {"a", "b", "c", "d", "e"})
+        db.put({k, value});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              8, true, false, true, false, true, true);
+    if (enable)
+        r.enable_resume_gets();
+    db.checkpoint();
+    io.hold_copy = io.forbid_sync = true;
+    r.advance();
+    ReplyTarget one, two, gone, staged, disk, set, dependent;
+    send(r, one, {"GET", "a"});
+    send(r, two, {"GET", "b"});
+    send(r, gone, {"GET", "e"});
+    send(r, staged, {"GET", "c"});
+    send(r, disk, {"GET", "e"});
+    send(r, set, {"SET", "c", "new"});
+    send(r, dependent, {"GET", "c"});
+    r.disconnect(gone);
+    r.advance();
+    r.advance();
+    require(one.output == bulk(value) && two.output == bulk(value));
+    require(r.waiting() == 5 && !r.resumed_gets && r.copy_inflight());
+    // The source window has exhausted its GET allowance. Reclaim must
+    // drain the old plans and stage the moved record before resuming.
+    io.hold_copy = false;
+    while (r.copy_inflight())
+        r.advance();
+    require(io.sequence == "D" && r.reclaiming());
+    r.advance();
+    require(r.resumed_gets == (enable ? 2 : 0));
+    require(r.waiting() == (enable ? 2 : 5) && gone.output.empty());
+    require(staged.output == (enable ? bulk(value) : "") && disk.output == staged.output);
+    require(set.awaiting_reply && dependent.awaiting_reply && dependent.output.empty());
+    io.forbid_sync = false;
+    while (dependent.awaiting_reply)
+        r.advance();
+    r.shutdown();
+    require(staged.output == bulk(value) && disk.output == staged.output);
+    require(set.output == "+OK\r\n" && dependent.output == bulk("new"));
+    // The fifth extent needs a second slice. Only after the SET is
+    // published can the dependent read resume during that next slice.
+    require(r.resumed_gets == (enable ? 3 : 0));
+    Engine recovered(io, 32, false, Engine::Format::ring);
+    require(recovered.get("c", 0)->value == "new");
+}
+
+void read_before_clean(bool enable) {
+    Media io;
+    Engine db(io, 100, true, Engine::Format::ring);
+    const std::string old(8192, 'x');
+    for (size_t i = 0; i < 64; ++i)
+        db.put({std::to_string(i), old});
+    db.commit();
+    require(db.needs_cleaning());
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              8, true, false, false, false, true, true);
+    r.enable_resume_gets(enable);
+    ReplyTarget set, same, next, queued, first, second, third;
+    send(r, set, {"SET", "0", "new"});
+    r.advance(); // Maintenance is now due but the writer still owns the device.
+    require(r.publishing() && !r.reclaiming());
+    send(r, same, {"GET", "0"});
+    send(r, next, {"SET", "3", "next"});
+    send(r, queued, {"GET", "3"});
+    send(r, first, {"GET", "9"});
+    send(r, second, {"GET", "10"});
+    r.advance();
+    r.advance();
+    require(first.output == (enable ? bulk(old) : "") && second.output == first.output);
+    require(same.output.empty() && queued.output.empty() && set.output.empty());
+    // The limit spans passes, including after both DMA slots are free.
+    send(r, third, {"GET", "11"});
+    require(third.awaiting_reply && !r.copy_inflight());
+    require(r.before_clean_gets == (enable ? 2 : 0));
+    while (set.awaiting_reply)
+        r.advance();
+    require(r.reclaiming() && !r.reclaim_commits && same.output.empty());
+    r.shutdown();
+    require(first.output == bulk(old) && second.output == first.output && third.output == first.output);
+    require(same.output == bulk("new") && queued.output == bulk("next"));
+    require(set.output == "+OK\r\n" && next.output == set.output && r.reclaim_commits);
+    Engine recovered(io, 100, false, Engine::Format::ring);
+    require(recovered.get("0", 0)->value == "new" && recovered.get("3", 0)->value == "next");
 }
 
 void reclaim_expiry() {
@@ -1972,9 +2064,15 @@ int main() {
     wrap_relocation();
     async_reclamation();
     async_reclamation(true);
+    reclaim_resume(false);
+    reclaim_resume(true);
+    read_before_clean(true);
+    read_before_clean(false);
     for (int fault = -3; fault < 8; ++fault)
         reclaim_failure(fault, true);
     churn("durable", true, true, true, true, false, false, true, false, true, true);
+    churn("durable", true, true, true, true, false, false, true, false, true, true, true);
+    churn("durable", true, true, true, true, false, false, true, false, true, true, true, true);
     reclaim_expiry();
     reclaim_collision();
     reclaim_early(true);

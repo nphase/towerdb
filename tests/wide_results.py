@@ -9,7 +9,7 @@ import sys
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
-from wide_report import VARIANTS, report, validate
+from wide_report import report, validate
 from dense_recovery import COUNT, COLD, LANES, ROUNDS, payload, reconcile
 
 
@@ -21,7 +21,7 @@ def reject(fn, *args):
     raise AssertionError("invalid trial accepted")
 
 
-for suite in VARIANTS:
+for suite in ("wide", "wake", "density", "headroom", "pace"):
     path = repo / f"docs/results/docker-{suite}.jsonl"
     rows = list(map(json.loads, path.read_text().splitlines()))
     with redirect_stdout(StringIO()) as table:

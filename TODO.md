@@ -17,7 +17,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Test four owners with controlled CPU contention](docs/contention.md), including reply timing, disconnect and shutdown.
 - [x] [Compare polling and adaptive notification](docs/wide.md) on four owners with 256-byte keys and 8 KiB values. Retain the slow trials and reconcile storage refusals by owner.
 - [x] [Check versioned writes and unread responses](docs/wide.md#versioned-crash-and-restore) on the original SPDK namespace and restored files. Compare bounded SET groups near the circular log reserve.
-- [ ] Trace the first late reply at high occupancy with the same four-owner workload. Separate client dispatch, cross-owner delay and cleaner publications.
+- [x] [Trace the first late reply at high occupancy](docs/read-queue.md#where-reads-wait) with the same four-owner workload. Separate client dispatch, cross-owner delay and cleaner publications.
+- [x] [Test bounded GET progress during cleaning and foreground commits](docs/read-queue.md) against the original queue policy with ordered reads, disconnected clients and restart checks.
+- [ ] Trace the remaining foreground commit delay with the same queue policy and vary the client CPU allocation separately. Check scheduled P99 and P99.9 before changing any default.
 - [ ] Identify the cause of the [earlier failed request and shutdown timeout](docs/appends.md#recovery-under-load). Preserve the first client failure and pending publications if it recurs.
 - [ ] Repeat on dedicated CPUs to check for VM scheduling effects and measure long gaps under sustained pressure.
 - [ ] Repeat the Seastar comparison on dedicated CPUs with a physical NVMe target before choosing a production multicore runtime. Preserve ordering, shutdown, recovery, bounded admission and background progress.

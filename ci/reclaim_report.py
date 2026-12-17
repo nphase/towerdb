@@ -55,15 +55,22 @@ def parts(r, previous, base):
 
 
 def slice_rows(server, coalesce=False):
+    for _, *row in owner_slices(server, 1, coalesce):
+        yield tuple(row)
+
+
+def owner_slices(server, owners, coalesce=False):
     count, trailer = 0, None
-    last_epoch = last_wall = last_cpu = last_extra = 0
+    previous = [(0, 0, 0, 0)] * owners
     for line in server.splitlines():
         if line.startswith("RECLAIM_END "):
             check(trailer is None, "duplicate cleaner trailer")
             trailer = int(line.split()[1])
         elif line.startswith("RECLAIM "):
             owner, epoch, extra, retired, written, n, *pairs = map(int, line.split()[1:])
-            check(trailer is None and owner == 0 and epoch > last_epoch and
+            check(0 <= owner < owners, "cleaner owner")
+            last_wall, last_cpu, last_epoch, last_extra = previous[owner]
+            check(trailer is None and epoch > last_epoch and
                   (extra == 0 or (extra == last_extra+1 <= 16 and epoch == last_epoch+1)),
                   "cleaner order")
             commands = (int(written > 0) <= n <= min(2, written//3) if coalesce
@@ -73,9 +80,9 @@ def slice_rows(server, coalesce=False):
             wall, cpu = pairs[::2], pairs[1::2]
             check(wall[0] > 0 and wall[0] >= last_wall and cpu[0] >= last_cpu and
                   wall == sorted(wall) and cpu == sorted(cpu), "cleaner clocks")
-            last_wall, last_cpu, last_epoch, last_extra = wall[-1], cpu[-1], epoch, extra
+            previous[owner] = wall[-1], cpu[-1], epoch, extra
             count += 1
-            yield epoch, extra, retired, written, wall, cpu
+            yield owner, epoch, extra, retired, written, wall, cpu
     check(count == trailer and count > 0, "missing or truncated cleaner trace")
 
 
