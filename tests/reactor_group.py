@@ -9,14 +9,18 @@ import time
 from network import Client, encode, reply, serve
 
 
-def shard(key, n=2):
+def key_hash(key):
     mask = 2**64 - 1
     h = 14695981039346656037
     for byte in key:
         h = (h ^ byte) * 1099511628211 & mask
     h = (h ^ (h >> 33)) * 0xff51afd7ed558ccd & mask
     h = (h ^ (h >> 33)) * 0xc4ceb9fe1a85ec53 & mask
-    return ((h ^ (h >> 33)) >> 48) % n
+    return h ^ (h >> 33)
+
+
+def shard(key, n=2):
+    return (key_hash(key) >> 48) % n
 
 
 def info(c):

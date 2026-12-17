@@ -94,7 +94,7 @@ In the [four-owner CPU sharing trials](docs/contention.md), the isolated control
 
 [Three million loopback requests](docs/performance.md#background-periodic-publication) at 5,000 ops/sec produced a 143 µs GET P99 over ten minutes in periodic mode. The test used 1,000 hot keys and included 32 checkpoints. Durable mode measured 3.13 ms GET P99 in a separate short run. Periodic replies can precede persistence. See the [flush interval comparison](docs/performance.md#small-writes-and-flush-intervals) for the corresponding wear tradeoff.
 
-[100 billion concurrent index entries](docs/experiments.md#concurrent-100-billion-entry-index-check) occupied **1.50 TB** across two VMs. Both workers held their full ranges simultaneously for 530 seconds and verified every ID. This is index-only evidence. The single-node database, full records and checkpoint memory remain untested at this scale.
+[100 billion concurrent index entries](docs/experiments.md#concurrent-100-billion-entry-index-check) occupied **1.50 TB** across two VMs. Both workers held their full ranges simultaneously for 530 seconds and verified every ID. This is index-only evidence. A [routing scan of the same 100 billion IDs](docs/route-capacity.md) found that equal key limits based on the mean would leave 83,032 keys without space on four owners. The single-node database, full records and checkpoint memory remain untested at this scale.
 
 [One billion resident index keys](docs/experiments.md#fully-resident-linux-run) used 15 GB of slots on Linux. Uniform P99 was 650 ns for linear probing. This measures the index alone. [Raw CSV](docs/results/resident-1b.csv)
 

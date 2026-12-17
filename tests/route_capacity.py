@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Check partition arithmetic against an independent hash and live file reactors."""
+from contextlib import redirect_stdout, closing
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+from network import Client, serve
+from reactor_group import info, key_hash, shard
+
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / "ci"))
+from route_capacity import LIMIT, MASK, OWNERS, parse, plan, report, slice_pages, trigger
+
+
+def count(first, n, workers):
+    result = subprocess.check_output([sys.argv[2], str(first), str(n), str(workers)], text=True)
+    row = parse(result)
+    assert (row["first"], row["count"], row["workers"]) == (first, n, workers)
+    hashes = [key_hash(i.to_bytes(8, "little")) for i in range(first, first + n)]
+    expected = [0] * 65536
+    for h in hashes:
+        expected[h >> 48] += 1
+    assert row["bins"] == expected and row["hash_sum"] == sum(hashes) & MASK
+    return row
+
+
+def rejects(fn, *args):
+    try:
+        fn(*args)
+    except ValueError:
+        return
+    raise AssertionError("invalid capacity input accepted")
+
+
+def check_counts():
+    row = count(0, 257, 3)
+    assert count(0, 257, 1)["bins"] == row["bins"]
+    last = count(LIMIT - 4099, 4099, 7)
+    for key, bad in (("count", 1), ("bins", last["bins"][1:]), ("id_sum", 0),
+                     ("hash_sum", -1), ("first", LIMIT), ("workers", 0)):
+        rejects(parse, json.dumps({**last, key: bad}))
+    for args in [(0, 0, 1), (LIMIT, 1, 1), (0, 1, 2), (0, 1, 0), (-1, 1, 1), (0, 200, 129)]:
+        assert subprocess.run([sys.argv[2], *map(str, args)], capture_output=True).returncode == 2
+    for n in (0, 65):
+        rejects(plan, row["bins"], n)
+    for pct in (74, 96):
+        rejects(slice_pages, 10, pct)
+    for pct in (75, 94, 95):
+        for keys in (1, 6, 8, 63, 225, 1337, LIMIT):
+            pages = slice_pages(keys, pct)
+            assert 32 <= pages <= (1 << 39) + 1 and trigger(pages, pct) > 3 * keys
+            assert pages == 32 or trigger(pages - 1, pct) <= 3 * keys
+    return plan(row["bins"], 2)
+
+
+def exercise(path, r, limit, pages):
+    accepted = [0, 0]
+    values = {}
+    params = dict(shards=2, reactor=True, ring=True, pages=pages, keys=limit)
+    with serve(path, **params) as (port, p), closing(Client(port)) as c:
+        for i in range(257):
+            key = i.to_bytes(8, "little")
+            value = key * 1024
+            owner = shard(key)
+            status = c("SET", key, value)
+            if accepted[owner] >= limit:
+                assert status == b"-OOM storage capacity reached", status
+                values[key] = None
+            else:
+                assert status == b"+OK", status
+                accepted[owner] += 1
+                values[key] = value
+        assert accepted == [min(n, limit) for n in r["counts"]]
+        deadline = time.monotonic() + 5
+        while True:
+            meta = info(c)
+            if ([meta[f"reactor_{i}_keys".encode()] for i in range(2)] == accepted and
+                    meta[b"storage_refusals"] == 257 - sum(accepted) and
+                    bool(meta[b"checkpoints"]) == (pages < r["pages"])):
+                break
+            assert time.monotonic() < deadline, meta
+            time.sleep(0.01)
+        p.kill()
+        p.wait()
+    with serve(path, **params) as (port, _), closing(Client(port)) as c:
+        for key, value in values.items():
+            assert c("GET", key) == value
+
+
+def check_full(path):
+    row = parse(path.read_text())
+    assert row["first"] == 0 and row["count"] == LIMIT and row["hash_sum"] == 5798071926356802359
+    bins = row["bins"]
+    assert min(bins) == 1520491 and max(bins) == 1531180
+    assert plan(bins, 4)["counts"] == [25000083032, 24999972807, 24999971417, 24999972744]
+    for n in range(1, 65):
+        r = plan(bins, n)
+        assert sum(r["counts"]) == LIMIT and (r["overflow"] > 0) == (n > 1)
+        assert sum(min(k, r["mean_limit"]) for k in r["counts"]) + r["overflow"] == LIMIT
+        assert r["pages"] == 4 * r["peak"] + 8
+    with redirect_stdout(StringIO()) as table:
+        report(row, OWNERS, 75)
+    assert table.getvalue().strip() in (root / "docs/route-capacity.md").read_text()
+
+
+data = root / "docs/results/routes-100b.json"
+if data.exists():
+    check_full(data)
+r = check_counts()
+assert sorted(r["counts"]) == [124, 133] and r["mean_limit"] == 129 and r["overflow"] == 4
+assert r["pages"] == 540 and r["spare"] == 9 and r["slot_bytes"] + r["expiry_bytes"] == 4024
+if hasattr(os, "sched_getaffinity") and len(os.sched_getaffinity(0)) < 2:
+    sys.exit(77)
+with tempfile.TemporaryDirectory() as d:
+    exercise(d + "/mean", r, r["mean_limit"], r["pages"])
+    exercise(d + "/peak", r, r["peak"], r["pages"])
+    exercise(d + "/less", r, r["peak"], r["pages"] - 1)
