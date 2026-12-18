@@ -32,6 +32,8 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
+[Comparing native and Seastar across the Docker Desktop network](docs/desktop-path.md) verified 32,800 key states after reopening with the opposite runtime. One of eight trials met the latency goal. The [exact deadline counts](docs/deadlines.md) also show how a five-minute pass can include several consecutive seconds of late reads.
+
 [One million mixed-size keys](docs/file-cycle.md) sustained 180,000 scheduled operations over one minute with 27,000 durable writes and no refusals. After killing TowerDB and its file-backed NVMe/TCP target, the checker verified 998,331 live values and 1,669 expiries. **GET p99 reached 32.93 ms** at 3,000 operations/s. All 60 seconds exceeded the 250 µs goal. The client, server and target shared one VM.
 
 [Conditional inserts](docs/live-capacity.md#measuring-conditional-inserts) loaded 16,384 full values 2.7–2.9× faster with 21.3% fewer controller bytes in two local comparisons. Use `--msetnx` with the checkpointed loader to group up to seven full-size values per owner. The default remains SET NX.

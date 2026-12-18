@@ -69,6 +69,8 @@ The [persistent connection comparison](socket-count.md) kept each scheduled arri
 
 Across [669 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 125 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
+In the [single-shard runtime comparison](desktop-path.md), Seastar reached 325 and 219 µs with a Linux client. Native reached 353 and 667 µs. Only one of the eight trials met the goal. Each server reopened the other runtime's data after process loss. The Linux client, macOS client and RAM target shared one physical machine.
+
 ## What the capacity tests prove
 
 In [two paired million-record restarts](live-capacity.md#million-record-recovery-comparison), bounded read-ahead cut open time from 78.346 to 19.097 seconds and from 71.931 to 16.968 seconds. All 8.192 GB of payload matched after every restart. The controllers served 93,769 startup read commands instead of 2,000,016. This result measures file-backed SPDK recovery inside a running VM.
@@ -82,5 +84,5 @@ At 100 billion keys the current [four-owner sizing model](route-capacity.md#init
 ## Next engineering decisions
 
 1. Use the same encrypted workload and durability policy to compare native TLS with a polling proxy across independent hosts. Retain all slow intervals, measure each host locally and repeat with instrumentation disabled.
-2. Keep SPDK, native C++ reactors and Linux TCP for that comparison. [Seastar](runtime.md) remains available for a matched single-shard test. Its 167 µs run reached 10.75 ms on repeat. [Redpanda's approach](redpanda.md) informs bounded work, per-core ownership and timing each part of the request. Revisit DPDK networking if the measurements identify a network bottleneck.
+2. Keep SPDK, native C++ reactors and Linux TCP for that comparison. [Seastar](runtime.md) remains an experimental single-shard option. Its 167 µs run reached 10.75 ms on repeat. [Redpanda's approach](redpanda.md) informs bounded work, per-core ownership and timing each part of the request. Revisit DPDK networking if the measurements identify a network bottleneck.
 3. Scale live records and validate physical storage before making a cost or production claim. Use the [operations procedures](operations.md) and [engineering task list](../TODO.md) to track the hardware checks. Distributed capacity comes later.

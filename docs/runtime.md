@@ -57,6 +57,8 @@ All 1,232,000 responses verified. Of these, 1,178,188 finished within the arriva
 
 Both approaches preserved progress under this load. The PING variance and high client dispatch delays make the size of the runtime effect uncertain. No claim follows about remote clients, physical NVMe or the source of those delays. The [native multicore experiment](owners.md) exercises the existing inbox and owner model. Repeat on dedicated hardware with separate client CPUs and the same controls before selecting a production runtime. The optional code adds one coroutine per connection, a poller tied to a specific Seastar API and explicit coordination between reactor and DPDK startup.
 
+The [Linux and macOS client comparison](desktop-path.md) repeated both orders with mixed-width records, durable writes and mutual TLS at the proxy. The macOS runs favored different servers on repeat. Each server successfully reopened the other's data after a forced stop. The next comparison needs independent hosts and a physical target.
+
 ## Recovery and lifecycle tests
 
 The [versioned queue tests](queue-recovery.md) exercise both GET admission policies on a single Seastar shard with a 94% cleaning trigger, grouped durable writes and optional group pacing. After SIGKILL, the native server checks every version on the original namespace and the restored files. These are separate from the timed trials above.
