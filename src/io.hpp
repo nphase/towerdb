@@ -236,7 +236,18 @@ struct Device : CommitPublisher {
     std::string read(uint64_t block, size_t count = 1);
     void write(uint64_t block, std::string data);
 
+    // Only the startup scan can use larger transfers. Keep partial extents
+    // in the first two pages, so every refill is aligned for direct I/O.
+    static constexpr size_t replay_pages = 32;
+    struct alignas(page) ReplayBuffer {
+        char data[(replay_pages + 2) * page];
+    };
+    bool can_read_ahead() const { return !pool.enabled() && supports_read_ahead(); }
+    void read_replay(uint64_t block, ReplayBuffer& buffer, size_t carry, size_t count);
+
   private:
+    virtual bool supports_read_ahead() const { return false; }
+    void read_media(uint64_t block, char* data, size_t count);
     PageCache pool;
     virtual std::vector<std::string> gather_uncached(const std::vector<uint64_t>& addresses);
 };

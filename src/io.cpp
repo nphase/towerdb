@@ -54,17 +54,26 @@ std::string Device::read(uint64_t block, size_t count) {
     if (auto hit = cached_read(block, count))
         return std::move(*hit);
     std::string data(count * page, 0);
+    read_media(block, data.data(), count);
+    cache_fill(block, data);
+    return data;
+}
+void Device::read_replay(uint64_t block, ReplayBuffer& buffer, size_t carry, size_t count) {
+    if (!can_read_ahead() || carry > 2 || !count || count > replay_pages ||
+        block < 2 || block >= blocks || count > blocks - block)
+        throw std::out_of_range("invalid replay read");
+    read_media(block, buffer.data + carry * page, count);
+}
+void Device::read_media(uint64_t block, char* data, size_t count) {
     if (profile_reads) {
         using namespace std::chrono;
         auto start = steady_clock::now();
-        transfer(block, data.data(), count, false);
+        transfer(block, data, count, false);
         read_ns += duration_cast<nanoseconds>(steady_clock::now() - start).count();
     } else {
-        transfer(block, data.data(), count, false);
+        transfer(block, data, count, false);
     }
-    cache_fill(block, data);
     reads += count;
-    return data;
 }
 void Device::write(uint64_t block, std::string data) {
     size_t count = data.size() / page;
@@ -129,20 +138,26 @@ struct File final : Device {
             close(fd);
     }
     void transfer(uint64_t b, char* data, size_t count, bool write) override {
+        // Long replay reads already have an aligned destination. Ordinary
+        // reads and writes still use the small aligned bounce buffer.
+        if (!count || count > replay_pages || (write && count > 3))
+            throw std::out_of_range("invalid file transfer");
+        char* bytes = count > 3 ? data : buffer;
         const size_t n = count * page;
         if (write)
-            std::memcpy(buffer, data, n);
+            std::memcpy(bytes, data, n);
         ssize_t rc;
         do {
-            rc = write ? pwrite(fd, buffer, n, b * page) : pread(fd, buffer, n, b * page);
+            rc = write ? pwrite(fd, bytes, n, b * page) : pread(fd, bytes, n, b * page);
         } while (rc < 0 && errno == EINTR);
         if (rc < 0)
             fail("data I/O");
         if (size_t(rc) != n)
             throw std::runtime_error("short data I/O");
-        if (!write)
-            std::memcpy(data, buffer, n);
+        if (!write && bytes != data)
+            std::memcpy(data, bytes, n);
     }
+    bool supports_read_ahead() const override { return true; }
     std::unique_ptr<Device> publisher() override {
         auto other = std::make_unique<File>();
         other->fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);

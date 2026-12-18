@@ -252,9 +252,12 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         if (dma)
             spdk_dma_free(dma);
     }
+    bool supports_read_ahead() const override { return true; }
     void transfer(uint64_t block, char* data, size_t n, bool w) override {
+        // Synchronous scans reuse the existing gather buffer.
+        static_assert(replay_pages <= depth);
         Completion c;
-        auto sector = lba(block, n);
+        auto sector = lba(block, n, w ? 3 : replay_pages);
         if (w)
             std::memcpy(dma, data, page * n);
         auto submit = w ? spdk_nvme_ns_cmd_write : spdk_nvme_ns_cmd_read;

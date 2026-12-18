@@ -2,6 +2,7 @@
 #include "engine.hpp"
 #include "record_location.hpp"
 #include "crc32c.hpp"
+#include <cstring>
 #include <set>
 #include <algorithm>
 
@@ -256,7 +257,7 @@ static size_t walk_extent(Device& io, size_t first, size_t limit, Visitor visit,
     auto read = [&](size_t pages) -> View {
         if (!window.empty()) {
             if (window.size() < pages * page)
-                throw std::runtime_error("short reclamation window");
+                throw std::runtime_error("short extent window");
             return window.substr(0, pages * page);
         }
         if (pages == 1)
@@ -285,8 +286,22 @@ static size_t walk_extent(Device& io, size_t first, size_t limit, Visitor visit,
 
 void Engine::replay(std::optional<ReplayOwner> owner) {
     size_t block = log.head, left = ring ? log.occupied : active.used;
+    std::unique_ptr<Device::ReplayBuffer> buffer;
+    if (left && io.can_read_ahead())
+        buffer = std::make_unique_for_overwrite<Device::ReplayBuffer>();
+    View window;
     while (left) {
         const auto limit = std::min(left, span - log.gap - block);
+        // Keep enough bytes for the longest possible next extent. Never
+        // fetch the wrap gap, the inactive bank or an unpublished tail.
+        if (buffer && window.size() < std::min<size_t>(3, limit) * page) {
+            const size_t carry = window.size() / page;
+            if (carry)
+                std::memmove(buffer->data, window.data(), window.size());
+            const size_t count = std::min(Device::replay_pages, limit - carry);
+            io.read_replay(offset(active) + block + carry, *buffer, carry, count);
+            window = View(buffer->data, (carry + count) * page);
+        }
         const auto pages = walk_extent(io, offset(active) + block, limit,
                                        [&](const Record& r, size_t pos, View bytes) {
             if (owner && owner->count > 1 && owner_for(r.key, owner->count) != owner->id)
@@ -302,7 +317,9 @@ void Engine::replay(std::optional<ReplayOwner> owner) {
                 active.index.set(p, location(block * page + pos, bytes.size(), r.expires));
                 active.note(p.pos, r.expires);
             }
-        });
+        }, window);
+        if (buffer)
+            window.remove_prefix(pages * page);
         if (ring)
             ++log.extents;
         left -= pages;

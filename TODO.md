@@ -100,6 +100,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [ ] Test the multi-controller PCIe path on independently powered physical devices, including device removal, misconfiguration, interrupted installation, long idle connections and an offline replacement drill.
 - [x] [Resume interrupted capacity loads](docs/live-capacity.md#resumable-initial-loads) from a checksummed journal. Check prior values, reject foreign keys and verify the full population after reopening.
 - [x] [Resume a million full-sized records](docs/live-capacity.md#one-million-full-values) through client, server and NVMe/TCP target interruption. Verify all bytes, controller write counts and generations.
+- [x] [Read consecutive committed pages during recovery](docs/storage.md#bounded-recovery-reads). Test both layouts, partial records, wrap gaps and corrupt data while preserving the original validation and publication order.
 - [ ] Load all 100 billion records on one host, compare the live distribution with the routing histogram, restart and verify every value. Measure resident memory, hardware capacity, steady-state admission and latency separately.
 - [x] [Allocate all expiry metadata](docs/expiry.md#full-size-deadline-arrays) for both the four- and 64-owner layouts from the 100 billion ID scan and verify deadlines and resident memory.
 - [x] [Reproduce refusals behind a long run of live records](docs/prefix.md) and compare scaled cleaning on native and Seastar. Check versions and publication faults.

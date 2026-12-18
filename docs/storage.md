@@ -46,6 +46,14 @@ First drain data and flush, then publish the next commit page and flush again. R
 
 A checkpoint incrementally walks index slots and copies current records to the other bank. Foreground mutations also update that bank during the walk, including tombstones. Only publish the new bank after the walk completes. Expiry is enforced on reads, independently of the sweep. The current design reserves half the device and allocates a second index while copying. It needs headroom for concurrent mutations. It still scans the committed bank on startup. A CRC is no guarantee against all media loss or deliberate modification.
 
+### Bounded recovery reads
+
+After selecting a valid descriptor, the [startup scan](../src/engine.cpp) reads consecutive committed pages in groups of up to 32 (128 KiB). Each owner with data temporarily allocates one aligned 136 KiB buffer. At most two trailing pages move to the front for an extent that might straddle a refill. The next transfer starts after those pages. At a circular wrap the scan stops before the gap and resumes at page two. The scan never reads into a retired bank or an unpublished tail.
+
+The file backend supports aligned direct reads. SPDK reuses the owner's existing DMA buffer. A device with an active page cache keeps the original per-extent scan. Ordinary reads and writes retain the three-page limit. Both scan paths decode records in publication order and check lengths, CRC32C and zero padding. Full-key comparisons during index rebuild can still issue separate reads. The on-disk format and the two durability barriers are unchanged.
+
+The [engine tests](../tests/engine.cpp) check exact page addresses, both possible partial extents, wrap gaps of zero to two pages, corrupt payloads and padding, failed reads, deletes, overwrites and expiry. On Linux, run `./build/engine_tests direct` on a filesystem that supports `O_DIRECT` to exercise the aligned file path.
+
 ## Durable read overlap
 
 With the opt-in [file publisher](../src/overlap.hpp), the shard owner first drains all pending data pages and seals a commit descriptor. One persistent helper thread per shard uses a duplicate file descriptor and private aligned buffer to flush data, write the next commit page, then flush again. The helper owns no index, cache or client state. The owner releases the original batch only after publication succeeds. A failure propagates to the owner and fences the server. Explicit commits, checkpoint publication and the last shutdown commit run on the owner.

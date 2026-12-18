@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "engine.hpp"
+#include "crc32c.hpp"
 #include "../tools/export.hpp"
 #include <cstring>
 #include <random>
@@ -37,6 +38,118 @@ struct Disk : Device {
         stable = cache;
     }
 };
+static void replay_windows(Engine::Format format, size_t gap = 0) {
+    using Run = std::pair<uint64_t, size_t>;
+    struct TrackingDisk : Disk {
+        bool supports_read_ahead() const override { return true; }
+        std::vector<Run> runs;
+        uint64_t fail_at = 0;
+        void transfer(uint64_t b, char* p, size_t n, bool w) override {
+            CHECK(n && b < blocks && n <= blocks - b);
+            if (!w && b >= 2) {
+                if (b == fail_at)
+                    throw std::runtime_error("injected read fault");
+                runs.emplace_back(b, n);
+                if (n > 3)
+                    CHECK(reinterpret_cast<uintptr_t>(p) % page == 0);
+            }
+            Disk::transfer(b, p, n, w);
+        }
+    } disk;
+    const bool wrap = format == Engine::Format::ring;
+    if (!wrap) {
+        auto buffer = std::make_unique_for_overwrite<Device::ReplayBuffer>();
+        for (auto [b, carry, n] : std::vector<std::array<size_t, 3>>{
+                 {1, 0, 1}, {2, 0, 0}, {2, 0, 33}, {2, 3, 1}, {disk.blocks - 1, 0, 2}}) {
+            try {
+                disk.read_replay(b, *buffer, carry, n);
+                CHECK(false);
+            } catch (const std::out_of_range&) {
+            }
+        }
+        try {
+            disk.read(2, 4);
+            CHECK(false);
+        } catch (const std::out_of_range&) {
+        }
+    }
+    { Engine init(disk, 64, true, format); }
+    // Place an empty circular log 33 data pages from the end. The
+    // twelfth extent must start at page two, skipping any wrap gap.
+    const size_t first = wrap ? disk.blocks - 33 - gap : 2;
+    if (wrap) {
+        auto desc = disk.read(1);
+        auto set = [&](size_t at, size_t n, uint64_t value) {
+            for (size_t i = 0; i < n; ++i)
+                desc.at(at + i) = char(value >> (8 * i));
+        };
+        set(16, 8, first - 2);
+        set(page - 4, 4, crc32c::compute(View(desc).substr(0, page - 4)));
+        disk.write(1, desc);
+    }
+    const std::string value(8192, 'v');
+    {
+        Engine db(disk, 64, false, format);
+        CHECK(disk.runs.empty());
+        for (size_t i = 0; i < 22; ++i) {
+            auto k = std::to_string(i);
+            if (i == 11) // A smaller leading record would fit in the gap.
+                db.put({k, value, 100});
+            else
+                db.batch({{"s" + k, k}, {k, value, 100}});
+        }
+        db.commit();
+        CHECK(db.pages() == 66 + gap && db.gap_pages() == gap);
+    }
+    // The bank has two incomplete extents at refill (two pages, then
+    // one). Neither their prefixes nor the unused tail should be fetched.
+    const std::vector<Run> expected = wrap ?
+        std::vector<Run>{{first, 32}, {first + 32, 1}, {2, 32}, {34, 1}} :
+        std::vector<Run>{{2, 32}, {34, 32}, {66, 2}};
+    disk.runs.clear();
+    auto before = disk.reads;
+    {
+        Engine db(disk, 64, false, format);
+        CHECK(db.size() == 43 && disk.runs == expected && disk.reads - before == 68);
+        for (size_t i = 0; i < 22; ++i) {
+            auto k = std::to_string(i);
+            if (i != 11)
+                CHECK(db.get("s" + k, 0)->value == k);
+            CHECK(db.get(k, 99)->value == value && !db.get(k, 100));
+        }
+    }
+    auto rejected = [&](View message) {
+        try {
+            Engine invalid(disk, 64, false, format);
+            CHECK(false);
+        } catch (const std::runtime_error& e) {
+            CHECK(message == e.what());
+        }
+    };
+    disk.fail_at = first + 32;
+    rejected("injected read fault");
+    disk.fail_at = 0;
+    for (size_t offset : {0, 1000}) {
+        auto& byte = disk.cache.at((first + 32) * page + offset);
+        byte ^= 1;
+        rejected(offset ? "invalid page padding" : "record CRC32C");
+        byte ^= 1;
+    }
+    {
+        Engine db(disk, 64, false, format);
+        db.batch({{"s0", "", 0, true}, {"s1", "new"}, {"88274", "a"}, {"45500", "b"},
+                  {"88274", "c"}});
+        db.commit();
+    }
+    for (size_t cache : {0, 16}) {
+        disk.configure_cache(cache);
+        CHECK(disk.can_read_ahead() == !cache);
+        Engine db(disk, 64, false, format);
+        CHECK(!db.get("s0", 0) && db.get("s1", 0)->value == "new");
+        CHECK(db.get("88274", 0)->value == "c" && db.get("45500", 0)->value == "b");
+    }
+}
+
 // One durable SET per commit, as in the capacity model in docs/performance.md.
 void durable_page_boundaries() {
     Disk disk;
@@ -251,6 +364,9 @@ static void offline_export(const std::string& prefix) {
 }
 
 int main(int argc, char**) {
+    replay_windows(Engine::Format::banks);
+    for (size_t gap = 0; gap <= 2; ++gap)
+        replay_windows(Engine::Format::ring, gap);
     namespace_layout();
     checkpoint_steps();
     reserved_checkpoints();
