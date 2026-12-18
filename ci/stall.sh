@@ -129,6 +129,9 @@ trial() (
         poll-alloc)
             python3 -B /src/tests/poll_alloc.py "$output"
             return ;;
+        progress-cal-ownerwatch)
+            python3 -B /src/tests/owner_delay.py
+            return ;;
         progress-*)
             python3 -B /src/tests/progress_trial.py "$output" "$pid"
             return ;;
@@ -616,7 +619,7 @@ case "${1:-sweep}" in
         for option in base-1 probe-1 space-1 both-1 both-2 space-2 probe-2 base-2; do
             trial "cycle-trace-${option%-*}-7780-single-${option#*-}" 16000 churn
         done ;;
-    cycle-wire|cycle-minute|cycle-gaps|cycle-proxy|cycle-clock|cycle-stream|cycle-pulse|cycle-native|cycle-nativecheck|cycle-multidrive)
+    cycle-wire|cycle-minute|cycle-gaps|cycle-proxy|cycle-clock|cycle-stream|cycle-pulse|cycle-native|cycle-nativecheck|cycle-multidrive|cycle-ownerwatch)
         opts=()
         if [[ $1 != cycle-wire ]]; then opts+=("--${1#cycle-}"); fi
         labels=$(python3 -B /src/ci/cycle_wire.py order "${opts[@]}")
@@ -703,6 +706,7 @@ case "${1:-sweep}" in
         dist=${1#alloc-}
         trial "$1" 16000 "${dist%%-*}" ;;
     footprint-*-*) trial "$1" 0 idle ;;
+    owner-cal) trial progress-cal-ownerwatch 0 calibration ;;
     progress-cal)
         for runtime in native seastar; do
             trial "progress-cal-$runtime" 0 calibration

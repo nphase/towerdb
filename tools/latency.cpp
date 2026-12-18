@@ -157,6 +157,13 @@ int main(int argc, char** argv) try {
         argc -= 2;
         argv += 2;
     }
+    const bool watch_origin = argc > 1 && std::string_view(argv[1]) == "--watch-origin";
+    if (watch_origin) {
+        if (watch_cpu < 0)
+            return 2;
+        --argc;
+        ++argv;
+    }
     int spin_us = 60;
     if (argc > 2 && std::string_view(argv[1]) == "--spin-us") {
         size_t used = 0;
@@ -185,7 +192,7 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
-               "latency [--trace-capacity | --trace-requests] --churn-ms N {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N] "
+               "latency [--trace-capacity | --trace-requests] --churn-ms N {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N [--watch-origin]] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n";
         return 2;
     }
@@ -661,6 +668,8 @@ int main(int argc, char** argv) try {
     pool.clear();
     if (failed)
         throw std::runtime_error("benchmark request failed, incomplete results, " + first_error);
+    if (watch_origin)
+        std::cout << "WATCH_ORIGIN " << ns(start.time_since_epoch()) << '\n';
     if (watch)
         watch->report(std::cout);
     // Only the isolated same-host experiment can relate these times to

@@ -4,7 +4,7 @@ TowerDB is an experimental, [source-available](#license) key-value store for lat
 
 **Experimental server.** Run a [loopback Redis-compatible service](docs/server.md) backed by checksummed files. [Private network clients](docs/network.md) can connect with mutual TLS and Redis AUTH through HAProxy or directly to the [experimental native listener](docs/native-tls.md). Linux builds optionally use [SPDK](docs/storage.md). Recovery and TTL are implemented. The simulator remains a separate in-memory test model. Do not use this prototype as the only copy of production data.
 
-See [project status and release criteria](docs/validation.md#project-status) for the phase-by-phase evidence, the 100B-key capacity gap and the remote latency results.
+See the [project update](docs/status.md) for all eight phases, the 100B-key capacity gap and the remote latency results. The [validation register](docs/validation.md#project-status) links the tests behind each claim.
 
 ## Run locally
 
@@ -31,6 +31,8 @@ See the [validation register](docs/validation.md) for all eight engineering phas
 See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpanda.md) for the Seastar, SPDK and networking experiments.
 
 ## Latest experiments
+
+[Timing four storage owners and three client threads](docs/owner-watch.md) during a five-minute encrypted repeat with 300,000 records measured **267.8 µs GET p99** and **135.79 ms p99.9**. The run accepted all 4.8 million requests and verified every value or expiry after restart. Fourteen pauses overlapped on all seven threads. The largest share of the measured backlog followed exchanges without that kind of shared pause.
 
 [Direct mutual TLS](docs/native-tls.md) measured **114.9 µs GET p99** at 16,000 commands per second in a five-minute run. A separate polling proxy measured **226.3 µs**. Both completed all 4.8 million commands, including 720,000 durable writes, and recovered the same state. The native path exceeded the target in 19 individual seconds and a short run reached 27.95 ms GET p99. With [300,000 mixed-size records on four controllers](docs/native-tls.md#larger-working-set), all 4.8 million requests succeeded and GET p99 reached **632.8 µs**. Both containers shared one VM and the storage target used RAM. Separate-host and physical SSD measurements remain open.
 
@@ -64,7 +66,7 @@ The opt-in [circular log](docs/ring.md) accepted all **231,024 scheduled writes*
 
 In separate [versioned pipeline tests](docs/queue-recovery.md), all 24 crashes recovered the expected values on the original namespace and restored files. Ending write groups earlier near the reserve reduced refusals from 192 to 10 across 344,064 overwrite attempts per setting. The tests covered one and four native owners and one Seastar shard on a RAM target.
 
-In [594 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), 123 met the 250 µs GET p99 target with every write accepted. [Twelve one-minute runs](docs/progress.md) at 16,000 requests/s added 5 passes. Four native owners passed all four runs at **177–247 µs GET p99** with no refusals. GET p99.9 reached 35.7–91.1 ms. Seastar reached 167 µs without cleaning, then 10.75 ms in the repeat. These are loopback measurements on RAM-backed NVMe/TCP.
+In [595 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), 123 met the 250 µs GET p99 target with every write accepted. [Twelve one-minute runs](docs/progress.md) at 16,000 requests/s added 5 passes. Four native owners passed all four runs at **177–247 µs GET p99** with no refusals. GET p99.9 reached 35.7–91.1 ms. Seastar reached 167 µs without cleaning, then 10.75 ms in the repeat. These are loopback measurements on RAM-backed NVMe/TCP.
 
 [Starting cleanup earlier for a hot shard](docs/prefix.md) eliminated four refused writes per 320-write burst on both native and Seastar reactors. The two scaled 85/15 hot-key runs reached 537 and 547 µs GET p99. All eight timed runs missed 250 µs. [Mixed-size bursts](docs/prefix.md#mixed-record-sizes) avoided refusals with extent counting at both 90% and 93%. The option remains experimental.
 

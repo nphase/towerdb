@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Versioned reads, overwrites and expiry across four SPDK owners."""
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 import json
 import os
 from pathlib import Path
@@ -29,7 +29,7 @@ PER_OWNER = ("cpu", "keys", "async_gets", "ring_inline_gets", "forwarded", "asyn
              "expiry_commits", "gets_during_expiry_reads", "gets_during_expiry_commit")
 
 
-def run(path, driver=None, *, mtls=None):
+def run(path, driver=None, *, mtls=None, capture=False):
     label, count, policy, rep = path.name.rsplit("-", 3)
     traced = label.startswith(("cycle-trace-", "cycle-clock"))
     live = label == "cycle-live" or driver is not None
@@ -57,7 +57,14 @@ def run(path, driver=None, *, mtls=None):
         from spdk_group import controller_bytes, four_controllers
         fixture.update(limit=81920, nvme_set=four_controllers(path), startup=120)
         check(controller_bytes() == [0] * 4, "expected fresh targets")
-    with server as log, serve(4, "--initialize", *options, stdout=log, **fixture) as (p, client):
+    with ExitStack() as stack, server as log:
+        fd = None
+        if capture:
+            from owner_watch import recorder, snapshot
+            check(multi and not traced, "invalid owner fixture")
+            fd = stack.enter_context(recorder(4))
+        p, client = stack.enter_context(serve(4, "--initialize", *options, stdout=log,
+                                              watch_fd=fd, **fixture))
         base = client.info()
         check(base["async_ttl_sets"] == (mode != "base") and
               base["ttl_probes"] == (mode in ("probe", "both")) and
@@ -97,6 +104,11 @@ def run(path, driver=None, *, mtls=None):
         else:
             p.kill()
             check(p.wait(12) == -signal.SIGKILL, "expected process loss")
+        if capture:
+            load, = [line for line in (path / "client").read_text().splitlines() if line.startswith("LOAD ")]
+            fields = dict(pair.split("=") for pair in load.split()[1:])
+            duration = 300_000_000_000 + int(fields["drain_ns"])
+            result["owner_watch"] = snapshot(fd, 4, result.pop("_origin"), duration)
     if multi:
         result["controller_bytes"] = controller_bytes()
     (path/"result").write_text(json.dumps(result) + "\n")

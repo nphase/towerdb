@@ -81,6 +81,7 @@ size_t number(View v, size_t maximum) {
 }
 struct Config {
     std::string file, mode = "durable", tcp, pci, nvme_set, mtls_bind;
+    int owner_watch_fd = 0;
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1, checkpoint_step_pct = 50;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
@@ -253,6 +254,10 @@ Config options(int argc, char** argv) {
             c.mtls_bind = v;
         }
 #endif
+#if defined(__linux__) && !defined(TOWER_SEASTAR)
+        else if (k == "--owner-watch-fd")
+            c.owner_watch_fd = number(v, 0x7fffffff);
+#endif
         else if (k == "--port")
             c.port = number(v, 65535);
         else if (k == "--shards")
@@ -378,6 +383,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--trace-cpu requires --trace-owners");
     if (c.trace_owners && (!c.reactor || c.shards < 2))
         throw std::invalid_argument("--trace-owners requires multiple reactors");
+    if (c.owner_watch_fd && (!c.reactor || c.trace_progress))
+        throw std::invalid_argument("--owner-watch-fd requires a native reactor without --trace-progress");
     if (c.trace_progress && (!c.reactor || !c.file.empty()))
         throw std::invalid_argument("--trace-progress requires a reactor on SPDK");
     if (c.trace_requests && !c.reactor)
@@ -1198,7 +1205,12 @@ struct Server {
 #endif
         return !c.quit || !c.output.empty();
     }
+    OwnerWatch::Buffer* watch_buffer = nullptr;
     void run() {
+#ifdef __linux__
+        WatchMapping watches(cfg.owner_watch_fd, cfg.shards);
+        watch_buffer = watches.slice(0);
+#endif
         if (cfg.trace_requests || cfg.trace_owners)
             requests = std::make_shared<RequestLog>(cfg.shards, cfg.trace_cpu, cfg.trace_work,
                                                     cfg.trace_capacity, cfg.async_reclaim);
@@ -1280,6 +1292,9 @@ struct Server {
                         try {
                             Server shard{cfg, &peers, i, &peers.inboxes[i]};
                             shard.requests = requests;
+#ifdef __linux__
+                            shard.watch_buffer = watches.slice(i);
+#endif
 #ifdef TOWER_SERVER_TLS
                             shard.tls_context = tls_context;
 #endif
@@ -1407,6 +1422,14 @@ struct Server {
         }
         if (group)
             group->fence.arrive_and_wait();
+        std::optional<OwnerWatch> watch;
+        if (watch_buffer) {
+            watch.emplace(watch_buffer);
+            if (cfg.file.empty()) {
+                device->progress_trace = std::make_shared<ProgressTrace>(1);
+                device->progress_trace->owner_watch = &*watch;
+            }
+        }
         auto poll_until = steady_clock::time_point::min();
         if (cfg.poll_us && !reactor)
             pin(cfg.shards);
@@ -1423,8 +1446,12 @@ struct Server {
             steady_clock::time_point started, before_poll, after_poll;
             if (time_pass)
                 started = steady_clock::now();
+            if (watch)
+                watch->mark('S'); // prior socket service through this turn
             if (reactor)
                 reactor->advance();
+            if (watch)
+                watch->mark('A');
             const bool accepting = !cfg.rotate_accept ||
                                    group->accept_turn.load(std::memory_order_acquire) == owner;
             fds.clear();
@@ -1449,6 +1476,8 @@ struct Server {
                 fds.push_back({fd, mask, 0});
             }
             int events;
+            if (watch)
+                watch->mark('I'); // inbox, routing and poll preparation
             // Bracket both CPU samples with the wall clock. Only the diagnostic
             // run pays for two thread clock reads per poll interval.
             uint64_t cpu_ns = cfg.trace_cpu && poll_return ? ReactorClock::thread_cpu_ns() - cpu_at_return : 0;
@@ -1468,6 +1497,8 @@ struct Server {
                 if (cfg.adaptive_wake && inbox->notified())
                     break;
             } while (!stopping);
+            if (watch)
+                watch->mark('P'); // includes intentional waiting
             if (time_pass || requests)
                 after_poll = steady_clock::now();
             if (cfg.trace_cpu)
@@ -1544,6 +1575,8 @@ struct Server {
             if (inbox->depth || inbox->inflight || !deliveries.empty())
                 throw std::logic_error("incomplete reactor drain");
         }
+        if (watch && device->progress_trace)
+            device->progress_trace.reset();
         if (reactor && device->progress_trace)
             device->progress_trace->dump(std::cout, owner);
         for (auto& [fd, c] : clients)

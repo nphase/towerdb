@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Force client and server delays independently on disposable Linux sockets."""
+from contextlib import closing
 import os
 from pathlib import Path
 import signal
@@ -8,13 +9,14 @@ import sys
 import tempfile
 import time
 
-from network import serve
+from network import Client, serve
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "tools"))
 from stream_check import verify
 from fill_report import read
 from pulse_report import analyze
+from owner_watch import STRIDE, compare, extract_origin, recorder, snapshot
 
 cpus = sorted(os.sched_getaffinity(0))
 if len(cpus) < 2:
@@ -25,12 +27,29 @@ bad = subprocess.run([*cmd, "65535", "1", "20", "400", "3", "40"], timeout=5, ca
 assert bad.returncode == 1 and b"spare allowed CPU" in bad.stderr
 assert subprocess.run([*cmd, "-1", "1", "20", "400", "3", "40"], timeout=5).returncode == 2
 
-with tempfile.TemporaryDirectory() as d:
+assert subprocess.run([*cmd[:-1], "--watch-origin", "1", "20", "400", "3", "40"], timeout=5).returncode == 2
+
+with tempfile.TemporaryDirectory() as d, recorder(1) as fd:
     base = Path(d) / "cycle-pulse"
     base.mkdir()
     (base / "result").write_text('{"case":"cycle-pulse","status":0}')
-    with serve(str(base / "db"), mode="periodic", flush_ms=10) as (port, server):
-        args = [*cmd, str(watcher), str(port), "20", "400", "3", "40"]
+    def reject_fd(handle, *options):
+        result = subprocess.run([sys.argv[1], "--file", base / "invalid", *options,
+                                 "--owner-watch-fd", str(handle)], capture_output=True,
+                                pass_fds=(handle,), timeout=5)
+        assert result.returncode and b"owner watch" in result.stderr.replace(b"-", b" ")
+        assert not list(base.glob("invalid*"))
+    raw = os.memfd_create("unsealed")
+    try:
+        os.ftruncate(raw, STRIDE)
+        reject_fd(raw, "--reactor")
+    finally:
+        os.close(raw)
+    reject_fd(fd)
+    reject_fd(fd, "--reactor", "--trace-progress")
+    reject_fd(fd, "--reactor", "--shards", "2")
+    with serve(str(base / "db"), mode="periodic", flush_ms=10, reactor=True, watch_fd=fd) as (port, server):
+        args = [*cmd, str(watcher), "--watch-origin", str(port), "20", "400", "3", "40"]
         with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as client:
             lines = []
             for line in client.stdout:
@@ -52,8 +71,15 @@ with tempfile.TemporaryDirectory() as d:
                 finally:
                     target.send_signal(signal.SIGCONT)
             assert client.wait(8) == 0
+        # Ensure the loop has marked progress after the final scheduled slot.
+        with closing(Client(port)) as control:
+            assert control("PING") == b"+PONG"
+        # The recording must survive abrupt server loss.
+        server.kill()
+        assert server.wait(5) == -signal.SIGKILL
+    origin, payload = extract_origin("".join(lines).encode())
     log = base / "client"
-    log.write_text("".join(lines))
+    log.write_bytes(payload)
     assert verify(log)["commands"] == 1200
     data = read(base)
     _, _, shared, classes = analyze(data)
@@ -63,4 +89,10 @@ with tempfile.TemporaryDirectory() as d:
     # guest-wide pause may also occur here, so do not forbid other overlaps.
     assert any(1.8e9 < sent < 2.5e9 and end - sent >= 100_000_000
                for _, _, sent, end, *_ in data["WATCH"]["exchanges"])
+    records = snapshot(fd, 1, origin, 3_000_000_000 + data["LOAD"]["drain_ns"])
+    assert not records[0]["io"]
+    assert any(1.7e9 < start < 2.5e9 and end - start >= 100_000_000
+               for _, start, end, _ in records[0]["phases"])
+    common, _, groups = compare(records, shared, data["WATCH"]["exchanges"], 3_000_000_000)
+    assert common and (groups["All owners"][0] or groups["All seven"][0])
     print("verified independent observation of client and server stops", classes)

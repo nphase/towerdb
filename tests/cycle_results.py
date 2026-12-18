@@ -14,6 +14,7 @@ from control_report import report as control_report
 from cycle_ledger import replay
 from cycle_report import comparison, report, validate, verify_drives
 from cycle_trace import live_report, report as trace_report, verify
+import owner_watch
 from pulse_report import MINUTE, SECOND, analyze, control_phase, intersect, overlaps, verify_watch
 from proxy_clock import frames, intervals, verify_clock
 from wire_report import report as wire_report, verify as wire_verify, verify_gaps, verify_proxy
@@ -179,6 +180,46 @@ for obj, key, wrong in ((drive["controller_bytes"], 0, 0), (drive["verified_by_o
     original, obj[key] = obj[key], wrong
     reject(lambda r: verify_drives(r, r["model"]), drive)
     obj[key] = original
+
+captured = series("cycle-ownerwatch")
+with redirect_stdout(StringIO()) as table:
+    wire_report(captured, "ownerwatch")
+assert table.getvalue().strip() in (repo / "docs/owner-watch.md").read_text()
+repeat, = captured
+assert repeat["digest"] == drive["digest"] and not repeat["CAPACITY"]["refused"]
+records = repeat["owner_watch"]
+duration = 300_000_000_000 + repeat["LOAD"]["drain_ns"]
+reject(lambda r: owner_watch.validate(r, 4, duration), records[::-1])
+for field, bad in (("marks", 0), ("last", duration-1), ("first", 1),
+                   ("phases", [["A", 0, 7_000_000, 1], ["S", 6_000_000, 13_000_000, 1]]),
+                   ("io", [["R", 0, 8_000_000, 1, 7_000_000, 1_000_000]]),
+                   ("io", [["W", 0, 8_000_000, 1, 3_000_000, 4_000_000]])):
+    before, records[0][field] = records[0][field], bad
+    reject(lambda r: owner_watch.validate(r, 4, duration), records)
+    records[0][field] = before
+reject(wire_verify, dict(repeat, origin=12))
+reject(wire_verify, dict(drive, owner_watch=records))
+reject(owner_watch.extract_origin, b"WATCH_ORIGIN 1\nWATCH_ORIGIN 2\n")
+reject(owner_watch.extract_origin, b"WATCH_ORIGIN -99\n")
+owner_watch.check_clock("same", "same", 1, 2, 3)
+reject(lambda domain: owner_watch.check_clock("same", domain, 1, 2, 3), "other")
+for at in [0, 4]:
+    reject(lambda sample: owner_watch.check_clock("same", "same", 1, sample, 3), at)
+# Exactly 5 ms in common qualifies. Simultaneous commands share a single
+# gap. Gaps of less than 5 ms cannot combine into a positive observation.
+q = owner_watch.LIMIT
+assert owner_watch.merged([(0, q-1), (q-1, 2*q-2)]) == []
+assert owner_watch.merged([(0, q+1), (q, 2*q), (0, q)]) == [(0, 2*q)]
+a = dict(phases=[["A", 0, 2*q, 1], ["P", 4*q, 5*q, 0], ["S", 6*q, 7*q, 0]],
+         io=[["R", 0, 2*q, 1, 2*q, q]])
+b = dict(phases=[["I", q, 3*q, 1], ["A", 4*q, 5*q, 1]], io=[])
+examples = [[0, k*q, k*q, k*q+q, 1, 1, 2] for k in (1, 4, 6, 8, 10)]
+common, shared, counts = owner_watch.compare([a, b], [(q, 2*q), (8*q, 9*q)], examples, 11*q)
+assert common == [(q, 2*q), (4*q, 5*q)] and shared == [(q, 2*q)]
+assert list(counts.values()) == [[1, 1, 2, 1]] + [[1, 1, 2, 0]] * 4
+assert list(owner_watch.storage_overlap([a, b], examples, 11*q)) == [(1, 2*q, 1, 1), (0, 0, 0, 0)]
+assert list(owner_watch.storage_overlap([a, a], examples, 11*q, q)) == [(0, 0, 0, 0)] * 2
+assert list(owner_watch.storage_overlap([a, a], examples, 11*q, q+1)) == [(1, 2*q, 1, 1)] * 2
 
 # Clock-only controls determine the one-second band before any database
 # data is used. A window that merely touches the boundary does not count.

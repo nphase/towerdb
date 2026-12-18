@@ -1,0 +1,56 @@
+# TowerDB project update
+
+**Single-node alpha, December 2026.** TowerDB can serve real Redis clients on a private network, persist changes through the SPDK path, and recover after abrupt server loss. Use it for evaluation with a separate copy of the data. Three things still determine whether it can serve the intended adtech workload in production.
+
+- **Latency.** Keep client GET p99 below 250 µs from scheduled arrival to verified reply, with the 85% read and 15% write mix and every write accepted. Count time spent waiting behind earlier requests. Test this repeatedly from another host.
+- **Capacity.** Load 100 billion live records on one host. Include expiry, churn, space for cleaning, a restart and an independent check of the values.
+- **Durability.** Verify acknowledged writes across physical power cuts, measure SSD wear through a 72-hour run and restore onto independent hardware.
+
+## What works today
+
+The [Redis interface](server.md#supported-subset) handles binary keys through 256 bytes and values through 8 KiB. It includes GET, SET, conditional writes, expiry, counters and pipelining. Multi-key operations require the same storage owner. Collections, transactions, scripting and Redis Cluster are outside the current subset. [Native TLS](native-tls.md) and [HAProxy](network.md) both support mutual TLS and Redis AUTH. The default listener is local.
+
+The [durability setting](server.md) selects when clients get a reply. Durable mode waits for both storage barriers. Periodic and buffered modes allow acknowledged writes to be lost. The experimental circular log currently requires durable mode.
+
+The [Business Source License 1.1](../LICENSE) allows production use except offering TowerDB as a managed database service to others. Each version changes to Apache 2.0 after four years.
+
+## Where the eight phases stand
+
+The [initial model](experiments.md#device-fault-model) supplies deterministic fault injection for the eight engineering phases. The [validation register](validation.md#evidence-by-milestone) links the tests and measurements behind each row.
+
+| Phase | Working today | Evidence still needed |
+|---|---|---|
+| M1 · Index | Billion-key benchmarks and a two-host test of 100 billion index entries. All 100 billion IDs routed. | Full live payloads on one host with measured memory use and recovery. |
+| M2 · NVMe | SPDK reads and writes, DMA buffers, NVMe/TCP and virtual PCIe comparison with direct I/O. | Physical PCIe drives under sustained traffic. |
+| M3 · Network | Pinned owners, multiple controllers, RESP, Redis comparisons, AUTH and mutual TLS. | Remote multicore test with separate client and server hosts, including connection churn. |
+| M4 · Space and expiry | TTL, asynchronous expiry and reclamation, circular log, packing and high-fill tests. | Sustainable write admission and physical NAND wear at steady state. |
+| M5 · Recovery | Group commit, checkpoints, simulated cuts and full-value checks after process loss. | Power interruption under acknowledged writes with known drive-cache settings. |
+| M6 · Latency | Bounded scheduling, metrics, client timing and [owner diagnostics](owner-watch.md). | Repeatable remote p99 under 250 µs with no failed writes. |
+| M7 · Operations | Fuzzing, upgrade checks, backup and restore, interruption tests and cross-kernel recovery in CI. | Long soak, physical replacement drill and security review. |
+| M8 · Clustering | [Fixed three-voter Raft prototype](cluster.md) with leader loss and rejoin tests. | Independent replication groups, safe rebalancing and secure membership changes. Each voter currently holds every record. |
+
+## How to read the latency results
+
+The five-minute [native TLS measurements](native-tls.md) used 20 persistent connections and 16,000 commands per second. The client and server shared one Linux VM and the NVMe/TCP targets used RAM. Each schedule covered 4.08 million GETs and 720,000 durable SETs.
+
+| Environment | Working set | Scheduled GET p99 |
+|---|---|---:|
+| Native TLS, one controller | 7,820 mixed-width records | 114.9 µs |
+| Polling TLS proxy, one controller | 7,820 mixed-width records | 226.3 µs |
+| Native TLS, four controllers | 300,000 mixed-width records | 632.8 µs |
+| [Instrumented repeat](owner-watch.md), four controllers | 300,000 mixed-width records | 267.8 µs |
+| [Two hosts with proxy TLS](network.md#two-host-spdk-comparison), 4,500 commands/s | Hot keys, separate experiment | 561.2 and 653.3 µs |
+
+The small native run still had 19 seconds where p99 reached or exceeded 250 µs. A single whole-run percentile can obscure stalls that matter during a bidding deadline. The remote test used a different workload and route. It cannot isolate the cost of distance or predict the result with native TLS.
+
+## What the capacity tests prove
+
+The [four-controller capacity trial](nvme-set.md#live-capacity) recovered 261,224 full 8 KiB values. The mixed-size trials covered 300,000 records. The [index check](experiments.md#concurrent-100-billion-entry-index-check) and [routing scan](route-capacity.md) address different questions from these live trials.
+
+At 100 billion keys the current [four-owner sizing model](route-capacity.md#initial-load-sizing) calls for about 1.50 TB of index and expiry memory before cache, DMA and other process overhead. If every value is 8 KiB, the default 75% cleaning trigger implies about 1.64 PB of namespace capacity at initial load. Actual size distributions and churn matter to a cost comparison with Aerospike.
+
+## Next engineering decisions
+
+1. Use the same encrypted workload and durability policy to compare native TLS with a polling proxy across independent hosts. Retain all slow intervals, measure each host locally and repeat with instrumentation disabled.
+2. Keep SPDK, native C++ reactors and Linux TCP for that comparison. [Seastar](runtime.md) remains available for a matched single-shard test. Its 167 µs run reached 10.75 ms on repeat. [Redpanda's approach](redpanda.md) informs bounded work, per-core ownership and timing each part of the request. Revisit DPDK networking if the measurements identify a network bottleneck.
+3. Scale live records and validate physical storage before making a cost or production claim. Use the [operations procedures](operations.md) and [engineering task list](../TODO.md) to track the hardware checks. Distributed capacity comes later.

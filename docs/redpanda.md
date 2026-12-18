@@ -87,6 +87,8 @@ Seastar improved both uniform and hot GET P99 passes in the local test. The PING
 
 ### 1. Find time spent away from sockets
 
+[The four-owner experiment](owner-watch.md) times the intervals between socket service, storage progress, inbox handling and polling. It compares simultaneous gaps across both sides of the encrypted connection and measures how often the owner checks outstanding NVMe commands. A long storage command can include time when the owner could not check for a completed reply.
+
 [Redpanda's buffer design notes](https://www.redpanda.com/blog/tpc-buffers) explain how blocking a pinned thread delays its network poller. In [TowerDB's reactor](../src/reactor.hpp), a full read queue can poll for a free slot, mutations drain earlier reads and maintenance can perform synchronous I/O.
 
 Add opt-in timing around those three waits and around active passes of the [socket loop](../src/server.cpp). Exclude idle sleep in `poll`. Count passes exceeding 25, 50, 100 and 250 µs and record the longest wait by cause. In the [load generator](../tools/latency.cpp), retain paired dispatch delay and round-trip time for the same late GETs. Separate P99s cannot be added or subtracted to attribute delay.

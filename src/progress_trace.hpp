@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
+#include "owner_watch.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -14,6 +15,7 @@ namespace tower {
 // the same host as the local arrival recorder. No I/O during measurement.
 class ProgressTrace {
   public:
+    OwnerWatch* owner_watch = nullptr;
     static constexpr uint64_t quantum = 10'000'000; // 10 ms
     static constexpr size_t capacity = 16384;
     static constexpr size_t tickets = 80;
@@ -43,12 +45,18 @@ class ProgressTrace {
         uint64_t start = 0, last = 0, gap = 0, checks = 0;
         char op = '-';
         size_t index = 0;
+        uint64_t gap_end = 0;
         void sample(uint64_t at) {
-            gap = std::max(gap, at - last);
+            if (at - last > gap) {
+                gap = at - last;
+                gap_end = at;
+            }
             last = at;
         }
         void finish(uint64_t at) {
             sample(at);
+            if (log->owner_watch)
+                log->owner_watch->io(op, start, at, checks, gap_end, gap);
             auto& w = log->window(at);
             ++(op == 'R' ? w.reads : op == 'W' ? w.writes : w.flushes);
             if (w.io.note(at, at - start)) {

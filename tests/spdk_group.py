@@ -61,7 +61,7 @@ def refused(n, reason, *extra, allowed=cpus):
 
 @contextmanager
 def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, limit=None, startup=15,
-          transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None, mtls=None):
+          transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None, mtls=None, watch_fd=None):
     cmd = command(n, *extra, mode=mode, seastar=seastar, limit=limit, transport=transport, meter=meter,
                   nvme_set=nvme_set)
     server_env = dict(env, LD_PRELOAD="libmimalloc.so.2") if mimalloc else env
@@ -74,7 +74,10 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
                           TOWER_CLIENT_CA=str(certs / "client-ca.crt"))
         tls = dict(ssl=True, ssl_check_hostname=True, ssl_ca_certs=str(certs / "server-ca.crt"),
                    ssl_certfile=str(certs / "client.crt"), ssl_keyfile=str(certs / "client.key"))
-    p = subprocess.Popen(cmd, env=server_env, stdout=stdout)
+    if watch_fd is not None:
+        cmd.extend(["--owner-watch-fd", str(watch_fd)])
+    p = subprocess.Popen(cmd, env=server_env, stdout=stdout,
+                         pass_fds=() if watch_fd is None else (watch_fd,))
     try:
         wait_port(host, port, startup, p)
         with redis.Redis(host=host, port=port, password=env["TOWER_PASSWORD"],

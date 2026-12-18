@@ -142,7 +142,7 @@ After process loss, controller write counters totaled 15,961,804,800 bytes, exac
 
 **This larger run missed the latency goal.** Of 58,306 late GETs, 37,182 arrived in ten one-second windows intersecting wall-clock second 13. The worst backlog at a second boundary reached 3,403 commands. Of the 3,096.7 seconds of late GET dispatch delay summed across sockets, 3,090.2 seconds came from waiting for a preceding reply. Slow exchanges propagated into later requests. Server-side TCP counters also increased by 109 retransmitted segments and client counters by three. Those counters cover the whole network namespace, including the control connection and NVMe/TCP traffic on the server. They do not identify which exchanges were affected.
 
-The same-VM test leaves VM scheduling, client delays, storage and network stalls entangled. Repeat with a separate load host, record socket and storage owner progress on the server and keep the slower runs. Reverse the order of the two TLS paths and include uninstrumented trials. Keep the existing deployment defaults until the comparison is repeatable.
+The [instrumented repeat](owner-watch.md) compares pauses across four owners, two client workers and the independent observer. The same-VM test leaves VM scheduling, client delays, storage and network stalls entangled. Repeat with a separate load host, record socket and storage owner progress on the server and keep the slower runs. Reverse the order of the two TLS paths and include uninstrumented trials. Keep the existing deployment defaults until the comparison is repeatable.
 
 ## Reproduction and tests
 

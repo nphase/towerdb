@@ -15,6 +15,7 @@ from cycle_report import PROFILED, STREAMING, WATCHED, WIRE_SUITES, proxy_mode, 
 from cycle_trial import run
 from durable_report import check
 from network_trial import ROOT, process, retransmits, ticks
+from owner_watch import check_clock, clock_domain, extract_origin
 from peer_trial import channel
 from proxy_trial import backend_stats, proxy_settings
 from spdk_group import env
@@ -42,6 +43,9 @@ def issue(args, case):
     if WIRE_SUITES[case] in STREAMING:
         seconds, window = "300", "--windows-stream"
     watch = ["--watch-cpu", "7"] if WIRE_SUITES[case] in WATCHED else []
+    capture = WIRE_SUITES[case] == "ownerwatch"
+    if capture:
+        watch.append("--watch-origin")
     cpus = "7,10,11" if watch else "10,11"
     cmd = ["taskset", "-c", cpus, "./latency", *trace, "--churn-ms", "100", window,
            "--poll-workers", "2", *watch, *auth, port, "20", rate, seconds, count]
@@ -52,18 +56,23 @@ def issue(args, case):
     before, initial = cpu(), retransmits()
     start = time.monotonic_ns()
     # The serial preload of 300k durable keys precedes the timed schedule.
-    limit = 600 if WIRE_SUITES[case] == "multidrive" else max(90, int(seconds) + 60)
+    limit = 600 if WIRE_SUITES[case] in ("multidrive", "ownerwatch") else max(90, int(seconds) + 60)
     result = subprocess.run(cmd, stdout=subprocess.PIPE, timeout=limit)
     meta = dict(case=case, route=route, tls=tls, elapsed_ns=time.monotonic_ns() - start,
                 client_cpu_ns=cpu() - before, client_retransmits=retransmits() - initial,
                 status=result.returncode, size=len(result.stdout))
     check(result.returncode in (0, 3) and 0 < meta["size"] <= MAX_LOG, "driver failed")
-    return meta, result.stdout
+    data = result.stdout
+    if capture:
+        origin, data = extract_origin(data)
+        meta.update(size=len(data), origin=origin, domain=clock_domain())
+    return meta, data
 
 
 def client(args):
     # The control socket is separate from all timed connections. It carries
-    # only a plan name, relative measurements and version numbers.
+    # a plan name, relative measurements and version numbers. The local
+    # owner watch also exchanges a transient clock identity and origin.
     for case in wire_order(args.suite):
         if settings(case)[1] not in ("peer", "mtls"):
             continue
@@ -71,6 +80,9 @@ def client(args):
             link = channel(args, stack, 0)
             stream = stack.enter_context(link.makefile("rb"))
             check(stream.readline(128) == (case + "\n").encode(), "plan mismatch")
+            if args.suite == "ownerwatch":
+                link.sendall(f"{clock_domain()} {time.monotonic_ns()}\n".encode())
+                check(stream.readline(16) == b"READY\n", "clock preflight failed")
             try:
                 with socket.create_connection((args.host, 6380), timeout=1):
                     raise ValueError("plaintext database reachable on the network")
@@ -167,8 +179,12 @@ def measure(args, path, db):
         start = time.monotonic_ns()
         if route in ("peer", "mtls"):
             if WIRE_SUITES[case] in STREAMING:
-                link.settimeout(630 if WIRE_SUITES[case] == "multidrive" else 390)
+                link.settimeout(630 if WIRE_SUITES[case] in ("multidrive", "ownerwatch") else 390)
             link.sendall((case + "\n").encode())
+            if WIRE_SUITES[case] == "ownerwatch":
+                remote, sample = stream.readline(128).decode().split()
+                check_clock(clock_domain(), remote, start, int(sample), time.monotonic_ns())
+                link.sendall(b"READY\n")
             meta = json.loads(stream.readline(1024))
             check(0 < meta["size"] <= MAX_LOG and meta["case"] == case and
                   meta["route"] == route and meta["tls"] is True, "bad client response")
@@ -185,6 +201,10 @@ def measure(args, path, db):
                    server_retransmits=retransmits() - initial, server_elapsed_ns=elapsed,
                    ticks=ticks(db)-t0, hz=os.sysconf("SC_CLK_TCK"), route=route, tls=meta["tls"],
                    proxy_ticks=ticks(px)-p0 if px else 0)
+        if WIRE_SUITES[case] == "ownerwatch":
+            check_clock(clock_domain(), meta["domain"], start, meta["origin"],
+                        start + elapsed - 300_000_000_000)
+            row["_origin"] = meta["origin"]
         if px:
             row["backend"] = backend_stats(stats)
         if px and WIRE_SUITES[case] in PROFILED:
@@ -212,7 +232,8 @@ if __name__ == "__main__":
             path = args.output
             mtls = (args.host, args.certs) if settings(path.name)[1] == "mtls" else None
             os.sched_setaffinity(0, {9})
-            row = run(path, lambda path, db: measure(args, path, db), mtls=mtls)
+            row = run(path, lambda path, db: measure(args, path, db), mtls=mtls,
+                      capture=WIRE_SUITES[path.name] == "ownerwatch")
             validate(row)
             (path / "verified").write_text(json.dumps(row, separators=(",", ":")) + "\n")
             print("verified", path.name, row["GET"]["p99_ns"], row["CAPACITY"]["refused"], flush=True)

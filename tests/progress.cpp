@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "progress_trace.hpp"
+#include <memory>
 #include <sstream>
 
 using tower::ProgressTrace;
@@ -18,6 +19,9 @@ int main() {
         } catch (const std::invalid_argument&) {}
     }
     ProgressTrace trace(3);
+    auto buffer = std::make_unique<tower::OwnerWatch::Buffer>();
+    tower::OwnerWatch watch(buffer.get());
+    trace.owner_watch = &watch;
     auto* a = trace.issue('R', tick + 10);
     auto* b = trace.issue('F', tick + 20);
     trace.turn(tick + 30, 2, 0, 0);
@@ -34,6 +38,14 @@ int main() {
     c->finish(3 * tick + 120);
     trace.poll_end(3 * tick + 110, 3 * tick + 130);
     trace.turn(3 * tick + 140, 1, 1, 3);
+    require(buffer->count == 1 && !buffer->lost);
+    auto& event = buffer->entries[0];
+    require(event.kind == 'W' && event.start == tick + 70 && event.end == 3*tick + 120);
+    require(event.cpu_or_checks == 2 && event.gap_end == 3*tick + 110 && event.gap == 2*tick + 30);
+    buffer->count = std::size(buffer->entries);
+    watch.io('R', 0, tick, 1, tick, tick);
+    require(buffer->count == std::size(buffer->entries) && buffer->lost == 1);
+    trace.owner_watch = nullptr;
     size_t visited = 0;
     trace.visit([&](auto& w) {
         if (visited++ == 0) {

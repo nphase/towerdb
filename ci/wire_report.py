@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from cycle_report import PROFILED, STREAMING, WATCHED, WIRE_SUITES, proxy_mode, validate, wire_arguments, wire_order
+import owner_watch
 import pulse_report
 from proxy_clock import combine, print_clock, verify_clock
 from durable_report import check
@@ -58,6 +59,10 @@ def verify(row):
     # timestamps and all other peak diagnostics remain loopback-only.
     allowed = {"peak_kib"} if WIRE_SUITES[row["case"]] in STREAMING else set()
     check(all({k for k in w if k.startswith("peak_")} == allowed for w in row["windows"]), "local timing")
+    check(not {"_origin", "domain", "origin"}.intersection(row), "local clock in report")
+    check(("owner_watch" in row) == (WIRE_SUITES[row["case"]] == "ownerwatch"), "missing or unexpected owner trace")
+    if "owner_watch" in row:
+        owner_watch.validate(row["owner_watch"], 4, 300_000_000_000 + row["LOAD"]["drain_ns"])
     validate(row)
     profiled = WIRE_SUITES[row["case"]] in PROFILED and row["route"] != "mtls"
     check(("proxy" in row) == profiled, "unexpected proxy profile")
@@ -196,6 +201,8 @@ def report(rows, suite="wire"):
         if suite != "pulse":
             native_detail(rows)
         pulse_report.report(rows)
+        if suite == "ownerwatch":
+            owner_watch.report(rows[0])
     elif suite == "stream":
         minute_detail(rows)
 

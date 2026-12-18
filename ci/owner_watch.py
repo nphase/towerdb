@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""One writer per owner. Read the shared recording only after waitpid."""
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import struct
+
+from durable_report import check
+from pulse_report import THRESHOLD as LIMIT
+
+STRIDE = 4 << 20
+HEADER = struct.Struct("=8Q")
+EVENT = struct.Struct("=6Q")
+
+
+def clock_domain():
+    # Docker can assign distinct time namespace inodes with identical
+    # monotonic offsets on one kernel. Also bracket a live client sample.
+    return hashlib.sha256(b"\0".join((
+        Path("/proc/sys/kernel/random/boot_id").read_bytes(),
+        Path("/proc/self/timens_offsets").read_bytes()))).hexdigest()
+
+
+def check_clock(local, remote, before, sample, after):
+    check(local == remote, "different Linux boot or time offsets")
+    check(before <= sample <= after, "client monotonic sample outside server exchange")
+
+
+@contextmanager
+def recorder(owners):
+    fd = os.memfd_create("tower-pauses", os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC)
+    try:
+        os.posix_fallocate(fd, 0, STRIDE * owners)
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS,
+                    fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def extract_origin(data):
+    lines = data.splitlines(keepends=True)
+    tag = b"WATCH_ORIGIN "
+    found = [line for line in lines if line.startswith(tag)]
+    check(len(found) == 1 and found[0].endswith(b"\n") and found[0][len(tag):-1].isdigit(), "invalid schedule origin")
+    return int(found[0][len(tag):]), b"".join(line for line in lines if not line.startswith(tag))
+
+
+def validate(records, owners, duration):
+    check(len(records) == owners and duration > 0, "missing owner")
+    for i, record in enumerate(records):
+        check(set(record) == {"owner", "first", "last", "marks", "phases", "io"} and
+              record["owner"] == i and record["first"] <= 0 and record["last"] >= duration and
+              record["marks"] > len(record["phases"]), "incomplete owner recording")
+        check((len(record["phases"]) + len(record["io"])) * EVENT.size <= STRIDE - HEADER.size,
+              "owner recording too long")
+        for group in ("phases", "io"):
+            previous = record["first"]
+            for event in record[group]:
+                code, start, end, value, *extra = event
+                check(record["first"] <= start < duration and 0 < end <= record["last"] and
+                      end - start >= LIMIT and value >= 0, "event outside recording")
+                if group == "io":
+                    check(code in ("R", "W", "F") and len(extra) == 2 and end >= previous,
+                          "invalid storage command")
+                    gap_end, gap = extra
+                    check(start <= gap_end-gap < gap_end <= end and
+                          end-start <= gap * (value+1), "invalid completion checks")
+                else:
+                    check(code in ("A", "I", "P", "S") and not extra and start >= previous,
+                          "overlapping or unknown phase")
+                previous = end
+
+
+def snapshot(fd, owners, origin, duration):
+    records = []
+    for i in range(owners):
+        offset = i * STRIDE
+        raw = os.pread(fd, HEADER.size, offset)
+        check(len(raw) == HEADER.size, "short owner header")
+        version, owner, first, last, count, lost, marks, threshold = HEADER.unpack(raw)
+        check((version, owner, lost, threshold) == (1, i, 0, LIMIT) and first > 0 and
+              count * EVENT.size <= STRIDE - HEADER.size, "invalid or overflowed owner watch")
+        raw = os.pread(fd, count * EVENT.size, offset + HEADER.size)
+        check(len(raw) == count * EVENT.size, "truncated owner recording")
+        phases, io = [], []
+        for kind, a, b, value, gap_end, gap in EVENT.iter_unpack(raw):
+            check(kind < 128 and a >= first and b-a >= LIMIT, "malformed owner event")
+            if b <= origin or a >= origin + duration:
+                continue
+            code = chr(kind)
+            event = [code, a-origin, b-origin, value]
+            if code in ("R", "W", "F"):
+                io.append(event + [gap_end-origin, gap])
+            else:
+                check(not gap_end and not gap, "unexpected phase fields")
+                phases.append(event)
+        records.append(dict(owner=i, first=first-origin, last=last-origin, marks=marks,
+                            phases=phases, io=io))
+    validate(records, owners, duration)
+    return records
+
+
+def merged(intervals):
+    """Deduplicate overlapping poll gaps for commands in flight together."""
+    result = []
+    for a, b in sorted(intervals):
+        if b-a < LIMIT:
+            continue
+        if result and result[-1][1] >= a:
+            result[-1] = (result[-1][0], max(result[-1][1], b))
+        else:
+            result.append((a, b))
+    return result
+
+
+def compare(records, client, exchanges, duration):
+    from pulse_report import intersect, overlaps
+    schedule = [(0, duration)]
+    phases, io_gaps = [], []
+    common = schedule
+    for owner in records:
+        phases.append(intersect(schedule, [(a, b) for _, a, b, _ in owner["phases"]]))
+        common = intersect(common, phases[-1])
+        io_gaps.append(intersect(schedule, merged(
+            (end-gap, end) for *_, end, gap in owner["io"])))
+    both = intersect(common, client)
+    # First match wins. A common gap must be simultaneous on every thread
+    # involved. Several sequential stalls inside one request do not qualify.
+    groups = [both, common, *phases, client, *io_gaps]
+    starts = [[a for a, _ in group] for group in groups]
+    bins = {name: [0, 0, 0, 0] for name in
+            ("All seven", "All owners", "Any owner", "Client only", "No match")}
+    for _, ready, _, end, _, reads, wait in exchanges:
+        hits = [overlaps(idx, gaps, ready, end) for idx, gaps in zip(starts, groups)]
+        client_idx = 2 + len(records)
+        name = ("All seven" if hits[0] else "All owners" if hits[1] else
+                "Any owner" if any(hits[2:client_idx]) else
+                "Client only" if hits[client_idx] else "No match")
+        totals = bins[name]
+        totals[0] += 1
+        totals[1] += reads
+        totals[2] += wait
+        totals[3] += any(hits[client_idx+1:])
+    return common, both, bins
+
+
+def storage_overlap(records, exchanges, duration, max_gap=None):
+    """Count each exchange once per scope, even with concurrent commands."""
+    from pulse_report import intersect, overlaps
+    per_owner = [merged((e[1], e[2]) for e in record["io"]
+                        if max_gap is None or e[-1] < max_gap) for record in records]
+    common = [(0, duration)]
+    for intervals in per_owner:
+        common = intersect(common, intervals)
+    union = intersect([(0, duration)], merged(p for group in per_owner for p in group))
+    for group in (union, common):
+        starts = [a for a, _ in group]
+        hits = [e for e in exchanges if overlaps(starts, group, e[2], e[3])]
+        yield (len(group), sum(b-a for a, b in group), len(hits), sum(e[5] for e in hits))
+
+
+def report(row):
+    from pulse_report import analyze, SECOND
+    records = row["owner_watch"]
+    _, _, client, _ = analyze(row)
+    common, both, bins = compare(records, client, row["WATCH"]["exchanges"],
+                                 row["plan"]["seconds"] * SECOND)
+    print()
+    print("| Owner | Advance | Inbox | Poll | Service | Low CPU | Slow R / W / F | With long check gap | Longest check gap (ms) |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for record in records:
+        phases, commands = record["phases"], record["io"]
+        counts = " | ".join(f"{sum(e[0] == k for e in phases):,}" for k in "AIPS")
+        low = sum(cpu * 10 <= b-a for _, a, b, cpu in phases)
+        ops = " / ".join(f"{sum(e[0] == k for e in commands):,}" for k in "RWF")
+        gap = max((e[-1] for e in commands), default=0)
+        print(f'| {record["owner"]} | {counts} | {low:,} | {ops} | '
+              f'{sum(e[-1] >= LIMIT for e in commands):,} | {gap/1e6:,.3f} |')
+    print()
+    print("| Common interval | Count | Total ms | Longest ms |")
+    print("|---|---:|---:|---:|")
+    for label, group in [("Four owners", common), ("Both workers and observer", client), ("All seven", both)]:
+        lengths = [b-a for a, b in group]
+        print(f"| {label} | {len(group):,} | {sum(lengths)/1e6:,.3f} | {max(lengths, default=0)/1e6:,.3f} |")
+    print()
+    print("| First overlap | Slow exchanges | Late GETs behind them | Wait (s) | Exchanges with a check gap |")
+    print("|---|---:|---:|---:|---:|")
+    for label, (count, reads, wait, gaps) in bins.items():
+        print(f"| {label} | {count:,} | {reads:,} | {wait/1e9:,.3f} | {gaps:,} |")
+    print()
+    print("| Slow commands in flight | Owners | Intervals | Total ms | Slow exchanges after send | Late GETs behind them |")
+    print("|---|---|---:|---:|---:|---:|")
+    for mode, bound in (("All", None), ("Check gaps below 5 ms", LIMIT)):
+        counts = storage_overlap(records, row["WATCH"]["exchanges"], row["plan"]["seconds"] * SECOND, bound)
+        for label, (n, ns, heads, reads) in zip(("Any", "All four"), counts):
+            print(f"| {mode} | {label} | {n:,} | {ns/1e6:,.3f} | {heads:,} | {reads:,} |")

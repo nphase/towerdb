@@ -45,6 +45,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare both client workers with an independent observer](docs/pulse.md) on a spare CPU, test controlled client and server stops, and measure slow reads outside the recurring clock interval.
 - [x] [Terminate mutual TLS on each native connection owner](docs/native-tls.md) and compare with a polling proxy. Preserve certificate checks, AUTH and the durable acknowledgment boundary.
 - [x] [Verify native TLS during reclamation on four controllers](docs/native-tls.md#larger-working-set). Compare controller write counters and check every version and expiry after process loss.
+- [x] [Compare storage owner progress with client scheduling](docs/owner-watch.md) through an encrypted five-minute trial, including an independent calibration and recording after server process loss.
 - [ ] Test connection churn during active reads and reclamation. Quantify handshake CPU and admission delays before recommending native TLS.
 - [ ] Repeat [five-minute encrypted trials](docs/stream.md) with a separate client and physical storage. Record host-local scheduling pauses, first late requests, queue depth and recovery after each pass. Compare CPU placement of the window reporter.
 - [ ] Separate client scheduling and proxy processing on the private two-host route. Use host-local intervals. Test closer host placement separately with the same authentication and TLS.
