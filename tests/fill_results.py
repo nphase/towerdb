@@ -196,7 +196,7 @@ suites = ("work", "probes", "fill", "step", "scan", "refusals", "dest", "dest-re
           "path", "front", "resume", "pending", "pending-repeat",
           "spread", "spread-repeat", "hold", "admit", "admit-repeat", "issued", "margin", "margin-repeat",
           "drivers", "drivers-repeat", "dispatch", "steady", "ramp", "watch", "progress", "allocator", "allocator-repeat", "allocator-poll", "prefix", "independent", "independent-middle", "packed", "cycle", "cycle-ttl", "cycle-pair",
-          "cycle-trace", "cycle-compare", "cycle-live", "cycle-wire", "cycle-minute", "cycle-gaps", "cycle-proxy", "cycle-clock", "cycle-clock-repeat", "cycle-stream", "cycle-pulse", "cycle-nativecheck", "cycle-native", "cycle-multidrive", "cycle-ownerwatch", "cycle-targetwatch", "cycle-reportcpu", "cycle-admission", "cycle-turnover", "cycle-burst", "cycle-handoff", "cycle-handoff-repeat", "file-cycle", "cleaning", "cleaning-pause", "command-timing", "target-cores", "nvme-set")
+          "cycle-trace", "cycle-compare", "cycle-live", "cycle-wire", "cycle-minute", "cycle-gaps", "cycle-proxy", "cycle-clock", "cycle-clock-repeat", "cycle-stream", "cycle-pulse", "cycle-nativecheck", "cycle-native", "cycle-multidrive", "cycle-ownerwatch", "cycle-targetwatch", "cycle-reportcpu", "cycle-admission", "cycle-turnover", "cycle-burst", "cycle-handoff", "cycle-handoff-repeat", "file-cycle", "cleaning", "cleaning-pause", "command-timing", "target-cores", "target-plain", "nvme-set")
 sources = [repo / f"docs/results/docker-{suite}.jsonl" for suite in suites]
 if all(path.exists() for path in sources):
     register = (repo / "docs/validation.md").read_text()
@@ -218,7 +218,7 @@ if all(path.exists() for path in sources):
             target[name] -= 1
     # Exclude idle controls and the instrumented build from timing totals.
     for i, suite in enumerate(suites):
-        if suite in ("file-cycle", "cleaning", "cleaning-pause", "command-timing", "target-cores"):
+        if suite in ("file-cycle", "cleaning", "cleaning-pause", "command-timing", "target-cores", "target-plain"):
             groups[i] = [dict(r, checked=sum(r["checked"])) for r in groups[i]]
         if suite.startswith("allocator"):
             groups[i] = [r for r in groups[i] if r["case"].startswith("alloc-") and "meter" not in r]
@@ -233,7 +233,7 @@ if all(path.exists() for path in sources):
         assert f"| {len(group)} | {offered:,} | {good:,} | {refused:,} | {checked:,} |" in register
     fast = [r for r in trials if r["GET"]["p99_ns"] < 250000]
     qualified = [r for r in fast if r["LOAD"]["completed"] == r["plan"]["rate"] * r["plan"]["seconds"]]
-    assert len(trials) == 656 and len(fast) == 136 and len(qualified) == 125
+    assert len(trials) == 660 and len(fast) == 136 and len(qualified) == 125
     assert {r["case"].split("-")[0] for r in qualified} == {
         "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp", "progress", "alloc", "prefix", "cycle", "set"}
     assert all(r["CAPACITY"]["refused"] == 0 for r in qualified)

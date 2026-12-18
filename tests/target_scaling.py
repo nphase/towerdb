@@ -37,6 +37,16 @@ def series(rows, *, plain=False):
 
 data = read("docker-target-cores.jsonl")
 series(data)
+plain = read("docker-target-plain.jsonl")
+series(plain, plain=True)
+for record, control in zip(data[2:], plain):
+    for key in ("seed", "plan", "digest", "target_cores"):
+        assert record[key] == control[key]
+reject(validate, plain[0])
+assert [sum(w["late"] for r in plain if r["target_cores"] == c for w in r["windows"])
+        for c in (1, 4)] == [223756, 148920]
+assert [r["GET"]["dispatch_p99_ns"] for r in plain[2:]] == [5234491391, 4773117951]
+assert [r["LOAD"]["in_window"] for r in plain] == [180000, 180000, 179993, 167989]
 reject(report, data[::-1])
 reject(validate, data[0], plain=True)
 for path, field, wrong in [

@@ -63,9 +63,9 @@ A [4 ms pause between automatic cleanup operations](cleaning.md#testing-a-4-ms-p
 
 In a [million-key run with storage timing](cleaning.md#timing-storage-commands) and zero cleaning, GET p99 reached **331.35 ms**. Of 135,181 storage reads lasting at least 250 µs, only 211 had a gap of that length between completion checks. The next storage comparison should isolate the target and transport before increasing polling frequency. The counts cover storage commands. A single GET can require several commands.
 
-Giving [each controller its own target poller](target-cores.md) reduced late GETs from 139,594 to 83,446 across two instrumented million-key runs per configuration. GET p99 remained above 2.5 ms in both four-core runs.
+Giving [each controller its own target poller](target-cores.md) reduced late GETs from 139,594 to 83,446 across two instrumented million-key runs per configuration. GET p99 remained above 2.5 ms in both four-core runs. [Without owner timing](target-cores.md#without-owner-timing), four cores again reduced the number of late reads, from 223,756 to 148,920. The first pair improved from 21.365 ms to 3.555 ms. On repeat, four cores had a higher p99 at 5.234 seconds versus 4.773 seconds on one. All four runs accepted every write and verified all values or expirations after restart.
 
-Across [656 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 125 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
+Across [660 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 125 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 ## What the capacity tests prove
 
