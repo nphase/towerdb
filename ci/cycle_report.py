@@ -29,10 +29,8 @@ def live_order():
 
 
 def wire_order(suite="wire"):
-    if suite == "ownerwatch":
-        return ["cycle-multidrive-16000-mtls-300000-packed-2"]
-    if suite == "multidrive":
-        return ["cycle-multidrive-16000-mtls-300000-packed-1"]
+    if suite in MULTI:
+        return [f"cycle-multidrive-16000-mtls-300000-packed-{MULTI.index(suite)+1}"]
     if suite in ("native", "nativecheck"):
         return [f"cycle-{suite}-16000-mtls-7820-packed-1",
                 f"cycle-{suite}poll1-16000-peer-7820-packed-1"]
@@ -55,10 +53,13 @@ def wire_order(suite="wire"):
             for route in (routes if rep == 1 else reversed(routes))]
 
 
-WIRE_MODES = ("minute", "gaps", "proxy", "clock", "stream", "pulse", "native", "nativecheck", "multidrive", "ownerwatch")
+TARGET_WATCHED = ("targetwatch", "reportcpu")
+OWNER_WATCHED = ("ownerwatch", *TARGET_WATCHED)
+MULTI = ("multidrive", *OWNER_WATCHED)
+WIRE_MODES = ("minute", "gaps", "proxy", "clock", "stream", "pulse", "native", "nativecheck", *MULTI)
 PROFILED = ("proxy", "clock", "stream", "pulse", "native", "nativecheck")
-STREAMING = ("stream", "pulse", "native", "multidrive", "ownerwatch")
-WATCHED = ("pulse", "native", "multidrive", "ownerwatch")
+WATCHED = ("pulse", "native", *MULTI)
+STREAMING = ("stream", *WATCHED)
 WIRE_SUITES = {case: suite for suite in ("wire", *WIRE_MODES) for case in wire_order(suite)}
 
 
@@ -132,6 +133,8 @@ def validate(row):
     check(("WATCH" in row) == (suite in WATCHED), "unexpected observer mode")
     if suite in WATCHED:
         flags["watch_cpu"] = 7
+    if suite == "reportcpu":
+        flags["report_cpu"] = 5
     if suite in STREAMING:
         flags["stream_slots"] = 16384
         peaks = [w["peak_kib"] for w in row["windows"]]
@@ -151,7 +154,7 @@ def validate(row):
                     pack_reclaim=int(pack), group_sets=8, pace_groups=1, queued_commit_gets=1,
                     work_budgets=1, adaptive_wake=1, poll_us=250, rotate_accept=1, expiry_budget=8,
                     async_expiry=1, ring_start_pct=93, rejected_commands=0)
-    if suite in ("multidrive", "ownerwatch"):
+    if suite in MULTI:
         expected.update(nvme_namespace_pages=262144, nvme_shard_pages=262144, nvme_set_members=4,
                         nvme_set_pages=1048576, native_mtls=1)
     if suite in ("native", "nativecheck"):
@@ -172,7 +175,7 @@ def validate(row):
     outcomes(row)
     events, _, digest = replay(row)
     check(events == row["model"] and digest == row["digest"], "reconstructed versions")
-    if suite in ("multidrive", "ownerwatch"):
+    if suite in MULTI:
         verify_drives(row, events)
     ttl_refusals = [0] * len(owners)
     for k in row["REFUSED_SLOTS"]:

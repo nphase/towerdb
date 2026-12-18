@@ -93,6 +93,7 @@ def verify(path, client=None):
             else:
                 rows[name] = fields(parts)
 
+    check("report_cpu" not in p or "watch_cpu" in p, "reporter without clock observer")
     if "watch_cpu" in p:
         check("WATCH" in rows, "missing watch data")
         verify_watch(p, rows.pop("WATCH"), rows)

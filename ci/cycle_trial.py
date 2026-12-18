@@ -38,7 +38,8 @@ def run(path, driver=None, *, mtls=None, capture=False):
     mode = label.removeprefix("cycle-trace-") if traced else "both"
     if live or mode == "compare":
         mode = "base"
-    check(policy in ("single", "packed") and rep in ("1", "2"), "workload")
+    check(policy in ("single", "packed") and
+          (rep in ("1", "2") or (capture and rep in ("3", "4"))), "workload")
     options = list(OPTIONS)
     options[options.index("--ring-start-pct")+1] = "93"
     options.extend(["--scale-reclaim", *switches[mode]])

@@ -15,7 +15,8 @@ from cycle_ledger import replay
 from cycle_report import comparison, report, validate, verify_drives
 from cycle_trace import live_report, report as trace_report, verify
 import owner_watch
-from pulse_report import MINUTE, SECOND, analyze, control_phase, intersect, overlaps, verify_watch
+import target_watch
+from pulse_report import MINUTE, SECOND, analyze, backlog_floor, control_phase, intersect, overlaps, verify_watch
 from proxy_clock import frames, intervals, verify_clock
 from wire_report import report as wire_report, verify as wire_verify, verify_gaps, verify_proxy
 
@@ -220,6 +221,66 @@ assert list(counts.values()) == [[1, 1, 2, 1]] + [[1, 1, 2, 0]] * 4
 assert list(owner_watch.storage_overlap([a, b], examples, 11*q)) == [(1, 2*q, 1, 1), (0, 0, 0, 0)]
 assert list(owner_watch.storage_overlap([a, a], examples, 11*q, q)) == [(0, 0, 0, 0)] * 2
 assert list(owner_watch.storage_overlap([a, a], examples, 11*q, q+1)) == [(1, 2*q, 1, 1)] * 2
+
+# Compare reconstructed peaks with exhaustive counts on a tiny schedule.
+# Include simultaneous replies, a non-divisor rate and a drain past the end.
+toy = dict(clients=3, seconds=2, rate=7)
+due = [slot*SECOND//7 for slot in range(14)]
+finish = [SECOND, SECOND, SECOND, SECOND+1, SECOND+1, SECOND+1, SECOND+2,
+          SECOND+3, 2*SECOND, 2*SECOND, 2*SECOND, 2*SECOND+1, 2*SECOND+1, 2*SECOND+1]
+observations = [[i, 0, 0, end] for i, end in enumerate(finish)]
+boundaries = [dict(second=i, backlog=sum(a < i*SECOND < b for a, b in zip(due, finish))) for i in (1, 2)]
+exact = max(sum(a <= t < b for a, b in zip(due, finish)) for t in due)
+assert backlog_floor(toy, observations, boundaries)[0] == exact == 7
+for bits in range(256):
+    subset = [row for i, row in enumerate(observations) if bits & (1 << (i % 8))]
+    assert backlog_floor(toy, subset, boundaries)[0] <= exact
+assert backlog_floor(toy, [], boundaries)[0] == 4
+reject(lambda obs: backlog_floor(toy, obs, boundaries), observations[::-1])
+reject(lambda ws: backlog_floor(toy, observations, ws), [dict(second=1, backlog=0)])
+
+# The control keeps the owner running while the RAM target is stopped.
+control = json.loads((repo / "docs/results/docker-target-calibration.json").read_text())
+target_watch.calibration(control)
+sample = control["target_watch"]
+reject(target_watch.calibration, dict(control, target_watch=dict(sample, gaps=[])))
+for key, wrong in (("visits", 0), ("first", 1), ("last", 1), ("threshold", 5000000),
+                   ("cpu", 2), ("gaps", [[0, 1000000, 1], [1, 2000000, 1]])):
+    reject(lambda t: target_watch.validate(t, control["duration"]), dict(sample, **{key: wrong}))
+# Retain a gap that starts before the schedule, omit one ending before it.
+t = target_watch.THRESHOLD
+header = target_watch.HEADER.pack(1, t, 1, 9*t, 1000, 2, 0, 1)
+data = target_watch.GAP.pack(t, 2*t, 10) + target_watch.GAP.pack(3*t, 5*t, 10)
+assert target_watch.decode(header + data, 4*t, 4*t)["gaps"] == [[-t, t, 10]]
+overflow = target_watch.HEADER.pack(1, t, 1, 9*t, 1000, 2, 1, 1)
+for bad in (header[:4], header, header+data[:-1], header+data+data, overflow+data):
+    reject(lambda s: target_watch.decode(s, 4*t, 4*t), bad)
+# Count only continuous overlaps, only after send for request attribution.
+trace = dict(gaps=[[q, 2*q, 0], [3*q, 3*q+t, 0], [4*q, 4*q+t-1, 0]])
+exchanges = [[k, 0, k*q, (k+1)*q, 1, 1, 1] for k in (1, 3, 4)]
+common, commands, groups = target_watch.associate(trace, [a, b], exchanges, [(q, 2*q)], 6*q)
+assert common == [(q, 2*q)] and commands["At least 5 ms"] == [1, 1, 1]
+assert list(groups.values()) == [[1, 1, 1]] * 3
+phase = 13*SECOND - q
+assert list(target_watch.clock_counts(trace, common, phase, 6*q)) == [
+    ("Target", 1, 1, 0), ("All eight threads", 1, 1, 0)]
+assert list(target_watch.clock_counts(trace, common, phase-1, 6*q)) == [
+    ("Target", 1, 0, 1), ("All eight threads", 1, 0, 1)]
+
+for mode in ("targetwatch", "reportcpu"):
+    data = series("cycle-" + mode)
+    with redirect_stdout(StringIO()) as table:
+        wire_report(data, mode)
+    assert table.getvalue().strip() in (repo / "docs/target-watch.md").read_text()
+    row, = data
+    assert row["digest"] == drive["digest"] and not row["CAPACITY"]["refused"]
+    assert row["plan"].get("report_cpu") == (5 if mode == "reportcpu" else None)
+    if mode == "reportcpu":
+        wrong_plan = dict(row["plan"], report_cpu=row["plan"]["watch_cpu"])
+        reject(lambda plan: verify_watch(plan, row["WATCH"], row), wrong_plan)
+    original = row.pop("target_watch")
+    reject(wire_verify, row)
+    reject(wire_verify, dict(repeat, target_watch=original))
 
 # Clock-only controls determine the one-second band before any database
 # data is used. A window that merely touches the boundary does not count.

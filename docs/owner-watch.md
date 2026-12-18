@@ -10,7 +10,7 @@ All 4.8 million requests succeeded. One finished 18.970 µs after the schedule e
 - **A shared pause accounts for only part of the backlog.** Fourteen intervals overlapped on all seven measured threads. The slow exchanges in that group had 518 late GETs queued behind them. Another 14,138 late GETs followed slow exchanges without a 5 ms overlap with any single owner phase or the joint client gap. Shorter repeated delays can still build large queues.
 - **Slow NVMe commands have more than one pattern.** Among 303 commands lasting at least 5 ms, 117 had at least one 5 ms gap between completion checks. For seven intervals all four owners simultaneously had a slow command outstanding with every check gap below 5 ms. The target runs on a separate guest CPU that this experiment does not observe.
 
-Next, measure the target CPU and client workers alongside the owners. Keep the uninstrumented comparison and test a separate host before changing scheduling or the TLS implementation. The 5 ms threshold is twenty times the GET budget, so this trace cannot diagnose every miss.
+The [follow-up](target-watch.md) measures the target poller alongside the owners and client workers. Keep the uninstrumented comparison and test a separate host before changing scheduling or the TLS implementation. The 5 ms threshold is twenty times the GET budget, so this trace cannot diagnose every miss.
 
 ## Trial
 

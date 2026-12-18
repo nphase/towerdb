@@ -29,6 +29,12 @@ assert subprocess.run([*cmd, "-1", "1", "20", "400", "3", "40"], timeout=5).retu
 
 assert subprocess.run([*cmd[:-1], "--watch-origin", "1", "20", "400", "3", "40"], timeout=5).returncode == 2
 
+for invalid in [watcher, 65535]:
+    bad = subprocess.run([*cmd, str(watcher), "--report-cpu", str(invalid), "1", "20", "400", "3", "40"],
+                         timeout=5, capture_output=True)
+    assert bad.returncode == 1 and b"reporter needs a distinct spare" in bad.stderr
+assert subprocess.run([*cmd[:-1], "--report-cpu", "1", "1", "20", "400", "3", "40"], timeout=5).returncode == 2
+
 with tempfile.TemporaryDirectory() as d, recorder(1) as fd:
     base = Path(d) / "cycle-pulse"
     base.mkdir()
@@ -49,7 +55,8 @@ with tempfile.TemporaryDirectory() as d, recorder(1) as fd:
     reject_fd(fd, "--reactor", "--trace-progress")
     reject_fd(fd, "--reactor", "--shards", "2")
     with serve(str(base / "db"), mode="periodic", flush_ms=10, reactor=True, watch_fd=fd) as (port, server):
-        args = [*cmd, str(watcher), "--watch-origin", str(port), "20", "400", "3", "40"]
+        dedicated = ["--report-cpu", str(cpus[-2])] if len(cpus) >= 3 else []
+        args = [*cmd, str(watcher), "--watch-origin", *dedicated, str(port), "20", "400", "3", "40"]
         with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as client:
             lines = []
             for line in client.stdout:
@@ -57,6 +64,10 @@ with tempfile.TemporaryDirectory() as d, recorder(1) as fd:
                 if line.startswith("WINDOW second=1 "):
                     masks = [os.sched_getaffinity(int(t.name)) for t in Path(f"/proc/{client.pid}/task").iterdir()]
                     assert {watcher} in masks and watcher not in os.sched_getaffinity(client.pid)
+                    if dedicated:
+                        assert os.sched_getaffinity(client.pid) == {cpus[-2]}
+                        assert {watcher} in masks and set(cpus[:-2]) in masks
+                        assert sum(cpus[-2] in mask for mask in masks) == 1
                     target = client
                 elif line.startswith("WINDOW second=2 "):
                     target = server
@@ -82,6 +93,7 @@ with tempfile.TemporaryDirectory() as d, recorder(1) as fd:
     log.write_bytes(payload)
     assert verify(log)["commands"] == 1200
     data = read(base)
+    assert data["plan"].get("report_cpu") == (cpus[-2] if dedicated else None)
     _, _, shared, classes = analyze(data)
     assert any(.8e9 < start < 1.5e9 and end - start >= 120_000_000 for start, end in shared)
     assert classes[0]["heads"] and classes[0]["reads"]

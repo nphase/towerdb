@@ -25,9 +25,23 @@ trial() (
     if [[ $label == live-set-* || $label == cycle-multidrive-* ]]; then memory=5120; fi
     if [[ $label == plain-group-* ]]; then memory=1536; fi
     if [[ $label == progress-*-room-* ]]; then memory=3072; fi
-    /opt/spdk/build/bin/nvmf_tgt --no-pci --no-huge -s "$memory" -m 0x2 > /tmp/target.log 2>&1 &
+    local -a target_cmd=(/opt/spdk/build/bin/nvmf_tgt --no-pci --no-huge -s "$memory" -m 0x2)
+    if [[ $label == progress-cal-targetwatch || $label == cycle-multidrive-*-packed-[34] ]]; then
+        # Link a test-only target against the same SPDK modules. The Docker
+        # layer is discarded at exit. No change to a host installation.
+        (cd /opt/spdk/app/nvmf_tgt && cp /src/ci/target_watch.c . &&
+            make APP=tower_target C_SRCS=target_watch.c -j2)
+        target_cmd=(/opt/spdk/app/nvmf_tgt/tower_target "$memory")
+    fi
+    "${target_cmd[@]}" > /tmp/target.log 2>&1 &
     pid=$!
     trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
+    finish_target_watch() {
+        kill -TERM "$pid"
+        wait "$pid"
+        trap - EXIT
+        python3 -B /src/ci/target_watch.py "$output"
+    }
     for _ in {1..100}; do
         kill -0 "$pid"
         if rpc.py rpc_get_methods > /dev/null 2>&1; then break; fi
@@ -104,6 +118,7 @@ trial() (
             fi
             if [[ $label == cycle-multidrive-* ]]; then
                 python3 -B /src/ci/cycle_wire.py server tower-test /tmp/pki "$output"
+                if [[ $label == *-packed-[34] ]]; then finish_target_watch; fi
             else
                 python3 -B /src/ci/live_trial.py "$output"
             fi
@@ -128,6 +143,10 @@ trial() (
             return ;;
         poll-alloc)
             python3 -B /src/tests/poll_alloc.py "$output"
+            return ;;
+        progress-cal-targetwatch)
+            python3 -B /src/tests/target_delay.py "$output" "$pid"
+            finish_target_watch
             return ;;
         progress-cal-ownerwatch)
             python3 -B /src/tests/owner_delay.py
@@ -619,7 +638,7 @@ case "${1:-sweep}" in
         for option in base-1 probe-1 space-1 both-1 both-2 space-2 probe-2 base-2; do
             trial "cycle-trace-${option%-*}-7780-single-${option#*-}" 16000 churn
         done ;;
-    cycle-wire|cycle-minute|cycle-gaps|cycle-proxy|cycle-clock|cycle-stream|cycle-pulse|cycle-native|cycle-nativecheck|cycle-multidrive|cycle-ownerwatch)
+    cycle-wire|cycle-minute|cycle-gaps|cycle-proxy|cycle-clock|cycle-stream|cycle-pulse|cycle-native|cycle-nativecheck|cycle-multidrive|cycle-ownerwatch|cycle-targetwatch|cycle-reportcpu)
         opts=()
         if [[ $1 != cycle-wire ]]; then opts+=("--${1#cycle-}"); fi
         labels=$(python3 -B /src/ci/cycle_wire.py order "${opts[@]}")
@@ -706,6 +725,7 @@ case "${1:-sweep}" in
         dist=${1#alloc-}
         trial "$1" 16000 "${dist%%-*}" ;;
     footprint-*-*) trial "$1" 0 idle ;;
+    target-cal) trial progress-cal-targetwatch 0 calibration ;;
     owner-cal) trial progress-cal-ownerwatch 0 calibration ;;
     progress-cal)
         for runtime in native seastar; do

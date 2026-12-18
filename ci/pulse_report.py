@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Compare socket progress with a CPU that only samples the client clock."""
 from bisect import bisect_right
+from collections import deque
 from durable_report import check
 
 SECOND = 10**9
@@ -17,6 +18,8 @@ def verify_watch(p, trace, rows):
           trace["threshold_ns"] == THRESHOLD and 0 <= trace["phase_ns"] < MINUTE and
           p["watch_cpu"] >= 0 and len(trace["workers"]) == count and
           len(trace["exchanges"]) <= LIMIT and 1 <= count <= lanes == 20, "watch configuration")
+    if "report_cpu" in p:
+        check(p["report_cpu"] >= 0 and p["report_cpu"] != p["watch_cpu"], "invalid reporter CPU")
     observer = trace["observer"]
     for progress in [observer, *trace["workers"]]:
         gaps = progress["gaps"]
@@ -75,13 +78,13 @@ def intersect(left, right):
     return result
 
 
-def overlaps(starts, gaps, start, end):
-    # Gaps are ordered, disjoint, and all at least THRESHOLD long. The
-    # last one starting by end - THRESHOLD also has the latest end.
-    if end - start < THRESHOLD:
+def overlaps(starts, gaps, start, end, minimum=THRESHOLD):
+    # Gaps are ordered, disjoint, and each at least minimum long. The
+    # last one starting by end - minimum also has the latest end.
+    if end - start < minimum:
         return False
-    i = bisect_right(starts, end - THRESHOLD) - 1
-    return i >= 0 and gaps[i][1] >= start + THRESHOLD
+    i = bisect_right(starts, end - minimum) - 1
+    return i >= 0 and gaps[i][1] >= start + minimum
 
 
 def analyze(row):
@@ -109,6 +112,51 @@ def analyze(row):
         group["reads"] += reads
         group["wait"] += wait
     return observer, workers, joint, classes
+
+
+def backlog_floor(plan, exchanges, windows):
+    """Lower bound from recorded reply times and strict per-lane ordering.
+
+    Just before a reply, every later due slot on its lane is unfinished.
+    Between recorded replies the bound can only increase with arrivals.
+    Boundary samples independently give the exact count at whole seconds.
+    """
+    lanes, rate = plan["clients"], plan["rate"]
+    n = rate * plan["seconds"]
+    queues = [deque() for _ in range(lanes)]
+    ends = set()
+    for slot, _, _, end, *_ in exchanges:
+        lane = queues[slot % lanes]
+        check(not lane or (lane[-1][0] < slot and lane[-1][1] <= end), "non-FIFO replies")
+        lane.append((slot, end))
+        ends.add(end)
+
+    def pending(at, last_slot):
+        result = 0
+        for lane in queues:
+            while lane and lane[0][1] <= at:
+                lane.popleft()
+            if lane and lane[0][0] <= last_slot:
+                result += 1 + (last_slot-lane[0][0]) // lanes
+        return result
+
+    # A boundary counts completions *through* that second but excludes
+    # the new arrival due exactly at it. Process equal times in that order.
+    checks = [(end-1, 1, None) for end in ends]
+    checks.extend((w["second"] * SECOND, 0, w["backlog"]) for w in windows)
+    peak, where = 0, 0
+    for at, is_reply, observed in sorted(checks):
+        if is_reply:
+            # due(slot) = floor(slot * SECOND / rate), including non-divisors.
+            last = min(n - 1, ((at + 1)*rate - 1) // SECOND)
+            count = pending(at, last)
+        else:
+            last = at // SECOND * rate - 1
+            check(pending(at, last) <= observed, "missing backlog at second boundary")
+            count = observed
+        if count > peak:
+            peak, where = count, at
+    return peak, where
 
 
 def control_phase(row):

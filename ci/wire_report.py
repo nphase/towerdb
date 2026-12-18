@@ -4,9 +4,11 @@ import argparse
 import json
 from pathlib import Path
 
-from cycle_report import PROFILED, STREAMING, WATCHED, WIRE_SUITES, proxy_mode, validate, wire_arguments, wire_order
+from cycle_report import (OWNER_WATCHED, PROFILED, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
+                          proxy_mode, validate, wire_arguments, wire_order)
 import owner_watch
 import pulse_report
+import target_watch
 from proxy_clock import combine, print_clock, verify_clock
 from durable_report import check
 
@@ -60,7 +62,11 @@ def verify(row):
     allowed = {"peak_kib"} if WIRE_SUITES[row["case"]] in STREAMING else set()
     check(all({k for k in w if k.startswith("peak_")} == allowed for w in row["windows"]), "local timing")
     check(not {"_origin", "domain", "origin"}.intersection(row), "local clock in report")
-    check(("owner_watch" in row) == (WIRE_SUITES[row["case"]] == "ownerwatch"), "missing or unexpected owner trace")
+    suite = WIRE_SUITES[row["case"]]
+    check(("owner_watch" in row) == (suite in OWNER_WATCHED), "missing or unexpected owner trace")
+    check(("target_watch" in row) == (suite in TARGET_WATCHED), "missing or unexpected target trace")
+    if "target_watch" in row:
+        target_watch.validate(row["target_watch"], 300_000_000_000 + row["LOAD"]["drain_ns"])
     if "owner_watch" in row:
         owner_watch.validate(row["owner_watch"], 4, 300_000_000_000 + row["LOAD"]["drain_ns"])
     validate(row)
@@ -95,6 +101,7 @@ def verify(row):
           late["dispatch_ns"] - late["blocked_ns"] <= d["other_ns"], "late counts")
     if "WATCH" in row:
         pulse_report.verify_watch(row["plan"], row["WATCH"], row)
+        pulse_report.backlog_floor(row["plan"], row["WATCH"]["exchanges"], row["windows"])
     if "clock" in row:
         verify_clock(row)
     for k in ("dispatch", "rtt"):
@@ -201,8 +208,10 @@ def report(rows, suite="wire"):
         if suite != "pulse":
             native_detail(rows)
         pulse_report.report(rows)
-        if suite == "ownerwatch":
+        if suite in OWNER_WATCHED:
             owner_watch.report(rows[0])
+        if suite in TARGET_WATCHED:
+            target_watch.report(rows[0])
     elif suite == "stream":
         minute_detail(rows)
 

@@ -164,6 +164,15 @@ int main(int argc, char** argv) try {
         --argc;
         ++argv;
     }
+    int report_cpu = -1;
+    if (argc > 2 && std::string_view(argv[1]) == "--report-cpu") {
+        size_t used = 0;
+        report_cpu = std::stoi(argv[2], &used);
+        if (argv[2][used] || report_cpu < 0 || watch_cpu < 0)
+            return 2;
+        argc -= 2;
+        argv += 2;
+    }
     int spin_us = 60;
     if (argc > 2 && std::string_view(argv[1]) == "--spin-us") {
         size_t used = 0;
@@ -192,7 +201,7 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
-               "latency [--trace-capacity | --trace-requests] --churn-ms N {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N [--watch-origin]] "
+               "latency [--trace-capacity | --trace-requests] --churn-ms N {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n";
         return 2;
     }
@@ -218,7 +227,7 @@ int main(int argc, char** argv) try {
         seconds > 604800)
         return 2;
     if (watch_cpu >= 0)
-        bench::PollWatch::validate(poll_workers, watch_cpu);
+        bench::PollWatch::validate(poll_workers, watch_cpu, report_cpu);
     auto operations = int64_t(rate) * seconds;
     const auto limit = owners || client_only || trace_capacity || dispatch_trace || (relative_trace && churn)
                            ? tower::RequestTrace::group_limit
@@ -278,6 +287,8 @@ int main(int argc, char** argv) try {
         std::cout << " stream_slots=" << Queue::capacity;
     if (watch_cpu >= 0)
         std::cout << " watch_cpu=" << watch_cpu;
+    if (report_cpu >= 0)
+        std::cout << " report_cpu=" << report_cpu;
     if (poll_gaps)
         std::cout << " poll_gaps=1";
     if (poll_workers)
@@ -456,7 +467,7 @@ int main(int argc, char** argv) try {
     const int workers = poll_workers ? poll_workers : clients;
     std::unique_ptr<bench::PollWatch> watch;
     if (watch_cpu >= 0)
-        watch = std::make_unique<bench::PollWatch>(workers, watch_cpu, start);
+        watch = std::make_unique<bench::PollWatch>(workers, watch_cpu, start, report_cpu);
     std::vector<std::jthread> pool;
     for (int w = 0; w < workers; ++w)
         pool.emplace_back([&, w] {
@@ -659,6 +670,9 @@ int main(int argc, char** argv) try {
     };
     if (streaming) {
         try {
+            // Workers already inherited a mask excluding both dedicated CPUs.
+            if (report_cpu >= 0)
+                bench::PollWatch::pin_reporter(report_cpu);
             report_windows();
         } catch (...) {
             failed = true;

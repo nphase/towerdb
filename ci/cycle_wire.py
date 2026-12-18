@@ -11,7 +11,8 @@ import subprocess
 import tempfile
 import time
 
-from cycle_report import PROFILED, STREAMING, WATCHED, WIRE_SUITES, proxy_mode, validate, wire_arguments, wire_order
+from cycle_report import (MULTI, OWNER_WATCHED, PROFILED, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
+                          proxy_mode, validate, wire_arguments, wire_order)
 from cycle_trial import run
 from durable_report import check
 from network_trial import ROOT, process, retransmits, ticks
@@ -43,10 +44,13 @@ def issue(args, case):
     if WIRE_SUITES[case] in STREAMING:
         seconds, window = "300", "--windows-stream"
     watch = ["--watch-cpu", "7"] if WIRE_SUITES[case] in WATCHED else []
-    capture = WIRE_SUITES[case] == "ownerwatch"
+    capture = WIRE_SUITES[case] in OWNER_WATCHED
     if capture:
         watch.append("--watch-origin")
     cpus = "7,10,11" if watch else "10,11"
+    if WIRE_SUITES[case] == "reportcpu":
+        cpus = "5,7,10,11"
+        watch.extend(["--report-cpu", "5"])
     cmd = ["taskset", "-c", cpus, "./latency", *trace, "--churn-ms", "100", window,
            "--poll-workers", "2", *watch, *auth, port, "20", rate, seconds, count]
 
@@ -56,7 +60,7 @@ def issue(args, case):
     before, initial = cpu(), retransmits()
     start = time.monotonic_ns()
     # The serial preload of 300k durable keys precedes the timed schedule.
-    limit = 600 if WIRE_SUITES[case] in ("multidrive", "ownerwatch") else max(90, int(seconds) + 60)
+    limit = 600 if WIRE_SUITES[case] in MULTI else max(90, int(seconds) + 60)
     result = subprocess.run(cmd, stdout=subprocess.PIPE, timeout=limit)
     meta = dict(case=case, route=route, tls=tls, elapsed_ns=time.monotonic_ns() - start,
                 client_cpu_ns=cpu() - before, client_retransmits=retransmits() - initial,
@@ -80,7 +84,7 @@ def client(args):
             link = channel(args, stack, 0)
             stream = stack.enter_context(link.makefile("rb"))
             check(stream.readline(128) == (case + "\n").encode(), "plan mismatch")
-            if args.suite == "ownerwatch":
+            if args.suite in OWNER_WATCHED:
                 link.sendall(f"{clock_domain()} {time.monotonic_ns()}\n".encode())
                 check(stream.readline(16) == b"READY\n", "clock preflight failed")
             try:
@@ -179,9 +183,9 @@ def measure(args, path, db):
         start = time.monotonic_ns()
         if route in ("peer", "mtls"):
             if WIRE_SUITES[case] in STREAMING:
-                link.settimeout(630 if WIRE_SUITES[case] in ("multidrive", "ownerwatch") else 390)
+                link.settimeout(630 if WIRE_SUITES[case] in MULTI else 390)
             link.sendall((case + "\n").encode())
-            if WIRE_SUITES[case] == "ownerwatch":
+            if WIRE_SUITES[case] in OWNER_WATCHED:
                 remote, sample = stream.readline(128).decode().split()
                 check_clock(clock_domain(), remote, start, int(sample), time.monotonic_ns())
                 link.sendall(b"READY\n")
@@ -201,10 +205,13 @@ def measure(args, path, db):
                    server_retransmits=retransmits() - initial, server_elapsed_ns=elapsed,
                    ticks=ticks(db)-t0, hz=os.sysconf("SC_CLK_TCK"), route=route, tls=meta["tls"],
                    proxy_ticks=ticks(px)-p0 if px else 0)
-        if WIRE_SUITES[case] == "ownerwatch":
+        if WIRE_SUITES[case] in OWNER_WATCHED:
             check_clock(clock_domain(), meta["domain"], start, meta["origin"],
                         start + elapsed - 300_000_000_000)
             row["_origin"] = meta["origin"]
+            if WIRE_SUITES[case] in TARGET_WATCHED:
+                from target_watch import mark_origin
+                mark_origin(meta["origin"])
         if px:
             row["backend"] = backend_stats(stats)
         if px and WIRE_SUITES[case] in PROFILED:
@@ -233,7 +240,8 @@ if __name__ == "__main__":
             mtls = (args.host, args.certs) if settings(path.name)[1] == "mtls" else None
             os.sched_setaffinity(0, {9})
             row = run(path, lambda path, db: measure(args, path, db), mtls=mtls,
-                      capture=WIRE_SUITES[path.name] == "ownerwatch")
+                      capture=WIRE_SUITES[path.name] in OWNER_WATCHED)
             validate(row)
-            (path / "verified").write_text(json.dumps(row, separators=(",", ":")) + "\n")
+            stage = "before-target-stop" if WIRE_SUITES[path.name] in TARGET_WATCHED else "verified"
+            (path / stage).write_text(json.dumps(row, separators=(",", ":")) + "\n")
             print("verified", path.name, row["GET"]["p99_ns"], row["CAPACITY"]["refused"], flush=True)

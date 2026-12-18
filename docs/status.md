@@ -39,9 +39,11 @@ The five-minute [native TLS measurements](native-tls.md) used 20 persistent conn
 | Polling TLS proxy, one controller | 7,820 mixed-width records | 226.3 µs |
 | Native TLS, four controllers | 300,000 mixed-width records | 632.8 µs |
 | [Instrumented repeat](owner-watch.md), four controllers | 300,000 mixed-width records | 267.8 µs |
+| [Target timing, shared reporter](target-watch.md#shared-reporter) | 300,000 mixed-width records | 35.32 ms |
+| [Target timing, dedicated reporter](target-watch.md#dedicated-reporter) | 300,000 mixed-width records | 3.91 ms |
 | [Two hosts with proxy TLS](network.md#two-host-spdk-comparison), 4,500 commands/s | Hot keys, separate experiment | 561.2 and 653.3 µs |
 
-The small native run still had 19 seconds where p99 reached or exceeded 250 µs. A single whole-run percentile can obscure stalls that matter during a bidding deadline. The remote test used a different workload and route. It cannot isolate the cost of distance or predict the result with native TLS.
+The small native run still had 19 seconds where p99 reached or exceeded 250 µs. A single whole-run percentile can obscure stalls that matter during a bidding deadline. The [target timing trials](target-watch.md) also exposed queues that built and drained between one-second samples. The remote test used a different workload and route. It cannot isolate the cost of distance or predict the result with native TLS.
 
 ## What the capacity tests prove
 

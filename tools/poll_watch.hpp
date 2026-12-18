@@ -63,21 +63,25 @@ class PollWatch {
     std::jthread thread;
 
   public:
-    static void validate(int count, int cpu) {
+    static void validate(int count, int cpu, int reporter = -1) {
 #ifdef __linux__
         cpu_set_t allowed;
         if (cpu < 0 || cpu >= CPU_SETSIZE || sched_getaffinity(0, sizeof(allowed), &allowed) ||
             !CPU_ISSET(cpu, &allowed) || CPU_COUNT(&allowed) < count + 1)
             throw std::invalid_argument("watch needs a spare allowed CPU");
+        if (reporter != -1 && (reporter < 0 || reporter >= CPU_SETSIZE || reporter == cpu ||
+                               !CPU_ISSET(reporter, &allowed) || CPU_COUNT(&allowed) < count + 2))
+            throw std::invalid_argument("reporter needs a distinct spare allowed CPU");
 #else
         (void)count;
         (void)cpu;
+        (void)reporter;
         throw std::invalid_argument("watch requires Linux CPU affinity");
 #endif
     }
 
-    PollWatch(int count, int cpu, Time start) : workers(count), origin(start) {
-        validate(count, cpu);
+    PollWatch(int count, int cpu, Time start, int reporter = -1) : workers(count), origin(start) {
+        validate(count, cpu, reporter);
 #ifdef __linux__
         cpu_set_t allowed;
         if (sched_getaffinity(0, sizeof(allowed), &allowed))
@@ -101,9 +105,25 @@ class PollWatch {
             while (!stop.stop_requested())
                 observer.sample(Clock::now());
         });
+        // The socket workers inherit this mask when the caller starts them.
         CPU_CLR(cpu, &allowed);
+        if (reporter >= 0)
+            CPU_CLR(reporter, &allowed);
         if (!ready.get() || sched_setaffinity(0, sizeof(allowed), &allowed))
             throw std::runtime_error("cannot isolate observer CPU");
+#endif
+    }
+
+    static void pin_reporter(int cpu) {
+#ifdef __linux__
+        cpu_set_t only;
+        CPU_ZERO(&only);
+        CPU_SET(cpu, &only);
+        if (sched_setaffinity(0, sizeof(only), &only))
+            throw std::runtime_error("cannot isolate reporter CPU");
+#else
+        (void)cpu;
+        throw std::invalid_argument("reporter requires Linux CPU affinity");
 #endif
     }
 
