@@ -129,6 +129,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 
 ## Backup and recovery
 
+- [x] [Verify concurrent owner-local MSETNX, MSET and DEL](docs/operations.md#concurrent-group-witness) across server loss with a separate ledger, lost replies and torn-group rejection.
+
 - [x] [Restore verified backups onto blank replacement SPDK namespaces](docs/replacement.md). Test one, two and four owners, interrupted publication, repeated installation, wrong serials, wrapped data and durable updates after restart.
 - [ ] Repeat on an independently powered replacement SSD. Verify exports and acknowledged writes across physical power interruptions with the client and ledger outside the fault domain. Measure restore duration and device writes at scale.
 

@@ -108,6 +108,49 @@ The verifier checks ledger integrity and sequence, then compares every slot with
 
 The [Linux process-loss test](../tests/witness.py) killed a reactor after 63 recorded writes and a 64th in flight at the ledger boundary. It verified all eight slots on recovery, accepted either permitted final version and rejected a stale value, missing key, damaged value and a ledger gap. The [TLS tests](../tests/tls.py) also executed the CLI on one- and two-owner fixtures. Physical power loss remains untested.
 
+## Concurrent group witness
+
+Use [group_witness.py](../tools/group_witness.py) for owner-local atomicity during the same isolated power-loss procedure. Keep the witness machine powered, supply private mTLS credentials and `TOWER_PASSWORD`, and give the client exclusive access to an empty durable test server. Reserve one run key plus seven keys per group **on every owner** and space for the circular log to reclaim overwritten data. The example uses 113 keys per owner. The tool creates a new SQLite file exclusively. It cannot interrupt power.
+
+```sh
+python3 -B tools/group_witness.py write /witness/groups-01.db tower-test 6502 /private/client --groups 16 --rounds 1000
+# After the writer stops and the same database restarts without initialization
+python3 -B tools/group_witness.py verify /witness/groups-01.db tower-test 6502 /private/client
+```
+
+Each round issues one command per owner on disjoint keys. A full pass over the groups inserts with MSETNX, the next pass overwrites with MSET and the third deletes with DEL. The sequence repeats using new versions. A random run seed determines the 256-byte keys and 8 KiB payloads. The client also writes an immutable run identifier on each owner so an empty replacement store cannot pass after a delete sweep.
+
+The client commits every intent for a round locally before sending. It records successes one at a time, including replies from unaffected owners if a peer disconnects. It never retries the mutation. A known rejection invalidates the run. Lost connections stop the writer, leaving at most one unresolved command per owner in the last round. A reply received before an interruption but missing from the ledger also counts as unresolved. Preserve the client log and ledger, and investigate any unexpected client or storage errors before drawing conclusions.
+
+Verification reads every group, checks the identifiers and checks the total key count. A recorded success requires the exact resulting state unless superseded by a later write. An unresolved command allows the whole previous group or the whole new group. A mix is a failure even if every individual value is one of those two versions. Different owners may commit independently. `recorded` excludes identifier writes. `prior` and `applied` split unresolved commands by observed outcome. `prior_owners` lists owners that kept the previous group. `live` excludes the run identifiers.
+
+The [negative controls](../tests/group_witness.py) interrupt inserts, overwrites and deletes on two owners. They exercise both outcomes, deliberately tear a group and damage an older acknowledged key. The [encrypted CLI test](../tests/native_tls.py) also restarts the server between writing and checking. These checks cover process loss. Only an independently witnessed hardware cut can establish retention across power failure.
+
+### Four-controller interruption results
+
+The [SPDK drill](../ci/group_cut.py) runs four pinned native owners with mutual TLS, AUTH, durable writes and a 1,024-page circular log on each of four disposable file-backed NVMe/TCP controllers. Each owner has eight groups of seven keys plus its run identifier. All four clients reach the final round. The driver receives three complete successes, hides the third from the ledger, transmits the fourth request over TLS, then kills the server without reading the fourth reply. It kills the storage target and restarts both processes against the same files without initialization.
+
+| Interrupted command | Round | Recorded successes | Unresolved | Applied / prior | Live data keys | States checked |
+|---|---:|---:|---:|---:|---:|---:|
+| MSETNX | 49 | 194 | 2 | 1 / 1 | 21 | 224 |
+| MSET | 57 | 226 | 2 | 1 / 1 | 224 | 224 |
+| DEL | 65 | 258 | 2 | 1 / 1 | 203 | 224 |
+
+Across [three runs](results/docker-group-cut.jsonl) the ledger recorded 678 successful commands. Each restart preserved the complete third operation, whose success the driver had observed separately. Owner 3 retained its prior group each time. The fourth request may have been interrupted before reaching the engine. A complete new group on that owner would also be legal. All 672 data key states and 12 run identifiers matched. The machine and filesystem stayed powered.
+
+To reproduce, use the [allocator image](allocator.md#reproduce) with a fresh output directory and CPUs 0 through 9 available. No host storage device or external network is involved.
+
+```sh
+out=$(mktemp -d)
+docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" -w /out/build \
+  towerdb-allocator bash -ec '
+    export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
+    export PATH=/opt/spdk/scripts:$PATH
+    cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
+    cmake --build . -j4 --target towerd
+    python3 -B /src/ci/group_cut.py > /out/drill.jsonl'
+```
+
 ## Checking versions across SPDK export and restore
 
 The [four-owner burst drill](wide.md#versioned-crash-and-restore) checks the last acknowledged value per key on a dense circular log or two-bank target. It compares grouped overwrites, explicit storage refusals and a wave with unread replies across the original namespace and an offline file restore. Its expectations live in the test client process. Use the independent ledger above for a power interruption.

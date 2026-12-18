@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Use a fresh PKI, loopback and disposable shard files only."""
 from contextlib import ExitStack, contextmanager
+import json
 import os
 from pathlib import Path
 import secrets
@@ -357,12 +358,32 @@ def client_limit(root):
             print("verified global client limit and reuse", owners, flush=True)
 
 
+def group_witness(root, owners):
+    tool = Path(__file__).resolve().parents[1] / "tools/group_witness.py"
+    for action in ("write", "verify"):
+        with serve(root, owners, "--ring", "--durability", "durable") as (port, server):
+            output = subprocess.check_output(
+                [sys.executable, "-B", tool, action, root/"drill.db", HOST, str(port), root,
+                 "--groups", "2", "--rounds", "7"], env=dict(os.environ, TOWER_PASSWORD=PASSWORD),
+                timeout=20)
+            if action == "write":
+                server.kill()
+                assert server.wait(10) == -signal.SIGKILL
+            else:
+                assert json.loads(output) == dict(owners=owners, rounds=7, recorded=7*owners,
+                    unresolved=0, prior=0, applied=0, prior_owners=[], checked=14*owners,
+                    live=7*owners, anchors=owners)
+    print("verified group witness CLI after encrypted restart", owners, flush=True)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     certificates(root)
     multiple = not hasattr(os, "sched_getaffinity") or len(os.sched_getaffinity(0)) >= 2
     if sys.argv[2:] == ["--client-limit"]:
         client_limit(root)
+    elif sys.argv[2:] == ["--group-witness"]:
+        group_witness(root, 2 if multiple else 1)
     elif len(sys.argv) > 2:
         with serve(root, 2 if multiple else 1) as (port, _):
             check(root, port, PASSWORD)

@@ -1,0 +1,3 @@
+{"owners":4,"rounds":49,"recorded":194,"unresolved":2,"prior":1,"applied":1,"prior_owners":[3],"checked":224,"live":21,"anchors":4,"verb":"msetnx","written":[3125248,3125248,3125248,3035136],"generations":203}
+{"owners":4,"rounds":57,"recorded":226,"unresolved":2,"prior":1,"applied":1,"prior_owners":[3],"checked":224,"live":224,"anchors":4,"verb":"mset","written":[3895296,3895296,3895296,3805184],"generations":277}
+{"owners":4,"rounds":65,"recorded":258,"unresolved":2,"prior":1,"applied":1,"prior_owners":[3],"checked":224,"live":203,"anchors":4,"verb":"delete","written":[4591616,4591616,4591616,4583424],"generations":359}
