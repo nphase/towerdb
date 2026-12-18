@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
+#include <algorithm>
 #include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
@@ -170,7 +171,9 @@ class Connection {
 
     bool request(std::string_view data, std::string_view expected, bool count_full = false) {
         char buf[max_reply];
-        if (expected.size() > sizeof(buf))
+        // The blocking seed check reads up to seven full values, an
+        // array header and seven PTTL replies. Timed exchanges stay small.
+        if (expected.size() > 7 * max_reply)
             throw std::length_error("reply too large");
         while (!data.empty()) {
             auto n = write_some(data);
@@ -180,8 +183,8 @@ class Connection {
         }
         Exchange x{{}, expected, count_full};
         while (!x.expected.empty()) {
-            auto n = read_some(buf, x.expected.size());
-            if (n < 0)
+            auto n = read_some(buf, std::min(sizeof(buf), x.expected.size()));
+            if (n <= 0)
                 throw std::runtime_error("receive failed");
             x.consume({buf, size_t(n)});
         }

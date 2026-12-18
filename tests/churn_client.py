@@ -117,8 +117,8 @@ for ttl, window in ((0, "--windows-local"), (100, "--windows-local"), (100, "--w
 # The untimed conditional preload must never overwrite an occupied test
 # server. An unexpected shard count, relaxed acknowledgments or any failed
 # group aborts before scheduled arrivals.
-def grouped(port, owners):
-    return subprocess.run([latency, "--churn-ms", "100", "--preload-msetnx", str(owners),
+def grouped(port, owners, mode="--preload-msetnx"):
+    return subprocess.run([latency, "--churn-ms", "100", mode, str(owners),
                            "--windows-stream", "--poll-workers", "2",
                            str(port), "20", "400", "1", "400"],
                           capture_output=True, timeout=16)
@@ -176,3 +176,28 @@ with tempfile.TemporaryDirectory() as d:
         pass
     else:
         raise AssertionError("impossible preload group count accepted")
+
+    # Preparing an image never enters the timed phase. Verification
+    # requires every version-zero value and the absence of all deadlines.
+    with serve(str(path/"matched"), reactor=reactors, shards=2, ring=True) as (port, _):
+        result = grouped(port, 2, "--prepare-msetnx")
+        assert result.returncode == 0 and len(result.stdout.splitlines()) == 2, result.stderr
+        assert b"prepare_only=1" in result.stdout and b"PRELOAD " in result.stdout
+        client = Client(port)
+        assert client("DBSIZE") == b":400"
+        assert client("GET", key(399)) == value(399, 0)
+        client.close()
+    with serve(str(path/"matched"), reactor=reactors, shards=2, ring=True) as (port, _):
+        client = Client(port)
+        for k, v, tail in [(399, value(399, 1), ()), (0, value(0, 0), ("PX", 60000))]:
+            assert client("SET", key(k), v, *tail) == b"+OK"
+            failed = grouped(port, 2, "--verify-mget")
+            assert failed.returncode == 1 and b"PRELOAD " not in failed.stdout
+            assert client("GET", key(k)) == v
+            assert client("SET", key(k), value(k, 0)) == b"+OK"
+        result = grouped(port, 2, "--verify-mget")
+        assert result.returncode == 0, result.stderr
+        assert b"verify_preload=1" in result.stdout
+        source.write_bytes(result.stdout)
+        assert verify(source)["digest"] == digest
+        client.close()

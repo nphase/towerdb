@@ -29,14 +29,17 @@ PER_OWNER = ("cpu", "keys", "async_commits", "joined_sets", "storage_refusals",
 def snapshot(client):
     info = client.info()
     check(info["durability"] == "durable", "expected durable server")
-    return dict({k: info[k] for k in CONFIG},
-                owners=[{k: info[f"reactor_{i}_{k}"] for k in PER_OWNER} for i in range(4)])
+    config = {k: info[k] for k in CONFIG}
+    if "reclaim_pause_us" in info:
+        config["reclaim_pause_us"] = info["reclaim_pause_us"]
+    return dict(config, owners=[{k: info[f"reactor_{i}_{k}"] for k in PER_OWNER} for i in range(4)])
 
 
-def issue(path, root, client, count, seconds, rate):
-    cmd = ["taskset", "-c", "10,11", "./latency", "--churn-ms", "100", "--preload-msetnx", "4",
-           "--windows-stream", "--poll-workers", "2", "--tls", HOST, root/"server-ca.crt",
-           root/"client.crt", root/"client.key", "6502", "20", str(rate), str(seconds), str(count)]
+def issue(path, root, client, count, seconds, rate, *, command=None):
+    cmd = command or [
+        "taskset", "-c", "10,11", "./latency", "--churn-ms", "100", "--preload-msetnx", "4",
+        "--windows-stream", "--poll-workers", "2", "--tls", HOST, root/"server-ca.crt",
+        root/"client.crt", root/"client.key", "6502", "20", str(rate), str(seconds), str(count)]
     start = time.monotonic_ns()
     name = path / "client"
     with name.open("x") as log, subprocess.Popen(cmd, stdout=log, env=env) as driver:
@@ -64,25 +67,8 @@ def issue(path, root, client, count, seconds, rate):
                 elapsed_ns=time.monotonic_ns()-start)
 
 
-def run(path, root, large, legacy_info):
-    count, pages, seconds = (1000000, 580000, 60) if large else (16000, 9600, 8)
-    sizes = initial(count)
-    check(max(o["pages"] for o in sizes) < (pages-7)*3//4, "preload reaches cleaning trigger")
-    images = {root / f"disk{i}": uuid.uuid4() for i in range(4)}
-    for image in images:
-        with image.open("xb") as f:
-            os.posix_fallocate(f.fileno(), 0, pages * 4096)
-    certificates(root)
-    opts = dict(startup=300, limit=count//4 + count//40, nvme_set=four_controllers(root), mtls=(HOST, root))
-    flags = list(OPTIONS)
-    flags[flags.index("--ring-start-pct")+1] = "75"
-    flags += ["--scale-reclaim", "--pack-reclaim"]
-    print("starting", count, sizes, flush=True)
-    with target(root, images, 0) as media:
-        with serve(4, "--initialize", *flags, **opts) as (proc, client):
-            result = issue(path, root, client, count, seconds, 3000)
-            kill(proc)
-        result["written"] = media()["bytes_written"]
+def recover(path, root, images, opts, result):
+    count = result["before"]["keys"]
     (path/"result").write_text(json.dumps(result))
     row = read(path)
     events, versions, digest = replay(row)
@@ -106,7 +92,31 @@ def run(path, root, large, legacy_info):
                 row["checked"].append(len(ids))
             kill(proc)
         row["verify_writes"] = media()["bytes_written"]
-    row.update(digest=digest, model=events, initial=sizes, coherent_info=not legacy_info,
+    row.update(digest=digest, model=events)
+    return row
+
+
+def run(path, root, large, legacy_info):
+    count, pages, seconds = (1000000, 580000, 60) if large else (16000, 9600, 8)
+    sizes = initial(count)
+    check(max(o["pages"] for o in sizes) < (pages-7)*3//4, "preload reaches cleaning trigger")
+    images = {root / f"disk{i}": uuid.uuid4() for i in range(4)}
+    for image in images:
+        with image.open("xb") as f:
+            os.posix_fallocate(f.fileno(), 0, pages * 4096)
+    certificates(root)
+    opts = dict(startup=300, limit=count//4 + count//40, nvme_set=four_controllers(root), mtls=(HOST, root))
+    flags = list(OPTIONS)
+    flags[flags.index("--ring-start-pct")+1] = "75"
+    flags += ["--scale-reclaim", "--pack-reclaim"]
+    print("starting", count, sizes, flush=True)
+    with target(root, images, 0) as media:
+        with serve(4, "--initialize", *flags, **opts) as (proc, client):
+            result = issue(path, root, client, count, seconds, 3000)
+            kill(proc)
+        result["written"] = media()["bytes_written"]
+    row = recover(path, root, images, opts, result)
+    row.update(initial=sizes, coherent_info=not legacy_info,
                info_sampler="prior" if legacy_info else "reader")
     validate(row)
     (path/"verified.json").write_text(json.dumps(row, separators=(",", ":")) + "\n")

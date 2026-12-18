@@ -118,6 +118,8 @@ template <class Clock> class BasicReactor {
     static constexpr unsigned max_extra_slices = 16;
     unsigned extra_slices = 0;
     Time extra_begin{};
+    std::chrono::microseconds reclaim_pause{};
+    Time reclaim_after{};
     ReclaimTrace* reclaim_trace = nullptr;
     // A pass covers both resuming queued commands and fresh socket dispatch.
     // Charge hits and misses alike, even when no DMA slot is needed.
@@ -205,6 +207,20 @@ template <class Clock> class BasicReactor {
     bool maintenance_due = false, cleaner_turn = false;
     Ms interval;
     Time tick = clock.now() + Ms(10), flush;
+    // Only defer the next *automatic* relocation after the previous
+    // slice's final barrier. Do not retain DMA slots or a writer while
+    // waiting. Deadlines, explicit checkpoints and space pressure win.
+    bool defer_reclaim(Time now) const {
+        if (now >= reclaim_after || now >= tick || !db.log.automatic || !db.log.remaining)
+            return false;
+        // Never consult staged index or ring state to plan foreground
+        // space. advance() rechecks after publication, before resuming.
+        if (publishing())
+            return true;
+        constexpr auto coverage = Engine::slice_extents * (1 + early_limit);
+        return !db.expiry_pending(clock.wall_ms()) &&
+               !db.needs_set_space(256, 8192, true, coverage);
+    }
     std::vector<Slot> slots;
     size_t pending = 0;
     std::unique_ptr<Engine::CopyBatch> copy;
@@ -448,6 +464,8 @@ template <class Clock> class BasicReactor {
             // Releasing wrap padding does not free any data allowance.
             const bool freed = db.retirement.retired > db.retirement.written;
             db.finish_reclaim();
+            if (reclaim_pause.count() && db.log.automatic && db.log.remaining)
+                reclaim_after = clock.now() + reclaim_pause;
             if (reclaim_trace) {
                 reclaim_trace->done = clock.point();
                 reclaim_trace = nullptr;
@@ -681,6 +699,11 @@ template <class Clock> class BasicReactor {
         if (reclamation == Phase::off || (group_limit > 1 && !pace_groups))
             throw std::invalid_argument("scaled reclamation requires async reclamation and paced groups");
         scale_reclaim = true;
+    }
+    void set_reclaim_pause(size_t us) {
+        if (reclamation == Phase::off || !us || us > 10000)
+            throw std::invalid_argument("reclamation pause requires async reclamation and 1 to 10000 us");
+        reclaim_pause = std::chrono::microseconds(us);
     }
     void enable_resume_gets(ResumeGets policy) {
         if (reclamation == Phase::off || !work_budgets)
@@ -1095,7 +1118,9 @@ template <class Clock> class BasicReactor {
              db.copying() || db.needs_cleaning())) {
             // Draining a slow commit here would strand ready read replies
             // in their output buffers until the final flush.
-            if (publishing() || (yield_reads && had_reads)) {
+            if (reclaim_pause.count() && defer_reclaim(now)) {
+                maintenance_due = false;
+            } else if (publishing() || (yield_reads && had_reads)) {
                 if (yield_reads && had_reads && !maintenance_due)
                     ++maintenance_yields;
                 maintenance_due = true;
@@ -1111,11 +1136,15 @@ template <class Clock> class BasicReactor {
             resume();
     }
     int timeout_ms() const {
-        if (pending || publishing() || !queue.empty() || maintenance_due || db.copying() ||
-            (copy && copy->count))
+        if (pending || publishing() || !queue.empty() || maintenance_due || (copy && copy->count))
             return 0;
-        return std::max<int>(0,
-                             std::chrono::ceil<Ms>(std::min(tick, flush) - clock.now()).count());
+        auto deadline = std::min(tick, flush);
+        if (db.copying()) {
+            if (!reclaim_pause.count() || !defer_reclaim(clock.now()))
+                return 0;
+            deadline = std::min(deadline, reclaim_after);
+        }
+        return std::max<int>(0, std::chrono::ceil<Ms>(deadline - clock.now()).count());
     }
     void shutdown() {
         while (!queue.empty()) {

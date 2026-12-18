@@ -1007,7 +1007,67 @@ struct VirtualClock {
     ReclaimTrace::Point point() const { return {now(), time.steady * 10000}; }
 };
 
-void reclaim_pressure(bool space, bool scale = false, bool timed = false) {
+void reclaim_pause(bool explicit_pass, bool expiry) {
+    Media io;
+    Engine db(io, 100, true, Engine::Format::ring);
+    db.enable_expiry_budget(8);
+    const std::string value(8192, 'v');
+    for (size_t i = 0; i < 68; ++i)
+        db.put({std::to_string(i), value, (expiry && i == 60) ? 1001u : 0u});
+    db.commit();
+    require(db.needs_cleaning());
+    if (explicit_pass)
+        db.checkpoint();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, true, false, false, false, true, false, false, true);
+    for (auto us : {0, 10001}) {
+        bool rejected = false;
+        try {
+            r.set_reclaim_pause(us);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        require(rejected);
+    }
+    r.set_reclaim_pause(4000);
+    for (int i = 0; !r.reclaim_commits && i < 64; ++i)
+        r.advance();
+    require(r.reclaim_commits == 1 && db.copying() && !r.publishing() && io.order.empty());
+    require(r.timeout_ms() == (explicit_pass ? 0 : 4));
+    if (explicit_pass) {
+        r.advance();
+        require(r.reclaiming());
+    } else if (expiry) {
+        // The expiry clock is independent of the monotonic cleaner timer.
+        ++time.wall;
+        require(r.timeout_ms() == 0);
+        for (int i = 0; !r.expiry_commits && i < 64; ++i)
+            r.advance();
+        require(r.expiry_commits == 1 && r.reclaim_commits == 1);
+    } else {
+        ReplyTarget set, read;
+        send(r, set, {"SET", "48", "new"});
+        send(r, read, {"GET", "48"});
+        require(!r.timeout_ms());
+        for (int i = 0; i < 64; ++i)
+            r.advance();
+        require(set.output == "+OK\r\n" && read.output == bulk("new"));
+        time.steady = 3;
+        r.advance();
+        require(!r.publishing() && r.reclaim_commits == 1 && r.timeout_ms() == 1);
+        time.steady = 4;
+        require(!r.timeout_ms());
+        r.advance();
+        require(r.reclaiming());
+    }
+    r.shutdown();
+    Engine reopened(io, 100, false, Engine::Format::ring);
+    require(reopened.get("48", 0)->value == (expiry || explicit_pass ? value : "new"));
+    require(bool(reopened.get("60", 0)) == !expiry);
+}
+
+void reclaim_pressure(bool space, bool scale = false, bool timed = false, bool pause = false) {
     Media io;
     Engine db(io, 100, true, Engine::Format::ring);
     const std::string old(8192, 'o'), next(8192, 'n');
@@ -1022,6 +1082,8 @@ void reclaim_pressure(bool space, bool scale = false, bool timed = false) {
                                  true, 1, true, false, false, false, true);
     if (scale)
         r.enable_scaled_reclaim();
+    if (pause)
+        r.set_reclaim_pause(10000); // Frozen clock. Pressure must override the timer.
     if (timed)
         r.enable_async_ttl_sets(false, true);
     ReplyTarget set, after, unrelated;
@@ -2702,6 +2764,11 @@ int main() {
     reclaim_group(true, true);
     reclaim_group(true, false);
     reclaim_group(false, true);
+    reclaim_pause(false, false);
+    reclaim_pause(false, true);
+    reclaim_pause(true, false);
+    reclaim_pressure(true, true, false, true);
+    reclaim_pressure(false, true, false, true);
     reclaim_pressure(true);
     reclaim_pressure(false);
     reclaim_pressure(false, true);

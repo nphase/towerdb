@@ -71,10 +71,10 @@ static std::string bulk(const std::string& s) {
 static auto ns(Clock::duration d) {
     return duration_cast<nanoseconds>(d).count();
 }
-// Group only the untimed fill. Each worker buffers one partial command
+// Group only the untimed load or verification. Each worker buffers one partial command
 // per owner. All connections finish before the first scheduled operation.
 static uint64_t grouped_preload(const bench::Endpoint& endpoint, bench::Connection& control,
-                                size_t owners, uint64_t keys, auto raw_key, auto value) {
+                                size_t owners, uint64_t keys, auto raw_key, auto value, bool verify) {
     auto config = [&](const std::string& field, const std::string& expected) {
         control.request("*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n" + bulk(field),
                         "*2\r\n" + bulk(field) + bulk(expected));
@@ -82,7 +82,7 @@ static uint64_t grouped_preload(const bench::Endpoint& endpoint, bench::Connecti
     config("tower-shards", std::to_string(owners));
     config("tower-durability", "durable");
     constexpr auto size = "*1\r\n$6\r\nDBSIZE\r\n";
-    control.request(size, ":0\r\n");
+    control.request(size, ":" + std::to_string(verify ? keys : 0) + "\r\n");
     constexpr size_t workers = 8;
     std::atomic<bool> stop{false};
     std::vector<std::future<uint64_t>> jobs;
@@ -92,16 +92,25 @@ static uint64_t grouped_preload(const bench::Endpoint& endpoint, bench::Connecti
                 bench::Connection socket(endpoint);
                 struct Batch {
                     size_t count = 0;
-                    std::string pairs;
+                    std::string pairs, deadlines, values;
                 };
                 std::vector<Batch> batches(owners);
                 uint64_t commands = 0;
                 auto flush = [&](Batch& b) {
                     if (!b.count || stop.load())
                         return;
-                    auto request = "*" + std::to_string(2 * b.count + 1) + "\r\n$6\r\nMSETNX\r\n";
-                    request += b.pairs;
-                    socket.request(request, ":1\r\n");
+                    if (verify) {
+                        auto request = "*" + std::to_string(b.count + 1) + "\r\n$4\r\nMGET\r\n";
+                        auto reply = "*" + std::to_string(b.count) + "\r\n" + b.values;
+                        for (size_t j = 0; j < b.count; ++j)
+                            reply += ":-1\r\n";
+                        socket.request(request + b.pairs + b.deadlines, reply);
+                        b.deadlines.clear();
+                        b.values.clear();
+                    } else {
+                        auto request = "*" + std::to_string(2 * b.count + 1) + "\r\n$6\r\nMSETNX\r\n";
+                        socket.request(request + b.pairs, ":1\r\n");
+                    }
                     b.count = 0;
                     b.pairs.clear();
                     ++commands;
@@ -110,7 +119,12 @@ static uint64_t grouped_preload(const bench::Endpoint& endpoint, bench::Connecti
                     auto key = raw_key(id);
                     auto& b = batches[tower::owner_for(key, owners)];
                     b.pairs += bulk(key);
-                    b.pairs += value(id);
+                    if (verify) {
+                        b.values += value(id);
+                        b.deadlines += "*2\r\n$4\r\nPTTL\r\n" + bulk(key);
+                    } else {
+                        b.pairs += value(id);
+                    }
                     if (++b.count == 7) // Seven maximum-width pairs fit one 64 KiB frame.
                         flush(b);
                 }
@@ -179,7 +193,9 @@ int main(int argc, char** argv) try {
         ++argv;
     }
     int preload_owners = 0;
-    if (argc > 2 && std::string_view(argv[1]) == "--preload-msetnx") {
+    const bool prepare_only = argc > 2 && std::string_view(argv[1]) == "--prepare-msetnx";
+    const bool verify = argc > 2 && std::string_view(argv[1]) == "--verify-mget";
+    if (prepare_only || verify || (argc > 2 && std::string_view(argv[1]) == "--preload-msetnx")) {
         size_t used = 0;
         preload_owners = std::stoi(argv[2], &used);
         if (!churn || argv[2][used] || preload_owners < 1 || preload_owners > 64)
@@ -277,7 +293,7 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
-               "latency [--trace-capacity | --trace-requests] --churn-ms N [--preload-msetnx OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
+               "latency [--trace-capacity | --trace-requests] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n";
         return 2;
     }
@@ -357,6 +373,10 @@ int main(int argc, char** argv) try {
         std::cout << " capacity=1 key_bytes=256";
     if (preload_owners)
         std::cout << " preload_owners=" << preload_owners;
+    if (prepare_only)
+        std::cout << " prepare_only=1";
+    if (verify)
+        std::cout << " verify_preload=1";
     if (dispatch_trace)
         std::cout << " trace_dispatch=1";
     if (windows)
@@ -412,9 +432,11 @@ int main(int argc, char** argv) try {
     bench::Connection preload(endpoint);
     if (preload_owners) {
         auto begin = Clock::now();
-        auto groups = grouped_preload(endpoint, preload, preload_owners, keys, raw_key, value);
+        auto groups = grouped_preload(endpoint, preload, preload_owners, keys, raw_key, value, verify);
         std::cout << "PRELOAD groups=" << groups << " elapsed_ns=" << ns(Clock::now() - begin)
                   << std::endl;
+        if (prepare_only)
+            return std::cout.flush() ? 0 : 1;
     } else {
         for (int64_t i = 0; !ping && i < keys; ++i)
             preload.request(set + key(i) + value(i), ok);

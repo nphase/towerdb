@@ -97,7 +97,7 @@ struct Config {
     bool async_ttl_sets = false, ttl_probes = false, ttl_reclaim = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
-    size_t ring_start_pct = 0, expiry_budget = 0;
+    size_t ring_start_pct = 0, expiry_budget = 0, reclaim_pause_us = 0;
     bool async_appends = false, async_reclaim = false, async_expiry = false;
     bool trace_reclaim_cpu = false, pack_reclaim = false;
     bool coalesce_reclaim = false, pace_groups = false, scale_reclaim = false;
@@ -304,6 +304,8 @@ Config options(int argc, char** argv) {
                 throw std::invalid_argument("--resume-gets expects clean, commit or queued");
         } else if (k == "--ring-start-pct")
             c.ring_start_pct = number(v, 95);
+        else if (k == "--reclaim-pause-us")
+            c.reclaim_pause_us = number(v, 10000);
         else if (k == "--checkpoint-step-pct")
             c.checkpoint_step_pct = number(v, 50);
         else if (k == "--group-sets")
@@ -354,6 +356,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--resume-gets requires --async-reclaim and --work-budgets");
     if (c.pack_reclaim && c.format != Engine::Format::ring)
         throw std::invalid_argument("--pack-reclaim requires --ring");
+    if (c.reclaim_pause_us && !c.async_reclaim)
+        throw std::invalid_argument("--reclaim-pause-us requires --async-reclaim");
     if (c.scale_reclaim && (!c.async_reclaim || (c.group_sets > 1 && !c.pace_groups)))
         throw std::invalid_argument("--scale-reclaim requires --async-reclaim and --pace-groups for grouped SETs");
     if (c.pace_groups && (!c.async_reclaim || c.group_sets < 2))
@@ -936,6 +940,7 @@ struct Server {
         if (!group && cfg.resume_gets != ResumeGets::off)
             field("ring_resumed_gets", reactor->resumed_gets);
         field("scale_reclaim", cfg.scale_reclaim);
+        field("reclaim_pause_us", cfg.reclaim_pause_us);
         field("pack_reclaim", cfg.pack_reclaim);
         field("pace_groups", cfg.pace_groups);
         if (!group && cfg.pace_groups)
@@ -1463,6 +1468,8 @@ struct Server {
             reactor->enable_async_ttl_sets(cfg.ttl_probes, cfg.ttl_reclaim);
         if (cfg.scale_reclaim)
             reactor->enable_scaled_reclaim();
+        if (cfg.reclaim_pause_us)
+            reactor->set_reclaim_pause(cfg.reclaim_pause_us);
         if (cfg.resume_gets != ResumeGets::off)
             reactor->enable_resume_gets(cfg.resume_gets);
         if (requests)

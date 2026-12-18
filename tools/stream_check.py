@@ -56,6 +56,9 @@ def verify(path, client=None):
               and 1 <= duration <= 604800 and 20 <= rate <= 10000000 and rate % 20 == 0
               and 0 <= p["churn_ms"] <= 60000, "invalid streaming plan")
         offered = duration * rate
+        check("prepare_only" not in p and
+              ("verify_preload" not in p or (p["verify_preload"] == 1 and "preload_owners" in p)),
+              "invalid preload mode")
         if "preload_owners" in p:
             line = f.readline()
             check(line.startswith("PRELOAD ") and line.endswith("\n"), "missing grouped preload")
@@ -65,9 +68,15 @@ def verify(path, client=None):
                   and preload["elapsed_ns"] > 0 and
                   (keys + 6) // 7 <= preload["groups"] <= min(keys, (keys + 6 * 8 * owners) // 7),
                   "invalid preload totals")
+        announced = False
         for line in f:
             check(line.endswith("\n"), "truncated record")
             name, *parts = line.split()
+            if name == "SCHEDULE_NS":
+                check(p.get("verify_preload") and not announced and not seconds and len(parts) == 1 and
+                      parts[0].isdecimal() and int(parts[0]) > 0, "invalid origin")
+                announced = True
+                continue
             check(name != "REFUSED_SLOT", "storage refusal in qualification run")
             if name == "WINDOW":
                 w = fields(parts)

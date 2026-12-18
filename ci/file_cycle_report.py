@@ -43,19 +43,22 @@ def initial(count):
     return result
 
 
-def validate(row):
+def validate(row, *, restored=False):
     n = row["plan"]["keys"]
     check(n in (16000, 1000000), "unexpected population")
     seconds, pages = (8, 9600) if n == 16000 else (60, 580000)
+    extra = dict(verify_preload=1) if restored else {}
     check(row["plan"] == dict(keys=n, clients=20, rate=3000, seconds=seconds, windows=1,
                               poll_workers=2, mixed_records=1, write_keys=n, max_value_bytes=8192,
                               max_key_bytes=256, capacity=1, churn_ms=100, preload_owners=4,
-                              stream_slots=16384), "schedule")
+                              stream_slots=16384, **extra), "schedule")
     prev, end = row["before"], row["end"]
+    trigger = end["ring_start_pct"] if restored else 75
+    check(trigger in (75, 95), "cleaning trigger")
     settings = dict(shards=4, ring=1, cache_mib=0, nvme_shard_pages=pages, nvme_set_members=4,
                     native_mtls=1, read_depth=8, async_writes=1, async_probes=1, async_reclaim=1,
                     coalesce_reclaim=1, group_sets=8, pace_groups=1, work_budgets=1, async_expiry=1,
-                    ring_start_pct=75, scale_reclaim=1, pack_reclaim=1, rejected_commands=0)
+                    ring_start_pct=trigger, scale_reclaim=1, pack_reclaim=1, rejected_commands=0)
     for info in (prev, end):
         owners = info["owners"]
         check(all(info[k] == v for k, v in settings.items()) and
@@ -64,6 +67,8 @@ def validate(row):
         # Older INFO sampled per-owner fields after reading the totals.
         # Both observations must fit between the snapshot and recovery.
         base = sum(1 + o["async_commits"] + o["expiry_commits"] for o in owners)
+        if restored:
+            base += row["seed"]["preparation"]["groups"]
         observed = base + sum(o["ring_async_commits"] for o in owners)
         check(sum(o["keys"] for o in owners) == info["keys"] and
               base + info["checkpoints"] == info["commit_generations"] <= observed <= row["reopened"],
@@ -72,11 +77,12 @@ def validate(row):
             check(info["commit_generations"] == observed, "owner publication mismatch")
     batch = row["PRELOAD"]
     sizes = initial(n)
+    initial_writes = 0 if restored else sum(1 + o["groups"] + o["pages"] for o in sizes)
     check(sizes == row["initial"] and row["checked"] == [o["keys"] for o in sizes] and
           sum(o["groups"] for o in sizes) == batch["groups"] and
           prev["keys"] == n and prev["checkpoints"] == prev["storage_refusals"] == 0 and
           prev["commit_generations"] == 4 + batch["groups"] and
-          prev["pages_written"] == sum(1 + o["groups"] + o["pages"] for o in sizes),
+          prev["pages_written"] == initial_writes,
           "preload or recovery accounting")
     check(batch["elapsed_ns"] > 0 and row["open_ns"] > 0 and
           row["elapsed_ns"] >= batch["elapsed_ns"] + seconds*10**9 + row["LOAD"]["drain_ns"],
@@ -96,21 +102,23 @@ def validate(row):
     check(events == row["model"] and digest == row["digest"], "reconstructed versions")
     check(len(row["written"]) == len(row["verify_writes"]) == 4 and
           all(size >= 0 and size % 4096 == 0 for size in row["written"] + row["verify_writes"]) and
-          end["pages_read"] > prev["pages_read"] > 0 and end["checkpoints"] > 0 and
+          end["pages_read"] > prev["pages_read"] > 0 and (end["checkpoints"] > 0) == (trigger == 75) and
           sum(o["expiry_commits"] for o in end["owners"]) > 0, "storage activity")
     # INFO samples the running owners. A maintenance publication can
     # finish between that observation and killing the two processes.
     check(sum(row["written"]) >= 4096 * end["pages_written"] > 4096 * prev["pages_written"] and
           row["reopened"] >= end["commit_generations"], "recovery counters")
     for s, e, a, b, size in zip(sizes, events, prev["owners"], end["owners"], row["written"]):
-        check(s["keys"] == a["keys"] == e["initial"] and a["async_commits"] == s["groups"] and
+        groups = 0 if restored else s["groups"]
+        base_pages = 0 if restored else 1 + s["pages"]
+        check(s["keys"] == a["keys"] == e["initial"] and a["async_commits"] == groups and
               not any(a[k] for k in a if k not in ("cpu", "keys", "async_commits")) and
               s["pages"] < (pages-7)*3//4, "owner preload")
         check(e["initial"] - e["expired"] <= b["keys"] <= e["initial"] and
-              b["async_commits"] + b["joined_sets"] == s["groups"] + e["writes"] and
+              b["async_commits"] + b["joined_sets"] == groups + e["writes"] and
               b["storage_refusals"] == e["errors"] and b["key_limit_refusals"] == 0 and
               b["expiry_commits"] <= min(b["expiry_reads"], e["ttl"]) and
-              size // 4096 >= 1 + s["pages"] + b["async_commits"] + b["expiry_commits"] +
+              size // 4096 >= base_pages + b["async_commits"] + b["expiry_commits"] +
               b["ring_async_commits"], "owner mutations")
 
 

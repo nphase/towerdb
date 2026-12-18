@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Require the cleaner to finish a full lap without client wakeups on both Linux runtimes."""
+import argparse
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import uuid
+
+from resume_capacity import kill, serve, target
+from cleaning_seed import flags
+from durable_report import check
+from spdk_group import refused
+
+KEYS = 1023
+# 1 initialization page, 146 conditional groups, 1 final SET, a full
+# relocation lap of 256 publications, and 2 copies of each data extent.
+PAGES = 1 + 146 + 1 + 256 + 2 * KEYS * 3
+
+
+def key(i):
+    return i.to_bytes(8, "little")
+
+
+def value(i):
+    return key(i) + b"x" * (8192-8)
+
+
+def run(root, seastar):
+    images = {root/f"disk{i}": uuid.uuid4() for i in range(4)}
+    for image in images:
+        with image.open("xb") as file:
+            os.posix_fallocate(file.fileno(), 0, 4096 * 4096)
+    opts = flags(75)
+    opts = opts[opts.index("--ring"):] + ["--reclaim-pause-us", "4000"]
+    with target(root, images, 0) as counters:
+        with serve(1, "--initialize", *opts, limit=2048, seastar=seastar) as (proc, client):
+            for i in range(0, KEYS-1, 7):
+                check(client.msetnx({key(k): value(k) for k in range(i, i+7)}), "failed initial group")
+            before = client.info()
+            check(before["reclaim_pause_us"] == 4000 and not before["checkpoints"] and
+                  before["keys"] == KEYS-1 and before["checkpoint_active_pages"] == 3066,
+                  "started cleaning too soon")
+            check(client.set(key(KEYS-1), value(KEYS-1)), "final SET")
+            # Do not call INFO, PING or any client command. Inspect SPDK
+            # over its separate management socket until all writes arrive.
+            start = time.monotonic_ns()
+            while True:
+                writes = counters()["bytes_written"]
+                if writes[0] >= PAGES * 4096:
+                    break
+                check(proc.poll() is None and time.monotonic_ns()-start < 30*10**9, "no idle progress")
+                time.sleep(.2)
+            elapsed = time.monotonic_ns()-start
+            check(writes == [PAGES*4096, 0, 0, 0], "unexpected physical writes")
+            # A descriptor write can still be waiting on its final barrier.
+            time.sleep(.25)
+            end = client.info()
+            check(end["ring_async_commits"] == end["checkpoints"] == 256 and
+                  end["commit_generations"] == 404 and end["pages_written"] == PAGES and
+                  end["keys"] == KEYS and not end["storage_refusals"], "incomplete idle lap")
+            kill(proc)
+    with target(root, images, 1) as counters:
+        with serve(1, "--ring", "--ring-start-pct", "95", limit=2048) as (proc, client):
+            check(client.info()["commit_generations"] == 404, "lost publication")
+            for i in range(0, KEYS, 32):
+                batch = range(i, min(i + 32, KEYS))
+                check(client.mget([key(k) for k in batch]) == [value(k) for k in batch], "recovery")
+            kill(proc)
+        check(counters()["bytes_written"] == [0]*4, "unexpected verification writes")
+    print(json.dumps(dict(runtime="seastar" if seastar else "native", verified=KEYS,
+                          pages=PAGES, commits=end["ring_async_commits"], observed_ns=elapsed)), flush=True)
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.parse_args()
+    os.sched_setaffinity(0, {9})
+    refused(1, b"--reclaim-pause-us requires", "--reclaim-pause-us", "4000")
+    for value_us in ("0", "10001"):
+        refused(1, b"invalid numeric option", "--reclaim-pause-us", value_us)
+    for runtime in (False, True):
+        with tempfile.TemporaryDirectory() as tmp:
+            run(Path(tmp), runtime)
