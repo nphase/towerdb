@@ -331,7 +331,7 @@ echo "$out"
 ./build/latency --churn-ms 100 --windows-stream --poll-workers 2 \
   --tls "$HOST" "$CERTS/server-ca.crt" "$CERTS/client.crt" "$CERTS/client.key" \
   6502 20 16000 259200 7820 > "$out/client"
-python3 -B tools/stream_check.py "$out/client"
+python3 -B tools/stream_check.py --deadlines "$out/client"
 ```
 
 After the schedule drains, stop all writers. Restart TowerDB with the original storage geometry. Keep other writers off the recovered instance and run the following command using the same client log. Repeat against a restored copy with its own host and credentials.
@@ -340,7 +340,7 @@ After the schedule drains, stop all writers. Restart TowerDB with the original s
 python3 -B tools/powercheck.py verify-stream "$out/client" "$HOST" 6502 "$CERTS"
 ```
 
-Require checked to match the key count, a zero exit from each command and scheduled GET p99 below 250,000 ns for the latency target. Check p99.9, individual slow seconds, missed deadlines and backlog separately. The command waits out the final TTL and reads every expected key over authenticated TLS. It requires the complete client log and rejects any storage refusal. Use the [separate acknowledgment witness](#independent-acknowledgment-ledger) when interrupting power during writes. A completed schedule cannot witness an in-flight write.
+Require checked to match the key count, a zero exit from each command and [an exact GET p99 pass](deadlines.md#exact-deadline-test) under 250,000 ns from scheduled arrival. Check p99.9, individual slow seconds, missed deadlines and backlog separately. The command waits out the final TTL and reads every expected key over authenticated TLS. It requires the complete client log and rejects any storage refusal. Use the [separate acknowledgment witness](#independent-acknowledgment-ledger) when interrupting power during writes. A completed schedule cannot witness an in-flight write.
 
 ## Cache and expiration regression tests
 

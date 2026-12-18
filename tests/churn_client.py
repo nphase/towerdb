@@ -161,6 +161,11 @@ with tempfile.TemporaryDirectory() as d:
     assert row["GET"]["samples"] == 340 and row["SET"]["samples"] == 60
     assert row["VERSIONS"] == {f"k{i}": v for i, v in enumerate(versions)}
     assert verify(source)["digest"] == digest
+    timing = verify(source, deadlines=True)["deadlines"]
+    assert timing["gets"] == 340 and timing["allowed_late"] == 3
+    assert timing["meets_get_p99"] == (row["windows"][0]["late"] <= 3)
+    assert timing["set_p99_ns"] == row["SET"]["p99_ns"]
+    assert timing["drain_ns"] == row["LOAD"]["drain_ns"]
     expected = [[0, 0] for _ in range(8)]
     for i in range(400):
         expected[i % 8][shard(key(i))] += 1

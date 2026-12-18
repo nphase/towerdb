@@ -15,6 +15,56 @@ from fill_report import check_replies
 from pulse_report import verify_watch
 
 
+TARGET_NS = 250_000
+
+
+def meets_deadline(samples, late, p99_ns, maximum):
+    """Check the nearest-rank p99 against exact counts before histogram rounding."""
+    check(0 <= late <= samples and 0 < p99_ns <= maximum
+          and bool(late) == (maximum >= TARGET_NS), "invalid deadline counters")
+    # ceil(99 * n / 100) on time permits floor(n / 100) late.
+    passed = late <= samples // 100
+    # Histogram::percentile returns the upper edge clipped to the maximum.
+    # A pass can appear to miss when the bin straddles the deadline.
+    last = TARGET_NS - 1
+    shift = max(0, last.bit_length() - 10)
+    edge = (((last >> shift) + 1) << shift) - 1
+    check((p99_ns < TARGET_NS) == passed or (passed and p99_ns == min(edge, maximum)),
+          "GET p99 contradicts exact deadline count")
+    return passed
+
+
+class DeadlineCounts:
+    """Track consecutive one-second misses with fixed memory over a long stream."""
+
+    def __init__(self):
+        self.seconds = self.gets = self.late = self.missed = self.streak = 0
+        self.longest = self.start = self.worst_late = self.worst_second = 0
+
+    def add(self, w):
+        self.seconds += 1
+        check(w["second"] == self.seconds, "nonconsecutive deadline windows")
+        self.gets += w["gets"]
+        self.late += w["late"]
+        if not self.worst_second or w["late"] > self.worst_late:
+            self.worst_late, self.worst_second = w["late"], self.seconds
+        if meets_deadline(w["gets"], w["late"], w["p99_ns"], w["max_ns"]):
+            self.streak = 0
+        else:
+            self.missed += 1
+            self.streak += 1
+            if self.streak > self.longest:
+                self.longest, self.start = self.streak, self.seconds - self.streak + 1
+
+    def summary(self, reads):
+        check(self.gets == reads["samples"] > 0, "deadline sample count")
+        met = meets_deadline(self.gets, self.late, reads["p99_ns"], reads["max_ns"])
+        return dict(target_ns=TARGET_NS, meets_get_p99=met, gets=self.gets, late=self.late,
+                    allowed_late=self.gets // 100, missed_seconds=self.missed,
+                    longest_miss_seconds=self.longest, first_longest_start=self.start or None,
+                    most_late_gets=self.worst_late, worst_second=self.worst_second)
+
+
 def latest(keys, operations):
     # For refusal-free logs, the last scheduled SET wins on each key's
     # one connection. Walk backwards only until every key has a winner.
@@ -41,11 +91,12 @@ def fields(parts):
     return row
 
 
-def verify(path, client=None):
+def verify(path, client=None, *, deadlines=False):
     # No refusal is acceptable in a qualification run. The operating
     # procedure separately requires checking the client's exit code.
     rows = {"status": 0}
-    seconds = rss = backlog = peak_backlog = late = over = blocked = other = maximum = 0
+    counts = DeadlineCounts()
+    seconds = rss = backlog = peak_backlog = over = blocked = other = maximum = 0
     with path.open(encoding="ascii") as f:
         p = fields(f.readline().split())
         rate, keys, duration = p["rate"], p["keys"], p["seconds"]
@@ -86,19 +137,18 @@ def verify(path, client=None):
                 seconds += 1
                 check(seconds == w["second"] <= duration and
                       w["gets"] == rate * 17 // 20 and w["sets"] == rate * 3 // 20 and
-                      not w["refused"] and w["late"] <= w["gets"] and
+                      not w["refused"] and
                       w["peak_kib"] >= max(1, rss) and w["backlog"] <= backlog + rate and
                       max(w["dispatch_p99_ns"], w["rtt_p99_ns"]) <= w["p99_ns"] and
                       w["set_p99_ns"] > 0 and
-                      0 < w["p99_ns"] <= w["p999_ns"] <= w["max_ns"] and
-                      bool(w["late"]) == (w["max_ns"] >= 250000), "invalid window")
+                      0 < w["p99_ns"] <= w["p999_ns"] <= w["max_ns"], "invalid window")
                 backlog, rss = w["backlog"], w["peak_kib"]
                 peak_backlog = max(peak_backlog, backlog)
                 maximum = max(maximum, w["max_ns"])
-                late += w["late"]
+                counts.add(w)
                 blocked += w["blocked_ns"]
                 other += w["other_ns"]
-                over += w["p99_ns"] >= 250000
+                over += w["p99_ns"] >= TARGET_NS
                 continue
             check(seconds == duration and name not in rows, "incomplete windows or duplicate summary")
             if name == "WATCH":
@@ -137,7 +187,7 @@ def verify(path, client=None):
           backlog + rows["LOAD"]["in_window"] == offered and
           maximum == rows["GET"]["max_ns"] and
           (blocked, other) == (rows["DISPATCH"]["blocked_ns"], rows["DISPATCH"]["other_ns"]) and
-          late == sum(rows["GET_LATE"][k] for k in ("both", "dispatch_only", "rtt_only", "combined")),
+          counts.late == sum(rows["GET_LATE"][k] for k in ("both", "dispatch_only", "rtt_only", "combined")),
           "window totals")
     counters = rows["STREAM"]
     expected = {"peak_per_lane"}
@@ -157,10 +207,14 @@ def verify(path, client=None):
         check(sum(rows[k]["samples"] for k in parts) == rows["GET"]["samples"] and
               all(sum(rows[k + "_SUM"][field] for k in parts) == expected
                   for field, expected in rows["GET_SUM"].items()), "read totals")
-    result = dict(commands=offered, seconds=duration, over_budget_seconds=over, late_gets=late,
+    result = dict(commands=offered, seconds=duration, over_budget_seconds=over, late_gets=counts.late,
                   peak_backlog=peak_backlog, client_peak_kib=rss, digest=rows["VERSIONS"],
                   get_p99_ns=rows["GET"]["p99_ns"], get_p999_ns=rows["GET"]["p999_ns"],
                   checked=0)
+    exact = counts.summary(rows["GET"])
+    if deadlines:
+        result["deadlines"] = dict(**exact, set_p99_ns=rows["SET"]["p99_ns"],
+                                   final_backlog=backlog, drain_ns=rows["LOAD"]["drain_ns"])
     if client is not None:
         check(client.info().get("durability") == "durable", "expected durable acknowledgments")
         # No writes may race the check. Wait out even the last timed SET.
@@ -176,7 +230,9 @@ def verify(path, client=None):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("log", type=Path)
+    cli.add_argument("--deadlines", action="store_true", help="report exact 250 us GET counts and consecutive misses")
+    args = cli.parse_args()
     try:
-        print(json.dumps(verify(cli.parse_args().log), sort_keys=True))
+        print(json.dumps(verify(args.log, deadlines=args.deadlines), sort_keys=True))
     except (OSError, KeyError, ValueError) as error:
         sys.exit(f"stream verification failed: {error}")

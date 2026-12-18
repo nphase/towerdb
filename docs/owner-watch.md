@@ -16,6 +16,8 @@ The [follow-up](target-watch.md) measures the target poller alongside the owners
 
 This repeats the [300,000-record run](native-tls.md#larger-working-set) with a diagnostic on each of four native owners. The same Linux ARM64 VM hosts two containers, one for the client and one for the database and four RAM-backed SPDK NVMe/TCP targets. Guest CPUs 2, 4, 6 and 8 serve requests, CPU 1 serves storage, CPUs 10 and 11 run the client and CPU 7 samples the clock independently. The 20 established connections use direct mutual TLS and Redis AUTH. Each second schedules 13,600 GETs and 2,400 durable SETs. Some updates expire after 100 ms. The timer includes delays behind prior commands. Preload and handshakes precede the timed schedule.
 
+The [exact deadline count](deadlines.md#exact-deadline-test) gives 42 missed seconds. The table uses the histogram upper bound, which includes one borderline second with exactly 99% of reads on time.
+
 [The recorded data](results/docker-cycle-ownerwatch.jsonl) includes every slow second. The first tables follow the [client observer definitions](pulse.md#reading-the-timing-tables). The [recovery check](../ci/cycle_trial.py) kills the server after the client drains, leaves the targets powered, reopens and compares every key with an independent replay of acknowledged versions and expirations.
 
 | Worker | GET p99 µs | GET p99.9 ms | SET p99 µs | Seconds over budget | Late GETs | Peak backlog | Peak queue | Client peak KiB, first → last | Refused |

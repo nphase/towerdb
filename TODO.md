@@ -53,6 +53,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare native handshakes inline and on an extra CPU](docs/admission.md#isolating-native-handshakes). Keep the original socket owners and validate the TLS handoff, pending limit, authentication, process recovery and shutdown with partial handshakes.
 - [x] [Fill the global client limit with the handshake worker enabled](docs/native-tls.md#reproduction-and-tests). Exercise the final available socket, existing durable operations, excess connection refusal and slot reuse.
 - [ ] [Reproduce the two native paths and the polling proxy on independent kernels](docs/admission.md#separate-linux-hosts). Repeat in both orders and retain every missed deadline.
+- [x] [Check exact p99 deadline counts](docs/deadlines.md) and consecutive misses across the five-minute runs. Distinguish histogram rounding from actual late reads.
 - [ ] Repeat [five-minute encrypted trials](docs/stream.md) with a separate client and physical storage. Record host-local scheduling pauses, first late requests, queue depth and recovery after each pass. Repeat the [reporter placement comparison](docs/target-watch.md) there.
 - [ ] Separate client scheduling and proxy processing on the private two-host route. Use host-local intervals. Test closer host placement separately with the same authentication and TLS.
 - [x] [Compare bounded groups of queued SETs](docs/stalls.md#sharing-publication-between-queued-sets) with individual publication, retaining both flushes and crash recovery checks.
