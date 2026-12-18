@@ -32,6 +32,8 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
+[One million live records](docs/live-capacity.md#one-million-full-values) passed verification after a resumable load on four file-backed SPDK controllers. The first restart recovered 98,318 records. The loader verified those values, added 901,682 records and checked all 8.192 GB of payload after the second restart. This covers 0.001% of the 100B target. The OS and physical storage stayed powered.
+
 [Resumable loading](docs/live-capacity.md#resumable-initial-loads) checked an interrupted population on four file-backed SPDK controllers. The first restart recovered 6,169 keys with 4,096 recorded in the journal. The client verified existing bytes before filling the gaps. The second restart verified all 16,384 records. The [first million-key attempt](docs/live-capacity.md#incomplete-million-key-pilot) stopped after a socket timeout and is excluded from successful loads.
 
 [Two connection saturation tests](docs/admission.md#saturating-the-pending-limit) filled all 32 pending slots in 24 bursts. The server closed 768 excess connections and accepted every scheduled write. GET p99 on established sockets was **103.4 and 101.6 µs**. Seven individual seconds missed the target. These bursts admitted fewer new sessions per minute than the sustained comparison.

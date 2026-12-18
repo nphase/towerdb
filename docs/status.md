@@ -20,7 +20,7 @@ The [initial model](experiments.md#device-fault-model) supplies deterministic fa
 
 | Phase | Working today | Evidence still needed |
 |---|---|---|
-| M1 · Index | Billion-key benchmarks and a two-host test of 100 billion index entries. All 100 billion IDs routed. | Full live payloads on one host with measured memory use and recovery. |
+| M1 · Index | Billion-key benchmarks and a two-host test of 100 billion index entries. All 100 billion IDs routed. [One million live values verified](live-capacity.md#one-million-full-values). | Full live payloads on one host with measured memory use and recovery. |
 | M2 · NVMe | SPDK reads and writes, DMA buffers, NVMe/TCP and virtual PCIe comparison with direct I/O. | Physical PCIe drives under sustained traffic. |
 | M3 · Network | Pinned owners, multiple controllers, RESP, Redis comparisons, AUTH, mutual TLS and a shared limit on pending connections. | Remote multicore test with separate client and server hosts, including connection churn. |
 | M4 · Space and expiry | TTL, asynchronous expiry and reclamation, circular log, packing and high-fill tests. | Sustainable write admission and physical NAND wear at steady state. |
@@ -55,7 +55,7 @@ Across [611 local SPDK trials](validation.md#recent-latency-and-capacity-checks)
 
 ## What the capacity tests prove
 
-The [four-controller capacity trial](nvme-set.md#live-capacity) recovered 261,224 full 8 KiB values. The mixed-size trials covered 300,000 records. The [index check](experiments.md#concurrent-100-billion-entry-index-check) and [routing scan](route-capacity.md) address different questions from these live trials.
+The [largest capacity trial](live-capacity.md#one-million-full-values) recovered 98,318 keys on its first restart. The loader finished the population and verified **one million full 8 KiB values** after a second restart of the database and storage service. Four disposable files backed the NVMe/TCP namespaces. The [earlier RAM-backed test](nvme-set.md#live-capacity) recovered 261,224 such values. The mixed-size trials covered 300,000 records. The [index check](experiments.md#concurrent-100-billion-entry-index-check) and [routing scan](route-capacity.md) address different questions from these live trials.
 
 At 100 billion keys the current [four-owner sizing model](route-capacity.md#initial-load-sizing) calls for about 1.50 TB of index and expiry memory before cache, DMA and other process overhead. If every value is 8 KiB, the default 75% cleaning trigger implies about 1.64 PB of namespace capacity at initial load. Actual size distributions and churn matter to a cost comparison with Aerospike.
 

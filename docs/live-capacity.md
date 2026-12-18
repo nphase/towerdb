@@ -1,5 +1,7 @@
 # Verifying live records across a restart
 
+The [interrupted million-key load](#one-million-full-values) reopened four file-backed NVMe/TCP targets twice and verified every value.
+
 The [four-controller follow-up](nvme-set.md#live-capacity) repeated the same check at eight times the storage capacity. It verified 522,404 values across two separate loads.
 
 **Both loads stopped at exactly the key limit predicted for the busiest owner.** The server reopened after process loss and returned all 65,133 acknowledged values across the two runs. Each run also tried one extra key. The server refused it even with free positions on other owners. Both refused keys were absent after restart.
@@ -103,7 +105,33 @@ The [file-backed regression test](../tests/live_range.py) interrupts the loader 
 
 ### Incomplete million-key pilot
 
-The [first million-key attempt](results/docker-resume-timeout.json) interrupted the client at 98,316 records with 65,536 in the journal. Both services restarted. During the resume phase the last completed cursor was **786,432**. A five-second socket read timed out. The original fixture cleaned up the temporary images on exit, so the exact outstanding set and the cause of the delay are unknown. This run has no final verification and does not count as a successful population test. The next run uses a retained volume and an explicit 60-second socket timeout for capacity operations. The default remains five seconds. Neither setting changes the server's durability barriers or the latency benchmark.
+The [first million-key attempt](results/docker-resume-timeout.json) interrupted the client at 98,316 records with 65,536 in the journal. Both services restarted. During the resume phase the last completed cursor was **786,432**. A five-second socket read timed out. The original fixture cleaned up the temporary images on exit, so the exact outstanding set and the cause of the delay are unknown. This run has no final verification and does not count as a successful population test. The retry used a retained volume and an explicit 60-second socket timeout for capacity operations. The default remains five seconds. Neither setting changes the server's durability barriers or the latency benchmark.
+
+### One million full values
+
+After the [incomplete pilot](#incomplete-million-key-pilot), the [million-key retry](results/docker-resume-million.json) used IDs 99,999,000,000 through 99,999,999,999, retained controller files on a private Docker volume and used a 60-second socket timeout. It verified **8,192,000,000 payload bytes** after the second restart. Owners 0 through 3 held 249,708, 249,292, 249,970, 251,030 records respectively. Each namespace had 4 GiB. Both the four controller files and client journal were on the same VM. Killing both services left the OS, VM and physical storage powered.
+
+| Stage | Keys on open | Keys at end | Journal keys | Open s | Client s | Server RSS MiB at end | Device bytes written |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| load | 0 | 98,318 | 65,536 | 16.597 | 202.732 | 47.0 | 1,610,858,496 |
+| resume | 98,318 | 1,000,000 | 1,000,000 | 9.345 | 1,766.481 | 54.9 | 14,773,157,888 |
+| verify | 1,000,000 | 1,000,000 | 1,000,000 | 93.642 | 59.294 | 46.2 | 0 |
+
+The loader had recorded 65,536 keys when it stopped. The database held 98,318. The resume pass checked the prefix and reused all 32,782 additional matching values. It wrote the remaining 901,682 keys. The controllers reported 16,384,016,384 bytes written, exactly four pages per record plus four initialization pages. The final verification wrote zero pages. No cleaning or refusal occurred.
+
+Opening the populated server took 93.642 seconds including startup and authentication. The client took 59.294 seconds to read and compare every value. These times describe this file-backed recovery test. They do not measure physical PCIe latency or steady-state throughput. The population is **0.001%** of the 100B target. At that scale a test must also account for the hardware failure domains, measured memory use, free space and sustained updates.
+
+### Restarting the loader from a new container
+
+In a separate 16,384-key test the [first container](results/docker-resume-stop.json) stopped with 4,096 keys journaled and 6,158 on the target. A [new container](results/docker-resume-continued.json) opened the retained volume with fresh TLS credentials. It reused 2,062 values beyond the checkpoint, wrote the missing 10,226, restarted both services and verified the population. The table combines both invocations. Each controller starts with fresh counters.
+
+| Stage | Keys on open | Keys at end | Journal keys | Open s | Client s | Server RSS MiB at end | Device bytes written |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| load | 0 | 6,158 | 4,096 | 0.730 | 5.085 | 32.5 | 100,909,056 |
+| resume | 6,158 | 16,384 | 16,384 | 0.721 | 8.596 | 32.2 | 167,542,784 |
+| verify | 16,384 | 16,384 | 16,384 | 0.923 | 1.096 | 31.4 | 0 |
+
+A [third container](results/docker-resume-verified.json) opened the completed journal. It verified all 134,217,728 payload bytes with zero writes on every controller. The regression test compares the journal cursor, owner populations and generation counts across process boundaries and checks all writes against the number of new records.
 
 ### Reproduce the interruption
 

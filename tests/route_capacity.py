@@ -184,6 +184,8 @@ def check_resumed(path, population):
         resume_report.report(row)
     assert table.getvalue().strip() in (root / "docs/live-capacity.md").read_text()
     assert row["count"] == population and row["first"] == LIMIT - population
+    if population == 1000000:
+        assert row["socket_timeout"] == 60
     routed = count(row["first"], row["count"], 4)
     assert (row["hash_sum"], row["id_sum"]) == (routed["hash_sum"], routed["id_sum"])
     assert plan(routed["bins"], 4)["counts"] == row["counts"]
@@ -207,6 +209,27 @@ def check_resumed(path, population):
         obj[key] += 1
         rejects(resume_report.validate, row)
         obj[key] -= 1
+
+
+def check_split(directory):
+    cut, continued, verified = [
+        json.loads((directory / f"docker-resume-{name}.json").read_text())
+        for name in ("stop", "continued", "verified")]
+    assert cut["incomplete"] is True and cut["count"] == 16384
+    rejects(resume_report.validate, cut)
+    # Every invocation starts with fresh counters but the original persistent state.
+    geometry = {k: v for k, v in cut.items() if k not in ("stages", "incomplete")}
+    for prev, current in [(cut, continued), (continued, verified)]:
+        assert {k: current[k] for k in geometry} == geometry
+        end = prev["stages"][-1]
+        assert current["starting"] == dict(done=end["done"], snapshot=dict(end["snapshot"], pages_written=0))
+        resume_report.validate(current)
+    # Account for the initial publication and writes in the interrupted process as well.
+    combined = dict(geometry, stages=cut["stages"] + continued["stages"])
+    with redirect_stdout(StringIO()) as table:
+        resume_report.report(combined)
+    assert table.getvalue().strip() in (root / "docs/live-capacity.md").read_text()
+    assert verified["stages"][0]["snapshot"] == continued["stages"][-1]["snapshot"]
 
 
 def check_replacements(path, series):
@@ -242,6 +265,8 @@ if data.exists():
     check_full(data)
     check_live(data.with_name("docker-live-capacity.jsonl"))
     check_resumed(data.with_name("docker-resume-small.json"), 16384)
+    check_resumed(data.with_name("docker-resume-million.json"), 1000000)
+    check_split(data.parent)
     failed = json.loads(data.with_name("docker-resume-timeout.json").read_text())
     assert failed["incomplete"] is True and failed["socket_timeout"] == 5
     assert failed["checkpoints"] == list(range(65536, 786433, 65536))
