@@ -143,6 +143,27 @@ template <class Clock> class BasicReactor {
     Time extra_begin{};
     std::chrono::microseconds reclaim_pause{};
     Time reclaim_after{};
+    // In a fresh automatic pass, retire roughly start pages for every
+    // (data_limit - start) new pages. Account only after the final flush.
+    // Time and pressure can pay off a shortfall. Never accumulate a burst
+    // larger than one source window, even following a large MSETNX.
+    struct PagePace {
+        size_t baseline = 0, next = 0;
+        int64_t debt = 0;
+        void charge(size_t used, size_t retired, size_t written, int64_t start, int64_t room) {
+            // Exclude relocation and wrap padding. Between cleaner slices
+            // only foreground appends and expiry can add data pages.
+            const auto prior = used + retired - written;
+            const auto added = baseline && prior > baseline ? prior - baseline : 0;
+            constexpr int64_t window = AsyncCommit::max_reclaim_pages;
+            // Each factor is at most 39 bits times a bounded page count.
+            const int64_t earned = int64_t(std::min<size_t>(added, 2 * window)) * start;
+            debt = std::clamp(debt - earned, -window * room, int64_t(0)) + int64_t(retired) * room;
+            baseline = used;
+            next = used + (debt > 0 ? (debt + start - 1) / start : 0);
+        }
+    };
+    std::optional<PagePace> page_pace;
     ReclaimTrace* reclaim_trace = nullptr;
     // A pass covers both resuming queued commands and fresh socket dispatch.
     // Charge hits and misses alike, even when no DMA slot is needed.
@@ -259,16 +280,22 @@ template <class Clock> class BasicReactor {
     // Only defer the next *automatic* relocation after the previous
     // slice's final barrier. Do not retain DMA slots or a writer while
     // waiting. Deadlines, explicit checkpoints and space pressure win.
-    bool defer_reclaim(Time now) const {
-        if (now >= reclaim_after || now >= tick || !db.log.automatic || !db.log.remaining)
+    bool pacing() const { return page_pace || reclaim_pause.count(); }
+    bool wait_for_growth(Time now) const {
+        if (now >= reclaim_after || !db.log.automatic || !db.log.remaining)
             return false;
         // Never consult staged index or ring state to plan foreground
         // space. advance() rechecks after publication, before resuming.
         if (publishing())
             return true;
+        if (page_pace && db.pages() - db.log.gap >= page_pace->next)
+            return false;
         constexpr auto coverage = Engine::slice_extents * (1 + early_limit);
-        return !db.expiry_pending(clock.wall_ms()) &&
-               !db.needs_set_space(256, 8192, true, coverage);
+        return !db.needs_set_space(256, 8192, true, coverage);
+    }
+    bool defer_reclaim(Time now) const {
+        return now < tick && wait_for_growth(now) &&
+               (publishing() || !db.expiry_pending(clock.wall_ms()));
     }
     std::vector<Slot> slots;
     size_t pending = 0;
@@ -278,6 +305,14 @@ template <class Clock> class BasicReactor {
     // These DMA slots are separate from the GET pool. Only the owner moves
     // the cursor, after every slot is released and no command is publishing.
     void start_reclaim() {
+        if (page_pace && db.log.automatic && db.log.remaining) {
+            if (db.pages() - db.log.gap >= page_pace->next)
+                ++reclaim_growth_slices;
+            else if (clock.now() >= reclaim_after)
+                ++reclaim_timer_slices;
+            else
+                ++reclaim_pressure_slices;
+        }
         reclamation = Phase::reading;
         if (requests)
             reclaim_trace = requests->reclaim(trace_owner, db.epoch() + 1, extra_slices);
@@ -602,9 +637,18 @@ template <class Clock> class BasicReactor {
         }
         if (reclamation == Phase::publishing && poll_reclaim()) {
             // Releasing wrap padding does not free any data allowance.
-            const bool freed = db.retirement.retired > db.retirement.written;
+            const auto retired = db.retirement.retired, written = db.retirement.written;
+            const bool freed = retired > written;
             db.finish_reclaim();
-            if (reclaim_pause.count() && db.log.automatic && db.log.remaining)
+            if (page_pace) {
+                if (db.log.automatic && db.log.remaining) {
+                    page_pace->charge(db.pages() - db.log.gap, retired, written, db.log.start,
+                                      db.data_limit() - db.log.start);
+                    reclaim_after = clock.now() + Ms(10);
+                } else {
+                    *page_pace = {};
+                }
+            } else if (reclaim_pause.count() && db.log.automatic && db.log.remaining)
                 reclaim_after = clock.now() + reclaim_pause;
             if (reclaim_trace) {
                 reclaim_trace->done = clock.point();
@@ -777,7 +821,11 @@ template <class Clock> class BasicReactor {
         }
         // Yield at most one slice between cleaner publications. Never
         // change the index with a source window or publication in flight.
-        if (allow_append && !cleaner_turn && db.can_sweep_during_reclaim() &&
+        // An expiry continuation can move tick forward to now. Service
+        // due TTL work without spending a cleaner turn on that alone.
+        // Once the cleaner is eligible, the ordinary alternation resumes.
+        const bool paced = allow_append && page_pace && wait_for_growth(now);
+        if (allow_append && (!cleaner_turn || paced) && db.can_sweep_during_reclaim() &&
             db.expiry_pending(clock.wall_ms())) {
             auto wall = clock.wall_ms();
             ++expiry_interleaves;
@@ -791,7 +839,7 @@ template <class Clock> class BasicReactor {
             }
         } else if (reclamation != Phase::off && (db.copying() || db.needs_cleaning())) {
             // Inline maintenance in issue() must leave the writer available.
-            if (allow_append) {
+            if (allow_append && (!paced || db.expiry_pending(clock.wall_ms()))) {
                 cleaner_turn = false;
                 extra_slices = 0;
                 start_reclaim();
@@ -833,6 +881,7 @@ template <class Clock> class BasicReactor {
     uint64_t extra_runs = 0, extra_ns = 0, extra_max_ns = 0, extra_ge_250us = 0;
     size_t reclaim_writes = 0, paced_groups = 0, resumed_gets = 0;
     size_t reclaim_reads_saved = 0;
+    size_t reclaim_growth_slices = 0, reclaim_timer_slices = 0, reclaim_pressure_slices = 0;
     void enable_coalesced_reclaim_reads() {
         if (reclamation == Phase::off)
             throw std::invalid_argument("combined source reads require async reclamation");
@@ -863,8 +912,13 @@ template <class Clock> class BasicReactor {
             throw std::invalid_argument("scaled reclamation requires async reclamation and paced groups");
         scale_reclaim = true;
     }
+    void enable_page_pacing() {
+        if (reclamation == Phase::off || reclaim_pause.count())
+            throw std::invalid_argument("page pacing requires async reclamation without a fixed pause");
+        page_pace.emplace();
+    }
     void set_reclaim_pause(size_t us) {
-        if (reclamation == Phase::off || !us || us > 10000)
+        if (reclamation == Phase::off || page_pace || !us || us > 10000)
             throw std::invalid_argument("reclamation pause requires async reclamation and 1 to 10000 us");
         reclaim_pause = std::chrono::microseconds(us);
     }
@@ -1347,7 +1401,7 @@ template <class Clock> class BasicReactor {
              db.copying() || db.needs_cleaning())) {
             // Draining a slow commit here would strand ready read replies
             // in their output buffers until the final flush.
-            if (reclaim_pause.count() && defer_reclaim(now)) {
+            if (pacing() && defer_reclaim(now)) {
                 maintenance_due = false;
             } else if (publishing() || (yield_reads && had_reads)) {
                 if (yield_reads && had_reads && !maintenance_due)
@@ -1369,7 +1423,7 @@ template <class Clock> class BasicReactor {
             return 0;
         auto deadline = std::min(tick, flush);
         if (db.copying()) {
-            if (!reclaim_pause.count() || !defer_reclaim(clock.now()))
+            if (!pacing() || !defer_reclaim(clock.now()))
                 return 0;
             deadline = std::min(deadline, reclaim_after);
         }

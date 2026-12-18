@@ -94,6 +94,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Give a queued SET a bounded wait at the relocation reserve](docs/async-reclaim.md#waiting-for-space) and test refusal when all records are live.
 - [x] [Test earlier cleaning under pressure](docs/async-reclaim.md#cleaning-through-live-records). Account for extra waits and any remaining refusals.
 - [x] [Trace scheduled GET outliers through asynchronous reclamation](docs/reclaim-traces.md). Compare observed completion intervals, active work and client scheduling with and without CPU samples.
+- [x] [Pace automatic cleaning by newly appended pages](docs/reclaim-pacing.md). Check idle progress on native and Seastar and compare controller writes, queueing and restart on matching full-value images.
+- [ ] Measure how much cleaning remains at the end of traffic. Compare writes through a complete quiet lap on the same images and repeat with a sustained load larger than the log before choosing a default.
 - [x] [Compare separate and combined cleaner reads on identical million-key images](docs/reclaim-reads.md#one-million-full-values). Include backlog, drain time, controller writes and full recovery.
 - [ ] Repeat the million-key comparison in both orders with the [calculated no-cleaning control](docs/reclaim-reads.md#predicting-when-cleaning-could-start). Keep the same files, arrivals and durability. Check storage latency independently from client scheduling.
 - [x] [Combine adjacent cleaner reads](docs/reclaim-reads.md), reuse reserved DMA slots and exercise physical wrap, cache holes, interruption and recovery on the native and Seastar paths.

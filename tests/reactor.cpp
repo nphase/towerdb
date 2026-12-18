@@ -1013,7 +1013,7 @@ void reclaim_collision() {
     require(r.reclaim_inline_gets == 2 && r.reclaim_extents == 1 && db.cleaned == 1);
 }
 
-void reclaim_pause(bool explicit_pass, bool expiry) {
+void reclaim_pause(bool explicit_pass, bool expiry, bool paced = false) {
     Media io;
     Engine db(io, 100, true, Engine::Format::ring);
     db.enable_expiry_budget(8);
@@ -1036,11 +1036,21 @@ void reclaim_pause(bool explicit_pass, bool expiry) {
         }
         require(rejected);
     }
-    r.set_reclaim_pause(4000);
+    if (paced) {
+        r.enable_page_pacing();
+        try {
+            r.set_reclaim_pause(4000);
+            require(false);
+        } catch (const std::invalid_argument&) {
+        }
+    } else {
+        r.set_reclaim_pause(4000);
+    }
+    const int delay = paced ? 10 : 4;
     for (int i = 0; !r.reclaim_commits && i < 64; ++i)
         r.advance();
     require(r.reclaim_commits == 1 && db.copying() && !r.publishing() && io.order.empty());
-    require(r.timeout_ms() == (explicit_pass ? 0 : 4));
+    require(r.timeout_ms() == (explicit_pass ? 0 : delay));
     if (explicit_pass) {
         r.advance();
         require(r.reclaiming());
@@ -1051,6 +1061,11 @@ void reclaim_pause(bool explicit_pass, bool expiry) {
         for (int i = 0; !r.expiry_commits && i < 64; ++i)
             r.advance();
         require(r.expiry_commits == 1 && r.reclaim_commits == 1);
+        if (paced) {
+            for (int i = 0; i < 64; ++i)
+                r.advance();
+            require(r.reclaim_commits == 1 && r.timeout_ms() == delay);
+        }
     } else {
         ReplyTarget set, read;
         send(r, set, {"SET", "48", "new"});
@@ -1059,21 +1074,68 @@ void reclaim_pause(bool explicit_pass, bool expiry) {
         for (int i = 0; i < 64; ++i)
             r.advance();
         require(set.output == "+OK\r\n" && read.output == bulk("new"));
-        time.steady = 3;
+        time.steady = delay - 1;
         r.advance();
         require(!r.publishing() && r.reclaim_commits == 1 && r.timeout_ms() == 1);
-        time.steady = 4;
+        time.steady = delay;
         require(!r.timeout_ms());
         r.advance();
         require(r.reclaiming());
+        require(r.reclaim_timer_slices == paced);
     }
     r.shutdown();
+    require(!r.reclaim_pressure_slices && !r.reclaim_growth_slices);
     Engine reopened(io, 100, false, Engine::Format::ring);
     require(reopened.get("48", 0)->value == (expiry || explicit_pass ? value : "new"));
     require(bool(reopened.get("60", 0)) == !expiry);
 }
 
-void reclaim_pressure(bool space, bool scale = false, bool timed = false, bool pause = false) {
+void reclaim_growth() {
+    Media io;
+    Engine db(io, 100, true, Engine::Format::ring);
+    const std::string value(8192, 'v');
+    for (size_t i = 0; i < 68; ++i)
+        db.put({std::to_string(i), value});
+    db.commit();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, true, false, false, false, true);
+    r.enable_page_pacing();
+    auto settle = [&](size_t expected) {
+        for (int i = 0; i < 64; ++i)
+            r.advance();
+        require(!r.publishing() && db.copying() && r.timeout_ms() == 10);
+        require(r.reclaim_commits == expected && r.reclaim_growth_slices == expected - 1);
+        require(!r.reclaim_pressure_slices && !r.reclaim_timer_slices);
+    };
+    settle(1);
+    // Retiring 12 pages earns a wait for four new pages at 75% fill.
+    // Two three-page appends overshoot. Keep the two pages of credit
+    // for the next window, ignoring the cleaner's own writes.
+    const std::string next(8192, 'n');
+    for (int n = 0; n < 3; ++n) {
+        ReplyTarget set;
+        send(r, set, {"SET", std::to_string(48 + n), next});
+        settle(1 + n);
+        require(set.output == "+OK\r\n");
+    }
+    // A seven-key batch adds 21 pages at once. Allow one extra
+    // window of credit, then defer again even with no clock progress.
+    ReplyTarget batch;
+    send(r, batch, {"MSETNX", "68", next, "69", next, "70", next, "71", next,
+                    "72", next, "73", next, "74", next});
+    settle(5);
+    require(batch.output == ":1\r\n");
+    r.shutdown();
+    Engine reopened(io, 100, false, Engine::Format::ring);
+    for (int n = 0; n < 75; ++n) {
+        const auto record = reopened.get(std::to_string(n), 0);
+        require(record && record->value == ((n >= 48 && n < 51) || n >= 68 ? next : value));
+    }
+}
+
+void reclaim_pressure(bool space, bool scale = false, bool timed = false, bool pause = false,
+                      bool paced = false) {
     Media io;
     Engine db(io, 100, true, Engine::Format::ring);
     const std::string old(8192, 'o'), next(8192, 'n');
@@ -1088,6 +1150,8 @@ void reclaim_pressure(bool space, bool scale = false, bool timed = false, bool p
                                  true, 1, true, false, false, false, true);
     if (scale)
         r.enable_scaled_reclaim();
+    if (paced)
+        r.enable_page_pacing();
     if (pause)
         r.set_reclaim_pause(10000); // Frozen clock. Pressure must override the timer.
     if (timed)
@@ -1114,6 +1178,13 @@ void reclaim_pressure(bool space, bool scale = false, bool timed = false, bool p
     require(r.extra_runs == 1 && r.extra_ge_250us == timed);
     require(r.extra_ns == (timed ? 1000000 : 0) && r.extra_max_ns == r.extra_ns);
     require(r.reclaim_extra_slices == (space ? 2 : 16));
+    if (paced) {
+        // With only eight free pages the first windows must retire
+        // fewer than 12 pages. A successful three-page SET can then
+        // trigger another window in the pass that publishes its reply.
+        require(r.reclaim_pressure_slices >= r.reclaim_extra_slices && !r.reclaim_timer_slices);
+        require(r.reclaim_growth_slices == size_t(space));
+    }
     require(!r.reclaim_early_slices && r.reclaim_limit_hits == !space);
     r.shutdown();
     require(unrelated.output == bulk(old) && after.output == bulk(space ? next : old));
@@ -2964,6 +3035,12 @@ int main() {
     reclaim_pause(false, false);
     reclaim_pause(false, true);
     reclaim_pause(true, false);
+    reclaim_pause(false, false, true);
+    reclaim_pause(false, true, true);
+    reclaim_pause(true, false, true);
+    reclaim_growth();
+    reclaim_pressure(true, true, false, false, true);
+    reclaim_pressure(false, true, false, false, true);
     reclaim_pressure(true, true, false, true);
     reclaim_pressure(false, true, false, true);
     reclaim_pressure(true);

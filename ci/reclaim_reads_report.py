@@ -14,13 +14,18 @@ from cycle_ledger import expires, shard
 from live_schedule import Versions
 from stream_check import verify
 
-ORDERS = ["AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC"]
+ORDERS = ["AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP"]
 
 
-def idle(path):
+def idle(path, *, paced=False):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
-    check(len(rows) == 4, "incomplete idle comparison")
-    for row, runtime, merged in zip(rows, ["native"] * 2 + ["seastar"] * 2, [False, True] * 2):
+    modes = [False] if paced else [False, True]
+    check(len(rows) == 2 * len(modes), "incomplete idle comparison")
+    cases = [(runtime, merged) for runtime in ("native", "seastar") for merged in modes]
+    for row, (runtime, merged) in zip(rows, cases):
+        if paced:
+            check(row["timer"] == 255 and row["growth"] == row["pressure"] == 0
+                  and row["observed_ns"] >= 2 * 10**9, "invalid idle pacing")
         check(row["runtime"] == runtime and row["combined"] is merged and row["observed_ns"] > 0
               and row["commits"] == 256 and row["pages"] == 6542 and row["verified"] == 1023
               and row["reads"] == (256 if merged else 1023), "wrong idle comparison")
@@ -69,7 +74,7 @@ def control_trigger(plan, routes, rate):
     return pct
 
 
-def validate(row, stream, merged, *, control=False):
+def validate(row, stream, merged, *, control=False, paced=False):
     plan = stream["live"]
     recovery, load, state = row["recovered"], row["load"], row["before"]
     count = plan["count"]
@@ -122,6 +127,9 @@ def validate(row, stream, merged, *, control=False):
         pct = row.get("trial_pct", 75)  # Original two-way runs used a fixed trigger.
         check(pct == 75, "changed cleaning trigger")
     check(len(row["cleaner"]) == 4, "missing owner")
+    reasons = dict(growth=0, timer=0, pressure=0)
+    check(row.get("paced", False) is paced and len(row.get("pacing", [])) == (4 if paced else 0)
+          and not (paced and (merged or control)), "wrong cleaner pacing")
     for i, owner in enumerate(row["cleaner"]):
         commands, saved, commits = (owner[k] for k in ("reads", "reads_saved", "commits"))
         # Up to two physical pieces at wrap and five logical sources. INFO
@@ -129,6 +137,14 @@ def validate(row, stream, merged, *, control=False):
         check(0 <= commits <= commands <= (commits + 1) * (2 if merged else 5)
               and 0 <= saved <= 3 * commands and (merged or not saved)
               and 0 <= owner["writes"] <= 2 * commits, "invalid owner counts")
+        if paced:
+            counts = row["pacing"][i]
+            # One start per non-initial slice. INFO can include the
+            # next submission before its final barrier.
+            check(counts.keys() == reasons.keys() and all(type(n) is int and n >= 0 for n in counts.values())
+                  and sum(counts.values()) <= commits, "invalid pacing counters")
+            for key, n in counts.items():
+                reasons[key] += n
         limit = bounds["owners"][i]
         check((not commands or limit["earliest_ns"] is not None)
               and end["bytes_written"][i] >= 3 * limit["sets"] * 4096,
@@ -148,6 +164,9 @@ def validate(row, stream, merged, *, control=False):
         check(not any(totals.values()), "cleanup in control")
     else:
         check(totals["commits"] > 0, "missing cleanup")
+    if paced:
+        check(sum(reasons.values()) > 0, "missing paced starts")
+        totals["pacing"] = reasons
     deadlines = stream["deadlines"]
     check((deadlines["drain_ns"] > 0) == (deadlines["final_backlog"] > 0), "drain mismatch")
     return dict(**totals, trial_pct=pct, bounds=bounds, gets=coverage["gets"], sets=writes,
@@ -170,7 +189,7 @@ def compare(folder, order):
         row = json.loads((path/"verified.json").read_text())
         stream = verify(path/"stream.txt", deadlines=True, timing=True)
         timing = stream.pop("timing")
-        summary = validate(row, stream, mode == "B", control=mode == "C")
+        summary = validate(row, stream, mode == "B", control=mode == "C", paced=mode == "P")
         for key in ("mean_unfinished", "peak_unfinished_lower_bound",
                     "peak_waiting_gets_lower_bound", "waiting_arrival_second"):
             summary[key] = timing[key]

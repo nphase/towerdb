@@ -46,6 +46,36 @@ def reject(call):
     raise AssertionError("accepted corrupt read comparison")
 
 
+idle(data/"page-idle.jsonl", paced=True)
+short = compare(data/"page-pilot", "APPA")
+assert all(r["keys"] == 16000 and r["seconds"] == r["missed"] == 3 and r["expired"] == 87
+           and r["gets"] == 7650 and r["sets"] == 1350 for r in short)
+assert [r["commits"] for r in short] == [2278, 846, 849, 2278]
+assert short[1]["pacing"] == dict(growth=485, timer=354, pressure=0)
+assert short[2]["pacing"] == dict(growth=491, timer=351, pressure=0)
+arm = data/"page-pilot/2-P"
+sample = json.loads((arm/"verified.json").read_text())
+stream = verify(arm/"stream.txt", deadlines=True)
+reject(lambda: validate(sample, stream, False))
+reject(lambda: validate(dict(sample, paced=False), stream, False, paced=True))
+reject(lambda: validate(dict(sample, pacing=[]), stream, False, paced=True))
+for n in (-1, 0.5, 100000):
+    bad = deepcopy(sample)
+    bad["pacing"][0]["growth"] = n
+    reject(lambda: validate(bad, stream, False, paced=True))
+
+paced_minute = compare(data/"page-minute", "PAAP")
+assert all(r["keys"] == 200000 and r["seconds"] == r["missed"] == 60 and r["expired"] == 1689
+           and r["gets"] == 153000 and r["sets"] == 27000 for r in paced_minute)
+assert [r["final_backlog"] for r in paced_minute] == [0, 2, 4, 0]
+assert [r["peak_unfinished_lower_bound"] for r in paced_minute] == [308, 738, 950, 113]
+assert [round(r["p99_ms"], 3) for r in paced_minute] == [5.038, 85.197, 200.540, 8.897]
+for p, a in ((0, 1), (3, 2)):
+    paced, default = paced_minute[p], paced_minute[a]
+    assert .48 < 1 - paced["write_bytes"] / default["write_bytes"] < .50
+    assert paced["pacing"]["pressure"] == 0 and paced["pacing"]["growth"] > paced["pacing"]["timer"] > 0
+    assert paced["late"] < default["late"] and paced["set_p99_ms"] < default["set_p99_ms"]
+
 # Only the first two arms of the interrupted run reached recovery.
 partial = data/"interrupted"
 first, second = compare(partial, "CB")

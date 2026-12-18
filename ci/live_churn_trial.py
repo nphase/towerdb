@@ -52,7 +52,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
     layout = plan(parse(routes.read_bytes())["bins"], OWNERS)
     images = {root/f"disk{i}": uuid.uuid4() for i in range(OWNERS)}
     pages = layout["pages"] + 256
-    triggers = {"A": 75, "B": 75}
+    triggers = {"A": 75, "B": 75, "P": 75}
     if comparison and "C" in comparison:
         # Fail before allocating the images if this schedule cannot
         # separate foreground work from automatic reclamation.
@@ -171,6 +171,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
     digests = set()
     for trial, mode in enumerate(comparison, 1):
         combined = mode == "B"
+        paced = mode == "P"
         folder = output/f"{trial}-{mode}"
         folder.mkdir()
         print("restoring", folder.name, count, flush=True)
@@ -185,6 +186,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
                 copies[dest] = ident
             check([checksum(path) for path in copies] == baseline, "image copy mismatch")
             options = flags + (["--coalesce-reclaim-reads"] if combined else [])
+            if paced:
+                options.append("--pace-reclaim")
             pct = triggers[mode]
             options[options.index("--ring-start-pct")+1] = str(pct)
             with trial_target(copies, 2 * trial, folder) as counters:
@@ -195,6 +198,9 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
                 final = counters()
             check(info["coalesce_reclaim_reads"] == combined and info["ring_start_pct"] == pct,
                   "unexpected read policy or cleaning trigger")
+            check(info["pace_reclaim"] == paced, "unexpected cleaner pacing")
+            pacing = [{k: info[f"reactor_{i}_ring_reclaim_{k}"] for k in ("growth", "timer", "pressure")}
+                      for i in range(OWNERS)] if paced else []
             cleaner = [{key: info[f"reactor_{i}_ring_async_{key}"]
                         for key in ("reads", "reads_saved", "writes", "commits")}
                        for i in range(OWNERS)]
@@ -203,7 +209,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
                       "unexpected cleaning during control")
             digests.add(recover(folder, copies, result, info, final["bytes_written"],
                                 epoch=2 * trial + 1, initial=initial, final=final, hashes=baseline,
-                                cleaner=cleaner, combined=combined, trial_pct=pct))
+                                cleaner=cleaner, combined=combined, trial_pct=pct, paced=paced, pacing=pacing))
             check(len(digests) == 1, "changed workload across comparisons")
 
 
@@ -214,8 +220,8 @@ if __name__ == "__main__":
     cli.add_argument("--seconds", type=int, default=60)
     cli.add_argument("--rate", type=int, default=3000)
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
-    cli.add_argument("--compare-reads", choices=ORDERS,
-                     help="restore before each trial, A reads separately, B joins reads, C avoids cleaning")
+    cli.add_argument("--compare-reads", "--compare-cleaning", choices=ORDERS,
+                     help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages")
     args = cli.parse_args()
     check(20 <= args.count <= 1000000 and args.count % 20 == 0, "invalid fixture size")
     if args.compare_reads and "C" in args.compare_reads:

@@ -27,13 +27,13 @@ def value(i):
     return key(i) + b"x" * (8192-8)
 
 
-def run(root, seastar, combine=False):
+def run(root, seastar, combine=False, paced=False):
     images = {root/f"disk{i}": uuid.uuid4() for i in range(4)}
     for image in images:
         with image.open("xb") as file:
             os.posix_fallocate(file.fileno(), 0, 4096 * 4096)
     opts = flags(75)
-    opts = opts[opts.index("--ring"):] + ["--reclaim-pause-us", "4000"]
+    opts = opts[opts.index("--ring"):] + (["--pace-reclaim"] if paced else ["--reclaim-pause-us", "4000"])
     if combine:
         opts.append("--coalesce-reclaim-reads")
     with target(root, images, 0) as counters:
@@ -41,8 +41,9 @@ def run(root, seastar, combine=False):
             for i in range(0, KEYS-1, 7):
                 check(client.msetnx({key(k): value(k) for k in range(i, i+7)}), "failed initial group")
             before = client.info()
-            check(before["reclaim_pause_us"] == 4000 and not before["checkpoints"] and
-                  before["keys"] == KEYS-1 and before["checkpoint_active_pages"] == 3066,
+            check(before["pace_reclaim"] == paced and before["reclaim_pause_us"] == (0 if paced else 4000)
+                  and not before["checkpoints"] and before["keys"] == KEYS-1
+                  and before["checkpoint_active_pages"] == 3066,
                   "started cleaning too soon")
             initial = counters()
             check(client.set(key(KEYS-1), value(KEYS-1)), "final SET")
@@ -70,6 +71,11 @@ def run(root, seastar, combine=False):
             check(end["ring_async_commits"] == end["checkpoints"] == 256 and
                   end["commit_generations"] == 404 and end["pages_written"] == PAGES and
                   end["keys"] == KEYS and not end["storage_refusals"], "incomplete idle lap")
+            pacing = {}
+            if paced:
+                pacing = {k: end[f"ring_reclaim_{k}"] for k in ("growth", "timer", "pressure")}
+                check(pacing == dict(growth=0, timer=255, pressure=0) and elapsed >= 2*10**9,
+                      "idle relocation did not wait for the timer")
             kill(proc)
     with target(root, images, 1) as counters:
         with serve(1, "--ring", "--ring-start-pct", "95", limit=2048) as (proc, client):
@@ -80,19 +86,24 @@ def run(root, seastar, combine=False):
             kill(proc)
         check(counters()["bytes_written"] == [0]*4, "unexpected verification writes")
     print(json.dumps(dict(runtime="seastar" if seastar else "native", verified=KEYS,
-                          combined=combine, reads=commands, pages=PAGES, commits=end["ring_async_commits"], observed_ns=elapsed)), flush=True)
+                          combined=combine, reads=commands, pages=PAGES,
+                          commits=end["ring_async_commits"], observed_ns=elapsed, **pacing)), flush=True)
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--compare-reads", action="store_true")
+    cli.add_argument("--pace-reclaim", action="store_true")
     args = cli.parse_args()
     os.sched_setaffinity(0, {9})
     refused(1, b"--reclaim-pause-us requires", "--reclaim-pause-us", "4000")
     for value_us in ("0", "10001"):
         refused(1, b"invalid numeric option", "--reclaim-pause-us", value_us)
     refused(1, b"--coalesce-reclaim-reads requires", "--coalesce-reclaim-reads")
+    refused(1, b"--pace-reclaim requires", "--pace-reclaim")
+    refused(1, b"--pace-reclaim requires", "--ring", "--async-reclaim", "--pace-reclaim",
+            "--reclaim-pause-us", "1")
     for runtime in (False, True):
         for combine in ((False, True) if args.compare_reads else (False,)):
             with tempfile.TemporaryDirectory() as tmp:
-                run(Path(tmp), runtime, combine)
+                run(Path(tmp), runtime, combine, args.pace_reclaim)

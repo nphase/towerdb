@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Sweep all pre-operation crash boundaries and tear each commit-page write.
-#include "reactor.hpp"
+#include "reactor_media.hpp"
 #include "crc32c.hpp"
 #include <source_location>
 #include <cstring>
@@ -936,6 +936,79 @@ static void reclaim_pressure_cuts(bool early, bool coalesce = false, bool scaled
               << " reclamation pressure cuts, " << acks << " after ACK passed\n";
 }
 
+// The first relocation leaves five pages at the end of the device.
+// Resume either on the idle timer after one SET or on growth from the
+// second SET. Both paths wrap and reuse space retired by the first flush.
+static void paced_cuts(bool timer) {
+    CopyMedia base;
+    Engine seed(base, 16, true, ring);
+    const std::string old(8192, 'o'), next(8192, 'n');
+    for (size_t i = 0; i < 15; ++i)
+        seed.put({std::to_string(i), old});
+    seed.commit();
+    size_t traces = 0, acks = 0;
+    for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288, 24576, 36864, 49151, 49152}) {
+        for (int boundary = 0;; ++boundary) {
+            check_ring(boundary < 64);
+            CopyMedia media;
+            media.cache = media.stable = base.stable;
+            media.paused = false;
+            ReplyTarget replies[2];
+            bool done = false;
+            try {
+                Engine db(media, 16, false, ring);
+                testing::VirtualClock::State time;
+                BasicReactor<testing::VirtualClock> r(media, db, nullptr, "durable", 10, 2, true,
+                                                       true, {time}, true, 1, true, false, false,
+                                                       false, true, true);
+                r.enable_page_pacing();
+                media.remaining = boundary;
+                media.tear = tear;
+                for (int i = 0; i < 64; ++i)
+                    r.advance();
+                check_ring(r.reclaim_commits == 1 && r.timeout_ms() == 10);
+                for (int i = 0; i < (timer ? 1 : 2); ++i) {
+                    Args set{"SET", std::to_string(i), next};
+                    check_ring(r.dispatch(replies[i], set, false, false));
+                    for (int turn = 0; turn < 64 && replies[i].awaiting_reply; ++turn)
+                        r.advance();
+                    check_ring(replies[i].output == "+OK\r\n");
+                    if (!i)
+                        check_ring(r.reclaim_commits == 1 && !r.reclaiming());
+                }
+                if (timer)
+                    time.steady = 10;
+                for (int i = 0; i < 64 && r.reclaim_commits < 2; ++i)
+                    r.advance();
+                check_ring(r.reclaim_commits == 2 && db.ring_stats.wraps == 1);
+                check_ring(r.reclaim_timer_slices == timer && r.reclaim_growth_slices == !timer);
+                r.shutdown();
+                done = true;
+            } catch (const Loss&) {
+            }
+            media.remaining = -1;
+            media.cache = media.stable;
+            Engine reopened(media, 16, false, ring);
+            check_ring(reopened.size() == 15);
+            bool prior = true;
+            for (size_t i = 0; i < 15; ++i) {
+                auto record = reopened.get(std::to_string(i), 0);
+                bool ack = i < 2 && replies[i].output == "+OK\r\n";
+                bool allowed = prior && i < (timer ? 1u : 2u);
+                check_ring(record && ((!ack && record->value == old) || (allowed && record->value == next)));
+                prior = ack;
+            }
+            if (done)
+                break;
+            ++traces;
+            acks += replies[0].output == "+OK\r\n";
+        }
+    }
+    check_ring(acks > 0 && traces > acks);
+    std::cout << (timer ? "timer " : "growth ") << traces << " paced cuts, " << acks
+              << " after first ACK passed\n";
+}
+
 static void expiry_cuts(bool async) {
     // At the key limit, move the first four TTL records behind the head
     // while still live. The first reactor turn then expires all TTLs
@@ -1136,6 +1209,8 @@ int main() {
     ring_start();
     ring_replay();
     ring_replay(true);
+    paced_cuts(false);
+    paced_cuts(true);
     expiry_cuts(false);
     expiry_cuts(true);
     ring_cuts(false);

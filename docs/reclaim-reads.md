@@ -1,6 +1,6 @@
 # Combining circular log reads
 
-**Keep this option off by default.** Combining source reads reduces the number of submitted commands. The first tests did not establish a repeatable improvement in GET p99. The [write policy](coalesce.md) is independent.
+**Keep this option off by default.** Combining source reads reduces the number of submitted commands. The first tests did not establish a repeatable improvement in GET p99. The [write policy](coalesce.md) and [page-based scheduling](reclaim-pacing.md) are independent.
 
 ## What changes
 
