@@ -1,0 +1,213 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Interrupt an encrypted load twice on four temporary file-backed SPDK controllers."""
+import argparse
+import fcntl
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+from durable_report import check
+from live_trial import Geometry, OWNERS, snapshot
+from resume_report import validate
+from route_capacity import LIMIT, parse, plan
+from spdk_group import TRANSPORT, env, four_controllers, serve
+from tls import certificates
+import capacity_journal
+
+LOADER = Path(__file__).resolve().parents[1] / "tools/live_capacity.py"
+HOST = "127.0.0.1"
+NQN = TRANSPORT.split("subnqn:")[1]
+WORKERS = 8
+
+
+def kill(proc):
+    proc.kill()
+    check(proc.wait(15) == -signal.SIGKILL, "expected SIGKILL")
+
+
+@contextmanager
+def target(root, images, epoch):
+    """The socket and image paths always belong to this isolated process."""
+    socket = str(root / f"rpc-{epoch}.sock")
+
+    def rpc(*args):
+        return subprocess.check_output(["rpc.py", "-s", socket, *args])
+
+    def written():
+        stats = json.loads(rpc("bdev_get_iostat"))["bdevs"]
+        amounts = {s["name"]: s["bytes_written"] for s in stats}
+        return [amounts[f"disk{i}"] for i in range(1, OWNERS + 1)]
+
+    with subprocess.Popen(["/opt/spdk/build/bin/nvmf_tgt", "--no-pci", "--no-huge", "-r", socket,
+                           "-s", "1024", "-m", "0x2"], stdout=sys.stderr) as proc:
+        try:
+            end = time.monotonic() + 15
+            while not Path(socket).is_socket():
+                check(proc.poll() is None and time.monotonic() < end, "target failed to start")
+                time.sleep(.05)
+            rpc("nvmf_create_transport", "-t", "TCP")
+            for i, (image, identity) in enumerate(images.items(), start=1):
+                name = f"disk{i}"
+                nqn = NQN if i == 1 else f"{NQN}.{i}"
+                rpc("bdev_aio_create", image, name, "4096")
+                rpc("nvmf_create_subsystem", nqn, "-a", "-s", f"TOWER{i:04}")
+                # A new target otherwise assigns fresh namespace identities
+                # even though we are reopening the same four backing files.
+                rpc("nvmf_subsystem_add_ns", nqn, name, "-u", str(identity),
+                    "-g", identity.hex, "-e", identity.hex[:16])
+                rpc("nvmf_subsystem_add_listener", nqn, "-t", "tcp", "-a", HOST, "-s", "4420")
+            check(written() == [0] * OWNERS, "fresh controller counters")
+            yield written
+        finally:
+            if proc.poll() is None:
+                kill(proc)
+
+
+def resident(pid):
+    fields = Path(f"/proc/{pid}/status").read_text().splitlines()
+    return {k: int(next(line.split()[1] for line in fields if line.startswith(k + ":")))
+            for k in ("VmRSS", "VmHWM")}
+
+
+def interrupt(client, command, step):
+    started = time.monotonic_ns()
+    with subprocess.Popen(command, env=env) as loader:
+        try:
+            while client.dbsize() < step + step // 2:
+                check(loader.poll() is None and time.monotonic_ns() - started < 600 * 10**9,
+                      "missed load interruption")
+                time.sleep(.01)
+            kill(loader)
+        finally:
+            if loader.poll() is None:
+                kill(loader)
+    deadline = time.monotonic() + 20
+    while True:
+        stats = client.info()
+        if stats["connected_clients"] == 1 and not any(
+                stats[f"reactor_{i}_publishing"] for i in range(OWNERS)):
+            return time.monotonic_ns() - started
+        check(time.monotonic() < deadline, "client operations failed to drain")
+        time.sleep(.02)
+
+
+def run(root, work, count, pages, step, timeout, *, recover=False, interrupt_only=False):
+    first = LIMIT - count
+    scan = parse(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
+    layout = plan(scan["bins"], OWNERS)
+    counts = layout["counts"]
+    geometry = Geometry(pages, OWNERS)
+    check(layout["pages"] <= pages, "insufficient space for this live range")
+    journal = root / "capacity.db"
+    paths = [root / f"controller{i}" for i in range(OWNERS)]
+    identities = root / "identities.json"
+    if recover:
+        check(all(p.is_file() and not p.is_symlink() for p in [journal, identities, *paths])
+              and all(p.stat().st_size == pages * 4096 for p in paths),
+              "expected the original journal, identifiers and four image files")
+        ids = [uuid.UUID(x) for x in json.loads(identities.read_text())]
+        check(len(ids) == len(set(ids)) == OWNERS, "changed namespace identifiers")
+        images = dict(zip(paths, ids))
+        # A writer killed mid-commit can leave a hot SQLite rollback journal.
+        with capacity_journal.journal(journal) as db:
+            cursor = capacity_journal.read(db)
+        check((cursor.first, cursor.count, cursor.step) == (first, count, step), "wrong population")
+        actions = ["verify"] if cursor.done == count else ["resume", "verify"]
+    else:
+        check(shutil.disk_usage(root).free > OWNERS * pages * 4096 + 4 * 1024**3, "low space in test VM")
+        images = {path: uuid.uuid4() for path in paths}
+        for image in images:
+            with image.open("xb") as f:
+                os.posix_fallocate(f.fileno(), 0, pages * 4096)
+        with identities.open("x") as ids:
+            json.dump([str(identity) for identity in images.values()], ids)
+            ids.flush()
+            os.fsync(ids.fileno())
+        actions = ["load"] if interrupt_only else ["load", "resume", "verify"]
+    certificates(work)
+    opts = dict(startup=300, limit=geometry.keys, nvme_set=four_controllers(work), mtls=(HOST, work))
+
+    def cmd(action):
+        return [sys.executable, "-B", LOADER, action, journal, HOST, "6502", work, "--workers", str(WORKERS),
+                "--socket-timeout", str(timeout),
+                *([] if action == "verify" else ["--progress"])]
+
+    result = dict(socket_timeout=timeout, count=count, first=first, pages_per_owner=pages, keys_per_owner=geometry.keys,
+                  step=step, counts=counts, id_sum=scan["id_sum"], hash_sum=scan["hash_sum"], stages=[])
+    if interrupt_only:
+        result["incomplete"] = True
+    for epoch, action in enumerate(actions):
+        print("starting", action, count, flush=True)
+        with target(work, images, epoch) as media:
+            begin = time.monotonic_ns()
+            flags = ["--initialize"] if action == "load" else []
+            with serve(OWNERS, "--ring", *flags, **opts) as (proc, client):
+                stage = dict(action=action, open_ns=time.monotonic_ns() - begin, initial=client.dbsize(),
+                             open_kib=resident(proc.pid), native_mtls=client.info()["native_mtls"])
+                if recover and epoch == 0:
+                    info = client.info()
+                    initial = [info[f"reactor_{i}_keys"] for i in range(OWNERS)]
+                    result["starting"] = dict(done=cursor.done, snapshot=snapshot(client, initial, 0, geometry))
+                if action == "load":
+                    command = cmd(action) + ["--count", str(count), "--first", str(first),
+                                             "--checkpoint-keys", str(step)]
+                    stage["interrupt_ns"] = interrupt(client, command, step)
+                else:
+                    stage["report"] = json.loads(subprocess.check_output(cmd(action), env=env, timeout=3600))
+                with capacity_journal.journal(journal, readonly=True) as db:
+                    state = capacity_journal.read(db)
+                stage["done"] = state.done
+                stage["final"] = client.dbsize()
+                stage["end_kib"] = resident(proc.pid)
+                if action == "load":
+                    check(step == state.done < stage["final"] < step * 2, "wrong partial chunk")
+                    info = client.info()
+                    partial = [info[f"reactor_{i}_keys"] for i in range(OWNERS)]
+                stage["snapshot"] = snapshot(client, partial if action == "load" else counts, 0, geometry)
+                kill(proc)
+            stage["controller_bytes"] = media()
+        name = f"{action}-{uuid.uuid4()}" if recover else action
+        with (root / f"{name}.json").open("x") as record:
+            json.dump(stage, record)
+        result["stages"].append(stage)
+        print(json.dumps(stage), flush=True)
+    return result
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("output", type=Path)
+    cli.add_argument("--million", action="store_true", help="use 16 GiB on the temporary Docker filesystem")
+    cli.add_argument("--scratch", type=Path, help="retain the four images and journal in a private directory")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--recover", action="store_true", help="reopen existing scratch files without initializing")
+    mode.add_argument("--interrupt-only", action="store_true", help="leave a partial load to exercise --recover")
+    cli.add_argument("--socket-timeout", type=int, default=5)
+    args = cli.parse_args()
+    check(1 <= args.socket_timeout <= 300, "invalid socket timeout")
+    size = (1_000_000, 1048576, 65536) if args.million else (16384, 32768, 4096)
+    with args.output.open("x") as out, tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        root = args.scratch or Path(tmp)
+        check(args.scratch or not (args.recover or args.interrupt_only), "these modes require --scratch")
+        if args.scratch and not args.recover:
+            root.mkdir(mode=0o700)
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = run(root, Path(tmp), *size, args.socket_timeout,
+                         recover=args.recover, interrupt_only=args.interrupt_only)
+            print(json.dumps(result), file=out, flush=True)
+            if args.interrupt_only:
+                print("incomplete drill, reopen with --recover", flush=True)
+            else:
+                validate(result)
+        finally:
+            os.close(fd)

@@ -4,12 +4,42 @@ import hashlib
 import json
 from pathlib import Path
 import redis
+import os
+import signal
+import sqlite3
+import subprocess
 import sys
 import tempfile
 from network import serve
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from live_capacity import LIMIT, batches, bounds, load_range, verify_range
+from live_capacity import LIMIT, batches, bounds, load_range, populate, progress, verify_range
+from powercheck import value as payload
+
+
+if sys.argv[1] == "--interrupt":
+    # The server has applied this pipeline but the loader has not yet
+    # consumed the replies. The first 65-key chunk is already checkpointed.
+    class Interrupted(redis.Redis):
+        batches = 0
+
+        def pipeline(self, *args, **kwargs):
+            pipe = super().pipeline(*args, **kwargs)
+            execute = pipe.execute
+
+            def execute_and_die():
+                replies = execute()
+                self.batches += 1
+                if self.batches == 7:
+                    os.kill(os.getpid(), signal.SIGKILL)
+                return replies
+
+            pipe.execute = execute_and_die
+            return pipe
+
+    with Interrupted(port=int(sys.argv[2])) as client:
+        populate(client, Path(sys.argv[3]), 1, (LIMIT - 213, 213, 65))
+    raise AssertionError("missed interruption")
 
 
 def reject(reason, func, *args):
@@ -79,3 +109,111 @@ with tempfile.TemporaryDirectory() as name:
         else:
             raise AssertionError("accepted incomplete load")
     print("verified high IDs, 8 KiB payloads, recovery, corruption and refused load")
+
+with tempfile.TemporaryDirectory() as name:
+    path, witness = name + "/resume", Path(name) / "load.db"
+    first = LIMIT - 213
+    # Exercise a 64-bit checkpoint close to the end of the entire range.
+    # This validates metadata only, without allocating a row per ID.
+    cursor = Path(name) / "cursor.db"
+    width = progress.MAX_STEP
+    large = progress.Progress(0, LIMIT, width, bytes(range(32)), (LIMIT // width) * width)
+    with progress.journal(cursor, create=True) as db:
+        progress.save(db, large)
+    with progress.journal(cursor, readonly=True) as db:
+        assert progress.read(db) == large
+    reject("progress", progress.Progress(0, LIMIT, width, large.seed, large.done - 1).digest)
+    reject("progress", progress.Progress(0, LIMIT, width, large.seed, LIMIT + 1).digest)
+
+    def key(i):
+        return (first + i).to_bytes(8, "little")
+
+    with serve(path, reactor=True) as (port, server), redis.Redis(port=port) as client:
+        for step in (0, -1, 1048577):
+            reject("progress", populate, client, witness, 1, (first, 213, step))
+            assert not witness.exists() and client.dbsize() == 0
+        result = subprocess.run([sys.executable, "-B", __file__, "--interrupt", str(port), witness],
+                                timeout=25)
+        assert result.returncode == -signal.SIGKILL and client.dbsize() == 97
+        with progress.journal(witness, readonly=True) as db:
+            state = progress.read(db)
+        assert state.done == 65 and state.first == first
+        reject("incomplete", verify_range, client, witness, 1)
+        server.kill()
+        assert server.wait(10) == -signal.SIGKILL
+
+    with serve(name + "/blank", reactor=True) as (port, _), redis.Redis(port=port) as client:
+        reject("key count", populate, client, witness, 2)
+        assert client.dbsize() == 0
+    with serve(name + "/relaxed", mode="periodic") as (port, _), redis.Redis(port=port) as client:
+        reject("durable", populate, client, witness, 2)
+        assert client.dbsize() == 0
+
+    with serve(path, reactor=True) as (port, server), redis.Redis(port=port) as client:
+        assert client.dbsize() == 97
+        with progress.journal(witness) as db:
+            progress.save(db, state)
+            try:
+                populate(client, witness, 2)
+            except sqlite3.OperationalError as exc:
+                assert "locked" in str(exc)
+            else:
+                raise AssertionError("two writers entered the same journal")
+        with progress.journal(witness) as db:
+            db.execute("UPDATE progress SET done = 0")
+            db.commit()
+        reject("checksum", populate, client, witness, 2)
+        with progress.journal(witness) as db:
+            progress.save(db, state)
+        for i in (0, 64, 65, 96):
+            original = client.get(key(i))
+            assert original == payload(state.seed, first + i, 1)
+            assert client.set(key(i), original[:-1] + bytes([original[-1] ^ 1]))
+            reject("value mismatch", populate, client, witness, 3)
+            assert client.dbsize() == 97 and client.get(key(i)) != original
+            assert client.set(key(i), original)
+        assert client.delete(key(2)) == 1
+        reject("value mismatch", populate, client, witness, 4)
+        assert client.get(key(2)) is None and client.dbsize() == 96
+        assert client.set(key(2), payload(state.seed, first + 2, 1))
+        assert client.set(key(130), payload(state.seed, first + 130, 1))
+        reject("unexpected keys", populate, client, witness, 2)
+        assert client.delete(key(130)) == 1
+        # Simulate multiple workers leaving a noncontiguous tail.
+        assert client.set(key(128), payload(state.seed, first + 128, 1))
+        report = populate(client, witness, 4)
+        assert (report["checkpointed_before"], report["reused"], report["written"]) == (65, 33, 115)
+        assert client.dbsize() == 213
+        reject("load complete", populate, client, witness, 1)
+        server.kill()
+        assert server.wait(10) == -signal.SIGKILL
+    with serve(path, reactor=True) as (port, _), redis.Redis(port=port) as client:
+        assert verify_range(client, witness, 3)["count"] == 213
+        assert client.set(key(212), b"wrong")
+        reject("value mismatch", verify_range, client, witness, 2)
+
+    # A full frontier can remain after a crash before its cursor commit.
+    with serve(name + "/edge", reactor=True) as (port, _), redis.Redis(port=port) as client:
+        other = Path(name) / "edge.db"
+        assert populate(client, other, 1, (first, 17, 17))["written"] == 17
+        with progress.journal(other) as db:
+            complete = progress.read(db)
+            progress.save(db, progress.Progress(first, 17, 17, complete.seed))
+        report = populate(client, other, 4)
+        assert report["reused"] == 17 and report["written"] == 0
+        assert verify_range(client, other, 1)["count"] == 17
+    # A rejected mutation leaves the earlier complete chunk intact and
+    # prevents verification even when later pipeline entries committed.
+    with serve(name + "/limited", keys=20, reactor=True) as (port, _), redis.Redis(port=port) as client:
+        limited = Path(name) / "limited.db"
+        for new in ((first, 33, 16), None):
+            try:
+                populate(client, limited, 1, new)
+            except redis.ResponseError:
+                assert client.dbsize() == 20
+            else:
+                raise AssertionError("completed a refused load")
+            reject("incomplete", verify_range, client, limited, 1)
+            with progress.journal(limited, readonly=True) as db:
+                assert progress.read(db).done == 16
+    print("verified interrupted load, exclusive progress, reconciliation and restart")

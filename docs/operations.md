@@ -86,6 +86,10 @@ python3 -B tests/restore_peer.py ./build/towerd ./build/towerctl create "$BUNDLE
 TOWER_BACKUP_SHA256="$DIGEST" python3 -B tests/restore_peer.py ./build/towerd ./build/towerctl restore "$BUNDLE"
 ```
 
+## Interrupted capacity loads
+
+For a long initial population on an isolated server use the [resumable load procedure](live-capacity.md#resumable-initial-loads). A journal commit covers a completed chunk. On restart the loader validates that prefix, reuses surviving values in the incomplete chunk and adds missing IDs with SET NX. It cannot certify individual acknowledgments in the last incomplete chunk. Use the independent ledger below to evaluate that guarantee.
+
 ## Independent acknowledgment ledger
 
 [powercheck.py](../tools/powercheck.py) runs on a separate client that stays powered. Use a disposable empty database with durable acknowledgments, exclusive access, private mutual TLS, AUTH and at least the requested key capacity. The client needs Python 3, redis-py with Retry support and a reliable filesystem for its SQLite ledger. Set TOWER_PASSWORD securely. Supply a directory containing server-ca.crt, client.crt and client.key. The host name must match the server certificate.

@@ -95,12 +95,12 @@ def verify(client, path):
         db.close()
 
 
-def connect(args):
+def connect(args, *, socket_timeout=5):
     secret = os.environ.get("TOWER_PASSWORD")
     if not secret:
         raise ValueError("set TOWER_PASSWORD")
     return redis.Redis(
-        host=args.host, port=args.port, password=secret, socket_timeout=5,
+        host=args.host, port=args.port, password=secret, socket_timeout=socket_timeout,
         socket_connect_timeout=5, retry=Retry(NoBackoff(), 0),
         ssl=True, ssl_check_hostname=True, ssl_cert_reqs="required",
         ssl_ca_certs=str(args.certs / "server-ca.crt"),

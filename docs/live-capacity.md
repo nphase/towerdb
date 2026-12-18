@@ -50,4 +50,97 @@ python3 -B tools/live_capacity.py verify "$run/ids.json" "$host" "$port" "$certs
 
 The [client](../tools/live_capacity.py) uses a fixed number of workers and 16 requests per batch. It can describe an entire 100B range without allocating an array per key. A new witness stores the range, version of the generator and a random seed only after every SET succeeds and the final key count matches. Verification reads the entire recorded range. The [controls](../tests/live_range.py) exercise a wrong seed, a changed final byte, a missing key and a refused write. The [TLS test](../tests/tls.py) separately exercises the command line with ephemeral credentials.
 
-A failed load can leave a partially populated server. Preserve the logs and use a new disposable target and witness for a fresh trial. There is no resume protocol. This check covers a completed initial load. For interruption while writes are in flight, use the [per-write witness](../tools/powercheck.py). A full single-node result still requires enough RAM, a storage layout spanning enough devices, a complete load and restart, and sustained updates under the workload.
+A failed load with the original JSON witness can leave a partially populated server. Preserve the logs and use a new disposable target and witness for a fresh trial. For long loads use a resumable journal from the start.
+
+## Resumable initial loads
+
+Use the same isolated durable fixture as above. Keep the journal on the independent client and let only one loader access the test database. Set `--checkpoint-keys` from 1 through 1,048,576 to choose how much progress to record per commit. Use `--progress` on a checkpointed load or resume to log each committed cursor to standard error. The filename extension has no effect. This example uses the last million IDs in the 100B range. Size storage and the per-owner key limit for the entire range before starting.
+
+```sh
+python3 -B tools/live_capacity.py load "$run/ids.db" "$host" "$port" "$certs" \
+  --first 99999000000 --count 1000000 --workers 8 --checkpoint-keys 65536 --progress
+```
+
+If interrupted, let earlier client requests settle. If the server stopped, reopen the same storage with the original configuration. Use the original journal and keep SQLite side files together. Do not initialize a new database or remove a journal file to bypass a refusal.
+
+```sh
+python3 -B tools/live_capacity.py resume "$run/ids.db" "$host" "$port" "$certs" --workers 8
+```
+
+After a successful load or resume, restart the server and verify the full population. The read-only verification command accepts both formats.
+
+```sh
+python3 -B tools/live_capacity.py verify "$run/ids.db" "$host" "$port" "$certs" --workers 8
+```
+
+The [SQLite journal](../tools/capacity_journal.py) uses an exclusive writer lock and full synchronization. The loader persists a random seed and a checksummed range before writing data. It advances the cursor after every SET NX in a chunk has succeeded and DBSIZE agrees. There is one progress row regardless of population. The database server and the client journal commit independently.
+
+On resume the client reads and compares every byte of the completed prefix before sending any writes. This can take as long as a full verification late in a large load. It then reconciles the unfinished chunk, where workers may have finished out of order. An existing value must match the expected bytes. The client checks that the verified prefix and these matches account for every key on the server. It then uses SET NX only for missing IDs. Memory for the presence map is at most 1 MiB in addition to the worker pipelines. An incomplete journal cannot pass verification. After a successful load, `resume` refuses to write again.
+
+A missing write from the unfinished chunk may be reissued. A successful resume proves final population, with no individual durability claim for that chunk. Use the [per-write witness](../tools/powercheck.py) to check acknowledged writes across power loss. A full single-node result still requires enough RAM and storage, a complete load and restart, and sustained updates under the workload.
+
+## Interrupting a load on four controllers
+
+The [recovery drill](../ci/resume_capacity.py) puts each SPDK NVMe/TCP namespace on a different disposable file in a Linux Docker container. Four pinned storage owners publish durable SET NX commands through the circular log with the standard 75% cleaning trigger. Eight client workers connect over verified native TLS with Redis AUTH. Keys are little-endian 64-bit IDs, values are 8 KiB and each owner's log has room to stay below the trigger. There are no scheduled 85/15 arrivals in this test.
+
+1. Initialize a new store. Kill the client midway through the second chunk. Let the server drain admitted requests and capture the cursor and outstanding population. Kill both TowerDB and the NVMe/TCP target.
+2. Start a new target process with the original files, controller serials and namespace identifiers. Reopen TowerDB and resume from the client journal. Check the owner counts, kill the server and kill the target again.
+3. Start both processes again. Use the independent client to verify the entire range and capture page writes and commit generations. The verification stage must issue no storage writes.
+
+The first small rehearsal stopped at the first recovery. The target assigned fresh namespace identifiers to existing files. TowerDB refused to open the changed set. The test now assigns stable UUID, NGUID and EUI-64 values per file for the duration of a run. With that fix, a 16,384-key rehearsal restarted from 6,169 stored values and a 4,096-key cursor and passed both recoveries.
+
+The [small trial](results/docker-resume-small.json) includes a client kill and drain in the first time measurement. RSS is sampled on the database process. The SPDK target and client have their own memory. Open time includes server startup, TLS and authentication.
+
+| Stage | Keys on open | Keys at end | Journal keys | Open s | Client s | Server RSS MiB at end | Device bytes written |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| load | 0 | 6,169 | 4,096 | 0.723 | 4.507 | 32.5 | 101,089,280 |
+| resume | 6,169 | 16,384 | 16,384 | 0.440 | 7.817 | 32.0 | 167,362,560 |
+| verify | 16,384 | 16,384 | 16,384 | 1.194 | 1.071 | 31.4 | 0 |
+
+The [tests](../tests/route_capacity.py) independently hash each ID, bound the interrupted per-owner distribution by both chunk boundaries and reconcile [per-controller counters](../ci/resume_report.py) against the new records on each owner. A fresh owner writes one initialization page. Every key writes three data pages plus one commit page. Rewriting a partial chunk would change the totals. Counts exclude controller internals and host filesystem overhead.
+
+The [file-backed regression test](../tests/live_range.py) interrupts the loader after the database applies a pipeline and before the loader consumes its replies. It exercises missing and changed values, holes left by parallel workers, keys outside the active chunk, refusal, a corrupted cursor, a competing loader and a checkpoint near 100 billion. That last check covers the cursor's integer width only.
+
+### Incomplete million-key pilot
+
+The [first million-key attempt](results/docker-resume-timeout.json) interrupted the client at 98,316 records with 65,536 in the journal. Both services restarted. During the resume phase the last completed cursor was **786,432**. A five-second socket read timed out. The original fixture cleaned up the temporary images on exit, so the exact outstanding set and the cause of the delay are unknown. This run has no final verification and does not count as a successful population test. The next run uses a retained volume and an explicit 60-second socket timeout for capacity operations. The default remains five seconds. Neither setting changes the server's durability barriers or the latency benchmark.
+
+### Reproduce the interruption
+
+Use the [allocator image](allocator.md#reproduce) with twelve allowed CPUs, a new output directory and adequate space on both the Docker VM and its backing filesystem. The small test uses four 128 MiB files. Adding `--million` to the last Python command allocates four 4 GiB files. The container has no external network or physical device access. The example below discards the files when the test ends. Only the measurement report and build directory remain under the output directory.
+
+```sh
+set -eu
+out=$(mktemp -d)
+docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" -w /out/build \
+  towerdb-allocator bash -ec '
+    export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
+    export PATH=/opt/spdk/scripts:$PATH
+    cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
+    cmake --build . -j4 --target route_counts towerd
+    python3 -B /src/ci/resume_capacity.py /out/measurement.json'
+python3 -B ci/resume_report.py "$out/measurement.json"
+```
+
+### Keeping the images across a harness failure
+
+For longer tests use a fresh, private volume. Keep the volume name and output directory off the container. The following uses the build from the preceding example. Run only one instance per scratch directory. The harness keeps the controller files, identifiers and SQLite journal on the volume. It creates fresh temporary TLS credentials on each invocation.
+
+```sh
+volume=$(docker volume create)
+printf '%s\n' "$volume"
+run_capacity_drill() {
+    docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" -v "$volume:/vol" \
+      -w /out/build towerdb-allocator bash -ec '
+        export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
+        export PATH=/opt/spdk/scripts:$PATH
+        python3 -B /src/ci/resume_capacity.py "$@"' drill "$@"
+}
+run_capacity_drill /out/stopped.json --scratch /vol/short --interrupt-only
+run_capacity_drill /out/continued.json --scratch /vol/short --recover
+python3 -B ci/resume_report.py "$out/continued.json"
+```
+
+The first command deliberately leaves an incomplete report. The second starts new server and target processes on the original files. It checks the geometry and journal, skips initialization, resumes the load if needed and verifies the entire dataset. A continuation report accounts for device writes since the new process started. Keep the earlier report for the preceding work.
+
+For a fresh large test with adequate free space, use `run_capacity_drill /out/full.json --million --scratch /vol/large --socket-timeout 60`. If the harness stops after creating a valid journal, preserve the logs and investigate the cause first. With all prior processes stopped, use `run_capacity_drill /out/retry.json --million --scratch /vol/large --socket-timeout 60 --recover`. Always use a new report filename. Verification on a completed journal does not issue SETs. Keep credentials and test data private and remove only the dedicated test volume after checking the evidence.

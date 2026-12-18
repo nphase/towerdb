@@ -16,6 +16,7 @@ from reactor_group import info, key_hash, shard
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
+import resume_report
 from route_capacity import LIMIT, MASK, OWNERS, expiry_report, parent_bytes, parse, plan, report, slice_pages, trigger
 
 
@@ -177,6 +178,37 @@ def check_live(path, keys=8190, pages=32768, total=65133):
     assert sum(r["verify"]["count"] for r in rows) == total
 
 
+def check_resumed(path, population):
+    row = json.loads(path.read_text())
+    with redirect_stdout(StringIO()) as table:
+        resume_report.report(row)
+    assert table.getvalue().strip() in (root / "docs/live-capacity.md").read_text()
+    assert row["count"] == population and row["first"] == LIMIT - population
+    routed = count(row["first"], row["count"], 4)
+    assert (row["hash_sum"], row["id_sum"]) == (routed["hash_sum"], routed["id_sum"])
+    assert plan(routed["bins"], 4)["counts"] == row["counts"]
+    first, resume, verify = row["stages"]
+    continued = dict(row, starting=dict(done=first["done"], snapshot=dict(first["snapshot"], pages_written=0)),
+                     stages=[resume, verify])
+    resume_report.validate(continued)
+    rejects(resume_report.validate, dict(continued, incomplete=True))
+    rejects(resume_report.validate, dict(continued, stages=[verify]))
+    resume_report.validate(dict(row, starting=dict(done=population, snapshot=verify["snapshot"]),
+                                stages=[verify]))
+    # Bound each partial population by both ends of the journal's active chunk.
+    chunk = row["step"]
+    low, high = (plan(count(row["first"], size, 4)["bins"], 4)["counts"]
+                 for size in (chunk, 2 * chunk))
+    assert all(lo <= n <= hi for lo, n, hi in zip(low, first["snapshot"]["keys"], high))
+    for obj, key in [(first, "done"), (first, "final"), (first["controller_bytes"], 1),
+                     (resume["report"], "reused"), (resume["report"], "written"),
+                     (resume["snapshot"], "generations"), (verify, "initial"),
+                     (verify["controller_bytes"], 0), (verify["report"], "payload_bytes")]:
+        obj[key] += 1
+        rejects(resume_report.validate, row)
+        obj[key] -= 1
+
+
 def check_replacements(path, series):
     lines = path.read_text().splitlines()
     limits = (1212, 1276, 1276, 1212) * (3 if series == "counts" else 1)
@@ -209,6 +241,13 @@ data = root / "docs/results/routes-100b.json"
 if data.exists():
     check_full(data)
     check_live(data.with_name("docker-live-capacity.jsonl"))
+    check_resumed(data.with_name("docker-resume-small.json"), 16384)
+    failed = json.loads(data.with_name("docker-resume-timeout.json").read_text())
+    assert failed["incomplete"] is True and failed["socket_timeout"] == 5
+    assert failed["checkpoints"] == list(range(65536, 786433, 65536))
+    assert failed["error"] == "capacity check stopped: Timeout reading from socket"
+    assert failed["stages"][0]["done"] == 65536 and failed["stages"][0]["final"] == 98316
+    rejects(resume_report.validate, failed)
     check_live(data.with_name("docker-live-set.jsonl"), keys=65534, pages=262144, total=522404)
     for series in ("pilot", "limits", "counts", "async"):
         check_replacements(data.with_name(f"docker-routing-{series}.txt"), series)
