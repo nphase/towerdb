@@ -183,3 +183,24 @@ def turnover(rows):
             print(f'| {path(r)} | {r["ADMISSION"]["hz"]} | {r["case"][-1]} | {x["phase"]/SECOND:.3f} | '
                   f'{x["bracket"]/1000:.2f} | {x["drift"]/1000:.2f} | {"Yes" if x["overlap"] else "No"} | '
                   f'{x["inside"]:,} | {x["outside"]:,} | {x["percent"]:.2f}% |')
+
+
+def deadline_sources(first, repeat):
+    """Compare counts from the two schedules. Percentiles stay per run."""
+    check(len(first) == len(repeat) == 8 and
+          all(a["case"] == b["case"] and "clock" not in a["ADMISSION"] and "clock" in b["ADMISSION"]
+              for a, b in zip(first, repeat)), "expected matched original and clock runs")
+    print("| Series | TLS | GETs | Dispatch only | RTT only | Both | Combined | Total late | Waited for prior reply |")
+    print("|---|---|---:|---:|---:|---:|---:|---:|---:|")
+    for title, trials in (("Original", first), ("Repeat", repeat)):
+        for path, worker in (("Inline", False), ("Worker", True)):
+            rows = [r for r in trials if r["ADMISSION"]["hz"] == HZ and
+                    ("mtls_handoffs" in r["info"]) == worker]
+            check(len(rows) == 2, "expected two trials with connection turnover")
+            count = sum(r["GET"]["samples"] for r in rows)
+            categories = ("dispatch_only", "rtt_only", "both", "combined")
+            values = [sum(r["GET_LATE"][key] for r in rows) for key in categories]
+            blocked = sum(r["GET_LATE"]["blocked"] for r in rows)
+            check(sum(values) == sum(w["late"] for r in rows for w in r["windows"]), "late total")
+            print(f'| {title} | {path} | {count:,} | ' + " | ".join(f"{n:,}" for n in values)
+                  + f' | {sum(values):,} | {blocked:,} |')

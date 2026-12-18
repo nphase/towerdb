@@ -258,6 +258,28 @@ for key in ("mtls_submitted", "mtls_handoffs", "mtls_handshake_cpu"):
     reject(admission_report.verify, inline)
     del inline["info"][key]
 
+repeat = series("cycle-handoff-repeat")
+with redirect_stdout(StringIO()) as table:
+    wire_report(repeat, "handoff")
+    print()
+    admission_report.deadline_sources(handoff, repeat)
+assert table.getvalue().strip() in (repo/"docs/admission.md").read_text()
+assert len(repeat) == 8 and {r["digest"] for r in repeat} == {expected}
+for trial in repeat:
+    assert not trial["CAPACITY"]["refused"] and trial["checked"] == 7820
+    phase = admission_report.phase_stats(trial)
+    assert phase["inside"] + phase["outside"] == sum(w["late"] for w in trial["windows"])
+    assert phase["percent"] == 100 * phase["outside"] / 816000
+phase_rows = [admission_report.phase_stats(r) for r in repeat]
+assert all(x["overlap"] for x in phase_rows)
+assert sum(x["inside"] for x in phase_rows) == 25245
+assert sum(x["outside"] for x in phase_rows) == 80919
+assert sum(x["outside"] > 8160 for x in phase_rows) == 4
+assert all(sum(m["expired"] for m in r["model"]) == 486 for r in repeat)
+with redirect_stdout(StringIO()):
+    reject(lambda rows: admission_report.deadline_sources(handoff, rows), repeat[::-1])
+    reject(lambda rows: admission_report.deadline_sources(handoff, rows), handoff)
+
 bursts = series("cycle-burst")
 with redirect_stdout(StringIO()) as table:
     wire_report(bursts, "burst")

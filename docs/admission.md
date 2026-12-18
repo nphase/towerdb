@@ -150,9 +150,66 @@ The driver recorded all eight verified results. A live edit to the benchmark she
 
 **Keep handshakes inline by default.** Each placement missed the target during turnover. An extra CPU reduced the number of late reads in these pairs but did not reliably reduce tail latency. These measurements do not identify the cause of the longest pauses. The client, storage target and database still shared one guest.
 
-### Timing protocol for the repeat
+### Timing the repeat
 
-The next run will record the position of the workload start within the client wall-clock minute. Before and after the timed workload the probe thread brackets a wall-clock sample with two monotonic samples. It uses their midpoint and the original scheduled start to estimate that position. The report shows the wider bracket and the shortest distance between the two estimates around the minute boundary. The first estimate assigns scheduled windows to the [previously observed interval](target-watch.md) from 13 seconds inclusive to 14 seconds exclusive. Count an entire window if any part overlaps. Report late GETs outside that interval as a fraction of all scheduled GETs. Every latency remains in the full-run results.
+The [eight-run repeat](results/docker-cycle-handoff-repeat.jsonl) used a fixed archive of [b7873ca](https://github.com/nphase/towerdb/commit/b7873ca184132f6b84cc47d110a98d6aa11f6fa3). The runner completed through collection and validation. It recorded the position of the workload start within the client wall-clock minute. Before and after the timed workload the probe thread brackets a wall-clock sample with two monotonic samples. It uses their midpoint and the original scheduled start to estimate that position. The report shows the wider bracket and the shortest distance between the two estimates around the minute boundary. The first estimate assigns scheduled windows to the [previously observed interval](target-watch.md) from 13 seconds inclusive to 14 seconds exclusive. The calculation counts an entire window if any part overlaps. The last column of the timing table gives late GETs outside those windows as a fraction of all scheduled GETs. Every latency remains in the full-run results.
+
+The last table counts only the trials with 100 new sessions per second. It separates late GETs according to whether the time to dispatch, the time from dispatch to verified reply (RTT), or both reached 250 µs. Combined means neither alone reached the deadline but their sum did. The last column overlaps these four categories. It counts late GETs that spent some time behind an earlier reply on the same connection.
+
+| TLS | New/s | Pass | GET p99 µs | GET p99.9 ms | Median second p99 µs | SET p99 µs | Late GETs | Seconds over | Refused | Checked |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Inline | 0 | 1 | 389.1 | 6.60 | 117.8 | 719.9 | 10,145 | 26 | 0 | 7,820 |
+| Worker | 0 | 1 | 419.3 | 13.30 | 111.6 | 755.7 | 10,167 | 27 | 0 | 7,820 |
+| Worker | 100 | 1 | 1,251.3 | 52.43 | 118.1 | 1,601.5 | 13,004 | 26 | 0 | 7,820 |
+| Inline | 100 | 1 | 817.2 | 9.96 | 277.5 | 1,194.0 | 17,536 | 35 | 0 | 7,820 |
+| Inline | 100 | 2 | 400.4 | 5.54 | 256.9 | 724.0 | 14,065 | 31 | 0 | 7,820 |
+| Worker | 100 | 2 | 7,028.7 | 134.74 | 125.2 | 7,422.0 | 20,908 | 26 | 0 | 7,820 |
+| Worker | 0 | 2 | 394.8 | 6.53 | 109.2 | 701.4 | 10,229 | 27 | 0 | 7,820 |
+| Inline | 0 | 2 | 390.1 | 29.46 | 106.7 | 754.7 | 10,110 | 25 | 0 | 7,820 |
+
+| TLS | New/s | Pass | DB cores | Accepted | Handed back | Most late GETs in one second | Second | GET p99 then (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Inline | 0 | 1 | 3.94 | 21 | 0 | 1,734 | 26 | 7.41 |
+| Worker | 0 | 1 | 3.94 | 21 | 21 | 2,101 | 21 | 39.58 |
+| Worker | 100 | 1 | 4.00 | 6,021 | 6,021 | 5,091 | 17 | 66.78 |
+| Inline | 100 | 1 | 3.93 | 6,021 | 0 | 3,187 | 13 | 21.56 |
+| Inline | 100 | 2 | 3.94 | 6,021 | 0 | 1,190 | 8 | 5.91 |
+| Worker | 100 | 2 | 3.98 | 6,021 | 6,021 | 5,073 | 4 | 159.91 |
+| Worker | 0 | 2 | 3.93 | 21 | 21 | 2,118 | 59 | 20.55 |
+| Inline | 0 | 2 | 3.94 | 21 | 0 | 3,024 | 55 | 42.40 |
+
+| TLS | Pass | New sessions | Dispatch p99 ms | Start to AUTH p99 ms | Scheduled to AUTH p99 ms | Worst ms | Over 10 ms | AUTH in window |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Worker | 1 | 6,000 | 3.975 | 4.448 | 7.854 | 79.486 | 38 | 6,000 |
+| Inline | 1 | 6,000 | 4.303 | 3.691 | 6.148 | 28.479 | 24 | 6,000 |
+| Inline | 2 | 6,000 | 3.975 | 3.250 | 5.674 | 15.235 | 13 | 6,000 |
+| Worker | 2 | 6,000 | 8.529 | 5.130 | 14.434 | 150.115 | 83 | 6,000 |
+
+| TLS | New/s | Pass | Start s | Widest sample µs | Clock change µs | Worst window overlaps | Late inside | Late outside | Outside as % of all GETs |
+|---|---:|---:|---:|---:|---:|---|---:|---:|---:|
+| Inline | 0 | 1 | 48.235 | 1.54 | 419.70 | Yes | 1,934 | 8,211 | 1.01% |
+| Worker | 0 | 1 | 52.594 | 1.12 | 180.93 | Yes | 2,625 | 7,542 | 0.92% |
+| Worker | 100 | 1 | 56.943 | 1.12 | 335.06 | Yes | 5,262 | 7,742 | 0.95% |
+| Inline | 100 | 1 | 1.331 | 0.92 | 238.28 | Yes | 3,269 | 14,267 | 1.75% |
+| Inline | 100 | 2 | 5.762 | 0.79 | 52.04 | Yes | 1,271 | 12,794 | 1.57% |
+| Worker | 100 | 2 | 10.168 | 0.83 | 385.83 | Yes | 5,088 | 15,820 | 1.94% |
+| Worker | 0 | 2 | 14.721 | 1.00 | 281.04 | Yes | 2,565 | 7,664 | 0.94% |
+| Inline | 0 | 2 | 19.086 | 0.96 | 243.89 | Yes | 3,231 | 6,879 | 0.84% |
+
+| Series | TLS | GETs | Dispatch only | RTT only | Both | Combined | Total late | Waited for prior reply |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Original | Inline | 1,632,000 | 9,761 | 17,343 | 5,068 | 857 | 33,029 | 14,140 |
+| Original | Worker | 1,632,000 | 10,865 | 9,408 | 5,249 | 916 | 26,438 | 15,247 |
+| Repeat | Inline | 1,632,000 | 8,325 | 18,137 | 4,230 | 909 | 31,601 | 11,646 |
+| Repeat | Worker | 1,632,000 | 15,513 | 10,278 | 6,989 | 1,132 | 33,912 | 21,377 |
+
+All 7,680,000 commands succeeded, including 1,152,000 durable SETs. Every additional probe authenticated within its scheduled minute. After each restart, 7,334 values and 486 expected expiries matched. None of the eight trials met the latency goal.
+
+In all eight trials, the window with the most late reads overlapped wall-clock second 13. The 16 overlapping windows contained 25,245 of 106,164 late reads. The other 464 windows contained 80,919. Even if every read in those 16 windows had met the deadline, the late reads elsewhere would still exceed 1% of all scheduled GETs in four trials. The observed association does not establish a cause.
+
+The worker reduced the number of late reads in the RTT-only category in both series. During the repeat that category dropped from 18,137 to 10,278. The worker runs also had 21,377 late reads that waited for a prior reply compared with 11,646 inline. Total late reads during turnover rose from 31,601 to 33,912. Each setting covered 1,632,000 reads in each series.
+
+In the second worker run with turnover, the p99 measured from dispatch to reply reached 299.5 µs. The p99 from scheduled arrival reached **7.03 ms**. At least some time behind a previous reply affected 13,296 of 20,908 late reads. The difference between the two percentiles cannot be assigned to any individual request.
 
 ## Separate Linux hosts
 
@@ -192,6 +249,14 @@ python3 -B ci/wire_report.py "--$SUITE" --separate-kernels --results "$out/remot
 Before each workload the [control exchange](../ci/wire_hosts.py) compares Linux boot identifiers hashed with one fresh random salt per schedule. Only the two hashes enter the result. The driver requires different kernels before issuing the preload. Collection checks that the pair stayed constant throughout all eight trials. This catches accidental same-kernel tests and mixed result sets. It cannot certify physical isolation or placement. The client computes latency from its own scheduled arrivals. Server intervals use the server clock. Keep all runs, including missed deadlines. A control with a private IP certificate and two containers on the same VM stopped at this check before the workload began. The independent-host comparison is still outstanding.
 
 ## Reproduce
+
+To replay the worker repeat with its original baseline, run the following from the repository root.
+
+```sh
+python3 -B ci/wire_report.py --handoff \
+  --results docs/results/docker-cycle-handoff-repeat.jsonl \
+  --baseline docs/results/docker-cycle-handoff.jsonl
+```
 
 Use the [allocator image](allocator.md#reproduce) with at least twelve allowed CPUs. The runner creates a private Docker bridge and temporary credentials. No host port or physical device is required.
 

@@ -241,8 +241,11 @@ if __name__ == "__main__":
     source.add_argument("--collect", type=Path, help="directory containing the individual trial outputs")
     source.add_argument("--results", type=Path)
     cli.add_argument("--separate-kernels", action="store_true")
+    cli.add_argument("--baseline", type=Path, help="original local handoff schedule for a clock repeat")
     wire_arguments(cli)
     args = cli.parse_args()
+    if args.baseline and (args.suite != "handoff" or args.separate_kernels or not args.results):
+        cli.error("--baseline requires a local --handoff --results comparison")
     if args.separate_kernels and args.suite not in ("turnover", "handoff"):
         cli.error("--separate-kernels requires --turnover or --handoff")
     if args.collect:
@@ -260,4 +263,13 @@ if __name__ == "__main__":
     else:
         suite = args.suite
         source = args.results or Path(__file__).resolve().parents[1] / "docs/results" / f"docker-cycle-{suite}.jsonl"
-        report(list(map(json.loads, source.read_text().splitlines())), args.suite, separate=args.separate_kernels)
+        rows = list(map(json.loads, source.read_text().splitlines()))
+        report(rows, args.suite, separate=args.separate_kernels)
+        if args.baseline:
+            original = list(map(json.loads, args.baseline.read_text().splitlines()))
+            check([r["case"] for r in original] == wire_order("handoff")
+                  and all("kernels" not in r for r in rows + original), "expected local handoff schedules")
+            for row in original:
+                verify(row)
+            print()
+            admission_report.deadline_sources(original, rows)
