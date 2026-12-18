@@ -5,6 +5,7 @@
 #include <spdk/env.h>
 #include <spdk/nvme.h>
 #include <spdk/uuid.h>
+#include <chrono>
 #include <cstring>
 #include <stdexcept>
 #include <array>
@@ -12,15 +13,92 @@
 
 namespace tower {
 namespace {
+static NvmeLayout::Identifiers namespace_ids(spdk_nvme_ns* ns) {
+    NvmeLayout::Identifiers ids;
+    if (const auto* uuid = spdk_nvme_ns_get_uuid(ns))
+        std::memcpy(ids.uuid.data(), uuid->u.raw, ids.uuid.size());
+    if (const auto* nguid = spdk_nvme_ns_get_nguid(ns))
+        std::memcpy(ids.nguid.data(), nguid, ids.nguid.size());
+    const auto* data = spdk_nvme_ns_get_data(ns);
+    std::memcpy(ids.eui.data(), &data->eui64, ids.eui.size());
+    return ids;
+}
+
 struct Controllers final : NvmeAdmin {
     std::vector<spdk_nvme_ctrlr*> attached;
     bool initialized = false;
+    // Only the offline controller tool allocates this buffer. Keep its DMA
+    // storage and callback state alive through detach on an admin failure.
+    void* log_buffer = nullptr;
+    bool log_done = false, log_error = false;
     ~Controllers() override {
         for (auto* controller : attached)
             spdk_nvme_detach(controller);
+        if (log_buffer)
+            spdk_dma_free(log_buffer);
         if (initialized)
             spdk_env_fini();
     }
+    void log_page(spdk_nvme_ctrlr* controller, uint8_t page_id, uint32_t nsid, uint16_t group,
+                  std::array<uint8_t, 512>& out) {
+        using namespace std::chrono;
+        if (!log_buffer)
+            log_buffer = spdk_dma_zmalloc(out.size(), page, nullptr);
+        if (!log_buffer)
+            throw std::runtime_error("NVMe health DMA allocation");
+        std::memset(log_buffer, 0, out.size());
+        log_done = log_error = false;
+        auto complete = [](void* arg, const spdk_nvme_cpl* result) {
+            auto* self = static_cast<Controllers*>(arg);
+            self->log_error = spdk_nvme_cpl_is_error(result);
+            self->log_done = true;
+        };
+        // Retain asynchronous events. SPDK fills the transfer length.
+        constexpr uint32_t retain = 1u << 15;
+        if (spdk_nvme_ctrlr_cmd_get_log_page_ext(controller, page_id, nsid, log_buffer,
+                out.size(), 0, retain, uint32_t(group) << 16, 0, complete, this))
+            throw std::runtime_error("NVMe health request submission");
+        auto deadline = steady_clock::now() + seconds(10);
+        while (!log_done) {
+            if (spdk_nvme_ctrlr_process_admin_completions(controller) < 0)
+                throw std::runtime_error("NVMe health controller disconnected");
+            if (steady_clock::now() > deadline)
+                throw std::runtime_error("NVMe health read timed out");
+            service();
+        }
+        if (log_error)
+            throw std::runtime_error("NVMe health log request failed");
+        std::memcpy(out.data(), log_buffer, out.size());
+    }
+
+    std::vector<NvmeHealth> health() override {
+        std::vector<NvmeHealth> pages;
+        for (auto* controller : attached) {
+            auto& out = pages.emplace_back();
+            const auto* id = spdk_nvme_ctrlr_get_data(controller);
+            auto add = [&](const auto& field) {
+                out.identity.append(reinterpret_cast<const char*>(&field), sizeof(field));
+            };
+            add(id->sn);
+            add(id->mn);
+            add(id->fr);
+            auto* ns = spdk_nvme_ctrlr_get_ns(controller, 1);
+            const auto* data = spdk_nvme_ns_get_data(ns);
+            auto ids = namespace_ids(ns);
+            add(ids.nguid);
+            add(ids.eui);
+            add(ids.uuid);
+            log_page(controller, SPDK_NVME_LOG_HEALTH_INFORMATION, SPDK_NVME_GLOBAL_NS_TAG,
+                     0, out.smart);
+            if (id->ctratt.bits.endurance_groups && data->endgid) {
+                out.group_id = data->endgid;
+                log_page(controller, SPDK_NVME_LOG_ENDURANCE_GROUP_INFORMATION, 0,
+                         out.group_id, out.endurance);
+            }
+        }
+        return pages;
+    }
+
     // TCP keep-alives are submitted by SPDK's admin poller. Check the
     // deadline during long replays and I/O waits as well as on idle ticks.
     uint64_t admin_interval = 0, next_admin = 0;
@@ -355,15 +433,8 @@ NvmeSet connect_drives(const std::vector<std::string>& routes, unsigned nsid, bo
             if (sectors % (factor * (count / routes.size())))
                 throw std::runtime_error("replacement requires whole equal slices");
         }
-        if (layout) {
-            auto& field = ids.emplace_back();
-            if (const auto* uuid = spdk_nvme_ns_get_uuid(ns))
-                std::memcpy(field.uuid.data(), uuid->u.raw, field.uuid.size());
-            if (const auto* nguid = spdk_nvme_ns_get_nguid(ns))
-                std::memcpy(field.nguid.data(), nguid, field.nguid.size());
-            const auto* data = spdk_nvme_ns_get_data(ns);
-            std::memcpy(field.eui.data(), &data->eui64, field.eui.size());
-        }
+        if (layout)
+            ids.push_back(namespace_ids(ns));
         if (i && members.front().pages != sectors / factor)
             throw std::runtime_error("unequal NVMe set member sizes");
         members.push_back({ns, factor, sectors / factor});

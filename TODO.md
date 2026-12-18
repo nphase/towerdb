@@ -123,6 +123,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare asynchronous overwrite verification and bounded cleaning for SET EX and PX](docs/cycle.md#expiring-writes-under-pressure) under pressure.
 - [x] [Trace the first exchange in each socket backlog](docs/backlog.md), isolate the overwrite read and extra cleaner wait, and measure the latter without tracing.
 - [ ] Repeat the [packing comparison](docs/backlog.md#packing-at-two-fill-levels) and [TTL options](docs/backlog.md#separating-the-two-ttl-options) on dedicated hosts. Record remote p99, handoff delays, refusals, cleaning intervals and device writes.
+- [x] [Collect offline controller health and endurance counters](docs/operations.md#measuring-controller-and-media-writes). Reject replaced devices and unavailable media evidence in qualification mode.
 - [ ] Measure steady-state wear with mixed record sizes on physical NVMe. Verify the tradeoff between relocation cost and admission at 90%, 93% and 94%.
 - [x] [Compare glibc and mimalloc under shard imbalance](docs/allocator.md). Measure RSS, bytes per configured key, cross-thread frees, reply reuse and scheduled latency.
 - [x] [Reuse the native poll descriptor array](docs/allocator.md#polling-while-a-read-is-outstanding) and check C++ allocations while a GET is waiting for delayed storage.

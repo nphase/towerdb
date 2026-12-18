@@ -25,7 +25,7 @@ The [initial model](experiments.md#device-fault-model) supplies deterministic fa
 | M1 · Index | Billion-key benchmarks and a two-host test of 100 billion index entries. All 100 billion IDs routed. [One million live values verified](live-capacity.md#one-million-full-values). | Full live payloads on one host with measured memory use and recovery. |
 | M2 · NVMe | SPDK reads and writes, DMA buffers, NVMe/TCP and virtual PCIe comparison with direct I/O. | Physical PCIe drives under sustained traffic. |
 | M3 · Network | Pinned owners, multiple controllers, RESP, Redis comparisons, AUTH, mutual TLS and a shared limit on pending connections. | Remote multicore test with separate client and server hosts, including connection churn. |
-| M4 · Space and expiry | TTL, asynchronous expiry and reclamation, circular log, packing and high-fill tests. | Sustainable write admission and physical NAND wear at steady state. |
+| M4 · Space and expiry | TTL, asynchronous expiry and reclamation, circular log, packing, high-fill tests and [offline drive counters](operations.md#measuring-controller-and-media-writes). | Sustainable write admission and physical NAND wear at steady state. |
 | M5 · Recovery | Group commit, checkpoints, simulated cuts and full-value checks after process loss. | Power interruption under acknowledged writes with known drive-cache settings. |
 | M6 · Latency | Bounded scheduling, metrics, client timing and [owner diagnostics](owner-watch.md). | Repeatable remote p99 under 250 µs with no failed writes. |
 | M7 · Operations | Fuzzing, upgrade checks, backup and restore, interruption tests and cross-kernel recovery in CI. | Long soak, physical replacement drill and security review. |

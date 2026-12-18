@@ -262,6 +262,32 @@ docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" towerdb-spdk bas
 python3 -B ci/checkpoint_report.py "$out/index.log" "$out"
 ```
 
+## Measuring controller and media writes
+
+Use an SPDK build of [towerctl](../tools/ctl.cpp) on an isolated test machine with the database stopped. Specify the same [controller map](nvme-set.md) and owner count as the workload. Keep the drives, namespaces, firmware and ordering fixed. Exclude other traffic on the controllers and endurance groups. Their totals may cover multiple namespaces. Raw snapshots contain hardware identifiers including serial numbers. Keep them private.
+
+```sh
+set -eu
+umask 077
+out=$(mktemp -d)
+./build/towerctl health-set "$MAP" 4 > "$out/before"
+# Run the versioned workload below, collect server counters, then stop towerd.
+./build/towerctl health-set "$MAP" 4 > "$out/after"
+python3 -B tools/nvme_wear.py "$out/before" "$out/after" --require-media
+```
+
+For one device use `health-pcie "$TRANSPORT" "$SERIAL"` or `health-tcp "$TRANSPORT" "$SERIAL"` at both endpoints. These commands connect to the named controller and use namespace 1 for identification. They issue [SPDK admin log reads](https://spdk.io/doc/nvme_8h.html) without opening a TowerDB database. The tool requests controller SMART page `02h`, plus page `09h` if the controller advertises endurance groups and the namespace has a group ID. Both requests retain asynchronous events. A command failure invalidates the sample.
+
+The [comparison](../tools/nvme_wear.py) checks identities and subtracts 128-bit counters per member. It records warnings, percentage used, power cycles, unsafe shutdowns and media errors alongside three different measures of writes.
+
+- Compute **engine amplification** separately from TowerDB page bytes divided by logical update bytes. Keep foreground, cleaning and checkpoint traffic in the total.
+- The [SMART host counter](https://learn.microsoft.com/windows/win32/api/nvme/ns-nvme-nvme_health_info_log) counts thousands of 512-byte units, rounded up. Multiplying its change by 512,000 estimates bytes sent to the controller. An unchanged counter produces no byte estimate.
+- [Endurance group host and media counters](https://learn.microsoft.com/windows/win32/api/nvme/ns-nvme-nvme_endurance_group_log) use [rounded decimal GB](https://www.snia.org/sites/default/files/technical-work/swordfish/release/v1.2.5a/html/NVMeMapping/Swordfish_v1.2.5a_NVMeMappingGuide.html). Media writes include controller work such as garbage collection. Divide changes within the same group. Use long intervals covering many GB to reduce rounding error. Check how the drive vendor reports physical NAND writes before drawing wear conclusions.
+
+With `--require-media`, missing or unchanged group counters fail the comparison even if the command printed partial results. Without the option, inspect `null` fields for unavailable estimates. Both modes reject empty SMART pages, mismatched identities and decreasing or saturated write counters. Inspect all warnings and errors separately. Success only establishes counter coverage.
+
+The [SPDK 25.05 fixture](../ci/health_probe.py) checked a single controller against the same member of a four-controller set, rejected a different serial and saw no change in namespace read or write counters. The file-backed target returned all-zero SMART pages. The comparison rejected them. [Synthetic tests](../tests/nvme_wear.py) cover nonzero counters across the 64-bit boundary and invalid samples. Physical SSD endurance remains unmeasured.
+
 ## Longer qualification runs
 
 The native load generator accepts durations up to seven days. For a 72-hour experiment on an isolated Linux test machine, use a monitored local durable test volume, an empty database and a configured write budget. A four-shard periodic example appears below. Estimate available SSD endurance, leave sufficient disk capacity and monitor INFO plus host write counters during the run.

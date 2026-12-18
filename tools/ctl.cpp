@@ -20,6 +20,37 @@ static size_t positive(View text, size_t limit, const char* error) {
 #endif
 
 int main(int argc, char** argv) try {
+    if (argc == 4 && (View(argv[1]) == "health-set" || View(argv[1]) == "health-pcie" ||
+                      View(argv[1]) == "health-tcp")) {
+#ifdef TOWER_SPDK
+        bool multi = View(argv[1]) == "health-set";
+        auto width = multi ? positive(argv[3], 64, "invalid shard count") : 1;
+        if (!multi && (View(argv[3]).empty() || View(argv[3]).size() > 20))
+            throw std::invalid_argument("expected NVMe controller serial");
+        auto devices = multi ? open_nvme_layout(argv[2], width)
+                             : open_nvme_set(argv[2], 1, View(argv[1]) == "health-tcp", 1, argv[3]);
+        auto reports = devices.admin->health();
+        auto hex = [](const auto& bytes) {
+            constexpr char digits[] = "0123456789abcdef";
+            std::string encoded;
+            encoded.reserve(2*bytes.size());
+            for (unsigned char b : bytes) {
+                encoded += digits[b >> 4];
+                encoded += digits[b & 15];
+            }
+            return encoded;
+        };
+        std::cout << "TOWER_HEALTH_V1 " << argv[1] << ' ' << width << ' ' << reports.size()
+                  << ' ' << (multi ? hex(devices.owners.front()->set_identity) : "-") << '\n';
+        for (const auto& r : reports)
+            std::cout << "MEMBER " << hex(r.identity) << ' ' << r.group_id << ' '
+                      << hex(r.smart) << ' ' << (r.group_id ? hex(r.endurance) : "-") << '\n';
+        std::cout.flush();
+        return std::cout ? 0 : 1;
+#else
+        throw std::invalid_argument("NVMe health requires a TOWER_SPDK build");
+#endif
+    }
     // Internal snapshot.py protocol. The parent holds the verified backup
     // open and passes read-only descriptors, never paths from the manifest.
     if (argc > 1 && (View(argv[1]) == "install-tcp" || View(argv[1]) == "install-pcie" ||
@@ -65,7 +96,8 @@ int main(int argc, char** argv) try {
         !((View(argv[1]) == "verify" && argc == 4) || (View(argv[1]) == "copy" && argc == 5)))
         throw std::invalid_argument(
             "towerctl verify FILE MAX_KEYS | towerctl copy FILE MAX_KEYS NEW_FILE | "
-            "towerctl export-tcp|export-pcie|export-set TRANSPORT_OR_MAP SHARDS NEW_PREFIX");
+            "towerctl export-tcp|export-pcie|export-set TRANSPORT_OR_MAP SHARDS NEW_PREFIX | "
+            "towerctl health-set MAP SHARDS | towerctl health-tcp|health-pcie TRANSPORT SERIAL");
     View arg = argv[3];
     size_t keys = 0;
     auto r = std::from_chars(arg.data(), arg.data() + arg.size(), keys);

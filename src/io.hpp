@@ -257,8 +257,15 @@ std::unique_ptr<Device> open_file(const std::string& path, uint64_t blocks, bool
 // Inherit the exact read-only file descriptions locked and hashed by snapshot.py.
 std::unique_ptr<Device> open_backup_fd(int fd);
 #ifdef TOWER_SPDK
+struct NvmeHealth {
+    std::string identity;
+    uint16_t group_id = 0;
+    std::array<uint8_t, 512> smart{}, endurance{};
+};
+
 struct NvmeAdmin {
     virtual ~NvmeAdmin() = default;
+    virtual std::vector<NvmeHealth> health() = 0;
     virtual void service() = 0;
 };
 struct NvmeSet {
