@@ -2,6 +2,14 @@
 
 **Keep the new policy opt-in.** It helped a waiting GET when we deliberately delayed a write. In the two one-minute runs with the policy enabled, it advanced just 32 of 1,632,000 GETs. The ordering of GET p99 reversed between pairs. The results do not establish a general latency improvement.
 
+## Reading during maintenance
+
+The [stage measurements](live-stages.md) motivated a separate experiment. With `--resume-gets maintenance`, the same dependency checks also apply behind a blocked queue head while asynchronous cleaning or expiry holds the writer. Each slice can examine up to 15 entries behind that head. Source reads and publication share the limit. Each advanced GET consumes one of at most `--read-depth` credits, including cache hits and misses. Existing source-read and per-pass limits still apply. The counters distinguish maintenance from foreground publication.
+
+The [reactor tests](../tests/reactor.cpp) hold cleaner reads open, fill the read slots, disconnect the writer and check both the dependent reply and reopened value. They also cover an INFO barrier, a negative reply consuming a credit and a clock rollback during expiry. Use `bash /src/ci/stall.sh runtime-maintenance` in the [isolated SPDK container](allocator.md#reproduce) for a delayed foreground commit under native and Seastar, including a two-owner native replay.
+
+The [short comparison](results/reclaim-reads/maint-pilot) used an identical 16,000-key starting image, 20 connections, four native owners and 3,000 operations/s for three seconds per run. It advanced 11 of 7,650 GETs during maintenance after examining 118 entries. Scheduled GET p99 was 6.94 ms with maintenance and 3.73 ms with foreground scans alone. Each trial recovered 15,913 values and 87 expiries. Keep the setting experimental.
+
 ## Scheduling and ordering
 
 The existing [queued policy](write-delays.md#serving-independent-queued-gets) can resume consecutive safe GETs at the front of an owner's queue while a foreground write is being published. If the first GET needs a value that the group is changing, it must wait for both barriers. Another connection's GET behind it may need an unrelated value.

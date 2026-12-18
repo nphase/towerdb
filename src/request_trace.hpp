@@ -7,6 +7,8 @@
 #include <chrono>
 #include <cstdint>
 #include <ostream>
+#include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace tower {
@@ -41,10 +43,20 @@ struct ReclaimTrace {
     Point flushed, descriptor, done;
 };
 
+// One fixed-width row per completed traced request, readable after
+// waitpid even when a benchmark terminates the server with SIGKILL.
+struct RequestSample {
+    uint64_t lane, sequence, op, origin, owner;
+    uint64_t admitted, issued, submitted, data_done, flush_done, descriptor_done;
+    uint64_t ready, sent, probe_start, probe_done, posted, dequeued, released, received;
+};
+static_assert(sizeof(RequestSample) == 19 * sizeof(uint64_t));
+
 class RequestLog {
     using Time = RequestTrace::Time;
     const size_t owners;
     const bool cpu;
+    std::span<RequestSample> recording;
     std::vector<RequestTrace> requests;
     struct Gap {
         Time start, end;
@@ -67,9 +79,11 @@ class RequestLog {
 
   public:
     explicit RequestLog(size_t shards = 1, bool measure_cpu = false, bool work = false,
-                        bool capacity = false, bool trace_reclaim = false)
-        : owners(shards), cpu(measure_cpu),
-          requests(shards > 1 || capacity ? RequestTrace::group_limit : RequestTrace::limit),
+                        bool capacity = false, bool trace_reclaim = false,
+                        std::span<RequestSample> samples = {})
+        : owners(shards), cpu(measure_cpu), recording(samples),
+          requests(!samples.empty() ? samples.size() :
+                   shards > 1 || capacity ? RequestTrace::group_limit : RequestTrace::limit),
           profiles(work ? shards : 0), details(work ? RequestTrace::limit : 0),
           slices(capacity ? 2 * RequestTrace::group_limit : RequestTrace::limit),
           reclaims(trace_reclaim ? (capacity ? RequestTrace::group_limit : RequestTrace::limit) : 0) {}
@@ -103,6 +117,21 @@ class RequestLog {
         row.origin = origin;
         row.owner = owner;
         return &row;
+    }
+    void sent(RequestTrace& r, Time now) {
+        r.sent = now;
+        if (recording.empty())
+            return;
+        // The socket has received the owning shard's result, and is the
+        // final writer. Publication slot belongs to this request alone.
+        auto ns = [](Time t) -> uint64_t {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
+        };
+        recording[&r - requests.data()] = {
+            r.lane, r.sequence, r.get ? 1u : r.refused ? 3u : 2u, r.origin, r.owner,
+            ns(r.admitted), ns(r.issued), ns(r.submitted), ns(r.data_done), ns(r.flush_done),
+            ns(r.descriptor_done), ns(r.ready), ns(r.sent), ns(r.probe_start), ns(r.probe_done),
+            ns(r.posted), ns(r.dequeued), ns(r.released), ns(r.received)};
     }
     // A socket poll may legitimately sleep for milliseconds when idle.
     // Count only time after returning and before entering the next poll.

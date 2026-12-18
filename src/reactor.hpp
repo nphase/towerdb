@@ -44,7 +44,7 @@ struct ReactorClock {
 };
 
 // Each level includes the preceding level's independent read windows.
-enum class ResumeGets { off, clean, commit, queued, independent };
+enum class ResumeGets { off, clean, commit, queued, independent, maintenance };
 
 // Test clocks can advance maintenance deadlines independently of absolute
 // key expiry. Production clocks need no runtime indirection.
@@ -66,15 +66,19 @@ template <class Clock> class BasicReactor {
     Engine& db;
     ReadProfile* profile;
     AsyncReader* reader = nullptr;
+    struct Search {
+        // A blocked head cannot move while its publication holds the writer.
+        // Erasing a safe GET puts the next candidate at the same offset.
+        uint8_t cursor = 1, inspected = 0;
+    };
+    Search background_search;
+    size_t background_reads = 0;
     struct Write {
         ReplyTarget* target;
         std::string reply;
         bool blocked = false, traced = false;
         size_t extra_reads = 0;
-        // A blocked head cannot change while this publication owns the writer.
-        // Entries already passed stay put. An erased GET leaves the next
-        // unexamined entry at the same offset.
-        uint8_t cursor = 1, inspected = 0;
+        Search search{};
     };
     using Query = std::function<std::string()>;
     struct Waiting {
@@ -313,6 +317,8 @@ template <class Clock> class BasicReactor {
             else
                 ++reclaim_pressure_slices;
         }
+        background_reads = 0;
+        background_search = {};
         reclamation = Phase::reading;
         if (requests)
             reclaim_trace = requests->reclaim(trace_owner, db.epoch() + 1, extra_slices);
@@ -333,6 +339,8 @@ template <class Clock> class BasicReactor {
                 tick = clock.now();
             return;
         }
+        background_reads = 0;
+        background_search = {};
         expiry = Phase::reading;
         submit_copy();
         expiry_reads += copy_pending;
@@ -889,6 +897,7 @@ template <class Clock> class BasicReactor {
     }
     size_t before_clean_gets = 0, queued_commit_gets = 0;
     size_t independent_gets = 0, independent_checks = 0;
+    size_t maintenance_gets = 0, maintenance_checks = 0;
     size_t group_probe_reads = 0, group_probe_cached = 0, group_probe_joins = 0;
     AsyncMget::Stats multi;
     void enable_async_mget() {
@@ -1094,13 +1103,12 @@ template <class Clock> class BasicReactor {
     }
 
   private:
-    // Only during a foreground commit. Never move a mutation, cross an
-    // administrative query or speculate through a complex command. The
+    // While one publication or maintenance slice owns the writer, never
+    // move a mutation, cross a query or pass a complex command. The
     // pending group includes detached writers. The queue filter covers
     // even later mutations, so collisions can only postpone a read.
-    size_t independent_offset() {
+    size_t independent_offset(Search& w, size_t& inspected) {
         constexpr size_t window = 16;
-        auto& w = *writing;
         if (w.inspected == window - 1 || w.cursor >= queue.size())
             return 0;
         if (queue.front().query || (!queue.front().get && !simple_set(queue.front().args))) {
@@ -1110,7 +1118,7 @@ template <class Clock> class BasicReactor {
         while (w.inspected < window - 1 && w.cursor < queue.size()) {
             auto& candidate = queue[w.cursor];
             ++w.inspected;
-            ++independent_checks;
+            ++inspected;
             if (candidate.query || (!candidate.get && !simple_set(candidate.args))) {
                 w.inspected = window - 1;
                 return 0;
@@ -1133,16 +1141,27 @@ template <class Clock> class BasicReactor {
                     if (writing->extra_reads >= slots.size())
                         break;
                     if (!queue.front().get || !db.unchanged(queue.front().args[1])) {
-                        if (resume_gets != ResumeGets::independent || exhausted(true) ||
+                        if (resume_gets < ResumeGets::independent || exhausted(true) ||
                             wait_for_reads(true, false))
                             break;
-                        offset = independent_offset();
+                        offset = independent_offset(writing->search, independent_checks);
                         if (!offset)
                             break;
                     }
-                } else if (resume_gets == ResumeGets::off || !queue.front().get ||
-                           !(reclaiming() || (expiring() && !expiry_blocks(queue.front().args[1]))))
-                    break;
+                } else {
+                    if (resume_gets == ResumeGets::off || !(reclaiming() || expiring()))
+                        break;
+                    if (!queue.front().get || expiry_blocks(queue.front().args[1])) {
+                        // Keep one scan and one depth of bypass credits across
+                        // both source reads and publication, including misses.
+                        if (resume_gets != ResumeGets::maintenance || background_reads >= slots.size() ||
+                            exhausted(true) || wait_for_reads(true, false))
+                            break;
+                        offset = independent_offset(background_search, maintenance_checks);
+                        if (!offset)
+                            break;
+                    }
+                }
             }
             // Give the socket loop a turn before another engine command.
             auto& next = queue[offset];
@@ -1160,7 +1179,12 @@ template <class Clock> class BasicReactor {
             auto command = std::move(next);
             if (offset) {
                 queue.erase(queue.begin() + offset);
-                ++independent_gets;
+                if (writing)
+                    ++independent_gets;
+                else {
+                    ++background_reads;
+                    ++maintenance_gets;
+                }
             } else
                 queue.pop_front();
             track(command, -1);

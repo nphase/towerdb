@@ -11,6 +11,7 @@
 #endif
 #include "reactor.hpp"
 #include "reactor_group.hpp"
+#include "request_watch.hpp"
 #include "crc32c.hpp"
 #ifdef TOWER_ALLOC_METER
 #include "../tools/alloc_meter.hpp"
@@ -84,7 +85,7 @@ size_t number(View v, size_t maximum) {
 }
 struct Config {
     std::string file, mode = "durable", tcp, pci, nvme_set, mtls_bind;
-    int owner_watch_fd = 0;
+    int owner_watch_fd = 0, request_watch_fd = 0;
     size_t mtls_pending = 0;
     bool profile_handshakes = false;
     int handshake_cpu = -1;
@@ -298,6 +299,8 @@ Config options(int argc, char** argv) {
 #if defined(__linux__) && !defined(TOWER_SEASTAR)
         else if (k == "--owner-watch-fd")
             c.owner_watch_fd = number(v, 0x7fffffff);
+        else if (k == "--request-watch-fd")
+            c.request_watch_fd = number(v, 0x7fffffff);
 #endif
         else if (k == "--port")
             c.port = number(v, 65535);
@@ -320,8 +323,10 @@ Config options(int argc, char** argv) {
                 c.resume_gets = ResumeGets::queued;
             else if (v == "independent")
                 c.resume_gets = ResumeGets::independent;
+            else if (v == "maintenance")
+                c.resume_gets = ResumeGets::maintenance;
             else
-                throw std::invalid_argument("--resume-gets expects clean, commit, queued or independent");
+                throw std::invalid_argument("--resume-gets expects clean, commit, queued, independent or maintenance");
         } else if (k == "--ring-start-pct")
             c.ring_start_pct = number(v, 95);
         else if (k == "--reclaim-pause-us")
@@ -444,6 +449,9 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--trace-owners requires multiple reactors");
     if (c.owner_watch_fd && (!c.reactor || c.trace_progress))
         throw std::invalid_argument("--owner-watch-fd requires a native reactor without --trace-progress");
+    if (c.request_watch_fd && (!c.trace_owners || c.request_watch_fd == c.owner_watch_fd ||
+                               c.trace_work || c.trace_cpu || c.trace_reclaim_cpu || c.trace_capacity))
+        throw std::invalid_argument("request recording requires --trace-owners and a separate descriptor");
     if (c.trace_progress && (!c.reactor || !c.file.empty()))
         throw std::invalid_argument("--trace-progress requires a reactor on SPDK");
     if (c.trace_requests && !c.reactor)
@@ -705,7 +713,11 @@ struct Server {
             inbox->reclaim_writes = reactor->reclaim_writes;
             inbox->completed_during_reclaim = reactor->completed_during_reclaim;
             inbox->inline_gets = reactor->reclaim_inline_gets;
-            if (cfg.resume_gets == ResumeGets::independent) {
+            if (cfg.resume_gets == ResumeGets::maintenance) {
+                inbox->maintenance_gets = reactor->maintenance_gets;
+                inbox->maintenance_checks = reactor->maintenance_checks;
+            }
+            if (cfg.resume_gets >= ResumeGets::independent) {
                 inbox->independent_gets = reactor->independent_gets;
                 inbox->independent_checks = reactor->independent_checks;
             }
@@ -941,7 +953,11 @@ struct Server {
                     }
                     field(prefix + "ring_gets_completed", peer.completed_during_reclaim);
                     field(prefix + "ring_inline_gets", peer.inline_gets);
-                    if (cfg.resume_gets == ResumeGets::independent) {
+                    if (cfg.resume_gets == ResumeGets::maintenance) {
+                        field(prefix + "ring_maintenance_gets", peer.maintenance_gets);
+                        field(prefix + "ring_maintenance_checks", peer.maintenance_checks);
+                    }
+                    if (cfg.resume_gets >= ResumeGets::independent) {
                         field(prefix + "ring_independent_gets", peer.independent_gets);
                         field(prefix + "ring_independent_checks", peer.independent_checks);
                     }
@@ -1043,8 +1059,13 @@ struct Server {
         field("resume_gets", cfg.resume_gets != ResumeGets::off);
         field("commit_gets", cfg.resume_gets >= ResumeGets::commit);
         field("queued_commit_gets", cfg.resume_gets >= ResumeGets::queued);
-        field("independent_gets", cfg.resume_gets == ResumeGets::independent);
-        if (!group && cfg.resume_gets == ResumeGets::independent) {
+        field("independent_gets", cfg.resume_gets >= ResumeGets::independent);
+        field("maintenance_gets", cfg.resume_gets == ResumeGets::maintenance);
+        if (!group && cfg.resume_gets == ResumeGets::maintenance) {
+            field("ring_maintenance_gets", reactor->maintenance_gets);
+            field("ring_maintenance_checks", reactor->maintenance_checks);
+        }
+        if (!group && cfg.resume_gets >= ResumeGets::independent) {
             field("ring_independent_gets", reactor->independent_gets);
             field("ring_independent_checks", reactor->independent_checks);
         }
@@ -1392,7 +1413,7 @@ struct Server {
                     c.output.erase(0, n);
             }
             if (c.request && c.output.empty()) {
-                c.request->sent = steady_clock::now();
+                requests->sent(*c.request, steady_clock::now());
                 c.request = nullptr;
             }
         }
@@ -1412,9 +1433,11 @@ struct Server {
         watch_buffer = watches.slice(0);
         watch_timeline = watches.timeline(0);
 #endif
+        RequestWatch recording(cfg.request_watch_fd);
         if (cfg.trace_requests || cfg.trace_owners)
             requests = std::make_shared<RequestLog>(cfg.shards, cfg.trace_cpu, cfg.trace_work,
-                                                    cfg.trace_capacity, cfg.async_reclaim);
+                                                    cfg.trace_capacity, cfg.async_reclaim && !cfg.request_watch_fd,
+                                                    recording.samples());
         if (cfg.profile_get)
             profile = std::make_unique<ReadProfile>();
         int wake[2] = {-1, -1};
@@ -1555,7 +1578,7 @@ struct Server {
             loop(listener, wake[0], wake[1]);
         }
         close(listener);
-        if (requests)
+        if (requests && !cfg.request_watch_fd)
             requests->dump(std::cout);
     }
     void start_reactor() {

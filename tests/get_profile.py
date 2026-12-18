@@ -79,6 +79,7 @@ with tempfile.TemporaryDirectory() as d:
     for opts in (["--async-writes"], ["--shards", "2", "--profile-get"],
                  ["--shards", "2", "--trace-requests"], ["--trace-owners"], ["--rotate-accept"],
                  ["--adaptive-wake"], ["--pace-groups"], ["--resume-gets", "bad"],
+                 ["--request-watch-fd", "3"], ["--resume-gets", "maintenance"],
                  ["--resume-gets", "independent"], ["--resume-gets", "clean"], ["--resume-gets", "commit"], ["--resume-gets", "queued"],
                  ["--yield-reads"], ["--work-budgets"], ["--async-checkpoint"],
                  ["--defer-mirrors"], ["--skip-empty"],

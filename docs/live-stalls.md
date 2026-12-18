@@ -45,7 +45,7 @@ The first paced queue began with SET slot 3,702 at 1.234 seconds. A read on the 
 
 The most expensive paced queue started with SET slot 82,414 on owner 3. Its 107 delayed GETs accumulated 21.34 seconds of waiting, including 1.04 seconds before that SET replied. **Another 13 GETs and 17 SETs** on that socket took at least 5 ms each from send to reply before the queue cleared. Nine of those 30 exchanges overlapped slow storage commands. The most expensive default queue, starting at SET slot 137,639, included another six slow GETs and six slow SETs.
 
-Across each full minute, 1,192 paced SETs and 12,536 default SETs took at least 5 ms from send to reply. Only 223 and 171 respectively overlapped any single storage command by that much. Multiple shorter commands, including the two durable publication barriers, can add up. The next comparison needs the individual publication stages and [target poller](target-watch.md) on the same clock, with uninstrumented repeats. This experiment did not reproduce the [interrupted SET](reclaim-reads.md#interrupted-minute-at-200000-keys).
+Across each full minute, 1,192 paced SETs and 12,536 default SETs took at least 5 ms from send to reply. Only 223 and 171 respectively overlapped any single storage command by that much. Multiple shorter commands, including the two durable publication barriers, can add up. The [follow-up](live-stages.md) records individual publication stages and the [target poller](target-watch.md) on the same clock. This experiment did not reproduce the [interrupted SET](reclaim-reads.md#interrupted-minute-at-200000-keys).
 
 ## Reproduce
 

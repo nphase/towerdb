@@ -35,7 +35,7 @@ def kill(proc):
 
 
 @contextmanager
-def target(root, images, epoch, *, pollers=None):
+def target(root, images, epoch, *, pollers=None, watch_fd=None):
     """The socket and image paths always belong to this isolated process."""
     check(pollers in (None, 1, 4), "target CPU count")
     mask = "0xaa" if pollers == 4 else "0x2"  # CPUs 1, 3, 5 and 7 sit between owners.
@@ -65,8 +65,13 @@ def target(root, images, epoch, *, pollers=None):
                 result[key] = [stats[f"disk{i}"][key] for i in range(1, OWNERS + 1)]
         return result
 
-    with subprocess.Popen(["/opt/spdk/build/bin/nvmf_tgt", "--no-pci", "--no-huge", "-r", socket,
-                           "-s", "1024", "-m", mask], stdout=sys.stderr) as proc:
+    cmd = ["/opt/spdk/build/bin/nvmf_tgt", "--no-pci", "--no-huge", "-r", socket,
+           "-s", "1024", "-m", mask]
+    if watch_fd is not None:
+        check(pollers is None, "target timing requires one poller")
+        cmd = ["./tower_target", "1024", socket, str(watch_fd)]
+    with subprocess.Popen(cmd, stdout=sys.stderr,
+                          pass_fds=() if watch_fd is None else (watch_fd,)) as proc:
         try:
             end = time.monotonic() + 15
             while not Path(socket).is_socket():

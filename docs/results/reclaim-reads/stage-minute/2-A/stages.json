@@ -1,0 +1,315 @@
+{
+  "blocked_ns": 1177289117744,
+  "commands": {
+    "GET": 153000,
+    "SET": 27000
+  },
+  "digest": "3759d67ab6124538df5facaad4571b05a5b5b0c7c0e6a953f7d682ed4e0e9145",
+  "duration_ns": 60094713570,
+  "groups": {
+    "F": {
+      "blocked_ns": 17496309413,
+      "head_ns": 4718221714,
+      "heads": 117,
+      "reads": 716
+    },
+    "R": {
+      "blocked_ns": 28694853813,
+      "head_ns": 6443619151,
+      "heads": 240,
+      "reads": 1241
+    },
+    "W": {
+      "blocked_ns": 19597300999,
+      "head_ns": 5145587983,
+      "heads": 126,
+      "reads": 756
+    },
+    "all": {
+      "blocked_ns": 1177289117744,
+      "head_ns": 84450002131,
+      "heads": 10265,
+      "reads": 20486
+    },
+    "client_gap": {
+      "blocked_ns": 451178414367,
+      "head_ns": 30722615072,
+      "heads": 62,
+      "reads": 2875
+    },
+    "dispatch": {
+      "blocked_ns": 369158267965,
+      "head_ns": 10252933532,
+      "heads": 71,
+      "reads": 2186
+    },
+    "frequent": {
+      "blocked_ns": 30096894030,
+      "head_ns": 7383971990,
+      "heads": 282,
+      "reads": 1369
+    },
+    "frequent_tight_client": {
+      "blocked_ns": 23155739678,
+      "head_ns": 4802494874,
+      "heads": 220,
+      "reads": 1007
+    },
+    "io": {
+      "blocked_ns": 1067623620913,
+      "head_ns": 48603672905,
+      "heads": 580,
+      "reads": 8211
+    },
+    "owner_gap": {
+      "blocked_ns": 593416783911,
+      "head_ns": 31539298170,
+      "heads": 66,
+      "reads": 3559
+    },
+    "phase": {
+      "blocked_ns": 483245422894,
+      "head_ns": 34948509997,
+      "heads": 135,
+      "reads": 3499
+    },
+    "sets": {
+      "blocked_ns": 430344480271,
+      "head_ns": 73470493747,
+      "heads": 9720,
+      "reads": 14689
+    }
+  },
+  "stages": {
+    "GET": {
+      "admit": {
+        "late": 1544,
+        "ns": 3612193434,
+        "target": 2757802236,
+        "wait": 7715024561,
+        "wait_target": 5748326328
+      },
+      "client": {
+        "late": 223,
+        "ns": 1882286584,
+        "target": 785039380,
+        "wait": 8832316832,
+        "wait_target": 5409558572
+      },
+      "data": {
+        "late": 118771,
+        "ns": 119323600100,
+        "target": 98002900657,
+        "wait": 189630329701,
+        "wait_target": 154863643610
+      },
+      "decode": {
+        "late": 3,
+        "ns": 359506607,
+        "target": 75139666,
+        "wait": 453928864,
+        "wait_target": 148098525
+      },
+      "descriptor": {
+        "late": 0,
+        "ns": 0,
+        "target": 0,
+        "wait": 0,
+        "wait_target": 0
+      },
+      "final_flush": {
+        "late": 0,
+        "ns": 0,
+        "target": 0,
+        "wait": 0,
+        "wait_target": 0
+      },
+      "flush": {
+        "late": 0,
+        "ns": 0,
+        "target": 0,
+        "wait": 0,
+        "wait_target": 0
+      },
+      "inbox": {
+        "late": 1346,
+        "ns": 1953089208,
+        "target": 1515891638,
+        "wait": 10324324531,
+        "wait_target": 7894368792
+      },
+      "pacing": {
+        "late": 262,
+        "ns": 1299111356,
+        "target": 717182593,
+        "wait": 9484617639,
+        "wait_target": 5270321043
+      },
+      "post": {
+        "late": 1,
+        "ns": 60416353,
+        "target": 43522946,
+        "wait": 70935953,
+        "wait_target": 39933597
+      },
+      "prepare": {
+        "late": 5,
+        "ns": 148456537,
+        "target": 104367557,
+        "wait": 250425471,
+        "wait_target": 159873467
+      },
+      "probe": {
+        "late": 0,
+        "ns": 0,
+        "target": 0,
+        "wait": 0,
+        "wait_target": 0
+      },
+      "queue": {
+        "late": 6207,
+        "ns": 20444158963,
+        "target": 15940444888,
+        "wait": 219464557454,
+        "wait_target": 171462226931
+      },
+      "release": {
+        "late": 17,
+        "ns": 455407867,
+        "target": 181210831,
+        "wait": 1227638561,
+        "wait_target": 594465634
+      },
+      "return": {
+        "late": 896,
+        "ns": 1865650121,
+        "target": 1103739651,
+        "wait": 9969248056,
+        "wait_target": 6877755447
+      },
+      "send": {
+        "late": 37,
+        "ns": 1730870818,
+        "target": 519420970,
+        "wait": 2565880580,
+        "wait_target": 1025879998
+      }
+    },
+    "SET": {
+      "admit": {
+        "late": 272,
+        "ns": 934319763,
+        "target": 717445400,
+        "wait": 1861341506,
+        "wait_target": 1426803430
+      },
+      "client": {
+        "late": 34,
+        "ns": 269173187,
+        "target": 99527444,
+        "wait": 2305476717,
+        "wait_target": 1547559803
+      },
+      "data": {
+        "late": 23323,
+        "ns": 34377739168,
+        "target": 25853006372,
+        "wait": 116559774388,
+        "wait_target": 88700362096
+      },
+      "decode": {
+        "late": 0,
+        "ns": 0,
+        "target": 0,
+        "wait": 0,
+        "wait_target": 0
+      },
+      "descriptor": {
+        "late": 11850,
+        "ns": 11441866368,
+        "target": 7245978908,
+        "wait": 28218111369,
+        "wait_target": 19236270436
+      },
+      "final_flush": {
+        "late": 22043,
+        "ns": 18706410073,
+        "target": 16703455690,
+        "wait": 54383882060,
+        "wait_target": 50986317122
+      },
+      "flush": {
+        "late": 22540,
+        "ns": 18483192239,
+        "target": 16444771694,
+        "wait": 38554351404,
+        "wait_target": 35815709272
+      },
+      "inbox": {
+        "late": 212,
+        "ns": 356528925,
+        "target": 265351497,
+        "wait": 2516397730,
+        "wait_target": 1715476538
+      },
+      "pacing": {
+        "late": 57,
+        "ns": 192217563,
+        "target": 133580576,
+        "wait": 1559255076,
+        "wait_target": 931122709
+      },
+      "post": {
+        "late": 0,
+        "ns": 10555216,
+        "target": 8007685,
+        "wait": 9327590,
+        "wait_target": 5839484
+      },
+      "prepare": {
+        "late": 7831,
+        "ns": 8250747013,
+        "target": 6145956296,
+        "wait": 34935585819,
+        "wait_target": 26450042178
+      },
+      "probe": {
+        "late": 9188,
+        "ns": 8491838904,
+        "target": 5760458848,
+        "wait": 13896336368,
+        "wait_target": 8970455378
+      },
+      "queue": {
+        "late": 25012,
+        "ns": 100422472254,
+        "target": 79890716267,
+        "wait": 418383525697,
+        "wait_target": 340476750662
+      },
+      "release": {
+        "late": 0,
+        "ns": 50937538,
+        "target": 11177270,
+        "wait": 141146216,
+        "wait_target": 56521751
+      },
+      "return": {
+        "late": 157,
+        "ns": 314495710,
+        "target": 140812121,
+        "wait": 2903836755,
+        "wait_target": 1669699277
+      },
+      "send": {
+        "late": 13,
+        "ns": 239858904,
+        "target": 64029214,
+        "wait": 1071540846,
+        "wait_target": 567268672
+      }
+    }
+  },
+  "target_gap_ns": 46380250405,
+  "target_gaps": 68909
+}

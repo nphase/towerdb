@@ -24,6 +24,7 @@ import capacity_journal
 import uncertain_set
 import settle_cleaning
 import live_stalls
+import live_stages
 
 
 def failure_snapshot(client, folder, phase, seconds):
@@ -47,14 +48,14 @@ def failure_snapshot(client, folder, phase, seconds):
         print(json.dumps(sample, sort_keys=True), file=log)
 
 
-def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False, trace=False):
+def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False, trace=False, stages=False):
     first = LIMIT - count
     routes = root/"routes.json"
     routes.write_bytes(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
     layout = plan(parse(routes.read_bytes())["bins"], OWNERS)
     images = {root/f"disk{i}": uuid.uuid4() for i in range(OWNERS)}
     pages = layout["pages"] + 256
-    triggers = {"A": 75, "B": 75, "P": 75}
+    triggers = dict.fromkeys("ABPIM", 75)
     if comparison and "C" in comparison:
         # Fail before allocating the images if this schedule cannot
         # separate foreground work from automatic reclamation.
@@ -77,6 +78,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         fds = () if timing_fd is None else (timing_fd,)
         if fds:
             args += ("--live-timing-fd", str(timing_fd))
+            if stages:
+                args += ("--live-stages",)
         started = time.monotonic()
         try:
             return json.loads(subprocess.check_output(
@@ -93,9 +96,9 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             raise
 
     @contextmanager
-    def trial_target(media, epoch, folder):
+    def trial_target(media, epoch, folder, target_fd=None):
         try:
-            with target(root, media, epoch) as counters:
+            with target(root, media, epoch, watch_fd=target_fd) as counters:
                 yield counters
         except subprocess.CalledProcessError as error:
             # The first target has exited. Use the same images and IDs
@@ -198,18 +201,24 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             options = flags + (["--coalesce-reclaim-reads"] if combined else [])
             if paced:
                 options.append("--pace-reclaim")
+            if mode in "IM":
+                policy = "maintenance" if mode == "M" else "independent"
+                options[options.index("--resume-gets")+1] = policy
             pct = triggers[mode]
             options[options.index("--ring-start-pct")+1] = str(pct)
             with live_stalls.recording(OWNERS, rate * seconds, trace) as (watch, timing), \
-                    trial_target(copies, 2 * trial, folder) as counters:
-                with serve(OWNERS, *options, watch_fd=watch, **opts) as (proc, client):
-                    initial = counters()
-                    check(not any(initial["bytes_written"]), "unexpected writes on open")
-                    before = time.monotonic_ns()
-                    result, info, extra = issue(proc, client, folder, counters, timing)
-                final = counters()
+                    live_stages.recording(rate * seconds, stages) as (requests, poller):
+                with trial_target(copies, 2 * trial, folder, poller) as counters:
+                    with serve(OWNERS, *options, watch_fd=watch, request_fd=requests, **opts) as (proc, client):
+                        initial = counters()
+                        check(not any(initial["bytes_written"]), "unexpected writes on open")
+                        before = time.monotonic_ns()
+                        result, info, extra = issue(proc, client, folder, counters, timing)
+                    final = counters()
                 if trace:
                     live_stalls.capture(folder, watch, timing, result, before)
+                if stages:
+                    live_stages.capture(folder, requests, poller, timing, result)
             check(info["coalesce_reclaim_reads"] == combined and info["ring_start_pct"] == pct,
                   "unexpected read policy or cleaning trigger")
             check(info["pace_reclaim"] == paced, "unexpected cleaner pacing")
@@ -218,6 +227,17 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             cleaner = [{key: info[f"reactor_{i}_ring_async_{key}"]
                         for key in ("reads", "reads_saved", "writes", "commits")}
                        for i in range(OWNERS)]
+            if mode in "IM":
+                check(info["independent_gets"] and info["maintenance_gets"] == (mode == "M"),
+                      "unexpected read resumption policy")
+                owners = []
+                for i in range(OWNERS):
+                    prefix = f"reactor_{i}_"
+                    fields = ("async_commits", "expiry_commits", "ring_independent_gets",
+                              "ring_independent_checks", "ring_maintenance_gets", "ring_maintenance_checks")
+                    owners.append({key: (0 if mode == "I" and "maintenance" in key else info[prefix+key])
+                                   for key in fields})
+                extra["resume"] = dict(policy=policy, depth=info["read_depth"], owners=owners)
             if mode == "C":
                 check(not info["checkpoints"] and not any(sum(o.values()) for o in cleaner),
                       "unexpected cleaning during control")
@@ -236,12 +256,17 @@ if __name__ == "__main__":
     cli.add_argument("--rate", type=int, default=3000)
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
     cli.add_argument("--compare-reads", "--compare-cleaning", choices=ORDERS,
-                     help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages")
+                     help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages, "
+                          "I scans during foreground publication, M also scans during maintenance")
+    cli.add_argument("--trace-stages", action="store_true",
+                     help="include request stages and single-core target gaps with stall timings")
     cli.add_argument("--trace-stalls", action="store_true",
                      help="capture same-VM client and owner timings for a bounded comparison")
     cli.add_argument("--settle-cleaning", action="store_true",
                      help="wait for automatic cleaning and expiry to become idle before killing the server")
     args = cli.parse_args()
+    if args.trace_stages:
+        args.trace_stalls = True
     if args.trace_stalls:
         check(args.compare_reads and args.rate == 3000 and 2 <= args.seconds <= 87 and args.reopen_pct == 95,
               "stall tracing requires a 2–87 second comparison at 3000/s and --reopen-pct 95")
@@ -255,4 +280,4 @@ if __name__ == "__main__":
     args.output.mkdir()
     with tempfile.TemporaryDirectory() as d:
         run(Path(d), args.output, args.count, args.seconds, args.rate, args.reopen_pct,
-            args.compare_reads, args.settle_cleaning, args.trace_stalls)
+            args.compare_reads, args.settle_cleaning, args.trace_stalls, args.trace_stages)

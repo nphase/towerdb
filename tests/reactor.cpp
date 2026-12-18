@@ -701,6 +701,56 @@ void reclaim_resume(bool enable) {
     require(recovered.get("c", 0)->value == "new");
 }
 
+// Fill the source-window credits, then leave a disconnected mutation
+// ahead of dependent and independent reads while the cleaner publishes.
+void maintenance_order(bool enable, bool barrier) {
+    Media io;
+    Engine db(io, 32, true, Engine::Format::ring);
+    const std::string value(8192, 'v');
+    for (auto k : {"a", "b", "c", "d", "e"})
+        db.put({k, value});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              8, true, false, true, false, true, true);
+    r.enable_resume_gets(enable ? ResumeGets::maintenance : ResumeGets::independent);
+    db.checkpoint();
+    io.hold_copy = io.forbid_sync = true;
+    r.advance();
+    ReplyTarget one, two, set, same, miss, query, disk, extra;
+    send(r, one, {"GET", "a"});
+    send(r, two, {"GET", "b"});
+    send(r, set, {"SET", "c", "new"});
+    send(r, same, {"GET", "c"});
+    send(r, miss, {"GET", "absent"}, true);
+    if (barrier) {
+        Args args{"INFO"};
+        require(r.dispatch(query, args, false, false, [] { return "+info\r\n"; }));
+    }
+    send(r, disk, {"GET", "e"});
+    send(r, extra, {"GET", "another"});
+    r.disconnect(set);
+    r.advance();
+    r.advance();
+    require(one.output == bulk(value) && two.output == bulk(value));
+    require(!r.maintenance_checks && r.copy_inflight());
+    io.hold_copy = false;
+    while (r.copy_inflight())
+        r.advance();
+    r.advance();
+    require(r.reclaiming() && same.awaiting_reply && query.output.empty());
+    require(r.maintenance_gets == (enable ? (barrier ? 1 : 2) : 0));
+    require(r.maintenance_checks == (enable ? 3 : 0));
+    require(miss.output == (enable ? "_\r\n" : "") && extra.awaiting_reply);
+    require(disk.output == (enable && !barrier ? bulk(value) : ""));
+    io.forbid_sync = false;
+    r.shutdown();
+    require(set.output.empty() && same.output == bulk("new") && disk.output == bulk(value));
+    require(extra.output == "$-1\r\n" && miss.output == "_\r\n");
+    require(query.output == (barrier ? "+info\r\n" : ""));
+    Engine recovered(io, 32, false, Engine::Format::ring);
+    require(recovered.get("c", 0)->value == "new");
+}
+
 void read_before_clean(bool enable) {
     Media io;
     Engine db(io, 100, true, Engine::Format::ring);
@@ -771,7 +821,7 @@ void queued_publication(ResumeGets policy, bool limit) {
         r.advance();
     require(block.output == bulk("old") && !db.unchanged("a") && !db.unchanged("b"));
     const bool enabled = policy >= ResumeGets::queued;
-    const bool passed = policy == ResumeGets::independent && !limit;
+    const bool passed = policy >= ResumeGets::independent && !limit;
     io.observe = &leader;
     for (int step = 0; step < 4; ++step) {
         r.advance();
@@ -2048,7 +2098,7 @@ void pass_budgets() {
     require(recovered.get("key", 0)->value == "persist");
 }
 
-void async_expiry_order(bool detach, bool oldest) {
+void async_expiry_order(bool detach, bool oldest, bool scan = false) {
     Media io;
     Engine db(io, 9, true, Engine::Format::ring);
     db.enable_expiry_budget(8);
@@ -2060,7 +2110,7 @@ void async_expiry_order(bool detach, bool oldest) {
     VirtualClock::State time;
     BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
                                  true, 1, true, false, false, false, true, false, false, true);
-    r.enable_resume_gets(ResumeGets::queued);
+    r.enable_resume_gets(scan ? ResumeGets::maintenance : ResumeGets::queued);
     io.forbid_sync = io.hold_copy = true;
     time.steady = 10;
     auto before = r.visible_counts();
@@ -2073,7 +2123,14 @@ void async_expiry_order(bool detach, bool oldest) {
     send(r, live, {"GET", "safe"});
     send(r, prior, {"GET", "0"});
     send(r, extra, {"GET", "safe"});
-    require(r.waiting() == 1);
+    ReplyTarget bypass;
+    if (scan) {
+        // With the source read allowance exhausted, queue a dependent GET
+        // and a miss. Roll back the wall clock during publication below.
+        send(r, changed, {"GET", "3"});
+        send(r, bypass, {"GET", "missing"}, true);
+    }
+    require(r.waiting() == (scan ? 3 : 1));
     time.wall = 1000;
     r.advance();
     r.advance();
@@ -2090,7 +2147,8 @@ void async_expiry_order(bool detach, bool oldest) {
     // A changed key waits through the final flush. An independent GET
     // can still complete, including the queued one from the prior phase.
     time.wall = 999;
-    send(r, changed, {"GET", "3"});
+    if (!scan)
+        send(r, changed, {"GET", "3"});
     send(r, safe, {"GET", "safe"});
     send(r, replacement, {"SET", "3", "new"});
     send(r, dependent, {"GET", "3"});
@@ -2103,7 +2161,8 @@ void async_expiry_order(bool detach, bool oldest) {
     }
     require(r.expiry_commits == 1 && io.sequence == "DFWF");
     require(extra.output == bulk("keep") && safe.output == bulk("keep"));
-    require(r.gets_during_expiry_commit == 2 && r.visible_counts().first == 1);
+    require(r.gets_during_expiry_commit == (scan ? 3 : 2) && r.visible_counts().first == 1);
+    require(r.maintenance_gets == size_t(scan) && bypass.output == (scan ? "_\r\n" : ""));
     r.shutdown();
     require(changed.output == "$-1\r\n" && dependent.output == bulk("new"));
     require(replacement.output == (detach ? "" : "+OK\r\n"));
@@ -2996,9 +3055,13 @@ int main() {
     reclaim_read_cache();
     reclaim_resume(false);
     reclaim_resume(true);
+    maintenance_order(false, false);
+    maintenance_order(true, false);
+    maintenance_order(true, true);
     read_before_clean(true);
     read_before_clean(false);
-    for (auto policy : {ResumeGets::commit, ResumeGets::queued, ResumeGets::independent}) {
+    for (auto policy : {ResumeGets::commit, ResumeGets::queued, ResumeGets::independent,
+                        ResumeGets::maintenance}) {
         queued_publication(policy, false);
         queued_publication(policy, true);
     }
@@ -3016,7 +3079,8 @@ int main() {
     churn("durable", true, true, true, true, false, false, true, false, true, true,
           ResumeGets::queued, true);
     churn("durable", true, true, true, true, false, false, true, false, true, true);
-    for (auto policy : {ResumeGets::clean, ResumeGets::commit, ResumeGets::queued, ResumeGets::independent})
+    for (auto policy : {ResumeGets::clean, ResumeGets::commit, ResumeGets::queued,
+                        ResumeGets::independent, ResumeGets::maintenance})
         churn("durable", true, true, true, true, false, false, true, false, true, true, policy);
     publication_counts();
     reclaim_expiry();
@@ -3074,6 +3138,8 @@ int main() {
     for (bool flag : {false, true}) {
         async_expiry_order(true, flag);
         async_expiry_order(false, flag);
+        async_expiry_order(true, flag, true);
+        async_expiry_order(false, flag, true);
         async_expiry_clock(flag);
     }
     async_expiry_wrap(1);

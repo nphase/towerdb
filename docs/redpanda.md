@@ -67,6 +67,8 @@ The [encrypted client experiment](wire.md#how-often-the-client-checked-for-repli
 
 In the [proxy timing runs](proxy.md#timing-the-proxy-and-the-database), the longest portion of most slow GET round trips lay outside both proxy callbacks. Keep the application, encryption and client configuration fixed when comparing runtimes. In the slowest polling run the largest backlogs began on all 20 connections in just over one millisecond.
 
+The [full-value traces](live-stages.md) put about 54% of cumulative waiting for earlier replies in the owner queue. That includes blocked writes and reads on the same ordered connection. Treat only eligible work as schedulable. Compare each change with an identical arrival stream and a full restart check.
+
 ### What to test next
 
 | Decision | TowerDB experiment | Evidence to require |

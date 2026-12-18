@@ -898,6 +898,9 @@ case "${1:-sweep}" in
         done ;;
     mget-owners)
         trial owners-mget 0 recovery ;;
+    runtime-maintenance)
+        trial owners-independent 0 ordering 1 maintenance
+        trial owners-independent 0 ordering 2 maintenance ;;
     runtime-independent)
         trial owners-independent 0 ordering 1
         trial owners-independent 0 ordering 2 ;;

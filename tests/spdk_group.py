@@ -61,7 +61,7 @@ def refused(n, reason, *extra, allowed=cpus):
 
 @contextmanager
 def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, limit=None, startup=15,
-          transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None, mtls=None, watch_fd=None,
+          transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None, mtls=None, watch_fd=None, request_fd=None,
           allowed=cpus):
     cmd = command(n, *extra, mode=mode, allowed=allowed, seastar=seastar, limit=limit, transport=transport, meter=meter,
                   nvme_set=nvme_set)
@@ -77,8 +77,10 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
                    ssl_certfile=str(certs / "client.crt"), ssl_keyfile=str(certs / "client.key"))
     if watch_fd is not None:
         cmd.extend(["--owner-watch-fd", str(watch_fd)])
+    if request_fd is not None:
+        cmd.extend(["--trace-owners", "--request-watch-fd", str(request_fd)])
     p = subprocess.Popen(cmd, env=server_env, stdout=stdout,
-                         pass_fds=() if watch_fd is None else (watch_fd,))
+                         pass_fds=tuple(fd for fd in (watch_fd, request_fd) if fd is not None))
     try:
         wait_port(host, port, startup, p)
         with redis.Redis(host=host, port=port, password=env["TOWER_PASSWORD"],

@@ -1,0 +1,29 @@
+keys=16000 max_value_bytes=8192 clients=20 rate=3000 seconds=3 capacity=1 live_format=1 live_first=99999984000 max_key_bytes=8 write_keys=16000 churn_ms=100 preload_owners=4 verify_preload=1 windows=1 stream_slots=16384 poll_workers=2
+PRELOAD groups=2300 elapsed_ns=817418500
+WINDOW second=1 gets=2550 sets=450 refused=0 late=1128 backlog=2 p99_ns=1894399 p999_ns=2347007 max_ns=2409709 dispatch_p99_ns=5919 rtt_p99_ns=1894399 set_p99_ns=3682303 blocked_ns=0 other_ns=1033333 peak_kib=71960
+WINDOW second=2 gets=2550 sets=450 refused=0 late=1525 backlog=1 p99_ns=1980415 p999_ns=3018751 max_ns=3313126 dispatch_p99_ns=4919 rtt_p99_ns=1978367 set_p99_ns=4685823 blocked_ns=0 other_ns=1012525 peak_kib=71960
+WINDOW second=3 gets=2550 sets=450 refused=0 late=1594 backlog=1 p99_ns=2033663 p999_ns=3035135 max_ns=3682168 dispatch_p99_ns=8879 rtt_p99_ns=2031615 set_p99_ns=5693439 blocked_ns=1383335 other_ns=1313665 peak_kib=71960
+STREAM peak_per_lane=2
+LOAD completed=9000 in_window=8999 drain_ns=571918
+DISPATCH after_get=0 after_set=1 blocked_ns=1383335 other_ns=3359523
+GET samples=7650 dispatch_p99_ns=6711 rtt_p99_ns=1976319 p50_ns=301055 p99_ns=1976319 p999_ns=2891775 p9999_ns=3682168 max_ns=3682168
+GET_SUM dispatch_ns=4742858 rtt_ns=3379648935 elapsed_ns=3384391793
+SET samples=1350 dispatch_p99_ns=5335 rtt_p99_ns=4907007 p50_ns=1413119 p99_ns=4907007 p999_ns=6283263 p9999_ns=8050001 max_ns=8050001
+SET_SUM dispatch_ns=528626 rtt_ns=2391052048 elapsed_ns=2391580674
+CAPACITY offered=9000 refused=0 refused_in_window=0
+REFUSED samples=0 dispatch_p99_ns=0 rtt_p99_ns=0 p50_ns=0 p99_ns=0 p999_ns=0 p9999_ns=0 max_ns=0
+REFUSED_SUM dispatch_ns=0 rtt_ns=0 elapsed_ns=0
+GET_LATE dispatch_only=1 rtt_only=4245 both=0 combined=1 dispatch_ns=3525792 rtt_ns=2909115945 blocked=1 blocked_ns=1383335
+REFUSED_SLOTS
+LIVE w0=68 w1=67 w2=67 w3=67 w4=67 w5=68 w6=68 w7=68 w8=67 w9=67 w10=67 w11=68 w12=68 w13=68 w14=68 w15=67 w16=67 w17=67 w18=68 w19=68 seed0=11548897336064397971 seed1=4456768946902096181 seed2=12587071819318676811 seed3=12072234951356715786
+CHURN updated_reads=306 ttl_writes=87 ttl_reads=21 uncertain=0
+GET_HIT samples=7630 dispatch_p99_ns=6711 rtt_p99_ns=1976319 p50_ns=303103 p99_ns=1976319 p999_ns=2891775 p9999_ns=3682168 max_ns=3682168
+GET_HIT_SUM dispatch_ns=4738796 rtt_ns=3378729267 elapsed_ns=3383468063
+GET_MISS samples=20 dispatch_p99_ns=626 rtt_p99_ns=91834 p50_ns=46015 p99_ns=91918 p999_ns=91918 p9999_ns=91918 max_ns=91918
+GET_MISS_SUM dispatch_ns=4062 rtt_ns=919668 elapsed_ns=923730
+GET_1024 samples=0 dispatch_p99_ns=0 rtt_p99_ns=0 p50_ns=0 p99_ns=0 p999_ns=0 p9999_ns=0 max_ns=0
+GET_1024_SUM dispatch_ns=0 rtt_ns=0 elapsed_ns=0
+GET_4096 samples=0 dispatch_p99_ns=0 rtt_p99_ns=0 p50_ns=0 p99_ns=0 p999_ns=0 p9999_ns=0 max_ns=0
+GET_4096_SUM dispatch_ns=0 rtt_ns=0 elapsed_ns=0
+GET_8192 samples=7650 dispatch_p99_ns=6711 rtt_p99_ns=1976319 p50_ns=301055 p99_ns=1976319 p999_ns=2891775 p9999_ns=3682168 max_ns=3682168
+GET_8192_SUM dispatch_ns=4742858 rtt_ns=3379648935 elapsed_ns=3384391793

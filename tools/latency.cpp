@@ -218,6 +218,13 @@ int main(int argc, char** argv) try {
         argc -= 2;
         argv += 2;
     }
+    const bool live_stages = argc > 1 && std::string_view(argv[1]) == "--live-stages";
+    if (live_stages) {
+        if (timing_fd < 0)
+            return 2;
+        --argc;
+        ++argv;
+    }
     int preload_owners = 0;
     const bool prepare_only = argc > 2 && std::string_view(argv[1]) == "--prepare-msetnx";
     const bool verify = argc > 2 && std::string_view(argv[1]) == "--verify-mget";
@@ -321,7 +328,7 @@ int main(int argc, char** argv) try {
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
                "latency [--trace-capacity | --trace-requests | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
-               "latency --churn-ms N --live-range FIRST [--live-timing-fd FD] --verify-mget OWNERS --windows-stream "
+               "latency --churn-ms N --live-range FIRST [--live-timing-fd FD [--live-stages]] --verify-mget OWNERS --windows-stream "
                "--poll-workers N --tls HOST CA CERT KEY PORT 20 RATE SECONDS KEYS\n"
                "40 or 60 connections require --windows-stream without a clock observer\n";
         return 2;
@@ -527,7 +534,7 @@ int main(int argc, char** argv) try {
     std::vector<std::unique_ptr<bench::Connection>> connections;
     for (int i = 0; i < clients; ++i) {
         connections.push_back(std::make_unique<bench::Connection>(endpoint));
-        if (trace && !client_only)
+        if ((trace && !client_only) || live_stages)
             connections.back()->request("*2\r\n" + bulk("TOWER.TRACE") + bulk(std::to_string(i + 1)), ok);
         if (poll_workers)
             connections.back()->enable_polling();

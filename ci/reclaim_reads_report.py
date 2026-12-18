@@ -15,7 +15,7 @@ from live_schedule import Versions
 from stream_check import TARGET_NS, fields, verify
 from settle_cleaning import verify_settlement
 
-ORDERS = ["AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP"]
+ORDERS = ["AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
 
 
 def idle(path, *, paced=False):
@@ -223,6 +223,25 @@ def validate(row, stream, merged, *, control=False, paced=False, settled=False):
                 write_bytes=written, controller_write_ratio=written / (writes * (8 + 8192)))
 
 
+def resumption(row, mode):
+    resume = row["resume"]
+    owners, depth = resume["owners"], resume["depth"]
+    check(resume["policy"] == ("maintenance" if mode == "M" else "independent")
+          and len(owners) == 4 and type(depth) is int and depth >= 2, "wrong resumption policy")
+    totals = dict(independent_gets=0, maintenance_gets=0, independent_checks=0, maintenance_checks=0)
+    for o, cleaning in zip(owners, row["cleaner"]):
+        check(all(type(n) is int and n >= 0 for n in o.values()), "invalid resumption counts")
+        for kind in ("independent", "maintenance"):
+            # INFO may observe the current publication before its final flush.
+            slices = (o["async_commits"] + 1 if kind == "independent" else
+                      cleaning["commits"] + o["expiry_commits"] + 1 if mode == "M" else 0)
+            gets, checks = o[f"ring_{kind}_gets"], o[f"ring_{kind}_checks"]
+            check(gets <= checks <= 15*slices and gets <= depth*slices, "resumption budget exceeded")
+            totals[kind+"_gets"] += gets
+            totals[kind+"_checks"] += checks
+    return dict(depth=depth, **totals)
+
+
 def compare(folder, order, *, settled=False):
     baseline = None
     results = []
@@ -232,6 +251,9 @@ def compare(folder, order, *, settled=False):
         stream = verify(path/"stream.txt", deadlines=True, timing=True)
         timing = stream.pop("timing")
         summary = validate(row, stream, mode == "B", control=mode == "C", paced=mode == "P", settled=settled)
+        check(("resume" in row) == (mode in "IM"), "missing or unexpected resumption data")
+        if mode in "IM":
+            summary["resume"] = resumption(row, mode)
         if settled:
             summary["turnover"] = turnover_timing(path/"stream.txt", stream["live"],
                                                   row["pages_per_owner"], 3000)
@@ -242,7 +264,8 @@ def compare(folder, order, *, settled=False):
         summary["rtt_p99_ms"] = timing["rtt_p99_ns"] / 1e6
         summary["blocked_fraction"] = (timing["blocked_ns"] / timing["dispatch_ns"]
                                        if timing["dispatch_ns"] else None)
-        inputs = (row["load"], row["hashes"], row["initial"], stream["digest"], stream["seconds"])
+        inputs = (row["load"], row["hashes"], row["initial"], stream["digest"], stream["seconds"],
+                  row.get("resume", {}).get("depth"))
         if baseline is None:
             baseline = inputs
         check(inputs == baseline, "different initial images or schedules")

@@ -11,7 +11,7 @@ from reactor_group import info, shard
 from spdk_group import connect, serve
 
 
-def run(n):
+def run(n, policy):
     base = ["--cache-mib", "0", "--work-budgets", "--ring", "--async-reclaim", "--async-probes"]
     if n > 1:
         base += ["--rotate-accept", "--adaptive-wake"]
@@ -20,7 +20,7 @@ def run(n):
     keys = [k for k in keys if shard(k, n) == 0]
     expected = {keys[0]: stable}
     for i, (seastar, enabled) in enumerate(((False, False), (False, True), (n == 1, True), (n == 1, False))):
-        mode = "independent" if enabled else "queued"
+        mode = policy if enabled else "queued"
         setup = [] if i else ["--initialize"]
         with serve(n, *setup, *base, "--resume-gets", mode, seastar=seastar,
                    startup=40) as (proc, admin), ExitStack() as stack:
@@ -31,6 +31,8 @@ def run(n):
             assert meta["independent_gets"] == enabled and meta["queued_commit_gets"]
             prefix = "reactor_0_" if n > 1 else ""
             assert (prefix+"ring_independent_gets" in meta) == enabled
+            assert meta["maintenance_gets"] == (mode == "maintenance")
+            assert (prefix+"ring_maintenance_gets" in meta) == (mode == "maintenance")
             clients = [stack.enter_context(closing(connect())) for _ in range(4*n+1)]
             if n > 1:
                 clients = [c for c in clients if info(c)[b"reactor_owner"] == 1]
@@ -78,4 +80,4 @@ def run(n):
     print("RECOVERED", n, len(expected), flush=True)
 
 
-run(int(sys.argv[1]))
+run(int(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else "independent")
