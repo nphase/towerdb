@@ -278,7 +278,48 @@ with tempfile.TemporaryDirectory() as name:
         assert client.set(k, b"prior")
         reject("MSETNX conflict", grouped_insert, client, first, 7, b"s" * 32, 1, None, [0])
         assert client.dbsize() == 1 and client.get(k) == b"prior"
-    print("verified conditional owner batches, interruption, resume, conflict and recovery")
+    class LostReplies(redis.Redis):
+        pipelines = 0
+
+        def pipeline(self, *args, **kwargs):
+            pipe = super().pipeline(*args, **kwargs)
+            execute = pipe.execute
+
+            def drop():
+                result = execute()
+                self.pipelines += 1
+                if self.pipelines == 7:
+                    raise redis.TimeoutError("private command arguments")
+                return result
+
+            pipe.execute = drop
+            return pipe
+
+    timed = Path(name)/"lost.db"
+    with serve(name + "/lost", reactor=True, ring=True) as (port, server), LostReplies(port=port) as client:
+        try:
+            populate(client, timed, 1, (first, 213, 65), msetnx=True)
+        except ValueError as exc:
+            prefix = "unconfirmed MSETNX pipeline "
+            assert str(exc).startswith(prefix) and "private command" not in str(exc)
+            report = json.loads(str(exc)[len(prefix):])
+            assert report.pop("elapsed_ns") > 0
+            assert report == dict(worker=0, chunk_first=first+65, chunk_count=65, confirmed_by_worker=14,
+                                  error="TimeoutError", groups=[
+                                      dict(owner=0, ids=list(range(first+79, first+86))),
+                                      dict(owner=0, ids=list(range(first+86, first+93)))])
+        else:
+            raise AssertionError("timed-out write was accepted")
+        with progress.journal(timed, readonly=True) as db:
+            assert progress.read(db).done == 65
+        assert client.dbsize() == 93 and client.pipelines == 7
+        server.kill()
+        assert server.wait(10) == -signal.SIGKILL
+    with serve(name + "/lost", reactor=True, ring=True) as (port, _), redis.Redis(port=port) as client:
+        result = populate(client, timed, 2, msetnx=True)
+        assert result["reused"] == 28 and result["written"] == 120
+        assert verify_range(client, timed, 2)["count"] == 213
+    print("verified conditional owner batches, lost replies, interruption, resume, conflict and recovery")
 
 with tempfile.TemporaryDirectory() as name:
     routes = histogram(0, 257)

@@ -11,11 +11,34 @@ import tempfile
 import time
 import uuid
 
+import redis
+
 from allocator_trial import OPTIONS
 from cleaning_seed import checksum
 from durable_report import check
 from resume_capacity import HOST, LOADER, OWNERS, certificates, env, four_controllers, kill, serve, target
 from route_capacity import LIMIT, parse, plan
+
+
+def failure_snapshot(client, folder, phase, seconds):
+    # The control connection is independent of every loader and timed lane.
+    # Record that the driver failed even if INFO cannot complete afterwards.
+    row = dict(phase=phase, elapsed_seconds=seconds)
+    with (folder/"failure.jsonl").open("x") as log:
+        print(json.dumps(row), file=log, flush=True)
+        started = time.monotonic_ns()
+        try:
+            info = client.info()
+            fields = ["keys", "pages_written", "commit_generations", "storage_refusals",
+                      "rejected_commands", "reactor_inbox_depth"]
+            fields.extend(f"reactor_{i}_{key}" for i in range(OWNERS)
+                          for key in ("keys", "inflight", "publishing", "async_commits",
+                                      "ring_async_commits", "storage_refusals"))
+            sample = {k: info[k] for k in fields if type(info.get(k)) is int}
+        except (redis.RedisError, OSError) as exc:
+            sample = dict(info_error=type(exc).__name__)
+        sample["info_ns"] = time.monotonic_ns() - started
+        print(json.dumps(sample, sort_keys=True), file=log)
 
 
 def run(root, output, count, seconds, rate, reopen_pct, comparison):
@@ -37,12 +60,20 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
     host = [HOST, "6502", root]
     tool = LOADER.with_name("live_churn.py")
 
-    def invoke(*args):
-        return json.loads(subprocess.check_output(
-            ["taskset", "-c", "10,11", sys.executable, "-B", *args], env=env, timeout=1800))
+    def invoke(client, folder, *args):
+        started = time.monotonic()
+        try:
+            return json.loads(subprocess.check_output(
+                ["taskset", "-c", "10,11", sys.executable, "-B", *args], env=env, timeout=1800))
+        except (subprocess.SubprocessError, ValueError):
+            try:
+                failure_snapshot(client, folder, args[1], time.monotonic() - started)
+            except OSError as exc:
+                print("cannot save failure snapshot", type(exc).__name__, file=sys.stderr)
+            raise
 
     def issue(proc, client, folder):
-        result = invoke(tool, "run", witness, folder/"stream.txt", *host, "--rate", str(rate),
+        result = invoke(client, folder, tool, "run", witness, folder/"stream.txt", *host, "--rate", str(rate),
                         "--seconds", str(seconds), "--ttl-ms", "100", "--latency", "./latency")
         info = client.info()
         check(info["storage_refusals"] == 0 and info["cache_mib"] == 0, "refusal or cached values")
@@ -53,9 +84,10 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
         print("reopening", folder.name, flush=True)
         with target(root, media, epoch) as counters:
             start = time.monotonic_ns()
-            with serve(OWNERS, "--ring", "--ring-start-pct", str(reopen_pct), **opts) as (proc, _):
+            with serve(OWNERS, "--ring", "--ring-start-pct", str(reopen_pct), **opts) as (proc, client):
                 reopen = time.monotonic_ns() - start
-                recovered = invoke(tool, "verify", witness, folder/"stream.txt", *host, "--workers", "4")
+                recovered = invoke(client, folder, tool, "verify", witness, folder/"stream.txt",
+                                   *host, "--workers", "4")
                 check(recovered["checked"] == count and recovered["digest"] == result["digest"]
                       and recovered["commands"] == seconds * rate, "incomplete recovery")
                 recovery_writes = counters()["bytes_written"]
@@ -70,7 +102,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
 
     with target(root, images, 0) as counters:
         with serve(OWNERS, "--initialize", *flags, **opts) as (proc, client):
-            loaded = invoke(LOADER, "load", witness, *host, "--first", str(first), "--count", str(count),
+            loaded = invoke(client, output, LOADER, "load", witness, *host, "--first", str(first),
+                            "--count", str(count),
                             "--checkpoint-keys", "4096", "--msetnx", "--routes", routes,
                             "--progress", "--socket-timeout", "60")
             check(loaded["written"] == count and loaded["routing"]["observed_keys"] == layout["counts"]

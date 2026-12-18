@@ -81,6 +81,8 @@ def insert_groups(first, count, workers, worker, shards, present):
 
 def grouped_insert(client, first, count, seed, workers, present, publications):
     stop = threading.Event()
+    failure_lock = threading.Lock()
+    failures = []
 
     def run(worker):
         commands = [0] * len(publications)
@@ -95,7 +97,24 @@ def grouped_insert(client, first, count, seed, workers, present, publications):
                         break
                     for _, pairs in pending:
                         pipe.msetnx({key: value(seed, i, 1) for key, i in pairs})
-                    replies = pipe.execute()
+                    sent = time.monotonic_ns()
+                    try:
+                        replies = pipe.execute()
+                    except (redis.RedisError, OSError) as exc:
+                        # Some commands may already be durable. Do not retry
+                        # or advance the journal until resume reconciles them.
+                        stop.set()
+                        report = dict(worker=worker, chunk_first=first, chunk_count=count,
+                                      confirmed_by_worker=done, error=type(exc).__name__,
+                                      elapsed_ns=time.monotonic_ns() - sent,
+                                      groups=[dict(owner=slot, ids=[i for _, i in pairs])
+                                              for slot, pairs in pending])
+                        # Keep just the first reported failure. A driver error
+                        # string can include command arguments or credentials.
+                        with failure_lock:
+                            if not failures:
+                                failures.append(report)
+                        break
                     require(len(replies) == len(pending), "incomplete MSETNX pipeline")
                     for (slot, pairs), reply in zip(pending, replies):
                         require(reply == 1, f"MSETNX conflict in group starting at ID {pairs[0][1]}")
@@ -112,6 +131,8 @@ def grouped_insert(client, first, count, seed, workers, present, publications):
             completed += done
             for slot, n in enumerate(commands):
                 publications[slot] += n
+    if failures:
+        raise ValueError("unconfirmed MSETNX pipeline " + json.dumps(failures[0], sort_keys=True))
     return completed
 
 

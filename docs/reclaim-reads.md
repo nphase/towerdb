@@ -31,6 +31,8 @@ In the three-second pilot, the [combined run](results/reclaim-reads/pilot/1-B/ve
 
 An initial attempt to repeat the comparison with one million values stopped during the baseline load after a five-second socket read timeout. No timed requests had started. The runner now logs each completed chunk and allows 60 seconds for the offline loader's socket reads. The scheduled arrivals and latency budget are unchanged.
 
+If a load, timed run or restart verifier exits unsuccessfully, the runner first records the failed phase and elapsed seconds in `failure.jsonl` in that phase's output directory. It then samples INFO on the control connection and records available per-owner key, publication, pending request and refusal counters or the error class if INFO fails. This snapshot describes a later instant. Use it alongside the [loader diagnostic](live-capacity.md#conditional-batches) and any partial stream. A failed trial cannot pass the comparison checker.
+
 ## Validation
 
 [Reactor tests](../tests/reactor.cpp) cover a cached source between disk reads, out-of-order completion across a wrap at the largest supported address, slot overlap, read corruption, truncated data, publication failures and recovery. The [fault model](../tests/crash.cpp) exercised 8,025 simulated interruptions using combined reads, packed relocation and combined writes. Those included 2,865 after acknowledging the atomic foreground update. Recovery had to preserve that update after acknowledgment and never return a partial group.
