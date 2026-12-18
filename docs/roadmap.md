@@ -12,7 +12,7 @@ The [single-node server](server.md) implements a binary-safe subset of [RESP2/RE
 |---|---|
 | Connection | HELLO, AUTH, PING, QUIT, SELECT |
 | Read | GET, MGET, EXISTS |
-| Write | SET with NX, XX, EX and PX, GETDEL, DEL, UNLINK |
+| Write | SET with NX, XX, EX and PX, [owner-local MSETNX](server.md#atomic-conditional-inserts), GETDEL, DEL, UNLINK |
 | Expiry | EXPIRE, PEXPIRE, TTL, PTTL, PERSIST |
 | Counter | INCR, INCRBY, DECR, DECRBY |
 | Operations | INFO, DBSIZE, CONFIG GET |

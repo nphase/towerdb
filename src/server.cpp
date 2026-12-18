@@ -612,20 +612,26 @@ struct Server {
     size_t shard(View key) const { return owner_for(key, cfg.shards); }
     void snapshot() {
         auto [keys, logical] = reactor->visible_counts();
-        inbox->publication.publish({keys, logical, engine->epoch(), engine->cleaned,
-                                    reactor->commits, reactor->joined_sets, reactor->expiry_commits,
-                                    reactor->reclaim_commits, reactor->storage_refusals,
-                                    reactor->key_limit_refusals});
+        if (inbox->keys.load(std::memory_order_relaxed) != keys)
+            inbox->keys = keys;
+        if (inbox->logical.load(std::memory_order_relaxed) != logical)
+            inbox->logical = logical;
         if (cfg.expiry_budget && inbox->expiry_interleaves.load(std::memory_order_relaxed) !=
                                      reactor->expiry_interleaves)
             inbox->expiry_interleaves = reactor->expiry_interleaves;
         if (cfg.async_expiry) {
             inbox->expiry_reads = reactor->expiry_reads;
+            inbox->expiry_commits = reactor->expiry_commits;
             inbox->gets_during_expiry_reads = reactor->gets_during_expiry_reads;
             inbox->gets_during_expiry_commit = reactor->gets_during_expiry_commit;
         }
         inbox->publishing = reactor->publishing();
+        if (inbox->storage_refusals.load(std::memory_order_relaxed) != reactor->storage_refusals) {
+            inbox->storage_refusals = reactor->storage_refusals;
+            inbox->key_limit_refusals = reactor->key_limit_refusals;
+        }
         inbox->submitted = reactor->submitted;
+        inbox->joined_sets = reactor->joined_sets;
         if (cfg.async_appends) {
             inbox->append_extents = reactor->append_extents;
             inbox->gets_during_append = reactor->gets_during_append;
@@ -644,6 +650,7 @@ struct Server {
                 inbox->extra_ge_250us.store(reactor->extra_ge_250us, std::memory_order_relaxed);
                 inbox->extra_runs.store(reactor->extra_runs, std::memory_order_release);
             }
+            inbox->reclaim_commits = reactor->reclaim_commits;
             inbox->reclaim_extents = reactor->reclaim_extents;
             inbox->reclaim_writes = reactor->reclaim_writes;
             inbox->completed_during_reclaim = reactor->completed_during_reclaim;
@@ -662,8 +669,11 @@ struct Server {
             inbox->ttl_probes = reactor->ttl_probe_reads;
             inbox->concurrent_gets = reactor->gets_during_probe;
         }
+        inbox->commits = reactor->commits;
         inbox->reads = device->reads;
         inbox->writes = device->writes;
+        inbox->epoch = engine->epoch();
+        inbox->cleaned = engine->cleaned;
         inbox->hits = device->cache_hits;
         inbox->misses = device->cache_misses;
     }
@@ -722,7 +732,13 @@ struct Server {
             deferred += worker->deferred;
         }
         size_t total = commands, errors = rejected, routed = 0, depth = 0;
-        std::vector<OwnerPublication::Sample> samples;
+        // Read shared counters once for both the totals and the detail.
+        // Do no extra publication work on the normal command path.
+        struct Sample {
+            size_t keys, logical, epoch, cleaned, commits, joined_sets, expiry_commits,
+                reclaim_commits, storage_refusals, key_limit_refusals, forwarded;
+        };
+        std::vector<Sample> samples;
         if (group) {
             // A queued query can run inside advance() before the next
             // socket pass refreshes this owner's counters.
@@ -731,11 +747,23 @@ struct Server {
             if (!size_only)
                 samples.reserve(cfg.shards);
             for (auto& peer : group->inboxes) {
-                const auto sample = peer.publication.read();
-                keys += sample.keys;
-                if (size_only)
+                if (size_only) {
+                    keys += peer.keys;
                     continue;
-                samples.push_back(sample);
+                }
+                auto& sample = samples.emplace_back();
+                // Each owner advances independently. Retry a publication
+                // crossing the sample, but never wait on a paused reactor.
+                for (int attempt = 0; attempt < 3; ++attempt) {
+                    const size_t epoch = peer.epoch;
+                    sample = {peer.keys, peer.logical, peer.epoch, peer.cleaned, peer.commits,
+                              peer.joined_sets, peer.expiry_commits, peer.reclaim_commits,
+                              peer.storage_refusals, peer.key_limit_refusals, peer.forwarded};
+                    if (epoch == sample.epoch && epoch == peer.epoch &&
+                        (!cfg.async_reclaim || sample.cleaned == sample.reclaim_commits))
+                        break;
+                }
+                keys += sample.keys;
                 r += peer.reads;
                 w += peer.writes;
                 c += sample.epoch;
@@ -747,7 +775,7 @@ struct Server {
                 misses += peer.misses;
                 total += peer.commands;
                 errors += peer.rejected;
-                routed += peer.forwarded;
+                routed += sample.forwarded;
                 depth += peer.depth;
             }
         } else if (reactor) {
@@ -850,7 +878,7 @@ struct Server {
                 field(prefix + "async_commits", sample.commits);
                 field(prefix + "publishing", peer.publishing);
                 field(prefix + "inflight", peer.inflight);
-                field(prefix + "forwarded", peer.forwarded);
+                field(prefix + "forwarded", sample.forwarded);
                 if (cfg.reuse_replies)
                     field(prefix + "reply_loans", peer.loans);
             }

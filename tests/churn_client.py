@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Exercise the polling client and verify its ledger on a file-backed server."""
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -7,6 +8,7 @@ import tempfile
 import time
 
 from network import Client, serve
+from reactor_group import shard
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 from cycle_ledger import expires, key, replay, requests, value
@@ -111,3 +113,66 @@ for ttl, window in ((0, "--windows-local"), (100, "--windows-local"), (100, "--w
                         continue
                     raise AssertionError("corrupt streaming log accepted")
             client.close()
+
+# The untimed conditional preload must never overwrite an occupied test
+# server. An unexpected shard count, relaxed acknowledgments or any failed
+# group aborts before scheduled arrivals.
+def grouped(port, owners):
+    return subprocess.run([latency, "--churn-ms", "100", "--preload-msetnx", str(owners),
+                           "--windows-stream", "--poll-workers", "2",
+                           str(port), "20", "400", "1", "400"],
+                          capture_output=True, timeout=16)
+
+
+with tempfile.TemporaryDirectory() as d:
+    path = Path(d) / "cycle-grouped"
+    path.mkdir()
+    (path/"result").write_text('{"case":"cycle-grouped"}')
+    for invalid in (0, 65):
+        assert grouped(1, invalid).returncode == 2
+    for name, mode, shards, limit in (("relaxed", "periodic", 2, 1024),
+                                      ("wrong", "durable", 1, 1024),
+                                      ("small", "durable", 2, 8)):
+        with serve(str(path/name), mode=mode, shards=shards, keys=limit) as (port, _):
+            failed = grouped(port, 2)
+            assert failed.returncode == 1 and b"PRELOAD " not in failed.stdout and b"WINDOW " not in failed.stdout
+            check = Client(port)
+            if name != "small":
+                assert check("DBSIZE") == b":0"
+            check.close()
+    with serve(str(path/"occupied"), shards=2) as (port, _):
+        client = Client(port)
+        assert client("SET", key(0), b"prior") == b"+OK"
+        failed = grouped(port, 2)
+        assert failed.returncode == 1 and b"PRELOAD " not in failed.stdout and b"WINDOW " not in failed.stdout
+        assert client("GET", key(0)) == b"prior" and client("DBSIZE") == b":1"
+        client.close()
+    reactors = not hasattr(os, "sched_getaffinity") or len(os.sched_getaffinity(0)) >= 2
+    with serve(str(path/"data"), reactor=reactors, shards=2, ring=True) as (port, proc):
+        result = grouped(port, 2)
+        assert result.returncode == 0, result.stderr
+        source = path/"client"
+        source.write_bytes(result.stdout)
+        proc.kill()
+        proc.wait(10)
+    row = read(path)
+    _, versions, digest = replay(row)
+    assert row["plan"]["preload_owners"] == 2
+    assert row["GET"]["samples"] == 340 and row["SET"]["samples"] == 60
+    assert row["VERSIONS"] == {f"k{i}": v for i, v in enumerate(versions)}
+    assert verify(source)["digest"] == digest
+    expected = [[0, 0] for _ in range(8)]
+    for i in range(400):
+        expected[i % 8][shard(key(i))] += 1
+    assert row["PRELOAD"]["groups"] == sum((n + 6)//7 for worker in expected for n in worker)
+    with serve(str(path/"data"), reactor=reactors, shards=2, ring=True) as (port, _):
+        client = Reopened(port)
+        assert verify(source, client)["checked"] == 400
+        client.close()
+    source.write_bytes(result.stdout.replace(b"PRELOAD groups=", b"PRELOAD groups=99999"))
+    try:
+        verify(source)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("impossible preload group count accepted")

@@ -56,6 +56,15 @@ def verify(path, client=None):
               and 1 <= duration <= 604800 and 20 <= rate <= 10000000 and rate % 20 == 0
               and 0 <= p["churn_ms"] <= 60000, "invalid streaming plan")
         offered = duration * rate
+        if "preload_owners" in p:
+            line = f.readline()
+            check(line.startswith("PRELOAD ") and line.endswith("\n"), "missing grouped preload")
+            preload = fields(line.split()[1:])
+            owners = p["preload_owners"]
+            check(1 <= owners <= 64 and set(preload) == {"groups", "elapsed_ns"}
+                  and preload["elapsed_ns"] > 0 and
+                  (keys + 6) // 7 <= preload["groups"] <= min(keys, (keys + 6 * 8 * owners) // 7),
+                  "invalid preload totals")
         for line in f:
             check(line.endswith("\n"), "truncated record")
             name, *parts = line.split()

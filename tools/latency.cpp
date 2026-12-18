@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "histogram.hpp"
 #include "mixed_records.hpp"
+#include "store.hpp"
 #include "request_trace.hpp"
 #include "latency_connection.hpp"
 #include "poll_gaps.hpp"
@@ -8,6 +9,7 @@
 #include "poll_watch.hpp"
 #include <csignal>
 #include <cstdlib>
+#include <future>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -69,6 +71,64 @@ static std::string bulk(const std::string& s) {
 static auto ns(Clock::duration d) {
     return duration_cast<nanoseconds>(d).count();
 }
+// Group only the untimed fill. Each worker buffers one partial command
+// per owner. All connections finish before the first scheduled operation.
+static uint64_t grouped_preload(const bench::Endpoint& endpoint, bench::Connection& control,
+                                size_t owners, uint64_t keys, auto raw_key, auto value) {
+    auto config = [&](const std::string& field, const std::string& expected) {
+        control.request("*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n" + bulk(field),
+                        "*2\r\n" + bulk(field) + bulk(expected));
+    };
+    config("tower-shards", std::to_string(owners));
+    config("tower-durability", "durable");
+    constexpr auto size = "*1\r\n$6\r\nDBSIZE\r\n";
+    control.request(size, ":0\r\n");
+    constexpr size_t workers = 8;
+    std::atomic<bool> stop{false};
+    std::vector<std::future<uint64_t>> jobs;
+    for (size_t worker = 0; worker < workers; ++worker) {
+        jobs.push_back(std::async(std::launch::async, [&, worker]() -> uint64_t {
+            try {
+                bench::Connection socket(endpoint);
+                struct Batch {
+                    size_t count = 0;
+                    std::string pairs;
+                };
+                std::vector<Batch> batches(owners);
+                uint64_t commands = 0;
+                auto flush = [&](Batch& b) {
+                    if (!b.count || stop.load())
+                        return;
+                    auto request = "*" + std::to_string(2 * b.count + 1) + "\r\n$6\r\nMSETNX\r\n";
+                    request += b.pairs;
+                    socket.request(request, ":1\r\n");
+                    b.count = 0;
+                    b.pairs.clear();
+                    ++commands;
+                };
+                for (uint64_t id = worker; id < keys && !stop.load(); id += workers) {
+                    auto key = raw_key(id);
+                    auto& b = batches[tower::owner_for(key, owners)];
+                    b.pairs += bulk(key);
+                    b.pairs += value(id);
+                    if (++b.count == 7) // Seven maximum-width pairs fit one 64 KiB frame.
+                        flush(b);
+                }
+                for (auto& b : batches)
+                    flush(b);
+                return commands;
+            } catch (...) {
+                stop.store(true);
+                throw;
+            }
+        }));
+    }
+    uint64_t commands = 0;
+    for (auto& job : jobs)
+        commands += job.get();
+    control.request(size, ":" + std::to_string(keys) + "\r\n");
+    return commands;
+}
 int main(int argc, char** argv) try {
     std::signal(SIGPIPE, SIG_IGN);
     const bool owners = argc > 1 && std::string_view(argv[1]) == "--trace-owners";
@@ -117,6 +177,15 @@ int main(int argc, char** argv) try {
             return 2;
         --argc;
         ++argv;
+    }
+    int preload_owners = 0;
+    if (argc > 2 && std::string_view(argv[1]) == "--preload-msetnx") {
+        size_t used = 0;
+        preload_owners = std::stoi(argv[2], &used);
+        if (!churn || argv[2][used] || preload_owners < 1 || preload_owners > 64)
+            return 2;
+        argc -= 2;
+        argv += 2;
     }
     bool dispatch_trace = argc > 1 && std::string_view(argv[1]) == "--trace-dispatch";
     if (dispatch_trace) {
@@ -208,7 +277,7 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
-               "latency [--trace-capacity | --trace-requests] --churn-ms N {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
+               "latency [--trace-capacity | --trace-requests] --churn-ms N [--preload-msetnx OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n";
         return 2;
     }
@@ -286,6 +355,8 @@ int main(int argc, char** argv) try {
         std::cout << " capacity=1 mixed_records=1 max_key_bytes=256 write_keys=" << mix::mutable_keys;
     else if (capacity)
         std::cout << " capacity=1 key_bytes=256";
+    if (preload_owners)
+        std::cout << " preload_owners=" << preload_owners;
     if (dispatch_trace)
         std::cout << " trace_dispatch=1";
     if (windows)
@@ -307,16 +378,17 @@ int main(int argc, char** argv) try {
     std::cout << std::endl;
     flush_stream();
     const std::string get = "*2\r\n$3\r\nGET\r\n", set = "*3\r\n$3\r\nSET\r\n", ok = "+OK\r\n";
-    const auto key = [capacity, mixed](uint64_t id) {
+    const auto raw_key = [capacity, mixed](uint64_t id) {
         if (!capacity)
-            return bulk("bench:" + std::to_string(id));
+            return "bench:" + std::to_string(id);
         std::string bytes(mixed ? mix::key_sizes[mix::width(id)] : 256, '\0');
         for (size_t j = 0; j < 8; ++j)
             bytes[j] = static_cast<char>(id >> (8 * j));
         for (size_t j = 8; j < bytes.size(); ++j)
             bytes[j] = static_cast<char>(j - 8);
-        return bulk(bytes);
+        return bytes;
     };
+    const auto key = [&](uint64_t id) { return bulk(raw_key(id)); };
     const auto value = [bytes, mixed](uint64_t id, uint64_t version = 0) {
         std::string payload(mixed ? mix::value_sizes[mix::width(id)] : bytes, 'x');
         if (mixed)
@@ -338,8 +410,15 @@ int main(int argc, char** argv) try {
         endpoint.auth = "*2\r\n$4\r\nAUTH\r\n" + bulk(password);
     }
     bench::Connection preload(endpoint);
-    for (int64_t i = 0; !ping && i < keys; ++i)
-        preload.request(set + key(i) + value(i), ok);
+    if (preload_owners) {
+        auto begin = Clock::now();
+        auto groups = grouped_preload(endpoint, preload, preload_owners, keys, raw_key, value);
+        std::cout << "PRELOAD groups=" << groups << " elapsed_ns=" << ns(Clock::now() - begin)
+                  << std::endl;
+    } else {
+        for (int64_t i = 0; !ping && i < keys; ++i)
+            preload.request(set + key(i) + value(i), ok);
+    }
     std::vector<mix::State> states(churn ? keys : 0);
     const auto px = bulk("PX") + bulk(std::to_string(ttl_ms));
     std::vector<Pair> stats(clients);

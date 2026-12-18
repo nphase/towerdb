@@ -4,6 +4,8 @@
 
 The [retained runs](results/docker-cycle-stream.jsonl) use the same 85/15 schedule, 20 connections, two client workers, four native SPDK owners and 7,820 mixed-width records as the [proxy comparison](proxy.md). Each run starts with a fresh 64 MiB RAM-backed NVMe/TCP namespace. One dedicated HAProxy worker handles mutual TLS 1.3 and forwards to loopback. The polling proxy ran first. Both client and server containers share an ARM64 Linux VM. Each 300-second schedule issues 16,000 commands per second. The server uses durable acknowledgment mode.
 
+The [file-backed trials](file-cycle.md) use the same streaming client with the optional `--preload-msetnx OWNERS` flag after `--churn-ms N`. The header includes `preload_owners` and the next line gives `PRELOAD groups=N elapsed_ns=N`. This time ends before the scheduled phase begins. The normal streaming verifier accepts both log formats.
+
 ## Results
 
 A late GET takes at least 250 µs from scheduled arrival to verified reply. A slow second has GET p99 at least 250 µs. Peak backlog counts scheduled commands still outstanding at the worst second boundary. Peak queue counts completed samples waiting for the reporter on its busiest connection. The two counts measure different queues. Waiting time sums the portion of GET dispatch delay occupied by earlier responses on the same connection. It can exceed wall time because many scheduled requests wait together.

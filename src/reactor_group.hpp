@@ -26,59 +26,6 @@ struct Forwarded {
     std::string spare;
 };
 
-// The owner publishes related counters together. INFO must use the same
-// sample for both its totals and its per-owner detail. Readers never
-// wait for a paused publisher to finish filling the inactive slot.
-class OwnerPublication {
-    template<class T> struct Counts {
-        T keys{}, logical{}, epoch{}, cleaned{}, commits{}, joined_sets{}, expiry_commits{},
-            reclaim_commits{}, storage_refusals{}, key_limit_refusals{};
-        bool operator==(const Counts&) const = default;
-    };
-
-  public:
-    using Sample = Counts<size_t>;
-
-  private:
-    Sample last{}; // single writer only
-    std::atomic<size_t> version{0};
-    Counts<std::atomic<size_t>> slots[2];
-
-  public:
-    void publish(const Sample& s) {
-        if (s == last)
-            return;
-        last = s;
-        const size_t next = version.load(std::memory_order_relaxed) + 1;
-        auto& dst = slots[next % 2];
-        dst.keys = s.keys;
-        dst.logical = s.logical;
-        dst.epoch = s.epoch;
-        dst.cleaned = s.cleaned;
-        dst.commits = s.commits;
-        dst.joined_sets = s.joined_sets;
-        dst.expiry_commits = s.expiry_commits;
-        dst.reclaim_commits = s.reclaim_commits;
-        dst.storage_refusals = s.storage_refusals;
-        dst.key_limit_refusals = s.key_limit_refusals;
-        version = next;
-    }
-
-    Sample read() const {
-        for (;;) {
-            auto start = version.load();
-            const auto& src = slots[start % 2];
-            Sample s{src.keys, src.logical, src.epoch, src.cleaned, src.commits, src.joined_sets,
-                     src.expiry_commits, src.reclaim_commits, src.storage_refusals,
-                     src.key_limit_refusals};
-            // Each slot field is atomic because a delayed reader may
-            // overlap reuse. Compare the full sequence, not just parity.
-            if (version.load() == start)
-                return s;
-        }
-    }
-};
-
 struct Inbox {
     static constexpr size_t limit = 256;
     int event[2]{-1, -1};
@@ -86,20 +33,20 @@ struct Inbox {
     std::deque<Forwarded> jobs;
     std::atomic<size_t> depth = 0, forwarded = 0, accepted = 0;
     std::atomic<size_t> loans = 0;
-    OwnerPublication publication;
-    std::atomic<size_t> reads = 0, writes = 0;
-    std::atomic<size_t> hits = 0, misses = 0, commands = 0, rejected = 0;
-    std::atomic<size_t> inflight = 0, submitted = 0, publishing = 0;
-    std::atomic<size_t> expiry_interleaves = 0, expiry_reads = 0;
+    std::atomic<size_t> keys = 0, reads = 0, writes = 0, epoch = 0, cleaned = 0;
+    std::atomic<size_t> logical = 0, hits = 0, misses = 0, commands = 0, rejected = 0;
+    std::atomic<size_t> inflight = 0, submitted = 0, commits = 0, publishing = 0;
+    std::atomic<size_t> storage_refusals = 0, key_limit_refusals = 0;
+    std::atomic<size_t> expiry_interleaves = 0, expiry_reads = 0, expiry_commits = 0;
     std::atomic<size_t> gets_during_expiry_reads = 0, gets_during_expiry_commit = 0;
     std::atomic<size_t> append_extents = 0, gets_during_append = 0;
     std::atomic<size_t> packed_pages_saved = 0;
     std::atomic<size_t> reclaim_writes = 0, reclaim_extents = 0, paced_groups = 0;
     std::atomic<size_t> extra_slices = 0, early_slices = 0, scaled_slices = 0, limit_hits = 0;
     std::atomic<uint64_t> extra_runs = 0, extra_ns = 0, extra_max_ns = 0, extra_ge_250us = 0;
-    std::atomic<size_t> completed_during_reclaim = 0, inline_gets = 0;
+    std::atomic<size_t> reclaim_commits = 0, completed_during_reclaim = 0, inline_gets = 0;
     std::atomic<size_t> resumed_gets = 0, before_clean_gets = 0, queued_commit_gets = 0;
-    std::atomic<size_t> probes = 0, ttl_probes = 0, concurrent_gets = 0;
+    std::atomic<size_t> probes = 0, ttl_probes = 0, concurrent_gets = 0, joined_sets = 0;
     int cpu = -1; // Set before the startup barrier and constant thereafter.
 
     Inbox() {

@@ -85,6 +85,24 @@ def exercise(path, adaptive=False):
             result = list(pool.map(pipeline, range(8)))
         assert sorted(x for group in result for x in group) == list(range(1, 801))
         c = Client(port)
+        # Sample INFO while another connection mutates keys on both
+        # owners. The aggregate and detail must use the same observations.
+        def mutate():
+            writer = Client(port)
+            for i in range(120):
+                key = b"temp:" + str(i).encode()
+                assert writer("SET", key, b"value") == b"+OK"
+                assert writer("DEL", key) == b":1"
+            writer.close()
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            future = pool.submit(mutate)
+            for _ in range(100):
+                stats = info(c)
+                for total, name in [(b"keys", b"keys"), (b"reactor_forwarded", b"forwarded"),
+                                    (b"storage_refusals", b"storage_refusals"),
+                                    (b"key_limit_refusals", b"key_limit_refusals")]:
+                    assert stats[total] == stats[b"reactor_0_" + name] + stats[b"reactor_1_" + name]
+            future.result()
         for key in keys:
             assert c("PEXPIRE", key, 100) == b":1"
         deadline = time.monotonic() + 5

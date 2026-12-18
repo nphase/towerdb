@@ -104,6 +104,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Group initial inserts by owner](docs/live-capacity.md#conditional-batches) using MSETNX. Preserve existing keys on conflict, compare with Redis and reconcile partially acknowledged chunks after a crash.
 - [x] [Compare restart cost for a million full values](docs/live-capacity.md#million-record-recovery-comparison). Reverse run order, verify the same population and reconcile all four devices before issuing verification reads.
 - [x] [Compare full-size grouped inserts and individual requests](docs/live-capacity.md#measuring-conditional-inserts). Reconcile per-owner device writes, reopened values and publication counts against an independent routing calculation.
+- [x] [Verify one million mixed-size keys after an 85/15 schedule](docs/file-cycle.md) with 100 ms expiry, four file-backed SPDK controllers, encrypted connections and abrupt process loss.
+- [x] [Reconcile concurrent INFO reports](docs/file-cycle.md#storage-traffic-and-recovery) with the same per-owner sample for totals and details. Retain the original discrepancy and compare both builds.
+- [ ] Compare the [million-key schedule](docs/file-cycle.md) with and without cleaning. Keep the data and storage geometry fixed. Collect storage completion and socket polling intervals, dispatch time and end-to-end tails.
 - [ ] Load all 100 billion records on one host, compare the live distribution with the routing histogram, restart and verify every value. Measure resident memory, hardware capacity, steady-state admission and latency separately.
 - [x] [Allocate all expiry metadata](docs/expiry.md#full-size-deadline-arrays) for both the four- and 64-owner layouts from the 100 billion ID scan and verify deadlines and resident memory.
 - [x] [Reproduce refusals behind a long run of live records](docs/prefix.md) and compare scaled cleaning on native and Seastar. Check versions and publication faults.
