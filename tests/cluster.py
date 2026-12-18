@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 from network import Client
+from reactor_group import shard
 
 
 def command(i, *args, timeout=5):
@@ -78,7 +79,11 @@ with tempfile.TemporaryDirectory() as root:
             start(i)
         old = leader(nodes)
         followers = [i for i in nodes if i!=old]
-        assert command(old,"SET","k","v")==b"+OK"
+        other = next(bytes([i]) for i in range(256) if shard(bytes([i])) != shard(b"k"))
+        assert command(old,"MSETNX","k","v",other,"x").startswith(b"-CROSSSLOT")
+        assert command(old,"MSETNX","k","v")==b":1"
+        assert command(old,"MSETNX","k","conflict")==b":0"
+        assert command(old,"GET",other) is None
         assert command(followers[0],"GET","k").startswith(b"-TRYAGAIN")
         before = command(old,"TOWER.OWNER","k")
         target = 1-int(before[1:])

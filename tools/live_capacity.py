@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,8 @@ from powercheck import connect, require, value
 
 LIMIT = 100_000_000_000
 BATCH = 16
+# Eight full payloads alone reach the 64 KiB RESP frame limit.
+GROUP = 7
 
 
 def bounds(first, count):
@@ -35,6 +38,71 @@ def preflight(client, first, count, workers):
     bounds(first, count)
     require(1 <= workers <= 64, "expected 1 to 64 workers")
     require(client.info().get("durability") == "durable", "expected durable acknowledgments")
+
+
+def owner(key, shards):
+    """Match owner_for in src/store.hpp, including 64-bit overflow."""
+    mask = (1 << 64) - 1
+    h = 14695981039346656037
+    for byte in key:
+        h = ((h ^ byte) * 1099511628211) & mask
+    h = ((h ^ (h >> 33)) * 0xff51afd7ed558ccd) & mask
+    h = ((h ^ (h >> 33)) * 0xc4ceb9fe1a85ec53) & mask
+    return ((h ^ (h >> 33)) >> 48) % shards
+
+
+def insert_groups(first, count, workers, worker, shards, present):
+    """Keep up to six unsubmitted IDs per owner across worker batches."""
+    pending = [[] for _ in range(shards)]
+    for ids in batches(first, count, workers, worker):
+        for i in ids:
+            if present is not None and present[i - first]:
+                continue
+            key = i.to_bytes(8, "little")
+            slot = owner(key, shards)
+            pending[slot].append((key, i))
+            if len(pending[slot]) == GROUP:
+                yield slot, pending[slot]
+                pending[slot] = []
+    for slot, pairs in enumerate(pending):
+        if pairs:
+            yield slot, pairs
+
+
+def grouped_insert(client, first, count, seed, workers, present, publications):
+    stop = threading.Event()
+
+    def run(worker):
+        commands = [0] * len(publications)
+        done = 0
+        try:
+            groups = insert_groups(first, count, workers, worker, len(commands), present)
+            with client.pipeline(transaction=False) as pipe:
+                while not stop.is_set():
+                    # Bound outstanding bytes to two requests per connection.
+                    pending = list(islice(groups, 2))
+                    if not pending:
+                        break
+                    for _, pairs in pending:
+                        pipe.msetnx({key: value(seed, i, 1) for key, i in pairs})
+                    replies = pipe.execute()
+                    require(len(replies) == len(pending), "incomplete MSETNX pipeline")
+                    for (slot, pairs), reply in zip(pending, replies):
+                        require(reply == 1, f"MSETNX conflict in group starting at ID {pairs[0][1]}")
+                        done += len(pairs)
+                        commands[slot] += 1
+            return done, commands
+        except BaseException:
+            stop.set()
+            raise
+
+    completed = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for done, commands in pool.map(run, range(workers)):
+            completed += done
+            for slot, n in enumerate(commands):
+                publications[slot] += n
+    return completed
 
 
 def transfer(client, first, count, seed, workers, load, present=None):
@@ -104,7 +172,7 @@ def load_range(client, path, first, count, workers):
     return report
 
 
-def populate(client, path, workers, new=None, *, report_progress=False):
+def populate(client, path, workers, new=None, *, report_progress=False, msetnx=False):
     """Checkpoint only complete chunks. Never write into a completed range."""
     start = time.monotonic_ns()
     if new is not None:
@@ -136,10 +204,19 @@ def populate(client, path, workers, new=None, *, report_progress=False):
             require(state.done + reused == initial == client.dbsize(),
                     "unexpected keys outside unfinished chunk")
         prior = state.done
+        publications = None
+        if msetnx:
+            shards = client.info().get("shards")
+            require(type(shards) is int and 1 <= shards <= 64, "invalid owner count")
+            publications = [0] * shards
         written = 0
         while state.done < state.count:
             size = min(state.step, state.count - state.done)
-            sent = transfer(client, state.first + state.done, size, state.seed, workers, True, present)
+            start_id = state.first + state.done
+            if msetnx:
+                sent = grouped_insert(client, start_id, size, state.seed, workers, present, publications)
+            else:
+                sent = transfer(client, start_id, size, state.seed, workers, True, present)
             require(sent + (sum(present) if present is not None else 0) == size and
                     client.dbsize() == state.done + size, "unexpected chunk key count")
             written += sent
@@ -152,7 +229,8 @@ def populate(client, path, workers, new=None, *, report_progress=False):
     return dict(action="load" if new is not None else "resume", workers=workers, first=state.first,
                 count=state.count, payload_bytes=state.count * 8192, checkpoint_keys=state.step,
                 checkpointed_before=prior, reused=reused, written=written,
-                elapsed_ns=time.monotonic_ns() - start)
+                elapsed_ns=time.monotonic_ns() - start,
+                **({"msetnx_by_owner": publications} if msetnx else {}))
 
 
 def verify_range(client, path, workers):
@@ -187,11 +265,13 @@ def main():
                         help="use a resumable SQLite witness and commit every N keys (1..1048576)")
     parser.add_argument("--socket-timeout", type=int, default=5,
                         help="read timeout in seconds for the offline population drill (1..300)")
+    parser.add_argument("--msetnx", action="store_true",
+                        help="insert up to seven full values per owner per command in a journaled load")
     parser.add_argument("--progress", action="store_true", help="print durable cursor advances to stderr")
     args = parser.parse_args()
-    if args.progress and (args.action == "verify" or
-                          (args.action == "load" and args.checkpoint_keys is None)):
-        parser.error("--progress needs a checkpointed load or resume")
+    if (args.progress or args.msetnx) and (args.action == "verify" or
+                                          (args.action == "load" and args.checkpoint_keys is None)):
+        parser.error("--progress and --msetnx require a checkpointed load or resume")
     if not 1 <= args.socket_timeout <= 300:
         parser.error("--socket-timeout must be from 1 to 300 seconds")
     with connect(args, socket_timeout=args.socket_timeout) as client:
@@ -203,12 +283,13 @@ def main():
             else:
                 report = populate(client, args.witness, args.workers,
                                   (args.first or 0, args.count, args.checkpoint_keys),
-                                  report_progress=args.progress)
+                                  report_progress=args.progress, msetnx=args.msetnx)
         else:
             if any(v is not None for v in (args.first, args.count, args.checkpoint_keys)):
                 parser.error("resume and verify read the entire range from the witness")
             if args.action == "resume":
-                report = populate(client, args.witness, args.workers, report_progress=args.progress)
+                report = populate(client, args.witness, args.workers, report_progress=args.progress,
+                                  msetnx=args.msetnx)
             else:
                 report = verify_range(client, args.witness, args.workers)
     print(json.dumps(report, sort_keys=True))

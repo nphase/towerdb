@@ -1126,8 +1126,8 @@ struct Server {
             return;
         }
         size_t id = a.size() > 1 ? shard(a[1]) : 0;
-        if (op == "MSET" || op == "MGET" || op == "EXISTS" || op == "DEL" || op == "UNLINK") {
-            for (size_t i = 1; i < a.size(); i += (op == "MSET" ? 2 : 1))
+        if (auto stride = multi_key_stride(op)) {
+            for (size_t i = 1; i < a.size(); i += stride)
                 if (shard(a[i]) != id) {
                     out += "-CROSSSLOT keys in different shards\r\n";
                     return;

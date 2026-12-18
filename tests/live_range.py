@@ -10,14 +10,16 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from network import serve
+from network import encode, serve
+from reactor_group import shard
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from live_capacity import LIMIT, batches, bounds, load_range, populate, progress, verify_range
+from live_capacity import (LIMIT, batches, bounds, grouped_insert, insert_groups, load_range,
+                           populate, progress, verify_range)
 from powercheck import value as payload
 
 
-if sys.argv[1] == "--interrupt":
+if sys.argv[1] in ("--interrupt", "--interrupt-nx"):
     # The server has applied this pipeline but the loader has not yet
     # consumed the replies. The first 65-key chunk is already checkpointed.
     class Interrupted(redis.Redis):
@@ -38,7 +40,8 @@ if sys.argv[1] == "--interrupt":
             return pipe
 
     with Interrupted(port=int(sys.argv[2])) as client:
-        populate(client, Path(sys.argv[3]), 1, (LIMIT - 213, 213, 65))
+        populate(client, Path(sys.argv[3]), 1, (LIMIT - 213, 213, 65),
+                 msetnx=sys.argv[1] == "--interrupt-nx")
     raise AssertionError("missed interruption")
 
 
@@ -217,3 +220,52 @@ with tempfile.TemporaryDirectory() as name:
             with progress.journal(limited, readonly=True) as db:
                 assert progress.read(db).done == 16
     print("verified interrupted load, exclusive progress, reconciliation and restart")
+
+
+# Independent hash and wire-size checks, including sparse resumed chunks.
+for owners in (1, 2, 4, 17, 64):
+    first, count = LIMIT - 4099, 4099
+    present = bytearray(i % 11 == 0 for i in range(count))
+    ids = []
+    for worker in range(3):
+        for slot, pairs in insert_groups(first, count, 3, worker, owners, present):
+            assert 0 < len(pairs) <= 7
+            frame = encode("MSETNX", *(arg for key, _ in pairs for arg in (key, bytes(8192))))
+            assert len(frame) <= 65536
+            for key, i in pairs:
+                assert shard(key, owners) == slot and key == i.to_bytes(8, "little")
+                ids.append(i)
+    assert sorted(ids) == [first + i for i in range(count) if not present[i]]
+
+with tempfile.TemporaryDirectory() as name:
+    path, witness = name + "/grouped", Path(name) / "resume.db"
+    first = LIMIT - 213
+    with serve(path, reactor=True, ring=True, shards=2) as (port, server), redis.Redis(port=port) as client:
+        result = subprocess.run([sys.executable, "-B", __file__, "--interrupt-nx", str(port), witness],
+                                timeout=25)
+        assert result.returncode == -signal.SIGKILL
+        initial = client.dbsize()
+        assert 65 < initial < 130
+        with progress.journal(witness, readonly=True) as db:
+            assert progress.read(db).done == 65
+        server.kill()
+        assert server.wait(10) == -signal.SIGKILL
+    with serve(path, reactor=True, ring=True, shards=2) as (port, server), redis.Redis(port=port) as client:
+        before = client.info()["commit_generations"]
+        report = populate(client, witness, 3, msetnx=True)
+        assert report["reused"] == initial - 65 and report["written"] == 213 - initial
+        groups = report["msetnx_by_owner"]
+        assert len(groups) == 2 and 0 < sum(groups) < report["written"] <= 7 * sum(groups)
+        assert client.info()["commit_generations"] == before + sum(groups)
+        server.kill()
+        assert server.wait(10) == -signal.SIGKILL
+    with serve(path, reactor=True, ring=True, shards=2) as (port, _), redis.Redis(port=port) as client:
+        assert verify_range(client, witness, 2)["count"] == 213
+
+    with serve(name + "/conflict", reactor=True, ring=True) as (port, _), redis.Redis(port=port) as client:
+        # A conflicting final key must not insert any of its six siblings.
+        k = (first + 6).to_bytes(8, "little")
+        assert client.set(k, b"prior")
+        reject("MSETNX conflict", grouped_insert, client, first, 7, b"s" * 32, 1, None, [0])
+        assert client.dbsize() == 1 and client.get(k) == b"prior"
+    print("verified conditional owner batches, interruption, resume, conflict and recovery")

@@ -12,6 +12,14 @@ struct ProtocolError : std::runtime_error {
 };
 size_t parse(View input, Args& args);
 std::string upper(View v);
+// Keep all routing frontends in agreement about which arguments are keys.
+inline size_t multi_key_stride(View op) {
+    if (op == "MSET" || op == "MSETNX")
+        return 2;
+    if (op == "MGET" || op == "DEL" || op == "UNLINK" || op == "EXISTS")
+        return 1;
+    return 0;
+}
 void append_bulk(std::string& out, std::span<const View> pieces);
 std::string bulk(View s);
 std::string integer(int64_t v);

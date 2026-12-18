@@ -93,8 +93,8 @@ struct State {
         }
         if (op.starts_with("TOWER.") || op == "INFO" || op == "DBSIZE")
             return "-ERR unsupported\r\n";
-        if (op == "MGET" || op == "DEL" || op == "UNLINK" || op == "EXISTS" || op == "MSET")
-            for (size_t i = 1; i < a.size(); i += (op == "MSET" ? 2 : 1))
+        if (auto stride = multi_key_stride(op))
+            for (size_t i = 1; i < a.size(); i += stride)
                 if (owner(a[i]) != src)
                     return "-CROSSSLOT shard boundary\r\n";
         return execute(db, a, now, false);

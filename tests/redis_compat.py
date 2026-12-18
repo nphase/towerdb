@@ -45,6 +45,19 @@ def compare(d, port, shards, password=None):
                 results.append(pipe.execute())
             assert results[0]==results[1],results
         print("1200 differential commands passed")
+        results = []
+        for client in clients:
+            pipe = client.pipeline(transaction=False)
+            pipe.execute_command("MSETNX", key, b"early", key, b"last")
+            pipe.msetnx({missing: b"absent", key: b"conflict"})
+            pipe.mget([key, missing])
+            pipe.delete(key)
+            pipe.msetnx({key: bytes(8192), missing: b"\x00"})
+            pipe.mget([key, missing])
+            pipe.delete(key, missing)
+            results.append(pipe.execute())
+        assert results[0] == results[1]
+        print("7 MSETNX and dependent command comparisons passed")
         # Compare result vs rejection, then check whether the old key survived.
         # Redis error text varies across versions.
         boundary = ("-9223372036854775809", "-9223372036854775808", "-9223372036854776",

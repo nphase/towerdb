@@ -116,7 +116,14 @@ def main():
             half.close()
             assert c("MSET","a","v","b","w","a","x") == b"+OK"
             assert c("MGET","a","b") == [b"x",b"w"]
+            assert c("MSETNX", "absent", "new", "b", "replace") == b":0"
+            assert c("MGET", "absent", "b") == [None, b"w"]
+            assert c("MSETNX", "a", "new", "k" * 257, "x").startswith(b"-ERR")
+            assert c("MSETNX", "absent", "new", "missing-value").startswith(b"-ERR")
             assert c("DEL","a","a","b") == b":2"
+            assert c("msetnx", "a", "v", "b", "w", "a", "x") == b":1"
+            assert c("MGET", "a", "b") == [b"x", b"w"]
+            assert c("DEL", "a", "b") == b":2"
             key, value = bytes(range(256)), b"a\r\n\x00"*2048
             request = encode("SET", key, value) + encode("GET", key)
             for i in range(0, len(request), 17):

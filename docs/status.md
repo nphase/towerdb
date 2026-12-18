@@ -8,7 +8,7 @@
 
 ## What works today
 
-The [Redis interface](server.md#supported-subset) handles binary keys through 256 bytes and values through 8 KiB. It includes GET, SET, conditional writes, expiry, counters and pipelining. Multi-key operations require the same storage owner. Collections, transactions, scripting and Redis Cluster are outside the current subset. [Native TLS](native-tls.md) and [HAProxy](network.md) both support mutual TLS and Redis AUTH. The default listener is local.
+The [Redis interface](server.md#supported-subset) handles binary keys through 256 bytes and values through 8 KiB. It includes GET, SET, conditional writes including [MSETNX](server.md#atomic-conditional-inserts), expiry, counters and pipelining. Multi-key operations require the same storage owner. Collections, transactions, scripting and Redis Cluster are outside the current subset. [Native TLS](native-tls.md) and [HAProxy](network.md) both support mutual TLS and Redis AUTH. The default listener is local.
 
 The [durability setting](server.md) selects when clients get a reply. Durable mode waits for both storage barriers. Periodic and buffered modes allow acknowledged writes to be lost. The experimental circular log currently requires durable mode.
 

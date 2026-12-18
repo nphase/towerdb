@@ -81,6 +81,19 @@ On resume the client reads and compares every byte of the completed prefix befor
 
 A missing write from the unfinished chunk may be reissued. A successful resume proves final population, with no individual durability claim for that chunk. Use the [per-write witness](../tools/powercheck.py) to check acknowledged writes across power loss. A full single-node result still requires enough RAM and storage, a complete load and restart, and sustained updates under the workload.
 
+### Conditional batches
+
+For a journaled load, add `--msetnx` to either `load` or `resume` against a server supporting [MSETNX](server.md#atomic-conditional-inserts). The default still sends separate SET NX requests. Verification always reads the individual values.
+
+```sh
+python3 -B tools/live_capacity.py load "$run/grouped.db" "$host" "$port" "$certs" \
+  --first 99999000000 --count 1000000 --workers 8 --checkpoint-keys 65536 --progress --msetnx
+```
+
+Each worker uses the shard count from INFO and the key hash to buffer up to seven IDs per owner. Eight 8 KiB payloads alone fill the entire frame limit. The worker pipelines at most two complete commands at a time and sends each owner's remainder before the chunk checkpoint. The final report lists acknowledged commands by owner in `msetnx_by_owner`. The loader requires an isolated, initially empty server with a fixed set of owners. Each command is atomic. Commands in the same pipeline can succeed or fail independently.
+
+A conflict, error or incomplete response stops the load before advancing the cursor. Resume checks the completed prefix, locates any successful groups in the unfinished chunk and validates their bytes before inserting missing IDs. The [interruption test](../tests/live_range.py) kills the loader after the database applied a pipeline and before the loader consumes its replies. It reopens two owners with a different worker count, resumes the load, kills the server and checks every value. It also checks a conflicting seventh key and independently routes groups for five owner counts through 64.
+
 ## Interrupting a load on four controllers
 
 The [recovery drill](../ci/resume_capacity.py) puts each SPDK NVMe/TCP namespace on a different disposable file in a Linux Docker container. Four pinned storage owners publish durable SET NX commands through the circular log with the standard 75% cleaning trigger. Eight client workers connect over verified native TLS with Redis AUTH. Keys are little-endian 64-bit IDs, values are 8 KiB and each owner's log has room to stay below the trigger. There are no scheduled 85/15 arrivals in this test.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "engine.hpp"
 #include "crc32c.hpp"
+#include "resp.hpp"
 #include "../tools/export.hpp"
 #include <cstring>
 #include <random>
@@ -38,6 +39,30 @@ struct Disk : Device {
         stable = cache;
     }
 };
+static void conditional_batch(Engine::Format format) {
+    Disk disk;
+    Engine db(disk, 2, true, format);
+    db.put({"expiry", "old", 9});
+    db.commit();
+    auto generation = db.epoch(), writes = disk.writes;
+    Args command{"MSETNX", "new", std::string(8192, 'n'), "expiry", "fresh"};
+    CHECK(execute(db, command, 8, true) == ":0\r\n");
+    CHECK(!db.get("new", 8) && db.get("expiry", 8)->value == "old");
+    try {
+        execute(db, {"MSETNX", "one", "a", "two", "b"}, 8, false);
+        CHECK(false);
+    } catch (const Full&) {
+    }
+    db.commit();
+    CHECK(db.epoch() == generation && disk.writes == writes && db.size() == 1);
+    CHECK(execute(db, command, 9, true) == ":1\r\n");
+    db.commit();
+    CHECK(db.epoch() == generation + 1);
+    Engine opened(disk, 2, false, format);
+    CHECK(opened.size() == 2 && opened.get("new", 10)->value == command[2]);
+    CHECK(opened.get("expiry", 10)->value == "fresh" && opened.get("expiry", 10)->expires == 0);
+}
+
 static void replay_windows(Engine::Format format, size_t gap = 0) {
     using Run = std::pair<uint64_t, size_t>;
     struct TrackingDisk : Disk {
@@ -364,6 +389,8 @@ static void offline_export(const std::string& prefix) {
 }
 
 int main(int argc, char**) {
+    conditional_batch(Engine::Format::banks);
+    conditional_batch(Engine::Format::ring);
     replay_windows(Engine::Format::banks);
     for (size_t gap = 0; gap <= 2; ++gap)
         replay_windows(Engine::Format::ring, gap);

@@ -43,6 +43,10 @@ def exercise(path, adaptive=False):
         if sys.platform == "linux":
             assert meta[b"reactor_0_cpu"] != meta[b"reactor_1_cpu"]
         assert c("MSET", keys[0], b"x", keys[1], b"y").startswith(b"-CROSSSLOT")
+        assert c("MSETNX", keys[0], b"x", keys[1], b"y").startswith(b"-CROSSSLOT")
+        # A value routed to another owner does not participate in this check.
+        assert c("MSETNX", keys[1], keys[0]) == b":1"
+        assert c("DEL", keys[1]) == b":1"
         assert c("DBSIZE") == b":0"
         assert c("TOWER.CHECKPOINT").startswith(b"-ERR")
         for key, value in zip(keys, values):

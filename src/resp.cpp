@@ -132,15 +132,25 @@ std::string execute(Engine& db, const Args& a, uint64_t now, bool resp3) {
     const auto& key = a[1];
     if (key.size() > 256)
         return "-ERR key exceeds 256 bytes\r\n";
-    if (op == "MSET" && n >= 3 && n % 2 == 1) {
-        std::vector<Record> changes;
-        for (size_t i = 1; i < n; i += 2) {
+    if (op == "MSET" || op == "MSETNX") {
+        if (n < 3 || n % 2 == 0)
+            return syntax;
+        for (size_t i = 1; i < n; i += 2)
             if (a[i].size() > 256)
                 return syntax;
+        // Test the whole request against the same pre-command state. This
+        // also lets the final occurrence of a repeated absent key win.
+        const bool nx = op == "MSETNX";
+        if (nx)
+            for (size_t i = 1; i < n; i += 2)
+                if (db.get(a[i], now))
+                    return integer(0);
+        std::vector<Record> changes;
+        changes.reserve(n / 2);
+        for (size_t i = 1; i < n; i += 2)
             changes.push_back({a[i], a[i + 1]});
-        }
         db.batch(std::move(changes));
-        return "+OK\r\n";
+        return nx ? integer(1) : "+OK\r\n";
     }
     if (op == "MGET" || op == "EXISTS" || op == "DEL" || op == "UNLINK") {
         for (size_t i = 1; i < n; ++i)

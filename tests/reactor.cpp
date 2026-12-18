@@ -1147,7 +1147,7 @@ void reclaim_failure(int fault, bool coalesce = false) {
         require(io.sequence.empty());
 }
 
-void publication(int fault) {
+void publication(int fault, bool nx) {
     Media io;
     Engine db(io, 64, true);
     db.put({"other", "safe"});
@@ -1162,7 +1162,7 @@ void publication(int fault) {
     io.fault = fault;
     bool failed = false;
     try {
-        send(r, writer, {"MSET", "changed", std::string(8192, 'n'), "pair", "second"});
+        send(r, writer, {nx ? "MSETNX" : "MSET", "changed", std::string(8192, 'n'), "pair", "second"});
         require(io.sequence == "D" && db.epoch() == epoch && r.timeout_ms() == 0);
         require(!db.unchanged("changed") && !db.unchanged("pair"));
         send(r, hot, {"GET", "other"});
@@ -1184,7 +1184,7 @@ void publication(int fault) {
     }
     require(io.sequence == "DDFWF" && io.slot == (epoch + 1) % 2);
     require(db.epoch() == epoch + 1 && io.barriers == barriers + 2 && db.unchanged("pair"));
-    require(writer.output == "+OK\r\n" && dependent.output == bulk("second"));
+    require(writer.output == (nx ? ":1\r\n" : "+OK\r\n") && dependent.output == bulk("second"));
     require(cold.output == bulk(std::string(8192, 'x')));
     require(r.data_writes == 2 && r.data_pages == 4 && r.completed_during_data == 2);
     require(r.commits == 1 && r.overlapped == 2 && r.completed_during_commit == 2 &&
@@ -2787,8 +2787,10 @@ int main() {
     churn("durable", true, true, true, true, true, true, true);
     churn("durable", true, true, false, false, false, false, true);
     saturation();
-    for (int i = -1; i < 10; ++i)
-        publication(i);
+    for (int i = -1; i < 10; ++i) {
+        publication(i, false);
+        publication(i, true);
+    }
     for (int i = 0; i < 4; ++i)
         failure(i);
     buffered();

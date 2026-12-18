@@ -225,7 +225,13 @@ The load generator prints GET_SUM and SET_SUM in nanoseconds. For each operation
 
 ## Supported subset
 
-PING, HELLO 2/3, AUTH, SELECT 0, QUIT, INFO, DBSIZE, CONFIG GET, GET, GETDEL, SET with EX/PX and NX/XX, MGET, MSET, EXISTS, DEL, UNLINK, TTL, PTTL, EXPIRE, PEXPIRE, PERSIST, INCR, INCRBY, DECR and DECRBY. HELLO switches reply encoding. This is a partial Redis interface. There is no transaction, scripting, data structure, RESP3 push or Redis Cluster support. Multi-key operations require one owner or return CROSSSLOT. Conservative space reservation can reject a batch near capacity. UNLINK uses the same logical tombstone as DEL. The absolute expiry clock is Unix milliseconds.
+PING, HELLO 2/3, AUTH, SELECT 0, QUIT, INFO, DBSIZE, CONFIG GET, GET, GETDEL, SET with EX/PX and NX/XX, MGET, MSET, MSETNX, EXISTS, DEL, UNLINK, TTL, PTTL, EXPIRE, PEXPIRE, PERSIST, INCR, INCRBY, DECR and DECRBY. HELLO switches reply encoding. This is a partial Redis interface. There is no transaction, scripting, data structure, RESP3 push or Redis Cluster support. Multi-key operations require one owner or return CROSSSLOT. Conservative space reservation can reject a batch near capacity. UNLINK uses the same logical tombstone as DEL. The absolute expiry clock is Unix milliseconds.
+
+### Atomic conditional inserts
+
+[Redis MSETNX](https://redis.io/docs/latest/commands/msetnx/) accepts one or more key/value pairs. TowerDB returns integer 1 when it inserts all of them. If any key still exists, it returns integer 0 and changes nothing. The owner checks every key at the same command time. An expired key counts as absent. For a repeated absent key the last value wins. Successful writes clear any earlier expiration. All keys must route to the same owner. Both the 128-argument limit and the 64 KiB encoded frame limit apply.
+
+Each successful MSETNX uses the same publication path as MSET. Durable mode waits for both storage barriers before exposing a success reply. A dropped connection can still leave a committed request whose reply was lost. The [checkpointed initial loader](live-capacity.md#conditional-batches) reconciles those keys on restart. A command with no changes issues no new publication on an otherwise clean owner. See the [Redis comparisons](../tests/redis_compat.py), [engine checks](../tests/engine.cpp) and [publication fault tests](../tests/reactor.cpp).
 
 ### Expiry limits
 
