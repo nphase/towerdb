@@ -81,6 +81,7 @@ def recover(client, state, result, workers):
         totals = list(pool.map(scan, range(workers)))
     checked, expired = map(sum, zip(*totals))
     # The expiry sweeper may still have indexed, logically expired keys.
+    require(expired == versions.coverage(plan["ttl_ms"])["expired"], "unexpected expiry count")
     require(checked == state.count and checked - expired <= client.dbsize() <= checked,
             "incomplete recovery scan or unexpected key count")
     return dict(result, checked=checked, expired=expired, persistent=checked - expired,

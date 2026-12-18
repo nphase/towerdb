@@ -8,7 +8,8 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"tools"))
 from live_schedule import Versions
-from stream_check import verify
+from stream_check import fields, verify
+from cycle_ledger import expires, requests
 
 
 def compare(count, commands):
@@ -26,6 +27,13 @@ def compare(count, commands):
     schedule = Versions(count, commands)
     assert schedule.counts == writes
     assert [schedule.version(i) for i in range(count)] == expected
+    for ttl in (0, 100):
+        expired = sum(1 for v in expected if ttl and v and (v-1)//20 % 16 == 0)
+        changed = sum(v > 0 for v in expected)
+        assert schedule.coverage(ttl) == dict(keys=count, gets=commands - sum(writes),
+                                              sets=sum(writes), changed=changed,
+                                              untouched=count-changed, repeated_sets=sum(writes)-changed,
+                                              persistent=count-expired, expired=expired)
 
 
 for n in (20, 40, 100, 7820):
@@ -36,6 +44,11 @@ limit = 100_000_000_000
 for commands in (16_000 * 72 * 3600, 10_000_000 * 604800):
     schedule = Versions(limit, commands)
     assert sum(schedule.counts) == 3 * commands // 20
+    coverage = schedule.coverage(100)
+    if commands < limit:
+        assert coverage["changed"] == 622080000 and coverage["expired"] == 38880000
+    else:
+        assert coverage["changed"] == limit and coverage["untouched"] == 0
     for lane, total in enumerate(schedule.counts):
         # The final SET on each connection must be in its last seven rounds.
         slot = commands - 20 + lane
@@ -63,13 +76,41 @@ def saved(stem):
     count = plan["count"]
     assert plan["first"] + count == limit and plan["owners"] == 4 and plan["ttl_ms"] == 100
     assert recovery["checked"] == row["load"]["written"] == count
-    assert row["load"]["routing"]["observed_keys"] == row["load"]["routing"]["expected_keys"]
+    population = row["load"]["routing"]["observed_keys"]
+    assert population == row["load"]["routing"]["expected_keys"] and sum(population) == count
+    assert row["load"]["first"] == plan["first"] and row["load"]["payload_bytes"] == 8192 * count
+    assert row["before"]["cache_mib"] == 0
+    assert row["pages_per_owner"] == row["load"]["routing"]["pages_per_shard"]
+    assert row["reopen_ns"] > 0 and recovery["recovery_scan_ns"] > 0
+    assert len(row["recovery_bytes"]) == len(row["controller_bytes"]) == 4
+    assert all(n >= 0 and n % 4096 == 0 for n in row["controller_bytes"] + row["recovery_bytes"])
+    # The cleaner can publish again between INFO and process loss.
+    assert sum(row["controller_bytes"]) >= 4096 * row["before"]["pages_written"]
+    for i, size in enumerate(row["controller_bytes"]):
+        assert size >= 4096 * (1 + 3 * population[i] + row["load"]["msetnx_by_owner"][i])
     assert row["before"]["checkpoints"] > 0 and row["before"]["storage_refusals"] == 0
     assert stream["commands"] == 180000 and stream["deadlines"]["gets"] == 153000
     versions = Versions(count, stream["commands"])
     expired = sum(bool(v and (v-1)//20 % 16 == 0) for v in map(versions.version, range(count)))
     assert expired == recovery["expired"] and count - expired == recovery["persistent"]
+    assert expired == versions.coverage(plan["ttl_ms"])["expired"]
     text = path.read_text()
+    # Independent forward replay in permutation order for these short traces.
+    # This intentionally uses a sparse map in tests only.
+    row = fields(next(line for line in text.splitlines() if line.startswith("CHURN ")).split()[1:])
+    last = {}
+    next_write = list(range(20))
+    updated = deadlines = 0
+    for slot, (key, write) in enumerate(requests(count, stream["commands"])):
+        if write:
+            lane = slot % 20
+            last[next_write[lane]] = slot + 1
+            next_write[lane] = (next_write[lane] + 20) % count
+        else:
+            updated += key in last
+            deadlines += expires(last.get(key, 0))
+    assert updated == row["updated_reads"] and deadlines == row["ttl_reads"]
+    assert sum(map(expires, last.values())) == expired
     with tempfile.TemporaryDirectory() as d:
         bad = Path(d)/"changed.txt"
         for before, after in (("live_format=1", "live_format=2"), (" w0=", " missing="),
@@ -85,3 +126,4 @@ def saved(stem):
 
 
 saved("docker-live-churn")
+saved("docker-live-million")

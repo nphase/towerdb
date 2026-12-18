@@ -4,15 +4,29 @@ The [capacity loader](live-capacity.md) and [timed client](../tools/latency.cpp)
 
 ## One minute at 3,000 operations per second
 
-On four file-backed SPDK NVMe/TCP controllers in one ARM64 Linux VM, the [timed stream](results/docker-live-churn.txt) completed 153,000 GETs and 27,000 durable SETs with zero refusals. **GET p99 reached 19.14 ms.** All 60 seconds missed the 250 µs goal. The client verified 107,649 reads of updated keys, including 6,744 misses. Three reads overlapped an expiry boundary. This test used native TLS and AUTH, four owners, no value cache, two client workers, a 75% cleaning trigger and 100 ms deadlines.
+Both the [16,000-key stream](results/docker-live-churn.txt) and the [million-key stream](results/docker-live-million.txt) completed 153,000 GETs and 27,000 durable SETs with zero refusals. **Both missed the 250 µs GET p99 goal in every second.** Each used four file-backed SPDK NVMe/TCP controllers in one ARM64 Linux VM, native TLS and AUTH, four owners, no value cache, two client workers, a 75% cleaning trigger and 100 ms deadlines. These are separate runs with fresh files and different controller sizes. A single observation per size cannot isolate the effect of working set size.
 
 | Initial records | GET p99 | GET p99.9 | SET p99 | Late GETs | Peak client KiB | Persistent after restart | Expired |
 |---:|---:|---:|---:|---:|---:|---:|---:|
 | 16,000 | 19.137 ms | 150.733 ms | 30.409 ms | 115,992 | 71,640 | 15,001 | 999 |
+| 1,000,000 | 109.576 ms | 190.054 ms | 120.324 ms | 146,777 | 71,740 | 998,311 | 1,689 |
+
+The smaller run included 107,649 reads of updated keys and 6,744 misses. Three reads overlapped an expiry boundary. The larger one included 2,039 reads of updated keys and 121 misses. The 62.5-fold increase in population changed the measured peak memory of the timed client by 100 KiB. Server memory, target buffers and the Python loader are separate.
 
 The [recovery result](results/docker-live-churn.json) covers all 16,000 IDs. The server and storage target both received SIGKILL after the client finished. The VM stayed powered. The reopened server retained the 75% cleaning trigger. It wrote another 5,955,584 controller bytes during reopening and verification. These counters include background work and cannot establish physical NAND wear.
 
-Of 115,992 late GETs, 109,137 exceeded the budget on the round trip alone while dispatch remained below 250 µs. Earlier replies on the same connection also consumed 135.9 cumulative seconds across scheduled GETs. Those intervals overlap. GET p99 measured from send was 3.19 ms compared with 19.14 ms measured from scheduled arrival. Speeding up dispatch alone cannot meet this deadline.
+For the [million-key run](results/docker-live-million.json), the loader inserted 8.192 GB of payload in 261.99 seconds. The owner counts matched the routing scan exactly at 249,708, 249,292, 249,970 and 251,030. The client verified every byte and checked deadlines in 68.65 seconds before timing started. After SIGKILL of both processes, reopening with a 95% cleaning trigger took 14.17 seconds from starting TowerDB to its first successful status query. The full value and PTTL scan took another 134.48 seconds. The 998,311 surviving values and 1,689 absences all matched. The controllers reported 8,192 bytes written during recovery and verification.
+
+These are two checks of the same format from initial load through mutation and recovery. The [earlier million-key trial](file-cycle.md) used different key sizes, payloads, update selection and controller geometry. The latency difference between those experiments cannot be attributed to one change.
+
+## Where late reads spent time
+
+| Records | Dispatch p99 | Round trip p99 | Late from dispatch alone | Late from round trip alone | Both over budget | Combined only |
+|---:|---:|---:|---:|---:|---:|---:|
+| 16,000 | 16.27 ms | 3.19 ms | 2,075 | 109,137 | 4,268 | 512 |
+| 1,000,000 | 106.56 ms | 11.85 ms | 2,968 | 101,961 | 41,717 | 131 |
+
+The last four columns partition the late GETs. A request in the last column reached 250 µs only when adding two smaller intervals. Percentiles cannot be added. In the larger run, earlier replies on the same connection consumed 788.09 seconds of the 789.64 seconds of cumulative GET dispatch delay. These intervals overlap across connections. Waiting explains much of the tail, but 143,678 round trips independently reached the deadline. Client scheduling alone cannot fix that. The round trip includes the client, TLS, networking, the server and storage.
 
 ## Run on a dedicated test database
 
@@ -50,7 +64,23 @@ Each group of 20 scheduled arrivals contains 17 GETs and three SETs. Rotating th
 - Timed SETs retain their send and acknowledgment times. The 4,096 history slots per connection can be reused only once the previous interval has definitely expired. The client rejects premature disappearance and reappearance, including a hit after an expired history entry has been replaced. The usual [TTL clock assumptions](independent-gets.md) apply.
 - The stream records the number of successful writes per connection instead of a version per key. The [Python verifier](../tools/live_schedule.py) inverts the permutation for each actual ID and derives the last write using its rotation within a 20-round cycle. It holds 20 connection counts and fixed batches of 16 GET/PTTL pairs per worker. The reported digest identifies the schedule and seed fingerprint. The byte comparison requires a live scan.
 
-At 100 billion records the initial payload alone is 819.2 TB. The preflight rereads all of it and the recovery scan rereads every surviving value. At 16,000 operations/s, 72 hours offers 622,080,000 SETs, at most 0.62208% of those IDs. A long soak at that rate cannot demonstrate a full overwrite cycle or sustained space reclamation by itself. Use a smaller high-occupancy test to exercise many cycles and measure the [full-size system](route-capacity.md) separately.
+## How much of the population changes
+
+Use this [offline calculation](../tools/live_schedule.py) to check the scope of a trial before allocating a server. It takes the same rate, duration and TTL as the timed client. It assumes every SET succeeds.
+
+```sh
+python3 -B tools/live_schedule.py --keys 100000000000 --rate 16000 --seconds 259200 --ttl-ms 100
+```
+
+| Keys | Seconds | Commands/s | Distinct IDs updated | Additional writes to those IDs | Expected missing after TTL |
+|---:|---:|---:|---:|---:|---:|
+| 16,000 | 60 | 3,000 | 16,000 | 11,000 | 999 |
+| 1,000,000 | 60 | 3,000 | 27,000 | 0 | 1,689 |
+| 100,000,000,000 | 259,200 | 16,000 | 622,080,000 | 0 | 38,880,000 |
+
+Once a connection has made a full pass, only its last pass of writes can determine final state. The writer pattern repeats every 20 rounds and the expiry pattern every 16. Counting the repeating 80-round pattern and its edges gives the final number of expiries without walking the IDs. The live checker still examines every record.
+
+At 100 billion records the initial payload alone is 819.2 TB. The preflight rereads all of it and the recovery scan rereads every surviving value. The proposed 72-hour soak would update **0.62208%** of the IDs. Even with perfect admission it would leave 99,377,920,000 records untouched. Use a smaller high-occupancy test to exercise many overwrite cycles and measure the [full-size system](route-capacity.md) separately.
 
 ## Reproduce the file test
 
@@ -68,4 +98,6 @@ docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" -w /out/build \
 python3 -B tools/stream_check.py --deadlines "$out/run/stream.txt"
 ```
 
-The [schedule tests](../tests/live_versions.py) compare the inverse against forward enumeration, including repeated updates, and check selected positions at 100 billion records. The [TLS test](../tests/native_tls.py) rejects an unexpected initial deadline, a wrong population size, a changed seed fingerprint and a one-byte error after restart. The [C++ tests](../tests/churn.cpp) exercise large slot numbers and bounded TTL history reuse.
+For the million-key run, append `--count 1000000 --reopen-pct 95` to the trial command. Allow at least 17 GB for the four temporary controller images. The 95% setting applies only when reopening for verification. Both timed runs used 75%.
+
+The [schedule tests](../tests/live_versions.py) compare the inverse against forward enumeration, including repeated updates, and check selected positions at 100 billion records. They also replay both saved request streams and compare the number of reads that should see a changed or expiring key with the client counters. The [TLS test](../tests/native_tls.py) rejects an unexpected initial deadline, a wrong population size, a changed seed fingerprint and a one-byte error after restart. The [C++ tests](../tests/churn.cpp) exercise large slot numbers and bounded TTL history reuse.
