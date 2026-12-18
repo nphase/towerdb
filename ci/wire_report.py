@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from cycle_report import PROFILED, STREAMING, WIRE_SUITES, proxy_mode, validate, wire_arguments, wire_order
+from cycle_report import PROFILED, STREAMING, WATCHED, WIRE_SUITES, proxy_mode, validate, wire_arguments, wire_order
 import pulse_report
 from proxy_clock import combine, print_clock, verify_clock
 from durable_report import check
@@ -59,15 +59,16 @@ def verify(row):
     allowed = {"peak_kib"} if WIRE_SUITES[row["case"]] in STREAMING else set()
     check(all({k for k in w if k.startswith("peak_")} == allowed for w in row["windows"]), "local timing")
     validate(row)
-    check(("proxy" in row) == (WIRE_SUITES[row["case"]] in PROFILED), "unexpected proxy profile")
+    profiled = WIRE_SUITES[row["case"]] in PROFILED and row["route"] != "mtls"
+    check(("proxy" in row) == profiled, "unexpected proxy profile")
     check(("clock" in row) == (WIRE_SUITES[row["case"]] == "clock"), "unexpected proxy timings")
     if "proxy" in row:
         verify_proxy(row)
     route = row["case"].split("-")[3]
-    check(row["route"] == route and row["tls"] is (route in ("tls", "peer")), "wrong transport")
+    check(row["route"] == route and row["tls"] is (route in ("tls", "peer", "mtls")), "wrong transport")
     check(min(row[k] for k in ("client_retransmits", "server_retransmits", "proxy_ticks")) >= 0
           and row["server_elapsed_ns"] >= row["plan"]["seconds"] * 10**9, "process counters")
-    if route == "direct":
+    if route in ("direct", "mtls"):
         check("backend" not in row and not row["proxy_ticks"], "proxy on direct route")
     else:
         px = row["backend"]
@@ -113,6 +114,19 @@ def minute_detail(rows):
                   f'{max(w["backlog"] for w in group):,} | {sum(w["blocked_ns"] for w in group)/1e9:,.2f} |')
 
 
+def native_detail(rows):
+    print()
+    print("| Path | Server CPU | Proxy CPU | Client CPU | GET p50 µs | GET RTT p99 µs | Worst second p99 ms | Drain µs | Verified after restart |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for r in rows:
+        cores = 1e9 / (r["hz"] * r["server_elapsed_ns"])
+        peak = max(w["p99_ns"] for w in r["windows"])
+        print(f'| {pulse_report.route_name(r)} | {r["ticks"] * cores:.2f} | '
+              f'{r["proxy_ticks"] * cores:.2f} | {r["client_cpu_ns"] / r["elapsed_ns"]:.2f} | '
+              f'{r["GET"]["p50_ns"]/1000:,.1f} | {r["GET"]["rtt_p99_ns"]/1000:,.1f} | '
+              f'{peak/1e6:,.3f} | {r["LOAD"]["drain_ns"]/1000:,.1f} | {r["checked"]:,} |')
+
+
 def report(rows, suite="wire"):
     check([r["case"] for r in rows] == wire_order(suite), "missing or reordered trial")
     if suite == "clock":
@@ -143,7 +157,7 @@ def report(rows, suite="wire"):
             items = r["windows"]
             n = sum(w["late"] for w in items)
             late_seconds = sum(w["p99_ns"] >= 250000 for w in items)
-            mode = "Poll" if r["proxy"]["busy"] else "Wait"
+            mode = pulse_report.route_name(r)
             print(f'| {mode} | {g["p99_ns"]/1000:,.1f} | {g["p999_ns"]/1e6:,.2f} | '
                   f'{s["p99_ns"]/1000:,.1f} | {late_seconds} | {n:,} | '
                   f'{max(w["backlog"] for w in items):,} | {r["STREAM"]["peak_per_lane"]:,} | '
@@ -178,7 +192,9 @@ def report(rows, suite="wire"):
         print(f'| {r["plan"]["rate"]:,} | {r["route"]} {r["case"][-1]} | {g["p99_ns"]/1000:,.1f} | '
               f'{g["p999_ns"]/1000:,.1f} | {s["p99_ns"]/1000:,.1f} | {n:,} | '
               f'{late["blocked"]:,} | {late["rtt_only"]:,} | {r["CAPACITY"]["refused"]:,} |')
-    if suite == "pulse":
+    if suite in WATCHED:
+        if suite != "pulse":
+            native_detail(rows)
         pulse_report.report(rows)
     elif suite == "stream":
         minute_detail(rows)

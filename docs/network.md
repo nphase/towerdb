@@ -1,6 +1,8 @@
 # Private Redis access with mutual TLS
 
-TowerDB binds its plaintext TCP socket to 127.0.0.1. The optional [HAProxy configuration](../deploy/haproxy.cfg) runs alongside one single-node server. It accepts TLS 1.3, requires a certificate issued by the configured client CA and forwards RESP over loopback. The server sees a local connection and still checks its own AUTH password. See the [HAProxy bind options](https://docs.haproxy.org/2.8/configuration.html#5.1-verify).
+Choose one TLS endpoint. The [native listener](native-tls.md) terminates mutual TLS on the accepting owner. The configuration below uses a separate proxy.
+
+By default TowerDB binds its plaintext TCP socket to 127.0.0.1. The optional [HAProxy configuration](../deploy/haproxy.cfg) runs alongside one single-node server. It accepts TLS 1.3, requires a certificate issued by the configured client CA and forwards RESP over loopback. The server sees a local connection and still checks its own AUTH password. See the [HAProxy bind options](https://docs.haproxy.org/2.8/configuration.html#5.1-verify).
 
 See also the [loopback proxy and TLS comparison](stalls.md#separating-proxy-and-tls-costs) with independent plaintext controls and connection queue counters.
 
@@ -58,7 +60,7 @@ taskset -c 3 haproxy -c -f deploy/haproxy-poll.cfg -f deploy/haproxy.cfg &&
 
 ## Authenticated latency client
 
-Use only a disposable test fixture. The [load generator](../tools/latency.cpp) preloads and overwrites `bench:*` keys. Set `TOWER_PASSWORD` in the process environment on both ends. Configure the [proxy](../deploy/haproxy.cfg) first for TLS. The existing positional CLI still connects to plaintext loopback. `--auth` authenticates on loopback. `--tls` takes a DNS name or IPv4 address, trusted CA file, client certificate chain and client key before the normal positional parameters.
+Use only a disposable test fixture. The [load generator](../tools/latency.cpp) preloads and overwrites `bench:*` keys. Set `TOWER_PASSWORD` in the process environment on both ends. For TLS, configure either the [proxy](../deploy/haproxy.cfg) or the [native server](native-tls.md) first. The existing positional CLI still connects to plaintext loopback. `--auth` authenticates on loopback. `--tls` takes a DNS name or IPv4 address, trusted CA file, client certificate chain and client key before the normal positional parameters.
 
 ```bash
 ./build/latency --auth 6380 16 4500 8 4096 8192

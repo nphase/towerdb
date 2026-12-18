@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import redis
 from route_capacity import LIMIT, parse, plan
 from route_trial import serve, shard
-from runtime_trial import TRANSPORT
+from spdk_group import controller_bytes, four_controllers
 from durable_report import check
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -64,13 +64,7 @@ def snapshot(client, counts, failures, geometry):
 def run(folder):
     multi = folder.name.startswith("live-set-")
     geometry = Geometry(262144, 4) if multi else Geometry(32768, 1)
-    target = None
-    if multi:
-        target = folder / "set"
-        rows = ["tcp 0123456789abcdef0123456789abcdef 4 4\n", f"TOWER0001\t{TRANSPORT}\n"]
-        for i in range(2, 5):
-            rows.append(f"TOWER000{i}\t{TRANSPORT}.{i}\n")
-        target.write_text("".join(rows))
+    target = four_controllers(folder) if multi else None
     first, count, counts, extra, owner = boundary(folder.name.endswith("-high"), geometry)
     witness = folder / "witness"
     key = extra.to_bytes(8, "little")
@@ -97,10 +91,7 @@ def run(folder):
     result = dict(load=load, verify=verify, refused_id=extra, full_owner=owner, before=before,
                   after=after, reopen_ns=reopen, pages_per_owner=geometry.pages, keys_per_owner=geometry.keys)
     if multi:
-        stats = json.loads(subprocess.check_output(["rpc.py", "bdev_get_iostat"]))["bdevs"]
-        media = {s["name"]: s["bytes_written"] for s in stats}
-        names = ["scratch", "disk2", "disk3", "disk4"]
-        writes = [media[name] for name in names]
+        writes = controller_bytes()
         check(writes == [(4 * n + 1) * 4096 for n in counts], "per-controller writes")
         result["controller_bytes"] = writes
     print(json.dumps(result), flush=True)

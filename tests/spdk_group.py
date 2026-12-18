@@ -7,6 +7,7 @@ from pathlib import Path
 import secrets
 import select
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,21 @@ cpus = (2, 4, 6, 8)
 value = bytes(range(256)) * 32
 
 
+def four_controllers(folder):
+    target = folder / "set"
+    rows = ["tcp 0123456789abcdef0123456789abcdef 4 4\n", f"TOWER0001\t{TRANSPORT}\n"]
+    for i in range(2, 5):
+        rows.append(f"TOWER000{i}\t{TRANSPORT}.{i}\n")
+    target.write_text("".join(rows))
+    return target
+
+
+def controller_bytes():
+    stats = json.loads(subprocess.check_output(["rpc.py", "bdev_get_iostat"]))["bdevs"]
+    media = {s["name"]: s["bytes_written"] for s in stats}
+    return [media[name] for name in ("scratch", "disk2", "disk3", "disk4")]
+
+
 def command(n, *extra, mode="durable", allowed=cpus, seastar=False, limit=None, transport=TRANSPORT,
             meter=False, nvme_set=None):
     publication = ["--overlap-reads", "--async-writes"] if mode == "durable" else []
@@ -45,16 +61,26 @@ def refused(n, reason, *extra, allowed=cpus):
 
 @contextmanager
 def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, limit=None, startup=15,
-          transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None):
+          transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None, mtls=None):
     cmd = command(n, *extra, mode=mode, seastar=seastar, limit=limit, transport=transport, meter=meter,
                   nvme_set=nvme_set)
     server_env = dict(env, LD_PRELOAD="libmimalloc.so.2") if mimalloc else env
+    host, port, tls = "127.0.0.1", 6380, {}
+    if mtls:
+        host, certs = mtls
+        port = 6502
+        cmd.extend(["--mtls-bind", socket.gethostbyname(host), "--port", str(port)])
+        server_env = dict(server_env, TOWER_SERVER_PEM=str(certs / "server.pem"),
+                          TOWER_CLIENT_CA=str(certs / "client-ca.crt"))
+        tls = dict(ssl=True, ssl_check_hostname=True, ssl_ca_certs=str(certs / "server-ca.crt"),
+                   ssl_certfile=str(certs / "client.crt"), ssl_keyfile=str(certs / "client.key"))
     p = subprocess.Popen(cmd, env=server_env, stdout=stdout)
     try:
-        wait_port("127.0.0.1", 6380, startup, p)
-        with redis.Redis(host="127.0.0.1", port=6380, password=env["TOWER_PASSWORD"],
-                         socket_timeout=12, retry=Retry(NoBackoff(), 0)) as client:
+        wait_port(host, port, startup, p)
+        with redis.Redis(host=host, port=port, password=env["TOWER_PASSWORD"],
+                         socket_timeout=12, retry=Retry(NoBackoff(), 0), **tls) as client:
             meta = client.info()
+            assert meta.get("native_mtls", 0) == int(bool(mtls))
             assert meta["shards"] == n and meta["durability"] == mode
             assert meta.get("seastar", 0) == int(seastar)
             if seastar:

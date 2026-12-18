@@ -16,7 +16,7 @@ redis-cli -p 6380 INCR impressions:42
 redis-cli -p 6380 INFO
 ```
 
-Only IPv4 loopback is bound. Optional TOWER_PASSWORD enables AUTH with a password or default username plus password. For private clients on other hosts, see the [tested mutual TLS proxy](network.md). The server itself has no native TLS or ACL isolation. Keep it on a trusted host. SIGTERM and SIGINT drain admitted worker jobs and commit buffered data. Startup locks each file. A device error immediately fences the process.
+The default listener binds only IPv4 loopback. Optional TOWER_PASSWORD enables AUTH with a password or default username plus password. Private clients can use [HAProxy](network.md) or the [native mutual TLS listener](native-tls.md). Both examples require a client certificate and AUTH. Neither gives clients separate ACLs. Keep it on a trusted host. SIGTERM and SIGINT drain admitted worker jobs and commit buffered data. Startup locks each file. A device error immediately fences the process.
 
 ## Shutdown signals
 
@@ -30,6 +30,7 @@ The [native signal test](../tests/native_signals.py) alternates SIGINT and SIGTE
 
 ## Options and semantics
 
+- `--mtls-bind IPv4` replaces the plaintext listener with [native mutual TLS](native-tls.md) at the selected `--port`. Use an explicit private or loopback address, a dedicated client CA, a server PEM and a nonempty password. INFO reports `native_mtls:1` when active.
 - `--keys` sets maximum indexed keys per shard. Size for the [busiest owner](route-capacity.md) and allow for [expired records awaiting a sweep](route-capacity.md#expired-keys-and-replacement-writes). --pages sets capacity in 4096-byte pages per file. Two banks each hold just under half. See [storage](storage.md).
 - `--reserve-checkpoint` allocates both index banks at startup per shard and resets retired slots incrementally. This roughly doubles idle index memory. [The timing comparison](operations.md#reserving-checkpoint-memory) found mixed results. INFO exposes `reserve_checkpoint`. The default is off.
 - `--cache-mib N` reserves N MiB of data pages **per shard** after recovery. Omit it or use zero to disable the cache. Four shards with `--cache-mib 24` use 96 MiB of data plus 384 KiB of tags and allocation overhead. Account for the index, checkpoint copy and other process memory separately. The [page cache](storage.md#optional-page-cache) works with the file and SPDK backends. Durability mode still controls acknowledgment.
@@ -49,7 +50,7 @@ mkdir -p build/two
 ./build/towerd --reactor --shards 2 --file build/two/db --keys 100000 --pages 65536 --durability durable
 ```
 
-Each reactor owns a file, an index, a cache and a set of accepted sockets. They share a nonblocking loopback listener. On Linux the server pins each reactor to a different allowed logical CPU and rejects insufficient CPU affinity. Other builds provide functional tests without pinning. Changing the number of shards selects different files. The existing worker implementation can open the same files at the same shard count after shutdown.
+Each reactor owns a file, an index, a cache and a set of accepted sockets. They share one nonblocking listener, which defaults to loopback. On Linux the server pins each reactor to a different allowed logical CPU and rejects insufficient CPU affinity. Other builds provide functional tests without pinning. Changing the number of shards selects different files. The existing worker implementation can open the same files at the same shard count after shutdown.
 
 The accepting reactor keeps the socket, authentication and RESP version. The upper 16 hash bits modulo the shard count determine which reactor executes the command. Local commands stay on the accepting thread. A remote command transfers its owned arguments and reply promise through a [bounded inbox](../src/reactor_group.hpp). The owner completes the command and wakes the accepting loop via a nonblocking pipe. A single command per connection executes at a time. A disconnect discards the reply without undoing an accepted mutation. The existing CROSSSLOT checks still apply to multi-key requests.
 

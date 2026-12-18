@@ -142,13 +142,20 @@ def control_phase(row):
                 windows=len(affected), outside=outside, rtt_floor=rtt_floor, percent=100 * outside / row["GET"]["samples"])
 
 
+def route_name(row):
+    if row["route"] == "mtls":
+        return "Native"
+    return "Poll" if row["proxy"]["busy"] else "Wait"
+
+
 def report(rows):
+    label = "Path" if any(r["route"] == "mtls" for r in rows) else "Proxy"
     print()
-    print("| Proxy | Clock gaps | Worker gaps | Shared gaps | Total shared ms | Slow exchanges | Late followers | Follower wait (s) |")
+    print(f"| {label} | Clock gaps | Worker gaps | Shared gaps | Total shared ms | Slow exchanges | Late followers | Follower wait (s) |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|")
     details = []
     for row in rows:
-        mode = "Poll" if row["proxy"]["busy"] else "Wait"
+        mode = route_name(row)
         observer, workers, joint, classes = analyze(row)
         counts = " / ".join(str(len(w)) for w in workers)
         duration = sum(b - a for a, b in joint) / 1e6
@@ -173,14 +180,14 @@ def report(rows):
             details.append(f'| {mode} | {minute+1} | {start} | {phase} | {length} | {sockets} | '
                            f'{worst["second"]} | {worst["p99_ns"]/1e6:,.3f} |')
     print()
-    print("| Proxy | Minute | Shared gap start (s) | Clock second | Shared gap (ms) | Sockets | Worst second | GET p99 then (ms) |")
+    print(f"| {label} | Minute | Shared gap start (s) | Clock second | Shared gap (ms) | Sockets | Worst second | GET p99 then (ms) |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|")
     print(*details, sep="\n")
     print()
-    print("| Proxy | Starts in second 13 | Most starts in another second | Late followers | Follower wait (s) | Overlapping windows | Late GETs elsewhere | Share of all GETs | Slow RTT floor elsewhere |")
+    print(f"| {label} | Starts in second 13 | Most starts in another second | Late followers | Follower wait (s) | Overlapping windows | Late GETs elsewhere | Share of all GETs | Slow RTT floor elsewhere |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
     for row in rows:
-        mode = "Poll" if row["proxy"]["busy"] else "Wait"
+        mode = route_name(row)
         phase = control_phase(row)
         print(f'| {mode} | {phase["hits"]:,} | {phase["other"]:,} | {phase["reads"]:,} | '
               f'{phase["wait"]/1e9:,.2f} | {phase["windows"]} | {phase["outside"]:,} | {phase["percent"]:.2f}% | {phase["rtt_floor"]:,} |')

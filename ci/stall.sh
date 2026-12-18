@@ -22,7 +22,7 @@ trial() (
     fi
     echo "RUN $label $rate $dist"
     local memory=1024
-    if [[ $label == live-set-* ]]; then memory=5120; fi
+    if [[ $label == live-set-* || $label == cycle-multidrive-* ]]; then memory=5120; fi
     if [[ $label == plain-group-* ]]; then memory=1536; fi
     if [[ $label == progress-*-room-* ]]; then memory=3072; fi
     /opt/spdk/build/bin/nvmf_tgt --no-pci --no-huge -s "$memory" -m 0x2 > /tmp/target.log 2>&1 &
@@ -41,7 +41,7 @@ trial() (
         replay-fill-*) size=16.23046875 ;;
         export-interrupt-*) size=4 ;;
         set-banks|set-ring|set-disconnect) size=32 ;;
-        live-set-*) size=1024 ;;
+        live-set-*|cycle-multidrive-*) size=1024 ;;
         export-replace-ring-*) size=$((9 * $1)) ;;
         export-replace-banks-*) size=$((16 * $1)) ;;
         prefix-burst-*|prefix-width-*|prefix-reads-*) size=16 ;;
@@ -93,8 +93,8 @@ trial() (
         set-banks|set-ring)
             python3 -B /src/tests/nvme_set.py "$output" "${label#set-}"
             return ;;
-        live-capacity-*|live-set-*)
-            if [[ $label == live-set-* ]]; then
+        live-capacity-*|live-set-*|cycle-multidrive-*)
+            if [[ $label != live-capacity-* ]]; then
                 for i in 2 3 4; do
                     rpc.py bdev_malloc_create -b "disk$i" "$size" 4096
                     rpc.py nvmf_create_subsystem "$nqn.$i" -a -s "TOWER000$i"
@@ -102,12 +102,16 @@ trial() (
                     rpc.py nvmf_subsystem_add_listener "$nqn.$i" -t tcp -a 127.0.0.1 -s 4420
                 done
             fi
-            python3 -B /src/ci/live_trial.py "$output"
+            if [[ $label == cycle-multidrive-* ]]; then
+                python3 -B /src/ci/cycle_wire.py server tower-test /tmp/pki "$output"
+            else
+                python3 -B /src/ci/live_trial.py "$output"
+            fi
             return ;;
         replay-fill-*)
             taskset -c 2 ./replay_fill "${label#replay-fill-}" | tee "$output/result"
             return ;;
-        cycle-wire-*|cycle-minute-*|cycle-gaps-*|cycle-wait[12]-*|cycle-poll[12]-*|cycle-clock*|cycle-stream*|cycle-pulse*)
+        cycle-wire-*|cycle-minute-*|cycle-gaps-*|cycle-wait[12]-*|cycle-poll[12]-*|cycle-clock*|cycle-stream*|cycle-pulse*|cycle-native*)
             python3 -B /src/ci/cycle_wire.py server tower-test /tmp/pki "$output"
             return ;;
         cycle-*)
@@ -612,7 +616,7 @@ case "${1:-sweep}" in
         for option in base-1 probe-1 space-1 both-1 both-2 space-2 probe-2 base-2; do
             trial "cycle-trace-${option%-*}-7780-single-${option#*-}" 16000 churn
         done ;;
-    cycle-wire|cycle-minute|cycle-gaps|cycle-proxy|cycle-clock|cycle-stream|cycle-pulse)
+    cycle-wire|cycle-minute|cycle-gaps|cycle-proxy|cycle-clock|cycle-stream|cycle-pulse|cycle-native|cycle-nativecheck|cycle-multidrive)
         opts=()
         if [[ $1 != cycle-wire ]]; then opts+=("--${1#cycle-}"); fi
         labels=$(python3 -B /src/ci/cycle_wire.py order "${opts[@]}")

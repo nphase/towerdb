@@ -229,7 +229,7 @@ From another shell on the same host run `./build/latency 6380 4 5000 259200`. At
 
 Use [streaming windows](stream.md) to rotate writes over the whole population, verify the bytes on each GET and check the last version of every key after a restart. This is a separate proposed hardware run. Use a disposable empty target, a durable server and a separate load host. Reserve the device write budget before starting. At 16,000 commands/s for 259,200 seconds this schedules 4,147,200,000 commands and 622,080,000 SETs plus preload. Record drive counters before, during and after the run. Server page counts measure engine writes. They cannot establish physical NAND wear.
 
-Set HOST to the private name from the server certificate, CERTS to the client certificate directory and TOWER_PASSWORD in the client environment. The example uses 7,820 records and the [mixed-width workload](cycle.md). Match the live population and spare space to the target device before interpreting wear. Keep the log on the client and check the driver exit code.
+Set HOST to the private name from the server certificate, CERTS to the client certificate directory and TOWER_PASSWORD in the client environment. Both the [proxy](network.md) and [native TLS listener](native-tls.md) accept this client. Use the same termination point before and after restart and record which process performs TLS. The example uses 7,820 records and the [mixed-width workload](cycle.md). Match the live population and spare space to the target device before interpreting wear. Keep the log on the client and check the driver exit code.
 
 ```sh
 set -eu

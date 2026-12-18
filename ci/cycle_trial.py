@@ -29,7 +29,7 @@ PER_OWNER = ("cpu", "keys", "async_gets", "ring_inline_gets", "forwarded", "asyn
              "expiry_commits", "gets_during_expiry_reads", "gets_during_expiry_commit")
 
 
-def run(path, driver=None):
+def run(path, driver=None, *, mtls=None):
     label, count, policy, rep = path.name.rsplit("-", 3)
     traced = label.startswith(("cycle-trace-", "cycle-clock"))
     live = label == "cycle-live" or driver is not None
@@ -51,7 +51,13 @@ def run(path, driver=None):
            "--poll-workers", "2", "--auth", "6380", "20", "16000", "6" if traced or live else "12", count]
     count = int(count)
     server = (path/"server").open("x") if traced else nullcontext(subprocess.DEVNULL)
-    with server as log, serve(4, "--initialize", *options, limit=2048, stdout=log) as (p, client):
+    fixture = dict(limit=2048, mtls=mtls)
+    multi = label.startswith("cycle-multidrive-")
+    if multi:
+        from spdk_group import controller_bytes, four_controllers
+        fixture.update(limit=81920, nvme_set=four_controllers(path), startup=120)
+        check(controller_bytes() == [0] * 4, "expected fresh targets")
+    with server as log, serve(4, "--initialize", *options, stdout=log, **fixture) as (p, client):
         base = client.info()
         check(base["async_ttl_sets"] == (mode != "base") and
               base["ttl_probes"] == (mode in ("probe", "both")) and
@@ -67,6 +73,10 @@ def run(path, driver=None):
             time.sleep(.005)
             m = client.info()
         info = {k: m[k] for k in FIELDS}
+        if multi:
+            info.update({k: m[k] for k in ("nvme_set_members", "nvme_set_pages")})
+        if multi or label.startswith("cycle-native"):
+            info["native_mtls"] = m["native_mtls"]
         info["owners"] = []
         for i in range(4):
             prefix = f"reactor_{i}_"
@@ -87,14 +97,21 @@ def run(path, driver=None):
         else:
             p.kill()
             check(p.wait(12) == -signal.SIGKILL, "expected process loss")
+    if multi:
+        result["controller_bytes"] = controller_bytes()
     (path/"result").write_text(json.dumps(result) + "\n")
     row = read(path)
     events, versions, digest = replay(row)
     check(row.pop("VERSIONS") == {f"k{i}": v for i, v in enumerate(versions)}, "client ledger")
     row.update(digest=digest, model=events)
     time.sleep(.12)  # Every acknowledged PX 100 deadline has now elapsed.
-    with serve(4, "--ring", limit=2048) as (_, client):
+    begin = time.monotonic_ns()
+    with serve(4, "--ring", **fixture) as (_, client):
         after = client.info()
+        if multi:
+            row["reopen_ns"] = time.monotonic_ns() - begin
+            check(after["native_mtls"] == 1 and after["nvme_set_members"] == 4, "reopen route")
+            row["verified_by_owner"] = []
         check(not after["pack_reclaim"] and after["commit_generations"] >= info["commit_generations"],
               "reopen settings")
         for owner in range(4):
@@ -104,6 +121,8 @@ def run(path, driver=None):
                 got = client.mget([key(i) for i in part])
                 expected = [None if expires(versions[i]) else value(i, versions[i]) for i in part]
                 check(got == expected, "recovery value or expiry mismatch")
+            if multi:
+                row["verified_by_owner"].append(len(ids))
         row.update(checked=count, reopened=after["commit_generations"])
     return row
 

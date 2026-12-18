@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from cycle_report import PROFILED, STREAMING, WIRE_SUITES, proxy_mode, validate, wire_arguments, wire_order
+from cycle_report import PROFILED, STREAMING, WATCHED, WIRE_SUITES, proxy_mode, validate, wire_arguments, wire_order
 from cycle_trial import run
 from durable_report import check
 from network_trial import ROOT, process, retransmits, ticks
@@ -19,7 +19,7 @@ from peer_trial import channel
 from proxy_trial import backend_stats, proxy_settings
 from spdk_group import env
 
-MAX_LOG = 8 * 1024 * 1024
+MAX_LOG = 24 * 1024 * 1024
 LOOPBACK = "127.0.0.1"
 
 
@@ -31,17 +31,17 @@ def settings(case):
 
 def issue(args, case):
     rate, route, count = settings(case)
-    tls = route in ("tls", "peer")
-    host = args.host if route == "peer" else LOOPBACK
+    tls = route in ("tls", "peer", "mtls")
+    host = args.host if route in ("peer", "mtls") else LOOPBACK
     auth = ["--tls", host, args.certs / "server-ca.crt", args.certs / "client.crt",
             args.certs / "client.key"] if tls else ["--auth"]
     port = "6380" if route == "direct" else "6502"
     trace = ["--trace-requests"] if WIRE_SUITES[case] == "clock" else []
-    seconds = "6" if trace or WIRE_SUITES[case] == "wire" else "60"
+    seconds = "6" if trace or WIRE_SUITES[case] in ("wire", "nativecheck") else "60"
     window = "--windows-gaps" if WIRE_SUITES[case] == "gaps" else "--windows"
     if WIRE_SUITES[case] in STREAMING:
         seconds, window = "300", "--windows-stream"
-    watch = ["--watch-cpu", "7"] if WIRE_SUITES[case] == "pulse" else []
+    watch = ["--watch-cpu", "7"] if WIRE_SUITES[case] in WATCHED else []
     cpus = "7,10,11" if watch else "10,11"
     cmd = ["taskset", "-c", cpus, "./latency", *trace, "--churn-ms", "100", window,
            "--poll-workers", "2", *watch, *auth, port, "20", rate, seconds, count]
@@ -51,7 +51,9 @@ def issue(args, case):
         return round((usage.ru_utime + usage.ru_stime) * 1e9)
     before, initial = cpu(), retransmits()
     start = time.monotonic_ns()
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, timeout=max(90, int(seconds) + 60))
+    # The serial preload of 300k durable keys precedes the timed schedule.
+    limit = 600 if WIRE_SUITES[case] == "multidrive" else max(90, int(seconds) + 60)
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, timeout=limit)
     meta = dict(case=case, route=route, tls=tls, elapsed_ns=time.monotonic_ns() - start,
                 client_cpu_ns=cpu() - before, client_retransmits=retransmits() - initial,
                 status=result.returncode, size=len(result.stdout))
@@ -63,7 +65,7 @@ def client(args):
     # The control socket is separate from all timed connections. It carries
     # only a plan name, relative measurements and version numbers.
     for case in wire_order(args.suite):
-        if settings(case)[1] != "peer":
+        if settings(case)[1] not in ("peer", "mtls"):
             continue
         with ExitStack() as stack:
             link = channel(args, stack, 0)
@@ -153,19 +155,19 @@ def measure(args, path, db):
     _, route, _ = settings(case)
     with tempfile.TemporaryDirectory() as name, ExitStack() as stack:
         px = None
-        if route != "direct":
+        if route not in ("direct", "mtls"):
             px, stats = proxy(args, stack, route, Path(name), path)
-        if route == "peer":
+        if route in ("peer", "mtls"):
             link = channel(args, stack, 0)
             stream = stack.enter_context(link.makefile("rb"))
-        if WIRE_SUITES[case] in PROFILED:
+        if px and WIRE_SUITES[case] in PROFILED:
             snapshot = proxy_state(stats, px)
         initial = retransmits()
         t0, p0 = ticks(db), ticks(px) if px else 0
         start = time.monotonic_ns()
-        if route == "peer":
+        if route in ("peer", "mtls"):
             if WIRE_SUITES[case] in STREAMING:
-                link.settimeout(390)
+                link.settimeout(630 if WIRE_SUITES[case] == "multidrive" else 390)
             link.sendall((case + "\n").encode())
             meta = json.loads(stream.readline(1024))
             check(0 < meta["size"] <= MAX_LOG and meta["case"] == case and
@@ -185,7 +187,7 @@ def measure(args, path, db):
                    proxy_ticks=ticks(px)-p0 if px else 0)
         if px:
             row["backend"] = backend_stats(stats)
-        if WIRE_SUITES[case] in PROFILED:
+        if px and WIRE_SUITES[case] in PROFILED:
             row["proxy"] = proxy_delta(snapshot, proxy_state(stats, px))
         (path / "client").write_bytes(data)
         return row
@@ -208,9 +210,9 @@ if __name__ == "__main__":
             client(args)
         else:
             path = args.output
-            settings(path.name)
+            mtls = (args.host, args.certs) if settings(path.name)[1] == "mtls" else None
             os.sched_setaffinity(0, {9})
-            row = run(path, lambda path, db: measure(args, path, db))
+            row = run(path, lambda path, db: measure(args, path, db), mtls=mtls)
             validate(row)
             (path / "verified").write_text(json.dumps(row, separators=(",", ":")) + "\n")
             print("verified", path.name, row["GET"]["p99_ns"], row["CAPACITY"]["refused"], flush=True)

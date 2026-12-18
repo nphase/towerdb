@@ -11,7 +11,8 @@ from types import SimpleNamespace
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
 from control_report import report as control_report
-from cycle_report import comparison, report, validate
+from cycle_ledger import replay
+from cycle_report import comparison, report, validate, verify_drives
 from cycle_trace import live_report, report as trace_report, verify
 from pulse_report import MINUTE, SECOND, analyze, control_phase, intersect, overlaps, verify_watch
 from proxy_clock import frames, intervals, verify_clock
@@ -133,6 +134,51 @@ for trial in long_runs:
         saved, obj[key] = obj[key], wrong
         reject(wire_verify, trial)
         obj[key] = saved
+
+native_doc = (repo / "docs/native-tls.md").read_text()
+quick = series("cycle-nativecheck")
+with redirect_stdout(StringIO()) as table:
+    wire_report(quick, "nativecheck")
+assert table.getvalue().strip() in native_doc
+pilot = json.loads((repo / "docs/results/docker-native-pilot.json").read_text())
+events, _, digest = replay(pilot)
+assert (pilot["model"], pilot["digest"]) == (events, digest)
+assert pilot["case"] == quick[0]["case"] and pilot["info"]["native_mtls"] == 1
+assert pilot["LOAD"]["completed"] == 96000 and "reopened" not in pilot and "checked" not in pilot
+assert quick[0]["digest"] == quick[1]["digest"] == digest
+direct, proxied = quick
+for trial, obj, key, wrong in (
+    (direct, direct["info"], "native_mtls", 0), (proxied, proxied["info"], "native_mtls", 1),
+    (direct, direct, "tls", False), (direct, direct, "proxy_ticks", 1),
+    (direct, direct, "route", "peer"), (proxied, proxied["proxy"], "busy", 0)
+):
+    original, obj[key] = obj[key], wrong
+    reject(wire_verify, trial)
+    obj[key] = original
+
+native = series("cycle-native")
+with redirect_stdout(StringIO()) as table:
+    wire_report(native, "native")
+assert table.getvalue().strip() in native_doc
+reject(lambda rows: wire_report(rows, "native"), native[::-1])
+for trial in native:
+    assert trial["digest"] == long_runs[0]["digest"] and not trial["CAPACITY"]["refused"]
+
+large = series("cycle-multidrive")
+with redirect_stdout(StringIO()) as table:
+    wire_report(large, "multidrive")
+assert table.getvalue().strip() in native_doc
+drive, = large
+assert drive["checked"] == 300000 and drive["CAPACITY"]["refused"] == 0
+assert sum(e["expired"] for e in drive["model"]) == 17019
+assert sum(drive["controller_bytes"]) == 4096 * drive["info"]["pages_written"] == 15961804800
+versions = latest(drive["checked"], drive["CAPACITY"]["offered"])
+assert hashlib.sha256(b"".join(v.to_bytes(8, "little") for v in versions)).hexdigest() == drive["digest"]
+for obj, key, wrong in ((drive["controller_bytes"], 0, 0), (drive["verified_by_owner"], 1, 1),
+                        (drive, "reopen_ns", 0), (drive["info"], "pages_written", 4000000)):
+    original, obj[key] = obj[key], wrong
+    reject(lambda r: verify_drives(r, r["model"]), drive)
+    obj[key] = original
 
 # Clock-only controls determine the one-second band before any database
 # data is used. A window that merely touches the boundary does not count.

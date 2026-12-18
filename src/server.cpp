@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "overlap.hpp"
+#ifdef TOWER_SERVER_TLS
+#include "native_tls.hpp"
+#endif
 #ifdef TOWER_SPDK
 #include "nvme_layout.hpp"
 #endif
@@ -77,7 +80,7 @@ size_t number(View v, size_t maximum) {
     return i;
 }
 struct Config {
-    std::string file, mode = "durable", tcp, pci, nvme_set;
+    std::string file, mode = "durable", tcp, pci, nvme_set, mtls_bind;
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1, checkpoint_step_pct = 50;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
@@ -243,6 +246,13 @@ Config options(int argc, char** argv) {
         View v = argv[i];
         if (k == "--file")
             c.file = v;
+#ifdef TOWER_SERVER_TLS
+        else if (k == "--mtls-bind") {
+            if (v.empty() || !c.mtls_bind.empty())
+                throw std::invalid_argument("specify one --mtls-bind address");
+            c.mtls_bind = v;
+        }
+#endif
         else if (k == "--port")
             c.port = number(v, 65535);
         else if (k == "--shards")
@@ -518,6 +528,18 @@ struct Client : ReplyTarget {
     bool resp3 = false, auth = false, quit = false, eof = false, needs_parse = false;
     std::future<std::string> pending;
     std::shared_ptr<ReadTrace> trace;
+#ifdef TOWER_SERVER_TLS
+    std::unique_ptr<NativeTls> tls;
+#endif
+    bool parse_ready() const {
+        // Never append to or move a buffer retained by SSL_write. As with
+        // traced lanes, finish this reply before admitting the next command.
+#ifdef TOWER_SERVER_TLS
+        if (tls && !output.empty())
+            return false;
+#endif
+        return !busy() && !quit && needs_parse && output.size() < 65536 && (!lane || output.empty());
+    }
 };
 void nonblocking(int fd) {
     if (fd < 0 || fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
@@ -529,6 +551,9 @@ struct Server {
     size_t owner = 0;
     Inbox* inbox = nullptr;
     std::vector<std::unique_ptr<Worker>> workers;
+#ifdef TOWER_SERVER_TLS
+    NativeTls::Context tls_context;
+#endif
     std::map<int, Client> clients;
     std::string password;
     std::unique_ptr<ReadProfile> profile;
@@ -794,6 +819,7 @@ struct Server {
         }
         field("keys", keys);
         field("shards", cfg.shards);
+        field("native_mtls", !cfg.mtls_bind.empty());
         field("reactor", cfg.reactor);
 #ifdef TOWER_SEASTAR
         field("seastar", 1);
@@ -949,6 +975,14 @@ struct Server {
         }
         return bulk(s);
     }
+    bool matches_password(View candidate) const {
+#ifdef TOWER_SERVER_TLS
+        if (tls_context)
+            return candidate.size() == password.size() &&
+                   CRYPTO_memcmp(candidate.data(), password.data(), password.size()) == 0;
+#endif
+        return candidate == password;
+    }
     void dispatch(Client& client, Args a) {
         auto op = upper(a[0]);
         auto& out = client.output;
@@ -959,7 +993,7 @@ struct Server {
             if (password.empty())
                 out += "-ERR password not configured\r\n";
             else if ((a.size() == 2 || (a.size() == 3 && a[1] == "default")) &&
-                     a.back() == password) {
+                     matches_password(a.back())) {
                 client.auth = true;
                 out += "+OK\r\n";
             } else
@@ -1083,11 +1117,28 @@ struct Server {
     bool service(int fd, Client& c, short events) {
         if (events & (POLLERR | POLLNVAL))
             return false;
-        if (!c.eof && c.input.size() < 65536 && (events & (POLLIN | POLLHUP))) {
+#ifdef TOWER_SERVER_TLS
+        if (c.tls) {
+            auto step = c.tls->advance(events, c.auth);
+            if (step != NativeTls::Step::proceed)
+                return step == NativeTls::Step::yield;
+        }
+#endif
+        if (!c.eof && !c.quit && c.input.size() < 65536 && (events & (POLLIN | POLLHUP))) {
             char buffer[16384];
-            auto n = recv(fd, buffer, sizeof(buffer), 0);
-            if (n < 0 && errno != EAGAIN && errno != EINTR)
-                return false;
+            ssize_t n;
+#ifdef TOWER_SERVER_TLS
+            if (c.tls) {
+                auto step = c.tls->receive(buffer, sizeof(buffer), n);
+                if (step != NativeTls::Step::proceed)
+                    return step == NativeTls::Step::yield;
+            } else
+#endif
+            {
+                n = recv(fd, buffer, sizeof(buffer), 0);
+                if (n < 0 && errno != EAGAIN && errno != EINTR)
+                    return false;
+            }
             if (!n)
                 c.eof = true;
             if (n > 0) {
@@ -1105,10 +1156,7 @@ struct Server {
             }
             c.append(std::move(reply));
         }
-        // Traced lanes have one outstanding request. Finish a partial send
-        // before starting another record, even if a client pipelines.
-        if (!c.busy() && !c.quit && c.needs_parse && c.output.size() < 65536 &&
-            (!c.lane || c.output.empty())) {
+        if (c.parse_ready()) {
             try {
                 Args a;
                 size_t used = parse(c.input, a);
@@ -1124,11 +1172,19 @@ struct Server {
             }
         }
         if (!c.output.empty()) {
-            auto n = send(fd, c.output.data(), c.output.size(), 0);
-            if (n < 0 && errno != EAGAIN && errno != EINTR)
-                return false;
-            if (n > 0)
-                c.output.erase(0, n);
+#ifdef TOWER_SERVER_TLS
+            if (c.tls) {
+                if (!c.tls->send(c.output))
+                    return false;
+            } else
+#endif
+            {
+                auto n = send(fd, c.output.data(), c.output.size(), 0);
+                if (n < 0 && errno != EAGAIN && errno != EINTR)
+                    return false;
+                if (n > 0)
+                    c.output.erase(0, n);
+            }
             if (c.request && c.output.empty()) {
                 c.request->sent = steady_clock::now();
                 c.request = nullptr;
@@ -1136,6 +1192,10 @@ struct Server {
         }
         if (c.eof && !c.busy() && !c.needs_parse)
             c.quit = true;
+#ifdef TOWER_SERVER_TLS
+        if (c.tls && c.quit && c.output.empty())
+            return c.tls->close_notify();
+#endif
         return !c.quit || !c.output.empty();
     }
     void run() {
@@ -1160,8 +1220,12 @@ struct Server {
         addr.sin_family = AF_INET;
         addr.sin_port = htons(cfg.port);
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+#ifdef TOWER_SERVER_TLS
+        if (!cfg.mtls_bind.empty())
+            tls_context = NativeTls::configure(cfg.mtls_bind, addr.sin_addr, !password.empty());
+#endif
         if (bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)))
-            throw std::runtime_error("bind loopback failed");
+            throw std::runtime_error(cfg.mtls_bind.empty() ? "bind loopback failed" : "bind mTLS failed");
         if (!cfg.file.empty()) {
             size_t existing = 0;
             for (size_t i = 0; i < cfg.shards; ++i)
@@ -1216,6 +1280,9 @@ struct Server {
                         try {
                             Server shard{cfg, &peers, i, &peers.inboxes[i]};
                             shard.requests = requests;
+#ifdef TOWER_SERVER_TLS
+                            shard.tls_context = tls_context;
+#endif
 #ifdef TOWER_SPDK
                             if (nvme.admin)
                                 shard.device = std::move(nvme.owners[i]);
@@ -1333,7 +1400,9 @@ struct Server {
         if (!owner) {
             if (listen(listener, 128))
                 throw std::runtime_error("listen failed");
-            std::cout << "TowerDB ready 127.0.0.1:" << cfg.port << " shards=" << cfg.shards
+            std::cout << "TowerDB ready "
+                      << (cfg.mtls_bind.empty() ? "127.0.0.1" : "mtls://" + cfg.mtls_bind)
+                      << ":" << cfg.port << " shards=" << cfg.shards
                       << std::endl;
         }
         if (group)
@@ -1371,8 +1440,11 @@ struct Server {
                 short mask = c.input.size() < 65536 && !c.quit && !c.eof ? POLLIN : 0;
                 if (!c.output.empty())
                     mask |= POLLOUT;
-                if (!c.busy() && !c.quit && c.output.size() < 65536 && c.needs_parse &&
-                    (!c.lane || c.output.empty()))
+#ifdef TOWER_SERVER_TLS
+                if (c.tls)
+                    mask = c.tls->events(mask, buffered);
+#endif
+                if (c.parse_ready())
                     buffered = true;
                 fds.push_back({fd, mask, 0});
             }
@@ -1429,6 +1501,10 @@ struct Server {
                         nonblocking(fd);
                         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
                         clients.try_emplace(fd);
+#ifdef TOWER_SERVER_TLS
+                        if (tls_context)
+                            clients.at(fd).tls = std::make_unique<NativeTls>(tls_context.get(), fd);
+#endif
                         if (inbox)
                             ++inbox->accepted;
                     }

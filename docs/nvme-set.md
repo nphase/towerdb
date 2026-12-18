@@ -6,6 +6,8 @@ This layout adds capacity. It provides no redundancy. Keep an independent backup
 
 ## Live capacity
 
+A separate [five-minute test with native TLS](native-tls.md#larger-working-set) preloaded 300,000 mixed-width records on four controllers. After 720,000 durable updates the server recovered all 282,981 surviving values and 17,019 expected absences. Scheduled GET p99 exceeded the goal. The boundary tests below use the maximum value size for every key.
+
 [Two runs](results/docker-live-set.jsonl) used four 1 GiB RAM-backed NVMe/TCP controllers in one Linux ARM64 VM. Each owner had 262,144 pages and space for 65,534 keys. We kept the 75% cleaning trigger. Each SET carried an eight-byte little-endian ID and 8 KiB of generated data. The [bounded client](live-capacity.md) read back every byte after killing and restarting the server on the same surviving storage.
 
 | First ID | Live records | Owner counts in order | Spare positions | Refused ID | Reopen seconds |

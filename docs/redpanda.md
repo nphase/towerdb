@@ -73,6 +73,10 @@ In the [proxy timing runs](proxy.md#timing-the-proxy-and-the-database), the long
 | Errors | Distinguish invalid requests, backpressure, transient transport failures and uncertain writes. Try typed results at the submission boundary. | A failed device completion still fences the owner. A timeout after submission must never turn into a successful ACK or a blind retry of a counter. |
 | Runtime | Keep the SPDK queue pair. Use the same acceptance tests and benchmark to compare a Seastar shard with the existing reactor. | Measure tail latency, CPU, peak memory, overload behavior and recovery. No framework change follows from R2 alone. |
 
+### Connection ownership and TLS
+
+In the [native TLS experiment](native-tls.md), the owner that accepts the socket performs the handshake, decrypts requests, sends work to storage owners and encrypts the ordered replies. The SSL state never crosses cores. This removes a loopback connection and the proxy scheduling step. It also brings handshake and record processing onto storage CPUs. A slow reader must leave other sockets and storage completions free to progress. A comparison against Seastar should keep TLS placement identical on both sides.
+
 ## Seastar comparison
 
 [Seastar](https://github.com/scylladb/seastar) provides a C++ runtime organized around [shard ownership and message passing](https://seastar.io/shared-nothing/). TowerDB's [multicore file test](server.md#multicore-file-reactors) gives a concrete baseline for the same ownership rule. The current cross-owner path uses a locked bounded inbox, a future and a pipe. Each file owner can still block on storage. The [single-shard comparison](runtime.md) now measures both schedulers with the same SPDK queue pair, engine, TCP workload and acknowledgment policy.

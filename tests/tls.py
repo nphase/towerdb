@@ -27,12 +27,18 @@ def certificates(root):
         openssl("req", "-x509", "-nodes", "-newkey", "ec", "-pkeyopt",
                 "ec_paramgen_curve:prime256v1", "-days", "1", "-subj", "/CN=" + ca,
                 "-keyout", ca + ".key", "-out", ca + ".crt",
-                "-addext", "basicConstraints=critical,CA:TRUE")
+                "-addext", "basicConstraints=critical,CA:TRUE",
+                "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                "-addext", "subjectKeyIdentifier=hash")
         openssl("req", "-new", "-nodes", "-newkey", "ec", "-pkeyopt",
                 "ec_paramgen_curve:prime256v1", "-subj", "/CN=" + name,
                 "-keyout", name + ".key", "-out", name + ".csr")
         usages = "serverAuth\nsubjectAltName=IP:127.0.0.1,DNS:tower-test" if name == "server" else "clientAuth"
-        (root / "extensions").write_text("extendedKeyUsage=" + usages + "\n")
+        (root / "extensions").write_text("basicConstraints=critical,CA:FALSE\n"
+                                         "authorityKeyIdentifier=keyid:always\n"
+                                         "subjectKeyIdentifier=hash\n"
+                                         "keyUsage=critical,digitalSignature\n"
+                                         "extendedKeyUsage=" + usages + "\n")
         openssl("x509", "-req", "-days", "1", "-in", name + ".csr", "-CA", ca + ".crt",
                 "-CAkey", ca + ".key", "-CAcreateserial", "-out", name + ".crt",
                 "-extfile", "extensions")
