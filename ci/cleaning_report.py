@@ -42,6 +42,10 @@ def validate(row):
               all(0 < a < b for a, b in zip(opening[field], closed[field])), "controller reads")
     check(all(size % 4096 == 0 for size in opening["bytes_read"] + closed["bytes_read"]),
           "controller read alignment")
+    check(sum(w["blocked_ns"] + w["other_ns"] for w in row["windows"]) == row["GET_SUM"]["dispatch_ns"] > 0
+          and row["LOAD"]["drain_ns"] >= 0 and
+          (row["LOAD"]["drain_ns"] > 0) == (row["windows"][-1]["backlog"] > 0),
+          "dispatch totals or drain time")
     validate_watch(row["owner_watch"], 4, seconds * 10**9)
     if "owner_timing" in row:
         validate_timing(row["owner_timing"], row["owner_watch"], row["start_ns"], seconds * 10**9)
@@ -138,6 +142,18 @@ def report(rows, pacing=False):
         print(f'| {i} | {setting(r)} | {sum(x["late"] for x in w[:20]):,} | '
               f'{sum(x["late"] for x in w[20:]):,} | {max(x["p99_ns"] for x in w)/1e6:.3f} | '
               f'{g["dispatch_p99_ns"]/1e6:.3f} | {g["rtt_p99_ns"]/1e6:.3f} |')
+
+    print()
+    print(f"| Run at 1M keys | {column} | Completed by 60 s | End backlog | Drain ms | "
+          "Successes/s including drain | GET dispatch time waiting for prior replies |")
+    print("|---:|---:|---:|---:|---:|---:|---:|")
+    for i, r in enumerate(trials, 1):
+        load = r["LOAD"]
+        rate = load["completed"] / (r["plan"]["seconds"] + load["drain_ns"]/1e9)
+        wait = sum(w["blocked_ns"] for w in r["windows"])
+        share = wait / r["GET_SUM"]["dispatch_ns"]
+        print(f'| {i} | {setting(r)} | {load["in_window"]:,} | {r["windows"][-1]["backlog"]:,} | '
+              f'{load["drain_ns"]/1e6:,.3f} | {rate:,.1f} | {share:.3%} |')
 
 
 if __name__ == "__main__":

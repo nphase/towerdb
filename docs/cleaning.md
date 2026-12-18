@@ -12,6 +12,8 @@ Each row in the [retained data](results/docker-cleaning.jsonl) is one complete r
 
 A late GET took at least 250 µs from scheduled arrival to verified reply. Peak backlog counts unfinished requests at the busiest one-second boundary. The first 20 seconds at one million keys contain 51,000 GETs. The final 40 contain 102,000. Dispatch measures time until send. The send-to-reply interval includes server and storage time. Percentiles from separate intervals cannot be added.
 
+End backlog counts requests unfinished after the last scheduled second. Drain measures time from that boundary until the final verified reply. Effective throughput divides successful commands by the full schedule plus drain. Dispatch waiting is the fraction of total GET dispatch time spent waiting for the prior reply on the same connection. It sums intervals across connections and rounds to three decimal places. A displayed 100.000% can include a small amount of other work.
+
 Controller traffic counts all bytes written after opening the restored files through server termination. The denominator for bytes per input byte includes key and value bytes for accepted timed SETs. Initial loading, controller metadata below the target, device caching and NAND wear are outside the ratio. Cleanup counts come from the last `INFO` before termination. The [owner recorder](owner-watch.md) captures loop phases and storage commands lasting at least 5 ms. Long check gaps count slow commands with at least one gap of 5 ms or more between checks, including submission and final completion. Poll phases include intentional waiting. Timings use the same Linux monotonic clock and the recorder covers the scheduled interval.
 
 | Keys | Trigger | GET p50 ms | GET p99 ms | GET p99.9 ms | SET p99 ms | Late GETs | Peak backlog | Refused |
@@ -39,6 +41,13 @@ Controller traffic counts all bytes written after opening the restored files thr
 | 3 | 95% | 23,140 | 52,111 | 100.794 | 1.188 | 2.490 |
 | 4 | 75% | 49,892 | 101,502 | 23890.756 | 23119.004 | 47.186 |
 
+| Run at 1M keys | Trigger | Completed by 60 s | End backlog | Drain ms | Successes/s including drain | GET dispatch time waiting for prior replies |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 75% | 179,988 | 12 | 8.704 | 2,999.6 | 99.828% |
+| 2 | 95% | 180,000 | 0 | 0.000 | 3,000.0 | 99.883% |
+| 3 | 95% | 180,000 | 0 | 0.000 | 3,000.0 | 99.191% |
+| 4 | 75% | 139,770 | 40,230 | 23,639.344 | 2,152.1 | 100.000% |
+
 ### Before cleaning can start
 
 The [independent calculation](../ci/cleaning_report.py) starts each owner with its measured data pages. It charges every scheduled SET a separate extent and every expiring SET an immediate tombstone page, even if a later overwrite will supersede it. A packed group cannot require more pages than the separate records. The two descriptor slots, wrap allowance and relocation reserve leave 579,993 eligible pages on each large namespace. Metadata updates reuse the fixed slots.
@@ -47,7 +56,7 @@ At 75%, the earliest possible trigger is **22.203 seconds** into the scheduled s
 
 **Cleaning increased controller traffic. It cannot explain the entire latency problem.** The two controls wrote 341–345 MB compared with 702–1,450 MB at 75%. Both controls had fewer late reads in the last 40 seconds. But even before cleaning was possible, 20,193 to 49,892 of 51,000 GETs missed the deadline. All 240 one-second windows at one million keys exceeded the p99 target. Moving the trigger later would postpone work while reducing the space available to absorb a burst.
 
-The first pair saw GET p99 rise from 25.362 to 33.686 ms when cleaning was avoided. In the reverse pair the control reached 5.161 ms and the run with cleaning reached **23.119 seconds**. The latter accumulated 40,230 outstanding arrivals at one boundary. Its dispatch p99 also reached 23.119 seconds. On the same run, send-to-reply p99 reached 47.186 ms. The queue extended the impact of slow replies to later requests. The wide spread before cleaning and the two different directions rule out a reliable estimate of a p99 improvement from this comparison.
+The first pair saw GET p99 rise from 25.362 to 33.686 ms when cleaning was avoided. In the reverse pair the control reached 5.161 ms and the run with cleaning reached **23.119 seconds**. The latter accumulated 40,230 outstanding arrivals at one boundary. Its dispatch p99 also reached 23.119 seconds. On the same run, send-to-reply p99 reached 47.186 ms. The last 40,230 requests required 23.639 seconds after the schedule ended. Effective throughput was 2,152.1 commands/s against 3,000 offered. The queue extended the impact of slow replies to later requests. The wide spread before cleaning and the two different directions rule out a reliable estimate of a p99 improvement from this comparison.
 
 All 768,000 commands across the six trials completed. Verification after process loss covered 4,032,000 key states across repeated populations, with zero controller writes during each verification. These trials used the original native executable before adding the optional pause below. The reproduction uses the current build with that option off.
 
@@ -56,6 +65,44 @@ All 768,000 commands across the six trials completed. Verification after process
 The optional [reactor setting](server.md) lets the next automatic cleanup slice wait after the preceding one publishes. A slice scans up to four source extents. It still finishes every write and both barriers before retiring its source pages. The delay uses the reactor's monotonic clock. The cleaner yields with no pending storage operations and keeps an idle wakeup deadline. An explicit checkpoint, a due expiry, the normal maintenance tick or low space can take precedence. At low space the owner uses the same conservative estimate as [scaled cleaning](prefix.md) with a 256-byte key and 8 KiB value.
 
 The [virtual-clock tests](../tests/reactor.cpp) hold the clock fixed while issuing a SET and a dependent GET. They check that the next slice becomes runnable at the deadline, that a due expiry advances independently and that pressure never waits for the timer. The pressure cases include both a reclaimable extent and a fully live log. A delay can defer necessary work and leave less free space later. It is off by default.
+
+## Testing a 4 ms pause
+
+The [four further trials](results/docker-cleaning-pause.jsonl) used the same four files holding one million keys in total and the 75% trigger throughout. Both sides used the [build that supports the pause](https://github.com/nphase/towerdb/commit/fb72b2a5e154db1f8a68d5b32de26dccc63172c3). The first pair ran with no pause then 4 ms. The second pair reversed that order. Compare settings within this series. The earlier series used a different binary. The same shared VM hosted both sets of runs. A local validation script also ran during the opening seconds of the third timed trial.
+
+| Keys | Pause µs | GET p50 ms | GET p99 ms | GET p99.9 ms | SET p99 ms | Late GETs | Peak backlog | Refused |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,000,000 | 0 | 4362.076 | 20468.204 | 20937.966 | 20501.758 | 152,329 | 38,995 | 0 |
+| 1,000,000 | 4000 | 1721.762 | 23387.439 | 24427.626 | 23420.994 | 152,400 | 40,591 | 0 |
+| 1,000,000 | 4000 | 2053.112 | 16928.211 | 17918.067 | 16944.988 | 138,902 | 34,558 | 0 |
+| 1,000,000 | 0 | 0.592 | 16.466 | 74.973 | 26.935 | 114,940 | 71 | 0 |
+
+| Keys | Pause µs | Cleanups | Controller writes MB | Bytes per input byte | Slow reads / writes / flushes | Long check gaps | Long phases | Longest phase ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,000,000 | 0 | 9,629 | 690.00 | 5.62 | 9,464 / 3,679 / 689 | 22 | 732 | 180.924 |
+| 1,000,000 | 4000 | 9,022 | 663.22 | 5.40 | 11,267 / 4,060 / 1,023 | 18 | 789 | 100.281 |
+| 1,000,000 | 4000 | 9,371 | 689.75 | 5.62 | 7,604 / 2,604 / 552 | 41 | 728 | 28.842 |
+| 1,000,000 | 0 | 24,320 | 1344.74 | 10.96 | 1,180 / 294 / 108 | 8 | 34 | 54.800 |
+
+| Run at 1M keys | Pause µs | Late GETs in first 20 s | Late GETs in last 40 s | Worst second p99 ms | Dispatch p99 ms | Send to reply p99 ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0 | 50,383 | 101,946 | 21005.074 | 20468.204 | 46.596 |
+| 2 | 4000 | 50,498 | 101,902 | 24561.844 | 23387.439 | 47.710 |
+| 3 | 4000 | 40,113 | 98,789 | 17985.176 | 16928.211 | 43.647 |
+| 4 | 0 | 24,932 | 90,008 | 104.727 | 13.828 | 5.661 |
+
+| Run at 1M keys | Pause µs | Completed by 60 s | End backlog | Drain ms | Successes/s including drain | GET dispatch time waiting for prior replies |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0 | 141,005 | 38,995 | 20,830.239 | 2,226.9 | 100.000% |
+| 2 | 4000 | 139,409 | 40,591 | 24,067.821 | 2,141.1 | 100.000% |
+| 3 | 4000 | 145,442 | 34,558 | 17,524.777 | 2,321.8 | 100.000% |
+| 4 | 0 | 179,996 | 4 | 8.400 | 2,999.6 | 99.776% |
+
+**Keep the pause off by default.** The 4 ms setting produced the higher GET p99 in both pairs, and left 40,591 and 34,558 unfinished operations after 60 seconds. The two unpaused runs also differed by over a thousandfold at p99. In the first 20 seconds, before cleaning could affect results, late reads ranged from 24,932 to 50,498 of 51,000. The variation prevents assigning the observed difference to the pause alone.
+
+In the first pair, pausing reduced controller traffic by 26.78 MB and left 1,596 more requests outstanding at the deadline. The fastest trial did the most cleaning and wrote 1,344.74 MB. Fewer controller writes during a short run can reflect deferred work. They say little about steady-state SSD wear.
+
+All four trials finished all 720,000 requests combined, including drain time. Every one-second window missed the target. All four final version digests matched the first series. Verification checked a million key states per run without any storage writes.
 
 ## Idle progress
 
@@ -84,6 +131,12 @@ docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" -w /out/build \
       case "$name" in *75*) trigger=75 ;; *95*) trigger=95 ;; esac
       python3 -B /src/ci/cleaning_trial.py /tmp/$seed /out/cycle-match-$name $trigger
       cat /out/cycle-match-$name/verified.json >> /out/cleaning.jsonl
+    done
+    for name in free1 pause1 pause2 free2; do
+      case "$name" in pause*) option="--reclaim-pause-us 4000" ;; *) option= ;; esac
+      python3 -B /src/ci/cleaning_trial.py /tmp/million /out/cycle-match-$name 75 $option
+      cat /out/cycle-match-$name/verified.json >> /out/pause.jsonl
     done'
 python3 -B ci/cleaning_report.py "$out/cleaning.jsonl"
+python3 -B ci/cleaning_report.py "$out/pause.jsonl" --pacing
 ```
