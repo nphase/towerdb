@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "progress_trace.hpp"
+#include "request_watch.hpp"
+#ifdef __linux__
+#include <unistd.h>
+#endif
 #include <memory>
 #include <sstream>
 
@@ -10,7 +14,51 @@ void require(bool ok) {
         throw std::runtime_error("progress trace mismatch");
 }
 
+void request_recording() {
+    using namespace tower;
+    RequestWatch disabled(0);
+    require(disabled.samples().empty());
+#ifdef __linux__
+    auto recording = [](off_t bytes, bool seal) {
+        int fd = memfd_create("trace", MFD_ALLOW_SEALING | MFD_CLOEXEC);
+        require(fd >= 3 && !ftruncate(fd, bytes));
+        if (seal)
+            require(!fcntl(fd, F_ADD_SEALS, F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL));
+        return fd;
+    };
+    for (auto fd : {recording(0, true), recording(sizeof(RequestSample), false),
+                    recording(sizeof(RequestSample)-1, true),
+                    recording((RequestTrace::group_limit+1)*sizeof(RequestSample), true)}) {
+        try {
+            RequestWatch invalid(fd);
+            require(false);
+        } catch (const std::invalid_argument&) {}
+        require(!close(fd));
+    }
+    int fd = recording(2*sizeof(RequestSample), true);
+    {
+        RequestWatch watch(fd);
+        RequestLog log(2, false, false, false, false, watch.samples());
+        auto stamp = RequestTrace::Time{} + std::chrono::milliseconds(1);
+        auto* read = log.start(1, 0, true, stamp, 0, 1);
+        auto* write = log.start(2, 0, false, stamp, 1, 0);
+        // Hitting the recording limit must not interrupt a server operation.
+        require(read && write && !log.start(3, 0, true, stamp));
+        log.sent(*write, stamp + std::chrono::milliseconds(2));
+        require(watch.samples()[0].lane == 0 && watch.samples()[1].lane == 2);
+        log.sent(*read, stamp + std::chrono::milliseconds(3));
+    }
+    RequestSample saved[2];
+    require(pread(fd, saved, sizeof(saved), 0) == sizeof(saved) && !close(fd));
+    require(saved[0].lane == 1 && saved[0].op == 1 && saved[0].owner == 1 &&
+            saved[0].admitted == 1000000 && saved[0].sent == 4000000);
+    require(saved[1].lane == 2 && saved[1].op == 2 && saved[1].origin == 1 &&
+            saved[1].sent == 3000000);
+#endif
+}
+
 int main() {
+    request_recording();
     constexpr auto tick = ProgressTrace::quantum;
     for (size_t size : {size_t(0), size_t(-1)}) {
         try {

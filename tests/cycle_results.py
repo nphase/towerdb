@@ -223,8 +223,21 @@ def remote_trials(suite, p99):
 
 remote_proxy = remote_trials("turnover", [236287, 267263, 1495039, 637951, 658431, 1579007, 248319, 239359])
 assert sum(r["GET"]["p99_ns"] < 250000 for r in remote_proxy) == 3
-assert all(r["GET_8192"]["p99_ns"] >= 250000 for r in remote_proxy)
+assert all(r["GET_8192"]["p99_ns"] > 250111 for r in remote_proxy)
+assert admission_report.exact_deadlines(remote_proxy[6])["missed_seconds"] == 16
+assert sum(w["p99_ns"] >= 250000 for w in remote_proxy[6]["windows"]) == 17
+reject(admission_report.exact_deadlines, dict(remote_proxy[0], windows=remote_proxy[0]["windows"][:-1]))
+reject(admission_report.exact_deadlines, dict(remote_proxy[0], GET=dict(remote_proxy[0]["GET"], p99_ns=300000)))
 assert admission_report.deadline_counts(remote_proxy[3:5]) == (1632000, 147, 83898, 96, 1417, 85558, 336)
+
+remote_worker = remote_trials("handoff", [238591, 235519, 231423, 643071, 632831, 236031, 233215, 220415])
+assert sum(admission_report.exact_deadlines(r)["meets_get_p99"] for r in remote_worker) == 6
+worker_pair = [remote_worker[2], remote_worker[5]]
+assert [r["GET_8192"]["p99_ns"] for r in worker_pair] == [244991, 251135]
+assert [admission_report.exact_deadlines(r)["missed_seconds"] for r in worker_pair] == [0, 2]
+assert admission_report.deadline_counts(worker_pair) == (1632000, 151, 6743, 121, 587, 7602, 339)
+assert admission_report.deadline_counts(remote_worker[3:5]) == (1632000, 71, 78824, 64, 1055, 80014, 231)
+assert all(r["info"]["mtls_handoffs"] == 6021 for r in worker_pair)
 
 turnover = series("cycle-turnover")
 with redirect_stdout(StringIO()) as table:

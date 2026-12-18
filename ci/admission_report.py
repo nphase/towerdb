@@ -186,6 +186,14 @@ def turnover(rows):
                   f'{x["inside"]:,} | {x["outside"]:,} | {x["percent"]:.2f}% |')
 
 
+def exact_deadlines(row):
+    from deadline_report import DeadlineCounts
+    counts = DeadlineCounts()
+    for window in row["windows"]:
+        counts.add(window)
+    return counts.summary(row["GET"])
+
+
 def remote(rows):
     """Report each width separately. Aggregate counts only within matched pairs."""
     sizes = ("GET_1024", "GET_4096", "GET_8192")
@@ -203,13 +211,23 @@ def remote(rows):
         times.append(max(w["p99_ns"] for w in row["windows"]))
         print(f'| {mode} | {hz} | {row["case"][-1]} | ' + " | ".join(f"{n/1000:,.1f}" for n in times) + " |")
     print()
-    print("| TLS | New/s | GETs | Dispatch only | RTT only | Both | Combined | Total late | Waited for prior reply | Seconds over |")
+    print("| TLS | New/s | Pass | Exact GET p99 met | Missed seconds | Longest streak (s) | Most late GETs in a second |")
+    print("|---|---:|---:|---|---:|---:|---:|")
+    exact = {}
+    for row in rows:
+        counts = exact_deadlines(row)
+        met = "Yes" if counts["meets_get_p99"] else "No"
+        exact[row["case"]] = counts["missed_seconds"]
+        print(f'| {path(row)} | {row["ADMISSION"]["hz"]} | {row["case"][-1]} | {met} | '
+              f'{counts["missed_seconds"]} | {counts["longest_miss_seconds"]} | {counts["most_late_gets"]:,} |')
+    print()
+    print("| TLS | New/s | GETs | Dispatch only | RTT only | Both | Combined | Total late | Waited for prior reply | Exact missed seconds |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     check(len(groups) == 4, "incomplete path comparison")
     for (mode, hz), pair in groups.items():
         check(len(pair) == 2 and [r["case"][-1] for r in pair] == ["1", "2"], "unmatched trials")
         values = deadline_counts(pair)
-        over = sum(w["p99_ns"] >= 250000 for r in pair for w in r["windows"])
+        over = sum(exact[r["case"]] for r in pair)
         print(f'| {mode} | {hz} | ' + " | ".join(f"{n:,}" for n in (*values, over)) + " |")
 
 

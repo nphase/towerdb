@@ -32,7 +32,7 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
-[Separate Linux VMs](docs/remote-tls.md) reached **236.3 and 239.4 µs scheduled GET p99** with 20 persistent native TLS connections at 16,000 commands/s. Both runs accepted every write. The 8 KiB class reached 250.4 and 254.2 µs. With 100 extra authenticated sessions per second, inline TLS reached 638.0 and 658.4 µs. The 7,820-record test used RAM-backed SPDK NVMe/TCP.
+[Separate Linux VMs](docs/remote-tls.md) reached **236.3 and 239.4 µs scheduled GET p99** with 20 persistent native TLS connections at 16,000 commands/s. Both runs accepted every write. The 8 KiB class reached 250.4 and 254.2 µs. With 100 extra authenticated sessions per second, [a separate handshake CPU](docs/remote-tls.md#moving-handshakes-off-the-storage-owners) reached **231.4 and 236.0 µs** versus 643.1 and 632.8 µs inline. The 7,820-record test used RAM-backed SPDK NVMe/TCP.
 
 [Asynchronous MGET](docs/async-mget.md) kept independent reads moving on native and Seastar during delayed storage reads. In [eight encrypted load runs with matched connection limits](docs/async-mget.md#matched-admission-and-stall-timing), all 230,400 writes succeeded and all 62,560 final key states matched after restart. Every run missed the GET latency target. Keep the option off by default.
 

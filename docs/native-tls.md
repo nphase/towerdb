@@ -74,6 +74,10 @@ Each owner processes at most one returned socket per turn. Both successful and f
 
 With the worker enabled, INFO adds `mtls_handshake_cpu` (CPU ID), `mtls_submitted` (reservations sent to the worker) and `mtls_handoffs` (successful negotiations returned to the original owner). These counts include setup and monitoring clients. A failed handshake increments submissions only. A successful handshake followed by a failed password increments both. Compare counter differences after pending connections drain.
 
+### When to use the worker
+
+If connections turn over frequently and an extra CPU is available, test the worker with the actual client arrival pattern. In the [two-host comparison](remote-tls.md#moving-handshakes-off-the-storage-owners), 100 new sessions per second left established clients at **231.4 and 236.0 µs scheduled GET p99** with the worker, versus 643.1 and 632.8 µs inline. This was a small, RAM-backed workload. The [shared-VM repeat](admission.md#timing-the-repeat) showed why changing the default for all hosts would be premature. Reuse connections whenever possible and include handshake failures and pending counts in monitoring.
+
 ## Benchmark protocol
 
 The [runner](../ci/cycle_wire.sh) creates an internal Docker bridge, two containers and a temporary credential volume. No port is published. Both paths use the same verified server identity, client CA, password, client code, 20 timed connections and two polling client workers. The server runs four native SPDK owners on CPUs 2, 4, 6 and 8. The polling proxy uses an additional CPU, number 3. Native TLS leaves that CPU free. Handshakes and the serial preload finish before the timed schedule.
