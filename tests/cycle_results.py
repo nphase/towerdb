@@ -34,6 +34,7 @@ def reject(fn, data):
 
 def check_kernels():
     wire_hosts.private_endpoint("10.0.1.2", "handoff")
+    wire_hosts.private_endpoint("10.0.1.2", "pcie")
     for host in ("127.0.0.1", "192.0.2.1", "0.0.0.0", "172.32.0.1", "no-host"):
         reject(lambda ip: wire_hosts.private_endpoint(ip, "turnover"), host)
     reject(lambda mode: wire_hosts.private_endpoint("172.31.0.1", mode), "ownerwatch")
@@ -231,6 +232,7 @@ reject(admission_report.exact_deadlines, dict(remote_proxy[0], GET=dict(remote_p
 assert admission_report.deadline_counts(remote_proxy[3:5]) == (1632000, 147, 83898, 96, 1417, 85558, 336)
 
 remote_worker = remote_trials("handoff", [238591, 235519, 231423, 643071, 632831, 236031, 233215, 220415])
+reject(lambda rows: wire_report(rows, "pcie", separate=True), remote_worker)
 assert sum(admission_report.exact_deadlines(r)["meets_get_p99"] for r in remote_worker) == 6
 worker_pair = [remote_worker[2], remote_worker[5]]
 assert [r["GET_8192"]["p99_ns"] for r in worker_pair] == [244991, 251135]

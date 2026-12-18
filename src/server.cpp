@@ -8,6 +8,9 @@
 #endif
 #ifdef TOWER_SPDK
 #include "nvme_layout.hpp"
+#ifdef TOWER_SCRATCH
+#include "scratch.hpp"
+#endif
 #endif
 #include "reactor.hpp"
 #include "reactor_group.hpp"
@@ -460,6 +463,11 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("request profiling requires one reactor");
     if (c.read_depth > 1 && (!c.reactor || !c.file.empty()))
         throw std::invalid_argument("concurrent reads require --reactor and SPDK");
+#ifdef TOWER_SCRATCH
+    if (!c.file.empty() || !c.nvme_set.empty() || c.shards != 4 || !c.reactor ||
+        c.mode != "durable" || c.format != Engine::Format::ring)
+        throw std::invalid_argument("scratch requires four durable ring reactors on one NVMe controller");
+#endif
     return c;
 }
 void pin(size_t id) {
@@ -1131,6 +1139,11 @@ struct Server {
                 field("nvme_member", owner / (cfg.shards / members));
             }
             field("nvme_shard_pages", device->blocks);
+#ifdef TOWER_SCRATCH
+            field("scratch_slot", scratch::region.slot);
+            field("scratch_device_pages", scratch::region.total);
+            field("scratch_pcie", !cfg.pci.empty());
+#endif
         }
         if (reactor && !group) {
             field("reactor_expired", engine->expired);
@@ -1503,7 +1516,12 @@ struct Server {
                     Engine::preflight_slice(*io, cfg.initialize, cfg.format);
                 }
                 if (cfg.initialize) {
-                    if (!cfg.nvme_set.empty())
+#ifdef TOWER_SCRATCH
+                    constexpr bool scan_all = true;
+#else
+                    const bool scan_all = !cfg.nvme_set.empty();
+#endif
+                    if (scan_all)
                         check_blank(nvme.owners, [&] { nvme.admin->service(); });
                     // Publish owner zero first so a partial format cannot
                     // subsequently open as a blank single-owner namespace.

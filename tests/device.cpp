@@ -2,6 +2,7 @@
 #include "sim_device.hpp"
 #include "store.hpp"
 #include "histogram.hpp"
+#include "scratch.hpp"
 #include <memory>
 #include <stdexcept>
 
@@ -20,6 +21,19 @@ template <class Error, class F> void rejects(F f) {
     throw std::runtime_error("expected rejection");
 }
 int main() {
+    constexpr auto capacity = 9 * scratch::pages;
+    for (uint64_t i = 1; i <= 8; ++i) {
+        auto slot = std::to_string(i);
+        auto region = scratch::select("disk", "disk", slot, capacity);
+        CHECK(region.base() == i * scratch::pages && region.total == capacity);
+        rejects<std::invalid_argument>([&] {
+            scratch::select("disk", "disk", slot, region.base() + scratch::pages - 1);
+        });
+    }
+    for (auto slot : {"", "0", "9", "10", "01", " 1", "-1", "x"})
+        rejects<std::invalid_argument>([&] { scratch::select("disk", "disk", slot, capacity); });
+    rejects<std::invalid_argument>([&] { scratch::select("a", "b", "1", capacity); });
+    rejects<std::invalid_argument>([&] { scratch::select("", "", "1", capacity); });
     using Outcome = SimDevice::Outcome;
     SimDevice dev(3, 4, 2);
     auto read = [&](size_t i) { return dev.complete(dev.read(i)).data; };

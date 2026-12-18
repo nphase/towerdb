@@ -65,8 +65,10 @@ def issue(args, case):
         return round((usage.ru_utime + usage.ru_stime) * 1e9)
     before, initial = cpu(), retransmits()
     start = time.monotonic_ns()
-    # The serial preload of 300k durable keys precedes the timed schedule.
+    # Allow for serial durable preload before the timed schedule.
     limit = 600 if WIRE_SUITES[case] in MULTI else max(90, int(seconds) + 60)
+    if WIRE_SUITES[case] == "pcie":
+        limit = 360
     if WIRE_SUITES[case] in ADMISSIONS:
         import admission_trial
         result = admission_trial.run(cmd, limit, args, case)
@@ -199,7 +201,7 @@ def measure(args, path, db):
         t0, p0 = ticks(db), ticks(px) if px else 0
         start = time.monotonic_ns()
         if route in ("peer", "mtls"):
-            if WIRE_SUITES[case] in STREAMING:
+            if WIRE_SUITES[case] in (*STREAMING, "pcie"):
                 link.settimeout(630 if WIRE_SUITES[case] in MULTI else 390)
             link.sendall(greeting(args, case))
             if args.separate_kernels:
@@ -248,6 +250,7 @@ if __name__ == "__main__":
     cli.add_argument("certs", type=Path, nargs="?")
     cli.add_argument("output", type=Path, nargs="?")
     cli.add_argument("--separate-kernels", action="store_true")
+    cli.add_argument("--scratch-pci", help="explicit BDF for disposable PCIe test slices")
     wire_arguments(cli)
     args = cli.parse_args()
     if args.role == "order":
@@ -257,6 +260,16 @@ if __name__ == "__main__":
         if args.separate_kernels:
             suite = WIRE_SUITES[args.output.name] if args.role == "server" else args.suite
             wire_hosts.private_endpoint(args.host, suite)
+        scratch = None
+        if args.role == "server" and WIRE_SUITES[args.output.name] == "pcie":
+            import re
+            check(args.separate_kernels and re.fullmatch(r"[a-f0-9]{4}:[a-f0-9]{2}:[a-f0-9]{2}\.[0-7]",
+                                                          args.scratch_pci or "")
+                  and os.environ.get("TOWER_SCRATCH_SERIAL"), "dedicated PCIe test controller required")
+            scratch = dict(pci=args.scratch_pci, serial=os.environ["TOWER_SCRATCH_SERIAL"],
+                           slot=wire_order("pcie").index(args.output.name)+1)
+        else:
+            check(not args.scratch_pci, "unexpected PCIe option")
         env["TOWER_PASSWORD"] = os.environ["TOWER_PASSWORD"]
         if args.role == "client":
             client(args)
@@ -265,7 +278,7 @@ if __name__ == "__main__":
             mtls = (args.host, args.certs) if settings(path.name)[1] == "mtls" else None
             os.sched_setaffinity(0, {9})
             row = run(path, lambda path, db: measure(args, path, db), mtls=mtls,
-                      capture=WIRE_SUITES[path.name] in OWNER_WATCHED)
+                      capture=WIRE_SUITES[path.name] in OWNER_WATCHED, scratch=scratch)
             validate(row)
             stage = "before-target-stop" if WIRE_SUITES[path.name] in TARGET_WATCHED else "verified"
             (path / stage).write_text(json.dumps(row, separators=(",", ":")) + "\n")

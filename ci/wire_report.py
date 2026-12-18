@@ -148,6 +148,10 @@ def native_detail(rows):
 
 
 def report(rows, suite="wire", *, separate=False):
+    if suite == "pcie":
+        check(separate and rows and rows[0]["info"].get("scratch_device_pages") and
+              len({r["info"].get("scratch_device_pages") for r in rows}) == 1,
+              "expected two hosts and one PCIe geometry")
     wire_hosts.same_pair(rows, separate)
     check([r["case"] for r in rows] == wire_order(suite), "missing or reordered trial")
     if suite in ADMISSIONS:
@@ -155,7 +159,7 @@ def report(rows, suite="wire", *, separate=False):
             verify(row)
         if suite == "burst":
             burst_report.report(rows)
-        elif suite in ("turnover", "handoff"):
+        elif suite in ("turnover", "handoff", "pcie"):
             admission_report.turnover(rows)
             if separate:
                 admission_report.remote(rows)
@@ -248,8 +252,8 @@ if __name__ == "__main__":
     args = cli.parse_args()
     if args.baseline and (args.suite != "handoff" or args.separate_kernels or not args.results):
         cli.error("--baseline requires a local --handoff --results comparison")
-    if args.separate_kernels and args.suite not in ("turnover", "handoff"):
-        cli.error("--separate-kernels requires --turnover or --handoff")
+    if args.separate_kernels and args.suite not in ("turnover", "handoff", "pcie"):
+        cli.error("--separate-kernels requires --turnover, --handoff or --pcie")
     if args.collect:
         pairs = []
         for case in wire_order(args.suite):

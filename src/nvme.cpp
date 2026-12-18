@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "nvme_layout.hpp"
+#ifdef TOWER_SCRATCH
+#include "scratch.hpp"
+#endif
 #include "nvme_reads.hpp"
 #include "progress_trace.hpp"
 #include <fstream>
@@ -363,6 +366,10 @@ NvmeSet connect_drives(const std::vector<std::string>& routes, unsigned nsid, bo
                        std::optional<std::string_view> restore_serial) {
     if (!count || count > 64)
         throw std::invalid_argument("NVMe owner count");
+#ifdef TOWER_SCRATCH
+    if (nsid != 1 || routes.size() != 1 || count != 4 || layout || restore_serial)
+        throw std::invalid_argument("scratch requires one controller and four owners");
+#endif
     auto admin = std::make_shared<Controllers>();
     admin->attached.reserve(routes.size());
     std::vector<spdk_nvme_transport_id> addresses(routes.size());
@@ -428,6 +435,15 @@ NvmeSet connect_drives(const std::vector<std::string>& routes, unsigned nsid, bo
             throw std::runtime_error("unsupported geometry");
         unsigned factor = page / sector;
         uint64_t sectors = spdk_nvme_ns_get_num_sectors(ns);
+#ifdef TOWER_SCRATCH
+        const auto* data = spdk_nvme_ctrlr_get_data(controller);
+        std::string_view actual(reinterpret_cast<const char*>(data->sn), sizeof(data->sn));
+        while (!actual.empty() && (actual.back() == ' ' || actual.back() == '\0'))
+            actual.remove_suffix(1);
+        scratch::region = scratch::select(scratch::setting("TOWER_SCRATCH_SERIAL"), actual,
+                                          scratch::setting("TOWER_SCRATCH_SLOT"), sectors / factor);
+        sectors = scratch::pages * factor;
+#endif
         if (layout || restore_serial) {
             const auto* data = spdk_nvme_ctrlr_get_data(controller);
             std::string_view serial(reinterpret_cast<const char*>(data->sn), sizeof(data->sn));
@@ -463,6 +479,9 @@ NvmeSet connect_drives(const std::vector<std::string>& routes, unsigned nsid, bo
             io->slice = NamespaceSlice{pages, count, id};
             io->base = io->slice->base();
         }
+#ifdef TOWER_SCRATCH
+        io->base += scratch::region.base();
+#endif
         io->blocks = io->slice ? io->slice->length() : pages;
         io->ns = members[member].ns;
         io->factor = members[member].factor;

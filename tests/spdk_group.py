@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BUSL-1.1
-"""Use only with the disposable loopback RAM namespace in ci/stall.sh."""
+"""Use only with disposable SPDK fixtures. PCIe requires the separate scratch binary."""
 from contextlib import contextmanager
 import json
 import os
@@ -44,11 +44,16 @@ def controller_bytes():
 
 
 def command(n, *extra, mode="durable", allowed=cpus, seastar=False, limit=None, transport=TRANSPORT,
-            meter=False, nvme_set=None):
+            meter=False, nvme_set=None, scratch=None):
     publication = ["--overlap-reads", "--async-writes"] if mode == "durable" else []
     assert not (meter and seastar)
     binary = "./towerd_meter" if meter else "./towerd_seastar" if seastar else "./towerd"
     target = ["--nvme-set", nvme_set] if nvme_set else ["--nvme-tcp", transport]
+    if scratch is not None:
+        assert n == 4 and not (meter or seastar or nvme_set)
+        binary = "./towerd_scratch"
+        if scratch["pci"]:
+            target = ["--nvme-pcie", "trtype:PCIe traddr:" + scratch["pci"]]
     return ["taskset", "-c", ",".join(map(str, allowed)), binary, "--reactor",
             *target, "--shards", str(n), "--keys", str(8192 // n if limit is None else limit),
             "--read-depth", "8", "--durability", mode, *publication, *extra]
@@ -62,10 +67,13 @@ def refused(n, reason, *extra, allowed=cpus):
 @contextmanager
 def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, limit=None, startup=15,
           transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None, mtls=None, watch_fd=None, request_fd=None,
-          allowed=cpus):
+          allowed=cpus, scratch=None):
     cmd = command(n, *extra, mode=mode, allowed=allowed, seastar=seastar, limit=limit, transport=transport, meter=meter,
-                  nvme_set=nvme_set)
+                  nvme_set=nvme_set, scratch=scratch)
     server_env = dict(env, LD_PRELOAD="libmimalloc.so.2") if mimalloc else env
+    if scratch is not None:
+        server_env = dict(server_env, TOWER_SCRATCH_SERIAL=scratch["serial"],
+                          TOWER_SCRATCH_SLOT=str(scratch["slot"]))
     host, port, tls = "127.0.0.1", 6380, {}
     if mtls:
         host, certs = mtls
@@ -92,6 +100,10 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
             if seastar:
                 from runtime_trial import check_signal_masks
                 check_signal_masks(p.pid)
+            if scratch is not None:
+                assert meta["scratch_slot"] == scratch["slot"]
+                assert meta["scratch_pcie"] == int(bool(scratch["pci"]))
+                assert meta["nvme_namespace_pages"] == 131072
             if n > 1:
                 pages = meta["nvme_namespace_pages"]
                 if nvme_set:

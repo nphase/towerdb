@@ -1,6 +1,6 @@
 # Remote GET latency with authenticated clients
 
-**Use persistent connections. When new sessions are frequent, test a dedicated handshake CPU.** The worker held scheduled GET p99 at 231.4 and 236.0 µs in two one-minute runs with 100 new sessions per second. Inline handshakes in that comparison reached 643.1 and 632.8 µs. The worker uses one extra virtual CPU. This is a result for a small RAM target.
+**Use persistent connections. When new sessions are frequent, test a dedicated handshake CPU.** The worker held scheduled GET p99 at 231.4 and 236.0 µs in two one-minute runs with 100 new sessions per second. Inline handshakes in that comparison reached 643.1 and 632.8 µs. The worker uses one extra virtual CPU. This is a result for a small RAM target. The [PCIe experiment](remote-ssd.md) uses larger regions and the same handshake comparison.
 
 In the proxy comparison, two one-minute trials of native TLS with the same 20 connections reached **236.3 and 239.4 µs GET p99** from scheduled arrival. The largest record class reached **250.4 and 254.2 µs**. Introducing 100 new mutually authenticated connections per second raised the overall result to **638.0 and 658.4 µs**. All writes completed.
 

@@ -30,7 +30,7 @@ PER_OWNER = ("cpu", "keys", "async_gets", "ring_inline_gets", "forwarded", "asyn
              "expiry_commits", "gets_during_expiry_reads", "gets_during_expiry_commit")
 
 
-def run(path, driver=None, *, mtls=None, capture=False):
+def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
     label, count, policy, rep = path.name.rsplit("-", 3)
     traced = label.startswith(("cycle-trace-", "cycle-clock"))
     live = label == "cycle-live" or driver is not None
@@ -74,6 +74,9 @@ def run(path, driver=None, *, mtls=None, capture=False):
     count = int(count)
     server = (path/"server").open("x") if traced else nullcontext(subprocess.DEVNULL)
     fixture = dict(limit=2048, mtls=mtls)
+    if scratch is not None:
+        check(handoff and count == 58000 and mtls and driver, "wrong scratch fixture")
+        fixture.update(limit=16384, startup=180, scratch=scratch)
     if worker:
         options.extend(["--handshake-cpu", "5"])
         fixture["allowed"] = (2, 4, 5, 6, 8)
@@ -112,6 +115,8 @@ def run(path, driver=None, *, mtls=None, capture=False):
             time.sleep(.005)
             m = client.info()
         info = {k: m[k] for k in FIELDS}
+        if scratch is not None:
+            info.update({k: m[k] for k in ("scratch_slot", "scratch_device_pages", "scratch_pcie")})
         if arrays:
             check(base["mtls_pending_limit"] == m["mtls_pending_limit"] == 32, "array admission")
             info["async_mget"] = m["async_mget"]
@@ -183,9 +188,14 @@ def run(path, driver=None, *, mtls=None, capture=False):
     reopen_options = ["--handshake-cpu", "5"] if worker else []
     with serve(4, "--ring", *reopen_options, **fixture) as (_, client):
         after = client.info()
-        if multi:
+        if multi or scratch is not None:
             row["reopen_ns"] = time.monotonic_ns() - begin
-            check(after["native_mtls"] == 1 and after["nvme_set_members"] == 4, "reopen route")
+            check(after["native_mtls"] == 1, "reopen route")
+            if multi:
+                check(after["nvme_set_members"] == 4, "reopen members")
+            if scratch is not None:
+                check(all(after[k] == info[k] for k in ("scratch_slot", "scratch_device_pages", "scratch_pcie")),
+                      "changed scratch device")
             row["verified_by_owner"] = []
         check(not after["pack_reclaim"] and after["commit_generations"] >= info["commit_generations"],
               "reopen settings")
@@ -196,7 +206,7 @@ def run(path, driver=None, *, mtls=None, capture=False):
                 got = client.mget([key(i) for i in part])
                 expected = [None if expires(versions[i]) else value(i, versions[i]) for i in part]
                 check(got == expected, "recovery value or expiry mismatch")
-            if multi:
+            if multi or scratch is not None:
                 row["verified_by_owner"].append(len(ids))
         row.update(checked=count, reopened=after["commit_generations"])
     return row

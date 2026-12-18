@@ -29,9 +29,10 @@ def live_order():
 
 
 def wire_order(suite="wire"):
-    if suite == "handoff":
+    if suite in ("handoff", "pcie"):
         modes = ("inlinehold", "workerhold", "workerjoin", "inlinejoin")
-        return [f"cycle-native{mode}-16000-mtls-7820-packed-{rep}"
+        keys = 58000 if suite == "pcie" else 7820
+        return [f"cycle-native{mode}-16000-mtls-{keys}-packed-{rep}"
                 for rep in (1, 2) for mode in (modes if rep == 1 else reversed(modes))]
     if suite == "burst":
         return [f"cycle-nativeburst-16000-mtls-7820-packed-{rep}" for rep in (1, 2)]
@@ -69,7 +70,7 @@ def wire_order(suite="wire"):
 TARGET_WATCHED = ("targetwatch", "reportcpu")
 OWNER_WATCHED = ("ownerwatch", *TARGET_WATCHED)
 MULTI = ("multidrive", *OWNER_WATCHED)
-ADMISSIONS = ("admission", "turnover", "burst", "handoff")
+ADMISSIONS = ("admission", "turnover", "burst", "handoff", "pcie")
 WIRE_MODES = (*ADMISSIONS, "minute", "gaps", "proxy", "clock", "stream", "pulse", "native", "nativecheck", *MULTI)
 PROFILED = ("turnover", "proxy", "clock", "stream", "pulse", "native", "nativecheck")
 WATCHED = ("pulse", "native", *MULTI)
@@ -198,6 +199,15 @@ def validate(row):
                     pack_reclaim=int(pack), group_sets=8, pace_groups=1, queued_commit_gets=1,
                     work_budgets=1, adaptive_wake=1, poll_us=250, rotate_accept=1, expiry_budget=8,
                     async_expiry=1, ring_start_pct=93, rejected_commands=0)
+    scratch_fields = {"scratch_slot", "scratch_device_pages", "scratch_pcie"}
+    if suite == "pcie":
+        expected.update(nvme_namespace_pages=131072, nvme_shard_pages=32768, scratch_pcie=1,
+                        scratch_slot=wire_order(suite).index(row["case"])+1)
+        check(m["scratch_device_pages"] >= 9*131072 and row["reopen_ns"] > 0
+              and row["verified_by_owner"] == [layout(n).count(i) for i in range(4)],
+              "scratch geometry or restart coverage")
+    else:
+        check(scratch_fields.isdisjoint(m), "unexpected scratch target")
     if suite in MULTI:
         expected.update(nvme_namespace_pages=262144, nvme_shard_pages=262144, nvme_set_members=4,
                         nvme_set_pages=1048576, native_mtls=1)
