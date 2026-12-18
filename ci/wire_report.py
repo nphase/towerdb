@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from cycle_report import (OWNER_WATCHED, PROFILED, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
+from cycle_report import (ADMISSIONS, OWNER_WATCHED, PROFILED, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
                           proxy_mode, validate, wire_arguments, wire_order)
 import admission_report
 import owner_watch
@@ -44,8 +44,9 @@ def verify_proxy(row):
     mode = proxy_mode(row["case"])
     threads = int(mode[-1])
     cfg = row["proxy"]
+    cpus = [5] if WIRE_SUITES[row["case"]] == "turnover" else [3, 5][:threads]
     check(cfg["threads"] == threads and cfg["busy"] == int(mode.startswith("poll")) and
-          [t["cpu"] for t in cfg["workers"]] == [3, 5][:threads], "proxy mode or affinity")
+          [t["cpu"] for t in cfg["workers"]] == cpus, "proxy mode or affinity")
     runtime = sum(t["run_ns"] for t in cfg["workers"])
     # Aggregate process ticks and per-thread schedstat have different
     # granularity. The stats socket queries also straddle the timing interval.
@@ -64,8 +65,8 @@ def verify(row):
     check(all({k for k in w if k.startswith("peak_")} == allowed for w in row["windows"]), "local timing")
     check(not {"_origin", "domain", "origin"}.intersection(row), "local clock in report")
     suite = WIRE_SUITES[row["case"]]
-    check(("ADMISSION" in row) == (suite == "admission"), "unexpected or missing admission data")
-    if suite == "admission":
+    check(("ADMISSION" in row) == (suite in ADMISSIONS), "unexpected or missing admission data")
+    if suite in ADMISSIONS:
         admission_report.verify(row)
     check(("owner_watch" in row) == (suite in OWNER_WATCHED), "missing or unexpected owner trace")
     check(("target_watch" in row) == (suite in TARGET_WATCHED), "missing or unexpected target trace")
@@ -87,7 +88,8 @@ def verify(row):
         check("backend" not in row and not row["proxy_ticks"], "proxy on direct route")
     else:
         px = row["backend"]
-        check(px["stot"] == 21 and 20 <= px["smax"] <= 21 and px["qmax"] >= 0 and
+        extra = admission_report.connections(row["case"]) if suite == "turnover" else 0
+        check(px["stot"] == 21 + extra and 20 <= px["smax"] <= 21 + extra and px["qmax"] >= 0 and
               px["econ"] == px["eresp"] == 0 and row["proxy_ticks"] > 0, "proxy totals")
     late = row["GET_LATE"]
     if row["plan"].get("poll_gaps"):
@@ -145,10 +147,13 @@ def native_detail(rows):
 
 def report(rows, suite="wire"):
     check([r["case"] for r in rows] == wire_order(suite), "missing or reordered trial")
-    if suite == "admission":
+    if suite in ADMISSIONS:
         for row in rows:
             verify(row)
-        admission_report.report(rows)
+        if suite == "turnover":
+            admission_report.turnover(rows)
+        else:
+            admission_report.report(rows)
         return
     if suite == "clock":
         print("| Mode | GET p99 µs | Slow RTT | Outside | Admission | DB | Return | Outside µs | Admission µs | DB µs | Return µs |")

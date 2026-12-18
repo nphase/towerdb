@@ -41,10 +41,14 @@ def run(path, driver=None, *, mtls=None, capture=False):
     check(policy in ("single", "packed") and
           (rep in ("1", "2") or (capture and rep in ("3", "4"))), "workload")
     options = list(OPTIONS)
-    admission = label.startswith(("cycle-nativejoin-", "cycle-nativehold-"))
+    turnover = label.startswith("cycle-turn")
+    profile = label.startswith(("cycle-nativejoin-", "cycle-nativehold-"))
+    admission = profile or (turnover and mtls is not None)
     if admission:
-        from admission_report import COUNTERS
-        options.extend(["--mtls-pending", "32", "--profile-handshakes"])
+        from admission_report import COUNTERS, PROFILE
+        options.extend(["--mtls-pending", "32"])
+        if profile:
+            options.append("--profile-handshakes")
     options[options.index("--ring-start-pct")+1] = "93"
     options.extend(["--scale-reclaim", *switches[mode]])
     if traced:
@@ -95,9 +99,11 @@ def run(path, driver=None, *, mtls=None, capture=False):
         if multi:
             info.update({k: m[k] for k in ("nvme_set_members", "nvme_set_pages")})
         if admission:
-            info.update({k: m[k]-base[k] for k in COUNTERS})
+            check(all((k in m and k in base) if profile else (k not in m and k not in base)
+                      for k in PROFILE), "unexpected handshake profiling")
+            info.update({k: m[k]-base[k] for k in (*COUNTERS, *PROFILE) if k in m})
             info.update(mtls_pending_limit=m["mtls_pending_limit"], mtls_pending=m["mtls_pending"])
-        if multi or label.startswith("cycle-native"):
+        if multi or turnover or label.startswith("cycle-native"):
             info["native_mtls"] = m["native_mtls"]
         info["owners"] = []
         for i in range(4):

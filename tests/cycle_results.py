@@ -164,6 +164,27 @@ for obj, key, bad in ((joined["info"], "mtls_handshakes", 21),
     obj[key] = saved
 assert admission_report.percentile(list(range(100))) == 98
 
+turnover = series("cycle-turnover")
+with redirect_stdout(StringIO()) as table:
+    wire_report(turnover, "turnover")
+assert table.getvalue().strip() in (repo/"docs/admission.md").read_text()
+assert len(turnover) == 8 and {r["digest"] for r in turnover} == {expected}
+assert [(r["route"], r["ADMISSION"]["hz"]) for r in turnover] == [
+    ("mtls", 0), ("peer", 0), ("peer", 100), ("mtls", 100),
+    ("mtls", 100), ("peer", 100), ("peer", 0), ("mtls", 0)]
+assert all(r["checked"] == 7820 and not r["CAPACITY"]["refused"] for r in turnover)
+reject(lambda rows: wire_report(rows, "turnover"), turnover[::-1])
+proxy, native = turnover[2:4]
+for obj, key, bad in ((proxy["backend"], "stot", 21), (proxy["backend"], "econ", 1),
+                      (proxy["proxy"]["workers"][0], "cpu", 3), (proxy["proxy"], "busy", 0),
+                      (proxy["info"], "native_mtls", 1), (proxy["ADMISSION"], "hz", 0)):
+    saved, obj[key] = obj[key], bad
+    reject(wire_verify, proxy)
+    obj[key] = saved
+for row, field in ((native, "mtls_handshake_cpu_ns"), (proxy, "mtls_pending")):
+    row["info"][field] = 0
+    reject(admission_report.verify, row)
+    del row["info"][field]
 native_doc = (repo / "docs/native-tls.md").read_text()
 quick = series("cycle-nativecheck")
 with redirect_stdout(StringIO()) as table:

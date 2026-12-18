@@ -6,12 +6,12 @@ from durable_report import check
 
 HZ = 100
 SECOND = 10**9
-COUNTERS = ("mtls_limit_refused", "mtls_abandoned", "mtls_handshakes", "mtls_authenticated",
-            "mtls_handshake_calls", "mtls_handshake_cpu_ns", "mtls_auth_ns")
+COUNTERS = ("mtls_limit_refused", "mtls_abandoned", "mtls_handshakes", "mtls_authenticated")
+PROFILE = ("mtls_handshake_calls", "mtls_handshake_cpu_ns", "mtls_auth_ns")
 
 
 def connections(case):
-    return HZ * 60 if case.startswith("cycle-nativejoin-") else 0
+    return HZ * 60 if case.startswith(("cycle-nativejoin-", "cycle-turnjoin-")) else 0
 
 
 def verify(row):
@@ -30,14 +30,23 @@ def verify(row):
         previous = due+times[-1]
     stats = row["info"]
     expected = 21 + count  # one preload and 20 persistent connections
+    check(sum(o["accepted"] for o in stats["owners"]) == expected
+          and all(o["ring_async_commits"] > 0 for o in stats["owners"]),
+          "owner or cleaner counters")
+    if row["route"] == "peer":
+        check(stats["native_mtls"] == 0 and not any(k.startswith("mtls_") for k in stats),
+              "unexpected native TLS on proxy link")
+        return
     check(stats["native_mtls"] == 1 and stats["mtls_pending_limit"] == 32
           and stats["mtls_pending"] == stats["mtls_limit_refused"] == stats["mtls_abandoned"] == 0
-          and stats["mtls_handshakes"] == stats["mtls_authenticated"] == expected
-          and stats["mtls_handshake_calls"] >= expected and stats["mtls_auth_ns"] > 0
-          and 0 < stats["mtls_handshake_cpu_ns"] <= (row["ticks"]+1)*SECOND//row["hz"]
-          and sum(o["accepted"] for o in stats["owners"]) == expected
-          and all(o["ring_async_commits"] > 0 for o in stats["owners"]),
-          "handshake, owner or cleaner counters")
+          and stats["mtls_handshakes"] == stats["mtls_authenticated"] == expected,
+          "handshake counters")
+    if row["case"].startswith("cycle-turn"):
+        check(set(PROFILE).isdisjoint(stats), "unexpected handshake timing")
+    else:
+        check(stats["mtls_handshake_calls"] >= expected and stats["mtls_auth_ns"] > 0
+              and 0 < stats["mtls_handshake_cpu_ns"] <= (row["ticks"]+1)*SECOND//row["hz"],
+              "handshake timing")
 
 
 def percentile(values):
@@ -76,5 +85,44 @@ def report(rows):
         auth = [t[3] for t in times]
         print(f'| {row["case"][-1]} | {len(times):,} | {p(0):,.3f} | {p(1):,.3f} | {p(2):,.3f} | '
               f'{p(3):,.3f} | {percentile(auth)/1e6:,.3f} | {max(auth)/1e6:,.3f} | '
+              f'{sum(v > SECOND//HZ for v in auth):,} | '
+              f'{sum(i*SECOND//HZ + v <= 60*SECOND for i, v in enumerate(auth)):,} |')
+
+
+def turnover(rows):
+    def path(row):
+        return "Native" if row["route"] == "mtls" else "Proxy"
+
+    print("| TLS | New/s | Pass | GET p99 µs | GET p99.9 ms | Median second p99 µs | SET p99 µs | Late GETs | Seconds over | Refused | Checked |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for row in rows:
+        windows = row["windows"]
+        print(f'| {path(row)} | {row["ADMISSION"]["hz"]} | {row["case"][-1]} | '
+              f'{row["GET"]["p99_ns"]/1e3:,.1f} | {row["GET"]["p999_ns"]/1e6:,.2f} | '
+              f'{median(w["p99_ns"] for w in windows)/1e3:,.1f} | {row["SET"]["p99_ns"]/1e3:,.1f} | '
+              f'{sum(w["late"] for w in windows):,} | {sum(w["p99_ns"] >= 250000 for w in windows)} | '
+              f'{row["CAPACITY"]["refused"]:,} | {row["checked"]:,} |')
+    print()
+    print("| TLS | New/s | Pass | DB cores | Proxy cores | Polling client cores | Probe CPU s | Accepted | Peak proxy queue |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for row in rows:
+        cores = SECOND / (row["hz"] * row["server_elapsed_ns"])
+        peak = row.get("backend", {}).get("qmax", "—")
+        print(f'| {path(row)} | {row["ADMISSION"]["hz"]} | {row["case"][-1]} | '
+              f'{row["ticks"]*cores:.2f} | {row["proxy_ticks"]*cores:.2f} | '
+              f'{row["client_cpu_ns"]/row["elapsed_ns"]:.2f} | {row["ADMISSION"]["cpu_ns"]/SECOND:.2f} | '
+              f'{sum(o["accepted"] for o in row["info"]["owners"]):,} | {peak} |')
+    print()
+    print("| TLS | Pass | New sessions | Dispatch p99 ms | Start to AUTH p99 ms | Scheduled to AUTH p99 ms | Worst ms | Over 10 ms | AUTH in window |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for row in rows:
+        times = row["ADMISSION"]["times"]
+        if not times:
+            continue
+        auth = [t[3] for t in times]
+        print(f'| {path(row)} | {row["case"][-1]} | {len(times):,} | '
+              f'{percentile([t[0] for t in times])/1e6:,.3f} | '
+              f'{percentile([t[3]-t[0] for t in times])/1e6:,.3f} | '
+              f'{percentile(auth)/1e6:,.3f} | {max(auth)/1e6:,.3f} | '
               f'{sum(v > SECOND//HZ for v in auth):,} | '
               f'{sum(i*SECOND//HZ + v <= 60*SECOND for i, v in enumerate(auth)):,} |')

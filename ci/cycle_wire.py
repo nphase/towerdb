@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from cycle_report import (MULTI, OWNER_WATCHED, PROFILED, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
+from cycle_report import (ADMISSIONS, MULTI, OWNER_WATCHED, PROFILED, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
                           proxy_mode, validate, wire_arguments, wire_order)
 from cycle_trial import run
 from durable_report import check
@@ -44,7 +44,7 @@ def issue(args, case):
     if WIRE_SUITES[case] in STREAMING:
         seconds, window = "300", "--windows-stream"
     watch = ["--watch-cpu", "7"] if WIRE_SUITES[case] in WATCHED else []
-    if WIRE_SUITES[case] == "admission":
+    if WIRE_SUITES[case] in ADMISSIONS:
         watch.append("--announce-start")
     capture = WIRE_SUITES[case] in OWNER_WATCHED
     if capture:
@@ -63,7 +63,7 @@ def issue(args, case):
     start = time.monotonic_ns()
     # The serial preload of 300k durable keys precedes the timed schedule.
     limit = 600 if WIRE_SUITES[case] in MULTI else max(90, int(seconds) + 60)
-    if WIRE_SUITES[case] == "admission":
+    if WIRE_SUITES[case] in ADMISSIONS:
         import admission_trial
         result = admission_trial.run(cmd, limit, args, case)
     else:
@@ -136,7 +136,7 @@ def proxy(args, stack, route, work, path):
     cfg = (ROOT / "deploy/haproxy.cfg").read_text().replace(
         "global\n", f"global\n    stats socket {stats} mode 600 level user\n")
     host = args.host if route == "peer" else LOOPBACK
-    cpus = "3"
+    cpus = "5" if WIRE_SUITES[case] == "turnover" else "3"
     if WIRE_SUITES[case] in PROFILED:
         mode = proxy_mode(case)
         workers = "    nbthread " + mode[-1] + "\n"

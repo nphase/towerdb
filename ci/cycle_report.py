@@ -29,6 +29,10 @@ def live_order():
 
 
 def wire_order(suite="wire"):
+    if suite == "turnover":
+        paths = (("hold", "mtls"), ("hold", "peer"), ("join", "peer"), ("join", "mtls"))
+        return [f"cycle-turn{policy}-16000-{route}-7820-packed-{rep}"
+                for rep in (1, 2) for policy, route in (paths if rep == 1 else reversed(paths))]
     if suite == "admission":
         return [f"cycle-native{policy}-16000-mtls-7820-packed-{rep}"
                 for policy, rep in (("hold", 1), ("join", 1), ("join", 2), ("hold", 2))]
@@ -59,14 +63,17 @@ def wire_order(suite="wire"):
 TARGET_WATCHED = ("targetwatch", "reportcpu")
 OWNER_WATCHED = ("ownerwatch", *TARGET_WATCHED)
 MULTI = ("multidrive", *OWNER_WATCHED)
-WIRE_MODES = ("admission", "minute", "gaps", "proxy", "clock", "stream", "pulse", "native", "nativecheck", *MULTI)
-PROFILED = ("proxy", "clock", "stream", "pulse", "native", "nativecheck")
+ADMISSIONS = ("admission", "turnover")
+WIRE_MODES = (*ADMISSIONS, "minute", "gaps", "proxy", "clock", "stream", "pulse", "native", "nativecheck", *MULTI)
+PROFILED = ("turnover", "proxy", "clock", "stream", "pulse", "native", "nativecheck")
 WATCHED = ("pulse", "native", *MULTI)
 STREAMING = ("stream", *WATCHED)
 WIRE_SUITES = {case: suite for suite in ("wire", *WIRE_MODES) for case in wire_order(suite)}
 
 
 def proxy_mode(case):
+    if WIRE_SUITES[case] == "turnover":
+        return "poll1"
     return case.split("-")[1].removeprefix(WIRE_SUITES[case])
 
 
@@ -123,7 +130,7 @@ def validate(row):
     traced = row["case"] in trace_order() + compare_order()
     suite = WIRE_SUITES.get(row["case"])
     gaps = suite == "gaps"
-    minute = suite in ("minute", "gaps", "proxy", "admission")
+    minute = suite in ("minute", "gaps", "proxy", *ADMISSIONS)
     wire = suite is not None
     live = row["case"] in live_order() or wire
     rate = int(row["case"].split("-")[2]) if wire else 16000
@@ -160,7 +167,7 @@ def validate(row):
     if suite in MULTI:
         expected.update(nvme_namespace_pages=262144, nvme_shard_pages=262144, nvme_set_members=4,
                         nvme_set_pages=1048576, native_mtls=1)
-    if suite in ("native", "nativecheck"):
+    if suite in ("native", "nativecheck", *ADMISSIONS):
         expected["native_mtls"] = int(label.endswith("-mtls"))
     if traced or live:
         mode = label.removeprefix("cycle-trace-")
@@ -216,7 +223,7 @@ def validate(row):
         return sum(o[k] for o in owners)
 
     connections = 21
-    if suite == "admission":
+    if suite in ADMISSIONS:
         from admission_report import connections as extra_sessions
         connections += extra_sessions(row["case"])
     # An absent key can complete inline without even a read plan.

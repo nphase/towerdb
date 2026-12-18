@@ -1,6 +1,6 @@
 # Connection turnover during reclamation
 
-**Reuse authenticated connections for the current alpha.** Adding 100 fresh mutual TLS sessions per second coincided with four times the scheduled GET p99 on the existing sockets in both pairs. All four trials missed the 250 µs goal. The shared [pending connection limit](native-tls.md#pending-connections) protects slots when clients are slow to authenticate. It did not trigger during this experiment.
+**Reuse authenticated connections for the current alpha.** In the first four runs, adding 100 fresh mutual TLS sessions per second coincided with four times the scheduled GET p99 on the existing sockets in both pairs. All four trials missed the 250 µs goal. The shared [pending connection limit](native-tls.md#pending-connections) protects slots when clients are slow to authenticate. It did not trigger during this experiment.
 
 ## Workload
 
@@ -37,7 +37,48 @@ TLS completions include the preload and the 20 persistent connections. Server co
 
 Handshake work took about 500 µs of server CPU per session across two nonblocking calls. That averages roughly 5% of one core at 100 sessions per second. The accepting owner also handles other clients and storage, so this average hides interference on individual requests. The client also dispatched some probes several milliseconds late. The timing cannot isolate the cause of the longest stalls. The two middle runs include both client and server overhead, and the shared guest has [recurring pauses](target-watch.md).
 
-Repeat with a polling proxy on its own CPU, matching certificate checks, AUTH, client placement, new connection rate and durability. Keep a persistent control for each route. Repeat on separate hosts before recommending where to terminate TLS. Use a separate burst test to evaluate the concurrency cap under saturation.
+## Comparing TLS placement
+
+The [eight follow-up runs](results/docker-cycle-turnover.jsonl) used the same schedule with two changes. We disabled native handshake profiling and tested a second route through a dedicated HAProxy polling thread pinned to CPU 5. On the proxy route, TLS ends at the proxy and a loopback connection carries Redis AUTH and commands to the server. All clients used the same TLS verification, including the serial probe on CPU 3. The four settings ran once in the order shown and once in reverse.
+
+The device, version sequence, 20 persistent connections and 16,000 commands per second stayed fixed. The four trials with turnover each added 6,000 verified sessions. The acceptance column includes one preload connection. Proxy queue depth measures waiting to connect to the backend. A zero there leaves open the possibility of time waiting for the proxy to process traffic on already connected sockets.
+
+The server and proxy CPU figures include connection setup, preload, timed traffic and the control exchange. The polling client figure includes the two load workers and their process. Probe CPU is the companion thread's total CPU time in seconds. The client records scheduled-to-AUTH times and the interval beginning at actual dispatch independently. The difference between two p99 figures does not measure dispatch time.
+
+| TLS | New/s | Pass | GET p99 µs | GET p99.9 ms | Median second p99 µs | SET p99 µs | Late GETs | Seconds over | Refused | Checked |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Native | 0 | 1 | 367.6 | 12.08 | 151.0 | 642.0 | 9,672 | 27 | 0 | 7,820 |
+| Proxy | 0 | 1 | 1,472.5 | 16.11 | 291.6 | 1,708.0 | 17,611 | 31 | 0 | 7,820 |
+| Proxy | 100 | 1 | 6,725.6 | 137.63 | 771.6 | 6,807.6 | 85,042 | 60 | 0 | 7,820 |
+| Native | 100 | 1 | 474.6 | 13.57 | 298.8 | 873.5 | 15,689 | 34 | 0 | 7,820 |
+| Native | 100 | 2 | 805.9 | 41.88 | 252.4 | 1,148.9 | 16,194 | 30 | 0 | 7,820 |
+| Proxy | 100 | 2 | 6,414.3 | 157.55 | 800.8 | 6,684.7 | 84,232 | 60 | 0 | 7,820 |
+| Proxy | 0 | 2 | 2,355.2 | 40.24 | 206.0 | 2,560.0 | 18,484 | 29 | 0 | 7,820 |
+| Native | 0 | 2 | 625.7 | 22.54 | 192.4 | 1,032.2 | 12,228 | 27 | 0 | 7,820 |
+
+| TLS | New/s | Pass | DB cores | Proxy cores | Polling client cores | Probe CPU s | Accepted | Peak proxy queue |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Native | 0 | 1 | 3.94 | 0.00 | 1.96 | 0.00 | 21 | — |
+| Proxy | 0 | 1 | 3.92 | 1.00 | 1.96 | 0.00 | 21 | 0 |
+| Proxy | 100 | 1 | 3.70 | 1.00 | 1.96 | 6.08 | 6,021 | 0 |
+| Native | 100 | 1 | 3.93 | 0.00 | 1.96 | 4.92 | 6,021 | — |
+| Native | 100 | 2 | 3.94 | 0.00 | 1.96 | 4.82 | 6,021 | — |
+| Proxy | 100 | 2 | 3.70 | 1.00 | 1.96 | 5.91 | 6,021 | 0 |
+| Proxy | 0 | 2 | 3.92 | 1.00 | 1.96 | 0.00 | 21 | 0 |
+| Native | 0 | 2 | 3.94 | 0.00 | 1.96 | 0.00 | 21 | — |
+
+| TLS | Pass | New sessions | Dispatch p99 ms | Start to AUTH p99 ms | Scheduled to AUTH p99 ms | Worst ms | Over 10 ms | AUTH in window |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Proxy | 1 | 6,000 | 3.987 | 5.049 | 8.462 | 109.863 | 47 | 6,000 |
+| Native | 1 | 6,000 | 4.316 | 3.501 | 6.018 | 32.978 | 17 | 6,000 |
+| Native | 2 | 6,000 | 4.069 | 3.759 | 6.637 | 47.478 | 32 | 6,000 |
+| Proxy | 2 | 6,000 | 4.005 | 5.317 | 9.226 | 133.945 | 53 | 6,000 |
+
+All 7,680,000 commands succeeded. The 1,152,000 durable SETs included 72,000 expiring writes. The eight restarts each matched the same 7,334 values and 486 expired keys. Every probe authenticated before the end of its minute. Each proxy worker used a full CPU core.
+
+With 100 new sessions per second, native TLS had **31,883 late reads out of 1,632,000** across two runs (1.95%). With a dedicated polling proxy, **169,274** were late (10.37%). All 120 seconds with turnover through the proxy missed the 250 µs target. Even with persistent connections alone, the proxy's whole-run GET p99 exceeded 1 ms in both passes. The previously observed [fast polling runs](proxy.md) did not repeat here.
+
+Keep the native path as the first candidate for dedicated-host measurements. Moving TLS onto one polling thread put every established session behind the same thread that handled new handshakes. The test changes the proxy hop and TLS placement together. It cannot establish the cause of the longest stalls. The two native runs without profiling were faster than the earlier profiled pair during turnover, but the controls also moved. A profiling cost estimate needs interleaved controls. A separate burst test should fill the pending slots and check progress on established connections.
 
 ## Reproduce
 
@@ -49,4 +90,4 @@ bash ci/cycle_wire.sh "$out" cycle-admission
 python3 -B ci/wire_report.py --admission --results "$out/cycle-admission.jsonl"
 ```
 
-Run `python3 -B ci/wire_report.py --admission` to reconstruct the tables from the committed results. [Regression tests](../tests/cycle_results.py) check schedule order, counts, versions, elapsed times and rejection of altered samples.
+Run `bash ci/cycle_wire.sh "$out" cycle-turnover` for the eight-run comparison. Use `python3 -B ci/wire_report.py --admission` or `python3 -B ci/wire_report.py --turnover` to reconstruct the tables from the committed results. [Regression tests](../tests/cycle_results.py) check schedule order, counts, versions, elapsed times and rejection of altered samples.

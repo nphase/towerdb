@@ -77,7 +77,7 @@ In the [proxy timing runs](proxy.md#timing-the-proxy-and-the-database), the long
 
 In the [native TLS experiment](native-tls.md), the owner that accepts the socket performs the handshake, decrypts requests, sends work to storage owners and encrypts the ordered replies. The SSL state never crosses cores. This removes a loopback connection and the proxy scheduling step. It also brings handshake and record processing onto storage CPUs. A slow reader must leave other sockets and storage completions free to progress. A comparison against Seastar should keep TLS placement identical on both sides.
 
-The [connection turnover experiment](admission.md) measured about 500 µs of server CPU per new TLS session. With 100 new sessions per second the median one-second GET p99 on established connections rose to about 248 µs. A shared pending limit protects connection slots during slow admissions. Compare the same arrival schedule with a dedicated proxy CPU to test whether moving handshake work off the storage owners protects existing clients.
+The [connection turnover experiment](admission.md) measured about 500 µs of server CPU per new TLS session. With 100 new sessions per second the median one-second GET p99 on established connections rose to about 248 µs. A shared pending limit protects connection slots during slow admissions. The [comparison with one dedicated proxy CPU](admission.md#comparing-tls-placement) put the established TLS sessions behind the same polling worker as the new ones. The proxy delivered 10.37% of GETs late during connection turnover. Native TLS delivered 1.95% late. Keep the fast path distributed across owners while testing how to isolate expensive admissions.
 
 ## Seastar comparison
 
