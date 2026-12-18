@@ -185,6 +185,12 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
     row.update(digest=digest, model=events)
     time.sleep(.12)  # Every acknowledged PX 100 deadline has now elapsed.
     begin = time.monotonic_ns()
+    if scratch is not None:
+        # Never try a direct SPDK attach after killing the UIO owner.
+        # The operator supplies a local hook for this disposable controller.
+        subprocess.run([scratch["rebind"], scratch["pci"]], check=True, timeout=60)
+        row["rebind_ns"] = time.monotonic_ns() - begin
+        begin = time.monotonic_ns()
     reopen_options = ["--handshake-cpu", "5"] if worker else []
     with serve(4, "--ring", *reopen_options, **fixture) as (_, client):
         after = client.info()

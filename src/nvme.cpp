@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
+#include "nvme_attach.hpp"
 #include "nvme_layout.hpp"
 #ifdef TOWER_SCRATCH
 #include "scratch.hpp"
@@ -386,6 +387,14 @@ NvmeSet connect_drives(const std::vector<std::string>& routes, unsigned nsid, bo
             for (const auto& other : allowed)
                 if (spdk_pci_addr_compare(&pci, &other) == 0)
                     throw std::invalid_argument("duplicate PCI address");
+#ifdef __linux__
+            static_assert(offsetof(spdk_nvme_registers, cc) == 0x14);
+            static_assert(offsetof(spdk_nvme_registers, csts) == 0x1c);
+            char bdf[32]{};
+            if (spdk_pci_addr_fmt(bdf, sizeof(bdf), &pci) < 0)
+                throw std::runtime_error("format PCI address");
+            check_pcie_attach(std::filesystem::path("/sys/bus/pci/devices") / bdf);
+#endif
             allowed.push_back(pci);
         }
     }

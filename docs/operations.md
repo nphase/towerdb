@@ -1,5 +1,7 @@
 # Verification, backups and recovery drills
 
+**After an abrupt UIO shutdown, fence users and reset the dedicated controller before any SPDK attachment, including offline verification.** Read the [failure report and startup checks](remote-ssd.md#failed-recovery-on-direct-reattachment) first.
+
 Stop the single-node server first. Keep an independent backup of each shard file. Use the same key capacity and shard count as the original server. A versioned copy is per shard. There is no cross-file online snapshot guarantee.
 
 ```sh

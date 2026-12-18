@@ -11,7 +11,7 @@ from types import SimpleNamespace
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
 from control_report import report as control_report
-from cycle_ledger import replay
+from cycle_ledger import replay, write_volume
 from cycle_report import comparison, report, validate, verify_drives
 from cycle_trace import live_report, report as trace_report, verify
 import admission_report
@@ -77,6 +77,15 @@ for suite, fn in (("trace", trace_report), ("compare", lambda rows: trace_report
         fn(group)
     assert table.getvalue().strip() in (repo / "docs/backlog.md").read_text()
     reject(fn, group[:-1])
+
+# Removed SETs must not count as accepted client payload. The raw page
+# counter includes record rounding, publications and copied extents.
+refused = series("cycle-live")[0]
+assert refused["CAPACITY"]["refused"] == 924
+assert write_volume(refused) == (95551248, 42243)
+for field in ("logical_bytes", "pages_written"):
+    reject(write_volume, dict(refused, info=dict(refused["info"], **{field: 1})))
+reject(write_volume, dict(refused, REFUSED_SLOTS={}))
 
 controls = series("wire-controls")
 with redirect_stdout(StringIO()) as table:
@@ -209,6 +218,7 @@ def remote_trials(suite, p99):
     assert len(rows) == 8 and {r["digest"] for r in rows} == {expected}
     assert [r["GET"]["p99_ns"] for r in rows] == p99
     assert sum(len(r["ADMISSION"]["times"]) for r in rows) == 24000
+    assert {write_volume(r) for r in rows} == {(691585112, 303979)}
     for row in rows:
         assert row["LOAD"]["completed"] == 960000 and not row["CAPACITY"]["refused"]
         assert row["checked"] == 7820 and row["CHURN"]["ttl_writes"] == 9000
@@ -221,6 +231,18 @@ def remote_trials(suite, p99):
     reject(admission_report.remote, [dict(rows[0], GET_8192={"samples": 1}), *rows[1:]])
     return rows
 
+
+# Keep the failed restart visible without crediting its expected version
+# ledger as verified storage. The duplicate offsets exclude both commit pages.
+failed = json.loads((repo/"docs/results/gce-pcie-failure.json").read_text())
+assert "checked" not in failed and "reopened" not in failed
+assert failed["failure"]["error"] == "reactor fenced: invalid record"
+assert failed["LOAD"]["completed"] == 960000 and not failed["CAPACITY"]["refused"]
+assert failed["GET"]["p99_ns"] == 47251455
+assert [len(t["duplicates"]) for t in failed["failure"]["owners"]] == [0, 7, 13, 11]
+assert all(2 <= page < 32768 for t in failed["failure"]["owners"] for page in t["duplicates"])
+assert write_volume(failed) == (918923480, 404110)
+assert replay(failed)[2] == failed["digest"]
 
 remote_proxy = remote_trials("turnover", [236287, 267263, 1495039, 637951, 658431, 1579007, 248319, 239359])
 assert sum(r["GET"]["p99_ns"] < 250000 for r in remote_proxy) == 3

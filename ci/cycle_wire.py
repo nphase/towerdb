@@ -251,6 +251,7 @@ if __name__ == "__main__":
     cli.add_argument("output", type=Path, nargs="?")
     cli.add_argument("--separate-kernels", action="store_true")
     cli.add_argument("--scratch-pci", help="explicit BDF for disposable PCIe test slices")
+    cli.add_argument("--scratch-rebind", type=Path, help="local fixture hook to reclaim the test controller after SIGKILL")
     wire_arguments(cli)
     args = cli.parse_args()
     if args.role == "order":
@@ -265,11 +266,13 @@ if __name__ == "__main__":
             import re
             check(args.separate_kernels and re.fullmatch(r"[a-f0-9]{4}:[a-f0-9]{2}:[a-f0-9]{2}\.[0-7]",
                                                           args.scratch_pci or "")
-                  and os.environ.get("TOWER_SCRATCH_SERIAL"), "dedicated PCIe test controller required")
+                  and args.scratch_rebind and args.scratch_rebind.is_absolute()
+                  and args.scratch_rebind.is_file() and os.access(args.scratch_rebind, os.X_OK)
+                  and os.environ.get("TOWER_SCRATCH_SERIAL"), "dedicated controller and reset hook required")
             scratch = dict(pci=args.scratch_pci, serial=os.environ["TOWER_SCRATCH_SERIAL"],
-                           slot=wire_order("pcie").index(args.output.name)+1)
+                           slot=wire_order("pcie").index(args.output.name)+1, rebind=args.scratch_rebind)
         else:
-            check(not args.scratch_pci, "unexpected PCIe option")
+            check(not args.scratch_pci and not args.scratch_rebind, "unexpected PCIe option")
         env["TOWER_PASSWORD"] = os.environ["TOWER_PASSWORD"]
         if args.role == "client":
             client(args)

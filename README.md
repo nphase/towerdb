@@ -6,6 +6,8 @@ TowerDB is an experimental, [source-available](#license) key-value store for lat
 
 See the [project update](docs/status.md) for all eight phases, the 100B-key capacity gap and the remote latency results. The [validation register](docs/validation.md#project-status) links the tests behind each claim.
 
+**PCIe recovery warning.** A [forced UIO restart corrupted three shards](docs/remote-ssd.md#failed-recovery-on-direct-reattachment) on a virtual controller. After process loss, fence the device and reset the dedicated controller before SPDK attachment. Disable unattended restarts on this path.
+
 ## Run locally
 
 Use CMake 3.20+, a C++23 compiler and Python 3 for the network tests. The default build targets Linux and macOS. SPDK and Raft are optional.

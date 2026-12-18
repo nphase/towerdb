@@ -52,6 +52,40 @@ def stream(count, operations):
     return list(requests(count, operations))
 
 
+@lru_cache(maxsize=4)
+def planned_sets(count, operations):
+    """Totals by record width, including serial preload, before refusals."""
+    sets = [0] * len(SIZES)
+    for i in range(count):
+        sets[width(i)] += 1
+    for i, write in stream(count, operations):
+        if write:
+            sets[width(i)] += 1
+    return tuple(sets)
+
+
+def write_volume(row):
+    """For a validated mixed trial, separate client payload from engine writes."""
+    n = row["plan"]["keys"]
+    counts = list(planned_sets(n, row["CAPACITY"]["offered"]))
+    for label in row["REFUSED_SLOTS"]:
+        counts[width(key_id(int(label[1:]), n))] -= 1
+    commands = sum(counts)
+    check(min(counts) >= 0 and commands == n + row["SET"]["samples"], "accepted SET count")
+    payload = sum(c * (k + v) for c, (k, v) in zip(counts, SIZES))
+    data_pages = sum((idx + 1) * c for idx, c in enumerate(counts))
+    m = row["info"]
+    # SET records add a 20-byte header. Expiration can append a tombstone
+    # or the cleaner can discard the record without one.
+    extra = m["logical_bytes"] - payload - 20 * commands
+    expiry = sum(o["expiry_commits"] for o in m["owners"])
+    check((20 + SIZES[0][0]) * expiry <= extra <= (20 + SIZES[-1][0]) * row["CHURN"]["ttl_writes"],
+          "logical SET or expiry bytes")
+    check(m["pages_written"] >= data_pages + m["commit_generations"] + expiry,
+          "missing data, publication or expiry pages")
+    return payload, data_pages
+
+
 def replay(row):
     p = row["plan"]
     count = p["keys"]

@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+from cycle_ledger import write_volume
 from cycle_report import (ADMISSIONS, OWNER_WATCHED, PROFILED, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
                           proxy_mode, validate, wire_arguments, wire_order)
 import admission_report
@@ -147,6 +148,21 @@ def native_detail(rows):
               f'{peak/1e6:,.3f} | {r["LOAD"]["drain_ns"]/1000:,.1f} | {r["checked"]:,} |')
 
 
+def storage(rows):
+    print()
+    print("| Slot | TLS | New/s | Client MiB | Engine MiB written | Write ratio | Cleaner commits | Peak backlog | Drain ms | Rebind ms | Reopen ms |")
+    print("|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for row in rows:
+        m = row["info"]
+        payload, _ = write_volume(row)
+        written = m["pages_written"] * 4096
+        backlog = max(w["backlog"] for w in row["windows"])
+        print(f'| {m["scratch_slot"]} | {admission_report.path(row)} | {row["ADMISSION"]["hz"]} | '
+              f'{payload/2**20:,.2f} | {written/2**20:,.2f} | {written/payload:.2f} | '
+              f'{m["checkpoints"]:,} | {backlog:,} | {row["LOAD"]["drain_ns"]/1e6:,.3f} | '
+              f'{row["rebind_ns"]/1e6:,.1f} | {row["reopen_ns"]/1e6:,.1f} |')
+
+
 def report(rows, suite="wire", *, separate=False):
     if suite == "pcie":
         check(separate and rows and rows[0]["info"].get("scratch_device_pages") and
@@ -163,6 +179,8 @@ def report(rows, suite="wire", *, separate=False):
             admission_report.turnover(rows)
             if separate:
                 admission_report.remote(rows)
+            if suite == "pcie":
+                storage(rows)
         else:
             admission_report.report(rows)
         return

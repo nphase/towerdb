@@ -203,7 +203,8 @@ def validate(row):
     if suite == "pcie":
         expected.update(nvme_namespace_pages=131072, nvme_shard_pages=32768, scratch_pcie=1,
                         scratch_slot=wire_order(suite).index(row["case"])+1)
-        check(m["scratch_device_pages"] >= 9*131072 and row["reopen_ns"] > 0
+        check(m["scratch_device_pages"] >= 9*131072 and row.get("rebind_ns", 0) > 0
+              and row["reopen_ns"] > 0
               and row["verified_by_owner"] == [layout(n).count(i) for i in range(4)],
               "scratch geometry or restart coverage")
     else:

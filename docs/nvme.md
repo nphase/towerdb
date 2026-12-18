@@ -43,6 +43,10 @@ taskset -c 0 ./build/read_bench pcie "$transport" 4096 8192 50000
 
 Collect the four READ lines in order. Run `python3 ci/nvme_report.py measurements.log` to validate the paired runs. The [report](../ci/nvme_report.py) checks matching generation, workload, page counts, sample count and percentile order. For 8 KiB values it expects three pages per timed GET. A generation match cannot establish physical device identity. Verify the device independently. The over_budget counter includes every timed GET taking at least 250 µs.
 
+## PCIe restart safety
+
+[Forced UIO restarts corrupted data in a virtual PCIe test](remote-ssd.md#failed-recovery-on-direct-reattachment). After a process loss, stop all users, reset the dedicated controller under operator control and confirm exclusive ownership before attaching again. An offline verifier also attaches to the controller. The UIO startup guard applies before SPDK initialization in both the server and offline tools.
+
 ## Google Cloud virtual PCIe results
 
 On December 16, 2026 TowerDB used SPDK 25.05 to drive the NVMe controller presented to an Ubuntu 24.04 N2-standard-8 VM. The test used a single fresh 375 GiB [Google Cloud Local SSD](https://cloud.google.com/compute/docs/disks/add-local-ssd) and a separate SCSI boot disk. The guest handed the scratch controller to `uio_pci_generic` for SPDK and returned it to `nvme` for Linux direct I/O. Both paths accessed the same raw namespace. This exercises guest kernel bypass. The physical controller and host storage stack were outside the experiment.

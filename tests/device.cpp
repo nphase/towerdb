@@ -3,6 +3,7 @@
 #include "store.hpp"
 #include "histogram.hpp"
 #include "scratch.hpp"
+#include "nvme_attach.hpp"
 #include <memory>
 #include <stdexcept>
 
@@ -20,7 +21,59 @@ template <class Error, class F> void rejects(F f) {
     }
     throw std::runtime_error("expected rejection");
 }
+#ifdef __linux__
+static void attach_states() {
+    namespace fs = std::filesystem;
+    char pattern[] = "/tmp/tower-attach-XXXXXX";
+    CHECK(::mkdtemp(pattern));
+    fs::path dev(pattern);
+    auto bind = [&](const char* driver) {
+        fs::remove(dev / "driver");
+        fs::create_symlink(driver, dev / "driver");
+    };
+    auto refused = [&] { rejects<std::runtime_error>([&] { check_pcie_attach(dev); }); };
+    refused();
+    bind("nvme");
+    refused();
+    bind("vfio-pci");
+    check_pcie_attach(dev);
+    bind("uio_pci_generic");
+    std::ofstream(dev / "class") << "0x020000\n";
+    refused();
+    std::ofstream(dev / "class") << "0x010802\n";
+    refused();
+    std::ofstream(dev / "resource0") << "short";
+    refused();
+    auto status = [&](uint32_t cc, uint32_t csts) {
+        uint32_t registers[8]{};
+        registers[5] = htole32(cc);
+        registers[7] = htole32(csts);
+        std::ofstream(dev / "resource0", std::ios::binary)
+            .write(reinterpret_cast<const char*>(registers), sizeof(registers));
+    };
+    for (auto driver : {"uio_pci_generic", "igb_uio"}) {
+        bind(driver);
+        status(0, 0);
+        check_pcie_attach(dev);
+        status(0, 8);
+        check_pcie_attach(dev);
+        for (auto state : {1u, 2u, 0xffffffffu}) {
+            status(0, state);
+            refused();
+        }
+        status(0x460001, 0);
+        refused();
+        status(0x460001, 1);
+        refused();
+    }
+    fs::remove_all(dev);
+}
+#endif
+
 int main() {
+#ifdef __linux__
+    attach_states();
+#endif
     constexpr auto capacity = 9 * scratch::pages;
     for (uint64_t i = 1; i <= 8; ++i) {
         auto slot = std::to_string(i);

@@ -9,7 +9,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"ci"))
 from resume_capacity import kill, target
-from spdk_group import command, env, serve
+from spdk_group import TRANSPORT, command, env, serve
 
 REGION = 512 << 20
 
@@ -50,13 +50,23 @@ with tempfile.TemporaryDirectory() as name:
                 assert db.set("same", bytes([slot])*8192)
                 kill(proc)
         assert not any(counters()["bytes_written"][1:])
-    with target(root, images, 1):
+    with target(root, images, 1) as counters:
         for slot in (2, 1):
             settings = dict(slot=slot, serial="TOWER0001", pci=None)
             with serve(4, "--ring", scratch=settings) as (_, db):
                 assert db.get("same") == bytes([slot])*8192
+        # Exercise the real snapshot exporter against the first region
+        # after a second region has been written and both have reopened.
+        previous = counters()["bytes_written"]
+        output = root/"export"
+        subprocess.run([sys.executable, "-B", Path(__file__).resolve().parents[1]/"tools/snapshot.py",
+                        "backup-tcp", TRANSPORT, output, "--towerctl", "./towerctl_scratch",
+                        "--shards", "4", "--keys", "2048"], check=True, timeout=90,
+                       env=dict(env, TOWER_SCRATCH_SERIAL="TOWER0001", TOWER_SCRATCH_SLOT="1"))
+        assert previous == counters()["bytes_written"]
+        assert all((output/f"data/db.4.{i}").stat().st_size == REGION//4 for i in range(4))
     with first.open("rb") as f:
         for offset in (REGION-4096, 4*REGION-4096):
             f.seek(offset)
             assert f.read(8) == b"sentinel"
-print("verified serial, bounds, nonblank rejection, both regions and guard pages")
+print("verified serial, bounds, nonblank rejection, both regions, offline export and guard pages")
