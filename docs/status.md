@@ -6,7 +6,16 @@
 - **Capacity.** Load 100 billion live records on one host. Include expiry, churn, space for cleaning, a restart and an independent check of the values.
 - **Durability.** Verify acknowledged writes across physical power cuts, measure SSD wear through a 72-hour run and restore onto independent hardware.
 
-**Current decision.** Keep native C++ reactors, SPDK, Linux TCP and persistent connections. The [small five-minute run](native-tls.md) reached 114.9 µs on one VM. [Two remote tests](network.md#two-host-spdk-comparison) using proxy TLS reached 561.2 and 653.3 µs at a lower rate. The [million-record file-backed run](file-cycle.md) reached 32.93 ms. These workloads differ, so the next comparison needs the same arrivals and working set on independent hosts. The [matched MGET tests](async-mget.md#matched-admission-and-stall-timing) also show how a single delayed reply can stall later arrivals on its connection.
+## What the results mean
+
+| Question | Strongest evidence | Decision |
+|---|---|---|
+| Can a remote bidder depend on 250 µs GET p99? | A [five-minute local run](native-tls.md) reached 114.9 µs. [Two remote runs](network.md#two-host-spdk-comparison) with proxy TLS reached 561.2 and 653.3 µs at a lower rate. | Keep native C++ reactors, SPDK, Linux TCP and persistent connections. Compare TLS placement on independent hosts with identical arrivals. |
+| Can it hold 100 billion records? | The [index test](experiments.md#concurrent-100-billion-entry-index-check) split the entries across two hosts. The [full-record test](live-churn.md) checked one million 8 KiB values on one host. | Size the index, expiry and log for the actual record distribution. The verified live population is 0.001% of the target. |
+| Can it recover acknowledged writes? | The [fault model](reclaim-reads.md#validation) covered 8,025 simulated interruptions. Process-loss tests reopened file-backed NVMe/TCP targets with the VM powered. | Use the [independent ledger](operations.md#independent-acknowledgment-ledger) for physical power cuts before trusting the durability guarantee. |
+| Is Seastar the next production runtime? | [One of eight shared-machine trials](desktop-path.md) met the latency goal. Both runtimes reopened the other runtime's data. | Keep Seastar available for single-shard comparisons. Repeat on dedicated hardware before moving the multicore server. |
+
+The [matched MGET tests](async-mget.md#matched-admission-and-stall-timing) show how a single delayed reply can stall later arrivals on its connection. That is why the client measures from scheduled arrival and keeps requests that finish after the measurement window.
 
 ## What works today
 
@@ -27,8 +36,8 @@ The [initial model](experiments.md#device-fault-model) supplies deterministic fa
 | M1 · Index | Billion-key benchmarks and a two-host test of 100 billion index entries. All 100 billion IDs routed. [One million live values verified](live-capacity.md#one-million-full-values). [The loader can check live limits](live-capacity.md#checking-a-planned-population-against-the-live-server). [Timed updates and restart on the same capacity fixture](live-churn.md). | Full live payloads on one host with measured memory use and recovery. |
 | M2 · NVMe | SPDK reads and writes, DMA buffers, NVMe/TCP and virtual PCIe comparison with direct I/O. | Physical PCIe drives under sustained traffic. |
 | M3 · Network | Pinned owners, multiple controllers, RESP, Redis comparisons, AUTH, mutual TLS and a shared limit on pending connections. | Remote multicore test with separate client and server hosts, including connection churn. |
-| M4 · Space and expiry | TTL, asynchronous expiry and reclamation, circular log, packing, high-fill tests and [offline drive counters](operations.md#measuring-controller-and-media-writes). | Sustainable write admission and physical NAND wear at steady state. |
-| M5 · Recovery | Group commit, checkpoints, simulated cuts, [read-only NVMe replay](operations.md#inspecting-a-stopped-nvme-database) and full-value checks after process loss. | Power interruption under acknowledged writes with known drive-cache settings. |
+| M4 · Space and expiry | TTL, asynchronous expiry and reclamation, circular log, packing, high-fill tests, [combined cleaner reads](reclaim-reads.md) and [offline drive counters](operations.md#measuring-controller-and-media-writes). | Sustainable write admission and physical NAND wear at steady state. |
+| M5 · Recovery | Group commit, checkpoints, simulated cuts, [lost batch replies](live-capacity.md#conditional-batches), [read-only NVMe replay](operations.md#inspecting-a-stopped-nvme-database) and full-value checks after process loss. | Power interruption under acknowledged writes with known drive-cache settings. |
 | M6 · Latency | Bounded scheduling, metrics, client timing and [owner diagnostics](owner-watch.md). | Repeatable remote p99 under 250 µs with no failed writes. |
 | M7 · Operations | Fuzzing, upgrade checks, backup and restore, interruption tests and cross-kernel recovery in CI. | Long soak, physical replacement drill and security review. |
 | M8 · Clustering | [Fixed three-voter Raft prototype](cluster.md) with leader loss and rejoin tests. | Independent replication groups, safe rebalancing and secure membership changes. Each voter currently holds every record. |
@@ -77,7 +86,7 @@ A separate [encrypted MGET comparison](async-mget.md#concurrent-encrypted-traffi
 
 In the [independent GET comparison](independent-gets.md), all four one-minute runs met the aggregate goal. Seven one-second windows still missed it. During a deliberately delayed commit, GETs on unrelated keys finished about 400 ms sooner on native and Seastar. Under ordinary mixed traffic the option advanced only 32 reads across two minutes. Keep it experimental.
 
-Across [677 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 129 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
+Across [681 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 129 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 In the [single-shard runtime comparison](desktop-path.md), Seastar reached 325 and 219 µs with a Linux client. Native reached 353 and 667 µs. Only one of the eight trials met the goal. Each server reopened the other runtime's data after process loss. The Linux client, macOS client and RAM target shared one physical machine.
 

@@ -13,7 +13,11 @@ from reclaim_reads_report import compare, idle, validate, verify
 data = root/"docs/results/reclaim-reads"
 idle(data/"idle.jsonl")
 pilot = compare(data/"pilot", "BA")
-assert all(row["keys"] == 16000 and row["seconds"] == 3 for row in pilot)
+assert all(row["keys"] == 16000 and row["seconds"] == 3 and row["sets"] == 1350
+           and row["gets"] == 7650 and row["expired"] == 87 for row in pilot)
+assert pilot[0]["final_backlog"] == 374 and pilot[0]["drain_ms"] == 205.262502
+assert 2807 < pilot[0]["effective_rate"] < 2809
+assert 4.81 < pilot[0]["controller_write_ratio"] < 4.82
 
 
 def reject(call):
@@ -29,7 +33,8 @@ base = json.loads((arm/"verified.json").read_text())
 stream = verify(arm/"stream.txt", deadlines=True)
 for path in (("combined",), ("before", "storage_refusals"), ("before", "checkpoints"),
              ("cleaner", 1, "reads_saved"), ("cleaner", 2, "commits"), ("final", "bytes_written", 0),
-             ("initial", "num_read_ops", 3), ("recovered", "expired"), ("recovered", "digest")):
+             ("initial", "num_read_ops", 3), ("final", "num_read_ops", 0), ("load", "reused"),
+             ("load", "msetnx_by_owner", 0), ("recovered", "expired"), ("recovered", "digest")):
     row = deepcopy(base)
     node = row
     for part in path[:-1]:

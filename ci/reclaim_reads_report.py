@@ -7,6 +7,7 @@ import re
 import sys
 
 from durable_report import check
+from insert_report import load_bounds
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
 from live_schedule import Versions
 from stream_check import verify
@@ -37,12 +38,18 @@ def validate(row, stream, merged):
           and load["payload_bytes"] == 8192 * count and recovery["recovery_scan_ns"] > 0
           and row["reopen_ns"] > 0, "missing or wrong recovered data")
     owners = load["routing"]["observed_keys"]
+    groups = load["msetnx_by_owner"]
+    low, high, *_ = load_bounds(count, 4, load["workers"], load["checkpoint_keys"])
+    check(load["action"] == "load" and load["count"] == count and load["elapsed_ns"] > 0
+          and load["reused"] == load["checkpointed_before"] == 0
+          and len(groups) == 4 and low <= sum(groups) <= high
+          and all(0 <= g <= n <= 7 * g for g, n in zip(groups, owners)), "invalid grouped load")
     check(len(owners) == 4 and sum(owners) == count and owners == load["routing"]["expected_keys"]
           and load["routing"]["ring_start_pct"] == 75
           and load["routing"]["pages_per_shard"] == row["pages_per_owner"]
           and state["cache_mib"] == state["storage_refusals"] == 0
           and coverage["persistent"] <= state["keys"] <= count, "capacity or admission")
-    check(len(row["hashes"]) == 4 and all(re.fullmatch(r"[a-f0-9]{64}", s) for s in row["hashes"]),
+    check(len(row["hashes"]) == len(set(row["hashes"])) == 4 and all(re.fullmatch(r"[a-f0-9]{64}", s) for s in row["hashes"]),
           "missing image hash")
     start, end = row["initial"], row["final"]
     for phase in (start, end):
@@ -55,6 +62,11 @@ def validate(row, stream, merged):
           and sum(end["bytes_read"]) >= state["pages_read"] * 4096 > sum(start["bytes_read"])
           and len(row["recovery_bytes"]) == 4 and all(n >= 0 and n % 4096 == 0 for n in row["recovery_bytes"]),
           "controller accounting")
+    # All accepted SETs include an 8-byte key and 8 KiB value and need
+    # three pages. Descriptors, expiry and relocation add to this minimum.
+    writes = coverage["sets"]
+    written = sum(end["bytes_written"])
+    check(written >= 3 * writes * 4096, "missing foreground write traffic")
     check(len(row["cleaner"]) == 4, "missing owner")
     for i, owner in enumerate(row["cleaner"]):
         commands, saved, commits = (owner[k] for k in ("reads", "reads_saved", "commits"))
@@ -63,17 +75,29 @@ def validate(row, stream, merged):
         check(0 <= commits <= commands <= (commits + 1) * (2 if merged else 5)
               and 0 <= saved <= 3 * commands and (merged or not saved)
               and 0 <= owner["writes"] <= 2 * commits, "invalid owner counts")
+        # Before the first timed arrival, MGET and PTTL each inspect
+        # every sealed three-page record. There is no page cache here.
+        issued = end["num_read_ops"][i] - start["num_read_ops"][i]
+        pages = (end["bytes_read"][i] - start["bytes_read"][i]) // 4096
         check(start["bytes_read"][i] >= owners[i] * 3 * 4096
-              and end["num_read_ops"][i] - start["num_read_ops"][i] >= commands + owners[i]
-              and end["bytes_read"][i] > start["bytes_read"][i], "missing device traffic")
+              and 0 < start["num_read_ops"][i] <= start["bytes_read"][i] // 4096
+              and commands + 2 * owners[i] <= issued <= pages
+              and pages >= 6 * owners[i] + commands + saved, "missing device traffic")
     totals = {k: sum(owner[k] for owner in row["cleaner"]) for k in ("reads", "reads_saved", "commits")}
     check(totals["commits"] == state["checkpoints"] > 0 and bool(totals["reads_saved"]) == merged,
           "no cleaning or inconsistent publications")
-    return dict(**totals, p99_ms=stream["get_p99_ns"] / 1e6, late=stream["late_gets"],
-                missed=stream["deadlines"]["missed_seconds"], expired=coverage["expired"],
+    deadlines = stream["deadlines"]
+    check((deadlines["drain_ns"] > 0) == (deadlines["final_backlog"] > 0), "drain mismatch")
+    return dict(**totals, gets=coverage["gets"], sets=writes,
+                p99_ms=stream["get_p99_ns"] / 1e6, p999_ms=stream["get_p999_ns"] / 1e6,
+                set_p99_ms=deadlines["set_p99_ns"] / 1e6, late=stream["late_gets"],
+                missed=deadlines["missed_seconds"], expired=coverage["expired"],
+                peak_backlog=stream["peak_backlog"], final_backlog=deadlines["final_backlog"],
+                drain_ms=deadlines["drain_ns"] / 1e6,
+                effective_rate=stream["commands"] / (stream["seconds"] + deadlines["drain_ns"] / 1e9),
                 target_reads=sum(end["num_read_ops"]) - sum(start["num_read_ops"]),
                 read_bytes=sum(end["bytes_read"]) - sum(start["bytes_read"]),
-                write_bytes=sum(end["bytes_written"]))
+                write_bytes=written, controller_write_ratio=written / (writes * (8 + 8192)))
 
 
 def compare(folder, order):

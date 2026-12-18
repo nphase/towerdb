@@ -29,9 +29,17 @@ The [runner](../ci/live_churn_trial.py) creates a checkpointed range of full 8 K
 
 In the three-second pilot, the [combined run](results/reclaim-reads/pilot/1-B/verified.json) issued 641 cleaner reads and covered 1,923 additional source requests. The [separate run](results/reclaim-reads/pilot/2-A/verified.json) issued 2,560 reads. They finished 638 and 637 cleanup publications respectively. GET p99 was 211.81 ms combined and 117.31 ms separate. Both verified 15,913 persistent values and 87 expected expiries after restart.
 
+The pilot had 374 unfinished requests with combined reads at three seconds and 161 with separate reads. They took 205.26 ms and 88.36 ms respectively to drain. The effective rates including that time were 2,808 and 2,914 operations/s against 3,000 offered.
+
 An initial attempt to repeat the comparison with one million values stopped during the baseline load after a five-second socket read timeout. No timed requests had started. The runner now logs each completed chunk and allows 60 seconds for the offline loader's socket reads. The scheduled arrivals and latency budget are unchanged.
 
 If a load, timed run or restart verifier exits unsuccessfully, the runner first records the failed phase and elapsed seconds in `failure.jsonl` in that phase's output directory. It then samples INFO on the control connection and records available per-owner key, publication, pending request and refusal counters or the error class if INFO fails. This snapshot describes a later instant. Use it alongside the [loader diagnostic](live-capacity.md#conditional-batches) and any partial stream. A failed trial cannot pass the comparison checker.
+
+### Reading the counters
+
+The [report](../ci/reclaim_reads_report.py) counts client backlog at one-second boundaries. The effective rate divides all completed operations by the scheduled duration plus any time needed to finish outstanding replies. GET and SET percentiles include that delay. Traffic starts after the client reads every value with MGET and checks each deadline with PTTL.
+
+Target counters cover the interval from the end of startup through termination. This includes both preflight reads for every record, the timed phase, any drain and background work through process loss. The preflight does no client writes. The controller write ratio divides all bytes written in this interval by the number of accepted SETs times 8,200 bytes for the key and value. It includes metadata, expiry and relocation. The initial load and restart scan have their own counters. Measuring physical NAND wear still needs [drive telemetry](operations.md#measuring-controller-and-media-writes).
 
 ## Validation
 
