@@ -14,6 +14,8 @@ The [optional loader check](live-capacity.md#checking-a-planned-population-again
 
 ## Initial load sizing
 
+The [foreground turnover calculation](live-churn.md#can-the-schedule-turn-over-every-log) uses the measured routing histogram to check whether a proposed 85/15 schedule can write a full log of 8 KiB values on every owner.
+
 Only the ID distribution was measured at full scale. The table models an initial load of distinct keys with 8 KiB values, durable publication after every SET, no deletes or overwrites and the default 75% circular cleaning trigger. Each record occupies three 4 KiB pages including its header and checksum. A 256-byte key with the same value also takes three pages, but its hash distribution may differ.
 
 - **Largest** is the smallest per-owner `--keys` setting that could hold this exact population, assuming adequate device space. It leaves no capacity for growth on the busiest owner.

@@ -7,9 +7,9 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"tools"))
-from live_schedule import Versions
+from live_schedule import Versions, turnover
 from stream_check import fields, verify
-from cycle_ledger import expires, requests
+from cycle_ledger import expires, requests, shard
 
 
 def compare(count, commands):
@@ -59,6 +59,49 @@ for commands in (16_000 * 72 * 3600, 10_000_000 * 604800):
         if commands < limit:
             untouched = (total * 1000003 + lane * 31337) % (limit // 20)
             assert schedule.version(20 * untouched + lane) == 0
+
+routes = (root/"docs/results/routes-100b.json").read_bytes()
+soak = turnover(limit, 16_000, 259_200, routes, 4)
+assert soak["status"] == "impossible" and soak["pages_per_owner"] == 100_000_332_136
+assert soak["sets_required_per_owner"] == 33_333_444_045
+assert soak["rate_floor"] == 3_429_380 and soak["seconds_floor"] == 55_555_741
+assert soak["set_page_bytes_floor"] == 1_638_405_441_699_840
+assert turnover(limit, soak["rate_floor"] - 20, 259_200, routes, 4)["status"] == "impossible"
+assert turnover(limit, soak["rate_floor"], 259_200, routes, 4)["status"] == "requires_routing_replay"
+assert turnover(limit, 10_000_000, 259_200, routes, 4)["status"] == "guaranteed_if_accepted"
+for kwargs in (dict(count=limit-20), dict(owners=0), dict(percent=96),
+               dict(pages=soak["pages_per_owner"]-1), dict(pages=1 << 40)):
+    args = dict(count=limit, rate=16_000, seconds=259_200, routes=routes, owners=4)
+    try:
+        turnover(**{**args, **kwargs})
+    except ValueError:
+        continue
+    raise AssertionError("invalid turnover sizing accepted")
+
+# Rebuild the smaller live fixture using the independent Python hash.
+# Check the bounds against every scheduled SET for partial and complete rotations.
+first, count = limit - 16000, 16000
+bins = [0] * 65536
+destinations = []
+for i in range(first, limit):
+    p = shard(i.to_bytes(8, "little"), 65536)
+    bins[p] += 1
+    destinations.append(p % 4)
+routing = json.dumps(dict(first=first, count=count, workers=1, id_sum=sum(range(first, limit)),
+                          hash_sum=0, bins=bins))
+for seconds, expected in ((3, "impossible"), (60, "requires_routing_replay"), (120, "guaranteed_if_accepted")):
+    sizing = turnover(count, 3000, seconds, routing, 4, pages=16516)
+    assert sizing["status"] == expected and sizing["sets_required_per_owner"] == 5505
+    totals, visits = [0]*4, [0]*20
+    for block in range(seconds * 150):
+        for j in (0, 7, 14):
+            lane = (j - block) % 20
+            position = (31337 * lane + visits[lane] * 1000003) % 800
+            visits[lane] += 1
+            totals[destinations[position * 20 + lane]] += 1
+    assert all(lo <= n <= hi for lo, n, hi in zip(sizing["scheduled_sets_min"], totals,
+                                                    sizing["scheduled_sets_max"]))
+    assert (min(totals) >= 5505) == (seconds >= 60)
 
 # If stride and lane size share a factor, the next coprime must be used.
 assert Versions(20 * 1000003, 160).version(20) == 141

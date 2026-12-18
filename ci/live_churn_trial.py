@@ -22,6 +22,7 @@ from route_capacity import LIMIT, parse, plan
 from reclaim_reads_report import ORDERS, control_trigger
 import capacity_journal
 import uncertain_set
+import settle_cleaning
 
 
 def failure_snapshot(client, folder, phase, seconds):
@@ -45,7 +46,7 @@ def failure_snapshot(client, folder, phase, seconds):
         print(json.dumps(sample, sort_keys=True), file=log)
 
 
-def run(root, output, count, seconds, rate, reopen_pct, comparison):
+def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False):
     first = LIMIT - count
     routes = root/"routes.json"
     routes.write_bytes(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
@@ -113,7 +114,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
             # Even an exact match cannot supply the lost acknowledgment.
             raise
 
-    def issue(proc, client, folder):
+    def issue(proc, client, folder, counters=None):
+        start = settle_cleaning.sample(client.info()) if settle else None
         try:
             result = invoke(client, folder, tool, "run", witness, folder/"stream.txt", *host,
                             "--rate", str(rate), "--seconds", str(seconds), "--ttl-ms", "100",
@@ -122,10 +124,14 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
             if proc.poll() is None:
                 kill(proc)
             raise
+        exited = time.monotonic_ns()
         info = client.info()
+        extra = {}
+        if settle:
+            info, extra["settlement"] = settle_cleaning.settle(client, counters, result, start, info, exited)
         check(info["storage_refusals"] == 0 and info["cache_mib"] == 0, "refusal or cached values")
         kill(proc)
-        return result, info
+        return result, info, extra
 
     def recover(folder, media, result, info, written, epoch=1, **extra):
         print("reopening", folder.name, flush=True)
@@ -159,7 +165,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
             if comparison:
                 kill(proc)
             else:
-                result, info = issue(proc, client, output)
+                result, info, _ = issue(proc, client, output)
         written = counters()["bytes_written"]
     if not comparison:
         recover(output, images, result, info, written)
@@ -194,7 +200,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
                 with serve(OWNERS, *options, **opts) as (proc, client):
                     initial = counters()
                     check(not any(initial["bytes_written"]), "unexpected writes on open")
-                    result, info = issue(proc, client, folder)
+                    result, info, extra = issue(proc, client, folder, counters)
                 final = counters()
             check(info["coalesce_reclaim_reads"] == combined and info["ring_start_pct"] == pct,
                   "unexpected read policy or cleaning trigger")
@@ -209,7 +215,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
                       "unexpected cleaning during control")
             digests.add(recover(folder, copies, result, info, final["bytes_written"],
                                 epoch=2 * trial + 1, initial=initial, final=final, hashes=baseline,
-                                cleaner=cleaner, combined=combined, trial_pct=pct, paced=paced, pacing=pacing))
+                                cleaner=cleaner, combined=combined, trial_pct=pct, paced=paced, pacing=pacing,
+                                **extra))
             check(len(digests) == 1, "changed workload across comparisons")
 
 
@@ -222,11 +229,17 @@ if __name__ == "__main__":
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
     cli.add_argument("--compare-reads", "--compare-cleaning", choices=ORDERS,
                      help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages")
+    cli.add_argument("--settle-cleaning", action="store_true",
+                     help="wait for automatic cleaning and expiry to become idle before killing the server")
     args = cli.parse_args()
+    if args.settle_cleaning:
+        check(args.compare_reads and args.rate == 3000 and args.reopen_pct == 95,
+              "settlement requires a comparison at 3000/s and --reopen-pct 95")
     check(20 <= args.count <= 1000000 and args.count % 20 == 0, "invalid fixture size")
     if args.compare_reads and "C" in args.compare_reads:
         check(20 <= args.rate <= 10000000 and args.rate % 20 == 0 and 1 <= args.seconds <= 604800,
               "invalid schedule for no-cleanup control")
     args.output.mkdir()
     with tempfile.TemporaryDirectory() as d:
-        run(Path(d), args.output, args.count, args.seconds, args.rate, args.reopen_pct, args.compare_reads)
+        run(Path(d), args.output, args.count, args.seconds, args.rate, args.reopen_pct,
+            args.compare_reads, args.settle_cleaning)

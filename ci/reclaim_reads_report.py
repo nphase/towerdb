@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
 from capacity_plan import trigger
 from cycle_ledger import expires, shard
 from live_schedule import Versions
-from stream_check import verify
+from stream_check import TARGET_NS, fields, verify
+from settle_cleaning import verify_settlement
 
 ORDERS = ["AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP"]
 
@@ -32,32 +33,70 @@ def idle(path, *, paced=False):
     return rows
 
 
-def cleaning_plan(plan, routes, rate):
-    """Bound each owner's first possible cleanup using scheduled SETs only."""
+def routed_writes(plan, owners):
     schedule = Versions(plan["count"], plan["commands"])
     stride = pow(schedule.inverse, -1, schedule.width)
     issued = [0] * 20
-    pages = routes["pages_per_shard"]
-    threshold = trigger(pages, routes["ring_start_pct"])
-    limits = [dict(sets=0, ttls=0, max_pages=3*n, earliest_ns=None)
-              for n in routes["observed_keys"]]
-    check(all(owner["max_pages"] < threshold for owner in limits), "cleanup during load")
     for block in range(plan["commands"] // 20):
         for lane in sorted((i - block) % 20 for i in (0, 7, 14)):
             slot = block * 20 + lane
             pos = (stride * issued[lane] + 31337 * lane) % schedule.width
             key = plan["first"] + 20 * pos + lane
             issued[lane] += 1
-            owner = limits[shard(key.to_bytes(8, "little"), len(limits))]
-            ttl = int(plan["ttl_ms"] > 0 and expires(slot + 1))
-            owner["sets"] += 1
-            owner["ttls"] += ttl
-            # A full SET occupies three pages. Give each TTL a separate
-            # tombstone at arrival, even when it would be overwritten.
-            owner["max_pages"] += 3 + ttl
-            if owner["earliest_ns"] is None and owner["max_pages"] >= threshold:
-                owner["earliest_ns"] = slot * 10**9 // rate
+            yield slot, shard(key.to_bytes(8, "little"), owners)
     check(issued == schedule.counts, "wrong write rotation")
+
+
+def turnover_timing(path, plan, pages, rate):
+    """Bound when each owner has acknowledged one ring span in SET data."""
+    span = pages - 2
+    scheduled = [0] * plan["owners"]
+    sets = plan["commands"] // 20 * 3
+    if sets < ((span + 2) // 3) * len(scheduled):
+        return None
+    writes = routed_writes(plan, len(scheduled))
+    after = None
+    with path.open(encoding="ascii") as lines:
+        for line in lines:
+            if not line.startswith("WINDOW "):
+                continue
+            w = fields(line.split()[1:])
+            if after is not None:
+                after["seconds"] += 1
+                after["gets"] += w["gets"]
+                after["late"] += w["late"]
+                after["missed"] += int(w["p99_ns"] >= TARGET_NS)
+                after["worst_p99_ns"] = max(after["worst_p99_ns"], w["p99_ns"])
+                continue
+            for _ in range(w["sets"]):
+                slot, owner = next(writes)
+                check(slot // rate + 1 == w["second"], "write schedule differs from stream")
+                scheduled[owner] += 1
+            # Charge every unfinished request to the least advanced owner,
+            # even if it is a GET. Include only later complete windows.
+            if 3 * (min(scheduled) - w["backlog"]) >= span:
+                after = dict(by_second=w["second"], scheduled=scheduled, backlog=w["backlog"],
+                             seconds=0, gets=0, late=0, missed=0, worst_p99_ns=0)
+    return after
+
+
+def cleaning_plan(plan, routes, rate):
+    """Bound each owner's first possible cleanup using scheduled SETs only."""
+    pages = routes["pages_per_shard"]
+    threshold = trigger(pages, routes["ring_start_pct"])
+    limits = [dict(sets=0, ttls=0, max_pages=3*n, earliest_ns=None)
+              for n in routes["observed_keys"]]
+    check(all(owner["max_pages"] < threshold for owner in limits), "cleanup during load")
+    for slot, i in routed_writes(plan, len(limits)):
+        owner = limits[i]
+        ttl = int(plan["ttl_ms"] > 0 and expires(slot + 1))
+        owner["sets"] += 1
+        owner["ttls"] += ttl
+        # A full SET occupies three pages. Give each TTL a separate
+        # tombstone at arrival, even when it would be overwritten.
+        owner["max_pages"] += 3 + ttl
+        if owner["earliest_ns"] is None and owner["max_pages"] >= threshold:
+            owner["earliest_ns"] = slot * 10**9 // rate
     peak = max(owner["max_pages"] for owner in limits)
     control = next((p for p in range(75, 96) if peak < trigger(pages, p)), None)
     return dict(owners=limits, trigger_pages=threshold, no_cleanup_pct=control)
@@ -74,7 +113,7 @@ def control_trigger(plan, routes, rate):
     return pct
 
 
-def validate(row, stream, merged, *, control=False, paced=False):
+def validate(row, stream, merged, *, control=False, paced=False, settled=False):
     plan = stream["live"]
     recovery, load, state = row["recovered"], row["load"], row["before"]
     count = plan["count"]
@@ -167,6 +206,9 @@ def validate(row, stream, merged, *, control=False, paced=False):
     if paced:
         check(sum(reasons.values()) > 0, "missing paced starts")
         totals["pacing"] = reasons
+    check(("settlement" in row) == settled, "wrong cleanup observation policy")
+    if settled:
+        totals["settlement"] = verify_settlement(row, coverage, bounds)
     deadlines = stream["deadlines"]
     check((deadlines["drain_ns"] > 0) == (deadlines["final_backlog"] > 0), "drain mismatch")
     return dict(**totals, trial_pct=pct, bounds=bounds, gets=coverage["gets"], sets=writes,
@@ -181,7 +223,7 @@ def validate(row, stream, merged, *, control=False, paced=False):
                 write_bytes=written, controller_write_ratio=written / (writes * (8 + 8192)))
 
 
-def compare(folder, order):
+def compare(folder, order, *, settled=False):
     baseline = None
     results = []
     for i, mode in enumerate(order, 1):
@@ -189,7 +231,10 @@ def compare(folder, order):
         row = json.loads((path/"verified.json").read_text())
         stream = verify(path/"stream.txt", deadlines=True, timing=True)
         timing = stream.pop("timing")
-        summary = validate(row, stream, mode == "B", control=mode == "C", paced=mode == "P")
+        summary = validate(row, stream, mode == "B", control=mode == "C", paced=mode == "P", settled=settled)
+        if settled:
+            summary["turnover"] = turnover_timing(path/"stream.txt", stream["live"],
+                                                  row["pages_per_owner"], 3000)
         for key in ("mean_unfinished", "peak_unfinished_lower_bound",
                     "peak_waiting_gets_lower_bound", "waiting_arrival_second"):
             summary[key] = timing[key]
@@ -210,6 +255,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("folder", type=Path)
     cli.add_argument("order", choices=ORDERS)
+    cli.add_argument("--settled", action="store_true", help="require post-traffic accounting")
     args = cli.parse_args()
-    for trial in compare(args.folder, args.order):
+    for trial in compare(args.folder, args.order, settled=args.settled):
         print(json.dumps(trial))

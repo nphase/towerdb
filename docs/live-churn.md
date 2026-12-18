@@ -82,6 +82,36 @@ Once a connection has made a full pass, only its last pass of writes can determi
 
 At 100 billion records the initial payload alone is 819.2 TB. The preflight rereads all of it and the recovery scan rereads every surviving value. The proposed 72-hour soak would update **0.62208%** of the IDs. Even with perfect admission it would leave 99,377,920,000 records untouched. Use a smaller high-occupancy test to exercise many overwrite cycles and measure the [full-size system](route-capacity.md) separately.
 
+### Can the schedule turn over every log?
+
+For a full-value test, count only the three data pages of each acknowledged SET toward turnover. Exclude metadata, expiry and relocation. The following command uses [measured ID routing](route-capacity.md) and the minimum equal owner size that permits the initial load below the 75% trigger.
+
+```sh
+python3 -B tools/live_schedule.py --keys 100000000000 --rate 16000 \
+  --seconds 259200 --ttl-ms 100 --routes docs/results/routes-100b.json --owners 4
+```
+
+For another layout, supply `--pages-per-owner` including the two descriptor pages and `--ring-start-pct` for the trigger. Supply a routing file covering the exact ID range. Its first ID appears in the output.
+
+| Sizing result at 100 billion records | Minimum |
+|---|---:|
+| Pages per owner including descriptors | 100,000,332,136 |
+| Full-value SETs to cover one owner | 33,333,444,045 |
+| SETs across all four owners | 133,333,776,180 |
+| Foreground data bytes written | 1,638,405,441,699,840 |
+| Seconds at 16,000 commands/s | 55,555,741 |
+| Commands/s over 72 hours, rounded up to a multiple of 20 | 3,429,380 |
+
+At the proposed 16,000 commands/s, the 72-hour schedule is too short for this check. Even with perfect allocation of the 15% writes it would take over 643 days. The client's maximum single run is seven days. The 72-hour rate floor is a necessary aggregate condition. It does not predict achievable throughput, account for skew or include preload, read traffic, the remaining storage work or the final recovery scan.
+
+The [planner](../tools/live_schedule.py) uses the permutation within each of the twenty lanes. Every complete rotation visits each key once. A partial rotation can visit a key at most once more. Bounds on visits per key, owner populations and the total remaining for other owners bound each owner's scheduled writes, without generating the whole stream.
+
+- `impossible` means either too few total SETs or an owner whose upper bound cannot cover its span.
+- `guaranteed_if_accepted` means even the least favorable assignment covers every span if all scheduled writes succeed.
+- `requires_routing_replay` means the bounds overlap the threshold. Compute exact per-owner arrivals and verify completion before making a claim.
+
+For example, the [16,000-key test](settled-cleaning.md#latency-after-a-full-log-of-foreground-writes) at 3,000 commands/s and 16,516 pages per owner requires replay at 60 seconds. The client stream proves all four owners had crossed by second 51. A short capacity load, a long soak and a sustained overwrite test answer different questions.
+
 ## Reproduce the file test
 
 Use the [allocator image](allocator.md#reproduce) with at least twelve guest CPUs. The [trial](../ci/live_churn_trial.py) creates four temporary files inside the container. It loads the highest IDs, checks owner counts, runs the timed client and restarts the server and target. The output directory contains the timing stream and verification summary. Temporary keys, certificates, journal and data images are discarded at exit.

@@ -62,18 +62,72 @@ class Versions:
                     expired=expired, persistent=keys - expired)
 
 
+def turnover(count, rate, seconds, routes, owners, *, percent=75, pages=None):
+    """Bound foreground turnover using the routing histogram and per-lane visit counts."""
+    from capacity_plan import check, parse, plan
+    check(20 <= rate <= 10_000_000 and rate % 20 == 0 and 1 <= seconds <= 604800, "invalid schedule")
+    population = parse(routes)
+    check(population["count"] == count, "routing count differs from the schedule")
+    sizing = plan(population["bins"], owners, percent)
+    if pages is None:
+        pages = sizing["pages"]
+    check(sizing["pages"] <= pages <= (1 << 39) + 1, "invalid owner size or cleaning during preload")
+    schedule = Versions(count, rate * seconds)
+    # Each lane walks a permutation. A partial rotation can touch each
+    # key at most once in addition to that lane's complete visits.
+    fewest = min(schedule.counts) // schedule.width
+    most = (max(schedule.counts) + schedule.width - 1) // schedule.width
+    total = sum(schedule.counts)
+    # Also bound what could have gone to the other owners together.
+    low = [max(fewest * n, total - most * (count - n)) for n in sizing["counts"]]
+    high = [min(most * n, total - fewest * (count - n)) for n in sizing["counts"]]
+    # Two descriptor pages are outside the log. Each SET takes three
+    # data pages. Exclude TTL, metadata and copies of live records.
+    span = pages - 2
+    needed = (span + 2) // 3
+    minimum = owners * needed
+    if total < minimum or min(high) < needed:
+        status = "impossible"
+    elif min(low) >= needed:
+        status = "guaranteed_if_accepted"
+    else:
+        status = "requires_routing_replay"
+    # Every block of 20 commands contains exactly three SETs.
+    blocks = (minimum + 2) // 3
+    return dict(first=population["first"], owners=owners, pages_per_owner=pages, ring_start_pct=percent,
+                keys_per_owner=sizing["counts"], scheduled_sets_min=low, scheduled_sets_max=high,
+                sets_required_per_owner=needed, aggregate_sets_floor=minimum,
+                rate_floor=20 * ((blocks + seconds - 1) // seconds),
+                seconds_floor=(blocks + rate // 20 - 1) // (rate // 20),
+                set_page_bytes_floor=minimum * 3 * 4096, status=status)
+
+
 if __name__ == "__main__":
     import argparse
     import json
+    from pathlib import Path
     cli = argparse.ArgumentParser(description="Predict coverage before running live_churn.py. No server access.")
     cli.add_argument("--keys", type=int, required=True)
     cli.add_argument("--rate", type=int, required=True)
     cli.add_argument("--seconds", type=int, required=True)
     cli.add_argument("--ttl-ms", type=int, required=True)
+    cli.add_argument("--routes", type=Path, help="route_counts JSON for this exact ID range")
+    cli.add_argument("--owners", type=int, help="number of equal ring slices in the routing plan")
+    cli.add_argument("--ring-start-pct", type=int, help="cleaning trigger for sizing, defaults to 75")
+    cli.add_argument("--pages-per-owner", type=int, help="actual slice size, defaults to minimum for initial load")
     args = cli.parse_args()
+    if (args.routes is None) != (args.owners is None):
+        cli.error("--routes and --owners must be supplied together")
+    if args.routes is None and (args.ring_start_pct is not None or args.pages_per_owner is not None):
+        cli.error("ring sizing requires --routes and --owners")
     if not (20 <= args.rate <= 10000000 and args.rate % 20 == 0 and 1 <= args.seconds <= 604800):
         cli.error("rate must be a multiple of 20 up to 10000000 and duration must be 1..604800 seconds")
     try:
-        print(json.dumps(Versions(args.keys, args.rate * args.seconds).coverage(args.ttl_ms), sort_keys=True))
-    except ValueError as e:
+        report = Versions(args.keys, args.rate * args.seconds).coverage(args.ttl_ms)
+        if args.routes is not None:
+            report["turnover"] = turnover(args.keys, args.rate, args.seconds, args.routes.read_bytes(), args.owners,
+                                          percent=75 if args.ring_start_pct is None else args.ring_start_pct,
+                                          pages=args.pages_per_owner)
+        print(json.dumps(report, sort_keys=True))
+    except (OSError, ValueError) as e:
         cli.error(str(e))

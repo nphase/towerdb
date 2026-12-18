@@ -67,7 +67,7 @@ Controller writes fell by 48.4% in the first pair and 49.2% in the second. In ru
 
 The [client timing](live-churn.md#where-late-reads-spent-time) separates waiting to dispatch from the round trip. Dispatch p99 was 0.79 and 4.71 ms with pacing, compared with 81.92 and 195.56 ms for A. Over 99% of total dispatch delay in every trial came from waiting for an earlier reply on the same connection. Even after dispatch, GET round-trip p99 exceeded 2 ms in both paced runs. The last run had at most five requests unfinished at the sampled second boundaries, yet the stream establishes a [lower bound](reclaim-reads.md) of 113 at some instant. Ending with no backlog does not establish timely service.
 
-Keep the option experimental. The next comparison needs to account for cleanup after the last reply and sustained replacements longer than a full log turnover. These data come from one shared machine and two pairs, with no physical power interruption or SSD wear measurements.
+Keep the option experimental. A [follow-up](settled-cleaning.md) measures cleanup after the last reply and sustained replacements longer than a full log turnover. These data come from one shared machine and two pairs, with no physical power interruption or SSD wear measurements.
 
 ## Reproduce
 

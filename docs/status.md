@@ -15,7 +15,9 @@
 | Can it recover acknowledged writes? | The [fault model](reclaim-reads.md#validation) covered 8,025 simulated interruptions. Process-loss tests reopened file-backed NVMe/TCP targets with the VM powered. | Use the [independent ledger](operations.md#independent-acknowledgment-ledger) for physical power cuts before trusting the durability guarantee. |
 | Is Seastar the next production runtime? | [One of eight shared-machine trials](desktop-path.md) met the latency goal. Both runtimes reopened the other runtime's data. | Keep Seastar available for single-shard comparisons. Repeat on dedicated hardware before moving the multicore server. |
 
-**Latest result.** At 200,000 keys, [pacing cleanup by newly appended pages](reclaim-pacing.md#one-minute-at-200000-keys) lowered GET p99 in both one-minute pairs. It went from 85.20 to 5.04 ms in one pair and from 200.54 to 8.90 ms in the other. The four runs accepted all 108,000 durable writes and verified 800,000 final key states. Even the faster runs missed 250 µs in every one-second window. Keep this option experimental and measure the remaining cleanup work after traffic stops.
+**Latest result.** After [waiting for cleanup to finish](settled-cleaning.md), pacing reduced controller writes by 46–47% in two pairs that updated all 16,000 keys. The 200,000-key pair changed only 13.5% of the population and saved 2.3%. GET p99 reached **8.88 seconds with pacing and 17.92 seconds by default** in that pair. Both recovered every value and expected expiry. Keep pacing optional.
+
+In the [earlier comparison](reclaim-pacing.md#one-minute-at-200000-keys), pacing reduced GET p99 to 5.04 and 8.90 ms at 200,000 keys. The later runs failed to reproduce those times. The server previously stopped soon after the client exited. The newer test observes the work that continues after traffic, then restarts the server and checks the full population.
 
 The [million-key file-backed comparison](reclaim-reads.md#one-million-full-values) completed every operation, but the client queue grew through much of the minute in both runs. The [matched MGET tests](async-mget.md#matched-admission-and-stall-timing) show how a single delayed reply can stall later arrivals on its connection. That is why the client measures from scheduled arrival and keeps requests that finish after the measurement window.
 
@@ -96,7 +98,7 @@ A separate [encrypted MGET comparison](async-mget.md#concurrent-encrypted-traffi
 
 In the [independent GET comparison](independent-gets.md), all four one-minute runs met the aggregate goal. Seven one-second windows still missed it. During a deliberately delayed commit, GETs on unrelated keys finished about 400 ms sooner on native and Seastar. Under ordinary mixed traffic the option advanced only 32 reads across two minutes. Keep it experimental.
 
-Across [703 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 129 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
+Across [711 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 129 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 In the [single-shard runtime comparison](desktop-path.md), Seastar reached 325 and 219 µs with a Linux client. Native reached 353 and 667 µs. Only one of the eight trials met the goal. Each server reopened the other runtime's data after process loss. The Linux client, macOS client and RAM target shared one physical machine.
 
@@ -109,6 +111,8 @@ On a fresh 16,384-record population, [grouping conditional inserts](live-capacit
 The [first successful million-key trial](live-capacity.md#one-million-full-values) recovered 98,318 keys on its first restart. The loader finished the population and verified **one million full 8 KiB values** after a second restart of the database and storage service. Four disposable files backed the NVMe/TCP namespaces. The [earlier RAM-backed test](nvme-set.md#live-capacity) recovered 261,224 such values. The RAM-backed mixed-size trials covered 300,000 records. A [file-backed run](file-cycle.md) has since verified a million mixed-size keys after churn and expiry. The [index check](experiments.md#concurrent-100-billion-entry-index-check) and [routing scan](route-capacity.md) address different questions from these live trials.
 
 At 100 billion keys the current [four-owner sizing model](route-capacity.md#initial-load-sizing) calls for about 1.50 TB of index and expiry memory before cache, DMA and other process overhead. If every value is 8 KiB, the default 75% cleaning trigger implies about 1.64 PB of namespace capacity at initial load. Actual size distributions and churn matter to a cost comparison with Aerospike.
+
+At 16,000 commands/s, the [planned 72-hour test](live-churn.md#can-the-schedule-turn-over-every-log) updates just 0.62208% of 100 billion records. Writing enough new data to fill every owner's log in 72 hours would require at least 3,429,380 commands/s at the same mix and maximum value size, before accounting for routing imbalance.
 
 ## Next engineering decisions
 

@@ -95,7 +95,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Test earlier cleaning under pressure](docs/async-reclaim.md#cleaning-through-live-records). Account for extra waits and any remaining refusals.
 - [x] [Trace scheduled GET outliers through asynchronous reclamation](docs/reclaim-traces.md). Compare observed completion intervals, active work and client scheduling with and without CPU samples.
 - [x] [Pace automatic cleaning by newly appended pages](docs/reclaim-pacing.md). Check idle progress on native and Seastar and compare controller writes, queueing and restart on matching full-value images.
-- [ ] Measure how much cleaning remains at the end of traffic. Compare writes through a complete quiet lap on the same images and repeat with a sustained load larger than the log before choosing a default.
+- [x] [Measure writes after the client exits](docs/settled-cleaning.md) until automatic cleaning and expiry settle. Include a sustained load larger than the log and measure latency after turnover.
+- [ ] Compare an explicit complete quiet lap after the automatic threshold stops cleaning. Account for the residual stale pages on identical images. Repeat high-fill and sustained tests on dedicated hardware before choosing a default.
 - [x] [Compare separate and combined cleaner reads on identical million-key images](docs/reclaim-reads.md#one-million-full-values). Include backlog, drain time, controller writes and full recovery.
 - [ ] Repeat the million-key comparison in both orders with the [calculated no-cleaning control](docs/reclaim-reads.md#predicting-when-cleaning-could-start). Keep the same files, arrivals and durability. Check storage latency independently from client scheduling.
 - [x] [Combine adjacent cleaner reads](docs/reclaim-reads.md), reuse reserved DMA slots and exercise physical wrap, cache holes, interruption and recovery on the native and Seastar paths.
@@ -109,6 +110,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [ ] Measure expiry under sustained near-capacity churn on physical NVMe. Compare bounded synchronous expiry with overlapped candidate reads, including miss P99, page writes and replacement refusals at a fixed deadline.
 - [ ] Measure the cost of each work class and the gap between socket polls on dedicated hardware before testing a deficit scheduler.
 - [x] [Compare up-front checkpoint memory and incremental reset](docs/operations.md#reserving-checkpoint-memory) with allocation on demand.
+- [x] [Bound scheduled turnover for 100 billion keys](docs/live-churn.md#can-the-schedule-turn-over-every-log) from the routing histogram. Cross-check the smaller workloads against the exact per-owner schedule.
 - [x] [Count hash routing for 100 billion IDs](docs/route-capacity.md), size equal slices and verify admission and recovery on small live reactors.
 - [x] [Load and verify bounded ranges of live 8 KiB values](docs/live-capacity.md) through four-owner SPDK restart. Cross-check both ends of the 100B population and test refusals at the predicted limit.
 - [x] [Use multiple NVMe controllers on one host](docs/nvme-set.md). Bind owners to persistent device identities. Refuse missing, duplicated and reordered members before writing. Verify export and restore on RAM-backed targets.

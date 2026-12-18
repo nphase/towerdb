@@ -682,6 +682,17 @@ struct Server {
                 inbox->extra_ge_250us.store(reactor->extra_ge_250us, std::memory_order_relaxed);
                 inbox->extra_runs.store(reactor->extra_runs, std::memory_order_release);
             }
+            // Sample ring occupancy only between publications. While a
+            // descriptor is staged its new head cannot be used for sizing.
+            const bool busy = reactor->publishing();
+            if (!busy) {
+                inbox->ring_data_pages.store(engine->pages() - engine->gap_pages(), std::memory_order_relaxed);
+                inbox->ring_wraps.store(engine->ring_stats.wraps, std::memory_order_relaxed);
+                inbox->retired_pages.store(engine->checkpoints.retired_pages, std::memory_order_relaxed);
+                inbox->relocated_pages.store(engine->ring_stats.relocated, std::memory_order_relaxed);
+            }
+            inbox->ring_cleanup_pending.store(busy || engine->copying() || engine->needs_cleaning(),
+                                              std::memory_order_release);
             inbox->reclaim_commits = reactor->reclaim_commits;
             inbox->reclaim_extents = reactor->reclaim_extents;
             inbox->reclaim_reads = reactor->copy_reads;
@@ -911,6 +922,13 @@ struct Server {
                     field(prefix + "ring_extra_ns", peer.extra_ns);
                     field(prefix + "ring_extra_max_ns", peer.extra_max_ns);
                     field(prefix + "ring_extra_ge_250us", peer.extra_ge_250us);
+                    field(prefix + "ring_cleanup_pending", peer.ring_cleanup_pending);
+                    field(prefix + "ring_data_pages", peer.ring_data_pages);
+                    field(prefix + "ring_retired_pages", peer.retired_pages);
+                    field(prefix + "ring_relocated_pages", peer.relocated_pages);
+                    field(prefix + "ring_wraps", peer.ring_wraps);
+                    field(prefix + "commit_generations", sample.epoch);
+                    field(prefix + "pages_written", peer.writes);
                     field(prefix + "ring_async_commits", sample.reclaim_commits);
                     field(prefix + "ring_async_extents", peer.reclaim_extents);
                     field(prefix + "ring_async_reads", peer.reclaim_reads);
