@@ -32,8 +32,49 @@ class OwnerWatch {
     };
     static_assert(sizeof(Buffer) <= stride && offsetof(Buffer, entries) == 64);
 
+    // Optional version 2 extension. Keep exact 5 ms events, but count
+    // sub-millisecond overruns without consuming an event per command.
+    static constexpr uint64_t budget = 250'000;
+    struct Counts {
+        uint64_t total, late, wide_gap, slow;
+    };
+    struct Second {
+        uint64_t tick;
+        Counts io[3]; // R, W, F
+        uint32_t phases[4]; // A, I, P, S over budget
+        uint64_t slow_phases;
+    };
+    struct Timeline {
+        Second seconds[512];
+        Second& ending(uint64_t end) {
+            uint64_t tick = end / 1'000'000'000;
+            auto& second = seconds[tick % std::size(seconds)];
+            if (second.tick != tick) {
+                second = {};
+                second.tick = tick;
+            }
+            return second;
+        }
+        void phase(char kind, uint64_t end, uint64_t elapsed) {
+            if (elapsed < budget)
+                return;
+            auto& s = ending(end);
+            ++s.phases[kind == 'A' ? 0 : kind == 'I' ? 1 : kind == 'P' ? 2 : 3];
+            s.slow_phases += elapsed >= threshold;
+        }
+        void command(char op, uint64_t end, uint64_t elapsed, uint64_t gap) {
+            auto& c = ending(end).io[op == 'R' ? 0 : op == 'W' ? 1 : 2];
+            ++c.total;
+            c.late += elapsed >= budget;
+            c.wide_gap += gap >= budget;
+            c.slow += elapsed >= threshold;
+        }
+    };
+    static_assert(sizeof(Second) == 128 && sizeof(Timeline) == 65536);
+
   private:
     Buffer* buffer;
+    Timeline* timeline;
     uint64_t last_cpu = 0, refresh = 0, previous = 0;
     void append(Event entry) {
         auto slot = buffer->count;
@@ -56,7 +97,7 @@ class OwnerWatch {
     }
 
   public:
-    explicit OwnerWatch(Buffer* b) : buffer(b) {
+    explicit OwnerWatch(Buffer* b, Timeline* t = nullptr) : buffer(b), timeline(t) {
         last_cpu = cpu();
         previous = now();
         buffer->first = previous;
@@ -72,6 +113,8 @@ class OwnerWatch {
             last_cpu = cpu();
             refresh = at = now();
         }
+        if (timeline)
+            timeline->phase(phase, at, at - previous);
         if (at - previous >= threshold)
             append({uint64_t(phase), previous, at, cpu() - floor, 0, 0});
         ++buffer->marks;
@@ -79,6 +122,8 @@ class OwnerWatch {
         std::atomic_ref(buffer->last).store(at, std::memory_order_release);
     }
     void io(char op, uint64_t start, uint64_t end, uint64_t checks, uint64_t gap_end, uint64_t gap) {
+        if (timeline)
+            timeline->command(op, end, end - start, gap);
         if (end - start >= threshold)
             append({uint64_t(op), start, end, checks, gap_end, gap});
     }
@@ -87,7 +132,7 @@ class OwnerWatch {
 #ifdef __linux__
 class WatchMapping {
     void* memory = nullptr;
-    size_t bytes = 0;
+    size_t bytes = 0, extension = 0;
 
   public:
     WatchMapping(int fd, size_t owners) {
@@ -97,15 +142,23 @@ class WatchMapping {
         struct stat st{};
         auto seals = fcntl(fd, F_GET_SEALS);
         constexpr int required = F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
-        if (fd < 3 || seals != required || fstat(fd, &st) || !S_ISREG(st.st_mode) ||
-            st.st_size != static_cast<off_t>(bytes) || st.st_nlink != 0)
-            throw std::invalid_argument("owner watch requires a correctly sized sealed memfd");
+        if (fd < 3 || seals != required || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 0)
+            throw std::invalid_argument("owner watch requires a sealed memfd");
+        const size_t extra = owners * sizeof(OwnerWatch::Timeline);
+        if (st.st_size == static_cast<off_t>(bytes + extra)) {
+            extension = bytes;
+            bytes += extra;
+        } else if (st.st_size != static_cast<off_t>(bytes)) {
+            throw std::invalid_argument("incorrect owner watch size");
+        }
         memory = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         if (memory == MAP_FAILED)
             throw std::runtime_error("owner watch mmap failed");
         for (size_t i = 0; i < owners; ++i) {
             auto* b = new (slice(i)) OwnerWatch::Buffer{};
-            b->version = 1;
+            if (extension)
+                new (timeline(i)) OwnerWatch::Timeline{};
+            b->version = extension ? 2 : 1;
             b->owner = i;
             b->threshold_ns = OwnerWatch::threshold;
         }
@@ -115,6 +168,11 @@ class WatchMapping {
     ~WatchMapping() {
         if (memory)
             munmap(memory, bytes);
+    }
+    OwnerWatch::Timeline* timeline(size_t id) const {
+        return extension ? reinterpret_cast<OwnerWatch::Timeline*>(
+                               static_cast<char*>(memory) + extension + id * sizeof(OwnerWatch::Timeline))
+                         : nullptr;
     }
     OwnerWatch::Buffer* slice(size_t id) const {
         return memory ? reinterpret_cast<OwnerWatch::Buffer*>(

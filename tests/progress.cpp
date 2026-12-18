@@ -20,7 +20,9 @@ int main() {
     }
     ProgressTrace trace(3);
     auto buffer = std::make_unique<tower::OwnerWatch::Buffer>();
-    tower::OwnerWatch watch(buffer.get());
+    using tower::OwnerWatch;
+    auto timeline = std::make_unique<OwnerWatch::Timeline>();
+    OwnerWatch watch(buffer.get(), timeline.get());
     trace.owner_watch = &watch;
     auto* a = trace.issue('R', tick + 10);
     auto* b = trace.issue('F', tick + 20);
@@ -42,6 +44,29 @@ int main() {
     auto& event = buffer->entries[0];
     require(event.kind == 'W' && event.start == tick + 70 && event.end == 3*tick + 120);
     require(event.cpu_or_checks == 2 && event.gap_end == 3*tick + 110 && event.gap == 2*tick + 30);
+    auto& initial = timeline->seconds[0];
+    require(initial.io[0].total == 1 && initial.io[2].total == 1 && !initial.io[0].late);
+    require(initial.io[1].total == 1 && initial.io[1].late == 1 && initial.io[1].slow == 1 &&
+            initial.io[1].wide_gap == 1);
+    constexpr uint64_t sec = 1'000'000'000, budget = OwnerWatch::budget;
+    watch.io('R', sec - budget, sec - 1, 0, sec - 1, budget - 1);
+    watch.io('R', sec - budget, sec, 1, sec, budget / 2);
+    watch.io('R', sec, sec + budget, 0, sec + budget, budget);
+    auto& next = timeline->seconds[1];
+    require(initial.io[0].total == 2 && !initial.io[0].late && next.tick == 1);
+    require(next.io[0].total == 2 && next.io[0].late == 2 && next.io[0].wide_gap == 1 &&
+            !next.io[0].slow && buffer->count == 1);
+    for (char phase : {'A', 'I', 'P', 'S'}) {
+        timeline->phase(phase, sec, budget - 1);
+        timeline->phase(phase, sec, budget);
+    }
+    timeline->phase('S', sec, OwnerWatch::threshold);
+    require(next.phases[0] == 1 && next.phases[1] == 1 && next.phases[2] == 1 &&
+            next.phases[3] == 2 && next.slow_phases == 1);
+    // Expired bins must never donate their counts to a later second.
+    timeline->command('F', 513*sec, 1, 1);
+    require(next.tick == 513 && !next.io[0].total && !next.phases[3] && !next.slow_phases &&
+            next.io[2].total == 1 && initial.io[0].total == 2);
     buffer->count = std::size(buffer->entries);
     watch.io('R', 0, tick, 1, tick, tick);
     require(buffer->count == std::size(buffer->entries) && buffer->lost == 1);

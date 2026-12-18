@@ -13,6 +13,10 @@ from pulse_report import THRESHOLD as LIMIT
 STRIDE = 4 << 20
 HEADER = struct.Struct("=8Q")
 EVENT = struct.Struct("=6Q")
+SECOND = struct.Struct("=13Q4IQ")
+HISTORY = 512
+NS = 10**9
+BUDGET = 250_000
 
 
 def clock_domain():
@@ -29,10 +33,11 @@ def check_clock(local, remote, before, sample, after):
 
 
 @contextmanager
-def recorder(owners):
+def recorder(owners, *, timing=False):
     fd = os.memfd_create("tower-pauses", os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC)
     try:
-        os.posix_fallocate(fd, 0, STRIDE * owners)
+        extra = HISTORY * SECOND.size if timing else 0
+        os.posix_fallocate(fd, 0, (STRIDE + extra) * owners)
         fcntl.fcntl(fd, fcntl.F_ADD_SEALS,
                     fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
         yield fd
@@ -74,14 +79,14 @@ def validate(records, owners, duration):
                 previous = end
 
 
-def snapshot(fd, owners, origin, duration):
+def snapshot(fd, owners, origin, duration, *, timing=False):
     records = []
     for i in range(owners):
         offset = i * STRIDE
         raw = os.pread(fd, HEADER.size, offset)
         check(len(raw) == HEADER.size, "short owner header")
         version, owner, first, last, count, lost, marks, threshold = HEADER.unpack(raw)
-        check((version, owner, lost, threshold) == (1, i, 0, LIMIT) and first > 0 and
+        check((version, owner, lost, threshold) == (2 if timing else 1, i, 0, LIMIT) and first > 0 and
               count * EVENT.size <= STRIDE - HEADER.size, "invalid or overflowed owner watch")
         raw = os.pread(fd, count * EVENT.size, offset + HEADER.size)
         check(len(raw) == count * EVENT.size, "truncated owner recording")
@@ -101,6 +106,64 @@ def snapshot(fd, owners, origin, duration):
                             phases=phases, io=io))
     validate(records, owners, duration)
     return records
+
+
+def validate_timing(series, records, origin, duration):
+    """Match the 5 ms subset against independent events by end time."""
+    offset = -origin % NS
+    count = (duration - offset) // NS
+    check(0 < count < HISTORY and len(series) == len(records), "invalid timing coverage")
+    for record, bins in zip(records, series):
+        check(len(bins) == count and (record["last"] - offset) // NS < HISTORY,
+              "owner timing history expired or incomplete")
+        exact = [[0]*10 for _ in bins]
+        for kind, _, end, _, _, gap in record["io"]:
+            i = (end - offset) // NS
+            if 0 <= i < count:
+                j = "RWF".index(kind)
+                exact[i][j] += 1
+                exact[i][3+j] += gap >= BUDGET
+        for kind, _, end, _ in record["phases"]:
+            i = (end - offset) // NS
+            if 0 <= i < count:
+                exact[i][6+"AIPS".index(kind)] += 1
+        for row, slow in zip(bins, exact):
+            check(len(row) == 17 and all(type(v) is int and v >= 0 for v in row),
+                  "invalid owner counters")
+            for j in range(3):
+                total, late, gap, long = row[4*j:4*j+4]
+                check(total >= late >= long == slow[j] and
+                      0 <= gap - slow[3+j] <= late - long,
+                      "inconsistent storage timings")
+            # Serial phases ending in one second can include one started earlier.
+            check(sum(slow[6:]) == row[16] and sum(row[12:16]) <= NS // BUDGET + 1 and
+                  all(a <= b for a, b in zip(slow[6:], row[12:16])),
+                  "inconsistent phase timings")
+
+
+def read_timing(fd, owners, origin, duration, records):
+    """Read only complete seconds in the arrival interval, after process exit."""
+    size = HISTORY * SECOND.size
+    check(os.fstat(fd).st_size == (STRIDE + size) * owners, "owner timing size")
+    validate(records, owners, duration)
+    begin = (origin + NS - 1) // NS
+    stop = (origin + duration) // NS
+    check(0 < stop - begin < HISTORY, "no complete seconds or expired timing history")
+    series = []
+    for i in range(owners):
+        raw = os.pread(fd, size, owners * STRIDE + i * size)
+        check(len(raw) == size, "short timing history")
+        bins = []
+        for tick in range(begin, stop):
+            tag, *counts = SECOND.unpack_from(raw, tick % HISTORY * SECOND.size)
+            # No completions or long phases may have ended in this second.
+            # An untouched or stale slot is empty. A newer slot means loss.
+            check(tag <= tick and (tag % HISTORY == tick % HISTORY or
+                                    (tag == 0 and not any(counts))), "overwritten timing history")
+            bins.append(counts if tag == tick else [0]*17)
+        series.append(bins)
+    validate_timing(series, records, origin, duration)
+    return series
 
 
 def merged(intervals):

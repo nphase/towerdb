@@ -88,6 +88,20 @@ The [calibration](../tests/owner_delay.py) added 100 ms of target read delay. Th
 
 The optional [recorder](../src/owner_watch.hpp) reserves 4 MiB per owner in a sealed anonymous Linux file descriptor. The parent reads only after the child has exited. The reader rejects lost events or incomplete schedule coverage. It compares a digest of the Linux boot ID and time offsets and brackets a live client clock reading between two server samples before the timed workload. A first attempt required matching time namespace inodes. Concurrent Docker containers had distinct namespace inodes on the same kernel with identical zero offsets. That attempt stopped at clock validation after the load, before saving a result or checking recovery, and is excluded. Absolute timestamps and the digest stay out of the saved record. Do not join these clocks across hosts. A separate-host test needs local intervals and a shared request identifier. The extra clock reads and per-command checks can change timing.
 
+## Counting commands at the GET deadline
+
+The optional version 2 [recorder](../ci/owner_watch.py) keeps the original event stream and adds 64 KiB of counters per owner. The benchmark opens a larger sealed memory file with `recorder(owners, timing=True)`. The [server](../src/owner_watch.hpp) accepts either exact mapping size, initializes each owner's section separately and does no logging to disk during measurement. Normal service uses neither mapping.
+
+Each owner keeps 512 seconds of history. An event belongs to the monotonic second in which it finishes. The report includes only complete clock seconds inside the scheduled arrivals, excluding the partial seconds at both boundaries. Thus a 60-second run starting between boundaries contributes 59 full seconds. A command starting before the interval can finish inside it, and one still queued at the end can finish later. GET p99 and late counts still describe **all** scheduled GETs, including drain time.
+
+- For each storage read, write and flush, count all completions, completions at or above 250 µs, those with a gap of at least 250 µs between checks, and completions at or above 5 ms. Gaps include submission to first check and final check to completion. The last two groups can overlap.
+- Count reactor phases taking at least 250 µs in four categories. A covers reactor work, I covers the inbox and poll preparation, P includes intentional time waiting for sockets, and S covers service after poll through the start of the next turn. A phase and a storage command can overlap.
+- The [reader](../ci/owner_watch.py) checks each complete second against the independent list of events at or above 5 ms. It rejects overflow, overwritten history, inconsistent gap counts and missing slow events. The [synthetic test](../tests/owner_timing.py) covers boundary timestamps and wraparound. The [Linux test](../tests/watch_client.py) pauses a running two-owner server, kills it and checks both recordings.
+
+One request can issue several storage commands. Expiry and reclamation can issue commands without a foreground request. A short gap shows the owner checked for progress frequently enough to avoid a single 250 µs break. The target, transport, queueing and several shorter scheduling gaps can still contribute to a slow completion. This diagnostic cannot attribute a specific late GET to one operation.
+
+Add `--owner-timing` to the [restored-image driver](cleaning.md#reproduce) for a separate diagnostic trial. Keep those rows in a separate JSONL file and run `python3 -B ci/command_timing.py FILE`. For the individual records, `owner_timing` contains one array per owner. Each second has the four counts above for R, W and F, followed by the four phase counts and the number of phases lasting at least 5 ms.
+
 ## Reproduce
 
 Use the [allocator image](allocator.md#reproduce) with twelve allowed CPUs, room for the 5 GiB target pool and an empty output directory. The private network uses temporary credentials and publishes no ports.

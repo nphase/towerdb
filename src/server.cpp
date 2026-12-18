@@ -1282,10 +1282,12 @@ struct Server {
         return !c.quit || !c.output.empty();
     }
     OwnerWatch::Buffer* watch_buffer = nullptr;
+    OwnerWatch::Timeline* watch_timeline = nullptr;
     void run() {
 #ifdef __linux__
         WatchMapping watches(cfg.owner_watch_fd, cfg.shards);
         watch_buffer = watches.slice(0);
+        watch_timeline = watches.timeline(0);
 #endif
         if (cfg.trace_requests || cfg.trace_owners)
             requests = std::make_shared<RequestLog>(cfg.shards, cfg.trace_cpu, cfg.trace_work,
@@ -1377,6 +1379,7 @@ struct Server {
                             shard.requests = requests;
 #ifdef __linux__
                             shard.watch_buffer = watches.slice(i);
+                            shard.watch_timeline = watches.timeline(i);
 #endif
 #ifdef TOWER_SERVER_TLS
                             shard.tls_context = tls_context;
@@ -1537,7 +1540,7 @@ struct Server {
             group->fence.arrive_and_wait();
         std::optional<OwnerWatch> watch;
         if (watch_buffer) {
-            watch.emplace(watch_buffer);
+            watch.emplace(watch_buffer, watch_timeline);
             if (cfg.file.empty()) {
                 device->progress_trace = std::make_shared<ProgressTrace>(1);
                 device->progress_trace->owner_watch = &*watch;

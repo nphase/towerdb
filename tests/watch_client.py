@@ -16,7 +16,7 @@ sys.path.insert(0, str(repo / "tools"))
 from stream_check import verify
 from fill_report import read
 from pulse_report import analyze
-from owner_watch import STRIDE, compare, extract_origin, recorder, snapshot
+from owner_watch import NS, STRIDE, compare, extract_origin, read_timing, recorder, snapshot
 
 cpus = sorted(os.sched_getaffinity(0))
 if len(cpus) < 2:
@@ -108,3 +108,33 @@ with tempfile.TemporaryDirectory() as d, recorder(1) as fd:
     common, _, groups = compare(records, shared, data["WATCH"]["exchanges"], 3_000_000_000)
     assert common and (groups["All owners"][0] or groups["All seven"][0])
     print("verified independent observation of client and server stops", classes)
+
+
+# Use the extended mapping for both owners, with the original format
+# still exercised above. Hold the server inside a complete clock second.
+with tempfile.TemporaryDirectory() as d, recorder(2, timing=True) as fd:
+    with serve(d + "/db", shards=2, reactor=True, watch_fd=fd) as (port, server), \
+            closing(Client(port)) as control:
+        assert control("PING") == b"+PONG"
+        origin = time.monotonic_ns()
+        begin = origin + (-origin % NS)
+        time.sleep(max(0, (begin - time.monotonic_ns())/NS) + .05)
+        server.send_signal(signal.SIGSTOP)
+        try:
+            pid, state = os.waitpid(server.pid, os.WUNTRACED)
+            assert pid == server.pid and os.WIFSTOPPED(state)
+            time.sleep(.10)
+        finally:
+            server.send_signal(signal.SIGCONT)
+        assert control("PING") == b"+PONG"
+        end = (time.monotonic_ns()//NS + 1)*NS
+        time.sleep(max(0, (end - time.monotonic_ns())/NS) + .05)
+        assert control("PING") == b"+PONG"
+        server.kill()
+        assert server.wait(5) == -signal.SIGKILL
+    records = snapshot(fd, 2, origin, end-origin, timing=True)
+    series = read_timing(fd, 2, origin, end-origin, records)
+    for record, bins in zip(records, series):
+        assert any(b-a >= 90_000_000 for _, a, b, _ in record["phases"])
+        assert all(not any(row[:12]) for row in bins)  # No SPDK in this fixture.
+        assert sum(row[16] for row in bins) > 0

@@ -9,7 +9,7 @@ import uuid
 from cycle_ledger import expires, layout, requests, SIZES, width
 from durable_report import check
 from file_cycle_report import validate as validate_cycle
-from owner_watch import LIMIT, validate as validate_watch
+from owner_watch import LIMIT, validate as validate_watch, validate_timing
 
 
 def validate(row):
@@ -43,6 +43,8 @@ def validate(row):
     check(all(size % 4096 == 0 for size in opening["bytes_read"] + closed["bytes_read"]),
           "controller read alignment")
     validate_watch(row["owner_watch"], 4, seconds * 10**9)
+    if "owner_timing" in row:
+        validate_timing(row["owner_timing"], row["owner_watch"], row["start_ns"], seconds * 10**9)
 
 
 def activity(row):
@@ -91,6 +93,7 @@ def report(rows, pacing=False):
     check([(r["plan"]["keys"], r["end"]["ring_start_pct"], r["end"].get("reclaim_pause_us", 0))
            for r in rows] == order, "missing or reordered trial")
     check(len({r["case"] for r in rows}) == len(rows), "duplicate trial")
+    check(all("owner_timing" not in r for r in rows), "unexpected timing extension")
     for r in rows:
         validate(r)
     for group in ((rows,) if pacing else (rows[:2], rows[2:])):
