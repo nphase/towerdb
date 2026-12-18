@@ -55,7 +55,9 @@ With [a dedicated CPU for native handshakes](admission.md#isolating-native-hands
 
 In the [million-key file-backed run](file-cycle.md), all 153,000 GETs and 27,000 durable SETs completed at 3,000 operations per second. **GET p99 was 32.93 ms**, with 145,178 reads taking at least 250 µs. Every one-second window missed the target. Restart verification matched 998,331 live records and 1,669 expected expiries. The client, server and four storage namespaces shared one VM. File-backed and RAM-backed trials differ in rate, population, duration and storage.
 
-Across [638 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 125 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
+Repeating the [same million-key arrivals from identical images](cleaning.md#matched-trials) gave GET p99 between **5.161 ms and 23.119 seconds**. The slowest run queued 40,230 requests at one boundary. Both runs without cleaning wrote fewer bytes, but all four missed the latency goal even in the first 20 seconds, before cleaning could begin. The client verified every reply and all four populations after process loss.
+
+Across [644 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 125 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 ## What the capacity tests prove
 

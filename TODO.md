@@ -107,7 +107,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Verify one million mixed-size keys after an 85/15 schedule](docs/file-cycle.md) with 100 ms expiry, four file-backed SPDK controllers, encrypted connections and abrupt process loss.
 - [x] [Reconcile concurrent INFO reports](docs/file-cycle.md#storage-traffic-and-recovery) with the same per-owner sample for totals and details. Retain the original discrepancy and compare both builds.
 - [x] [Test an optional pause after automatic relocation](docs/cleaning.md#idle-progress) with frozen-clock coverage for urgent work and an idle restart drill for the native and Seastar pollers.
-- [ ] Compare the [million-key schedule](docs/file-cycle.md) with and without cleaning. Keep the data and storage geometry fixed. Collect storage completion and socket polling intervals, dispatch time and end-to-end tails.
+- [x] Compare the [million-key schedule](docs/cleaning.md#matched-trials) with and without cleaning. Keep the data and storage geometry fixed. Collect storage completion and socket polling intervals, dispatch time and end-to-end tails.
 - [ ] Load all 100 billion records on one host, compare the live distribution with the routing histogram, restart and verify every value. Measure resident memory, hardware capacity, steady-state admission and latency separately.
 - [x] [Allocate all expiry metadata](docs/expiry.md#full-size-deadline-arrays) for both the four- and 64-owner layouts from the 100 billion ID scan and verify deadlines and resident memory.
 - [x] [Reproduce refusals behind a long run of live records](docs/prefix.md) and compare scaled cleaning on native and Seastar. Check versions and publication faults.

@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Check all restored images, the measured counters and the two runtime idle checks."""
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import sys
+
+repo = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(repo / "ci"))
+from cleaning_report import earliest_cleaning, report, validate
+
+
+def read(name):
+    return [json.loads(line) for line in (repo/"docs/results"/name).read_text().splitlines()]
+
+
+def reject(row, data, name, wrong):
+    prior = data[name]
+    data[name] = wrong
+    try:
+        validate(row)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"invalid {name} accepted")
+    finally:
+        data[name] = prior
+
+
+idle = read("docker-cleaning-idle.jsonl")
+assert [r["runtime"] for r in idle] == ["native", "seastar"]
+for r in idle:
+    assert r["verified"] == 1023 and r["commits"] == 256 and r["observed_ns"] > 0
+    assert r["pages"] == 1 + 146 + 1 + r["commits"] + 6*r["verified"]
+
+data = read("docker-cleaning.jsonl")
+assert [r["case"] for r in data] == ["cycle-match-" + arm for arm in
+                                       ("s75", "s95", "m75a", "m95a", "m95b", "m75b")]
+assert earliest_cleaning(data[0]) == 764333333
+assert earliest_cleaning(data[2]) == 22203333333
+assert earliest_cleaning(data[3]) is None
+doc = (repo/"docs/cleaning.md").read_text()
+with redirect_stdout(StringIO()) as table:
+    report(data)
+assert table.getvalue().strip() in doc
+for group in (data[:2], data[2:]):
+    assert all(r["status"] == 0 and not any(r["verify_writes"]) for r in group)
+    assert len({r["digest"] for r in group}) == 1
+    assert len({r["before"]["pages_read"] for r in group}) == 1
+
+r = data[0]
+for item, key in [(r["before"], "pages_written"), (r["end"], "checkpoints"),
+                  (r["seed"]["written"], 0), (r["seed"]["initial"][0], "groups"),
+                  (r["opening"]["bytes_written"], 0), (r["closed"]["bytes_written"], 2),
+                  (r["checked"], 3), (r["model"][1], "writes"),
+                  (r["end"]["owners"][2], "expiry_commits"), (r["plan"], "verify_preload")]:
+    reject(r, item, key, item[key] + 1)
+reject(r, r["owner_watch"][0], "last", 0)
+reject(r, r["restored"], 0, r["restored"][1])
+reject(r, r["seed"]["uuids"], 1, r["seed"]["uuids"][0])
+reject(r, r["opening"]["bytes_read"], 1, r["closed"]["bytes_read"][1])
+reject(r, r, "digest", "0"*64)
+# A control where the cleaner did run cannot stand in for one where it did not.
+for row, wrong in ((data[0], 95), (data[1], 75)):
+    row["before"]["ring_start_pct"] = wrong
+    reject(row, row["end"], "ring_start_pct", wrong)

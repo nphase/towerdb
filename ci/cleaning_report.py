@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import uuid
 
-from cycle_ledger import requests, SIZES, width
+from cycle_ledger import expires, layout, requests, SIZES, width
 from durable_report import check
 from file_cycle_report import validate as validate_cycle
 from owner_watch import LIMIT, validate as validate_watch
@@ -62,6 +62,27 @@ def logical_bytes(row):
                if write and f"s{slot}" not in refused)
 
 
+def earliest_cleaning(row):
+    # Before the first relocation, only SETs and expiry tombstones can
+    # occupy data pages. Charge a separate extent to every scheduled SET
+    # and immediately charge one tombstone to every TTL, even if refused
+    # or subsequently overwritten. Descriptors occupy fixed slots.
+    p = row["plan"]
+    owners = layout(p["keys"])
+    pages = [s["pages"] for s in row["initial"]]
+    info = row["end"]
+    span = info["nvme_shard_pages"] - 7
+    threshold = (span * info["ring_start_pct"] + 99) // 100
+    check(max(pages) < threshold, "initial cleanup already possible")
+    for slot, (key, write) in enumerate(requests(p["keys"], p["rate"]*p["seconds"])):
+        if write:
+            owner = owners[key]
+            pages[owner] += width(key) + 1 + int(expires(slot + 1))
+            if pages[owner] >= threshold:
+                return slot * 10**9 // p["rate"]
+    return None
+
+
 def report(rows, pacing=False):
     if pacing:
         order = [(1000000, 75, x) for x in (0, 4000, 4000, 0)]
@@ -75,6 +96,14 @@ def report(rows, pacing=False):
     for group in ((rows,) if pacing else (rows[:2], rows[2:])):
         check(all(r["seed"] == group[0]["seed"] and r["opening"] == group[0]["opening"]
                   for r in group), "unmatched images or startup reads")
+    for r in rows:
+        bound = earliest_cleaning(r)
+        if r["end"]["ring_start_pct"] == 95:
+            check(bound is None, "control could reach its trigger")
+        elif r["plan"]["keys"] == 1000000:
+            check(bound is not None and
+                  all(w["second"] * 10**9 + w["max_ns"] < bound for w in r["windows"][:20]),
+                  "early window may overlap cleaning")
     column = "Pause µs" if pacing else "Trigger"
 
     def setting(r):
@@ -96,6 +125,16 @@ def report(rows, pacing=False):
         print(f'| {sum(r["checked"]):,} | {setting(r)} | {r["end"]["checkpoints"]:,} | '
               f'{total/1e6:.2f} | {total/logical_bytes(r):.2f} | {reads:,} / {writes:,} / {flushes:,} | '
               f'{gaps:,} | {count:,} | {peak/1e6:.3f} |')
+
+    print()
+    print(f"| Run at 1M keys | {column} | Late GETs in first 20 s | Late GETs in last 40 s | Worst second p99 ms | Dispatch p99 ms | Send to reply p99 ms |")
+    print("|---:|---:|---:|---:|---:|---:|---:|")
+    trials = [r for r in rows if r["plan"]["keys"] == 1000000]
+    for i, r in enumerate(trials, 1):
+        g, w = r["GET"], r["windows"]
+        print(f'| {i} | {setting(r)} | {sum(x["late"] for x in w[:20]):,} | '
+              f'{sum(x["late"] for x in w[20:]):,} | {max(x["p99_ns"] for x in w)/1e6:.3f} | '
+              f'{g["dispatch_p99_ns"]/1e6:.3f} | {g["rtt_p99_ns"]/1e6:.3f} |')
 
 
 if __name__ == "__main__":

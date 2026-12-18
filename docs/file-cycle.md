@@ -20,7 +20,7 @@ A late read took at least 250 µs from scheduled arrival to verified reply. Slow
 
 ## What took time
 
-In the million-key run **145,178 of 153,000 GETs** were late. Dispatch p99 was 29.82 ms. From send to reply, p99 was 7.77 ms. The two percentiles can refer to different requests. In total the client spent 248.52 of 248.83 cumulative seconds of dispatch delay waiting on previous replies on the same connection. The sum spans 20 connections. On 120,451 late GETs, the send-to-reply interval alone exceeded the threshold while dispatch remained below it. The next comparison should keep the workload fixed and measure storage and socket progress with and without background cleaning. Even eliminating the entire dispatch delay would leave a large latency problem.
+In the million-key run **145,178 of 153,000 GETs** were late. Dispatch p99 was 29.82 ms. From send to reply, p99 was 7.77 ms. The two percentiles can refer to different requests. In total the client spent 248.52 of 248.83 cumulative seconds of dispatch delay waiting on previous replies on the same connection. The sum spans 20 connections. On 120,451 late GETs, the send-to-reply interval alone exceeded the threshold while dispatch remained below it. The [follow-up comparison](cleaning.md#matched-trials) measures storage and socket progress with and without cleaning on the same initial images. Even eliminating the entire dispatch delay would leave a large latency problem.
 
 The last second ended with 12 requests outstanding. They drained in 10.70 ms. There were 1,689 expiring writes, 117 reads of versions with deadlines and 116 misses. An overwrite can replace a deadline before verification. The checker uses the last accepted version for each key.
 
