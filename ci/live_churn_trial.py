@@ -23,6 +23,7 @@ from reclaim_reads_report import ORDERS, control_trigger
 import capacity_journal
 import uncertain_set
 import settle_cleaning
+import live_stalls
 
 
 def failure_snapshot(client, folder, phase, seconds):
@@ -46,7 +47,7 @@ def failure_snapshot(client, folder, phase, seconds):
         print(json.dumps(sample, sort_keys=True), file=log)
 
 
-def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False):
+def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False, trace=False):
     first = LIMIT - count
     routes = root/"routes.json"
     routes.write_bytes(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
@@ -72,11 +73,14 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     host = [HOST, "6502", root]
     tool = LOADER.with_name("live_churn.py")
 
-    def invoke(client, folder, *args):
+    def invoke(client, folder, *args, timing_fd=None):
+        fds = () if timing_fd is None else (timing_fd,)
+        if fds:
+            args += ("--live-timing-fd", str(timing_fd))
         started = time.monotonic()
         try:
             return json.loads(subprocess.check_output(
-                ["taskset", "-c", "10,11", sys.executable, "-B", *args], env=env, timeout=1800,
+                ["taskset", "-c", "10,11", sys.executable, "-B", *args], env=env, timeout=1800, pass_fds=fds,
                 stderr=subprocess.PIPE if args[1] == "run" else None))
         except (subprocess.SubprocessError, ValueError) as error:
             if getattr(error, "stderr", None):
@@ -114,12 +118,12 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             # Even an exact match cannot supply the lost acknowledgment.
             raise
 
-    def issue(proc, client, folder, counters=None):
+    def issue(proc, client, folder, counters=None, timing_fd=None):
         start = settle_cleaning.sample(client.info()) if settle else None
         try:
             result = invoke(client, folder, tool, "run", witness, folder/"stream.txt", *host,
                             "--rate", str(rate), "--seconds", str(seconds), "--ttl-ms", "100",
-                            "--latency", "./latency")
+                            "--latency", "./latency", timing_fd=timing_fd)
         except subprocess.CalledProcessError:
             if proc.poll() is None:
                 kill(proc)
@@ -196,12 +200,16 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 options.append("--pace-reclaim")
             pct = triggers[mode]
             options[options.index("--ring-start-pct")+1] = str(pct)
-            with trial_target(copies, 2 * trial, folder) as counters:
-                with serve(OWNERS, *options, **opts) as (proc, client):
+            with live_stalls.recording(OWNERS, rate * seconds, trace) as (watch, timing), \
+                    trial_target(copies, 2 * trial, folder) as counters:
+                with serve(OWNERS, *options, watch_fd=watch, **opts) as (proc, client):
                     initial = counters()
                     check(not any(initial["bytes_written"]), "unexpected writes on open")
-                    result, info, extra = issue(proc, client, folder, counters)
+                    before = time.monotonic_ns()
+                    result, info, extra = issue(proc, client, folder, counters, timing)
                 final = counters()
+                if trace:
+                    live_stalls.capture(folder, watch, timing, result, before)
             check(info["coalesce_reclaim_reads"] == combined and info["ring_start_pct"] == pct,
                   "unexpected read policy or cleaning trigger")
             check(info["pace_reclaim"] == paced, "unexpected cleaner pacing")
@@ -229,9 +237,14 @@ if __name__ == "__main__":
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
     cli.add_argument("--compare-reads", "--compare-cleaning", choices=ORDERS,
                      help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages")
+    cli.add_argument("--trace-stalls", action="store_true",
+                     help="capture same-VM client and owner timings for a bounded comparison")
     cli.add_argument("--settle-cleaning", action="store_true",
                      help="wait for automatic cleaning and expiry to become idle before killing the server")
     args = cli.parse_args()
+    if args.trace_stalls:
+        check(args.compare_reads and args.rate == 3000 and 2 <= args.seconds <= 87 and args.reopen_pct == 95,
+              "stall tracing requires a 2–87 second comparison at 3000/s and --reopen-pct 95")
     if args.settle_cleaning:
         check(args.compare_reads and args.rate == 3000 and args.reopen_pct == 95,
               "settlement requires a comparison at 3000/s and --reopen-pct 95")
@@ -242,4 +255,4 @@ if __name__ == "__main__":
     args.output.mkdir()
     with tempfile.TemporaryDirectory() as d:
         run(Path(d), args.output, args.count, args.seconds, args.rate, args.reopen_pct,
-            args.compare_reads, args.settle_cleaning)
+            args.compare_reads, args.settle_cleaning, args.trace_stalls)

@@ -15,7 +15,9 @@
 | Can it recover acknowledged writes? | The [fault model](reclaim-reads.md#validation) covered 8,025 simulated interruptions. Process-loss tests reopened file-backed NVMe/TCP targets with the VM powered. | Use the [independent ledger](operations.md#independent-acknowledgment-ledger) for physical power cuts before trusting the durability guarantee. |
 | Is Seastar the next production runtime? | [One of eight shared-machine trials](desktop-path.md) met the latency goal. Both runtimes reopened the other runtime's data. | Keep Seastar available for single-shard comparisons. Repeat on dedicated hardware before moving the multicore server. |
 
-**Latest result.** After [waiting for cleanup to finish](settled-cleaning.md), pacing reduced controller writes by 46–47% in two pairs that updated all 16,000 keys. The 200,000-key pair changed only 13.5% of the population and saved 2.3%. GET p99 reached **8.88 seconds with pacing and 17.92 seconds by default** in that pair. Both recovered every value and expected expiry. Keep pacing optional.
+**Latest result.** At 200,000 keys, [tracing the first reply in each queue](live-stalls.md) showed fewer queues with cleaning paced by page growth. The queues that formed were more costly. Scheduled GET p99 reached **98.17 ms with pacing and 8.86 ms by default**. In the paced run, 93% of cumulative time waiting for preceding replies occurred after the first reply in the queue. Both trials missed 250 µs in all 60 seconds. Keep the current defaults and investigate the bursts of delayed replies through the entire queue.
+
+**Storage cost.** After [waiting for cleanup to finish](settled-cleaning.md), pacing reduced controller writes by 46–47% in two pairs that updated all 16,000 keys. The 200,000-key pair changed only 13.5% of the population and saved 2.3%. GET p99 reached **8.88 seconds with pacing and 17.92 seconds by default** in that pair. Both recovered every value and expected expiry. Keep pacing optional.
 
 In the [earlier comparison](reclaim-pacing.md#one-minute-at-200000-keys), pacing reduced GET p99 to 5.04 and 8.90 ms at 200,000 keys. The later runs failed to reproduce those times. The server previously stopped soon after the client exited. The newer test observes the work that continues after traffic, then restarts the server and checks the full population.
 
@@ -98,7 +100,7 @@ A separate [encrypted MGET comparison](async-mget.md#concurrent-encrypted-traffi
 
 In the [independent GET comparison](independent-gets.md), all four one-minute runs met the aggregate goal. Seven one-second windows still missed it. During a deliberately delayed commit, GETs on unrelated keys finished about 400 ms sooner on native and Seastar. Under ordinary mixed traffic the option advanced only 32 reads across two minutes. Keep it experimental.
 
-Across [711 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 129 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
+Across [715 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 129 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 In the [single-shard runtime comparison](desktop-path.md), Seastar reached 325 and 219 µs with a Linux client. Native reached 353 and 667 µs. Only one of the eight trials met the goal. Each server reopened the other runtime's data after process loss. The Linux client, macOS client and RAM target shared one physical machine.
 

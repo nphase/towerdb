@@ -29,6 +29,13 @@ for args in (["--live-range", "0"], ["--live-range", "-1", "--verify-mget", "4"]
     assert subprocess.run([*cmd, "1", "20", "120", "3", "40"], timeout=5).returncode == 2
 assert subprocess.run([binary, *options, "1", "20", "120", "3", "100000000000"], timeout=5).returncode == 2
 
+# Timing is only available to a local live stream with a bounded sealed recording.
+for fd in ("-1", "2", "3x", "999999"):
+    cmd = [binary, "--churn-ms", "0", "--live-range", "0", "--live-timing-fd", fd,
+           "--verify-mget", "4", *options[2:], "--tls", "127.0.0.1", "ca", "cert", "key",
+           "1", "20", "120", "3", "40"]
+    assert subprocess.run(cmd, timeout=5).returncode == 2
+
 refusals = {0, 7, 134, 248}
 third_second, printed = Event(), Event()
 versions = [0] * 40

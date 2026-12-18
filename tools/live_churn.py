@@ -30,13 +30,15 @@ def inspect(path, state, owners):
 
 
 def run(args, state, owners):
+    fds = () if args.live_timing_fd is None else (args.live_timing_fd,)
     cmd = [args.latency, "--churn-ms", str(args.ttl_ms), "--live-range", str(state.first),
+           *(["--live-timing-fd", str(fds[0])] if fds else []),
            "--verify-mget", str(owners), "--windows-stream", "--poll-workers", str(args.workers),
            "--tls", args.host, args.certs / "server-ca.crt", args.certs / "client.crt",
            args.certs / "client.key", str(args.port), "20", str(args.rate), str(args.seconds),
            str(state.count)]
     with args.log.open("xb") as log:
-        subprocess.run(cmd, check=True, stdout=log, env=dict(os.environ, TOWER_CAPACITY_SEED=state.seed.hex()))
+        subprocess.run(cmd, check=True, stdout=log, pass_fds=fds, env=dict(os.environ, TOWER_CAPACITY_SEED=state.seed.hex()))
         os.fsync(log.fileno())
     result = inspect(args.log, state, owners)
     require(result["commands"] == args.rate * args.seconds and result["seconds"] == args.seconds
@@ -98,6 +100,7 @@ def main():
     parser.add_argument("certs", type=Path)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--latency", help="path to the OpenSSL-enabled latency client")
+    parser.add_argument("--live-timing-fd", type=int, help="sealed Linux recording for local diagnostics")
     parser.add_argument("--rate", type=int)
     parser.add_argument("--seconds", type=int)
     parser.add_argument("--ttl-ms", type=int, help="0 disables expiry")
@@ -105,6 +108,8 @@ def main():
     mutate = args.action == "run"
     if any((v is not None) != mutate for v in (args.latency, args.rate, args.seconds, args.ttl_ms)):
         parser.error("--latency, --rate, --seconds and --ttl-ms are required only for run")
+    if args.live_timing_fd is not None and (not mutate or args.live_timing_fd < 3 or args.host != "127.0.0.1"):
+        parser.error("timing requires a local run and an inherited descriptor")
     if not 1 <= args.workers <= 20:
         parser.error("expected 1 to 20 workers")
     # Keep an exclusive lock on the original journal throughout mutation.

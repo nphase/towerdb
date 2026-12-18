@@ -27,6 +27,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Measure full minutes and sweep offered rates](docs/client-pacing.md#one-minute-runs). Record outstanding requests at second boundaries and retain slow runs.
 - [x] [Compare the longest exchanges with CPU time and independent guest scheduling gaps](docs/client-pacing.md#guest-cpu-observations). Repeat with no database or storage I/O.
 - [x] [Compare progress across the client, reactor and SPDK queue](docs/progress.md) with and without cleaning on native and Seastar. Check the diagnostics against independent device delays and a paused server.
+- [x] [Trace client and owner timings during full-value updates](docs/live-stalls.md). Distinguish the first blocking reply from the rest of the queue.
+- [ ] Follow the heaviest queues through subsequent replies. Compare the database and target poller with completion checks on each side and repeat without instrumentation.
 - [ ] Investigate the [SET receive timeout at 200,000 keys](docs/reclaim-reads.md#interrupted-minute-at-200000-keys). Compare gaps between client socket checks with owner and target timing and verify the unconfirmed write independently.
 - [ ] Identify the cause of the [earlier failed request and shutdown timeout](docs/appends.md#recovery-under-load). Preserve the first client failure and pending publications if it recurs.
 - [ ] Repeat the [independent timing control](docs/client-pacing.md#timing-without-towerdb) and sustained runs on dedicated CPUs and a separate client. Repeat the [one-minute comparison](docs/progress.md) with and without cleaning, including untraced controls. Keep the client's scheduled arrival clock separate from host-local queue measurements.

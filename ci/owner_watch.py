@@ -33,16 +33,20 @@ def check_clock(local, remote, before, sample, after):
 
 
 @contextmanager
-def recorder(owners, *, timing=False):
+def sealed_recording(size):
     fd = os.memfd_create("tower-pauses", os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC)
     try:
-        extra = HISTORY * SECOND.size if timing else 0
-        os.posix_fallocate(fd, 0, (STRIDE + extra) * owners)
+        os.posix_fallocate(fd, 0, size)
         fcntl.fcntl(fd, fcntl.F_ADD_SEALS,
                     fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
         yield fd
     finally:
         os.close(fd)
+
+
+def recorder(owners, *, timing=False):
+    extra = HISTORY * SECOND.size if timing else 0
+    return sealed_recording((STRIDE + extra) * owners)
 
 
 def extract_origin(data):

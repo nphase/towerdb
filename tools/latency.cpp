@@ -20,6 +20,11 @@
 #include <thread>
 #include <sys/resource.h>
 #include <vector>
+#ifdef __linux__
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 using namespace std::chrono;
 using Clock = steady_clock;
@@ -203,6 +208,16 @@ int main(int argc, char** argv) try {
         argc -= 2;
         argv += 2;
     }
+    int timing_fd = -1;
+    if (argc > 2 && std::string_view(argv[1]) == "--live-timing-fd") {
+        std::string_view fd(argv[2]);
+        auto end = fd.data() + fd.size();
+        auto [p, ec] = std::from_chars(fd.data(), end, timing_fd);
+        if (!live_first || ec != std::errc{} || p != end || timing_fd < 3)
+            return 2;
+        argc -= 2;
+        argv += 2;
+    }
     int preload_owners = 0;
     const bool prepare_only = argc > 2 && std::string_view(argv[1]) == "--prepare-msetnx";
     const bool verify = argc > 2 && std::string_view(argv[1]) == "--verify-mget";
@@ -306,7 +321,7 @@ int main(int argc, char** argv) try {
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
                "latency [--trace-capacity | --trace-requests | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
-               "latency --churn-ms N --live-range FIRST --verify-mget OWNERS --windows-stream "
+               "latency --churn-ms N --live-range FIRST [--live-timing-fd FD] --verify-mget OWNERS --windows-stream "
                "--poll-workers N --tls HOST CA CERT KEY PORT 20 RATE SECONDS KEYS\n"
                "40 or 60 connections require --windows-stream without a clock observer\n";
         return 2;
@@ -346,12 +361,33 @@ int main(int argc, char** argv) try {
             if (std::string_view(argv[i]).find_first_not_of("0123456789") != std::string_view::npos)
                 return 2;
         live.emplace(*live_first, keys);
-        auto seed = std::getenv("TOWER_CAPACITY_SEED");
-        values.emplace(seed ? seed : "");
     }
     if (watch_cpu >= 0)
         bench::PollWatch::validate(poll_workers, watch_cpu, report_cpu);
     auto operations = int64_t(rate) * seconds;
+    // A bounded, same-host diagnostic. Publish the timing rows only after
+    // all responses have been checked. The public stream format is unchanged.
+    struct Timing {
+        int64_t sent, finish, gap_end, gap;
+    };
+    static_assert(sizeof(Timing) == 32);
+    if (timing_fd >= 0) {
+#ifdef __linux__
+        struct stat st{};
+        constexpr int seals = F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL;
+        if (std::string_view(options[2]) != "127.0.0.1" || operations > 262144 ||
+            fcntl(timing_fd, F_GET_SEALS) != seals || fstat(timing_fd, &st) ||
+            !S_ISREG(st.st_mode) || st.st_nlink || st.st_size != off_t(8 + operations * sizeof(Timing)))
+            return 2;
+#else
+        return 2;
+#endif
+    }
+    if (live) {
+        auto seed = std::getenv("TOWER_CAPACITY_SEED");
+        values.emplace(seed ? seed : "");
+    }
+    std::vector<Timing> timings(timing_fd >= 0 ? operations : 0);
     const auto limit = owners || client_only || trace_capacity || dispatch_trace || (relative_trace && churn)
                            ? tower::RequestTrace::group_limit
                            : tower::RequestTrace::limit;
@@ -384,7 +420,7 @@ int main(int argc, char** argv) try {
     struct CheckGap {
         int64_t ns = 0, end = 0;
     };
-    std::vector<CheckGap> gaps((local_windows || poll_gaps) && poll_workers ? operations : 0);
+    std::vector<CheckGap> gaps((local_windows || poll_gaps || timing_fd >= 0) && poll_workers ? operations : 0);
     auto flush_stream = [&] {
         if (streaming && !std::cout.flush())
             throw std::runtime_error("incomplete streaming output");
@@ -779,6 +815,8 @@ int main(int argc, char** argv) try {
                     }
                 }
                 const auto& s = streaming ? current : samples[j];
+                if (timing_fd >= 0)
+                    timings[j] = {s.sent, s.finish, gaps[j].end, gaps[j].ns};
                 const auto elapsed = s.finish - s.scheduled;
                 const auto bucket = std::max<int64_t>(i, (s.finish - 1) / 1000000000);
                 if (bucket < seconds)
@@ -887,6 +925,15 @@ int main(int argc, char** argv) try {
     pool.clear();
     if (failed)
         throw std::runtime_error("benchmark request failed, incomplete results, " + first_error);
+#ifdef __linux__
+    if (timing_fd >= 0) {
+        const int64_t origin = ns(start.time_since_epoch());
+        auto bytes = timings.size() * sizeof(Timing);
+        if (pwrite(timing_fd, timings.data(), bytes, sizeof(origin)) != ssize_t(bytes) ||
+            pwrite(timing_fd, &origin, sizeof(origin), 0) != sizeof(origin))
+            throw std::runtime_error("incomplete live timing recording");
+    }
+#endif
     if (watch_origin)
         std::cout << "WATCH_ORIGIN " << ns(start.time_since_epoch()) << '\n';
     if (watch)
