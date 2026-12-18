@@ -58,6 +58,8 @@ The [client](../tools/latency.cpp) still generates the original 20 logical strea
 
 With more than 20 connections, the header includes `key_lanes=20` and the `STREAM` summary records per-connection GET and SET counts. The [comparison checker](../ci/socket_scaling.py) independently replays the mapping and validates every count. Each additional connection carries its own TLS state, histograms and 16,384-slot queue. More sockets also increase maximum in-flight work, so compare the round trip, backlog and storage counters alongside dispatch time.
 
+See the [nine measured runs](socket-count.md) for dispatch delay, reply time and storage traffic at all three connection counts.
+
 The [socket test](../tests/stream_client.py) holds back the first write reply until a later command for a different key in the same logical stream reaches another connection. The test checks the actual commands and final versions at both connection counts, including a key population that does not divide evenly between sockets.
 
 ## Verification

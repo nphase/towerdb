@@ -65,7 +65,9 @@ In a [million-key run with storage timing](cleaning.md#timing-storage-commands) 
 
 Giving [each controller its own target poller](target-cores.md) reduced late GETs from 139,594 to 83,446 across two instrumented million-key runs per configuration. GET p99 remained above 2.5 ms in both four-core runs. [Without owner timing](target-cores.md#without-owner-timing), four cores again reduced the number of late reads, from 223,756 to 148,920. The first pair improved from 21.365 ms to 3.555 ms. On repeat, four cores had a higher p99 at 5.234 seconds versus 4.773 seconds on one. All four runs accepted every write and verified all values or expirations after restart.
 
-Across [660 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 125 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
+The [persistent connection comparison](socket-count.md) kept each scheduled arrival fixed. At one million keys, GET p99 fell from 38.01 ms at 20 sockets to 2.74 ms at 60 on the first pass. The reverse pass reached 1.70 seconds at 60 sockets. With 40 it reached 59.31 ms and with 20 it reached 2.86 seconds. All nine runs, including the three small pilots, accepted every write and verified all 6,048,000 key states after restart.
+
+Across [669 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 125 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 ## What the capacity tests prove
 

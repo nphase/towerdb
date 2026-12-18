@@ -20,7 +20,8 @@ def counters(row):
             expected[("sets" if write else "gets") + str(key % clients)] += 1
     check(values == expected, "different request distribution across sockets")
     wait, total = row["DISPATCH"], row["GET_SUM"]
-    check(0 <= wait["after_get"] + wait["after_set"] <= row["GET"]["samples"]
+    check(min(wait.values()) >= 0 and wait["after_get"] + wait["after_set"] <= row["GET"]["samples"]
+          and all(sum(w[key] for w in row["windows"]) == wait[key] for key in ("blocked_ns", "other_ns"))
           and wait["blocked_ns"] + wait["other_ns"] == total["dispatch_ns"]
           and row["GET_LATE"]["blocked_ns"] <= wait["blocked_ns"]
           and total["dispatch_ns"] + total["rtt_ns"] == total["elapsed_ns"], "client timing totals")
@@ -40,6 +41,9 @@ def report(rows, pilot=False):
         sizes += [(1_000_000, n) for n in (20, 40, 60, 60, 40, 20)]
     check([(r["plan"]["keys"], r["plan"]["clients"]) for r in rows] == sizes and
           len({r["case"] for r in rows}) == len(sizes), "missing or reordered trial")
+    names = ["s20", "s40", "s60", "m20a", "m40a", "m60a", "m60b", "m40b", "m20b"]
+    check([r["case"] for r in rows] == ["cycle-match-links-"+s for s in names[:len(sizes)]],
+          "trial identity")
     for group in (rows[:3], rows[3:]):
         for row in group:
             baseline = group[0]

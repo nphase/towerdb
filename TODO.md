@@ -110,6 +110,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare one and four NVMe/TCP target pollers](docs/target-cores.md) on identical images. Verify actual I/O queue placement, barrier counts and recovery.
 - [x] [Repeat in both orders without owner timing](docs/target-cores.md#without-owner-timing). Compare scheduled arrivals, dispatch, round trip and backlog, including drain time.
 - [x] [Split each of 20 logical client streams by key](docs/stream.md#comparing-independent-keys-on-more-connections) to measure socket waiting without changing the schedule or reordering a key. Verify each connection against the expected requests.
+- [x] [Compare 20, 40 and 60 persistent connections](docs/socket-count.md) on the same million-key images, with both orders, per-connection counts and complete restart checks.
 - [ ] Repeat the target comparison with an isolated storage host and independent load client. Retain per-device write and flush measurements alongside client backlog to investigate multi-second stalls.
 - [x] [Count storage commands lasting at least 250 µs](docs/cleaning.md#timing-storage-commands) and separate those with long completion-check gaps. Check every owner against its 5 ms event log.
 - [x] Test [4 ms pauses between cleanup operations under traffic](docs/cleaning.md#testing-a-4-ms-pause) on identical images in both orders. Verify all key states after process loss.
