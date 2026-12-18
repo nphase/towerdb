@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 """One checkpointed population, timed updates and a full scan after losing both processes."""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,8 @@ from durable_report import check
 from resume_capacity import HOST, LOADER, OWNERS, certificates, env, four_controllers, kill, serve, target
 from route_capacity import LIMIT, parse, plan
 from reclaim_reads_report import ORDERS, control_trigger
+import capacity_journal
+import uncertain_set
 
 
 def failure_snapshot(client, folder, phase, seconds):
@@ -72,17 +75,53 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
         started = time.monotonic()
         try:
             return json.loads(subprocess.check_output(
-                ["taskset", "-c", "10,11", sys.executable, "-B", *args], env=env, timeout=1800))
-        except (subprocess.SubprocessError, ValueError):
+                ["taskset", "-c", "10,11", sys.executable, "-B", *args], env=env, timeout=1800,
+                stderr=subprocess.PIPE if args[1] == "run" else None))
+        except (subprocess.SubprocessError, ValueError) as error:
+            if getattr(error, "stderr", None):
+                sys.stderr.buffer.write(error.stderr)
+                sys.stderr.flush()
             try:
                 failure_snapshot(client, folder, args[1], time.monotonic() - started)
             except OSError as exc:
                 print("cannot save failure snapshot", type(exc).__name__, file=sys.stderr)
             raise
 
+    @contextmanager
+    def trial_target(media, epoch, folder):
+        try:
+            with target(root, media, epoch) as counters:
+                yield counters
+        except subprocess.CalledProcessError as error:
+            # The first target has exited. Use the same images and IDs
+            # while the scratch directory and original witness still exist.
+            if uncertain_set.TIMEOUT.search(error.stderr or b""):
+                receipt = folder/"unconfirmed.json"
+                try:
+                    with capacity_journal.journal(witness, readonly=True) as db:
+                        state = capacity_journal.read(db)
+                    request = uncertain_set.identify(error.stderr, state, OWNERS, seconds * rate)
+                    receipt.write_text(json.dumps(request, sort_keys=True) + "\n")
+                    with target(root, media, epoch + 1):
+                        with serve(OWNERS, "--ring", "--ring-start-pct", "95", **opts) as (proc, client):
+                            time.sleep(.110)
+                            request["after_restart"] = uncertain_set.observe(client, state, request, 100)
+                            kill(proc)
+                    receipt.write_text(json.dumps(request, sort_keys=True) + "\n")
+                except Exception as diagnostic:
+                    print("unconfirmed SET check failed", type(diagnostic).__name__, file=sys.stderr)
+            # Even an exact match cannot supply the lost acknowledgment.
+            raise
+
     def issue(proc, client, folder):
-        result = invoke(client, folder, tool, "run", witness, folder/"stream.txt", *host, "--rate", str(rate),
-                        "--seconds", str(seconds), "--ttl-ms", "100", "--latency", "./latency")
+        try:
+            result = invoke(client, folder, tool, "run", witness, folder/"stream.txt", *host,
+                            "--rate", str(rate), "--seconds", str(seconds), "--ttl-ms", "100",
+                            "--latency", "./latency")
+        except subprocess.CalledProcessError:
+            if proc.poll() is None:
+                kill(proc)
+            raise
         info = client.info()
         check(info["storage_refusals"] == 0 and info["cache_mib"] == 0, "refusal or cached values")
         kill(proc)
@@ -108,7 +147,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
         print(json.dumps(row, sort_keys=True), flush=True)
         return recovered["digest"]
 
-    with target(root, images, 0) as counters:
+    with trial_target(images, 0, output) as counters:
         with serve(OWNERS, "--initialize", *flags, **opts) as (proc, client):
             loaded = invoke(client, output, LOADER, "load", witness, *host, "--first", str(first),
                             "--count", str(count),
@@ -148,7 +187,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
             options = flags + (["--coalesce-reclaim-reads"] if combined else [])
             pct = triggers[mode]
             options[options.index("--ring-start-pct")+1] = str(pct)
-            with target(root, copies, 2 * trial) as counters:
+            with trial_target(copies, 2 * trial, folder) as counters:
                 with serve(OWNERS, *options, **opts) as (proc, client):
                     initial = counters()
                     check(not any(initial["bytes_written"]), "unexpected writes on open")

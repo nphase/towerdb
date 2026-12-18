@@ -67,6 +67,16 @@ key = 99999858827
 assert Versions(200000, 180000).version(key - 99999800000) == slot + 1
 assert shard(key.to_bytes(8, "little"), 4) == 3 and sample["reactor_3_inflight"] == 2
 
+minute = compare(data/"minute", "CBAABC")
+assert [r["trial_pct"] for r in minute] == [86, 75, 75, 75, 75, 86]
+assert all(r["keys"] == 200000 and r["seconds"] == r["missed"] == 60 and r["expired"] == 1689
+           and r["sets"] == 27000 and r["gets"] == 153000 for r in minute)
+assert all(r["bounds"]["no_cleanup_pct"] == 86 for r in minute)
+assert [r["final_backlog"] for r in minute] == [0, 630, 2, 46029, 27034, 0]
+assert [r["peak_unfinished_lower_bound"] for r in minute] == [35, 11107, 8560, 48304, 27034, 1821]
+assert minute[0]["peak_backlog"] == 4 and minute[0]["waiting_arrival_second"] == 24
+assert minute[1]["p99_ms"] > minute[2]["p99_ms"] and minute[3]["p99_ms"] > minute[4]["p99_ms"]
+
 controls = compare(data/"control", "ABCCBA")
 assert [r["trial_pct"] for r in controls] == [75, 75, 81, 81, 75, 75]
 assert all(r["keys"] == 16000 and r["seconds"] == r["missed"] == 3 and r["expired"] == 87

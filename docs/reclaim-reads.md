@@ -78,9 +78,30 @@ The [control connection](results/reclaim-reads/interrupted/3-A/failure.jsonl) th
 
 The [client](../tools/latency_connection.hpp) now reports the largest gap between visits to that connection since the last successful transfer, elapsed time without progress, unsent request bytes and remaining expected reply bytes on a polling timeout. For a live request it adds the synthetic ID, owner and dispatch delay. It reuses timestamps already collected on each poll. The five-second limit and failure behavior stay the same. [Clock tests](../tests/churn.cpp) cover a five-second pause and repeated checks with no progress. The [socket test](../tests/fill_client.py) deliberately withholds the SET reply and verifies that the client closes without retrying.
 
+For future live SET polling timeouts the runner now checks the single uncertain ID [after process loss](../tools/uncertain_set.py). It takes the failure snapshot, kills the server and target, and reopens those images at 95%. It checks the ID against the lane, sequence, routing hash and original journal before reading. After waiting out the 100 ms TTL it compares all 8 KiB and PTTL with the previous and attempted versions. It issues no corrective writes.
+
+The `unconfirmed.json` report gives the polling counters and, if the check finished, one of `attempted`, `previous`, `absent_after_ttl` or `unexpected`. Absence can be ambiguous when either version expires. A matched value proves only what was visible after restart. The client never confirmed that SET and the trial always fails. The original interrupted trial predates this check and its scratch images were discarded. Run `python3 -B /src/ci/uncertain_set_trial.py` inside the same disposable fixture to [inject a lost reply](../ci/uncertain_set_trial.py) after a real SET. The test matched the attempted value after restarting both processes and required the absence of a full verification report.
+
 #### The control's hidden backlog
 
 The [control stream](results/reclaim-reads/interrupted/1-C/stream.txt) showed at most four unfinished requests at any one-second boundary. The 2,550 GETs scheduled in second 41 had 74,300,415,711 ns of combined dispatch delay and a maximum latency of 191,871,143 ns. Those waits fit inside 1,191,871,143 ns. At least **63 GETs** must have been waiting to be sent simultaneously. The [timing calculation](stream.md#measuring-a-backlog-between-samples) counts work waiting on the client as well as requests sent to the server.
+
+### One-minute controls at 200,000 keys
+
+The repeat used fresh images, the polling timeout diagnostics, the same six-run order and the original five-second timeout. Each run offered 3,000 operations/s, completed all 153,000 GETs and 27,000 durable SETs, then verified 198,311 persistent values and 1,689 expected expiries after killing and restarting both processes. **All 360 one-second windows missed 250 µs GET p99.** No TCP timeouts recurred. The failed series above remains separate.
+
+| Run | Cleanup publications | GET p99 ms | GET round trip p99 ms | Late GETs | Peak at boundaries | Unfinished at 60 s | Drain ms | Controller write ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| [1 · Control](results/reclaim-reads/minute/1-C/verified.json) | 0 | 3.367 | 1.956 | 54,192 | 4 | 0 | 0 | 2.058× |
+| [2 · Combined](results/reclaim-reads/minute/2-B/verified.json) | 35,596 | 3,577.741 | 24.216 | 140,632 | 11,107 | 630 | 321.513 | 9.784× |
+| [3 · Separate](results/reclaim-reads/minute/3-A/verified.json) | 49,418 | 2,952.790 | 10.600 | 131,298 | 8,560 | 2 | 5.458 | 12.978× |
+| [4 · Separate](results/reclaim-reads/minute/4-A/verified.json) | 16,610 | 16,844.325 | 41.419 | 152,249 | 48,304 | 46,029 | 11,456.356 | 5.535× |
+| [5 · Combined](results/reclaim-reads/minute/5-B/verified.json) | 17,500 | 12,801.016 | 42.009 | 151,647 | 27,034 | 27,034 | 12,364.712 | 5.731× |
+| [6 · Control](results/reclaim-reads/minute/6-C/verified.json) | 0 | 517.472 | 7.889 | 67,637 | 1,821 | 0 | 0 | 2.032× |
+
+The 86% controls needed no automatic cleanup. The [first](results/reclaim-reads/minute/1-C/stream.txt) had at least 35 GETs waiting together despite a peak boundary count of four. The [last](results/reclaim-reads/minute/6-C/stream.txt) accumulated 1,821 unfinished requests and cleared them before the minute ended. Both controls had lower p99 than every run at 75%. Separate reads were faster in the first pair and combined reads in the second. The controls themselves varied by more than 150×. A stable remote baseline is needed to choose a policy.
+
+The active runs wrote 5.5–13 times the accepted key and value bytes. Run 3 published nearly three times as many cleanup slices as run 4 with the same settings. This short workload starts from a recently loaded log and captures different amounts of background progress. For wear comparisons, measure physical media writes over full cleaning cycles.
 
 ### Reading the counters
 
@@ -127,6 +148,8 @@ python3 -B ci/reclaim_reads_report.py "$out/pilot" BA
 ```
 
 To repeat the short control use `--count 16000 --seconds 3 --compare-reads ABCCBA --reopen-pct 95`. Check the saved series with `python3 -B ci/reclaim_reads_report.py docs/results/reclaim-reads/control ABCCBA`.
+
+To repeat the longer controls use `--count 200000 --seconds 60 --compare-reads CBAABC --reopen-pct 95`. Verify the retained series with `python3 -B ci/reclaim_reads_report.py docs/results/reclaim-reads/minute CBAABC`.
 
 For the one-minute pair use `--count 1000000 --seconds 60 --compare-reads BA --reopen-pct 95`. Allow room for the original controller images and the scratch copy, about 33 GB in total. Check the retained results with `python3 -B ci/reclaim_reads_report.py docs/results/reclaim-reads/million BA`.
 

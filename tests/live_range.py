@@ -18,6 +18,7 @@ from live_capacity import (LIMIT, batches, bounds, grouped_insert, insert_groups
                            populate, progress, verify_range)
 from powercheck import value as payload
 from capacity_plan import plan
+import uncertain_set
 
 
 def histogram(first, n):
@@ -320,6 +321,40 @@ with tempfile.TemporaryDirectory() as name:
         assert result["reused"] == 28 and result["written"] == 120
         assert verify_range(client, timed, 2)["count"] == 213
     print("verified conditional owner batches, lost replies, interruption, resume, conflict and recovery")
+
+# A timed SET can lose its reply while the store has either version.
+# The diagnostic is observational and never repairs or retries it.
+with tempfile.TemporaryDirectory() as name:
+    state = progress.Progress(LIMIT - 20, 20, 20, b"t" * 32, 20)
+    binary = state.first.to_bytes(8, "little")
+    err = (b"latency: benchmark request failed, incomplete results, lane=1 seq=14 SET TCP receive timeout "
+           b"no_progress_ns=5000000010 max_poll_gap_ns=4000 unsent_bytes=0 expected_bytes_left=5 "
+           b"live_id=99999999980 owner=0 dispatch_ns=80300")
+    args = state, 1, 300
+    request = uncertain_set.identify(err + b"\nprivate driver text", *args)
+    assert request["previous_version"] == 141 and request["slot"] == 280
+    assert "private" not in json.dumps(request)
+    assert uncertain_set.identify(err.replace(b" SET ", b" GET "), *args) is None
+    reject("timeout ID", uncertain_set.identify, err.replace(b"99999999980", b"99999999981"), *args)
+    reject("timeout owner", uncertain_set.identify, err.replace(b"owner=0", b"owner=1"), *args)
+    reject("timed mutation", uncertain_set.identify, err.replace(b"seq=14", b"seq=15"), *args)
+    reject("polling timeout", uncertain_set.identify, err.replace(b"unsent_bytes=0", b"unsent_bytes=1"), *args)
+    expired = uncertain_set.identify(err.replace(b"seq=14", b"seq=0"), *args)
+    path = name + "/timed"
+    with serve(path, reactor=True, ring=True) as (port, server), redis.Redis(port=port) as client:
+        assert uncertain_set.observe(client, state, expired, 100) == "absent_after_ttl"
+        assert uncertain_set.observe(client, state, request, 100) == "unexpected"
+        assert client.set(binary, payload(state.seed, state.first, 142))
+        assert uncertain_set.observe(client, state, request, 100) == "previous"
+        assert client.set(binary, payload(state.seed, state.first, 282))
+        server.kill()
+        assert server.wait(10) == -signal.SIGKILL
+    with serve(path, reactor=True, ring=True) as (port, _), redis.Redis(port=port) as client:
+        assert uncertain_set.observe(client, state, request, 100) == "attempted"
+        assert client.set(binary, b"damaged")
+        assert uncertain_set.observe(client, state, request, 100) == "unexpected"
+        assert client.get(binary) == b"damaged"
+    print("verified uncertain SET inspection after timeout without replay")
 
 with tempfile.TemporaryDirectory() as name:
     routes = histogram(0, 257)

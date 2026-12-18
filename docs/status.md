@@ -74,6 +74,8 @@ In [six shorter tests](reclaim-reads.md#short-comparison-without-cleaning) at 16
 
 One [200,000-key trial](reclaim-reads.md#interrupted-minute-at-200000-keys) stopped on a SET receive timeout after 51 complete windows. The server reported no storage refusals when sampled later. The final state of that write is unknown. The preceding run with cleaning deferred verified all key states, but [one-second backlog samples](stream.md#measuring-a-backlog-between-samples) missed a burst of at least 63 waiting GETs.
 
+The [six-run repeat](reclaim-reads.md#one-minute-controls-at-200000-keys) verified 1.2 million final key states across restarts. All 162,000 durable writes succeeded. The two controls without cleaning reached 3.37 and 517.47 ms GET p99. With cleaning active, p99 ranged from 2.95 to 16.84 seconds. Neither read setting won both pairs. Keep separate reads as the default.
+
 In the [million-key mixed-width file-backed run](file-cycle.md), all 153,000 GETs and 27,000 durable SETs completed at 3,000 operations per second. **GET p99 was 32.93 ms**, with 145,178 reads taking at least 250 µs. Every one-second window missed the target. Restart verification matched 998,331 live records and 1,669 expected expiries. The client, server and four storage namespaces shared one VM. File-backed and RAM-backed trials differ in rate, population, duration and storage.
 
 Repeating the [same million-key arrivals from identical images](cleaning.md#matched-trials) gave GET p99 between **5.161 ms and 23.119 seconds**. The slowest run had 40,230 unfinished requests at 60 seconds. It took another 23.64 seconds to finish, for an effective 2,152 commands/s against 3,000 offered. Both runs without cleaning wrote fewer bytes, but all four missed the latency goal even in the first 20 seconds, before cleaning could begin. The client verified every reply and all four populations after process loss.
@@ -92,7 +94,7 @@ A separate [encrypted MGET comparison](async-mget.md#concurrent-encrypted-traffi
 
 In the [independent GET comparison](independent-gets.md), all four one-minute runs met the aggregate goal. Seven one-second windows still missed it. During a deliberately delayed commit, GETs on unrelated keys finished about 400 ms sooner on native and Seastar. Under ordinary mixed traffic the option advanced only 32 reads across two minutes. Keep it experimental.
 
-Across [689 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 129 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
+Across [695 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 129 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 In the [single-shard runtime comparison](desktop-path.md), Seastar reached 325 and 219 µs with a Linux client. Native reached 353 and 667 µs. Only one of the eight trials met the goal. Each server reopened the other runtime's data after process loss. The Linux client, macOS client and RAM target shared one physical machine.
 
