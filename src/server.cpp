@@ -95,6 +95,7 @@ struct Config {
     bool trace_cpu = false, trace_work = false, trace_capacity = false, trace_progress = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_ttl_sets = false, ttl_probes = false, ttl_reclaim = false;
+    bool group_probes = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
     size_t ring_start_pct = 0, expiry_budget = 0, reclaim_pause_us = 0;
@@ -154,6 +155,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--async-ttl-sets") {
             c.async_ttl_sets = true;
+            continue;
+        }
+        if (k == "--group-probes") {
+            c.group_probes = true;
             continue;
         }
         if (k == "--async-probes") {
@@ -376,6 +381,8 @@ Config options(int argc, char** argv) {
         c.ttl_probes = c.async_probes;
         c.ttl_reclaim = c.async_reclaim;
     }
+    if (c.group_probes && (!c.async_probes || c.group_sets < 2 || c.read_depth < 3))
+        throw std::invalid_argument("--group-probes requires --async-probes, --group-sets above 1 and --read-depth at least 3");
     if (c.async_probes && !c.async_writes)
         throw std::invalid_argument("--async-probes requires --async-writes");
     if (c.async_appends && !c.async_checkpoint)
@@ -668,6 +675,11 @@ struct Server {
             if (cfg.pace_groups)
                 inbox->paced_groups = reactor->paced_groups;
         }
+        if (cfg.group_probes) {
+            inbox->group_probe_reads = reactor->group_probe_reads;
+            inbox->group_probe_cached = reactor->group_probe_cached;
+            inbox->group_probe_joins = reactor->group_probe_joins;
+        }
         if (cfg.async_probes) {
             inbox->probes = reactor->probe_reads;
             inbox->ttl_probes = reactor->ttl_probe_reads;
@@ -876,6 +888,11 @@ struct Server {
                 }
                 field(prefix + "async_gets", peer.submitted);
                 field(prefix + "joined_sets", sample.joined_sets);
+                if (cfg.group_probes) {
+                    field(prefix + "group_probe_reads", peer.group_probe_reads);
+                    field(prefix + "group_probe_cached", peer.group_probe_cached);
+                    field(prefix + "group_probe_joins", peer.group_probe_joins);
+                }
                 field(prefix + "probe_reads", peer.probes);
                 field(prefix + "ttl_probe_reads", peer.ttl_probes);
                 field(prefix + "gets_during_probe", peer.concurrent_gets);
@@ -915,6 +932,12 @@ struct Server {
         field("gets_during_commit", overlapped);
         field("async_writes", cfg.async_writes);
         field("async_probes", cfg.async_probes);
+        field("group_probes", cfg.group_probes);
+        if (cfg.group_probes && !group) {
+            field("group_probe_reads", reactor->group_probe_reads);
+            field("group_probe_cached", reactor->group_probe_cached);
+            field("group_probe_joins", reactor->group_probe_joins);
+        }
         field("async_ttl_sets", cfg.ttl_probes || cfg.ttl_reclaim);
         field("ttl_probes", cfg.ttl_probes);
         field("ttl_reclaim", cfg.ttl_reclaim);
@@ -1470,6 +1493,8 @@ struct Server {
                                             cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint,
                                             cfg.async_probes, cfg.async_appends, cfg.async_reclaim,
                                             cfg.coalesce_reclaim, cfg.pace_groups, cfg.async_expiry);
+        if (cfg.group_probes)
+            reactor->enable_group_probes();
         if (cfg.ttl_probes || cfg.ttl_reclaim)
             reactor->enable_async_ttl_sets(cfg.ttl_probes, cfg.ttl_reclaim);
         if (cfg.scale_reclaim)

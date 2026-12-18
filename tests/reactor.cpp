@@ -16,7 +16,7 @@ void require(bool ok, std::source_location loc = std::source_location::current()
 }
 
 struct Fault {};
-// Two foreground slots plus an optional checkpoint window. Poll normally releases the newest.
+// Up to ten slots shared by foreground reads and an optional checkpoint window. Poll normally releases the newest.
 // Synchronous writes or barriers while any slot is occupied are test failures.
 struct Media final : Device, AsyncReader, AsyncCommit {
     std::string bytes;
@@ -137,7 +137,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
         ++barriers;
     }
     AsyncReader* async_reader(size_t depth) override {
-        require(depth == 2 || depth == data.size());
+        require(depth >= 2 && depth <= data.size());
         read_depth = depth;
         return this;
     }
@@ -2600,6 +2600,181 @@ void overwrite_failure(int fault, bool timed) {
         require(io.released == 1);
 }
 
+void parallel_group(bool oldest, bool detach, bool prequeued, bool ring) {
+    Media io;
+    io.oldest_first = oldest;
+    Engine db(io, 16, true, ring ? Engine::Format::ring : Engine::Format::banks);
+    const std::string binary(256, '\0'), prior(8192, 'p'), next(8192, 'v');
+    db.put({"leader", prior});
+    db.put({binary, prior, 1});
+    db.put({"third", prior});
+    db.put({"other", "independent"});
+    db.commit();
+    auto generation = db.epoch();
+    Reactor r(io, db, nullptr, "durable", 10, 4, true, true, {}, true, 4, true, false, true);
+    r.enable_group_probes();
+    ReplyTarget gate, first, second, third, read, blocked, dependent;
+    RequestTrace trace{1, 0, false};
+    second.request = &trace;
+    if (prequeued)
+        send(r, gate, {"SET", "gate", "1"});
+    send(r, first, {"SET", "leader", next});
+    send(r, second, {"SET", binary, next});
+    send(r, third, {"SET", "third", next});
+    if (prequeued) {
+        require(r.waiting() == 3 && !r.probe_reads);
+        while (!r.probe_reads)
+            r.advance();
+        require(gate.output == "+OK\r\n");
+        io.sequence.clear();
+    }
+    require(r.waiting() == 2 && r.probe_reads == 1 && r.group_probe_reads == 2);
+    require(io.order == std::vector<size_t>({3, 2, 1}));
+    io.forbid_sync = true;
+    if (detach) {
+        r.disconnect(first);
+        r.disconnect(third);
+    }
+    send(r, read, {"GET", "other"});
+    send(r, dependent, {"GET", binary});
+    send(r, blocked, {"GET", "other"});
+    require(io.order == std::vector<size_t>({3, 2, 1, 0}));
+    require(r.gets_during_probe == 1 && r.waiting() == 4);
+    for (int i = 0; i < 3; ++i) {
+        r.advance();
+        require(io.sequence.empty() && db.unchanged(binary));
+        require(first.output.empty() && second.output.empty() && third.output.empty());
+    }
+    r.advance();
+    require(io.order.empty() && io.sequence == "D" && r.group_probe_joins == 2);
+    require(trace.issued == trace.probe_start && trace.issued != RequestTrace::Time{} &&
+            trace.probe_done >= trace.issued && trace.submitted >= trace.probe_done);
+    require(read.output == bulk("independent") && dependent.output.empty());
+    io.observe = &second;
+    r.shutdown();
+    io.observe = nullptr;
+    io.forbid_sync = false;
+    require(io.sequence == "DDDFWF" && r.commits == 1 + size_t(prequeued) && r.joined_sets == 2);
+    require(first.output == (detach ? "" : "+OK\r\n") && third.output == first.output);
+    require(second.output == "+OK\r\n" && dependent.output == bulk(next) &&
+            blocked.output == bulk("independent"));
+    Engine restored(io, 16, false, ring ? Engine::Format::ring : Engine::Format::banks);
+    require(restored.epoch() == generation + 1 + prequeued);
+    for (auto k : {std::string("leader"), binary, std::string("third")})
+        require(restored.get(k, 100)->value == next);
+}
+
+// Model the key and request order from the interrupted 100 ms churn
+// run. Wall time alone determines persisted expiry. Advancing the
+// maintenance clock must never expire this record on its own.
+void group_probe_expiry(bool parallel, unsigned wall_delta) {
+    Media io;
+    Engine db(io, 32, true, Engine::Format::ring);
+    db.enable_expiry_budget(8);
+    std::string key(8, '\0');
+    key[0] = char(3351 & 255);
+    key[1] = char(3351 >> 8);
+    for (unsigned i = 0; i < 248; ++i)
+        key += char(i);
+    const std::string value(8192, 'v');
+    db.put({key, "prior"});
+    db.put({"first", "a"});
+    db.put({"next", "b"});
+    db.commit();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 4, true, true, {time},
+                                 true, 4, true, false, true);
+    if (parallel)
+        r.enable_group_probes();
+    ReplyTarget first, next, timed, get;
+    send(r, first, {"SET", "first", "new"});
+    send(r, next, {"SET", "next", "new"});
+    send(r, timed, {"SET", key, value, "PX", "100"});
+    for (size_t i = 0; i < 100 && timed.awaiting_reply; ++i)
+        r.advance();
+    require(timed.output == "+OK\r\n" && r.group_probe_joins == size_t(parallel));
+    require(r.commits == 2 && r.joined_sets == 1 && db.get(key, 1000)->expires == 1100);
+    time.steady = 96;
+    time.wall += wall_delta;
+    r.advance();
+    send(r, get, {"GET", key});
+    r.shutdown();
+    bool expired = wall_delta >= 100;
+    require(get.output == (expired ? "$-1\r\n" : bulk(value)));
+    Engine after(io, 32, false, Engine::Format::ring);
+    require(after.get(key, time.wall).has_value() == !expired);
+    if (!expired)
+        require(after.get(key, time.wall)->value == value);
+}
+
+void group_probe_failure(int fault) {
+    Media io;
+    Engine db(io, 4, true);
+    db.put({"a", "old"});
+    db.put({"b", std::string(8192, 'x')});
+    db.commit();
+    auto epoch = db.epoch();
+    Reactor r(io, db, nullptr, "durable", 10, 3, true, true, {}, true, 3, false, false, true);
+    r.enable_group_probes();
+    ReplyTarget first, second, read;
+    send(r, first, {"SET", "a", "one"});
+    send(r, second, {"SET", "b", "two"});
+    send(r, read, {"GET", "b"});
+    require(io.order == std::vector<size_t>({2, 1}));
+    if (fault == 0)
+        io.fail_read = true;
+    if (fault == 1)
+        io.truncate_slot = 1;
+    if (fault == 2)
+        io.data[1][page + 100] ^= 1;
+    if (fault >= 3)
+        io.fault = fault - 3;
+    bool caught = false;
+    try {
+        r.shutdown();
+    } catch (const Fault&) {
+        caught = fault == 0 || fault >= 3;
+    } catch (const std::runtime_error& e) {
+        caught = (fault == 1 && View(e.what()) == "invalid overwrite DMA size") ||
+                 (fault == 2 && View(e.what()) == "record CRC32C");
+    }
+    require(caught && first.output.empty() && second.output.empty() && read.output.empty());
+    require(!r.commits && db.epoch() == epoch);
+    if (fault < 3)
+        require(io.sequence.empty() && !r.group_probe_joins && db.unchanged("a") && db.unchanged("b"));
+}
+
+void group_probe_fallback(bool collision, bool warm) {
+    Media io;
+    Engine db(io, 4, true);
+    db.put({"88274", "first"});
+    db.put({"45500", "second"});
+    db.commit();
+    db.put({"leader", "old"});
+    db.commit();
+    io.configure_cache(warm ? 16 : 0);
+    if (warm)
+        require(db.get("88274", 1)->value == "first");
+    Reactor r(io, db, nullptr, "durable", 10, 4, true, true, {}, true, 4, false, false, true);
+    r.enable_group_probes();
+    ReplyTarget first, follow, repeat, condition, last;
+    const auto key = collision ? "45500" : "88274";
+    send(r, first, {"SET", "leader", "1"});
+    send(r, follow, {"SET", key, "2"});
+    send(r, repeat, {"SET", key, "3"});
+    send(r, condition, {"SET", key, "4", "NX"});
+    send(r, last, {"GET", key});
+    require(r.group_probe_reads == size_t(!warm) && r.group_probe_cached == size_t(warm));
+    r.shutdown();
+    require(first.output == "+OK\r\n" && follow.output == first.output && repeat.output == first.output);
+    require(r.group_probe_joins == size_t(!collision) && r.joined_sets == 2);
+    require(condition.output == "$-1\r\n" && last.output == bulk("3"));
+    io.configure_cache(0);
+    Engine after(io, 4);
+    require(after.get(key, 0)->value == "3");
+    require(after.get(collision ? "88274" : "45500", 0)->value == (collision ? "first" : "second"));
+}
+
 void grouped_sets() {
     Media io;
     Engine db(io, 32, true);
@@ -2838,6 +3013,15 @@ int main() {
     churn("durable", true, true, false, true);
     churn("durable", true, true, true);
     waiting_commands();
+    for (unsigned bits = 0; bits < 16; ++bits)
+        parallel_group(bits & 1, bits & 2, bits & 4, bits & 8);
+    for (bool parallel : {false, true})
+        for (auto delta : {96, 99, 100, 101})
+            group_probe_expiry(parallel, delta);
+    for (int fault = 0; fault < 11; ++fault)
+        group_probe_failure(fault);
+    for (unsigned bits = 0; bits < 4; ++bits)
+        group_probe_fallback(bits & 1, bits & 2);
     grouped_sets();
     for (bool oldest : {false, true}) {
         for (bool detach : {false, true})

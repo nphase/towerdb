@@ -57,6 +57,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Check exact p99 deadline counts](docs/deadlines.md) and consecutive misses across the five-minute runs. Distinguish histogram rounding from actual late reads.
 - [ ] Repeat [five-minute encrypted trials](docs/stream.md) with a separate client and physical storage. Record host-local scheduling pauses, first late requests, queue depth and recovery after each pass. Repeat the [reporter placement comparison](docs/target-watch.md) there.
 - [ ] Separate client scheduling and proxy processing on the private two-host route. Use host-local intervals. Test closer host placement separately with the same authentication and TLS.
+- [x] [Check queued SET overwrites in parallel](docs/probes.md#parallel-checks-for-queued-overwrites) using bounded DMA slots. Preserve independent reads, ordering, both barriers and restart checks on native and Seastar.
+- [ ] Isolate the [premature expiry at key 3,351](docs/group-probes.md#interrupted-comparison). Preserve the SET and GET clock intervals, owner expiry decision and recovered record if it recurs.
+- [ ] Make owner-local MGET yield during cold reads. The [delayed target test](docs/probes.md#parallel-checks-for-queued-overwrites) showed Seastar polling synchronously for up to 234 ms. Preserve a consistent snapshot, full-key validation and argument order.
 - [x] [Compare bounded groups of queued SETs](docs/stalls.md#sharing-publication-between-queued-sets) with individual publication, retaining both flushes and crash recovery checks.
 - [ ] **Evaluate [DPDK networking](https://doc.dpdk.org/guides/prog_guide/ethdev/ethdev.html) only if the two-host measurements show a network bottleneck.** Compare a userspace TCP implementation with tuned Linux TCP on the same hosts. Require Redis client compatibility, equivalent transport security and a repeatable end-to-end benefit that justifies dedicated cores and NIC ownership.
 

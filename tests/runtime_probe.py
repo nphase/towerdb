@@ -57,3 +57,34 @@ with serve("native", env, False) as (_, client):
     assert not client.info()["async_probes"]
     assert client.mget([key, "cold"]) == [b"drained", b"safe"]
 print("Native and Seastar probe restart checks passed", flush=True)
+
+# Hold two independent old-value reads at the target. An index miss must
+# complete before either SET, while a dependent GET must see the follower.
+prior = [b"drained", b"safe"]
+for engine in ("native", "seastar"):
+    with serve(engine, env, False, [*options, "--group-sets", "4", "--group-probes"]) as (_, admin):
+        assert admin.mget([key, "cold"]) == prior
+        first, second, check, fast = (connect() for _ in range(4))
+        prior = [engine.encode() + b"-first", engine.encode() + b"-second"]
+        first.socket.sendall(encode("SET", key, prior[0]))
+        time.sleep(.03)
+        second.socket.sendall(encode("SET", "cold", prior[1]))
+        time.sleep(.03)
+        check.socket.sendall(encode("GET", "cold"))
+        assert fast("GET", "never-set") is None
+        assert not select.select([first.socket, second.socket, check.socket], [], [], .01)[0]
+        assert reply(first.stream) == reply(second.stream) == b"+OK"
+        assert reply(check.stream) == prior[1]
+        meta = admin.info()
+        assert meta["group_probes"] == meta["probe_reads"] == 1
+        assert meta["group_probe_reads"] == meta["group_probe_joins"] == 1
+        assert meta["group_probe_cached"] == 0
+        assert meta["async_commits"] == meta["joined_sets"] == 1
+        for peer in (first, second, check, fast):
+            peer.close()
+    print(engine, "parallel leader and follower reads, independent miss and dependent GET passed", flush=True)
+
+with serve("native", env, False) as (_, client):
+    assert not client.info()["group_probes"]
+    assert client.mget([key, "cold"]) == prior
+print("Cross-runtime grouped overwrite recovery passed", flush=True)

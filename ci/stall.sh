@@ -130,6 +130,9 @@ trial() (
         replay-fill-*)
             taskset -c 2 ./replay_fill "${label#replay-fill-}" | tee "$output/result"
             return ;;
+        cycle-nativeparallel-*|cycle-nativeserial-*)
+            python3 -B /src/ci/group_probe_trial.py "$output"
+            return ;;
         cycle-wire-*|cycle-minute-*|cycle-gaps-*|cycle-wait[12]-*|cycle-poll[12]-*|cycle-clock*|cycle-stream*|cycle-pulse*|cycle-native*|cycle-turn*)
             if [[ -n ${independent_host:-} ]]; then
                 python3 -B /src/ci/cycle_wire.py server "$independent_host" /tmp/pki "$output" --separate-kernels
@@ -862,6 +865,10 @@ case "${1:-sweep}" in
         trial runtime-copy 0 recovery --defer-mirrors --async-probes --async-appends
         trial owners-appends 32000 uniform 2
         trial owners-appends 32000 uniform 4 ;;
+    group-probes)
+        for setting in serial:1 parallel:1 parallel:2 serial:2; do
+            trial "cycle-native${setting%:*}-16000-mtls-7820-packed-${setting#*:}" 16000 uniform
+        done ;;
     runtime-probes)
         trial runtime-probe 0 ordering
         trial runtime-copy 0 recovery --defer-mirrors --async-probes

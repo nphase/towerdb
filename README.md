@@ -32,6 +32,8 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
+[Parallel checks for grouped overwrites](docs/group-probes.md) reused 627 of 631 reads. GET p99 improved in one pair and regressed in another. An earlier incomplete run failed a client expiry check. The option remains off by default.
+
 [Comparing native and Seastar across the Docker Desktop network](docs/desktop-path.md) verified 32,800 key states after reopening with the opposite runtime. One of eight trials met the latency goal. The [exact deadline counts](docs/deadlines.md) also show how a five-minute pass can include several consecutive seconds of late reads.
 
 [One million mixed-size keys](docs/file-cycle.md) sustained 180,000 scheduled operations over one minute with 27,000 durable writes and no refusals. After killing TowerDB and its file-backed NVMe/TCP target, the checker verified 998,331 live values and 1,669 expiries. **GET p99 reached 32.93 ms** at 3,000 operations/s. All 60 seconds exceeded the 250 µs goal. The client, server and target shared one VM.
@@ -92,7 +94,7 @@ In separate [versioned pipeline tests](docs/queue-recovery.md), all 24 crashes r
 
 [Splitting the same workload across more connections](docs/socket-count.md) reduced late reads by 10.1% across two million-key trials at 60 sockets compared with 20. The fastest GET p99 was 2.74 ms, and the same setting reached 1.70 seconds on repeat. All 172,800 scheduled writes across both population sizes succeeded.
 
-In [669 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), 125 met the 250 µs GET p99 target with every write accepted. [Twelve one-minute runs](docs/progress.md) at 16,000 requests/s added 5 passes. Four native owners passed all four runs at **177–247 µs GET p99** with no refusals. GET p99.9 reached 35.7–91.1 ms. Seastar reached 167 µs without cleaning, then 10.75 ms in the repeat. The one-minute progress comparisons used loopback and RAM-backed NVMe/TCP.
+In [673 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), 125 met the 250 µs GET p99 target with every write accepted. [Twelve one-minute runs](docs/progress.md) at 16,000 requests/s added 5 passes. Four native owners passed all four runs at **177–247 µs GET p99** with no refusals. GET p99.9 reached 35.7–91.1 ms. Seastar reached 167 µs without cleaning, then 10.75 ms in the repeat. The one-minute progress comparisons used loopback and RAM-backed NVMe/TCP.
 
 [Starting cleanup earlier for a hot shard](docs/prefix.md) eliminated four refused writes per 320-write burst on both native and Seastar reactors. The two scaled 85/15 hot-key runs reached 537 and 547 µs GET p99. All eight timed runs missed 250 µs. [Mixed-size bursts](docs/prefix.md#mixed-record-sizes) avoided refusals with extent counting at both 90% and 93%. The option remains experimental.
 

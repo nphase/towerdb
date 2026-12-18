@@ -67,7 +67,9 @@ Giving [each controller its own target poller](target-cores.md) reduced late GET
 
 The [persistent connection comparison](socket-count.md) kept each scheduled arrival fixed. At one million keys, GET p99 fell from 38.01 ms at 20 sockets to 2.74 ms at 60 on the first pass. The reverse pass reached 1.70 seconds at 60 sockets. With 40 it reached 59.31 ms and with 20 it reached 2.86 seconds. All nine runs, including the three small pilots, accepted every write and verified all 6,048,000 key states after restart.
 
-Across [669 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 125 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
+In the [grouped overwrite comparison](group-probes.md), checking queued SETs in parallel lowered GET p99 in only one pair. An earlier run failed an expiry check. The four instrumented runs verified every final value or absence. They do not establish why the earlier failure happened. Keep `--group-probes` off by default.
+
+Across [673 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 125 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 In the [single-shard runtime comparison](desktop-path.md), Seastar reached 325 and 219 µs with a Linux client. Native reached 353 and 667 µs. Only one of the eight trials met the goal. Each server reopened the other runtime's data after process loss. The Linux client, macOS client and RAM target shared one physical machine.
 

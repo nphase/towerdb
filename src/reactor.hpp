@@ -106,6 +106,8 @@ template <class Clock> class BasicReactor {
         size_t reads = 0;
         bool ready = false;
         std::optional<uint64_t> verified{};
+        size_t checks = 0;
+        bool leader_ready = false, closed = false;
     };
     std::optional<Overwrite> probing;
     bool durable, async_data, yield_reads, work_budgets, async_probes, async_appends;
@@ -139,6 +141,17 @@ template <class Clock> class BasicReactor {
     size_t group_limit, members = 0;
     std::array<ReplyTarget*, max_sets - 1> followers{};
 
+    // Queue positions are stable while probing. Keep no borrowed bytes or
+    // target pointers here. A disconnect can detach any queued reply.
+    struct GroupProbe {
+        Engine::ReadPlan plan{};
+        std::optional<uint64_t> address;
+        bool done = false;
+        Time started{}, finished{};
+    };
+    bool group_probes = false;
+    std::array<GroupProbe, max_sets - 1> checks{};
+
     // Only successful, unconditional SETs can share this reply and publication.
     static bool simple_set(const Args& a) {
         return a.size() == 3 && a[0].size() == 3 && a[1].size() <= 256 && a[2].size() <= 8192 &&
@@ -158,7 +171,7 @@ template <class Clock> class BasicReactor {
                can_overwrite(a, ttl_reclaim) &&
                (db.copying() || db.needs_cleaning());
     }
-    void join_waiting_sets() {
+    void join_waiting_sets(size_t checked) {
         while (members + 1 < group_limit && !queue.empty()) {
             auto& w = queue.front();
             if (w.query || w.get || !simple_set(w.args))
@@ -171,14 +184,29 @@ template <class Clock> class BasicReactor {
                 break;
             }
             auto issued = clock.now();
+            // The leader or another follower may have changed the first
+            // candidate. Recheck its locator before reusing verified bytes.
+            GroupProbe* match = nullptr;
+            if (members < checked && checks[members].address) {
+                auto plan = db.plan_get(w.args[1]);
+                if (plan && plan->address == *checks[members].address)
+                    match = &checks[members];
+            }
             try {
-                db.put({w.args[1], w.args[2]});
+                db.put_checked({w.args[1], w.args[2]}, match ? match->address : std::nullopt);
             } catch (const Full&) {
                 // Leave the failed command at the head for normal handling.
                 break;
             }
-            if (w.target && w.target->request)
-                w.target->request->issued = issued;
+            group_probe_joins += match != nullptr;
+            if (w.target && w.target->request) {
+                auto& trace = *w.target->request;
+                trace.issued = match ? match->started : issued;
+                if (match) {
+                    trace.probe_start = match->started;
+                    trace.probe_done = match->finished;
+                }
+            }
             followers[members++] = w.target;
             track(w, -1);
             queue.pop_front();
@@ -407,19 +435,73 @@ template <class Clock> class BasicReactor {
             return {};
         return plan.address;
     }
-    void poll_probe() {
+    void offer_group_probes() {
         auto& p = *probing;
-        p.ready = reader->consume(slots.size() - 1, [&](View data) {
-            if (p.target && p.target->request)
-                p.target->request->probe_done = clock.now();
-            if (data.size() != p.plan.pages * page)
+        if (p.closed || p.leader_ready || !simple_set(p.args))
+            return;
+        // The leader uses the last slot. Reserve downwards, leaving at
+        // least one GET slot. GETs start at zero and p.reads counts even
+        // already completed submissions, so the two ranges cannot overlap.
+        while (p.checks < queue.size() && p.checks + 1 < group_limit &&
+               p.checks + 1 + std::max<size_t>(1, p.reads) < slots.size()) {
+            auto& w = queue[p.checks];
+            p.closed = true;
+            if (w.get || w.query || !simple_set(w.args) || w.args[1] == p.args[1])
+                return;
+            for (size_t j = 0; j < p.checks; ++j)
+                if (w.args[1] == queue[j].args[1])
+                    return;
+            auto plan = db.plan_get(w.args[1]);
+            if (!plan)
+                return;
+            auto& check = checks[p.checks];
+            check = {};
+            check.plan = *plan;
+            if (w.target && w.target->request)
+                check.started = clock.now();
+            if (auto hit = device.cached_pages(plan->block, plan->pages)) {
+                check.address = verify_key(*plan, w.args[1], *hit);
+                check.done = true;
+                if (w.target && w.target->request)
+                    check.finished = clock.now();
+                ++group_probe_cached;
+            } else {
+                reader->submit(slots.size() - 2 - p.checks, plan->block, plan->pages);
+                ++group_probe_reads;
+            }
+            ++p.checks;
+            p.closed = false;
+        }
+    }
+    bool consume_probe(size_t slot, const Engine::ReadPlan& plan, View key,
+                       std::optional<uint64_t>& address, Time* finished) {
+        return reader->consume(slot, [&](View data) {
+            if (finished)
+                *finished = clock.now();
+            if (data.size() != plan.pages * page)
                 throw std::runtime_error("invalid overwrite DMA size");
             PageViews pages{};
-            for (size_t i = 0; i < p.plan.pages; ++i)
+            for (size_t i = 0; i < plan.pages; ++i)
                 pages[i] = data.substr(i * page, page);
-            p.verified = verify_key(p.plan, p.args[1], pages);
-            device.cache_fill(p.plan.block, data);
+            address = verify_key(plan, key, pages);
+            device.cache_fill(plan.block, data);
         });
+    }
+    void poll_probe() {
+        auto& p = *probing;
+        if (!p.leader_ready)
+            p.leader_ready = consume_probe(slots.size() - 1, p.plan, p.args[1], p.verified,
+                p.target && p.target->request ? &p.target->request->probe_done : nullptr);
+        p.ready = p.leader_ready;
+        for (size_t i = 0; i < p.checks; ++i) {
+            auto& check = checks[i];
+            if (!check.done) {
+                auto& w = queue[i];
+                check.done = consume_probe(slots.size() - 2 - i, check.plan, w.args[1],
+                    check.address, w.target && w.target->request ? &check.finished : nullptr);
+            }
+            p.ready &= check.done;
+        }
     }
     void finish_probe() {
         WorkProfile::Scope issuing(db.work, WorkProfile::command);
@@ -431,7 +513,7 @@ template <class Clock> class BasicReactor {
         db.begin_command(true);
         // Unconditional SET has the same reply under RESP2 and RESP3.
         // Detach disconnected writers after staging.
-        execute_ready(target, p.args, false, false, {}, p.verified);
+        execute_ready(target, p.args, false, false, {}, p.verified, p.checks);
         if (!p.target)
             disconnect(discarded);
     }
@@ -689,6 +771,12 @@ template <class Clock> class BasicReactor {
     uint64_t extra_runs = 0, extra_ns = 0, extra_max_ns = 0, extra_ge_250us = 0;
     size_t reclaim_writes = 0, paced_groups = 0, resumed_gets = 0;
     size_t before_clean_gets = 0, queued_commit_gets = 0;
+    size_t group_probe_reads = 0, group_probe_cached = 0, group_probe_joins = 0;
+    void enable_group_probes() {
+        if (!async_probes || group_limit < 2 || slots.size() < 3)
+            throw std::invalid_argument("group probes require asynchronous probes, SET groups and depth >= 3");
+        group_probes = true;
+    }
     void enable_async_ttl_sets(bool probes, bool reclaim) {
         if ((probes && !async_probes) || (reclaim && reclamation == Phase::off))
             throw std::invalid_argument("TTL SET requested an inactive async path");
@@ -829,7 +917,7 @@ template <class Clock> class BasicReactor {
             // change this key. Check before any cache or index access.
             if (!pause && !spent && get && !expiry_blocks(args[1]) &&
                 (!writing || db.unchanged(args[1])) &&
-                (!probing || (!probing->ready && probing->reads < slots.size() - 1 &&
+                (!probing || (!probing->ready && probing->reads + probing->checks < slots.size() - 1 &&
                               args[1] != probing->args[1])) &&
                 (queue.empty() || !queued_keys[hash_key(args[1]) % queued_keys.size()])) {
                 if (writing)
@@ -849,6 +937,8 @@ template <class Clock> class BasicReactor {
                     ++(read ? read_budget_stops : group_budget_stops);
                 queue.push_back({&target, std::move(args), resp3, get, trace, std::move(query)});
                 track(queue.back(), 1);
+                if (group_probes && probing)
+                    offer_group_probes();
                 target.awaiting_reply = true;
                 ++queued;
                 queue_peak = std::max(queue_peak, queue.size());
@@ -1011,6 +1101,8 @@ template <class Clock> class BasicReactor {
                     reader->submit(slots.size() - 1, plan->block, plan->pages);
                     ttl_probe_reads += args.size() == 5;
                     probing.emplace(&target, std::move(args), *plan);
+                    if (group_probes)
+                        offer_group_probes();
                     target.awaiting_reply = true;
                     ++probe_reads;
                     return;
@@ -1022,7 +1114,8 @@ template <class Clock> class BasicReactor {
         execute_ready(target, args, resp3, get, trace, {});
     }
     void execute_ready(ReplyTarget& target, Args& args, bool resp3, bool get,
-                       std::optional<ReadTrace> trace, std::optional<uint64_t> verified) {
+                       std::optional<ReadTrace> trace, std::optional<uint64_t> verified,
+                       size_t checked = 0) {
         if (trace && !reader)
             trace->started = clock.now();
         Time started;
@@ -1059,7 +1152,7 @@ template <class Clock> class BasicReactor {
             trace->storage_ns = db.read_ns() - before;
         if (durable && !get) {
             if (group_limit > 1 && !queue.empty() && reply == "+OK\r\n" && simple_set(args))
-                join_waiting_sets();
+                join_waiting_sets(checked);
             if (writer && db.begin_publication(*writer)) {
                 target.awaiting_reply = true;
                 writing.emplace(&target, std::move(reply));

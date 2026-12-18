@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 
 namespace bench::mixed {
 // One request in flight per socket. Separate read and write sockets prevent
@@ -52,11 +53,15 @@ struct State {
     using Time = std::chrono::steady_clock::time_point;
     uint64_t version = 0;
     Time earliest{}, latest{};
+    // Diagnostics only. The longest run is seven days, well below
+    // half the range of this wrapping millisecond counter.
+    uint32_t wall_sent_ms = 0;
     bool expiring = false, missing = false;
 
-    void acknowledge(uint64_t v, int ttl_ms, Time sent, Time finish) {
+    void acknowledge(uint64_t v, int ttl_ms, Time sent, Time finish, uint32_t wall = 0) {
         using std::chrono::milliseconds;
         version = v;
+        wall_sent_ms = wall;
         missing = false;
         expiring = ttl_ms != 0;
         // The server samples millisecond wall time within the request.
@@ -64,6 +69,18 @@ struct State {
         // of rounding at either edge, assuming no clock jumps during a TTL.
         earliest = sent + milliseconds(ttl_ms - 1);
         latest = finish + milliseconds(ttl_ms + 1);
+    }
+    std::string context(int ttl_ms, Time sent, Time finish, uint32_t wall) const {
+        using namespace std::chrono;
+        auto info = " version=" + std::to_string(version) + " ttl_ms=" +
+                    std::to_string(expiring ? ttl_ms : 0) + " prior_miss=" + std::to_string(missing);
+        if (!expiring)
+            return info;
+        auto set = earliest - milliseconds(ttl_ms - 1);
+        auto ack = latest - milliseconds(ttl_ms + 1);
+        return info + " set_to_reply_ns=" + std::to_string(duration_cast<nanoseconds>(finish - set).count()) +
+               " ack_to_get_ns=" + std::to_string(duration_cast<nanoseconds>(sent - ack).count()) +
+               " client_wall_ms=" + std::to_string(int32_t(wall - wall_sent_ms));
     }
     bool check(bool nil, Time sent, Time finish) {
         if (nil && (!expiring || finish < earliest))

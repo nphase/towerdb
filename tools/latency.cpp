@@ -479,6 +479,7 @@ int main(int argc, char** argv) try {
         uint8_t width = 0;
         mix::State* state = nullptr;
         int ttl = 0;
+        uint32_t wall_sent_ms = 0;
         Clock::time_point target, sent, last_check;
         std::string command, data;
         std::optional<bench::Connection::Exchange> pending;
@@ -537,6 +538,9 @@ int main(int argc, char** argv) try {
         if (dispatch_trace)
             pacing[j].prepared = ns(Clock::now() - start);
     };
+    auto wall_ms = [] {
+        return uint32_t(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
+    };
     auto complete = [&](int i, Lane& l, bool accepted, Clock::time_point finish) {
         const auto target = l.target, sent = l.sent;
         Sample current;
@@ -550,10 +554,18 @@ int main(int argc, char** argv) try {
                 s.updated = l.state->version != 0;
                 s.expiring = l.state->expiring;
                 s.missed = l.pending->missed;
-                s.uncertain = l.state->check(s.missed, sent, finish);
+                try {
+                    s.uncertain = l.state->check(s.missed, sent, finish);
+                } catch (const std::runtime_error& e) {
+                    const auto wall = wall_ms();
+                    throw std::runtime_error(std::string(e.what()) + " key_id=" +
+                        std::to_string(mix::churn_key(l.slot, keys)) +
+                        l.state->context(ttl_ms, sent, finish, wall) +
+                        " client_end_ns=" + std::to_string(ns(finish.time_since_epoch())));
+                }
             } else if (accepted) {
                 s.expiring = l.ttl != 0;
-                l.state->acknowledge(l.slot + 1, l.ttl, sent, finish);
+                l.state->acknowledge(l.slot + 1, l.ttl, sent, finish, l.wall_sent_ms);
             }
         }
         if (streaming)
@@ -647,6 +659,8 @@ int main(int argc, char** argv) try {
                             if (now < l.target)
                                 continue;
                             l.sent = now;
+                            if (l.ttl)
+                                l.wall_sent_ms = wall_ms();
                             if (dispatch_trace)
                                 pacing[l.slot].awake = ns(now - start);
                             l.pending.emplace(l.command, l.read ? l.data : ok, capacity && !l.read, true, now);

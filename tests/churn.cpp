@@ -76,7 +76,10 @@ int main() {
     State s;
     State::Time t{};
     reject([&] { s.check(true, t, t); });
-    s.acknowledge(1, 100, t, t + 5ms);
+    s.acknowledge(1, 100, t, t + 5ms, UINT32_MAX - 50);
+    require(s.context(100, t + 90ms, t + 98ms, 51) ==
+            " version=1 ttl_ms=100 prior_miss=0 set_to_reply_ns=98000000 ack_to_get_ns=85000000 client_wall_ms=102");
+    require(s.context(100, t + 90ms, t + 98ms, UINT32_MAX - 51).ends_with("client_wall_ms=-1"));
     reject([&] { s.check(true, t + 90ms, t + 98ms); });
     require(!s.check(false, t + 90ms, t + 98ms));
     require(s.check(false, t + 98ms, t + 99ms));

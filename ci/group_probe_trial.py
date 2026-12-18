@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""One four-owner comparison of parallel and serial SET follower verification."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from threading import Event, Thread
+import time
+
+from clock_bounds import bounds
+from cycle_trial import measure, run
+from cycle_report import group_probe_order, validate
+from durable_report import check
+from tls import certificates
+
+
+def clock_samples(stop, samples):
+    # Bound the realtime-minus-monotonic offset even if the VM deschedules
+    # us between the reads. Only compare clocks within this one Linux guest.
+    while True:
+        before = time.monotonic_ns()
+        wall = time.time_ns()
+        after = time.monotonic_ns()
+        samples.append((before, wall, after))
+        if stop.wait(.005):
+            return
+
+
+def trial(path):
+    check(path.name in group_probe_order(), "unexpected trial")
+    os.sched_setaffinity(0, {9})
+    with tempfile.TemporaryDirectory() as name:
+        root = Path(name)
+        certificates(root)
+        host = "127.0.0.1"
+        cmd = ["taskset", "-c", "10,11", "./latency", "--churn-ms", "100", "--windows",
+               "--poll-workers", "2", "--tls", host, root/"server-ca.crt", root/"client.crt",
+               root/"client.key", "6502", "20", "16000", "60", "7820"]
+
+        def drive(output, proc):
+            samples, stop = [], Event()
+            thread = Thread(target=clock_samples, args=(stop, samples))
+            thread.start()
+            try:
+                result = measure(output, cmd, proc, capacity=True)
+            finally:
+                stop.set()
+                thread.join()
+                (path/"clocks").write_text(json.dumps(samples)+"\n")
+                summary = bounds(samples)
+                print("clock", path.name, summary, flush=True)
+            result["clocks"] = summary
+            return result
+
+        row = run(path, drive, mtls=(host, root))
+    row["sha256"] = {Path(f).name: hashlib.sha256(Path(f).read_bytes()).hexdigest()
+                     for f in ("towerd", "latency", path/"client")}
+    validate(row)
+    (path/"verified.json").write_text(json.dumps(row, separators=(",", ":"))+"\n")
+    print("verified", path.name, row["GET"]["p99_ns"], row["CAPACITY"]["refused"],
+          row["checked"], flush=True)
+
+
+if __name__ == "__main__":
+    trial(Path(sys.argv[1]))

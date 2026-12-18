@@ -96,6 +96,11 @@ def compare_order():
             for run in (1, 2) for arm in (arms if run == 1 else reversed(arms))]
 
 
+def group_probe_order():
+    return [f"cycle-native{kind}-16000-mtls-7820-packed-{rep}"
+            for kind, rep in (("serial", 1), ("parallel", 1), ("parallel", 2), ("serial", 2))]
+
+
 def trace_order():
     modes = ("base", "probe", "space", "both")
     return [f"cycle-trace-{mode}-7780-single-{run}"
@@ -134,9 +139,9 @@ def verify_drives(row, events):
 def validate(row):
     timed = row["case"].startswith("cycle-ttl-")
     traced = row["case"] in trace_order() + compare_order()
-    suite = WIRE_SUITES.get(row["case"])
+    suite = "group-probes" if row["case"] in group_probe_order() else WIRE_SUITES.get(row["case"])
     gaps = suite == "gaps"
-    minute = suite in ("minute", "gaps", "proxy", *ADMISSIONS)
+    minute = suite in ("minute", "gaps", "proxy", "group-probes", *ADMISSIONS)
     wire = suite is not None
     live = row["case"] in live_order() or wire
     rate = int(row["case"].split("-")[2]) if wire else 16000
@@ -173,6 +178,8 @@ def validate(row):
     if suite in MULTI:
         expected.update(nvme_namespace_pages=262144, nvme_shard_pages=262144, nvme_set_members=4,
                         nvme_set_pages=1048576, native_mtls=1)
+    if suite == "group-probes":
+        expected.update(native_mtls=1, group_probes=int(label.startswith("cycle-nativeparallel-")))
     if suite in ("native", "nativecheck", *ADMISSIONS):
         expected["native_mtls"] = int(label.endswith("-mtls"))
     if traced or live:

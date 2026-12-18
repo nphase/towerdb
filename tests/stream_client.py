@@ -54,10 +54,11 @@ def lane(i, sock):
                 sock.sendall(b"$%d\r\n" % len(body) + body + b"\r\n")
 
 
-def start(stack, seconds, rate, sockets=20, keys=40):
+def start(stack, seconds, rate, sockets=20, keys=40, ttl=0):
     server = stack.enter_context(socket.create_server(("127.0.0.1", 0), backlog=64))
     server.settimeout(8)
-    cmd = [binary, *options, str(server.getsockname()[1]), str(sockets), str(rate), str(seconds), str(keys)]
+    cmd = [binary, "--churn-ms", str(ttl), *options[2:], str(server.getsockname()[1]),
+           str(sockets), str(rate), str(seconds), str(keys)]
     proc = stack.enter_context(subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
     with server.accept()[0] as preload, preload.makefile("rb") as f:
         preload.settimeout(8)
@@ -104,6 +105,22 @@ with tempfile.TemporaryDirectory() as d:
         except ValueError:
             continue
         raise AssertionError("invalid or incomplete ledger accepted")
+
+# An impossible nil after an acknowledged, long-lived value must fail
+# even when diagnostics sample both clocks. Include only synthetic IDs.
+with ExitStack() as stack:
+    p, clients = start(stack, 1, 400, keys=20, ttl=60000)
+    with clients[0].makefile("rb") as f:
+        clients[0].settimeout(5)
+        assert reply(f) == [b"SET", key(0), value(0, 1), b"PX", b"60000"]
+        clients[0].sendall(b"+OK\r\n")
+        assert reply(f) == [b"GET", key(0)]
+        clients[0].sendall(b"$-1\r\n")
+        out, err = p.communicate(timeout=5)
+        assert p.returncode == 1 and "VERSIONS" not in out
+        assert "lane=1 seq=1 GET premature expiry key_id=0 version=1 ttl_ms=60000 prior_miss=0" in err
+        for field in ("set_to_reply_ns", "ack_to_get_ns", "client_wall_ms", "client_end_ns"):
+            assert int(err.split(field+"=")[1].split()[0]) >= 0
 
 # Start a seven-day schedule, inject a wrong GET on the second connection.
 # The consumer must wake and fail without a completed ledger or full history.

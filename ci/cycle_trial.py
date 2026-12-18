@@ -41,6 +41,9 @@ def run(path, driver=None, *, mtls=None, capture=False):
     check(policy in ("single", "packed") and
           (rep in ("1", "2") or (capture and rep in ("3", "4"))), "workload")
     options = list(OPTIONS)
+    groups = label.startswith(("cycle-nativeparallel-", "cycle-nativeserial-"))
+    if label.startswith("cycle-nativeparallel-"):
+        options.append("--group-probes")
     turnover = label.startswith("cycle-turn")
     profile = label.startswith(("cycle-nativejoin-", "cycle-nativehold-"))
     worker = label.startswith("cycle-nativeworker")
@@ -101,6 +104,8 @@ def run(path, driver=None, *, mtls=None, capture=False):
             time.sleep(.005)
             m = client.info()
         info = {k: m[k] for k in FIELDS}
+        if groups:
+            info["group_probes"] = m["group_probes"]
         if multi:
             info.update({k: m[k] for k in ("nvme_set_members", "nvme_set_pages")})
         if admission:
@@ -118,6 +123,9 @@ def run(path, driver=None, *, mtls=None, capture=False):
         for i in range(4):
             prefix = f"reactor_{i}_"
             o = {k: m[prefix+k] for k in PER_OWNER}
+            if groups and m["group_probes"]:
+                for k in ("group_probe_reads", "group_probe_cached", "group_probe_joins"):
+                    o[k] = m[prefix+k]
             o["accepted"] = m[prefix+"accepted"] - base[prefix+"accepted"]
             o["saved"] = m.get(prefix+"ring_packed_pages_saved", 0)
             if live:
