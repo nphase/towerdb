@@ -49,7 +49,9 @@ The small native run still had 19 seconds where p99 reached or exceeded 250 µs.
 
 The new [connection turnover test](admission.md) ran four one-minute trials at 16,000 commands per second on the smaller native TLS setup. With 20 persistent connections, GET p99 reached **300–421 µs**. Adding 100 fresh authenticated connections per second raised it to **1.25–1.72 ms**. All 576,000 durable writes succeeded. After each server kill, all 7,820 values or expected expiries matched. Use persistent connections for evaluation. A [second comparison](admission.md#comparing-tls-placement) disabled native handshake profiling and repeated both routes in reverse order. With 100 new sessions per second, native TLS reached **475–806 µs**. A dedicated polling proxy reached **6.41–6.73 ms**. Both missed the goal. The proxy missed in every second with turnover.
 
-Across [609 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 123 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
+In [two short burst tests](admission.md#saturating-the-pending-limit) 768 excess connection attempts were closed at the configured limit. All four owners continued reading, publishing and cleaning. GET p99 on established connections reached **103.4 and 101.6 µs**. These runs handled fewer new sessions per minute than the sustained trials.
+
+Across [611 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 125 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 ## What the capacity tests prove
 

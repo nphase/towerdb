@@ -7,6 +7,7 @@ from pathlib import Path
 from cycle_report import (ADMISSIONS, OWNER_WATCHED, PROFILED, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
                           proxy_mode, validate, wire_arguments, wire_order)
 import admission_report
+import burst_report
 import owner_watch
 import pulse_report
 import target_watch
@@ -150,7 +151,9 @@ def report(rows, suite="wire"):
     if suite in ADMISSIONS:
         for row in rows:
             verify(row)
-        if suite == "turnover":
+        if suite == "burst":
+            burst_report.report(rows)
+        elif suite == "turnover":
             admission_report.turnover(rows)
         else:
             admission_report.report(rows)

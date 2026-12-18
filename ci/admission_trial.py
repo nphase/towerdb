@@ -43,6 +43,7 @@ def run(cmd, limit, args, case):
     packet = encode("AUTH", os.environ["TOWER_PASSWORD"])
     address = (socket.gethostbyname(args.host), 6502)
     affinity = os.sched_getaffinity(0)
+    burst = case.startswith("cycle-nativeburst-")
     stamps = []
     start = time.monotonic_ns()
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=0) as child:
@@ -54,10 +55,15 @@ def run(cmd, limit, args, case):
             check(plan.startswith(b"keys=") and marker == b"SCHEDULE_NS" and
                   start < origin <= time.monotonic_ns() + SECOND, "missing client schedule")
             cpu = time.thread_time_ns()
-            for i in range(connections(case)):
-                check(child.poll() in (None, 0, 3), "load failed during connection schedule")
-                due = origin + i * SECOND // HZ
-                stamps.append(join(ctx, address, args.host, packet, due))
+            if burst:
+                import burst_trial
+                detail = dict(bursts=burst_trial.run(ctx, address, args.host, packet, origin, case))
+            else:
+                for i in range(connections(case)):
+                    check(child.poll() in (None, 0, 3), "load failed during connection schedule")
+                    due = origin + i * SECOND // HZ
+                    stamps.append(join(ctx, address, args.host, packet, due))
+                detail = dict(hz=HZ if stamps else 0, times=stamps)
             cpu = time.thread_time_ns() - cpu
             remaining = limit - (time.monotonic_ns()-start)/SECOND
             data, _ = child.communicate(timeout=max(1, remaining))
@@ -66,6 +72,6 @@ def run(cmd, limit, args, case):
             os.sched_setaffinity(0, affinity)
             if child.poll() is None:
                 child.kill()
-    record = dict(cpu=3, cpu_ns=cpu, hz=HZ if stamps else 0, times=stamps)
+    record = dict(cpu=3, cpu_ns=cpu, **detail)
     log = plan + data + b"ADMISSION " + json.dumps(record, separators=(",", ":")).encode() + b"\n"
     return subprocess.CompletedProcess(cmd, child.returncode, log)

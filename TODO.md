@@ -49,7 +49,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare storage target progress and client reporter placement](docs/target-watch.md) against server and client gaps. Calibrate with the target stopped independently of the server.
 - [x] [Measure connection turnover during active reads and reclamation](docs/admission.md). Check handshake CPU, admission delays, the shared pending limit and recovery.
 - [x] [Compare native TLS and a dedicated polling proxy](docs/admission.md#comparing-tls-placement) at 100 new sessions/s with the same authentication, durable workload and persistent controls.
-- [ ] Test simultaneous partial handshakes and authenticated bursts that saturate the pending limit during sustained traffic. Verify slot release, accepted writes, recovery and latency on established clients.
+- [x] [Saturate the pending limit during sustained traffic](docs/admission.md#saturating-the-pending-limit) with partial handshakes and connections awaiting AUTH. Verify slot release, accepted writes, recovery and latency on established clients.
 - [ ] Repeat [five-minute encrypted trials](docs/stream.md) with a separate client and physical storage. Record host-local scheduling pauses, first late requests, queue depth and recovery after each pass. Repeat the [reporter placement comparison](docs/target-watch.md) there.
 - [ ] Separate client scheduling and proxy processing on the private two-host route. Use host-local intervals. Test closer host placement separately with the same authentication and TLS.
 - [x] [Compare bounded groups of queued SETs](docs/stalls.md#sharing-publication-between-queued-sets) with individual publication, retaining both flushes and crash recovery checks.

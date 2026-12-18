@@ -15,6 +15,7 @@ from cycle_ledger import replay
 from cycle_report import comparison, report, validate, verify_drives
 from cycle_trace import live_report, report as trace_report, verify
 import admission_report
+import burst_report
 import owner_watch
 import target_watch
 from pulse_report import MINUTE, SECOND, analyze, backlog_floor, control_phase, intersect, overlaps, verify_watch
@@ -185,6 +186,26 @@ for row, field in ((native, "mtls_handshake_cpu_ns"), (proxy, "mtls_pending")):
     row["info"][field] = 0
     reject(admission_report.verify, row)
     del row["info"][field]
+bursts = series("cycle-burst")
+with redirect_stdout(StringIO()) as table:
+    wire_report(bursts, "burst")
+assert table.getvalue().strip() in (repo/"docs/admission.md").read_text()
+assert len(bursts) == 2 and {r["digest"] for r in bursts} == {expected}
+for trial in bursts:
+    assert not trial["CAPACITY"]["refused"] and trial["checked"] == 7820
+    assert sum(len(burst_report.windows(trial, mode)) for mode in ("partial", "auth", None)) == 60
+    assert trial["info"]["mtls_limit_refused"] == 384 and trial["info"]["mtls_authenticated"] == 226
+    samples = trial["ADMISSION"]["bursts"]
+    first = samples[0]
+    for obj, key, bad in ((trial["ADMISSION"], "bursts", samples[:-1]),
+                          (first, "mode", samples[1]["mode"]), (first["slots"], 1, 31),
+                          (first["times"], 2, first["times"][1] + 1),
+                          (first["counters"], "limit_refused", 31), (first["reads"], 0, -1),
+                          (first["cleaned"], 1, 2**40), (trial["info"], "mtls_abandoned", 0)):
+        saved, obj[key] = obj[key], bad
+        reject(burst_report.verify, trial)
+        obj[key] = saved
+
 native_doc = (repo / "docs/native-tls.md").read_text()
 quick = series("cycle-nativecheck")
 with redirect_stdout(StringIO()) as table:

@@ -196,7 +196,7 @@ suites = ("work", "probes", "fill", "step", "scan", "refusals", "dest", "dest-re
           "path", "front", "resume", "pending", "pending-repeat",
           "spread", "spread-repeat", "hold", "admit", "admit-repeat", "issued", "margin", "margin-repeat",
           "drivers", "drivers-repeat", "dispatch", "steady", "ramp", "watch", "progress", "allocator", "allocator-repeat", "allocator-poll", "prefix", "independent", "independent-middle", "packed", "cycle", "cycle-ttl", "cycle-pair",
-          "cycle-trace", "cycle-compare", "cycle-live", "cycle-wire", "cycle-minute", "cycle-gaps", "cycle-proxy", "cycle-clock", "cycle-clock-repeat", "cycle-stream", "cycle-pulse", "cycle-nativecheck", "cycle-native", "cycle-multidrive", "cycle-ownerwatch", "cycle-targetwatch", "cycle-reportcpu", "cycle-admission", "cycle-turnover", "nvme-set")
+          "cycle-trace", "cycle-compare", "cycle-live", "cycle-wire", "cycle-minute", "cycle-gaps", "cycle-proxy", "cycle-clock", "cycle-clock-repeat", "cycle-stream", "cycle-pulse", "cycle-nativecheck", "cycle-native", "cycle-multidrive", "cycle-ownerwatch", "cycle-targetwatch", "cycle-reportcpu", "cycle-admission", "cycle-turnover", "cycle-burst", "nvme-set")
 sources = [repo / f"docs/results/docker-{suite}.jsonl" for suite in suites]
 if all(path.exists() for path in sources):
     register = (repo / "docs/validation.md").read_text()
@@ -231,7 +231,7 @@ if all(path.exists() for path in sources):
         assert f"| {len(group)} | {offered:,} | {good:,} | {refused:,} | {checked:,} |" in register
     fast = [r for r in trials if r["GET"]["p99_ns"] < 250000]
     qualified = [r for r in fast if r["LOAD"]["completed"] == r["plan"]["rate"] * r["plan"]["seconds"]]
-    assert len(trials) == 609 and len(fast) == 134 and len(qualified) == 123
+    assert len(trials) == 611 and len(fast) == 136 and len(qualified) == 125
     assert {r["case"].split("-")[0] for r in qualified} == {
         "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp", "progress", "alloc", "prefix", "cycle", "set"}
     assert all(r["CAPACITY"]["refused"] == 0 for r in qualified)

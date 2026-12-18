@@ -43,7 +43,7 @@ def run(path, driver=None, *, mtls=None, capture=False):
     options = list(OPTIONS)
     turnover = label.startswith("cycle-turn")
     profile = label.startswith(("cycle-nativejoin-", "cycle-nativehold-"))
-    admission = profile or (turnover and mtls is not None)
+    admission = profile or label.startswith("cycle-nativeburst-") or (turnover and mtls is not None)
     if admission:
         from admission_report import COUNTERS, PROFILE
         options.extend(["--mtls-pending", "32"])

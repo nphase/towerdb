@@ -4,7 +4,7 @@
 set -euo pipefail
 out=$1
 suite=${2:-cycle-wire}
-[[ $suite == cycle-wire || $suite == cycle-minute || $suite == cycle-gaps || $suite == cycle-proxy || $suite == cycle-clock || $suite == cycle-stream || $suite == cycle-pulse || $suite == cycle-native || $suite == cycle-nativecheck || $suite == cycle-multidrive || $suite == cycle-ownerwatch || $suite == cycle-targetwatch || $suite == cycle-reportcpu || $suite == cycle-admission || $suite == cycle-turnover || $suite == controls || $suite == controls-poll ]] || exit 2
+[[ $suite == cycle-wire || $suite == cycle-minute || $suite == cycle-gaps || $suite == cycle-proxy || $suite == cycle-clock || $suite == cycle-stream || $suite == cycle-pulse || $suite == cycle-native || $suite == cycle-nativecheck || $suite == cycle-multidrive || $suite == cycle-ownerwatch || $suite == cycle-targetwatch || $suite == cycle-reportcpu || $suite == cycle-admission || $suite == cycle-turnover || $suite == cycle-burst || $suite == controls || $suite == controls-poll ]] || exit 2
 image=towerdb-allocator
 if [[ $suite == cycle-clock ]]; then image=towerdb-proxy; fi
 mkdir -p "$out"

@@ -2,6 +2,7 @@
 """Verify fresh mTLS sessions independently of the GET/SET ledger."""
 from statistics import median
 
+import burst_report
 from durable_report import check
 
 HZ = 100
@@ -11,10 +12,14 @@ PROFILE = ("mtls_handshake_calls", "mtls_handshake_cpu_ns", "mtls_auth_ns")
 
 
 def connections(case):
+    if case.startswith("cycle-nativeburst-"):
+        return burst_report.connections()
     return HZ * 60 if case.startswith(("cycle-nativejoin-", "cycle-turnjoin-")) else 0
 
 
 def verify(row):
+    if row["case"].startswith("cycle-nativeburst-"):
+        return burst_report.verify(row)
     session = row["ADMISSION"]
     count = connections(row["case"])
     stamps = session["times"]

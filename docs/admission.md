@@ -78,7 +78,36 @@ All 7,680,000 commands succeeded. The 1,152,000 durable SETs included 72,000 exp
 
 With 100 new sessions per second, native TLS had **31,883 late reads out of 1,632,000** across two runs (1.95%). With a dedicated polling proxy, **169,274** were late (10.37%). All 120 seconds with turnover through the proxy missed the 250 µs target. Even with persistent connections alone, the proxy's whole-run GET p99 exceeded 1 ms in both passes. The previously observed [fast polling runs](proxy.md) did not repeat here.
 
-Keep the native path as the first candidate for dedicated-host measurements. Moving TLS onto one polling thread put every established session behind the same thread that handled new handshakes. The test changes the proxy hop and TLS placement together. It cannot establish the cause of the longest stalls. The two native runs without profiling were faster than the earlier profiled pair during turnover, but the controls also moved. A profiling cost estimate needs interleaved controls. A separate burst test should fill the pending slots and check progress on established connections.
+Keep the native path as the first candidate for dedicated-host measurements. Moving TLS onto one polling thread put every established session behind the same thread that handled new handshakes. The test changes the proxy hop and TLS placement together. It cannot establish the cause of the longest stalls. The two native runs without profiling were faster than the earlier profiled pair during turnover, but the controls also moved. A profiling cost estimate needs interleaved controls. The [saturation test](#saturating-the-pending-limit) below fills the pending slots while existing clients are active.
+
+## Saturating the pending limit
+
+The [two saturation runs](results/docker-cycle-burst.jsonl) intentionally filled all 32 pending slots **24 times** while the 20 established connections ran the same 85/15 workload and the server reclaimed storage. In each pass 384 additional TLS attempts were closed at the limit. The database refused zero SETs. Both passes verified all 7,820 values or expected expiries after server loss. Both met the whole-run GET p99 goal. Seven individual seconds across the two runs exceeded it.
+
+The [probe client](../ci/burst_trial.py) used a separate authenticated observer. Starting two seconds into each minute, it applied pressure every five seconds. The first run alternated these two patterns. The second reversed them.
+
+- **partial** sent two bytes of a TLS record on each of 32 connections. After the hold it closed those sockets.
+- **auth** sent all 32 TLS ClientHellos before completing handshakes. It withheld AUTH on those connections. After the hold each had to authenticate and return the correct PING and QUIT replies.
+
+For each burst the observer confirmed a full limit, tried 32 further TLS connections and waited at least 200 ms. It confirmed the limit was still full, then released the held connections. A fresh client had to authenticate, ping and quit after all slots cleared. Each run counted 226 successful authentications including preload, 20 workload connections, the observer, 192 withheld AUTH sessions and 12 reuse probes. The readiness check and server control socket are excluded.
+
+| Pass | GET p99 µs | SET p99 µs | Seconds over | Dropped at limit | Abandoned | Authenticated | Refused writes | Checked |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 103.4 | 240.6 | 4 | 384 | 192 | 226 | 0 | 7,820 |
+| 2 | 101.6 | 230.1 | 3 | 384 | 192 | 226 | 0 | 7,820 |
+
+| Pass | Pressure | Seconds | Median second GET p99 µs | Late GETs | Min reads | Min commits | Min cleaner commits |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | partial | 6 | 76.2 | 1,215 | 632 | 108 | 88 |
+| 1 | auth | 6 | 90.3 | 367 | 625 | 105 | 85 |
+| 1 | Outside | 48 | 71.7 | 2,960 | — | — | — |
+| 2 | partial | 6 | 71.2 | 66 | 630 | 105 | 79 |
+| 2 | auth | 6 | 127.9 | 481 | 638 | 100 | 81 |
+| 2 | Outside | 48 | 73.0 | 3,667 | — | — | — |
+
+The second table labels each one-second scheduled window touched by a burst, including setup and the reuse check. Outside includes all other windows. A request can finish after its scheduled window. The minimum read submissions, foreground commit groups and cleaner commits are the smallest **per-owner** counter advances between the two full-limit INFO replies across all bursts of that kind. Every owner advanced in every hold. Those counters cannot establish a latency bound for an individual request.
+
+These bursts authenticate fewer clients per minute than the sustained 100/s comparison and the guest experienced different stalls. Neither trial changes the overhead of a single handshake. Use the limit to bound occupancy, reuse connections and repeat under sustained demand on independent hosts.
 
 ## Reproduce
 
@@ -90,4 +119,4 @@ bash ci/cycle_wire.sh "$out" cycle-admission
 python3 -B ci/wire_report.py --admission --results "$out/cycle-admission.jsonl"
 ```
 
-Run `bash ci/cycle_wire.sh "$out" cycle-turnover` for the eight-run comparison. Use `python3 -B ci/wire_report.py --admission` or `python3 -B ci/wire_report.py --turnover` to reconstruct the tables from the committed results. [Regression tests](../tests/cycle_results.py) check schedule order, counts, versions, elapsed times and rejection of altered samples.
+Run `bash ci/cycle_wire.sh "$out" cycle-turnover` for the eight-run comparison. Run `bash ci/cycle_wire.sh "$out" cycle-burst` for the saturation test and `python3 -B ci/wire_report.py --burst` to replay its committed results. Use `python3 -B ci/wire_report.py --admission` or `python3 -B ci/wire_report.py --turnover` to reconstruct the tables from the committed results. [Regression tests](../tests/cycle_results.py) check schedule order, counts, versions, elapsed times and rejection of altered samples.
