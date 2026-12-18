@@ -91,7 +91,7 @@ def fields(parts):
     return row
 
 
-def verify(path, client=None, *, deadlines=False):
+def verify(path, client=None, *, deadlines=False, timing=False):
     # No refusal is acceptable in a qualification run. The operating
     # procedure separately requires checking the client's exit code.
     rows = {"status": 0}
@@ -237,6 +237,11 @@ def verify(path, client=None, *, deadlines=False):
     if deadlines:
         result["deadlines"] = dict(**exact, set_p99_ns=rows["SET"]["p99_ns"],
                                    final_backlog=backlog, drain_ns=rows["LOAD"]["drain_ns"])
+    if timing:
+        result["timing"] = dict(dispatch_p99_ns=rows["GET"]["dispatch_p99_ns"],
+                                rtt_p99_ns=rows["GET"]["rtt_p99_ns"],
+                                dispatch_ns=rows["GET_SUM"]["dispatch_ns"],
+                                **rows["DISPATCH"])
     if client is not None:
         check(client.info().get("durability") == "durable", "expected durable acknowledgments")
         # No writes may race the check. Wait out even the last timed SET.
@@ -253,8 +258,9 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("log", type=Path)
     cli.add_argument("--deadlines", action="store_true", help="report exact 250 us GET counts and consecutive misses")
+    cli.add_argument("--timing", action="store_true", help="include GET dispatch, prior reply and round-trip timing")
     args = cli.parse_args()
     try:
-        print(json.dumps(verify(args.log, deadlines=args.deadlines), sort_keys=True))
+        print(json.dumps(verify(args.log, deadlines=args.deadlines, timing=args.timing), sort_keys=True))
     except (OSError, KeyError, ValueError) as error:
         sys.exit(f"stream verification failed: {error}")

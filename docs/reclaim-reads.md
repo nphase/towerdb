@@ -35,11 +35,61 @@ An initial attempt to repeat the comparison with one million values stopped duri
 
 If a load, timed run or restart verifier exits unsuccessfully, the runner first records the failed phase and elapsed seconds in `failure.jsonl` in that phase's output directory. It then samples INFO on the control connection and records available per-owner key, publication, pending request and refusal counters or the error class if INFO fails. This snapshot describes a later instant. Use it alongside the [loader diagnostic](live-capacity.md#conditional-batches) and any partial stream. A failed trial cannot pass the comparison checker.
 
+### One million full values
+
+Each run completed all 153,000 GETs and 27,000 durable SETs with zero storage refusals. **Both missed the 250 µs scheduled GET p99 goal in every second.** This is one ordered pair on a shared VM. It shows an overloaded client schedule with both settings. It cannot establish a causal difference between them.
+
+| Read policy | GET p99 | GET p99.9 | SET p99 | GET round trip p99 | Late GETs | Unfinished at 60 s | Drain | Effective ops/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| [Combined first](results/reclaim-reads/million/1-B/stream.txt) | 25.334 s | 26.240 s | 25.367 s | 53.02 ms | 149,134 | 50,108 | 25.716 s | 2,100 |
+| [Separate second](results/reclaim-reads/million/2-A/stream.txt) | 14.730 s | 15.821 s | 14.747 s | 46.92 ms | 152,962 | 19,615 | 4.486 s | 2,791 |
+
+Each connection sends its next command only after the previous reply. In both runs, waiting for that earlier reply accounted for more than 99.99% of cumulative GET dispatch delay. Dispatch p99 alone reached the same histogram bucket as scheduled GET p99. Even the round trip exceeded 250 µs at p99. This explains how the backlog accumulated. Finding the origin of the slow exchanges still requires independent client, server and storage measurements.
+
+| Read policy | Cleanup publications | Cleaner reads | Reads saved in those windows | Target reads including preflight | Controller bytes written | Controller write ratio | Reopen | Check all IDs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| [Combined](results/reclaim-reads/million/1-B/verified.json) | 16,054 | 16,057 | 48,171 | 4,197,626 | 1,243,160,576 | 5.615× | 10.17 s | 133.87 s |
+| [Separate](results/reclaim-reads/million/2-A/verified.json) | 14,808 | 59,248 | 0 | 4,240,821 | 1,171,443,712 | 5.291× | 9.56 s | 139.71 s |
+
+The combined run issued one submission per four source requests. It also spent longer draining and published 1,246 more cleanup slices, so the two rows reflect different amounts of background work. Both restarts verified **998,311 persistent values and 1,689 expected expiries**. The target counters recorded zero additional writes during both recovery scans. The 95% reopen setting kept automatic cleaning above the observed occupancy.
+
+### Short comparison without cleaning
+
+Six three-second runs used a fresh common baseline of 16,000 keys. The first pair used separate then combined reads. Two controls followed with separate reads and an 81% trigger, then the original pair in reverse order. Every run completed 7,650 GETs and 1,350 durable SETs, then verified 15,913 surviving values and 87 expiries after restart.
+
+| Run | Trigger | Cleaner reads | Cleanup publications | GET p99 | GET round trip p99 | Late GETs | Unfinished at 3 s | Controller write ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| [1 · Separate](results/reclaim-reads/control/1-A/verified.json) | 75% | 2,468 | 614 | 732.95 ms | 47.05 ms | 7,449 | 1,329 | 4.67× |
+| [2 · Combined](results/reclaim-reads/control/2-B/verified.json) | 75% | 528 | 525 | 347.08 ms | 34.80 ms | 7,502 | 90 | 4.26× |
+| [3 · Control](results/reclaim-reads/control/3-C/verified.json) | 81% | 0 | 0 | 6.98 ms | 4.42 ms | 6,796 | 5 | 2.02× |
+| [4 · Control](results/reclaim-reads/control/4-C/verified.json) | 81% | 0 | 0 | 5.64 ms | 4.11 ms | 6,700 | 5 | 2.02× |
+| [5 · Combined](results/reclaim-reads/control/5-B/verified.json) | 75% | 853 | 850 | 60.82 ms | 14.76 ms | 7,073 | 91 | 5.79× |
+| [6 · Separate](results/reclaim-reads/control/6-A/verified.json) | 75% | 2,604 | 648 | 101.45 ms | 18.64 ms | 7,282 | 93 | 4.84× |
+
+Neither control issued a cleaner request. Both finished with much smaller queues and fewer controller writes than the four active runs. Even the faster control missed 250 µs by over 20× at p99. Combined reads had lower p99 than separate reads in these two short pairs. The earlier pilot and million-key pair went the other way. Keep both optimizations experimental. The controls defer space reclamation, so they cannot establish steady-state performance.
+
 ### Reading the counters
 
 The [report](../ci/reclaim_reads_report.py) counts client backlog at one-second boundaries. The effective rate divides all completed operations by the scheduled duration plus any time needed to finish outstanding replies. GET and SET percentiles include that delay. Traffic starts after the client reads every value with MGET and checks each deadline with PTTL.
 
 Target counters cover the interval from the end of startup through termination. This includes both preflight reads for every record, the timed phase, any drain and background work through process loss. The preflight does no client writes. The controller write ratio divides all bytes written in this interval by the number of accepted SETs times 8,200 bytes for the key and value. It includes metadata, expiry and relocation. The initial load and restart scan have their own counters. Measuring physical NAND wear still needs [drive telemetry](operations.md#measuring-controller-and-media-writes).
+
+### Predicting when cleaning could start
+
+The [projection](../ci/reclaim_reads_report.py) walks the scheduled SETs in arrival order, reconstructs the eight-byte ID for each and applies the same routing hash as the server. Each owner starts with three pages per value. Charge another three pages per overwrite and one page per expiring SET at its scheduled arrival. Real requests can be delayed, expiry takes time and several tombstones can share a page. This gives an upper bound on occupancy up to the first cleanup and a lower bound on when that cleanup is possible. It does not time the cleaner itself.
+
+The million-key run had 1,004,384 pages per owner and a trigger at 753,283 pages. The table gives the earliest possible cleanup time for each owner and the upper bound on pages if no cleaning occurs.
+
+| Owner | Initial records | Scheduled SETs | Expiring SETs | Earliest possible cleanup | Maximum pages without cleaning |
+|---|---:|---:|---:|---:|---:|
+| 0 | 249,708 | 6,728 | 389 | 12.133 s | 769,697 |
+| 1 | 249,292 | 6,676 | 411 | 15.928 s | 768,315 |
+| 2 | 249,970 | 6,791 | 434 | 9.427 s | 770,717 |
+| 3 | 251,030 | 6,805 | 455 | 0.523 s | 773,960 |
+
+At eight seconds, the combined run already had 545 outstanding requests and the separate run had 2,818. Only owner 3 could have crossed its trigger by then. A 78% trigger would prevent automatic cleaning through this particular schedule. This is a calculated control for a future million-key run.
+
+For a control, the runner finds the lowest whole percentage from 75 through 95 whose page threshold stays above that upper bound for **every** owner through the entire schedule. It refuses to allocate the controller files if the schedule has no distinct control. Only the automatic trigger changes relative to the separate-read case. The checker requires the measured setting, zero cleaner reads and publications, and the same original images, client schedule and recovered states. The calculated percentage applies only to that finite schedule. Continued writes eventually consume the spare space.
 
 ## Validation
 
@@ -47,7 +97,7 @@ Target counters cover the interval from the end of startup through termination. 
 
 ## Reproduce
 
-Use the [allocator image](allocator.md#reproduce) with twelve guest CPUs. Temporary storage stays in the disposable container. The two benchmark cases are A for separate reads and B for combined reads. Use `ABBA` or `BAAB` to repeat in reverse order.
+Use the [allocator image](allocator.md#reproduce) with twelve guest CPUs. Temporary storage stays in the disposable container. The two benchmark cases are A for separate reads and B for combined reads. Use `ABBA` or `BAAB` to repeat in reverse order. Add a no-cleaning control with `ABC`, `CBA`, `ABCCBA` or `CBAABC`. Pass the same order to the checker.
 
 ```sh
 out=$(mktemp -d)
@@ -61,5 +111,9 @@ docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" -w /out/build \
     python3 -B /src/ci/live_churn_trial.py /out/pilot --seconds 3 --compare-reads BA --reopen-pct 95'
 python3 -B ci/reclaim_reads_report.py "$out/pilot" BA
 ```
+
+To repeat the short control use `--count 16000 --seconds 3 --compare-reads ABCCBA --reopen-pct 95`. Check the saved series with `python3 -B ci/reclaim_reads_report.py docs/results/reclaim-reads/control ABCCBA`.
+
+For the one-minute pair use `--count 1000000 --seconds 60 --compare-reads BA --reopen-pct 95`. Allow room for the original controller images and the scratch copy, about 33 GB in total. Check the retained results with `python3 -B ci/reclaim_reads_report.py docs/results/reclaim-reads/million BA`.
 
 The [report checker](../ci/reclaim_reads_report.py) matches the initial images, load distribution, startup reads, schedule fingerprint and recovery totals. It validates each stream, including missed deadlines and refused requests. [Tests](../tests/reclaim_reads.py) change controller counts, hashes, expiry totals, publication counts and client records to ensure bad comparisons fail.

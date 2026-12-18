@@ -90,7 +90,7 @@ The opt-in [circular log](docs/ring.md) accepted all **231,024 scheduled writes*
 
 [Reclamation traces](docs/reclaim-traces.md) show that 76.9% of late GET queue time overlapped cleaning in four wall-clock runs. Relocation writes accounted for 51.7% of the overlap. Sampling owner CPU time at every phase increased late requests, so it remains optional.
 
-[Combining adjacent cleaner reads](docs/reclaim-reads.md) reduced target reads from 1,023 to 256 on both native and Seastar in an idle cleanup test. It uses the existing maintenance buffers and leaves the foreground GET slots available. The option remains off by default.
+[Combining adjacent cleaner reads](docs/reclaim-reads.md) reduced target reads from 1,023 to 256 on both native and Seastar in an idle cleanup test. In a [million-key comparison](docs/reclaim-reads.md#one-million-full-values), both restarts passed but the client fell behind at 3,000 operations/s. Scheduled GET p99 reached 25.33 seconds combined and 14.73 seconds separate. The option remains off by default.
 
 [Combining adjacent relocation writes](docs/coalesce.md) cut the number of SPDK data submissions for those extents by 70%. All 231,024 scheduled writes succeeded across eight untraced runs. Uniform GET P99 reached **773–833 µs** and hot GET P99 was **6.0–6.2 ms** in the combined runs. One hot control was faster, and hot write amplification rose. The option remains off by default.
 
@@ -102,7 +102,7 @@ In separate [versioned pipeline tests](docs/queue-recovery.md), all 24 crashes r
 
 [Splitting the same workload across more connections](docs/socket-count.md) reduced late reads by 10.1% across two million-key trials at 60 sockets compared with 20. The fastest GET p99 was 2.74 ms, and the same setting reached 1.70 seconds on repeat. All 172,800 scheduled writes across both population sizes succeeded.
 
-In [681 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), 129 met the 250 µs GET p99 target with every write accepted. [Twelve one-minute runs](docs/progress.md) at 16,000 requests/s added 5 passes. Four native owners passed all four runs at **177–247 µs GET p99** with no refusals. GET p99.9 reached 35.7–91.1 ms. Seastar reached 167 µs without cleaning, then 10.75 ms in the repeat. The one-minute progress comparisons used loopback and RAM-backed NVMe/TCP.
+In [689 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), 129 met the 250 µs GET p99 target with every write accepted. [Twelve one-minute runs](docs/progress.md) at 16,000 requests/s added 5 passes. Four native owners passed all four runs at **177–247 µs GET p99** with no refusals. GET p99.9 reached 35.7–91.1 ms. Seastar reached 167 µs without cleaning, then 10.75 ms in the repeat. The one-minute progress comparisons used loopback and RAM-backed NVMe/TCP.
 
 [Starting cleanup earlier for a hot shard](docs/prefix.md) eliminated four refused writes per 320-write burst on both native and Seastar reactors. The two scaled 85/15 hot-key runs reached 537 and 547 µs GET p99. All eight timed runs missed 250 µs. [Mixed-size bursts](docs/prefix.md#mixed-record-sizes) avoided refusals with extent counting at both 90% and 93%. The option remains experimental.
 

@@ -9,8 +9,12 @@ import sys
 from durable_report import check
 from insert_report import load_bounds
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
+from capacity_plan import trigger
+from cycle_ledger import expires, shard
 from live_schedule import Versions
 from stream_check import verify
+
+ORDERS = ["AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC"]
 
 
 def idle(path):
@@ -23,7 +27,49 @@ def idle(path):
     return rows
 
 
-def validate(row, stream, merged):
+def cleaning_plan(plan, routes, rate):
+    """Bound each owner's first possible cleanup using scheduled SETs only."""
+    schedule = Versions(plan["count"], plan["commands"])
+    stride = pow(schedule.inverse, -1, schedule.width)
+    issued = [0] * 20
+    pages = routes["pages_per_shard"]
+    threshold = trigger(pages, routes["ring_start_pct"])
+    limits = [dict(sets=0, ttls=0, max_pages=3*n, earliest_ns=None)
+              for n in routes["observed_keys"]]
+    check(all(owner["max_pages"] < threshold for owner in limits), "cleanup during load")
+    for block in range(plan["commands"] // 20):
+        for lane in sorted((i - block) % 20 for i in (0, 7, 14)):
+            slot = block * 20 + lane
+            pos = (stride * issued[lane] + 31337 * lane) % schedule.width
+            key = plan["first"] + 20 * pos + lane
+            issued[lane] += 1
+            owner = limits[shard(key.to_bytes(8, "little"), len(limits))]
+            ttl = int(plan["ttl_ms"] > 0 and expires(slot + 1))
+            owner["sets"] += 1
+            owner["ttls"] += ttl
+            # A full SET occupies three pages. Give each TTL a separate
+            # tombstone at arrival, even when it would be overwritten.
+            owner["max_pages"] += 3 + ttl
+            if owner["earliest_ns"] is None and owner["max_pages"] >= threshold:
+                owner["earliest_ns"] = slot * 10**9 // rate
+    check(issued == schedule.counts, "wrong write rotation")
+    peak = max(owner["max_pages"] for owner in limits)
+    control = next((p for p in range(75, 96) if peak < trigger(pages, p)), None)
+    return dict(owners=limits, trigger_pages=threshold, no_cleanup_pct=control)
+
+
+def control_trigger(plan, routes, rate):
+    # Reject long schedules in constant time if even perfect distribution
+    # and zero tombstones would overflow the highest available trigger.
+    sets = (plan["commands"] // 20) * 3
+    available = len(routes["observed_keys"]) * (trigger(routes["pages_per_shard"], 95) - 1)
+    check(3 * (plan["count"] + sets) <= available, "too many writes for no-cleanup control")
+    pct = cleaning_plan(plan, routes, rate)["no_cleanup_pct"]
+    check(pct is not None and pct > 75, "no distinct control for this schedule")
+    return pct
+
+
+def validate(row, stream, merged, *, control=False):
     plan = stream["live"]
     recovery, load, state = row["recovered"], row["load"], row["before"]
     count = plan["count"]
@@ -67,6 +113,14 @@ def validate(row, stream, merged):
     writes = coverage["sets"]
     written = sum(end["bytes_written"])
     check(written >= 3 * writes * 4096, "missing foreground write traffic")
+    bounds = cleaning_plan(plan, load["routing"], 3000)
+    if control:
+        pct = bounds["no_cleanup_pct"]
+        check(not merged and pct is not None and pct > 75 and row["trial_pct"] == pct,
+              "wrong no-cleanup threshold")
+    else:
+        pct = row.get("trial_pct", 75)  # Original two-way runs used a fixed trigger.
+        check(pct == 75, "changed cleaning trigger")
     check(len(row["cleaner"]) == 4, "missing owner")
     for i, owner in enumerate(row["cleaner"]):
         commands, saved, commits = (owner[k] for k in ("reads", "reads_saved", "commits"))
@@ -75,6 +129,10 @@ def validate(row, stream, merged):
         check(0 <= commits <= commands <= (commits + 1) * (2 if merged else 5)
               and 0 <= saved <= 3 * commands and (merged or not saved)
               and 0 <= owner["writes"] <= 2 * commits, "invalid owner counts")
+        limit = bounds["owners"][i]
+        check((not commands or limit["earliest_ns"] is not None)
+              and end["bytes_written"][i] >= 3 * limit["sets"] * 4096,
+              "impossible cleanup or missing SET traffic")
         # Before the first timed arrival, MGET and PTTL each inspect
         # every sealed three-page record. There is no page cache here.
         issued = end["num_read_ops"][i] - start["num_read_ops"][i]
@@ -84,11 +142,15 @@ def validate(row, stream, merged):
               and commands + 2 * owners[i] <= issued <= pages
               and pages >= 6 * owners[i] + commands + saved, "missing device traffic")
     totals = {k: sum(owner[k] for owner in row["cleaner"]) for k in ("reads", "reads_saved", "commits")}
-    check(totals["commits"] == state["checkpoints"] > 0 and bool(totals["reads_saved"]) == merged,
-          "no cleaning or inconsistent publications")
+    check(totals["commits"] == state["checkpoints"] and bool(totals["reads_saved"]) == merged,
+          "inconsistent publications")
+    if control:
+        check(not any(totals.values()), "cleanup in control")
+    else:
+        check(totals["commits"] > 0, "missing cleanup")
     deadlines = stream["deadlines"]
     check((deadlines["drain_ns"] > 0) == (deadlines["final_backlog"] > 0), "drain mismatch")
-    return dict(**totals, gets=coverage["gets"], sets=writes,
+    return dict(**totals, trial_pct=pct, bounds=bounds, gets=coverage["gets"], sets=writes,
                 p99_ms=stream["get_p99_ns"] / 1e6, p999_ms=stream["get_p999_ns"] / 1e6,
                 set_p99_ms=deadlines["set_p99_ns"] / 1e6, late=stream["late_gets"],
                 missed=deadlines["missed_seconds"], expired=coverage["expired"],
@@ -106,8 +168,13 @@ def compare(folder, order):
     for i, mode in enumerate(order, 1):
         path = folder / f"{i}-{mode}"
         row = json.loads((path/"verified.json").read_text())
-        stream = verify(path/"stream.txt", deadlines=True)
-        summary = validate(row, stream, mode == "B")
+        stream = verify(path/"stream.txt", deadlines=True, timing=True)
+        timing = stream.pop("timing")
+        summary = validate(row, stream, mode == "B", control=mode == "C")
+        summary["dispatch_p99_ms"] = timing["dispatch_p99_ns"] / 1e6
+        summary["rtt_p99_ms"] = timing["rtt_p99_ns"] / 1e6
+        summary["blocked_fraction"] = (timing["blocked_ns"] / timing["dispatch_ns"]
+                                       if timing["dispatch_ns"] else None)
         inputs = (row["load"], row["hashes"], row["initial"], stream["digest"], stream["seconds"])
         if baseline is None:
             baseline = inputs
@@ -120,7 +187,7 @@ def compare(folder, order):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("folder", type=Path)
-    cli.add_argument("order", choices=["AB", "BA", "ABBA", "BAAB"])
+    cli.add_argument("order", choices=ORDERS)
     args = cli.parse_args()
     for trial in compare(args.folder, args.order):
         print(json.dumps(trial))

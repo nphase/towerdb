@@ -34,6 +34,8 @@ All 9,600,000 commands completed, including 1,440,000 accepted SETs. Of those SE
 
 ### Where time went
 
+Run `python3 -B tools/stream_check.py --deadlines --timing "$log"` on a completed, refusal-free stream. The timing object gives the GET dispatch and round-trip p99 values in nanoseconds. It also splits the sum of all GET dispatch delays (`dispatch_ns`) into time waiting for the previous reply on that connection (`blocked_ns`) and remaining delay (`other_ns`). `after_get` and `after_set` count GETs blocked behind each type. These sums overlap across requests. Divide blocked time by total dispatch time to measure its share when the denominator is positive. Only the scheduled GET p99 measures the full client latency budget.
+
 In the polling run, the worst second in each of the first four minutes was second 59, 119, 179 or 239. The fifth minute had a longer burst. It contributed 187,057 of 219,622 late GETs. Second 268 ended with 10,931 requests outstanding. GET dispatch p99 was 373.29 ms and send-to-reply p99 was 1.14 ms. Percentiles do not add. Waiting on earlier replies accounted for 33,325 of 33,739 aggregate seconds across GETs. This identifies how a delay propagated. The first stalled exchange remains unexplained.
 
 Ordinary waiting missed the target in more one-second intervals but had fewer late reads overall. Its worst seconds were 47, 106, 166, 226 and 286. GET dispatch p99 was 11.7 µs and send-to-reply p99 was 483.8 µs. Waiting on prior replies accounted for 898 of 1,374 aggregate GET seconds.

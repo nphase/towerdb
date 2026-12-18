@@ -8,7 +8,10 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"ci"))
-from reclaim_reads_report import compare, idle, validate, verify
+from reclaim_reads_report import cleaning_plan, compare, control_trigger, idle, validate, verify
+from capacity_plan import trigger
+from cycle_ledger import shard
+from live_schedule import Versions
 
 data = root/"docs/results/reclaim-reads"
 idle(data/"idle.jsonl")
@@ -18,6 +21,20 @@ assert all(row["keys"] == 16000 and row["seconds"] == 3 and row["sets"] == 1350
 assert pilot[0]["final_backlog"] == 374 and pilot[0]["drain_ms"] == 205.262502
 assert 2807 < pilot[0]["effective_rate"] < 2809
 assert 4.81 < pilot[0]["controller_write_ratio"] < 4.82
+assert pilot[0]["dispatch_p99_ms"] == 207.880191 and pilot[0]["rtt_p99_ms"] == 20.774911
+assert 0.999 < pilot[0]["blocked_fraction"] < 1
+
+
+million = compare(data/"million", "BA")
+for row in million:
+    assert row["keys"] == 1000000 and row["seconds"] == row["missed"] == 60
+    assert row["gets"] == 153000 and row["sets"] == 27000 and row["expired"] == 1689
+    assert row["blocked_fraction"] > .9999 and row["final_backlog"] > 0
+    assert row["bounds"]["trigger_pages"] == 753283 and row["bounds"]["no_cleanup_pct"] == 78
+    assert [o["sets"] for o in row["bounds"]["owners"]] == [6728, 6676, 6791, 6805]
+    assert [o["earliest_ns"] < 8 * 10**9 for o in row["bounds"]["owners"]] == [False]*3 + [True]
+assert million[0]["reads_saved"] == 3 * million[0]["reads"] == 48171
+assert [r["final_backlog"] for r in million] == [50108, 19615]
 
 
 def reject(call):
@@ -28,9 +45,55 @@ def reject(call):
     raise AssertionError("accepted corrupt read comparison")
 
 
+controls = compare(data/"control", "ABCCBA")
+assert [r["trial_pct"] for r in controls] == [75, 75, 81, 81, 75, 75]
+assert all(r["keys"] == 16000 and r["seconds"] == r["missed"] == 3 and r["expired"] == 87
+           for r in controls)
+assert all((r["reads"] == r["commits"] == 0) == (r["trial_pct"] == 81) for r in controls)
+case = data/"control/3-C"
+clean = json.loads((case/"verified.json").read_text())
+stream = verify(case/"stream.txt", deadlines=True)
+reject(lambda: validate(clean, stream, False))  # Control cannot count as a separate-read trial.
+reject(lambda: validate(dict(clean, trial_pct=80), stream, False, control=True))
+dirty = deepcopy(clean)
+dirty["cleaner"][0]["reads"] = 1
+reject(lambda: validate(dirty, stream, False, control=True))
+
 arm = data/"pilot/1-B"
 base = json.loads((arm/"verified.json").read_text())
 stream = verify(arm/"stream.txt", deadlines=True)
+# Check the forward projection against the reverse version lookup. In
+# this pilot all 1,350 writes visit different IDs. Count every TTL as a
+# separate tombstone even though real expiry can combine them.
+routes = base["load"]["routing"]
+projection = pilot[0]["bounds"]
+assert projection["no_cleanup_pct"] == 81 and projection == pilot[1]["bounds"]
+assert control_trigger(stream["live"], routes, 3000) == 81
+reject(lambda: control_trigger(dict(stream["live"], commands=20), routes, 20))
+reject(lambda: control_trigger(dict(stream["live"], commands=604800 * 10_000_000), routes, 10_000_000))
+writes = [[] for _ in range(4)]
+schedule = Versions(16000, 9000)
+for i in range(16000):
+    version = schedule.version(i)
+    if version:
+        key = (stream["live"]["first"] + i).to_bytes(8, "little")
+        writes[shard(key, 4)].append(version - 1)
+for n, slots, owner in zip(routes["observed_keys"], writes, projection["owners"]):
+    pages, first, ttls = 3*n, None, 0
+    for slot in sorted(slots):
+        ttl = (slot // 20) % 16 == 0
+        pages += 3 + ttl
+        ttls += ttl
+        if first is None and pages >= projection["trigger_pages"]:
+            first = slot * 10**9 // 3000
+    assert owner == dict(sets=len(slots), ttls=ttls, max_pages=pages, earliest_ns=first)
+    assert pages < trigger(routes["pages_per_shard"], 81)
+assert any(o["max_pages"] >= trigger(routes["pages_per_shard"], 80) for o in projection["owners"])
+control = cleaning_plan(stream["live"], dict(routes, ring_start_pct=81), 3000)
+assert all(o["earliest_ns"] is None for o in control["owners"])
+longer = cleaning_plan(dict(stream["live"], commands=180000), routes, 3000)
+assert longer["no_cleanup_pct"] is None and sum(o["sets"] for o in longer["owners"]) == 27000
+
 for path in (("combined",), ("before", "storage_refusals"), ("before", "checkpoints"),
              ("cleaner", 1, "reads_saved"), ("cleaner", 2, "commits"), ("final", "bytes_written", 0),
              ("initial", "num_read_ops", 3), ("final", "num_read_ops", 0), ("load", "reused"),

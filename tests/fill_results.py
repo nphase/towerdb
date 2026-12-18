@@ -241,10 +241,10 @@ if all(path.exists() for path in sources):
     results = repo / "docs/results"
     groups.append([live_trial(results / f"{stem}.txt", results / f"{stem}.json")
                    for stem in ("docker-live-churn", "docker-live-million")])
-    for scale in ("pilot",):
+    for scale, order in (("pilot", "BA"), ("million", "BA"), ("control", "ABCCBA")):
         folder = results / "reclaim-reads" / scale
-        groups.append([live_trial(folder / arm / "stream.txt", folder / arm / "verified.json")
-                       for arm in ("1-B", "2-A")])
+        arms = [folder / f"{i}-{mode}" for i, mode in enumerate(order, 1)]
+        groups.append([live_trial(arm / "stream.txt", arm / "verified.json") for arm in arms])
     trials = [r for group in groups for r in group]
     for group in [*groups, trials]:
         offered = sum(t["plan"]["rate"] * t["plan"]["seconds"] for t in group)
@@ -255,7 +255,7 @@ if all(path.exists() for path in sources):
         assert f"| {len(group)} | {offered:,} | {good:,} | {refused:,} | {checked:,} |" in register
     fast = [r for r in trials if r["GET"]["p99_ns"] < 250000]
     qualified = [r for r in fast if r["LOAD"]["completed"] == r["plan"]["rate"] * r["plan"]["seconds"]]
-    assert len(trials) == 681 and len(fast) == 140 and len(qualified) == 129
+    assert len(trials) == 689 and len(fast) == 140 and len(qualified) == 129
     assert {r["case"].split("-")[0] for r in qualified} == {
         "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp", "progress", "alloc", "prefix", "cycle", "set"}
     assert all(r["CAPACITY"]["refused"] == 0 for r in qualified)

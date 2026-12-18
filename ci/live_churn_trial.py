@@ -18,6 +18,7 @@ from cleaning_seed import checksum
 from durable_report import check
 from resume_capacity import HOST, LOADER, OWNERS, certificates, env, four_controllers, kill, serve, target
 from route_capacity import LIMIT, parse, plan
+from reclaim_reads_report import ORDERS, control_trigger
 
 
 def failure_snapshot(client, folder, phase, seconds):
@@ -48,6 +49,13 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
     layout = plan(parse(routes.read_bytes())["bins"], OWNERS)
     images = {root/f"disk{i}": uuid.uuid4() for i in range(OWNERS)}
     pages = layout["pages"] + 256
+    triggers = {"A": 75, "B": 75}
+    if comparison and "C" in comparison:
+        # Fail before allocating the images if this schedule cannot
+        # separate foreground work from automatic reclamation.
+        triggers["C"] = control_trigger(
+            dict(count=count, first=first, commands=seconds * rate, ttl_ms=100),
+            dict(observed_keys=layout["counts"], pages_per_shard=pages, ring_start_pct=75), rate)
     for image in images:
         with image.open("xb") as f:
             os.posix_fallocate(f.fileno(), 0, pages * 4096)
@@ -138,19 +146,25 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison):
                 copies[dest] = ident
             check([checksum(path) for path in copies] == baseline, "image copy mismatch")
             options = flags + (["--coalesce-reclaim-reads"] if combined else [])
+            pct = triggers[mode]
+            options[options.index("--ring-start-pct")+1] = str(pct)
             with target(root, copies, 2 * trial) as counters:
                 with serve(OWNERS, *options, **opts) as (proc, client):
                     initial = counters()
                     check(not any(initial["bytes_written"]), "unexpected writes on open")
                     result, info = issue(proc, client, folder)
                 final = counters()
-            check(info["coalesce_reclaim_reads"] == combined, "unexpected read policy")
+            check(info["coalesce_reclaim_reads"] == combined and info["ring_start_pct"] == pct,
+                  "unexpected read policy or cleaning trigger")
             cleaner = [{key: info[f"reactor_{i}_ring_async_{key}"]
                         for key in ("reads", "reads_saved", "writes", "commits")}
                        for i in range(OWNERS)]
+            if mode == "C":
+                check(not info["checkpoints"] and not any(sum(o.values()) for o in cleaner),
+                      "unexpected cleaning during control")
             digests.add(recover(folder, copies, result, info, final["bytes_written"],
                                 epoch=2 * trial + 1, initial=initial, final=final, hashes=baseline,
-                                cleaner=cleaner, combined=combined))
+                                cleaner=cleaner, combined=combined, trial_pct=pct))
             check(len(digests) == 1, "changed workload across comparisons")
 
 
@@ -161,10 +175,13 @@ if __name__ == "__main__":
     cli.add_argument("--seconds", type=int, default=60)
     cli.add_argument("--rate", type=int, default=3000)
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
-    cli.add_argument("--compare-reads", choices=["AB", "BA", "ABBA", "BAAB"],
-                     help="restore before each trial, A uses separate reads, B combines adjacent misses")
+    cli.add_argument("--compare-reads", choices=ORDERS,
+                     help="restore before each trial, A reads separately, B joins reads, C avoids cleaning")
     args = cli.parse_args()
     check(20 <= args.count <= 1000000 and args.count % 20 == 0, "invalid fixture size")
+    if args.compare_reads and "C" in args.compare_reads:
+        check(20 <= args.rate <= 10000000 and args.rate % 20 == 0 and 1 <= args.seconds <= 604800,
+              "invalid schedule for no-cleanup control")
     args.output.mkdir()
     with tempfile.TemporaryDirectory() as d:
         run(Path(d), args.output, args.count, args.seconds, args.rate, args.reopen_pct, args.compare_reads)
