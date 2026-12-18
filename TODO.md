@@ -107,6 +107,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Verify one million mixed-size keys after an 85/15 schedule](docs/file-cycle.md) with 100 ms expiry, four file-backed SPDK controllers, encrypted connections and abrupt process loss.
 - [x] [Reconcile concurrent INFO reports](docs/file-cycle.md#storage-traffic-and-recovery) with the same per-owner sample for totals and details. Retain the original discrepancy and compare both builds.
 - [x] [Test an optional pause after automatic relocation](docs/cleaning.md#idle-progress) with frozen-clock coverage for urgent work and an idle restart drill for the native and Seastar pollers.
+- [x] [Compare one and four NVMe/TCP target pollers](docs/target-cores.md) on identical images. Verify actual I/O queue placement, barrier counts and recovery.
 - [x] [Count storage commands lasting at least 250 µs](docs/cleaning.md#timing-storage-commands) and separate those with long completion-check gaps. Check every owner against its 5 ms event log.
 - [x] Test [4 ms pauses between cleanup operations under traffic](docs/cleaning.md#testing-a-4-ms-pause) on identical images in both orders. Verify all key states after process loss.
 - [x] Compare the [million-key schedule](docs/cleaning.md#matched-trials) with and without cleaning. Keep the data and storage geometry fixed. Collect storage completion and socket polling intervals, dispatch time and end-to-end tails.

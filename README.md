@@ -88,7 +88,7 @@ In separate [versioned pipeline tests](docs/queue-recovery.md), all 24 crashes r
 
 [Four matched million-key trials](docs/cleaning.md#matched-trials) accepted all 720,000 requests and verified every final key state after process loss. Each missed the latency target before the first possible cleanup.
 
-In [650 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), 125 met the 250 µs GET p99 target with every write accepted. [Twelve one-minute runs](docs/progress.md) at 16,000 requests/s added 5 passes. Four native owners passed all four runs at **177–247 µs GET p99** with no refusals. GET p99.9 reached 35.7–91.1 ms. Seastar reached 167 µs without cleaning, then 10.75 ms in the repeat. The one-minute progress comparisons used loopback and RAM-backed NVMe/TCP.
+In [656 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), 125 met the 250 µs GET p99 target with every write accepted. [Twelve one-minute runs](docs/progress.md) at 16,000 requests/s added 5 passes. Four native owners passed all four runs at **177–247 µs GET p99** with no refusals. GET p99.9 reached 35.7–91.1 ms. Seastar reached 167 µs without cleaning, then 10.75 ms in the repeat. The one-minute progress comparisons used loopback and RAM-backed NVMe/TCP.
 
 [Starting cleanup earlier for a hot shard](docs/prefix.md) eliminated four refused writes per 320-write burst on both native and Seastar reactors. The two scaled 85/15 hot-key runs reached 537 and 547 µs GET p99. All eight timed runs missed 250 µs. [Mixed-size bursts](docs/prefix.md#mixed-record-sizes) avoided refusals with extent counting at both 90% and 93%. The option remains experimental.
 

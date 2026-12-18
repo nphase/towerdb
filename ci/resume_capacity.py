@@ -35,20 +35,38 @@ def kill(proc):
 
 
 @contextmanager
-def target(root, images, epoch):
+def target(root, images, epoch, *, pollers=None):
     """The socket and image paths always belong to this isolated process."""
+    check(pollers in (None, 1, 4), "target CPU count")
+    mask = "0xaa" if pollers == 4 else "0x2"  # CPUs 1, 3, 5 and 7 sit between owners.
     socket = str(root / f"rpc-{epoch}.sock")
 
     def rpc(*args):
         return subprocess.check_output(["rpc.py", "-s", socket, *args])
 
     def counters():
-        stats = {s["name"]: s for s in json.loads(rpc("bdev_get_iostat"))["bdevs"]}
-        return {key: [stats[f"disk{i}"][key] for i in range(1, OWNERS + 1)]
-                for key in ("bytes_written", "bytes_read", "num_read_ops")}
+        data = json.loads(rpc("bdev_get_iostat"))
+        stats = {s["name"]: s for s in data["bdevs"]}
+        result = {key: [stats[f"disk{i}"][key] for i in range(1, OWNERS + 1)]
+                  for key in ("bytes_written", "bytes_read", "num_read_ops")}
+        if pollers and measuring:
+            # Management RPCs only before the preflight or after towerd exits.
+            groups = json.loads(rpc("nvmf_get_stats"))
+            reactors = json.loads(rpc("framework_get_reactors"))
+            check(groups["tick_rate"] == reactors["tick_rate"] == data["tick_rate"] and
+                  all(not b["io_error"] for b in stats.values()), "target clock or I/O error")
+            placement = {t["name"]: r["lcore"] for r in reactors["reactors"] for t in r["lw_threads"]}
+            fields = ("name", "admin_qpairs", "io_qpairs", "current_admin_qpairs",
+                      "current_io_qpairs", "pending_bdev_io", "completed_nvme_io")
+            result["groups"] = [dict(cpu=placement[g["name"]], **{k: g[k] for k in fields})
+                                for g in groups["poll_groups"]]
+            result["tick_rate"] = data["tick_rate"]
+            for key in ("num_write_ops", "read_latency_ticks", "write_latency_ticks"):
+                result[key] = [stats[f"disk{i}"][key] for i in range(1, OWNERS + 1)]
+        return result
 
     with subprocess.Popen(["/opt/spdk/build/bin/nvmf_tgt", "--no-pci", "--no-huge", "-r", socket,
-                           "-s", "1024", "-m", "0x2"], stdout=sys.stderr) as proc:
+                           "-s", "1024", "-m", mask], stdout=sys.stderr) as proc:
         try:
             end = time.monotonic() + 15
             while not Path(socket).is_socket():
@@ -65,7 +83,9 @@ def target(root, images, epoch):
                 rpc("nvmf_subsystem_add_ns", nqn, name, "-u", str(identity),
                     "-g", identity.hex, "-e", identity.hex[:16])
                 rpc("nvmf_subsystem_add_listener", nqn, "-t", "tcp", "-a", HOST, "-s", "4420")
+            measuring = False
             check(counters()["bytes_written"] == [0] * OWNERS, "fresh controller counters")
+            measuring = True
             yield counters
         finally:
             if proc.poll() is None:

@@ -12,7 +12,7 @@ from file_cycle_report import validate as validate_cycle
 from owner_watch import LIMIT, validate as validate_watch, validate_timing
 
 
-def validate(row):
+def validate(row, *, plain=False):
     seed = row["seed"]
     n, seconds = row["plan"]["keys"], row["plan"]["seconds"]
     check(row["before"].get("reclaim_pause_us", 0) == row["end"].get("reclaim_pause_us", 0),
@@ -46,6 +46,11 @@ def validate(row):
           and row["LOAD"]["drain_ns"] >= 0 and
           (row["LOAD"]["drain_ns"] > 0) == (row["windows"][-1]["backlog"] > 0),
           "dispatch totals or drain time")
+    if plain:
+        check(row.get("owner_recording") is False and "owner_watch" not in row and
+              "owner_timing" not in row and "target_cores" in row, "unexpected server instrumentation")
+        return
+    check("owner_recording" not in row and "owner_watch" in row, "missing owner recording")
     validate_watch(row["owner_watch"], 4, seconds * 10**9)
     if "owner_timing" in row:
         validate_timing(row["owner_timing"], row["owner_watch"], row["start_ns"], seconds * 10**9)
