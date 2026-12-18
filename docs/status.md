@@ -51,7 +51,9 @@ The new [connection turnover test](admission.md) ran four one-minute trials at 1
 
 In [two short burst tests](admission.md#saturating-the-pending-limit) 768 excess connection attempts were closed at the configured limit. All four owners continued reading, publishing and cleaning. GET p99 on established connections reached **103.4 and 101.6 µs**. These runs handled fewer new sessions per minute than the sustained trials.
 
-Across [611 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 125 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
+With [a dedicated CPU for native handshakes](admission.md#isolating-native-handshakes), late reads fell from 33,029 to 26,438 across two one-minute runs per configuration with 100 new sessions per second. The first pair's GET p99 rose from 1,071 to 2,079 µs, while the repeat fell from 684 to 554 µs. Both configurations missed the target during turnover. Keep the worker optional and repeat [on independent kernels](admission.md#separate-linux-hosts).
+
+Across [619 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 125 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 ## What the capacity tests prove
 

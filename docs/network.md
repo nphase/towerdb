@@ -1,6 +1,6 @@
 # Private Redis access with mutual TLS
 
-Choose one TLS endpoint. The [native listener](native-tls.md) terminates mutual TLS on the accepting owner. The configuration below uses a separate proxy.
+Choose one TLS endpoint. The [native listener](native-tls.md) terminates mutual TLS within TowerDB and can [assign handshakes to a separate CPU](native-tls.md#dedicated-handshake-cpu). The configuration below uses a separate proxy.
 
 By default TowerDB binds its plaintext TCP socket to 127.0.0.1. The optional [HAProxy configuration](../deploy/haproxy.cfg) runs alongside one single-node server. It accepts TLS 1.3, requires a certificate issued by the configured client CA and forwards RESP over loopback. The server sees a local connection and still checks its own AUTH password. See the [HAProxy bind options](https://docs.haproxy.org/2.8/configuration.html#5.1-verify).
 

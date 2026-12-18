@@ -31,6 +31,7 @@ The [native signal test](../tests/native_signals.py) alternates SIGINT and SIGTE
 ## Options and semantics
 
 - `--mtls-bind IPv4` replaces the plaintext listener with [native mutual TLS](native-tls.md) at the selected `--port`. Use an explicit private or loopback address, a dedicated client CA, a server PEM and a nonempty password. INFO reports `native_mtls:1` when active.
+- Linux `--handshake-cpu N` assigns TLS handshakes to a [dedicated CPU](native-tls.md#dedicated-handshake-cpu). Supply one additional allowed CPU, `--reactor` and `--mtls-bind`. The accepting owner handles AUTH and commands.
 - `--mtls-pending N` bounds concurrent handshakes and connections awaiting AUTH across owners. `--profile-handshakes` adds opt-in CPU and elapsed time counters. Both require `--mtls-bind`. See [pending connections](native-tls.md#pending-connections).
 - `--keys` sets maximum indexed keys per shard. Size for the [busiest owner](route-capacity.md) and allow for [expired records awaiting a sweep](route-capacity.md#expired-keys-and-replacement-writes). --pages sets capacity in 4096-byte pages per file. Two banks each hold just under half. See [storage](storage.md).
 - `--reserve-checkpoint` allocates both index banks at startup per shard and resets retired slots incrementally. This roughly doubles idle index memory. [The timing comparison](operations.md#reserving-checkpoint-memory) found mixed results. INFO exposes `reserve_checkpoint`. The default is off.

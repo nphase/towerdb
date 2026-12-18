@@ -11,6 +11,7 @@ import burst_report
 import owner_watch
 import pulse_report
 import target_watch
+import wire_hosts
 from proxy_clock import combine, print_clock, verify_clock
 from durable_report import check
 
@@ -146,14 +147,15 @@ def native_detail(rows):
               f'{peak/1e6:,.3f} | {r["LOAD"]["drain_ns"]/1000:,.1f} | {r["checked"]:,} |')
 
 
-def report(rows, suite="wire"):
+def report(rows, suite="wire", *, separate=False):
+    wire_hosts.same_pair(rows, separate)
     check([r["case"] for r in rows] == wire_order(suite), "missing or reordered trial")
     if suite in ADMISSIONS:
         for row in rows:
             verify(row)
         if suite == "burst":
             burst_report.report(rows)
-        elif suite == "turnover":
+        elif suite in ("turnover", "handoff"):
             admission_report.turnover(rows)
         else:
             admission_report.report(rows)
@@ -238,17 +240,24 @@ if __name__ == "__main__":
     source = cli.add_mutually_exclusive_group()
     source.add_argument("--collect", type=Path, help="directory containing the individual trial outputs")
     source.add_argument("--results", type=Path)
+    cli.add_argument("--separate-kernels", action="store_true")
     wire_arguments(cli)
     args = cli.parse_args()
+    if args.separate_kernels and args.suite not in ("turnover", "handoff"):
+        cli.error("--separate-kernels requires --turnover or --handoff")
     if args.collect:
+        pairs = []
         for case in wire_order(args.suite):
             row = json.loads((args.collect / case / "verified").read_text())
             check(row["case"] == case, "different route")
             if args.suite == "clock":
                 row["clock"] = combine(args.collect/case, row)
             verify(row)
+            pairs.append(row)
+        wire_hosts.same_pair(pairs, args.separate_kernels)
+        for row in pairs:
             print(json.dumps(row, separators=(",", ":")))
     else:
         suite = args.suite
         source = args.results or Path(__file__).resolve().parents[1] / "docs/results" / f"docker-cycle-{suite}.jsonl"
-        report(list(map(json.loads, source.read_text().splitlines())), args.suite)
+        report(list(map(json.loads, source.read_text().splitlines())), args.suite, separate=args.separate_kernels)

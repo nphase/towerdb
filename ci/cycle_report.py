@@ -29,6 +29,10 @@ def live_order():
 
 
 def wire_order(suite="wire"):
+    if suite == "handoff":
+        modes = ("inlinehold", "workerhold", "workerjoin", "inlinejoin")
+        return [f"cycle-native{mode}-16000-mtls-7820-packed-{rep}"
+                for rep in (1, 2) for mode in (modes if rep == 1 else reversed(modes))]
     if suite == "burst":
         return [f"cycle-nativeburst-16000-mtls-7820-packed-{rep}" for rep in (1, 2)]
     if suite == "turnover":
@@ -65,7 +69,7 @@ def wire_order(suite="wire"):
 TARGET_WATCHED = ("targetwatch", "reportcpu")
 OWNER_WATCHED = ("ownerwatch", *TARGET_WATCHED)
 MULTI = ("multidrive", *OWNER_WATCHED)
-ADMISSIONS = ("admission", "turnover", "burst")
+ADMISSIONS = ("admission", "turnover", "burst", "handoff")
 WIRE_MODES = (*ADMISSIONS, "minute", "gaps", "proxy", "clock", "stream", "pulse", "native", "nativecheck", *MULTI)
 PROFILED = ("turnover", "proxy", "clock", "stream", "pulse", "native", "nativecheck")
 WATCHED = ("pulse", "native", *MULTI)

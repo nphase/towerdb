@@ -2,6 +2,9 @@
 #include "overlap.hpp"
 #ifdef TOWER_SERVER_TLS
 #include "native_tls.hpp"
+#ifdef __linux__
+#include "handshake_worker.hpp"
+#endif
 #endif
 #ifdef TOWER_SPDK
 #include "nvme_layout.hpp"
@@ -84,6 +87,7 @@ struct Config {
     int owner_watch_fd = 0;
     size_t mtls_pending = 0;
     bool profile_handshakes = false;
+    int handshake_cpu = -1;
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1, checkpoint_step_pct = 50;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
@@ -256,6 +260,13 @@ Config options(int argc, char** argv) {
         if (k == "--file")
             c.file = v;
 #ifdef TOWER_SERVER_TLS
+#ifdef __linux__
+        else if (k == "--handshake-cpu") {
+            if (c.handshake_cpu >= 0)
+                throw std::invalid_argument("specify one --handshake-cpu");
+            c.handshake_cpu = v == "0" ? 0 : int(number(v, CPU_SETSIZE - 1));
+        }
+#endif
         else if (k == "--mtls-pending") {
             if (c.mtls_pending)
                 throw std::invalid_argument("specify one --mtls-pending limit");
@@ -315,6 +326,8 @@ Config options(int argc, char** argv) {
         else
             throw std::invalid_argument("unknown option");
     }
+    if (c.handshake_cpu >= 0 && (!c.reactor || c.mtls_bind.empty()))
+        throw std::invalid_argument("--handshake-cpu requires --reactor and --mtls-bind");
     if ((c.mtls_pending || c.profile_handshakes) && c.mtls_bind.empty())
         throw std::invalid_argument("handshake options require --mtls-bind");
     if (c.mode != "durable" && c.mode != "periodic" && c.mode != "buffered")
@@ -576,8 +589,12 @@ struct Server {
     NativeTls::Context tls_context;
     // Declared before clients so all pending reservations are released first.
     std::shared_ptr<TlsAdmission> admission;
+#ifdef __linux__
+    std::shared_ptr<HandshakeWorker> handshakes;
+#endif
 #endif
     std::map<int, Client> clients;
+    size_t negotiating = 0;
     std::string password;
     std::unique_ptr<ReadProfile> profile;
     std::shared_ptr<RequestLog> requests;
@@ -767,7 +784,7 @@ struct Server {
         field("meter_wide", m.wide);
         field("meter_wide_cross", m.wide_cross);
 #endif
-        field("connected_clients", group ? group->connected.load() : clients.size());
+        field("connected_clients", group ? group->connected.load() : clients.size() + negotiating);
         field("total_commands_processed", total);
         field("rejected_commands", errors);
         field("storage_refusals", storage_refusals);
@@ -846,6 +863,10 @@ struct Server {
 #ifdef TOWER_SERVER_TLS
         if (admission)
             admission->report(field);
+#ifdef __linux__
+        if (handshakes)
+            handshakes->report(field);
+#endif
 #endif
         field("reactor", cfg.reactor);
 #ifdef TOWER_SEASTAR
@@ -1261,6 +1282,10 @@ struct Server {
             tls_context = NativeTls::configure(cfg.mtls_bind, addr.sin_addr, !password.empty());
             admission = std::make_shared<TlsAdmission>(
                 cfg.mtls_pending ? cfg.mtls_pending : ReactorGroup::max_clients, cfg.profile_handshakes);
+#ifdef __linux__
+            if (cfg.handshake_cpu >= 0)
+                handshakes = std::make_shared<HandshakeWorker>(cfg.shards, cfg.handshake_cpu);
+#endif
         }
 #endif
         if (bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)))
@@ -1325,6 +1350,9 @@ struct Server {
 #ifdef TOWER_SERVER_TLS
                             shard.tls_context = tls_context;
                             shard.admission = admission;
+#ifdef __linux__
+                            shard.handshakes = handshakes;
+#endif
 #endif
 #ifdef TOWER_SPDK
                             if (nvme.admin)
@@ -1427,7 +1455,13 @@ struct Server {
             if (!tls)
                 return false;
         }
-        clients.try_emplace(fd).first->second.tls = std::move(tls);
+#ifdef __linux__
+        if (handshakes) {
+            handshakes->submit(fd, owner, std::move(tls));
+            ++negotiating;
+        } else
+#endif
+            clients.try_emplace(fd).first->second.tls = std::move(tls);
 #else
         clients.try_emplace(fd);
 #endif
@@ -1486,7 +1520,7 @@ struct Server {
         // Keep one descriptor array per owner and rebuild its contents each
         // time so neither stale events nor closed sockets survive a turn.
         std::vector<pollfd> fds;
-        fds.reserve(2 + ReactorGroup::max_clients);
+        fds.reserve(3 + ReactorGroup::max_clients);
         auto* work = cfg.trace_work ? engine->work : nullptr;
         while (!stopping) {
             steady_clock::time_point started, before_poll, after_poll;
@@ -1503,6 +1537,11 @@ struct Server {
             fds.clear();
             fds.push_back({accepting ? listener : -1, POLLIN, 0});
             fds.push_back({wake[0], POLLIN, 0});
+#if defined(TOWER_SERVER_TLS) && defined(__linux__)
+            if (negotiating)
+                fds.push_back({handshakes->event(owner), POLLIN, 0});
+#endif
+            const auto first_client = fds.size();
             if (inbox) {
                 WorkProfile::Scope servicing(work, WorkProfile::inbox);
                 snapshot();
@@ -1569,10 +1608,23 @@ struct Server {
                 while (read(wake[0], buf, sizeof(buf)) > 0) {
                 }
             }
+#if defined(TOWER_SERVER_TLS) && defined(__linux__)
+            // One return per turn bounds the cost of a burst. The worker
+            // owns the fd until collection, even on failure or shutdown.
+            if (negotiating && (fds[2].revents & POLLIN)) {
+                auto job = handshakes->collect(owner);
+                --negotiating;
+                if (job->ready) {
+                    clients.try_emplace(job->fd).first->second.tls = std::move(job->tls);
+                    job->fd = -1;
+                } else if (group)
+                    --group->connected;
+            }
+#endif
             if (fds[0].revents & POLLIN) {
                 int fd = accept(listener, nullptr, nullptr);
                 if (fd >= 0) {
-                    if (group ? !group->admit() : clients.size() >= ReactorGroup::max_clients)
+                    if (group ? !group->admit() : clients.size() + negotiating >= ReactorGroup::max_clients)
                         close(fd);
                     else if (!attach(fd)) {
                         close(fd);
@@ -1583,7 +1635,7 @@ struct Server {
                         group->rotate(owner);
                 }
             }
-            for (size_t i = 2; i < fds.size(); ++i) {
+            for (size_t i = first_client; i < fds.size(); ++i) {
                 auto fd = fds[i].fd;
                 if (!service(fd, clients.at(fd), fds[i].revents)) {
                     if (reactor)

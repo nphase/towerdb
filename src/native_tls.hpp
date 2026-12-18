@@ -49,7 +49,8 @@ struct TlsAdmission {
 };
 
 // Configure once, before binding the one listener or opening any storage.
-// Only the accepting owner ever drives a connection's SSL object.
+// One thread at a time drives an SSL object. With a handshake worker, it
+// returns to the accepting owner before any application reads or writes.
 class NativeTls {
     using Clock = std::chrono::steady_clock;
     enum class Op { handshake, ready, read, write, closing };
@@ -192,6 +193,9 @@ class NativeTls {
         op = Op::ready;
         auth_deadline = Clock::now() + std::chrono::seconds(5);
         // AUTH may have arrived together with the final handshake record.
+        // Force one read even if a different thread resumes this connection
+        // and the kernel no longer reports any bytes on the socket.
+        pending = true;
         events |= POLLIN;
         return Step::proceed;
     }

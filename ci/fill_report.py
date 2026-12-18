@@ -26,7 +26,8 @@ def read(path):
             row.setdefault("windows", []).append({k: int(v) for k, v in (p.split("=") for p in parts)})
             continue
         if key == "ADMISSION":
-            check(path.name.startswith(("cycle-nativejoin-", "cycle-nativehold-", "cycle-turn", "cycle-nativeburst-")) and
+            check(path.name.startswith(("cycle-nativejoin-", "cycle-nativehold-", "cycle-turn", "cycle-nativeburst-",
+                                       "cycle-nativeinline", "cycle-nativeworker")) and
                   key not in row and len(parts) == 1, "unexpected admission record")
             row[key] = json.loads(parts[0])
             continue

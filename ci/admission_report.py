@@ -14,7 +14,8 @@ PROFILE = ("mtls_handshake_calls", "mtls_handshake_cpu_ns", "mtls_auth_ns")
 def connections(case):
     if case.startswith("cycle-nativeburst-"):
         return burst_report.connections()
-    return HZ * 60 if case.startswith(("cycle-nativejoin-", "cycle-turnjoin-")) else 0
+    return HZ * 60 if case.startswith(("cycle-nativejoin-", "cycle-turnjoin-",
+                                     "cycle-nativeinlinejoin-", "cycle-nativeworkerjoin-")) else 0
 
 
 def verify(row):
@@ -23,7 +24,15 @@ def verify(row):
     session = row["ADMISSION"]
     count = connections(row["case"])
     stamps = session["times"]
-    check(set(session) == {"cpu", "cpu_ns", "hz", "times"} and len(stamps) == count
+    fields = {"cpu", "cpu_ns", "hz", "times"}
+    if "clock" in session:
+        fields.add("clock")
+        check(row["case"].startswith(("cycle-nativeinline", "cycle-nativeworker")) and
+              len(session["clock"]) == 2 and
+              all(type(offset) is int and 0 <= offset < 60*SECOND and
+                  type(width) is int and 0 <= width <= row["elapsed_ns"]
+                  for offset, width in session["clock"]), "bad clock samples")
+    check(set(session) == fields and len(stamps) == count
           and session["cpu"] == 3 and 0 <= session["cpu_ns"] <= row["elapsed_ns"]
           and session["hz"] == (HZ if count else 0), "invalid connection schedule")
     previous = 0
@@ -46,7 +55,13 @@ def verify(row):
           and stats["mtls_pending"] == stats["mtls_limit_refused"] == stats["mtls_abandoned"] == 0
           and stats["mtls_handshakes"] == stats["mtls_authenticated"] == expected,
           "handshake counters")
-    if row["case"].startswith("cycle-turn"):
+    worker_fields = {"mtls_handshake_cpu", "mtls_submitted", "mtls_handoffs"}
+    if row["case"].startswith("cycle-nativeworker"):
+        check(worker_fields <= stats.keys() and stats["mtls_handshake_cpu"] == 5 and
+              stats["mtls_submitted"] == stats["mtls_handoffs"] == expected, "handshake handoffs")
+    else:
+        check(worker_fields.isdisjoint(stats), "unexpected handshake worker")
+    if row["case"].startswith(("cycle-turn", "cycle-nativeinline", "cycle-nativeworker")):
         check(set(PROFILE).isdisjoint(stats), "unexpected handshake timing")
     else:
         check(stats["mtls_handshake_calls"] >= expected and stats["mtls_auth_ns"] > 0
@@ -94,8 +109,25 @@ def report(rows):
               f'{sum(i*SECOND//HZ + v <= 60*SECOND for i, v in enumerate(auth)):,} |')
 
 
+def phase_stats(row):
+    # Fixed before the repeat, based on the independent client pause runs.
+    # Treat a whole scheduled window as exposed if it touches [13 s, 14 s).
+    (phase, a), (end, b) = row["ADMISSION"]["clock"]
+    drift = abs((end - phase + 30*SECOND) % (60*SECOND) - 30*SECOND)
+    windows = row["windows"]
+    exposed = [w for w in windows if
+               12*SECOND < (phase + (w["second"]-1)*SECOND) % (60*SECOND) < 14*SECOND]
+    inside = sum(w["late"] for w in exposed)
+    outside = sum(w["late"] for w in windows) - inside
+    peak = max(windows, key=lambda w: w["late"])
+    return dict(phase=phase, drift=drift, bracket=max(a, b), overlap=peak in exposed,
+                inside=inside, outside=outside, percent=100*outside/row["GET"]["samples"])
+
+
 def turnover(rows):
     def path(row):
+        if row["case"].startswith(("cycle-nativeinline", "cycle-nativeworker")):
+            return "Worker" if "mtls_handoffs" in row["info"] else "Inline"
         return "Native" if row["route"] == "mtls" else "Proxy"
 
     print("| TLS | New/s | Pass | GET p99 µs | GET p99.9 ms | Median second p99 µs | SET p99 µs | Late GETs | Seconds over | Refused | Checked |")
@@ -108,15 +140,25 @@ def turnover(rows):
               f'{sum(w["late"] for w in windows):,} | {sum(w["p99_ns"] >= 250000 for w in windows)} | '
               f'{row["CAPACITY"]["refused"]:,} | {row["checked"]:,} |')
     print()
-    print("| TLS | New/s | Pass | DB cores | Proxy cores | Polling client cores | Probe CPU s | Accepted | Peak proxy queue |")
+    handoff = any("mtls_handoffs" in row["info"] for row in rows)
+    if handoff:
+        print("| TLS | New/s | Pass | DB cores | Accepted | Handed back | Most late GETs in one second | Second | GET p99 then (ms) |")
+    else:
+        print("| TLS | New/s | Pass | DB cores | Proxy cores | Polling client cores | Probe CPU s | Accepted | Peak proxy queue |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
     for row in rows:
         cores = SECOND / (row["hz"] * row["server_elapsed_ns"])
-        peak = row.get("backend", {}).get("qmax", "—")
-        print(f'| {path(row)} | {row["ADMISSION"]["hz"]} | {row["case"][-1]} | '
-              f'{row["ticks"]*cores:.2f} | {row["proxy_ticks"]*cores:.2f} | '
-              f'{row["client_cpu_ns"]/row["elapsed_ns"]:.2f} | {row["ADMISSION"]["cpu_ns"]/SECOND:.2f} | '
-              f'{sum(o["accepted"] for o in row["info"]["owners"]):,} | {peak} |')
+        accepted = sum(o["accepted"] for o in row["info"]["owners"])
+        prefix = (f'| {path(row)} | {row["ADMISSION"]["hz"]} | {row["case"][-1]} | '
+                  f'{row["ticks"]*cores:.2f} | ')
+        if handoff:
+            worst = max(row["windows"], key=lambda w: w["late"])
+            print(prefix + f'{accepted:,} | {row["info"].get("mtls_handoffs", 0):,} | '
+                  f'{worst["late"]:,} | {worst["second"]} | {worst["p99_ns"]/1e6:,.2f} |')
+        else:
+            peak = row.get("backend", {}).get("qmax", "—")
+            print(prefix + f'{row["proxy_ticks"]*cores:.2f} | {row["client_cpu_ns"]/row["elapsed_ns"]:.2f} | '
+                  f'{row["ADMISSION"]["cpu_ns"]/SECOND:.2f} | {accepted:,} | {peak} |')
     print()
     print("| TLS | Pass | New sessions | Dispatch p99 ms | Start to AUTH p99 ms | Scheduled to AUTH p99 ms | Worst ms | Over 10 ms | AUTH in window |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
@@ -131,3 +173,13 @@ def turnover(rows):
               f'{percentile(auth)/1e6:,.3f} | {max(auth)/1e6:,.3f} | '
               f'{sum(v > SECOND//HZ for v in auth):,} | '
               f'{sum(i*SECOND//HZ + v <= 60*SECOND for i, v in enumerate(auth)):,} |')
+    if any("clock" in r["ADMISSION"] for r in rows):
+        check(all("clock" in r["ADMISSION"] for r in rows), "incomplete clock coverage")
+        print()
+        print("| TLS | New/s | Pass | Start s | Widest sample µs | Clock change µs | Worst window overlaps | Late inside | Late outside | Outside as % of all GETs |")
+        print("|---|---:|---:|---:|---:|---:|---|---:|---:|---:|")
+        for r in rows:
+            x = phase_stats(r)
+            print(f'| {path(r)} | {r["ADMISSION"]["hz"]} | {r["case"][-1]} | {x["phase"]/SECOND:.3f} | '
+                  f'{x["bracket"]/1000:.2f} | {x["drift"]/1000:.2f} | {"Yes" if x["overlap"] else "No"} | '
+                  f'{x["inside"]:,} | {x["outside"]:,} | {x["percent"]:.2f}% |')

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Reject unaccounted commands, stale versions and owner attribution errors."""
 from contextlib import redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 import hashlib
 import json
 from pathlib import Path
@@ -15,6 +15,7 @@ from cycle_ledger import replay
 from cycle_report import comparison, report, validate, verify_drives
 from cycle_trace import live_report, report as trace_report, verify
 import admission_report
+import wire_hosts
 import burst_report
 import owner_watch
 import target_watch
@@ -29,6 +30,39 @@ def reject(fn, data):
     except ValueError:
         return
     raise AssertionError("incorrect record accepted")
+
+
+def check_kernels():
+    wire_hosts.private_endpoint("10.0.1.2", "handoff")
+    for host in ("127.0.0.1", "192.0.2.1", "0.0.0.0", "172.32.0.1", "no-host"):
+        reject(lambda ip: wire_hosts.private_endpoint(ip, "turnover"), host)
+    reject(lambda mode: wire_hosts.private_endpoint("172.31.0.1", mode), "ownerwatch")
+    # Model two boot IDs with one per-schedule salt. A client on the same
+    # kernel must never receive the READY signal for its scheduled workload.
+    from unittest.mock import patch
+    salt = bytes(range(32))
+    sent = []
+    link = SimpleNamespace(sendall=sent.append)
+    with patch.object(Path, "read_text", return_value="1"*32):
+        wire_hosts.announce(link, BytesIO(b"READY\n"), salt)
+        packet = sent.pop()
+        assert len(packet) == 64 and packet.startswith(salt)
+        for data in (packet, packet[:-1]):
+            reject(lambda data: wire_hosts.preflight(link, BytesIO(data)), data)
+            assert not sent
+    with patch.object(Path, "read_text", return_value="2"*32):
+        pair = wire_hosts.preflight(link, BytesIO(packet))
+        assert sent == [b"READY\n"] and pair["client"] != pair["server"]
+    original = {"kernels": pair}
+    wire_hosts.same_pair([original, original], required=True)
+    for rows in ([], [{}], [original, {}], [original, {"kernels": dict(pair, server=pair["client"])}],
+                 [{"kernels": dict(pair, client="bad")}],
+                 [{"kernels": dict(pair, client=pair["server"])}],
+                 [original, {"kernels": dict(pair, client="0"*64)}]):
+        reject(lambda rows: wire_hosts.same_pair(rows, required=True), rows)
+
+
+check_kernels()
 
 
 def series(name):
@@ -186,6 +220,44 @@ for row, field in ((native, "mtls_handshake_cpu_ns"), (proxy, "mtls_pending")):
     row["info"][field] = 0
     reject(admission_report.verify, row)
     del row["info"][field]
+handoff = series("cycle-handoff")
+with redirect_stdout(StringIO()) as table:
+    wire_report(handoff, "handoff")
+assert table.getvalue().strip() in (repo/"docs/admission.md").read_text()
+assert len(handoff) == 8 and {r["digest"] for r in handoff} == {expected}
+assert [(r["info"].get("mtls_handshake_cpu"), r["ADMISSION"]["hz"]) for r in handoff] == [
+    (None, 0), (5, 0), (5, 100), (None, 100), (None, 100), (5, 100), (5, 0), (None, 0)]
+assert all(r["checked"] == 7820 and not r["CAPACITY"]["refused"] for r in handoff)
+reject(lambda rows: wire_report(rows, "handoff"), handoff[::-1])
+reject(lambda rows: wire_report(rows, "handoff", separate=True), handoff)
+worker, inline = handoff[2:4]
+# A clock sample exactly on the boundary covers just one scheduled second.
+# Retain the full-run percentile even when a chosen window contains a stall.
+ns = 10**9
+for offset, count in [(13*ns, 1), (12*ns + 500000000, 2)]:
+    worker["ADMISSION"]["clock"] = [[offset, 12], [offset+17, 7]]
+    admission_report.verify(worker)
+    phase = admission_report.phase_stats(worker)
+    assert phase["inside"] == sum(w["late"] for w in worker["windows"][:count])
+    assert phase["drift"] == 17 and phase["bracket"] == 12
+    assert phase["outside"] == sum(w["late"] for w in worker["windows"][count:])
+worker["ADMISSION"]["clock"] = [[60*ns-10, 1], [20, 1]]
+assert admission_report.phase_stats(worker)["drift"] == 30
+with redirect_stdout(StringIO()):
+    reject(admission_report.turnover, handoff)
+for invalid in ([[0, 0]], [[0, -1], [1, 1]], [[0, 0], [60*ns, 0]]):
+    worker["ADMISSION"]["clock"] = invalid
+    reject(admission_report.verify, worker)
+del worker["ADMISSION"]["clock"]
+for key in ("mtls_submitted", "mtls_handoffs", "mtls_handshake_cpu"):
+    saved = worker["info"][key]
+    worker["info"][key] += 1
+    reject(admission_report.verify, worker)
+    worker["info"][key] = saved
+    inline["info"][key] = saved
+    reject(admission_report.verify, inline)
+    del inline["info"][key]
+
 bursts = series("cycle-burst")
 with redirect_stdout(StringIO()) as table:
     wire_report(bursts, "burst")

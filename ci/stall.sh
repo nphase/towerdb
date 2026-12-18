@@ -11,6 +11,10 @@ case "${1:-}" in
         cmake -S /src -B . -DTOWER_SEASTAR=ON
         cmake --build . -j3 --target towerd_seastar ;;
 esac
+independent_host=
+if [[ ${1:-} == cycle-turnover || ${1:-} == cycle-handoff ]]; then
+    independent_host=${2:-}
+fi
 nqn=nqn.2025-01.io.towerdb:stall
 transport="trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:$nqn"
 trial() (
@@ -127,7 +131,11 @@ trial() (
             taskset -c 2 ./replay_fill "${label#replay-fill-}" | tee "$output/result"
             return ;;
         cycle-wire-*|cycle-minute-*|cycle-gaps-*|cycle-wait[12]-*|cycle-poll[12]-*|cycle-clock*|cycle-stream*|cycle-pulse*|cycle-native*|cycle-turn*)
-            python3 -B /src/ci/cycle_wire.py server tower-test /tmp/pki "$output"
+            if [[ -n ${independent_host:-} ]]; then
+                python3 -B /src/ci/cycle_wire.py server "$independent_host" /tmp/pki "$output" --separate-kernels
+            else
+                python3 -B /src/ci/cycle_wire.py server tower-test /tmp/pki "$output"
+            fi
             return ;;
         cycle-*)
             python3 -B /src/ci/cycle_trial.py "$output"
@@ -638,7 +646,7 @@ case "${1:-sweep}" in
         for option in base-1 probe-1 space-1 both-1 both-2 space-2 probe-2 base-2; do
             trial "cycle-trace-${option%-*}-7780-single-${option#*-}" 16000 churn
         done ;;
-    cycle-wire|cycle-minute|cycle-gaps|cycle-proxy|cycle-clock|cycle-stream|cycle-pulse|cycle-native|cycle-nativecheck|cycle-multidrive|cycle-ownerwatch|cycle-targetwatch|cycle-reportcpu|cycle-admission|cycle-turnover|cycle-burst)
+    cycle-wire|cycle-minute|cycle-gaps|cycle-proxy|cycle-clock|cycle-stream|cycle-pulse|cycle-native|cycle-nativecheck|cycle-multidrive|cycle-ownerwatch|cycle-targetwatch|cycle-reportcpu|cycle-admission|cycle-turnover|cycle-handoff|cycle-burst)
         opts=()
         if [[ $1 != cycle-wire ]]; then opts+=("--${1#cycle-}"); fi
         labels=$(python3 -B /src/ci/cycle_wire.py order "${opts[@]}")

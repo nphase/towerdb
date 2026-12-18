@@ -6,11 +6,13 @@ import json
 import os
 from pathlib import Path
 import resource
+import secrets
 import socket
 import subprocess
 import tempfile
 import time
 
+import wire_hosts
 from cycle_report import (ADMISSIONS, MULTI, OWNER_WATCHED, PROFILED, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
                           proxy_mode, validate, wire_arguments, wire_order)
 from cycle_trial import run
@@ -53,6 +55,8 @@ def issue(args, case):
     if WIRE_SUITES[case] == "reportcpu":
         cpus = "5,7,10,11"
         watch.extend(["--report-cpu", "5"])
+    if args.separate_kernels:
+        cpus = "0,1"  # The independent probe keeps CPU 3 on the client host.
     cmd = ["taskset", "-c", cpus, "./latency", *trace, "--churn-ms", "100", window,
            "--poll-workers", "2", *watch, *auth, port, "20", rate, seconds, count]
 
@@ -79,7 +83,12 @@ def issue(args, case):
     return meta, data
 
 
+def greeting(args, case):
+    return (case + (" separate" if args.separate_kernels else "") + "\n").encode()
+
+
 def client(args):
+    salt = secrets.token_bytes(32) if args.separate_kernels else None
     # The control socket is separate from all timed connections. It carries
     # a plan name, relative measurements and version numbers. The local
     # owner watch also exchanges a transient clock identity and origin.
@@ -89,7 +98,9 @@ def client(args):
         with ExitStack() as stack:
             link = channel(args, stack, 0)
             stream = stack.enter_context(link.makefile("rb"))
-            check(stream.readline(128) == (case + "\n").encode(), "plan mismatch")
+            check(stream.readline(128) == greeting(args, case), "plan mismatch")
+            if args.separate_kernels:
+                wire_hosts.announce(link, stream, salt)
             if args.suite in OWNER_WATCHED:
                 link.sendall(f"{clock_domain()} {time.monotonic_ns()}\n".encode())
                 check(stream.readline(16) == b"READY\n", "clock preflight failed")
@@ -190,7 +201,9 @@ def measure(args, path, db):
         if route in ("peer", "mtls"):
             if WIRE_SUITES[case] in STREAMING:
                 link.settimeout(630 if WIRE_SUITES[case] in MULTI else 390)
-            link.sendall((case + "\n").encode())
+            link.sendall(greeting(args, case))
+            if args.separate_kernels:
+                kernels = wire_hosts.preflight(link, stream)
             if WIRE_SUITES[case] in OWNER_WATCHED:
                 remote, sample = stream.readline(128).decode().split()
                 check_clock(clock_domain(), remote, start, int(sample), time.monotonic_ns())
@@ -211,6 +224,8 @@ def measure(args, path, db):
                    server_retransmits=retransmits() - initial, server_elapsed_ns=elapsed,
                    ticks=ticks(db)-t0, hz=os.sysconf("SC_CLK_TCK"), route=route, tls=meta["tls"],
                    proxy_ticks=ticks(px)-p0 if px else 0)
+        if args.separate_kernels:
+            row["kernels"] = kernels
         if WIRE_SUITES[case] in OWNER_WATCHED:
             check_clock(clock_domain(), meta["domain"], start, meta["origin"],
                         start + elapsed - 300_000_000_000)
@@ -232,12 +247,16 @@ if __name__ == "__main__":
     cli.add_argument("host", nargs="?")
     cli.add_argument("certs", type=Path, nargs="?")
     cli.add_argument("output", type=Path, nargs="?")
+    cli.add_argument("--separate-kernels", action="store_true")
     wire_arguments(cli)
     args = cli.parse_args()
     if args.role == "order":
         print(*wire_order(args.suite))
     else:
         check(args.host and args.certs and os.environ.get("TOWER_PASSWORD"), "missing test credentials")
+        if args.separate_kernels:
+            suite = WIRE_SUITES[args.output.name] if args.role == "server" else args.suite
+            wire_hosts.private_endpoint(args.host, suite)
         env["TOWER_PASSWORD"] = os.environ["TOWER_PASSWORD"]
         if args.role == "client":
             client(args)

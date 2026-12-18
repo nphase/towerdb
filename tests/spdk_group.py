@@ -61,8 +61,9 @@ def refused(n, reason, *extra, allowed=cpus):
 
 @contextmanager
 def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, limit=None, startup=15,
-          transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None, mtls=None, watch_fd=None):
-    cmd = command(n, *extra, mode=mode, seastar=seastar, limit=limit, transport=transport, meter=meter,
+          transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None, mtls=None, watch_fd=None,
+          allowed=cpus):
+    cmd = command(n, *extra, mode=mode, allowed=allowed, seastar=seastar, limit=limit, transport=transport, meter=meter,
                   nvme_set=nvme_set)
     server_env = dict(env, LD_PRELOAD="libmimalloc.so.2") if mimalloc else env
     host, port, tls = "127.0.0.1", 6380, {}

@@ -43,7 +43,9 @@ def run(path, driver=None, *, mtls=None, capture=False):
     options = list(OPTIONS)
     turnover = label.startswith("cycle-turn")
     profile = label.startswith(("cycle-nativejoin-", "cycle-nativehold-"))
-    admission = profile or label.startswith("cycle-nativeburst-") or (turnover and mtls is not None)
+    worker = label.startswith("cycle-nativeworker")
+    handoff = worker or label.startswith("cycle-nativeinline")
+    admission = profile or handoff or label.startswith("cycle-nativeburst-") or (turnover and mtls is not None)
     if admission:
         from admission_report import COUNTERS, PROFILE
         options.extend(["--mtls-pending", "32"])
@@ -61,6 +63,9 @@ def run(path, driver=None, *, mtls=None, capture=False):
     count = int(count)
     server = (path/"server").open("x") if traced else nullcontext(subprocess.DEVNULL)
     fixture = dict(limit=2048, mtls=mtls)
+    if worker:
+        options.extend(["--handshake-cpu", "5"])
+        fixture["allowed"] = (2, 4, 5, 6, 8)
     multi = label.startswith("cycle-multidrive-")
     if multi:
         from spdk_group import controller_bytes, four_controllers
@@ -103,6 +108,10 @@ def run(path, driver=None, *, mtls=None, capture=False):
                       for k in PROFILE), "unexpected handshake profiling")
             info.update({k: m[k]-base[k] for k in (*COUNTERS, *PROFILE) if k in m})
             info.update(mtls_pending_limit=m["mtls_pending_limit"], mtls_pending=m["mtls_pending"])
+            check(("mtls_handshake_cpu" in m) == worker, "unexpected handshake placement")
+            if worker:
+                info["mtls_handshake_cpu"] = m["mtls_handshake_cpu"]
+                info.update({k: m[k]-base[k] for k in ("mtls_submitted", "mtls_handoffs")})
         if multi or turnover or label.startswith("cycle-native"):
             info["native_mtls"] = m["native_mtls"]
         info["owners"] = []
@@ -139,7 +148,8 @@ def run(path, driver=None, *, mtls=None, capture=False):
     row.update(digest=digest, model=events)
     time.sleep(.12)  # Every acknowledged PX 100 deadline has now elapsed.
     begin = time.monotonic_ns()
-    with serve(4, "--ring", **fixture) as (_, client):
+    reopen_options = ["--handshake-cpu", "5"] if worker else []
+    with serve(4, "--ring", *reopen_options, **fixture) as (_, client):
         after = client.info()
         if multi:
             row["reopen_ns"] = time.monotonic_ns() - begin

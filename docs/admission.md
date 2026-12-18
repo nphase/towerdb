@@ -109,6 +109,88 @@ The second table labels each one-second scheduled window touched by a burst, inc
 
 These bursts authenticate fewer clients per minute than the sustained 100/s comparison and the guest experienced different stalls. Neither trial changes the overhead of a single handshake. Use the limit to bound occupancy, reuse connections and repeat under sustained demand on independent hosts.
 
+## Isolating native handshakes
+
+The [eight runs](results/docker-cycle-handoff.jsonl) used direct mutual TLS on the original owners. The [worker option](native-tls.md#dedicated-handshake-cpu) moved negotiation to CPU 5 and handed each successful connection back to the accepting owner before AUTH. No proxy sat on either path. Both used the same 32 pending slots, disabled handshake profiling, and kept the 20 persistent connections and four storage owners on their original CPUs. The second pass reversed the order.
+
+| TLS | New/s | Pass | GET p99 µs | GET p99.9 ms | Median second p99 µs | SET p99 µs | Late GETs | Seconds over | Refused | Checked |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Inline | 0 | 1 | 443.9 | 15.56 | 104.8 | 767.0 | 10,109 | 27 | 0 | 7,820 |
+| Worker | 0 | 1 | 568.3 | 11.50 | 102.8 | 928.8 | 11,002 | 26 | 0 | 7,820 |
+| Worker | 100 | 1 | 2,078.7 | 70.91 | 184.8 | 2,363.4 | 15,110 | 28 | 0 | 7,820 |
+| Inline | 100 | 1 | 1,071.1 | 27.92 | 271.1 | 1,419.3 | 16,837 | 31 | 0 | 7,820 |
+| Inline | 100 | 2 | 684.0 | 11.96 | 254.0 | 1,089.5 | 16,192 | 30 | 0 | 7,820 |
+| Worker | 100 | 2 | 554.0 | 5.79 | 294.3 | 895.0 | 11,328 | 30 | 0 | 7,820 |
+| Worker | 0 | 2 | 422.9 | 5.52 | 171.8 | 787.5 | 10,302 | 28 | 0 | 7,820 |
+| Inline | 0 | 2 | 3,751.9 | 198.97 | 146.9 | 4,128.8 | 15,166 | 26 | 0 | 7,820 |
+
+| TLS | New/s | Pass | DB cores | Accepted | Handed back | Most late GETs in one second | Second | GET p99 then (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Inline | 0 | 1 | 3.94 | 21 | 0 | 2,472 | 7 | 36.83 |
+| Worker | 0 | 1 | 3.94 | 21 | 21 | 1,727 | 3 | 10.31 |
+| Worker | 100 | 1 | 3.99 | 6,021 | 6,021 | 4,070 | 58 | 84.93 |
+| Inline | 100 | 1 | 3.94 | 6,021 | 0 | 3,200 | 54 | 40.17 |
+| Inline | 100 | 2 | 3.94 | 6,021 | 0 | 2,961 | 50 | 33.06 |
+| Worker | 100 | 2 | 4.00 | 6,021 | 6,021 | 1,529 | 45 | 16.04 |
+| Worker | 0 | 2 | 3.94 | 21 | 21 | 2,075 | 41 | 17.33 |
+| Inline | 0 | 2 | 3.94 | 21 | 0 | 5,577 | 37 | 222.82 |
+
+| TLS | Pass | New sessions | Dispatch p99 ms | Start to AUTH p99 ms | Scheduled to AUTH p99 ms | Worst ms | Over 10 ms | AUTH in window |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Worker | 1 | 6,000 | 4.245 | 4.932 | 8.617 | 92.740 | 48 | 6,000 |
+| Inline | 1 | 6,000 | 4.244 | 3.341 | 6.871 | 42.105 | 23 | 6,000 |
+| Inline | 2 | 6,000 | 4.104 | 3.223 | 5.821 | 32.806 | 17 | 5,999 |
+| Worker | 2 | 6,000 | 4.054 | 4.101 | 6.735 | 25.352 | 19 | 6,000 |
+
+All 7,680,000 workload commands completed, including 1,152,000 durable SETs. All 24,000 additional probes authenticated, read PONG and received a QUIT reply. Each restart matched 7,334 values and 486 expected expiries. The DB core count includes the handshake worker when enabled and also covers setup and preload. Handoffs include the preload and persistent connections. Start to AUTH measures from the actual connect attempt and excludes time waiting to dispatch. One probe in the second inline trial completed AUTH after the end of the minute.
+
+With 100 new sessions per second, moving handshakes to the worker reduced late reads in both comparisons. Across 1,632,000 reads per setting the count fell from 33,029 (2.02%) to 26,438 (1.62%). Yet the full-minute GET p99 rose from 1,071 to 2,079 µs in the first pair and fell from 684 to 554 µs in the second. In the first worker run with turnover, 4,070 late GETs clustered in second 58. Its GET p99 reached 84.93 ms in that second.
+
+The driver recorded all eight verified results. A live edit to the benchmark shell script during the series caused a parsing error after the last result. The separate collection and report checks passed on all eight saved files. The last inline control had the highest GET p99 of all eight runs, 3,751.9 µs without turnover.
+
+**Keep handshakes inline by default.** Each placement missed the target during turnover. An extra CPU reduced the number of late reads in these pairs but did not reliably reduce tail latency. These measurements do not identify the cause of the longest pauses. The client, storage target and database still shared one guest.
+
+### Timing protocol for the repeat
+
+The next run will record the position of the workload start within the client wall-clock minute. Before and after the timed workload the probe thread brackets a wall-clock sample with two monotonic samples. It uses their midpoint and the original scheduled start to estimate that position. The report shows the wider bracket and the shortest distance between the two estimates around the minute boundary. The first estimate assigns scheduled windows to the [previously observed interval](target-watch.md) from 13 seconds inclusive to 14 seconds exclusive. Count an entire window if any part overlaps. Report late GETs outside that interval as a fraction of all scheduled GETs. Every latency remains in the full-run results.
+
+## Separate Linux hosts
+
+The [runner](../ci/cycle_wire.py) can compare native inline handshakes with the dedicated worker (`handoff`), or native inline handshakes with polling HAProxy (`turnover`). Run each schedule on the same pair of private Linux test hosts. Each host needs the same revision and the [benchmark image](allocator.md#reproduce). The server uses CPUs 1, 2, 4, 5, 6, 8 and 9. On the separate client the two load workers share CPUs 0 and 1 and the serial connection probe uses CPU 3. Use an isolated private network, restrict server ingress to this client on TCP 6502 and 6590, and leave the plaintext port 6380 unreachable from the client. The target stays on server loopback and uses disposable RAM.
+
+Set `SERVER` to the server's private IPv4 address and `SUITE` to `handoff` or `turnover` on both hosts. Supply `TOWER_PASSWORD` to both processes through their environments. On the server, mount the private test credentials directory at `/tmp/pki` with `server.pem`, `client-ca.crt`, `server-ca.crt` and a control client's `client.crt` and `client.key`. The server certificate must include the private IP. The load host needs only `server-ca.crt`, `client.crt` and `client.key` in its own directory. Keep CA signing keys elsewhere. Use dedicated test namespaces with private host networking, no device mounts and exclusive use of the target ports and RPC socket.
+
+From the repository root on the server, set `PKI` to the absolute path of its credentials directory. Use a fresh output directory for each schedule.
+
+```sh
+out=$(mktemp -d)
+mkdir "$out/build"
+docker run --rm --network host -e TOWER_PASSWORD \
+  -v "$PWD:/src:ro" -v "$PKI:/tmp/pki:ro" -v "$out:/out" -w /out/build \
+  towerdb-allocator bash /src/ci/stall.sh "cycle-$SUITE" "$SERVER"
+```
+
+Start the client from its own repository root, with `PKI` pointing to the client directory. Build the client locally on that host.
+
+```sh
+docker run --rm --network host -e TOWER_PASSWORD \
+  -v "$PWD:/src:ro" -v "$PKI:/tmp/pki:ro" -w /tmp/build \
+  towerdb-allocator bash -ec '
+    cmake -S /src -B . -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build . -j2 --target latency
+    python3 -B /src/ci/cycle_wire.py client "$1" /tmp/pki "--$2" --separate-kernels
+  ' client "$SERVER" "$SUITE"
+```
+
+After both endpoints finish, collect and check the evidence on the server.
+
+```sh
+python3 -B ci/wire_report.py "--$SUITE" --separate-kernels --collect "$out" > "$out/remote.jsonl"
+python3 -B ci/wire_report.py "--$SUITE" --separate-kernels --results "$out/remote.jsonl"
+```
+
+Before each workload the [control exchange](../ci/wire_hosts.py) compares Linux boot identifiers hashed with one fresh random salt per schedule. Only the two hashes enter the result. The driver requires different kernels before issuing the preload. Collection checks that the pair stayed constant throughout all eight trials. This catches accidental same-kernel tests and mixed result sets. It cannot certify physical isolation or placement. The client computes latency from its own scheduled arrivals. Server intervals use the server clock. Keep all runs, including missed deadlines. A control with a private IP certificate and two containers on the same VM stopped at this check before the workload began. The independent-host comparison is still outstanding.
+
 ## Reproduce
 
 Use the [allocator image](allocator.md#reproduce) with at least twelve allowed CPUs. The runner creates a private Docker bridge and temporary credentials. No host port or physical device is required.
@@ -118,5 +200,7 @@ out=$(mktemp -d)
 bash ci/cycle_wire.sh "$out" cycle-admission
 python3 -B ci/wire_report.py --admission --results "$out/cycle-admission.jsonl"
 ```
+
+Run `bash ci/cycle_wire.sh "$out" cycle-handoff` for the worker experiment. Replay the eight committed trials with `python3 -B ci/wire_report.py --handoff`.
 
 Run `bash ci/cycle_wire.sh "$out" cycle-turnover` for the eight-run comparison. Run `bash ci/cycle_wire.sh "$out" cycle-burst` for the saturation test and `python3 -B ci/wire_report.py --burst` to replay its committed results. Use `python3 -B ci/wire_report.py --admission` or `python3 -B ci/wire_report.py --turnover` to reconstruct the tables from the committed results. [Regression tests](../tests/cycle_results.py) check schedule order, counts, versions, elapsed times and rejection of altered samples.

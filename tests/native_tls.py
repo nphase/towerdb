@@ -54,7 +54,7 @@ def invalid(root):
 
 
 @contextmanager
-def serve(root, owners, *options):
+def serve(root, owners, *options, shutdown=10):
     port = free_port()
     extra = ["--reactor", "--shards", str(owners)] if owners else []
     if owners > 1:
@@ -68,7 +68,7 @@ def serve(root, owners, *options):
     finally:
         if proc.poll() is None:
             proc.terminate()
-            assert proc.wait(10) == 0
+            assert proc.wait(shutdown) == 0
         else:
             assert proc.returncode == -signal.SIGKILL
         assert PASSWORD.encode() not in proc.stdout.read()
@@ -176,9 +176,9 @@ def deadlines(ctx, port):
             pass
 
 
-def admission(root, owners):
+def admission(root, owners, *options):
     ctx = context(root)
-    with serve(root, owners, "--mtls-pending", "1", "--profile-handshakes") as (port, _), \
+    with serve(root, owners, "--mtls-pending", "1", "--profile-handshakes", *options) as (port, _), \
             connect(ctx, port) as (active, stream):
         authenticate(active, stream)
 
@@ -236,13 +236,18 @@ def admission(root, owners):
         stats(mtls_pending=0, connected_clients=1, mtls_abandoned=2)
         with connect(ctx, port) as (again, reader):
             authenticate(again, reader)
-            stats(mtls_pending=0, mtls_authenticated=4)
+            final = stats(mtls_pending=0, mtls_authenticated=4)
+            if options:
+                assert final["mtls_handshake_cpu"] == int(options[-1])
+                assert final["mtls_submitted"] == 6 and final["mtls_handoffs"] == 4
+            else:
+                assert "mtls_submitted" not in final
         print("verified shared pending limit and release", owners, flush=True)
 
 
-def exercise(root, owners):
+def exercise(root, owners, *options):
     ctx = context(root)
-    with serve(root, owners) as (port, proc):
+    with serve(root, owners, *options) as (port, proc):
         unauthorized(root, port)
         if owners == 1:
             deadlines(ctx, port)
@@ -250,7 +255,7 @@ def exercise(root, owners):
         backpressure(ctx, port)
         proc.kill()
         assert proc.wait(10) == -signal.SIGKILL
-    with serve(root, owners) as (port, _), connect(ctx, port) as (tls, stream):
+    with serve(root, owners, *options) as (port, _), connect(ctx, port) as (tls, stream):
         authenticate(tls, stream)
         tls.sendall(encode("INFO"))
         restored = reply(stream).splitlines()
@@ -260,6 +265,47 @@ def exercise(root, owners):
         tls.sendall(b"".join(encode("GET", k) for k in KEYS))
         assert [reply(stream), reply(stream)] == VALUES
     print("verified native TLS admission, pipelining, slow reader and recovery", owners, flush=True)
+
+
+def handshakes(root):
+    cpus = sorted(os.sched_getaffinity(0))
+    cpu = str(cpus[0])
+    worker = ["--handshake-cpu", cpu]
+    reactor = ["--reactor", "--mtls-bind", HOST]
+    root.mkdir()
+    certificates(root)
+    invalid = [["--reactor", *worker], ["--mtls-bind", HOST, *worker], [*reactor, *worker, *worker],
+               [*reactor, "--handshake-cpu", "1024"], [*reactor, "--handshake-cpu", "-1"]]
+    if len(cpus) <= 64:
+        invalid.append([*reactor, *worker, "--shards", str(len(cpus))])
+    for args in invalid:
+        result = subprocess.run([sys.argv[1], "--file", root/"invalid", "--port", str(free_port()), *args],
+                                env=environment(root), capture_output=True, timeout=5)
+        assert result.returncode == 1 and not list(root.glob("invalid.*"))
+    if len(cpus) < 2:
+        return
+    for owners in range(1, min(3, len(cpus))):
+        exercise(root, owners, *worker)
+        admission(root, owners, *worker)
+    # A worker must multiplex silent peers, retain the original socket owner
+    # and release queued descriptors during shutdown without waiting for input.
+    owners = min(2, len(cpus)-1)
+    ctx = context(root)
+    with ExitStack() as peers, serve(root, owners, *worker, shutdown=3) as (port, proc):
+        for _ in range(24):
+            peers.enter_context(socket.create_connection((HOST, port), timeout=3)).sendall(b"\x16\x03")
+        with connect(ctx, port) as (tls, stream):
+            tls.sendall(encode("AUTH", PASSWORD) + encode("INFO") + encode("PING"))
+            assert reply(stream) == b"+OK"
+            stats = dict(line.split(b":", 1) for line in reply(stream).splitlines() if b":" in line)
+            assert reply(stream) == b"+PONG"
+            assert stats[b"mtls_pending"] == b"24" and stats[b"mtls_submitted"] == b"25"
+            assert stats[b"mtls_handoffs"] == stats[b"mtls_authenticated"] == b"1"
+            if owners > 1:
+                assert [int(stats[f"reactor_{i}_cpu".encode()]) for i in range(owners)] == cpus[1:3]
+            masks = [os.sched_getaffinity(int(t.name)) for t in Path(f"/proc/{proc.pid}/task").iterdir()]
+            assert masks.count({cpus[0]}) == 1
+    print("verified isolated handshake CPU, multiplexing and shutdown", flush=True)
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -275,3 +321,5 @@ with tempfile.TemporaryDirectory() as tmp:
         for owners in ([0, 1, 2] if multiple else [0, 1]):
             exercise(root, owners)
             admission(root, owners)
+        if sys.platform == "linux":
+            handshakes(root/"worker")

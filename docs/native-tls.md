@@ -37,8 +37,8 @@ with redis.Redis(host="127.0.0.1", port=6502, password=os.environ["TOWER_PASSWOR
 
 - A single listener replaces the default endpoint. There is no second plaintext management port. TowerDB rejects wildcard addresses, hostnames, public addresses, missing credentials and mismatched private keys before opening storage. The accepted prefixes are 127/8, 10/8, 172.16/12 and 192.168/16.
 - [The listener](../src/native_tls.hpp) requires TLS 1.3, validates clients against the configured CA, disables session tickets and requires Redis AUTH before commands. All admitted clients have the same privileges. This path provides no certificate revocation checks, user ACLs, tenant boundaries, live credential rotation or handshake rate limiter. Restart to replace keys and trust roots. Do not expose it to the public internet.
-- The owner that accepts a socket keeps its SSL state. Nonblocking calls follow the [OpenSSL retry rules](https://docs.openssl.org/3.5/man3/SSL_get_error/). In particular the owner retains the exact reply buffer across a blocked [SSL_write](https://docs.openssl.org/3.5/man3/SSL_write/). It defers subsequent commands on that connection and keeps servicing other sockets, in-flight storage and forwarded work.
-- The server allows five seconds for a handshake, then five seconds for AUTH. A blocked TLS write also has a five-second retry deadline. The owner checks deadlines when servicing sockets. Authenticated idle connections remain open and count against the shared 512-client limit. QUIT drains its reply and sends a TLS close alert. Process termination can interrupt a response.
+- By default the owner that accepts a socket keeps its SSL state. Nonblocking calls follow the [OpenSSL retry rules](https://docs.openssl.org/3.5/man3/SSL_get_error/). In particular the owner retains the exact reply buffer across a blocked [SSL_write](https://docs.openssl.org/3.5/man3/SSL_write/). It defers subsequent commands on that connection and keeps servicing other sockets, in-flight storage and forwarded work.
+- The server allows five seconds for a handshake, then five seconds for AUTH. A blocked TLS write also has a five-second retry deadline. The thread responsible for each phase checks the deadline while servicing sockets. Authenticated idle connections remain open and count against the shared 512-client limit. QUIT drains its reply and sends a TLS close alert. Process termination can interrupt a response.
 - Durable SET still waits for both storage barriers. A disconnect before receipt of a reply can leave the outcome unknown. Verify application state before retrying an update. These tests exercise server process loss while the storage target remains powered.
 
 ## Pending connections
@@ -56,6 +56,23 @@ INFO includes the following cumulative counts and gauges while native TLS is ena
 | `mtls_authenticated` | Connections with at least one successful AUTH |
 
 Add `--profile-handshakes` with `--mtls-bind` to enable three additional counters. `mtls_handshake_calls` counts all server handshake calls including retries and failures. `mtls_handshake_cpu_ns` totals thread CPU time around those calls and their error handling. `mtls_auth_ns` totals wall time from starting the TLS connection object through first successful AUTH. It excludes time in the listen queue and delivery of the AUTH response. Client timing in the [connection turnover experiment](admission.md) includes both of those waits.
+
+## Dedicated handshake CPU
+
+The optional Linux `--handshake-cpu N` runs TLS negotiation on one extra CPU. Use it with `--reactor` and `--mtls-bind` on the native binary. The number is a Linux CPU ID from the process affinity mask. The server removes it from the mask before opening storage and assigning owners. The option fails at startup if that would leave fewer allowed CPUs than owners. Reserve this CPU separately from other workloads when testing.
+
+For example, given the environment, credentials and empty directory from the private fixture above, use five allowed CPUs to place four owners on 2, 4, 6 and 8 with a handshake worker on 5.
+
+```sh
+taskset -c 2,4,5,6,8 ./build/towerd --file "$work/data" --reactor --shards 4 \
+    --mtls-bind 127.0.0.1 --port 6502 --mtls-pending 32 --handshake-cpu 5
+```
+
+The accepting owner reserves the same global client and pending slots before sending the socket to the [worker](../src/handshake_worker.hpp). One worker polls multiple nonblocking sockets, including partial handshakes. Its queue time counts toward the original handshake deadline. Only that worker drives `SSL_accept`. After successful negotiation the original owner takes back the socket and its TLS state. It checks for buffered input immediately, including AUTH sent alongside the last handshake record. The original owner handles Redis authentication, application traffic and TLS shutdown. The worker never handles a command or touches storage.
+
+Each owner processes at most one returned socket per turn. Both successful and failed handshakes return through the same queue. A successful handshake holds its pending slot through AUTH. A failed handshake releases both slots on collection. Shutdown joins the worker and closes outstanding sockets without waiting for silent peers. Every queued socket counts against the configured limits.
+
+With the worker enabled, INFO adds `mtls_handshake_cpu` (CPU ID), `mtls_submitted` (reservations sent to the worker) and `mtls_handoffs` (successful negotiations returned to the original owner). These counts include setup and monitoring clients. A failed handshake increments submissions only. A successful handshake followed by a failed password increments both. Compare counter differences after pending connections drain.
 
 ## Benchmark protocol
 
@@ -161,6 +178,17 @@ After process loss, controller write counters totaled 15,961,804,800 bytes, exac
 The [instrumented repeat](owner-watch.md) compares pauses across four owners, two client workers and the independent observer. The same-VM test leaves VM scheduling, client delays, storage and network stalls entangled. Repeat with a separate load host, record socket and storage owner progress on the server and keep the slower runs. Reverse the order of the two TLS paths and include uninstrumented trials. Keep the existing deployment defaults until the comparison is repeatable.
 
 ## Reproduction and tests
+
+The Linux [native TLS regression test](../tests/native_tls.py) also exercises the handshake worker when an extra CPU is available. It repeats credential rejection, the AUTH gate, fragmented pipelines, output backpressure, process loss, slot reuse and recovery. It holds 24 partial negotiations during a fresh authenticated command and then stops the server with those peers still connected.
+
+The file-backed suite also passed under GCC ThreadSanitizer in the ARM64 Linux fixture with `TSAN_OPTIONS=halt_on_error=1`. The exercised modes included one and two owners using the worker. To repeat with a Linux toolchain that supplies the runtime, run from the source directory.
+
+```sh
+cmake -S . -B build-handshake-tsan -DCMAKE_CXX_COMPILER=g++ \
+  -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -fno-pie -no-pie -g"
+cmake --build build-handshake-tsan --target towerd --parallel 3
+TSAN_OPTIONS=halt_on_error=1 python3 -B tests/native_tls.py ./build-handshake-tsan/towerd
+```
 
 Use [the allocator image](allocator.md#reproduce) with at least twelve allowed CPUs, enough guest memory for the 5 GiB SPDK pool and the clients, and an empty output directory. The first two suites use one controller. The last creates four RAM devices. The first attempt at the larger fixture stopped on a Python import conflict before loading any keys. The common controller setup now lives in [the SPDK fixture](../tests/spdk_group.py).
 

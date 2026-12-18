@@ -35,6 +35,15 @@ def join(context, address, host, packet, due):
     return [stamp-due for stamp in (now, connected, tls, auth, done)]
 
 
+def clock_phase(origin):
+    # Only the position within the minute leaves the client. Bracket the
+    # realtime sample with the same monotonic clock used by the load driver.
+    before = time.monotonic_ns()
+    wall = time.time_ns()
+    after = time.monotonic_ns()
+    return [(wall + origin - (before + after)//2) % (60*SECOND), after-before]
+
+
 def run(cmd, limit, args, case):
     # Reuse the trust store, never a TLS session or an authenticated connection.
     ctx = ssl.create_default_context(cafile=args.certs / "server-ca.crt")
@@ -54,6 +63,9 @@ def run(cmd, limit, args, case):
             origin = int(stamp)
             check(plan.startswith(b"keys=") and marker == b"SCHEDULE_NS" and
                   start < origin <= time.monotonic_ns() + SECOND, "missing client schedule")
+            handoff = case.startswith(("cycle-nativeinline", "cycle-nativeworker"))
+            if handoff:
+                phase = clock_phase(origin)
             cpu = time.thread_time_ns()
             if burst:
                 import burst_trial
@@ -68,6 +80,8 @@ def run(cmd, limit, args, case):
             remaining = limit - (time.monotonic_ns()-start)/SECOND
             data, _ = child.communicate(timeout=max(1, remaining))
             check(child.returncode in (0, 3), "load failed")
+            if handoff:
+                detail["clock"] = [phase, clock_phase(origin)]
         finally:
             os.sched_setaffinity(0, affinity)
             if child.poll() is None:
