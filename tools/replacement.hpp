@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
-#include "engine.hpp"
+#include "inspection.hpp"
 #include "nvme_layout.hpp"
 #include <algorithm>
 
 namespace tower {
-inline std::string commit_summary(const Engine::FileImage& image, const Engine& db) {
-    return "format=" + image.descriptor.substr(0, 8) + " generation=" + std::to_string(db.epoch()) +
-           " pages=" + std::to_string(db.pages()) + " indexed=" + std::to_string(db.size());
-}
-
 // All sources stay locked from SHA-256 verification through final readback.
 // Replay before connecting to the target, allocating one owner's index at a time.
 class Replacement {

@@ -135,6 +135,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 
 ## Backup and recovery
 
+- [x] [Verify a stopped SPDK database without exporting it](docs/operations.md#inspecting-a-stopped-nvme-database). Reject corrupt records, changed commits and misplaced keys before printing any owner results.
+
 - [x] [Verify concurrent owner-local MSETNX, MSET and DEL](docs/operations.md#concurrent-group-witness) across server loss with a separate ledger, lost replies and torn-group rejection.
 
 - [x] [Restore verified backups onto blank replacement SPDK namespaces](docs/replacement.md). Test one, two and four owners, interrupted publication, repeated installation, wrong serials, wrapped data and durable updates after restart.

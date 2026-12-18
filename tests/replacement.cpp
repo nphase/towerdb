@@ -166,6 +166,55 @@ void refusals() {
     check(dest[1]->read(0, 2) == zero);
 }
 
+void inspection() {
+    auto noop = [] {};
+    for (auto format : {Format::banks, Format::ring}) {
+        for (size_t count : {1, 2, 4}) {
+            auto owners = blank(count, nullptr, count == 4);
+            Fixture source(count, format);
+            auto plan = source.prepare();
+            plan.install(owners, noop);
+            std::vector<std::pair<size_t, size_t>> prior;
+            for (auto& owner : owners)
+                prior.emplace_back(owner->writes, owner->barriers);
+            size_t calls = 0;
+            check(verify_images(owners, 8, [&] { ++calls; }) == source.claims);
+            check(calls > 2 * count);
+            InspectionDevice view(*owners.front(), noop);
+            reject([&] { view.sync(); }, "flush during offline");
+            reject([&] { view.write(0, std::string(page, 0)); }, "write during offline");
+            auto& tail = static_cast<Disk&>(*owners.back());
+            auto image = Engine::file_image(tail);
+            tail.visible[page * image.first + 16] ^= 1;
+            reject([&] { verify_images(owners, 8, noop); }, "CRC32C");
+            tail.visible = tail.stable;
+            // Change the alternate slot after capturing all initial headers.
+            calls = 0;
+            reject([&] {
+                verify_images(owners, 8, [&] {
+                    if (++calls == count + 1)
+                        tail.visible[page * (1 - image.slot) + 99] ^= 1;
+                });
+            }, "source changed during verification");
+            tail.visible = tail.stable;
+            for (size_t i = 0; i < count; ++i)
+                check(prior[i].first == owners[i]->writes && prior[i].second == owners[i]->barriers);
+        }
+    }
+    auto owners = blank(2);
+    reject([&] { verify_images(owners, 8, noop); }, "no valid commit");
+    Engine first(*owners[0], 8, true);
+    Engine second(*owners[1], 8, true);
+    first.put({key(1, 2), "misrouted"});
+    first.commit();
+    first.put({key(1, 2), "", 0, true});
+    first.commit();
+    check(!first.size());
+    reject([&] { verify_images(owners, 8, noop); }, "wrong owner");
+    std::swap(owners[0], owners[1]);
+    reject([&] { verify_images(owners, 8, noop); }, "verification layout");
+}
+
 void layouts() {
     const std::string id = "0123456789abcdef0123456789abcdef";
     const std::string header = "tcp " + id + " 4 2\n";
@@ -349,6 +398,7 @@ int main(int argc, char** argv) {
     check(argc == 1);
     refusals();
     layouts();
+    inspection();
     for (auto format : {Format::banks, Format::ring})
         for (size_t n : {2, 4})
             cuts(n, format, true);

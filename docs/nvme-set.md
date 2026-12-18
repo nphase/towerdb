@@ -53,6 +53,8 @@ The identity contains one byte of member count, 32 ASCII bytes of set ID and 60 
 
 ## Backup and replacement
 
+Use [offline verification](operations.md#inspecting-a-stopped-nvme-database) to check the original ordered set and its committed records before exporting or after restoring. Keep every writer fenced for the whole scan.
+
 Use the [offline procedure](operations.md#offline-spdk-export) with a stopped server and exclusive access to **all** members. The export removes physical placement from each file and preserves the committed data, generation, owner order and format. The existing backup manifest and file restore commands work unchanged. A new replacement may use a different number of controllers if the owner count and per-owner size remain identical.
 
 ```sh

@@ -30,6 +30,26 @@ The [drill](../tests/snapshot.py) deletes both disposable original files after b
 
 The manifest detects accidental changes. An attacker able to replace both data and manifest could forge the set. Protect backups separately and encrypt them at rest. Raw copies include deleted and superseded data. The tool cannot detect stale but internally valid originals, prove that all files came from the same server, or protect against actors bypassing advisory locks. This test is local and covers stopped file databases only. See the [SPDK export drill](#offline-spdk-export) for raw namespaces. Recovery across independent physical failure domains, live snapshots and replicated groups require separate drills.
 
+## Inspecting a stopped NVMe database
+
+**Stop TowerDB and fence every other writer to the namespaces.** Keep them fenced until verification exits. Use the original transport or ordered [controller map](nvme-set.md#set-file), shard count and per-shard capacity with an SPDK build. Choose the command for your layout.
+
+```sh
+./build/towerctl verify-tcp "$transport" 1 128
+./build/towerctl verify-pcie "$pcie_transport" 1 128
+./build/towerctl verify-set test.set 4 2048
+```
+
+The [verifier](../tools/inspection.hpp) reads both commit pages per owner and checks layout and format. It rebuilds one owner's index at a time, checking committed records, checksums and key placement, then rereads all commit pages. The replay device refuses writes and flushes. A changed commit, bad record or insufficient capacity fails the entire command. Check the exit status before using any output. A successful scan prints one line per owner, for example
+
+```text
+owner=0 format=TOWERR02 generation=97 pages=288 indexed=96
+```
+
+`indexed` includes expired entries awaiting removal. Compare generations with earlier observations and verify application state against an independent ledger. A stable descriptor cannot prove freshness, exclusive access or survival of every acknowledged write. For a single transport confirm the device identity yourself. Use [backup](#offline-spdk-export) to retain a separate recovery copy.
+
+The [Linux SPDK drill](../ci/inspect_trial.py) used one and four file-backed NVMe/TCP controllers with both the bank and ring formats. Each run wrote 96 full 8 KiB values over mutual TLS, killed the server and restarted the storage service. All four scans matched the expected populations and generations. Each rejected a key limit of two and a one-byte error in a committed value on the last controller, with no partial output. Target counters measured zero bytes written during all scans. Run `python3 -B /src/ci/inspect_trial.py` from the Linux build directory containing `towerd` and `towerctl` in the [test environment](nvme-set.md#reproduce). The [device tests](../tests/replacement.cpp) also cover a wrapped log, a misplaced record later deleted and a commit change during the scan. Direct PCIe and physical power loss remain untested here.
+
 ## Offline SPDK export
 
 Use [backup-set and restore-set](nvme-set.md#backup-and-replacement) for multiple controllers. The commands below use one controller.

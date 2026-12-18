@@ -79,6 +79,24 @@ int main(int argc, char** argv) try {
         throw std::invalid_argument("NVMe restore requires a TOWER_SPDK build");
 #endif
     }
+    if (argc == 5 && (View(argv[1]) == "verify-tcp" || View(argv[1]) == "verify-pcie" ||
+                      View(argv[1]) == "verify-set")) {
+#ifdef TOWER_SPDK
+        auto shards = positive(argv[3], 64, "invalid shard count");
+        auto keys = positive(argv[4], 100'000'000'000ULL, "invalid capacity");
+        auto devices = View(argv[1]) == "verify-set"
+                           ? open_nvme_layout(argv[2], shards)
+                           : open_nvme_set(argv[2], 1, View(argv[1]) == "verify-tcp", shards);
+        auto commits = verify_images(devices.owners, keys, [&] { devices.admin->service(); });
+        // Print nothing until every owner and the second descriptor scan pass.
+        for (size_t i = 0; i < commits.size(); ++i)
+            std::cout << "owner=" << i << ' ' << commits[i] << '\n';
+        std::cout.flush();
+        return std::cout ? 0 : 1;
+#else
+        throw std::invalid_argument("NVMe verification requires a TOWER_SPDK build");
+#endif
+    }
     if (argc == 5 && (View(argv[1]) == "export-tcp" || View(argv[1]) == "export-pcie" ||
                       View(argv[1]) == "export-set")) {
 #ifdef TOWER_SPDK
@@ -96,6 +114,7 @@ int main(int argc, char** argv) try {
         !((View(argv[1]) == "verify" && argc == 4) || (View(argv[1]) == "copy" && argc == 5)))
         throw std::invalid_argument(
             "towerctl verify FILE MAX_KEYS | towerctl copy FILE MAX_KEYS NEW_FILE | "
+            "towerctl verify-tcp|verify-pcie|verify-set TRANSPORT_OR_MAP SHARDS MAX_KEYS | "
             "towerctl export-tcp|export-pcie|export-set TRANSPORT_OR_MAP SHARDS NEW_PREFIX | "
             "towerctl health-set MAP SHARDS | towerctl health-tcp|health-pcie TRANSPORT SERIAL");
     View arg = argv[3];
