@@ -34,6 +34,20 @@ Only the ID distribution was measured at full scale. The table models an initial
 
 At four owners the modeled circular layout requires about 1.504 TB for slots and expiry metadata and 1.6384 PB of storage. The [multi-controller layout](nvme-set.md) distributes equal owner slices across devices. A four-controller configuration would require about 409.6 TB per device at this width. With 64 owners and 64 controllers the requirement is about 25.60 TB per device. The scan held counters only. It did not allocate the indexes, write the values, serve requests or recover at 100 billion keys. Neither the 75% trigger nor the higher [experimental triggers](queue-recovery.md#earlier-cleaning-and-write-cost) establish sustainable admission or device endurance.
 
+## Initial write volume with conditional batches
+
+This [calculation](../ci/insert_report.py) uses the same 100 billion distinct IDs, full 8 KiB values, four owners, eight loader workers and a durable journal checkpoint every 65,536 keys. It assumes an uninterrupted fill with no reclamation, updates, expiry or refusals. Each successful [conditional batch](live-capacity.md#conditional-batches) shares a single descriptor publication among up to seven keys. Each key still consumes three data pages. Each owner initializes one additional descriptor.
+
+| Method | Publications | Data and descriptor bytes written |
+|---|---:|---:|
+| SET NX | 100,000,000,000 | 1,638,400,000,016,384 |
+| MSETNX lower bound | 14,285,714,286 | 1,287,314,285,731,840 |
+| MSETNX upper bound | 14,327,566,966 | 1,287,485,714,309,120 |
+
+The lower bound rounds the total key count up to groups of seven. At each of the 1,525,879 journal checkpoints each worker can have one incomplete group per owner. With at most six unused places in each such group, the upper bound is the integer part of `(keys + 6 × workers × owners × checkpoints) / 7`. Count two flushes per publication plus the initialization barriers. The table excludes the client journal and filesystem or device write amplification.
+
+This saves about **351 TB of modeled writes** during initial load. Required namespace space is unchanged because descriptor pages are reused. The [live comparison](live-capacity.md#conditional-batches) concerns a smaller population. The model establishes no load time or SSD lifetime at full scale.
+
 ## Live boundary checks
 
 [Two four-owner SPDK trials](live-capacity.md) loaded the first 32,687 and the last 32,446 IDs separately. Both matched the predicted key limit at the busiest owner. Each reopened after process loss and verified every value plus one refused neighboring ID.

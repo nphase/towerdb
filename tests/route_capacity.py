@@ -17,6 +17,7 @@ from reactor_group import info, key_hash, shard
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
+import insert_report
 import replay_report
 import resume_report
 from route_capacity import LIMIT, MASK, OWNERS, expiry_report, parent_bytes, parse, plan, report, slice_pages, trigger
@@ -222,6 +223,18 @@ def check_replay(folder, size):
     # check_resumed independently routes all IDs for this range.
     for field in ("count", "first", "id_sum", "hash_sum", "counts"):
         assert rows[0][field] == baseline[field]
+    if size == "million":
+        # The second full population used the earlier executable for its
+        # interrupted load. Check the underlying state before the timed opens.
+        seed = json.loads((folder / "docker-replay-load.json").read_text())
+        with redirect_stdout(StringIO()) as table:
+            resume_report.report(seed)
+        assert table.getvalue().strip() in (root / "docs/live-capacity.md").read_text()
+        assert {k: v for k, v in seed.items() if k != "stages"} == {
+            k: v for k, v in baseline.items() if k != "stages"}
+        assert seed["stages"][-1]["snapshot"] == rows[0]["starting"]["snapshot"]
+        pilot = (folder / "docker-replay-small.jsonl").read_text().splitlines()
+        assert [r["binary_sha256"] for r in rows] == [json.loads(r)["binary_sha256"] for r in pilot]
     rejects(replay_report.validate, rows[:-1])
     rejects(replay_report.validate, [rows[0], rows[1], rows[1], rows[3]])
     rejects(replay_report.validate, rows[1:] + rows[:1])
@@ -237,6 +250,54 @@ def check_replay(folder, size):
     edited = deepcopy(rows)
     edited[3]["stages"][0]["report"]["payload_bytes"] -= 1
     rejects(replay_report.validate, edited)
+
+
+def check_inserts(folder):
+    path = folder / "docker-conditional-inserts.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    with redirect_stdout(StringIO()) as table:
+        insert_report.report(rows)
+    assert table.getvalue().strip() in (root / "docs/live-capacity.md").read_text()
+    with redirect_stdout(StringIO()) as table:
+        insert_report.sizing()
+    assert table.getvalue().strip() in (root / "docs/route-capacity.md").read_text()
+    assert insert_report.load_bounds(7, 1, 1, 7)[:2] == (1, 1)
+    assert insert_report.load_bounds(4, 4, 8, 1)[:2] == (1, 4)
+    for args in ((0, 4, 8, 64), (LIMIT + 1, 4, 8, 64), (100, 4, 8, 0), (100, 65, 8, 1)):
+        rejects(insert_report.load_bounds, *args)
+    # Independently assign each group by checkpoint, worker and owner.
+    # A worker takes every eighth batch of 16 IDs and drains at the checkpoint.
+    counts, commands = [0]*4, [0]*4
+    for start in range(LIMIT - 16384, LIMIT, 4096):
+        workers = [[0]*4 for _ in range(8)]
+        for i in range(4096):
+            owner = shard((start + i).to_bytes(8, "little"), 4)
+            workers[(i // 16) % 8][owner] += 1
+            counts[owner] += 1
+        for worker in workers:
+            for owner, n in enumerate(worker):
+                commands[owner] += (n + 6) // 7
+    for row in rows:
+        assert row["load"]["snapshot"]["keys"] == counts
+        if row["mode"] == "MSETNX":
+            assert row["load"]["client"]["msetnx_by_owner"] == commands
+    rejects(insert_report.validate, rows[:-1])
+    rejects(insert_report.validate, rows[:2] + [rows[1], rows[3]])
+    for field in ("population", "binary"):
+        bad = deepcopy(rows)
+        bad[1][field] = "0"*64
+        rejects(insert_report.validate, bad)
+    for stage in ("load", "verify"):
+        for field in ("pages_written", "generations", "refusals"):
+            bad = deepcopy(rows)
+            bad[2][stage]["snapshot"][field] += 1
+            rejects(insert_report.validate, bad)
+        bad = deepcopy(rows)
+        bad[2][stage]["controller_bytes"][1] += 4096
+        rejects(insert_report.validate, bad)
+    bad = deepcopy(rows)
+    bad[1]["load"]["client"]["msetnx_by_owner"][0] += 1
+    rejects(insert_report.validate, bad)
 
 
 def check_split(directory):
@@ -295,6 +356,8 @@ if data.exists():
     check_resumed(data.with_name("docker-resume-small.json"), 16384)
     check_resumed(data.with_name("docker-resume-million.json"), 1000000)
     check_replay(data.parent, "small")
+    check_replay(data.parent, "million")
+    check_inserts(data.parent)
     check_split(data.parent)
     failed = json.loads(data.with_name("docker-resume-timeout.json").read_text())
     assert failed["incomplete"] is True and failed["socket_timeout"] == 5

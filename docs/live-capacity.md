@@ -94,6 +94,36 @@ Each worker uses the shard count from INFO and the key hash to buffer up to seve
 
 A conflict, error or incomplete response stops the load before advancing the cursor. Resume checks the completed prefix, locates any successful groups in the unfinished chunk and validates their bytes before inserting missing IDs. The [interruption test](../tests/live_range.py) kills the loader after the database applied a pipeline and before the loader consumes its replies. It reopens two owners with a different worker count, resumes the load, kills the server and checks every value. It also checks a conflicting seventh key and independently routes groups for five owner counts through 64.
 
+### Measuring conditional inserts
+
+The [four loads](results/docker-conditional-inserts.jsonl) used the same server binary, seed, eight workers, 16,384 distinct IDs ending at 99,999,999,999 and a 4,096-key journal checkpoint. All values were 8 KiB. Each pass initialized four new 128 MiB file-backed SPDK namespaces on one Linux VM. The control client checked the empty database. The timed client began with a fresh journal at position zero and used the resume command to preserve an identical seed. Both commands required durable publication over mutual TLS and Redis AUTH. After each load, the [runner](../ci/insert_trial.py) killed the server and storage target, reopened the images and checked all 134,217,728 payload bytes.
+
+| Insert | Load s | Keys/s | Commits | Controller bytes | Verify s |
+|---|---:|---:|---:|---:|---:|
+| SET NX | 13.214 | 1,240 | 16,384 | 268,451,840 | 1.070 |
+| MSETNX | 4.514 | 3,630 | 2,398 | 211,165,184 | 1.062 |
+| MSETNX | 4.104 | 3,992 | 2,398 | 211,165,184 | 1.050 |
+| SET NX | 11.158 | 1,468 | 16,384 | 268,451,840 | 1.086 |
+
+**The grouped loader ran 2.93× and 2.72× as fast in the two pairs.** Its 2,398 commits split 602, 585, 603 and 608 across owners. Both loaders wrote 49,152 data pages. Sharing publications saved 13,986 descriptor writes, reducing controller bytes by 21.3%. The table includes the four initialization pages in controller bytes and excludes initialization from the commit count. There were no refusals, cleaning passes or writes during verification.
+
+Load time includes payload generation, grouping, pipelining and journal commits. SET NX pipelines up to 16 commands. MSETNX pipelines up to two commands of seven values each. The comparison measures both loader strategies as implemented. It does not isolate a protocol cost, measure NAND wear, or predict p99 during the 85/15 workload. See the [100B write-volume model](route-capacity.md#initial-write-volume-with-conditional-batches) for the effect on initial writes versus required storage.
+
+To reproduce with the [allocator image](allocator.md#reproduce), use a disposable Docker VM with at least twelve CPUs.
+
+```sh
+set -eu
+out=$(mktemp -d)
+docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" -w /out/build \
+  towerdb-allocator bash -ec '
+    export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
+    export PATH=/opt/spdk/scripts:$PATH
+    cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
+    cmake --build . -j3 --target route_counts towerd
+    python3 -B /src/ci/insert_trial.py /out/conditional-inserts.jsonl'
+python3 -B ci/insert_report.py "$out/conditional-inserts.jsonl"
+```
+
 ## Interrupting a load on four controllers
 
 The [recovery drill](../ci/resume_capacity.py) puts each SPDK NVMe/TCP namespace on a different disposable file in a Linux Docker container. Four pinned storage owners publish durable SET NX commands through the circular log with the standard 75% cleaning trigger. Eight client workers connect over verified native TLS with Redis AUTH. Keys are little-endian 64-bit IDs, values are 8 KiB and each owner's log has room to stay below the trigger. There are no scheduled 85/15 arrivals in this test.
@@ -146,6 +176,29 @@ The [small comparison](results/docker-replay-small.jsonl) opened the same 16,384
 | Original | 13.302 | 32,784 | 201,392,128 | 2.097 | 0 |
 
 Open time includes starting TowerDB, connecting with mutual TLS, authenticating and reading server information. Each run starts a fresh target before the clock begins. The [report](../ci/replay_report.py) subtracts each target's counters immediately before server launch from the counters after open, before verifying any values. The target itself read ten pages in three commands per controller before each launch. TowerDB read both descriptors twice per owner, once for preflight and once for recovery. Each value occupied three pages. Verification separately read and checked all 134,217,728 payload bytes after each open. The server and target were then killed. The host OS and storage remained powered.
+
+### Million-record recovery comparison
+
+A [second million-key load](results/docker-replay-load.json) used a fresh seed and the original server. The first interruption left 98,340 committed records and 65,536 keys in the client journal. Resume validated the prefix, reused the other 32,804 matching values and added 901,660 missing records. Both services restarted before the first full readback. The pilot and software tests overlapped part of this initial load. Its timing is separate from the paired comparison.
+
+| Stage | Keys on open | Keys at end | Journal keys | Open s | Client s | Server RSS MiB at end | Device bytes written |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| load | 0 | 98,340 | 65,536 | 16.613 | 75.425 | 47.2 | 1,611,218,944 |
+| resume | 98,340 | 1,000,000 | 1,000,000 | 8.647 | 1,467.079 | 52.5 | 14,772,797,440 |
+| verify | 1,000,000 | 1,000,000 | 1,000,000 | 95.862 | 59.453 | 46.2 | 0 |
+
+The [four timed opens](results/docker-replay-million.jsonl) then reused this exact population, alternating the order of the two executables between pairs. Both executables match the digests from the small comparison. Each pass started a new target and a new database process. No other TowerDB benchmark ran alongside these four passes.
+
+| Scan | Open s | Read commands | Bytes read | Verify s | Bytes written |
+|---|---:|---:|---:|---:|---:|
+| Original | 78.346 | 2,000,016 | 12,288,065,536 | 59.135 | 0 |
+| Read ahead | 19.097 | 93,769 | 12,288,065,536 | 58.818 | 0 |
+| Read ahead | 16.968 | 93,769 | 12,288,065,536 | 57.939 | 0 |
+| Original | 71.931 | 2,000,016 | 12,288,065,536 | 57.382 | 0 |
+
+**Open time fell by 75.6% and 76.4% in the two pairs.** The [32-page scan](storage.md#bounded-recovery-reads) reduced commands by 95.3%. Each owner read its two descriptor pages twice and three pages per key. A final short transfer per owner accounts for rounding up to the next command. There were no extra collision reads in this population. The client verified all 8,192,000,000 bytes after each open, using individual GETs. Verification took a similar time on both paths.
+
+These results describe a single Linux VM with file-backed targets and no host reboot. Physical NVMe latency, device caches after a power cycle and workloads with repeated overwrites can change recovery time. Both paths still read the entire committed log. The [reproduction procedure](#repeat-the-recovery-comparison) requires a completed journal.
 
 ### Restarting the loader from a new container
 

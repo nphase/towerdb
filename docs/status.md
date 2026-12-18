@@ -57,9 +57,11 @@ Across [627 local SPDK trials](validation.md#recent-latency-and-capacity-checks)
 
 ## What the capacity tests prove
 
-A [16,384-record restart comparison](live-capacity.md#comparing-recovery-reads) reduced recovery reads from 32,784 commands to 1,553 while reading the same bytes and verifying every value. The VM also had a concurrent load, so use the command counts for this comparison.
+In [two paired million-record restarts](live-capacity.md#million-record-recovery-comparison), bounded read-ahead cut open time from 78.346 to 19.097 seconds and from 71.931 to 16.968 seconds. All 8.192 GB of payload matched after every restart. The controllers served 93,769 startup read commands instead of 2,000,016. This result measures file-backed SPDK recovery inside a running VM.
 
-The [largest capacity trial](live-capacity.md#one-million-full-values) recovered 98,318 keys on its first restart. The loader finished the population and verified **one million full 8 KiB values** after a second restart of the database and storage service. Four disposable files backed the NVMe/TCP namespaces. The [earlier RAM-backed test](nvme-set.md#live-capacity) recovered 261,224 such values. The mixed-size trials covered 300,000 records. The [index check](experiments.md#concurrent-100-billion-entry-index-check) and [routing scan](route-capacity.md) address different questions from these live trials.
+On a fresh 16,384-record population, [grouping conditional inserts](live-capacity.md#measuring-conditional-inserts) reduced commits from 16,384 to 2,398 and bytes written by 21.3%. The four runs checked every full-size value after restart. Grouping changes initial write traffic. The per-record footprint stays the same.
+
+The [first successful million-key trial](live-capacity.md#one-million-full-values) recovered 98,318 keys on its first restart. The loader finished the population and verified **one million full 8 KiB values** after a second restart of the database and storage service. Four disposable files backed the NVMe/TCP namespaces. The [earlier RAM-backed test](nvme-set.md#live-capacity) recovered 261,224 such values. The mixed-size trials covered 300,000 records. The [index check](experiments.md#concurrent-100-billion-entry-index-check) and [routing scan](route-capacity.md) address different questions from these live trials.
 
 At 100 billion keys the current [four-owner sizing model](route-capacity.md#initial-load-sizing) calls for about 1.50 TB of index and expiry memory before cache, DMA and other process overhead. If every value is 8 KiB, the default 75% cleaning trigger implies about 1.64 PB of namespace capacity at initial load. Actual size distributions and churn matter to a cost comparison with Aerospike.
 
