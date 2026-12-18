@@ -9,6 +9,7 @@ import sys
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
 from cleaning_report import earliest_cleaning, report, validate
+from command_timing import report as commands, totals
 
 
 def read(name):
@@ -79,3 +80,25 @@ reject(r, r, "digest", "0"*64)
 for row, wrong in ((data[0], 95), (data[1], 75)):
     row["before"]["ring_start_pct"] = wrong
     reject(row, row["end"], "ring_start_pct", wrong)
+
+
+timed = read("docker-command-timing.jsonl")
+assert [r["case"] for r in timed] == ["cycle-match-time75", "cycle-match-time95"]
+with redirect_stdout(StringIO()) as table:
+    commands(timed)
+assert table.getvalue().strip() in doc
+for r, baseline in zip(timed, (data[0], data[3])):
+    assert r["status"] == 0 and r["digest"] == baseline["digest"]
+    assert r["seed"] == baseline["seed"] and r["opening"] == baseline["opening"]
+    assert r["before"]["pages_read"] == baseline["before"]["pages_read"]
+    assert totals(r, r["plan"]["seconds"] * 10**9)[0] == r["plan"]["seconds"] - 1
+assert totals(timed[1], 20*10**9)[0] == 19
+# One owner in the pilot still had a pending expiration at the last INFO.
+pilot = timed[0]
+assert [o["keys"] - (m["initial"] - m["expired"]) for o, m in
+        zip(pilot["end"]["owners"], pilot["model"])] == [0, 0, 1, 0]
+assert pilot["verify_writes"] == [0, 0, 8192, 0]
+assert not any(timed[1]["verify_writes"])
+assert totals(timed[1], 60*10**9)[1][:3] == [178130, 135181, 211]
+reject(pilot, pilot["owner_timing"], 1, [])
+reject(pilot, pilot["owner_timing"][0][0], 3, 10**9)

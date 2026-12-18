@@ -26,6 +26,8 @@ def report(rows):
     for row in rows:
         validate(row)
         check("owner_timing" in row and row["end"]["reclaim_pause_us"] == 0, "timing protocol")
+        check(all(any(s[i] for s in bins) for bins in row["owner_timing"] for i in (0, 4, 8)),
+              "missing owner command class")
         if row["end"]["ring_start_pct"] == 95:
             check(earliest_cleaning(row) is None, "control could reach its trigger")
         n, counts = totals(row, row["plan"]["seconds"] * NS)

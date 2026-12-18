@@ -90,7 +90,7 @@ The optional [recorder](../src/owner_watch.hpp) reserves 4 MiB per owner in a se
 
 ## Counting commands at the GET deadline
 
-The optional version 2 [recorder](../ci/owner_watch.py) keeps the original event stream and adds 64 KiB of counters per owner. The benchmark opens a larger sealed memory file with `recorder(owners, timing=True)`. The [server](../src/owner_watch.hpp) accepts either exact mapping size, initializes each owner's section separately and does no logging to disk during measurement. Normal service uses neither mapping.
+See the [measured command counts](cleaning.md#timing-storage-commands) for the pilot and million-key run. The optional version 2 [recorder](../ci/owner_watch.py) keeps the original event stream and adds 64 KiB of counters per owner. The benchmark opens a larger sealed memory file with `recorder(owners, timing=True)`. The [server](../src/owner_watch.hpp) accepts either exact mapping size, initializes each owner's section separately and does no logging to disk during measurement. Normal service uses neither mapping.
 
 Each owner keeps 512 seconds of history. An event belongs to the monotonic second in which it finishes. The report includes only complete clock seconds inside the scheduled arrivals, excluding the partial seconds at both boundaries. Thus a 60-second run starting between boundaries contributes 59 full seconds. A command starting before the interval can finish inside it, and one still queued at the end can finish later. GET p99 and late counts still describe **all** scheduled GETs, including drain time.
 

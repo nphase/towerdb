@@ -104,6 +104,37 @@ In the first pair, pausing reduced controller traffic by 26.78 MB and left 1,596
 
 All four trials finished all 720,000 requests combined, including drain time. Every one-second window missed the target. All four final version digests matched the first series. Verification checked a million key states per run without any storage writes.
 
+## Timing storage commands
+
+The [diagnostic runs](results/docker-command-timing.jsonl) added [250 µs counters](owner-watch.md#counting-commands-at-the-get-deadline) on all four owners with pacing off. The pilot used 16,000 keys and active cleaning. The million-key run used the 95% trigger to keep cleaning out of the test. The trials have different populations, occupancy, durations and triggers. Use each to identify where time went within that run.
+
+A long gap spans at least 250 µs between checks for a storage completion. Submission and the final callback count as endpoints. The table counts commands by completion time in **whole monotonic seconds** within the schedule. The first 20 seconds contribute 19 whole seconds, which are also part of the full interval. GET metrics still cover every scheduled request. A, I, P and S count long reactor phases for active work, inbox and poll preparation, socket polling including deliberate waits, and socket service. A request can issue several commands, and background operations also contribute.
+
+| Keys | Trigger | GET p99 ms | Late GETs | Refused | Cleanups | Whole seconds | Phases ≥250 µs A / I / P / S |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16,000 | 75% | 656.409 | 20,183 | 0 | 1,796 | 7 | 640 / 5 / 518 / 1 |
+| 1,000,000 | 95% | 331.350 | 151,388 | 0 | 0 | 59 | 5,711 / 106 / 7,808 / 60 |
+
+| Keys | Trigger | Interval | Operation | Commands | ≥250 µs | ≥250 µs with a long gap | ≥250 µs without a long gap | ≥5 ms |
+|---:|---:|---|---|---:|---:|---:|---:|---:|
+| 16,000 | 75% | Full | Read | 26,280 | 16,958 | 1 | 16,957 | 157 |
+| 16,000 | 75% | Full | Write | 7,732 | 4,856 | 0 | 4,856 | 104 |
+| 16,000 | 75% | Full | Flush | 6,837 | 5,827 | 0 | 5,827 | 22 |
+| 1,000,000 | 95% | First 20 s | Read | 57,523 | 43,660 | 8 | 43,652 | 2,072 |
+| 1,000,000 | 95% | First 20 s | Write | 14,431 | 9,857 | 2 | 9,855 | 825 |
+| 1,000,000 | 95% | First 20 s | Flush | 12,559 | 10,911 | 2 | 10,909 | 112 |
+| 1,000,000 | 95% | Full | Read | 178,130 | 135,181 | 211 | 134,970 | 7,667 |
+| 1,000,000 | 95% | Full | Write | 43,878 | 30,549 | 62 | 30,487 | 2,714 |
+| 1,000,000 | 95% | Full | Flush | 37,657 | 32,186 | 46 | 32,140 | 483 |
+
+**The owners were already checking for completions during most slow reads.** With cleaning absent at one million keys, 135,181 of 178,130 storage reads took at least 250 µs. Only 211 of those 135,181 reads had a gap that long. The other 134,970, or 99.84%, took at least 250 µs despite more frequent checks. All four owners showed the same pattern. Even the first 19 whole seconds contained 43,652 such reads. Slow writes and flushes also usually lacked long gaps.
+
+The 180,000 requests included 151,388 late GETs. For 37,460 of those GETs, time from send to reply alone breached the threshold while dispatch stayed below it. The client also spent 99.98% of aggregate GET dispatch delay waiting on prior replies. The final 451 requests finished within another 165.1 ms. Verification after process loss checked 998,331 live values and 1,669 expected absences, with no writes during recovery.
+
+Do not turn up polling based on this evidence. The 250 µs counters rule out a single long gap between checks for most slow commands. They leave several explanations open, including target scheduling, queueing, the file backend and transport. To separate them, repeat with the same schedule and durability on dedicated CPUs. Compare direct PCIe SPDK with NVMe/TCP, time each endpoint locally and include a repeat without diagnostics. A command count alone cannot show how many individual GETs a change would rescue.
+
+In the small pilot the last `INFO` still counted one more key on owner 2 than the expected live set after expiry. Only that controller recorded writes during reopen and verification, totaling 8,192 bytes. This is consistent with a pending expiration and its descriptor. The counters alone cannot identify the written records. After waiting for deadlines, all 15,797 live values and 203 expected absences matched.
+
 ## Idle progress
 
 The [idle drill](../ci/cleaning_idle.py) uses a single owner and a fresh 4,096-page namespace. It loads 1,022 full 8 KiB values in 146 groups. One final SET crosses the 75% trigger. After the ACK the harness polls a separate target management socket without issuing database commands. It checks for exactly 6,542 page writes including setup, data, descriptors and relocation. The all-live pass must finish using only the runtime's own timers.
@@ -136,7 +167,11 @@ docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" -w /out/build \
       case "$name" in pause*) option="--reclaim-pause-us 4000" ;; *) option= ;; esac
       python3 -B /src/ci/cleaning_trial.py /tmp/million /out/cycle-match-$name 75 $option
       cat /out/cycle-match-$name/verified.json >> /out/pause.jsonl
-    done'
+    done
+    python3 -B /src/ci/cleaning_trial.py /tmp/small /out/cycle-match-time75 75 --owner-timing
+    python3 -B /src/ci/cleaning_trial.py /tmp/million /out/cycle-match-time95 95 --owner-timing
+    cat /out/cycle-match-time75/verified.json /out/cycle-match-time95/verified.json > /out/timing.jsonl'
 python3 -B ci/cleaning_report.py "$out/cleaning.jsonl"
 python3 -B ci/cleaning_report.py "$out/pause.jsonl" --pacing
+python3 -B ci/command_timing.py "$out/timing.jsonl"
 ```

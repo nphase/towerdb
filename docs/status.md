@@ -59,7 +59,9 @@ Repeating the [same million-key arrivals from identical images](cleaning.md#matc
 
 A [4 ms pause between automatic cleanup operations](cleaning.md#testing-a-4-ms-pause) remains off by default. Both native and Seastar finished a full pass during idle time. All four million-key runs with traffic missed the latency goal.
 
-Across [648 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 125 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
+In a [million-key run with storage timing](cleaning.md#timing-storage-commands) and zero cleaning, GET p99 reached **331.35 ms**. Of 135,181 storage reads lasting at least 250 µs, only 211 had a gap of that length between completion checks. The next storage comparison should isolate the target and transport before increasing polling frequency. The counts cover storage commands. A single GET can require several commands.
+
+Across [650 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 125 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 ## What the capacity tests prove
 
