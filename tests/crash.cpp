@@ -1024,7 +1024,7 @@ static void expiry_cuts(bool async) {
     std::cout << (async ? "async " : "") << traces << " expiry publication cuts, " << acked << " after ACK passed\n";
 }
 
-static void ring_cuts(bool async, bool coalesce = false, bool pack = false) {
+static void ring_cuts(bool async, bool coalesce = false, bool pack = false, bool combine_reads = false) {
     // Roll the log one generation at a time. At each starting offset cut
     // every data write, flush and descriptor during a relocation, an atomic
     // update, then another relocation that can reuse the retired prefix.
@@ -1068,6 +1068,8 @@ static void ring_cuts(bool async, bool coalesce = false, bool pack = false) {
                     if (async) {
                         Reactor owner(media, db, nullptr, "durable", 10, 2, true, true, {}, true,
                                       1, false, false, false, false, true, coalesce);
+                        if (combine_reads)
+                            owner.enable_coalesced_reclaim_reads();
                         owner.advance();
                         Args set{"MSET", "first", cold, "second", "new", "dead", "new"};
                         check_ring(owner.reclaiming() && owner.dispatch(writer, set, false, false));
@@ -1116,7 +1118,7 @@ static void ring_cuts(bool async, bool coalesce = false, bool pack = false) {
     }
     check_ring(bool(merged) == pack);
     check_ring(seed.ring_stats.wraps && seed.ring_stats.skipped_pages);
-    std::cout << (pack ? "packed " : "") << (coalesce ? "combined " : "")
+    std::cout << (combine_reads ? "wide reads " : "") << (pack ? "packed " : "") << (coalesce ? "combined " : "")
               << (async ? "async " : "") << traces
               << " ring cuts, " << acks << " after ACK passed\n";
 }
@@ -1142,6 +1144,7 @@ int main() {
     ring_cuts(false, false, true);
     ring_cuts(true, false, true);
     ring_cuts(true, true, true);
+    ring_cuts(true, true, true, true);
     reclaim_pressure_cuts(true, true, true);
     reclaim_pressure_cuts(true, false, true);
     reclaim_pressure_cuts(false, true);

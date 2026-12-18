@@ -27,13 +27,15 @@ def value(i):
     return key(i) + b"x" * (8192-8)
 
 
-def run(root, seastar):
+def run(root, seastar, combine=False):
     images = {root/f"disk{i}": uuid.uuid4() for i in range(4)}
     for image in images:
         with image.open("xb") as file:
             os.posix_fallocate(file.fileno(), 0, 4096 * 4096)
     opts = flags(75)
     opts = opts[opts.index("--ring"):] + ["--reclaim-pause-us", "4000"]
+    if combine:
+        opts.append("--coalesce-reclaim-reads")
     with target(root, images, 0) as counters:
         with serve(1, "--initialize", *opts, limit=2048, seastar=seastar) as (proc, client):
             for i in range(0, KEYS-1, 7):
@@ -42,6 +44,7 @@ def run(root, seastar):
             check(before["reclaim_pause_us"] == 4000 and not before["checkpoints"] and
                   before["keys"] == KEYS-1 and before["checkpoint_active_pages"] == 3066,
                   "started cleaning too soon")
+            initial = counters()
             check(client.set(key(KEYS-1), value(KEYS-1)), "final SET")
             # Do not call INFO, PING or any client command. Inspect SPDK
             # over its separate management socket until all writes arrive.
@@ -57,6 +60,13 @@ def run(root, seastar):
             # A descriptor write can still be waiting on its final barrier.
             time.sleep(.25)
             end = client.info()
+            final = counters()
+            commands = final["num_read_ops"][0] - initial["num_read_ops"][0]
+            check(commands == (256 if combine else KEYS) and
+                  final["bytes_read"][0] - initial["bytes_read"][0] == 3 * KEYS * 4096 and
+                  end["coalesce_reclaim_reads"] == int(combine) and
+                  end["ring_async_reads"] == end["checkpoint_reads"] == commands and
+                  end["ring_async_reads_saved"] == KEYS - commands, "unexpected source reads")
             check(end["ring_async_commits"] == end["checkpoints"] == 256 and
                   end["commit_generations"] == 404 and end["pages_written"] == PAGES and
                   end["keys"] == KEYS and not end["storage_refusals"], "incomplete idle lap")
@@ -70,16 +80,19 @@ def run(root, seastar):
             kill(proc)
         check(counters()["bytes_written"] == [0]*4, "unexpected verification writes")
     print(json.dumps(dict(runtime="seastar" if seastar else "native", verified=KEYS,
-                          pages=PAGES, commits=end["ring_async_commits"], observed_ns=elapsed)), flush=True)
+                          combined=combine, reads=commands, pages=PAGES, commits=end["ring_async_commits"], observed_ns=elapsed)), flush=True)
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.parse_args()
+    cli.add_argument("--compare-reads", action="store_true")
+    args = cli.parse_args()
     os.sched_setaffinity(0, {9})
     refused(1, b"--reclaim-pause-us requires", "--reclaim-pause-us", "4000")
     for value_us in ("0", "10001"):
         refused(1, b"invalid numeric option", "--reclaim-pause-us", value_us)
+    refused(1, b"--coalesce-reclaim-reads requires", "--coalesce-reclaim-reads")
     for runtime in (False, True):
-        with tempfile.TemporaryDirectory() as tmp:
-            run(Path(tmp), runtime)
+        for combine in ((False, True) if args.compare_reads else (False,)):
+            with tempfile.TemporaryDirectory() as tmp:
+                run(Path(tmp), runtime, combine)

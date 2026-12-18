@@ -132,7 +132,8 @@ class Engine {
             uint64_t address = 0, block = 0;
             size_t pages = 0, index_slot = 0;
             std::string bytes;
-            bool reading = false;
+            // Number of adjacent sources owned by this pending completion.
+            size_t reading = 0;
         };
         std::array<Source, AsyncReader::copy_slots> sources;
         uint64_t checkpoint = 0;

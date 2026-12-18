@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "reactor_media.hpp"
+#include "nvme_reads.hpp"
 #include "reactor_group.hpp"
 #include "crc32c.hpp"
 #include "record_location.hpp"
@@ -9,6 +10,43 @@ using namespace tower;
 using namespace tower::testing;
 
 namespace {
+void read_slots() {
+    NvmeReadSlots slots;
+    slots.initialize(10);
+    auto reject = [](auto action) {
+        try {
+            action();
+        } catch (const std::logic_error&) {
+            return;
+        }
+        require(false);
+    };
+    slots.reserve(0, 3);
+    slots.reserve(1, 2);
+    reject([&] { slots.reserve_reclaim(1, 6); });
+    reject([&] { slots.reserve_reclaim(2, 13); });
+    reject([&] { slots.reserve_reclaim(7, 12); });
+    reject([&] { slots.reserve_reclaim(2, 3); });
+    reject([&] { slots.reserve(2, 4); });
+    for (size_t pages = 4; pages <= 12; ++pages) {
+        slots.reserve(3, 1);
+        reject([&] { slots.reserve_reclaim(2, pages); });
+        require(slots.release(3) == 1);
+        slots.reserve_reclaim(2, pages);
+        slots.reserve_reclaim(6, 12);
+        require(slots.length(2) == pages && slots.length(6) == 12);
+        reject([&] { slots.reserve_reclaim(3, 5); });
+        reject([&] { slots.length(3); });
+        reject([&] { slots.reserve(9, 1); });
+        require(slots.release(6) == 12 && slots.release(2) == pages);
+        for (size_t i = 2; i < 10; ++i) {
+            slots.reserve(i, 3);
+            require(slots.release(i) == 3);
+        }
+    }
+    require(slots.release(0) == 3 && slots.release(1) == 2);
+}
+
 void adaptive_notifications() {
     ReactorGroup peers(2, true);
     auto& owner = peers.inboxes[1];
@@ -299,7 +337,7 @@ void cached() {
 void churn(View mode, bool overlap = false, bool async_writes = false, bool yield = false,
            bool budgets = false, bool checkpoint = false, bool defer = false, bool probes = false,
            bool appends = false, bool reclaim = false, bool coalesce = false,
-           ResumeGets resume = ResumeGets::off) {
+           ResumeGets resume = ResumeGets::off, bool combine_reads = false) {
     Media io;
     // With only 16 keys the larger fixture hardly ever moves live records.
     if (coalesce)
@@ -313,6 +351,8 @@ void churn(View mode, bool overlap = false, bool async_writes = false, bool yiel
               checkpoint, probes, appends, reclaim, coalesce);
     if (resume != ResumeGets::off)
         r.enable_resume_gets(resume);
+    if (combine_reads)
+        r.enable_coalesced_reclaim_reads();
     std::mt19937 rng(704);
     std::array<std::optional<std::string>, 16> values;
     std::array<ReplyTarget, 8> clients;
@@ -358,6 +398,7 @@ void churn(View mode, bool overlap = false, bool async_writes = false, bool yiel
         require(r.reclaim_writes && (coalesce ? r.reclaim_writes < r.reclaim_extents
                                               : r.reclaim_writes == r.reclaim_extents));
     }
+    require(bool(r.reclaim_reads_saved) == combine_reads);
     require(bool(db.checkpoints.deferred) == defer);
     require(bool(r.probe_reads) == probes);
     require(!r.shadow_pending() && bool(r.append_batches) == appends);
@@ -387,7 +428,7 @@ void churn(View mode, bool overlap = false, bool async_writes = false, bool yiel
 
 // Exercise full-width block arithmetic through the real descriptor, replay,
 // GET and cleaner paths. Only five live records are materialized per case.
-void high_ring_addresses() {
+void high_ring_addresses(bool combine_reads = false) {
     constexpr auto ring = Engine::Format::ring;
     constexpr uint64_t spans[] = {300'000'000'000, 400'000'000'000, max_bank_bytes / page};
     for (auto span : spans) {
@@ -439,8 +480,17 @@ void high_ring_addresses() {
             Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
                       1, false, false, false, false, true);
             io.forbid_sync = true;
+            if (combine_reads)
+                r.enable_coalesced_reclaim_reads();
             r.advance();
-            require(r.copy_inflight() == 5 && r.copy_peak == 5);
+            const auto transfers = combine_reads ? 2 : 5;
+            require(r.copy_inflight() == transfers && r.copy_peak == transfers);
+            if (combine_reads) {
+                require(io.order == std::vector<size_t>{2, 4} && r.reclaim_reads_saved == 3);
+                require(io.data[2].size() == 4 * page && io.data[4].size() == 8 * page);
+                r.advance(); // Low run first, no retirement or publication yet.
+                require(r.copy_inflight() == 1 && io.sequence.empty() && io.order.back() == 2);
+            }
             ReplyTarget high, low;
             send(r, high, {"GET", key});
             send(r, low, {"GET", "c"});
@@ -509,7 +559,7 @@ void wrap_relocation() {
     }
 }
 
-void async_reclamation(bool coalesce = false) {
+void async_reclamation(bool coalesce = false, bool combine_reads = false) {
     Media io;
     Engine db(io, 32, true, Engine::Format::ring);
     const std::string value(8192, 'v');
@@ -518,11 +568,17 @@ void async_reclamation(bool coalesce = false) {
     db.commit();
     Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true, 1, false,
               false, false, false, true, coalesce);
+    if (combine_reads)
+        r.enable_coalesced_reclaim_reads();
     auto epoch = db.epoch();
     db.checkpoint();
     io.hold_copy = io.forbid_sync = true;
     r.advance();
-    require(r.copy_inflight() == 4 && r.reclaiming() && !io.submitted);
+    const size_t reads = combine_reads ? 1 : 4;
+    require(r.copy_inflight() == reads && r.reclaiming() && !io.submitted);
+    require(r.reclaim_reads_saved == 4 - reads);
+    if (combine_reads)
+        require(io.data[2].size() == 12 * page);
     ReplyTarget set, after, before, independent, relocated, unrelated, queued;
     send(r, before, {"GET", "a"});
     send(r, set, {"SET", "a", "new"});
@@ -531,7 +587,7 @@ void async_reclamation(bool coalesce = false) {
     r.advance();
     r.advance();
     require(before.output == bulk(value) && independent.output == bulk(value));
-    require(r.waiting() == 2 && r.copy_inflight() == 4 && !io.submitted);
+    require(r.waiting() == 2 && r.copy_inflight() == reads && !io.submitted);
     send(r, queued, {"GET", "e"});
     require(r.copy_yields == 1 && r.waiting() == 3);
     io.hold_copy = false;
@@ -559,6 +615,39 @@ void async_reclamation(bool coalesce = false) {
     require(!r.reclaiming() && io.order.empty());
     Engine recovered(io, 32, false, Engine::Format::ring);
     require(recovered.get("a", 0)->value == "new" && recovered.get("e", 0)->value == value);
+}
+
+void reclaim_read_cache() {
+    // The second three-page source is cached. Join only the final two and
+    // verify the earlier miss still owns its buffer while they complete.
+    Media io;
+    Engine db(io, 32, true, Engine::Format::ring);
+    for (auto k : {"a", "b", "c", "d"})
+        db.put({k, std::string(8192, k[0])});
+    db.commit();
+    io.configure_cache(32);
+    require(db.get("b", 0)->value == std::string(8192, 'b'));
+    const auto misses = io.cache_misses, hits = io.cache_hits;
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              1, false, false, false, false, true, true);
+    r.enable_coalesced_reclaim_reads();
+    io.forbid_sync = true;
+    db.checkpoint();
+    r.advance();
+    require(io.cache_hits - hits == 3 && io.cache_misses - misses == 9);
+    require(io.order == std::vector<size_t>{2, 4} && r.copy_inflight() == 2);
+    require(io.data[2].size() == 3 * page && io.data[4].size() == 6 * page);
+    require(io.blocks_read[2] == 2 && io.blocks_read[4] == 8);
+    r.advance();
+    require(io.order == std::vector<size_t>{2} && io.sequence.empty());
+    require(io.cached_read(8, 3) && io.cached_read(11, 3));
+    r.shutdown();
+    require(io.sequence == "DFWF" && r.copy_reads == 2 && r.reclaim_reads_saved == 1);
+    io.forbid_sync = false;
+    io.configure_cache(0);
+    Engine recovered(io, 32, false, Engine::Format::ring);
+    for (auto k : {"a", "b", "c", "d"})
+        require(recovered.get(k, 0)->value == std::string(8192, k[0]));
 }
 
 void reclaim_resume(bool enable) {
@@ -1094,7 +1183,7 @@ void reclaim_group(bool tight, bool pace) {
         require(recovered.get(k, 0)->value == next);
 }
 
-void reclaim_failure(int fault, bool coalesce = false) {
+void reclaim_failure(int fault, bool coalesce = false, bool combine_reads = false) {
     Media io;
     Engine db(io, 32, true, Engine::Format::ring);
     for (auto k : {"a", "b", "c", "d"})
@@ -1102,6 +1191,8 @@ void reclaim_failure(int fault, bool coalesce = false) {
     db.commit();
     Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, false, 1, false,
               false, false, false, true, coalesce);
+    if (combine_reads)
+        r.enable_coalesced_reclaim_reads();
     io.corrupt = fault == -1;
     io.fail_read = fault == -2;
     if (fault == -3)
@@ -2823,10 +2914,15 @@ int main() {
     exercise();
     page_boundaries();
     cached();
+    read_slots();
     high_ring_addresses();
+    high_ring_addresses(true);
     wrap_relocation();
     async_reclamation();
     async_reclamation(true);
+    async_reclamation(false, true);
+    async_reclamation(true, true);
+    reclaim_read_cache();
     reclaim_resume(false);
     reclaim_resume(true);
     read_before_clean(true);
@@ -2842,8 +2938,12 @@ int main() {
         queued_failure(fault, false);
         queued_failure(fault, true);
     }
-    for (int fault = -3; fault < 8; ++fault)
+    for (int fault = -3; fault < 8; ++fault) {
         reclaim_failure(fault, true);
+        reclaim_failure(fault, true, true);
+    }
+    churn("durable", true, true, true, true, false, false, true, false, true, true,
+          ResumeGets::queued, true);
     churn("durable", true, true, true, true, false, false, true, false, true, true);
     for (auto policy : {ResumeGets::clean, ResumeGets::commit, ResumeGets::queued, ResumeGets::independent})
         churn("durable", true, true, true, true, false, false, true, false, true, true, policy);

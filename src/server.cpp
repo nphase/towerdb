@@ -101,6 +101,7 @@ struct Config {
     size_t ring_start_pct = 0, expiry_budget = 0, reclaim_pause_us = 0;
     bool async_appends = false, async_reclaim = false, async_expiry = false;
     bool trace_reclaim_cpu = false, pack_reclaim = false;
+    bool coalesce_reclaim_reads = false;
     bool coalesce_reclaim = false, pace_groups = false, scale_reclaim = false;
     ResumeGets resume_gets = ResumeGets::off;
     bool direct = false, initialize = false, overlap = false, prefill = false;
@@ -127,6 +128,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--pace-groups") {
             c.pace_groups = true;
+            continue;
+        }
+        if (k == "--coalesce-reclaim-reads") {
+            c.coalesce_reclaim_reads = true;
             continue;
         }
         if (k == "--coalesce-reclaim") {
@@ -373,6 +378,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--scale-reclaim requires --async-reclaim and --pace-groups for grouped SETs");
     if (c.pace_groups && (!c.async_reclaim || c.group_sets < 2))
         throw std::invalid_argument("--pace-groups requires --async-reclaim and --group-sets above 1");
+    if (c.coalesce_reclaim_reads && !c.async_reclaim)
+        throw std::invalid_argument("--coalesce-reclaim-reads requires --async-reclaim");
     if (c.coalesce_reclaim && !c.async_reclaim)
         throw std::invalid_argument("--coalesce-reclaim requires --async-reclaim");
     if (c.async_reclaim && (c.format != Engine::Format::ring || !c.async_writes))
@@ -671,6 +678,8 @@ struct Server {
             }
             inbox->reclaim_commits = reactor->reclaim_commits;
             inbox->reclaim_extents = reactor->reclaim_extents;
+            inbox->reclaim_reads = reactor->copy_reads;
+            inbox->reclaim_reads_saved = reactor->reclaim_reads_saved;
             inbox->reclaim_writes = reactor->reclaim_writes;
             inbox->completed_during_reclaim = reactor->completed_during_reclaim;
             inbox->inline_gets = reactor->reclaim_inline_gets;
@@ -893,6 +902,8 @@ struct Server {
                     field(prefix + "ring_extra_ge_250us", peer.extra_ge_250us);
                     field(prefix + "ring_async_commits", sample.reclaim_commits);
                     field(prefix + "ring_async_extents", peer.reclaim_extents);
+                    field(prefix + "ring_async_reads", peer.reclaim_reads);
+                    field(prefix + "ring_async_reads_saved", peer.reclaim_reads_saved);
                     field(prefix + "ring_async_writes", peer.reclaim_writes);
                     field(prefix + "ring_gets_completed", peer.completed_during_reclaim);
                     field(prefix + "ring_inline_gets", peer.inline_gets);
@@ -994,6 +1005,7 @@ struct Server {
         field("async_appends", cfg.async_appends);
         field("async_reclaim", cfg.async_reclaim);
         field("coalesce_reclaim", cfg.coalesce_reclaim);
+        field("coalesce_reclaim_reads", cfg.coalesce_reclaim_reads);
         field("resume_gets", cfg.resume_gets != ResumeGets::off);
         field("commit_gets", cfg.resume_gets >= ResumeGets::commit);
         field("queued_commit_gets", cfg.resume_gets >= ResumeGets::queued);
@@ -1080,6 +1092,8 @@ struct Server {
                 field("ring_deleted_slots", engine->deleted_slots());
                 field("ring_async_commits", reactor->reclaim_commits);
                 field("ring_async_extents", reactor->reclaim_extents);
+                field("ring_async_reads", reactor->copy_reads);
+                field("ring_async_reads_saved", reactor->reclaim_reads_saved);
                 field("ring_async_writes", reactor->reclaim_writes);
                 field("ring_extra_slices", reactor->reclaim_extra_slices);
                 field("ring_early_limit", Reactor::early_limit);
@@ -1542,6 +1556,8 @@ struct Server {
             reactor->enable_group_probes();
         if (cfg.ttl_probes || cfg.ttl_reclaim)
             reactor->enable_async_ttl_sets(cfg.ttl_probes, cfg.ttl_reclaim);
+        if (cfg.coalesce_reclaim_reads)
+            reactor->enable_coalesced_reclaim_reads();
         if (cfg.scale_reclaim)
             reactor->enable_scaled_reclaim();
         if (cfg.reclaim_pause_us)

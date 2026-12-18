@@ -2,6 +2,8 @@
 
 **A larger write cut command count by 70% in four untraced runs. GET P99 improved in three of four comparisons.** Uniform P99 fell below a millisecond twice. Hot P99 was about 6 ms both times. All eight runs accepted every write and missed the 250 µs target. Keep this option experimental. The spread between the controls is large, and both hot runs with combined writes moved more pages.
 
+A separate [read option](reclaim-reads.md) combines adjacent misses on the source side of the same relocation.
+
 ## What changes
 
 The [earlier traces](reclaim-traces.md) found that relocation writes accounted for about half of the time late GETs queued during cleaning. The [asynchronous cleaner](async-reclaim.md) can relocate four extents per publication. It issued up to four serial writes before the first flush. For a live prefix of four maximum-sized records that meant four round trips for 48 KiB of adjacent data.

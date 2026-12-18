@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,12 +12,13 @@ import time
 import uuid
 
 from allocator_trial import OPTIONS
+from cleaning_seed import checksum
 from durable_report import check
 from resume_capacity import HOST, LOADER, OWNERS, certificates, env, four_controllers, kill, serve, target
 from route_capacity import LIMIT, parse, plan
 
 
-def run(root, output, count, seconds, rate, reopen_pct):
+def run(root, output, count, seconds, rate, reopen_pct, comparison):
     first = LIMIT - count
     routes = root/"routes.json"
     routes.write_bytes(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
@@ -32,7 +34,6 @@ def run(root, output, count, seconds, rate, reopen_pct):
     flags[flags.index("--ring-start-pct")+1] = "75"
     flags += ["--scale-reclaim", "--pack-reclaim"]
     witness = root/"fixture.db"
-    log = output/"stream.txt"
     host = [HOST, "6502", root]
     tool = LOADER.with_name("live_churn.py")
 
@@ -40,35 +41,84 @@ def run(root, output, count, seconds, rate, reopen_pct):
         return json.loads(subprocess.check_output(
             ["taskset", "-c", "10,11", sys.executable, "-B", *args], env=env, timeout=1800))
 
+    def issue(proc, client, folder):
+        result = invoke(tool, "run", witness, folder/"stream.txt", *host, "--rate", str(rate),
+                        "--seconds", str(seconds), "--ttl-ms", "100", "--latency", "./latency")
+        info = client.info()
+        check(info["storage_refusals"] == 0 and info["cache_mib"] == 0, "refusal or cached values")
+        kill(proc)
+        return result, info
+
+    def recover(folder, media, result, info, written, epoch=1, **extra):
+        print("reopening", folder.name, flush=True)
+        with target(root, media, epoch) as counters:
+            start = time.monotonic_ns()
+            with serve(OWNERS, "--ring", "--ring-start-pct", str(reopen_pct), **opts) as (proc, _):
+                reopen = time.monotonic_ns() - start
+                recovered = invoke(tool, "verify", witness, folder/"stream.txt", *host, "--workers", "4")
+                check(recovered["checked"] == count and recovered["digest"] == result["digest"]
+                      and recovered["commands"] == seconds * rate, "incomplete recovery")
+                recovery_writes = counters()["bytes_written"]
+                kill(proc)
+        row = dict(load=loaded, recovered=recovered, reopen_ns=reopen, controller_bytes=written,
+                   recovery_bytes=recovery_writes, pages_per_owner=pages, reopen_pct=reopen_pct,
+                   before={k: info[k] for k in ("commit_generations", "keys", "checkpoints", "pages_written",
+                                                 "pages_read", "storage_refusals", "cache_mib")}, **extra)
+        (folder/"verified.json").write_text(json.dumps(row, sort_keys=True) + "\n")
+        print(json.dumps(row, sort_keys=True), flush=True)
+        return recovered["digest"]
+
     with target(root, images, 0) as counters:
         with serve(OWNERS, "--initialize", *flags, **opts) as (proc, client):
             loaded = invoke(LOADER, "load", witness, *host, "--first", str(first), "--count", str(count),
-                            "--checkpoint-keys", "4096", "--msetnx", "--routes", routes)
+                            "--checkpoint-keys", "4096", "--msetnx", "--routes", routes,
+                            "--progress", "--socket-timeout", "60")
             check(loaded["written"] == count and loaded["routing"]["observed_keys"] == layout["counts"]
                   and client.info()["checkpoints"] == 0, "load crossed cleaning trigger")
             print("loaded", count, layout["counts"], flush=True)
-            result = invoke(tool, "run", witness, log, *host, "--rate", str(rate), "--seconds", str(seconds),
-                            "--ttl-ms", "100", "--latency", "./latency")
-            info = client.info()
-            check(info["storage_refusals"] == 0 and info["cache_mib"] == 0, "refusal or cached values")
-            kill(proc)
+            if comparison:
+                kill(proc)
+            else:
+                result, info = issue(proc, client, output)
         written = counters()["bytes_written"]
-    print("reopening", flush=True)
-    with target(root, images, 1) as counters:
-        start = time.monotonic_ns()
-        with serve(OWNERS, "--ring", "--ring-start-pct", str(reopen_pct), **opts) as (proc, client):
-            reopen = time.monotonic_ns() - start
-            recovered = invoke(tool, "verify", witness, log, *host, "--workers", "4")
-            check(recovered["checked"] == count and recovered["digest"] == result["digest"]
-                  and recovered["commands"] == seconds * rate, "incomplete recovery")
-            recovery_writes = counters()["bytes_written"]
-            kill(proc)
-    row = dict(load=loaded, recovered=recovered, reopen_ns=reopen, controller_bytes=written,
-               recovery_bytes=recovery_writes, pages_per_owner=pages,
-               before={k: info[k] for k in ("commit_generations", "keys", "checkpoints", "pages_written",
-                                             "pages_read", "storage_refusals", "cache_mib")})
-    (output/"verified.json").write_text(json.dumps(row, sort_keys=True) + "\n")
-    print(json.dumps(row, sort_keys=True), flush=True)
+    if not comparison:
+        recover(output, images, result, info, written)
+        return
+
+    # Restart both arms from the same sealed files and namespace identities.
+    # Never point the timed server at the originals. Keep one scratch copy.
+    baseline = [checksum(path) for path in images]
+    digests = set()
+    for trial, mode in enumerate(comparison, 1):
+        combined = mode == "B"
+        folder = output/f"{trial}-{mode}"
+        folder.mkdir()
+        print("restoring", folder.name, count, flush=True)
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            copies = {}
+            for src, ident in images.items():
+                dest = Path(tmp)/src.name
+                with src.open("rb") as source, dest.open("xb") as out:
+                    shutil.copyfileobj(source, out, 4 << 20)
+                    out.flush()
+                    os.fsync(out.fileno())
+                copies[dest] = ident
+            check([checksum(path) for path in copies] == baseline, "image copy mismatch")
+            options = flags + (["--coalesce-reclaim-reads"] if combined else [])
+            with target(root, copies, 2 * trial) as counters:
+                with serve(OWNERS, *options, **opts) as (proc, client):
+                    initial = counters()
+                    check(not any(initial["bytes_written"]), "unexpected writes on open")
+                    result, info = issue(proc, client, folder)
+                final = counters()
+            check(info["coalesce_reclaim_reads"] == combined, "unexpected read policy")
+            cleaner = [{key: info[f"reactor_{i}_ring_async_{key}"]
+                        for key in ("reads", "reads_saved", "writes", "commits")}
+                       for i in range(OWNERS)]
+            digests.add(recover(folder, copies, result, info, final["bytes_written"],
+                                epoch=2 * trial + 1, initial=initial, final=final, hashes=baseline,
+                                cleaner=cleaner, combined=combined))
+            check(len(digests) == 1, "changed workload across comparisons")
 
 
 if __name__ == "__main__":
@@ -78,8 +128,10 @@ if __name__ == "__main__":
     cli.add_argument("--seconds", type=int, default=60)
     cli.add_argument("--rate", type=int, default=3000)
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
+    cli.add_argument("--compare-reads", choices=["AB", "BA", "ABBA", "BAAB"],
+                     help="restore before each trial, A uses separate reads, B combines adjacent misses")
     args = cli.parse_args()
     check(20 <= args.count <= 1000000 and args.count % 20 == 0, "invalid fixture size")
     args.output.mkdir()
     with tempfile.TemporaryDirectory() as d:
-        run(Path(d), args.output, args.count, args.seconds, args.rate, args.reopen_pct)
+        run(Path(d), args.output, args.count, args.seconds, args.rate, args.reopen_pct, args.compare_reads)

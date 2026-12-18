@@ -136,6 +136,7 @@ template <class Clock> class BasicReactor {
     Phase reclamation = Phase::off, expiry = Phase::off;
     bool foreground_due = false, coalesce_reclaim = false, pace_groups = false;
     bool scale_reclaim = false, ttl_probes = false, ttl_reclaim = false;
+    bool coalesce_reclaim_reads = false;
     ResumeGets resume_gets = ResumeGets::off;
     static constexpr unsigned max_extra_slices = 16;
     unsigned extra_slices = 0;
@@ -314,16 +315,44 @@ template <class Clock> class BasicReactor {
         // An extra reclamation slice can inherit foreground reads from
         // the previous flush. Include them in the admission bound.
         reads_since_copy = reclamation == Phase::reading ? pending : 0;
+        const bool combine = coalesce_reclaim_reads && reclamation == Phase::reading;
+        if (combine) {
+            // plan_reclaim cleared all sources. Check the original three-page
+            // units first. A cache hit or physical wrap ends a run of misses.
+            for (size_t j = 0; j < copy->count; ++j) {
+                auto& s = copy->sources[j];
+                if (auto hit = device.cached_read(s.block, s.pages))
+                    s.bytes = std::move(*hit);
+            }
+        }
         for (size_t j = 0; j < copy->count; ++j) {
             auto& s = copy->sources[j];
             if (reclamation == Phase::off && s.address < 2)
                 continue;
-            if (auto hit = device.cached_read(s.block, s.pages)) {
+            size_t run = 1, pages = s.pages;
+            if (combine) {
+                if (!s.bytes.empty())
+                    continue;
+                while (j + run < copy->count) {
+                    const auto& next = copy->sources[j + run];
+                    if (!next.bytes.empty() || next.block != s.block + pages ||
+                        pages != run * 3 || next.pages > AsyncCommit::max_reclaim_pages - pages)
+                        break;
+                    pages += next.pages;
+                    ++run;
+                }
+            } else if (auto hit = device.cached_read(s.block, s.pages)) {
                 s.bytes = std::move(*hit);
                 continue;
             }
-            reader->submit(slots.size() + j, s.block, s.pages);
-            s.reading = true;
+            if (run == 1)
+                reader->submit(slots.size() + j, s.block, pages);
+            else {
+                reader->submit_reclaim(slots.size() + j, s.block, pages);
+                reclaim_reads_saved += run - 1;
+            }
+            s.reading = run;
+            j += run - 1;
             ++copy_pending;
             if (!expiring())
                 ++copy_reads;
@@ -337,12 +366,21 @@ template <class Clock> class BasicReactor {
             if (!s.reading)
                 continue;
             if (reader->consume(slots.size() + j, [&](View data) {
-                    if (data.size() != s.pages * page)
+                    const auto end = j + s.reading;
+                    const auto pages = (s.reading - 1) * 3 + copy->sources[end - 1].pages;
+                    if (data.size() != pages * page)
                         throw std::runtime_error("invalid checkpoint DMA size");
-                    s.bytes.assign(data);
-                    device.cache_fill(s.block, data);
+                    // Restore planned source order before decoding, even if a
+                    // wrapped low-address run completed before the high run.
+                    for (size_t k = j; k < end; ++k) {
+                        auto& part = copy->sources[k];
+                        auto bytes = data.substr(0, part.pages * page);
+                        part.bytes.assign(bytes);
+                        device.cache_fill(part.block, bytes);
+                        data.remove_prefix(bytes.size());
+                    }
                 })) {
-                s.reading = false;
+                s.reading = 0;
                 --copy_pending;
             }
         }
@@ -794,6 +832,12 @@ template <class Clock> class BasicReactor {
     size_t reclaim_commits = 0, reclaim_extents = 0, reclaim_extra_slices = 0;
     uint64_t extra_runs = 0, extra_ns = 0, extra_max_ns = 0, extra_ge_250us = 0;
     size_t reclaim_writes = 0, paced_groups = 0, resumed_gets = 0;
+    size_t reclaim_reads_saved = 0;
+    void enable_coalesced_reclaim_reads() {
+        if (reclamation == Phase::off)
+            throw std::invalid_argument("combined source reads require async reclamation");
+        coalesce_reclaim_reads = true;
+    }
     size_t before_clean_gets = 0, queued_commit_gets = 0;
     size_t independent_gets = 0, independent_checks = 0;
     size_t group_probe_reads = 0, group_probe_cached = 0, group_probe_joins = 0;

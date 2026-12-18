@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "nvme_layout.hpp"
+#include "nvme_reads.hpp"
 #include "progress_trace.hpp"
 #include <fstream>
 #include <spdk/env.h>
@@ -241,32 +242,39 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
     // Separate from the normal scratch area so a fingerprint collision can
     // use a synchronous probe without touching any outstanding read.
     char* async_dma = nullptr;
-    size_t slots = 0;
+    NvmeReadSlots slots;
     static constexpr size_t max_slots = limit + copy_slots;
     // One foreground publication and one inline transfer in addition to
     // all asynchronous reader slots and the synchronous gather buffer.
     static_assert(max_slots + depth + 2 <= ProgressTrace::tickets);
     std::array<Completion, max_slots> pending{};
-    std::array<size_t, max_slots> lengths{};
     AsyncReader* async_reader(size_t n) override {
-        if (!n || n > max_slots || async_dma)
-            throw std::invalid_argument("NVMe read depth");
+        slots.initialize(n);
         async_dma = static_cast<char*>(spdk_dma_zmalloc(n * 3 * page, page, nullptr));
         if (!async_dma)
             throw std::runtime_error("NVMe read DMA allocation");
-        slots = n;
         return this;
     }
     void submit(size_t slot, uint64_t block, size_t count) override {
-        if (slot >= slots || lengths[slot] || !count || count > 3 || block >= blocks ||
-            count > blocks - block)
-            throw std::logic_error("invalid NVMe read slot or extent");
+        auto sector = lba(block, count);
+        slots.reserve(slot, count);
+        post_read(slot, sector, count);
+    }
+    void submit_reclaim(size_t slot, uint64_t block, size_t count) override {
+        if (block < 2)
+            throw std::logic_error("reclamation read includes descriptor");
+        auto sector = lba(block, count, max_reclaim_pages);
+        slots.reserve_reclaim(slot, count);
+        post_read(slot, sector, count);
+    }
+    void post_read(size_t slot, uint64_t sector, size_t count) {
         arm(pending[slot], 'R');
-        int rc = spdk_nvme_ns_cmd_read(ns, queue, async_dma + slot * 3 * page, lba(block, count),
+        int rc = spdk_nvme_ns_cmd_read(ns, queue, async_dma + slot * 3 * page, sector,
                                        count * factor, callback, &pending[slot], 0);
-        if (pending[slot].submit_failed(rc))
+        if (pending[slot].submit_failed(rc)) {
+            slots.release(slot);
             throw std::runtime_error("NVMe read submission failed");
-        lengths[slot] = count;
+        }
     }
     void poll_reads() override {
         service();
@@ -274,17 +282,15 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
             throw std::runtime_error("NVMe disconnected during read");
     }
     std::optional<std::string_view> completed(size_t slot) override {
-        if (slot >= slots || !lengths[slot])
-            throw std::logic_error("inactive NVMe read slot");
+        const auto count = slots.length(slot);
         if (!pending[slot].done)
             return {};
         if (pending[slot].error)
             throw std::runtime_error("NVMe read completion failed");
-        return std::string_view(async_dma + slot * 3 * page, lengths[slot] * page);
+        return std::string_view(async_dma + slot * 3 * page, count * page);
     }
     void release(size_t slot) noexcept override {
-        reads += lengths[slot];
-        lengths[slot] = 0;
+        reads += slots.release(slot);
     }
     std::vector<std::string> gather_uncached(const std::vector<uint64_t>& addresses) override {
         for (auto a : addresses)

@@ -90,6 +90,8 @@ The opt-in [circular log](docs/ring.md) accepted all **231,024 scheduled writes*
 
 [Reclamation traces](docs/reclaim-traces.md) show that 76.9% of late GET queue time overlapped cleaning in four wall-clock runs. Relocation writes accounted for 51.7% of the overlap. Sampling owner CPU time at every phase increased late requests, so it remains optional.
 
+[Combining adjacent cleaner reads](docs/reclaim-reads.md) reduced target reads from 1,023 to 256 on both native and Seastar in an idle cleanup test. It uses the existing maintenance buffers and leaves the foreground GET slots available. The option remains off by default.
+
 [Combining adjacent relocation writes](docs/coalesce.md) cut the number of SPDK data submissions for those extents by 70%. All 231,024 scheduled writes succeeded across eight untraced runs. Uniform GET P99 reached **773–833 µs** and hot GET P99 was **6.0–6.2 ms** in the combined runs. One hot control was faster, and hot write amplification rose. The option remains off by default.
 
 [Read queues at 84.4% occupancy](docs/read-queue.md) overlapped with cleaning for 69–71% of the time late GETs spent waiting on their owner. Resuming queued reads during cleaning reduced scheduled GET P99 in all four untraced pairs, while P99.9 worsened in three. A further experiment let independent reads proceed while a commit held up cleaning. **All 40 runs accepted every write. The best scheduled GET P99 was 258.6 µs.** Both settings remain opt-in.

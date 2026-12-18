@@ -1,0 +1,4 @@
+{"runtime": "native", "verified": 1023, "combined": false, "reads": 1023, "pages": 6542, "commits": 256, "observed_ns": 1499288418}
+{"runtime": "native", "verified": 1023, "combined": true, "reads": 256, "pages": 6542, "commits": 256, "observed_ns": 1487891668}
+{"runtime": "seastar", "verified": 1023, "combined": false, "reads": 1023, "pages": 6542, "commits": 256, "observed_ns": 1487425168}
+{"runtime": "seastar", "verified": 1023, "combined": true, "reads": 256, "pages": 6542, "commits": 256, "observed_ns": 1484370334}

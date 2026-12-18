@@ -27,6 +27,11 @@ struct AsyncReader {
     static constexpr size_t copy_slots = 8;
     virtual ~AsyncReader() = default;
     virtual void submit(size_t slot, uint64_t block, size_t count) = 0;
+    // Contiguous runs use consecutive maintenance slots. Implementations
+    // with an owned buffer per request can handle them like ordinary reads.
+    virtual void submit_reclaim(size_t slot, uint64_t block, size_t count) {
+        submit(slot, block, count);
+    }
     virtual void poll_reads() = 0;
     template <class Visitor> bool consume(size_t slot, Visitor visit) {
         auto data = completed(slot);
@@ -236,7 +241,7 @@ struct Device : CommitPublisher {
     std::string read(uint64_t block, size_t count = 1);
     void write(uint64_t block, std::string data);
 
-    // Only the startup scan can use larger transfers. Keep partial extents
+    // The startup scan uses larger synchronous transfers. Keep partial extents
     // in the first two pages, so every refill is aligned for direct I/O.
     static constexpr size_t replay_pages = 32;
     struct alignas(page) ReplayBuffer {
