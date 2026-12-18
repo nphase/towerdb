@@ -714,9 +714,13 @@ int main(int argc, char** argv) try {
                             if (churn && l.read)
                                 l.pending->may_miss = l.state->expiring;
                             l.last_check = now;
-                        } else if (!gaps.empty())
+                        }
+                        auto previous = l.last_check;
+                        if (!gaps.empty())
                             check_gap(l, now);
-                        if (!connections[i]->advance(*l.pending, now))
+                        else
+                            l.last_check = now;
+                        if (!connections[i]->advance(*l.pending, now, previous))
                             continue;
                         auto finish = Clock::now();
                         if (!gaps.empty())
@@ -733,10 +737,19 @@ int main(int argc, char** argv) try {
                     progress->sample(Clock::now());
             } catch (const std::exception& e) {
                 // One writer, read by main only after every jthread joins.
-                if (!failed.exchange(true))
+                if (!failed.exchange(true)) {
                     first_error = "lane=" + std::to_string(i + 1) +
                                   " seq=" + std::to_string(lanes[i].slot / (split ? mix::clients : clients)) +
                                   (ping ? " PING " : lanes[i].read ? " GET " : " SET ") + e.what();
+                    const auto& lane = lanes[i];
+                    if (live && lane.pending) {
+                        auto id = live->first + live->target(lane.slot).offset;
+                        auto owner = tower::owner_for(bench::live::little(id), preload_owners);
+                        first_error += " live_id=" + std::to_string(id) +
+                                       " owner=" + std::to_string(owner) +
+                                       " dispatch_ns=" + std::to_string(ns(lane.sent - lane.target));
+                    }
+                }
             }
         });
     auto report_windows = [&] {

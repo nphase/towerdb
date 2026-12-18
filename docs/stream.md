@@ -44,6 +44,17 @@ Earlier [clock controls](client-pacing.md#timing-without-towerdb) saw recurring 
 
 The [next comparison](pulse.md) checks both polling workers against a continuously sampling observer on another client CPU. It reverses the order of the two proxy policies and checks the recurring interval against earlier timing controls.
 
+### Measuring a backlog between samples
+
+`peak_backlog` counts the largest number of unfinished requests observed at a one-second boundary. A stall that clears inside one second can leave little trace there. The optional [timing report](../tools/stream_check.py) also uses the area under the queue length over time. One request contributes one unit to the unfinished count from its scheduled arrival until its reply is verified. For the entire refusal-free run, adding GET and SET elapsed times and dividing by the duration including drain gives `mean_unfinished`.
+
+For a tighter check on bursts, consider only GETs scheduled in one second. Their accumulated delay before dispatch equals the integral of the number waiting to be sent. Every such wait falls inside an interval at most one second plus the longest GET latency for that group. Divide the accumulated delay by that interval and round **up** to get a lower bound on the largest number waiting at once. Using one second alone would overstate the bound when replies cross into the next second.
+
+- `peak_waiting_gets_lower_bound` is the largest of these bounds. `waiting_arrival_second` identifies the first group that produced it. The wait itself can extend into later seconds.
+- `peak_unfinished_lower_bound` is the maximum of the boundary count, the waiting GET bound and the whole-run mean rounded up. It includes requests waiting in the driver. It gives no direct measure of server inbox depth.
+
+The [tests](../tests/deadline_results.py) check rounding, impossible sums, overlapping waits and waits that continue past the last scheduled second. The calculation retains a fixed number of counters.
+
 ## What the client retains
 
 The existing `--windows` report stores every request until the end of the run. Its 4,194,304-request limit allows 262 complete seconds at 16,000 commands/s. [The client](../tools/latency.cpp) accepts `--churn-ms N --windows-stream --poll-workers W` for schedules up to seven days. It can use the same plaintext loopback or authenticated TLS connections. This mode excludes request traces and poll gap history.

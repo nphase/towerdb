@@ -68,6 +68,20 @@ Six three-second runs used a fresh common baseline of 16,000 keys. The first pai
 
 Neither control issued a cleaner request. Both finished with much smaller queues and fewer controller writes than the four active runs. Even the faster control missed 250 µs by over 20× at p99. Combined reads had lower p99 than separate reads in these two short pairs. The earlier pilot and million-key pair went the other way. Keep both optimizations experimental. The controls defer space reclamation, so they cannot establish steady-state performance.
 
+### Interrupted minute at 200,000 keys
+
+A six-run comparison stopped in the third trial. The planned order was CBAABC. The [control](results/reclaim-reads/interrupted/1-C/verified.json) at 86% and the [combined trial](results/reclaim-reads/interrupted/2-B/verified.json) at 75% each checked all 200,000 final states, with 1,689 expected expiries. The first trial finished all requests in the minute and reached 4.645 ms GET p99. The second needed 3.968 extra seconds to drain 8,823 requests and reached 3.968 **seconds** GET p99. Neither met the deadline. The interrupted series is excluded from the comparison totals.
+
+The [separate-read trial](results/reclaim-reads/interrupted/3-A/stream.txt) reached 40,986 unfinished requests at 51 seconds, the last complete window. The [first client failure](results/reclaim-reads/interrupted/3-A/error.txt) was a TCP receive timeout on lane 8, sequence 7,960. The zero-based slot was 159,207, a non-expiring SET due 53.069 seconds after the scheduled start. The [C++ schedule test](../tests/churn.cpp) and [reverse lookup](../tests/reclaim_reads.py) identify key 99,999,858,827 on owner 3.
+
+The [control connection](results/reclaim-reads/interrupted/3-A/failure.jsonl) then received INFO in 43.9 ms. Owner 3 still reported two requests in flight. Owners 0, 2 and 3 reported pending publication work. There were no recorded storage refusals. The failed stream has no final ledger or recovery result. We cannot tell whether that SET became durable, whether the socket had a reply waiting, or what caused the initial slowdown. A TCP receive timeout means the polling worker observed at least five seconds without transferring a byte on this request. It checks the timeout before trying the socket again.
+
+The [client](../tools/latency_connection.hpp) now reports the largest gap between visits to that connection since the last successful transfer, elapsed time without progress, unsent request bytes and remaining expected reply bytes on a polling timeout. For a live request it adds the synthetic ID, owner and dispatch delay. It reuses timestamps already collected on each poll. The five-second limit and failure behavior stay the same. [Clock tests](../tests/churn.cpp) cover a five-second pause and repeated checks with no progress. The [socket test](../tests/fill_client.py) deliberately withholds the SET reply and verifies that the client closes without retrying.
+
+#### The control's hidden backlog
+
+The [control stream](results/reclaim-reads/interrupted/1-C/stream.txt) showed at most four unfinished requests at any one-second boundary. The 2,550 GETs scheduled in second 41 had 74,300,415,711 ns of combined dispatch delay and a maximum latency of 191,871,143 ns. Those waits fit inside 1,191,871,143 ns. At least **63 GETs** must have been waiting to be sent simultaneously. The [timing calculation](stream.md#measuring-a-backlog-between-samples) counts work waiting on the client as well as requests sent to the server.
+
 ### Reading the counters
 
 The [report](../ci/reclaim_reads_report.py) counts client backlog at one-second boundaries. The effective rate divides all completed operations by the scheduled duration plus any time needed to finish outstanding replies. GET and SET percentiles include that delay. Traffic starts after the client reads every value with MGET and checks each deadline with PTTL.

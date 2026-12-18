@@ -91,12 +91,26 @@ def fields(parts):
     return row
 
 
+def waiting_get_bound(window):
+    """Minimum simultaneous unsent GETs implied by this arrival cohort."""
+    delay = window["blocked_ns"] + window["other_ns"]
+    longest = window["max_ns"]
+    check(delay <= window["gets"] * longest, "impossible GET dispatch time")
+    # For requests scheduled within one second, every wait before
+    # dispatch ends by that second's end plus the maximum GET latency.
+    # The integral of the number waiting equals their summed delays.
+    span = 10**9 + longest
+    return (delay + span - 1) // span
+
+
 def verify(path, client=None, *, deadlines=False, timing=False):
     # No refusal is acceptable in a qualification run. The operating
     # procedure separately requires checking the client's exit code.
     rows = {"status": 0}
     counts = DeadlineCounts()
     seconds = rss = backlog = peak_backlog = over = blocked = other = maximum = 0
+    waiting = 0
+    waiting_second = None
     with path.open(encoding="ascii") as f:
         p = fields(f.readline().split())
         rate, keys, duration = p["rate"], p["keys"], p["seconds"]
@@ -152,6 +166,10 @@ def verify(path, client=None, *, deadlines=False, timing=False):
                       0 < w["p99_ns"] <= w["p999_ns"] <= w["max_ns"], "invalid window")
                 backlog, rss = w["backlog"], w["peak_kib"]
                 peak_backlog = max(peak_backlog, backlog)
+                if timing:
+                    bound = waiting_get_bound(w)
+                    if bound > waiting:
+                        waiting, waiting_second = bound, seconds
                 maximum = max(maximum, w["max_ns"])
                 counts.add(w)
                 blocked += w["blocked_ns"]
@@ -172,7 +190,9 @@ def verify(path, client=None, *, deadlines=False, timing=False):
             else:
                 rows[name] = fields(parts)
 
+    check(seconds == duration, f"incomplete stream ({seconds} of {duration} windows)")
     if live:
+        check("LIVE" in rows, "missing final live ledger")
         from live_schedule import Versions
         schedule = Versions(keys, offered)
         ledger = rows.pop("LIVE")
@@ -238,7 +258,17 @@ def verify(path, client=None, *, deadlines=False, timing=False):
         result["deadlines"] = dict(**exact, set_p99_ns=rows["SET"]["p99_ns"],
                                    final_backlog=backlog, drain_ns=rows["LOAD"]["drain_ns"])
     if timing:
-        result["timing"] = dict(dispatch_p99_ns=rows["GET"]["dispatch_p99_ns"],
+        # Count scheduled requests until verified reply, including the
+        # backlog that drains after the final scheduled arrival window.
+        elapsed = rows["GET_SUM"]["elapsed_ns"] + rows["SET_SUM"]["elapsed_ns"]
+        interval = duration * 10**9 + rows["LOAD"]["drain_ns"]
+        check(elapsed <= interval * offered, "impossible total request time")
+        result["timing"] = dict(mean_unfinished=elapsed / interval,
+                                peak_unfinished_lower_bound=max(peak_backlog, waiting,
+                                                                (elapsed + interval - 1) // interval),
+                                peak_waiting_gets_lower_bound=waiting,
+                                waiting_arrival_second=waiting_second,
+                                dispatch_p99_ns=rows["GET"]["dispatch_p99_ns"],
                                 rtt_p99_ns=rows["GET"]["rtt_p99_ns"],
                                 dispatch_ns=rows["GET_SUM"]["dispatch_ns"],
                                 **rows["DISPATCH"])

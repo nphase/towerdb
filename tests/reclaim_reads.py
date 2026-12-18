@@ -11,6 +11,7 @@ sys.path.insert(0, str(root/"ci"))
 from reclaim_reads_report import cleaning_plan, compare, control_trigger, idle, validate, verify
 from capacity_plan import trigger
 from cycle_ledger import shard
+from stream_check import fields
 from live_schedule import Versions
 
 data = root/"docs/results/reclaim-reads"
@@ -44,6 +45,27 @@ def reject(call):
         return
     raise AssertionError("accepted corrupt read comparison")
 
+
+# Only the first two arms of the interrupted run reached recovery.
+partial = data/"interrupted"
+first, second = compare(partial, "CB")
+assert first["peak_backlog"] == 4 and first["peak_unfinished_lower_bound"] == 63
+assert first["waiting_arrival_second"] == 41 and 3.0632 < first["mean_unfinished"] < 3.0633
+assert first["trial_pct"] == 86 and second["final_backlog"] == 8823
+failed = partial/"3-A"
+reject(lambda: verify(failed/"stream.txt", deadlines=True))
+assert not (failed/"verified.json").exists()
+rows = (failed/"stream.txt").read_text().splitlines()
+assert len(rows) == 53 and rows[0] == (partial/"1-C/stream.txt").read_text().splitlines()[0]
+last = fields(rows[-1].split()[1:])
+assert last["second"] == 51 and last["backlog"] == 40986
+phase, sample = map(json.loads, (failed/"failure.jsonl").read_text().splitlines())
+assert phase["phase"] == "run" and not sample["storage_refusals"]
+assert (failed/"error.txt").read_text().strip().endswith("lane=8 seq=7960 SET TCP receive timeout")
+slot = 7960 * 20 + 7
+key = 99999858827
+assert Versions(200000, 180000).version(key - 99999800000) == slot + 1
+assert shard(key.to_bytes(8, "little"), 4) == 3 and sample["reactor_3_inflight"] == 2
 
 controls = compare(data/"control", "ABCCBA")
 assert [r["trial_pct"] for r in controls] == [75, 75, 81, 81, 75, 75]

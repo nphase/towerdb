@@ -103,6 +103,31 @@ int main() {
     require(b.head_set == 1 && b.head_gap == 1 && b.head_dispatch == 1 && b.slow == 2);
     require(b.max_rtt == 250000 && b.max_rtt_gap == 250000);
 
+    // The failed capacity trial was reported as lane 8, sequence 7960.
+    auto target = bench::live::Schedule(99999800000ULL, 200000).target(7960 * 20 + 7);
+    require(target.offset == 58827 && !target.version);
+    // Compare intermittent checks with a five-second pause using an
+    // injected clock. A partial reply starts a new progress interval.
+    {
+        bench::Connection::Exchange e{"request", "+OK\r\n", false};
+        auto start = e.progress;
+        e.check_timeout(start + 4s, start);
+        reject([&] { e.check_timeout(start + 5s, start + 4s); });
+        require(e.largest_poll_gap == 4s);
+        e.remaining = {};
+        e.advanced(start + 5s);
+        e.consume("+");
+        e.advanced(start + 6s);
+        require(e.largest_poll_gap == 0ns);
+        e.check_timeout(start + 8s, start + 6s);
+        e.check_timeout(start + 10s, start + 8s);
+        reject([&] { e.check_timeout(start + 11s, start + 10s); });
+        require(e.largest_poll_gap == 2s && e.expected.size() == 4);
+        e.advanced(start + 11s);
+        reject([&] { e.check_timeout(start + 16s, start + 11s); });
+        require(e.largest_poll_gap == 5s);
+    }
+
     // All byte boundaries, including after the common '$' prefix.
     constexpr std::string_view hit = "$3\r\nnew\r\n", nil = "$-1\r\n";
     for (auto frame : {hit, nil}) {

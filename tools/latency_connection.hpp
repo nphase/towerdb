@@ -134,6 +134,28 @@ class Connection {
         bool count_full, accepted = true;
         std::chrono::steady_clock::time_point progress{};
         bool may_miss = false, missed = false;
+        std::chrono::steady_clock::duration largest_poll_gap{};
+
+        // Use the timestamps already taken by the polling worker. A
+        // timeout can also mean the client stopped visiting this socket.
+        void check_timeout(std::chrono::steady_clock::time_point now,
+                           std::chrono::steady_clock::time_point previous) {
+            using namespace std::chrono;
+            largest_poll_gap = std::max(largest_poll_gap, now - previous);
+            if (now - progress < seconds(5))
+                return;
+            auto ns = [](auto d) { return std::to_string(duration_cast<nanoseconds>(d).count()); };
+            std::string reason = remaining.empty() ? "TCP receive timeout" : "TCP send timeout";
+            throw std::runtime_error(reason + " no_progress_ns=" + ns(now - progress) +
+                                     " max_poll_gap_ns=" + ns(largest_poll_gap) +
+                                     " unsent_bytes=" + std::to_string(remaining.size()) +
+                                     " expected_bytes_left=" + std::to_string(expected.size()));
+        }
+
+        void advanced(std::chrono::steady_clock::time_point now) {
+            progress = now;
+            largest_poll_gap = {};
+        }
 
         // Capacity experiments explicitly allow one complete negative SET
         // reply. Partial and mixed frames still fail byte verification.
@@ -206,14 +228,14 @@ class Connection {
     }
 
     // One nonblocking transfer per visit. Never bypass SSL on a TLS socket.
-    bool advance(Exchange& x, std::chrono::steady_clock::time_point now) {
+    bool advance(Exchange& x, std::chrono::steady_clock::time_point now,
+                 std::chrono::steady_clock::time_point previous) {
         char plain[max_reply];
         char* buf = plain;
         if (x.expected.empty() || x.expected.size() > max_reply)
             throw std::length_error("invalid reply length");
         const bool writing = !x.remaining.empty();
-        if (now - x.progress >= std::chrono::seconds(5))
-            throw std::runtime_error(writing ? "TCP send timeout" : "TCP receive timeout");
+        x.check_timeout(now, previous);
         ssize_t n;
 #ifdef TOWER_CLIENT_TLS
         if (session) {
@@ -251,7 +273,7 @@ class Connection {
         } else {
             x.consume({buf, size_t(n)});
         }
-        x.progress = now;
+        x.advanced(now);
         return x.expected.empty();
     }
 };

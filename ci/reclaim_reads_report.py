@@ -171,6 +171,9 @@ def compare(folder, order):
         stream = verify(path/"stream.txt", deadlines=True, timing=True)
         timing = stream.pop("timing")
         summary = validate(row, stream, mode == "B", control=mode == "C")
+        for key in ("mean_unfinished", "peak_unfinished_lower_bound",
+                    "peak_waiting_gets_lower_bound", "waiting_arrival_second"):
+            summary[key] = timing[key]
         summary["dispatch_p99_ms"] = timing["dispatch_p99_ns"] / 1e6
         summary["rtt_p99_ms"] = timing["rtt_p99_ns"] / 1e6
         summary["blocked_fraction"] = (timing["blocked_ns"] / timing["dispatch_ns"]

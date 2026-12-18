@@ -94,6 +94,11 @@ def exercise(mode, status, *driver):
                       "closed": "connection closed before complete reply",
                       "timeout": "TCP receive timeout"}.get(mode, "unexpected reply bytes")
             assert reason in logs, logs
+            if mode == "timeout" and driver:
+                timing = {k: int(v) for k, v in (part.split("=") for part in logs.split() if "=" in part)}
+                assert 0 < timing["max_poll_gap_ns"] <= timing["no_progress_ns"]
+                assert timing["no_progress_ns"] >= 5_000_000_000
+                assert timing["unsent_bytes"] == 0 and timing["expected_bytes_left"] == 5
         if mode == "split":
             assert 0 < count < 100
             assert logs["CAPACITY"]["offered"] == 100

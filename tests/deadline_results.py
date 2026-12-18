@@ -9,7 +9,7 @@ import sys
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo/"ci"))
 from deadline_report import compare, report
-from stream_check import DeadlineCounts, meets_deadline
+from stream_check import DeadlineCounts, meets_deadline, waiting_get_bound
 
 
 def reject(fn, *args):
@@ -29,6 +29,21 @@ assert not meets_deadline(101, 2, 250111, 300000)
 for args in ((0, 0, 0, 0), (100, 0, 249855, 250000), (100, 1, 250112, 300000),
              (99, 1, 249855, 250100), (100, 2, 249855, 300000), (100, 101, 300000, 300000)):
     reject(meets_deadline, *args)
+
+# Waiting can continue past a one-second sampling boundary. Rounding
+# down loses the second waiting GET in a 2.000000001 second sum.
+window = dict(gets=4, max_ns=10**9, blocked_ns=2*10**9, other_ns=0)
+assert waiting_get_bound(window) == 1
+assert waiting_get_bound(dict(window, other_ns=1)) == 2
+assert waiting_get_bound(dict(window, blocked_ns=0)) == 0
+reject(waiting_get_bound, dict(window, gets=1))
+# Independently count the actual peak from exact arrival and send times.
+for delays in ((0, 0, 0, 0), (1, 200, 30, 2), (400, 290, 200, 300),
+               (2_000, 2_500, 3000, 8000), (100, 100, 100, 100)):
+    due = (0, 100, 200, 300)
+    actual = max(sum(t <= now < t + wait for t, wait in zip(due, delays)) for now in due)
+    assert waiting_get_bound(dict(gets=4, max_ns=max(delays) * 10**6,
+                                  blocked_ns=sum(delays) * 10**6, other_ns=0)) <= actual
 
 d = DeadlineCounts()
 for i, late in enumerate([2, 3, 0, 3, 2, 0, 0, 0, 0, 0], 1):
