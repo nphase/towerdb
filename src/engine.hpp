@@ -179,7 +179,13 @@ class Engine {
         uint64_t address, block;
         size_t pages;
     };
+  private:
+    std::optional<ReadPlan> plan_candidate(Index::Probe candidate) const;
+
+  public:
     std::optional<ReadPlan> plan_get(View key) const;
+    // Continue a full-key collision search on an unchanged, sealed index.
+    std::optional<ReadPlan> plan_after(View key, uint64_t previous) const;
     // Value pieces borrow the supplied pages. A collision requires a fresh
     // full-key lookup, which may evict the cache pages supplied here.
     struct Candidate {

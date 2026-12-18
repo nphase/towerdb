@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
-#include "resp.hpp"
+#include "async_mget.hpp"
 #include "progress_trace.hpp"
 #include "read_profile.hpp"
 #include "request_trace.hpp"
@@ -110,6 +110,22 @@ template <class Clock> class BasicReactor {
         bool leader_ready = false, closed = false;
     };
     std::optional<Overwrite> probing;
+    // The target may be detached while the owner still owes DMA completions.
+    bool async_mget = false;
+    std::optional<AsyncMget> mget;
+    ReplyTarget* mget_target = nullptr;
+    void step_mget() {
+        if (mget->reading())
+            return;
+        if (mget_target) {
+            if (!mget->step(db, device, *reader, multi))
+                return;
+            mget_target->append(mget->take());
+            mget_target->awaiting_reply = false;
+            mget_target = nullptr;
+        }
+        mget.reset();
+    }
     bool durable, async_data, yield_reads, work_budgets, async_probes, async_appends;
     bool appending = false;
     enum class Phase { off, idle, reading, publishing };
@@ -616,8 +632,10 @@ template <class Clock> class BasicReactor {
             writing.reset();
             ++commits;
         }
-        if (pending || copy_pending || probing)
+        if (pending || copy_pending || probing || (mget && mget->reading()))
             poll_reads();
+        if (mget)
+            step_mget();
         // Drain plans on old locators before moving any index entry. This
         // also runs when the entire source window was in cache.
         if (expiry == Phase::reading && !copy_pending && !pending) {
@@ -644,6 +662,8 @@ template <class Clock> class BasicReactor {
     }
     void poll_reads() {
         reader->poll_reads();
+        if (mget && mget->reading())
+            mget->poll(db, device, *reader, multi);
         if (probing && !probing->ready)
             poll_probe();
         if (copy_pending) {
@@ -772,6 +792,12 @@ template <class Clock> class BasicReactor {
     size_t reclaim_writes = 0, paced_groups = 0, resumed_gets = 0;
     size_t before_clean_gets = 0, queued_commit_gets = 0;
     size_t group_probe_reads = 0, group_probe_cached = 0, group_probe_joins = 0;
+    AsyncMget::Stats multi;
+    void enable_async_mget() {
+        if (!yield_reads || !reader || !writer || slots.size() < 2)
+            throw std::invalid_argument("async MGET requires yielding reads and durable overlap");
+        async_mget = true;
+    }
     void enable_group_probes() {
         if (!async_probes || group_limit < 2 || slots.size() < 3)
             throw std::invalid_argument("group probes require asynchronous probes, SET groups and depth >= 3");
@@ -813,7 +839,7 @@ template <class Clock> class BasicReactor {
     size_t read_budget_stops = 0, group_budget_stops = 0;
     size_t shared_commits = 0, joined_sets = 0, largest_group = 0;
     size_t waiting() const { return queue.size(); }
-    bool publishing() const { return writing || probing || appending || reclaiming() || expiring(); }
+    bool publishing() const { return writing || probing || mget || appending || reclaiming() || expiring(); }
     // A SET's final flush can immediately start cleaner reads. Another
     // publication may even stage changes before the server samples us.
     // Hide only the unfinished group's effects, never an earlier ACK.
@@ -881,6 +907,8 @@ template <class Clock> class BasicReactor {
     }
     void disconnect(ReplyTarget& target) {
         if (target.awaiting_reply) {
+            if (mget_target == &target)
+                mget_target = nullptr;
             if (probing && probing->target == &target)
                 probing->target = nullptr;
             if (writing && writing->target == &target)
@@ -907,19 +935,24 @@ template <class Clock> class BasicReactor {
         // cache hits. Completion closes this window even if the budget remains.
         const bool before_clean = resume_gets >= ResumeGets::commit && maintenance_due && get &&
                                   writing && writing->extra_reads < slots.size();
+        // The current array holds the maintenance gate anyway. Permit a
+        // bounded set of unrelated reads even if its I/O crosses a tick.
+        const bool during_mget = get && mget && mget->independent;
         bool pause = wait_for_reads(get, bool(query)) ||
-                     (yield_reads && ((maintenance_due && !before_clean) ||
+                     (yield_reads && ((maintenance_due && !before_clean && !during_mget) ||
                                       (!publishing() && !queue.empty())));
         bool read = get || bool(query);
         bool spent = exhausted(read);
         if (pause || spent || publishing() || !queue.empty() || space_pressure(args)) {
             // Neither the current commit nor an earlier queued command may
             // change this key. Check before any cache or index access.
-            if (!pause && !spent && get && !expiry_blocks(args[1]) &&
+            if (!pause && !spent && get && (!mget || during_mget) && !expiry_blocks(args[1]) &&
                 (!writing || db.unchanged(args[1])) &&
                 (!probing || (!probing->ready && probing->reads + probing->checks < slots.size() - 1 &&
                               args[1] != probing->args[1])) &&
                 (queue.empty() || !queued_keys[hash_key(args[1]) % queued_keys.size()])) {
+                if (mget)
+                    ++multi.gets;
                 if (writing)
                     ++overlapped;
                 if (before_clean) {
@@ -1057,6 +1090,8 @@ template <class Clock> class BasicReactor {
                     target.request->submitted = clock.now();
                 target.awaiting_reply = true;
                 ++submitted;
+                if (mget)
+                    --mget->independent;
                 if (probing) {
                     ++probing->reads;
                     ++gets_during_probe;
@@ -1086,6 +1121,17 @@ template <class Clock> class BasicReactor {
             // or cleaning when an earlier publication crossed a deadline.
             if (maintenance_due)
                 maintain(clock.now());
+            // While the array owns this gate, every candidate remains
+            // sealed. Index misses cannot hide unpublished in-memory bytes.
+            if (async_mget && AsyncMget::valid(args) && !db.dirty && db.active.pending.empty() &&
+                db.staged.empty()) {
+                mget.emplace(std::move(args), clock.wall_ms(), resp3, slots.size());
+                mget_target = &target;
+                target.awaiting_reply = true;
+                ++multi.commands;
+                step_mget();
+                return;
+            }
             if (async_probes && can_overwrite(args, ttl_probes)) {
                 if (auto plan = db.plan_get(args[1])) {
                     if (auto hit = device.cached_pages(plan->block, plan->pages)) {

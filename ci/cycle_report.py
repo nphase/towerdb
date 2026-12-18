@@ -96,6 +96,12 @@ def compare_order():
             for run in (1, 2) for arm in (arms if run == 1 else reversed(arms))]
 
 
+def mget_order():
+    return [f"cycle-native{kind}array-16000-mtls-7820-packed-{rep}"
+            for kind, rep in (("inline", 1), ("async", 1), ("async", 2), ("inline", 2),
+                              ("async", 3), ("inline", 3), ("inline", 4), ("async", 4))]
+
+
 def group_probe_order():
     return [f"cycle-native{kind}-16000-mtls-7820-packed-{rep}"
             for kind, rep in (("serial", 1), ("parallel", 1), ("parallel", 2), ("serial", 2))]
@@ -140,6 +146,8 @@ def validate(row):
     timed = row["case"].startswith("cycle-ttl-")
     traced = row["case"] in trace_order() + compare_order()
     suite = "group-probes" if row["case"] in group_probe_order() else WIRE_SUITES.get(row["case"])
+    if row["case"] in mget_order():
+        suite = "arrays"
     gaps = suite == "gaps"
     minute = suite in ("minute", "gaps", "proxy", "group-probes", *ADMISSIONS)
     wire = suite is not None
@@ -147,6 +155,8 @@ def validate(row):
     rate = int(row["case"].split("-")[2]) if wire else 16000
     check(traced or live or row["case"] in order(timed), "unknown trial")
     seconds = 300 if suite in STREAMING else 60 if minute else 6 if traced or live else 12
+    if suite == "arrays":
+        seconds = 12
     label, keys, policy, _ = row["case"].rsplit("-", 3)
     n, pack = int(keys), policy == "packed"
     flags = {"poll_gaps": 1} if gaps else {}
@@ -178,6 +188,8 @@ def validate(row):
     if suite in MULTI:
         expected.update(nvme_namespace_pages=262144, nvme_shard_pages=262144, nvme_set_members=4,
                         nvme_set_pages=1048576, native_mtls=1)
+    if suite == "arrays":
+        expected.update(native_mtls=1, async_mget=int(label.startswith("cycle-nativeasyncarray-")))
     if suite == "group-probes":
         expected.update(native_mtls=1, group_probes=int(label.startswith("cycle-nativeparallel-")))
     if suite in ("native", "nativecheck", *ADMISSIONS):
@@ -235,7 +247,7 @@ def validate(row):
     def total(k):
         return sum(o[k] for o in owners)
 
-    connections = 21
+    connections = 22 if suite == "arrays" else 21
     if suite in ADMISSIONS:
         from admission_report import connections as extra_sessions
         connections += extra_sessions(row["case"])

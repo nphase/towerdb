@@ -95,7 +95,7 @@ struct Config {
     bool trace_cpu = false, trace_work = false, trace_capacity = false, trace_progress = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_ttl_sets = false, ttl_probes = false, ttl_reclaim = false;
-    bool group_probes = false;
+    bool group_probes = false, async_mget = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
     size_t ring_start_pct = 0, expiry_budget = 0, reclaim_pause_us = 0;
@@ -155,6 +155,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--async-ttl-sets") {
             c.async_ttl_sets = true;
+            continue;
+        }
+        if (k == "--async-mget") {
+            c.async_mget = true;
             continue;
         }
         if (k == "--group-probes") {
@@ -381,6 +385,8 @@ Config options(int argc, char** argv) {
         c.ttl_probes = c.async_probes;
         c.ttl_reclaim = c.async_reclaim;
     }
+    if (c.async_mget && (!c.yield_reads || !c.overlap || c.read_depth < 2 || !c.file.empty()))
+        throw std::invalid_argument("--async-mget requires SPDK, --overlap-reads, --read-depth at least 2 and --yield-reads or --work-budgets");
     if (c.group_probes && (!c.async_probes || c.group_sets < 2 || c.read_depth < 3))
         throw std::invalid_argument("--group-probes requires --async-probes, --group-sets above 1 and --read-depth at least 3");
     if (c.async_probes && !c.async_writes)
@@ -675,6 +681,13 @@ struct Server {
             if (cfg.pace_groups)
                 inbox->paced_groups = reactor->paced_groups;
         }
+        if (cfg.async_mget) {
+            inbox->mgets = reactor->multi.commands;
+            inbox->mget_reads = reactor->multi.reads;
+            inbox->mget_shared = reactor->multi.shared;
+            inbox->mget_collisions = reactor->multi.collisions;
+            inbox->mget_gets = reactor->multi.gets;
+        }
         if (cfg.group_probes) {
             inbox->group_probe_reads = reactor->group_probe_reads;
             inbox->group_probe_cached = reactor->group_probe_cached;
@@ -888,6 +901,13 @@ struct Server {
                 }
                 field(prefix + "async_gets", peer.submitted);
                 field(prefix + "joined_sets", sample.joined_sets);
+                if (cfg.async_mget) {
+                    field(prefix + "mgets", peer.mgets);
+                    field(prefix + "mget_reads", peer.mget_reads);
+                    field(prefix + "mget_shared", peer.mget_shared);
+                    field(prefix + "mget_collisions", peer.mget_collisions);
+                    field(prefix + "gets_during_mget", peer.mget_gets);
+                }
                 if (cfg.group_probes) {
                     field(prefix + "group_probe_reads", peer.group_probe_reads);
                     field(prefix + "group_probe_cached", peer.group_probe_cached);
@@ -932,6 +952,14 @@ struct Server {
         field("gets_during_commit", overlapped);
         field("async_writes", cfg.async_writes);
         field("async_probes", cfg.async_probes);
+        field("async_mget", cfg.async_mget);
+        if (cfg.async_mget && !group) {
+            field("mgets", reactor->multi.commands);
+            field("mget_reads", reactor->multi.reads);
+            field("mget_shared", reactor->multi.shared);
+            field("mget_collisions", reactor->multi.collisions);
+            field("gets_during_mget", reactor->multi.gets);
+        }
         field("group_probes", cfg.group_probes);
         if (cfg.group_probes && !group) {
             field("group_probe_reads", reactor->group_probe_reads);
@@ -1493,6 +1521,8 @@ struct Server {
                                             cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint,
                                             cfg.async_probes, cfg.async_appends, cfg.async_reclaim,
                                             cfg.coalesce_reclaim, cfg.pace_groups, cfg.async_expiry);
+        if (cfg.async_mget)
+            reactor->enable_async_mget();
         if (cfg.group_probes)
             reactor->enable_group_probes();
         if (cfg.ttl_probes || cfg.ttl_reclaim)

@@ -14,6 +14,8 @@ The [adapter](../src/seastar_runtime.hpp) integrates the existing [storage react
 
 Both binaries share [command dispatch and storage startup](../src/server.cpp), RESP, the index, the page cache, checksums, SPDK DMA buffers, read slots and both durable commit barriers. They differ in socket polling, scheduling, buffering, reply and connection lifetimes. The native path can accumulate several replies before a send. The Seastar path flushes each one. The benchmark has one request outstanding per connection. Synchronous engine work can still delay either event loop. This experiment accepts a single `--reactor` and rejects native `--poll-us` and `--profile-get`. The usual `towerd` build and defaults are unchanged.
 
+The [asynchronous MGET test](async-mget.md#delayed-device) checks progress on both runtimes with a 250 ms target delay and verifies the next overwrite after switching runtimes.
+
 ## Measurements
 
 The [runner](../ci/runtime_trial.py) creates a new fixture for each pass inside an ARM64 Linux Docker VM. A RAM-backed SPDK NVMe/TCP target runs on CPU 1. The server runs on CPU 0 with one queue pair, depth eight, a 4 MiB cache, asynchronous data writes and overlapping independent GETs. SETs publish individually. Sixteen authenticated client connections share CPUs 6–7. Direct TCP is restricted to loopback in a container without external networking. Mutual TLS is tested separately. The container lacks real-time scheduling privileges and the Seastar stall detector fell back to a POSIX timer.

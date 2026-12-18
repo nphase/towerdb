@@ -69,6 +69,8 @@ The [persistent connection comparison](socket-count.md) kept each scheduled arri
 
 In the [grouped overwrite comparison](group-probes.md), checking queued SETs in parallel lowered GET p99 in only one pair. An earlier run failed an expiry check. The four instrumented runs verified every final value or absence. A [replay of 215,622 requests](group-probes.md#replay-on-the-affected-owner) reproduced the symptom in both modes when the simulated wall clock advanced an extra 4 ms. The original cause remains open. Keep `--group-probes` off by default.
 
+A separate [encrypted MGET comparison](async-mget.md#concurrent-encrypted-traffic) added 100 arrays per second to the 16,000 commands per second. The async option admitted 2,947 single GETs during an array. All 230,400 SETs succeeded. GET p99 ranged from 86.5 µs to 2.62 s with the option enabled. Keep the default inline path while investigating the stalls.
+
 Across [673 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 125 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 In the [single-shard runtime comparison](desktop-path.md), Seastar reached 325 and 219 µs with a Linux client. Native reached 353 and 667 µs. Only one of the eight trials met the goal. Each server reopened the other runtime's data after process loss. The Linux client, macOS client and RAM target shared one physical machine.

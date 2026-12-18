@@ -60,6 +60,12 @@ def exercise():
         invalid[-1] = "--async-probes"
         failed = subprocess.run(invalid, capture_output=True, timeout=5)
         assert failed.returncode and b"--async-probes requires --async-writes" in failed.stderr
+        invalid[-1] = "--async-mget"
+        for extra in ([], ["--yield-reads", "--read-depth", "8"],
+                      ["--overlap-reads", "--read-depth", "8"],
+                      ["--work-budgets", "--overlap-reads", "--read-depth", "8"]):
+            failed = subprocess.run([*invalid, *extra], capture_output=True, timeout=5)
+            assert failed.returncode and b"--async-mget requires" in failed.stderr
         invalid[-1] = "--group-probes"
         for extra in (["--group-sets", "4", "--read-depth", "8"],
                       ["--async-probes", "--read-depth", "8"],

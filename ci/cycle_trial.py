@@ -38,9 +38,12 @@ def run(path, driver=None, *, mtls=None, capture=False):
     mode = label.removeprefix("cycle-trace-") if traced else "both"
     if live or mode == "compare":
         mode = "base"
+    arrays = label.startswith(("cycle-nativeinlinearray-", "cycle-nativeasyncarray-"))
     check(policy in ("single", "packed") and
-          (rep in ("1", "2") or (capture and rep in ("3", "4"))), "workload")
+          (rep in ("1", "2") or ((capture or arrays) and rep in ("3", "4"))), "workload")
     options = list(OPTIONS)
+    if label.startswith("cycle-nativeasyncarray-"):
+        options.append("--async-mget")
     groups = label.startswith(("cycle-nativeparallel-", "cycle-nativeserial-"))
     if label.startswith("cycle-nativeparallel-"):
         options.append("--group-probes")
@@ -104,6 +107,8 @@ def run(path, driver=None, *, mtls=None, capture=False):
             time.sleep(.005)
             m = client.info()
         info = {k: m[k] for k in FIELDS}
+        if arrays:
+            info["async_mget"] = m["async_mget"]
         if groups:
             info["group_probes"] = m["group_probes"]
         if multi:
@@ -123,6 +128,9 @@ def run(path, driver=None, *, mtls=None, capture=False):
         for i in range(4):
             prefix = f"reactor_{i}_"
             o = {k: m[prefix+k] for k in PER_OWNER}
+            if arrays and m["async_mget"]:
+                for k in ("mgets", "mget_reads", "mget_shared", "mget_collisions", "gets_during_mget"):
+                    o[k] = m[prefix+k]
             if groups and m["group_probes"]:
                 for k in ("group_probe_reads", "group_probe_cached", "group_probe_joins"):
                     o[k] = m[prefix+k]

@@ -573,7 +573,25 @@ std::optional<Record> Engine::get(View key, uint64_t now) {
 }
 
 std::optional<Engine::ReadPlan> Engine::plan_get(View key) const {
-    auto p = active.index.find(hash_key(key), [](uint64_t) { return true; });
+    return plan_candidate(active.index.find(hash_key(key), [](uint64_t) { return true; }));
+}
+
+std::optional<Engine::ReadPlan> Engine::plan_after(View key, uint64_t previous) const {
+    // Collision only. Locate the verified non-match before considering
+    // the next fingerprint, without loading that extent a second time.
+    bool seen = false;
+    auto p = active.index.find(hash_key(key), [&](uint64_t address) {
+        if (seen)
+            return true;
+        seen = address == previous;
+        return false;
+    });
+    if (!seen)
+        throw std::logic_error("stale read candidate");
+    return plan_candidate(p);
+}
+
+std::optional<Engine::ReadPlan> Engine::plan_candidate(Index::Probe p) const {
     if (!p.found)
         return {};
     auto address = active.index.address(p);

@@ -21,7 +21,7 @@ trial() (
     local label=$1 rate=$2 dist=$3
     shift 3
     local output="/out/$label"
-    if [[ $label != owners-* && $label != export-* && $label != runtime-signals && $label != runtime-order && $label != runtime-copy && $label != runtime-probe ]]; then
+    if [[ $label != owners-* && $label != export-* && $label != runtime-signals && $label != runtime-order && $label != runtime-copy && $label != runtime-probe && $label != runtime-mget ]]; then
         mkdir "$output"
     fi
     echo "RUN $label $rate $dist"
@@ -84,11 +84,11 @@ trial() (
         rpc.py bdev_delay_create -b scratch -d delayed -r 100000 -t 100000 -w 0 -n 0
         target=delayed
     fi
-    if [[ $label == expirehold-* || $label == owners-loans || $label == poll-alloc ]]; then
+    if [[ $label == expirehold-* || $label == owners-loans || $label == owners-mget || $label == poll-alloc ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 50000 -t 50000 -w 0 -n 0
         target=delayed
     fi
-    if [[ $label == runtime-probe ]]; then
+    if [[ $label == runtime-probe || $label == runtime-mget ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 250000 -t 250000 -w 0 -n 0
         target=delayed
     fi
@@ -129,6 +129,9 @@ trial() (
             return ;;
         replay-fill-*)
             taskset -c 2 ./replay_fill "${label#replay-fill-}" | tee "$output/result"
+            return ;;
+        cycle-nativeinlinearray-*|cycle-nativeasyncarray-*)
+            python3 -B /src/ci/mget_trial.py "$output"
             return ;;
         cycle-nativeparallel-*|cycle-nativeserial-*)
             python3 -B /src/ci/group_probe_trial.py "$output"
@@ -204,6 +207,10 @@ trial() (
         python3 -B /src/tests/spdk_export.py "$@"
         return
     fi
+    if [[ $label == owners-mget ]]; then
+        python3 -B /src/tests/owner_mget.py
+        return
+    fi
     if [[ $label == owners-loans ]]; then
         python3 -B /src/tests/reply_loans.py
         return
@@ -212,7 +219,7 @@ trial() (
         python3 -B /src/tests/spdk_group.py "${label#owners-}" "$@"
         return
     fi
-    if [[ $label == runtime-signals || $label == runtime-order || $label == runtime-copy || $label == runtime-probe ]]; then
+    if [[ $label == runtime-signals || $label == runtime-order || $label == runtime-copy || $label == runtime-probe || $label == runtime-mget ]]; then
         python3 -B "/src/tests/runtime_${label#runtime-}.py" "$@"
         return
     fi
@@ -865,10 +872,23 @@ case "${1:-sweep}" in
         trial runtime-copy 0 recovery --defer-mirrors --async-probes --async-appends
         trial owners-appends 32000 uniform 2
         trial owners-appends 32000 uniform 4 ;;
+    mget-load|mget-load-repeat)
+        settings=(async:3 inline:3 inline:4 async:4)
+        if [[ $1 == mget-load ]]; then
+            settings=(inline:1 async:1 async:2 inline:2 "${settings[@]}")
+        fi
+        for setting in "${settings[@]}"; do
+            trial "cycle-native${setting%:*}array-16000-mtls-7820-packed-${setting#*:}" 16000 uniform
+        done ;;
     group-probes)
         for setting in serial:1 parallel:1 parallel:2 serial:2; do
             trial "cycle-native${setting%:*}-16000-mtls-7820-packed-${setting#*:}" 16000 uniform
         done ;;
+    mget-owners)
+        trial owners-mget 0 recovery ;;
+    runtime-mget)
+        trial runtime-mget 0 ordering
+        trial owners-mget 0 recovery ;;
     runtime-probes)
         trial runtime-probe 0 ordering
         trial runtime-copy 0 recovery --defer-mirrors --async-probes
