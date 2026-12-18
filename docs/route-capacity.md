@@ -10,6 +10,8 @@ An ARM64 Linux repeat using GCC 13.3 and 11 workers matched all 65,536 counts an
 
 The [report](../ci/route_capacity.py) checks the total and the closed-form sum of IDs. It adds the partitions for each owner count without hashing again. No layout from two through 64 owners fits this set with just the rounded-up mean per owner. The size of that shortfall varies. With 48 owners, 16 owners receive 1,366 partitions each and 32 receive 1,365. With 64 owners each gets exactly 1,024 partitions. There is still variation within partitions.
 
+The [optional loader check](live-capacity.md#checking-a-planned-population-against-the-live-server) compares these limits against the running server before sending records, then checks the key count of each owner.
+
 ## Initial load sizing
 
 Only the ID distribution was measured at full scale. The table models an initial load of distinct keys with 8 KiB values, durable publication after every SET, no deletes or overwrites and the default 75% circular cleaning trigger. Each record occupies three 4 KiB pages including its header and checksum. A 256-byte key with the same value also takes three pages, but its hash distribution may differ.

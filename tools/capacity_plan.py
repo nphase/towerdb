@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Shared routing and circular-log sizing for a full-value initial population."""
+import json
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+LIMIT = 100_000_000_000
+MASK = (1 << 64) - 1
+OWNERS = (1, 2, 4, 8, 16, 24, 32, 48, 63, 64)
+
+
+def parse(text):
+    row = json.loads(text)
+    fields = {"first", "count", "workers", "id_sum", "hash_sum"}
+    check(isinstance(row, dict) and set(row) == fields | {"bins"} and
+          all(type(row[k]) is int for k in fields), "invalid routing counters")
+    first, count = row["first"], row["count"]
+    check(first >= 0 and count > 0 and first + count <= LIMIT and
+          1 <= row["workers"] <= min(count, 128), "invalid ID range")
+    bins = row["bins"]
+    check(isinstance(bins, list) and len(bins) == 65536 and
+          all(type(n) is int and n >= 0 for n in bins) and sum(bins) == count,
+          "incomplete partition counts")
+    check(row["id_sum"] == (count * (2 * first + count - 1) // 2) & MASK and
+          0 <= row["hash_sum"] <= MASK, "invalid checksums")
+    return row
+
+
+def trigger(pages, percent):
+    # Engine::ring_start operates on data_limit(), after the two descriptor
+    # pages, the two-page wrap allowance and three pages for relocation.
+    span = pages - 2
+    limit = span - 5
+    reserve = 1 + min(9, span // 100)
+    return min((limit * percent + 99) // 100, limit - reserve - 2)
+
+
+def slice_pages(keys, percent):
+    check(1 <= keys <= LIMIT and 75 <= percent <= 95, "invalid ring plan")
+    lo, hi = 32, (1 << 39) + 1
+    live = 3 * keys
+    check(trigger(hi, percent) > live, "owner exceeds location range")
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if trigger(mid, percent) > live:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def parent_bytes(regions):
+    # ExpiryBounds::build allocates 64-way minima up to one root.
+    total = 0
+    while regions > 1:
+        regions = (regions + 63) // 64
+        total += 8 * regions
+    return total
+
+
+def plan(bins, owners, percent=75):
+    check(1 <= owners <= 64, "invalid owners")
+    counts = [sum(bins[i::owners]) for i in range(owners)]
+    peak = max(counts)
+    mean_limit = (sum(counts) + owners - 1) // owners
+    slots = peak + (peak + 3) // 4
+    pages = slice_pages(peak, percent)
+    return dict(counts=counts, peak=peak, mean_limit=mean_limit,
+                overflow=sum(max(0, n - mean_limit) for n in counts),
+                spare=peak * owners - sum(counts), pages=pages,
+                namespace_bytes=owners * pages * 4096,
+                slot_bytes=12 * slots * owners,
+                expiry_bytes=8 * ((slots + 255) // 256) * owners,
+                parent_bytes=parent_bytes((slots + 255) // 256) * owners)
+
+
+def layout(routes, first, count, info):
+    """Check a full-value population against the live circular-log geometry."""
+    check((routes["first"], routes["count"]) == (first, count), "routing range mismatch")
+    owners = info.get("shards")
+    check(type(owners) is int and 1 <= owners <= 64 and
+          info.get("reactor") == info.get("ring") == 1, "expected circular-log reactors")
+    limit, pages, pct = (info.get(k) for k in ("key_limit_per_shard", "pages_per_shard",
+                                               "ring_start_pct"))
+    check(all(type(n) is int for n in (limit, pages, pct)), "missing server geometry")
+    sizing = plan(routes["bins"], owners, pct)
+    busiest = sizing["counts"].index(sizing["peak"])
+    check(limit >= sizing["peak"],
+          f"owner {busiest} needs {sizing['peak']} keys, configured limit {limit}")
+    check(pages >= sizing["pages"],
+          f"owner {busiest} needs {sizing['pages']} pages to avoid cleaning, configured {pages}")
+    return dict(expected_keys=sizing["counts"], key_limit_per_shard=limit,
+                pages_per_shard=pages, required_pages=sizing["pages"], ring_start_pct=pct)
+
+
+def match(sizing, info):
+    counts = sizing["expected_keys"]
+    actual = ([info.get("keys")] if len(counts) == 1 else
+              [info.get(f"reactor_{i}_keys") for i in range(len(counts))])
+    check(info.get("shards") == len(counts) and actual == counts and
+          info.get("keys") == sum(counts), "live key distribution differs from routing scan")
+    return dict(**sizing, observed_keys=actual)

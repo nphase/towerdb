@@ -11,12 +11,20 @@ import subprocess
 import sys
 import tempfile
 from network import encode, serve
-from reactor_group import shard
+from reactor_group import key_hash, shard
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from live_capacity import (LIMIT, batches, bounds, grouped_insert, insert_groups, load_range,
                            populate, progress, verify_range)
 from powercheck import value as payload
+from capacity_plan import plan
+
+
+def histogram(first, n):
+    bins = [0] * 65536
+    for i in range(first, first+n):
+        bins[key_hash(i.to_bytes(8, "little")) >> 48] += 1
+    return dict(first=first, count=n, bins=bins)
 
 
 if sys.argv[1] in ("--interrupt", "--interrupt-nx"):
@@ -252,7 +260,9 @@ with tempfile.TemporaryDirectory() as name:
         assert server.wait(10) == -signal.SIGKILL
     with serve(path, reactor=True, ring=True, shards=2) as (port, server), redis.Redis(port=port) as client:
         before = client.info()["commit_generations"]
-        report = populate(client, witness, 3, msetnx=True)
+        routes = histogram(first, 213)
+        report = populate(client, witness, 3, msetnx=True, routes=routes)
+        assert report["routing"]["observed_keys"] == plan(routes["bins"], 2)["counts"]
         assert report["reused"] == initial - 65 and report["written"] == 213 - initial
         groups = report["msetnx_by_owner"]
         assert len(groups) == 2 and 0 < sum(groups) < report["written"] <= 7 * sum(groups)
@@ -260,7 +270,7 @@ with tempfile.TemporaryDirectory() as name:
         server.kill()
         assert server.wait(10) == -signal.SIGKILL
     with serve(path, reactor=True, ring=True, shards=2) as (port, _), redis.Redis(port=port) as client:
-        assert verify_range(client, witness, 2)["count"] == 213
+        assert verify_range(client, witness, 2, routes=routes)["routing"] == report["routing"]
 
     with serve(name + "/conflict", reactor=True, ring=True) as (port, _), redis.Redis(port=port) as client:
         # A conflicting final key must not insert any of its six siblings.
@@ -269,3 +279,34 @@ with tempfile.TemporaryDirectory() as name:
         reject("MSETNX conflict", grouped_insert, client, first, 7, b"s" * 32, 1, None, [0])
         assert client.dbsize() == 1 and client.get(k) == b"prior"
     print("verified conditional owner batches, interruption, resume, conflict and recovery")
+
+with tempfile.TemporaryDirectory() as name:
+    routes = histogram(0, 257)
+    witness = Path(name) / "routes.db"
+    for keys, pages, reason in [(129, 540, "133 keys"), (133, 539, "540 pages"),
+                                (133, 540, "routing range")]:
+        with serve(f"{name}/fail-{keys}-{pages}", reactor=True, shards=2, ring=True,
+                   keys=keys, pages=pages) as (port, _), redis.Redis(port=port) as client:
+            start = 1 if reason == "routing range" else 0
+            before = client.info()["commit_generations"]
+            try:
+                populate(client, witness, 2, (start, 257, 65), routes=routes)
+            except ValueError as exc:
+                assert reason in str(exc), exc
+            else:
+                raise AssertionError("incorrect route accepted")
+            assert not witness.exists() and client.dbsize() == 0
+            assert client.info()["commit_generations"] == before
+    for shards in (1, 2):
+        size = plan(routes["bins"], shards)
+        opts = dict(reactor=True, ring=True, shards=shards, keys=size["peak"], pages=size["pages"])
+        path = f"{name}/exact-{shards}"
+        witness = Path(name) / f"exact-{shards}.db"
+        with serve(path, **opts) as (port, server), redis.Redis(port=port) as client:
+            result = populate(client, witness, 2, (0, 257, 65), routes=routes)
+            assert result["routing"]["observed_keys"] == size["counts"]
+            server.kill()
+            assert server.wait(10) == -signal.SIGKILL
+        with serve(path, **opts) as (port, _), redis.Redis(port=port) as client:
+            assert verify_range(client, witness, 2, routes=routes)["routing"] == result["routing"]
+    print("verified exact circular geometry and rejected wrong range, mean limit and short slice")

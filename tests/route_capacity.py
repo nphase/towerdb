@@ -18,6 +18,7 @@ from reactor_group import info, key_hash, shard
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
 import insert_report
+import capacity_plan
 import replay_report
 import resume_report
 from route_capacity import LIMIT, MASK, OWNERS, expiry_report, parent_bytes, parse, plan, report, slice_pages, trigger
@@ -141,6 +142,21 @@ def check_full(path):
     bins = row["bins"]
     assert min(bins) == 1520491 and max(bins) == 1531180
     assert plan(bins, 4)["counts"] == [25000083032, 24999972807, 24999971417, 24999972744]
+    server = dict(shards=4, reactor=1, ring=1, ring_start_pct=75,
+                  key_limit_per_shard=25_000_083_032, pages_per_shard=100_000_332_136)
+    bound = capacity_plan.layout(row, 0, LIMIT, server)
+    assert bound["expected_keys"] == plan(bins, 4)["counts"]
+    for field, value in [("key_limit_per_shard", 25_000_000_000),
+                         ("pages_per_shard", 100_000_332_135),
+                         ("pages_per_shard", None), ("reactor", 0), ("ring", 0), ("shards", 65)]:
+        rejects(capacity_plan.layout, row, 0, LIMIT, {**server, field: value})
+    rejects(capacity_plan.layout, row, 1, LIMIT-1, server)
+    actual = {f"reactor_{i}_keys": c for i, c in enumerate(bound["expected_keys"])}
+    actual.update(shards=4, keys=LIMIT)
+    assert capacity_plan.match(bound, actual)["observed_keys"] == bound["expected_keys"]
+    actual["reactor_0_keys"] -= 1
+    actual["reactor_1_keys"] += 1
+    rejects(capacity_plan.match, bound, actual)
     for n in range(1, 65):
         r = plan(bins, n)
         assert sum(r["counts"]) == LIMIT and (r["overflow"] > 0) == (n > 1)

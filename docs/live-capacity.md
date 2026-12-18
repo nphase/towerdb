@@ -54,6 +54,26 @@ The [client](../tools/live_capacity.py) uses a fixed number of workers and 16 re
 
 A failed load with the original JSON witness can leave a partially populated server. Preserve the logs and use a new disposable target and witness for a fresh trial. For long loads use a resumable journal from the start.
 
+## Checking a planned population against the live server
+
+The optional `--routes` argument uses the [same sizing calculation](../tools/capacity_plan.py) as the [100 billion ID report](route-capacity.md). It requires a circular log and the matching ID histogram. Use dedicated, fresh slices so that old data does not occupy space. For example, generate the last 16,384 IDs, load them on a private four-owner server and check them again after a restart.
+
+```sh
+./build/route_counts 99999983616 16384 4 > "$run/routes.json"
+python3 -B tools/live_capacity.py load "$run/ids.db" "$host" "$port" "$certs" \
+  --first 99999983616 --count 16384 --checkpoint-keys 1024 --msetnx \
+  --routes "$run/routes.json"
+# Restart towerd on the original storage without initialization.
+python3 -B tools/live_capacity.py verify "$run/ids.db" "$host" "$port" "$certs" \
+  --routes "$run/routes.json"
+```
+
+Repeat `--routes` on resume and verification. Use the same histogram from a trusted source at each step. Before sending records, the loader checks the ID range, the busiest owner's key limit and the pages required to stay below automatic cleaning at the configured trigger. It uses three pages per full-size record. After a successful pass the client compares each owner's key count to the prediction. Verification still reads and compares every value. This check covers the initial load. Allow additional room for churn, expiration and growth.
+
+The [Linux SPDK test](../ci/route_preflight.py) started four file-backed NVMe/TCP controllers with 4,154 key positions and 16,624 pages each. On this server, the saved [100 billion ID histogram](results/routes-100b.json) caused the loader to exit before creating a journal or changing any controller I/O counters. For the smaller range above, all 16,384 conditional inserts succeeded without cleaning. After killing the server and storage target and reopening both, the client verified 134,217,728 payload bytes over mutual TLS. The counts matched **4,105 / 4,010 / 4,115 / 4,154** in order. Recovery recorded no writes.
+
+The [file tests](../tests/live_range.py) cover the wrong range, mean-sized key limit, a slice one page short and a successful interrupted resume. The [full-scale arithmetic test](../tests/route_capacity.py) also moves one count between owners while preserving the total and checks that validation fails. This protects the population test against inconsistent reports. A valid plan alone cannot establish live capacity.
+
 ## Resumable initial loads
 
 Use the same isolated durable fixture as above. Keep the journal on the independent client and let only one loader access the test database. Set `--checkpoint-keys` from 1 through 1,048,576 to choose how much progress to record per commit. Use `--progress` on a checkpointed load or resume to log each committed cursor to standard error. The filename extension has no effect. This example uses the last million IDs in the 100B range. Size storage and the per-owner key limit for the entire range before starting.

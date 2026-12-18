@@ -889,6 +889,9 @@ struct Server {
         }
         field("keys", keys);
         field("shards", cfg.shards);
+        field("key_limit_per_shard", cfg.keys);
+        if (device)
+            field("pages_per_shard", device->blocks);
         field("native_mtls", !cfg.mtls_bind.empty());
 #ifdef TOWER_SERVER_TLS
         if (admission)
