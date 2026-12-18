@@ -49,7 +49,10 @@ def verify(path, client=None):
     with path.open(encoding="ascii") as f:
         p = fields(f.readline().split())
         rate, keys, duration = p["rate"], p["keys"], p["seconds"]
-        check(p["stream_slots"] == 16384 and p["clients"] == 20 and 1 <= p["poll_workers"] <= 20
+        split = p["clients"] in (40, 60)
+        check((split and p.get("key_lanes") == 20 and keys >= p["clients"] and "watch_cpu" not in p)
+              or (p["clients"] == 20 and "key_lanes" not in p), "invalid key routing")
+        check(p["stream_slots"] == 16384 and 1 <= p["poll_workers"] <= 20
               and p["capacity"] == p["windows"] == p["mixed_records"] == 1
               and 20 <= keys == p["write_keys"] <= 4194304 and keys % 20 == 0
               and p["max_key_bytes"] == 256 and p["max_value_bytes"] == 8192
@@ -136,6 +139,15 @@ def verify(path, client=None):
           (blocked, other) == (rows["DISPATCH"]["blocked_ns"], rows["DISPATCH"]["other_ns"]) and
           late == sum(rows["GET_LATE"][k] for k in ("both", "dispatch_only", "rtt_only", "combined")),
           "window totals")
+    counters = rows["STREAM"]
+    expected = {"peak_per_lane"}
+    if split:
+        for label in ("gets", "sets"):
+            fields_for_type = [f"{label}{i}" for i in range(p["clients"])]
+            expected.update(fields_for_type)
+            check(sum(counters[k] for k in fields_for_type) == rows[label[:-1].upper()]["samples"],
+                  "socket totals")
+    check(set(counters) == expected, "unexpected socket counters")
     churn = rows["CHURN"]
     check(churn["ttl_writes"] == (3 * ((offered // 20 + 15) // 16) if p["churn_ms"] else 0) and
           rows["GET_MISS"]["samples"] <= churn["ttl_reads"] <= churn["updated_reads"] <= rows["GET"]["samples"]

@@ -43,12 +43,15 @@ def initial(count):
     return result
 
 
-def validate(row, *, restored=False):
+def validate(row, *, restored=False, clients=20):
     n = row["plan"]["keys"]
     check(n in (16000, 1000000), "unexpected population")
     seconds, pages = (8, 9600) if n == 16000 else (60, 580000)
     extra = dict(verify_preload=1) if restored else {}
-    check(row["plan"] == dict(keys=n, clients=20, rate=3000, seconds=seconds, windows=1,
+    check(clients == 20 or (restored and clients in (40, 60)), "unsupported connection count")
+    if clients != 20:
+        extra["key_lanes"] = 20
+    check(row["plan"] == dict(keys=n, clients=clients, rate=3000, seconds=seconds, windows=1,
                               poll_workers=2, mixed_records=1, write_keys=n, max_value_bytes=8192,
                               max_key_bytes=256, capacity=1, churn_ms=100, preload_owners=4,
                               stream_slots=16384, **extra), "schedule")

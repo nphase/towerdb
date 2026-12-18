@@ -15,8 +15,9 @@ from file_cycle_trial import issue, recover
 from owner_watch import read_timing, recorder, snapshot
 
 
-def run(folder, root, path, trigger, pause, timing=False, pollers=None, *, plain=False):
+def run(folder, root, path, trigger, pause, timing=False, pollers=None, *, plain=False, clients=20):
     check(not plain or (pollers and not timing), "plain target trial cannot record owner timings")
+    check(clients == 20 or (clients in (40, 60) and plain), "extra connections require plain trials")
     seed = json.loads((folder/"seed.json").read_text())
     count, seconds = seed["count"], seed["seconds"]
     check(count in (16000, 1000000) and len(seed["uuids"]) == 4, "unexpected seed")
@@ -45,7 +46,7 @@ def run(folder, root, path, trigger, pause, timing=False, pollers=None, *, plain
                 before_io = media()
                 check(sum(before_io["bytes_written"]) == 0, "unexpected writes on open")
                 result = issue(path, root, client, count, seconds, 3000,
-                               command=command(root, count, seconds, False))
+                               command=command(root, count, seconds, False, clients))
                 kill(proc)
             after_io = media()
         result.update(written=after_io["bytes_written"], initial=seed["initial"], restored=hashes,
@@ -76,6 +77,7 @@ if __name__ == "__main__":
     traces.add_argument("--owner-timing", action="store_true", help="count 250 us overruns by owner and second")
     traces.add_argument("--no-owner-watch", action="store_true", help="omit both server timing extensions")
     cli.add_argument("--target-cores", type=int, choices=(1, 4), help="verify NVMe/TCP polling placement")
+    cli.add_argument("--clients", type=int, choices=(20, 40, 60), default=20)
     args = cli.parse_args()
     if args.no_owner_watch and not args.target_cores:
         cli.error("--no-owner-watch requires --target-cores")
@@ -84,4 +86,4 @@ if __name__ == "__main__":
     os.sched_setaffinity(0, {9})
     with tempfile.TemporaryDirectory(dir=args.seed.parent) as tmp:
         run(args.seed, Path(tmp), args.output, args.trigger, args.reclaim_pause_us, args.owner_timing,
-            args.target_cores, plain=args.no_owner_watch)
+            args.target_cores, plain=args.no_owner_watch, clients=args.clients)

@@ -12,7 +12,7 @@ from file_cycle_report import validate as validate_cycle
 from owner_watch import LIMIT, validate as validate_watch, validate_timing
 
 
-def validate(row, *, plain=False):
+def validate(row, *, plain=False, clients=20):
     seed = row["seed"]
     n, seconds = row["plan"]["keys"], row["plan"]["seconds"]
     check(row["before"].get("reclaim_pause_us", 0) == row["end"].get("reclaim_pause_us", 0),
@@ -20,7 +20,7 @@ def validate(row, *, plain=False):
     check(seed["count"] == n and seed["seconds"] == seconds and
           seed["pages"] == row["end"]["nvme_shard_pages"] and
           row["start_ns"] > 0 and row["coherent_info"] is True, "matched schedule")
-    validate_cycle(row, restored=True)
+    validate_cycle(row, restored=True, clients=clients)
     state, prep, sizes = seed["state"], seed["preparation"], seed["initial"]
     check(row["restored"] == seed["sha256"] and len(set(seed["sha256"])) == 4 and
           len(seed["sha256"]) == len(seed["uuids"]) == 4 and

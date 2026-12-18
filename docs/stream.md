@@ -50,6 +50,16 @@ On these builds a sample occupies 32 bytes. All 20 queues together hold 10 MiB o
 
 Workers fail on queue overflow. A socket failure, invalid reply, premature expiry, output error or overflowing latency sum also invalidates the run. A refused write produces its own REFUSED_SLOT record, leaves the previous version intact and yields exit code 3 after drain. Treat partial windows alone as diagnostic output. Require a zero client exit and a complete summary for qualification.
 
+## Comparing independent keys on more connections
+
+A GET that is due while its socket is still waiting for the preceding reply cannot start on time. For a direct check, change the client count in a `--churn-ms N --windows-stream --poll-workers 2` command from 20 to 40 or 60. Use a population divisible by 20 and at least as large as the connection count. Extra connections are available without a clock observer. Keep the rate divisible by 20.
+
+The [client](../tools/latency.cpp) still generates the original 20 logical streams. For each scheduled slot it computes the same operation, key, width, version and TTL. Connection number equals the key ID modulo the requested socket count. A key belongs to just one socket throughout a run. Within a stream keys on different sockets can now progress concurrently. Each socket still waits for the full, verified reply before issuing its next request. The consumer processes samples in original arrival order. It charges time spent waiting for that socket's previous reply to `blocked_ns` and the rest of the dispatch delay to `other_ns`. Both contribute to scheduled p99.
+
+With more than 20 connections, the header includes `key_lanes=20` and the `STREAM` summary records per-connection GET and SET counts. The [comparison checker](../ci/socket_scaling.py) independently replays the mapping and validates every count. Each additional connection carries its own TLS state, histograms and 16,384-slot queue. More sockets also increase maximum in-flight work, so compare the round trip, backlog and storage counters alongside dispatch time.
+
+The [socket test](../tests/stream_client.py) holds back the first write reply until a later command for a different key in the same logical stream reaches another connection. The test checks the actual commands and final versions at both connection counts, including a key population that does not divide evenly between sockets.
+
 ## Verification
 
 The [full replay](../ci/cycle_ledger.py) generates the schedule one operation at a time for streaming logs. It checks refusal positions, versions, widths, timed writes, updated reads and owner activity. The [faster offline check](../tools/stream_check.py) requires a refusal-free log. It walks SETs backward from the final round until every key has a last scheduled write or it reaches preload. Each key has a single ordered connection. The last scheduled SET therefore gives its final version when every SET succeeded. Untouched keys retain version zero. This verifier holds the final versions and summary counters without saving every one-second record. It checks the aggregate counters and final ledger. It cannot recompute percentiles without raw request timings.

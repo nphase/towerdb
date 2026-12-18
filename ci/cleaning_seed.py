@@ -26,12 +26,12 @@ def options(root, count):
     return dict(startup=300, limit=count//4 + count//40, nvme_set=four_controllers(root), mtls=(HOST, root))
 
 
-def command(root, count, seconds, prepare):
+def command(root, count, seconds, prepare, clients=20):
     mode = "--prepare-msetnx" if prepare else "--verify-mget"
     return ["taskset", "-c", "10,11", "./latency", "--churn-ms", "100", mode, "4",
             "--windows-stream", "--poll-workers", "2", *([] if prepare else ["--announce-start"]),
             "--tls", HOST, root/"server-ca.crt", root/"client.crt", root/"client.key",
-            "6502", "20", "3000", str(seconds), str(count)]
+            "6502", str(clients), "3000", str(seconds), str(count)]
 
 
 def checksum(path):

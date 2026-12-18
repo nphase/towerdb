@@ -54,17 +54,17 @@ def lane(i, sock):
                 sock.sendall(b"$%d\r\n" % len(body) + body + b"\r\n")
 
 
-def start(stack, seconds, rate):
-    server = stack.enter_context(socket.create_server(("127.0.0.1", 0), backlog=24))
+def start(stack, seconds, rate, sockets=20, keys=40):
+    server = stack.enter_context(socket.create_server(("127.0.0.1", 0), backlog=64))
     server.settimeout(8)
-    cmd = [binary, *options, str(server.getsockname()[1]), "20", str(rate), str(seconds), "40"]
+    cmd = [binary, *options, str(server.getsockname()[1]), str(sockets), str(rate), str(seconds), str(keys)]
     proc = stack.enter_context(subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
     with server.accept()[0] as preload, preload.makefile("rb") as f:
         preload.settimeout(8)
-        for k in range(40):
+        for k in range(keys):
             assert reply(f) == [b"SET", key(k), value(k, 0)]
             preload.sendall(b"+OK\r\n")
-    return proc, [stack.enter_context(server.accept()[0]) for _ in range(20)]
+    return proc, [stack.enter_context(server.accept()[0]) for _ in range(sockets)]
 
 
 with ExitStack() as stack:
@@ -116,3 +116,65 @@ with ExitStack() as stack:
     output, error = p.communicate(timeout=6)
     assert p.returncode == 1 and "lane=2 seq=0 GET" in error and "unexpected reply bytes" in error
     assert "seconds=604800" in output and "STREAM " not in output and "VERSIONS" not in output
+
+# Hold the first SET until a later request from the same original lane
+# arrives on its sibling connection. Every key must keep its own ordering.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from stream_check import verify
+
+
+def split_run(sockets):
+    ready = Event()
+    keys = 100  # neither 40 nor 60 divides this population
+    rate = 1200
+    schedule = [[] for _ in range(sockets)]
+    for j in range(rate):
+        k = key_id(j, keys)
+        schedule[k % sockets].append((j, k))
+    first = key_id(0, keys) % sockets
+
+    def serve(i, conn):
+        with conn.makefile("rb") as f:
+            conn.settimeout(6)
+            versions = {}
+            for j, k in schedule[i]:
+                request = reply(f)
+                if j == 0:
+                    assert ready.wait(4)
+                elif j % 20 == 0 and i != first:
+                    ready.set()
+                if (j % 20 + j // 20) % 20 in (0, 7, 14):
+                    assert request == [b"SET", key(k), value(k, j + 1)]
+                    versions[k] = j + 1
+                    conn.sendall(b"+OK\r\n")
+                else:
+                    assert request == [b"GET", key(k)]
+                    body = value(k, versions.get(k, 0))
+                    conn.sendall(b"$%d\r\n" % len(body) + body + b"\r\n")
+
+    with ExitStack() as stack, ThreadPoolExecutor(sockets) as pool:
+        p, clients = start(stack, 1, rate, sockets, keys)
+        tasks = [pool.submit(serve, i, conn) for i, conn in enumerate(clients)]
+        raw, error = p.communicate(timeout=10)
+        for task in tasks:
+            task.result(timeout=8)
+        assert not p.returncode and ready.is_set(), error
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d)/"client"
+        path.write_text(raw)
+        digest = verify(path)["digest"]
+        for broken in (raw.replace(" key_lanes=20", ""), raw.replace(" gets0=", " gets99="),
+                       raw.replace(" sets0=", " sets0=101", 1)):
+            path.write_text(broken)
+            try:
+                verify(path)
+            except (ValueError, KeyError):
+                continue
+            raise AssertionError("incorrect socket assignment accepted")
+    return digest
+
+
+assert split_run(40) == split_run(60)
+for sockets, keys in [(21, 100), (40, 20), (60, 40), (80, 100)]:
+    cmd = [binary, *options, "1", str(sockets), "120", "1", str(keys)]
+    assert subprocess.run(cmd, timeout=5).returncode == 2

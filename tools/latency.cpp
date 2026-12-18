@@ -294,13 +294,19 @@ int main(int argc, char** argv) try {
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
                "latency [--trace-capacity | --trace-requests] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
-               "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n";
+               "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
+               "40 or 60 connections require --windows-stream without a clock observer\n";
         return 2;
     }
     int port = std::stoi(argv[1]), clients = std::stoi(argv[2]), rate = std::stoi(argv[3]),
         seconds = std::stoi(argv[4]);
     const auto keys = argc > 5 ? std::stoll(argv[5]) : 1000;
-    if (mixed && (argc != 6 || clients != mix::clients || rate % mix::clients ||
+    // Keep the 20-lane arrival stream fixed. Additional sockets split each
+    // lane by key, never by request, so independent workers cannot race a key.
+    const bool split = streaming && (clients == 40 || clients == 60);
+    if (split && (watch_cpu >= 0 || prepare_only || keys < clients || poll_workers > mix::clients))
+        return 2;
+    if (mixed && (argc != 6 || (!split && clients != mix::clients) || rate % mix::clients ||
                   keys < mix::mutable_keys + 3))
         return 2;
     if (churn && (keys % mix::clients || keys > 4194304))
@@ -371,6 +377,8 @@ int main(int argc, char** argv) try {
         std::cout << " capacity=1 mixed_records=1 max_key_bytes=256 write_keys=" << mix::mutable_keys;
     else if (capacity)
         std::cout << " capacity=1 key_bytes=256";
+    if (split)
+        std::cout << " key_lanes=" << mix::clients;
     if (preload_owners)
         std::cout << " preload_owners=" << preload_owners;
     if (prepare_only)
@@ -476,10 +484,22 @@ int main(int argc, char** argv) try {
         std::optional<bench::Connection::Exchange> pending;
         explicit Lane(int i) : slot(i), rng(42 + i), cohort(1042 + i) {}
     };
+    auto connection = [&](int64_t slot) -> int {
+        return split ? int(mix::churn_key(slot, keys) % clients) : int(slot % clients);
+    };
+    auto seek = [&](int i, int64_t slot) {
+        // A key ID is congruent to its original lane modulo 20.
+        while (split && slot < operations && connection(slot) != i)
+            slot += mix::clients;
+        return slot;
+    };
     std::vector<Lane> lanes;
     lanes.reserve(clients);
-    for (int i = 0; i < clients; ++i)
+    for (int i = 0; i < clients; ++i) {
         lanes.emplace_back(i);
+        if (split)
+            lanes.back().slot = seek(i, i % mix::clients);
+    }
     auto prepare = [&](Lane& l) {
         auto j = l.slot;
         l.target = start + nanoseconds((j / rate) * 1000000000LL + (j % rate) * 1000000000LL / rate);
@@ -561,7 +581,7 @@ int main(int argc, char** argv) try {
             record(l.popular ? hot[i] : cold[i]);
             m.late.add(ns(sent - target), ns(finish - sent));
         }
-        l.slot += clients;
+        l.slot = split ? seek(i, l.slot + mix::clients) : l.slot + clients;
     };
     auto check_gap = [&](Lane& l, Clock::time_point at) {
         auto& gap = gaps[l.slot];
@@ -654,7 +674,7 @@ int main(int argc, char** argv) try {
                 // One writer, read by main only after every jthread joins.
                 if (!failed.exchange(true))
                     first_error = "lane=" + std::to_string(i + 1) +
-                                  " seq=" + std::to_string(lanes[i].slot / clients) +
+                                  " seq=" + std::to_string(lanes[i].slot / (split ? mix::clients : clients)) +
                                   (ping ? " PING " : lanes[i].read ? " GET " : " SET ") + e.what();
             }
         });
@@ -675,7 +695,7 @@ int main(int argc, char** argv) try {
             bench::PollWindow visits;
             const Sample* longest = nullptr;
             for (int64_t j = int64_t(i)*rate; j < int64_t(i+1)*rate; ++j) {
-                const auto lane = j % clients;
+                const auto lane = connection(j);
                 Sample current;
                 if (streaming) {
                     while (!queues[lane].pop(current)) {
@@ -819,7 +839,13 @@ int main(int argc, char** argv) try {
         uint64_t peak = 0;
         for (int i = 0; i < clients; ++i)
             peak = std::max(peak, queues[i].high_water());
-        std::cout << "STREAM peak_per_lane=" << peak << '\n';
+        std::cout << "STREAM peak_per_lane=" << peak;
+        if (split) {
+            for (int i = 0; i < clients; ++i)
+                std::cout << " gets" << i << '=' << stats[i].gets.elapsed.count
+                          << " sets" << i << '=' << stats[i].puts.elapsed.count + refused[i].elapsed.count;
+        }
+        std::cout << '\n';
     }
     auto all = std::make_unique<Pair>();
     for (auto& p : stats) {

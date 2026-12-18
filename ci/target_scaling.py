@@ -59,8 +59,8 @@ def devices(row):
             change("write_latency_ticks") * us / writes)
 
 
-def validate(r, *, plain=False):
-    restored(r, plain=plain)
+def validate(r, *, plain=False, clients=20):
+    restored(r, plain=plain, clients=clients)
     check(r["end"]["ring_start_pct"] == 95 and r["end"]["reclaim_pause_us"] == 0
           and earliest_cleaning(r) is None, "control could reach the cleaning trigger")
     counts = devices(r)
