@@ -16,6 +16,35 @@ The [reactor test](../tests/reactor.cpp) uses the same binary key, value width a
 
 For the next comparison the client retained a millisecond wall-clock sample before sending each expiring SET. On an expiry error it now reports the key ID, version, TTL, prior miss flag, elapsed steady time from SET send to GET completion, ACK to GET send, approximate client wall elapsed time and the steady endpoint. Only the original monotonic bounds decide failure. The [socket test](../tests/stream_client.py) forces an invalid early miss and requires failure even with diagnostics enabled.
 
+## Replay on the affected owner
+
+The [replay](../tests/expiry_replay.cpp) walks the original schedule through slot 867,471 and dispatches every command routed to owner 3. It uses the real reactor and circular log on a simulated 4,096-page device with eight foreground slots. It preloads all 1,938 local records in key order. The model checks every reply, including the complete bytes of each value. It also checks each value, expiry time or expected absence after reopening the log.
+
+Each simulated millisecond contains 16 scheduled arrivals across all owners. They use distinct connections. We issue the local subset in slot order and wait for every reply before advancing the clocks. This fixes the request order and changes the amount of grouping. The experiment excludes TLS, SPDK, other owners and host scheduling. It cannot reconstruct the actual arrival times or any refusals in the interrupted trial.
+
+The [12 cases](results/expiry-replay.txt) produced identical summaries on macOS and Linux ARM64. Each checked 183,354 GETs and 32,268 SETs, including 2,014 with a TTL. In the parallel mode the reactor reused 3,984 checks with newest reads first and 4,139 with oldest first. Both read orders and both SET modes produced the following results. Only the last simulated millisecond received a clock adjustment.
+
+| Wall clock adjustment | Elapsed steady time since SET | Owner wall time | Persisted expiry | GET for key 3,351 | GETs returning nil |
+|---|---:|---:|---:|---|---:|
+| None | 96 ms | 55,216 ms | 55,220 ms | version 865,932 | 10,083 |
+| +3 ms | 96 ms | 55,219 ms | 55,220 ms | version 865,932 | 10,083 |
+| +4 ms | 96 ms | 55,220 ms | 55,220 ms | nil | 10,084 |
+
+In all 12 cases, reading the recovered record with the expiry filter disabled found the same 8 KiB payload and deadline. The 4 ms change reproduced the premature-expiry symptom with the correct data still present. It occurred in both modes. We have no evidence of that clock change during the interrupted run. The cause remains open. Keep the original client deadline check.
+
+The [independent checker](../tests/group_probe_results.py) derives the owner population, operation counts and missing replies from the schedule. CTest runs the parallel case with no clock adjustment. To compare all combinations in a release build, run the following from the repository root.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target expiry_replay
+for mode in serial parallel; do
+  for jump in 0 3 4; do
+    ./build/expiry_replay "$mode" "$jump"
+    ./build/expiry_replay "$mode" "$jump" oldest
+  done
+done
+```
+
 ## Instrumented runs
 
 The [retained rows](results/docker-group-probes.jsonl) cover the forward and reverse order with the same binaries. Late GETs took at least 250 µs from scheduled arrival to verified reply. Missed seconds use the [exact count](deadlines.md). Peak backlog counts unfinished requests on one-second boundaries.

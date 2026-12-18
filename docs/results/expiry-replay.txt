@@ -1,0 +1,12 @@
+oldest_first=0 parallel=0 jump_ms=0 gets=183354 writes=32268 timed=2014 misses=10083 joins=4476 reused=0 expiry_commits=1911 clean_commits=24577 verified=1938 wall_ms=55216 expires_ms=55220 watched_get=value
+oldest_first=1 parallel=0 jump_ms=0 gets=183354 writes=32268 timed=2014 misses=10083 joins=4638 reused=0 expiry_commits=1912 clean_commits=24868 verified=1938 wall_ms=55216 expires_ms=55220 watched_get=value
+oldest_first=0 parallel=0 jump_ms=3 gets=183354 writes=32268 timed=2014 misses=10083 joins=4476 reused=0 expiry_commits=1911 clean_commits=24577 verified=1938 wall_ms=55219 expires_ms=55220 watched_get=value
+oldest_first=1 parallel=0 jump_ms=3 gets=183354 writes=32268 timed=2014 misses=10083 joins=4638 reused=0 expiry_commits=1912 clean_commits=24868 verified=1938 wall_ms=55219 expires_ms=55220 watched_get=value
+oldest_first=0 parallel=0 jump_ms=4 gets=183354 writes=32268 timed=2014 misses=10084 joins=4476 reused=0 expiry_commits=1911 clean_commits=24577 verified=1938 wall_ms=55220 expires_ms=55220 watched_get=nil
+oldest_first=1 parallel=0 jump_ms=4 gets=183354 writes=32268 timed=2014 misses=10084 joins=4638 reused=0 expiry_commits=1912 clean_commits=24868 verified=1938 wall_ms=55220 expires_ms=55220 watched_get=nil
+oldest_first=0 parallel=1 jump_ms=0 gets=183354 writes=32268 timed=2014 misses=10083 joins=4476 reused=3984 expiry_commits=1911 clean_commits=24577 verified=1938 wall_ms=55216 expires_ms=55220 watched_get=value
+oldest_first=1 parallel=1 jump_ms=0 gets=183354 writes=32268 timed=2014 misses=10083 joins=4638 reused=4139 expiry_commits=1912 clean_commits=24868 verified=1938 wall_ms=55216 expires_ms=55220 watched_get=value
+oldest_first=0 parallel=1 jump_ms=3 gets=183354 writes=32268 timed=2014 misses=10083 joins=4476 reused=3984 expiry_commits=1911 clean_commits=24577 verified=1938 wall_ms=55219 expires_ms=55220 watched_get=value
+oldest_first=1 parallel=1 jump_ms=3 gets=183354 writes=32268 timed=2014 misses=10083 joins=4638 reused=4139 expiry_commits=1912 clean_commits=24868 verified=1938 wall_ms=55219 expires_ms=55220 watched_get=value
+oldest_first=0 parallel=1 jump_ms=4 gets=183354 writes=32268 timed=2014 misses=10084 joins=4476 reused=3984 expiry_commits=1911 clean_commits=24577 verified=1938 wall_ms=55220 expires_ms=55220 watched_get=nil
+oldest_first=1 parallel=1 jump_ms=4 gets=183354 writes=32268 timed=2014 misses=10084 joins=4638 reused=4139 expiry_commits=1912 clean_commits=24868 verified=1938 wall_ms=55220 expires_ms=55220 watched_get=nil

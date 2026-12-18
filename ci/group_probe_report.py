@@ -55,7 +55,11 @@ def report(rows, logs=None):
             path = logs/r["case"]
             check(bounds(json.loads((path/"clocks").read_text())) == clocks, "changed clock bounds")
             data = read(path)
-            del data["VERSIONS"]
+            versions = data.pop("VERSIONS")
+            count = r["plan"]["keys"]
+            check(set(versions) == {f"k{i}" for i in range(count)}, "incomplete version log")
+            encoded = b"".join(versions[f"k{i}"].to_bytes(8, "little") for i in range(count))
+            check(hashlib.sha256(encoded).hexdigest() == r["digest"], "client version mismatch")
             check(all(r[k] == v for k, v in data.items()) and
                   hashlib.sha256((path/"client").read_bytes()).hexdigest() == h["client"],
                   "original log mismatch")

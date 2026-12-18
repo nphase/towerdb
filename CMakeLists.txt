@@ -292,6 +292,10 @@ add_test(NAME progress_trace COMMAND progress_tests)
 add_executable(reactor_tests tests/reactor.cpp)
 target_link_libraries(reactor_tests PRIVATE towerdb Threads::Threads)
 add_test(NAME reactor COMMAND reactor_tests)
+add_executable(expiry_replay tests/expiry_replay.cpp)
+target_link_libraries(expiry_replay PRIVATE towerdb Threads::Threads)
+add_test(NAME expiry_replay COMMAND expiry_replay parallel 0)
+set_tests_properties(expiry_replay PROPERTIES TIMEOUT 180)
 # The simulated I/O and churn loops run substantially slower under
 # instrumentation. Keep the ordinary build's timeout unchanged.
 if(CMAKE_CXX_FLAGS MATCHES "-fsanitize=[^ ]*thread")

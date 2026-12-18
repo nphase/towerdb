@@ -20,6 +20,8 @@ TowerDB already had simulated storage faults and a fake completion queue. The [r
 
 Each schedule checks that unrelated reads can complete, a dependent read waits, a connected writer gets its acknowledgment only after the final flush, and a disconnected writer’s accepted mutation survives recovery. The tests also check exactly when maintenance runs, whether a GET admitted before expiry still returns its value and how much time the profile attributes to queueing and storage. A separate test moves wall time backward while the periodic flush and maintenance timers advance. To replay, run `ctest --test-dir build -R '^reactor$' --output-on-failure`. Failures identify the varied inputs. This is bounded coverage. The socket loop, OS scheduling, physical device and every possible interleaving remain outside it.
 
+The [owner replay](group-probes.md#replay-on-the-affected-owner) extends this method to the 215,622 requests leading up to a failed expiry check. It changes read completion order, parallel SET verification and wall time independently. In all 12 cases the recovered value and deadline matched. The test can reproduce the symptom with a controlled clock adjustment. We still need the actual owner clock and expiry decision if it recurs.
+
 The [asynchronous expiry tests](async-expiry.md#ordering-and-recovery) use the same split clocks to move wall time backward while the storage queue is stalled. They verify the lifetime of borrowed reads, visibility of changed keys until the publication barrier, and progress on independent GETs. The [paired runs](async-expiry.md#paired-trials) also measure the seconds containing expiry separately from the worst second of each run.
 
 ### Checking publication order with TLA+
