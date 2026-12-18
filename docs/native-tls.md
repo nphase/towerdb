@@ -181,6 +181,14 @@ The [instrumented repeat](owner-watch.md) compares pauses across four owners, tw
 
 The Linux [native TLS regression test](../tests/native_tls.py) also exercises the handshake worker when an extra CPU is available. It repeats credential rejection, the AUTH gate, fragmented pipelines, output backpressure, process loss, slot reuse and recovery. It holds 24 partial negotiations during a fresh authenticated command and then stops the server with those peers still connected.
 
+The Linux `tls_client_limit` test fills the global 512-client limit while the worker is enabled. One authenticated observer stays connected, and 511 partial handshakes take the remaining slots. Sixteen extra connections must close without entering TLS. A durable SET and GET must still succeed on the observer. The test closes all partial connections, checks the abandoned count and authenticates a fresh client. It repeats three times per layout. With the default pending limit there is still one pending slot free, so this exercises the overall connection limit separately from [pending admission](#pending-connections).
+
+The test needs two allowed CPUs and a soft descriptor limit of at least 1,024. It runs one owner and, when possible, up to four owners plus the worker. The ARM64 Linux fixture passed five consecutive runs on one and four owners and separate runs on two and three owners. A single owner layout with the worker exercised 1,533 abandoned handshakes and 48 additional refusals across its three rounds. This check uses temporary files and loopback. It does not measure scheduled latency.
+
+```sh
+ctest --test-dir build -R '^tls_client_limit$' --repeat until-fail:5 --output-on-failure
+```
+
 The file-backed suite also passed under GCC ThreadSanitizer in the ARM64 Linux fixture with `TSAN_OPTIONS=halt_on_error=1`. The exercised modes included one and two owners using the worker. To repeat with a Linux toolchain that supplies the runtime, run from the source directory.
 
 ```sh
@@ -188,6 +196,7 @@ cmake -S . -B build-handshake-tsan -DCMAKE_CXX_COMPILER=g++ \
   -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -fno-pie -no-pie -g"
 cmake --build build-handshake-tsan --target towerd --parallel 3
 TSAN_OPTIONS=halt_on_error=1 python3 -B tests/native_tls.py ./build-handshake-tsan/towerd
+TSAN_OPTIONS=halt_on_error=1 python3 -B tests/native_tls.py ./build-handshake-tsan/towerd --client-limit
 ```
 
 Use [the allocator image](allocator.md#reproduce) with at least twelve allowed CPUs, enough guest memory for the 5 GiB SPDK pool and the clients, and an empty output directory. The first two suites use one controller. The last creates four RAM devices. The first attempt at the larger fixture stopped on a Python import conflict before loading any keys. The common controller setup now lives in [the SPDK fixture](../tests/spdk_group.py).

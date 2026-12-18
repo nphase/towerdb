@@ -176,6 +176,19 @@ def deadlines(ctx, port):
             pass
 
 
+def wait_stats(active, stream, **expected):
+    end = time.monotonic() + 3
+    while True:
+        active.sendall(encode("INFO"))
+        fields = dict(line.split(b":", 1) for line in reply(stream).splitlines()
+                      if line.startswith((b"mtls_", b"connected_clients:")))
+        data = {k.decode(): int(v) for k, v in fields.items()}
+        if all(data[k] == v for k, v in expected.items()):
+            return data
+        assert time.monotonic() < end, (data, expected)
+        time.sleep(.005)
+
+
 def admission(root, owners, *options):
     ctx = context(root)
     with serve(root, owners, "--mtls-pending", "1", "--profile-handshakes", *options) as (port, _), \
@@ -183,16 +196,7 @@ def admission(root, owners, *options):
         authenticate(active, stream)
 
         def stats(**expected):
-            end = time.monotonic() + 3
-            while True:
-                active.sendall(encode("INFO"))
-                fields = dict(line.split(b":", 1) for line in reply(stream).splitlines()
-                              if line.startswith((b"mtls_", b"connected_clients:")))
-                data = {k.decode(): int(v) for k, v in fields.items()}
-                if all(data[k] == v for k, v in expected.items()):
-                    return data
-                assert time.monotonic() < end, (data, expected)
-                time.sleep(.005)
+            return wait_stats(active, stream, **expected)
 
         def refused():
             try:
@@ -308,11 +312,58 @@ def handshakes(root):
     print("verified isolated handshake CPU, multiplexing and shutdown", flush=True)
 
 
+def client_limit(root):
+    import resource
+    cpus = sorted(os.sched_getaffinity(0))
+    soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    if len(cpus) < 2 or (soft != resource.RLIM_INFINITY and soft < 1024):
+        print("need two allowed CPUs and a descriptor limit of at least 1024")
+        sys.exit(77)
+    ctx = context(root)
+    for owners in sorted({1, min(4, len(cpus)-1)}):
+        with serve(root, owners, "--handshake-cpu", str(cpus[0])) as (port, _), \
+                connect(ctx, port) as (active, stream):
+            authenticate(active, stream)
+
+            def observe(count):
+                return wait_stats(active, stream, mtls_pending=count, connected_clients=count+1)
+
+            for cycle in range(3):
+                with ExitStack() as peers:
+                    # The authenticated observer occupies the last global
+                    # slot but no pending slot. Pace the connect backlog.
+                    for i in range(1, 512):
+                        s = peers.enter_context(socket.create_connection((HOST, port), timeout=3))
+                        s.sendall(b"\x16\x03")
+                        if i % 32 == 0:
+                            observe(i)
+                    full = observe(511)
+                    assert full["mtls_submitted"] == 512 * (cycle + 1)
+                    for _ in range(16):
+                        with socket.create_connection((HOST, port), timeout=3) as raw:
+                            try:
+                                assert raw.recv(1) == b""
+                            except ConnectionResetError:
+                                pass
+                    active.sendall(encode("SET", KEYS[0], VALUES[0]) + encode("GET", KEYS[0]))
+                    assert [reply(stream), reply(stream)] == [b"+OK", VALUES[0]]
+                    assert observe(511) == full
+                assert observe(0)["mtls_abandoned"] == 511 * (cycle + 1)
+                with connect(ctx, port) as (new, reader):
+                    authenticate(new, reader)
+                after = observe(0)
+                assert after["mtls_handoffs"] == after["mtls_authenticated"] == cycle + 2
+                assert after["mtls_handshakes"] == cycle + 2 and after["mtls_limit_refused"] == 0
+            print("verified global client limit and reuse", owners, flush=True)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     certificates(root)
     multiple = not hasattr(os, "sched_getaffinity") or len(os.sched_getaffinity(0)) >= 2
-    if len(sys.argv) > 2:
+    if sys.argv[2:] == ["--client-limit"]:
+        client_limit(root)
+    elif len(sys.argv) > 2:
         with serve(root, 2 if multiple else 1) as (port, _):
             check(root, port, PASSWORD)
             benchmark(sys.argv[2], root, port, PASSWORD, HOST)

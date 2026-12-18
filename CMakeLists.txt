@@ -161,6 +161,11 @@ if(OpenSSL_FOUND)
         add_test(NAME native_tls COMMAND ${Python3_EXECUTABLE} -B
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_tls.py $<TARGET_FILE:towerd>)
         set_tests_properties(native_tls PROPERTIES TIMEOUT 60)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_test(NAME tls_client_limit COMMAND ${Python3_EXECUTABLE} -B
+                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_tls.py $<TARGET_FILE:towerd> --client-limit)
+            set_tests_properties(tls_client_limit PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+        endif()
     endif()
 endif()
 option(TOWER_RAFT "Build experimental three-voter Linux node" OFF)
