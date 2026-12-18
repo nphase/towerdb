@@ -55,12 +55,12 @@ def invalid(root):
 
 
 @contextmanager
-def serve(root, owners, *options, shutdown=10):
+def serve(root, owners, *options, shutdown=10, prefix="store"):
     port = free_port()
     extra = ["--reactor", "--shards", str(owners)] if owners else []
     if owners > 1:
         extra += ["--rotate-accept", "--adaptive-wake"]
-    args = [sys.argv[1], "--file", root/f"store-{owners}", "--pages", "4096", "--keys", "1024",
+    args = [sys.argv[1], "--file", root/f"{prefix}-{owners}", "--pages", "4096", "--keys", "1024",
             "--mtls-bind", HOST, "--port", str(port), *extra, *options]
     proc = subprocess.Popen(args, env=environment(root), stdout=subprocess.PIPE)
     try:
@@ -358,6 +358,82 @@ def client_limit(root):
             print("verified global client limit and reuse", owners, flush=True)
 
 
+def live_churn(root, owners, latency):
+    from contextlib import closing
+    import redis
+    import sqlite3
+    tools = Path(__file__).resolve().parents[1] / "tools"
+    journal, log = root/"live.db", root/"timing"
+    first, count = 100_000_000_000 - 120, 120
+
+    def execute(tool, *args, fail=False):
+        result = subprocess.run([sys.executable, "-B", tools/tool, *args], env=environment(root),
+                                capture_output=True, timeout=30)
+        assert PASSWORD.encode() not in result.stdout + result.stderr
+        if fail:
+            assert result.returncode and not result.stdout
+            return result.stderr
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    with serve(root, owners, "--durability", "durable", prefix="live") as (port, server):
+        endpoint = [HOST, str(port), root]
+        good = execute("live_capacity.py", "load", journal, *endpoint, "--first", str(first),
+                       "--count", str(count), "--checkpoint-keys", "37", "--msetnx")
+        assert good["written"] == count
+        cmd = [*endpoint, "--latency", latency, "--rate", "1600", "--seconds", "1", "--ttl-ms", "100"]
+        # An identical value with an unexpected deadline must fail before slot zero.
+        with redis.Redis(host=HOST, port=port, password=PASSWORD, ssl=True, ssl_check_hostname=True,
+                         ssl_ca_certs=str(root/"server-ca.crt"), ssl_certfile=str(root/"client.crt"),
+                         ssl_keyfile=str(root/"client.key"), socket_timeout=5) as client:
+            last = (first+count-1).to_bytes(8, "little")
+            original = client.get(last)
+            assert client.set(last, original, px=60000)
+            execute("live_churn.py", "run", journal, root/"bad", *cmd, fail=True)
+            assert "WINDOW" not in (root/"bad").read_text()
+            assert client.set(last, original)
+            execute("live_capacity.py", "verify", journal, *endpoint)
+        report = execute("live_churn.py", "run", journal, log, *cmd)
+        assert report["commands"] == 1600 and report["deadlines"]["gets"] == 1360
+        with closing(sqlite3.connect(journal)) as db:
+            seed, = db.execute("SELECT seed FROM progress").fetchone()
+        assert seed.hex() not in log.read_text()
+        # A real TLS size check against a small fixture must stop even a 100B
+        # plan before preload. This exercises the 64-bit CLI, not capacity.
+        probe = subprocess.run(
+            [latency, "--churn-ms", "0", "--live-range", "0", "--verify-mget", str(owners),
+             "--windows-stream", "--poll-workers", "2", "--tls", HOST, root/"server-ca.crt",
+             root/"client.crt", root/"client.key", str(port), "20", "16000", "259200", "100000000000"],
+            env=dict(environment(root), TOWER_CAPACITY_SEED=seed.hex()), timeout=10, capture_output=True)
+        assert probe.returncode and b"unexpected reply" in probe.stderr and b"PRELOAD" not in probe.stdout
+        assert b"keys=100000000000 " in probe.stdout and b"live_first=0 " in probe.stdout
+        server.kill()
+        assert server.wait(10) == -signal.SIGKILL
+
+    with serve(root, owners, "--durability", "durable", prefix="live") as (port, _):
+        args = [HOST, str(port), root]
+        verified = execute("live_churn.py", "verify", journal, log, *args)
+        assert verified["checked"] == count and verified["digest"] == report["digest"]
+        assert verified["persistent"] + verified["expired"] == count and verified["expired"] > 0
+        altered = root/"wrong"
+        data = log.read_text()
+        fingerprint = data.split("seed0=", 1)[1].split()[0]
+        altered.write_text(data.replace(f"seed0={fingerprint}", f"seed0={int(fingerprint) ^ 1}", 1))
+        assert b"does not match" in execute("live_churn.py", "verify", journal, altered, *args, fail=True)
+        # One corrupt byte in a persistent record must invalidate the scan.
+        with redis.Redis(host=HOST, port=port, password=PASSWORD, ssl=True, ssl_check_hostname=True,
+                         ssl_ca_certs=str(root/"server-ca.crt"), ssl_certfile=str(root/"client.crt"),
+                         ssl_keyfile=str(root/"client.key"), socket_timeout=5) as client:
+            for i in range(first, first + count):
+                key = i.to_bytes(8, "little")
+                data = client.get(key)
+                if data:
+                    assert client.set(key, data[:-1] + bytes([data[-1] ^ 1]))
+                    break
+        assert b"recovery mismatch" in execute("live_churn.py", "verify", journal, log, *args, fail=True)
+    print("verified full-width capacity churn and encrypted recovery", owners, flush=True)
+
+
 def group_witness(root, owners):
     tool = Path(__file__).resolve().parents[1] / "tools/group_witness.py"
     for action in ("write", "verify"):
@@ -388,6 +464,7 @@ with tempfile.TemporaryDirectory() as tmp:
         with serve(root, 2 if multiple else 1) as (port, _):
             check(root, port, PASSWORD)
             benchmark(sys.argv[2], root, port, PASSWORD, HOST)
+        live_churn(root, 2 if multiple else 1, sys.argv[2])
     else:
         invalid(root)
         for owners in ([0, 1, 2] if multiple else [0, 1]):

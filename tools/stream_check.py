@@ -100,13 +100,21 @@ def verify(path, client=None, *, deadlines=False):
     with path.open(encoding="ascii") as f:
         p = fields(f.readline().split())
         rate, keys, duration = p["rate"], p["keys"], p["seconds"]
+        live = "live_format" in p
         split = p["clients"] in (40, 60)
+        if live:
+            check(client is None, "use live_churn.py verify with the capacity journal")
+            check(p["live_format"] == 1 and "mixed_records" not in p and not split
+                  and "watch_cpu" not in p and p.get("verify_preload") == 1
+                  and 0 <= p["live_first"] <= 100_000_000_000 - keys, "invalid live plan")
+        else:
+            check(p["mixed_records"] == 1 and "live_first" not in p, "invalid mixed plan")
         check((split and p.get("key_lanes") == 20 and keys >= p["clients"] and "watch_cpu" not in p)
               or (p["clients"] == 20 and "key_lanes" not in p), "invalid key routing")
         check(p["stream_slots"] == 16384 and 1 <= p["poll_workers"] <= 20
-              and p["capacity"] == p["windows"] == p["mixed_records"] == 1
-              and 20 <= keys == p["write_keys"] <= 4194304 and keys % 20 == 0
-              and p["max_key_bytes"] == 256 and p["max_value_bytes"] == 8192
+              and p["capacity"] == p["windows"] == 1
+              and 20 <= keys == p["write_keys"] <= (100_000_000_000 if live else 4194304) and keys % 20 == 0
+              and p["max_key_bytes"] == (8 if live else 256) and p["max_value_bytes"] == 8192
               and 1 <= duration <= 604800 and 20 <= rate <= 10000000 and rate % 20 == 0
               and 0 <= p["churn_ms"] <= 60000, "invalid streaming plan")
         offered = duration * rate
@@ -127,7 +135,7 @@ def verify(path, client=None, *, deadlines=False):
             check(line.endswith("\n"), "truncated record")
             name, *parts = line.split()
             if name == "SCHEDULE_NS":
-                check(p.get("verify_preload") and not announced and not seconds and len(parts) == 1 and
+                check(not live and p.get("verify_preload") and not announced and not seconds and len(parts) == 1 and
                       parts[0].isdecimal() and int(parts[0]) > 0, "invalid origin")
                 announced = True
                 continue
@@ -154,7 +162,7 @@ def verify(path, client=None, *, deadlines=False):
             if name == "WATCH":
                 rows[name] = json.loads(" ".join(parts))
             elif name == "VERSIONS":
-                check(len(parts) == keys, "wrong ledger size")
+                check(not live and len(parts) == keys, "wrong ledger size")
                 versions = latest(keys, offered)
                 digest = hashlib.sha256()
                 for i, v in enumerate(versions):
@@ -164,6 +172,18 @@ def verify(path, client=None, *, deadlines=False):
             else:
                 rows[name] = fields(parts)
 
+    if live:
+        from live_schedule import Versions
+        schedule = Versions(keys, offered)
+        ledger = rows.pop("LIVE")
+        seed = [ledger.pop(f"seed{i}") for i in range(4)]
+        check("VERSIONS" not in rows and all(0 <= v < 1 << 64 for v in seed)
+              and ledger == {f"w{i}": n for i, n in enumerate(schedule.counts)}
+              and rows["GET_8192"]["samples"] == offered * 17 // 20, "invalid live totals")
+        live_plan = dict(first=p["live_first"], count=keys, owners=p["preload_owners"],
+                         ttl_ms=p["churn_ms"], commands=offered, format=p["live_format"],
+                         seed_sha256=b"".join(v.to_bytes(8, "little") for v in seed).hex())
+        rows["VERSIONS"] = hashlib.sha256(json.dumps(live_plan, sort_keys=True).encode()).hexdigest()
     check("report_cpu" not in p or "watch_cpu" in p, "reporter without clock observer")
     if "watch_cpu" in p:
         check("WATCH" in rows, "missing watch data")
@@ -211,6 +231,8 @@ def verify(path, client=None, *, deadlines=False):
                   peak_backlog=peak_backlog, client_peak_kib=rss, digest=rows["VERSIONS"],
                   get_p99_ns=rows["GET"]["p99_ns"], get_p999_ns=rows["GET"]["p999_ns"],
                   checked=0)
+    if live:
+        result["live"] = live_plan
     exact = counts.summary(rows["GET"])
     if deadlines:
         result["deadlines"] = dict(**exact, set_p99_ns=rows["SET"]["p99_ns"],

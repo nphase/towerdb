@@ -1,5 +1,7 @@
 # Verifying live records across a restart
 
+To apply 85/15 traffic to a completed checkpointed population and verify the resulting values and expiries after restart, use the [live workload procedure](live-churn.md).
+
 The [interrupted million-key load](#one-million-full-values) reopened four file-backed NVMe/TCP targets twice and verified every value.
 
 The [four-controller follow-up](nvme-set.md#live-capacity) repeated the same check at eight times the storage capacity. It verified 522,404 values across two separate loads.

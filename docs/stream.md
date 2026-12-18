@@ -6,6 +6,8 @@ The [retained runs](results/docker-cycle-stream.jsonl) use the same 85/15 schedu
 
 The [file-backed trials](file-cycle.md) use the same streaming client with the optional `--preload-msetnx OWNERS` flag after `--churn-ms N`. The header includes `preload_owners` and the next line gives `PRELOAD groups=N elapsed_ns=N`. This time ends before the scheduled phase begins. The normal streaming verifier accepts both log formats.
 
+The [full-value mode](live-churn.md) uses a completed load journal, eight-byte keys and a fixed-size summary for populations up to 100 billion. Its write schedule visits keys without replacement within each cycle.
+
 ## Results
 
 A late GET takes at least 250 µs from scheduled arrival to verified reply. A slow second has GET p99 at least 250 µs. Peak backlog counts scheduled commands still outstanding at the worst second boundary. Peak queue counts completed samples waiting for the reporter on its busiest connection. The two counts measure different queues. Waiting time sums the portion of GET dispatch delay occupied by earlier responses on the same connection. It can exceed wall time because many scheduled requests wait together.

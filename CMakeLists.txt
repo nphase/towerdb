@@ -283,6 +283,7 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(read_bench PROPERTIES TIMEOUT 60)
 endif()
 if(Python3_Interpreter_FOUND)
+    add_test(NAME live_versions COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/live_versions.py)
     add_test(NAME route_capacity COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/route_capacity.py
              $<TARGET_FILE:towerd> $<TARGET_FILE:route_counts>)
     set_tests_properties(route_capacity PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)

@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Mutate a dedicated checkpointed capacity fixture once, then verify after restart."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+
+import redis
+import capacity_journal as progress
+from live_capacity import batches, preflight
+from live_schedule import Versions
+from powercheck import connect, require, value
+import stream_check
+
+
+def inspect(path, state, owners):
+    result = stream_check.verify(path, deadlines=True)
+    plan = result["live"]
+    require(plan["seed_sha256"] == hashlib.sha256(state.seed).hexdigest()
+            and (plan["first"], plan["count"], plan["owners"]) == (state.first, state.count, owners),
+            "stream does not match this journal or owner count")
+    return result
+
+
+def run(args, state, owners):
+    cmd = [args.latency, "--churn-ms", str(args.ttl_ms), "--live-range", str(state.first),
+           "--verify-mget", str(owners), "--windows-stream", "--poll-workers", str(args.workers),
+           "--tls", args.host, args.certs / "server-ca.crt", args.certs / "client.crt",
+           args.certs / "client.key", str(args.port), "20", str(args.rate), str(args.seconds),
+           str(state.count)]
+    with args.log.open("xb") as log:
+        subprocess.run(cmd, check=True, stdout=log, env=dict(os.environ, TOWER_CAPACITY_SEED=state.seed.hex()))
+        os.fsync(log.fileno())
+    result = inspect(args.log, state, owners)
+    require(result["commands"] == args.rate * args.seconds and result["seconds"] == args.seconds
+            and result["live"]["ttl_ms"] == args.ttl_ms, "unexpected schedule")
+    return result
+
+
+def recover(client, state, result, workers):
+    plan = result["live"]
+    versions = Versions(state.count, plan["commands"])
+    if plan["ttl_ms"]:
+        time.sleep(plan["ttl_ms"] / 1000 + .01)
+    stop = threading.Event()
+
+    def scan(worker):
+        checked = expired = 0
+        try:
+            with client.pipeline(transaction=False) as pipe:
+                for ids in batches(state.first, state.count, workers, worker):
+                    if stop.is_set():
+                        break
+                    for i in ids:
+                        k = i.to_bytes(8, "little")
+                        pipe.get(k).pttl(k)
+                    replies = pipe.execute()
+                    require(len(replies) == len(ids) * 2, "short recovery pipeline")
+                    for j, i in enumerate(ids):
+                        v = versions.version(i - state.first)
+                        missing = bool(plan["ttl_ms"] and v and (v - 1) // 20 % 16 == 0)
+                        expected = None if missing else value(state.seed, i, v + 1)
+                        require(replies[2*j] == expected and replies[2*j+1] == (-2 if missing else -1),
+                                f"recovery mismatch at ID {i} version {v}")
+                        expired += missing
+                        checked += 1
+            return checked, expired
+        except BaseException:
+            stop.set()
+            raise
+
+    start = time.monotonic_ns()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        totals = list(pool.map(scan, range(workers)))
+    checked, expired = map(sum, zip(*totals))
+    # The expiry sweeper may still have indexed, logically expired keys.
+    require(checked == state.count and checked - expired <= client.dbsize() <= checked,
+            "incomplete recovery scan or unexpected key count")
+    return dict(result, checked=checked, expired=expired, persistent=checked - expired,
+                recovery_scan_ns=time.monotonic_ns() - start)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["run", "verify"])
+    parser.add_argument("witness", type=Path)
+    parser.add_argument("log", type=Path)
+    parser.add_argument("host")
+    parser.add_argument("port", type=int)
+    parser.add_argument("certs", type=Path)
+    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--latency", help="path to the OpenSSL-enabled latency client")
+    parser.add_argument("--rate", type=int)
+    parser.add_argument("--seconds", type=int)
+    parser.add_argument("--ttl-ms", type=int, help="0 disables expiry")
+    args = parser.parse_args()
+    mutate = args.action == "run"
+    if any((v is not None) != mutate for v in (args.latency, args.rate, args.seconds, args.ttl_ms)):
+        parser.error("--latency, --rate, --seconds and --ttl-ms are required only for run")
+    if not 1 <= args.workers <= 20:
+        parser.error("expected 1 to 20 workers")
+    # Keep an exclusive lock on the original journal throughout mutation.
+    with progress.journal(args.witness, readonly=not mutate) as db, connect(args) as client:
+        state = progress.read(db)
+        require(state.done == state.count and state.count % 20 == 0,
+                "need a completed journal with a multiple of 20 keys")
+        preflight(client, state.first, state.count, args.workers)
+        owners = client.info()["shards"]
+        require(type(owners) is int and 1 <= owners <= 64, "invalid owner count")
+        if mutate:
+            result = run(args, state, owners)
+        else:
+            result = recover(client, state, inspect(args.log, state, owners), args.workers)
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, KeyError, ValueError, sqlite3.Error, redis.RedisError, subprocess.CalledProcessError) as e:
+        sys.exit(f"live churn stopped: {e}")

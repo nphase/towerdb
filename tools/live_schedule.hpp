@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: BUSL-1.1
+#pragma once
+#include "mixed_records.hpp"
+#include <charconv>
+#include <memory>
+#include <numeric>
+#include <string_view>
+#ifdef TOWER_CLIENT_TLS
+#include <openssl/evp.h>
+#endif
+
+namespace bench::live {
+constexpr uint64_t limit = 100000000000ULL;
+
+// Each lane owns its keys in connection order. SETs walk a permutation
+// without replacement. GETs sample that permutation with replacement.
+// This lets us find the last SET for any GET in constant space and time.
+struct Schedule {
+    uint64_t first, width, stride = 1000003;
+    Schedule(uint64_t start, uint64_t count) : first(start), width(count / mixed::clients) {
+        if (start >= limit || count > limit - start || !width || count % mixed::clients)
+            throw std::invalid_argument("invalid capacity range");
+        while (std::gcd(stride, width) != 1)
+            ++stride;
+    }
+    static uint64_t prefix(uint64_t n) {
+        return n / 20 * 3 + (n % 20 > 0) + (n % 20 > 7) + (n % 20 > 14);
+    }
+    static uint64_t prior(uint64_t lane, uint64_t round) {
+        return prefix(lane + round) - prefix(lane);
+    }
+    struct Target {
+        uint64_t offset, version;
+    };
+    Target target(uint64_t slot) const {
+        const auto lane = slot % 20, writes = prior(lane, slot / 20);
+        const auto ordinal = mixed::churn_write(slot) ? writes % width
+                                                     : mixed::churn_key(slot, width * 20) / 20;
+        const auto offset = ((stride * ordinal + lane * 31337) % width) * 20 + lane;
+        if (ordinal >= writes)
+            return {offset, 0};
+        // Undo the lane rotation and the 0,7,14 write pattern. The
+        // internal version is slot + 1, with zero denoting the initial load.
+        const auto last = writes - 1 - (writes - 1 - ordinal) % width;
+        const auto index = last + prefix(lane);
+        const auto round = index / 3 * 20 + index % 3 * 7 - lane;
+        return {offset, round * 20 + lane + 1};
+    }
+};
+
+// Only expiring writes need the actual send/ack interval. Never evict
+// a possible live interval. Each lane is touched by exactly one worker.
+struct History {
+    using State = mixed::State;
+    std::array<State, 4096> timed{};
+    State scratch;
+    uint64_t writes = 0;
+    State& entry(uint64_t version) {
+        return timed[((version - 1) / 20 / 16) % timed.size()];
+    }
+    void acknowledge(uint64_t version, int ttl, State::Time sent, State::Time finish, uint32_t wall) {
+        if (ttl) {
+            auto& prev = entry(version);
+            if (prev.version && sent < prev.latest)
+                throw std::runtime_error("live TTL history exhausted");
+            prev.acknowledge(version, ttl, sent, finish, wall);
+        }
+        ++writes;
+    }
+    State& before(uint64_t version, int ttl) {
+        scratch = {};
+        scratch.version = version;
+        if (ttl && version && mixed::timed(version - 1)) {
+            auto& record = entry(version);
+            if (record.version == version)
+                return record;
+            if (record.version < version)
+                throw std::runtime_error("missing live write acknowledgment");
+            // A newer interval could only replace this one after its deadline.
+            scratch.expiring = scratch.missing = true;
+        }
+        return scratch;
+    }
+};
+
+inline std::string little(uint64_t n) {
+    std::string out(8, '\0');
+    for (size_t i = 0; i < 8; ++i)
+        out[i] = static_cast<char>(n >> (8 * i));
+    return out;
+}
+
+struct Values {
+    std::string seed;
+    std::array<uint64_t, 4> fingerprint{};
+    explicit Values(std::string_view hex) {
+#ifdef TOWER_CLIENT_TLS
+        if (hex.size() != 64)
+            throw std::invalid_argument("expected 32-byte capacity seed");
+        for (auto p = hex.data(); p != hex.data() + hex.size(); p += 2) {
+            unsigned byte;
+            auto [end, err] = std::from_chars(p, p + 2, byte, 16);
+            if (err != std::errc{} || end != p + 2)
+                throw std::invalid_argument("invalid capacity seed");
+            seed += static_cast<char>(byte);
+        }
+        unsigned char digest[32];
+        if (!EVP_Digest(seed.data(), seed.size(), digest, nullptr, EVP_sha256(), nullptr))
+            throw std::runtime_error("capacity seed fingerprint failed");
+        for (size_t i = 0; i < sizeof(digest); ++i)
+            fingerprint[i / 8] |= uint64_t(digest[i]) << (8 * (i % 8));
+#else
+        throw std::invalid_argument("live capacity requires an OpenSSL build");
+#endif
+    }
+    std::string payload(uint64_t id, uint64_t version) const {
+#ifdef TOWER_CLIENT_TLS
+        // Match powercheck.value(seed, id, seq). Initial sequence is 1.
+        const auto input = seed + "value" + little(id) + little(version + 1);
+        std::string out(8192, '\0');
+        std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+        if (!ctx || !EVP_DigestInit_ex(ctx.get(), EVP_shake256(), nullptr) ||
+            !EVP_DigestUpdate(ctx.get(), input.data(), input.size()) ||
+            !EVP_DigestFinalXOF(ctx.get(), reinterpret_cast<unsigned char*>(out.data()), out.size()))
+            throw std::runtime_error("capacity value generation failed");
+        return out;
+#else
+        throw std::invalid_argument("live capacity requires an OpenSSL build");
+#endif
+    }
+};
+} // namespace bench::live

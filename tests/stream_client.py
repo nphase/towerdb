@@ -22,6 +22,13 @@ for bad in (["--windows-stream"], ["--mixed-records", "--windows-stream", "--pol
             ["--trace-requests", *options], ["--trace-capacity", *options]):
     assert subprocess.run([binary, *bad, "1", "20", "120", "3", "40"], timeout=5).returncode == 2
 
+for args in (["--live-range", "0"], ["--live-range", "-1", "--verify-mget", "4"],
+             ["--live-range", "0", "--verify-mget", "4"]):
+    # Live updates require verified preload, valid bounds and mutual TLS.
+    cmd = [binary, "--churn-ms", "0", *args, "--windows-stream", "--poll-workers", "2"]
+    assert subprocess.run([*cmd, "1", "20", "120", "3", "40"], timeout=5).returncode == 2
+assert subprocess.run([binary, *options, "1", "20", "120", "3", "100000000000"], timeout=5).returncode == 2
+
 refusals = {0, 7, 134, 248}
 third_second, printed = Event(), Event()
 versions = [0] * 40

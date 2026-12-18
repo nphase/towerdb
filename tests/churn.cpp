@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "../tools/latency_connection.hpp"
 #include "../tools/mixed_records.hpp"
+#include "../tools/live_schedule.hpp"
+#include <vector>
 #include "../tools/poll_gaps.hpp"
 #include "../tools/sample_queue.hpp"
 
@@ -21,7 +23,54 @@ void reject(auto fn) {
     require(false);
 }
 
+void live_schedule() {
+    using namespace bench;
+    for (uint64_t count : {20, 40, 260, 7820}) {
+        live::Schedule plan(live::limit - count, count);
+        std::vector<uint64_t> seen(count);
+        uint64_t writes[20]{};
+        for (uint64_t slot = 0; slot < count * 30; ++slot) {
+            auto lane = slot % 20;
+            require(live::Schedule::prior(lane, slot / 20) == writes[lane]);
+            auto [id, version] = plan.target(slot);
+            require(id < count && id % 20 == lane && seen[id] == version);
+            if (mixed::churn_write(slot)) {
+                if (writes[lane] < count / 20)
+                    require(!version);
+                ++writes[lane];
+                seen[id] = slot + 1;
+            }
+        }
+        for (auto v : seen)
+            require(v != 0);
+    }
+    live::Schedule full(0, live::limit);
+    for (uint64_t slot : {4294967296ULL, 6912000000ULL, 6047999999999ULL}) {
+        auto [id, version] = full.target(slot);
+        require(id < live::limit && id % 20 == slot % 20);
+        if (version)
+            require(version <= slot && mixed::churn_write(version - 1) &&
+                    full.target(version - 1).offset == id);
+    }
+    live::Schedule factor(0, 1000003 * 20);
+    require(factor.target(0).offset != factor.target(140).offset);
+    live::History history;
+    State::Time t{};
+    history.acknowledge(1, 100, t, t, 0);
+    require(history.before(1, 100).check(true, t + 100ms, t + 100ms));
+    reject([&] { history.before(1, 100).check(false, t + 100ms, t + 100ms); });
+    constexpr uint64_t next = 1 + 20 * 16 * 4096 * 5;
+    reject([&] { history.before(next, 100); });
+    reject([&] { history.acknowledge(next, 100, t + 90ms, t + 91ms, 0); });
+    history.acknowledge(next, 100, t + 110ms, t + 111ms, 0);
+    require(!history.before(1, 100).check(true, t + 200ms, t + 200ms));
+    reject([&] { history.before(1, 100).check(false, t + 200ms, t + 200ms); });
+    require(!history.before(next, 100).check(false, t + 200ms, t + 200ms));
+    require(!history.before(1, 0).expiring && !history.before(0, 100).expiring);
+}
+
 int main() {
+    live_schedule();
     // Overflow must preserve the unread entries. Exercise repeated reuse.
     bench::SampleQueue<int, 3> queue;
     int sample = -1;

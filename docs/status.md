@@ -24,7 +24,7 @@ The [initial model](experiments.md#device-fault-model) supplies deterministic fa
 
 | Phase | Working today | Evidence still needed |
 |---|---|---|
-| M1 · Index | Billion-key benchmarks and a two-host test of 100 billion index entries. All 100 billion IDs routed. [One million live values verified](live-capacity.md#one-million-full-values). [The loader can check live limits](live-capacity.md#checking-a-planned-population-against-the-live-server). | Full live payloads on one host with measured memory use and recovery. |
+| M1 · Index | Billion-key benchmarks and a two-host test of 100 billion index entries. All 100 billion IDs routed. [One million live values verified](live-capacity.md#one-million-full-values). [The loader can check live limits](live-capacity.md#checking-a-planned-population-against-the-live-server). [Timed updates and restart on the same capacity fixture](live-churn.md). | Full live payloads on one host with measured memory use and recovery. |
 | M2 · NVMe | SPDK reads and writes, DMA buffers, NVMe/TCP and virtual PCIe comparison with direct I/O. | Physical PCIe drives under sustained traffic. |
 | M3 · Network | Pinned owners, multiple controllers, RESP, Redis comparisons, AUTH, mutual TLS and a shared limit on pending connections. | Remote multicore test with separate client and server hosts, including connection churn. |
 | M4 · Space and expiry | TTL, asynchronous expiry and reclamation, circular log, packing, high-fill tests and [offline drive counters](operations.md#measuring-controller-and-media-writes). | Sustainable write admission and physical NAND wear at steady state. |

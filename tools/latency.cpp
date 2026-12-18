@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "histogram.hpp"
 #include "mixed_records.hpp"
+#include "live_schedule.hpp"
 #include "store.hpp"
 #include "request_trace.hpp"
 #include "latency_connection.hpp"
@@ -192,6 +193,16 @@ int main(int argc, char** argv) try {
         --argc;
         ++argv;
     }
+    std::optional<uint64_t> live_first;
+    if (argc > 2 && std::string_view(argv[1]) == "--live-range") {
+        std::string_view first(argv[2]);
+        auto end = first.data() + first.size();
+        auto [p, ec] = std::from_chars(first.data(), end, live_first.emplace());
+        if (!churn || ec != std::errc{} || p != end)
+            return 2;
+        argc -= 2;
+        argv += 2;
+    }
     int preload_owners = 0;
     const bool prepare_only = argc > 2 && std::string_view(argv[1]) == "--prepare-msetnx";
     const bool verify = argc > 2 && std::string_view(argv[1]) == "--verify-mget";
@@ -295,6 +306,8 @@ int main(int argc, char** argv) try {
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
                "latency [--trace-capacity | --trace-requests | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
+               "latency --churn-ms N --live-range FIRST --verify-mget OWNERS --windows-stream "
+               "--poll-workers N --tls HOST CA CERT KEY PORT 20 RATE SECONDS KEYS\n"
                "40 or 60 connections require --windows-stream without a clock observer\n";
         return 2;
     }
@@ -309,7 +322,7 @@ int main(int argc, char** argv) try {
     if (mixed && (argc != 6 || (!split && clients != mix::clients) || rate % mix::clients ||
                   keys < mix::mutable_keys + 3))
         return 2;
-    if (churn && (keys % mix::clients || keys > 4194304))
+    if (churn && (keys % mix::clients || (!live_first && keys > 4194304)))
         return 2;
     const auto bytes = mixed ? 8192 : argc > 6 ? std::stoi(argv[6]) : 128;
     const auto hot_keys = argc == 9 ? std::stoll(argv[7]) : 0;
@@ -324,6 +337,18 @@ int main(int argc, char** argv) try {
         port > 65535 || clients < 1 || clients > 64 || poll_workers > clients || rate < 1 || rate > 10000000 || seconds < 1 ||
         seconds > 604800)
         return 2;
+    std::optional<bench::live::Schedule> live;
+    std::optional<bench::live::Values> values;
+    if (live_first) {
+        if (!verify || !tls || !streaming || split || watch_cpu >= 0 || announce || pause_us)
+            return 2;
+        for (int i = 1; i < argc; ++i)
+            if (std::string_view(argv[i]).find_first_not_of("0123456789") != std::string_view::npos)
+                return 2;
+        live.emplace(*live_first, keys);
+        auto seed = std::getenv("TOWER_CAPACITY_SEED");
+        values.emplace(seed ? seed : "");
+    }
     if (watch_cpu >= 0)
         bench::PollWatch::validate(poll_workers, watch_cpu, report_cpu);
     auto operations = int64_t(rate) * seconds;
@@ -370,7 +395,10 @@ int main(int argc, char** argv) try {
               << (mixed ? " max_value_bytes=" : " value_bytes=") << (ping ? 0 : bytes)
               << " clients=" << clients
               << " rate=" << rate << " seconds=" << seconds;
-    if (churn)
+    if (live)
+        std::cout << " capacity=1 live_format=1 live_first=" << live->first
+                  << " max_key_bytes=8 write_keys=" << keys << " churn_ms=" << ttl_ms;
+    else if (churn)
         std::cout << " capacity=1 mixed_records=1 max_key_bytes=256 write_keys=" << keys
                   << " churn_ms=" << ttl_ms;
     else if (mixed)
@@ -406,7 +434,9 @@ int main(int argc, char** argv) try {
     std::cout << std::endl;
     flush_stream();
     const std::string get = "*2\r\n$3\r\nGET\r\n", set = "*3\r\n$3\r\nSET\r\n", ok = "+OK\r\n";
-    const auto raw_key = [capacity, mixed](uint64_t id) {
+    const auto raw_key = [capacity, mixed, &live](uint64_t id) {
+        if (live)
+            return bench::live::little(live->first + id);
         if (!capacity)
             return "bench:" + std::to_string(id);
         std::string bytes(mixed ? mix::key_sizes[mix::width(id)] : 256, '\0');
@@ -417,7 +447,9 @@ int main(int argc, char** argv) try {
         return bytes;
     };
     const auto key = [&](uint64_t id) { return bulk(raw_key(id)); };
-    const auto value = [bytes, mixed](uint64_t id, uint64_t version = 0) {
+    const auto value = [bytes, mixed, &live, &values](uint64_t id, uint64_t version = 0) {
+        if (live)
+            return bulk(values->payload(live->first + id, version));
         std::string payload(mixed ? mix::value_sizes[mix::width(id)] : bytes, 'x');
         if (mixed)
             for (size_t j = 0; j < sizeof(version); ++j)
@@ -449,7 +481,8 @@ int main(int argc, char** argv) try {
         for (int64_t i = 0; !ping && i < keys; ++i)
             preload.request(set + key(i) + value(i), ok);
     }
-    std::vector<mix::State> states(churn ? keys : 0);
+    std::vector<mix::State> states(churn && !live ? keys : 0);
+    std::vector<bench::live::History> history(live ? clients : 0);
     const auto px = bulk("PX") + bulk(std::to_string(ttl_ms));
     std::vector<Pair> stats(clients);
     std::vector<Samples> refused(capacity ? clients : 0);
@@ -508,10 +541,18 @@ int main(int argc, char** argv) try {
         if (keys > UINT32_MAX)
             k = (k << 32) | l.rng();
         if (churn) {
-            k = mix::churn_key(j, keys);
-            l.state = &states[k];
             l.read = !mix::churn_write(j);
-            l.width = mix::width(k);
+            if (live) {
+                auto target = live->target(j);
+                k = target.offset;
+                if (l.read)
+                    l.state = &history[j % clients].before(target.version, ttl_ms);
+                l.width = 2;
+            } else {
+                k = mix::churn_key(j, keys);
+                l.state = &states[k];
+                l.width = mix::width(k);
+            }
             l.ttl = !l.read && mix::timed(j) ? ttl_ms : 0;
             l.data = value(k, l.read ? l.state->version : j + 1);
         } else if (mixed) {
@@ -559,13 +600,19 @@ int main(int argc, char** argv) try {
                 } catch (const std::runtime_error& e) {
                     const auto wall = wall_ms();
                     throw std::runtime_error(std::string(e.what()) + " key_id=" +
-                        std::to_string(mix::churn_key(l.slot, keys)) +
+                        std::to_string(live ? live->first + live->target(l.slot).offset : mix::churn_key(l.slot, keys)) +
                         l.state->context(ttl_ms, sent, finish, wall) +
                         " client_end_ns=" + std::to_string(ns(finish.time_since_epoch())));
                 }
             } else if (accepted) {
                 s.expiring = l.ttl != 0;
-                l.state->acknowledge(l.slot + 1, l.ttl, sent, finish, l.wall_sent_ms);
+                if (live)
+                    history[i].acknowledge(l.slot + 1, l.ttl, sent, finish, l.wall_sent_ms);
+                else
+                    l.state->acknowledge(l.slot + 1, l.ttl, sent, finish, l.wall_sent_ms);
+            } else if (live) {
+                // Skipping a write would invalidate every later derived version.
+                throw std::runtime_error("live SET refused at slot " + std::to_string(l.slot));
             }
         }
         if (streaming)
@@ -929,9 +976,17 @@ int main(int argc, char** argv) try {
         for (size_t slot = 0; slot < samples.size(); ++slot)
             if (!samples[slot].accepted)
                 std::cout << " s" << slot << "=1";
-        std::cout << "\nVERSIONS";
-        for (size_t i = 0; i < (churn ? states.size() : latest.size()); ++i)
-            std::cout << " k" << i << '=' << (churn ? states[i].version : latest[i]);
+        if (live) {
+            std::cout << "\nLIVE";
+            for (size_t i = 0; i < history.size(); ++i)
+                std::cout << " w" << i << '=' << history[i].writes;
+            for (size_t i = 0; i < values->fingerprint.size(); ++i)
+                std::cout << " seed" << i << '=' << values->fingerprint[i];
+        } else {
+            std::cout << "\nVERSIONS";
+            for (size_t i = 0; i < (churn ? states.size() : latest.size()); ++i)
+                std::cout << " k" << i << '=' << (churn ? states[i].version : latest[i]);
+        }
         std::cout << '\n';
         if (churn) {
             std::cout << "CHURN updated_reads=" << updated << " ttl_writes=" << ttl_writes
