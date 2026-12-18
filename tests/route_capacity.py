@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Check partition arithmetic against an independent hash and live file reactors."""
 from contextlib import redirect_stdout, closing
+from copy import deepcopy
 from io import StringIO
 import json
 import os
@@ -16,6 +17,7 @@ from reactor_group import info, key_hash, shard
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
+import replay_report
 import resume_report
 from route_capacity import LIMIT, MASK, OWNERS, expiry_report, parent_bytes, parse, plan, report, slice_pages, trigger
 
@@ -211,6 +213,32 @@ def check_resumed(path, population):
         obj[key] -= 1
 
 
+def check_replay(folder, size):
+    baseline = json.loads((folder / f"docker-resume-{size}.json").read_text())
+    rows = [json.loads(line) for line in (folder / f"docker-replay-{size}.jsonl").read_text().splitlines()]
+    with redirect_stdout(StringIO()) as table:
+        replay_report.report(rows)
+    assert table.getvalue().strip() in (root / "docs/live-capacity.md").read_text()
+    # check_resumed independently routes all IDs for this range.
+    for field in ("count", "first", "id_sum", "hash_sum", "counts"):
+        assert rows[0][field] == baseline[field]
+    rejects(replay_report.validate, rows[:-1])
+    rejects(replay_report.validate, [rows[0], rows[1], rows[1], rows[3]])
+    rejects(replay_report.validate, rows[1:] + rows[:1])
+    for key in ("binary_sha256", "population_sha256"):
+        edited = deepcopy(rows)
+        edited[1][key] = "f" * 64
+        rejects(replay_report.validate, edited)
+    for when in ("before_open_media", "open_media"):
+        for key in ("bytes_written", "bytes_read", "num_read_ops"):
+            edited = deepcopy(rows)
+            edited[2]["stages"][0][when][key][0] += 1
+            rejects(replay_report.validate, edited)
+    edited = deepcopy(rows)
+    edited[3]["stages"][0]["report"]["payload_bytes"] -= 1
+    rejects(replay_report.validate, edited)
+
+
 def check_split(directory):
     cut, continued, verified = [
         json.loads((directory / f"docker-resume-{name}.json").read_text())
@@ -266,6 +294,7 @@ if data.exists():
     check_live(data.with_name("docker-live-capacity.jsonl"))
     check_resumed(data.with_name("docker-resume-small.json"), 16384)
     check_resumed(data.with_name("docker-resume-million.json"), 1000000)
+    check_replay(data.parent, "small")
     check_split(data.parent)
     failed = json.loads(data.with_name("docker-resume-timeout.json").read_text())
     assert failed["incomplete"] is True and failed["socket_timeout"] == 5

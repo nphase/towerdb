@@ -2,6 +2,7 @@
 """Interrupt an encrypted load twice on four temporary file-backed SPDK controllers."""
 import argparse
 import fcntl
+import hashlib
 from contextlib import contextmanager
 import json
 import os
@@ -41,10 +42,10 @@ def target(root, images, epoch):
     def rpc(*args):
         return subprocess.check_output(["rpc.py", "-s", socket, *args])
 
-    def written():
-        stats = json.loads(rpc("bdev_get_iostat"))["bdevs"]
-        amounts = {s["name"]: s["bytes_written"] for s in stats}
-        return [amounts[f"disk{i}"] for i in range(1, OWNERS + 1)]
+    def counters():
+        stats = {s["name"]: s for s in json.loads(rpc("bdev_get_iostat"))["bdevs"]}
+        return {key: [stats[f"disk{i}"][key] for i in range(1, OWNERS + 1)]
+                for key in ("bytes_written", "bytes_read", "num_read_ops")}
 
     with subprocess.Popen(["/opt/spdk/build/bin/nvmf_tgt", "--no-pci", "--no-huge", "-r", socket,
                            "-s", "1024", "-m", "0x2"], stdout=sys.stderr) as proc:
@@ -64,8 +65,8 @@ def target(root, images, epoch):
                 rpc("nvmf_subsystem_add_ns", nqn, name, "-u", str(identity),
                     "-g", identity.hex, "-e", identity.hex[:16])
                 rpc("nvmf_subsystem_add_listener", nqn, "-t", "tcp", "-a", HOST, "-s", "4420")
-            check(written() == [0] * OWNERS, "fresh controller counters")
-            yield written
+            check(counters()["bytes_written"] == [0] * OWNERS, "fresh controller counters")
+            yield counters
         finally:
             if proc.poll() is None:
                 kill(proc)
@@ -99,7 +100,7 @@ def interrupt(client, command, step):
         time.sleep(.02)
 
 
-def run(root, work, count, pages, step, timeout, *, recover=False, interrupt_only=False):
+def run(root, work, count, pages, step, timeout, *, recover=False, interrupt_only=False, verify_only=False):
     first = LIMIT - count
     scan = parse(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
     layout = plan(scan["bins"], OWNERS)
@@ -109,7 +110,7 @@ def run(root, work, count, pages, step, timeout, *, recover=False, interrupt_onl
     journal = root / "capacity.db"
     paths = [root / f"controller{i}" for i in range(OWNERS)]
     identities = root / "identities.json"
-    if recover:
+    if recover or verify_only:
         check(all(p.is_file() and not p.is_symlink() for p in [journal, identities, *paths])
               and all(p.stat().st_size == pages * 4096 for p in paths),
               "expected the original journal, identifiers and four image files")
@@ -117,8 +118,9 @@ def run(root, work, count, pages, step, timeout, *, recover=False, interrupt_onl
         check(len(ids) == len(set(ids)) == OWNERS, "changed namespace identifiers")
         images = dict(zip(paths, ids))
         # A writer killed mid-commit can leave a hot SQLite rollback journal.
-        with capacity_journal.journal(journal) as db:
+        with capacity_journal.journal(journal, readonly=verify_only) as db:
             cursor = capacity_journal.read(db)
+        check(not verify_only or cursor.done == count, "verification requires a complete journal")
         check((cursor.first, cursor.count, cursor.step) == (first, count, step), "wrong population")
         actions = ["verify"] if cursor.done == count else ["resume", "verify"]
     else:
@@ -142,17 +144,29 @@ def run(root, work, count, pages, step, timeout, *, recover=False, interrupt_onl
 
     result = dict(socket_timeout=timeout, count=count, first=first, pages_per_owner=pages, keys_per_owner=geometry.keys,
                   step=step, counts=counts, id_sum=scan["id_sum"], hash_sum=scan["hash_sum"], stages=[])
+    if verify_only:
+        # Bind the timed opens to the same seed, range and ordered controllers.
+        identity = cursor.digest() + b"".join(uid.bytes for uid in ids)
+        result["population_sha256"] = hashlib.sha256(identity).hexdigest()
+        result["binary_sha256"] = hashlib.sha256(Path("./towerd").read_bytes()).hexdigest()
+        result["run_id"] = uuid.uuid4().hex
     if interrupt_only:
         result["incomplete"] = True
     for epoch, action in enumerate(actions):
         print("starting", action, count, flush=True)
         with target(work, images, epoch) as media:
+            if verify_only:
+                # The target can probe its own backing files before towerd starts.
+                baseline = media()
             begin = time.monotonic_ns()
             flags = ["--initialize"] if action == "load" else []
             with serve(OWNERS, "--ring", *flags, **opts) as (proc, client):
                 stage = dict(action=action, open_ns=time.monotonic_ns() - begin, initial=client.dbsize(),
                              open_kib=resident(proc.pid), native_mtls=client.info()["native_mtls"])
-                if recover and epoch == 0:
+                if verify_only:
+                    stage["before_open_media"] = baseline
+                    stage["open_media"] = media()
+                if (recover or verify_only) and epoch == 0:
                     info = client.info()
                     initial = [info[f"reactor_{i}_keys"] for i in range(OWNERS)]
                     result["starting"] = dict(done=cursor.done, snapshot=snapshot(client, initial, 0, geometry))
@@ -173,8 +187,8 @@ def run(root, work, count, pages, step, timeout, *, recover=False, interrupt_onl
                     partial = [info[f"reactor_{i}_keys"] for i in range(OWNERS)]
                 stage["snapshot"] = snapshot(client, partial if action == "load" else counts, 0, geometry)
                 kill(proc)
-            stage["controller_bytes"] = media()
-        name = f"{action}-{uuid.uuid4()}" if recover else action
+            stage["controller_bytes"] = media()["bytes_written"]
+        name = f"{action}-{uuid.uuid4()}" if recover or verify_only else action
         with (root / f"{name}.json").open("x") as record:
             json.dump(stage, record)
         result["stages"].append(stage)
@@ -189,6 +203,7 @@ if __name__ == "__main__":
     cli.add_argument("--scratch", type=Path, help="retain the four images and journal in a private directory")
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument("--recover", action="store_true", help="reopen existing scratch files without initializing")
+    mode.add_argument("--verify-only", action="store_true", help="time a complete image and refuse to resume writes")
     mode.add_argument("--interrupt-only", action="store_true", help="leave a partial load to exercise --recover")
     cli.add_argument("--socket-timeout", type=int, default=5)
     args = cli.parse_args()
@@ -196,14 +211,14 @@ if __name__ == "__main__":
     size = (1_000_000, 1048576, 65536) if args.million else (16384, 32768, 4096)
     with args.output.open("x") as out, tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         root = args.scratch or Path(tmp)
-        check(args.scratch or not (args.recover or args.interrupt_only), "these modes require --scratch")
-        if args.scratch and not args.recover:
+        check(args.scratch or not (args.recover or args.interrupt_only or args.verify_only), "these modes require --scratch")
+        if args.scratch and not (args.recover or args.verify_only):
             root.mkdir(mode=0o700)
         fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             result = run(root, Path(tmp), *size, args.socket_timeout,
-                         recover=args.recover, interrupt_only=args.interrupt_only)
+                         recover=args.recover, interrupt_only=args.interrupt_only, verify_only=args.verify_only)
             print(json.dumps(result), file=out, flush=True)
             if args.interrupt_only:
                 print("incomplete drill, reopen with --recover", flush=True)

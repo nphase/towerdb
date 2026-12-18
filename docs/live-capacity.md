@@ -121,6 +121,19 @@ The loader had recorded 65,536 keys when it stopped. The database held 98,318. T
 
 Opening the populated server took 93.642 seconds including startup and authentication. The client took 59.294 seconds to read and compare every value. These times describe this file-backed recovery test. They do not measure physical PCIe latency or steady-state throughput. The population is **0.001%** of the 100B target. At that scale a test must also account for the hardware failure domains, measured memory use, free space and sustained updates.
 
+### Comparing recovery reads
+
+The [small comparison](results/docker-replay-small.jsonl) opened the same 16,384 full values on four file-backed SPDK controllers four times. Each process started with an empty index. The [original server](https://github.com/nphase/towerdb/commit/ae55da2fcd9e3a81a537b70ed8eea10088a0f6e2) read the first page of each extent, then its continuation. The [new scan](storage.md#bounded-recovery-reads) used up to 32 consecutive pages per transfer. Both read exactly the same number of bytes. **Read commands fell by 95.3%.** A separate load was active on the same VM during this pilot. The large difference between the two original open times makes these timings unsuitable for predicting recovery time.
+
+| Scan | Open s | Read commands | Bytes read | Verify s | Bytes written |
+|---|---:|---:|---:|---:|---:|
+| Original | 3.231 | 32,784 | 201,392,128 | 3.516 | 0 |
+| Read ahead | 0.433 | 1,553 | 201,392,128 | 2.450 | 0 |
+| Read ahead | 0.530 | 1,553 | 201,392,128 | 2.466 | 0 |
+| Original | 13.302 | 32,784 | 201,392,128 | 2.097 | 0 |
+
+Open time includes starting TowerDB, connecting with mutual TLS, authenticating and reading server information. Each run starts a fresh target before the clock begins. The [report](../ci/replay_report.py) subtracts each target's counters immediately before server launch from the counters after open, before verifying any values. The target itself read ten pages in three commands per controller before each launch. TowerDB read both descriptors twice per owner, once for preflight and once for recovery. Each value occupied three pages. Verification separately read and checked all 134,217,728 payload bytes after each open. The server and target were then killed. The host OS and storage remained powered.
+
 ### Restarting the loader from a new container
 
 In a separate 16,384-key test the [first container](results/docker-resume-stop.json) stopped with 4,096 keys journaled and 6,158 on the target. A [new container](results/docker-resume-continued.json) opened the retained volume with fresh TLS credentials. It reused 2,062 values beyond the checkpoint, wrote the missing 10,226, restarted both services and verified the population. The table combines both invocations. Each controller starts with fresh counters.
@@ -172,3 +185,31 @@ python3 -B ci/resume_report.py "$out/continued.json"
 The first command deliberately leaves an incomplete report. The second starts new server and target processes on the original files. It checks the geometry and journal, skips initialization, resumes the load if needed and verifies the entire dataset. A continuation report accounts for device writes since the new process started. Keep the earlier report for the preceding work.
 
 For a fresh large test with adequate free space, use `run_capacity_drill /out/full.json --million --scratch /vol/large --socket-timeout 60`. If the harness stops after creating a valid journal, preserve the logs and investigate the cause first. With all prior processes stopped, use `run_capacity_drill /out/retry.json --million --scratch /vol/large --socket-timeout 60 --recover`. Always use a new report filename. Verification on a completed journal does not issue SETs. Keep credentials and test data private and remove only the dedicated test volume after checking the evidence.
+
+### Repeat the recovery comparison
+
+Use the completed `short` images and the `out` directory from the preceding example. Build the [earlier revision](https://github.com/nphase/towerdb/commit/ae55da2fcd9e3a81a537b70ed8eea10088a0f6e2) in a separate directory. Keep both binaries, controller files and the journal unchanged throughout the four runs.
+
+```sh
+mkdir "$out/source"
+git archive ae55da2fcd9e3a81a537b70ed8eea10088a0f6e2 CMakeLists.txt tests tools src ci deploy |
+    tar -xf - -C "$out/source"
+docker run --rm --network none -v "$out/source:/src:ro" -v "$out:/out" -w /out/base \
+  towerdb-allocator bash -ec '
+    export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
+    cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
+    cmake --build . -j4 --target route_counts towerd'
+docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" -v "$volume:/vol" \
+  towerdb-allocator bash -ec '
+    export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
+    export PATH=/opt/spdk/scripts:$PATH
+    for pair in 1-base 2-build 3-build 4-base; do
+      cd "/out/${pair#*-}"
+      python3 -B /src/ci/resume_capacity.py "/out/control-$pair.json" \
+        --scratch /vol/short --socket-timeout 60 --verify-only
+    done'
+cat "$out"/control-*.json > "$out/control.jsonl"
+python3 -B ci/replay_report.py "$out/control.jsonl"
+```
+
+The `--verify-only` option requires a completed journal. It refuses to initialize or resume a partial load. It records a digest of the seed, cursor and ordered namespace identities, a digest of the executable and a fresh run identifier. The [checks](../tests/route_capacity.py) reject repeated runs, changes to the population or binary within a pair, unexpected read totals, writes and incomplete value checks. For the larger fixture use `--million --scratch /vol/large` in the loop with fresh output filenames.
