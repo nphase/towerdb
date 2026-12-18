@@ -124,12 +124,13 @@ def phase_stats(row):
                 inside=inside, outside=outside, percent=100*outside/row["GET"]["samples"])
 
 
-def turnover(rows):
-    def path(row):
-        if row["case"].startswith(("cycle-nativeinline", "cycle-nativeworker")):
-            return "Worker" if "mtls_handoffs" in row["info"] else "Inline"
-        return "Native" if row["route"] == "mtls" else "Proxy"
+def path(row):
+    if row["case"].startswith(("cycle-nativeinline", "cycle-nativeworker")):
+        return "Worker" if "mtls_handoffs" in row["info"] else "Inline"
+    return "Native" if row["route"] == "mtls" else "Proxy"
 
+
+def turnover(rows):
     print("| TLS | New/s | Pass | GET p99 µs | GET p99.9 ms | Median second p99 µs | SET p99 µs | Late GETs | Seconds over | Refused | Checked |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for row in rows:
@@ -185,6 +186,42 @@ def turnover(rows):
                   f'{x["inside"]:,} | {x["outside"]:,} | {x["percent"]:.2f}% |')
 
 
+def remote(rows):
+    """Report each width separately. Aggregate counts only within matched pairs."""
+    sizes = ("GET_1024", "GET_4096", "GET_8192")
+    check(len(rows) == 8 and len({r["digest"] for r in rows}) == 1, "different final versions")
+    check(len({tuple(r[k]["samples"] for k in sizes) for r in rows}) == 1, "different GET widths")
+    print()
+    print("| TLS | New/s | Pass | 1 KiB p99 µs | 4 KiB p99 µs | 8 KiB p99 µs | Hit p99 µs | Miss p99 µs | Worst second p99 µs |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    groups = {}
+    for row in rows:
+        mode = path(row)
+        hz = row["ADMISSION"]["hz"]
+        groups.setdefault((mode, hz), []).append(row)
+        times = [row[k]["p99_ns"] for k in (*sizes, "GET_HIT", "GET_MISS")]
+        times.append(max(w["p99_ns"] for w in row["windows"]))
+        print(f'| {mode} | {hz} | {row["case"][-1]} | ' + " | ".join(f"{n/1000:,.1f}" for n in times) + " |")
+    print()
+    print("| TLS | New/s | GETs | Dispatch only | RTT only | Both | Combined | Total late | Waited for prior reply | Seconds over |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    check(len(groups) == 4, "incomplete path comparison")
+    for (mode, hz), pair in groups.items():
+        check(len(pair) == 2 and [r["case"][-1] for r in pair] == ["1", "2"], "unmatched trials")
+        values = deadline_counts(pair)
+        over = sum(w["p99_ns"] >= 250000 for r in pair for w in r["windows"])
+        print(f'| {mode} | {hz} | ' + " | ".join(f"{n:,}" for n in (*values, over)) + " |")
+
+
+def deadline_counts(rows):
+    count = sum(r["GET"]["samples"] for r in rows)
+    categories = ("dispatch_only", "rtt_only", "both", "combined")
+    values = [sum(r["GET_LATE"][key] for r in rows) for key in categories]
+    blocked = sum(r["GET_LATE"]["blocked"] for r in rows)
+    check(sum(values) == sum(w["late"] for r in rows for w in r["windows"]), "late total")
+    return count, *values, sum(values), blocked
+
+
 def deadline_sources(first, repeat):
     """Compare counts from the two schedules. Percentiles stay per run."""
     check(len(first) == len(repeat) == 8 and
@@ -197,10 +234,5 @@ def deadline_sources(first, repeat):
             rows = [r for r in trials if r["ADMISSION"]["hz"] == HZ and
                     ("mtls_handoffs" in r["info"]) == worker]
             check(len(rows) == 2, "expected two trials with connection turnover")
-            count = sum(r["GET"]["samples"] for r in rows)
-            categories = ("dispatch_only", "rtt_only", "both", "combined")
-            values = [sum(r["GET_LATE"][key] for r in rows) for key in categories]
-            blocked = sum(r["GET_LATE"]["blocked"] for r in rows)
-            check(sum(values) == sum(w["late"] for r in rows for w in r["windows"]), "late total")
-            print(f'| {title} | {path} | {count:,} | ' + " | ".join(f"{n:,}" for n in values)
-                  + f' | {sum(values):,} | {blocked:,} |')
+            values = deadline_counts(rows)
+            print(f'| {title} | {path} | ' + " | ".join(f"{n:,}" for n in values) + " |")

@@ -199,6 +199,33 @@ for obj, key, bad in ((joined["info"], "mtls_handshakes", 21),
     obj[key] = saved
 assert admission_report.percentile(list(range(100))) == 98
 
+def remote_trials(suite, p99):
+    path = repo/f"docs/results/gce-cycle-{suite}.jsonl"
+    rows = list(map(json.loads, path.read_text().splitlines()))
+    with redirect_stdout(StringIO()) as table:
+        wire_report(rows, suite, separate=True)
+    assert table.getvalue().strip() in (repo/"docs/remote-tls.md").read_text()
+    assert len(rows) == 8 and {r["digest"] for r in rows} == {expected}
+    assert [r["GET"]["p99_ns"] for r in rows] == p99
+    assert sum(len(r["ADMISSION"]["times"]) for r in rows) == 24000
+    for row in rows:
+        assert row["LOAD"]["completed"] == 960000 and not row["CAPACITY"]["refused"]
+        assert row["checked"] == 7820 and row["CHURN"]["ttl_writes"] == 9000
+        assert [row[f"GET_{n}"]["samples"] for n in (1024, 4096, 8192)] == [271201, 271865, 272934]
+        assert [o["cpu"] for o in row["info"]["owners"]] == [2, 4, 6, 8]
+    pair = rows[0]["kernels"]
+    for bad in (dict(pair, client=pair["server"]), dict(pair, server="0"*64), None):
+        reject(lambda data: wire_report(data, suite, separate=True), [dict(rows[0], kernels=bad), *rows[1:]])
+    reject(admission_report.remote, [dict(rows[0], digest="bad"), *rows[1:]])
+    reject(admission_report.remote, [dict(rows[0], GET_8192={"samples": 1}), *rows[1:]])
+    return rows
+
+
+remote_proxy = remote_trials("turnover", [236287, 267263, 1495039, 637951, 658431, 1579007, 248319, 239359])
+assert sum(r["GET"]["p99_ns"] < 250000 for r in remote_proxy) == 3
+assert all(r["GET_8192"]["p99_ns"] >= 250000 for r in remote_proxy)
+assert admission_report.deadline_counts(remote_proxy[3:5]) == (1632000, 147, 83898, 96, 1417, 85558, 336)
+
 turnover = series("cycle-turnover")
 with redirect_stdout(StringIO()) as table:
     wire_report(turnover, "turnover")

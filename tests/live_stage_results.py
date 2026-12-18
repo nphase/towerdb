@@ -81,6 +81,27 @@ reject(lambda: resumption(row, "I"))
 row["resume"]["owners"][0]["ring_maintenance_gets"] = 10**9
 reject(lambda: resumption(row, "M"))
 
+trials = compare(data/"maint-minute", "IMMI")
+assert all(t["seconds"] == t["missed"] == 60 and t["keys"] == 200000 and
+           t["expired"] == 1689 and t["blocked_fraction"] > .998 for t in trials)
+assert [t["p99_ms"] for t in trials] == [653.262847, 253.493247, 2730.491903, 1946.157055]
+assert [t["resume"]["maintenance_gets"] for t in trials] == [0, 1011, 6464, 0]
+assert [t["resume"]["maintenance_checks"] for t in trials] == [0, 6083, 20309, 0]
+assert [t["resume"]["independent_gets"] for t in trials] == [421, 252, 2039, 2839]
+delay = (data.parent/"docker-maintenance-delay.txt").read_text().splitlines()
+assert len(delay) == 10
+for i, line in enumerate(delay):
+    owners = str(1 + i//5)
+    if i % 5 == 4:
+        assert line == f"RECOVERED {owners} 5"
+        continue
+    tag, count, runtime, policy, duration, checks = line.split()
+    assert tag == "ORDER" and count == owners and runtime == ("seastar" if i in (2, 3) else "native")
+    if i % 5 in (1, 2):
+        assert policy == "maintenance" and int(duration) < 200000000 and int(checks) in (1, 2)
+    else:
+        assert policy == "queued" and int(duration) > 450000000 and checks == "0"
+
 arm = data/"stage-pilot/1-P"
 plan = verify(arm/"stream.txt", deadlines=True)["live"]
 raw = gzip.decompress((arm/"requests.bin.gz").read_bytes())

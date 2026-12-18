@@ -246,7 +246,7 @@ python3 -B ci/wire_report.py "--$SUITE" --separate-kernels --collect "$out" > "$
 python3 -B ci/wire_report.py "--$SUITE" --separate-kernels --results "$out/remote.jsonl"
 ```
 
-Before each workload the [control exchange](../ci/wire_hosts.py) compares Linux boot identifiers hashed with one fresh random salt per schedule. Only the two hashes enter the result. The driver requires different kernels before issuing the preload. Collection checks that the pair stayed constant throughout all eight trials. This catches accidental same-kernel tests and mixed result sets. It cannot certify physical isolation or placement. The client computes latency from its own scheduled arrivals. Server intervals use the server clock. Keep all runs, including missed deadlines. A control with a private IP certificate and two containers on the same VM stopped at this check before the workload began. The independent-host comparison is still outstanding.
+Before each workload the [control exchange](../ci/wire_hosts.py) compares Linux boot identifiers hashed with one fresh random salt per schedule. Only the two hashes enter the result. The driver requires different kernels before issuing the preload. Collection checks that the pair stayed constant throughout all eight trials. This catches accidental same-kernel tests and mixed result sets. It cannot certify physical isolation or placement. The client computes latency from its own scheduled arrivals. Server intervals use the server clock. Keep all runs, including missed deadlines. A control with a private IP certificate and two containers on the same VM stopped at this check before the workload began. The [independent-host results](remote-tls.md) include all trials, width classes and missed windows.
 
 ## Reproduce
 

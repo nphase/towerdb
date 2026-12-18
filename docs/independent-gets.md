@@ -10,6 +10,30 @@ The [reactor tests](../tests/reactor.cpp) hold cleaner reads open, fill the read
 
 The [short comparison](results/reclaim-reads/maint-pilot) used an identical 16,000-key starting image, 20 connections, four native owners and 3,000 operations/s for three seconds per run. It advanced 11 of 7,650 GETs during maintenance after examining 118 entries. Scheduled GET p99 was 6.94 ms with maintenance and 3.73 ms with foreground scans alone. Each trial recovered 15,913 values and 87 expiries. Keep the setting experimental.
 
+### One minute with 200,000 keys
+
+In the [four-arm comparison](results/reclaim-reads/maint-minute) each arm restored the same namespaces and scheduled 153,000 GETs and 27,000 durable SETs. I scans during foreground publication. M adds maintenance. All records had 8 KiB values. No request, owner or target traces were enabled. The workload and database used a shared Linux VM, including file-backed SPDK NVMe/TCP and native TLS.
+
+| Trial | GET p99 ms | RTT p99 ms | SET p99 ms | Late GETs | Foreground advances | Maintenance advances | Maintenance entries checked |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| I1 | 653.26 | 5.36 | 660.60 | 132,139 | 421 | 0 | 0 |
+| M1 | 253.49 | 5.49 | 264.77 | 132,684 | 252 | 1,011 | 6,083 |
+| M2 | 2,730.49 | 18.74 | 2,743.07 | 151,726 | 2,039 | 6,464 | 20,309 |
+| I2 | 1,946.16 | 18.38 | 1,956.64 | 147,608 | 2,839 | 0 | 0 |
+
+**The latency ordering reversed.** Maintenance advanced 7,475 reads across 306,000 GETs. The second pair had much higher round trips for both settings. Every second missed the target. At least 99.8% of GET dispatch delay was spent waiting for previous replies on the same connection in each run. Such requests cannot be advanced by the server while the client is waiting. The experiment leaves the default unchanged.
+
+All writes were accepted. Restart after killing the server and target verified 198,311 live values and 1,689 expiries per arm on a powered VM. The [controlled delay test](results/docker-maintenance-delay.txt) separately checks the foreground behavior inherited by M. With a 120 ms artificial read delay and 200 ms write delay the unrelated GET took 185–196 ms on native and Seastar versus 589–596 ms with queued reads. Every same-key read returned the new value and all five keys matched on final reopen.
+
+Run these in the [isolated build directory](reclaim-pacing.md#reproduce). The test with artificial delays uses a separate RAM target.
+
+```sh
+python3 -B /src/ci/live_churn_trial.py /out/maint-pilot --count 16000 --seconds 3 --compare-cleaning MI --reopen-pct 95
+python3 -B /src/ci/live_churn_trial.py /out/maint-minute --count 200000 --seconds 60 --compare-cleaning IMMI --reopen-pct 95
+python3 -B /src/ci/reclaim_reads_report.py /out/maint-minute IMMI
+bash /src/ci/stall.sh runtime-maintenance
+```
+
 ## Scheduling and ordering
 
 The existing [queued policy](write-delays.md#serving-independent-queued-gets) can resume consecutive safe GETs at the front of an owner's queue while a foreground write is being published. If the first GET needs a value that the group is changing, it must wait for both barriers. Another connection's GET behind it may need an unrelated value.

@@ -157,6 +157,8 @@ def report(rows, suite="wire", *, separate=False):
             burst_report.report(rows)
         elif suite in ("turnover", "handoff"):
             admission_report.turnover(rows)
+            if separate:
+                admission_report.remote(rows)
         else:
             admission_report.report(rows)
         return
