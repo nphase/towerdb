@@ -184,8 +184,9 @@ class Connection {
         Exchange x{{}, expected, count_full};
         while (!x.expected.empty()) {
             auto n = read_some(buf, std::min(sizeof(buf), x.expected.size()));
-            if (n <= 0)
+            if (n < 0)
                 throw std::runtime_error("receive failed");
+            // EOF before the final byte is a truncated reply in both drivers.
             x.consume({buf, size_t(n)});
         }
         return x.accepted;

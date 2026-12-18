@@ -64,6 +64,8 @@ def exercise(mode, status, *driver):
                     writes += 1
                     if mode == "get":
                         sock.sendall(b"+OK\r\n")
+                    elif mode == "closed":
+                        return
                     elif mode == "timeout":
                         # Withhold the reply until the client's five-second
                         # receive timeout. It must not retry the mutation.
@@ -88,8 +90,9 @@ def exercise(mode, status, *driver):
             count = result.result(timeout=10)
         if status == 1 and mode != "preload":
             assert "lane=1 seq=" in logs and (" GET " if mode == "get" else " SET ") in logs
-            reason = {"partial": "connection closed", "timeout": "TCP receive timeout"}.get(
-                mode, "unexpected reply bytes")
+            reason = {"partial": "connection closed before complete reply",
+                      "closed": "connection closed before complete reply",
+                      "timeout": "TCP receive timeout"}.get(mode, "unexpected reply bytes")
             assert reason in logs, logs
         if mode == "split":
             assert 0 < count < 100
@@ -99,10 +102,10 @@ def exercise(mode, status, *driver):
             assert not logs["SET"]["samples"] and logs["REFUSED"]["p99_ns"] > 0
 
 
-for mode in ("preload", "get", "strict", "partial", "timeout", "wrong", "busy", "mixed"):
+for mode in ("preload", "get", "strict", "closed", "partial", "timeout", "wrong", "busy", "mixed"):
     exercise(mode, 1)
 exercise("split", 3)
-for mode in ("get", "strict", "partial", "wrong", "busy", "mixed", "timeout"):
+for mode in ("get", "strict", "closed", "partial", "wrong", "busy", "mixed", "timeout"):
     exercise(mode, 1, "--poll-workers", "1")
 exercise("split", 3, "--poll-workers", "1")
 with tempfile.TemporaryDirectory() as root:
