@@ -44,7 +44,7 @@ struct ReactorClock {
 };
 
 // Each level includes the preceding level's independent read windows.
-enum class ResumeGets { off, clean, commit, queued };
+enum class ResumeGets { off, clean, commit, queued, independent };
 
 // Test clocks can advance maintenance deadlines independently of absolute
 // key expiry. Production clocks need no runtime indirection.
@@ -71,6 +71,10 @@ template <class Clock> class BasicReactor {
         std::string reply;
         bool blocked = false, traced = false;
         size_t extra_reads = 0;
+        // A blocked head cannot change while this publication owns the writer.
+        // Entries already passed stay put. An erased GET leaves the next
+        // unexamined entry at the same offset.
+        uint8_t cursor = 1, inspected = 0;
     };
     using Query = std::function<std::string()>;
     struct Waiting {
@@ -791,6 +795,7 @@ template <class Clock> class BasicReactor {
     uint64_t extra_runs = 0, extra_ns = 0, extra_max_ns = 0, extra_ge_250us = 0;
     size_t reclaim_writes = 0, paced_groups = 0, resumed_gets = 0;
     size_t before_clean_gets = 0, queued_commit_gets = 0;
+    size_t independent_gets = 0, independent_checks = 0;
     size_t group_probe_reads = 0, group_probe_cached = 0, group_probe_joins = 0;
     AsyncMget::Stats multi;
     void enable_async_mget() {
@@ -991,25 +996,62 @@ template <class Clock> class BasicReactor {
     }
 
   private:
+    // Only during a foreground commit. Never move a mutation, cross an
+    // administrative query or speculate through a complex command. The
+    // pending group includes detached writers. The queue filter covers
+    // even later mutations, so collisions can only postpone a read.
+    size_t independent_offset() {
+        constexpr size_t window = 16;
+        auto& w = *writing;
+        if (w.inspected == window - 1 || w.cursor >= queue.size())
+            return 0;
+        if (queue.front().query || (!queue.front().get && !simple_set(queue.front().args))) {
+            w.inspected = window - 1;
+            return 0;
+        }
+        while (w.inspected < window - 1 && w.cursor < queue.size()) {
+            auto& candidate = queue[w.cursor];
+            ++w.inspected;
+            ++independent_checks;
+            if (candidate.query || (!candidate.get && !simple_set(candidate.args))) {
+                w.inspected = window - 1;
+                return 0;
+            }
+            if (candidate.get && candidate.target) {
+                const auto& key = candidate.args[1];
+                if (!queued_keys[hash_key(key) % queued_keys.size()] && db.unchanged(key))
+                    return w.cursor;
+            }
+            ++w.cursor;
+        }
+        return 0;
+    }
     void resume() {
         // Bound each pass even when many cheap commands become eligible.
         for (size_t n = 0; n < 16 && !queue.empty(); ++n) {
-            // Only consecutive GETs at the head may run during publication.
-            // A SET group has already left the queue, so check every pending
-            // mutation before touching the index, including detached writers.
+            size_t offset = 0;
             if (publishing()) {
-                if (!queue.front().get || resume_gets == ResumeGets::off)
-                    break;
-                if (!reclaiming() && !(expiring() && !expiry_blocks(queue.front().args[1])) &&
-                    !(resume_gets == ResumeGets::queued && writing &&
-                      writing->extra_reads < slots.size() && db.unchanged(queue.front().args[1])))
+                if (writing && resume_gets >= ResumeGets::queued) {
+                    if (writing->extra_reads >= slots.size())
+                        break;
+                    if (!queue.front().get || !db.unchanged(queue.front().args[1])) {
+                        if (resume_gets != ResumeGets::independent || exhausted(true) ||
+                            wait_for_reads(true, false))
+                            break;
+                        offset = independent_offset();
+                        if (!offset)
+                            break;
+                    }
+                } else if (resume_gets == ResumeGets::off || !queue.front().get ||
+                           !(reclaiming() || (expiring() && !expiry_blocks(queue.front().args[1]))))
                     break;
             }
             // Give the socket loop a turn before another engine command.
-            if (n && !queue.front().get && !queue.front().query)
+            auto& next = queue[offset];
+            if (n && !next.get && !next.query)
                 break;
-            bool read = queue.front().get || bool(queue.front().query);
-            if (wait_for_reads(queue.front().get, bool(queue.front().query)))
+            bool read = next.get || bool(next.query);
+            if (wait_for_reads(next.get, bool(next.query)))
                 break;
             if (exhausted(read)) {
                 ++(read ? read_budget_stops : group_budget_stops);
@@ -1017,8 +1059,12 @@ template <class Clock> class BasicReactor {
             }
             charge(read);
             foreground_due = false;
-            auto command = std::move(queue.front());
-            queue.pop_front();
+            auto command = std::move(next);
+            if (offset) {
+                queue.erase(queue.begin() + offset);
+                ++independent_gets;
+            } else
+                queue.pop_front();
             track(command, -1);
             if (command.target) {
                 if (reclaiming())
@@ -1271,7 +1317,7 @@ template <class Clock> class BasicReactor {
         // reply can be sent before starting the next queued write.
         const bool normal_turn = !was_publishing &&
                                  !(yield_reads && (maintenance_due || (had_reads && !pending)));
-        if (!queue.empty() && (normal_turn || (resume_gets == ResumeGets::queued && writing)))
+        if (!queue.empty() && (normal_turn || (resume_gets >= ResumeGets::queued && writing)))
             resume();
     }
     int timeout_ms() const {

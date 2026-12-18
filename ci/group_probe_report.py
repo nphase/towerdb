@@ -31,17 +31,21 @@ def inspect(r):
             reads += issued
             used += o["group_probe_joins"]
     check(not enabled or reads >= used > 0, "no grouped reads exercised")
+    return deadlines(r), joined, reads, used
+
+
+def deadlines(r):
     counts = DeadlineCounts()
     for w in r["windows"]:
         counts.add(w)
     d = counts.summary(r["GET"])
     check(d["late"] == sum(r["GET_LATE"][k] for k in
                            ("both", "dispatch_only", "rtt_only", "combined")), "deadline mismatch")
-    return d, joined, reads, used
+    return d
 
 
-def report(rows, logs=None):
-    check([r["case"] for r in rows] == group_probe_order(), "trial identity or order")
+def verify_runs(rows, order, logs):
+    check([r["case"] for r in rows] == order, "trial identity or order")
     for r in rows:
         h = r["sha256"]
         check(set(h) == {"client", "towerd", "latency"} and
@@ -64,8 +68,12 @@ def report(rows, logs=None):
                   hashlib.sha256((path/"client").read_bytes()).hexdigest() == h["client"],
                   "original log mismatch")
     for k in ("towerd", "latency", "client"):
-        check(len({r["sha256"][k] for r in rows}) == (4 if k == "client" else 1),
+        check(len({r["sha256"][k] for r in rows}) == (len(order) if k == "client" else 1),
               "changed binary or reused log")
+
+
+def report(rows, logs=None):
+    verify_runs(rows, group_probe_order(), logs)
     results = [inspect(r) for r in rows]
     print("| Follower reads | GET p50 µs | GET p99 µs | GET p99.9 ms | Send to reply p99 µs | "
           "SET p99 µs | Late GETs | Missed seconds | Peak backlog | Refused |")

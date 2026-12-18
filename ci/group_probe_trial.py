@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BUSL-1.1
-"""One four-owner comparison of parallel and serial SET follower verification."""
+"""One minute of encrypted traffic with clock bounds for a four-owner policy comparison."""
 import hashlib
 import json
 import os
@@ -11,7 +11,7 @@ import time
 
 from clock_bounds import bounds
 from cycle_trial import measure, run
-from cycle_report import group_probe_order, validate
+from cycle_report import group_probe_order, independent_order, validate
 from durable_report import check
 from tls import certificates
 
@@ -29,7 +29,7 @@ def clock_samples(stop, samples):
 
 
 def trial(path):
-    check(path.name in group_probe_order(), "unexpected trial")
+    check(path.name in group_probe_order() + independent_order(), "unexpected trial")
     os.sched_setaffinity(0, {9})
     with tempfile.TemporaryDirectory() as name:
         root = Path(name)

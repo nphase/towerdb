@@ -681,16 +681,21 @@ void queued_publication(ResumeGets policy, bool limit) {
     while (io.sequence.empty())
         r.advance();
     require(block.output == bulk("old") && !db.unchanged("a") && !db.unchanged("b"));
-    const bool enabled = policy == ResumeGets::queued;
+    const bool enabled = policy >= ResumeGets::queued;
+    const bool passed = policy == ResumeGets::independent && !limit;
     io.observe = &leader;
     for (int step = 0; step < 4; ++step) {
         r.advance();
-        require(same.output.empty() && third.output.empty() && after.output.empty());
+        require(same.output.empty() && third.output.empty());
+        if (!passed)
+            require(after.output.empty());
         require(leader.awaiting_reply && follower.output.empty() && gone.output.empty());
     }
     require(first.output == (enabled ? bulk("old") : ""));
     require(miss.output == (enabled && limit ? "$-1\r\n" : ""));
-    require(r.queued_commit_gets == (enabled ? 1 + size_t(limit) : 0));
+    require(after.output == (passed ? bulk("old") : ""));
+    require(r.independent_gets == size_t(passed));
+    require(r.queued_commit_gets == (enabled ? 1 + size_t(limit || passed) : 0));
     io.observe = nullptr;
     r.shutdown();
     require(leader.output == "+OK\r\n" && r.joined_sets == 1 && r.commits == 1);
@@ -703,7 +708,7 @@ void queued_publication(ResumeGets policy, bool limit) {
 
 // Fail either submission or completion at every stage of a two-SET group.
 // An independent GET may finish, but no dependent reply or ACK may escape.
-void queued_failure(int fault) {
+void queued_failure(int fault, bool blocked) {
     Media io;
     Engine db(io, 32, true, Engine::Format::ring);
     for (auto k : {"a", "b", "c", "d"})
@@ -711,14 +716,17 @@ void queued_failure(int fault) {
     db.commit();
     Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
               8, true, false, true, false, true, true);
-    r.enable_resume_gets(ResumeGets::queued);
+    r.enable_resume_gets(blocked ? ResumeGets::independent : ResumeGets::queued);
     ReplyTarget block, leader, follower, safe, same;
     const std::string left(8192, 'x'), right(8192, 'y');
     send(r, block, {"GET", "c"});
     send(r, leader, {"SET", "a", left});
     send(r, follower, {"SET", "b", right});
+    if (blocked)
+        send(r, same, {"GET", "b"});
     send(r, safe, {"GET", "d"});
-    send(r, same, {"GET", "b"});
+    if (!blocked)
+        send(r, same, {"GET", "b"});
     io.fault = fault;
     bool failed = false;
     try {
@@ -730,8 +738,10 @@ void queued_failure(int fault) {
     require(failed && leader.output.empty() && follower.output.empty() && same.output.empty());
     require(!r.commits && io.sequence == View("DDFWF").substr(0, (fault + 1) / 2));
     require(safe.output.empty() || safe.output == bulk("old"));
-    if (fault >= 4)
+    if (fault >= 4) {
         require(safe.output == bulk("old") && r.queued_commit_gets == 1);
+        require(r.independent_gets == size_t(blocked));
+    }
 
     // Media applies bytes on completion, so the new descriptor survives
     // faults in the last flush only. Recover from the bytes, without caches.
@@ -740,6 +750,98 @@ void queued_failure(int fault) {
     Engine recovered(restarted, 32, false, Engine::Format::ring);
     require(recovered.get("a", 0)->value == (fault >= 8 ? left : "old"));
     require(recovered.get("b", 0)->value == (fault >= 8 ? right : "old"));
+}
+
+// Queued SETs still own their keys after disconnect. A false positive
+// in the queue filter postpones the read, and a query stops the search.
+void independent_order() {
+    Media io;
+    Engine db(io, 32, true, Engine::Format::ring);
+    std::string alias;
+    for (int i = 0; i < 200000; ++i) {
+        alias = std::to_string(i);
+        if (hash_key(alias) % 4096 == hash_key("b") % 4096)
+            break;
+    }
+    require(hash_key(alias) % 4096 == hash_key("b") % 4096);
+    db.put({"a", "old"});
+    db.put({"b", "old"});
+    db.put({alias, "different"});
+    db.put({"live", "expires", 1005});
+    db.commit();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 8, true, true, {time},
+                                true, 1, true, false, false, false, true, true);
+    r.enable_resume_gets(ResumeGets::independent);
+    ReplyTarget block, leader, gone, dependent, collision, expired, dropped, query, after, fresh;
+    send(r, block, {"GET", "a"});
+    send(r, leader, {"SET", "a", "new"});
+    send(r, gone, {"SET", "b", "next"});
+    send(r, dependent, {"GET", "b"});
+    send(r, collision, {"GET", alias});
+    send(r, dropped, {"GET", "absent"});
+    send(r, expired, {"GET", "live"}, true);
+    Args args{"INFO"};
+    require(r.dispatch(query, args, false, false, [] { return "+info\r\n"; }));
+    send(r, after, {"GET", "other"});
+    r.disconnect(dropped);
+    r.disconnect(gone);
+    time.wall = 1005;
+    while (io.sequence.empty())
+        r.advance();
+    for (int i = 0; i < 4; ++i)
+        r.advance();
+    require(leader.awaiting_reply && dependent.awaiting_reply && collision.awaiting_reply);
+    require(dropped.output.empty() && expired.output == "_\r\n" && query.output.empty());
+    require(after.awaiting_reply && r.independent_gets == 1 && r.independent_checks == 5);
+    // A fresh hit on the same queued key still cannot pass the moved prefix.
+    send(r, fresh, {"GET", "b"});
+    require(fresh.awaiting_reply);
+    r.shutdown();
+    require(leader.output == "+OK\r\n" && gone.output.empty());
+    require(dependent.output == bulk("next") && fresh.output == dependent.output);
+    require(collision.output == bulk("different") && query.output == "+info\r\n");
+    require(after.output == "$-1\r\n" && io.order.empty());
+    Engine reopened(io, 32, false, Engine::Format::ring);
+    require(reopened.get("a", time.wall)->value == "new");
+    require(reopened.get("b", time.wall)->value == "next");
+}
+
+// Exercise the 16-entry window, its per-publication lifetime and the
+// per-pass work budget. Cheap negative replies still consume a credit.
+void independent_bounds(bool budget) {
+    Media io;
+    Engine db(io, 32, true, Engine::Format::ring);
+    db.put({"a", "old"});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 8, true, true, {}, true,
+              1, true, false, false, false, true, true);
+    r.enable_resume_gets(ResumeGets::independent);
+    ReplyTarget block, leader;
+    std::array<ReplyTarget, 24> wait;
+    send(r, block, {"GET", "a"});
+    send(r, leader, {"SET", "a", "new"});
+    size_t blocked = budget ? 1 : 15;
+    for (size_t j = 0; j < wait.size(); ++j)
+        send(r, wait[j], {"GET", j < blocked ? "a" : "absent"});
+    size_t previous = 0;
+    do {
+        r.advance();
+        require(r.independent_gets-previous <= 4);
+        previous = r.independent_gets;
+    } while (io.sequence.empty());
+    for (int i = 0; i < 4; ++i) {
+        r.advance();
+        require(r.independent_gets-previous <= 4);
+        previous = r.independent_gets;
+    }
+    require(leader.awaiting_reply && r.independent_gets == (budget ? 8 : 1));
+    require(r.independent_checks == (budget ? 8 : 15));
+    for (size_t j = 0; j < wait.size(); ++j)
+        require(wait[j].awaiting_reply == (j < blocked || j >= blocked + r.independent_gets));
+    r.shutdown();
+    for (size_t j = 0; j < wait.size(); ++j)
+        require(wait[j].output == (j < blocked ? bulk("new") : "$-1\r\n"));
 }
 
 // Crossing the cleaning trigger on a foreground commit must expose the
@@ -2729,16 +2831,21 @@ int main() {
     reclaim_resume(true);
     read_before_clean(true);
     read_before_clean(false);
-    for (auto policy : {ResumeGets::commit, ResumeGets::queued}) {
+    for (auto policy : {ResumeGets::commit, ResumeGets::queued, ResumeGets::independent}) {
         queued_publication(policy, false);
         queued_publication(policy, true);
     }
-    for (int fault = 0; fault < 10; ++fault)
-        queued_failure(fault);
+    independent_order();
+    independent_bounds(true);
+    independent_bounds(false);
+    for (int fault = 0; fault < 10; ++fault) {
+        queued_failure(fault, false);
+        queued_failure(fault, true);
+    }
     for (int fault = -3; fault < 8; ++fault)
         reclaim_failure(fault, true);
     churn("durable", true, true, true, true, false, false, true, false, true, true);
-    for (auto policy : {ResumeGets::clean, ResumeGets::commit, ResumeGets::queued})
+    for (auto policy : {ResumeGets::clean, ResumeGets::commit, ResumeGets::queued, ResumeGets::independent})
         churn("durable", true, true, true, true, false, false, true, false, true, true, policy);
     publication_counts();
     reclaim_expiry();

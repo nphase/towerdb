@@ -11,7 +11,7 @@ import time
 
 from allocator_trial import OPTIONS
 from cycle_ledger import expires, key, layout, replay, value
-from cycle_report import matched_mget_order
+from cycle_report import independent_order, matched_mget_order
 from durable_report import check
 from fill_report import read
 from route_trial import measure, serve
@@ -43,6 +43,9 @@ def run(path, driver=None, *, mtls=None, capture=False):
     check(policy in ("single", "packed") and
           (rep in ("1", "2") or (capture and rep in ("3", "4"))), "workload")
     options = list(OPTIONS)
+    independent = path.name in independent_order()
+    if independent and label.startswith("cycle-nativeindependent-"):
+        options[options.index("--resume-gets")+1] = "independent"
     if arrays and label.startswith("cycle-nativeasyncarray"):
         options.append("--async-mget")
     groups = label.startswith(("cycle-nativeparallel-", "cycle-nativeserial-"))
@@ -52,7 +55,8 @@ def run(path, driver=None, *, mtls=None, capture=False):
     profile = label.startswith(("cycle-nativejoin-", "cycle-nativehold-"))
     worker = label.startswith("cycle-nativeworker")
     handoff = worker or label.startswith(("cycle-nativeinlinehold-", "cycle-nativeinlinejoin-"))
-    admission = arrays or profile or handoff or label.startswith("cycle-nativeburst-") or (turnover and mtls is not None)
+    admission = (independent or arrays or profile or handoff or
+                 label.startswith("cycle-nativeburst-") or (turnover and mtls is not None))
     if admission:
         from admission_report import COUNTERS, PROFILE
         options.extend(["--mtls-pending", "32"])
@@ -111,6 +115,8 @@ def run(path, driver=None, *, mtls=None, capture=False):
         if arrays:
             check(base["mtls_pending_limit"] == m["mtls_pending_limit"] == 32, "array admission")
             info["async_mget"] = m["async_mget"]
+        if independent:
+            info.update({k: m[k] for k in ("independent_gets", "group_probes", "async_mget")})
         if groups:
             info["group_probes"] = m["group_probes"]
         if multi:
@@ -130,6 +136,11 @@ def run(path, driver=None, *, mtls=None, capture=False):
         for i in range(4):
             prefix = f"reactor_{i}_"
             o = {k: m[prefix+k] for k in PER_OWNER}
+            if independent:
+                for k in ("ring_queued_commit_gets", "ring_before_clean_gets",
+                          "ring_independent_gets", "ring_independent_checks"):
+                    if prefix+k in m:
+                        o[k] = m[prefix+k]
             if arrays and m["async_mget"]:
                 for k in ("mgets", "mget_reads", "mget_shared", "mget_collisions", "gets_during_mget"):
                     o[k] = m[prefix+k]

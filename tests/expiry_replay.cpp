@@ -151,13 +151,70 @@ void replay(bool parallel, unsigned jump, bool oldest_first) {
               << " verified=" << verified << " wall_ms=" << time.wall << " expires_ms=" << raw->expires
               << " watched_get=" << (time.wall >= raw->expires ? "nil" : "value") << '\n';
 }
+// Apply an observed pair to the actual TTL codec and latency checker.
+// Use the widest monotonic interval consistent with the two samples.
+// No host timestamps or relation to a specific original request is assumed.
+void sample(uint64_t phase_ns, uint64_t span_ns, uint64_t wall_ns) {
+    constexpr uint64_t ms = 1000000;
+    require(phase_ns < ms && span_ns < 99*ms && wall_ns < 1000*ms);
+    const auto id = mix::churn_key(set_slot, population);
+    require(id == watched && mix::churn_key(get_slot, population) == id);
+    std::string key(mix::key_sizes[mix::width(id)], '\0');
+    for (size_t i = 0; i < key.size(); ++i)
+        key[i] = i < 8 ? char(id >> (8*i)) : char(i-8);
+    const auto bytes = value(id, set_slot+1);
+    require(key.size() == 256 && bytes.size() == 8192);
+    for (bool adjusted : {false, true}) {
+        Media io;
+        Engine db(io, 32, true, Engine::Format::ring);
+        VirtualClock::State time;
+        BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 8, true, true, {time},
+                                    true, 8, true, false, true, false, true, true);
+        ReplyTarget set, get;
+        send(r, set, {"SET", key, bytes, "PX", "100"});
+        for (size_t step = 0; step < 4096 && set.awaiting_reply; ++step)
+            r.advance();
+        require(set.output == "+OK\r\n");
+        mix::State client;
+        auto at = mix::State::Time{};
+        client.acknowledge(set_slot+1, 100, at, at, time.wall);
+        time.steady = span_ns/ms;
+        time.wall += (phase_ns + (adjusted ? wall_ns : span_ns))/ms;
+        send(r, get, {"GET", key});
+        r.shutdown();
+        bool nil = get.output == "$-1\r\n";
+        require(nil == adjusted && (nil || get.output == bulk(bytes)));
+        bool flagged = false;
+        auto end = at + std::chrono::nanoseconds(span_ns);
+        try {
+            client.check(nil, end, end);
+        } catch (const std::runtime_error& e) {
+            require(View(e.what()) == "premature expiry");
+            flagged = true;
+        }
+        require(flagged == adjusted);
+        Engine reopened(io, 32, false, Engine::Format::ring);
+        auto raw = reopened.get(key, 0);
+        require(raw && raw->expires == 1100 && raw->value == bytes);
+        require(bool(reopened.get(key, time.wall)) == !adjusted);
+        std::cout << "adjusted=" << adjusted << " key=" << watched << " version=" << set_slot+1
+                  << " steady_ns=" << span_ns << " elapsed_ms=" << time.wall-1000
+                  << " nil=" << nil << " flagged=" << flagged << " recovered_bytes="
+                  << raw->value.size() << '\n';
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 5 && View(argv[1]) == "sample") {
+        sample(std::stoull(argv[2]), std::stoull(argv[3]), std::stoull(argv[4]));
+        return 0;
+    }
     if ((argc != 3 && argc != 4) || (argc == 4 && View(argv[3]) != "oldest") ||
         (View(argv[1]) != "parallel" && View(argv[1]) != "serial") ||
         (View(argv[2]) != "0" && View(argv[2]) != "3" && View(argv[2]) != "4")) {
-        std::cerr << "usage: expiry_replay {serial|parallel} {0|3|4} [oldest]\n";
+        std::cerr << "usage: expiry_replay {serial|parallel} {0|3|4} [oldest]\n"
+                  << "       expiry_replay sample PHASE_NS STEADY_NS WALL_NS\n";
         return 2;
     }
     replay(View(argv[1]) == "parallel", unsigned(argv[2][0] - '0'), argc == 4);

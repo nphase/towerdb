@@ -92,6 +92,10 @@ trial() (
         rpc.py bdev_delay_create -b scratch -d delayed -r 250000 -t 250000 -w 0 -n 0
         target=delayed
     fi
+    if [[ $label == owners-independent ]]; then
+        rpc.py bdev_delay_create -b scratch -d delayed -r 120000 -t 120000 -w 200000 -n 200000
+        target=delayed
+    fi
     if [[ $label == runtime-copy ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 1000 -t 1000 -w 0 -n 0
         target=delayed
@@ -134,7 +138,7 @@ trial() (
             python3 -B /src/ci/mget_trial.py "$output"
             if [[ $label == *arraywatch-* ]]; then finish_target_watch; fi
             return ;;
-        cycle-nativeparallel-*|cycle-nativeserial-*)
+        cycle-nativeparallel-*|cycle-nativeserial-*|cycle-nativefifo-*|cycle-nativeindependent-*)
             python3 -B /src/ci/group_probe_trial.py "$output"
             return ;;
         cycle-wire-*|cycle-minute-*|cycle-gaps-*|cycle-wait[12]-*|cycle-poll[12]-*|cycle-clock*|cycle-stream*|cycle-pulse*|cycle-native*|cycle-turn*)
@@ -206,6 +210,10 @@ trial() (
     fi
     if [[ $label == export-* ]]; then
         python3 -B /src/tests/spdk_export.py "$@"
+        return
+    fi
+    if [[ $label == owners-independent ]]; then
+        python3 -B /src/tests/runtime_independent.py "$@"
         return
     fi
     if [[ $label == owners-mget ]]; then
@@ -879,12 +887,20 @@ case "${1:-sweep}" in
             if [[ $1 == mget-load-repeat && $label == *-1 ]]; then continue; fi
             trial "$label" 16000 uniform
         done ;;
+    independent-gets)
+        labels=$(cd /src/ci && python3 -B -c 'from cycle_report import independent_order; print(*independent_order())')
+        for label in $labels; do
+            trial "$label" 16000 uniform
+        done ;;
     group-probes)
         for setting in serial:1 parallel:1 parallel:2 serial:2; do
             trial "cycle-native${setting%:*}-16000-mtls-7820-packed-${setting#*:}" 16000 uniform
         done ;;
     mget-owners)
         trial owners-mget 0 recovery ;;
+    runtime-independent)
+        trial owners-independent 0 ordering 1
+        trial owners-independent 0 ordering 2 ;;
     runtime-mget)
         trial runtime-mget 0 ordering
         trial owners-mget 0 recovery ;;

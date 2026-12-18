@@ -108,6 +108,11 @@ def matched_mget_order():
             for rep in (1, 2) for mode in (modes if rep == 1 else reversed(modes))]
 
 
+def independent_order():
+    return [f"cycle-native{policy}-16000-mtls-7820-packed-{rep}"
+            for policy, rep in (("fifo", 1), ("independent", 1), ("independent", 2), ("fifo", 2))]
+
+
 def group_probe_order():
     return [f"cycle-native{kind}-16000-mtls-7820-packed-{rep}"
             for kind, rep in (("serial", 1), ("parallel", 1), ("parallel", 2), ("serial", 2))]
@@ -152,10 +157,12 @@ def validate(row):
     timed = row["case"].startswith("cycle-ttl-")
     traced = row["case"] in trace_order() + compare_order()
     suite = "group-probes" if row["case"] in group_probe_order() else WIRE_SUITES.get(row["case"])
+    if row["case"] in independent_order():
+        suite = "independent"
     if row["case"] in mget_order() + matched_mget_order():
         suite = "arrays"
     gaps = suite == "gaps"
-    minute = suite in ("minute", "gaps", "proxy", "group-probes", *ADMISSIONS)
+    minute = suite in ("minute", "gaps", "proxy", "group-probes", "independent", *ADMISSIONS)
     wire = suite is not None
     live = row["case"] in live_order() or wire
     rate = int(row["case"].split("-")[2]) if wire else 16000
@@ -203,6 +210,11 @@ def validate(row):
                             mtls_abandoned=0, mtls_handshakes=22, mtls_authenticated=22)
         else:
             check(not any(k.startswith("mtls_") for k in m), "unexpected legacy admission data")
+    if suite == "independent":
+        expected.update(native_mtls=1, group_probes=0, async_mget=0, mtls_pending_limit=32,
+                        mtls_pending=0, mtls_limit_refused=0, mtls_abandoned=0,
+                        mtls_handshakes=21, mtls_authenticated=21,
+                        independent_gets=int(label.startswith("cycle-nativeindependent-")))
     if suite == "group-probes":
         expected.update(native_mtls=1, group_probes=int(label.startswith("cycle-nativeparallel-")))
     if suite in ("native", "nativecheck", *ADMISSIONS):

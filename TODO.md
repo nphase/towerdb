@@ -60,6 +60,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Check queued SET overwrites in parallel](docs/probes.md#parallel-checks-for-queued-overwrites) using bounded DMA slots. Preserve independent reads, ordering, both barriers and restart checks on native and Seastar.
 - [x] [Replay the first 215,622 requests on the affected owner](docs/group-probes.md#replay-on-the-affected-owner). Check both read orders, clock adjustments and the payload and deadline after reopening.
 - [ ] Isolate the [premature expiry at key 3,351](docs/group-probes.md#interrupted-comparison). Preserve the SET and GET clock intervals, owner expiry decision and recovered record if it recurs.
+- [x] [Read past a blocked queue head during a durable commit](docs/independent-gets.md). Enforce dependency and work limits, inject commit faults, test native and Seastar, and measure use under encrypted load.
 - [x] [Yield during owner-local MGET](docs/async-mget.md). Check ordering, collisions, TTL, independent reads, disconnects, cross-runtime restart and encrypted load with a separate array client.
 - [x] [Repeat the encrypted array schedule](docs/async-mget.md#matched-admission-and-stall-timing) with matched TLS limits. Compare client, owner and target timing with untraced runs. The original 2.62 s run lacks a per-request trace.
 - [ ] Separate client startup delays from sustained stalls on dedicated hosts. Interleave traced and untraced runs. Keep startup and backlogged GETs in the reported p99.

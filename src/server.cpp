@@ -309,8 +309,10 @@ Config options(int argc, char** argv) {
                 c.resume_gets = ResumeGets::commit;
             else if (v == "queued")
                 c.resume_gets = ResumeGets::queued;
+            else if (v == "independent")
+                c.resume_gets = ResumeGets::independent;
             else
-                throw std::invalid_argument("--resume-gets expects clean, commit or queued");
+                throw std::invalid_argument("--resume-gets expects clean, commit, queued or independent");
         } else if (k == "--ring-start-pct")
             c.ring_start_pct = number(v, 95);
         else if (k == "--reclaim-pause-us")
@@ -672,7 +674,11 @@ struct Server {
             inbox->reclaim_writes = reactor->reclaim_writes;
             inbox->completed_during_reclaim = reactor->completed_during_reclaim;
             inbox->inline_gets = reactor->reclaim_inline_gets;
-            if (cfg.resume_gets == ResumeGets::queued)
+            if (cfg.resume_gets == ResumeGets::independent) {
+                inbox->independent_gets = reactor->independent_gets;
+                inbox->independent_checks = reactor->independent_checks;
+            }
+            if (cfg.resume_gets >= ResumeGets::queued)
                 inbox->queued_commit_gets = reactor->queued_commit_gets;
             if (cfg.resume_gets >= ResumeGets::commit)
                 inbox->before_clean_gets = reactor->before_clean_gets;
@@ -890,7 +896,11 @@ struct Server {
                     field(prefix + "ring_async_writes", peer.reclaim_writes);
                     field(prefix + "ring_gets_completed", peer.completed_during_reclaim);
                     field(prefix + "ring_inline_gets", peer.inline_gets);
-                    if (cfg.resume_gets == ResumeGets::queued)
+                    if (cfg.resume_gets == ResumeGets::independent) {
+                        field(prefix + "ring_independent_gets", peer.independent_gets);
+                        field(prefix + "ring_independent_checks", peer.independent_checks);
+                    }
+                    if (cfg.resume_gets >= ResumeGets::queued)
                         field(prefix + "ring_queued_commit_gets", peer.queued_commit_gets);
                     if (cfg.resume_gets >= ResumeGets::commit)
                         field(prefix + "ring_before_clean_gets", peer.before_clean_gets);
@@ -986,8 +996,13 @@ struct Server {
         field("coalesce_reclaim", cfg.coalesce_reclaim);
         field("resume_gets", cfg.resume_gets != ResumeGets::off);
         field("commit_gets", cfg.resume_gets >= ResumeGets::commit);
-        field("queued_commit_gets", cfg.resume_gets == ResumeGets::queued);
-        if (!group && cfg.resume_gets == ResumeGets::queued)
+        field("queued_commit_gets", cfg.resume_gets >= ResumeGets::queued);
+        field("independent_gets", cfg.resume_gets == ResumeGets::independent);
+        if (!group && cfg.resume_gets == ResumeGets::independent) {
+            field("ring_independent_gets", reactor->independent_gets);
+            field("ring_independent_checks", reactor->independent_checks);
+        }
+        if (!group && cfg.resume_gets >= ResumeGets::queued)
             field("ring_queued_commit_gets", reactor->queued_commit_gets);
         if (!group && cfg.resume_gets >= ResumeGets::commit)
             field("ring_before_clean_gets", reactor->before_clean_gets);
