@@ -44,10 +44,12 @@ def issue(args, case):
     if WIRE_SUITES[case] in STREAMING:
         seconds, window = "300", "--windows-stream"
     watch = ["--watch-cpu", "7"] if WIRE_SUITES[case] in WATCHED else []
+    if WIRE_SUITES[case] == "admission":
+        watch.append("--announce-start")
     capture = WIRE_SUITES[case] in OWNER_WATCHED
     if capture:
         watch.append("--watch-origin")
-    cpus = "7,10,11" if watch else "10,11"
+    cpus = "7,10,11" if WIRE_SUITES[case] in WATCHED else "10,11"
     if WIRE_SUITES[case] == "reportcpu":
         cpus = "5,7,10,11"
         watch.extend(["--report-cpu", "5"])
@@ -61,7 +63,11 @@ def issue(args, case):
     start = time.monotonic_ns()
     # The serial preload of 300k durable keys precedes the timed schedule.
     limit = 600 if WIRE_SUITES[case] in MULTI else max(90, int(seconds) + 60)
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, timeout=limit)
+    if WIRE_SUITES[case] == "admission":
+        import admission_trial
+        result = admission_trial.run(cmd, limit, args, case)
+    else:
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, timeout=limit)
     meta = dict(case=case, route=route, tls=tls, elapsed_ns=time.monotonic_ns() - start,
                 client_cpu_ns=cpu() - before, client_retransmits=retransmits() - initial,
                 status=result.returncode, size=len(result.stdout))

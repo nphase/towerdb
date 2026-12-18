@@ -4,25 +4,71 @@
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <poll.h>
+#include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <ctime>
 #include <cstdlib>
 #include <memory>
 #include <stdexcept>
 #include <string>
 
 namespace tower {
+// Shared by all socket owners. Only a new connection and its first
+// successful AUTH (or disconnect) contend for a pending slot.
+struct TlsAdmission {
+    const size_t limit;
+    const bool profile;
+    std::atomic<size_t> pending = 0;
+    std::atomic<uint64_t> refused = 0, abandoned = 0, completed = 0, authenticated = 0;
+    std::atomic<uint64_t> calls = 0, cpu_ns = 0, auth_ns = 0;
+
+    TlsAdmission(size_t cap, bool timing) : limit(cap), profile(timing) {}
+    bool acquire() {
+        auto n = pending.load(std::memory_order_relaxed);
+        while (n < limit) {
+            if (pending.compare_exchange_weak(n, n + 1, std::memory_order_relaxed))
+                return true;
+        }
+        refused.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    template <class Field> void report(Field field) const {
+        field("mtls_pending_limit", limit);
+        field("mtls_pending", pending.load());
+        field("mtls_limit_refused", refused.load());
+        field("mtls_abandoned", abandoned.load());
+        field("mtls_handshakes", completed.load());
+        field("mtls_authenticated", authenticated.load());
+        if (profile) {
+            field("mtls_handshake_calls", calls.load());
+            field("mtls_handshake_cpu_ns", cpu_ns.load());
+            field("mtls_auth_ns", auth_ns.load());
+        }
+    }
+};
+
 // Configure once, before binding the one listener or opening any storage.
 // Only the accepting owner ever drives a connection's SSL object.
 class NativeTls {
     using Clock = std::chrono::steady_clock;
     enum class Op { handshake, ready, read, write, closing };
+    TlsAdmission& admission;
+    bool awaiting_auth = true;
+    Clock::time_point accepted = Clock::now();
     std::unique_ptr<SSL, decltype(&SSL_free)> ssl;
     Op op = Op::handshake;
     short wait = POLLIN;
-    Clock::time_point deadline = Clock::now() + std::chrono::seconds(5);
+    Clock::time_point deadline = accepted + std::chrono::seconds(5);
     Clock::time_point auth_deadline = deadline;
     bool pending = false;
 
+    static uint64_t thread_time() {
+        timespec t{};
+        if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t))
+            throw std::runtime_error("mTLS thread clock failed");
+        return uint64_t(t.tv_sec) * 1'000'000'000 + t.tv_nsec;
+    }
     bool retry(Op action, int error) {
         if (error != SSL_ERROR_WANT_READ && error != SSL_ERROR_WANT_WRITE)
             return false;
@@ -61,12 +107,42 @@ class NativeTls {
         return ctx;
     }
 
-    NativeTls(SSL_CTX* ctx, int fd) : ssl(SSL_new(ctx), SSL_free) {
+  private:
+    NativeTls(SSL_CTX* ctx, int fd, TlsAdmission& stats)
+        : admission(stats), ssl(SSL_new(ctx), SSL_free) {
         if (!ssl || SSL_set_fd(ssl.get(), fd) != 1)
             throw std::runtime_error("mTLS socket setup failed");
         SSL_set_accept_state(ssl.get());
     }
 
+  public:
+    static std::unique_ptr<NativeTls> open(SSL_CTX* ctx, int fd, TlsAdmission& stats) {
+        if (!stats.acquire())
+            return nullptr;
+        try {
+            return std::unique_ptr<NativeTls>(new NativeTls(ctx, fd, stats));
+        } catch (...) {
+            stats.pending.fetch_sub(1, std::memory_order_relaxed);
+            throw;
+        }
+    }
+    ~NativeTls() {
+        if (awaiting_auth) {
+            admission.abandoned.fetch_add(1, std::memory_order_relaxed);
+            admission.pending.fetch_sub(1, std::memory_order_relaxed);
+        }
+    }
+    void authenticated() {
+        if (!awaiting_auth)
+            return;
+        awaiting_auth = false;
+        if (admission.profile) {
+            auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - accepted);
+            admission.auth_ns.fetch_add(elapsed.count(), std::memory_order_relaxed);
+        }
+        admission.authenticated.fetch_add(1, std::memory_order_relaxed);
+        admission.pending.fetch_sub(1, std::memory_order_relaxed);
+    }
     short events(short mask, bool& buffered) const {
         if (op != Op::ready)
             return wait;
@@ -100,10 +176,19 @@ class NativeTls {
         }
         if (op == Op::closing)
             return close_notify() ? Step::yield : Step::close;
+        auto start = admission.profile ? thread_time() : 0;
         ERR_clear_error();
         int rc = SSL_accept(ssl.get());
+        // Obtain the error before any other call can alter errno.
+        int error = rc == 1 ? SSL_ERROR_NONE : SSL_get_error(ssl.get(), rc);
+        if (admission.profile) {
+            auto elapsed = thread_time() - start;
+            admission.cpu_ns.fetch_add(elapsed, std::memory_order_relaxed);
+            admission.calls.fetch_add(1, std::memory_order_relaxed);
+        }
         if (rc != 1)
-            return retry(Op::handshake, SSL_get_error(ssl.get(), rc)) ? Step::yield : Step::close;
+            return retry(Op::handshake, error) ? Step::yield : Step::close;
+        admission.completed.fetch_add(1, std::memory_order_relaxed);
         op = Op::ready;
         auth_deadline = Clock::now() + std::chrono::seconds(5);
         // AUTH may have arrived together with the final handshake record.

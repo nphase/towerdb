@@ -22,12 +22,14 @@ The [initial model](experiments.md#device-fault-model) supplies deterministic fa
 |---|---|---|
 | M1 · Index | Billion-key benchmarks and a two-host test of 100 billion index entries. All 100 billion IDs routed. | Full live payloads on one host with measured memory use and recovery. |
 | M2 · NVMe | SPDK reads and writes, DMA buffers, NVMe/TCP and virtual PCIe comparison with direct I/O. | Physical PCIe drives under sustained traffic. |
-| M3 · Network | Pinned owners, multiple controllers, RESP, Redis comparisons, AUTH and mutual TLS. | Remote multicore test with separate client and server hosts, including connection churn. |
+| M3 · Network | Pinned owners, multiple controllers, RESP, Redis comparisons, AUTH, mutual TLS and a shared limit on pending connections. | Remote multicore test with separate client and server hosts, including connection churn. |
 | M4 · Space and expiry | TTL, asynchronous expiry and reclamation, circular log, packing and high-fill tests. | Sustainable write admission and physical NAND wear at steady state. |
 | M5 · Recovery | Group commit, checkpoints, simulated cuts and full-value checks after process loss. | Power interruption under acknowledged writes with known drive-cache settings. |
 | M6 · Latency | Bounded scheduling, metrics, client timing and [owner diagnostics](owner-watch.md). | Repeatable remote p99 under 250 µs with no failed writes. |
 | M7 · Operations | Fuzzing, upgrade checks, backup and restore, interruption tests and cross-kernel recovery in CI. | Long soak, physical replacement drill and security review. |
 | M8 · Clustering | [Fixed three-voter Raft prototype](cluster.md) with leader loss and rejoin tests. | Independent replication groups, safe rebalancing and secure membership changes. Each voter currently holds every record. |
+
+One [earlier four-owner test](appends.md#recovery-under-load) reported a failed request and exceeded the 12-second shutdown limit while another fixture shared its CPUs. Isolated runs and [controlled shutdown tests](contention.md#shutdown-during-a-write) completed. The original cause remains open.
 
 ## How to read the latency results
 
@@ -44,6 +46,10 @@ The five-minute [native TLS measurements](native-tls.md) used 20 persistent conn
 | [Two hosts with proxy TLS](network.md#two-host-spdk-comparison), 4,500 commands/s | Hot keys, separate experiment | 561.2 and 653.3 µs |
 
 The small native run still had 19 seconds where p99 reached or exceeded 250 µs. A single whole-run percentile can obscure stalls that matter during a bidding deadline. The [target timing trials](target-watch.md) also exposed queues that built and drained between one-second samples. The remote test used a different workload and route. It cannot isolate the cost of distance or predict the result with native TLS.
+
+The new [connection turnover test](admission.md) ran four one-minute trials at 16,000 commands per second on the smaller native TLS setup. With 20 persistent connections, GET p99 reached **300–421 µs**. Adding 100 fresh authenticated connections per second raised it to **1.25–1.72 ms**. All 576,000 durable writes succeeded. After each server kill, all 7,820 values or expected expiries matched. Use persistent connections for evaluation. The next comparison moves TLS work to a dedicated proxy CPU.
+
+Across [601 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 123 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 ## What the capacity tests prove
 

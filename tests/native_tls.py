@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Use a fresh PKI, loopback and disposable shard files only."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import secrets
@@ -29,6 +29,13 @@ def environment(root):
 
 
 def invalid(root):
+    bind = ["--mtls-bind", HOST]
+    for options in (["--mtls-pending", "1"], ["--profile-handshakes"],
+                    [*bind, "--mtls-pending", "0"], [*bind, "--mtls-pending", "513"],
+                    [*bind, "--mtls-pending", "1", "--mtls-pending", "2"]):
+        result = subprocess.run([sys.argv[1], "--file", root/"invalid", *options],
+                                env=environment(root), capture_output=True, timeout=5)
+        assert result.returncode == 1 and not list(root.glob("invalid.*"))
     # Reject configuration errors before touching a fresh data directory.
     mismatch = root/"mismatch.pem"
     mismatch.write_bytes((root/"server.crt").read_bytes() + (root/"client.key").read_bytes())
@@ -47,13 +54,13 @@ def invalid(root):
 
 
 @contextmanager
-def serve(root, owners):
+def serve(root, owners, *options):
     port = free_port()
     extra = ["--reactor", "--shards", str(owners)] if owners else []
     if owners > 1:
         extra += ["--rotate-accept", "--adaptive-wake"]
     args = [sys.argv[1], "--file", root/f"store-{owners}", "--pages", "4096", "--keys", "1024",
-            "--mtls-bind", HOST, "--port", str(port), *extra]
+            "--mtls-bind", HOST, "--port", str(port), *extra, *options]
     proc = subprocess.Popen(args, env=environment(root), stdout=subprocess.PIPE)
     try:
         assert f"ready mtls://{HOST}:{port} ".encode() in proc.stdout.readline()
@@ -169,6 +176,70 @@ def deadlines(ctx, port):
             pass
 
 
+def admission(root, owners):
+    ctx = context(root)
+    with serve(root, owners, "--mtls-pending", "1", "--profile-handshakes") as (port, _), \
+            connect(ctx, port) as (active, stream):
+        authenticate(active, stream)
+
+        def stats(**expected):
+            end = time.monotonic() + 3
+            while True:
+                active.sendall(encode("INFO"))
+                fields = dict(line.split(b":", 1) for line in reply(stream).splitlines()
+                              if line.startswith((b"mtls_", b"connected_clients:")))
+                data = {k.decode(): int(v) for k, v in fields.items()}
+                if all(data[k] == v for k, v in expected.items()):
+                    return data
+                assert time.monotonic() < end, (data, expected)
+                time.sleep(.005)
+
+        def refused():
+            try:
+                with connect(ctx, port) as (conn, rd):
+                    conn.sendall(encode("AUTH", PASSWORD))
+                    assert not rd.read(1)
+            except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
+                return
+
+        stats(mtls_pending_limit=1, mtls_pending=0, mtls_authenticated=1)
+        # A partial TLS frame occupies the shared slot on one owner.
+        with socket.create_connection((HOST, port), timeout=3) as raw:
+            raw.sendall(b"\x16\x03")
+            stats(mtls_pending=1)
+            refused()
+            stats(mtls_pending=1, mtls_limit_refused=1, connected_clients=2)
+            active.sendall(encode("SET", KEYS[0], VALUES[0]) + encode("GET", KEYS[0]))
+            assert reply(stream) == b"+OK" and reply(stream) == VALUES[0]
+        stats(mtls_abandoned=1, mtls_pending=0)
+        # A completed handshake still needs AUTH. Failure holds the slot.
+        with connect(ctx, port) as (joining, rd):
+            joining.sendall(encode("AUTH", "wrong"))
+            assert reply(rd).startswith(b"-WRONGPASS")
+            refused()
+            stats(mtls_pending=1, mtls_limit_refused=2)
+            authenticate(joining, rd)
+            authenticate(joining, rd)
+            stats(mtls_pending=0, mtls_authenticated=2)
+            with connect(ctx, port) as (third, other):
+                authenticate(third, other)
+                info = stats(mtls_pending=0, mtls_authenticated=3, mtls_handshakes=3, connected_clients=3)
+                assert info["mtls_handshake_calls"] >= 3
+                assert min(info["mtls_handshake_cpu_ns"], info["mtls_auth_ns"]) > 0
+        stats(mtls_pending=0, connected_clients=1, mtls_limit_refused=2, mtls_abandoned=1)
+        # Repeated refusals must not leak capacity in the group counter.
+        # Rotate the listener so the limit is exercised on different owners.
+        with ExitStack() as stack:
+            for _ in range(12):
+                stack.enter_context(socket.create_connection((HOST, port), timeout=3))
+            stats(mtls_pending=1, connected_clients=2, mtls_limit_refused=13)
+        stats(mtls_pending=0, connected_clients=1, mtls_abandoned=2)
+        with connect(ctx, port) as (again, reader):
+            authenticate(again, reader)
+            stats(mtls_pending=0, mtls_authenticated=4)
+        print("verified shared pending limit and release", owners, flush=True)
+
+
 def exercise(root, owners):
     ctx = context(root)
     with serve(root, owners) as (port, proc):
@@ -181,6 +252,11 @@ def exercise(root, owners):
         assert proc.wait(10) == -signal.SIGKILL
     with serve(root, owners) as (port, _), connect(ctx, port) as (tls, stream):
         authenticate(tls, stream)
+        tls.sendall(encode("INFO"))
+        restored = reply(stream).splitlines()
+        assert b"mtls_pending_limit:512" in restored and b"mtls_pending:0" in restored
+        assert b"mtls_authenticated:1" in restored
+        assert not any(line.startswith(b"mtls_handshake_cpu_ns:") for line in restored)
         tls.sendall(b"".join(encode("GET", k) for k in KEYS))
         assert [reply(stream), reply(stream)] == VALUES
     print("verified native TLS admission, pipelining, slow reader and recovery", owners, flush=True)
@@ -198,3 +274,4 @@ with tempfile.TemporaryDirectory() as tmp:
         invalid(root)
         for owners in ([0, 1, 2] if multiple else [0, 1]):
             exercise(root, owners)
+            admission(root, owners)

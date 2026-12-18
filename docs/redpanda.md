@@ -77,6 +77,8 @@ In the [proxy timing runs](proxy.md#timing-the-proxy-and-the-database), the long
 
 In the [native TLS experiment](native-tls.md), the owner that accepts the socket performs the handshake, decrypts requests, sends work to storage owners and encrypts the ordered replies. The SSL state never crosses cores. This removes a loopback connection and the proxy scheduling step. It also brings handshake and record processing onto storage CPUs. A slow reader must leave other sockets and storage completions free to progress. A comparison against Seastar should keep TLS placement identical on both sides.
 
+The [connection turnover experiment](admission.md) measured about 500 µs of server CPU per new TLS session. With 100 new sessions per second the median one-second GET p99 on established connections rose to about 248 µs. A shared pending limit protects connection slots during slow admissions. Compare the same arrival schedule with a dedicated proxy CPU to test whether moving handshake work off the storage owners protects existing clients.
+
 ## Seastar comparison
 
 [Seastar](https://github.com/scylladb/seastar) provides a C++ runtime organized around [shard ownership and message passing](https://seastar.io/shared-nothing/). TowerDB's [multicore file test](server.md#multicore-file-reactors) gives a concrete baseline for the same ownership rule. The current cross-owner path uses a locked bounded inbox, a future and a pipe. Each file owner can still block on storage. The [single-shard comparison](runtime.md) now measures both schedulers with the same SPDK queue pair, engine, TCP workload and acknowledgment policy.

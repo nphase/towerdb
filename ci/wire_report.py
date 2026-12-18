@@ -6,6 +6,7 @@ from pathlib import Path
 
 from cycle_report import (OWNER_WATCHED, PROFILED, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
                           proxy_mode, validate, wire_arguments, wire_order)
+import admission_report
 import owner_watch
 import pulse_report
 import target_watch
@@ -63,6 +64,9 @@ def verify(row):
     check(all({k for k in w if k.startswith("peak_")} == allowed for w in row["windows"]), "local timing")
     check(not {"_origin", "domain", "origin"}.intersection(row), "local clock in report")
     suite = WIRE_SUITES[row["case"]]
+    check(("ADMISSION" in row) == (suite == "admission"), "unexpected or missing admission data")
+    if suite == "admission":
+        admission_report.verify(row)
     check(("owner_watch" in row) == (suite in OWNER_WATCHED), "missing or unexpected owner trace")
     check(("target_watch" in row) == (suite in TARGET_WATCHED), "missing or unexpected target trace")
     if "target_watch" in row:
@@ -141,6 +145,11 @@ def native_detail(rows):
 
 def report(rows, suite="wire"):
     check([r["case"] for r in rows] == wire_order(suite), "missing or reordered trial")
+    if suite == "admission":
+        for row in rows:
+            verify(row)
+        admission_report.report(rows)
+        return
     if suite == "clock":
         print("| Mode | GET p99 µs | Slow RTT | Outside | Admission | DB | Return | Outside µs | Admission µs | DB µs | Return µs |")
         print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")

@@ -29,6 +29,9 @@ def live_order():
 
 
 def wire_order(suite="wire"):
+    if suite == "admission":
+        return [f"cycle-native{policy}-16000-mtls-7820-packed-{rep}"
+                for policy, rep in (("hold", 1), ("join", 1), ("join", 2), ("hold", 2))]
     if suite in MULTI:
         return [f"cycle-multidrive-16000-mtls-300000-packed-{MULTI.index(suite)+1}"]
     if suite in ("native", "nativecheck"):
@@ -56,7 +59,7 @@ def wire_order(suite="wire"):
 TARGET_WATCHED = ("targetwatch", "reportcpu")
 OWNER_WATCHED = ("ownerwatch", *TARGET_WATCHED)
 MULTI = ("multidrive", *OWNER_WATCHED)
-WIRE_MODES = ("minute", "gaps", "proxy", "clock", "stream", "pulse", "native", "nativecheck", *MULTI)
+WIRE_MODES = ("admission", "minute", "gaps", "proxy", "clock", "stream", "pulse", "native", "nativecheck", *MULTI)
 PROFILED = ("proxy", "clock", "stream", "pulse", "native", "nativecheck")
 WATCHED = ("pulse", "native", *MULTI)
 STREAMING = ("stream", *WATCHED)
@@ -120,7 +123,7 @@ def validate(row):
     traced = row["case"] in trace_order() + compare_order()
     suite = WIRE_SUITES.get(row["case"])
     gaps = suite == "gaps"
-    minute = suite in ("minute", "gaps", "proxy")
+    minute = suite in ("minute", "gaps", "proxy", "admission")
     wire = suite is not None
     live = row["case"] in live_order() or wire
     rate = int(row["case"].split("-")[2]) if wire else 16000
@@ -212,10 +215,14 @@ def validate(row):
     def total(k):
         return sum(o[k] for o in owners)
 
+    connections = 21
+    if suite == "admission":
+        from admission_report import connections as extra_sessions
+        connections += extra_sessions(row["case"])
     # An absent key can complete inline without even a read plan.
     check(total("expiry_commits") > 0 and
           row["GET_HIT"]["samples"] <= total("async_gets") + total("ring_inline_gets") and
-          total("accepted") == 21 and total("forwarded") == m["reactor_forwarded"] and
+          total("accepted") == connections and total("forwarded") == m["reactor_forwarded"] and
           total("keys") == m["keys"] and total("ring_async_commits") == m["checkpoints"] and
           4 + total("async_commits") + total("expiry_commits") + m["checkpoints"] ==
           m["commit_generations"] <= row["reopened"], "publication or read accounting")

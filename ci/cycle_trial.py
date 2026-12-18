@@ -41,6 +41,10 @@ def run(path, driver=None, *, mtls=None, capture=False):
     check(policy in ("single", "packed") and
           (rep in ("1", "2") or (capture and rep in ("3", "4"))), "workload")
     options = list(OPTIONS)
+    admission = label.startswith(("cycle-nativejoin-", "cycle-nativehold-"))
+    if admission:
+        from admission_report import COUNTERS
+        options.extend(["--mtls-pending", "32", "--profile-handshakes"])
     options[options.index("--ring-start-pct")+1] = "93"
     options.extend(["--scale-reclaim", *switches[mode]])
     if traced:
@@ -67,6 +71,13 @@ def run(path, driver=None, *, mtls=None, capture=False):
         p, client = stack.enter_context(serve(4, "--initialize", *options, stdout=log,
                                               watch_fd=fd, **fixture))
         base = client.info()
+        if admission:
+            # Exclude the readiness TCP probe and the control session.
+            deadline = time.monotonic() + 10
+            while base["mtls_pending"] or base["connected_clients"] != 1:
+                check(time.monotonic() < deadline, "initial handshake still active")
+                time.sleep(.005)
+                base = client.info()
         check(base["async_ttl_sets"] == (mode != "base") and
               base["ttl_probes"] == (mode in ("probe", "both")) and
               base["ttl_reclaim"] == (mode in ("space", "both")) and
@@ -83,6 +94,9 @@ def run(path, driver=None, *, mtls=None, capture=False):
         info = {k: m[k] for k in FIELDS}
         if multi:
             info.update({k: m[k] for k in ("nvme_set_members", "nvme_set_pages")})
+        if admission:
+            info.update({k: m[k]-base[k] for k in COUNTERS})
+            info.update(mtls_pending_limit=m["mtls_pending_limit"], mtls_pending=m["mtls_pending"])
         if multi or label.startswith("cycle-native"):
             info["native_mtls"] = m["native_mtls"]
         info["owners"] = []

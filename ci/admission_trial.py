@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Fresh authenticated connections on a separate CPU from the timed workload."""
+import json
+import os
+import socket
+import ssl
+import subprocess
+import time
+
+from admission_report import HZ, SECOND, connections
+from durable_report import check
+from network import encode, reply
+
+
+def join(context, address, host, packet, due):
+    while True:
+        now = time.monotonic_ns()
+        if now >= due:
+            break
+        time.sleep((due-now)/SECOND)
+    with socket.socket() as raw:
+        raw.settimeout(5)
+        raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        raw.connect(address)
+        connected = time.monotonic_ns()
+        with context.wrap_socket(raw, server_hostname=host) as sock, sock.makefile("rb") as stream:
+            tls = time.monotonic_ns()
+            check(sock.version() == "TLSv1.3" and not sock.session_reused, "expected fresh TLS 1.3")
+            sock.sendall(packet)
+            check(reply(stream) == b"+OK", "admission AUTH failed")
+            auth = time.monotonic_ns()
+            sock.sendall(encode("PING") + encode("QUIT"))
+            check(reply(stream) == b"+PONG" and reply(stream) == b"+OK", "admission probe failed")
+            done = time.monotonic_ns()
+    return [stamp-due for stamp in (now, connected, tls, auth, done)]
+
+
+def run(cmd, limit, args, case):
+    # Reuse the trust store, never a TLS session or an authenticated connection.
+    ctx = ssl.create_default_context(cafile=args.certs / "server-ca.crt")
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(args.certs / "client.crt", args.certs / "client.key")
+    packet = encode("AUTH", os.environ["TOWER_PASSWORD"])
+    address = (socket.gethostbyname(args.host), 6502)
+    affinity = os.sched_getaffinity(0)
+    stamps = []
+    start = time.monotonic_ns()
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=0) as child:
+        try:
+            os.sched_setaffinity(0, {3})
+            plan = child.stdout.readline(1024)
+            marker, stamp = child.stdout.readline(128).split()
+            origin = int(stamp)
+            check(plan.startswith(b"keys=") and marker == b"SCHEDULE_NS" and
+                  start < origin <= time.monotonic_ns() + SECOND, "missing client schedule")
+            cpu = time.thread_time_ns()
+            for i in range(connections(case)):
+                check(child.poll() in (None, 0, 3), "load failed during connection schedule")
+                due = origin + i * SECOND // HZ
+                stamps.append(join(ctx, address, args.host, packet, due))
+            cpu = time.thread_time_ns() - cpu
+            remaining = limit - (time.monotonic_ns()-start)/SECOND
+            data, _ = child.communicate(timeout=max(1, remaining))
+            check(child.returncode in (0, 3), "load failed")
+        finally:
+            os.sched_setaffinity(0, affinity)
+            if child.poll() is None:
+                child.kill()
+    record = dict(cpu=3, cpu_ns=cpu, hz=HZ if stamps else 0, times=stamps)
+    log = plan + data + b"ADMISSION " + json.dumps(record, separators=(",", ":")).encode() + b"\n"
+    return subprocess.CompletedProcess(cmd, child.returncode, log)

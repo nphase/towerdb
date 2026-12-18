@@ -41,6 +41,22 @@ with redis.Redis(host="127.0.0.1", port=6502, password=os.environ["TOWER_PASSWOR
 - The server allows five seconds for a handshake, then five seconds for AUTH. A blocked TLS write also has a five-second retry deadline. The owner checks deadlines when servicing sockets. Authenticated idle connections remain open and count against the shared 512-client limit. QUIT drains its reply and sends a TLS close alert. Process termination can interrupt a response.
 - Durable SET still waits for both storage barriers. A disconnect before receipt of a reply can leave the outcome unknown. Verify application state before retrying an update. These tests exercise server process loss while the storage target remains powered.
 
+## Pending connections
+
+`--mtls-pending N` limits how many sockets can be in TLS negotiation or waiting for their first successful AUTH across all owners. It requires `--mtls-bind`. The range is 1 through 512 and the default is 512. The existing overall 512-client limit applies first. If the pending limit is reached, the server closes the new socket before allocating its TLS state. A wrong password still holds a pending slot. Successful AUTH releases the slot once, even with repeated AUTH. A disconnect before authentication releases it as well. The cap bounds concurrent admissions. A stream of fast successful handshakes can still consume time on storage owners.
+
+INFO includes the following cumulative counts and gauges while native TLS is enabled. Each field is read independently, so compare totals after connections settle.
+
+| Field | Meaning |
+|---|---|
+| `mtls_pending_limit`, `mtls_pending` | Configured limit and current unauthenticated sockets |
+| `mtls_limit_refused` | Connections closed specifically by the pending limit, excluding overall client limit refusals |
+| `mtls_abandoned` | Admitted connections dropped before the first successful AUTH, including failed TLS negotiations |
+| `mtls_handshakes` | Completed TLS handshakes, including clients that never authenticated |
+| `mtls_authenticated` | Connections with at least one successful AUTH |
+
+Add `--profile-handshakes` with `--mtls-bind` to enable three additional counters. `mtls_handshake_calls` counts all server handshake calls including retries and failures. `mtls_handshake_cpu_ns` totals thread CPU time around those calls and their error handling. `mtls_auth_ns` totals wall time from starting the TLS connection object through first successful AUTH. It excludes time in the listen queue and delivery of the AUTH response. Client timing in the [connection turnover experiment](admission.md) includes both of those waits.
+
 ## Benchmark protocol
 
 The [runner](../ci/cycle_wire.sh) creates an internal Docker bridge, two containers and a temporary credential volume. No port is published. Both paths use the same verified server identity, client CA, password, client code, 20 timed connections and two polling client workers. The server runs four native SPDK owners on CPUs 2, 4, 6 and 8. The polling proxy uses an additional CPU, number 3. Native TLS leaves that CPU free. Handshakes and the serial preload finish before the timed schedule.
@@ -163,4 +179,4 @@ done
 
 Regenerate tables from saved data with `python3 -B ci/wire_report.py --nativecheck`, `--native` and `--multidrive`. [Report tests](../tests/cycle_results.py) check routes, server settings, schedules, per-owner recovery counts, independent version digests and controller totals.
 
-Run `ctest --test-dir build -R '^native_tls$' --output-on-failure` with OpenSSL, its command-line tools and Python available. [The test](../tests/native_tls.py) creates short-lived certificates for loopback. It checks startup rejection, plaintext attempts, missing and untrusted client certificates, TLS 1.2, AUTH failure, partial handshakes, idle clients awaiting AUTH, protocol fragmentation, a slow reader with 12 MiB of pipelined values, ordered QUIT and crash recovery. The separate `python3 -B tests/native_tls.py ./build/towerd ./build/latency` test also requires redis-py and exercises both benchmark clients and the high end of the 100B key ID range.
+Run `ctest --test-dir build -R '^native_tls$' --output-on-failure` with OpenSSL, its command-line tools and Python available. [The test](../tests/native_tls.py) creates short-lived certificates for loopback. It checks startup rejection, plaintext attempts, missing and untrusted client certificates, TLS 1.2, AUTH failure, partial handshakes, idle clients awaiting AUTH, protocol fragmentation, shared pending limits, repeated AUTH, slot release, a slow reader with 12 MiB of pipelined values, ordered QUIT and crash recovery. The separate `python3 -B tests/native_tls.py ./build/towerd ./build/latency` test also requires redis-py and exercises both benchmark clients and the high end of the 100B key ID range.

@@ -173,6 +173,13 @@ int main(int argc, char** argv) try {
         argc -= 2;
         argv += 2;
     }
+    const bool announce = argc > 1 && std::string_view(argv[1]) == "--announce-start";
+    if (announce) {
+        if (!churn || !poll_workers)
+            return 2;
+        --argc;
+        ++argv;
+    }
     int spin_us = 60;
     if (argc > 2 && std::string_view(argv[1]) == "--spin-us") {
         size_t used = 0;
@@ -201,7 +208,7 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
-               "latency [--trace-capacity | --trace-requests] --churn-ms N {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] "
+               "latency [--trace-capacity | --trace-requests] --churn-ms N {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n";
         return 2;
     }
@@ -350,6 +357,9 @@ int main(int argc, char** argv) try {
     std::atomic<bool> failed{false};
     std::string first_error;
     auto start = Clock::now() + milliseconds(300);
+    // Allow a local companion to schedule an independent connection stream.
+    if (announce)
+        std::cout << "SCHEDULE_NS " << ns(start.time_since_epoch()) << std::endl;
     const auto deadline = start + std::chrono::seconds(seconds);
     // A lane always owns exactly one connection, its deterministic request
     // stream and its next absolute slot. Only its assigned thread touches it.

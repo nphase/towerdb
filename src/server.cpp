@@ -82,6 +82,8 @@ size_t number(View v, size_t maximum) {
 struct Config {
     std::string file, mode = "durable", tcp, pci, nvme_set, mtls_bind;
     int owner_watch_fd = 0;
+    size_t mtls_pending = 0;
+    bool profile_handshakes = false;
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1, checkpoint_step_pct = 50;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
@@ -210,6 +212,12 @@ Config options(int argc, char** argv) {
             c.trace_requests = true;
             continue;
         }
+#ifdef TOWER_SERVER_TLS
+        if (k == "--profile-handshakes") {
+            c.profile_handshakes = true;
+            continue;
+        }
+#endif
         if (k == "--profile-get") {
             c.profile_get = true;
             continue;
@@ -248,7 +256,11 @@ Config options(int argc, char** argv) {
         if (k == "--file")
             c.file = v;
 #ifdef TOWER_SERVER_TLS
-        else if (k == "--mtls-bind") {
+        else if (k == "--mtls-pending") {
+            if (c.mtls_pending)
+                throw std::invalid_argument("specify one --mtls-pending limit");
+            c.mtls_pending = number(v, ReactorGroup::max_clients);
+        } else if (k == "--mtls-bind") {
             if (v.empty() || !c.mtls_bind.empty())
                 throw std::invalid_argument("specify one --mtls-bind address");
             c.mtls_bind = v;
@@ -303,6 +315,8 @@ Config options(int argc, char** argv) {
         else
             throw std::invalid_argument("unknown option");
     }
+    if ((c.mtls_pending || c.profile_handshakes) && c.mtls_bind.empty())
+        throw std::invalid_argument("handshake options require --mtls-bind");
     if (c.mode != "durable" && c.mode != "periodic" && c.mode != "buffered")
         throw std::invalid_argument("unknown durability");
     if ((!c.file.empty() + !c.tcp.empty() + !c.pci.empty() + !c.nvme_set.empty()) != 1 ||
@@ -560,6 +574,8 @@ struct Server {
     std::vector<std::unique_ptr<Worker>> workers;
 #ifdef TOWER_SERVER_TLS
     NativeTls::Context tls_context;
+    // Declared before clients so all pending reservations are released first.
+    std::shared_ptr<TlsAdmission> admission;
 #endif
     std::map<int, Client> clients;
     std::string password;
@@ -827,6 +843,10 @@ struct Server {
         field("keys", keys);
         field("shards", cfg.shards);
         field("native_mtls", !cfg.mtls_bind.empty());
+#ifdef TOWER_SERVER_TLS
+        if (admission)
+            admission->report(field);
+#endif
         field("reactor", cfg.reactor);
 #ifdef TOWER_SEASTAR
         field("seastar", 1);
@@ -1001,6 +1021,10 @@ struct Server {
                 out += "-ERR password not configured\r\n";
             else if ((a.size() == 2 || (a.size() == 3 && a[1] == "default")) &&
                      matches_password(a.back())) {
+#ifdef TOWER_SERVER_TLS
+                if (client.tls)
+                    client.tls->authenticated();
+#endif
                 client.auth = true;
                 out += "+OK\r\n";
             } else
@@ -1233,8 +1257,11 @@ struct Server {
         addr.sin_port = htons(cfg.port);
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 #ifdef TOWER_SERVER_TLS
-        if (!cfg.mtls_bind.empty())
+        if (!cfg.mtls_bind.empty()) {
             tls_context = NativeTls::configure(cfg.mtls_bind, addr.sin_addr, !password.empty());
+            admission = std::make_shared<TlsAdmission>(
+                cfg.mtls_pending ? cfg.mtls_pending : ReactorGroup::max_clients, cfg.profile_handshakes);
+        }
 #endif
         if (bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)))
             throw std::runtime_error(cfg.mtls_bind.empty() ? "bind loopback failed" : "bind mTLS failed");
@@ -1297,6 +1324,7 @@ struct Server {
 #endif
 #ifdef TOWER_SERVER_TLS
                             shard.tls_context = tls_context;
+                            shard.admission = admission;
 #endif
 #ifdef TOWER_SPDK
                             if (nvme.admin)
@@ -1388,9 +1416,27 @@ struct Server {
         reactor->requests = requests.get();
         reactor->trace_owner = owner;
     }
+    bool attach(int fd) {
+        nonblocking(fd);
+        int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#ifdef TOWER_SERVER_TLS
+        std::unique_ptr<NativeTls> tls;
+        if (tls_context) {
+            tls = NativeTls::open(tls_context.get(), fd, *admission);
+            if (!tls)
+                return false;
+        }
+        clients.try_emplace(fd).first->second.tls = std::move(tls);
+#else
+        clients.try_emplace(fd);
+#endif
+        if (inbox)
+            ++inbox->accepted;
+        return true;
+    }
     void loop(int listener, int read_fd = -1, int write_fd = -1) {
         int wake[] = {read_fd, write_fd};
-        int one = 1;
         if (inbox) {
             wake[0] = inbox->event[0];
             if (auto p = std::getenv("TOWER_PASSWORD"))
@@ -1528,16 +1574,10 @@ struct Server {
                 if (fd >= 0) {
                     if (group ? !group->admit() : clients.size() >= ReactorGroup::max_clients)
                         close(fd);
-                    else {
-                        nonblocking(fd);
-                        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-                        clients.try_emplace(fd);
-#ifdef TOWER_SERVER_TLS
-                        if (tls_context)
-                            clients.at(fd).tls = std::make_unique<NativeTls>(tls_context.get(), fd);
-#endif
-                        if (inbox)
-                            ++inbox->accepted;
+                    else if (!attach(fd)) {
+                        close(fd);
+                        if (group)
+                            --group->connected;
                     }
                     if (cfg.rotate_accept)
                         group->rotate(owner);

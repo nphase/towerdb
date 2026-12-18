@@ -14,6 +14,7 @@ from control_report import report as control_report
 from cycle_ledger import replay
 from cycle_report import comparison, report, validate, verify_drives
 from cycle_trace import live_report, report as trace_report, verify
+import admission_report
 import owner_watch
 import target_watch
 from pulse_report import MINUTE, SECOND, analyze, backlog_floor, control_phase, intersect, overlaps, verify_watch
@@ -136,6 +137,32 @@ for trial in long_runs:
         saved, obj[key] = obj[key], wrong
         reject(wire_verify, trial)
         obj[key] = saved
+
+admission = series("cycle-admission")
+with redirect_stdout(StringIO()) as table:
+    wire_report(admission, "admission")
+assert table.getvalue().strip() in (repo/"docs/admission.md").read_text()
+versions = latest(7820, 60 * 16000)
+expected = hashlib.sha256(b"".join(v.to_bytes(8, "little") for v in versions)).hexdigest()
+assert {r["digest"] for r in admission} == {expected}
+assert all(r["checked"] == 7820 and not r["CAPACITY"]["refused"] for r in admission)
+assert [len(r["ADMISSION"]["times"]) for r in admission] == [0, 6000, 6000, 0]
+reject(lambda rows: wire_report(rows, "admission"), admission[::-1])
+joined = admission[1]
+samples = joined["ADMISSION"]["times"]
+for obj, key, bad in ((joined["info"], "mtls_handshakes", 21),
+                      (joined["info"], "mtls_limit_refused", 1),
+                      (joined["info"], "mtls_handshake_cpu_ns", 0),
+                      (joined["info"], "mtls_pending", 1),
+                      (joined["info"]["owners"][0], "accepted", 0),
+                      (joined["ADMISSION"], "hz", 1), (joined["ADMISSION"], "cpu", 10),
+                      (joined["ADMISSION"], "times", samples[:-1]),
+                      (samples[0], 1, samples[0][0]), (samples[1], 0, -1),
+                      (samples[-1], -1, joined["elapsed_ns"])):
+    saved, obj[key] = obj[key], bad
+    reject(admission_report.verify, joined)
+    obj[key] = saved
+assert admission_report.percentile(list(range(100))) == 98
 
 native_doc = (repo / "docs/native-tls.md").read_text()
 quick = series("cycle-nativecheck")

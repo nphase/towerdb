@@ -32,6 +32,8 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
+[New TLS connections during reclamation](docs/admission.md) raised scheduled GET p99 to **1.25–1.72 ms** in two one-minute runs with 100 new sessions per second. The two persistent-connection controls reached **300–421 µs**. All 3.84 million commands succeeded. All four restarts recovered the expected state. The new shared limit on unauthenticated connections bounds concurrency while the cost of each handshake still falls on the accepting owner.
+
 [Timing the storage target and moving the client reporter](docs/target-watch.md) produced **35.32 and 3.91 ms GET p99** in two more encrypted five-minute runs with 300,000 records. Both missed the goal and recovered every expected value or expiry. In the second run the busiest one-second boundary showed 27 outstanding requests. The order of verified replies proves at least 4,261 were outstanding during a shorter spike.
 
 [Timing four storage owners and three client threads](docs/owner-watch.md) during a five-minute encrypted repeat with 300,000 records measured **267.8 µs GET p99** and **135.79 ms p99.9**. The run accepted all 4.8 million requests and verified every value or expiry after restart. Fourteen pauses overlapped on all seven threads. The largest share of the measured backlog followed exchanges without that kind of shared pause.
@@ -68,7 +70,7 @@ The opt-in [circular log](docs/ring.md) accepted all **231,024 scheduled writes*
 
 In separate [versioned pipeline tests](docs/queue-recovery.md), all 24 crashes recovered the expected values on the original namespace and restored files. Ending write groups earlier near the reserve reduced refusals from 192 to 10 across 344,064 overwrite attempts per setting. The tests covered one and four native owners and one Seastar shard on a RAM target.
 
-In [597 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), 123 met the 250 µs GET p99 target with every write accepted. [Twelve one-minute runs](docs/progress.md) at 16,000 requests/s added 5 passes. Four native owners passed all four runs at **177–247 µs GET p99** with no refusals. GET p99.9 reached 35.7–91.1 ms. Seastar reached 167 µs without cleaning, then 10.75 ms in the repeat. These are loopback measurements on RAM-backed NVMe/TCP.
+In [601 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), 123 met the 250 µs GET p99 target with every write accepted. [Twelve one-minute runs](docs/progress.md) at 16,000 requests/s added 5 passes. Four native owners passed all four runs at **177–247 µs GET p99** with no refusals. GET p99.9 reached 35.7–91.1 ms. Seastar reached 167 µs without cleaning, then 10.75 ms in the repeat. These are loopback measurements on RAM-backed NVMe/TCP.
 
 [Starting cleanup earlier for a hot shard](docs/prefix.md) eliminated four refused writes per 320-write burst on both native and Seastar reactors. The two scaled 85/15 hot-key runs reached 537 and 547 µs GET p99. All eight timed runs missed 250 µs. [Mixed-size bursts](docs/prefix.md#mixed-record-sizes) avoided refusals with extent counting at both 90% and 93%. The option remains experimental.
 
