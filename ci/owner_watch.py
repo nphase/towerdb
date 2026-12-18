@@ -62,7 +62,9 @@ def validate(records, owners, duration):
     for i, record in enumerate(records):
         check(set(record) == {"owner", "first", "last", "marks", "phases", "io"} and
               record["owner"] == i and record["first"] <= 0 and record["last"] >= duration and
-              record["marks"] > len(record["phases"]), "incomplete owner recording")
+              record["marks"] > len(record["phases"]),
+              f"incomplete owner recording {i}: first={record.get('first')} last={record.get('last')} "
+              f"duration={duration} marks={record.get('marks')}")
         check((len(record["phases"]) + len(record["io"])) * EVENT.size <= STRIDE - HEADER.size,
               "owner recording too long")
         for group in ("phases", "io"):

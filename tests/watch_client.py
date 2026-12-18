@@ -10,6 +10,7 @@ import tempfile
 import time
 
 from network import Client, serve
+from reactor_group import shard
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "tools"))
@@ -56,31 +57,36 @@ with tempfile.TemporaryDirectory() as d, recorder(1) as fd:
     reject_fd(fd, "--reactor", "--shards", "2")
     with serve(str(base / "db"), mode="periodic", flush_ms=10, reactor=True, watch_fd=fd) as (port, server):
         dedicated = ["--report-cpu", str(cpus[-2])] if len(cpus) >= 3 else []
-        args = [*cmd, str(watcher), "--watch-origin", *dedicated, str(port), "20", "400", "3", "40"]
+        args = [*cmd, str(watcher), "--watch-origin", *dedicated, "--announce-start",
+                str(port), "20", "400", "3", "40"]
         with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as client:
             lines = []
+            schedule = None
             for line in client.stdout:
-                lines.append(line)
-                if line.startswith("WINDOW second=1 "):
-                    masks = [os.sched_getaffinity(int(t.name)) for t in Path(f"/proc/{client.pid}/task").iterdir()]
-                    assert {watcher} in masks and watcher not in os.sched_getaffinity(client.pid)
-                    if dedicated:
-                        assert os.sched_getaffinity(client.pid) == {cpus[-2]}
-                        assert {watcher} in masks and set(cpus[:-2]) in masks
-                        assert sum(cpus[-2] in mask for mask in masks) == 1
-                    target = client
-                elif line.startswith("WINDOW second=2 "):
-                    target = server
-                else:
+                if not line.startswith("SCHEDULE_NS "):
+                    lines.append(line)
                     continue
-                # A blocked server cannot stop the independent observer.
-                target.send_signal(signal.SIGSTOP)
-                try:
-                    pid, state = os.waitpid(target.pid, os.WUNTRACED)
-                    assert pid == target.pid and os.WIFSTOPPED(state)
-                    time.sleep(.15)
-                finally:
-                    target.send_signal(signal.SIGCONT)
+                # Printing the first window can lag behind arrivals under
+                # sanitizers. Drive both pauses from the announced clock.
+                assert schedule is None
+                schedule = int(line.split()[1])
+                for second, target in enumerate((client, server), 1):
+                    due = schedule + second * NS
+                    time.sleep(max(0, (due - time.monotonic_ns())/NS))
+                    if target is client:
+                        masks = [os.sched_getaffinity(int(t.name)) for t in Path(f"/proc/{client.pid}/task").iterdir()]
+                        assert {watcher} in masks and watcher not in os.sched_getaffinity(client.pid)
+                        if dedicated:
+                            assert os.sched_getaffinity(client.pid) == {cpus[-2]}
+                            assert set(cpus[:-2]) in masks
+                            assert sum(cpus[-2] in mask for mask in masks) == 1
+                    target.send_signal(signal.SIGSTOP)
+                    try:
+                        pid, state = os.waitpid(target.pid, os.WUNTRACED)
+                        assert pid == target.pid and os.WIFSTOPPED(state)
+                        time.sleep(.15)
+                    finally:
+                        target.send_signal(signal.SIGCONT)
             assert client.wait(8) == 0
         # Ensure the loop has marked progress after the final scheduled slot.
         with closing(Client(port)) as control:
@@ -89,13 +95,14 @@ with tempfile.TemporaryDirectory() as d, recorder(1) as fd:
         server.kill()
         assert server.wait(5) == -signal.SIGKILL
     origin, payload = extract_origin("".join(lines).encode())
+    assert origin == schedule
     log = base / "client"
     log.write_bytes(payload)
     assert verify(log)["commands"] == 1200
     data = read(base)
     assert data["plan"].get("report_cpu") == (cpus[-2] if dedicated else None)
     _, _, shared, classes = analyze(data)
-    assert any(.8e9 < start < 1.5e9 and end - start >= 120_000_000 for start, end in shared)
+    assert any(.8e9 < start < 1.5e9 and end - start >= 120_000_000 for start, end in shared), shared
     assert classes[0]["heads"] and classes[0]["reads"]
     # Require the second pause to appear in send-to-reply time. A separate
     # guest-wide pause may also occur here, so do not forbid other overlaps.
@@ -110,12 +117,21 @@ with tempfile.TemporaryDirectory() as d, recorder(1) as fd:
     print("verified independent observation of client and server stops", classes)
 
 
+def visit_owners(control):
+    # PING is local to the socket owner. The other reactor may still be
+    # starting its recorder, or have no mark past the last full second.
+    # Require an actual round trip to each shard, even on an empty store.
+    for owner in range(2):
+        key = next(bytes([i]) for i in range(256) if shard(bytes([i])) == owner)
+        assert control("GET", key) is None
+
+
 # Use the extended mapping for both owners, with the original format
 # still exercised above. Hold the server inside a complete clock second.
 with tempfile.TemporaryDirectory() as d, recorder(2, timing=True) as fd:
     with serve(d + "/db", shards=2, reactor=True, watch_fd=fd) as (port, server), \
             closing(Client(port)) as control:
-        assert control("PING") == b"+PONG"
+        visit_owners(control)
         origin = time.monotonic_ns()
         begin = origin + (-origin % NS)
         time.sleep(max(0, (begin - time.monotonic_ns())/NS) + .05)
@@ -126,10 +142,10 @@ with tempfile.TemporaryDirectory() as d, recorder(2, timing=True) as fd:
             time.sleep(.10)
         finally:
             server.send_signal(signal.SIGCONT)
-        assert control("PING") == b"+PONG"
+        visit_owners(control)
         end = (time.monotonic_ns()//NS + 1)*NS
-        time.sleep(max(0, (end - time.monotonic_ns())/NS) + .05)
-        assert control("PING") == b"+PONG"
+        time.sleep(max(0, (end - time.monotonic_ns())/NS))
+        visit_owners(control)
         server.kill()
         assert server.wait(5) == -signal.SIGKILL
     records = snapshot(fd, 2, origin, end-origin, timing=True)
