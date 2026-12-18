@@ -30,7 +30,7 @@ trial() (
     if [[ $label == plain-group-* ]]; then memory=1536; fi
     if [[ $label == progress-*-room-* ]]; then memory=3072; fi
     local -a target_cmd=(/opt/spdk/build/bin/nvmf_tgt --no-pci --no-huge -s "$memory" -m 0x2)
-    if [[ $label == progress-cal-targetwatch || $label == cycle-multidrive-*-packed-[34] ]]; then
+    if [[ $label == cycle-native*arraywatch-* || $label == progress-cal-targetwatch || $label == cycle-multidrive-*-packed-[34] ]]; then
         # Link a test-only target against the same SPDK modules. The Docker
         # layer is discarded at exit. No change to a host installation.
         (cd /opt/spdk/app/nvmf_tgt && cp /src/ci/target_watch.c . &&
@@ -130,8 +130,9 @@ trial() (
         replay-fill-*)
             taskset -c 2 ./replay_fill "${label#replay-fill-}" | tee "$output/result"
             return ;;
-        cycle-nativeinlinearray-*|cycle-nativeasyncarray-*)
+        cycle-native*arrayplain-*|cycle-native*arraywatch-*)
             python3 -B /src/ci/mget_trial.py "$output"
+            if [[ $label == *arraywatch-* ]]; then finish_target_watch; fi
             return ;;
         cycle-nativeparallel-*|cycle-nativeserial-*)
             python3 -B /src/ci/group_probe_trial.py "$output"
@@ -873,12 +874,10 @@ case "${1:-sweep}" in
         trial owners-appends 32000 uniform 2
         trial owners-appends 32000 uniform 4 ;;
     mget-load|mget-load-repeat)
-        settings=(async:3 inline:3 inline:4 async:4)
-        if [[ $1 == mget-load ]]; then
-            settings=(inline:1 async:1 async:2 inline:2 "${settings[@]}")
-        fi
-        for setting in "${settings[@]}"; do
-            trial "cycle-native${setting%:*}array-16000-mtls-7820-packed-${setting#*:}" 16000 uniform
+        labels=$(cd /src/ci && python3 -B -c 'from cycle_report import matched_mget_order; print(*matched_mget_order())')
+        for label in $labels; do
+            if [[ $1 == mget-load-repeat && $label == *-1 ]]; then continue; fi
+            trial "$label" 16000 uniform
         done ;;
     group-probes)
         for setting in serial:1 parallel:1 parallel:2 serial:2; do

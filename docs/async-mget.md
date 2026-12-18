@@ -1,6 +1,6 @@
 # Serving GETs during an owner-local MGET
 
-**Keep `--async-mget` disabled by default.** The option prevented an unrelated GET from waiting for a delayed MGET on both native and Seastar. Under encrypted load the first two pairs favored the new path. A second series included a 2.62 s GET p99 with the option enabled. Across all four runs per mode, the new path had 73,159 late GETs against 64,727 inline.
+**Keep `--async-mget` disabled by default.** The option prevented an unrelated GET from waiting for a delayed MGET on both native and Seastar. Under concurrent encrypted traffic, [eight runs with matched admission limits](#matched-admission-and-stall-timing) all missed the 250 µs scheduled GET p99 target. Waiting for the preceding reply on a connection dominated the worst runs.
 
 ## Request ordering
 
@@ -35,6 +35,8 @@ The [driver](../ci/mget_trial.py) used four native owners on CPUs 2, 4, 6 and 8,
 
 A separate authenticated connection on CPU 3 scheduled one MGET every 10 ms, rotating owners. Each read 16 distinct 8 KiB values. The [ledger](../ci/mget_report.py) selects keys that never change during that schedule. The client compared all bytes and the response order. This adds 1,200 arrays to each 85/15 workload and changes the total traffic mix. We keep this comparison separate from the [single-key latency register](validation.md#recent-latency-and-capacity-checks).
 
+**Correction to the original comparison.** The driver mistook names starting with `cycle-nativeinlinearray` for a handshake experiment. Inline runs set `--mtls-pending 32`. Async runs inherited the [default](../src/reactor_group.hpp) of 512. Only the inline runs recorded the pending limit and handshake counters. Both paths accepted all 22 expected connections after setup, including preload. The results describe those observations but cannot isolate the effect of async MGET.
+
 The [eight runs](results/docker-mget-load.jsonl) used the same server and benchmark binaries. Each block reversed the order within a pair. The second block also reversed the starting mode. Latencies start at scheduled arrival and end after verification. MGET p99 uses the 1,188th sorted observation out of 1,200. Its time includes Python scheduling, encoding and verification. Late GETs took at least 250 µs. A missed second had more than 136 late GETs out of 13,600.
 
 | Path | GET p99 µs | Late GETs | Missed seconds | SET p99 µs | MGET p99 µs | GETs admitted during arrays | Refused SETs | Checked after restart |
@@ -53,6 +55,53 @@ The first block recorded 931 late GETs with async arrays and 4,342 inline. In th
 In that run the first array to miss its 10 ms interval was due 560 ms after the start. The client called redis-py 0.65 ms late and took another 15.98 ms to receive and verify the result. The calls due at 780 and 790 ms took 449.77 and 405.80 ms respectively, on owners 2 and 3. The next request was already 1.17 s behind. That connection had only one request outstanding, so a long call delayed subsequent requests across owners. This observation leaves the cause of the initial stall open. It includes client work, transport, waiting on the owner and storage.
 
 Every run accepted all writes. The driver killed the server, reopened the namespace and checked each final value or expected absence. In total the companion connection verified 153,600 values. The experiment exercised the server and client on a shared host. It cannot establish remote p99 or physical power-loss safety.
+
+## Matched admission and stall timing
+
+The [eight repeats](results/docker-mget-matched.jsonl) kept the same arrivals and stable keys. Both paths now set the pending handshake limit to 32. Each recorded 22 completed handshakes and 22 authenticated sessions, zero refusals, zero abandonments and no pending connections at the final sample. We repeated the four configurations in reverse order. Every server was killed and reopened. All 230,400 SETs succeeded and all 153,600 array values and 62,560 final key states matched.
+
+**None met the GET goal.** In each untraced run, waiting for the prior verified reply accounted for more than 99% of cumulative GET latency. Run 7 took another 14.10 seconds to finish after the 12-second schedule. Run 8 reached 106,058 outstanding scheduled operations at a one-second boundary. The guest shared a busy host. The untraced runs came first and last, and the traced repeats also varied considerably. This ordering leaves tracing overhead confounded with changes in host load. The traced target uses a separate test executable.
+
+| Run | MGET | Traced | GET p99 µs | GET RTT p99 µs | Late GETs | MGET p99 µs | GET time behind prior reply | Refused SETs | Checked |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | Async | No | 2,088,763.4 | 11,108.4 | 162,384 | 159,533.0 | 99.83% | 0 | 7,820 |
+| 2 | Inline | No | 6,702,497.8 | 16,367.6 | 162,831 | 2,439,756.6 | 99.95% | 0 | 7,820 |
+| 3 | Inline | Yes | 93,716.5 | 5,095.4 | 75,905 | 18,917.9 | 90.91% | 0 | 7,820 |
+| 4 | Async | Yes | 88,080.4 | 3,637.2 | 50,859 | 28,518.8 | 89.34% | 0 | 7,820 |
+| 5 | Async | Yes | 1,482.8 | 576.5 | 5,300 | 6,138.5 | 29.78% | 0 | 7,820 |
+| 6 | Inline | Yes | 567.3 | 491.0 | 5,134 | 6,305.3 | 8.43% | 0 | 7,820 |
+| 7 | Inline | No | 13,740,539.9 | 36,634.6 | 101,104 | 7,646,906.4 | 99.96% | 0 | 7,820 |
+| 8 | Async | No | 8,002,732.0 | 23,298.0 | 163,198 | 3,619,692.7 | 99.97% | 0 | 7,820 |
+
+| Run | First stall | Owner | Ready ms | Before send ms | Call ms | Array CPU ms | Owner phase ms | Owner I/O ms | Target gap ms |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3 | GET | 0 | 19.125 | 0.000 | 5.912 | – | 0.000 | 0.000 | 0.682 |
+| 3 | MGET | 0 | 0.000 | 11.984 | 1.595 | 0.717 | 0.000 | 0.000 | 0.266 |
+| 4 | GET | 2 | 0.062 | 9.055 | 0.213 | – | 0.000 | 0.000 | 0.000 |
+| 4 | MGET | 3 | 150.000 | 7.224 | 3.401 | 0.505 | 0.000 | 0.000 | 0.380 |
+| 5 | SET | 2 | 449.250 | 0.000 | 6.316 | – | 0.000 | 0.000 | 2.635 |
+| 5 | MGET | 2 | 4580.000 | 6.598 | 7.447 | 1.209 | 0.000 | 0.000 | 1.773 |
+| 6 | SET | 1 | 0.000 | 9.137 | 0.375 | – | 0.107 | 0.000 | 0.000 |
+| 6 | MGET | 0 | 0.000 | 9.179 | 1.697 | 0.570 | 0.000 | 0.000 | 0.000 |
+
+| Run | Slow exchanges | Before send ≥5 ms | Of those, first on socket | Call ≥5 ms | Owner phase | Owner I/O | Target | None of the three |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3 | 2,377 | 11 | 0 | 2,316 | 300 | 734 | 625 | 1,385 |
+| 4 | 1,167 | 12 | 10 | 1,085 | 247 | 345 | 292 | 589 |
+| 5 | 94 | 0 | 0 | 80 | 7 | 19 | 14 | 54 |
+| 6 | 20 | 20 | 20 | 0 | 0 | 0 | 0 | 0 |
+
+### Reading the timing tables
+
+The [report](../ci/mget_watch.py) checks the original per-request client times against the operation sequence, dispatch totals, completions, late GETs in each second and final ledger. The published rows include relative times for the slow exchanges, call CPU samples, owner and target observations and hashes of the complete client traces. The detailed trace covers four runs, or 768,000 single-key requests. All timestamps use the same guest monotonic clock.
+
+- Ready is the later of scheduled arrival and the previous verified reply on the same connection. The first stall is the earliest ready time with at least 5 ms remaining until verification for a single command or 10 ms for an array. This removes time already spent queued. The first table keeps that wait in GET p99.
+- Before send ends when the polling client starts request processing or the array driver calls redis-py. Call includes client processing and verification. Array CPU measures that Python thread around the call. The connection landed on owner 2 in all eight runs. The owner column identifies the destination determined by the key.
+- The first-stall table reports the longest overlap during the call with a recorded [destination owner phase or storage operation](owner-watch.md#reading-the-owner-data) of at least 5 ms, or a [target poll gap](target-watch.md) of at least 250 µs. A zero means no recorded overlap. The counter table requires 5 ms of continuous overlap after send. Overlapping storage commands count as one continuous interval. Columns can overlap. An operation on the same owner can belong to a different request.
+
+In run 6 all 20 sockets started at least 5 ms late. In run 4 this affected 10 sockets. Even excluding the first request on every socket, some calls were slow. In runs 3 and 5 the first slow single commands spent most of their time after dispatch. Neither overlapped a recorded long phase or storage command on its destination owner. Across runs 3–6, 2,028 of 3,481 calls lasting at least 5 ms had no 5 ms overlap with any of the three measured activities. Shorter delays, other owners, client scheduling and transport remain possible contributors.
+
+These observations localize individual waits in new runs. The earlier 2.62 s run lacks the traces needed to identify its initiating event. Repeat with independent client and storage hosts and interleave traced and untraced trials before making a scheduling change.
 
 ## Reproduce
 
@@ -73,6 +122,7 @@ for suite in runtime-mget mget-load; do
   docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" -w /out/build \
     towerdb-allocator bash /src/ci/stall.sh "$suite"
 done
-python3 -B ci/mget_report.py --collect "$out" > "$out/results.jsonl"
-python3 -B ci/mget_report.py "$out/results.jsonl" --logs "$out"
+python3 -B ci/mget_watch.py --collect "$out" > "$out/results.jsonl"
+python3 -B ci/mget_watch.py "$out/results.jsonl" --logs "$out"
+python3 -B ci/mget_report.py docs/results/docker-mget-load.jsonl
 ```

@@ -61,7 +61,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Replay the first 215,622 requests on the affected owner](docs/group-probes.md#replay-on-the-affected-owner). Check both read orders, clock adjustments and the payload and deadline after reopening.
 - [ ] Isolate the [premature expiry at key 3,351](docs/group-probes.md#interrupted-comparison). Preserve the SET and GET clock intervals, owner expiry decision and recovered record if it recurs.
 - [x] [Yield during owner-local MGET](docs/async-mget.md). Check ordering, collisions, TTL, independent reads, disconnects, cross-runtime restart and encrypted load with a separate array client.
-- [ ] Identify the first blocking operation in the [2.62 s GET p99 run](docs/async-mget.md#concurrent-encrypted-traffic). Pair client scheduling, per-owner progress and target observations during an identical array schedule. Compare with the instrumentation off.
+- [x] [Repeat the encrypted array schedule](docs/async-mget.md#matched-admission-and-stall-timing) with matched TLS limits. Compare client, owner and target timing with untraced runs. The original 2.62 s run lacks a per-request trace.
+- [ ] Separate client startup delays from sustained stalls on dedicated hosts. Interleave traced and untraced runs. Keep startup and backlogged GETs in the reported p99.
 - [x] [Compare bounded groups of queued SETs](docs/stalls.md#sharing-publication-between-queued-sets) with individual publication, retaining both flushes and crash recovery checks.
 - [ ] **Evaluate [DPDK networking](https://doc.dpdk.org/guides/prog_guide/ethdev/ethdev.html) only if the two-host measurements show a network bottleneck.** Compare a userspace TCP implementation with tuned Linux TCP on the same hosts. Require Redis client compatibility, equivalent transport security and a repeatable end-to-end benefit that justifies dedicated cores and NIC ownership.
 

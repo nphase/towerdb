@@ -72,6 +72,9 @@ def finish(folder):
     row = json.loads((folder/"before-target-stop").read_text())
     control = folder.name == "progress-cal-targetwatch"
     duration = row["duration"] if control else 300_000_000_000 + row["LOAD"]["drain_ns"]
+    if "arrays" in row:
+        from mget_report import watch_duration
+        duration = watch_duration(row["arrays"], row["LOAD"]["drain_ns"])
     row["target_watch"] = decode(TRACE.read_bytes(), int(ORIGIN.read_text()), duration)
     if control:
         calibration(row)
@@ -79,6 +82,10 @@ def finish(folder):
         check(row["case"] == folder.name and "owner_watch" in row, "wrong target fixture")
     with (folder/"verified").open("x") as f:
         print(json.dumps(row, separators=(",", ":")), file=f)
+    if "arrays" in row:
+        # The next isolated RAM target in this container also uses exclusive creation.
+        TRACE.unlink()
+        ORIGIN.unlink()
     print("verified target poller", folder.name, len(row["target_watch"]["gaps"]), "intervals")
 
 

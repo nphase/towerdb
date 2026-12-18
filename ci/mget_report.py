@@ -32,6 +32,10 @@ def groups():
     return arrays
 
 
+def watch_duration(arrays, drain_ns):
+    return max(SAMPLES*PERIOD + drain_ns, (SAMPLES-1)*PERIOD + arrays["times"][-1][1])
+
+
 def inspect(row, logs=None):
     validate(row)
     data = row["arrays"]

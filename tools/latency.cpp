@@ -187,7 +187,7 @@ int main(int argc, char** argv) try {
     const bool mixed = churn || (argc > 1 && std::string_view(argv[1]) == "--mixed-records");
     if (mixed || (argc > 1 && std::string_view(argv[1]) == "--capacity")) {
         capacity = true;
-        if ((trace && !((trace_capacity || relative_trace) && churn)) || probe)
+        if ((trace && !((trace_capacity || relative_trace || client_only) && churn)) || probe)
             return 2;
         --argc;
         ++argv;
@@ -293,7 +293,7 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
-               "latency [--trace-capacity | --trace-requests] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
+               "latency [--trace-capacity | --trace-requests | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
                "40 or 60 connections require --windows-stream without a clock observer\n";
         return 2;

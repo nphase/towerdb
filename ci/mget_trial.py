@@ -16,14 +16,14 @@ from redis.retry import Retry
 
 from cycle_trial import run
 from cycle_ledger import key, value
-from cycle_report import mget_order, validate
+from cycle_report import matched_mget_order, validate
 from durable_report import check
 from mget_report import groups, PERIOD, SAMPLES
 from spdk_group import env, ticks
 from tls import certificates
 
 
-def drive(output, proc, root):
+def drive(output, proc, root, watch):
     def cpu():
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
         return round((usage.ru_utime + usage.ru_stime)*1e9)
@@ -32,15 +32,17 @@ def drive(output, proc, root):
     keys = [[key(i) for i in ids] for ids in arrays]
     expected = [[value(i, 0) for i in ids] for ids in arrays]
     host = "127.0.0.1"
-    cmd = ["taskset", "-c", "10,11", "./latency", "--churn-ms", "100", "--windows",
+    trace = ["--trace-client"] if watch else []
+    cmd = ["taskset", "-c", "10,11", "./latency", *trace, "--churn-ms", "100", "--windows",
            "--poll-workers", "2", "--announce-start", "--tls", host, root/"server-ca.crt",
            root/"client.crt", root/"client.key", "6502", "20", "16000", "12", "7820"]
-    stamps = []
+    stamps, call_cpu = [], []
     with redis.Redis(host=host, port=6502, password=env["TOWER_PASSWORD"],
                      socket_timeout=5, retry=Retry(NoBackoff(), 0), ssl=True,
                      ssl_check_hostname=True, ssl_ca_certs=str(root/"server-ca.crt"),
                      ssl_certfile=str(root/"client.crt"), ssl_keyfile=str(root/"client.key")) as client:
         check(client.ping(), "array connection")
+        socket_owner = client.info()["reactor_owner"]
         before, server, cpu_start = time.monotonic_ns(), ticks(proc), cpu()
         # A regular file lets the benchmark drain its output even when
         # the MGET connection is waiting for its own last response.
@@ -65,9 +67,13 @@ def drive(output, proc, root):
                         time.sleep(delay / 1e9)
                     check(child.poll() in (None, 0, 3), "load failed during MGET")
                     owner = j % 4
+                    if watch:
+                        begin = time.thread_time_ns()
                     sent = time.monotonic_ns()
                     check(client.mget(keys[owner]) == expected[owner], "MGET bytes or order")
                     stamps.append((sent-due, time.monotonic_ns()-due))
+                    if watch:
+                        call_cpu.append(time.thread_time_ns()-begin)
                 cpu_end = time.thread_time_ns()
                 code = child.wait(60)
                 check(code in (0, 3), "load failed")
@@ -76,23 +82,36 @@ def drive(output, proc, root):
                     child.kill()
     elapsed, used = time.monotonic_ns()-before, ticks(proc)-server
     plan, _, results = (output/"original").read_bytes().split(b"\n", 2)
+    extra = {}
+    if watch:
+        from target_watch import mark_origin
+        mark_origin(origin)
+        extra = dict(_origin=origin, call_cpu=call_cpu)
+        marker, results = results.split(b"\n", 1)
+        check(marker == f"LOOPBACK_START {origin}".encode(), "inconsistent client clock")
+        lines = results.splitlines(keepends=True)
+        (output/"requests").write_bytes(b"".join(line for line in lines if line.startswith(b"CLIENT ")))
+        results = b"".join(line for line in lines if not line.startswith(b"CLIENT "))
     (output/"client").write_bytes(plan+b"\n"+results)
     (output/"arrays").write_text(json.dumps(stamps)+"\n")
     return dict(case=output.name, elapsed_ns=elapsed, ticks=used, hz=os.sysconf("SC_CLK_TCK"),
                 client_cpu_ns=cpu()-cpu_start, status=code,
-                arrays=dict(cpu=3, ids=arrays, cpu_ns=cpu_end-cpu_begin, times=stamps))
+                arrays=dict(cpu=3, ids=arrays, cpu_ns=cpu_end-cpu_begin, times=stamps,
+                            socket_owner=socket_owner), **extra)
 
 
 if __name__ == "__main__":
     path = Path(sys.argv[1])
-    check(path.name in mget_order(), "unexpected trial")
+    check(path.name in matched_mget_order(), "unexpected trial")
+    watch = "arraywatch-" in path.name
     os.sched_setaffinity(0, {3})
     with tempfile.TemporaryDirectory() as name:
         root = Path(name)
         certificates(root)
-        row = run(path, lambda out, p: drive(out, p, root), mtls=("127.0.0.1", root))
+        row = run(path, lambda out, p: drive(out, p, root, watch), mtls=("127.0.0.1", root), capture=watch)
     row["sha256"] = {Path(f).name: hashlib.sha256(Path(f).read_bytes()).hexdigest()
                      for f in ("towerd", "latency", path/"client", path/"arrays")}
-    (path/"verified.json").write_text(json.dumps(row, separators=(",", ":"))+"\n")
+    destination = "before-target-stop" if watch else "verified"
+    (path/destination).write_text(json.dumps(row, separators=(",", ":"))+"\n")
     validate(row)
     print("verified", path.name, row["GET"]["p99_ns"], row["checked"], flush=True)

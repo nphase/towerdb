@@ -10,6 +10,7 @@ import sys
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo/"ci"))
 from mget_report import inspect, report
+from mget_watch import counts, report as matched_report, verify as verify_watch
 
 results = repo/"docs/results"
 delay = (results/"docker-mget-delay.txt").read_text().splitlines()
@@ -65,3 +66,36 @@ for path, field, value in ((["info"], "async_mget", 0), (["arrays", "ids", 0], 0
         target = target[part]
     target[field] = value
     reject(inspect, bad)
+
+# Compare the corrected fixture separately from the original mixed limits.
+matched = [json.loads(s) for s in (results/"docker-mget-matched.jsonl").read_text().splitlines()]
+with redirect_stdout(StringIO()) as table:
+    matched_report(matched)
+assert table.getvalue().strip() in (repo/"docs/async-mget.md").read_text()
+assert all(r["GET"]["p99_ns"] >= 250_000 and not r["CAPACITY"]["refused"] for r in matched)
+assert all(r["arrays"]["socket_owner"] == 2 for r in matched)
+assert all(r["DISPATCH"]["blocked_ns"] > .99*r["GET_SUM"]["elapsed_ns"]
+           for r in matched if "exchanges" not in r)
+assert round(matched[6]["LOAD"]["drain_ns"]/1e9, 2) == 14.10
+assert max(w["backlog"] for w in matched[7]["windows"]) == 106058
+stats = [counts(r) for r in matched if "exchanges" in r]
+assert [s[2] for s in stats] == [0, 10, 0, 20]
+assert sum(s[3] for s in stats) == 3481 and sum(s[-1] for s in stats) == 2028
+reject(matched_report, rows)
+reject(matched_report, matched[:-1])
+for k, v in (("mtls_pending_limit", 512), ("mtls_authenticated", 21), ("mtls_limit_refused", 1)):
+    bad = deepcopy(matched[0])
+    bad["info"][k] = v
+    reject(verify_watch, bad)
+for path, field, value in ((["target_watch"], "last", 1), (["owner_watch", 1], "first", 1),
+                           (["exchanges", 0], 1, -1), (["call_cpu"], 0, 0),
+                           (["arrays"], "socket_owner", 4), ([], "requests_sha256", "abc")):
+    bad = deepcopy(matched[2])
+    target = bad
+    for part in path:
+        target = target[part]
+    target[field] = value
+    reject(verify_watch, bad)
+bad = deepcopy(matched[0])
+bad["exchanges"] = []
+reject(verify_watch, bad)

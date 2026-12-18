@@ -32,7 +32,7 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
-[Asynchronous MGET](docs/async-mget.md) kept independent reads moving on native and Seastar during delayed storage reads. In eight encrypted load runs every write succeeded and all 62,560 final key states matched after restart. The worst GET p99 reached 2.62 s. Keep the option off by default.
+[Asynchronous MGET](docs/async-mget.md) kept independent reads moving on native and Seastar during delayed storage reads. In [eight encrypted load runs with matched connection limits](docs/async-mget.md#matched-admission-and-stall-timing), all 230,400 writes succeeded and all 62,560 final key states matched after restart. Every run missed the GET latency target. Keep the option off by default.
 
 [Parallel checks for grouped overwrites](docs/group-probes.md) reused 627 of 631 reads. GET p99 improved in one pair and regressed in another. An earlier incomplete run failed a client expiry check. The option remains off by default.
 

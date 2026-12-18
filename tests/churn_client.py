@@ -13,6 +13,7 @@ from reactor_group import shard
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 from cycle_ledger import expires, key, replay, requests, value
 from fill_report import read
+from stall_report import client_records
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from stream_check import latest, verify
 
@@ -50,6 +51,19 @@ for ttl, mode, workers, count in (("-1", "--windows-local", 2, 40),
     if workers:
         cmd.extend(["--poll-workers", str(workers)])
     assert subprocess.run([*cmd, "1", "20", "400", "1", str(count)], timeout=5).returncode == 2
+
+# A client-only trace must work with a normal server. Both origin markers
+# must refer to the same schedule as the companion MGET connection.
+with tempfile.TemporaryDirectory() as d:
+    with serve(str(Path(d)/"data"), mode="periodic", flush_ms=10) as (port, _):
+        result = subprocess.run([latency, "--trace-client", "--churn-ms", "100", "--windows",
+                                 "--poll-workers", "2", "--announce-start", str(port),
+                                 "20", "400", "1", "40"], text=True, capture_output=True, timeout=12, check=True)
+    lines = result.stdout.splitlines()
+    tag, origin = lines[1].split()
+    assert tag == "SCHEDULE_NS" and int(origin) > 0 and lines[2] == "LOOPBACK_START " + origin
+    records, stats = client_records(result.stdout, capacity=True)
+    assert len(records) == 400 and stats["GET"]["samples"] == 340
 
 for ttl, window in ((0, "--windows-local"), (100, "--windows-local"), (100, "--windows"), (100, "--windows-gaps"),
                     (100, "--windows-stream")):

@@ -11,6 +11,7 @@ import time
 
 from allocator_trial import OPTIONS
 from cycle_ledger import expires, key, layout, replay, value
+from cycle_report import matched_mget_order
 from durable_report import check
 from fill_report import read
 from route_trial import measure, serve
@@ -38,11 +39,11 @@ def run(path, driver=None, *, mtls=None, capture=False):
     mode = label.removeprefix("cycle-trace-") if traced else "both"
     if live or mode == "compare":
         mode = "base"
-    arrays = label.startswith(("cycle-nativeinlinearray-", "cycle-nativeasyncarray-"))
+    arrays = path.name in matched_mget_order()
     check(policy in ("single", "packed") and
-          (rep in ("1", "2") or ((capture or arrays) and rep in ("3", "4"))), "workload")
+          (rep in ("1", "2") or (capture and rep in ("3", "4"))), "workload")
     options = list(OPTIONS)
-    if label.startswith("cycle-nativeasyncarray-"):
+    if arrays and label.startswith("cycle-nativeasyncarray"):
         options.append("--async-mget")
     groups = label.startswith(("cycle-nativeparallel-", "cycle-nativeserial-"))
     if label.startswith("cycle-nativeparallel-"):
@@ -50,8 +51,8 @@ def run(path, driver=None, *, mtls=None, capture=False):
     turnover = label.startswith("cycle-turn")
     profile = label.startswith(("cycle-nativejoin-", "cycle-nativehold-"))
     worker = label.startswith("cycle-nativeworker")
-    handoff = worker or label.startswith("cycle-nativeinline")
-    admission = profile or handoff or label.startswith("cycle-nativeburst-") or (turnover and mtls is not None)
+    handoff = worker or label.startswith(("cycle-nativeinlinehold-", "cycle-nativeinlinejoin-"))
+    admission = arrays or profile or handoff or label.startswith("cycle-nativeburst-") or (turnover and mtls is not None)
     if admission:
         from admission_report import COUNTERS, PROFILE
         options.extend(["--mtls-pending", "32"])
@@ -81,7 +82,7 @@ def run(path, driver=None, *, mtls=None, capture=False):
         fd = None
         if capture:
             from owner_watch import recorder, snapshot
-            check(multi and not traced, "invalid owner fixture")
+            check((multi or arrays) and not traced, "invalid owner fixture")
             fd = stack.enter_context(recorder(4))
         p, client = stack.enter_context(serve(4, "--initialize", *options, stdout=log,
                                               watch_fd=fd, **fixture))
@@ -108,6 +109,7 @@ def run(path, driver=None, *, mtls=None, capture=False):
             m = client.info()
         info = {k: m[k] for k in FIELDS}
         if arrays:
+            check(base["mtls_pending_limit"] == m["mtls_pending_limit"] == 32, "array admission")
             info["async_mget"] = m["async_mget"]
         if groups:
             info["group_probes"] = m["group_probes"]
@@ -154,6 +156,9 @@ def run(path, driver=None, *, mtls=None, capture=False):
             load, = [line for line in (path / "client").read_text().splitlines() if line.startswith("LOAD ")]
             fields = dict(pair.split("=") for pair in load.split()[1:])
             duration = 300_000_000_000 + int(fields["drain_ns"])
+            if arrays:
+                from mget_report import watch_duration
+                duration = watch_duration(result["arrays"], int(fields["drain_ns"]))
             result["owner_watch"] = snapshot(fd, 4, result.pop("_origin"), duration)
     if multi:
         result["controller_bytes"] = controller_bytes()

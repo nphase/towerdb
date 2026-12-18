@@ -6,6 +6,8 @@
 - **Capacity.** Load 100 billion live records on one host. Include expiry, churn, space for cleaning, a restart and an independent check of the values.
 - **Durability.** Verify acknowledged writes across physical power cuts, measure SSD wear through a 72-hour run and restore onto independent hardware.
 
+**Current decision.** Keep native C++ reactors, SPDK, Linux TCP and persistent connections. The [small five-minute run](native-tls.md) reached 114.9 µs on one VM. [Two remote tests](network.md#two-host-spdk-comparison) using proxy TLS reached 561.2 and 653.3 µs at a lower rate. The [million-record file-backed run](file-cycle.md) reached 32.93 ms. These workloads differ, so the next comparison needs the same arrivals and working set on independent hosts. The [matched MGET tests](async-mget.md#matched-admission-and-stall-timing) also show how a single delayed reply can stall later arrivals on its connection.
+
 ## What works today
 
 The [Redis interface](server.md#supported-subset) handles binary keys through 256 bytes and values through 8 KiB. It includes GET, SET, conditional writes including [MSETNX](server.md#atomic-conditional-inserts), expiry, counters and pipelining. Multi-key operations require the same storage owner. Collections, transactions, scripting and Redis Cluster are outside the current subset. [Native TLS](native-tls.md) and [HAProxy](network.md) both support mutual TLS and Redis AUTH. The default listener is local.
@@ -69,7 +71,7 @@ The [persistent connection comparison](socket-count.md) kept each scheduled arri
 
 In the [grouped overwrite comparison](group-probes.md), checking queued SETs in parallel lowered GET p99 in only one pair. An earlier run failed an expiry check. The four instrumented runs verified every final value or absence. A [replay of 215,622 requests](group-probes.md#replay-on-the-affected-owner) reproduced the symptom in both modes when the simulated wall clock advanced an extra 4 ms. The original cause remains open. Keep `--group-probes` off by default.
 
-A separate [encrypted MGET comparison](async-mget.md#concurrent-encrypted-traffic) added 100 arrays per second to the 16,000 commands per second. The async option admitted 2,947 single GETs during an array. All 230,400 SETs succeeded. GET p99 ranged from 86.5 µs to 2.62 s with the option enabled. Keep the default inline path while investigating the stalls.
+A separate [encrypted MGET comparison](async-mget.md#concurrent-encrypted-traffic) added 100 arrays per second to the 16,000 commands per second. The first series used different handshake limits. The [eight matched repeats](async-mget.md#matched-admission-and-stall-timing) accepted 230,400 SETs and verified all 62,560 final states. None met the GET goal. In each untraced run, over 99% of total GET latency was spent waiting for a prior reply on the same socket. In two traced runs, the first slow single request started about 9 ms late. In the other two, most of its delay followed dispatch. Keep the default inline path pending independent-host tests.
 
 Across [673 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 125 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
