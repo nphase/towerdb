@@ -7,6 +7,7 @@
 #include <source_location>
 #include <sstream>
 #include <random>
+#include <thread>
 using namespace tower;
 
 namespace {
@@ -214,6 +215,30 @@ void adaptive_notifications() {
     require(!owner.arm() && owner.finish_poll());
     require(owner.arm() && !owner.finish_poll());
     require(signals() < 0 && errno == EAGAIN);
+}
+
+void publication_samples() {
+    OwnerPublication peer;
+    auto counters = [](size_t n) -> OwnerPublication::Sample {
+        return {n, n*2, n*3, n*4, n*5, n*6, n*7, n*8, n*9, n*10};
+    };
+    require(peer.read() == counters(0));
+    std::barrier start(3);
+    auto observe = [&] {
+        start.arrive_and_wait();
+        for (;;) {
+            const auto s = peer.read();
+            require(s == counters(s.keys));
+            if (s.keys == 50000)
+                break;
+        }
+    };
+    std::jthread a(observe), b(observe);
+    start.arrive_and_wait();
+    for (size_t n = 1; n <= 50000; ++n) {
+        peer.publish(counters(n));
+        peer.publish(counters(n));
+    }
 }
 
 void admission_limits() {
@@ -2664,6 +2689,7 @@ void buffered() {
 int main() {
     work_clock();
     adaptive_notifications();
+    publication_samples();
     admission_limits();
     reply_loans();
     exercise();
