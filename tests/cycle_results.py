@@ -558,6 +558,38 @@ assert sum(r["SET"]["samples"] for r in guarded) == 4905600
 assert sum(len(r["windows"]) for r in guarded) == 2044
 assert all(w["p99_ns"] >= 250000 for r in guarded for w in r["windows"])
 
+from rotation_report import report as rotation_report, pairs as rotation_pairs
+
+rotated = pcie_queue.read(repo/"docs/results/gce-rotation.jsonl")
+with redirect_stdout(StringIO()) as table:
+    rotation_report(rotated)
+assert table.getvalue().strip() in (repo/"docs/descriptor-rotation.md").read_text()
+assert len(rotated) == 8
+for control, experiment in rotation_pairs(rotated):
+    x, y = control["row"], experiment["row"]
+    assert x["info"]["scratch_descriptor_pages"] == 2 and y["info"]["scratch_descriptor_pages"] == 512
+    assert x["GET"]["p99_ns"] > y["GET"]["p99_ns"] > 250000
+    assert x["SET"]["p99_ns"] > y["SET"]["p99_ns"]
+    assert x["DISPATCH"]["blocked_ns"] > y["DISPATCH"]["blocked_ns"]
+    reject(wire_verify, dict(y, rotation_trial=x["rotation_trial"]))
+    reject(wire_verify, dict(y, info=dict(y["info"], scratch_descriptor_pages=2)))
+reject(rotation_pairs, rotated[::-1])
+reject(rotation_pairs, rotated[:-1])
+for width, count, stages, misses in ((2, 13548, 5031, 3142019), (512, 64, 0, 3140658)):
+    arms = [r for r in rotated if r["row"]["info"]["scratch_descriptor_pages"] == width]
+    observations = [owner for a in arms for owner in a.get("commands", ())]
+    assert len(observations) == 8
+    assert sum(o["descriptor"][0] for o in observations) == count
+    assert sum(o["stages"] for o in observations) == stages
+    assert sum(w["late"] for a in arms for w in a["row"]["windows"]) == misses
+    assert all(a["row"]["GET"]["max_ns"] < 47185920 for a in arms)
+all_restarts = guarded + [item["row"] for item in rotated]
+assert len(all_restarts) == 45 and sum(r["checked"] for r in all_restarts) == 2610000
+assert sum(r["LOAD"]["completed"] for r in all_restarts) == 40384000
+assert sum(r["SET"]["samples"] for r in all_restarts) == 6057600
+assert sum(len(r["windows"]) for r in all_restarts) == 2524
+assert all(w["p99_ns"] >= 250000 for r in all_restarts for w in r["windows"])
+
 
 def check_maintenance():
     import tempfile

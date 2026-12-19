@@ -4,7 +4,7 @@ In the [SSD traces](ssd-commands.md), almost every write taking 250 µs or more 
 
 ## Result on one virtual NVMe controller
 
-**Slow completions followed rapid reuse of two addresses in either write position.** On December 19, 2026, [162d6bd](https://github.com/nphase/towerdb/commit/162d6bd8764c048511ac547037269b0aeef52369) ran all [16 trials](results/gce-write-order.jsonl) on a fresh N2 standard 16-vCPU VM in us-central1-a with SPDK 25.05, Ubuntu 24.04 and Linux 7.0.0-1021-gcp. The probe used namespace 1 on one virtual Local SSD controller. Each trial scheduled 120,000 pairs over 30 seconds. All 3,840,000 writes and 3,840,000 flushes completed. Every region passed readback, clean detach and verification by a new process. These are separate from the [37 forced database restarts](remote-ssd.md#recovery-coverage).
+**Slow completions followed rapid reuse of two addresses in either write position.** On December 19, 2026, [162d6bd](https://github.com/nphase/towerdb/commit/162d6bd8764c048511ac547037269b0aeef52369) ran all [16 trials](results/gce-write-order.jsonl) on a fresh N2 standard 16-vCPU VM in us-central1-a with SPDK 25.05, Ubuntu 24.04 and Linux 7.0.0-1021-gcp. The probe used namespace 1 on one virtual Local SSD controller. Each trial scheduled 120,000 pairs over 30 seconds. All 3,840,000 writes and 3,840,000 flushes completed. Every region passed readback, clean detach and verification by a new process. These are separate from the [forced database restarts](remote-ssd.md#recovery-coverage).
 
 | First / second pages per owner | First write p99 µs | Second write p99 µs | Scheduled pair p99 ms |
 |---|---:|---:|---:|
@@ -33,7 +33,7 @@ The [analyzer](../ci/write_order.py) uses the later of a pair's due time and its
 
 ### Engineering decision
 
-The [experimental database build](descriptor-rotation.md) tests a 512-page descriptor rotation with the same data capacity and two barriers as a two-slot control. At 4 KiB per page, the new reservation is 2 MiB per owner. Maintain an independent generation and checksum check at reopen. Before testing remotely, exercise wraparound, torn writes, rejected identities, interrupted cleaning and replay of the last acknowledged state. Recheck the mixed workload with 20 persistent connections and 100 ms expiry, then with the larger log. A different metadata placement alone cannot solve the [read-side latency](read-path-budget.md). Keep the production format unchanged while investigating.
+The [experimental database build](descriptor-rotation.md) tests a 512-page descriptor rotation with the same data capacity and two barriers as a two-slot control. At 4 KiB per page, the new reservation is 2 MiB per owner. The fixture checks the generation history and checksums on reopen. After fault testing, four remote pairs with 20 persistent connections and 100 ms expiry showed 47–50% lower scheduled GET p99. All 480 seconds still missed the target. Keep the production format unchanged while investigating [read-side latency](read-path-budget.md) and testing on independent physical devices.
 
 ## Design
 

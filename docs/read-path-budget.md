@@ -2,6 +2,8 @@
 
 **The two recorded virtual SSD runs would still miss 250 µs with all dispatch, owner queue and cross-core handoff time removed.** The [paired recordings](results/gce-pcie-commands.jsonl) cover 1,632,000 GETs across two one-minute runs at 16,000 commands per second. The client and server used separate N2 hosts and 20 persistent mutual TLS connections. The 58,000-key working set included expiry, cleaning and a mix of 1, 4 and 8 KiB values. The [original burst](remote-ssd.md#what-caused-the-47-ms-tail) lacks the matching server trace needed for this calculation.
 
+The [descriptor rotation follow-up](descriptor-rotation.md#what-keeps-gets-above-250-µs) ran on another pair of VMs. It shows why the timestamps must be compared within a matched experiment. The residual beyond the recorded server interval alone reached 289–293 µs at p99 in those two rotating traces.
+
 ## How much time can each change explain?
 
 The [analyzer](../ci/read_path_budget.py) matches each GET by connection and sequence. It subtracts intervals from that request, then ranks the resulting durations. Every row below is computed independently from the same requests. Both columns of counts use the same 816,000 reads as their corresponding p99. A latency of exactly 250 µs misses the deadline.

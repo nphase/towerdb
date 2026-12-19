@@ -25,7 +25,9 @@ def reject(row, item):
     raise AssertionError("incorrect GET accounting accepted")
 
 
-for row, item in zip(rows, recordings(), strict=True):
+rotated = list(map(json.loads, (root / "docs/results/gce-rotation-read-path.jsonl").read_text().splitlines()))
+assert len(rotated) == 4
+for row, item in zip(rows + rotated, recordings() + recordings(rotation=True), strict=True):
     verify(row, item)
     for field in ("client_sha256", "trace_sha256", "case"):
         reject(dict(row, **{field: ""}), item)

@@ -11,7 +11,9 @@ from dispatch_report import percentile, TARGET
 from durable_report import check
 from pcie_trace import REQUEST, durations
 
-BASE = Path(__file__).resolve().parents[1] / "docs/results/gce-pcie-commands.jsonl"
+DIRECTORY = Path(__file__).resolve().parents[1] / "docs/results"
+BASE = DIRECTORY / "gce-pcie-commands.jsonl"
+ROTATION = DIRECTORY / "gce-rotation.jsonl"
 FIELDS = ("elapsed", "rtt", "no_queue", "no_queue_or_handoff", "no_queue_or_data",
           "no_queue_handoff_data", "outside")
 
@@ -25,8 +27,13 @@ def subtract(elapsed, rtt, spans):
             remaining-handoff-spans[5], rtt-sum(spans))
 
 
-def recordings():
-    return [item for item in map(json.loads, BASE.read_text().splitlines()) if "commands" in item]
+def recordings(rotation=False):
+    from cycle_report import wire_order
+    source = ROTATION if rotation else BASE
+    items = list(map(json.loads, source.read_text().splitlines()))
+    check([item["row"]["case"] for item in items] ==
+          wire_order("pcie-rotation" if rotation else "pcie-commands"), "wrong input schedule")
+    return [item for item in items if "commands" in item]
 
 
 def summarize(values):
@@ -133,15 +140,16 @@ def report(items):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rotation", action="store_true", help="use the descriptor rotation recordings")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--collect", type=Path)
     source.add_argument("--results", type=Path)
     args = parser.parse_args()
     if args.collect:
-        for trial in recordings():
+        for trial in recordings(args.rotation):
             print(json.dumps(analyze(args.collect, trial), separators=(",", ":"), sort_keys=True))
     else:
         results = list(map(json.loads, args.results.read_text().splitlines()))
-        for result, trial in zip(results, recordings(), strict=True):
+        for result, trial in zip(results, recordings(args.rotation), strict=True):
             verify(result, trial)
         report(results)
