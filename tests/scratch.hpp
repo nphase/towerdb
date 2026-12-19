@@ -10,19 +10,26 @@ namespace tower::scratch {
 // give each arm a different 512 MiB region. No erase or reuse between arms.
 constexpr uint64_t pages = 131072;
 struct Region {
-    uint64_t slot, total;
-    uint64_t base() const { return slot * pages; }
+    uint64_t slot, total, length;
+    // The latency controls reserve 2 GiB per trial starting at 8 GiB.
+    // The narrow arm uses just the first 512 MiB of its own reservation.
+    uint64_t base() const { return slot <= 8 ? slot * pages : (16 + 4 * (slot - 9)) * pages; }
 };
 inline Region region{};
 inline Region select(std::string_view expected, std::string_view actual,
                      std::string_view index, uint64_t total) {
+    const bool wide = index.starts_with("wide-");
+    const bool control = wide || index.starts_with("near-");
+    if (control)
+        index.remove_prefix(5);
     if (expected.empty() || expected != actual || index.size() != 1 ||
         index.front() < '1' || index.front() > '8')
         throw std::invalid_argument("invalid scratch serial or trial number");
-    auto slot = uint64_t(index.front() - '0');
-    if (total / pages <= slot)
+    auto slot = uint64_t(index.front() - '0') + (control ? 8 : 0);
+    Region trial{slot, total, wide ? 4 * pages : pages};
+    if (trial.base() + trial.length > total)
         throw std::invalid_argument("scratch trial outside namespace");
-    return {slot, total};
+    return trial;
 }
 inline std::string_view setting(const char* name) {
     auto* value = std::getenv(name);

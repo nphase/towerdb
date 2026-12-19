@@ -13,8 +13,8 @@ import tempfile
 import time
 
 import wire_hosts
-from cycle_report import (ADMISSIONS, MULTI, OWNER_WATCHED, PROFILED, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
-                          proxy_mode, validate, wire_arguments, wire_order)
+from cycle_report import (ADMISSIONS, MULTI, OWNER_WATCHED, PCIE, PROFILED, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
+                          proxy_mode, space_arm, validate, wire_arguments, wire_order)
 from cycle_trial import run
 from durable_report import check
 from network_trial import ROOT, process, retransmits, ticks
@@ -42,6 +42,8 @@ def issue(args, case):
     port = "6380" if route == "direct" else "6502"
     trace = ["--trace-requests"] if WIRE_SUITES[case] == "clock" else []
     seconds = "6" if trace or WIRE_SUITES[case] in ("wire", "nativecheck") else "60"
+    if WIRE_SUITES[case] == "pcie-space" and space_arm(case)["trace"]:
+        trace, seconds = ["--trace-requests"], "16"
     window = "--windows-gaps" if WIRE_SUITES[case] == "gaps" else "--windows"
     if WIRE_SUITES[case] in STREAMING:
         seconds, window = "300", "--windows-stream"
@@ -67,7 +69,7 @@ def issue(args, case):
     start = time.monotonic_ns()
     # Allow for serial durable preload before the timed schedule.
     limit = 600 if WIRE_SUITES[case] in MULTI else max(90, int(seconds) + 60)
-    if WIRE_SUITES[case] == "pcie":
+    if WIRE_SUITES[case] in PCIE:
         limit = 360
     if WIRE_SUITES[case] in ADMISSIONS:
         import admission_trial
@@ -201,7 +203,7 @@ def measure(args, path, db):
         t0, p0 = ticks(db), ticks(px) if px else 0
         start = time.monotonic_ns()
         if route in ("peer", "mtls"):
-            if WIRE_SUITES[case] in (*STREAMING, "pcie"):
+            if WIRE_SUITES[case] in (*STREAMING, *PCIE):
                 link.settimeout(630 if WIRE_SUITES[case] in MULTI else 390)
             link.sendall(greeting(args, case))
             if args.separate_kernels:
@@ -262,15 +264,17 @@ if __name__ == "__main__":
             suite = WIRE_SUITES[args.output.name] if args.role == "server" else args.suite
             wire_hosts.private_endpoint(args.host, suite)
         scratch = None
-        if args.role == "server" and WIRE_SUITES[args.output.name] == "pcie":
+        if args.role == "server" and WIRE_SUITES[args.output.name] in PCIE:
             import re
             check(args.separate_kernels and re.fullmatch(r"[a-f0-9]{4}:[a-f0-9]{2}:[a-f0-9]{2}\.[0-7]",
                                                           args.scratch_pci or "")
                   and args.scratch_rebind and args.scratch_rebind.is_absolute()
                   and args.scratch_rebind.is_file() and os.access(args.scratch_rebind, os.X_OK)
                   and os.environ.get("TOWER_SCRATCH_SERIAL"), "dedicated controller and reset hook required")
+            selection = (space_arm(args.output.name) if WIRE_SUITES[args.output.name] == "pcie-space" else
+                         dict(slot=wire_order("pcie").index(args.output.name)+1))
             scratch = dict(pci=args.scratch_pci, serial=os.environ["TOWER_SCRATCH_SERIAL"],
-                           slot=wire_order("pcie").index(args.output.name)+1, rebind=args.scratch_rebind)
+                           rebind=args.scratch_rebind, **selection)
         else:
             check(not args.scratch_pci and not args.scratch_rebind, "unexpected PCIe option")
         env["TOWER_PASSWORD"] = os.environ["TOWER_PASSWORD"]

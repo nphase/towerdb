@@ -29,6 +29,10 @@ def live_order():
 
 
 def wire_order(suite="wire"):
+    if suite == "pcie-space":
+        arms = ("near", "wide", "widetrace", "neartrace")
+        return [f"cycle-nativeinline{arm}-16000-mtls-58000-packed-{rep}"
+                for rep in (1, 2) for arm in (arms if rep == 1 else reversed(arms))]
     if suite in ("handoff", "pcie"):
         modes = ("inlinehold", "workerhold", "workerjoin", "inlinejoin")
         keys = 58000 if suite == "pcie" else 7820
@@ -70,12 +74,22 @@ def wire_order(suite="wire"):
 TARGET_WATCHED = ("targetwatch", "reportcpu")
 OWNER_WATCHED = ("ownerwatch", *TARGET_WATCHED)
 MULTI = ("multidrive", *OWNER_WATCHED)
-ADMISSIONS = ("admission", "turnover", "burst", "handoff", "pcie")
+PCIE = ("pcie", "pcie-space")
+ADMISSIONS = ("admission", "turnover", "burst", "handoff", *PCIE)
 WIRE_MODES = (*ADMISSIONS, "minute", "gaps", "proxy", "clock", "stream", "pulse", "native", "nativecheck", *MULTI)
 PROFILED = ("turnover", "proxy", "clock", "stream", "pulse", "native", "nativecheck")
 WATCHED = ("pulse", "native", *MULTI)
 STREAMING = ("stream", *WATCHED)
 WIRE_SUITES = {case: suite for suite in ("wire", *WIRE_MODES) for case in wire_order(suite)}
+
+
+def space_arm(case):
+    """Fixed disjoint reservations, including when a control changes geometry."""
+    check(WIRE_SUITES.get(case) == "pcie-space", "unknown space trial")
+    index = wire_order("pcie-space").index(case) + 1
+    arm = "wide" if "wide" in case else "near"
+    return dict(region=f"{arm}-{index}", slot=index + 8, pages=524288 if arm == "wide" else 131072,
+                trace="trace" in case)
 
 
 def proxy_mode(case):
@@ -169,6 +183,9 @@ def validate(row):
     rate = int(row["case"].split("-")[2]) if wire else 16000
     check(traced or live or row["case"] in order(timed), "unknown trial")
     seconds = 300 if suite in STREAMING else 60 if minute else 6 if traced or live else 12
+    control = space_arm(row["case"]) if suite == "pcie-space" else None
+    if control and control["trace"]:
+        seconds = 16
     if suite == "arrays":
         seconds = 12
     label, keys, policy, _ = row["case"].rsplit("-", 3)
@@ -200,10 +217,11 @@ def validate(row):
                     work_budgets=1, adaptive_wake=1, poll_us=250, rotate_accept=1, expiry_budget=8,
                     async_expiry=1, ring_start_pct=93, rejected_commands=0)
     scratch_fields = {"scratch_slot", "scratch_device_pages", "scratch_pcie"}
-    if suite == "pcie":
-        expected.update(nvme_namespace_pages=131072, nvme_shard_pages=32768, scratch_pcie=1,
-                        scratch_slot=wire_order(suite).index(row["case"])+1)
-        check(m["scratch_device_pages"] >= 9*131072 and row.get("rebind_ns", 0) > 0
+    if suite in PCIE:
+        pages = control["pages"] if control else 131072
+        expected.update(nvme_namespace_pages=pages, nvme_shard_pages=pages//4, scratch_pcie=1,
+                        scratch_slot=control["slot"] if control else wire_order(suite).index(row["case"])+1)
+        check(m["scratch_device_pages"] >= (48 if control else 9)*131072 and row.get("rebind_ns", 0) > 0
               and row["reopen_ns"] > 0
               and row["verified_by_owner"] == [layout(n).count(i) for i in range(4)],
               "scratch geometry or restart coverage")
@@ -278,7 +296,7 @@ def validate(row):
               0 <= o["expiry_commits"] <= min(o["expiry_reads"], e["ttl"]) and
               (o["expiry_commits"] or (o["ring_async_commits"] and o["ring_limit_hits"] and
                                        o["keys"] == e["initial"] - e["expired"])) and
-              (o["saved"] > 0) == pack, "owner activity")
+              (o["saved"] > 0) == (pack and not (control and control["pages"] == 524288)), "owner activity")
 
     def total(k):
         return sum(o[k] for o in owners)

@@ -16,6 +16,8 @@ from cycle_report import comparison, report, validate, verify_drives
 from cycle_trace import live_report, report as trace_report, verify
 import admission_report
 import wire_hosts
+import pcie_space
+import pcie_trace
 import burst_report
 import owner_watch
 import target_watch
@@ -35,6 +37,7 @@ def reject(fn, data):
 def check_kernels():
     wire_hosts.private_endpoint("10.0.1.2", "handoff")
     wire_hosts.private_endpoint("10.0.1.2", "pcie")
+    wire_hosts.private_endpoint("172.29.2.1", "pcie-space")
     for host in ("127.0.0.1", "192.0.2.1", "0.0.0.0", "172.32.0.1", "no-host"):
         reject(lambda ip: wire_hosts.private_endpoint(ip, "turnover"), host)
     reject(lambda mode: wire_hosts.private_endpoint("172.31.0.1", mode), "ownerwatch")
@@ -64,6 +67,33 @@ def check_kernels():
 
 
 check_kernels()
+
+
+def check_space():
+    from cycle_report import space_arm, wire_order
+    from itertools import accumulate
+    arms = [space_arm(case) for case in wire_order("pcie-space")]
+    assert [a["slot"] for a in arms] == list(range(9, 17))
+    assert [a["trace"] for a in arms] == [False]*2 + [True]*4 + [False]*2
+    assert [a["pages"]//256 for a in arms] == [512, 2048, 2048, 512, 512, 2048, 2048, 512]
+    assert pcie_space.occupancy(60) == ((28871, 29539, 28992, 28614), (103515, 105432, 102599, 101564))
+    assert pcie_space.threshold(32768) == 30468 and pcie_space.threshold(131072) == 121891
+    reject(space_arm, wire_order("pcie")[0])
+    # A previous SET can delay multiple future GETs on the same connection.
+    arrivals = [0, 100, 300, 400, 500]
+    sums = list(accumulate(arrivals, initial=0))
+    for due in range(0, 601, 100):
+        for sent in range(due, 700, 50):
+            for finish in range(sent, 800, 50):
+                expected = sum(max(0, finish-max(sent, t)) for t in arrivals if t > due)
+                assert pcie_trace.later_wait(arrivals, sums, due, sent, finish) == expected
+    sample = [1, 0, 2, 0, 1, 110, 125, 141, 160, 170, 192, 230, 240, 126, 130, 113, 118, 231, 234]
+    assert pcie_trace.durations(sample) == (3, 5, 7, 12, 4, 19, 10, 22, 38, 0, 1, 3, 6)
+    for i, bad in [(2, 1), (4, 0), (8, 171), (9, 159), (13, 135), (15, 120)]:
+        reject(pcie_trace.durations, sample[:i] + [bad] + sample[i+1:])
+
+
+check_space()
 
 
 def series(name):

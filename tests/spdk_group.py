@@ -73,7 +73,7 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
     server_env = dict(env, LD_PRELOAD="libmimalloc.so.2") if mimalloc else env
     if scratch is not None:
         server_env = dict(server_env, TOWER_SCRATCH_SERIAL=scratch["serial"],
-                          TOWER_SCRATCH_SLOT=str(scratch["slot"]))
+                          TOWER_SCRATCH_SLOT=str(scratch.get("region", scratch["slot"])))
     host, port, tls = "127.0.0.1", 6380, {}
     if mtls:
         host, certs = mtls
@@ -103,7 +103,7 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
             if scratch is not None:
                 assert meta["scratch_slot"] == scratch["slot"]
                 assert meta["scratch_pcie"] == int(bool(scratch["pci"]))
-                assert meta["nvme_namespace_pages"] == 131072
+                assert meta["nvme_namespace_pages"] == scratch.get("pages", 131072)
             if n > 1:
                 pages = meta["nvme_namespace_pages"]
                 if nvme_set:

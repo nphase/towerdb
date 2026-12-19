@@ -83,8 +83,22 @@ int main() {
             scratch::select("disk", "disk", slot, region.base() + scratch::pages - 1);
         });
     }
-    for (auto slot : {"", "0", "9", "10", "01", " 1", "-1", "x"})
-        rejects<std::invalid_argument>([&] { scratch::select("disk", "disk", slot, capacity); });
+    constexpr auto controls = 48 * scratch::pages;
+    for (uint64_t i = 1; i <= 8; ++i) {
+        auto slot = std::to_string(i);
+        auto near = scratch::select("disk", "disk", "near-" + slot, controls);
+        auto wide = scratch::select("disk", "disk", "wide-" + slot, controls);
+        CHECK(near.slot == wide.slot && wide.slot == i + 8);
+        CHECK(near.length == scratch::pages && wide.length == 4 * near.length);
+        CHECK(near.base() == wide.base() && wide.base() == (i + 3) * wide.length);
+        for (auto& trial : {near, wide})
+            rejects<std::invalid_argument>([&] {
+                scratch::select("disk", "disk", (trial.length == near.length ? "near-" : "wide-") +
+                                slot, trial.base() + trial.length - 1);
+            });
+    }
+    for (auto slot : {"", "0", "9", "10", "01", " 1", "-1", "x", "wide-0", "near-9", "wide-01", "wide-"})
+        rejects<std::invalid_argument>([&] { scratch::select("disk", "disk", slot, controls); });
     rejects<std::invalid_argument>([&] { scratch::select("a", "b", "1", capacity); });
     rejects<std::invalid_argument>([&] { scratch::select("", "", "1", capacity); });
     using Outcome = SimDevice::Outcome;

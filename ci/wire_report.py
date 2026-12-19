@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from cycle_ledger import write_volume
-from cycle_report import (ADMISSIONS, OWNER_WATCHED, PROFILED, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
+from cycle_report import (ADMISSIONS, OWNER_WATCHED, PCIE, PROFILED, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
                           proxy_mode, validate, wire_arguments, wire_order)
 import admission_report
 import burst_report
@@ -164,7 +164,7 @@ def storage(rows):
 
 
 def report(rows, suite="wire", *, separate=False):
-    if suite == "pcie":
+    if suite in PCIE:
         check(separate and rows and rows[0]["info"].get("scratch_device_pages") and
               len({r["info"].get("scratch_device_pages") for r in rows}) == 1,
               "expected two hosts and one PCIe geometry")
@@ -173,7 +173,11 @@ def report(rows, suite="wire", *, separate=False):
     if suite in ADMISSIONS:
         for row in rows:
             verify(row)
-        if suite == "burst":
+        if suite == "pcie-space":
+            from pcie_space import report as compare_space
+            compare_space(rows)
+            storage(rows)
+        elif suite == "burst":
             burst_report.report(rows)
         elif suite in ("turnover", "handoff", "pcie"):
             admission_report.turnover(rows)
@@ -270,8 +274,8 @@ if __name__ == "__main__":
     args = cli.parse_args()
     if args.baseline and (args.suite != "handoff" or args.separate_kernels or not args.results):
         cli.error("--baseline requires a local --handoff --results comparison")
-    if args.separate_kernels and args.suite not in ("turnover", "handoff", "pcie"):
-        cli.error("--separate-kernels requires --turnover, --handoff or --pcie")
+    if args.separate_kernels and args.suite not in ("turnover", "handoff", *PCIE):
+        cli.error("--separate-kernels requires --turnover, --handoff, --pcie or --pcie-space")
     if args.collect:
         pairs = []
         for case in wire_order(args.suite):

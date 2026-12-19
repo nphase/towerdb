@@ -451,7 +451,7 @@ NvmeSet connect_drives(const std::vector<std::string>& routes, unsigned nsid, bo
             actual.remove_suffix(1);
         scratch::region = scratch::select(scratch::setting("TOWER_SCRATCH_SERIAL"), actual,
                                           scratch::setting("TOWER_SCRATCH_SLOT"), sectors / factor);
-        sectors = scratch::pages * factor;
+        sectors = scratch::region.length * factor;
 #endif
         if (layout || restore_serial) {
             const auto* data = spdk_nvme_ctrlr_get_data(controller);
