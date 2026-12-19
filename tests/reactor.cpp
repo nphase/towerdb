@@ -2577,6 +2577,179 @@ void waiting_commands() {
     require(!recovered.get("remove", 0) && recovered.get("next", 0)->value == "value");
 }
 
+// Start the old-record check while a GET of the same key owns slot 0.
+// Both completion orders must expose old, then new, including after a
+// disconnect reuses the reply target and after a cold reopen.
+void early_probe(bool oldest, bool detach, bool timed, bool ring) {
+    Media io;
+    io.oldest_first = oldest;
+    const auto format = ring ? Engine::Format::ring : Engine::Format::banks;
+    Engine db(io, 16, true, format);
+    const std::string key(256, '\0'), prior(8192, 'p'), next(8192, 'n');
+    db.put({key, prior});
+    db.commit();
+    auto generation = db.epoch();
+    VirtualClock::State t{1, 1000};
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {t},
+                                 true, 1, true, false, true);
+    r.enable_early_probes();
+    if (timed)
+        r.enable_async_ttl_sets(true, false);
+    ReplyTarget before, writer, after;
+    RequestTrace trace{1, 0, false};
+    if (!detach)
+        writer.request = &trace;
+    send(r, before, {"GET", key});
+    send(r, writer, timed ? Args{"SET", key, next, "PX", "5"} : Args{"SET", key, next});
+    require(r.early_probe_reads == 1 && r.probe_reads == 1 && r.ttl_probe_reads == timed);
+    require(!r.waiting() && io.order == std::vector<size_t>({0, 1}));
+    if (detach) {
+        r.disconnect(writer);
+        send(r, writer, {"GET", key});
+    }
+    send(r, after, {"GET", key});
+    io.forbid_sync = true;
+    ++t.steady;
+    r.advance();
+    require(before.output == (oldest ? bulk(prior) : "") && db.unchanged(key));
+    require(io.sequence.empty() && db.epoch() == generation && after.output.empty());
+    ++t.steady;
+    t.wall += 20;
+    r.advance();
+    require(io.sequence == "D" && before.output == bulk(prior) && writer.output.empty());
+    require(after.output.empty() && !db.unchanged(key));
+    if (!detach) {
+        require(trace.issued == trace.probe_start && trace.submitted == VirtualClock{t}.now());
+        require(trace.probe_done - trace.probe_start == std::chrono::milliseconds(oldest ? 2 : 1));
+        io.observe = &writer;
+    }
+    r.shutdown();
+    io.forbid_sync = false;
+    require(io.sequence == "DFWF" && writer.output == (detach ? bulk(next) : "+OK\r\n"));
+    require(after.output == bulk(next) && !r.gets_during_probe);
+    Engine opened(io, 16, false, format);
+    require(opened.epoch() == generation + 1 && opened.get(key, 1024)->value == next);
+    require(bool(opened.get(key, 1025)) != timed);
+}
+
+// Leave a hole at slot 0. A leader in slot 4, a follower in slot 3
+// and earlier GETs in slots 1 and 2 leave no admission credits.
+void early_group() {
+    Media io;
+    io.oldest_first = true;
+    Engine db(io, 16, true);
+    for (auto k : {"a", "b", "c"})
+        db.put({k, "prior"});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 5, true, true, {}, true, 4, true, false, true);
+    r.enable_early_probes();
+    r.enable_group_probes();
+    ReplyTarget old[3], leader, follower, safe, dependent;
+    for (auto& t : old)
+        send(r, t, {"GET", "c"});
+    r.advance();
+    require(io.order == std::vector<size_t>({1, 2}));
+    send(r, leader, {"SET", "a", "first"});
+    send(r, follower, {"SET", "b", "second"});
+    send(r, safe, {"GET", "c"});
+    send(r, dependent, {"GET", "b"});
+    require(io.order == std::vector<size_t>({1, 2, 4, 3}));
+    require(!r.gets_during_probe && r.waiting() == 3 && r.group_probe_reads == 1);
+    io.oldest_first = false;
+    r.advance();
+    r.advance();
+    require(io.sequence.empty() && leader.output.empty() && follower.output.empty());
+    r.shutdown();
+    require(r.commits == 1 && r.group_probe_joins == 1 && r.early_probe_reads == 1);
+    require(leader.output == "+OK\r\n" && follower.output == leader.output);
+    require(safe.output == bulk("prior") && dependent.output == bulk("second"));
+    for (auto& t : old)
+        require(t.output == bulk("prior"));
+}
+
+// An existing mutation can leave several reads and a SET in the queue.
+// The writer may start its check on resumption only if no tick is due.
+void queued_early_probe(bool tick) {
+    Media io;
+    Engine db(io, 16, true);
+    db.put({"key", "prior"});
+    db.commit();
+    VirtualClock::State t{1, 1000};
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 4, true, true, {t},
+                                 true, 1, true, false, true);
+    r.enable_early_probes();
+    ReplyTarget gate, writer, readers[2];
+    send(r, gate, {"SET", "gate", "ok"});
+    // Force queuing during the publication by reading the changed key.
+    for (auto& reader : readers)
+        send(r, reader, {"GET", "gate"});
+    send(r, writer, {"SET", "key", "changed"});
+    require(r.waiting() == 3 && !r.probe_reads);
+    for (int i = 0; i < 12 && io.order.empty(); ++i)
+        r.advance();
+    require(io.order == std::vector<size_t>({0, 1}) && r.waiting() == 1);
+    if (tick)
+        t.steady += 10;
+    r.advance();
+    require(r.early_probe_reads == !tick && r.probe_reads == !tick);
+    require(r.waiting() == size_t(tick) && io.order.size() == (tick ? 1 : 2));
+    r.shutdown();
+    require(r.commits == 2 && r.probe_reads == 1 && writer.output == "+OK\r\n");
+    for (auto& reader : readers)
+        require(reader.output == bulk("ok"));
+    require(db.get("key", 0)->value == "changed");
+}
+
+void early_controls() {
+    // At depth two both slots are busy. Even after releasing slot 0 the
+    // leader cannot take slot 1, or cross this batch's admission limit.
+    for (bool enabled : {false, true}) {
+        Media io;
+        io.oldest_first = true;
+        Engine db(io, 16, true);
+        db.put({"key", "prior"});
+        db.commit();
+        Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true, 1, true, false, true);
+        if (enabled)
+            r.enable_early_probes();
+        ReplyTarget before, other, writer;
+        send(r, before, {"GET", "key"});
+        if (enabled)
+            send(r, other, {"GET", "key"});
+        send(r, writer, {"SET", "key", "new"});
+        r.advance();
+        require(!r.probe_reads && !r.early_probe_reads && r.waiting() == 1);
+        r.shutdown();
+        require(r.probe_reads == 1 && !r.early_probe_reads && writer.output == "+OK\r\n");
+    }
+    for (bool warm : {false, true}) {
+        Media io;
+        Engine db(io, 4, true);
+        db.put({"gate", std::string(8192, 'g')});
+        db.commit();
+        io.configure_cache(warm ? 8 : 0);
+        // Same home slot and fingerprint. Verification must compare the key.
+        db.put({"88274", "untouched"});
+        db.put({"45500", "old"});
+        db.commit();
+        Reactor r(io, db, nullptr, "durable", 10, 4, true, true, {}, true, 1, true, false, true);
+        r.enable_early_probes();
+        ReplyTarget gate, writer, after, conditional;
+        send(r, gate, {"GET", "gate"});
+        send(r, writer, {"SET", "45500", "new"});
+        require(r.early_probe_cached == warm && r.early_probe_reads == !warm);
+        require(io.order.size() == (warm ? 1 : 2) && io.sequence.empty());
+        send(r, after, {"GET", "45500"});
+        send(r, conditional, {"SET", "45500", "bad", "NX"});
+        r.shutdown();
+        require(after.output == bulk("new") && conditional.output == "$-1\r\n");
+        io.configure_cache(0);
+        Engine reopened(io, 4);
+        require(reopened.get("88274", 0)->value == "untouched" &&
+                reopened.get("45500", 0)->value == "new");
+    }
+}
+
 void pending_overwrite(bool oldest, bool detach, bool timed) {
     Media io;
     io.oldest_first = oldest;
@@ -2721,20 +2894,24 @@ void overwrite_collision(bool cache) {
     require(recovered.get("45500", 0)->value == "last");
 }
 
-void overwrite_failure(int fault, bool timed) {
+void overwrite_failure(int fault, bool timed, bool early) {
     Media io;
     Engine db(io, 4, true);
     db.put({"k", std::string(8192, 'o')});
     db.commit();
     auto epoch = db.epoch();
-    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true, 1, false, false, true);
-    ReplyTarget writer, read;
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true, 1, early, false, true);
+    ReplyTarget writer, read, prior;
+    if (early) {
+        r.enable_early_probes();
+        send(r, prior, {"GET", "k"});
+    }
     if (fault < 8)
         io.fault = fault;
     if (timed)
         r.enable_async_ttl_sets(true, false);
     send(r, writer, timed ? Args{"SET", "k", "new", "PX", "100"} : Args{"SET", "k", "new"});
-    require(r.ttl_probe_reads == timed);
+    require(r.ttl_probe_reads == timed && r.early_probe_reads == early);
     send(r, read, {"GET", "k"});
     io.fail_read = fault == 8;
     if (fault == 9)
@@ -3200,6 +3377,12 @@ int main() {
     churn("durable", true, true, false, true);
     churn("durable", true, true, true);
     waiting_commands();
+    early_group();
+    early_controls();
+    queued_early_probe(false);
+    queued_early_probe(true);
+    for (unsigned bits = 0; bits < 16; ++bits)
+        early_probe(bits & 1, bits & 2, bits & 4, bits & 8);
     for (unsigned bits = 0; bits < 16; ++bits)
         parallel_group(bits & 1, bits & 2, bits & 4, bits & 8);
     for (bool parallel : {false, true})
@@ -3221,7 +3404,8 @@ int main() {
     overflow_after_probe();
     for (int fault = 0; fault <= 10; ++fault)
         for (bool timed : {false, true})
-            overwrite_failure(fault, timed);
+            for (bool early : {false, true})
+                overwrite_failure(fault, timed, early);
     churn("durable", true, true, true, true, true, true, true);
     churn("durable", true, true, false, false, false, false, true);
     saturation();

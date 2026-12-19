@@ -87,6 +87,7 @@ template <class Clock> class BasicReactor {
         bool resp3, get;
         std::optional<ReadTrace> trace;
         Query query;
+        bool tried_probe = false;
     };
     std::deque<Waiting> queue;
     // Count possible keys of earlier commands, including multi-key writes.
@@ -195,7 +196,7 @@ template <class Clock> class BasicReactor {
         bool done = false;
         Time started{}, finished{};
     };
-    bool group_probes = false;
+    bool group_probes = false, early_probes = false;
     std::array<GroupProbe, max_sets - 1> checks{};
 
     // Only successful, unconditional SETs can share this reply and publication.
@@ -548,6 +549,55 @@ template <class Clock> class BasicReactor {
         if (db.inspect_get(plan, key, 0, pages).state == Engine::Candidate::collision)
             return {};
         return plan.address;
+    }
+    void start_probe(ReplyTarget* target, Args& args, Engine::ReadPlan plan, size_t prior_reads) {
+        if (target && target->request)
+            target->request->probe_start = clock.now();
+        reader->submit(slots.size() - 1, plan.block, plan.pages);
+        ttl_probe_reads += args.size() == 5;
+        probing.emplace(target, std::move(args), plan, prior_reads);
+        if (group_probes)
+            offer_group_probes();
+        if (target)
+            target->awaiting_reply = true;
+        ++probe_reads;
+    }
+    // Only the queue head may borrow the last slot. GETs reserve from
+    // zero up. read_batch bounds even a sparse set of occupied slots,
+    // including the ones released out of order since the last drain.
+    void try_early_probe() {
+        if (!pending || publishing() || maintenance_due || exhausted(false) ||
+            read_batch >= slots.size())
+            return;
+        auto& w = queue.front();
+        if (w.tried_probe || w.get || w.query)
+            return;
+        w.tried_probe = true;
+        if (!can_overwrite(w.args, ttl_probes) || space_pressure(w.args))
+            return;
+        auto plan = db.plan_get(w.args[1]);
+        if (!plan)
+            return;
+        WorkProfile::Scope issuing(db.work, WorkProfile::command);
+        charge(false);
+        foreground_due = false;
+        if (w.target && w.target->request)
+            w.target->request->issued = clock.now();
+        auto command = std::move(w);
+        queue.pop_front();
+        track(command, -1);
+        // Keep only the address. The normal finish_probe gate still
+        // requires all older GETs to finish before staging any change.
+        if (auto hit = device.cached_pages(plan->block, plan->pages)) {
+            auto checked = verify_key(*plan, command.args[1], *hit);
+            auto& p = probing.emplace(command.target, std::move(command.args), *plan, read_batch);
+            p.verified = checked;
+            p.leader_ready = p.ready = true;
+            ++early_probe_cached;
+        } else {
+            start_probe(command.target, command.args, *plan, read_batch);
+            ++early_probe_reads;
+        }
     }
     void offer_group_probes() {
         auto& p = *probing;
@@ -907,6 +957,7 @@ template <class Clock> class BasicReactor {
     size_t cached_gets = 0, unplanned_gets = 0, cached_expiry_sources = 0;
     size_t submitted = 0, peak = 0, full = 0, storage_refusals = 0, key_limit_refusals = 0;
     size_t probe_reads = 0, ttl_probe_reads = 0, gets_during_probe = 0;
+    size_t early_probe_reads = 0, early_probe_cached = 0;
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
     size_t expiry_interleaves = 0, expiry_reads = 0, expiry_commits = 0;
@@ -931,6 +982,11 @@ template <class Clock> class BasicReactor {
         if (!yield_reads || !reader || !writer || slots.size() < 2)
             throw std::invalid_argument("async MGET requires yielding reads and durable overlap");
         async_mget = true;
+    }
+    void enable_early_probes() {
+        if (!async_probes || !work_budgets)
+            throw std::invalid_argument("early probes require asynchronous probes and work budgets");
+        early_probes = true;
     }
     void enable_group_probes() {
         if (!async_probes || group_limit < 2 || slots.size() < 3)
@@ -1118,6 +1174,8 @@ template <class Clock> class BasicReactor {
                     writing->blocked = true;
                     ++deferred;
                 }
+                if (early_probes && queue.size() == 1 && !read)
+                    try_early_probe();
                 return true;
             }
         }
@@ -1195,8 +1253,11 @@ template <class Clock> class BasicReactor {
             if (n && !next.get && !next.query)
                 break;
             bool read = next.get || bool(next.query);
-            if (wait_for_reads(next.get, bool(next.query)))
+            if (wait_for_reads(next.get, bool(next.query))) {
+                if (early_probes && !read)
+                    try_early_probe();
                 break;
+            }
             if (exhausted(read)) {
                 ++(read ? read_budget_stops : group_budget_stops);
                 break;
@@ -1343,15 +1404,7 @@ template <class Clock> class BasicReactor {
                     }
                     // drain() released all foreground slots. Reserve the last
                     // one and admit at most depth - 1 independent DMA reads.
-                    if (target.request)
-                        target.request->probe_start = clock.now();
-                    reader->submit(slots.size() - 1, plan->block, plan->pages);
-                    ttl_probe_reads += args.size() == 5;
-                    probing.emplace(&target, std::move(args), *plan);
-                    if (group_probes)
-                        offer_group_probes();
-                    target.awaiting_reply = true;
-                    ++probe_reads;
+                    start_probe(&target, args, *plan, 0);
                     return;
                 }
             }

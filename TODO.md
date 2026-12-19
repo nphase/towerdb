@@ -14,6 +14,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare paced loopback with authenticated in-memory Redis](docs/pause.md). Measure thread CPU across long gaps and recovery from a missed arrival under continuous load.
 - [x] [Attribute active gaps on loopback](docs/work.md) to storage progress, inbox handling, socket work and synchronous drains.
 - [x] [Compare asynchronous overwrite reads](docs/probes.md) with full-key verification and bounded admission during the read.
+- [x] [Start SET verification during an earlier read](docs/early-probes.md) with a reserved slot, full-key verification and the existing publication gate. Test native and Seastar, including process loss.
+- [ ] Repeat early checks on independent storage and client hosts. Compare the first delayed read on each connection, grouped write counts and scheduled latency during sustained cleaning.
 - [x] [Test four owners with controlled CPU contention](docs/contention.md), including reply timing, disconnect and shutdown.
 - [x] [Compare polling and adaptive notification](docs/wide.md) on four owners with 256-byte keys and 8 KiB values. Retain the slow trials and reconcile storage refusals by owner.
 - [x] [Check versioned writes and unread responses](docs/wide.md#versioned-crash-and-restore) on the original SPDK namespace and restored files. Compare bounded SET groups near the circular log reserve.

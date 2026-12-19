@@ -11,7 +11,7 @@ import time
 
 from allocator_trial import OPTIONS
 from cycle_ledger import expires, key, layout, replay, value
-from cycle_report import SPACE, WIRE_SUITES, independent_order, matched_mget_order
+from cycle_report import SPACE, WIRE_SUITES, early_probe_order, independent_order, matched_mget_order
 from durable_report import check
 from fill_report import read
 from route_trial import measure, serve
@@ -48,7 +48,10 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
         options[options.index("--resume-gets")+1] = "independent"
     if arrays and label.startswith("cycle-nativeasyncarray"):
         options.append("--async-mget")
-    groups = label.startswith(("cycle-nativeparallel-", "cycle-nativeserial-"))
+    early = path.name in early_probe_order() + early_probe_order(True)
+    if early and label.startswith("cycle-nativeearly"):
+        options.append("--early-probes")
+    groups = early or label.startswith(("cycle-nativeparallel-", "cycle-nativeserial-"))
     if label.startswith("cycle-nativeparallel-"):
         options.append("--group-probes")
     turnover = label.startswith("cycle-turn")
@@ -152,6 +155,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
             info["async_mget"] = m["async_mget"]
         if independent:
             info.update({k: m[k] for k in ("independent_gets", "group_probes", "async_mget")})
+        if early:
+            info["early_probes"] = m["early_probes"]
         if groups:
             info["group_probes"] = m["group_probes"]
         if multi:
@@ -181,6 +186,9 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
                         o[k] = m[prefix+k]
             if arrays and m["async_mget"]:
                 for k in ("mgets", "mget_reads", "mget_shared", "mget_collisions", "gets_during_mget"):
+                    o[k] = m[prefix+k]
+            if early and m["early_probes"]:
+                for k in ("early_probe_reads", "early_probe_cached"):
                     o[k] = m[prefix+k]
             if groups and m["group_probes"]:
                 for k in ("group_probe_reads", "group_probe_cached", "group_probe_joins"):

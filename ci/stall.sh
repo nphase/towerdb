@@ -92,6 +92,10 @@ trial() (
         rpc.py bdev_delay_create -b scratch -d delayed -r 250000 -t 250000 -w 0 -n 0
         target=delayed
     fi
+    if [[ $label == cycle-nativeearlydelay-* || $label == cycle-nativedraindelay-* ]]; then
+        rpc.py bdev_delay_create -b scratch -d delayed -r 120 -t 120 -w 0 -n 0
+        target=delayed
+    fi
     if [[ $label == owners-independent ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 120000 -t 120000 -w 200000 -n 200000
         target=delayed
@@ -138,7 +142,7 @@ trial() (
             python3 -B /src/ci/mget_trial.py "$output"
             if [[ $label == *arraywatch-* ]]; then finish_target_watch; fi
             return ;;
-        cycle-nativeparallel-*|cycle-nativeserial-*|cycle-nativefifo-*|cycle-nativeindependent-*)
+        cycle-nativeearly-*|cycle-nativedrain-*|cycle-nativeearlydelay-*|cycle-nativedraindelay-*|cycle-nativeparallel-*|cycle-nativeserial-*|cycle-nativefifo-*|cycle-nativeindependent-*)
             python3 -B /src/ci/group_probe_trial.py "$output"
             return ;;
         cycle-wire-*|cycle-minute-*|cycle-gaps-*|cycle-wait[12]-*|cycle-poll[12]-*|cycle-clock*|cycle-stream*|cycle-pulse*|cycle-native*|cycle-turn*)
@@ -893,6 +897,11 @@ case "${1:-sweep}" in
         for label in $labels; do
             trial "$label" 16000 uniform
         done ;;
+    early-probes|early-delay)
+        labels=$(cd /src/ci && python3 -B -c 'from cycle_report import early_probe_order; import sys; print(*early_probe_order(sys.argv[1] == "early-delay"))' "$1")
+        for label in $labels; do
+            trial "$label" 16000 uniform
+        done ;;
     group-probes)
         for setting in serial:1 parallel:1 parallel:2 serial:2; do
             trial "cycle-native${setting%:*}-16000-mtls-7820-packed-${setting#*:}" 16000 uniform
@@ -908,6 +917,7 @@ case "${1:-sweep}" in
     runtime-mget)
         trial runtime-mget 0 ordering
         trial owners-mget 0 recovery ;;
+    runtime-early) trial runtime-probe 0 ordering ;;
     runtime-probes)
         trial runtime-probe 0 ordering
         trial runtime-copy 0 recovery --defer-mirrors --async-probes

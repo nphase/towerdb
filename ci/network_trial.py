@@ -43,10 +43,12 @@ def ticks(proc):
 
 
 @contextmanager
-def process(command, *, proxy=False, **kwargs):
+def process(command, *, proxy=False, killed=False, **kwargs):
     proc = subprocess.Popen(command, **kwargs)
+    completed = False
     try:
         yield proc
+        completed = True
     finally:
         stopping = proc.poll() is None
         if stopping:
@@ -57,7 +59,9 @@ def process(command, *, proxy=False, **kwargs):
                 proc.kill()
                 proc.wait()
                 raise
-        if proc.returncode and not (proxy and stopping and proc.returncode == -signal.SIGTERM):
+        if killed and completed and (stopping or proc.returncode != -signal.SIGKILL):
+            raise RuntimeError(f"{command[0]} expected a forced stop, got {proc.returncode}")
+        if proc.returncode and not killed and not (proxy and stopping and proc.returncode == -signal.SIGTERM):
             raise RuntimeError(f"{command[0]} exited with {proc.returncode}")
 
 

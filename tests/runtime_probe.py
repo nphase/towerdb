@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import secrets
 import select
+import signal
 import sys
 import time
 
@@ -88,3 +89,52 @@ with serve("native", env, False) as (_, client):
     assert not client.info()["group_probes"]
     assert client.mget([key, "cold"]) == prior
 print("Cross-runtime grouped overwrite recovery passed", flush=True)
+
+# Establish that the first connection has submitted its GET before sending
+# the SET. A maintenance tick can close the early window. Retain every
+# attempt, including any that could not overlap.
+current = prior[0]
+for arm, enabled in enumerate((False, True, True, False)):
+    for engine in ("native", "seastar"):
+        flags = [*options, "--work-budgets"]
+        if enabled:
+            flags.append("--early-probes")
+        with serve(engine, env, False, flags, killed=True) as (proc, admin):
+            assert admin.get(key) == current
+            before, writer = connect(), connect()
+            counters = admin.info()
+            assert counters["early_probes"] == enabled and not counters.get("early_probe_reads")
+            for n in range(3):
+                sent = counters["async_gets"]
+                previous = counters.get("early_probe_reads", 0)
+                update = bytes([arm, n, len(engine), 0])*2048
+                packet = encode("SET", key, update) + encode("GET", key)
+                start = time.monotonic_ns()
+                before.socket.sendall(encode("GET", key))
+                while admin.info()["async_gets"] == sent:
+                    assert time.monotonic_ns()-start < 5_000_000_000
+                submit = time.monotonic_ns()
+                writer.socket.sendall(packet)
+                assert reply(before.stream) == current
+                old = time.monotonic_ns()
+                assert reply(writer.stream) == b"+OK"
+                ack = time.monotonic_ns()
+                assert reply(writer.stream) == update
+                new = time.monotonic_ns()
+                current = update
+                counters = admin.info()
+                issued = counters.get("early_probe_reads", 0)-previous
+                assert 0 <= issued <= int(enabled) and not counters.get("early_probe_cached")
+                assert counters["probe_reads"] == counters["async_commits"] == n+1
+                print("OVERLAP", arm, engine, n, issued, submit-start, old-start,
+                      ack-submit, new-submit, flush=True)
+            assert bool(counters.get("early_probe_reads")) == enabled
+            before.close()
+            writer.close()
+            proc.kill()
+            assert proc.wait(10) == -signal.SIGKILL
+
+with serve("native", env, False) as (_, client):
+    assert not client.info()["early_probes"]
+    assert client.mget([key, "cold"]) == [current, prior[1]]
+print("Eight cold reopens after timed overwrite checks passed", flush=True)

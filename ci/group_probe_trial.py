@@ -11,7 +11,7 @@ import time
 
 from clock_bounds import bounds
 from cycle_trial import measure, run
-from cycle_report import group_probe_order, independent_order, validate
+from cycle_report import early_probe_order, group_probe_order, independent_order, validate
 from durable_report import check
 from tls import certificates
 
@@ -29,14 +29,17 @@ def clock_samples(stop, samples):
 
 
 def trial(path):
-    check(path.name in group_probe_order() + independent_order(), "unexpected trial")
+    delayed = path.name in early_probe_order(True)
+    check(delayed or path.name in group_probe_order() + independent_order() + early_probe_order(),
+          "unexpected trial")
     os.sched_setaffinity(0, {9})
     with tempfile.TemporaryDirectory() as name:
         root = Path(name)
         certificates(root)
         host = "127.0.0.1"
         cmd = ["taskset", "-c", "10,11", "./latency", "--churn-ms", "100", "--windows",
-               "--poll-workers", "2", "--tls", host, root/"server-ca.crt", root/"client.crt",
+               "--poll-workers", "2", *(["--announce-start"] if delayed else []),
+               "--tls", host, root/"server-ca.crt", root/"client.crt",
                root/"client.key", "6502", "20", "16000", "60", "7820"]
 
         def drive(output, proc):
