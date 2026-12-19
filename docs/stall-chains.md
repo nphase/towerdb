@@ -1,6 +1,6 @@
 # Which requests held up the slowest GET?
 
-The [original 47.25 ms p99](remote-ssd.md#what-caused-the-47-ms-tail) came mostly from waiting for earlier replies. That run lacked individual request timestamps. We can reconstruct later stalls and test which explanations fit them. A single slow GET and a minute at 47 ms p99 are very different outcomes. At 816,000 reads a minute, more than eight thousand reads would need to reach that range to move p99 there.
+The [original 47.25 ms p99](remote-ssd.md#what-caused-the-47-ms-tail) came mostly from waiting for earlier replies. That run lacked a full request trace. The [surviving expiry timestamps](ssd-staging.md) locate individual SETs during its final burst. We can reconstruct later stalls and test which explanations fit them. A single slow GET and a minute at 47 ms p99 are very different outcomes. At 816,000 reads a minute, more than eight thousand reads would need to reach that range to move p99 there.
 
 ## Remote results
 

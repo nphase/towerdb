@@ -51,6 +51,8 @@ On slot 8 a further 4,096 overwrites changed every value before SIGKILL. The pat
 
 ## What caused the 47 ms tail
 
+The [original expiration records](ssd-staging.md) show that four SETs in the final burst were already at least 47 ms late **before their own data writes**. Five later-scheduled commands on other connections reached staging ahead of one delayed by at least 60.05 ms. They span all four owners. The longest possible staging-free interval between the first and last observed markers was 43.158 ms, allowing 5% clock-rate variation and no wall-clock steps. One whole-server freeze lasting 47 ms cannot explain this part of the run. The records do not distinguish earlier storage delays, owner queues or client and network pauses.
+
 A later [storage-only experiment](write-order.md#how-millisecond-writes-created-a-50-ms-queue) reproduced a queue of comparable duration by repeatedly overwriting two pages per write position. The slowest pair required 6.93 ms of service in a run where scheduled p99 reached 50.29 ms. This demonstrates a mechanism that could explain the earlier backlog. The original run did not record the timing needed to identify the trigger.
 
 The [failed trial](results/gce-pcie-failure.json) recorded latency **before** the restart. The client schedules 16,000 commands per second over 20 persistent connections. Each connection gets a request every 1.25 ms and waits for the previous reply to be checked before sending the next one. A slow exchange can therefore delay many subsequent requests. Those requests still count from their original due times. Neither repeated handshakes nor retransmissions appear in this run.

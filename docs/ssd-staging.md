@@ -1,0 +1,98 @@
+# What the original SSD capture says about 47 ms GET p99
+
+**At least four writes were already 47 ms late before the server staged their values.** One was at least 60.05 ms late. Five later-scheduled writes on five other connections reached staging ahead of that one, including a write on the same owner. Together they show progress on all four owners while the delayed request was due. These bounds allow 5% clock-rate variation and require the server wall clock to have run without steps.
+
+This is evidence from the [original failed virtual SSD run](remote-ssd.md#what-caused-the-47-ms-tail) itself. The test recorded windows of client latency. The archived bytes also contain absolute expiration times. Subtracting the requested lifetime recovers a sparse record of when the server prepared individual writes. **Recovery still failed.** The scan neither repaired the captured log nor established which records would have survived a correct restart.
+
+## What this rules out
+
+- **One continuous freeze of the whole server lasting 47 ms** cannot fit between the first and last surviving staging timestamps in the final burst window. The largest observed separation is 40 ms. Allowing one millisecond for rounding and 5% rate variation gives an upper bound of 43.158 ms. This leaves room for shorter shared pauses, repeated stalls, or delayed progress on individual connections.
+- **The four writes' own data writes and durability barriers** cannot explain their delay up to staging. Those steps followed the timestamp. Earlier writes, including their descriptor updates and flushes, can hold a queue. The original run did not record when these commands were dispatched, admitted or submitted to storage.
+- **Ordering matters for the reads.** With only the expiry timestamps, at least 1,074 later GETs had to wait for earlier SETs to reach staging. They accumulated at least 18.97 seconds of the measured 149.55 seconds of waiting in the last two scheduled seconds of the burst. At least 23 of those reads waited past the original p99 bin floor before their own dispatch.
+- **The first six bursts remain unresolved.** The earliest surviving timestamp belongs to an arrival after 49 seconds. The circular log had already turned over. The estimates below apply to arrivals in seconds 58 and 59, measured from 57.000 seconds inclusive to 59.000 exclusive.
+
+The next useful measurement is the first delayed command on each lane in a repeat on separate hosts. Keep timings for the previous reply, admission, overwrite probe, owner queue, data, each barrier, descriptor and send. Include the client and host progress measurements. Compare the [two and 512 descriptor locations](descriptor-rotation.md) while keeping the data capacity and both barriers fixed. The [write-order experiment](write-order.md) shows that rapid address reuse can build a queue this large. These timestamps cannot identify the original initiating event.
+
+## The 60 ms example
+
+Slot 927,379 was due 57.9611875 seconds into the run. Slot 929,283 was due **119 ms later**. The second record's expiry was only 55 ms later on the server clock. Even allowing for rounding and a clock running 5% slow, at most 56 / 0.95 = 58.948 ms of client time could have separated the two staging events. Neither request could be staged before it was due. The first therefore reached staging at least 119 − 56 / 0.95 = 60.0526 ms after its scheduled arrival.
+
+The timing model uses only clock differences. Without any clock-rate assumption, a later arrival on that same owner, slot 928,014, was due 39.6875 ms after slot 927,379 and had an expiry 13 ms earlier. This alone demonstrates overtaking if the wall clock did not go backwards. It does not show that both commands had reached the owner at the same time.
+
+## Bounds for the final burst
+
+The first table reports **minimums**, rounded for display. The first four rows use only the schedule and expiration timestamps. The last four also assume the retained records are in their original append order on each owner. Treat this second model as conditional. Order only uses no rate conversion.
+
+The second table lists all four timestamped writes meeting the bin floor with a 5% allowance. The reference supplies the strongest bound. Differences are server staging time minus reference staging time. The next table groups six timestamped writes at a time by their scheduled arrival, in 40 ms groups. Two concentrations of delay are visible. A small lower bound does not establish that the queue cleared. The final tables cover overtaking and the maximum continuous gap. Slots, lanes and owners start at zero.
+
+| Evidence | Rate allowance | Longest lower bound ms | SETs ≥47.186 ms | Blocked GETs | GETs blocked ≥47.186 ms | Wait s | Share of wait |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Expiry only | Order only | 39.688 | 0 | 201 | 0 | 2.268 | 1.5% |
+| Expiry only | 5% | 60.053 | 4 | 1,074 | 23 | 18.974 | 12.7% |
+| Expiry only | 1% | 62.530 | 7 | 1,173 | 34 | 21.922 | 14.7% |
+| Expiry only | 0% | 63.562 | 7 | 1,206 | 37 | 23.072 | 15.4% |
+| With append order | Order only | 48.438 | 4 | 3,268 | 2 | 45.229 | 30.2% |
+| With append order | 5% | 62.220 | 22 | 4,112 | 58 | 79.199 | 53.0% |
+| With append order | 1% | 64.517 | 38 | 4,240 | 109 | 87.682 | 58.6% |
+| With append order | 0% | 65.312 | 41 | 4,278 | 132 | 91.014 | 60.9% |
+
+| SET slot | Due s | Lane | Owner | Reference slot | Stage difference ms | Minimum delay ms | Later slots staged first | Owners progressing |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 923,200 | 57.7000000 | 0 | 2 | 925,448 | -83 | 52.079 | 1 | 1 |
+| 923,207 | 57.7004375 | 7 | 1 | 925,448 | -76 | 59.010 | 2 | 2 |
+| 923,538 | 57.7211250 | 18 | 2 | 925,448 | -63 | 52.007 | 0 | 0 |
+| 927,379 | 57.9611875 | 19 | 1 | 929,283 | -55 | 60.053 | 5 | 4 |
+
+| Due from s | Latest scheduled slot in group | Timestamped SETs | Minimum delays ≥20 ms | Largest minimum ms |
+|---:|---:|---:|---:|---:|
+| 57.640 | 922,579 | 6 | 0 | 5.464 |
+| 57.680 | 923,214 | 6 | 6 | 59.010 |
+| 57.720 | 923,855 | 6 | 6 | 52.007 |
+| 57.760 | 924,496 | 6 | 6 | 39.750 |
+| 57.800 | 925,138 | 6 | 0 | 17.957 |
+| 57.840 | 925,779 | 6 | 0 | 0.702 |
+| 57.880 | 926,414 | 6 | 5 | 46.167 |
+| 57.920 | 927,055 | 6 | 5 | 44.273 |
+| 57.960 | 927,696 | 6 | 5 | 60.053 |
+| 58.000 | 928,338 | 6 | 3 | 35.905 |
+| 58.040 | 928,979 | 6 | 2 | 30.589 |
+| 58.080 | 929,614 | 6 | 0 | 8.911 |
+| 58.120 | 930,255 | 6 | 0 | 0.000 |
+
+| Later slot staged before 927,379 | Due s | Lane | Owner | Server clock lead ms |
+|---:|---:|---:|---:|---:|
+| 927,683 | 57.9801875 | 3 | 3 | 33 |
+| 927,690 | 57.9806250 | 10 | 0 | 13 |
+| 928,000 | 58.0000000 | 0 | 2 | 10 |
+| 928,007 | 58.0004375 | 7 | 3 | 6 |
+| 928,014 | 58.0008750 | 14 | 1 | 13 |
+
+| Rate allowance | Largest recorded gap ms | Upper bound on continuous gap ms |
+|---:|---:|---:|
+| 5% | 40 | 43.158 |
+| 1% | 40 | 41.415 |
+| 0% | 40 | 41.000 |
+
+## How the evidence was recovered
+
+The [archived summary](results/gce-pcie-failure.json) identifies the first 512 MiB region by its SHA-256 digest. The [read-only analyzer](../ci/pcie_staging.py) first verifies that digest and the newest descriptor for each 128 MiB owner slice. It scans for the record header independently of the failed startup walk. The [saved projection](results/gce-pcie-staging.json) contains the region digest, the four log heads and occupied lengths, and rows of slot number, byte offset, absolute expiration in milliseconds and stored CRC32C. It includes all expiring records found and all scheduled SETs from the chosen two seconds.
+
+The [original client](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/tools/latency.cpp#L580-L619) wrote the slot plus one into the value. Expiring writes used `SET PX 100`. The [reactor](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/src/reactor.hpp#L1345-L1353) sampled wall time when staging the write, after any overwrite probe. The [record format](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/src/engine.cpp#L22-L45) stores the deadline in whole milliseconds under the record checksum. A [cleaner copy](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/src/engine.cpp#L941-L960) preserves that deadline.
+
+The scan verified 1,394 of the 9,000 issued expiry markers. It found all 4,800 SETs scheduled in the selected window exactly once, including all 300 markers. It checked the deterministic key and full versioned value, owner assignment, expiry schedule, checksum and nonoverlapping positions. The window records are inside the final descriptor arcs, with 1,142, 1,239, 1,237 and 1,182 records on owners 0 through 3. Checksums and coverage validate the observations used here. They cannot establish survival of every acknowledged operation.
+
+### Clock assumptions
+
+For a pair of recorded staging times, subtract one millisecond from the signed difference to allow for truncation at both ends. If this lower endpoint is positive, divide by one plus the rate allowance. If it is negative, divide by one minus the allowance. Round down to integer nanoseconds. Add this signed duration to the reference command's due time to get a lower bound for the other command. Use the strongest such bound or the command's own due time, whichever is later.
+
+The allowance is a sensitivity test. There is no independent record of wall-clock adjustments during the incident. All timed rows require a continuous clock within the stated range. The order-only rows require that increasing server timestamps imply increasing real times. The schedule uses an independent client monotonic clock.
+
+### Which GETs had to wait?
+
+Each of 20 connections issues at most one command before verifying the reply. A GET due before a preceding SET could have reached staging had to wait at least until then. For each GET take the largest such wait across all earlier commands on that connection. Adding these waits across GETs counts each read once. The result must fit the measured blocked time and maximum latency in each client window.
+
+For the conditional append-order model, sort the selected records by distance from the head around each owner's circular log. Add the ordering of writes on each connection. Check that these constraints have no cycles and that no timestamp must precede a strictly earlier timestamp. Propagate due times along this ordering, apply the timestamp bounds, then propagate again. The model passes both consistency checks. Cleaning may have relocated a record, and the original region had misplaced descriptors. **The 53% estimate depends on this extra assumption.** The expiry-only estimate does not.
+
+## Reproduction
+
+Run `python3 -B ci/pcie_staging.py --results docs/results/gce-pcie-staging.json` to validate the saved records and print these tables. Run `python3 -B tests/pcie_staging.py` for the ordering, simulated clocks, overlap and corruption tests. With the original archived file, `python3 -B ci/pcie_staging.py --capture first.raw` regenerates the projection. The raw region is not in the repository. No device attachment or database restart is involved.
