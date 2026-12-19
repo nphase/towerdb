@@ -4,7 +4,7 @@ The `pcie` schedule repeats the [handshake worker experiment](remote-tls.md) wit
 
 ## Recovery coverage
 
-**All 33 guarded virtual SSD trials recovered the expected state.** They include 29 one-minute runs and four shorter traces on two pairs of Linux VMs. The original failed restart is excluded. In each trial the server drained replies, lost the process to SIGKILL and reopened after an operator-controlled reset. The guest kernel and virtual SSD survived. One comparison needed a second verification pass after an error in the Python checker. The table counts only completed value comparisons.
+**All 37 guarded virtual SSD trials recovered the expected state.** They include 33 one-minute runs and four shorter traces on two pairs of Linux VMs. The original failed restart is excluded. In each trial the server drained replies, lost the process to SIGKILL and reopened after an operator-controlled reset. The guest kernel and virtual SSD survived. One comparison needed a second verification pass after an error in the Python checker. The table counts only completed value comparisons.
 
 | Evidence | Forced stops | Scheduled commands | Durable SETs | Key checks after restart |
 |---|---:|---:|---:|---:|
@@ -13,9 +13,10 @@ The `pcie` schedule repeats the [handshake worker experiment](remote-tls.md) wit
 | [Connection counts](ssd-space.md#connection-count-results) | 8 | 7,680,000 | 1,152,000 | 464,000 |
 | [Full-minute trace](ssd-space.md#which-requests-held-up-the-most-reads) | 1 | 960,000 | 144,000 | 58,000 |
 | [Cleaning, expiry and pacing](maintenance-queue.md#ssd-comparison) | 8 | 7,680,000 | 1,152,000 | 464,000 |
-| Total | 33 | 28,864,000 | 4,329,600 | 1,914,000 |
+| [Descriptor and data write timing](ssd-commands.md) | 4 | 3,840,000 | 576,000 | 232,000 |
+| Total | 37 | 32,704,000 | 4,905,600 | 2,146,000 |
 
-Every trial used 58,000 keys and verified all final values and expected expiries. There were no refusals. **None of 1,804 scheduled seconds met the latency target.** The [cross-host restore](#cold-restore-on-a-separate-kernel) added another 1,856,000 key checks on file copies. These counts describe repeated checks of the same population. The tests do not establish capacity at 100 billion records or durability through loss of power.
+Every trial used 58,000 keys and verified all final values and expected expiries. There were no refusals. **None of 2,044 scheduled seconds met the latency target.** The [cross-host restore](#cold-restore-on-a-separate-kernel) added another 1,856,000 key checks on file copies. These counts describe repeated checks of the same population. The tests do not establish capacity at 100 billion records or durability through loss of power.
 
 ## Failed recovery on direct reattachment
 

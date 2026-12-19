@@ -16,6 +16,7 @@ from cycle_report import comparison, report, validate, verify_drives
 from cycle_trace import live_report, report as trace_report, verify
 import admission_report
 import wire_hosts
+import pcie_commands
 import pcie_queue
 import blocked_queue
 import maintenance_report
@@ -502,12 +503,28 @@ reject(lambda data: blocked_queue.verify(i["row"], i["trace"], data),
 reject(lambda data: blocked_queue.verify(i["row"], i["trace"], data),
        dict(i["tail"], stages=dict(i["tail"]["stages"], descriptor=[-1, 1])))
 reject(maintenance_report.verify, dict(i, counts=[[[0, 0], [0, 0]]]*4))
-guarded = pcie + space + sockets + minute_trials + maintenance
-assert [r["info"]["scratch_slot"] for r in guarded] == list(range(1, 34))
-assert sum(r["checked"] for r in guarded) == 1914000
-assert sum(r["LOAD"]["completed"] for r in guarded) == 28864000
-assert sum(r["SET"]["samples"] for r in guarded) == 4329600
-assert sum(len(r["windows"]) for r in guarded) == 1804
+recordings = pcie_queue.read(repo/"docs/results/gce-pcie-commands.jsonl")
+with redirect_stdout(StringIO()) as table:
+    maintenance_report.report(recordings)
+assert table.getvalue().strip() in (repo/"docs/ssd-commands.md").read_text()
+assert len(recordings) == 4 and [i for i, t in enumerate(recordings) if "commands" in t] == [0, 3]
+tagged = [t for t in recordings if "commands" in t]
+assert [pcie_commands.concurrent(t["commands"])["aligned"] for t in tagged] == [1142, 1151]
+classes = [o for t in tagged for o in t["commands"]]
+assert sum(o["descriptor"][0] for o in classes) == 13416
+assert sum(o["data"][0] for o in classes) == 37
+assert sum(o["stages"] for o in classes) == sum(o["covered"] for o in classes) == 7002
+chosen = recordings[0]
+rows = chosen["commands"]
+for change in (dict(intervals=[]), dict(stages=0), dict(before_callback=rows[0]["elapsed"]+1),
+               dict(max_descriptors=0), dict(data=[0, 0, 1]), dict(foreground=0)):
+    reject(pcie_commands.verify, dict(chosen, commands=[dict(rows[0], **change), *rows[1:]]))
+guarded = pcie + space + sockets + minute_trials + maintenance + [r["row"] for r in recordings]
+assert [r["info"]["scratch_slot"] for r in guarded] == list(range(1, 38))
+assert sum(r["checked"] for r in guarded) == 2146000
+assert sum(r["LOAD"]["completed"] for r in guarded) == 32704000
+assert sum(r["SET"]["samples"] for r in guarded) == 4905600
+assert sum(len(r["windows"]) for r in guarded) == 2044
 assert all(w["p99_ns"] >= 250000 for r in guarded for w in r["windows"])
 
 
@@ -538,6 +555,33 @@ def check_maintenance():
     for bad in [(250019, 500019, 0, 500019, 250000), (250020, 500019, 0, 500019, 249999),
                 (250020, 500020, 0, 500020, 249999)]:
         reject(write_sample, bad)
+
+    # A slow body, a grouped foreground descriptor and both maintenance
+    # types in one complete bin. Ignore the command in the following bin.
+    start = owner_watch.NS
+    events = [(op, start+a, start+b, 29, start+b, 40000) for op, a, b in
+              [("B", 1, 300001), ("D", 300010, 1400000), ("D", 1500000, 1800000),
+               ("D", 2100000, 2400000), ("B", start, start+300000)]]
+    groups = [(start+300020, start+1400100, start+1450000)]
+    work = [("C", [start+1450000, start+2000000]), ("E", [start+2000000, start+2600000])]
+    def classify(samples):
+        return pcie_commands.split(samples, groups, work, 1, [[0]*5+[4, 0, 0]])
+    # Four distinct owners must be simultaneously outstanding. Touching
+    # endpoints or a chain with no common instant do not count.
+    def concurrent(ranges):
+        return pcie_commands.concurrent([dict(intervals=[span]) for span in ranges])
+    assert concurrent([(i, i+1) for i in range(4)])["groups"] == 4
+    assert concurrent([(i, i+2) for i in range(4)])["four"] == 0
+    assert concurrent([(0, 500000), (0, 500001), (1, 500001), (250000, 549999)])["aligned"] == 1
+    assert concurrent([(0, 500000), (0, 500001), (1, 500001), (250000, 550000)])["aligned"] == 0
+    stats = classify(events)
+    assert stats["min_descriptors"] == stats["max_descriptors"] == 3
+    assert stats["data"] == [1, 0, 0] and stats["descriptor"] == [3, 0, 0]
+    assert all(stats[k] == 1 for k in ("foreground", "cleaning", "expiry", "stages",
+                                       "matched", "tight", "covered"))
+    assert stats["before_callback"] == 1099980 and stats["elapsed"] == 1100080
+    reject(classify, events[1:])
+    reject(classify, [("D", *events[0][1:]), *events[1:]])
 
     clean = ("C", 15, 50, 20, 25, 30)
     expiry = ("E", 50, 65, 53, 56, 59)

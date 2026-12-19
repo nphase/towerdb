@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import blocked_queue
+import pcie_commands
 import pcie_queue
 import pcie_trace
 from cycle_ledger import write_volume
@@ -21,17 +22,20 @@ def collect(folder, case=None):
     path = folder/case
     row = json.loads((path/"verified").read_text())
     check(row["case"] == case, "unexpected recording folder")
-    name = case.split("-")[1].removeprefix("nativeinlinemaint") + case[-1]
+    name = case.split("-")[1].removeprefix("nativeinline").removeprefix("maint") + case[-1]
     item = dict(run=folder.name if row.get("fixture") else name, row=row)
     if row["plan"].get("poll_gaps"):
         raw = (path/"requests.bin").read_bytes()
         client = (path/"client").read_bytes()
         trace = pcie_trace.analyze(row, raw, client)
         slices = []
+        writes = [] if WIRE_SUITES[row["case"]] == "pcie-commands" else None
         with (path/"observers.bin").open("rb") as f:
-            trace["storage"] = pcie_trace.observe(raw, f.fileno(), slices=slices)
+            trace["storage"] = pcie_trace.observe(raw, f.fileno(), slices=slices, writes=writes)
             f.seek(0)
             item["observer_sha256"] = hashlib.sha256(f.read()).hexdigest()
+        if writes is not None:
+            item["commands"] = pcie_commands.analyze(raw, trace["storage"], slices, writes)
         queue = pcie_queue.analyze(row, trace, raw, slices=slices)
         # INFO is sampled after the last reply and before SIGKILL. A
         # maintenance turn can complete between INFO and process loss.
@@ -48,14 +52,14 @@ def collect(folder, case=None):
 
 def verify(item):
     row = item["row"]
-    if WIRE_SUITES[row["case"]] == "pcie-maintenance":
+    if WIRE_SUITES[row["case"]] in ("pcie-maintenance", "pcie-commands"):
         verify_wire(row)
     else:
         validate(row, local_maintenance=True)
     write_volume(row)
     check(row["CAPACITY"]["refused"] == 0 and row["checked"] == 58000 and
           row["info"]["pace_reclaim"] in (0, 1), "failed mixed run")
-    extra = {"trace", "queue", "counts", "observer_sha256", "tail"}
+    extra = {"commands", "trace", "queue", "counts", "observer_sha256", "tail"}
     if not row["plan"].get("poll_gaps"):
         check(extra.isdisjoint(item) and all(GAP_FIELDS.isdisjoint(w) for w in row["windows"]),
               "unexpected control diagnostics")
@@ -65,6 +69,10 @@ def verify(item):
     trace, queue = item["trace"], item["queue"]
     pcie_queue.verify(row, trace, queue)
     blocked_queue.verify(row, trace, item["tail"])
+    check(("commands" in item) == (WIRE_SUITES[row["case"]] == "pcie-commands"),
+          "unexpected or missing command trace")
+    if "commands" in item:
+        pcie_commands.verify(item)
     check(trace["storage"]["seconds"] >= 59 and
           all("maintenance" in queue[op] for op in ("GET", "SET")), "incomplete minute")
     for counts, o in zip(item["counts"], row["info"]["owners"], strict=True):
@@ -73,10 +81,13 @@ def verify(item):
 
 
 def report(items):
-    if any(WIRE_SUITES[i["row"]["case"]] == "pcie-maintenance" for i in items):
+    suites = {WIRE_SUITES[i["row"]["case"]] for i in items}
+    check(len(suites) == 1, "mixed or empty comparison")
+    suite, = suites
+    if suite in ("pcie-maintenance", "pcie-commands"):
         rows = [i["row"] for i in items]
         same_pair(rows, required=True)
-        check([r["case"] for r in rows] == wire_order("pcie-maintenance") and
+        check([r["case"] for r in rows] == wire_order(suite) and
               len({r["digest"] for r in rows}) == 1, "incomplete two-host comparison")
     print("| Run | GET p99 ms | RTT p99 ms | Worst second p99 ms | SET queue s | "
           "Foreground s | Cleaning s | Expiry s | Other s |")
@@ -98,6 +109,8 @@ def report(items):
     traces = [item for item in items if "tail" in item]
     if traces:
         blocked_queue.report(traces)
+        if suite == "pcie-commands":
+            pcie_commands.report(traces)
 
 
 if __name__ == "__main__":
@@ -105,11 +118,12 @@ if __name__ == "__main__":
     source = cli.add_mutually_exclusive_group(required=True)
     source.add_argument("--collect", type=Path, nargs="+")
     source.add_argument("--pcie", type=Path)
+    source.add_argument("--commands", type=Path)
     source.add_argument("--results", type=Path)
     args = cli.parse_args()
-    if args.pcie:
-        for case in wire_order("pcie-maintenance"):
-            print(json.dumps(collect(args.pcie, case), separators=(",", ":")), flush=True)
+    if args.pcie or args.commands:
+        for case in wire_order("pcie-commands" if args.commands else "pcie-maintenance"):
+            print(json.dumps(collect(args.pcie or args.commands, case), separators=(",", ":")), flush=True)
     elif args.collect:
         for folder in args.collect:
             print(json.dumps(collect(folder), separators=(",", ":")), flush=True)
