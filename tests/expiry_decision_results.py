@@ -116,6 +116,9 @@ assert totals == dict(writes=108000, reads=571956, misses=553709, planned_hit=18
                       planned_expired=410, inline_miss=553299, at_deadline=19, last_live_ms=203,
                       uncertain=98, uncertain_nil=60)
 assert all(r["queues"]["peak"][2][0] < r["queues"]["peak"][3][0] for r in all_rows)
+assert sum(len(r["set_waits"]["pending"]) for r in all_rows) == 60
+assert sum(bool(r["set_waits"]["pending"]) for r in all_rows) == 6
+assert grouped[1]["set_waits"]["pending"][5] == dict(distance=20, k=2, close=7824, pending=7824)
 assert live[0]["queues"]["peak"][1] > 160000000
 assert all(r["decisions"][k]["kind"] == "planned_hit" for k in ("earlier", "watched") for r in all_rows)
 assert all(w["late"]*100 > w["gets"] for r in all_rows for w in r["windows"])
@@ -124,6 +127,12 @@ assert sum(c["counts"]["matched"] for c in cuts) == 14703
 assert sum(c["counts"]["absent"] for c in cuts) == 932
 assert Counter(item[3] for c in cuts for item in c["ambiguous"]) == {"absent": 1, "previous": 4}
 
+bad = deepcopy(grouped[1])
+bad["set_waits"]["pending"][5]["close"] = 5469
+reject(verify_waits, bad)
+bad = deepcopy(grouped[1])
+bad["set_waits"]["pending"][5]["pending"] = 7823
+reject(verify_waits, bad)
 bad = deepcopy(grouped[0])
 bad["decisions"]["step"]["possible"] = 0
 reject(trace.verify, bad)

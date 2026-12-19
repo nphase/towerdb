@@ -101,6 +101,12 @@ In the repeat all four SET dispatch p99s were below 0.44 ms. Across the six runs
 | 3 | – | 1,349 | 57.499% | 10.591% | 12.862% | 19.049% |
 | 4 | – | 3,598 | 91.136% | 3.826% | 2.941% | 2.097% |
 
+### Counting earlier slow reads
+
+The [aggregate calculation](remote-ssd.md#how-many-slow-gets-were-already-ahead) bounds how many of the 8,160 slowest GETs in a minute were already behind other reads from that same set at their scheduled arrival. The [direct check](../ci/set_waits.py) sorts those 8,160 reads by scheduled slot on each connection. It counts previous tail reads within the stated distance and separately counts those whose actual replies were still outstanding by the required time. For each of the 60 applicable combinations of minute, distance and number of earlier reads, the first count met the minimum and the second met or exceeded the first. Six minutes were too fast to apply even the nine-slot bound.
+
+For example, the parallel run at 45.810 ms p99 had a bin floor of 45.744128 ms. Use a distance of 20 slots and require two previous tail reads. The minimum is 5,470 reads. We found 7,824 with two earlier tail reads in range, also 7,824 with two earlier replies at least 20.744128 ms away. This tests the inference on a different run. Its measured counts cannot be assigned to the original cloud incident.
+
 ## Where the queue began
 
 The latest SET can itself be behind earlier commands. To find the first one, [replay each connection](queue-origins.md#what-changes-in-replay) until a new request was due after the previous reply had finished. Count all GET waiting in that queue by its first command. Give just the first exchange zero service time for its followers, then separately remove all waiting on previous replies. Keep every other measured service time fixed. The resulting p99s describe the replay. A different schedule could change the service times.

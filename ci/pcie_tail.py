@@ -126,6 +126,52 @@ def pause_limits(row):
     return result
 
 
+def pending_limits(row):
+    """Minimum count of tail GETs due while k earlier tail GETs were unfinished."""
+    floor, n, _, _ = bound(row)
+    p, load = row["plan"], row["LOAD"]
+    tick = 1_250_000
+    wait = row["DISPATCH"]["blocked_ns"]
+    check(p["clients"] == 20 and "key_lanes" not in p and p["rate"] == 16000
+          and p["churn_ms"] == 100 and p.get("mixed_records") == 1
+          and all(w["gets"] == 13600 and w["sets"] == 2400 and not w["refused"]
+                  for w in row["windows"])
+          and load["completed"] == 16000*p["seconds"] and load["drain_ns"] >= 0,
+          "requires complete serial 85/15 schedule")
+    result = []
+    for distance in (9, 20, 37):
+        remaining = floor-distance*tick
+        if remaining <= load["drain_ns"]:
+            # The last tail read could lack one or more following slots.
+            continue
+        charges = [[floor-i*tick for i in range(1, distance+1) if (s+i)%20 not in (0, 7, 14)]
+                   for s in range(20) if s not in (0, 7, 14)]
+        full = min(map(sum, charges))
+        for k in range(1, 5):
+            # Charge each tail read through its kth tail successor or the
+            # distance limit, whichever comes first. Each subsequent GET
+            # pays at most k charges. If there is no kth successor in range
+            # the full cost applies. Otherwise at least k GETs pay.
+            base = min(sum(c[:k]) for c in charges)
+            check(full > base and k*wait >= n*base, "inconsistent tail and waiting totals")
+            far = (k*wait - n*base)//(full-base)
+            # Pairs at a distance of k in tail order have equally many
+            # starts and ends, including on short or empty connections.
+            result.append(dict(distance=distance, k=k, remaining_ns=remaining, base_ns=base,
+                               full_ns=full, minimum=max(0, n-far)))
+    return result
+
+
+def pending_report(row):
+    print("| Slots | Earlier tail GETs | Wait at least ms | Base charge ms | "
+          "Full charge ms | Tail GETs at least |")
+    print("|---:|---:|---:|---:|---:|---:|")
+    for item in pending_limits(row):
+        if item["minimum"]:
+            print(f'| {item["distance"]} | {item["k"]} | {item["remaining_ns"]/1e6:.6f} | '
+                  f'{item["base_ns"]/1e6:.6f} | {item["full_ns"]/1e6:.6f} | {item["minimum"]:,} |')
+
+
 def set_limits(row, *, optional=False):
     """Minimum inherited waits by distance from the latest SET on the same connection."""
     _, size, _, _ = bound(row)
@@ -296,12 +342,15 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("result", type=Path)
     mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--pending", action="store_true", help="bound earlier slow GETs pending at arrival")
     mode.add_argument("--sets", action="store_true", help="bound waits before earlier SETs were sent and acknowledged")
     mode.add_argument("--pauses", action="store_true", help="bound one interruption per lane per burst")
     cli.add_argument("--compare", type=Path, help="paired maintenance JSONL")
     args = cli.parse_args()
     original = json.loads(args.result.read_text())
-    if args.sets:
+    if args.pending:
+        pending_report(original)
+    elif args.sets:
         set_report(original)
     elif args.pauses:
         pause_report(original)

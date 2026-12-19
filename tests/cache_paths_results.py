@@ -207,6 +207,45 @@ with redirect_stdout(StringIO()) as table:
 assert table.getvalue().strip() in (repo/"docs/remote-ssd.md").read_text()
 
 
+# Count earlier tail reads due and unverified at the arrival of another.
+from pcie_tail import pending_limits, pending_report
+
+depth = pending_limits(incident)
+assert [r["minimum"] for r in depth] == [
+    4622, 0, 0, 0, 6539, 4603, 2274, 0, 6895, 5438, 3755, 1806]
+assert depth[0]["remaining_ns"] == 35_935_920
+assert depth[5]["remaining_ns"] == 22_185_920
+reject(pending_limits, dict(incident, plan=dict(incident["plan"], key_lanes=20)))
+reject(pending_limits, dict(incident, LOAD=dict(incident["LOAD"], completed=959999)))
+for d in (9, 20, 37):
+    edge = slow_chain.FLOOR - d*1_250_000
+    for drain in (edge-1, edge):
+        limits = pending_limits(dict(incident, LOAD=dict(incident["LOAD"], drain_ns=drain)))
+        assert any(r["distance"] == d for r in limits) == (drain < edge)
+with redirect_stdout(StringIO()) as table:
+    pending_report(incident)
+assert table.getvalue().strip() in (repo/"docs/remote-ssd.md").read_text()
+
+
+def count_pending(row, exchanges):
+    # Reconstruct the slowest 1% independently, then count *all* earlier
+    # tail replies actually outstanding. Include ties and schedule gaps.
+    order = sorted((i for i, x in enumerate(exchanges) if not x[0]),
+                   key=lambda i: exchanges[i][1]-exchanges[i][3])
+    selected = sorted(order[:len(order)//100])
+    for proof, measured in zip(pending_limits(row), row["set_waits"]["pending"], strict=True):
+        close = pending = 0
+        for i in selected:
+            due = exchanges[i][1]
+            earlier = [j for j in selected if j < i and j%20 == i%20]
+            close += sum(due-exchanges[j][1] <= proof["distance"]*1250000
+                         for j in earlier) >= proof["k"]
+            pending += sum(exchanges[j][3]-due >= proof["remaining_ns"]
+                           for j in earlier) >= proof["k"]
+        assert close == measured["close"] and pending == measured["pending"]
+        assert proof["minimum"] <= close <= pending
+
+
 def replay_sets(pauses):
     # The last tick contains SETs with no following read, deliberately
     # crossing the deadline. The other pauses can cross second boundaries.
@@ -272,6 +311,7 @@ def replay_sets(pauses):
         observed.add(slot, *sample)
     row["set_waits"] = observed.summary()
     verify_waits(row)
+    count_pending(row, exchanges)
     for result, sent, ack in zip(set_limits(row), sent_wait, ack_wait, strict=True):
         direct = row["set_waits"]["positions"][result["k"]-1]
         assert direct["before_send"] == sum(sent) and direct["before_ack"] == sum(ack)
@@ -282,6 +322,7 @@ def replay_sets(pauses):
 
 
 replay_sets([25_000_000])
+replay_sets([135_000_000, 20_000_000])
 replay_sets([53_000_000, 28_000_000, 85_000_000, 16_000_000])
 
 # Strict endpoint boundaries. At tolerance 5%, a 1125 us pre-admission

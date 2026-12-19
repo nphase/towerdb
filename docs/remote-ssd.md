@@ -99,6 +99,33 @@ In [15 matching repeat minutes](maintenance-queue.md#ssd-comparison), no GET rea
 
 The [timing comparison across all 14 remote traces](exchange-bounds.md) separates earlier SET work from the current GET. A repeated delay near 5.008 seconds cannot have overlapped all seven original bursts, even allowing skipped cycles.
 
+### How many slow GETs were already ahead?
+
+**At least 4,622 of the 8,160 slowest GETs still had at least 35.935920 ms to wait for an earlier GET in that same slowest 1% when they became due.** At least 4,603 had two such reads ahead with at least 22.185920 ms until even the earlier of the two finished. This puts a lower bound on how much the slow reads clustered on individual connections. It uses only the original client counters and schedule.
+
+“Ahead” includes scheduled requests that were themselves waiting for earlier replies. Only one request per connection could be on the wire. The times below overlap. They measure time until an earlier reply was verified, which can include a SET, a client pause or a delay on the server. They do not measure GET service in isolation.
+
+| Slots | Earlier tail GETs | Wait at least ms | Base charge ms | Full charge ms | Tail GETs at least |
+|---:|---:|---:|---:|---:|---:|
+| 9 | 1 | 35.935920 | 44.685920 | 284.051440 | 4,622 |
+| 20 | 1 | 22.185920 | 44.685920 | 567.160640 | 6,539 |
+| 20 | 2 | 22.185920 | 88.121840 | 567.160640 | 4,603 |
+| 20 | 3 | 22.185920 | 130.307760 | 567.160640 | 2,274 |
+| 37 | 1 | 0.935920 | 44.685920 | 714.013520 | 6,895 |
+| 37 | 2 | 0.935920 | 88.121840 | 714.013520 | 5,438 |
+| 37 | 3 | 0.935920 | 130.307760 | 714.013520 | 3,755 |
+| 37 | 4 | 0.935920 | 171.243680 | 714.013520 | 1,806 |
+
+**Why a minimum follows from the total wait.** Take the slowest 8,160 GETs and call them tail reads. Each lasted at least the bin floor F of 47,185,920 ns. A following GET on the same connection at distance i slots had to wait at least F − i × 1,250,000 ns for prior replies. Keep SETs in the slot count and add only GET waits. All distances in the table fit before the schedule ends. Otherwise the earlier read would have to complete at least 935,920 ns beyond the end, exceeding the measured 262,185 ns drain.
+
+For the first row, start at every tail read. Count the following GET waits up to and including the next tail read or through nine slots, whichever is earlier. These ranges of following GETs are disjoint. Each includes at least one GET within two slots, costing at least 44.685920 ms. With no next tail read in range the nine slots cost at least 284.051440 ms. Both minima allow each starting GET the most favorable position in the repeating 85/15 schedule.
+
+Even assigning the **entire** 1,211,594,931,129 ns of GET waiting to these ranges, at most 3,538 can pay the larger cost. So at least 4,622 starts have a next tail read within nine slots. Each has a different endpoint. At that endpoint's due time, the earlier read still needed at least 47.185920 − 9 × 1.25 = 35.935920 ms to finish.
+
+For k earlier reads, stop at the kth following tail read or the listed slot limit. Each range includes at least k GETs. Each GET contributes to at most k ranges. Compute the base charge B from the first k GETs and the full charge A from all GETs up to the limit, minimizing each separately over the 17 starting GET positions. With n tail reads and W total waiting, at most `floor((k × W − n × B) / (A − B))` starts can lack a kth tail successor in range. Subtract this count from n. Rows overlap and cannot be summed.
+
+Run `python3 -B ci/pcie_tail.py docs/results/gce-pcie-failure.json --pending` to reproduce the table. The [tests](../tests/cache_paths_results.py) check the final-drain boundary and compare the minima with directly counted earlier replies on synthetic schedules. Six [local minutes with full timing](expiry-decisions.md#counting-earlier-slow-reads) provided a separate check. This calculation establishes that many tail reads arrived in the same queues. The original measurements do not identify the first slow exchange in each queue.
+
 ### How much waiting had accumulated before a SET reply?
 
 **At least 2,346 of the slowest 8,160 GETs had already exceeded 47.251455 ms before the client verified the preceding SET reply.** That is 28.75% of the slowest 1%. Across all GETs, at least **736.574 of 1,211.595 cumulative seconds** of waiting for earlier replies had accrued by that point. At least **295.484 seconds** had accrued even before the client began sending the SET. The earlier interval is included in the later one. The original controller recovery failure and server wall clock play no part in this calculation.

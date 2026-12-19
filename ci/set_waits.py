@@ -3,14 +3,33 @@
 from heapq import heappush, heapreplace
 
 from durable_report import check
-from pcie_tail import set_limits
+from pcie_tail import pending_limits, set_limits
 
 FIELDS = ("elapsed", "waiting", "before_send", "before_ack")
+
+
+def pending_measure(limits, worst):
+    # Read the actual completions in scheduled order. An earlier tail
+    # read can still be outstanding even beyond the guaranteed spacing.
+    lanes = [[] for _ in range(20)]
+    observed = [dict(distance=r["distance"], k=r["k"], close=0, pending=0) for r in limits]
+    for elapsed, neg_slot, _ in sorted(worst, key=lambda e: -e[1]):
+        slot = -neg_slot
+        due = slot*62500
+        earlier = lanes[slot%20]
+        for metric, r in zip(observed, limits, strict=True):
+            if len(earlier) >= r["k"]:
+                prior, finish = earlier[-r["k"]]
+                metric["close"] += slot-prior <= r["distance"]*20
+                metric["pending"] += finish-due >= r["remaining_ns"]
+        earlier.append((slot, due+elapsed))
+    return observed
 
 
 class SetWaits:
     def __init__(self, row):
         self.limits = set_limits(row, optional=True)
+        self.depth = pending_limits(row)
         self.total = dict.fromkeys(FIELDS, 0)
         self.previous = [0]*20
         self.last_set = [None]*20
@@ -56,7 +75,8 @@ class SetWaits:
         for _, _, sample in self.worst:
             for key, value in zip(FIELDS, sample):
                 tail[key] += value
-        return dict(total=self.total, tail=tail, positions=self.observed)
+        return dict(total=self.total, tail=tail, positions=self.observed,
+                    pending=pending_measure(self.depth, self.worst))
 
 
 def verify_waits(row):
@@ -68,6 +88,12 @@ def verify_waits(row):
     for item in (full, tail, {k: full[k]-tail[k] for k in FIELDS}):
         check(0 <= item["before_send"] <= item["before_ack"] <= item["waiting"] <= item["elapsed"],
               "impossible SET overlap")
+    limits = pending_limits(row)
+    check(len(limits) == len(summary["pending"]), "missing tail overlap")
+    for item, actual in zip(limits, summary["pending"], strict=True):
+        check((actual["k"], actual["distance"]) == (item["k"], item["distance"])
+              and item["minimum"] <= actual["close"] <= actual["pending"] <= row["GET"]["samples"]//100,
+              "impossible pending GET count")
     measured = summary["positions"]
     check(len(measured) == 5, "invalid schedule")
     limits = set_limits(row, optional=True)
