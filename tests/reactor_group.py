@@ -2,6 +2,7 @@
 """Real sockets and shared shard files across owner changes, crashes and upgrades."""
 import concurrent.futures
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -134,9 +135,71 @@ def exercise(path, adaptive=False):
         c.close()
 
 
+def routed_checkpoint(path):
+    opts = dict(reactor=True, ring=True, shards=2, cache_mib=0)
+    for extra in (["--shards", "1", "--ring"], ["--shards", "2"]):
+        result = subprocess.run([sys.argv[1], "--reactor", "--file", path, "--durability", "durable",
+                                 "--allow-shard-checkpoints", *extra],
+                                capture_output=True, timeout=5)
+        assert result.returncode and b"--allow-shard-checkpoints requires" in result.stderr
+    hints = [next(b"\0"*255+bytes([i]) for i in range(256)
+                  if shard(b"\0"*255+bytes([i])) == owner) for owner in range(2)]
+    keys = [next(bytes([i]) for i in range(256) if shard(bytes([i])) == owner) for owner in range(2)]
+    with serve(path, **opts) as (port, _):
+        c = Client(port)
+        assert not info(c)[b"allow_shard_checkpoints"]
+        assert c("TOWER.CHECKPOINT", hints[0]).startswith(b"-ERR")
+        for key in keys:
+            for i in range(8):
+                assert c("SET", key, bytes([i])*8192) == b"+OK"
+        c.close()
+    with serve(path, password="guard", shard_checkpoints=True, **opts) as (port, proc):
+        c = Client(port)
+        assert c("TOWER.CHECKPOINT", hints[0]).startswith(b"-NOAUTH")
+        assert c("AUTH", "guard") == b"+OK"
+        start = info(c)
+        assert start[b"allow_shard_checkpoints"] == 1
+        for args in [("TOWER.CHECKPOINT",), ("TOWER.COMMIT", hints[0]),
+                     ("TOWER.CHECKPOINT", hints[0], hints[1]), ("TOWER.CHECKPOINT", b"x"*257)]:
+            assert c(*args).startswith(b"-ERR")
+        expected = [24, 24]
+        local = start[b"reactor_owner"]
+        for owner in (1-local, local):
+            # Neither selector exists. Forwarding and local execution must
+            # address exactly the same owner as the usual key routing rule.
+            c.socket.sendall(encode("tower.checkpoint", hints[owner]) + encode("GET", keys[owner]))
+            assert reply(c.stream) == b"+QUEUED" and reply(c.stream) == bytes([7])*8192
+            expected[owner] = 3
+            end = time.monotonic()+10
+            while True:
+                after = info(c)
+                if [after[f"reactor_{i}_ring_data_pages".encode()] for i in range(2)] == expected and not any(
+                        after[f"reactor_{i}_ring_cleanup_pending".encode()] for i in range(2)):
+                    break
+                assert time.monotonic() < end
+                time.sleep(.005)
+            for i, pages in enumerate(expected):
+                prefix = f"reactor_{i}_".encode()
+                assert after[prefix+b"ring_retired_pages"] == (24 if pages == 3 else 0)
+                assert after[prefix+b"ring_relocated_pages"] == (3 if pages == 3 else 0)
+            assert c("GET", hints[owner]) is None
+        assert after[b"reactor_forwarded"] >= 2
+        c.close()
+        proc.kill()
+        proc.wait()
+    with serve(path, **opts) as (port, _):
+        c = Client(port)
+        assert c("DBSIZE") == b":2"
+        for key in keys:
+            assert c("GET", key) == bytes([7])*8192
+        assert c("TOWER.CHECKPOINT", hints[1]).startswith(b"-ERR")
+        c.close()
+
+
 if __name__ == "__main__":
     if hasattr(os, "sched_getaffinity") and len(os.sched_getaffinity(0)) < 2:
         sys.exit(77)
     with tempfile.TemporaryDirectory() as root:
+        routed_checkpoint(root + "/ring")
         exercise(root + "/group")
         exercise(root + "/adaptive", adaptive=True)

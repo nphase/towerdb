@@ -3,7 +3,7 @@
 from durable_report import check
 
 
-def bound(row):
+def validate_windows(row):
     windows, get, dispatch = row["windows"], row["GET"], row["DISPATCH"]
     p99 = get["p99_ns"]
     # Histogram returns the bin ceiling capped at the maximum. All values
@@ -11,7 +11,7 @@ def bound(row):
     shift = max(0, p99.bit_length() - 10)
     floor = p99 >> shift << shift
     size = get["samples"] // 100
-    check(size > 0 and 0 < floor <= get["max_ns"] and
+    check(windows and 0 < floor <= p99 <= get["max_ns"] and
           sum(w["gets"] for w in windows) == get["samples"] and
           max(w["max_ns"] for w in windows) == get["max_ns"] and
           [w["second"] for w in windows] == list(range(1, row["plan"]["seconds"]+1)),
@@ -19,13 +19,20 @@ def bound(row):
     check(all(sum(w[k] for w in windows) == dispatch[k] for k in ("blocked_ns", "other_ns"))
           and dispatch["blocked_ns"] + dispatch["other_ns"] == row["GET_SUM"]["dispatch_ns"],
           "inconsistent client waits")
-    selected = []
-    capacity = exceptions = 0
     for w in windows:
-        n = w["gets"]
-        check(n > 0 and min(w["blocked_ns"], w["other_ns"]) >= 0 and
+        check(w["gets"] > 0 and min(w["blocked_ns"], w["other_ns"]) >= 0 and
               0 <= w["rtt_p99_ns"] <= w["p99_ns"] <= w["p999_ns"] <= w["max_ns"],
               "invalid GET window")
+    return floor, size
+
+
+def bound(row):
+    floor, size = validate_windows(row)
+    check(size > 0, "empty slowest 1%")
+    selected = []
+    capacity = exceptions = 0
+    for w in row["windows"]:
+        n = w["gets"]
         if w["max_ns"] < floor:
             continue
         selected.append(w)

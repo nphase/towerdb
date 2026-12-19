@@ -48,7 +48,8 @@ def failure_snapshot(client, folder, phase, seconds):
         print(json.dumps(sample, sort_keys=True), file=log)
 
 
-def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False, trace=False, stages=False):
+def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False, trace=False, stages=False,
+        post_cleanup=None):
     first = LIMIT - count
     routes = root/"routes.json"
     routes.write_bytes(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
@@ -142,16 +143,45 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
 
     def recover(folder, media, result, info, written, epoch=1, **extra):
         print("reopening", folder.name, flush=True)
+        common = ["--ring", "--ring-start-pct", str(reopen_pct)]
+        if post_cleanup:
+            common.extend(["--cache-mib", "0", "--async-reclaim", "--work-budgets",
+                           "--pack-reclaim", "--coalesce-reclaim"])
+        maintenance = ["--allow-shard-checkpoints"] if post_cleanup else []
         with target(root, media, epoch) as counters:
             start = time.monotonic_ns()
-            with serve(OWNERS, "--ring", "--ring-start-pct", str(reopen_pct), **opts) as (proc, client):
+            with serve(OWNERS, *common, *maintenance, **opts) as (proc, client):
                 reopen = time.monotonic_ns() - start
                 recovered = invoke(client, folder, tool, "verify", witness, folder/"stream.txt",
                                    *host, "--workers", "4")
                 check(recovered["checked"] == count and recovered["digest"] == result["digest"]
                       and recovered["commands"] == seconds * rate, "incomplete recovery")
-                recovery_writes = counters()["bytes_written"]
+                first = counters()
+                recovery_writes = first["bytes_written"]
+                if post_cleanup:
+                    print("checkpoint", folder.name, post_cleanup, flush=True)
+                    lap = settle_cleaning.explicit_pass(client, first, post_cleanup)
                 kill(proc)
+            if post_cleanup:
+                lap["final"] = counters()
+        if post_cleanup:
+            # Drop both processes a second time and check the same version
+            # journal, including every absent key, without the maintenance flag.
+            with target(root, media, f"post-{epoch}") as counters:
+                start = time.monotonic_ns()
+                with serve(OWNERS, *common, **opts) as (proc, client):
+                    lap["reopen_ns"] = time.monotonic_ns()-start
+                    reopened = client.info()
+                    check(not reopened["allow_shard_checkpoints"], "unexpected maintenance access")
+                    lap["reopened"] = settle_cleaning.sample(reopened)
+                    lap["recovered"] = invoke(client, folder, tool, "verify", witness,
+                                              folder/"stream.txt", *host, "--workers", "4")
+                    check(all(lap["recovered"][k] == v for k, v in recovered.items()
+                              if k != "recovery_scan_ns"), "post-checkpoint recovery mismatch")
+                    kill(proc)
+                lap["recovery"] = counters()
+                check(not any(lap["recovery"]["bytes_written"]), "unexpected recovery writes")
+            extra["pass"] = lap
         row = dict(load=loaded, recovered=recovered, reopen_ns=reopen, controller_bytes=written,
                    recovery_bytes=recovery_writes, pages_per_owner=pages, reopen_pct=reopen_pct,
                    before={k: info[k] for k in ("commit_generations", "keys", "checkpoints", "pages_written",
@@ -264,7 +294,12 @@ if __name__ == "__main__":
                      help="capture same-VM client and owner timings for a bounded comparison")
     cli.add_argument("--settle-cleaning", action="store_true",
                      help="wait for automatic cleaning and expiry to become idle before killing the server")
+    cli.add_argument("--post-cleanup", choices=("full", "cut"),
+                     help="after settled recovery, finish or interrupt one explicit pass and verify again")
     args = cli.parse_args()
+    if args.post_cleanup:
+        check(args.settle_cleaning and not args.trace_stalls and not args.trace_stages,
+              "an explicit pass requires --settle-cleaning without tracing")
     if args.trace_stages:
         args.trace_stalls = True
     if args.trace_stalls:
@@ -280,4 +315,5 @@ if __name__ == "__main__":
     args.output.mkdir()
     with tempfile.TemporaryDirectory() as d:
         run(Path(d), args.output, args.count, args.seconds, args.rate, args.reopen_pct,
-            args.compare_reads, args.settle_cleaning, args.trace_stalls, args.trace_stages)
+            args.compare_reads, args.settle_cleaning, args.trace_stalls, args.trace_stages,
+            args.post_cleanup)

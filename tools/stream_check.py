@@ -103,11 +103,12 @@ def waiting_get_bound(window):
     return (delay + span - 1) // span
 
 
-def verify(path, client=None, *, deadlines=False, timing=False):
+def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=False):
     # No refusal is acceptable in a qualification run. The operating
     # procedure separately requires checking the client's exit code.
     rows = {"status": 0}
     counts = DeadlineCounts()
+    windows = []
     seconds = rss = backlog = peak_backlog = over = blocked = other = maximum = 0
     waiting = 0
     waiting_second = None
@@ -172,6 +173,8 @@ def verify(path, client=None, *, deadlines=False, timing=False):
                         waiting, waiting_second = bound, seconds
                 maximum = max(maximum, w["max_ns"])
                 counts.add(w)
+                if wait_bounds:
+                    windows.append(w)
                 blocked += w["blocked_ns"]
                 other += w["other_ns"]
                 over += w["p99_ns"] >= TARGET_NS
@@ -257,6 +260,9 @@ def verify(path, client=None, *, deadlines=False, timing=False):
     if deadlines:
         result["deadlines"] = dict(**exact, set_p99_ns=rows["SET"]["p99_ns"],
                                    final_backlog=backlog, drain_ns=rows["LOAD"]["drain_ns"])
+    if wait_bounds:
+        from pcie_wait import no_prior_wait
+        result["no_prior_wait"] = no_prior_wait(dict(rows, plan=p, windows=windows))
     if timing:
         # Count scheduled requests until verified reply, including the
         # backlog that drains after the final scheduled arrival window.
@@ -289,8 +295,11 @@ if __name__ == "__main__":
     cli.add_argument("log", type=Path)
     cli.add_argument("--deadlines", action="store_true", help="report exact 250 us GET counts and consecutive misses")
     cli.add_argument("--timing", action="store_true", help="include GET dispatch, prior reply and round-trip timing")
+    cli.add_argument("--wait-bounds", action="store_true",
+                     help="bound GET p99 and misses after subtracting previous reply waits")
     args = cli.parse_args()
     try:
-        print(json.dumps(verify(args.log, deadlines=args.deadlines, timing=args.timing), sort_keys=True))
+        print(json.dumps(verify(args.log, deadlines=args.deadlines, timing=args.timing,
+                                wait_bounds=args.wait_bounds), sort_keys=True))
     except (OSError, KeyError, ValueError) as error:
         sys.exit(f"stream verification failed: {error}")

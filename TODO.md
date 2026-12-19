@@ -85,6 +85,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Bound how much of the original waiting could fit inside one pause](docs/remote-ssd.md#how-much-waiting-could-a-single-pause-explain) on each connection. Check the bound against the client schedule across all 20 lanes.
 - [x] [Recover sparse staging timestamps from the original SSD capture](docs/ssd-staging.md). Verify the scheduled values and deadlines, bound prior-reply waits and check whether other owners made progress during the last burst.
 - [x] [Bound client dispatch and storage owner entry](docs/ssd-staging.md#before-the-write-reached-its-owner) in the final SSD burst. Separate evidence from expiry timestamps and conditional evidence from the original append order.
+- [x] [Bound the original GET p99 after subtracting waits for earlier replies](docs/ssd-waits.md) and check the bounds on 18 independent recordings.
 - [x] [Count completed exchanges during the final SSD delay](docs/ssd-progress.md). Bound time without replies on the affected thread and connection. Validate against complete client and owner timings from 12 workloads.
 - [x] [Count concurrent overdue GETs in the original SSD capture](docs/ssd-staging.md#how-many-connections-were-behind-at-the-same-instant) across both client polling threads.
 - [x] [Record the first exchange and longest earlier service](docs/queue-origins.md) before the most blocked GET on each connection each second. Reconcile replay with client windows, storage callbacks and four cold recoveries.
@@ -149,7 +150,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Trace scheduled GET outliers through asynchronous reclamation](docs/reclaim-traces.md). Compare observed completion intervals, active work and client scheduling with and without CPU samples.
 - [x] [Pace automatic cleaning by newly appended pages](docs/reclaim-pacing.md). Check idle progress on native and Seastar and compare controller writes, queueing and restart on matching full-value images.
 - [x] [Measure writes after the client exits](docs/settled-cleaning.md) until automatic cleaning and expiry settle. Include a sustained load larger than the log and measure latency after turnover.
-- [ ] Compare an explicit complete quiet lap after the automatic threshold stops cleaning. Account for the residual stale pages on identical images. Repeat high-fill and sustained tests on dedicated hardware before choosing a default.
+- [x] [Measure a full quiet pass after automatic cleaning](docs/quiet-pass.md). Account for the remaining stale pages and verify every key after both interrupted and completed passes.
+- [ ] Repeat high-fill and sustained tests on dedicated hardware before choosing a default. Record controller writes and drive wear separately.
 - [x] [Compare separate and combined cleaner reads on identical million-key images](docs/reclaim-reads.md#one-million-full-values). Include backlog, drain time, controller writes and full recovery.
 - [ ] Repeat the million-key comparison in both orders with the [calculated no-cleaning control](docs/reclaim-reads.md#predicting-when-cleaning-could-start). Keep the same files, arrivals and durability. Check storage latency independently from client scheduling.
 - [x] [Combine adjacent cleaner reads](docs/reclaim-reads.md), reuse reserved DMA slots and exercise physical wrap, cache holes, interruption and recovery on the native and Seastar paths.

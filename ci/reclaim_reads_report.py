@@ -13,7 +13,7 @@ from capacity_plan import trigger
 from cycle_ledger import expires, shard
 from live_schedule import Versions
 from stream_check import TARGET_NS, fields, verify
-from settle_cleaning import verify_settlement
+from settle_cleaning import verify_pass, verify_settlement
 
 ORDERS = ["AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
 
@@ -113,7 +113,7 @@ def control_trigger(plan, routes, rate):
     return pct
 
 
-def validate(row, stream, merged, *, control=False, paced=False, settled=False):
+def validate(row, stream, merged, *, control=False, paced=False, settled=False, post_cleanup=None):
     plan = stream["live"]
     recovery, load, state = row["recovered"], row["load"], row["before"]
     count = plan["count"]
@@ -209,6 +209,10 @@ def validate(row, stream, merged, *, control=False, paced=False, settled=False):
     check(("settlement" in row) == settled, "wrong cleanup observation policy")
     if settled:
         totals["settlement"] = verify_settlement(row, coverage, bounds)
+    check(("pass" in row) == bool(post_cleanup), "wrong post-cleanup pass policy")
+    if post_cleanup:
+        check(settled, "need a settled baseline for explicit pass")
+        totals["pass"] = verify_pass(row, post_cleanup, totals["settlement"])
     deadlines = stream["deadlines"]
     check((deadlines["drain_ns"] > 0) == (deadlines["final_backlog"] > 0), "drain mismatch")
     return dict(**totals, trial_pct=pct, bounds=bounds, gets=coverage["gets"], sets=writes,
@@ -242,15 +246,19 @@ def resumption(row, mode):
     return dict(depth=depth, **totals)
 
 
-def compare(folder, order, *, settled=False):
+def compare(folder, order, *, settled=False, post_cleanup=None):
     baseline = None
     results = []
     for i, mode in enumerate(order, 1):
         path = folder / f"{i}-{mode}"
         row = json.loads((path/"verified.json").read_text())
-        stream = verify(path/"stream.txt", deadlines=True, timing=True)
+        stream = verify(path/"stream.txt", deadlines=True, timing=True, wait_bounds=bool(post_cleanup))
         timing = stream.pop("timing")
-        summary = validate(row, stream, mode == "B", control=mode == "C", paced=mode == "P", settled=settled)
+        waits = stream.pop("no_prior_wait", None)
+        summary = validate(row, stream, mode == "B", control=mode == "C", paced=mode == "P",
+                           settled=settled, post_cleanup=post_cleanup)
+        if waits:
+            summary["no_prior_wait"] = waits
         check(("resume" in row) == (mode in "IM"), "missing or unexpected resumption data")
         if mode in "IM":
             summary["resume"] = resumption(row, mode)
@@ -279,6 +287,7 @@ if __name__ == "__main__":
     cli.add_argument("folder", type=Path)
     cli.add_argument("order", choices=ORDERS)
     cli.add_argument("--settled", action="store_true", help="require post-traffic accounting")
+    cli.add_argument("--post-cleanup", choices=("full", "cut"), help="require the second recovery scan")
     args = cli.parse_args()
-    for trial in compare(args.folder, args.order, settled=args.settled):
+    for trial in compare(args.folder, args.order, settled=args.settled, post_cleanup=args.post_cleanup):
         print(json.dumps(trial))

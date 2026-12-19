@@ -15,6 +15,7 @@ from cycle_ledger import shard
 from stream_check import fields
 from live_schedule import Versions
 import settle_cleaning
+import quiet_pass_report
 
 data = root/"docs/results/reclaim-reads"
 idle(data/"idle.jsonl")
@@ -279,3 +280,61 @@ with tempfile.TemporaryDirectory() as tmp:
     variant["hashes"][0] = "0"*64
     altered.write_text(json.dumps(variant))
     reject(lambda: compare(folder, "BA"))
+
+# Verify the second restart as well as the timed workload. A partial
+# traversal must be distinguishable from either no work or a full pass.
+cuts, laps = quiet_pass_report.trials(data)
+assert "\n".join(quiet_pass_report.tables(cuts, laps)) in (root/"docs/quiet-pass.md").read_text()
+assert sum(r["sets"] for r in cuts+laps) == 164700
+assert sum(r["gets"] for r in cuts+laps) == 933300
+assert sum(r["pass"]["checked"] for r in cuts+laps) == 496000
+assert [r["pass"]["released"] for r in cuts] == [15, 18]
+assert all(r["expired"] == 87 and r["seconds"] == 3 for r in cuts)
+for r in laps:
+    lap = r["pass"]
+    wait = r["no_prior_wait"]
+    assert 250000 < wait["p99_lower_ns"] <= wait["p99_upper_ns"] <= r["p99_ms"] * 1e6
+    assert 0 < wait["late_lower"] <= wait["late_upper"] == r["late"]
+    assert r["sets"] == 27000 and r["gets"] == 153000 and r["seconds"] == 60
+    assert r["expired"] == {16000: 999, 200000: 1689}[r["keys"]]
+    live = 3 * (r["keys"] - r["expired"])
+    assert lap["pages"] - live == lap["released"] == r["settlement"]["stale_pages"]
+    assert lap["written"] == 4096 * (live + lap["generations"])
+    assert lap["total_ratio"] == (r["write_bytes"] + lap["written"]) / (8200 * r["sets"])
+
+reject(lambda: compare(data/"lap-cut", "PA", settled=True))
+reject(lambda: compare(data/"lap-cut", "PA", settled=True, post_cleanup="full"))
+reject(lambda: compare(data/"quiet-pilot", "PA", settled=True, post_cleanup="cut"))
+for directory, mode in (("lap-cut/1-P", "cut"), ("lap-turnover/2-P", "full")):
+    arm = data/directory
+    row = json.loads((arm/"verified.json").read_text())
+    stream = verify(arm/"stream.txt", deadlines=True)
+    for path in (("start", 0, "keys"), ("stop", 0, "ring_wraps"),
+                 ("recovered", "digest"), ("recovery", "bytes_written", 3),
+                 ("recovery", "bytes_read", 0), ("reopened", 1, "commit_generations"),
+                 ("initial", "num_read_ops", 1), ("final", "bytes_written", 2),
+                 ("mode",), ("queued_ns",), ("verified_ns",)):
+        broken = deepcopy(row)
+        proof = broken["pass"]
+        field = proof
+        for key in path[:-1]:
+            field = field[key]
+        if path[0] == "recovery" and path[1] == "bytes_written":
+            field[path[-1]] = 4096
+        else:
+            field[path[-1]] = 5 if path[-1] == "ring_wraps" else 0
+        assert proof != row["pass"], path
+        if mode == "full":
+            proof["verified"] = deepcopy(proof["stop"])
+        reject(lambda: validate(broken, stream, False, paced=True, settled=True, post_cleanup=mode))
+    if mode == "cut":
+        # Owner 0 retired 36 pages before the cut and recovered four
+        # generations. Its 33 observed relocations need four descriptors.
+        broken = deepcopy(row)
+        broken["pass"]["final"]["bytes_written"][0] = 36 * 4096
+        reject(lambda: validate(broken, stream, False, paced=True, settled=True, post_cleanup=mode))
+    else:
+        broken = deepcopy(row)
+        for stage in ("stop", "verified"):
+            broken["pass"][stage][0]["ring_retired_pages"] -= 1
+        reject(lambda: validate(broken, stream, False, paced=True, settled=True, post_cleanup=mode))

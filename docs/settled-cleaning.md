@@ -89,7 +89,7 @@ Both runs published more than 60% of their bytes after the first INFO. The reduc
 
 ## Decision
 
-Keep page pacing experimental. In the smaller workload with repeated overwrites, much of the reduction survived the wait for cleanup. The larger run had little final difference in bytes, much slower reads and a long wait after traffic. Neither series establishes repeatable low latency. The next comparison needs dedicated resources, timing on both sides of the storage path, and a complete quiet pass to measure what remains below the automatic trigger.
+Keep page pacing experimental. In the smaller workload with repeated overwrites, much of the reduction survived the wait for cleanup. The larger run had little final difference in bytes, much slower reads and a long wait after traffic. Neither series establishes repeatable low latency. The [explicit pass comparison](quiet-pass.md) measures the cost of clearing what remains below the automatic trigger. Repeat with dedicated resources and timing on both sides of the storage path before choosing a default.
 
 ## Reproduce
 

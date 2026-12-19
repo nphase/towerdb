@@ -230,13 +230,20 @@ if all(path.exists() for path in sources):
 
     def live_trial(stream, receipt):
         run = verify_stream(stream, deadlines=True)
-        recovered = json.loads(receipt.read_text())["recovered"]
+        row = json.loads(receipt.read_text())
+        recovered = row["recovered"]
         assert run.pop("checked") == 0 and all(recovered[k] == v for k, v in run.items())
         assert recovered["checked"] == run["live"]["count"]
         assert run["commands"] == 3000 * run["seconds"]
+        checked = recovered["checked"]
+        if "pass" in row:
+            second = row["pass"]["recovered"]
+            assert dict(second, recovery_scan_ns=recovered["recovery_scan_ns"]) == recovered
+            assert second["recovery_scan_ns"] > 0
+            checked += second["checked"]
         return dict(case="live-" + str(stream), plan=dict(rate=3000, seconds=run["seconds"]),
                     LOAD=dict(completed=run["commands"]), GET=dict(p99_ns=run["get_p99_ns"]),
-                    CAPACITY=dict(refused=0), checked=recovered["checked"])
+                    CAPACITY=dict(refused=0), checked=checked)
 
     results = repo / "docs/results"
     # The published comparison combines both RAM runs and the delay control.
@@ -262,7 +269,8 @@ if all(path.exists() for path in sources):
                          ("quiet-pilot", "PA"), ("quiet-turnover", "APPA"), ("quiet-minute", "PA"),
                          ("stall-pilot", "PA"), ("stall-minute", "PA"),
                          ("stage-pilot", "PA"), ("stage-minute", "PA"), ("maint-pilot", "MI"),
-                         ("maint-minute", "IMMI")):
+                         ("maint-minute", "IMMI"), ("lap-cut", "PA"), ("lap-turnover", "APPA"),
+                         ("lap-minute", "PA")):
         folder = results / "reclaim-reads" / scale
         arms = [folder / f"{i}-{mode}" for i, mode in enumerate(order, 1)]
         groups.append([live_trial(arm / "stream.txt", arm / "verified.json") for arm in arms])
@@ -277,7 +285,7 @@ if all(path.exists() for path in sources):
         assert counts in register, (group[0]["case"] if group is not trials else "Total", counts)
     fast = [r for r in trials if r["GET"]["p99_ns"] < 250000]
     qualified = [r for r in fast if r["LOAD"]["completed"] == r["plan"]["rate"] * r["plan"]["seconds"]]
-    assert len(trials) == 781 and len(fast) == 140 and len(qualified) == 129
+    assert len(trials) == 789 and len(fast) == 140 and len(qualified) == 129
     assert {r["case"].split("-")[0] for r in qualified} == {
         "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp", "progress", "alloc", "prefix", "cycle", "set"}
     assert all(r["CAPACITY"]["refused"] == 0 for r in qualified)

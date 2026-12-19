@@ -51,6 +51,8 @@ On slot 8 a further 4,096 overwrites changed every value before SIGKILL. The pat
 
 ## What caused the 47 ms tail
 
+[Subtracting the time spent waiting for previous replies](ssd-waits.md) from every GET puts the original p99 between 0.935 and 4.673 ms with all other measured intervals fixed. At least 754,936 of the 816,000 GETs would still miss 250 µs. The initiating event remains unknown.
+
 In [12 later uncached minutes](queue-origins.md), queues starting with a SET accounted for 94.69% of cumulative GET waiting. In two of those minutes, slow descriptor writes with frequent completion checks covered most of the first command's time in queues responsible for 80% of waiting. The matched rotation controls in a separate experiment showed 43–46% on two pages and less than 0.003% on 512 pages.
 
 During one delayed SET in the last burst, [at least 123 other requests started and finished](ssd-progress.md#five-connections-give-a-direct-count), including 16 writes. Its client thread completed 46 of those exchanges. This count requires only marker order. With 5% clock-rate allowance, the same thread could not have gone more than 46.5 ms without a verified reply within this wait. The evidence allows shorter pauses and does not identify what first delayed each connection.

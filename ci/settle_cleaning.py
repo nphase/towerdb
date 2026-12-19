@@ -125,3 +125,142 @@ def verify_settlement(row, coverage, bounds):
                 stale_pages=stale, wraps=[o["ring_wraps"] for o in end],
                 changed=coverage["changed"], repeated=coverage["repeated_sets"],
                 min_foreground_turns=min(3 * o["sets"] / span for o in bounds["owners"]))
+
+def explicit_pass(client, initial, mode):
+    """Run after cold verification with no mutations, no cache and no expiries due."""
+    from cycle_ledger import shard
+
+    info = client.info()
+    owners = sample(info)
+    check(mode in ("full", "cut") and info["allow_shard_checkpoints"] == 1
+          and info["async_reclaim"] == 1 and not info["cache_mib"]
+          and info["ring_start_pct"] == 95 and not any(initial["bytes_written"])
+          and idle(owners, info["keys"]) and all(o["ring_data_pages"] for o in owners),
+          "need a quiet multi-owner ring")
+    # These are routing hints only. Include a NUL in every selector.
+    selectors = [next(i.to_bytes(8, "little") for i in range(1024)
+                      if shard(i.to_bytes(8, "little"), 4) == s) for s in range(4)]
+    pipe = client.pipeline(transaction=False)
+    for key in selectors:
+        pipe.execute_command("TOWER.CHECKPOINT", key)
+    started = time.monotonic_ns()
+    check(pipe.execute() == [b"QUEUED"]*4, "checkpoint request failed")
+    result = dict(mode=mode, start=owners, initial=initial, queued_ns=time.monotonic_ns()-started)
+    expected = [o["ring_data_pages"] for o in owners]
+    while True:
+        check(time.monotonic_ns()-started < 900*10**9, "explicit checkpoint timed out")
+        observed = sample(client.info())
+        retired = [o["ring_retired_pages"] for o in observed]
+        check(all(a <= b for a, b in zip(retired, expected)), "retired beyond original head")
+        if mode == "cut":
+            check(retired != expected, "missed interruption point")
+            if all(retired):
+                result.update(stop=observed, stop_ns=time.monotonic_ns()-started)
+                return result
+        elif retired == expected and idle(observed, info["keys"]):
+            result.update(stop=observed, stop_ns=time.monotonic_ns()-started)
+            time.sleep(HOLD_NS/10**9)
+            result.update(verified=sample(client.info()), verified_ns=time.monotonic_ns()-started)
+            check(observed == result["verified"], "unexpected work after full traversal")
+            return result
+        time.sleep(.002 if mode == "cut" else .05)
+
+
+def verify_pass(row, mode, settled):
+    """Compare two cold scans against writes from the explicit pass only."""
+    lap = row["pass"]
+    complete = mode == "full"
+    check(mode in ("full", "cut") and lap["mode"] == mode, "wrong pass mode")
+    check(all(type(lap[k]) is int and lap[k] > 0 for k in ("queued_ns", "stop_ns", "reopen_ns"))
+          and lap["queued_ns"] <= lap["stop_ns"], "wrong pass timing")
+    check(("verified_ns" in lap) == ("verified" in lap) == complete, "missing or unexpected idle check")
+    if complete:
+        check(lap["verified"] == lap["stop"] and lap["verified_ns"]-lap["stop_ns"] >= HOLD_NS,
+              "pass did not stay idle")
+    original, recovered = row["recovered"], lap["recovered"]
+    check(recovered["recovery_scan_ns"] > 0 and
+          dict(recovered, recovery_scan_ns=original["recovery_scan_ns"]) == original,
+          "second recovery differs")
+    for counters in (lap["initial"], lap["final"], lap["recovery"]):
+        for k in ("bytes_read", "bytes_written", "num_read_ops"):
+            values = counters[k]
+            check(len(values) == 4 and all(type(n) is int and n >= 0 and
+                  (k == "num_read_ops" or n % 4096 == 0) for n in values), "bad pass I/O sample")
+    check(lap["initial"]["bytes_written"] == row["recovery_bytes"] == [0]*4
+          and lap["recovery"]["bytes_written"] == [0]*4, "writes in a recovery scan")
+    for sample_name in ("start", "stop", "reopened"):
+        phase = lap[sample_name]
+        check(len(phase) == 4 and all(o.keys() == set(FIELDS) and
+              all(type(n) is int and n >= 0 for n in o.values()) and
+              max(o["publishing"], o["ring_cleanup_pending"]) <= 1 for o in phase), "bad pass sample")
+        if complete or sample_name != "stop":
+            check(idle(phase, original["persistent"]), "unexpected activity")
+    source = freed = commits = 0
+    for i, (settled_owner, before, last, cold) in enumerate(zip(
+            row["settlement"]["quiet"], lap["start"], lap["stop"], lap["reopened"], strict=True)):
+        for phase in (before, cold):
+            check(not any(phase[k] for k in ("ring_retired_pages", "ring_relocated_pages",
+                  "ring_async_commits", "ring_wraps", "pages_written")), "owner was not cold")
+        check(settled_owner["keys"] == before["keys"] == last["keys"] == cold["keys"]
+              and settled_owner["commit_generations"] == before["commit_generations"]
+              and settled_owner["ring_data_pages"] == before["ring_data_pages"],
+              "changed settled image")
+        start = before["ring_data_pages"]
+        live = 3*before["keys"]
+        finish = cold["ring_data_pages"]
+        advanced = cold["commit_generations"]-before["commit_generations"]
+        check(live <= finish <= start and advanced > 0 and
+              before["commit_generations"] <= last["commit_generations"] <= cold["commit_generations"]
+              and finish <= last["ring_data_pages"] <= start
+              and 0 < last["ring_retired_pages"] <= start
+              and last["ring_relocated_pages"] <= last["ring_retired_pages"]
+              and last["ring_relocated_pages"] % 3 == 0 and last["ring_wraps"] <= 1
+              and last["ring_async_commits"] <= advanced, "invalid pass recovery")
+        for counters, pages in ((lap["initial"], start), (lap["recovery"], finish)):
+            # Every reopen reads the published arc and both value and
+            # TTL during verification. A surviving value is three pages.
+            read = counters["bytes_read"][i]//4096
+            check(read >= pages+2*live and 0 < counters["num_read_ops"][i] <= read,
+                  "missing verification reads")
+        written = lap["final"]["bytes_written"][i]//4096
+        reads = (lap["final"]["bytes_read"][i]-lap["initial"]["bytes_read"][i])//4096
+        ops = lap["final"]["num_read_ops"][i]-lap["initial"]["num_read_ops"][i]
+        check(0 < ops <= reads and advanced <= written
+              and last["ring_relocated_pages"] <= last["pages_written"] <= written,
+              "invalid pass traffic")
+        if complete:
+            # One lap, with foreground and expiration writes excluded.
+            # Pre-reading up to twelve pages can fetch past the fourth extent.
+            check(last["ring_retired_pages"] == start and last["ring_relocated_pages"] == live
+                  and last["ring_data_pages"] == finish == live
+                  and last["commit_generations"] == cold["commit_generations"]
+                  and last["ring_async_commits"] == advanced
+                  and written == last["pages_written"] == live+advanced
+                  and advanced <= start <= reads <= 12*advanced, "unbalanced explicit pass")
+        else:
+            # INFO can span a publication and the server can advance
+            # between the sample and SIGKILL. Use the reopened generation.
+            # One uncommitted slice can have issued reads and writes.
+            # Each committed slice retired up to 12 pages and wrote
+            # one descriptor plus all the retired pages it kept. The
+            # sampled retirement and relocation counts may lag recovery.
+            released = start-finish
+            moved = max(last["ring_relocated_pages"], last["ring_retired_pages"]-released)
+            check(last["ring_retired_pages"] <= 12*advanced < start
+                  and live < finish and released <= 12*advanced
+                  and max(advanced, last["ring_retired_pages"]) <= reads <= 12*(advanced+1)
+                  and advanced+moved <= written <= 13*(advanced+1)-released,
+                  "no evidence of an interrupted pass")
+        source += start
+        freed += start-finish
+        commits += advanced
+    check((0 < freed == settled["stale_pages"]) if complete else
+          (0 <= freed < settled["stale_pages"]), "wrong residual stale space")
+    added = sum(lap["final"]["bytes_written"])
+    total = sum(row["controller_bytes"])+added
+    payload = (original["commands"]*3//20)*(8192+8)
+    return dict(pages=source, released=freed, generations=commits, written=added,
+                extra_ratio=added/payload, total_ratio=total/payload,
+                bytes_per_reclaimed_byte=added/(freed*4096) if freed else None,
+                observed_ms=lap["stop_ns"]/1e6, reopen_ms=lap["reopen_ns"]/1e6,
+                checked=recovered["checked"])

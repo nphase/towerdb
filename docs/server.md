@@ -266,7 +266,17 @@ SET with EX or PX requires a positive decimal integer. EXPIRE and PEXPIRE delete
 
 The [Redis differential suite](../tests/redis_compat.py) checks 60 boundary cases against Redis 7.0.15, including the response class and the surviving bytes. Worker, single-reactor, two-reactor and Seastar runs all passed locally. The [in-process tests](../tests/read_path.cpp) check exact deadlines at the signed limit, simulated clocks beyond it, recovery, TTL rounding and PTTL overflow.
 
-INFO aggregates worker counters, including logical mutation bytes, written 4 KiB pages, checkpoint counts, commit generations and rejected jobs. DBSIZE is an approximate count across shards. Single-shard TOWER.COMMIT forces a commit. TOWER.CHECKPOINT queues a bank copy and returns before completion.
+### Checkpoint commands
+
+INFO aggregates worker counters, including logical mutation bytes, written 4 KiB pages, checkpoint counts, commit generations and rejected jobs. DBSIZE is an approximate count across shards. Single-shard `TOWER.COMMIT` forces a commit. Single-shard `TOWER.CHECKPOINT` queues a bank copy or a traversal of the occupied ring and returns before completion.
+
+For a **multi-shard ring** the optional `--allow-shard-checkpoints` switch enables `TOWER.CHECKPOINT routing-key`. The server routes the request like GET. The binary key can be up to 256 bytes and need not exist. Only the selected owner receives the request. Bare maintenance commands and routed commits remain disabled on multiple shards.
+
+- Leave this off for ordinary traffic. Any connected client that passes the configured authentication can request repeated work. If authentication is off, every client can do so. Isolate the server for maintenance. A full pass can rewrite [every live record](quiet-pass.md).
+- `+QUEUED` means the owner accepted the request. An active pass can absorb the request and an empty ring has nothing to copy. There is no cross-shard barrier. To cover the whole store, wait for automatic work to settle, stop mutations including expirations and supply one key per owner.
+- Check the `allow_shard_checkpoints` field in INFO and take per-owner INFO samples using the `reactor_N_` prefix. With a quiet nonempty owner, record initial `ring_data_pages` and `ring_retired_pages`. Wait until retired pages advance by the original occupancy and `ring_cleanup_pending` clears. Repeat the sample to confirm stability. Fields can change during collection. Reopening resets the retirement counters.
+
+### Runtime counters
 
 INFO reports `hardware_crc32c`, total `cache_mib`, `cache_page_hits` and `cache_page_misses`. The counters refer to data pages, including reads for overwrite checks and maintenance. They exclude replay, metadata and pending records. A partial extent miss charges every page in that transfer as a miss. With the cache disabled, both cache counters remain zero. `pages_read` includes startup and counts pages fetched from the backend. CONFIG GET tower-cache-mib reports the per-shard setting.
 

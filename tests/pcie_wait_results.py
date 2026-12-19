@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Check queue subtraction against individual GETs including histogram boundaries."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import random
+import sys
+
+repo = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(repo/"ci"))
+from dispatch_report import percentile
+from pcie_staging import SOURCE
+from pcie_wait import controls, exceeding, interval, misses, report
+
+
+def reject(fn, *args):
+    try:
+        fn(*args)
+    except ValueError:
+        return
+    raise AssertionError("invalid input accepted")
+
+
+def summarize(seconds):
+    result = []
+    elapsed, rtts = [], []
+    for i, rows in enumerate(seconds, 1):
+        times = sorted(map(sum, rows))
+        rt = sorted(r for b, o, r in rows)
+        result.append(dict(second=i, gets=len(rows), p99_ns=percentile(times, 9900),
+                           p999_ns=percentile(times, 9990), max_ns=times[-1],
+                           rtt_p99_ns=percentile(rt, 9900), blocked_ns=sum(b for b, o, r in rows),
+                           other_ns=sum(o for b, o, r in rows)))
+        elapsed.extend(times)
+        rtts.extend(rt)
+    return dict(plan=dict(seconds=len(seconds)), windows=result,
+                GET=dict(samples=len(elapsed), p99_ns=percentile(sorted(elapsed), 9900),
+                         rtt_p99_ns=percentile(sorted(rtts), 9900), max_ns=max(elapsed)),
+                DISPATCH={k: sum(w[k] for w in result) for k in ("blocked_ns", "other_ns")},
+                GET_SUM=dict(elapsed_ns=sum(elapsed), dispatch_ns=sum(elapsed)-sum(rtts), rtt_ns=sum(rtts)))
+
+
+def check_ranks(seconds):
+    row = summarize(seconds)
+    for pct in (0, 1, 25, 50, 75, 90, 99, 100):
+        lo, hi = interval(row, pct)
+        total = []
+        for window, rows in zip(row["windows"], seconds, strict=True):
+            actual = sorted(100*sum(x)-pct*x[0] for x in rows)
+            total.extend(actual)
+            for t in (0, lo, hi, hi-1, actual[-1]//100, actual[-1]//100-1):
+                assert sum(v > 100*t for v in actual) <= exceeding(window, t, pct)
+        assert 100*lo <= sorted(total)[-(len(total)//100)-1] <= 100*hi
+
+
+rng = random.Random(5748)
+choices = (0, 1, 1023, 1024, 1025, 2047, 2048, 249999, 250000, 47185920)
+check_ranks([[(20, 2, 100)]*17])
+for size in (100, 101, 999, 1000, 1001, 13600):
+    check_ranks([[(rng.choice(choices), rng.randrange(2500), rng.choice(choices)) for _ in range(size)],
+                 [(0, 0, 1025)]*100, [(47185920, 2, 1)]*137])
+# Put all RTT outliers on low original ranks, away from the largest prior waits.
+check_ranks([[(8000000, 1, 1)]*10 + [(0, 0, 250000)]*10 + [(0, 2, 1024)]*980])
+check_ranks([[(1, 0, 0)]*100])  # zero remaining time after full subtraction
+reject(interval, summarize([[(0, 0, 0)]*100]), 100)  # no measured latency
+
+original = json.loads(SOURCE.read_text())
+assert interval(original, 100) == (934912, 4672712)
+assert interval(original, 0) == (47185920, 47251455)
+assert misses(original) == (754936, 762359)
+assert [sum(exceeding(w, t, 100) for w in original["windows"])
+        for t in (4672711, 4672712, 5000000, 47185919)] == [8161, 8160, 2495, 1114]
+assert len(list(controls())) == 18
+for fraction in (-1, 101, .9, True):
+    reject(interval, original, fraction)
+for field in ("other_ns", "blocked_ns", "max_ns", "gets"):
+    bad = deepcopy(original)
+    bad["windows"][1][field] = -1
+    reject(interval, bad, 100)
+bad = deepcopy(original)
+bad["GET_LATE"]["both"] += 1
+reject(misses, bad)
+assert "\n".join(report(original)) in (repo/"docs/ssd-waits.md").read_text()

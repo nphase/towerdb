@@ -110,6 +110,7 @@ struct Config {
     bool async_appends = false, async_reclaim = false, async_expiry = false;
     bool trace_reclaim_cpu = false, pack_reclaim = false, ring_cache = false;
     bool coalesce_reclaim_reads = false, pace_reclaim = false;
+    bool allow_shard_checkpoints = false;
     bool coalesce_reclaim = false, pace_groups = false, scale_reclaim = false;
     ResumeGets resume_gets = ResumeGets::off;
     bool direct = false, initialize = false, overlap = false, prefill = false;
@@ -124,6 +125,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--ring") {
             c.format = Engine::Format::ring;
+            continue;
+        }
+        if (k == "--allow-shard-checkpoints") {
+            c.allow_shard_checkpoints = true;
             continue;
         }
         if (k == "--ring-cache") {
@@ -404,6 +409,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--resume-gets probes requires --async-probes");
     if (c.resume_gets != ResumeGets::off && (!c.async_reclaim || !c.work_budgets))
         throw std::invalid_argument("--resume-gets requires --async-reclaim and --work-budgets");
+    if (c.allow_shard_checkpoints && (c.format != Engine::Format::ring || c.shards < 2))
+        throw std::invalid_argument("--allow-shard-checkpoints requires --ring and multiple shards");
     if (c.ring_cache && (c.format != Engine::Format::ring || !c.cache_mib))
         throw std::invalid_argument("--ring-cache requires --ring and a positive --cache-mib");
     if (c.pack_reclaim && c.format != Engine::Format::ring)
@@ -730,17 +737,7 @@ struct Server {
         if (cfg.pack_reclaim)
             inbox->packed_pages_saved.store(engine->ring_stats.packed_pages_saved,
                                             std::memory_order_relaxed);
-        if (cfg.async_reclaim) {
-            inbox->extra_slices.store(reactor->reclaim_extra_slices, std::memory_order_relaxed);
-            inbox->early_slices.store(reactor->reclaim_early_slices, std::memory_order_relaxed);
-            inbox->scaled_slices.store(reactor->reclaim_scaled_slices, std::memory_order_relaxed);
-            inbox->limit_hits.store(reactor->reclaim_limit_hits, std::memory_order_relaxed);
-            if (inbox->extra_runs.load(std::memory_order_relaxed) != reactor->extra_runs) {
-                inbox->extra_ns.store(reactor->extra_ns, std::memory_order_relaxed);
-                inbox->extra_max_ns.store(reactor->extra_max_ns, std::memory_order_relaxed);
-                inbox->extra_ge_250us.store(reactor->extra_ge_250us, std::memory_order_relaxed);
-                inbox->extra_runs.store(reactor->extra_runs, std::memory_order_release);
-            }
+        if (cfg.async_reclaim || cfg.allow_shard_checkpoints) {
             // Sample ring occupancy only between publications. While a
             // descriptor is staged its new head cannot be used for sizing.
             const bool busy = reactor->publishing();
@@ -752,6 +749,18 @@ struct Server {
             }
             inbox->ring_cleanup_pending.store(busy || engine->copying() || engine->needs_cleaning(),
                                               std::memory_order_release);
+        }
+        if (cfg.async_reclaim) {
+            inbox->extra_slices.store(reactor->reclaim_extra_slices, std::memory_order_relaxed);
+            inbox->early_slices.store(reactor->reclaim_early_slices, std::memory_order_relaxed);
+            inbox->scaled_slices.store(reactor->reclaim_scaled_slices, std::memory_order_relaxed);
+            inbox->limit_hits.store(reactor->reclaim_limit_hits, std::memory_order_relaxed);
+            if (inbox->extra_runs.load(std::memory_order_relaxed) != reactor->extra_runs) {
+                inbox->extra_ns.store(reactor->extra_ns, std::memory_order_relaxed);
+                inbox->extra_max_ns.store(reactor->extra_max_ns, std::memory_order_relaxed);
+                inbox->extra_ge_250us.store(reactor->extra_ge_250us, std::memory_order_relaxed);
+                inbox->extra_runs.store(reactor->extra_runs, std::memory_order_release);
+            }
             inbox->reclaim_commits = reactor->reclaim_commits;
             inbox->reclaim_extents = reactor->reclaim_extents;
             inbox->reclaim_reads = reactor->copy_reads;
@@ -990,6 +999,15 @@ struct Server {
                 }
                 if (cfg.pack_reclaim)
                     field(prefix + "ring_packed_pages_saved", peer.packed_pages_saved);
+                if (cfg.async_reclaim || cfg.allow_shard_checkpoints) {
+                    field(prefix + "ring_cleanup_pending", peer.ring_cleanup_pending);
+                    field(prefix + "ring_data_pages", peer.ring_data_pages);
+                    field(prefix + "ring_retired_pages", peer.retired_pages);
+                    field(prefix + "ring_relocated_pages", peer.relocated_pages);
+                    field(prefix + "ring_wraps", peer.ring_wraps);
+                    field(prefix + "commit_generations", sample.epoch);
+                    field(prefix + "pages_written", peer.writes);
+                }
                 if (cfg.async_reclaim) {
                     field(prefix + "ring_extra_slices", peer.extra_slices);
                     field(prefix + "ring_early_slices", peer.early_slices);
@@ -999,13 +1017,6 @@ struct Server {
                     field(prefix + "ring_extra_ns", peer.extra_ns);
                     field(prefix + "ring_extra_max_ns", peer.extra_max_ns);
                     field(prefix + "ring_extra_ge_250us", peer.extra_ge_250us);
-                    field(prefix + "ring_cleanup_pending", peer.ring_cleanup_pending);
-                    field(prefix + "ring_data_pages", peer.ring_data_pages);
-                    field(prefix + "ring_retired_pages", peer.retired_pages);
-                    field(prefix + "ring_relocated_pages", peer.relocated_pages);
-                    field(prefix + "ring_wraps", peer.ring_wraps);
-                    field(prefix + "commit_generations", sample.epoch);
-                    field(prefix + "pages_written", peer.writes);
                     field(prefix + "ring_async_commits", sample.reclaim_commits);
                     field(prefix + "ring_async_extents", peer.reclaim_extents);
                     field(prefix + "ring_async_reads", peer.reclaim_reads);
@@ -1187,6 +1198,7 @@ struct Server {
             field("ring_resumed_gets", reactor->resumed_gets);
         field("scale_reclaim", cfg.scale_reclaim);
         field("reclaim_pause_us", cfg.reclaim_pause_us);
+        field("allow_shard_checkpoints", cfg.allow_shard_checkpoints);
         field("pace_reclaim", cfg.pace_reclaim);
         field("pack_reclaim", cfg.pack_reclaim);
         field("pace_groups", cfg.pace_groups);
@@ -1433,11 +1445,23 @@ struct Server {
             }
             return;
         }
-        if (cfg.shards > 1 && op.starts_with("TOWER.")) {
-            out += "-ERR maintenance commands require one shard\r\n";
-            return;
+        const bool maintenance = cfg.shards > 1 && op.starts_with("TOWER.");
+        if (maintenance) {
+            if (!cfg.allow_shard_checkpoints || op != "TOWER.CHECKPOINT" || a.size() != 2) {
+                out += "-ERR maintenance commands require one shard\r\n";
+                return;
+            }
+            if (a[1].size() > 256) {
+                out += "-ERR key exceeds 256 bytes\r\n";
+                return;
+            }
         }
         size_t id = a.size() > 1 ? shard(a[1]) : 0;
+        if (maintenance) {
+            // Only the owning reactor handles the existing maintenance
+            // command. The binary routing key is never read or stored.
+            a.pop_back();
+        }
         if (auto stride = multi_key_stride(op)) {
             for (size_t i = 1; i < a.size(); i += stride)
                 if (shard(a[i]) != id) {
