@@ -15,6 +15,7 @@ FLUSH = (1 << 64) - 1
 STAGES = ("first", "flush1", "second", "flush2")
 PERIOD = 1_000_000
 BUDGET = 250_000
+ORIGINAL = 47_185_920  # lower edge of the first SSD run's p99 histogram bin
 PAIRS = 30000
 ORDER = [(8192, 2, 1), (2, 8192, 1), (8192, 8192, 1), (2, 2, 1),
          (8192, 512, 1), (8192, 8, 1), (8192, 2, 4096), (8192, 64, 1)]
@@ -44,11 +45,15 @@ def analyze(raw, trial, pairs=PAIRS):
     initial = dict.fromkeys(STAGES, 0)
     intervals = [dict(intervals=[]) for _ in range(4)]
     schedule, elapsed, separation = [], [], []
+    service, waiting, capped = [], [], []
+    extreme = dominated = cap_extreme = 0
     end = start
     for owner in range(4):
-        previous = start
+        previous = replay_end = start
         for seq in range(pairs):
             due = start + seq * PERIOD + owner * PERIOD // 4
+            available = max(due, previous)
+            saved = 0
             blocks = (16384 * reverse + seq % first, FLUSH,
                       16384 * (not reverse) + seq % second * stride, FLUSH)
             for key, block in zip(STAGES, blocks, strict=True):
@@ -65,16 +70,33 @@ def analyze(raw, trial, pairs=PAIRS):
                     late[key][seq // 1000] += 1
                     tight[key] += gap < 50000
                     if address != FLUSH:
+                        saved += b-a-BUDGET
                         intervals[owner]["intervals"].append([a-start, b-start])
                         initial[key] += seq < (first if key == "first" else second)
                 previous = b
+            # Reconstruct a single FIFO per owner. The observed service time
+            # includes overhead before submission and between commands. In a
+            # second timeline, shorten only writes above 250 us. A saved
+            # interval cannot advance any later pair ahead of its due time.
+            work = previous - available
+            replay_end = max(due, replay_end) + work - saved
+            check(due < replay_end <= previous, "invalid capped replay")
             elapsed.append(previous-due)
+            waiting.append(available-due)
+            service.append(work)
+            capped.append(replay_end-due)
+            if previous-due >= ORIGINAL:
+                extreme += 1
+                dominated += 5*(available-due) >= 4*(previous-due)
+            cap_extreme += replay_end-due >= ORIGINAL
         end = max(end, previous)
     stages = {k: dict(distribution(v), seconds=late[k], tight=tight[k], initial=initial[k])
               for k, v in commands.items()}
     return dict(trial=trial, first=first, second=second, stride=stride, reverse=reverse,
                 start=start, end=end, pairs=pairs, sha256=sha256(raw).hexdigest(),
                 stages=stages, delay=distribution(schedule), pair=distribution(elapsed),
+                waiting=distribution(waiting), service=distribution(service), capped=distribution(capped),
+                extreme=extreme, dominated=dominated, cap_extreme=cap_extreme,
                 after_flush=distribution(separation), overlaps=concurrent(intervals))
 
 
@@ -82,8 +104,10 @@ def collect(root):
     for trial in range(1, 17):
         stem = root / f"probe-{trial:02}"
         expected = f"verified {trial} {PAIRS} 131072"
-        check(stem.with_suffix(".verified").read_text().splitlines().count(expected) == 1,
-              "missing clean reopen verification")
+        for suffix in (".done", ".verified"):
+            lines = stem.with_suffix(suffix).read_text().splitlines()
+            check([s for s in lines if s.startswith("verified ")] == [expected],
+                  "missing or conflicting readback verification")
         row = analyze(stem.with_suffix(".bin").read_bytes(), trial)
         row["verified_pages"] = 131072
         yield row
@@ -111,8 +135,22 @@ def verify(rows):
               and r["pairs"] == PAIRS and previous < r["start"]
               and r["end"] >= r["start"] + PERIOD * PAIRS - PERIOD//4, "wrong probe order or size")
         previous = r["end"]
-        for key in ("delay", "pair", "after_flush"):
+        for key in ("delay", "pair", "after_flush", "waiting", "service", "capped"):
             verify_distribution(r[key])
+        last_due = r["start"] + PERIOD * PAIRS - PERIOD//4
+        check(r["end"] <= last_due + r["pair"]["maximum"] and
+              r["pair"]["maximum"] <= r["end"] - r["start"], "inconsistent drain time")
+        check(0 <= r["dominated"] <= r["extreme"] <= r["pair"]["ms"]
+              and 0 <= r["cap_extreme"] <= min(r["extreme"], r["capped"]["ms"]),
+              "invalid long backlog counts")
+        for key, count in (("pair", r["extreme"]), ("capped", r["cap_extreme"])):
+            check((r[key]["maximum"] >= ORIGINAL) == (count > 0) and
+                  (r[key]["p99"] >= ORIGINAL) == (count > 4*PAIRS//100), "backlog rank")
+        for key in ("delay", "after_flush", "waiting", "service", "capped"):
+            check(all(r[key][k] <= r["pair"][k] for k in ("late", "ms", "p50", "p99", "p999", "maximum")),
+                  "interval outside pair")
+        check(all(r["waiting"][k] <= r["delay"][k] for k in ("late", "ms", "p50", "p99", "p999", "maximum")),
+              "backlog exceeds issue delay")
         check(set(r["stages"]) == set(STAGES), "missing command type")
         for key, d in r["stages"].items():
             verify_distribution(d)
@@ -120,12 +158,17 @@ def verify(rows):
                   and all(0 <= v <= 4000 for v in d["seconds"])
                   and 0 <= d["initial"] <= min(d["late"], 4*r.get(key, 0))
                   and 0 <= d["tight"] <= d["late"] <= r["pair"]["late"]
-                  and d["maximum"] <= r["pair"]["maximum"], "invalid phase accounting")
+                  and all(d[k] <= r["service"][k] for k in ("late", "ms", "p50", "p99", "p999", "maximum")),
+                  "invalid phase accounting")
         o = r["overlaps"]
         late = sum(r["stages"][key]["late"] for key in ("first", "second"))
         check(0 <= o["aligned"] <= o["four"] and 0 <= o["single"] <= o["groups"]-o["four"]
               and 2*o["groups"] - o["single"] + 2*o["four"] <= late
-              and bool(o["groups"]) == bool(late), "invalid overlap accounting")
+              and bool(o["groups"]) == bool(late)
+              and (o["groups"] != o["single"] or o["single"] == late)
+              and 0 <= o["start_ns"] <= r["pair"]["maximum"]
+              and 0 <= o["end_ns"] <= r["pair"]["maximum"]
+              and (o["four"] or o["start_ns"] == o["end_ns"] == 0), "invalid overlap accounting")
 
 
 def report(rows):
@@ -139,6 +182,15 @@ def report(rows):
         print(f'| {r["trial"]} | {r["first"]}/{r["second"]}{spacing} | {a["late"]} | {b["late"]} | '
               f'{a["p99"]/1000:.1f} | {b["p99"]/1000:.1f} | {x["late"]} | {y["late"]} | '
               f'{r["pair"]["p99"]/1000:.1f} | {o["aligned"]}/{o["four"]} |')
+
+    print()
+    print("| Trial | Service max ms | Prior pair p99 ms | Pair p99 ms | ≥47.186 ms | "
+          "≥80% prior | Capped p99 ms | Capped ≥47.186 ms |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|")
+    for r in rows:
+        print(f'| {r["trial"]} | {r["service"]["maximum"]/1e6:.3f} | {r["waiting"]["p99"]/1e6:.3f} | '
+              f'{r["pair"]["p99"]/1e6:.3f} | {r["extreme"]} | {r["dominated"]} | '
+              f'{r["capped"]["p99"]/1e6:.3f} | {r["cap_extreme"]} |')
 
 
 if __name__ == "__main__":

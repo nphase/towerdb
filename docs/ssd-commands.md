@@ -24,7 +24,7 @@ Of the late descriptor writes, 8,079 came from foreground publications, 4,940 fr
 
 This is consistent with a shared delay across owners on the virtual controller. It does not distinguish guest scheduling, the hypervisor, controller behavior and physical flash. Repeat with independent controllers to test how often these delays coincide across devices.
 
-The next comparison should isolate address reuse from position in the write sequence. Use a disposable storage benchmark with identical command sizes and barriers. Compare repeated writes to two pages with a larger rotating set, then exchange the target addresses of the pre-flush and post-flush writes. Keep the database format, recovery checks and both durable barriers unchanged until that comparison is available.
+The [follow-up comparison](write-order.md) exchanged the two address patterns while keeping both flushes and equal write sizes. Slow completions followed rapid reuse of two pages in either position. Cycling through 512 pages after the flush reduced second-write p99 to 63–65 µs on that controller.
 
 The first three tables use the [owner queue and slowest GET accounting](maintenance-queue.md#which-set-stages-held-up-the-slowest-reads). The fourth table counts individual writes in complete server-clock seconds. A late write takes at least 250 µs. Each foreground stage in the last five columns of that table lasted at least 1 ms. The final table compares start and callback spreads.
 

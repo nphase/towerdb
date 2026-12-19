@@ -48,6 +48,8 @@ On slot 8 a further 4,096 overwrites changed every value before SIGKILL. The pat
 
 ## What caused the 47 ms tail
 
+A later [storage-only experiment](write-order.md#how-millisecond-writes-created-a-50-ms-queue) reproduced a queue of comparable duration by repeatedly overwriting two pages per write position. The slowest pair required 6.93 ms of service in a run where scheduled p99 reached 50.29 ms. This demonstrates a mechanism that could explain the earlier backlog. The original run did not record the timing needed to identify the trigger.
+
 The [failed trial](results/gce-pcie-failure.json) recorded latency **before** the restart. The client schedules 16,000 commands per second over 20 persistent connections. Each connection gets a request every 1.25 ms and waits for the previous reply to be checked before sending the next one. A slow exchange can therefore delay many subsequent requests. Those requests still count from their original due times. Neither repeated handshakes nor retransmissions appear in this run.
 
 The [client](../tools/latency.cpp) separates waiting for earlier replies from all other dispatch time. Waiting accounted for 99.81% of cumulative dispatch delay on late GETs. That total alone cannot say which delays affected the slowest requests. The [window calculation](../ci/pcie_tail.py) gives a conservative lower bound on the same requests, without adding or subtracting percentiles.
