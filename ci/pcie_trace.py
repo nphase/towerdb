@@ -6,6 +6,7 @@ import hashlib
 from itertools import accumulate
 import struct
 
+from cache_paths import ReadPaths, path, tagged, verify_paths
 from cycle_ledger import layout, stream
 from dispatch_report import percentile
 from durable_report import check
@@ -86,6 +87,7 @@ def analyze(row, raw, client):
     large = {op: dict.fromkeys(counts, 0) for op in samples}
     total_blocked = late = tail = tail_blocked = 0
     read_submissions = [0]*4
+    paths = ReadPaths() if tagged(row) else None
     peaks = {}
     for slot, parts in zip(range(count), lines, strict=True):
         _, lane, seq, kind, scheduled, sent, finish = parts
@@ -99,6 +101,10 @@ def analyze(row, raw, client):
         origin, owner = sample[3:5]
         if origins[k] is None:
             origins[k] = origin
+        if paths and not write:
+            source = path(sample[2], sample[7])
+            # Treat a tagged cache hit as a GET in the common timing checks.
+            sample = (*sample[:2], 1, *sample[3:])
         check(origin == origins[k] < 4 and owner == owners[index] and sample[2] == 1+write,
               "incorrect owner or operation")
         spans = durations(sample)
@@ -146,6 +152,8 @@ def analyze(row, raw, client):
             large[op]["publish_majority"] += write and 2*sum(spans[5:9]) >= rtt
         if not write:
             blocked = max(0, previous[k]-at)
+            if paths:
+                paths.add(source, owner, stop-at, rtt, spans[2], spans[5], blocked, overlap)
             total_blocked += blocked
             late += stop-at >= 250000
             if stop-at >= 1_000_000:
@@ -162,6 +170,9 @@ def analyze(row, raw, client):
                   client_sha256=hashlib.sha256(client).hexdigest(), blocked=total_blocked,
                   behind=costs, gaps=total_blocked-sum(costs.values()), tail=tail,
                   tail_blocked=tail_blocked, large=large, blockers=blockers, budget=budget)
+    if paths:
+        result["paths"] = paths.summary()
+        verify_paths(row, result)
     if plan["seconds"] == 60:
         result["peaks"] = list(peaks.values())
     for op, times in samples.items():
@@ -181,6 +192,7 @@ def verify(row, result):
     check(result["blocked"] == row["DISPATCH"]["blocked_ns"] ==
           result["gaps"] + result["behind"]["GET"] + result["behind"]["SET"] and
           min(result["gaps"], *result["behind"].values()) >= 0, "missing wait time")
+    verify_paths(row, result)
     check(0 <= result["tail_blocked"] <= result["tail"] <= row["GET"]["samples"], "tail counts")
     blockers, budget = result["blockers"], result["budget"]
     check(set(blockers) == {"queue", "descriptor", "other"} and min(blockers.values()) >= 0
@@ -198,7 +210,7 @@ def verify(row, result):
         times, counts = result[op]["p99"], result["large"][op]
         check(times["elapsed"] == row[op]["p99_ns"] and times["rtt"] == row[op]["rtt_p99_ns"]
               and 0 <= result[op]["negative"] <= row[op]["samples"], "different client percentiles")
-        if op == "GET" and row["info"]["cache_mib"]:
+        if op == "GET" and row["info"]["cache_mib"] and not tagged(row):
             check(times["data"] == counts["data_majority"] == 0, "unexpected cached GET I/O")
         check(all(0 <= times[key] <= times["server"] for key in STAGES), "stage outside server time")
         check(0 <= counts["samples"] <= row[op]["samples"] and

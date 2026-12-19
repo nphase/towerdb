@@ -131,6 +131,8 @@ The two later [partial cache checks](results/docker-partial.jsonl) also recovere
 
 An initial harness run used a validator loaded before the cache fields were added. A subsequent run found six more successful GETs than planned cache lookups. The [engine](../src/engine.cpp) can read staged records directly. The revised [reactor counters](server.md) separate those reads and absent keys from planned cache hits. The table includes only reruns that reconciled the entire workload.
 
+The [tagged local runs](stall-chains.md#which-gets-missed-the-deadline) split cached, storage and unplanned GETs, including how long each path waited behind earlier replies. On the [remote traces](stall-chains.md#where-round-trips-stalled) we can also match each second's longest round trip with its server interval and largest client polling gap.
+
 ## Reproduction
 
 In an isolated SPDK test container with CPUs 0–11, no external networking and a 2 GiB temporary memory filesystem for sparse targets, run from the build directory.

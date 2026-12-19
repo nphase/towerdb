@@ -297,7 +297,8 @@ def validate(row, *, local_maintenance=False):
         response_control(row["SIZ"])
         trial = row["cache_trial"]
         check(type(trial) is int and trial in range(1, 13) and row["reopened_cache_mib"] == 0 and
-              (not gaps if local_maintenance else control["slot"] == trial + 61), "cache schedule")
+              ((not gaps or trial > len(CACHES)) if local_maintenance else control["slot"] == trial + 61),
+              "cache schedule")
         partial = trial > len(CACHES)
         expected.update(cache_mib=4*(CACHES+PARTIAL)[trial-1], scratch_descriptor_pages=512)
         hits, misses, reads = (m["trial_"+k] for k in ("cache_page_hits", "cache_page_misses", "pages_read"))

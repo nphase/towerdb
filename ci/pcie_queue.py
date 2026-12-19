@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from cache_paths import tagged
 from durable_report import check
 from pcie_trace import REQUEST, verify as verify_trace
 
@@ -84,7 +85,9 @@ def analyze(row, trace, raw, *, slices=None):
         for t in totals:
             t["maintenance"] = [0]*8
     for x in REQUEST.iter_unpack(raw):
-        t = totals[x[2]-1]
+        op = 1 if x[2] == 4 and tagged(row) else x[2]
+        check(op in (1, 2), "unexpected queue operation")
+        t = totals[op-1]
         owner, start, stop = x[4], x[16] or x[5], x[6]
         check(start <= stop, "negative queue time")
         t["queue"] += stop-start

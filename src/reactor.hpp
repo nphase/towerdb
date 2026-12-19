@@ -1252,6 +1252,10 @@ template <class Clock> class BasicReactor {
             if (auto plan = db.plan_get(args[1])) {
                 if (auto hit = device.cached_pages(plan->block, plan->pages)) {
                     ++cached_gets;
+#ifdef TOWER_SCRATCH
+                    if (target.request)
+                        target.request->cached = true;
+#endif
                     if (reclaiming())
                         ++reclaim_inline_gets;
                     complete(*plan, args[1], now, *hit, &target, resp3, trace);

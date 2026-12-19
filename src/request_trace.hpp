@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "work_profile.hpp"
+#ifdef TOWER_SCRATCH
+#include "scratch.hpp"
+#endif
 #include <array>
 #include <algorithm>
 #include <atomic>
@@ -25,6 +28,9 @@ struct RequestTrace {
     Time posted{}, dequeued{}, released{}, received{};
     size_t free_pages = 0;
     bool refused = false, copying = false;
+#ifdef TOWER_SCRATCH
+    bool cached = false;
+#endif
 };
 
 // One owner writes a complete row. Points are stamped only at transitions,
@@ -127,8 +133,15 @@ class RequestLog {
         auto ns = [](Time t) -> uint64_t {
             return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
         };
+        auto op = r.get ? 1u : r.refused ? 3u : 2u;
+#ifdef TOWER_SCRATCH
+        // Only partial-cache trials need a tag to distinguish an extent
+        // hit from an index miss or an unsealed read without a submission.
+        if (r.get && r.cached && scratch::region.slot >= 70 && scratch::region.slot <= 73)
+            op = 4;
+#endif
         recording[&r - requests.data()] = {
-            r.lane, r.sequence, r.get ? 1u : r.refused ? 3u : 2u, r.origin, r.owner,
+            r.lane, r.sequence, op, r.origin, r.owner,
             ns(r.admitted), ns(r.issued), ns(r.submitted), ns(r.data_done), ns(r.flush_done),
             ns(r.descriptor_done), ns(r.ready), ns(r.sent), ns(r.probe_start), ns(r.probe_done),
             ns(r.posted), ns(r.dequeued), ns(r.released), ns(r.received)};
