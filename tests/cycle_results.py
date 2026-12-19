@@ -18,6 +18,7 @@ import admission_report
 import wire_hosts
 import pcie_queue
 import blocked_queue
+import maintenance_report
 import pcie_restore
 import pcie_tail
 import pcie_space
@@ -461,12 +462,48 @@ assert peaks["behind"]["SET"] == 29294545430
 reject(lambda t: pcie_trace.verify(minute_trials[0], t), dict(peaks, peaks=peaks["peaks"][::-1]))
 # The first direct attachment failed. Only the subsequent controlled
 # restarts enter these totals. Cold restore checks are counted separately.
-guarded = pcie + space + sockets + minute_trials
-assert [r["info"]["scratch_slot"] for r in guarded] == list(range(1, 26))
-assert sum(r["checked"] for r in guarded) == 1450000
-assert sum(r["LOAD"]["completed"] for r in guarded) == 21184000
-assert sum(r["SET"]["samples"] for r in guarded) == 3177600
-assert sum(len(r["windows"]) for r in guarded) == 1324
+local = pcie_queue.read(repo/"docs/results/docker-maintenance.jsonl")
+with redirect_stdout(StringIO()):
+    maintenance_report.report(local)
+assert [i["run"] for i in local] == ["trace1", "tmp-plain", "tmp-trace"]
+reject(validate, local[0]["row"])  # A local fixture must fail the PCIe checks.
+items = pcie_queue.read(repo/"docs/results/gce-pcie-maintenance.jsonl")
+maintenance = [i["row"] for i in items]
+restored = pcie_queue.read(repo/"docs/results/gce-maintenance-restored.jsonl")
+pcie_restore.validate(maintenance, restored)
+reject(lambda bad: pcie_restore.validate(maintenance, bad), receipts)
+assert sum(2*r["checked_per_open"] for r in restored) == 928000
+with redirect_stdout(StringIO()) as table:
+    maintenance_report.report(items)
+    pcie_tail.compare(failed, controls + [(i["run"], i["row"]) for i in items])
+assert table.getvalue().strip() in (repo/"docs/maintenance-queue.md").read_text()
+assert len(maintenance) == 8 and sum("tail" in item for item in items) == 4
+assert sum(w["late"] for r in maintenance for w in r["windows"]) == 5673447
+assert [sum(w.get(k, 0) for r in maintenance for w in r["windows"])
+        for k in ("slow_rtt", "slow_tight", "slow_gap")] == [2815065, 2808629, 102]
+for item in items:
+    if "queue" in item:
+        t = item["queue"]["SET"]
+        assert .972 < sum(t["maintenance"])/(t["queue"]-t["active"]) < .976
+        assert .699 < item["tail"]["writes"]/item["tail"]["elapsed"] < .722
+assert all(not r["CAPACITY"]["refused"] for r in maintenance)
+i = items[0]
+q = i["queue"]
+reject(lambda data: pcie_queue.verify(i["row"], i["trace"], data),
+       dict(q, SET=dict(q["SET"], maintenance=[q["SET"]["queue"]]*8)))
+reject(lambda data: blocked_queue.verify(i["row"], i["trace"], data),
+       dict(i["tail"], writes=i["tail"]["writes"]+1))
+reject(lambda data: blocked_queue.verify(i["row"], i["trace"], data),
+       dict(i["tail"], stages=dict(i["tail"]["stages"], descriptor=[-1, 1])))
+reject(maintenance_report.verify, dict(i, counts=[[[0, 0], [0, 0]]]*4))
+guarded = pcie + space + sockets + minute_trials + maintenance
+assert [r["info"]["scratch_slot"] for r in guarded] == list(range(1, 34))
+assert sum(r["checked"] for r in guarded) == 1914000
+assert sum(r["LOAD"]["completed"] for r in guarded) == 28864000
+assert sum(r["SET"]["samples"] for r in guarded) == 4329600
+assert sum(len(r["windows"]) for r in guarded) == 1804
+assert all(w["p99_ns"] >= 250000 for r in guarded for w in r["windows"])
+
 
 def check_maintenance():
     import tempfile

@@ -166,7 +166,7 @@ The [ring size controls](ssd-space.md#matched-results-on-virtual-nvme) completed
 
 The [20 and 60 connection comparison](ssd-space.md#connection-count-results) completed 7,680,000 scheduled operations, refused none and verified 464,000 key states after forced stops. No one-second window met the 250 µs target.
 
-The [full-minute SSD trace](ssd-space.md#which-requests-held-up-the-most-reads) matched all 960,000 commands, refused none and checked 58,000 key states after process loss. The [four guarded schedules together](remote-ssd.md#recovery-coverage) checked 1,450,000 final states across 25 restarts. The [result tests](../tests/cycle_results.py) verify the totals.
+The [full-minute SSD trace](ssd-space.md#which-requests-held-up-the-most-reads) matched all 960,000 commands, refused none and checked 58,000 key states after process loss. The [maintenance comparison](maintenance-queue.md#ssd-comparison) added eight minutes and four full traces. The [five guarded schedules together](remote-ssd.md#recovery-coverage) checked 1,914,000 final states across 33 restarts. The [result tests](../tests/cycle_results.py) verify the totals.
 
 The [two-host TLS schedules](remote-tls.md) are separate from the local totals. Each eight-run schedule completed 7,680,000 commands, including 1,152,000 durable SETs, and checked 62,560 final key states. Each also included 24,000 additional authenticated probe sessions.
 

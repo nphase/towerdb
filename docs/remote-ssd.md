@@ -4,7 +4,7 @@ The `pcie` schedule repeats the [handshake worker experiment](remote-tls.md) wit
 
 ## Recovery coverage
 
-**All 25 guarded virtual SSD trials recovered the expected state.** They include 21 one-minute runs and four shorter traces on the same pair of Linux VMs. The original failed restart is excluded. In each trial the server drained replies, lost the process to SIGKILL and reopened after an operator-controlled reset. The guest kernel and virtual SSD survived. One comparison needed a second verification pass after an error in the Python checker. The table counts only completed value comparisons.
+**All 33 guarded virtual SSD trials recovered the expected state.** They include 29 one-minute runs and four shorter traces on two pairs of Linux VMs. The original failed restart is excluded. In each trial the server drained replies, lost the process to SIGKILL and reopened after an operator-controlled reset. The guest kernel and virtual SSD survived. One comparison needed a second verification pass after an error in the Python checker. The table counts only completed value comparisons.
 
 | Evidence | Forced stops | Scheduled commands | Durable SETs | Key checks after restart |
 |---|---:|---:|---:|---:|
@@ -12,9 +12,10 @@ The `pcie` schedule repeats the [handshake worker experiment](remote-tls.md) wit
 | [Log size and short traces](ssd-space.md#matched-results-on-virtual-nvme) | 8 | 4,864,000 | 729,600 | 464,000 |
 | [Connection counts](ssd-space.md#connection-count-results) | 8 | 7,680,000 | 1,152,000 | 464,000 |
 | [Full-minute trace](ssd-space.md#which-requests-held-up-the-most-reads) | 1 | 960,000 | 144,000 | 58,000 |
-| Total | 25 | 21,184,000 | 3,177,600 | 1,450,000 |
+| [Cleaning, expiry and pacing](maintenance-queue.md#ssd-comparison) | 8 | 7,680,000 | 1,152,000 | 464,000 |
+| Total | 33 | 28,864,000 | 4,329,600 | 1,914,000 |
 
-Every trial used 58,000 keys and verified all final values and expected expiries. There were no refusals. **None of 1,324 scheduled seconds met the latency target.** The [cross-host restore](#cold-restore-on-a-separate-kernel) added another 928,000 key checks on file copies. These counts describe repeated checks of the same population. The tests do not establish capacity at 100 billion records or durability through loss of power.
+Every trial used 58,000 keys and verified all final values and expected expiries. There were no refusals. **None of 1,804 scheduled seconds met the latency target.** The [cross-host restore](#cold-restore-on-a-separate-kernel) added another 1,856,000 key checks on file copies. These counts describe repeated checks of the same population. The tests do not establish capacity at 100 billion records or durability through loss of power.
 
 ## Failed recovery on direct reattachment
 
@@ -79,6 +80,8 @@ Only these nine seconds contained a GET long enough to reach the p99 bin. They f
 For each eligible second, allow **every** GET above that second's RTT p99 to be an exception, at most 136 of 13,600. Any remaining GET in the slowest 1% with less than 80% of its time blocked needs more than one fifth of the p99 bin floor in RTT plus other dispatch time. Subtract the window's RTT ceiling for those remaining requests and divide the entire other-dispatch budget by the minimum cost of an exception. Also cap the candidates using that second's scheduled p99 and p99.9. Even granting all these exceptions, at most 1,227 of the 8,160 requests could have spent less than 80% of their time blocked.
 
 Run `python3 -B ci/pcie_tail.py docs/results/gce-pcie-failure.json` to reproduce the table. The calculation identifies how stalls propagated. All four owners reported zero log reserve limit hits. The longest recorded run of extra cleaner slices lasted 5.82 ms. These counters cover only one part of cleaning. They cannot exclude time queued behind routine cleaning or publication. The first run did not capture individual server stages or polling gaps. Neither the trigger of those seven bursts nor a physical drive fault can be inferred from those windows. The [paired controls](ssd-space.md) examine the cost of cleaning and durable writes on a fresh pair of VMs.
+
+In [15 matching repeat minutes](maintenance-queue.md#ssd-comparison), no GET reached the original p99 bin. The new traces identify the commit descriptor write and SET queue as major contributors to recurrent delays. Those timings cannot establish what started the original seven bursts.
 
 ## Guarded restarts on eight regions
 
@@ -209,6 +212,8 @@ Each trial preloads 58,000 mixed records, then runs 20 persistent connections fo
 After each trial kill the process, reopen its region without initialization and compare all expected values and expirations against a separate replay. Keep the per-owner counts. The elapsed reopen interval includes process startup, controller attachment, recovery, connection establishment and the first status checks. It excludes the full value comparison. This tests process loss with storage still attached. Power cuts and physical endurance require independent tests.
 
 ## Cold restore on a separate kernel
+
+The [maintenance comparison](maintenance-queue.md#ssd-comparison) repeated the drill on a second pair of VMs after all timed commands completed. The [eight additional images](results/gce-maintenance-restored.jsonl) passed 928,000 checks across two opens and 32 post-restore writes. Use the same backup and restore commands below with the maintenance schedule and the additional option `--pcie-maintenance` on both invocations of the Python driver. Each backup uses its own named region from slots 26–33. Only the restored file copies receive test mutations.
 
 On December 19, 2026 the [eight restored images](results/gce-pcie-restored.jsonl) passed **928,000 key checks**. The source exported all 32 shards after the forced restart schedule. A separate VM checked the archive and source receipt, restored each image to fresh files and compared all 58,000 expected values and absences. For each image the recipient then acknowledged four new durable SETs, killed the process and checked all keys again, including all 32 new values across the eight images. No source region was modified by these SETs.
 

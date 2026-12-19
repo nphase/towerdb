@@ -6,7 +6,7 @@ TowerDB is an experimental, [source-available](#license) key-value store for lat
 
 See the [project update](docs/status.md) for all eight phases, the 100B-key capacity gap and the remote latency results. The [validation register](docs/validation.md#project-status) links the tests behind each claim.
 
-**PCIe recovery warning.** A [forced UIO restart corrupted three shards](docs/remote-ssd.md#failed-recovery-on-direct-reattachment) on a virtual controller. After process loss, fence the device and reset the dedicated controller before SPDK attachment. Disable unattended restarts on this path. [All 25 controlled restarts](docs/remote-ssd.md#recovery-coverage) passed on virtual NVMe. Physical power loss remains untested.
+**PCIe recovery warning.** A [forced UIO restart corrupted three shards](docs/remote-ssd.md#failed-recovery-on-direct-reattachment) on a virtual controller. After process loss, fence the device and reset the dedicated controller before SPDK attachment. Disable unattended restarts on this path. [All 33 controlled restarts](docs/remote-ssd.md#recovery-coverage) passed on virtual NVMe. Physical power loss remains untested.
 
 ## Run locally
 
@@ -34,7 +34,7 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
-[Virtual NVMe on a separate server](docs/ssd-space.md#connection-count-results) reached **531–544 µs scheduled GET p99** with 60 mutual TLS connections and enough space to avoid cleaning for one minute. With cleaning active the same workload reached 1.27–1.37 ms. All eight connection trials recovered their final key states after forced restarts and controlled resets. [The earlier 47 ms result](docs/remote-ssd.md#what-caused-the-47-ms-tail) included long waits for prior replies. The trigger of its seven bursts remains unresolved.
+[Virtual NVMe on a separate server](docs/ssd-space.md#connection-count-results) reached **531–544 µs scheduled GET p99** with 60 mutual TLS connections and enough space to avoid cleaning for one minute. With cleaning active the same workload reached 1.27–1.37 ms. All eight connection trials recovered their final key states after forced restarts and controlled resets. [The earlier 47 ms result](docs/remote-ssd.md#what-caused-the-47-ms-tail) included long waits for prior replies. The trigger of its seven bursts remains unresolved. In [four subsequent traces](docs/maintenance-queue.md#ssd-comparison), the slowest 1% of GETs spent 70–72% of their time waiting for earlier SETs on the same connection.
 
 [Separate Linux VMs](docs/remote-tls.md) reached **236.3 and 239.4 µs scheduled GET p99** with 20 persistent native TLS connections at 16,000 commands/s. Both runs accepted every write. The 8 KiB class reached 250.4 and 254.2 µs. With 100 extra authenticated sessions per second, [a separate handshake CPU](docs/remote-tls.md#moving-handshakes-off-the-storage-owners) reached **231.4 and 236.0 µs** versus 643.1 and 632.8 µs inline. The 7,820-record test used RAM-backed SPDK NVMe/TCP.
 
