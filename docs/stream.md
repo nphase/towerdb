@@ -57,6 +57,8 @@ The [tests](../tests/deadline_results.py) check rounding, impossible sums, overl
 
 ## What the client retains
 
+For an optional per-connection record, add [`--queue-origins FILE`](queue-origins.md#recording-and-checking-a-run) immediately after `--windows-stream`. It keeps the first exchange and the longest earlier service for the most blocked GET on each connection each second. It preserves the regular stream format.
+
 The existing `--windows` report stores every request until the end of the run. Its 4,194,304-request limit allows 262 complete seconds at 16,000 commands/s. [The client](../tools/latency.cpp) accepts `--churn-ms N --windows-stream --poll-workers W` for schedules up to seven days. It can use the same plaintext loopback or authenticated TLS connections. This mode excludes request traces and poll gap history.
 
 Each connection has one producer and [16,384 fixed sample slots](../tools/sample_queue.hpp). The main thread consumes completed samples in scheduled order while polling workers keep advancing their own sockets. It calculates the same scheduled-window histograms used by the shorter runs. For each GET it remembers the preceding completion on that socket, including across seconds. Replies affect backlog in the second they complete. Latency stays with the scheduled second. The reporter flushes each second once every request due that second has a verified reply. A backlog can delay that output.

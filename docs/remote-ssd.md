@@ -51,6 +51,8 @@ On slot 8 a further 4,096 overwrites changed every value before SIGKILL. The pat
 
 ## What caused the 47 ms tail
 
+In [12 later uncached minutes](queue-origins.md), queues starting with a SET accounted for 94.69% of cumulative GET waiting. In two of those minutes, slow descriptor writes with frequent completion checks covered most of the first command's time in queues responsible for 80% of waiting. The matched rotation controls in a separate experiment showed 43–46% on two pages and less than 0.003% on 512 pages.
+
 In the last burst, [two SETs on different connections](ssd-staging.md#before-the-write-reached-its-owner) had already waited **50.26 and 51.30 ms** for earlier replies before the client could send them. Five scheduled GETs behind those writes had crossed the p99 bin floor by then. These lower bounds use expiry markers with a continuous server clock and 5% rate allowance. They identify delays inherited by those operations. The request that started each queue remains unknown.
 
 The [original expiration records](ssd-staging.md) show that four SETs in the final burst were already at least 47 ms late **before their own data writes**. Five later-scheduled commands on other connections reached staging ahead of one delayed by at least 60.05 ms. They span all four owners. The longest possible staging-free interval between the first and last observed markers was 43.158 ms, allowing 5% clock-rate variation and no wall-clock steps. One whole-server freeze lasting 47 ms cannot explain this part of the run. The records do not distinguish earlier storage delays, owner queues or client and network pauses.
@@ -215,6 +217,8 @@ python3 -B ci/wire_report.py --pcie --separate-kernels --results docs/results/gc
 | 8 | Inline | 0 | 876.35 | 5,144.23 | 5.87 | 102,336 | 17 | 0.786 | 268.9 | 1,036.8 |
 
 ## Procedure
+
+On the client, optionally pass [`--queue-origins "$NEW_DIRECTORY"`](queue-origins.md#recording-and-checking-a-run) to `cycle_wire.py` to retain the first command in the worst queue on each connection per second. Collect these files on the client even when full server tracing is off.
 
 Use two isolated Linux hosts and the [private mTLS setup](admission.md#separate-linux-hosts). Restrict server ports 6502 and 6590 to the client. Include the server private IP in its certificate. Set `TOWER_PASSWORD` on both hosts. Use the same revision of the repository, Linux SPDK with huge pages on the server and OpenSSL plus Python with redis-py on both. The client needs guest CPUs 0, 1 and 3. The server uses 2, 4, 6 and 8 for owners, 5 for the optional handshake worker and 9 for orchestration.
 

@@ -74,7 +74,9 @@ def issue(args, case):
         watch.extend(["--report-cpu", "5"])
     if args.separate_kernels:
         cpus = "0,1"  # The independent probe keeps CPU 3 on the client host.
+    origins = args.queue_origins / (case + ".jsonl") if args.queue_origins else None
     cmd = ["taskset", "-c", cpus, binary, *trace, "--churn-ms", "100", window,
+           *(["--queue-origins", origins] if origins else []),
            "--poll-workers", "2", *watch, *auth, port, clients, rate, seconds, count]
 
     def cpu():
@@ -96,6 +98,9 @@ def issue(args, case):
                 status=result.returncode, size=len(result.stdout))
     check(result.returncode in (0, 3) and 0 < meta["size"] <= max_log(case), "driver failed")
     data = result.stdout
+    if origins:
+        from queue_origins import inspect_client
+        inspect_client(origins, data, int(clients))
     if capture:
         origin, data = extract_origin(data)
         meta.update(size=len(data), origin=origin, domain=clock_domain())
@@ -267,11 +272,14 @@ if __name__ == "__main__":
     cli.add_argument("certs", type=Path, nargs="?")
     cli.add_argument("output", type=Path, nargs="?")
     cli.add_argument("--separate-kernels", action="store_true")
+    cli.add_argument("--queue-origins", type=Path, help="new client-side directory for per-connection queue evidence")
     cli.add_argument("--publications", action="store_true", help="record all writes and flushes on a traced SSD server")
     cli.add_argument("--scratch-pci", help="explicit BDF for disposable PCIe test slices")
     cli.add_argument("--scratch-rebind", type=Path, help="local fixture hook to reclaim the test controller after SIGKILL")
     wire_arguments(cli)
     args = cli.parse_args()
+    if args.queue_origins:
+        check(args.role == "client", "queue origin recording is client-side")
     if args.publications:
         check(args.role == "server" and args.output and WIRE_SUITES[args.output.name] in MAINTENANCE
               and space_arm(args.output.name).get("trace"), "publication recording needs a traced PCIe server")
@@ -298,6 +306,8 @@ if __name__ == "__main__":
             check(not args.scratch_pci and not args.scratch_rebind, "unexpected PCIe option")
         env["TOWER_PASSWORD"] = os.environ["TOWER_PASSWORD"]
         if args.role == "client":
+            if args.queue_origins:
+                args.queue_origins.mkdir(mode=0o700)
             client(args)
         else:
             path = args.output

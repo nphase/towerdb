@@ -2,6 +2,7 @@
 """Hold back a lane past two deadlines and inspect live output before drain."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import json
 from pathlib import Path
 import socket
 import subprocess
@@ -15,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 from cycle_ledger import key, key_id, replay, stream, value
 from dispatch_report import windows
 from fill_report import check_replies, read
+from queue_origins import inspect_client as origins
 
 binary = sys.argv[1]
 options = ["--churn-ms", "0", "--windows-stream", "--poll-workers", "2"]
@@ -68,11 +70,14 @@ def lane(i, sock):
                 sock.sendall(b"$%d\r\n" % len(body) + body + b"\r\n")
 
 
-def start(stack, seconds, rate, sockets=20, keys=40, ttl=0):
+def start(stack, seconds, rate, sockets=20, keys=40, ttl=0, capture=None):
     server = stack.enter_context(socket.create_server(("127.0.0.1", 0), backlog=64))
     server.settimeout(8)
     cmd = [binary, "--churn-ms", str(ttl), *options[2:], str(server.getsockname()[1]),
            str(sockets), str(rate), str(seconds), str(keys)]
+    if capture:
+        i = cmd.index("--poll-workers")
+        cmd[i:i] = ["--queue-origins", capture]
     proc = stack.enter_context(subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
     with server.accept()[0] as preload, preload.makefile("rb") as f:
         preload.settimeout(8)
@@ -83,7 +88,8 @@ def start(stack, seconds, rate, sockets=20, keys=40, ttl=0):
 
 
 with ExitStack() as stack:
-    p, clients = start(stack, 3, 120)
+    capture = Path(stack.enter_context(tempfile.TemporaryDirectory()))/"origins.jsonl"
+    p, clients = start(stack, 3, 120, capture=capture)
     with ThreadPoolExecutor(20) as pool:
         tasks = [pool.submit(lane, i, conn) for i, conn in enumerate(clients)]
         lines = []
@@ -91,10 +97,17 @@ with ExitStack() as stack:
             lines.append(line)
             if line.startswith("WINDOW second=1 "):
                 assert p.poll() is None
+                # Streaming flushes the side file before publishing each window.
+                assert len(capture.read_text().splitlines()) >= 20
                 printed.set()
         for task in tasks:
             task.result(timeout=10)
         assert p.wait(5) == 3, p.stderr.read()
+        events = list(map(json.loads, capture.read_text().splitlines()))
+        assert events[0]["peak"][2][:2] == events[20]["peak"][2][:2] == [0, "R"]
+        summary = origins(capture, "".join(lines).encode(), 20)
+        assert summary["refused"] == len(refusals) and summary["blocked"] >= 10
+        assert summary["wait"] > summary["replay_wait"]
 
 with tempfile.TemporaryDirectory() as d:
     path = Path(d) / "cycle-stream"
@@ -184,12 +197,19 @@ def split_run(sockets):
                     conn.sendall(b"$%d\r\n" % len(body) + body + b"\r\n")
 
     with ExitStack() as stack, ThreadPoolExecutor(sockets) as pool:
-        p, clients = start(stack, 1, rate, sockets, keys)
+        capture = Path(stack.enter_context(tempfile.TemporaryDirectory()))/"origins.jsonl"
+        p, clients = start(stack, 1, rate, sockets, keys, capture=capture)
         tasks = [pool.submit(serve, i, conn) for i, conn in enumerate(clients)]
         raw, error = p.communicate(timeout=10)
         for task in tasks:
             task.result(timeout=8)
         assert not p.returncode and ready.is_set(), error
+        summary = origins(capture, raw.encode(), sockets)
+        assert summary["sets"] + summary["gets"] == rate
+        for line in capture.read_text().splitlines()[:-1]:
+            row = json.loads(line)
+            for event in row["peak"][2:]:
+                assert key_id(event[0], keys) % sockets == row["lane"]
     with tempfile.TemporaryDirectory() as d:
         path = Path(d)/"client"
         path.write_text(raw)

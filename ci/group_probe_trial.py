@@ -42,6 +42,11 @@ def trial(path):
                "--tls", host, root/"server-ca.crt", root/"client.crt",
                root/"client.key", "6502", "20", "16000", "60", "7820"]
 
+        origins = path/"origins.jsonl" if os.environ.get("TOWER_QUEUE_ORIGINS") == "1" else None
+        if origins:
+            i = cmd.index("--poll-workers")
+            cmd[i:i] = ["--queue-origins", origins]
+
         def drive(output, proc):
             samples, stop = [], Event()
             thread = Thread(target=clock_samples, args=(stop, samples))
@@ -61,6 +66,11 @@ def trial(path):
     row["sha256"] = {Path(f).name: hashlib.sha256(Path(f).read_bytes()).hexdigest()
                      for f in ("towerd", "latency", path/"client")}
     validate(row)
+    if origins:
+        from queue_origins import inspect
+        queues = inspect(origins, row["windows"])
+        check(queues["p99_ns"] == row["GET"]["p99_ns"], "queue p99 mismatch")
+        print("queue", queues, flush=True)
     (path/"verified.json").write_text(json.dumps(row, separators=(",", ":"))+"\n")
     print("verified", path.name, row["GET"]["p99_ns"], row["CAPACITY"]["refused"],
           row["checked"], flush=True)

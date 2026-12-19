@@ -11,6 +11,7 @@
 #endif
 #include "latency_connection.hpp"
 #include "poll_gaps.hpp"
+#include "queue_origins.hpp"
 #include "sample_queue.hpp"
 #include "poll_watch.hpp"
 #include <csignal>
@@ -269,6 +270,14 @@ int main(int argc, char** argv) try {
         return 2;
     if (probe && (windows || dispatch_trace))
         return 2;
+    const char* queue_path = nullptr;
+    if (argc > 2 && std::string_view(argv[1]) == "--queue-origins") {
+        if (!churn || prepare_only || !*argv[2])
+            return 2;
+        queue_path = argv[2];
+        argc -= 2;
+        argv += 2;
+    }
     int poll_workers = 0;
     if (argc > 2 && std::string_view(argv[1]) == "--poll-workers") {
         size_t used = 0;
@@ -338,10 +347,10 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
-               "latency [--trace-capacity | --trace-requests | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
+               "latency [--trace-capacity | --trace-requests | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
                "latency --churn-ms N --live-range FIRST [--live-timing-fd FD [--live-stages]] --verify-mget OWNERS --windows-stream "
-               "--poll-workers N --tls HOST CA CERT KEY PORT 20 RATE SECONDS KEYS\n"
+               "[--queue-origins FILE] --poll-workers N --tls HOST CA CERT KEY PORT 20 RATE SECONDS KEYS\n"
                "40 or 60 connections require --windows-stream without a clock observer\n";
         return 2;
     }
@@ -543,6 +552,9 @@ int main(int argc, char** argv) try {
             throw std::invalid_argument("set TOWER_PASSWORD for authenticated benchmarks");
         endpoint.auth = "*2\r\n$4\r\nAUTH\r\n" + bulk(password);
     }
+    std::optional<bench::QueueOrigins> origins;
+    if (queue_path)
+        origins.emplace(queue_path, clients);
     bench::Connection preload(endpoint);
     if (preload_owners) {
         auto begin = Clock::now();
@@ -901,6 +913,8 @@ int main(int argc, char** argv) try {
                 const auto wait = std::max(previous[lane], s.scheduled) - s.scheduled;
                 if (watch)
                     watch->exchange(j, s.get, s.scheduled, s.scheduled + wait, s.sent, s.finish);
+                if (origins)
+                    origins->add(lane, j, s.get, s.accepted, s.scheduled, s.sent, s.finish);
                 previous[lane] = s.finish;
                 if (poll_gaps)
                     visits.add(heads[j % clients], s.get, s.scheduled, s.sent, s.finish, gaps[j].ns);
@@ -946,6 +960,8 @@ int main(int argc, char** argv) try {
                         std::cout << "REFUSED_SLOT slot=" << j << '\n';
                 }
             }
+            if (origins)
+                origins->report(i + 1);
             backlog += rate;
             backlog -= completions[i];
             std::cout << "WINDOW second=" << i+1 << " gets=" << reads->elapsed.count
@@ -1032,6 +1048,8 @@ int main(int argc, char** argv) try {
     }
     if (windows && !streaming)
         report_windows();
+    if (origins)
+        origins->close();
     if (streaming) {
         uint64_t peak = 0;
         for (int i = 0; i < clients; ++i)
