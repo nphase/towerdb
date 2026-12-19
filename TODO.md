@@ -77,6 +77,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Reconstruct the longest scheduled GET](docs/stall-chains.md) on 14 recorded remote minutes and two local repeats. Check the first and last exchange in each delay and match client and server measurements for all 840 remote one-second RTT maxima.
 - [x] [Time socket readiness, TLS calls and owner handoffs](docs/socket-endpoints.md) on one Linux clock with a response-only control. Separate earlier exchanges from each delayed GET.
 - [x] [Locate client polling gaps](docs/worker-gaps.md) on the timeline of each thread, including progress on other sockets and all four owners. Compare runs with and without worker recording.
+- [x] [Compare simultaneous client and owner delays with independent host and guest progress](docs/host-progress.md) in both orders with two controls.
 - [ ] Repeat on dedicated hosts. Measure progress outside the guest alongside endpoint-local timings and uninstrumented controls. Check the original and rotated descriptor layouts under the same load.
 - [ ] Repeat tagged partial-cache reads on independent hosts. Measure access skew and working sets larger than memory.
 - [x] [Swap address reuse and write order](docs/write-order.md) in a separate storage fixture. All sixteen trials kept both barriers and verified every page after a clean detach. Replaying shorter writes removed the long queues in the calculation.

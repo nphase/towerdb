@@ -17,6 +17,8 @@ All four trials accepted all 576,000 timed durable SETs. After the replies drain
 
 The two controls without worker recording reached 3.76 s and 933 ms GET p99. The first still had 57,300 pending requests at the scheduled end and took another 1.77 s to drain. All requests retain their original arrival times. Including a separate response-only test before each minute, running on fresh targets and reversing the order did not eliminate the variation. The two instrumented minutes also differed by a factor of five. These measurements do not show that enabling the recorder improves performance.
 
+The [independent host probe](host-progress.md) subsequently observed progress on macOS during 14 intervals with no server milestone and no echo timestamp from another Linux CPU. It also found three intervals with evidence of activity on the separate Linux CPU.
+
 For the next comparison, place the load generator on a separate host with dedicated CPUs. Add independent progress measurements outside the guest where available. Preserve the client order, both write barriers and the response-only control. Compare the original and rotated descriptor layouts under the same load. A network stack or runtime switch alone would leave the independent pauses unmeasured.
 
 ## Results
