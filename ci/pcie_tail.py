@@ -126,6 +126,88 @@ def pause_limits(row):
     return result
 
 
+def set_limits(row):
+    """Minimum inherited waits by distance from the latest SET on the same connection."""
+    _, size, _, _ = bound(row)
+    p, load, windows = row["plan"], row["LOAD"], row["windows"]
+    writes, sums, waits = row["SET"], row["SET_SUM"], row["DISPATCH"]
+    tick = 1_250_000
+    n = writes["samples"]
+    drain = load["drain_ns"]
+    check(p["clients"] == 20 and "key_lanes" not in p and p["rate"] == 16000 and
+          p["churn_ms"] == 100 and p.get("mixed_records") == 1 and
+          all(w["gets"] == 13600 and w["sets"] == 2400 and not w["refused"] for w in windows)
+          and n == 2400 * p["seconds"] and load["completed"] == n + row["GET"]["samples"]
+          and sums["elapsed_ns"] == sums["dispatch_ns"] + sums["rtt_ns"]
+          and 0 <= waits["after_set"] <= n and 0 <= drain, "needs complete serial 85/15 schedule")
+
+    def low(ns):
+        shift = max(0, ns.bit_length()-10)
+        return ns >> shift << shift
+
+    # A connection's SETs are six or seven ticks apart. Only the three
+    # SETs in the final tick could lack an immediately following GET.
+    half = n//2
+    slow = waits["after_set"] + 3
+    median = writes["p50_ns"]
+    dispatch = low(writes["dispatch_p99_ns"])
+    tail = row["GET"]["p99_ns"]
+    check(0 <= median <= tick and slow <= half and min(tail, dispatch-5*tick) > drain and
+          dispatch <= writes["p99_ns"] <= writes["p999_ns"] <= writes["max_ns"],
+          "outside median, tail or end-of-run assumptions")
+    # At most slow SETs exceeded one tick. At least half took at most median.
+    # Bound sum(min(elapsed, k*tick)) before subtracting it from sum(elapsed).
+    short = half*median + (n-half-slow)*tick
+    # The first GET after a SET is in the same or following second. Its
+    # maximum bounds the SET even if the SET began late. If there is no
+    # following GET use the observed drain beyond the last deadline.
+    seconds = []
+    for i, w in enumerate(windows):
+        first = windows[i+1]["max_ns"] if i+1 < len(windows) else drain
+        ceiling = tick + max(w["max_ns"], first)
+        floor = low(w["set_p99_ns"])
+        check(0 <= floor <= ceiling, "SET p99 inconsistent with following GETs")
+        seconds.append((floor, ceiling, w["sets"]//100+1))
+
+    results = []
+    for k in range(1, 6):
+        gap = k*tick
+        # A missing kth GET would have been due at or beyond the deadline.
+        # Its fictitious wait is at most drain. There are 3*k such slots.
+        ack = max(0, sums["elapsed_ns"] - short - slow*gap - 3*k*drain)
+        count = n//100 + 1
+        sent = count * (dispatch-gap)
+        # Exceed the overall GET p99 bin CEILING strictly, including if
+        # the GET itself were instantaneous. Never count the same SET twice
+        # at a given distance. Add only seconds incapable of containing
+        # any SET from the selected whole-run quantile.
+        cutoff = tail + gap
+        extra = [(cap, num) for floor, cap, num in seconds if floor > cutoff]
+        past = sum(num for _, num in extra)
+        for field, denom in (("p99_ns", 100), ("p999_ns", 1000)):
+            threshold = low(writes[field])
+            if threshold > cutoff:
+                past = max(past, n//denom+1 + sum(num for cap, num in extra if cap < threshold))
+        results.append(dict(k=k, before_send=sent, before_ack=max(sent, ack),
+                            at_send=dispatch-gap, reads=count, past=past))
+    check(sum(r["before_ack"] for r in results) <= waits["blocked_ns"]
+          and sum(r["past"] for r in results) <= size, "impossible inherited waits")
+    return results
+
+
+def set_report(row):
+    values = set_limits(row)
+    print("| Following GET | Wait by SET send, ms per read | Reads at that bound | "
+          "Cumulative wait by send, s | Cumulative wait by ACK, s | Beyond GET p99 by ACK |")
+    print("|---|---:|---:|---:|---:|---:|")
+    # Round durations down so every displayed minimum remains conservative.
+    for r in [*values, dict(k="Total", **{key: sum(v[key] for v in values)
+                                         for key in ("reads", "before_send", "before_ack", "past")})]:
+        delay = f'{r["at_send"]/1e6:.6f}' if "at_send" in r else ""
+        print(f'| {r["k"]} | {delay} | {r["reads"]:,} | {r["before_send"]//10**6/1000:.3f} | '
+              f'{r["before_ack"]//10**6/1000:.3f} | {r["past"]:,} |')
+
+
 def pause_report(row):
     limits = pause_limits(row)
     print("| Scheduled seconds | Longest GET ms | All waiting s | One pause per connection, s | "
@@ -209,11 +291,15 @@ if __name__ == "__main__":
     from pathlib import Path
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("result", type=Path)
-    cli.add_argument("--pauses", action="store_true", help="bound one interruption per lane per burst")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--sets", action="store_true", help="bound waits before earlier SETs were sent and acknowledged")
+    mode.add_argument("--pauses", action="store_true", help="bound one interruption per lane per burst")
     cli.add_argument("--compare", type=Path, help="paired maintenance JSONL")
     args = cli.parse_args()
     original = json.loads(args.result.read_text())
-    if args.pauses:
+    if args.sets:
+        set_report(original)
+    elif args.pauses:
         pause_report(original)
     else:
         report(original)

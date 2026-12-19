@@ -184,6 +184,96 @@ for group in limits:
     assert max(n for n, _ in possible) == cap_ns
     assert max(k for _, k in possible) == cap_count
 
+# Aggregate SET percentiles bound distinct following GETs. Replay a
+# client with known timestamps and compute those waits directly.
+from dispatch_report import percentile
+from pcie_tail import set_limits, set_report
+
+rows = set_limits(incident)
+assert [r["past"] for r in rows] == [1441, 245, 220, 220, 220]
+assert sum(r["before_ack"] for r in rows) == 736574645215
+assert sum(r["before_send"] for r in rows) == 295484889040
+assert rows[-1]["at_send"] == 38511088 and sum(r["reads"] for r in rows) == 7205
+reject(set_limits, dict(incident, plan=dict(incident["plan"], key_lanes=20)))
+reject(set_limits, dict(incident, SET=dict(incident["SET"], p50_ns=1250001)))
+reject(set_limits, dict(incident, LOAD=dict(incident["LOAD"], drain_ns=38_511_088)))
+reject(set_limits, dict(incident, DISPATCH=dict(incident["DISPATCH"], after_set=144000)))
+bad = deepcopy(incident)
+bad["windows"][0]["set_p99_ns"] = incident["SET"]["max_ns"]
+reject(set_limits, bad)
+with redirect_stdout(StringIO()) as table:
+    set_report(incident)
+assert table.getvalue().strip() in (repo/"docs/remote-ssd.md").read_text()
+
+
+def replay_sets(pauses):
+    # The last tick contains SETs with no following read, deliberately
+    # crossing the deadline. The other pauses can cross second boundaries.
+    row = dict(plan=incident["plan"].copy())
+    seconds = len(pauses)
+    row["plan"]["seconds"] = seconds
+    done = [0]*20
+    last_set = [None]*20
+    sent_wait = [[] for _ in range(5)]
+    ack_wait = [[] for _ in range(5)]
+    blocked = other = after = 0
+    reads, writes, dispatch = [], [], []
+    row["windows"] = []
+    for i, duration in enumerate(pauses):
+        current = extra = 0
+        for slot, (_, write) in enumerate(slots):
+            lane = slot % 20
+            at = i*10**9 + slot*62500
+            ready = max(at, done[lane])
+            send = ready
+            if slot//20 == 777:
+                send += duration
+            if i+1 == seconds and slot//20 == 799:
+                send += 1_400_000
+            done[lane] = send + (400000 if write else 180000)
+            if write:
+                last_set[lane] = (at, send, done[lane])
+                writes.append(done[lane]-at)
+                dispatch.append(send-at)
+            else:
+                current += ready-at
+                extra += send-ready
+                reads.append(done[lane]-at)
+                if last_set[lane]:
+                    due, start, end = last_set[lane]
+                    k = (at-due)//1250000
+                    after += k == 1 and end > at
+                    if k <= 5:
+                        sent_wait[k-1].append(max(0, start-at))
+                        ack_wait[k-1].append(max(0, end-at))
+        blocked += current
+        other += extra
+        g, w = sorted(reads[-13600:]), sorted(writes[-2400:])
+        row["windows"].append(dict(second=i+1, gets=len(g), sets=len(w), refused=0,
+                                   blocked_ns=current, other_ns=extra, rtt_p99_ns=180000,
+                                   p99_ns=percentile(g, 9900), p999_ns=percentile(g, 9990),
+                                   max_ns=g[-1], set_p99_ns=percentile(w, 9900)))
+    reads.sort()
+    writes.sort()
+    tail = percentile(reads, 9900)
+    row["GET"] = dict(samples=len(reads), p99_ns=tail, max_ns=reads[-1])
+    row["DISPATCH"] = dict(after_set=after, blocked_ns=blocked, other_ns=other)
+    row["GET_SUM"] = dict(dispatch_ns=blocked+other)
+    row["SET"] = dict(samples=len(writes), p50_ns=percentile(writes, 5000),
+                      p99_ns=percentile(writes, 9900), p999_ns=percentile(writes, 9990),
+                      max_ns=writes[-1], dispatch_p99_ns=percentile(sorted(dispatch), 9900))
+    row["SET_SUM"] = dict(elapsed_ns=sum(writes), dispatch_ns=sum(dispatch),
+                          rtt_ns=sum(writes)-sum(dispatch))
+    row["LOAD"] = dict(completed=seconds*16000, drain_ns=max(done)-seconds*10**9)
+    for result, sent, ack in zip(set_limits(row), sent_wait, ack_wait, strict=True):
+        assert result["before_ack"] <= sum(ack) and result["before_send"] <= sum(sent)
+        assert result["past"] <= sum(x > tail for x in ack)
+        assert result["reads"] <= sum(x >= result["at_send"] for x in sent)
+
+
+replay_sets([25_000_000])
+replay_sets([53_000_000, 28_000_000, 85_000_000, 16_000_000])
+
 # Strict endpoint boundaries. At tolerance 5%, a 1125 us pre-admission
 # interval can include a full sibling exchange plus two partial ones.
 def peer_case():

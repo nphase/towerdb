@@ -93,6 +93,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [ ] Repeat on dedicated hosts. Measure progress outside the guest alongside endpoint-local timings and uninstrumented controls. Check the original and rotated descriptor layouts under the same load.
 - [ ] Repeat tagged partial-cache reads on independent hosts. Measure access skew and working sets larger than memory.
 - [x] [Swap address reuse and write order](docs/write-order.md) in a separate storage fixture. All sixteen trials kept both barriers and verified every page after a clean detach. Replaying shorter writes removed the long queues in the calculation.
+- [x] [Bound the delay before SET dispatch and acknowledgment in the original 47 ms run](docs/remote-ssd.md#how-much-waiting-had-accumulated-before-a-set-reply) from client counters alone. Verify the bounds on schedules with known pauses, including the last requests in each run.
 - [x] [Find the shortest measured sequences that can build 47 ms of latency](docs/write-bursts.md). Check simultaneous writes on all owners and replay identical service durations in different orders.
 - [x] [Compare repeated address patterns at burst onset](docs/write-onsets.md) against possible combinations of completed writes in the original SSD capture.
 - [x] [Change rate, starting addresses and per-owner offsets independently](docs/phase-controls.md) in a local storage fixture. Check recurring slowdowns against CPU-only controls with and without host observations.

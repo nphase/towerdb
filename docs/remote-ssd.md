@@ -99,6 +99,31 @@ In [15 matching repeat minutes](maintenance-queue.md#ssd-comparison), no GET rea
 
 The [timing comparison across all 14 remote traces](exchange-bounds.md) separates earlier SET work from the current GET. A repeated delay near 5.008 seconds cannot have overlapped all seven original bursts, even allowing skipped cycles.
 
+### How much waiting had accumulated before a SET reply?
+
+**At least 2,346 of the slowest 8,160 GETs had already exceeded 47.251455 ms before the client verified the preceding SET reply.** That is 28.75% of the slowest 1%. Across all GETs, at least **736.574 of 1,211.595 cumulative seconds** of waiting for earlier replies had accrued by that point. At least **295.484 seconds** had accrued even before the client began sending the SET. The earlier interval is included in the later one. The original controller recovery failure and server wall clock play no part in this calculation.
+
+The [original client](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/tools/latency.cpp#L663-L686) scheduled a command every 1.25 ms per connection and waited for each reply before the next send. The [operation pattern](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/tools/mixed_records.hpp) puts five or six consecutive GETs after each SET. Use only the first five. They belong to exactly one SET each. A GET due k positions after a SET has waited at least `max(0, T − k × 1.25 ms)` by a SET milestone T measured from the SET due time. For k greater than one the intervening GETs can only add to the delay.
+
+All columns below give lower bounds. The send columns cover the 1,441 SETs guaranteed by the dispatch p99 rank. The ACK columns use independent constraints across all SETs. The two sets of reads need not coincide. ACK here means the client verified the reply.
+
+| Following GET | Wait by SET send, ms per read | Reads at that bound | Cumulative wait by send, s | Cumulative wait by ACK, s | Beyond GET p99 by ACK |
+|---|---:|---:|---:|---:|---:|
+| 1 | 43.511088 | 1,441 | 62.699 | 207.779 | 1,441 |
+| 2 | 42.261088 | 1,441 | 60.898 | 177.546 | 245 |
+| 3 | 41.011088 | 1,441 | 59.096 | 147.314 | 220 |
+| 4 | 39.761088 | 1,441 | 57.295 | 117.082 | 220 |
+| 5 | 38.511088 | 1,441 | 55.494 | 86.850 | 220 |
+| Total |  | 7,205 | 295.484 | 736.574 | 2,346 |
+
+**Before dispatch.** Of 144,000 SETs, at least 1,441 reached the [histogram bin floor](../src/histogram.hpp) of 44.761088 ms before send. Their fifth following GET had already waited at least 38.511088 ms. All five must exist because the last reply came just 0.262185 ms after the schedule ended. A SET with a missing fifth successor would have finished within 6.512185 ms of its due time. The 7,205 reads include some that may fall below the p99 threshold.
+
+**Cumulative waiting by ACK.** The SETs took 340.468228708 cumulative seconds from schedule through verified reply. At least 72,000 finished within 0.592895 ms. At most 24,185 exceeded 1.25 ms. The client counted 24,182 immediately following GETs blocked by a SET, and only three connections could end with a SET. To bound waiting at distance k, deduct at most 0.592895 ms for each of the first 72,000 SETs in latency order, 1.25 ms for each of the next 47,815 and k × 1.25 ms for each remaining SET. These deductions cap the part before the GET was due. The last k ticks each contain three SETs without a successor at that distance. Deduct another 0.262185 ms for each of those 3k missing GETs.
+
+**Beyond the GET p99 ceiling.** At least 1,441 SETs took 48.955392 ms or more through ACK, enough to put their first GET past 47.251455 ms. At least 145 SETs took 79.036416 ms or more, enough for all five. To find additional SETs without counting any twice, use only seconds where that latter latency was impossible. A SET cannot take longer than 1.25 ms plus the largest GET latency in its scheduled second or the next, allowing the last drain for missing reads. This excludes 79.036416 ms in seconds 30, 31, 40 and 58. Their own SET p99 values guarantee 25 SETs each long enough for the second GET to cross the threshold. In seconds 30, 40 and 58 all five crossed it for those SETs. That gives 245 second GETs and 220 each in positions three through five.
+
+These are delays already present at a particular point in the queue. The original counters cannot split the time before SET dispatch between earlier replies and other client delays. Faster service of that SET cannot recover time already lost before send. Run `python3 -B ci/pcie_tail.py docs/results/gce-pcie-failure.json --sets` to reproduce the bounds. The [test](../tests/cache_paths_results.py) checks them against individual command times in simulated schedules with pauses and incomplete final groups.
+
 ### How much waiting could a single pause explain?
 
 **Less than 30% of the waiting in the seven bursts could occur directly inside one pause per connection per burst.** The remaining 833.857 seconds or more accumulated while other exchanges were outstanding or in gaps between exchanges. A single incident could still have started a longer backlog. These data show the importance of how quickly each connection caught up afterward.
