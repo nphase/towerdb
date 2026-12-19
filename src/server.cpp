@@ -10,6 +10,7 @@
 #include "nvme_layout.hpp"
 #ifdef TOWER_SCRATCH
 #include "scratch.hpp"
+#include "socket_trace.hpp"
 #endif
 #endif
 #include "reactor.hpp"
@@ -604,6 +605,9 @@ struct Worker : JobQueue {
     }
 };
 struct Client : ReplyTarget {
+#ifdef TOWER_SCRATCH
+    scratch::ServerSocket timing;
+#endif
     size_t lane = 0, sequence = 0;
     bool busy() const { return awaiting_reply || pending.valid(); }
     std::string input;
@@ -646,6 +650,10 @@ struct Server {
     std::string password;
     std::unique_ptr<ReadProfile> profile;
     std::shared_ptr<RequestLog> requests;
+#ifdef TOWER_SCRATCH
+    std::span<scratch::ServerSocket> sockets;
+    uint64_t poll_start = 0, poll_end = 0;
+#endif
     std::unique_ptr<Device> device;
     std::unique_ptr<Engine> engine;
     std::unique_ptr<Reactor> reactor;
@@ -1388,6 +1396,10 @@ struct Server {
         }
     }
     bool service(int fd, Client& c, short events) {
+#ifdef TOWER_SCRATCH
+        const bool timing = !sockets.empty() && c.lane;
+        const bool readable = events & POLLIN; // before SSL_pending can synthesize readiness
+#endif
         if (events & (POLLERR | POLLNVAL))
             return false;
 #ifdef TOWER_SERVER_TLS
@@ -1402,7 +1414,19 @@ struct Server {
             ssize_t n;
 #ifdef TOWER_SERVER_TLS
             if (c.tls) {
+#ifdef TOWER_SCRATCH
+                if (timing && !c.timing.read.calls) {
+                    c.timing.poll_start = poll_start;
+                    c.timing.poll_end = poll_end;
+                    c.timing.readable = readable;
+                }
+                auto at = timing ? scratch::stamp() : 0;
+#endif
                 auto step = c.tls->receive(buffer, sizeof(buffer), n);
+#ifdef TOWER_SCRATCH
+                if (timing)
+                    c.timing.read.record(at, step == NativeTls::Step::proceed && n > 0 ? n : 0);
+#endif
                 if (step != NativeTls::Step::proceed)
                     return step == NativeTls::Step::yield;
             } else
@@ -1447,8 +1471,16 @@ struct Server {
         if (!c.output.empty()) {
 #ifdef TOWER_SERVER_TLS
             if (c.tls) {
+#ifdef TOWER_SCRATCH
+                auto bytes = c.output.size();
+                auto at = timing ? scratch::stamp() : 0;
+#endif
                 if (!c.tls->send(c.output))
                     return false;
+#ifdef TOWER_SCRATCH
+                if (timing)
+                    c.timing.write.record(at, bytes - c.output.size());
+#endif
             } else
 #endif
             {
@@ -1460,8 +1492,22 @@ struct Server {
             }
             if (c.request && c.output.empty()) {
                 requests->sent(*c.request, steady_clock::now());
+#ifdef TOWER_SCRATCH
+                if (timing) {
+                    if (c.lane > 20 || !c.sequence || c.sequence > sockets.size()/20)
+                        throw std::runtime_error("invalid socket recording slot");
+                    const auto slot = (c.sequence - 1)*20 + c.lane - 1;
+                    c.timing.slot = slot + 1;
+                    sockets[slot] = c.timing;
+                }
+#endif
                 c.request = nullptr;
             }
+#ifdef TOWER_SCRATCH
+            // Trace registration and SIZ probes must not enter the next GET.
+            if (timing && c.output.empty())
+                c.timing = {};
+#endif
         }
         if (c.eof && !c.busy() && !c.needs_parse)
             c.quit = true;
@@ -1478,6 +1524,12 @@ struct Server {
         WatchMapping watches(cfg.owner_watch_fd, cfg.shards);
         watch_buffer = watches.slice(0);
         watch_timeline = watches.timeline(0);
+#endif
+#ifdef TOWER_SCRATCH
+        scratch::SocketTrace<scratch::ServerSocket> socket_trace;
+        sockets = socket_trace.samples();
+        if (!sockets.empty() && (!cfg.request_watch_fd || cfg.mtls_bind.empty()))
+            throw std::invalid_argument("socket tracing requires mTLS and request recording");
 #endif
         RequestWatch recording(cfg.request_watch_fd);
         if (cfg.trace_requests || cfg.trace_owners)
@@ -1574,6 +1626,9 @@ struct Server {
                         try {
                             Server shard{cfg, &peers, i, &peers.inboxes[i]};
                             shard.requests = requests;
+#ifdef TOWER_SCRATCH
+                            shard.sockets = sockets;
+#endif
 #ifdef __linux__
                             shard.watch_buffer = watches.slice(i);
                             shard.watch_timeline = watches.timeline(i);
@@ -1825,7 +1880,15 @@ struct Server {
                 int wait = buffered || spin ? 0 : timeout;
                 if (cfg.adaptive_wake && wait && !inbox->arm())
                     wait = 0;
+#ifdef TOWER_SCRATCH
+                if (!sockets.empty())
+                    poll_start = scratch::stamp();
+#endif
                 events = poll(fds.data(), fds.size(), wait);
+#ifdef TOWER_SCRATCH
+                if (!sockets.empty() && events >= 0)
+                    poll_end = scratch::stamp();
+#endif
                 if (events || buffered || !spin || (reactor && timeout == 0))
                     break;
                 if (cfg.adaptive_wake && inbox->notified())

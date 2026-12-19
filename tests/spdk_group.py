@@ -87,8 +87,11 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
         cmd.extend(["--owner-watch-fd", str(watch_fd)])
     if request_fd is not None:
         cmd.extend(["--trace-owners", "--request-watch-fd", str(request_fd)])
+    socket_fd = scratch.get("socket_fd") if scratch and request_fd is not None else None
+    if socket_fd is not None:
+        server_env = dict(server_env, TOWER_SCRATCH_SOCKET_FD=str(socket_fd))
     p = subprocess.Popen(cmd, env=server_env, stdout=stdout,
-                         pass_fds=tuple(fd for fd in (watch_fd, request_fd) if fd is not None))
+                         pass_fds=tuple(fd for fd in (watch_fd, request_fd, socket_fd) if fd is not None))
     try:
         wait_port(host, port, startup, p)
         with redis.Redis(host=host, port=port, password=env["TOWER_PASSWORD"],

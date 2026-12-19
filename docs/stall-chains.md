@@ -81,7 +81,7 @@ Count only events strictly inside the relevant interval. For the client, take th
 
 On the server clock use a duration of at most the lower bound divided by 1.05, rounding down to allow for clock rate in the opposite direction. Count all admissions in that interval and all sends that finished in it. The interval ends at the delayed request's admission or begins at its send completion. The two endpoints can observe different portions of the delay. The counts measure progress, so they need not match. The [saved observations](results/gce-stall-chains.jsonl) cover both fully resident traces, including the intervals in which no other reply finished.
 
-The next measurement should time the first and last request bytes, TLS reads and writes, and the wait for socket readiness on each endpoint. Keep a response-only control on the same connections. Compare the native and Seastar reactors only with the same client, transport and storage workload. Switching the reactor alone leaves the unmeasured part of these round trips unexplained.
+The [same-kernel follow-up](socket-endpoints.md) measured socket readiness and TLS read and write calls with a response-only control on the same persistent connections. The two-host test still needs endpoint-local timing and bounds on the remaining transport delay. Compare the native and Seastar reactors only with the same client, transport and storage workload. Switching the reactor alone leaves the unmeasured part of these round trips unexplained.
 
 ## A local stall with a complete record
 

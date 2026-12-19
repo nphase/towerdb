@@ -293,11 +293,15 @@ def validate(row, *, local_maintenance=False):
     check(("cache_trial" in row) == ("reopened_cache_mib" in row) == cache, "cache trial identity")
     check(("SIZ" in row) == cache and not (cache and "rotation_trial" in row) and
           ("rotation_trial" in row or cache) == ("scratch_descriptor_pages" in m), "missing control identity")
+    if "socket_trace" in row:
+        check(local_maintenance and cache and row["cache_trial"] in (2, 5) and gaps and
+              row["socket_trace"] in ("tls", "poll"), "invalid socket trace")
     if cache:
         response_control(row["SIZ"])
         trial = row["cache_trial"]
         check(type(trial) is int and trial in range(1, 13) and row["reopened_cache_mib"] == 0 and
-              ((not gaps or trial > len(CACHES)) if local_maintenance else control["slot"] == trial + 61),
+              ((not gaps or trial in (2, 5) or trial > len(CACHES)) if local_maintenance
+               else control["slot"] == trial + 61),
               "cache schedule")
         partial = trial > len(CACHES)
         expected.update(cache_mib=4*(CACHES+PARTIAL)[trial-1], scratch_descriptor_pages=512)

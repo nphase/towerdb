@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include <algorithm>
+#ifdef TOWER_SCRATCH
+#include "socket_trace.hpp"
+#include <poll.h>
+#endif
 #include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
@@ -135,6 +139,10 @@ class Connection {
         std::chrono::steady_clock::time_point progress{};
         bool may_miss = false, missed = false;
         std::chrono::steady_clock::duration largest_poll_gap{};
+#ifdef TOWER_SCRATCH
+        tower::scratch::ClientSocket* timing = nullptr;
+        bool poll_readiness = false;
+#endif
 
         // Use the timestamps already taken by the polling worker. A
         // timeout can also mean the client stopped visiting this socket.
@@ -245,15 +253,39 @@ class Connection {
             // The thread rotates across sessions. Clear its error queue
             // before each call and inspect the result before any other SSL
             // operation. A WANT leaves both buffers and lengths unchanged.
+#ifdef TOWER_SCRATCH
+            if (x.timing && x.poll_readiness && !writing && !x.timing->read.positive) {
+                // Observe, never gate a TLS call on kernel readiness.
+                pollfd probe{sock.fd, POLLIN, 0};
+                auto start = tower::scratch::stamp();
+                int result = poll(&probe, 1, 0);
+                if (result < 0 && errno != EINTR)
+                    throw std::runtime_error("socket readiness probe");
+                auto end = tower::scratch::stamp();
+                x.timing->polling += end - start;
+                if (result > 0 && (probe.revents & POLLIN) && !x.timing->readable)
+                    x.timing->readable = end;
+            }
+            auto at = x.timing ? tower::scratch::stamp() : 0;
+#endif
             ERR_clear_error();
             const int rc = writing ? SSL_write(session.get(), x.remaining.data(), int(x.remaining.size()))
                                    : SSL_read(session.get(), buf, int(x.expected.size()));
             if (rc <= 0) {
                 const int error = SSL_get_error(session.get(), rc);
-                if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE)
+                if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE) {
+#ifdef TOWER_SCRATCH
+                    if (x.timing)
+                        (writing ? x.timing->write : x.timing->read).record(at, 0);
+#endif
                     return false;
+                }
                 throw std::runtime_error(writing ? "TLS send failed" : "TLS receive failed");
             }
+#ifdef TOWER_SCRATCH
+            if (x.timing)
+                (writing ? x.timing->write : x.timing->read).record(at, rc);
+#endif
             n = rc;
         } else
 #endif

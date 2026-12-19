@@ -358,6 +358,12 @@ int main(int argc, char** argv) try {
     if (churn && (keys % mix::clients || (!live_first && keys > 4194304)))
         return 2;
 #ifdef TOWER_SCRATCH
+    tower::scratch::SocketTrace<tower::scratch::ClientSocket> socket_trace;
+    const auto sockets = socket_trace.samples();
+    const bool poll_readiness = std::getenv("TOWER_SCRATCH_POLL") != nullptr;
+    if ((poll_readiness && sockets.empty()) ||
+        (!sockets.empty() && (!calibrate || !relative_trace || !poll_gaps || clients != 20)))
+        return 2;
     if (calibrate && (!tls || !churn || live_first || local_windows || streaming ||
                       poll_workers != 2 || keys != 58000 || rate != 16000 || seconds != 60))
         return 2;
@@ -780,6 +786,15 @@ int main(int argc, char** argv) try {
                             if (dispatch_trace)
                                 pacing[l.slot].awake = ns(now - start);
                             l.pending.emplace(l.command, l.read ? l.data : ok, capacity && !l.read, true, now);
+#ifdef TOWER_SCRATCH
+                            if (!sockets.empty()) {
+                                auto& sample = sockets[l.slot];
+                                sample.slot = l.slot + 1;
+                                sample.dispatch = tower::scratch::stamp(now);
+                                l.pending->timing = &sample;
+                                l.pending->poll_readiness = poll_readiness;
+                            }
+#endif
                             if (churn && l.read)
                                 l.pending->may_miss = l.state->expiring;
                             l.last_check = now;
@@ -794,6 +809,10 @@ int main(int argc, char** argv) try {
                         auto finish = Clock::now();
                         if (!gaps.empty())
                             check_gap(l, finish);
+#ifdef TOWER_SCRATCH
+                        if (!sockets.empty())
+                            sockets[l.slot].gap = gaps[l.slot].ns;
+#endif
                         complete(i, l, l.pending->accepted, finish);
                         l.pending.reset();
                         if (l.slot < operations)

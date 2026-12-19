@@ -18,13 +18,21 @@ from durable_report import check
 from network_trial import process, wait_port
 
 
-def measure(output, cmd, p, *, capacity=False, watch_target=None, timeout=90):
+def measure(output, cmd, p, *, capacity=False, watch_target=None, timeout=90,
+            socket_fd=None, poll_readiness=False):
     def cpu():
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
         return round((usage.ru_utime + usage.ru_stime) * 1e9)
     begin, server, client = time.monotonic_ns(), ticks(p), cpu()
     with (output / "client").open("x") as out:
-        if watch_target is not None:
+        if socket_fd is not None:
+            check(watch_target is None and "./latency_scratch" in cmd, "scratch client required")
+            settings = dict(env, TOWER_SCRATCH_SOCKET_FD=str(socket_fd))
+            settings.pop("TOWER_SCRATCH_POLL", None)
+            if poll_readiness:
+                settings["TOWER_SCRATCH_POLL"] = "1"
+            proc = subprocess.run(cmd, env=settings, stdout=out, timeout=timeout, pass_fds=(socket_fd,))
+        elif watch_target is not None:
             from watch_trial import watch
             proc = watch(cmd, env, out, p.pid, watch_target)
         else:
