@@ -23,8 +23,11 @@ from peer_trial import channel
 from proxy_trial import backend_stats, proxy_settings
 from spdk_group import env
 
-MAX_LOG = 24 * 1024 * 1024
 LOOPBACK = "127.0.0.1"
+
+
+def max_log(case):
+    return (80 if WIRE_SUITES[case] == "pcie-minute" else 24) * 1024 * 1024
 
 
 def settings(case):
@@ -42,7 +45,10 @@ def issue(args, case):
     port = "6380" if route == "direct" else "6502"
     trace = ["--trace-requests"] if WIRE_SUITES[case] == "clock" else []
     seconds = "6" if trace or WIRE_SUITES[case] in ("wire", "nativecheck") else "60"
-    if WIRE_SUITES[case] == "pcie-space" and space_arm(case)["trace"]:
+    binary = "./latency"
+    if WIRE_SUITES[case] == "pcie-minute":
+        binary, trace = "./latency_scratch", ["--trace-requests"]
+    elif WIRE_SUITES[case] == "pcie-space" and space_arm(case)["trace"]:
         trace, seconds = ["--trace-requests"], "16"
     window = "--windows-gaps" if WIRE_SUITES[case] == "gaps" else "--windows"
     if WIRE_SUITES[case] in STREAMING:
@@ -62,7 +68,7 @@ def issue(args, case):
         watch.extend(["--report-cpu", "5"])
     if args.separate_kernels:
         cpus = "0,1"  # The independent probe keeps CPU 3 on the client host.
-    cmd = ["taskset", "-c", cpus, "./latency", *trace, "--churn-ms", "100", window,
+    cmd = ["taskset", "-c", cpus, binary, *trace, "--churn-ms", "100", window,
            "--poll-workers", "2", *watch, *auth, port, clients, rate, seconds, count]
 
     def cpu():
@@ -82,7 +88,7 @@ def issue(args, case):
     meta = dict(case=case, route=route, tls=tls, elapsed_ns=time.monotonic_ns() - start,
                 client_cpu_ns=cpu() - before, client_retransmits=retransmits() - initial,
                 status=result.returncode, size=len(result.stdout))
-    check(result.returncode in (0, 3) and 0 < meta["size"] <= MAX_LOG, "driver failed")
+    check(result.returncode in (0, 3) and 0 < meta["size"] <= max_log(case), "driver failed")
     data = result.stdout
     if capture:
         origin, data = extract_origin(data)
@@ -216,7 +222,7 @@ def measure(args, path, db):
                 check_clock(clock_domain(), remote, start, int(sample), time.monotonic_ns())
                 link.sendall(b"READY\n")
             meta = json.loads(stream.readline(1024))
-            check(0 < meta["size"] <= MAX_LOG and meta["case"] == case and
+            check(0 < meta["size"] <= max_log(case) and meta["case"] == case and
                   meta["route"] == route and meta["tls"] is True, "bad client response")
             data = stream.read(meta["size"])
             check(len(data) == meta["size"], "short client log")

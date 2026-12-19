@@ -109,7 +109,12 @@ int main() {
             });
         }
     }
-    for (auto slot : {"split-1", "split-wide-0", "split-near-9", "split-wide-09", "split-split-wide-1"})
+    auto minute = scratch::select("disk", "disk", "minute-1", split_capacity + scratch::pages);
+    CHECK(minute.slot == 25 && minute.base() == split_capacity && minute.length == scratch::pages);
+    rejects<std::invalid_argument>([&] {
+        scratch::select("disk", "disk", "minute-1", split_capacity + scratch::pages - 1);
+    });
+    for (auto slot : {"minute-0", "minute-2", "minute-01", "split-1", "split-wide-0", "split-near-9", "split-wide-09", "split-split-wide-1"})
         rejects<std::invalid_argument>([&] { scratch::select("disk", "disk", slot, split_capacity); });
     for (auto slot : {"", "0", "9", "10", "01", " 1", "-1", "x", "wide-0", "near-9", "wide-01", "wide-"})
         rejects<std::invalid_argument>([&] { scratch::select("disk", "disk", slot, controls); });

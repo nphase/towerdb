@@ -29,6 +29,8 @@ def live_order():
 
 
 def wire_order(suite="wire"):
+    if suite == "pcie-minute":
+        return ["cycle-nativeinlineminute-16000-mtls-58000-packed-1"]
     if suite in ("pcie-space", "pcie-sockets"):
         arms = (("near", "wide", "widetrace", "neartrace") if suite == "pcie-space"
                 else ("near20", "near60", "wide60", "wide20"))
@@ -75,7 +77,7 @@ def wire_order(suite="wire"):
 TARGET_WATCHED = ("targetwatch", "reportcpu")
 OWNER_WATCHED = ("ownerwatch", *TARGET_WATCHED)
 MULTI = ("multidrive", *OWNER_WATCHED)
-SPACE = ("pcie-space", "pcie-sockets")
+SPACE = ("pcie-space", "pcie-sockets", "pcie-minute")
 PCIE = ("pcie", *SPACE)
 ADMISSIONS = ("admission", "turnover", "burst", "handoff", *PCIE)
 WIRE_MODES = (*ADMISSIONS, "minute", "gaps", "proxy", "clock", "stream", "pulse", "native", "nativecheck", *MULTI)
@@ -89,6 +91,8 @@ def space_arm(case):
     """Fixed disjoint reservations, including when a control changes geometry."""
     suite = WIRE_SUITES.get(case)
     check(suite in SPACE, "unknown space trial")
+    if suite == "pcie-minute":
+        return dict(region="minute-1", slot=25, pages=131072, trace=True, clients=20)
     index = wire_order(suite).index(case) + 1
     arm = "wide" if "wide" in case else "near"
     sockets = suite == "pcie-sockets"
@@ -191,7 +195,7 @@ def validate(row):
     seconds = 300 if suite in STREAMING else 60 if minute else 6 if traced or live else 12
     control = space_arm(row["case"]) if suite in SPACE else None
     clients = control["clients"] if control else 20
-    if control and control["trace"]:
+    if suite == "pcie-space" and control["trace"]:
         seconds = 16
     if suite == "arrays":
         seconds = 12
@@ -231,7 +235,7 @@ def validate(row):
         pages = control["pages"] if control else 131072
         expected.update(nvme_namespace_pages=pages, nvme_shard_pages=pages//4, scratch_pcie=1,
                         scratch_slot=control["slot"] if control else wire_order(suite).index(row["case"])+1)
-        regions = 80 if suite == "pcie-sockets" else 48 if control else 9
+        regions = {"pcie": 9, "pcie-space": 48, "pcie-sockets": 80, "pcie-minute": 81}[suite]
         check(m["scratch_device_pages"] >= regions*131072 and row.get("rebind_ns", 0) > 0
               and row["reopen_ns"] > 0
               and row["verified_by_owner"] == [layout(n).count(i) for i in range(4)],

@@ -9,6 +9,7 @@ namespace tower::scratch {
 // Test binary only. Keep the start of the namespace out of bounds, and
 // give each arm a different 512 MiB region. No erase or reuse between arms.
 constexpr uint64_t pages = 131072;
+constexpr size_t trace_limit = 60 * 16000;
 struct Region {
     uint64_t slot, total, length;
     // The latency controls reserve 2 GiB per trial starting at 8 GiB.
@@ -18,6 +19,9 @@ struct Region {
 inline Region region{};
 inline Region select(std::string_view expected, std::string_view actual,
                      std::string_view index, uint64_t total) {
+    const bool minute = index == "minute-1";
+    if (minute)
+        index.remove_prefix(7);
     const bool sockets = index.starts_with("split-");
     if (sockets)
         index.remove_prefix(6);
@@ -28,7 +32,7 @@ inline Region select(std::string_view expected, std::string_view actual,
     if ((sockets && !control) || expected.empty() || expected != actual || index.size() != 1 ||
         index.front() < '1' || index.front() > '8')
         throw std::invalid_argument("invalid scratch serial or trial number");
-    auto slot = uint64_t(index.front() - '0') + (sockets ? 16 : control ? 8 : 0);
+    auto slot = minute ? uint64_t(25) : uint64_t(index.front() - '0') + (sockets ? 16 : control ? 8 : 0);
     Region trial{slot, total, wide ? 4 * pages : pages};
     if (trial.base() + trial.length > total)
         throw std::invalid_argument("scratch trial outside namespace");

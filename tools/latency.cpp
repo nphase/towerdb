@@ -4,6 +4,9 @@
 #include "live_schedule.hpp"
 #include "store.hpp"
 #include "request_trace.hpp"
+#ifdef TOWER_SCRATCH
+#include "scratch.hpp"
+#endif
 #include "latency_connection.hpp"
 #include "poll_gaps.hpp"
 #include "sample_queue.hpp"
@@ -395,9 +398,13 @@ int main(int argc, char** argv) try {
         values.emplace(seed ? seed : "");
     }
     std::vector<Timing> timings(timing_fd >= 0 ? operations : 0);
-    const auto limit = owners || client_only || trace_capacity || dispatch_trace || (relative_trace && churn)
-                           ? tower::RequestTrace::group_limit
-                           : tower::RequestTrace::limit;
+    auto limit = owners || client_only || trace_capacity || dispatch_trace || (relative_trace && churn)
+                     ? tower::RequestTrace::group_limit
+                     : tower::RequestTrace::limit;
+#ifdef TOWER_SCRATCH
+    if (relative_trace && churn)
+        limit = tower::scratch::trace_limit;
+#endif
     // Pause just lane one at its first scheduled arrival at or after halfway.
     const auto pause_slot = ((operations + 2 * clients - 1) / (2 * clients)) * clients;
     if (pause_us && pause_slot + clients >= operations)

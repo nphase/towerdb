@@ -50,7 +50,8 @@ def read(path):
             check(not parts and key not in row, "invalid streaming footer")
             row[key] = streamed
             continue
-        if key == "CLIENT" and path.name.startswith(("cycle-trace-", "cycle-clock", "cycle-nativeinlineneartrace-", "cycle-nativeinlinewidetrace-")):
+        if key == "CLIENT" and path.name.startswith(("cycle-trace-", "cycle-clock", "cycle-nativeinlineneartrace-",
+                                                    "cycle-nativeinlinewidetrace-", "cycle-nativeinlineminute-")):
             continue
         if key == "TIMING" and path.name.startswith("dispatch-"):
             continue

@@ -85,6 +85,7 @@ def analyze(row, raw, client):
     counts = ("samples", "server_majority", "queue_majority", "data_majority", "publish_majority")
     large = {op: dict.fromkeys(counts, 0) for op in samples}
     total_blocked = late = tail = tail_blocked = 0
+    peaks = {}
     for slot, parts in zip(range(count), lines, strict=True):
         _, lane, seq, kind, scheduled, sent, finish = parts
         at, start, stop = map(int, (scheduled, sent, finish))
@@ -113,6 +114,11 @@ def analyze(row, raw, client):
         s["outside"].append(rtt-server)
         overlap = later_wait(gets[k], sums[k], at, start, stop)
         costs[op] += overlap
+        if plan["seconds"] == 60 and overlap:
+            second = slot // plan["rate"] + 1
+            if second not in peaks or peaks[second]["wait"] < overlap:
+                peaks[second] = dict(slot=slot, second=second, op=op, origin=origin, owner=owner, wait=overlap,
+                                     dispatch=start-at, rtt=rtt, spans=spans)
         if write:
             # Classify the earlier exchange as a whole. We do not know
             # when a remote stage ran relative to a later client arrival.
@@ -150,6 +156,8 @@ def analyze(row, raw, client):
                   client_sha256=hashlib.sha256(client).hexdigest(), blocked=total_blocked,
                   behind=costs, gaps=total_blocked-sum(costs.values()), tail=tail,
                   tail_blocked=tail_blocked, large=large, blockers=blockers, budget=budget)
+    if plan["seconds"] == 60:
+        result["peaks"] = list(peaks.values())
     for op, times in samples.items():
         check(len(times["rtt"]) == row[op]["samples"], "trace counts")
         p99 = {field: percentile(sorted(values), 9900) for field, values in times.items()}
@@ -174,6 +182,10 @@ def verify(row, result):
     check(set(budget) == {"server", "outside", "both", "combined"} and min(budget.values()) >= 0
           and sum(budget.values()) == row["GET_LATE"]["rtt_only"] + row["GET_LATE"]["both"],
           "round-trip budget classification")
+    if row["plan"]["seconds"] == 60:
+        verify_peaks(row, result)
+    else:
+        check("peaks" not in result, "unexpected minute detail")
     if "storage" in result:
         totals(result["storage"])
     for op in ("GET", "SET"):
@@ -183,6 +195,41 @@ def verify(row, result):
         check(all(0 <= times[key] <= times["server"] for key in STAGES), "stage outside server time")
         check(0 <= counts["samples"] <= row[op]["samples"] and
               all(0 <= v <= counts["samples"] for v in counts.values()), "long round trips")
+
+
+def verify_peaks(row, result):
+    from cycle_ledger import key_id
+    plan, peaks = row["plan"], result["peaks"]
+    rate, count = plan["rate"], plan["keys"]
+    check(rate == 16000 and plan["clients"] == 20 and plan["seconds"] == 60, "minute setup")
+    owners = layout(count)
+    previous = 0
+    origins = {}
+    totals = dict(GET=0, SET=0)
+    for p in peaks:
+        slot, second = p["slot"], p["second"]
+        lane = slot % 20
+        write = (lane + slot // 20) % 20 in (0, 7, 14)
+        check(previous < second == slot // rate + 1 <= 60 and p["op"] == ("SET" if write else "GET")
+              and p["owner"] == owners[key_id(slot, count)]
+              and 0 <= p["origin"] == origins.setdefault(lane, p["origin"]) < 4, "peak identity")
+        previous = second
+        check(len(p["spans"]) == len(STAGES) and min(p["spans"]) >= 0 and
+              0 < sum(p["spans"]) and p["rtt"] > 0 and p["dispatch"] >= 0
+              and p["rtt"]+p["dispatch"] <= row[p["op"]]["max_ns"], "peak times")
+        # Independent check against subsequent arrivals on this connection.
+        finish = p["dispatch"] + p["rtt"]
+        wait = 0
+        for other in range(slot+20, rate*60, 20):
+            due = (other-slot)*62500
+            if due >= finish:
+                break
+            if (lane + other // 20) % 20 not in (0, 7, 14):
+                wait += finish - max(due, p["dispatch"])
+        check(wait == p["wait"] > 0, "peak waiting time")
+        totals[p["op"]] += wait
+    check(bool(peaks) == bool(sum(result["behind"].values())) and
+          all(v <= result["behind"][k] for k, v in totals.items()), "peak coverage")
 
 
 def totals(storage):
@@ -205,7 +252,11 @@ def totals(storage):
 def report(rows, traces):
     from cycle_report import space_arm
     traced = [r for r in rows if space_arm(r["case"])["trace"]]
-    check(len(traced) == len(traces) == 4, "incomplete traces")
+    from cycle_report import wire_order
+    cases = [r["case"] for r in rows]
+    expected = 1 if cases == wire_order("pcie-minute") else 4
+    check((expected == 1 or cases == wire_order("pcie-space")) and len(traced) == len(traces) == expected,
+          "incomplete traces")
     print("| Slot | GETs ≥1 ms | Majority blocked | Wait behind GET s | Wait behind SET s | Wait between requests s |")
     print("|---:|---:|---:|---:|---:|---:|")
     for r, t in zip(traced, traces):
@@ -244,6 +295,17 @@ def report(rows, traces):
               " | ".join(f"{n:,}" for n in (v[0], v[4], v[8], sum(v[1:12:4]),
                                               sum(v[2:12:4]), sum(v[3:12:4]), v[16])) + " |")
 
+    if expected == 1:
+        print()
+        print("| Second | Op | Origin → owner | Later GET wait ms | Dispatch ms | RTT ms | "
+              "Owner queue ms | Data ms | Descriptor ms | Outside ms |")
+        print("|---:|---|---|---:|---:|---:|---:|---:|---:|---:|")
+        for p in sorted(traces[0]["peaks"], key=lambda p: -p["wait"])[:8]:
+            s = p["spans"]
+            values = (p["wait"], p["dispatch"], p["rtt"], s[2], s[5], s[7], p["rtt"]-sum(s))
+            print(f'| {p["second"]} | {p["op"]} | {p["origin"]} → {p["owner"]} | ' +
+                  " | ".join(f"{n/1e6:.3f}" for n in values) + " |")
+
 
 if __name__ == "__main__":
     import argparse
@@ -255,13 +317,14 @@ if __name__ == "__main__":
     from wire_report import report as verify_schedule
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("schedule", type=Path)
+    cli.add_argument("--pcie-minute", action="store_true")
     source = cli.add_mutually_exclusive_group(required=True)
     source.add_argument("--collect", type=Path)
     source.add_argument("--results", type=Path)
     args = cli.parse_args()
     rows = list(map(json.loads, args.schedule.read_text().splitlines()))
     with redirect_stdout(io.StringIO()):
-        verify_schedule(rows, "pcie-space", separate=True)
+        verify_schedule(rows, "pcie-minute" if args.pcie_minute else "pcie-space", separate=True)
     if args.collect:
         for row in rows:
             if space_arm(row["case"])["trace"]:

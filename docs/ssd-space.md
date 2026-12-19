@@ -8,7 +8,7 @@ A 512 MiB region has 32,768 pages per owner. With a 93% trigger the cleaner star
 
 A 2 GiB region has 131,072 pages per owner and starts cleaning at 121,891 pages. The [arrival replay](../ci/pcie_space.py) charges one, two or three pages per SET and an additional page for every expiring SET. Even without packing, the maximum foreground use through the minute is 103,515, 105,432, 102,599 and 101,564 pages. This leaves enough space to avoid any cleaning. Check the actual per-owner cleaner commits, retired and relocated pages, reads and writes in both geometries. Keep the same in-memory key limit.
 
-Run one minute on the smaller and then the larger region with instrumentation disabled. Run 16 seconds on the larger and then the smaller region with tracing. Repeat these four configurations in reverse. Each traced trial has 256,000 commands, below the recorder's 262,144-command limit. Compare durations only within matched pairs. Include the startup period and all completions after scheduled end. After a forced stop, reclaim the controller and verify all values and expected expirations just as in the original experiment.
+Run one minute on the smaller and then the larger region with instrumentation disabled. Run 16 seconds on the larger and then the smaller region with tracing. Repeat these four configurations in reverse. Each short traced trial has 256,000 commands, below the regular recorder's 262,144-command limit. Compare durations only within matched pairs. Include the startup period and all completions after scheduled end. After a forced stop, reclaim the controller and verify all values and expected expirations just as in the original experiment.
 
 ## How to read the measurements
 
@@ -121,3 +121,16 @@ Use `python3 -B ci/pcie_trace.py docs/results/gce-cycle-pcie-space.jsonl --resul
 The [original 47 ms result](remote-ssd.md#what-caused-the-47-ms-tail) makes queueing on an individual connection a plausible cause of long scheduled latencies. The next comparison varies the number of sockets on both region sizes. Keep the 20 logical arrival streams. Run the existing [client connection experiment](socket-count.md) over private mutual TLS with two polling threads. The 60-socket client assigns each key to a fixed connection by key ID modulo 60. All operations on a key remain ordered. Check every socket's GET and SET counts against the scheduled key IDs and compare the final versions. More sockets also change concurrency, owner assignment for incoming connections and client polling work.
 
 For this comparison only, use `--pcie-sockets` in the [two-host procedure](remote-ssd.md#procedure), including collection and reporting. Use a fresh directory and reserve 24 GiB through 40 GiB exclusively on the same disposable namespace. These eight trials use the streaming reporter for both socket counts. Each lasts a minute without new sessions, tracing or value caching. Run 20 then 60 on 512 MiB, 60 then 20 on 2 GiB and then reverse all four. Keep misses, refusals and worst seconds. Compare the scheduled end-to-end tail, the round trip, and the total GET delay from previous replies separately. A backlog can include many future requests waiting behind one late exchange.
+
+## A full minute of request timing
+
+The [seven bursts](remote-ssd.md#what-caused-the-47-ms-tail) occurred in one minute. A 16-second trace could miss most of them. Use a single 60-second pass of the 512 MiB configuration with 20 persistent connections and inline TLS. Record all 960,000 request pairs. This run measures an instrumented system. Compare with the uninstrumented trials separately.
+
+Only the Linux test targets `towerd_scratch` and `latency_scratch` accept this many paired samples. The server requires its sealed, preallocated recording file. Build the first target on the server and the second on the client. Use `--pcie-minute` in the [two-host procedure](remote-ssd.md#procedure), including collection and reporting. Reserve a fresh 512 MiB region starting at 40 GiB. Keep the same reset and verification hook. Allow at least 2 GiB of extra memory for offline analysis and keep the raw files private.
+
+For each scheduled second, identify the single exchange that overlapped the most waiting time across later GETs on that connection. A later GET can wait behind several exchanges. Sum only its actual overlap with each one. The verifier checks the operation, owner and wait against an independent pass through arrivals. The final table retains the eight largest examples from different seconds. Times on the server are relative intervals. The wait column adds simultaneous waits and can exceed the duration of a request.
+
+```bash
+python3 -B "$ROOT/ci/pcie_trace.py" --pcie-minute minute.jsonl --collect "$OUT" > peaks.jsonl
+python3 -B "$ROOT/ci/pcie_trace.py" --pcie-minute minute.jsonl --results peaks.jsonl
+```

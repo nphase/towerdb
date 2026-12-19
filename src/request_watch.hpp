@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
+#ifdef TOWER_SCRATCH
+#include "scratch.hpp"
+#endif
 #include "request_trace.hpp"
 #include <new>
 #ifdef __linux__
@@ -21,10 +24,15 @@ class RequestWatch {
 #ifdef __linux__
         constexpr int seals = F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL;
         struct stat st{};
+#ifdef TOWER_SCRATCH
+        constexpr auto limit = scratch::trace_limit;
+#else
+        constexpr auto limit = RequestTrace::group_limit;
+#endif
         if (fd < 3 || fcntl(fd, F_GET_SEALS) != seals || fstat(fd, &st) ||
             !S_ISREG(st.st_mode) || st.st_nlink || st.st_size <= 0 ||
             st.st_size % sizeof(RequestSample) ||
-            st.st_size / sizeof(RequestSample) > RequestTrace::group_limit)
+            st.st_size / sizeof(RequestSample) > limit)
             throw std::invalid_argument("invalid request recording");
         auto data = mmap(nullptr, st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         if (data == MAP_FAILED)

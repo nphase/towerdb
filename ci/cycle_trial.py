@@ -96,7 +96,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
         if scratch and scratch.get("trace"):
             from owner_watch import recorder, sealed_recording
             fd = stack.enter_context(recorder(4, timing=True))
-            size = 16 * 16000 * 19 * 8
+            seconds = 60 if WIRE_SUITES[path.name] == "pcie-minute" else 16
+            size = seconds * 16000 * 19 * 8
             requests = stack.enter_context(sealed_recording(size))
         p, client = stack.enter_context(serve(4, "--initialize", *options, stdout=log,
                                               watch_fd=fd, request_fd=requests, **fixture))

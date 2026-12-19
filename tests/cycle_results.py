@@ -86,6 +86,9 @@ def check_space():
     assert [a["clients"] for a in sockets] == [20, 60, 60, 20, 20, 60, 60, 20]
     assert [a["pages"]//256 for a in sockets] == [512, 512, 2048, 2048, 2048, 2048, 512, 512]
     assert all(a["region"].startswith("split-") and not a["trace"] for a in sockets)
+    minute, = wire_order("pcie-minute")
+    assert space_arm(minute) == dict(region="minute-1", slot=25, pages=131072, trace=True, clients=20)
+    wire_hosts.private_endpoint("10.0.1.2", "pcie-minute")
     reject(space_arm, wire_order("pcie")[0])
     # A previous SET can delay multiple future GETs on the same connection.
     arrivals = [0, 100, 300, 400, 500]
@@ -337,6 +340,22 @@ for bad in (dict(receipts[0], receipt="0"*64), dict(receipts[0], manifest=receip
             dict(receipts[0], generations=[1]*4), dict(receipts[0], changes=3),
             dict(receipts[0], kernels=pcie[0]["kernels"]), dict(receipts[0], expired=0)):
     reject(lambda rows: pcie_restore.validate(pcie, rows), [bad, *receipts[1:]])
+
+
+def check_peak():
+    from cycle_ledger import key_id, layout
+    owner = layout(58000)[key_id(0, 58000)]
+    # Slot 0 is a SET followed by GETs due 1.25 and 2.50 ms later.
+    peak = dict(second=1, slot=0, op="SET", origin=0, owner=owner, dispatch=50000,
+                rtt=3000000, wait=2350000, spans=[0, 0, 2000000]+[0]*10)
+    detail = dict(behind=dict(SET=2350000, GET=0), peaks=[peak])
+    pcie_trace.verify_peaks(pcie[0], detail)
+    for wrong in (dict(peak, wait=2350001), dict(peak, second=2), dict(peak, op="GET"),
+                  dict(peak, owner=(owner+1)%4), dict(peak, spans=[1])):
+        reject(lambda arg: pcie_trace.verify_peaks(pcie[0], dict(detail, peaks=[arg])), wrong)
+
+
+check_peak()
 
 
 def space_trials(suite, p99):
