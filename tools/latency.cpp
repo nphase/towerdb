@@ -249,7 +249,7 @@ int main(int argc, char** argv) try {
     bool local_windows = argc > 1 && std::string_view(argv[1]) == "--windows-local";
     const bool poll_gaps = argc > 1 && std::string_view(argv[1]) == "--windows-gaps";
     const bool streaming = argc > 1 && std::string_view(argv[1]) == "--windows-stream";
-    if ((poll_gaps || streaming) && (!churn || trace))
+    if ((poll_gaps || streaming) && (!churn || (trace && !(poll_gaps && relative_trace))))
         return 2;
     bool windows = local_windows || poll_gaps || streaming || (argc > 1 && std::string_view(argv[1]) == "--windows");
     if (windows) {

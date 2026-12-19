@@ -76,14 +76,15 @@ class OwnerWatch {
     Buffer* buffer;
     Timeline* timeline;
     uint64_t last_cpu = 0, refresh = 0, previous = 0;
-    void append(Event entry) {
+    Event* append(Event entry) {
         auto slot = buffer->count;
         if (slot >= std::size(buffer->entries)) {
             ++buffer->lost;
-            return;
+            return nullptr;
         }
         buffer->entries[slot] = entry;
         std::atomic_ref(buffer->count).store(slot + 1, std::memory_order_release);
+        return &buffer->entries[slot];
     }
     static uint64_t now() {
         using namespace std::chrono;
@@ -103,6 +104,41 @@ class OwnerWatch {
         buffer->first = previous;
         refresh = previous;
     }
+    // Version 3 shares the fixed event array with the slow phase and I/O
+    // events. Reserve at start so a killed process leaves an explicit open
+    // interval. Fields after end are source-loaded, drained and staged.
+    class Slice {
+        Event* row = nullptr;
+
+      public:
+        void begin(OwnerWatch& watch, char op) {
+            row = watch.append({uint64_t(op), now(), 0, 0, 0, 0});
+        }
+        void loaded() {
+            if (row)
+                row->cpu_or_checks = now();
+        }
+        void drained() {
+            if (row)
+                row->gap_end = now();
+        }
+        void staged() {
+            if (row)
+                row->gap = now();
+        }
+        void finish(bool published = true) {
+            if (!row)
+                return;
+            auto at = now();
+            if (!published) {
+                row->kind = 'X'; // expired candidates, no publication
+                row->gap = at;
+            }
+            std::atomic_ref(row->end).store(at, std::memory_order_release);
+            row = nullptr;
+        }
+    };
+    void enable_slices() { buffer->version = 3; }
     void mark(char phase) {
         uint64_t at = now();
         // Ordinarily read only the steady clock. Refresh CPU time just

@@ -1713,6 +1713,10 @@ struct Server {
         std::optional<OwnerWatch> watch;
         if (watch_buffer) {
             watch.emplace(watch_buffer, watch_timeline);
+            if (watch_timeline && cfg.request_watch_fd && cfg.async_reclaim) {
+                watch->enable_slices();
+                reactor->slice_watch = &*watch;
+            }
             if (cfg.file.empty()) {
                 device->progress_trace = std::make_shared<ProgressTrace>(1);
                 device->progress_trace->owner_watch = &*watch;

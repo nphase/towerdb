@@ -29,6 +29,10 @@ def live_order():
 
 
 def wire_order(suite="wire"):
+    if suite == "pcie-maintenance":
+        arms = ("trace", "plain", "pace", "pacetrace")
+        return [f"cycle-nativeinlinemaint{arm}-16000-mtls-58000-packed-{rep}"
+                for rep in (1, 2) for arm in (arms if rep == 1 else reversed(arms))]
     if suite == "pcie-minute":
         return ["cycle-nativeinlineminute-16000-mtls-58000-packed-1"]
     if suite in ("pcie-space", "pcie-sockets"):
@@ -77,7 +81,7 @@ def wire_order(suite="wire"):
 TARGET_WATCHED = ("targetwatch", "reportcpu")
 OWNER_WATCHED = ("ownerwatch", *TARGET_WATCHED)
 MULTI = ("multidrive", *OWNER_WATCHED)
-SPACE = ("pcie-space", "pcie-sockets", "pcie-minute")
+SPACE = ("pcie-space", "pcie-sockets", "pcie-minute", "pcie-maintenance")
 PCIE = ("pcie", *SPACE)
 ADMISSIONS = ("admission", "turnover", "burst", "handoff", *PCIE)
 WIRE_MODES = (*ADMISSIONS, "minute", "gaps", "proxy", "clock", "stream", "pulse", "native", "nativecheck", *MULTI)
@@ -94,6 +98,9 @@ def space_arm(case):
     if suite == "pcie-minute":
         return dict(region="minute-1", slot=25, pages=131072, trace=True, clients=20)
     index = wire_order(suite).index(case) + 1
+    if suite == "pcie-maintenance":
+        return dict(region=f"maint-{index}", slot=index+25, pages=131072, clients=20,
+                    trace="trace" in case, pace="pace" in case)
     arm = "wide" if "wide" in case else "near"
     sockets = suite == "pcie-sockets"
     prefix = "split-" if sockets else ""
@@ -178,7 +185,7 @@ def verify_drives(row, events):
           "per-drive writes")
 
 
-def validate(row):
+def validate(row, *, local_maintenance=False):
     timed = row["case"].startswith("cycle-ttl-")
     traced = row["case"] in trace_order() + compare_order()
     suite = "group-probes" if row["case"] in group_probe_order() else WIRE_SUITES.get(row["case"])
@@ -186,7 +193,9 @@ def validate(row):
         suite = "independent"
     if row["case"] in mget_order() + matched_mget_order():
         suite = "arrays"
-    gaps = suite == "gaps"
+    if local_maintenance:
+        check(suite == "pcie-minute" and row["fixture"] == "file-nvme-tcp", "local maintenance fixture")
+    gaps = suite == "gaps" or (local_maintenance and "poll_gaps" in row["plan"])
     minute = suite in ("minute", "gaps", "proxy", "group-probes", "independent", *ADMISSIONS)
     wire = suite is not None
     live = row["case"] in live_order() or wire
@@ -195,6 +204,8 @@ def validate(row):
     seconds = 300 if suite in STREAMING else 60 if minute else 6 if traced or live else 12
     control = space_arm(row["case"]) if suite in SPACE else None
     clients = control["clients"] if control else 20
+    if suite == "pcie-maintenance":
+        gaps = control["trace"]
     if suite == "pcie-space" and control["trace"]:
         seconds = 16
     if suite == "arrays":
@@ -231,11 +242,20 @@ def validate(row):
                     work_budgets=1, adaptive_wake=1, poll_us=250, rotate_accept=1, expiry_budget=8,
                     async_expiry=1, ring_start_pct=93, rejected_commands=0)
     scratch_fields = {"scratch_slot", "scratch_device_pages", "scratch_pcie"}
-    if suite in PCIE:
+    if local_maintenance:
+        expected.update(nvme_namespace_pages=131072, nvme_shard_pages=32768, scratch_pcie=0,
+                        scratch_slot=1, scratch_device_pages=262144)
+        check("rebind_ns" not in row and row["reopen_ns"] > 0 and
+              row["verified_by_owner"] == [layout(n).count(i) for i in range(4)],
+              "local restart coverage")
+    elif suite in PCIE:
         pages = control["pages"] if control else 131072
         expected.update(nvme_namespace_pages=pages, nvme_shard_pages=pages//4, scratch_pcie=1,
                         scratch_slot=control["slot"] if control else wire_order(suite).index(row["case"])+1)
-        regions = {"pcie": 9, "pcie-space": 48, "pcie-sockets": 80, "pcie-minute": 81}[suite]
+        if suite == "pcie-maintenance":
+            expected["pace_reclaim"] = int(control["pace"])
+        regions = {"pcie": 9, "pcie-space": 48, "pcie-sockets": 80, "pcie-minute": 81,
+                   "pcie-maintenance": 113}[suite]
         check(m["scratch_device_pages"] >= regions*131072 and row.get("rebind_ns", 0) > 0
               and row["reopen_ns"] > 0
               and row["verified_by_owner"] == [layout(n).count(i) for i in range(4)],

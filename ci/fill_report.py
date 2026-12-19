@@ -51,7 +51,8 @@ def read(path):
             row[key] = streamed
             continue
         if key == "CLIENT" and path.name.startswith(("cycle-trace-", "cycle-clock", "cycle-nativeinlineneartrace-",
-                                                    "cycle-nativeinlinewidetrace-", "cycle-nativeinlineminute-")):
+                                                    "cycle-nativeinlinewidetrace-", "cycle-nativeinlineminute-",
+                                                    "cycle-nativeinlinemainttrace-", "cycle-nativeinlinemaintpacetrace-")):
             continue
         if key == "TIMING" and path.name.startswith("dispatch-"):
             continue

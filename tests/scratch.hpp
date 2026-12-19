@@ -19,6 +19,9 @@ struct Region {
 inline Region region{};
 inline Region select(std::string_view expected, std::string_view actual,
                      std::string_view index, uint64_t total) {
+    const bool maintenance = index.starts_with("maint-") && index.size() == 7;
+    if (maintenance)
+        index.remove_prefix(6);
     const bool minute = index == "minute-1";
     if (minute)
         index.remove_prefix(7);
@@ -32,7 +35,8 @@ inline Region select(std::string_view expected, std::string_view actual,
     if ((sockets && !control) || expected.empty() || expected != actual || index.size() != 1 ||
         index.front() < '1' || index.front() > '8')
         throw std::invalid_argument("invalid scratch serial or trial number");
-    auto slot = minute ? uint64_t(25) : uint64_t(index.front() - '0') + (sockets ? 16 : control ? 8 : 0);
+    const uint64_t offset = maintenance ? 25 : sockets ? 16 : control ? 8 : 0;
+    auto slot = minute ? uint64_t(25) : uint64_t(index.front() - '0') + offset;
     Region trial{slot, total, wide ? 4 * pages : pages};
     if (trial.base() + trial.length > total)
         throw std::invalid_argument("scratch trial outside namespace");

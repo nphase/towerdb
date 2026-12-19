@@ -85,19 +85,40 @@ def validate(records, owners, duration):
                 previous = end
 
 
-def snapshot(fd, owners, origin, duration, *, timing=False):
+def snapshot(fd, owners, origin, duration, *, timing=False, slices=None):
     records = []
+    check(slices is None or (timing and not slices), "invalid maintenance recording request")
+    versions = {3} if slices is not None else {2, 3} if timing else {1}
+    encoding = None
     for i in range(owners):
         offset = i * STRIDE
         raw = os.pread(fd, HEADER.size, offset)
         check(len(raw) == HEADER.size, "short owner header")
         version, owner, first, last, count, lost, marks, threshold = HEADER.unpack(raw)
-        check((version, owner, lost, threshold) == (2 if timing else 1, i, 0, LIMIT) and first > 0 and
+        if encoding is None:
+            encoding = version
+        check(version in versions and version == encoding and
+              (owner, lost, threshold) == (i, 0, LIMIT) and first > 0 and
               count * EVENT.size <= STRIDE - HEADER.size, "invalid or overflowed owner watch")
         raw = os.pread(fd, count * EVENT.size, offset + HEADER.size)
         check(len(raw) == count * EVENT.size, "truncated owner recording")
-        phases, io = [], []
+        phases, io, maintenance = [], [], []
+        previous = first
         for kind, a, b, value, gap_end, gap in EVENT.iter_unpack(raw):
+            if version == 3 and kind in b"CEX":
+                check(previous <= a, "overlapping maintenance")
+                if not b:
+                    # An unfinished interval can only be ignored if the
+                    # process was killed after the last measured exchange.
+                    check(a >= origin + duration, "incomplete maintenance")
+                    previous = 1 << 64
+                    continue
+                check(a <= value <= gap_end <= gap <= b and (kind != ord("X") or gap == b),
+                      "invalid maintenance stages")
+                previous = b
+                if slices is not None:
+                    maintenance.append((chr(kind), (a, value, gap_end, gap, b)))
+                continue
             check(kind < 128 and a >= first and b-a >= LIMIT, "malformed owner event")
             if b <= origin or a >= origin + duration:
                 continue
@@ -108,6 +129,8 @@ def snapshot(fd, owners, origin, duration, *, timing=False):
             else:
                 check(not gap_end and not gap, "unexpected phase fields")
                 phases.append(event)
+        if slices is not None:
+            slices.append(maintenance)
         records.append(dict(owner=i, first=first-origin, last=last-origin, marks=marks,
                             phases=phases, io=io))
     validate(records, owners, duration)

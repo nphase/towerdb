@@ -27,7 +27,7 @@ LOOPBACK = "127.0.0.1"
 
 
 def max_log(case):
-    return (80 if WIRE_SUITES[case] == "pcie-minute" else 24) * 1024 * 1024
+    return (80 if WIRE_SUITES[case] in ("pcie-minute", "pcie-maintenance") else 24) * 1024 * 1024
 
 
 def settings(case):
@@ -46,11 +46,15 @@ def issue(args, case):
     trace = ["--trace-requests"] if WIRE_SUITES[case] == "clock" else []
     seconds = "6" if trace or WIRE_SUITES[case] in ("wire", "nativecheck") else "60"
     binary = "./latency"
-    if WIRE_SUITES[case] == "pcie-minute":
+    maintenance = WIRE_SUITES[case] == "pcie-maintenance"
+    if maintenance:
+        binary = "./latency_scratch"
+        trace = ["--trace-requests"] if space_arm(case)["trace"] else []
+    elif WIRE_SUITES[case] == "pcie-minute":
         binary, trace = "./latency_scratch", ["--trace-requests"]
     elif WIRE_SUITES[case] == "pcie-space" and space_arm(case)["trace"]:
         trace, seconds = ["--trace-requests"], "16"
-    window = "--windows-gaps" if WIRE_SUITES[case] == "gaps" else "--windows"
+    window = "--windows-gaps" if WIRE_SUITES[case] == "gaps" or (maintenance and trace) else "--windows"
     if WIRE_SUITES[case] in STREAMING:
         seconds, window = "300", "--windows-stream"
     clients = "20"

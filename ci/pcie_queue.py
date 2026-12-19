@@ -32,7 +32,26 @@ def charge(totals, groups, ends, start, stop):
         i += 1
 
 
-def analyze(row, trace, raw):
+def uncovered(events, active):
+    """Split maintenance at foreground boundaries. Charge foreground first."""
+    spans = []
+    i = 0
+    for kind, points in events:
+        for j, (start, stop) in enumerate(zip(points, points[1:])):
+            stage = j if kind == "C" else 4+j
+            while start < stop:
+                while i < len(active) and active[i][1] <= start:
+                    i += 1
+                end = min(stop, active[i][0]) if i < len(active) else stop
+                if start < end:
+                    spans.append((start, end, stage))
+                if end >= stop:
+                    break
+                start = active[i][1]
+    return spans
+
+
+def analyze(row, trace, raw, *, slices=None):
     digest = hashlib.sha256(raw).hexdigest()
     check(digest == trace["trace_sha256"] and len(raw) == row["LOAD"]["completed"] * REQUEST.size,
           "request file does not match the paired trace")
@@ -58,6 +77,12 @@ def analyze(row, trace, raw):
     # One row per operation type. Accumulate foreground coverage, never
     # infer which actor caused a wait from overlap alone.
     totals = [dict(queue=0, publication=[0]*4, active=[0]) for _ in range(2)]
+    if slices is not None:
+        spans = [uncovered(events, intervals)
+                 for events, intervals in zip(slices, active, strict=True)]
+        span_ends = [[p[1] for p in g] for g in spans]
+        for t in totals:
+            t["maintenance"] = [0]*8
     for x in REQUEST.iter_unpack(raw):
         t = totals[x[2]-1]
         owner, start, stop = x[4], x[16] or x[5], x[6]
@@ -65,6 +90,12 @@ def analyze(row, trace, raw):
         t["queue"] += stop-start
         charge(t["publication"], groups[owner], ends[owner], start, stop)
         charge(t["active"], active[owner], active_ends[owner], start, stop)
+        if slices is not None:
+            i = bisect_right(span_ends[owner], start)
+            while i < len(spans[owner]) and spans[owner][i][0] < stop:
+                a, b, stage = spans[owner][i]
+                t["maintenance"][stage] += min(b, stop) - max(a, start)
+                i += 1
     for t in totals:
         t["active"] = t["active"][0]
     return dict(case=row["case"], trace_sha256=digest, commits=list(map(len, groups)),
@@ -82,6 +113,10 @@ def verify(row, trace, result):
         p = t["publication"]
         check(len(p) == 4 and min(p) >= 0 and sum(p) <= t["active"] <= t["queue"]
               and t["queue"] > 0, "owner accounting")
+        if "maintenance" in t:
+            m = t["maintenance"]
+            check(len(m) == 8 and min(m) >= 0 and t["active"] + sum(m) <= t["queue"],
+                  "maintenance overlaps foreground")
         if not trace[op]["negative"]:
             check(t["queue"] <= row[op+"_SUM"]["rtt_ns"], "queue exceeds round trips")
 

@@ -78,6 +78,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
     if scratch is not None:
         check(handoff and count == 58000 and mtls and driver, "wrong scratch fixture")
         fixture.update(limit=16384, startup=180, scratch=scratch)
+        if scratch.get("pace"):
+            options.append("--pace-reclaim")
     if worker:
         options.extend(["--handshake-cpu", "5"])
         fixture["allowed"] = (2, 4, 5, 6, 8)
@@ -96,7 +98,7 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
         if scratch and scratch.get("trace"):
             from owner_watch import recorder, sealed_recording
             fd = stack.enter_context(recorder(4, timing=True))
-            seconds = 60 if WIRE_SUITES[path.name] == "pcie-minute" else 16
+            seconds = 16 if WIRE_SUITES[path.name] == "pcie-space" else 60
             size = seconds * 16000 * 19 * 8
             requests = stack.enter_context(sealed_recording(size))
         p, client = stack.enter_context(serve(4, "--initialize", *options, stdout=log,
@@ -123,6 +125,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
             time.sleep(.005)
             m = client.info()
         info = {k: m[k] for k in FIELDS}
+        if scratch is not None and "pace" in scratch:
+            info["pace_reclaim"] = m["pace_reclaim"]
         if scratch is not None:
             info.update({k: m[k] for k in ("scratch_slot", "scratch_device_pages", "scratch_pcie")})
         if arrays:
@@ -208,7 +212,9 @@ def recover(path, fixture, count, multi, worker):
     row.update(digest=digest, model=events)
     time.sleep(.12)  # Every acknowledged PX 100 deadline has now elapsed.
     begin = time.monotonic_ns()
-    if scratch is not None:
+    if scratch is not None and scratch["pci"] is None:
+        check(info["scratch_pcie"] == 0, "PCIe requires a rebind hook")
+    elif scratch is not None:
         # Never try a direct SPDK attach after killing the UIO owner.
         # The operator supplies a local hook for this disposable controller.
         subprocess.run([scratch["rebind"], scratch["pci"]], check=True, timeout=60)

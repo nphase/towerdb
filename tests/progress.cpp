@@ -115,9 +115,33 @@ int main() {
     timeline->command('F', 513*sec, 1, 1);
     require(next.tick == 513 && !next.io[0].total && !next.phases[3] && !next.slow_phases &&
             next.io[2].total == 1 && initial.io[0].total == 2);
+    watch.enable_slices();
+    OwnerWatch::Slice slice;
+    slice.begin(watch, 'C');
+    auto& clean = buffer->entries[1];
+    require(buffer->version == 3 && buffer->count == 2 && clean.kind == 'C' && !clean.end);
+    slice.loaded();
+    watch.io('R', 0, tick, 1, tick, tick); // Another event while the slice is open.
+    slice.drained();
+    slice.staged();
+    slice.finish();
+    require(clean.start <= clean.cpu_or_checks && clean.cpu_or_checks <= clean.gap_end &&
+            clean.gap_end <= clean.gap && clean.gap <= clean.end && buffer->entries[2].kind == 'R');
+    slice.begin(watch, 'E');
+    slice.loaded();
+    slice.drained();
+    slice.finish(false);
+    auto& skipped = buffer->entries[3];
+    require(skipped.kind == 'X' && skipped.gap == skipped.end && skipped.end >= skipped.gap_end);
     buffer->count = std::size(buffer->entries);
     watch.io('R', 0, tick, 1, tick, tick);
     require(buffer->count == std::size(buffer->entries) && buffer->lost == 1);
+    slice.begin(watch, 'C');
+    slice.loaded();
+    slice.drained();
+    slice.staged();
+    slice.finish();
+    require(buffer->lost == 2);
     trace.owner_watch = nullptr;
     size_t visited = 0;
     trace.visit([&](auto& w) {

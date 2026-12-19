@@ -18,7 +18,7 @@ from durable_report import check
 from network_trial import process, wait_port
 
 
-def measure(output, cmd, p, *, capacity=False, watch_target=None):
+def measure(output, cmd, p, *, capacity=False, watch_target=None, timeout=90):
     def cpu():
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
         return round((usage.ru_utime + usage.ru_stime) * 1e9)
@@ -28,7 +28,7 @@ def measure(output, cmd, p, *, capacity=False, watch_target=None):
             from watch_trial import watch
             proc = watch(cmd, env, out, p.pid, watch_target)
         else:
-            proc = subprocess.run(cmd, env=env, stdout=out, timeout=90)
+            proc = subprocess.run(cmd, env=env, stdout=out, timeout=timeout)
         if proc.returncode and not (capacity and proc.returncode == 3):
             raise subprocess.CalledProcessError(proc.returncode, cmd)
     result = dict(case=output.name, elapsed_ns=time.monotonic_ns() - begin, ticks=ticks(p) - server,

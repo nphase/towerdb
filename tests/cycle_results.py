@@ -90,6 +90,12 @@ def check_space():
     minute, = wire_order("pcie-minute")
     assert space_arm(minute) == dict(region="minute-1", slot=25, pages=131072, trace=True, clients=20)
     wire_hosts.private_endpoint("10.0.1.2", "pcie-minute")
+    trials = [space_arm(case) for case in wire_order("pcie-maintenance")]
+    assert [t["slot"] for t in trials] == list(range(26, 34))
+    assert [t["region"] for t in trials] == [f"maint-{i}" for i in range(1, 9)]
+    assert [t["pace"] for t in trials] == [False]*2 + [True]*4 + [False]*2
+    assert [t["trace"] for t in trials] == [True, False, False, True]*2
+    wire_hosts.private_endpoint("10.0.1.2", "pcie-maintenance")
     reject(space_arm, wire_order("pcie")[0])
     # A previous SET can delay multiple future GETs on the same connection.
     arrivals = [0, 100, 300, 400, 500]
@@ -433,6 +439,43 @@ assert sum(r["checked"] for r in guarded) == 1450000
 assert sum(r["LOAD"]["completed"] for r in guarded) == 21184000
 assert sum(r["SET"]["samples"] for r in guarded) == 3177600
 assert sum(len(r["windows"]) for r in guarded) == 1324
+
+def check_maintenance():
+    import tempfile
+    from owner_watch import EVENT, HEADER, LIMIT
+
+    def snapshot(*events):
+        with tempfile.TemporaryFile() as output:
+            output.write(HEADER.pack(3, 0, 10, 100, len(events), 0, 3, LIMIT))
+            for kind, *stamps in events:
+                output.write(EVENT.pack(ord(kind), *stamps))
+            output.flush()
+            slices = []
+            owner_watch.snapshot(output.fileno(), 1, 20, 70, timing=True, slices=slices)
+            return slices[0]
+
+    clean = ("C", 15, 50, 20, 25, 30)
+    expiry = ("E", 50, 65, 53, 56, 59)
+    skipped = ("X", 70, 80, 71, 72, 80)
+    events = snapshot(clean, expiry, skipped, ("C", 90, 0, 0, 0, 0))
+    assert len(events) == 3
+    for invalid in [("X", 55, 60, 56, 57, 58), ("E", 49, 65, 53, 56, 59),
+                    ("C", 56, 0, 0, 0, 0), ("C", 56, 65, 62, 59, 64)]:
+        reject(lambda event: snapshot(clean, event), invalid)
+    # Compare every nanosecond with a direct foreground-first classifier.
+    for left in range(5, 85):
+        for right in range(left, 86):
+            spans = pcie_queue.uncovered(events, [(left, right)])
+            times = {n: k for a, b, k in spans for n in range(a, b)}
+            assert len(times) == sum(b-a for a, b, _ in spans)
+            assert times == {n: i + (0 if op == "C" else 4)
+                             for op, points in events
+                             for i, (a, b) in enumerate(zip(points, points[1:]))
+                             for n in range(a, b) if not left <= n < right}
+
+
+check_maintenance()
+
 
 def check_queue_overlap():
     combined = pcie_queue.union([(8, 11), (0, 3), (2, 4), (0, 1), (12, 19), (11, 12)])

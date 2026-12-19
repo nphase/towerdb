@@ -308,6 +308,7 @@ template <class Clock> class BasicReactor {
 
     // These DMA slots are separate from the GET pool. Only the owner moves
     // the cursor, after every slot is released and no command is publishing.
+    OwnerWatch::Slice maintenance_slice;
     void start_reclaim() {
         if (page_pace && db.log.automatic && db.log.remaining) {
             if (db.pages() - db.log.gap >= page_pace->next)
@@ -320,12 +321,16 @@ template <class Clock> class BasicReactor {
         background_reads = 0;
         background_search = {};
         reclamation = Phase::reading;
+        if (slice_watch)
+            maintenance_slice.begin(*slice_watch, 'C');
         if (requests)
             reclaim_trace = requests->reclaim(trace_owner, db.epoch() + 1, extra_slices);
         if (reclaim_trace)
             reclaim_trace->begin = clock.point();
         db.plan_reclaim(*copy);
         submit_copy();
+        if (slice_watch && !copy_pending)
+            maintenance_slice.loaded();
         if (reclaim_trace) {
             reclaim_trace->submitted = clock.point();
             if (!copy_pending)
@@ -342,10 +347,16 @@ template <class Clock> class BasicReactor {
         background_reads = 0;
         background_search = {};
         expiry = Phase::reading;
+        if (slice_watch)
+            maintenance_slice.begin(*slice_watch, 'E');
         submit_copy();
+        if (slice_watch && !copy_pending)
+            maintenance_slice.loaded();
         expiry_reads += copy_pending;
     }
     void finish_expiry() {
+        if (slice_watch)
+            maintenance_slice.finish(expiry == Phase::publishing);
         expiry = Phase::idle;
         foreground_due = !queue.empty();
         if (db.expiry_pending(clock.wall_ms()))
@@ -662,6 +673,8 @@ template <class Clock> class BasicReactor {
                 reclaim_trace->done = clock.point();
                 reclaim_trace = nullptr;
             }
+            if (slice_watch)
+                maintenance_slice.finish();
             reclamation = Phase::idle;
             ++reclaim_commits;
             reclaim_writes += writer->data_commands();
@@ -733,7 +746,11 @@ template <class Clock> class BasicReactor {
         // Drain plans on old locators before moving any index entry. This
         // also runs when the entire source window was in cache.
         if (expiry == Phase::reading && !copy_pending && !pending) {
+            if (slice_watch)
+                maintenance_slice.drained();
             if (db.stage_expiry(clock.wall_ms(), *copy, *writer)) {
+                if (slice_watch)
+                    maintenance_slice.staged();
                 expiry = Phase::publishing;
                 reads_since_copy = 0;
             } else
@@ -742,7 +759,11 @@ template <class Clock> class BasicReactor {
         if (reclamation == Phase::reading && !copy_pending && !pending) {
             if (reclaim_trace)
                 reclaim_trace->drained = clock.point();
+            if (slice_watch)
+                maintenance_slice.drained();
             db.stage_reclaim(clock.wall_ms(), *copy, *writer, coalesce_reclaim);
+            if (slice_watch)
+                maintenance_slice.staged();
             if (reclaim_trace) {
                 static_assert(Engine::slice_extents == std::tuple_size_v<decltype(ReclaimTrace::data)>);
                 reclaim_trace->staged = clock.point();
@@ -762,6 +783,8 @@ template <class Clock> class BasicReactor {
             poll_probe();
         if (copy_pending) {
             poll_copy();
+            if (!copy_pending && slice_watch)
+                maintenance_slice.loaded();
             if (!copy_pending && reclaim_trace)
                 reclaim_trace->loaded = clock.point();
         }
@@ -877,6 +900,7 @@ template <class Clock> class BasicReactor {
   public:
     ReactorTiming timing;
     RequestLog* requests = nullptr;
+    OwnerWatch* slice_watch = nullptr;
     size_t trace_owner = 0;
     size_t submitted = 0, peak = 0, full = 0, storage_refusals = 0, key_limit_refusals = 0;
     size_t probe_reads = 0, ttl_probe_reads = 0, gets_during_probe = 0;
