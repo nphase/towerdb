@@ -15,6 +15,8 @@ This is evidence from the [original failed virtual SSD run](remote-ssd.md#what-c
 
 The next useful measurement is the first delayed command on each lane in a repeat on separate hosts. Keep timings for the previous reply, admission, overwrite probe, owner queue, data, each barrier, descriptor and send. Include the client and host progress measurements. Compare the [two and 512 descriptor locations](descriptor-rotation.md) while keeping the data capacity and both barriers fixed. The [write-order experiment](write-order.md) shows that rapid address reuse can build a queue this large. These timestamps cannot identify the original initiating event.
 
+The [address comparison with isolated SSD probes](write-onsets.md#test-against-the-original-database-run) also rules out all four owners reaching a 1 MiB boundary together within four pages at 57.752 s, conditional on the original positions and append order.
+
 ## The 60 ms example
 
 Slot 927,379 was due 57.9611875 seconds into the run. Slot 929,283 was due **119 ms later**. The second record's expiry was only 55 ms later on the server clock. Even allowing for rounding and a clock running 5% slow, at most 56 / 0.95 = 58.948 ms of client time could have separated the two staging events. Neither request could be staged before it was due. The first therefore reached staging at least 119 − 56 / 0.95 = 60.0526 ms after its scheduled arrival.

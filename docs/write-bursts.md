@@ -4,6 +4,8 @@
 
 This is [trial 13 of the isolated virtual SSD experiment](write-order.md#how-millisecond-writes-created-a-50-ms-queue). It recorded 50.292 ms p99 from scheduled arrival to the second flush. Both write positions rotated through two locations each. The database in the [original failed trial](remote-ssd.md#what-caused-the-47-ms-tail) reused two descriptor locations per owner and wrote record data across many pages. Its 47.25 ms p99 was for GETs on another host. This experiment demonstrates a queueing mechanism on virtual storage. No per-write trace survives from the original seven bursts.
 
+[Burst onset analysis](write-onsets.md) found that 531 of 551 bursts in the six mixed 8192-page and two-page probes began near a common address boundary. Only two of seven groups reaching 47.186 ms did. The two-page-only probe below built a long queue without an advancing address sequence.
+
 ## What happened during those 22 pairs?
 
 The shortest sequence in trial 13 starts at pair 25,752 on owner 3, counting from zero. It inherited 11.697 ms of waiting. The calculation above excludes that wait. On the original timeline **all four owners had writes outstanding simultaneously for 98.36% of the 68.703 ms interval**. The longest gap between completion checks on any of the 182 writes overlapping that interval was 32.679 µs. The mirror test, trial 4, took 28 consecutive pairs to build a delay of at least 47.186 ms. The four owners had writes outstanding together for 98.28% of that interval, with the largest check gap at 34.960 µs.
