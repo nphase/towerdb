@@ -30,7 +30,7 @@ def distribution(values):
                 late=sum(v >= BUDGET for v in values), ms=sum(v >= PERIOD for v in values))
 
 
-def analyze(raw, trial, pairs=PAIRS):
+def analyze(raw, trial, pairs=PAIRS, *, ordered_service=None):
     check(1 <= trial <= 16 and pairs in (1000, PAIRS), "invalid probe")
     check(len(raw) == HEADER.size + 16 * pairs * COMMAND.size, "incomplete probe")
     first, second, stride = TRIALS[trial-1]
@@ -90,6 +90,9 @@ def analyze(raw, trial, pairs=PAIRS):
                 dominated += 5*(available-due) >= 4*(previous-due)
             cap_extreme += replay_end-due >= ORIGINAL
         end = max(end, previous)
+    if ordered_service is not None:
+        # Capture owner-local order before distribution sorts the samples.
+        ordered_service.extend(service[i:i+pairs] for i in range(0, len(service), pairs))
     stages = {k: dict(distribution(v), seconds=late[k], tight=tight[k], initial=initial[k])
               for k, v in commands.items()}
     return dict(trial=trial, first=first, second=second, stride=stride, reverse=reverse,

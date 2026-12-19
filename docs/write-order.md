@@ -31,6 +31,8 @@ The [analyzer](../ci/write_order.py) uses the later of a pair's due time and its
 
 **Connection to the 47 ms incident.** This demonstrates how a succession of much shorter writes can produce a queue of that magnitude without any network, TLS or client polling. The probe's unit of work is a pair of writes with two barriers. The failed run measured GETs from scheduled arrival to reply, and only its descriptors regularly recycled two pages. The closest probe configuration reached 26–39 ms scheduled pair p99. The [final burst has sparse SET timestamps](ssd-staging.md) but no individual write completion times. This experiment establishes a plausible mechanism, leaving the initiating event in that run unresolved.
 
+The [sequence replay](write-bursts.md) found that 22 consecutive pairs in trial 13 could build 47.703 ms of latency starting from an empty queue. During 98.36% of that interval all four owners had writes outstanding at once. Moving the measured service times one pair at a time reduced calculated p99 to 3.447–3.460 ms across five permutations.
+
 ### Engineering decision
 
 The [experimental database build](descriptor-rotation.md) tests a 512-page descriptor rotation with the same data capacity and two barriers as a two-slot control. At 4 KiB per page, the new reservation is 2 MiB per owner. The fixture checks the generation history and checksums on reopen. After fault testing, four remote pairs with 20 persistent connections and 100 ms expiry showed 47–50% lower scheduled GET p99. All 480 seconds still missed the target. Keep the production format unchanged while investigating [read-side latency](read-path-budget.md) and testing on independent physical devices.
