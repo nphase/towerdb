@@ -55,6 +55,7 @@ struct Inbox {
     std::atomic<size_t> resumed_gets = 0, before_clean_gets = 0, queued_commit_gets = 0;
     std::atomic<size_t> mgets = 0, mget_reads = 0, mget_shared = 0, mget_collisions = 0, mget_gets = 0;
     std::atomic<size_t> group_probe_reads = 0, group_probe_cached = 0, group_probe_joins = 0;
+    std::atomic<size_t> overwrite_hits = 0;
     std::atomic<size_t> early_probe_reads = 0, early_probe_cached = 0;
     std::atomic<size_t> probes = 0, ttl_probes = 0, concurrent_gets = 0, joined_sets = 0;
     int cpu = -1; // Set before the startup barrier and constant thereafter.

@@ -25,7 +25,8 @@ def read(path):
         if key == "WINDOW" and path.name.startswith(("steady-", "ramp-", "watch-", "cycle-", "alloc-", "prefix-", "progress-", "expiry-", "expiry100-", "expirywait-", "expiryio-")):
             row.setdefault("windows", []).append({k: int(v) for k, v in (p.split("=") for p in parts)})
             continue
-        if key == "SCHEDULE_NS" and path.name.startswith(("cycle-nativeearlydelay-", "cycle-nativedraindelay-")):
+        if key == "SCHEDULE_NS" and path.name.startswith(("cycle-nativeearlydelay-", "cycle-nativedraindelay-",
+                                                       "cycle-nativehotkeydelay-", "cycle-nativediskkeydelay-")):
             check(len(parts) == 1 and "schedule_ns" not in row and int(parts[0]) > 0, "invalid origin")
             row["schedule_ns"] = int(parts[0])
             continue

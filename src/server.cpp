@@ -95,6 +95,7 @@ struct Config {
     bool profile_handshakes = false;
     int handshake_cpu = -1;
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
+    size_t overwrite_cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1, checkpoint_step_pct = 50;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
     bool adaptive_wake = false, rotate_accept = false, reuse_replies = false;
@@ -325,6 +326,8 @@ Config options(int argc, char** argv) {
             c.pages = number(v, 1ULL << 40);
         else if (k == "--cache-mib")
             c.cache_mib = v == "0" ? 0 : number(v, 1ULL << 20);
+        else if (k == "--overwrite-cache-mib")
+            c.overwrite_cache_mib = v == "0" ? 0 : number(v, 1ULL << 20);
         else if (k == "--expiry-budget")
             c.expiry_budget = number(v, 32);
         else if (k == "--resume-gets") {
@@ -422,6 +425,8 @@ Config options(int argc, char** argv) {
     }
     if (c.async_mget && (!c.yield_reads || !c.overlap || c.read_depth < 2 || !c.file.empty()))
         throw std::invalid_argument("--async-mget requires SPDK, --overlap-reads, --read-depth at least 2 and --yield-reads or --work-budgets");
+    if (c.overwrite_cache_mib && (!c.async_probes || c.format != Engine::Format::ring))
+        throw std::invalid_argument("--overwrite-cache-mib requires --ring and --async-probes");
     if (c.early_probes && (!c.async_probes || !c.work_budgets))
         throw std::invalid_argument("--early-probes requires --async-probes and --work-budgets");
     if (c.group_probes && (!c.async_probes || c.group_sets < 2 || c.read_depth < 3))
@@ -772,6 +777,8 @@ struct Server {
             inbox->mget_collisions = reactor->multi.collisions;
             inbox->mget_gets = reactor->multi.gets;
         }
+        if (cfg.overwrite_cache_mib)
+            inbox->overwrite_hits = engine->overwrite_hits;
         if (cfg.early_probes) {
             inbox->early_probe_reads = reactor->early_probe_reads;
             inbox->early_probe_cached = reactor->early_probe_cached;
@@ -1032,6 +1039,8 @@ struct Server {
                     field(prefix + "early_probe_reads", peer.early_probe_reads);
                     field(prefix + "early_probe_cached", peer.early_probe_cached);
                 }
+                if (cfg.overwrite_cache_mib)
+                    field(prefix + "overwrite_hits", peer.overwrite_hits);
                 field(prefix + "probe_reads", peer.probes);
                 field(prefix + "ttl_probe_reads", peer.ttl_probes);
                 field(prefix + "gets_during_probe", peer.concurrent_gets);
@@ -1083,6 +1092,12 @@ struct Server {
             field("mget_shared", reactor->multi.shared);
             field("mget_collisions", reactor->multi.collisions);
             field("gets_during_mget", reactor->multi.gets);
+        }
+        if (cfg.overwrite_cache_mib) {
+            field("overwrite_cache_mib", cfg.overwrite_cache_mib);
+            field("overwrite_cache_bytes", engine->overwrite_cache_bytes());
+            if (!group)
+                field("overwrite_hits", engine->overwrite_hits);
         }
         field("early_probes", cfg.early_probes);
         if (cfg.early_probes && !group) {
@@ -1757,6 +1772,8 @@ struct Server {
             device->progress_trace = std::make_shared<ProgressTrace>();
         device->profile_reads = cfg.profile_get;
         const size_t cache_pages = cfg.cache_mib * (1048576 / page);
+        if (cfg.overwrite_cache_mib)
+            engine->configure_overwrite_cache(cfg.overwrite_cache_mib * 1048576);
         if (cfg.ring_cache)
             engine->configure_ring_cache(cache_pages);
         else

@@ -1,0 +1,42 @@
+{
+  "case": "cycle-nativediskkeydelay-16000-mtls-7820-packed-1",
+  "LOAD": {
+    "completed": 960000,
+    "in_window": 959999,
+    "drain_ns": 110403
+  },
+  "GET": {
+    "samples": 816000,
+    "dispatch_p99_ns": 26869759,
+    "rtt_p99_ns": 939007,
+    "p50_ns": 151295,
+    "p99_ns": 27885567,
+    "p999_ns": 98172927,
+    "p9999_ns": 116523007,
+    "max_ns": 126221774
+  },
+  "SET": {
+    "samples": 144000,
+    "dispatch_p99_ns": 26345471,
+    "rtt_p99_ns": 2170879,
+    "p50_ns": 262655,
+    "p99_ns": 28639231,
+    "p999_ns": 98959359,
+    "p9999_ns": 118489087,
+    "max_ns": 126015982
+  },
+  "CAPACITY": {
+    "offered": 960000,
+    "refused": 0,
+    "refused_in_window": 0
+  },
+  "schedule_ns": 1180724250563841,
+  "checked": 0,
+  "outcome": "Client finished. The parser rejected SCHEDULE_NS before cold recovery. Excluded from the paired results.",
+  "sha256": {
+    "client": "ebedc2b7de1bacbfc12d23393668bfc93ace99b267288d898d2df2929c5d86da",
+    "result": "7c2799c8d558d5b550942847a1ad3999739d7ecccbbb4491aaed0c66f916cea2",
+    "origins.jsonl": "f924a90b2eaf18d834da1c3169969e3217333d27a8e0069938bcf297166f3d91",
+    "clocks": "35083333289319bfe623af43b0a14949503be00b93d4fb96a7d3cd30b8d33475"
+  }
+}

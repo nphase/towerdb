@@ -21,7 +21,7 @@ trial() (
     local label=$1 rate=$2 dist=$3
     shift 3
     local output="/out/$label"
-    if [[ $label != owners-* && $label != export-* && $label != runtime-signals && $label != runtime-order && $label != runtime-copy && $label != runtime-probe && $label != runtime-mget ]]; then
+    if [[ $label != owners-* && $label != export-* && $label != runtime-overwrite && $label != runtime-signals && $label != runtime-order && $label != runtime-copy && $label != runtime-probe && $label != runtime-mget ]]; then
         mkdir "$output"
     fi
     echo "RUN $label $rate $dist"
@@ -88,11 +88,15 @@ trial() (
         rpc.py bdev_delay_create -b scratch -d delayed -r 50000 -t 50000 -w 0 -n 0
         target=delayed
     fi
+    if [[ $label == runtime-overwrite ]]; then
+        rpc.py bdev_delay_create -b scratch -d delayed -r 20000 -t 20000 -w 0 -n 0
+        target=delayed
+    fi
     if [[ $label == runtime-probe || $label == runtime-mget ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 250000 -t 250000 -w 0 -n 0
         target=delayed
     fi
-    if [[ $label == cycle-nativeearlydelay-* || $label == cycle-nativedraindelay-* ]]; then
+    if [[ $label == cycle-nativehotkeydelay-* || $label == cycle-nativediskkeydelay-* || $label == cycle-nativeearlydelay-* || $label == cycle-nativedraindelay-* ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 120 -t 120 -w 0 -n 0
         target=delayed
     fi
@@ -142,7 +146,7 @@ trial() (
             python3 -B /src/ci/mget_trial.py "$output"
             if [[ $label == *arraywatch-* ]]; then finish_target_watch; fi
             return ;;
-        cycle-nativeearly-*|cycle-nativedrain-*|cycle-nativeearlydelay-*|cycle-nativedraindelay-*|cycle-nativeparallel-*|cycle-nativeserial-*|cycle-nativefifo-*|cycle-nativeindependent-*)
+        cycle-nativehotkey-*|cycle-nativediskkey-*|cycle-nativehotkeydelay-*|cycle-nativediskkeydelay-*|cycle-nativeearly-*|cycle-nativedrain-*|cycle-nativeearlydelay-*|cycle-nativedraindelay-*|cycle-nativeparallel-*|cycle-nativeserial-*|cycle-nativefifo-*|cycle-nativeindependent-*)
             python3 -B /src/ci/group_probe_trial.py "$output"
             return ;;
         cycle-wire-*|cycle-minute-*|cycle-gaps-*|cycle-wait[12]-*|cycle-poll[12]-*|cycle-clock*|cycle-stream*|cycle-pulse*|cycle-native*|cycle-turn*)
@@ -232,7 +236,7 @@ trial() (
         python3 -B /src/tests/spdk_group.py "${label#owners-}" "$@"
         return
     fi
-    if [[ $label == runtime-signals || $label == runtime-order || $label == runtime-copy || $label == runtime-probe || $label == runtime-mget ]]; then
+    if [[ $label == runtime-overwrite || $label == runtime-signals || $label == runtime-order || $label == runtime-copy || $label == runtime-probe || $label == runtime-mget ]]; then
         python3 -B "/src/tests/runtime_${label#runtime-}.py" "$@"
         return
     fi
@@ -897,6 +901,11 @@ case "${1:-sweep}" in
         for label in $labels; do
             trial "$label" 16000 uniform
         done ;;
+    overwrite-cache|overwrite-delay)
+        labels=$(cd /src/ci && python3 -B -c 'from cycle_report import overwrite_order; import sys; print(*overwrite_order(sys.argv[1] == "overwrite-delay"))' "$1")
+        for label in $labels; do
+            trial "$label" 16000 uniform
+        done ;;
     early-probes|early-delay)
         labels=$(cd /src/ci && python3 -B -c 'from cycle_report import early_probe_order; import sys; print(*early_probe_order(sys.argv[1] == "early-delay"))' "$1")
         for label in $labels; do
@@ -917,6 +926,7 @@ case "${1:-sweep}" in
     runtime-mget)
         trial runtime-mget 0 ordering
         trial owners-mget 0 recovery ;;
+    runtime-overwrite) trial runtime-overwrite 0 ordering ;;
     runtime-early) trial runtime-probe 0 ordering ;;
     runtime-probes)
         trial runtime-probe 0 ordering

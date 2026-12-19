@@ -575,7 +575,7 @@ template <class Clock> class BasicReactor {
         w.tried_probe = true;
         if (!can_overwrite(w.args, ttl_probes) || space_pressure(w.args))
             return;
-        auto plan = db.plan_get(w.args[1]);
+        auto plan = db.plan_overwrite(w.args[1]);
         if (!plan)
             return;
         WorkProfile::Scope issuing(db.work, WorkProfile::command);
@@ -615,7 +615,7 @@ template <class Clock> class BasicReactor {
             for (size_t j = 0; j < p.checks; ++j)
                 if (w.args[1] == queue[j].args[1])
                     return;
-            auto plan = db.plan_get(w.args[1]);
+            auto plan = db.plan_overwrite(w.args[1]);
             if (!plan)
                 return;
             auto& check = checks[p.checks];
@@ -1395,7 +1395,7 @@ template <class Clock> class BasicReactor {
                 return;
             }
             if (async_probes && can_overwrite(args, ttl_probes)) {
-                if (auto plan = db.plan_get(args[1])) {
+                if (auto plan = db.plan_overwrite(args[1])) {
                     if (auto hit = device.cached_pages(plan->block, plan->pages)) {
                         auto checked = verify_key(*plan, args[1], *hit);
                         db.begin_command(true);

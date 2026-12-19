@@ -54,6 +54,17 @@ class Engine {
     size_t capacity, span;
     uint64_t generation = 0;
     Bank active;
+    // Ring slots never move between keys except through erase and insert.
+    // Keep exact, owned key bytes only. No cached value, TTL or locator.
+    struct OverwriteKey {
+        size_t slot = SIZE_MAX;
+        uint16_t length = 0;
+        char bytes[256];
+    };
+    std::unique_ptr<OverwriteKey[]> overwrite_keys;
+    size_t overwrite_slots = 0;
+    bool known_key(Index::Probe candidate, View key) const;
+    void erase_active(Index::Probe p);
     // In the circular layout used is the physical append position. Occupied
     // includes at most two skipped pages when an extent cannot fit at the end.
     bool ring;
@@ -182,6 +193,7 @@ class Engine {
     };
   private:
     std::optional<ReadPlan> plan_candidate(Index::Probe candidate) const;
+    std::optional<ReadPlan> plan_overwrite(View key) const;
 
   public:
     std::optional<ReadPlan> plan_get(View key) const;
@@ -195,6 +207,9 @@ class Engine {
     };
     Candidate inspect_get(const ReadPlan& plan, View key, uint64_t now, const PageViews& pages) const;
     std::vector<std::optional<Record>> multi_get(const std::vector<View>& keys, uint64_t now);
+    void configure_overwrite_cache(size_t bytes);
+    size_t overwrite_cache_bytes() const { return overwrite_slots * sizeof(OverwriteKey); }
+    size_t overwrite_hits = 0;
     void put(Record r);
     void batch(std::vector<Record> records);
     void commit(CommitPublisher* helper = nullptr);

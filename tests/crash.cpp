@@ -482,17 +482,22 @@ static void step_cuts() {
     std::cout << cuts << " high-fill reuse cuts and " << completed << " completions passed\n";
 }
 
-static void grouped_cuts(bool probes = false) {
+static void grouped_cuts(bool probes = false, bool warm_keys = false) {
     size_t traces = 0;
+    const auto format = warm_keys ? Engine::Format::ring : Engine::Format::banks;
+    const int acknowledged = probes && !warm_keys ? 7 : 5;
+    const int complete = acknowledged + (probes ? 2 : 0);
     for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288}) {
-        // Two additional boundaries for probing and two for the cold GET.
-        for (int boundary = 0; boundary <= (probes ? 9 : 5); ++boundary) {
+        // An exact key hit drops the probe and keeps both cold GET boundaries.
+        for (int boundary = 0; boundary <= complete; ++boundary) {
             CopyMedia media;
             media.paused = false;
             ReplyTarget first, a, b, read;
             const std::string x(8192, 'x'), y(8192, 'y');
             {
-                Engine db(media, 32, true);
+                Engine db(media, 32, true, format);
+                if (warm_keys)
+                    db.configure_overwrite_cache(16384);
                 media.configure_cache(probes ? 0 : 16);
                 db.batch({{"a", "1"}, {"b", "2"}});
                 db.commit();
@@ -514,15 +519,17 @@ static void grouped_cuts(bool probes = false) {
                     r.shutdown();
                 } catch (const Loss&) {
                 }
+                if (warm_keys && (r.probe_reads || db.overwrite_hits != 2))
+                    throw std::runtime_error("grouped keys were not verified in memory");
             }
             media.cache = media.stable;
             media.configure_cache(0);
             media.remaining = -1;
-            Engine reopened(media, 32);
+            Engine reopened(media, 32, false, format);
             auto left = reopened.get("a", 0).value().value, right = reopened.get("b", 0).value().value;
             bool old = left == "1" && right == "2", updated = left == x && right == y;
-            bool ack = boundary >= (probes ? 7 : 5);
-            bool visible = boundary == (probes ? 9 : 5);
+            bool ack = boundary >= acknowledged;
+            bool visible = boundary == complete;
             if (!(updated || (!ack && old)) || reopened.get("prior", 0).value().value != "yes" ||
                 a.output != (ack ? "+OK\r\n" : "") || b.output != a.output ||
                 read.output != (visible ? bulk(y) : ""))
@@ -530,7 +537,7 @@ static void grouped_cuts(bool probes = false) {
             ++traces;
         }
     }
-    std::cout << traces << (probes ? " overwrite" : "")
+    std::cout << traces << (warm_keys ? " cached-key" : probes ? " overwrite" : "")
               << " shared SET publication fault traces passed" << std::endl;
 }
 
@@ -1244,6 +1251,7 @@ int main() {
     step_cuts();
     grouped_cuts();
     grouped_cuts(true);
+    grouped_cuts(true, true);
     copy_cuts(true, false, false, true);
     for (bool repeat : {false, true}) {
         reuse_cuts(false, repeat);

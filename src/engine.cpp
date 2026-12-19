@@ -476,6 +476,30 @@ void Engine::wrap(size_t pages) {
     ++ring_stats.wraps;
 }
 
+void Engine::configure_overwrite_cache(size_t bytes) {
+    if (!ring || overwrite_keys || bytes < sizeof(OverwriteKey))
+        throw std::invalid_argument("invalid ring overwrite cache");
+    auto n = std::min(active.index.slots(), bytes / sizeof(OverwriteKey));
+    overwrite_keys = std::make_unique<OverwriteKey[]>(n);
+    overwrite_slots = n;
+}
+
+bool Engine::known_key(Index::Probe p, View key) const {
+    if (!p.found || !overwrite_keys)
+        return false;
+    const auto& entry = overwrite_keys[p.pos % overwrite_slots];
+    return entry.slot == p.pos && key == View(entry.bytes, entry.length);
+}
+
+void Engine::erase_active(Index::Probe p) {
+    if (overwrite_keys && p.found) {
+        auto& entry = overwrite_keys[p.pos % overwrite_slots];
+        if (entry.slot == p.pos)
+            entry.slot = SIZE_MAX;
+    }
+    active.index.erase(p);
+}
+
 void Engine::append(Bank& b, const Record& r, Index::Probe p) {
     WorkProfile::Scope timing(&b == &active ? nullptr : work, WorkProfile::shadow_append);
     auto data = encode(r);
@@ -500,9 +524,18 @@ void Engine::append(Bank& b, const Record& r, Index::Probe p) {
     if (r.deleted) {
         if (p.found)
             --b.count;
-        b.index.erase(p);
+        if (&b == &active)
+            erase_active(p);
+        else
+            b.index.erase(p);
     } else {
         b.index.set(p, addr);
+        if (overwrite_keys && &b == &active) {
+            auto& entry = overwrite_keys[p.pos % overwrite_slots];
+            entry.slot = p.pos;
+            entry.length = static_cast<uint16_t>(r.key.size());
+            std::memcpy(entry.bytes, r.key.data(), r.key.size());
+        }
         b.note(p.pos, r.expires);
         if (!p.found)
             ++b.count;
@@ -535,8 +568,14 @@ void Engine::put(Record r) { put_checked(std::move(r), {}); }
 void Engine::put_checked(Record r, std::optional<uint64_t> verified) {
     if (r.key.size() > 256 || r.value.size() > 8192)
         throw std::length_error("key/value limit");
-    auto p = verified ? active.index.find(hash_key(r.key), [](uint64_t) { return true; })
-                      : probe(active, r.key);
+    // Recheck the current first candidate at staging, even for grouped
+    // writes. Another member may have replaced a slot or evicted the key.
+    const bool lookup = !verified && overwrite_keys && !r.deleted;
+    auto p = verified || lookup ? active.index.find(hash_key(r.key), [](uint64_t) { return true; })
+                                : probe(active, r.key);
+    const bool hit = lookup && known_key(p, r.key);
+    if (lookup && p.found && !hit)
+        p = probe(active, r.key);
     if (verified && (!p.found || active.index.address(p) != *verified))
         throw std::logic_error("stale overwrite probe");
     if (!p.found && r.deleted)
@@ -544,6 +583,7 @@ void Engine::put_checked(Record r, std::optional<uint64_t> verified) {
     if (!p.found && active.count == capacity)
         throw Full("key limit", Full::Limit::keys);
     append(active, r, p);
+    overwrite_hits += hit;
     if (log.remaining)
         log.changed = true;
     dirty = true;
@@ -572,6 +612,13 @@ std::optional<Record> Engine::get(View key, uint64_t now) {
     if (!probe(active, key, &r).found || (r.expires && r.expires <= now))
         return {};
     return r;
+}
+
+std::optional<Engine::ReadPlan> Engine::plan_overwrite(View key) const {
+    auto p = active.index.find(hash_key(key), [](uint64_t) { return true; });
+    if (known_key(p, key))
+        return {};
+    return plan_candidate(p);
 }
 
 std::optional<Engine::ReadPlan> Engine::plan_get(View key) const {
@@ -928,6 +975,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
     auto emit = [&](Output& out) {
         wrap((out.bytes.size() + page - 1) / page);
         for (auto& m : out.moves)
+            // Relocation preserves the index slot and full key. Only the address changes.
             active.index.set(m.probe, location(active.used * page + m.pos, m.bytes, m.expires));
         active.pending.swap(out.bytes);
         drain(active);
@@ -951,7 +999,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
             if (!p.found)
                 return;
             if (r.expires && r.expires <= now) {
-                active.index.erase(p);
+                erase_active(p);
                 --active.count;
                 ++expired;
                 return;

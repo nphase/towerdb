@@ -15,6 +15,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Attribute active gaps on loopback](docs/work.md) to storage progress, inbox handling, socket work and synchronous drains.
 - [x] [Compare asynchronous overwrite reads](docs/probes.md) with full-key verification and bounded admission during the read.
 - [x] [Start SET verification during an earlier read](docs/early-probes.md) with a reserved slot, full-key verification and the existing publication gate. Test native and Seastar, including process loss.
+- [x] [Cache exact keys for overwrites](docs/overwrite-cache.md) under a per-owner limit. Check collisions, expiry, eviction, durable ordering, process loss and both runtimes. Compare with an uncached control during cleaning.
+- [ ] Measure a partially resident overwrite key set with a separate client and physical NVMe. Sweep key popularity and compare time waiting on the same connection, storage reads, GET service and scheduled p99 at equal memory cost.
 - [ ] Repeat early checks on independent storage and client hosts. Compare the first delayed read on each connection, grouped write counts and scheduled latency during sustained cleaning.
 - [x] [Test four owners with controlled CPU contention](docs/contention.md), including reply timing, disconnect and shutdown.
 - [x] [Compare polling and adaptive notification](docs/wide.md) on four owners with 256-byte keys and 8 KiB values. Retain the slow trials and reconcile storage refusals by owner.

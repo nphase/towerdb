@@ -11,7 +11,7 @@ import time
 
 from clock_bounds import bounds
 from cycle_trial import measure, run
-from cycle_report import early_probe_order, group_probe_order, independent_order, validate
+from cycle_report import early_probe_order, group_probe_order, independent_order, overwrite_order, validate
 from durable_report import check
 from tls import certificates
 
@@ -29,8 +29,8 @@ def clock_samples(stop, samples):
 
 
 def trial(path):
-    delayed = path.name in early_probe_order(True)
-    check(delayed or path.name in group_probe_order() + independent_order() + early_probe_order(),
+    delayed = path.name in early_probe_order(True) + overwrite_order(True)
+    check(delayed or path.name in overwrite_order() + group_probe_order() + independent_order() + early_probe_order(),
           "unexpected trial")
     os.sched_setaffinity(0, {9})
     with tempfile.TemporaryDirectory() as name:

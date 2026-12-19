@@ -175,6 +175,12 @@ def independent_order():
             for policy, rep in (("fifo", 1), ("independent", 1), ("independent", 2), ("fifo", 2))]
 
 
+def overwrite_order(delay=False):
+    suffix = "delay" if delay else ""
+    return [f"cycle-native{kind}{suffix}-16000-mtls-7820-packed-{rep}"
+            for kind, rep in (("diskkey", 1), ("hotkey", 1), ("hotkey", 2), ("diskkey", 2))]
+
+
 def early_probe_order(delay=False):
     suffix = "delay" if delay else ""
     return [f"cycle-native{kind}{suffix}-16000-mtls-7820-packed-{rep}"
@@ -242,7 +248,8 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     timed = row["case"].startswith("cycle-ttl-")
     traced = row["case"] in trace_order() + compare_order()
     early = row["case"] in early_probe_order() + early_probe_order(True)
-    suite = "group-probes" if early or row["case"] in group_probe_order() else WIRE_SUITES.get(row["case"])
+    overwrite = row["case"] in overwrite_order() + overwrite_order(True)
+    suite = "group-probes" if early or overwrite or row["case"] in group_probe_order() else WIRE_SUITES.get(row["case"])
     if row["case"] in independent_order():
         suite = "independent"
     if row["case"] in mget_order() + matched_mget_order():
@@ -379,6 +386,12 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
                         mtls_pending=0, mtls_limit_refused=0, mtls_abandoned=0,
                         mtls_handshakes=21, mtls_authenticated=21,
                         independent_gets=int(label.startswith("cycle-nativeindependent-")))
+    if overwrite:
+        enabled = label.startswith("cycle-nativehotkey")
+        expected.update(overwrite_cache_mib=int(enabled), early_probes=0)
+        check(("schedule_ns" in row) == (row["case"] in overwrite_order(True))
+              and m["overwrite_cache_bytes"] == (2560 * 272 if enabled else 0),
+              "wrong overwrite cache setup")
     if early:
         expected.update(early_probes=int(label.startswith("cycle-nativeearly")))
         check(("schedule_ns" in row) == (row["case"] in early_probe_order(True)),
@@ -411,6 +424,11 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
         if expires(slot + 1):
             ttl_refusals[layout(n)[key_id(slot, n)]] += 1
     for e, o, refused_px in zip(events, owners, ttl_refusals):
+        if overwrite:
+            hits = o["overwrite_hits"]
+            check(type(hits) is int and 0 <= hits <= e["writes"]
+                  and (hits > 0) == enabled and hits + o["probe_reads"] <= e["writes"] + e["errors"],
+                  "inconsistent overwrite counts")
         check(("ttl_probe_reads" in o) == (timed or traced or live), "wrong probe coverage")
         if live:
             runs, peak = o["ring_extra_runs"], o["ring_extra_max_ns"]

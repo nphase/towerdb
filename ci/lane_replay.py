@@ -30,15 +30,20 @@ def savings(write, rtt, spans):
 
 class Lane:
     """One outstanding exchange. Keep the original nonblocking dispatch cost."""
-    def __init__(self):
-        self.ready = [0]*len(SCENARIOS)
+    def __init__(self, scenarios=SCENARIOS):
+        self.ready = [0]*len(scenarios)
 
     def advance(self, due, sent, finish, write, spans):
+        return self.advance_by(due, sent, finish, savings(write, finish-sent, spans))
+
+    def advance_by(self, due, sent, finish, reductions):
         other = sent-max(self.ready[0], due)
         check(due >= 0 and other >= 0 and finish > sent, "invalid client order")
         cost = finish-sent
         delays = []
-        for i, saving in enumerate(savings(write, cost, spans)):
+        check(len(reductions) == len(self.ready) and reductions[0] == 0, "missing baseline")
+        for i, saving in enumerate(reductions):
+            check(0 <= saving <= cost, "invalid service reduction")
             wait = max(0, self.ready[i]-due)
             duration = wait+other+cost-saving
             self.ready[i] = due+duration
@@ -47,7 +52,8 @@ class Lane:
         return delays
 
 
-def analyze(folder, item):
+def replay(folder, item, scenarios, discount):
+    """Apply per-request savings on a fixed client schedule, then rebuild each backlog."""
     row, trace = item["row"], item["trace"]
     path = folder / row["case"]
     raw, client = (path/"requests.bin").read_bytes(), (path/"client").read_bytes()
@@ -63,11 +69,11 @@ def analyze(folder, item):
         check(1 <= lane <= 20 and slot < ops and offsets[slot] < 0, "server order")
         offsets[slot] = i * REQUEST.size
     check(min(offsets) >= 0, "missing requests")
-    lanes = [Lane() for _ in range(20)]
+    lanes = [Lane(scenarios) for _ in range(20)]
     owners = layout(58000)
     lines = (line.split() for line in client.splitlines() if line.startswith(b"CLIENT "))
-    reads = [array("Q") for _ in SCENARIOS]
-    blocked = [0]*len(SCENARIOS)
+    reads = [array("Q") for _ in scenarios]
+    blocked = [0]*len(scenarios)
     for slot, ((key, write), parts) in enumerate(zip(stream(58000, ops), lines, strict=True)):
         _, lane, seq, kind, due, sent, finish = parts
         due, sent, finish = map(int, (due, sent, finish))
@@ -75,29 +81,36 @@ def analyze(folder, item):
         check((int(lane), int(seq), kind, due) ==
               (slot%20+1, slot//20, b"SET" if write else b"GET", slot*62500)
               and x[2] == 1+write and x[4] == owners[key], "request mismatch")
-        times = lanes[slot%20].advance(due, sent, finish, write, durations(x))
+        spans = durations(x)
+        check(sum(spans) <= finish-sent, "server outside client interval")
+        times = lanes[slot%20].advance_by(due, sent, finish, discount(x, finish-sent, spans))
         if not write:
             for i, (elapsed, wait) in enumerate(times):
                 reads[i].append(elapsed)
                 blocked[i] += wait
     result = {k: trace[k] for k in ("case", "trace_sha256", "client_sha256")}
     result["scenarios"] = {}
-    for name, samples, wait in zip(SCENARIOS, reads, blocked, strict=True):
+    for name, samples, wait in zip(scenarios, reads, blocked, strict=True):
         check(len(samples) == 816000, "read count")
         values = sorted(samples)
         result["scenarios"][name] = dict(elapsed_ns=sum(values), blocked_ns=wait,
             late=sum(v >= TARGET for v in values), p99_ns=percentile(values, 9900),
             p999_ns=percentile(values, 9990), max_ns=values[-1])
+    return result
+
+
+def analyze(folder, item):
+    result = replay(folder, item, SCENARIOS, lambda r, cost, spans: savings(r[2] == 2, cost, spans))
     verify(result, item)
     return result
 
 
-def verify(result, item):
+def verify_metrics(result, item, scenarios, writes_only):
     row, trace = item["row"], item["trace"]
     check(all(result[key] == trace[key] for key in ("case", "trace_sha256", "client_sha256")),
           "wrong replay source")
     tests = result["scenarios"]
-    check(set(tests) == set(SCENARIOS), "missing or extra replay cases")
+    check(set(tests) == set(scenarios), "missing or extra replay cases")
     baseline = tests["observed"]
     check(baseline["elapsed_ns"] == row["GET_SUM"]["elapsed_ns"] and
           baseline["blocked_ns"] == row["DISPATCH"]["blocked_ns"] and
@@ -111,9 +124,16 @@ def verify(result, item):
               0 <= r["blocked_ns"] <= r["elapsed_ns"] and
               r["elapsed_ns"]-r["blocked_ns"] <= baseline["elapsed_ns"]-baseline["blocked_ns"],
               "invalid replay totals")
-        if name in ("cap_descriptor", "instant_set"):
+        if name in writes_only:
             check(baseline["elapsed_ns"]-r["elapsed_ns"] == baseline["blocked_ns"]-r["blocked_ns"],
                   "SET change affected GET service time")
+
+
+def verify(result, item):
+    verify_metrics(result, item, SCENARIOS, ("cap_descriptor", "instant_set"))
+    row = item["row"]
+    tests = result["scenarios"]
+    baseline = tests["observed"]
     for high, low in (("cap_descriptor", "instant_set"), ("no_queue", "no_queue_handoff"),
                       ("no_handoff", "no_queue_handoff"), ("no_get_io", "no_queue_handoff_get_io"),
                       ("no_queue_handoff", "no_queue_handoff_get_io")):

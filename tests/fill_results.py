@@ -245,6 +245,8 @@ if all(path.exists() for path in sources):
     assert len(groups[-1]) == 12
     groups.append(list(map(json.loads, (results/"docker-queue-origins.jsonl").read_text().splitlines())))
     assert len(groups[-1]) == 4
+    groups.append(list(map(json.loads, (results/"docker-overwrite-cache.jsonl").read_text().splitlines())))
+    assert len(groups[-1]) == 8
     groups.append([live_trial(results / f"{stem}.txt", results / f"{stem}.json")
                    for stem in ("docker-live-churn", "docker-live-million")])
     for scale, order in (("pilot", "BA"), ("million", "BA"), ("control", "ABCCBA"),
@@ -267,7 +269,7 @@ if all(path.exists() for path in sources):
         assert counts in register, (group[0]["case"] if group is not trials else "Total", counts)
     fast = [r for r in trials if r["GET"]["p99_ns"] < 250000]
     qualified = [r for r in fast if r["LOAD"]["completed"] == r["plan"]["rate"] * r["plan"]["seconds"]]
-    assert len(trials) == 741 and len(fast) == 140 and len(qualified) == 129
+    assert len(trials) == 749 and len(fast) == 140 and len(qualified) == 129
     assert {r["case"].split("-")[0] for r in qualified} == {
         "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp", "progress", "alloc", "prefix", "cycle", "set"}
     assert all(r["CAPACITY"]["refused"] == 0 for r in qualified)
