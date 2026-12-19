@@ -49,9 +49,9 @@ assert r[0] == (1000, 0) and r[-1] == (1000-195-4-16, 0)
 r = lane.advance(1200, 1220, 1320, False, [0]*13)
 assert all(pair == (120, 0) for pair in r)
 
-for name in ("commands", "rotation"):
+for name in ("commands", "rotation", "cache"):
     rows = list(map(json.loads, (repo/f"docs/results/gce-{name}-lanes.jsonl").read_text().splitlines()))
-    trials = recordings(rotation=name == "rotation")
+    trials = recordings(rotation=name == "rotation", cache=name == "cache")
     for result, item in zip(rows, trials, strict=True):
         verify(result, item)
         for key in ("case", "client_sha256", "trace_sha256"):

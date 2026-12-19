@@ -106,12 +106,19 @@ def analyze(folder, item):
 
 
 def verify_stages(group, resident):
-    duration = lambda key: group[key]["ns"]
+    def duration(key):
+        return group[key]["ns"]
+
     e, r, q, h, d, b, o = map(duration, FIELDS)
     queue, handoff, data, work, send, sq, sh, sb = map(duration, STAGES)
     check(r == queue+handoff+data+work+send+o and q == r-queue and
           h == q-handoff and d == q-data and b == d-handoff and
           sq == e-queue and sh == e-handoff and sb == e-queue-handoff, "unbalanced read stages")
+    for name in STAGES:
+        check(set(group[name]) == {"ns", "p99", "late"} and
+              all(type(v) is int for v in group[name].values()) and
+              group[name]["ns"] >= group[name]["late"] * TARGET and
+              group[name]["p99"] <= group[name]["ns"], "invalid stage measurements")
     for metric in ("ns", "p99", "late"):
         values = [group[name][metric] for name in STAGES]
         check(min(values) >= 0 and
@@ -169,6 +176,21 @@ def verify(result, item):
           "client or server budget mismatch")
 
 
+def cache_report(results, items):
+    """Show direct stage measurements, including transfer time by route and width."""
+    print("| Trial | Bytes | Owner | GETs | GET p99 | Queue | Handoff | Read I/O | Send | Outside |")
+    print("|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|")
+    for result, item in zip(results, items, strict=True):
+        verify(result, item)
+        for g in result["groups"]:
+            if g["size"] not in (0, 8192):
+                continue
+            fields = ("elapsed", "queue", "handoff", "data", "send", "outside")
+            cells = " | ".join(f'{g[name]["p99"]/1000:.1f}' for name in fields)
+            print(f'| {item["row"]["cache_trial"]} | {g["size"] or "all"} | '
+                  f'{g["route"]} | {g["count"]:,} | {cells} |')
+
+
 def report(items):
     fields = FIELDS + STAGES if "send" in items[0]["groups"][0] else FIELDS
     print("| Run | Bytes | Route | GETs | " + " | ".join(fields) + " |")
@@ -202,3 +224,6 @@ if __name__ == "__main__":
         for result, trial in zip(results, recordings(args.rotation, args.cache), strict=True):
             verify(result, trial)
         report(results)
+        if args.cache:
+            print()
+            cache_report(results, recordings(cache=True))

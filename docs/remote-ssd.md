@@ -4,7 +4,7 @@ The `pcie` schedule repeats the [handshake worker experiment](remote-tls.md) wit
 
 ## Recovery coverage
 
-**All 45 guarded virtual SSD trials recovered the expected state.** They include 41 one-minute runs and four shorter traces on three pairs of Linux VMs. The first 37 used the original layout. The [last eight](descriptor-rotation.md) tested an experimental descriptor area. The original failed restart is excluded. In each trial the server drained replies, lost the process to SIGKILL and reopened after an operator-controlled reset. The guest kernel and virtual SSD survived. One comparison needed a second verification pass after an error in the Python checker. In another trial, an unrecognized trace name delayed the first verification until the parser was fixed. The table counts only completed value comparisons.
+**All 57 guarded virtual SSD trials recovered the expected state.** They include 53 one-minute runs and four shorter traces on four pairs of Linux VMs. The first 37 used the original layout. The next eight [compared two and 512 descriptor pages](descriptor-rotation.md). The last 12 [varied the cache budget](resident-reads.md) on the experimental layout and reopened with the cache disabled. The original failed restart is excluded. In each trial the server drained replies, lost the process to SIGKILL and reopened after an operator-controlled reset. The guest kernel and virtual SSD survived. One comparison needed a second verification pass after an error in the Python checker. In another trial, an unrecognized trace name delayed the first verification until the parser was fixed. The table counts only completed value comparisons.
 
 | Evidence | Forced stops | Scheduled commands | Durable SETs | Key checks after restart |
 |---|---:|---:|---:|---:|
@@ -15,9 +15,11 @@ The `pcie` schedule repeats the [handshake worker experiment](remote-tls.md) wit
 | [Cleaning, expiry and pacing](maintenance-queue.md#ssd-comparison) | 8 | 7,680,000 | 1,152,000 | 464,000 |
 | [Descriptor and data write timing](ssd-commands.md) | 4 | 3,840,000 | 576,000 | 232,000 |
 | [Two vs 512 descriptor pages](descriptor-rotation.md) | 8 | 7,680,000 | 1,152,000 | 464,000 |
-| Total | 45 | 40,384,000 | 6,057,600 | 2,610,000 |
+| [Resident and uncached reads](resident-reads.md#virtual-ssd-results) | 8 | 7,680,000 | 1,152,000 | 464,000 |
+| [Partial cache](resident-reads.md#when-the-cache-is-smaller-than-the-log) | 4 | 3,840,000 | 576,000 | 232,000 |
+| Total | 57 | 51,904,000 | 7,785,600 | 3,306,000 |
 
-Every trial used 58,000 keys and verified all final values and expected expiries. There were no refusals. **None of 2,524 scheduled seconds met the latency target.** The [cross-host restore](#cold-restore-on-a-separate-kernel) added another 1,856,000 key checks on file copies. These counts describe repeated checks of the same population. The tests do not establish capacity at 100 billion records or durability through loss of power.
+Every trial used 58,000 keys and verified all final values and expected expiries. There were no refusals. **239 of 3,244 scheduled seconds met the latency target.** Four full-cache trials passed 237 seconds. Two partial-cache trials passed one second each. Only the four full-cache minutes passed at the run level. The totals exclude preload and synthetic response probes. The [cross-host restore](#cold-restore-on-a-separate-kernel) added another 1,856,000 key checks on file copies. These counts describe repeated checks of the same population. The tests do not establish capacity at 100 billion records or durability through loss of power.
 
 ## Failed recovery on direct reattachment
 

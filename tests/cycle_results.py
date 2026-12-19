@@ -531,12 +531,14 @@ for row in resident:
     reject(maintenance_report.verify, dict(row=dict(row, SIZ=dict(row["SIZ"], **{"8192_samples": 1}))))
     reject(maintenance_report.verify, dict(row=dict(row, cache_trial=1)))
     reject(maintenance_report.verify, dict(row=dict(row, info=dict(row["info"], trial_cache_page_misses=1))))
+from cache_report import cache_counts, partial_report, report as cache_report
 partial_rows = pcie_queue.read(repo/"docs/results/docker-partial.jsonl")
 assert [r["cache_trial"] for r in partial_rows] == [9, 10]
 assert [r["info"]["cache_mib"] for r in partial_rows] == [256, 496]
 for row in partial_rows:
     maintenance_report.verify(dict(row=row))
     assert row["digest"] == resident[0]["digest"] and row["reopened_cache_mib"] == 0
+    assert min(cache_counts(row)) > 0
     reject(validate, row)
     for name in ("trial_cache_page_hits", "trial_cache_page_misses", "trial_pages_read"):
         reject(maintenance_report.verify, dict(row=dict(row, info=dict(row["info"], **{name: 0}))))
@@ -630,6 +632,73 @@ assert sum(r["LOAD"]["completed"] for r in all_restarts) == 40384000
 assert sum(r["SET"]["samples"] for r in all_restarts) == 6057600
 assert sum(len(r["windows"]) for r in all_restarts) == 2524
 assert all(w["p99_ns"] >= 250000 for r in all_restarts for w in r["windows"])
+
+
+from admission_report import exact_deadlines
+
+cached_runs = pcie_queue.read(repo/"docs/results/gce-cache.jsonl")
+with redirect_stdout(StringIO()) as table:
+    cache_report(cached_runs)
+assert table.getvalue().strip() in (repo/"docs/resident-reads.md").read_text()
+reject(cache_report, cached_runs[::-1])
+reject(cache_report, cached_runs[:-1])
+measured = [item["row"] for item in cached_runs]
+assert [r["cache_trial"] for r in measured] == list(range(1, 9))
+for r in measured:
+    reject(wire_verify, dict(r, cache_trial=1 + r["cache_trial"]%8))
+    reject(wire_verify, dict(r, reopened_cache_mib=512))
+    reject(wire_verify, dict(r, info=dict(r["info"], scratch_descriptor_pages=2)))
+    if r["info"]["cache_mib"]:
+        assert cache_counts(r)[1] == 0
+assert all(r["GET"]["max_ns"] < 11150000 for r in measured)
+for mib, cache_totals in ((0, (12387727, 0, 3101177, 240, 0)), (512, (0, 12495612, 10287, 3, 4))):
+    group = [r for r in measured if r["info"]["cache_mib"] == mib]
+    assert len(group) == 4
+    stats = [exact_deadlines(r) for r in group]
+    assert (sum(r["info"]["trial_pages_read"] for r in group),
+            sum(r["info"]["trial_cache_page_hits"] for r in group),
+            sum(d["late"] for d in stats), sum(d["missed_seconds"] for d in stats),
+            sum(d["meets_get_p99"] for d in stats)) == cache_totals
+assert sum(r["GET_8192"]["p99_ns"] < 250000 for r in measured) == 3
+for r in measured:
+    m = r["info"]
+    payload, data_pages = write_volume(r)
+    assert (payload, data_pages) == (918923480, 404110)
+    ratio = m["pages_written"] * 4096 / payload
+    joined = sum(o["joined_sets"] for o in m["owners"])
+    if m["cache_mib"]:
+        assert 6.015 <= ratio < 6.025 and 3 <= joined <= 168
+    else:
+        assert 5.87 <= ratio < 5.9 and 10255 <= joined <= 12288
+    assert 264_000_000 <= r["rebind_ns"] < 270_000_000
+    assert 1_130_000_000 <= r["reopen_ns"] < 1_240_000_000
+
+
+partial_runs = pcie_queue.read(repo/"docs/results/gce-partial.jsonl")
+with redirect_stdout(StringIO()) as table:
+    partial_report(partial_runs)
+assert table.getvalue().strip() in (repo/"docs/resident-reads.md").read_text()
+reject(partial_report, partial_runs[::-1])
+reject(partial_report, partial_runs[:-1])
+assert [r["cache_trial"] for r in partial_runs] == [9, 10, 11, 12]
+assert [exact_deadlines(r)["missed_seconds"] for r in partial_runs] == [60, 59, 59, 60]
+for r in partial_runs:
+    assert r["digest"] == measured[0]["digest"] and not exact_deadlines(r)["meets_get_p99"]
+    reject(wire_verify, dict(r, cache_trial=r["cache_trial"]-8))
+    reject(wire_verify, dict(r, info=dict(r["info"], cache_mib=512)))
+    reject(wire_verify, dict(r, reopened_cache_mib=512))
+    reject(wire_verify, dict(r, info=dict(r["info"], trial_pages_read=0)))
+near = partial_runs[1:3]
+assert sum(cache_counts(r)[1] for r in near) == 52460
+assert sum(exact_deadlines(r)["late"] for r in near) == 58451
+all_restarts += measured + partial_runs
+assert len(all_restarts) == 57 and sum(r["checked"] for r in all_restarts) == 3306000
+assert sum(r["LOAD"]["completed"] for r in all_restarts) == 51904000
+assert sum(r["SET"]["samples"] for r in all_restarts) == 7785600
+assert sum(r["CAPACITY"]["refused"] for r in all_restarts) == 0
+assert sum(len(r["windows"]) for r in all_restarts) == 3244
+assert sum(len(r["windows"])-exact_deadlines(r)["missed_seconds"] for r in all_restarts) == 239
+assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 4
 
 
 def check_maintenance():

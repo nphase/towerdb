@@ -44,6 +44,17 @@ The [rotation traces](results/gce-rotation-lanes.jsonl) cover two matched pairs.
 | rotate512 2 | 816.1 | 816.1 | 714.8 | 629.8 | 584.7 | 796.7 | 550.9 | 323.1 |
 | rotate2 2 | 1,546.2 | 1,368.1 | 767.0 | 1,331.2 | 659.5 | 1,513.5 | 610.3 | 361.0 |
 
+## Cached and uncached reads
+
+The [cache trials](results/gce-cache-lanes.jsonl) show a limit of holding independent timings fixed. Taking out GET I/O while preserving the original queue, SET costs and polling intervals leaves 564–593 µs p99. Even removing queue, handoff and GET I/O together leaves 266–272 µs. The [measured resident runs](resident-reads.md) did better. All data was in cache, including sources for overwrite checks, cleaning and expiry. The server spent less time handling replies and waiting for cross-core transfers. Keeping the original timings would miss those effects.
+
+| Trace | Observed | Cap descriptor | Instant SET | No GET I/O | No queue | No handoff | No queue or handoff | Also no GET I/O |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| cache0 1 | 775.2 | 775.2 | 682.0 | 592.9 | 542.7 | 756.7 | 502.8 | 272.4 |
+| cache128 1 | 235.8 | 235.8 | 235.8 | 235.8 | 235.3 | 230.4 | 229.9 | 229.9 |
+| cache128 2 | 227.1 | 227.1 | 227.1 | 227.1 | 226.6 | 222.0 | 221.7 | 221.7 |
+| cache0 2 | 743.4 | 743.4 | 669.7 | 564.2 | 535.6 | 728.1 | 497.7 | 266.2 |
+
 ## Reproduction
 
 Use the original per-request recordings on a private machine. Each trial directory must contain the files `client` and `requests.bin` with the digests in the corresponding trace summary. The small JSONL results in the repository support checking the totals and regenerating the tables without the raw recordings.
@@ -51,6 +62,8 @@ Use the original per-request recordings on a private machine. Each trial directo
 ```sh
 python3 -B ci/lane_replay.py commands --collect /path/to/command-recordings > commands.jsonl
 python3 -B ci/lane_replay.py rotation --collect /path/to/rotation-recordings > rotation.jsonl
+python3 -B ci/lane_replay.py cache --collect /path/to/cache-recordings > cache.jsonl
+python3 -B ci/lane_replay.py cache --results docs/results/gce-cache-lanes.jsonl
 python3 -B ci/lane_replay.py commands --results docs/results/gce-commands-lanes.jsonl
 python3 -B ci/lane_replay.py rotation --results docs/results/gce-rotation-lanes.jsonl
 ```
