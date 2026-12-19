@@ -19,6 +19,8 @@
 
 [The final burst](ssd-staging.md#before-the-write-reached-its-owner) included two SETs that were over 50 ms late before the client could send them. Five following GETs were already past the p99 bin floor at that point. This assumes a continuous server clock with up to 5% rate variation. The original measurements do not identify which earlier operation started the queue.
 
+[At least 123 requests started and finished](ssd-progress.md) on five connections while one of the late SETs waited to reach staging. The same client thread handled 46. This follows from marker order alone and excludes a continuous stop of the whole system for that entire wait. The first six bursts lack comparable evidence.
+
 **Queues on the later SSD runs.** [Replay of 12 uncached minutes](queue-origins.md) traced 94.69% of GET waiting to queues starting with SET. Even removing all waiting for previous replies left GET p99 at 588–750 µs. Rotation reduced stalls associated with descriptor writes, including cleaning. Keep measuring read service separately.
 
 **Checking old records on SET.** In [four later SSD traces](overwrite-cache.md) 31.8% of cumulative GET queue time for owner waits of at least 50 µs overlapped a SET reading the prior record. In replay, omitting checks and time queued during them still left GET p99 at 707–1,374 µs. A bounded cache of exact keys eliminated asynchronous SET probes in four small local trials. All eight local trials including controls passed recovery, and every second missed 250 µs. Keep the option off by default. Check partial coverage and GET service on independent hardware.

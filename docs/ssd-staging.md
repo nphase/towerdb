@@ -17,6 +17,8 @@ The next useful measurement is the first delayed command on each lane in a repea
 
 The [address comparison with isolated SSD probes](write-onsets.md#test-against-the-original-database-run) also rules out all four owners reaching a 1 MiB boundary together within four pages at 57.752 s, conditional on the original positions and append order.
 
+The [progress analysis](ssd-progress.md) counts complete exchanges inside each delayed SET's wait. It separates evidence from timestamp order alone, clock-rate assumptions and physical placement.
+
 ## The 60 ms example
 
 Slot 927,379 was due 57.9611875 seconds into the run. Slot 929,283 was due **119 ms later**. The second record's expiry was only 55 ms later on the server clock. Even allowing for rounding and a clock running 5% slow, at most 56 / 0.95 = 58.948 ms of client time could have separated the two staging events. Neither request could be staged before it was due. The first therefore reached staging at least 119 − 56 / 0.95 = 60.0526 ms after its scheduled arrival.
