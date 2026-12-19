@@ -16,6 +16,7 @@ import tempfile
 import time
 
 from cycle_ledger import expires, key, layout, replay, value
+from cycle_report import WIRE_SUITES, space_arm
 from durable_report import check
 from network import Client, serve
 from wire_hosts import marker, same_pair
@@ -48,6 +49,20 @@ def describe(folder, row):
                 generations=generations, manifest=hashlib.sha256(body).hexdigest())
 
 
+def selection(row):
+    # The scratch binary maps an explicit region name to each slot.
+    # Do not let a large-control image silently select a narrow backup.
+    suite = WIRE_SUITES[row["case"]]
+    slot = row["info"]["scratch_slot"]
+    if suite == "pcie":
+        check(1 <= slot <= 8, "wrong base trial slot")
+        return str(slot)
+    check(suite == "pcie-maintenance", "wrong cold restore schedule")
+    arm = space_arm(row["case"])
+    check(arm["slot"] == slot and arm["pages"] == PAGES*4, "wrong maintenance image")
+    return arm["region"]
+
+
 def export(rows, args):
     check(re.fullmatch(r"[a-f0-9]{4}:[a-f0-9]{2}:[a-f0-9]{2}\.[0-7]", args.pci or "")
           and os.environ.get("TOWER_SCRATCH_SERIAL"), "dedicated test controller required")
@@ -58,7 +73,7 @@ def export(rows, args):
     for row in rows:
         slot = str(row["info"]["scratch_slot"])
         elapsed = transfer("backup-pcie", "trtype:PCIe traddr:" + args.pci, root/slot,
-                           args.ctl, dict(os.environ, TOWER_SCRATCH_SLOT=slot))
+                           args.ctl, dict(os.environ, TOWER_SCRATCH_SLOT=selection(row)))
         records.append(dict(describe(root/slot, row), export_ns=elapsed))
     receipt = json.dumps(dict(salt=salt.hex(), server=marker(salt).hex(), records=records),
                          sort_keys=True).encode()
@@ -130,6 +145,7 @@ if __name__ == "__main__":
     cli.add_argument("ctl")
     cli.add_argument("schedule", type=Path)
     cli.add_argument("bundle", type=Path)
+    cli.add_argument("--pcie-maintenance", action="store_true")
     mode = cli.add_mutually_exclusive_group(required=True)
     mode.add_argument("--pci")
     mode.add_argument("--expected")
@@ -137,5 +153,5 @@ if __name__ == "__main__":
     check(__debug__, "test requires assertions")
     rows = list(map(json.loads, args.schedule.read_text().splitlines()))
     with redirect_stdout(io.StringIO()):
-        verify_schedule(rows, "pcie", separate=True)
+        verify_schedule(rows, "pcie-maintenance" if args.pcie_maintenance else "pcie", separate=True)
     (export if args.pci else restore)(rows, args)

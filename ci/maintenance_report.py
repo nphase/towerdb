@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import blocked_queue
 import pcie_queue
 import pcie_trace
 from cycle_ledger import write_volume
@@ -24,7 +25,8 @@ def collect(folder, case=None):
     item = dict(run=folder.name if row.get("fixture") else name, row=row)
     if row["plan"].get("poll_gaps"):
         raw = (path/"requests.bin").read_bytes()
-        trace = pcie_trace.analyze(row, raw, (path/"client").read_bytes())
+        client = (path/"client").read_bytes()
+        trace = pcie_trace.analyze(row, raw, client)
         slices = []
         with (path/"observers.bin").open("rb") as f:
             trace["storage"] = pcie_trace.observe(raw, f.fileno(), slices=slices)
@@ -38,7 +40,8 @@ def collect(folder, case=None):
         for events in slices:
             counts.append([[sum(k == op and points[-1] <= stop for k, points in events),
                             sum(k == op for k, _ in events)] for op in "CE"])
-        item.update(trace=trace, queue=queue, counts=counts)
+        item.update(trace=trace, queue=queue, counts=counts,
+                    tail=blocked_queue.analyze(row, trace, raw, client, slices))
     verify(item)
     return item
 
@@ -52,7 +55,7 @@ def verify(item):
     write_volume(row)
     check(row["CAPACITY"]["refused"] == 0 and row["checked"] == 58000 and
           row["info"]["pace_reclaim"] in (0, 1), "failed mixed run")
-    extra = {"trace", "queue", "counts", "observer_sha256"}
+    extra = {"trace", "queue", "counts", "observer_sha256", "tail"}
     if not row["plan"].get("poll_gaps"):
         check(extra.isdisjoint(item) and all(GAP_FIELDS.isdisjoint(w) for w in row["windows"]),
               "unexpected control diagnostics")
@@ -61,6 +64,7 @@ def verify(item):
     check(len(bytes.fromhex(item["observer_sha256"])) == 32, "owner recording digest")
     trace, queue = item["trace"], item["queue"]
     pcie_queue.verify(row, trace, queue)
+    blocked_queue.verify(row, trace, item["tail"])
     check(trace["storage"]["seconds"] >= 59 and
           all("maintenance" in queue[op] for op in ("GET", "SET")), "incomplete minute")
     for counts, o in zip(item["counts"], row["info"]["owners"], strict=True):
@@ -90,6 +94,10 @@ def report(items):
             detail = " | ".join(f"{n/1e9:.3f}" for n in values)
         print(f'| {item["run"]} | {row["GET"]["p99_ns"]/1e6:.3f} | '
               f'{row["GET"]["rtt_p99_ns"]/1e6:.3f} | {worst/1e6:.3f} | {detail} |')
+
+    traces = [item for item in items if "tail" in item]
+    if traces:
+        blocked_queue.report(traces)
 
 
 if __name__ == "__main__":

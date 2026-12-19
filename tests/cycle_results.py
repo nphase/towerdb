@@ -17,6 +17,7 @@ from cycle_trace import live_report, report as trace_report, verify
 import admission_report
 import wire_hosts
 import pcie_queue
+import blocked_queue
 import pcie_restore
 import pcie_tail
 import pcie_space
@@ -95,6 +96,11 @@ def check_space():
     assert [t["region"] for t in trials] == [f"maint-{i}" for i in range(1, 9)]
     assert [t["pace"] for t in trials] == [False]*2 + [True]*4 + [False]*2
     assert [t["trace"] for t in trials] == [True, False, False, True]*2
+    for i, case in enumerate(wire_order("pcie-maintenance"), start=1):
+        row = dict(case=case, info=dict(scratch_slot=i+25))
+        assert pcie_restore.selection(row) == f"maint-{i}"
+        reject(pcie_restore.selection, dict(row, info=dict(scratch_slot=i)))
+        reject(pcie_restore.selection, dict(row, case=wire_order("pcie-space")[i-1]))
     wire_hosts.private_endpoint("10.0.1.2", "pcie-maintenance")
     reject(space_arm, wire_order("pcie")[0])
     # A previous SET can delay multiple future GETs on the same connection.
@@ -105,7 +111,25 @@ def check_space():
             for finish in range(sent, 800, 50):
                 expected = sum(max(0, finish-max(sent, t)) for t in arrivals if t > due)
                 assert pcie_trace.later_wait(arrivals, sums, due, sent, finish) == expected
+    # Exhaust every legal alignment of a small server span in a client
+    # exchange. Include GETs already backlogged when that exchange starts.
+    times = [1, 3, 5, 6, 9, 14, 17]
+    sums = list(accumulate(times, initial=0))
+    for due in range(4):
+        for length in range(12):
+            for start in range(length+1):
+                for size in range(length-start+1):
+                    bounds = blocked_queue.overlap(times, sums, due, 3, 15, length, start, size)
+                    actual = [sum(t <= k and t > due for t in times for k in range(i+start, i+start+size))
+                              for i in range(3, 16-length)]
+                    assert bounds == (min(actual), max(actual))
     sample = [1, 0, 2, 0, 1, 110, 125, 141, 160, 170, 192, 230, 240, 126, 130, 113, 118, 231, 234]
+    active = [(117, 118), (119, 122), (125, 150)]
+    maintenance = [(114, 117, 0), (118, 119, 1), (122, 129, 4)]
+    segments = list(blocked_queue.split(sample, (active, [118, 122, 150], maintenance, [117, 119, 129])))
+    assert segments[:4] == [("handoff", 110, 118), ("foreground", 119, 122),
+                            ("cleaning", 118, 119), ("expiry", 122, 125)]
+    assert sum(b-a for _, a, b in segments) == sample[11]-sample[5]
     assert pcie_trace.durations(sample) == (3, 5, 7, 12, 4, 19, 10, 22, 38, 0, 1, 3, 6)
     for i, bad in [(2, 1), (4, 0), (8, 171), (9, 159), (13, 135), (15, 120)]:
         reject(pcie_trace.durations, sample[:i] + [bad] + sample[i+1:])
@@ -295,6 +319,10 @@ assert replay(failed)[2] == failed["digest"]
 with redirect_stdout(StringIO()) as table:
     pcie_tail.report(failed)
 assert table.getvalue().strip() in (repo/"docs/remote-ssd.md").read_text()
+with redirect_stdout(StringIO()):
+    controls = pcie_tail.controls(repo/"docs/results")
+    pcie_tail.compare(failed, controls)
+    reject(lambda row: pcie_tail.compare(failed, [("bad", row)]), dict(failed, digest="wrong"))
 floor, size, minimum, bursts = pcie_tail.bound(failed)
 assert (floor, size, minimum) == (47185920, 8160, 6933)
 assert [w["second"] for w in bursts] == [2, 11, 21, 30, 31, 40, 49, 58, 59]

@@ -101,10 +101,54 @@ def report(row):
             print(f'| {w["second"]} | {w["backlog"]} | ' + " | ".join(map(str, counts)) + " |")
 
 
+def compare(original, repeats):
+    """Freeze the affected windows and the original p99 bin before checking repeats."""
+    floor, _, _, chosen = bound(original)
+    selected = {w["second"] for w in chosen}
+    check(selected and len(selected) < len(original["windows"]), "no burst contrast")
+    print()
+    print("| Run | GET p99 ms | Longest GET ms | Seconds reaching original bin | "
+          "Peak backlog | Wait in original burst seconds |")
+    print("|---|---:|---:|---:|---:|---:|")
+    for label, row in [("First", original), *repeats]:
+        p, m = row["plan"], row["info"]
+        check({k: v for k, v in p.items() if k not in ("poll_gaps", "stream_slots")} ==
+              original["plan"] and row["case"].startswith("cycle-nativeinline") and
+              row["digest"] == original["digest"] and not row["CAPACITY"]["refused"] and
+              row["route"] == "mtls" and not row["ADMISSION"]["hz"] and m["scratch_pcie"] and
+              m["nvme_namespace_pages"] == 131072 and m["checkpoints"] > 0 and
+              m["durability"] == "durable", "different control workload")
+        bound(row)
+        windows = row["windows"]
+        peak = max(w["backlog"] for w in windows)
+        hits = sum(w["max_ns"] >= floor for w in windows)
+        share = sum(w["blocked_ns"] for w in windows if w["second"] in selected)
+        print(f'| {label} | {row["GET"]["p99_ns"]/1e6:.3f} | {row["GET"]["max_ns"]/1e6:.3f} | '
+              f'{hits} | {peak} | {100*share/row["DISPATCH"]["blocked_ns"]:.1f}% |')
+
+
+def controls(root):
+    import json
+    selected = []
+    for suffix, slots in [("", (1, 8)), ("-space", (9, 16)), ("-sockets", (17, 24)), ("-minute", (25,))]:
+        for line in (root/f"gce-cycle-pcie{suffix}.jsonl").read_text().splitlines():
+            row = json.loads(line)
+            if row["info"]["scratch_slot"] in slots:
+                selected.append((f'Slot {row["info"]["scratch_slot"]}', row))
+    check(len(selected) == 7, "missing original controls")
+    return selected
+
+
 if __name__ == "__main__":
     import argparse
     import json
     from pathlib import Path
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("result", type=Path)
-    report(json.loads(cli.parse_args().result.read_text()))
+    cli.add_argument("--compare", type=Path, help="paired maintenance JSONL")
+    args = cli.parse_args()
+    original = json.loads(args.result.read_text())
+    report(original)
+    if args.compare:
+        runs = list(map(json.loads, args.compare.read_text().splitlines()))
+        compare(original, controls(args.result.parent) + [(i["run"], i["row"]) for i in runs])
