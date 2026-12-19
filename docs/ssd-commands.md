@@ -2,6 +2,8 @@
 
 The [maintenance comparison](maintenance-queue.md#ssd-comparison) found long intervals around descriptor publication. The timer for that stage starts just after the reactor submits the descriptor and ends just after the reactor submits the following flush. A long stage could include a late I/O completion, slow detection of the completion, or other reactor work.
 
+The [write-order experiment](write-order.md) varies address reuse with both flushes intact. The [GET timing analysis](read-path-budget.md) uses the same two tagged minutes to measure how much latency comes from reads themselves.
+
 ## Findings on virtual PCIe
 
 **The two descriptor pages per owner accounted for 13,416 of the 13,453 writes that took at least 250 µs.** The [two tagged minutes and two controls](results/gce-pcie-commands.jsonl) used [bc1f9c4](https://github.com/nphase/towerdb/commit/bc1f9c4ce47dee4697a31fbbb444cba145a70a62) on December 19, 2026 on the same pair of N2 VMs as the [maintenance trials](maintenance-queue.md#ssd-comparison). Every command class shares the controller. An owner alternates writes to its two descriptor pages. Record data goes to many pages. Descriptor writes also follow a flush. This experiment observes those differences together.

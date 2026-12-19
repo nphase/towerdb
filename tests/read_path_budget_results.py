@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: BUSL-1.1
+from copy import deepcopy
+import json
+from pathlib import Path
+import sys
+
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / "ci"))
+from read_path_budget import recordings, subtract, verify
+
+# No write stages on a GET. Preserve decode, preparation and final send.
+spans = (1, 2, 4, 8, 0, 16, 0, 0, 0, 32, 64, 128, 256)
+assert subtract(800, 700, spans) == (800, 700, 696, 501, 680, 485, 189)
+assert subtract(800, 500, spans)[-1] == -11
+
+rows = list(map(json.loads, (root / "docs/results/gce-read-path.jsonl").read_text().splitlines()))
+assert len(rows) == 2
+
+
+def reject(row, item):
+    try:
+        verify(row, item)
+    except ValueError:
+        return
+    raise AssertionError("incorrect GET accounting accepted")
+
+
+for row, item in zip(rows, recordings(), strict=True):
+    verify(row, item)
+    for field in ("client_sha256", "trace_sha256", "case"):
+        reject(dict(row, **{field: ""}), item)
+    for name in ("elapsed", "rtt", "no_queue", "no_queue_or_handoff", "no_queue_or_data",
+                 "no_queue_handoff_data", "outside"):
+        for metric in ("p99", "late", "ns"):
+            broken = deepcopy(row)
+            broken["groups"][0][name][metric] = -1
+            reject(broken, item)
+    broken = deepcopy(row)
+    broken["groups"][0]["count"] += 1
+    reject(broken, item)

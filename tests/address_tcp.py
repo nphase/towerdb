@@ -9,6 +9,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 from resume_capacity import target, TRANSPORT
+from write_order import analyze
 
 
 def exercise(root):
@@ -48,7 +49,8 @@ def exercise(root):
             run(trial)
             run(trial, True, "nonempty probe region")
             assert counters()["bytes_written"] == [i * 4 * 1000 * 2 * 4096, 0, 0, 0]
-            assert trace.stat().st_size == 80 + 40 * 4 * 1000 * 4
+            summary = analyze(trace.read_bytes(), int(trial[-2:]), pairs=1000)
+            assert all(stage["n"] == 4000 for stage in summary["stages"].values())
             trace.rename(root / f"{trial}.bin")
         with first.open("r+b", buffering=0) as f:
             f.seek(132 * (1 << 29))
