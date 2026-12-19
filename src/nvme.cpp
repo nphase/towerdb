@@ -451,8 +451,13 @@ NvmeSet connect_drives(const std::vector<std::string>& routes, unsigned nsid, bo
         std::string_view actual(reinterpret_cast<const char*>(data->sn), sizeof(data->sn));
         while (!actual.empty() && (actual.back() == ' ' || actual.back() == '\0'))
             actual.remove_suffix(1);
-        scratch::region = scratch::select(scratch::setting("TOWER_SCRATCH_SERIAL"), actual,
-                                          scratch::setting("TOWER_SCRATCH_SLOT"), sectors / factor);
+#ifdef TOWER_ADDRESS_PROBE
+        auto select_region = scratch::select_probe;
+#else
+        auto select_region = scratch::select;
+#endif
+        scratch::region = select_region(scratch::setting("TOWER_SCRATCH_SERIAL"), actual,
+                                        scratch::setting("TOWER_SCRATCH_SLOT"), sectors / factor);
         sectors = scratch::region.length * factor;
 #endif
         if (layout || restore_serial) {

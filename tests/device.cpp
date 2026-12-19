@@ -3,6 +3,7 @@
 #include "store.hpp"
 #include "histogram.hpp"
 #include "scratch.hpp"
+#include "address_probe.hpp"
 #include "nvme_attach.hpp"
 #include <memory>
 #include <stdexcept>
@@ -136,6 +137,36 @@ int main() {
         rejects<std::invalid_argument>([&] { scratch::select("disk", "disk", slot, controls); });
     rejects<std::invalid_argument>([&] { scratch::select("a", "b", "1", capacity); });
     rejects<std::invalid_argument>([&] { scratch::select("", "", "1", capacity); });
+    constexpr auto probe_capacity = 193 * scratch::pages;
+    for (uint64_t t = 1; t <= 16; ++t) {
+        auto slot = std::string(t < 10 ? "probe-0" : "probe-") + std::to_string(t);
+        auto r = scratch::select_probe("sn", "sn", slot, probe_capacity);
+        CHECK(r.base() == (128 + 4 * t) * scratch::pages && r.length == scratch::pages);
+        rejects<std::invalid_argument>([&] { scratch::select("sn", "sn", slot, probe_capacity); });
+        rejects<std::invalid_argument>([&] {
+            scratch::select_probe("sn", "sn", slot, r.base() + r.length - 1);
+        });
+        auto p = probe::pattern(t);
+        auto mirror = probe::pattern(17 - t);
+        CHECK(p.reverse == (t > 8) && mirror.reverse != p.reverse);
+        for (size_t stage = 0; stage < 2; ++stage) {
+            std::vector<bool> used(probe::half * 2);
+            const auto width = stage ? p.second : p.first;
+            for (size_t seq = 0; seq < probe::pairs; ++seq) {
+                auto block = p.block(stage, seq);
+                CHECK(block / probe::half == (stage ^ p.reverse));
+                CHECK((block ^ probe::half) == mirror.block(stage, seq));
+                CHECK(used[block] == (seq >= width));
+                used[block] = true;
+            }
+        }
+    }
+    for (auto slot : {"1", "probe-0", "probe-00", "probe-17", "probe-1a", "probe-001", "write-1"})
+        rejects<std::invalid_argument>([&] { scratch::select_probe("sn", "sn", slot, probe_capacity); });
+    rejects<std::invalid_argument>([&] { scratch::select_probe("", "", "probe-01", probe_capacity); });
+    rejects<std::invalid_argument>([&] { scratch::select_probe("a", "b", "probe-01", probe_capacity); });
+    rejects<std::invalid_argument>([] { probe::pattern(0); });
+    rejects<std::invalid_argument>([] { probe::pattern(17); });
     using Outcome = SimDevice::Outcome;
     SimDevice dev(3, 4, 2);
     auto read = [&](size_t i) { return dev.complete(dev.read(i)).data; };

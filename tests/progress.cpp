@@ -72,11 +72,19 @@ int main() {
     auto timeline = std::make_unique<OwnerWatch::Timeline>();
     OwnerWatch watch(buffer.get(), timeline.get());
     trace.owner_watch = &watch;
+    auto undrained = [&] {
+        try {
+            trace.drained_ticket();
+            require(false);
+        } catch (const std::logic_error&) {}
+    };
+    undrained();
     auto* a = trace.issue('R', tick + 10);
     auto* b = trace.issue('F', tick + 20);
     trace.turn(tick + 30, 2, 0, 0);
     trace.poll_begin(tick + 40);
     b->finish(tick + 50);
+    undrained();
     trace.poll_end(tick + 40, tick + 60);
     auto* c = trace.issue('W', tick + 70);
     trace.poll_begin(tick + 80);
@@ -86,6 +94,9 @@ int main() {
     // request must preserve the moved ticket's poll count and start time.
     trace.poll_begin(3 * tick + 110);
     c->finish(3 * tick + 120);
+    const auto& drained = trace.drained_ticket();
+    require(&drained == c && drained.start == tick + 70 && drained.last == 3 * tick + 120 &&
+            drained.checks == 2 && drained.gap == 2 * tick + 30);
     trace.poll_end(3 * tick + 110, 3 * tick + 130);
     trace.turn(3 * tick + 140, 1, 1, 3);
     require(buffer->count == 1 && !buffer->lost);

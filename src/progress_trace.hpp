@@ -124,6 +124,13 @@ class ProgressTrace {
         w.inflight = std::max<uint64_t>(w.inflight, outstanding);
         return ticket;
     }
+    // When the queue drains, release() leaves the last completed ticket
+    // at index zero. A synchronous probe can sample it until the next issue.
+    const Watch& drained_ticket() const {
+        if (outstanding || !active[0]->checks)
+            throw std::logic_error("no drained command");
+        return *active[0];
+    }
     void poll_begin(uint64_t at) {
         auto& w = window(at);
         ++w.polls;
