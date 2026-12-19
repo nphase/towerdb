@@ -263,6 +263,64 @@ def record_owner(slot):
     return shard(key(key_id(slot, 58000)), 4)
 
 
+def before_owner(staged, sequences, markers=None):
+    """Lower bounds on client dispatch and entry to the storage owner's reactor."""
+    # The client cannot send another SET while a previous SET on its
+    # connection is still waiting to stage. Ignore all intervening GETs.
+    sent = {}
+    lanes = [0]*20
+    for s in sorted(staged):
+        sent[s] = max(s*NS, lanes[s%20])
+        lanes[s%20] = max(lanes[s%20], staged[s])
+    admitted = sent.copy()
+    # SETs enter and stage in FIFO order on the owner. Never propagate
+    # staging time along this edge: a SET can queue while its predecessor
+    # is still waiting to stage. Only its earlier entry is required.
+    for seq in sequences:
+        if markers is None:
+            for i, j in zip(seq, seq[1:]):
+                admitted[j] = max(admitted[j], admitted[i])
+        else:
+            # Trust only strict clock order, even if a cleaner moved a record.
+            stamped = [i for i in seq if i in markers]
+            for j in stamped:
+                prior = (sent[i] for i in stamped if markers[i] < markers[j])
+                admitted[j] = max(sent[j], max(prior, default=0))
+    return sent, admitted
+
+
+def report_admission(row, slots, times, sequences, edges, floor, blocked):
+    print()
+    print("| Evidence | Earlier SET milestone | Longest lower bound ms | SETs ≥47.186 ms | "
+          "Blocked GETs | GETs blocked ≥47.186 ms | Wait s | Share of wait |")
+    print("|---|---|" + "---:|"*6)
+    for label, marks, constraints in (("Expiry only, 5%", times, ()),
+                                      ("Append order, no timestamps", {}, edges),
+                                      ("Append order, 5%", times, edges)):
+        staged = earliest(slots, marks, 5, constraints)
+        sent, admitted = before_owner(staged, sequences, None if constraints else marks)
+        for milestone, events in (("Client dispatch", sent), ("Owner entry", admitted)):
+            for s, low in events.items():
+                follow = s+20
+                check(not is_set(follow) and low <= follow*NS+row["windows"][follow//RATE]["max_ns"],
+                      "entry later than following GET reply")
+            peak, late, n, tail, cost = summary(events, row, floor)
+            print(f"| {label} | {milestone} | {peak/1e6:.4f} | {late:,} | {n:,} | {tail:,} | "
+                  f"{cost/1e9:.3f} | {100*cost/blocked:.1f}% |")
+    print()
+    print("| SET slot | Connection | Owner | Scheduled later but staged first | Other connection | "
+          "Minimum delay before owner entry, ms | Next GET | Minimum wait, ms |")
+    print("|---:|" + "---:|"*7)
+    for o, seq in enumerate(sequences):
+        latest_due = 0
+        for s in seq:
+            latest_due = max(latest_due, s)
+            delay = (latest_due-s)*NS
+            if delay >= floor:
+                print(f"| {s:,} | {s%20} | {o} | {latest_due:,} | {latest_due%20} | "
+                      f"{delay/1e6:.4f} | {s+20:,} | {(delay-20*NS)/1e6:.4f} |")
+
+
 def report(row, data):
     times, sequences = validate(row, data)
     slots = sorted(s for seq in sequences for s in seq)
@@ -340,6 +398,7 @@ def report(row, data):
     print()
     print(f"Conditional interval without an append wrap on any owner, "
           f"from {start/1e9:.9f} to {end/1e9:.9f} seconds.")
+    report_admission(row, slots, times, sequences, edges, floor, blocked)
 
 
 if __name__ == "__main__":

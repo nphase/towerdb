@@ -51,6 +51,8 @@ On slot 8 a further 4,096 overwrites changed every value before SIGKILL. The pat
 
 ## What caused the 47 ms tail
 
+In the last burst, [two SETs on different connections](ssd-staging.md#before-the-write-reached-its-owner) had already waited **50.26 and 51.30 ms** for earlier replies before the client could send them. Five scheduled GETs behind those writes had crossed the p99 bin floor by then. These lower bounds use expiry markers with a continuous server clock and 5% rate allowance. They identify delays inherited by those operations. The request that started each queue remains unknown.
+
 The [original expiration records](ssd-staging.md) show that four SETs in the final burst were already at least 47 ms late **before their own data writes**. Five later-scheduled commands on other connections reached staging ahead of one delayed by at least 60.05 ms. They span all four owners. The longest possible staging-free interval between the first and last observed markers was 43.158 ms, allowing 5% clock-rate variation and no wall-clock steps. One whole-server freeze lasting 47 ms cannot explain this part of the run. The records do not distinguish earlier storage delays, owner queues or client and network pauses.
 
 A later [storage-only experiment](write-order.md#how-millisecond-writes-created-a-50-ms-queue) reproduced a queue of comparable duration by repeatedly overwriting two pages per write position. The slowest pair required 6.93 ms of service in a run where scheduled p99 reached 50.29 ms. This demonstrates a mechanism that could explain the earlier backlog. The original run did not record the timing needed to identify the trigger.

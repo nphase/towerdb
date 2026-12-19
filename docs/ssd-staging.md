@@ -21,7 +21,7 @@ The [address comparison with isolated SSD probes](write-onsets.md#test-against-t
 
 Slot 927,379 was due 57.9611875 seconds into the run. Slot 929,283 was due **119 ms later**. The second record's expiry was only 55 ms later on the server clock. Even allowing for rounding and a clock running 5% slow, at most 56 / 0.95 = 58.948 ms of client time could have separated the two staging events. Neither request could be staged before it was due. The first therefore reached staging at least 119 − 56 / 0.95 = 60.0526 ms after its scheduled arrival.
 
-The timing model uses only clock differences. Without any clock-rate assumption, a later arrival on that same owner, slot 928,014, was due 39.6875 ms after slot 927,379 and had an expiry 13 ms earlier. This alone demonstrates overtaking if the wall clock did not go backwards. It does not show that both commands had reached the owner at the same time.
+The timing model uses only clock differences. Without any clock-rate assumption, a later arrival on that same owner, slot 928,014, was due 39.6875 ms after slot 927,379 and had an expiry 13 ms earlier. This alone demonstrates overtaking if the wall clock did not go backwards. Because the [owner preserves the order of writes](#what-the-owner-queue-adds), slot 927,379 must have been at least **39.6875 ms late at entry to the owner**. This bound uses no assumption about the physical order of the surviving records.
 
 ## Bounds for the final burst
 
@@ -95,6 +95,44 @@ The second table lists all four timestamped writes meeting the bin floor with a 
 Conditional interval without an append wrap on any owner, from 57.639260483 to 58.997312500 seconds.
 
 The table of simultaneous GETs counts scheduled reads on the client before dispatch. It uses the 5% rate allowance. Each row gives the highest simultaneous count established by that model and the first instant the count was reached. Precision reflects the deterministic arrival schedule. The last column gives a lower bound on continuous time with at least one such GET on every connection. A zero means the evidence cannot establish simultaneous waiting on all connections.
+
+## Before the write reached its owner
+
+**Two writes were already more than 50 ms late before the client could send them.** This uses the expiry markers and the 5% clock allowance. It does not depend on original record placement. The [client polling loop](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/tools/latency.cpp#L740-L776) must finish each reply before sending another command on that connection. The earlier SET has to reach staging before it can reply. Both connections shared the thread that polled odd-numbered connections. The two delays occurred at different times.
+
+| Connection | Earlier SET | Minimum staging delay, ms | Next SET | Time between due dates, ms | Minimum delay before send, ms | Following GETs already delayed by at least 47.185920 ms |
+|---:|---:|---:|---:|---:|---:|---|
+| 7 | 923,207 | 59.009868 | 923,347 | 8.75 | 50.259868 | 923,367 and 923,387 |
+| 19 | 927,379 | 60.052631 | 927,519 | 8.75 | 51.302631 | 927,539, 927,559 and 927,579 |
+
+For example, the deadline of SET 927,379 puts staging at or after 58.021240131 s on the client timeline. The next SET on that connection was due at 57.969937500 s. Even if its six intervening GETs took no time, it could not be sent until **51.302631 ms** after its due time. The three GETs following it were due another 1.25, 2.50 and 3.75 ms later. All three had crossed the p99 bin floor while that SET was still waiting to leave the client. Speeding up storage for that SET alone would be too late to prevent these misses.
+
+### What the owner queue adds
+
+Owner entry means the call to the storage owner's reactor, [locally](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/src/server.cpp#L1329-L1344) or [after taking a forwarded request from its inbox](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/src/server.cpp#L782-L796). The [original reactor](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/src/reactor.hpp#L1041-L1099) let reads pass queued writes. SETs entered the [queue](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/src/reactor.hpp#L1135-L1190) and [joined groups](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/src/reactor.hpp#L220-L259) in order. This run had no refusals. If a later-scheduled SET staged first on the same owner, it must have reached that reactor first.
+
+Use only strictly different expiry markers to establish this order in the first two rows. With append order, use all records in the two-second window, including plain SETs. For every SET, carry forward the latest lower bound for staging an earlier SET on its connection. That bounds client dispatch. On each owner, carry forward the latest lower bound on **entry** of all earlier SETs. A command may already be queued while a previous command waits to stage, so carrying forward that previous staging time on the same owner would overstate delay.
+
+Each row for client dispatch or owner entry counts each GET at most once. It measures waiting for an earlier SET to reach the given step. These waits overlap across rows and with the staging table above. Shares use 149.547 cumulative seconds of measured waiting for earlier replies. The three examples of overtaking use only scheduled arrivals and the conditional append order. The clock on the storage host plays no part in those three comparisons.
+
+| Evidence | Earlier SET milestone | Longest lower bound ms | SETs ≥47.186 ms | Blocked GETs | GETs blocked ≥47.186 ms | Wait s | Share of wait |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Expiry only, 5% | Client dispatch | 51.3026 | 2 | 762 | 5 | 11.422 | 7.6% |
+| Expiry only, 5% | Owner entry | 51.3026 | 2 | 780 | 5 | 11.814 | 7.9% |
+| Append order, no timestamps | Client dispatch | 39.6875 | 0 | 2,088 | 0 | 22.594 | 15.1% |
+| Append order, no timestamps | Owner entry | 48.4375 | 3 | 3,244 | 2 | 44.519 | 29.8% |
+| Append order, 5% | Client dispatch | 53.4704 | 4 | 3,245 | 11 | 48.700 | 32.6% |
+| Append order, 5% | Owner entry | 53.4704 | 8 | 3,839 | 16 | 65.176 | 43.6% |
+
+| SET slot | Connection | Owner | Scheduled later but staged first | Other connection | Minimum delay before owner entry, ms | Next GET | Minimum wait, ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 927,779 | 19 | 0 | 928,534 | 14 | 47.1875 | 927,799 | 45.9375 |
+| 927,239 | 19 | 1 | 928,014 | 14 | 48.4375 | 927,259 | 47.1875 |
+| 927,639 | 19 | 2 | 928,414 | 14 | 48.4375 | 927,659 | 47.1875 |
+
+Connection 14 overtook connection 19 on three different owners. The connections used different client polling threads. For two of them, the very next GET had already waited **47.1875 ms** before the preceding SET could enter the owner. This exceeds the histogram floor by just 1.58 µs. It does not identify a request's exact rank in that bin.
+
+With the clock allowance and original append order, over 43.5% of the measured GET waiting time in those two seconds accumulated before a preceding SET entered its owner. This includes earlier replies, the client, the network, socket handling and time in the forwarding inbox. It cannot separate them. Any earlier request in that chain may itself have waited on storage. A repeat should record the first delayed request on each connection and separate client send, socket reception and the owner's dequeue.
 
 ## How the evidence was recovered
 
