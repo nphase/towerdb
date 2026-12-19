@@ -16,6 +16,7 @@ from cycle_report import comparison, report, validate, verify_drives
 from cycle_trace import live_report, report as trace_report, verify
 import admission_report
 import wire_hosts
+import pcie_restore
 import pcie_tail
 import pcie_space
 import pcie_trace
@@ -317,6 +318,16 @@ for trial in pcie:
 for key, bad in (("rebind_ns", 0), ("reopen_ns", 0), ("verified_by_owner", [58000, 0, 0, 0])):
     reject(validate, dict(pcie[0], **{key: bad}))
 reject(validate, dict(pcie[0], info=dict(pcie[0]["info"], scratch_slot=2)))
+
+receipts = list(map(json.loads, (repo/"docs/results/gce-pcie-restored.jsonl").read_text().splitlines()))
+pcie_restore.validate(pcie, receipts)
+assert {r["receipt"] for r in receipts} == {"00f06d7dbd98a7cd76bf4da7542e5f33745e3222cec8a0be065de08628ed6966"}
+assert 2 * sum(r["checked_per_open"] for r in receipts) == 928000
+for bad in (dict(receipts[0], receipt="0"*64), dict(receipts[0], manifest=receipts[1]["manifest"]),
+            dict(receipts[0], generations=[1]*4), dict(receipts[0], changes=3),
+            dict(receipts[0], kernels=pcie[0]["kernels"]), dict(receipts[0], expired=0)):
+    reject(lambda rows: pcie_restore.validate(pcie, rows), [bad, *receipts[1:]])
+
 
 def space_trials(suite, p99):
     path = repo/f"docs/results/gce-cycle-{suite}.jsonl"

@@ -186,6 +186,10 @@ After each trial kill the process, reopen its region without initialization and 
 
 ## Cold restore on a separate kernel
 
+On December 19, 2026 the [eight restored images](results/gce-pcie-restored.jsonl) passed **928,000 key checks**. The source exported all 32 shards after the forced restart schedule. A separate VM checked the archive and source receipt, restored each image to fresh files and compared all 58,000 expected values and absences. For each image the recipient then acknowledged four new durable SETs, killed the process and checked all keys again, including all 32 new values across the eight images. No source region was modified by these SETs.
+
+Each 512 MiB export took 9.01–9.46 seconds and each file restore took 5.63–7.89 seconds, excluding transfer, startup and the full comparisons. The source receipt SHA-256 was `00f06d7dbd98a7cd76bf4da7542e5f33745e3222cec8a0be065de08628ed6966`. The [regression test](../tests/cycle_results.py) checks this digest, the two distinct kernel identities, the image manifests, generation totals, version digests and key counts against the first schedule. Raw backups and credentials stay outside the repository.
+
 The [cold restore check](../ci/pcie_restore.py) works with the eight verified 512 MiB regions. Stop every writer and fence the test controller. Before any attachment after an abnormal exit, follow the [UIO restart procedure](#failed-recovery-on-direct-reattachment). On the source, run this from the build directory with the original scratch serial exported. The export path reads the test regions through SPDK and writes standalone backup files in a new private directory on a separate disk.
 
 ```bash
