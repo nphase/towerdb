@@ -27,7 +27,7 @@ LOOPBACK = "127.0.0.1"
 
 
 def max_log(case):
-    return (80 if WIRE_SUITES[case] in ("pcie-minute", "pcie-maintenance") else 24) * 1024 * 1024
+    return (80 if WIRE_SUITES[case] in ("pcie-minute", "pcie-maintenance", "pcie-commands") else 24) * 1024 * 1024
 
 
 def settings(case):
@@ -46,7 +46,7 @@ def issue(args, case):
     trace = ["--trace-requests"] if WIRE_SUITES[case] == "clock" else []
     seconds = "6" if trace or WIRE_SUITES[case] in ("wire", "nativecheck") else "60"
     binary = "./latency"
-    maintenance = WIRE_SUITES[case] == "pcie-maintenance"
+    maintenance = WIRE_SUITES[case] in ("pcie-maintenance", "pcie-commands")
     if maintenance:
         binary = "./latency_scratch"
         trace = ["--trace-requests"] if space_arm(case)["trace"] else []

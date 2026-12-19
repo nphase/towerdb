@@ -121,7 +121,14 @@ int main() {
         CHECK(trial.slot == 25+i && trial.base() + trial.length == limit && trial.length == scratch::pages);
         rejects<std::invalid_argument>([&] { scratch::select("disk", "disk", slot, limit-1); });
     }
-    for (auto slot : {"maint-0", "maint-9", "maint-01", "maint-wide-1", "maint-minute-1"})
+    for (uint64_t i = 1; i <= 4; ++i) {
+        auto slot = "write-" + std::to_string(i);
+        auto limit = (113 + 4*i) * scratch::pages;
+        auto trial = scratch::select("disk", "disk", slot, limit);
+        CHECK(trial.slot == 33+i && trial.base() + trial.length == limit && trial.length == scratch::pages);
+        rejects<std::invalid_argument>([&] { scratch::select("disk", "disk", slot, limit-1); });
+    }
+    for (auto slot : {"write-0", "write-5", "write-01", "write-maint-1", "maint-0", "maint-9", "maint-01", "maint-wide-1", "maint-minute-1"})
         rejects<std::invalid_argument>([&] { scratch::select("disk", "disk", slot, 114*scratch::pages); });
     for (auto slot : {"minute-0", "minute-2", "minute-01", "split-1", "split-wide-0", "split-near-9", "split-wide-09", "split-split-wide-1"})
         rejects<std::invalid_argument>([&] { scratch::select("disk", "disk", slot, split_capacity); });

@@ -1714,7 +1714,11 @@ struct Server {
         if (watch_buffer) {
             watch.emplace(watch_buffer, watch_timeline);
             if (watch_timeline && cfg.request_watch_fd && cfg.async_reclaim) {
+#ifdef TOWER_SCRATCH
+                watch->enable_slices(scratch::region.slot >= 34);
+#else
                 watch->enable_slices();
+#endif
                 reactor->slice_watch = &*watch;
             }
             if (cfg.file.empty()) {

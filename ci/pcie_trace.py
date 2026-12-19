@@ -50,13 +50,13 @@ def later_wait(arrivals, sums, due, sent, finish):
     return ((middle-first)*(finish-sent) + (last-middle)*finish - (sums[last]-sums[middle]))
 
 
-def observe(raw, handle, *, slices=None):
+def observe(raw, handle, *, slices=None, writes=None):
     from owner_watch import read_timing, snapshot
     # Crop in the server's own clock, without counting the serial preload
     # or the subsequent restart. Only include complete one-second bins.
     start = min(r[5] for r in REQUEST.iter_unpack(raw))
     end = max(r[12] for r in REQUEST.iter_unpack(raw))
-    records = snapshot(handle, 4, start, end-start, timing=True, slices=slices)
+    records = snapshot(handle, 4, start, end-start, timing=True, slices=slices, writes=writes)
     series = read_timing(handle, 4, start, end-start, records)
     return dict(seconds=len(series[0]), owners=series)
 

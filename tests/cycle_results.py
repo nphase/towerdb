@@ -102,6 +102,12 @@ def check_space():
         assert pcie_restore.selection(row) == f"maint-{i}"
         reject(pcie_restore.selection, dict(row, info=dict(scratch_slot=i)))
         reject(pcie_restore.selection, dict(row, case=wire_order("pcie-space")[i-1]))
+    writes = [space_arm(case) for case in wire_order("pcie-commands")]
+    assert [t["slot"] for t in writes] == list(range(34, 38))
+    assert [t["region"] for t in writes] == [f"write-{i}" for i in range(1, 5)]
+    assert [t["trace"] for t in writes] == [True, False, False, True]
+    assert all(not t["pace"] for t in writes)
+    wire_hosts.private_endpoint("10.0.1.2", "pcie-commands")
     wire_hosts.private_endpoint("10.0.1.2", "pcie-maintenance")
     reject(space_arm, wire_order("pcie")[0])
     # A previous SET can delay multiple future GETs on the same connection.
@@ -518,6 +524,20 @@ def check_maintenance():
             slices = []
             owner_watch.snapshot(output.fileno(), 1, 20, 70, timing=True, slices=slices)
             return slices[0]
+
+    def write_sample(event):
+        with tempfile.TemporaryFile() as output:
+            output.write(HEADER.pack(4, 0, 10, 800000, 2, 0, 100, LIMIT))
+            output.write(EVENT.pack(ord("D"), 20, 250020, 1, 250020, 140000))
+            output.write(EVENT.pack(ord("B"), *event))
+            output.flush()
+            writes = []
+            owner_watch.snapshot(output.fileno(), 1, 20, 700000, timing=True, writes=writes)
+            return writes[0]
+    assert [w[0] for w in write_sample((250020, 500020, 0, 500020, 250000))] == ["D", "B"]
+    for bad in [(250019, 500019, 0, 500019, 250000), (250020, 500019, 0, 500019, 249999),
+                (250020, 500020, 0, 500020, 249999)]:
+        reject(write_sample, bad)
 
     clean = ("C", 15, 50, 20, 25, 30)
     expiry = ("E", 50, 65, 53, 56, 59)

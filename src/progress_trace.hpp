@@ -46,6 +46,7 @@ class ProgressTrace {
         char op = '-';
         size_t index = 0;
         uint64_t gap_end = 0;
+        bool descriptor = false;
         void sample(uint64_t at) {
             if (at - last > gap) {
                 gap = at - last;
@@ -56,7 +57,7 @@ class ProgressTrace {
         void finish(uint64_t at) {
             sample(at);
             if (log->owner_watch)
-                log->owner_watch->io(op, start, at, checks, gap_end, gap);
+                log->owner_watch->io(op, start, at, checks, gap_end, gap, descriptor);
             auto& w = log->window(at);
             ++(op == 'R' ? w.reads : op == 'W' ? w.writes : w.flushes);
             if (w.io.note(at, at - start)) {

@@ -133,6 +133,19 @@ int main() {
     slice.finish(false);
     auto& skipped = buffer->entries[3];
     require(skipped.kind == 'X' && skipped.gap == skipped.end && skipped.end >= skipped.gap_end);
+    watch.enable_slices(true);
+    require(buffer->version == 4);
+    watch.io('W', 1, budget, 0, budget, budget-1, true);
+    ProgressTrace classified(2);
+    classified.owner_watch = &watch;
+    auto* metadata = classified.issue('W', 1);
+    metadata->descriptor = true;
+    metadata->finish(budget+1);
+    auto* payload = classified.issue('W', 2);
+    require(!payload->descriptor);
+    payload->finish(2+OwnerWatch::threshold);
+    require(buffer->count == 7 && buffer->entries[4].kind == 'D' &&
+            buffer->entries[5].kind == 'B' && buffer->entries[6].kind == 'W');
     buffer->count = std::size(buffer->entries);
     watch.io('R', 0, tick, 1, tick, tick);
     require(buffer->count == std::size(buffer->entries) && buffer->lost == 1);

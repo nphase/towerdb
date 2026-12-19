@@ -85,10 +85,11 @@ def validate(records, owners, duration):
                 previous = end
 
 
-def snapshot(fd, owners, origin, duration, *, timing=False, slices=None):
+def snapshot(fd, owners, origin, duration, *, timing=False, slices=None, writes=None):
     records = []
     check(slices is None or (timing and not slices), "invalid maintenance recording request")
-    versions = {3} if slices is not None else {2, 3} if timing else {1}
+    check(writes is None or (timing and not writes), "invalid write timing request")
+    versions = {4} if writes is not None else {3, 4} if slices is not None else {2, 3, 4} if timing else {1}
     encoding = None
     for i in range(owners):
         offset = i * STRIDE
@@ -104,8 +105,15 @@ def snapshot(fd, owners, origin, duration, *, timing=False, slices=None):
         check(len(raw) == count * EVENT.size, "truncated owner recording")
         phases, io, maintenance = [], [], []
         previous = first
+        commands = []
         for kind, a, b, value, gap_end, gap in EVENT.iter_unpack(raw):
-            if version == 3 and kind in b"CEX":
+            if version == 4 and kind in b"BD":
+                check(first <= a and b-a >= BUDGET and
+                      a <= gap_end-gap < gap_end <= b and b-a <= gap*(value+1) and
+                      (not commands or commands[-1][2] <= a), "invalid write completion")
+                commands.append((chr(kind), a, b, value, gap_end, gap))
+                continue
+            if version >= 3 and kind in b"CEX":
                 check(previous <= a, "overlapping maintenance")
                 if not b:
                     # An unfinished interval can only be ignored if the
@@ -129,6 +137,8 @@ def snapshot(fd, owners, origin, duration, *, timing=False, slices=None):
             else:
                 check(not gap_end and not gap, "unexpected phase fields")
                 phases.append(event)
+        if writes is not None:
+            writes.append(commands)
         if slices is not None:
             slices.append(maintenance)
         records.append(dict(owner=i, first=first-origin, last=last-origin, marks=marks,

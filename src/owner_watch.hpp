@@ -138,7 +138,7 @@ class OwnerWatch {
             row = nullptr;
         }
     };
-    void enable_slices() { buffer->version = 3; }
+    void enable_slices(bool writes = false) { buffer->version = writes ? 4 : 3; }
     void mark(char phase) {
         uint64_t at = now();
         // Ordinarily read only the steady clock. Refresh CPU time just
@@ -157,7 +157,12 @@ class OwnerWatch {
         previous = at;
         std::atomic_ref(buffer->last).store(at, std::memory_order_release);
     }
-    void io(char op, uint64_t start, uint64_t end, uint64_t checks, uint64_t gap_end, uint64_t gap) {
+    void io(char op, uint64_t start, uint64_t end, uint64_t checks, uint64_t gap_end, uint64_t gap,
+            bool descriptor = false) {
+        // Version 4 adds one row per write at or above 250 us. The 5 ms
+        // subset still has the original W events and independent counters.
+        if (buffer->version == 4 && op == 'W' && end - start >= budget)
+            append({uint64_t(descriptor ? 'D' : 'B'), start, end, checks, gap_end, gap});
         if (timeline)
             timeline->command(op, end, end - start, gap);
         if (end - start >= threshold)

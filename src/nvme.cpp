@@ -137,10 +137,12 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
             return rc != 0;
         }
     };
-    void arm(Completion& c, char op) {
+    void arm(Completion& c, char op, bool descriptor = false) {
         c = {};
-        if (progress_trace)
+        if (progress_trace) {
             c.watch = progress_trace->issue(op, ProgressTrace::now());
+            c.watch->descriptor = descriptor;
+        }
     }
     int poll_queue(uint32_t maximum) {
         auto* trace = progress_trace.get();
@@ -207,7 +209,7 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         if (!count || count > 3 || data.size() % page || block >= blocks || count > blocks - block)
             throw std::logic_error("invalid NVMe publication extent");
         std::memcpy(commit_dma, data.data(), data.size());
-        arm(publication, 'W');
+        arm(publication, 'W', block < 2);
         int rc = spdk_nvme_ns_cmd_write(ns, queue, commit_dma, lba(block, count), count * factor,
                                         callback, &publication, 0);
         if (publication.submit_failed(rc))
@@ -349,7 +351,7 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         if (w)
             std::memcpy(dma, data, page * n);
         auto submit = w ? spdk_nvme_ns_cmd_write : spdk_nvme_ns_cmd_read;
-        arm(c, w ? 'W' : 'R');
+        arm(c, w ? 'W' : 'R', w && block < 2);
         wait(submit(ns, queue, dma, sector, n * factor, callback, &c, 0), c);
         if (!w)
             std::memcpy(data, dma, page * n);
