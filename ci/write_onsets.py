@@ -14,13 +14,13 @@ GAPS = (5, 10, 20, 40)
 MIXED = (1, 2, 7, 10, 15, 16)
 
 
-def due(owner, seq):
-    return seq*probe.PERIOD + owner*probe.PERIOD//4
+def due(owner, seq, interval=probe.PERIOD):
+    return seq*interval + owner*interval//4
 
 
-def delay(write):
+def delay(write, interval=probe.PERIOD):
     _, end, owner, seq, _ = write
-    return end-due(owner, seq)
+    return end-due(owner, seq, interval)
 
 
 def groups(writes, gap):
@@ -36,7 +36,7 @@ def groups(writes, gap):
         yield batch
 
 
-def bursts(writes, completions, gap):
+def bursts(writes, completions, gap, interval=probe.PERIOD):
     for batch in groups(writes, gap*1_000_000):
         if len(batch) < 16:
             continue
@@ -49,7 +49,7 @@ def bursts(writes, completions, gap):
         # All wide writes are one page, strictly serial per owner. The next
         # address is given by the number completed at the first late submission.
         pages = [bisect_right(ends, a) for ends in completions]
-        yield [batch[0], max(batch, key=delay), max(c[1] for c in batch), counts, pages]
+        yield [batch[0], max(batch, key=lambda cmd: delay(cmd, interval)), max(c[1] for c in batch), counts, pages]
 
 
 def totals(samples):

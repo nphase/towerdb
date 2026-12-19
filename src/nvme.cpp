@@ -535,7 +535,9 @@ NvmeSet connect_drives(const std::vector<std::string>& routes, unsigned nsid, bo
         std::string_view actual(reinterpret_cast<const char*>(data->sn), sizeof(data->sn));
         while (!actual.empty() && (actual.back() == ' ' || actual.back() == '\0'))
             actual.remove_suffix(1);
-#ifdef TOWER_ADDRESS_PROBE
+#ifdef TOWER_PHASE_PROBE
+        auto select_region = scratch::select_phase;
+#elif defined(TOWER_ADDRESS_PROBE)
         auto select_region = scratch::select_probe;
 #else
         auto select_region = scratch::select;

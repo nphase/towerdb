@@ -52,6 +52,12 @@ def measure(start, end, samples, ticks):
 
 
 def join(progress, origin, raw):
+    return join_intervals(progress["common"], origin, raw, progress["sha256"],
+                          min(w["first"] for w in progress["workers"]),
+                          max(w["last"] for w in progress["workers"]))
+
+
+def join_intervals(intervals, origin, raw, digest, first_required, last_required):
     source = json.loads(raw)
     samples = source["samples"]
     clocks(samples)
@@ -59,17 +65,17 @@ def join(progress, origin, raw):
     samples = [(a-anchor, g-origin, b-anchor) for a, g, b in samples]
     marks = [g for _, g, _ in samples]
     ticks = [t-anchor for t in source["ticks"]]
-    check(ticks == sorted(set(ticks)) and marks[0] < min(w["first"] for w in progress["workers"])
-          and marks[-1] > max(w["last"] for w in progress["workers"]), "incomplete host trace")
+    check(ticks == sorted(set(ticks)) and marks[0] < first_required and marks[-1] > last_required,
+          "incomplete host trace")
     events = []
-    for a, b in progress["common"]:
+    for a, b in intervals:
         first = max(0, bisect_left(marks, a)-3)
         last = min(len(samples), bisect_right(marks, b)+3)
         subset = samples[first:last]
         wakes = ticks[bisect_right(ticks, subset[0][0]):bisect_left(ticks, subset[-1][2])]
         events.append(dict(first=first, samples=subset, ticks=wakes,
                            stats=measure(a, b, subset, wakes)))
-    return dict(sha256=sha256(raw).hexdigest(), worker_sha256=progress["sha256"],
+    return dict(sha256=sha256(raw).hexdigest(), worker_sha256=digest,
                 exchanges=len(samples), events=events)
 
 

@@ -39,7 +39,7 @@ void run(NvmeSet& set, uint64_t trial, uint64_t count, const char* path) {
     std::unique_ptr<std::FILE, decltype(close_file)> output(std::fopen(path, "wbx"), close_file);
     if (!output)
         throw std::runtime_error("need a fresh trace path");
-    auto layout = pattern(trial);
+    auto layout = schedule(trial);
     std::array<Trace, owners> logs;
     for (auto& log : logs) {
         log.resize(count * 4);
@@ -61,14 +61,14 @@ void run(NvmeSet& set, uint64_t trial, uint64_t count, const char* path) {
             while (!start)
                 if (stop || cancel.stop_requested())
                     return;
-            uint64_t due = start + id * (period / owners);
-            for (uint64_t seq = 0; seq < count && !stop; ++seq, due += period) {
+            uint64_t due = start + id * (layout.interval / owners);
+            for (uint64_t seq = 0; seq < count && !stop; ++seq, due += layout.interval) {
                 if (!id)
                     set.admin->service();
                 Page data[] = {payload(trial, id, 0, seq), payload(trial, id, 1, seq)};
                 while (ProgressTrace::now() < due) {}
                 for (size_t stage = 0; stage < 2; ++stage) {
-                    auto block = layout.block(stage, seq);
+                    auto block = layout.block(stage, seq, id);
                     io.transfer(block, reinterpret_cast<char*>(&data[stage]), 1, true);
                     record(logs[id], io, 'W', block);
                     io.sync();
@@ -98,8 +98,13 @@ void run(NvmeSet& set, uint64_t trial, uint64_t count, const char* path) {
         set.admin->service();
     }
     auto file = output.release();
+#ifdef TOWER_PHASE_PROBE
+    const uint64_t header[] = {2, trial, count, start, layout.interval, owners, layout.first,
+                               layout.second, layout.stride, layout.reverse, layout.offset, layout.stagger};
+#else
     const uint64_t header[] = {1, trial, count, start, period, owners, layout.first, layout.second,
                                layout.stride, layout.reverse};
+#endif
     bool ok = std::fwrite(header, sizeof(header), 1, file) == 1;
     for (const auto& log : logs)
         ok &= std::fwrite(log.data(), sizeof(Command), log.size(), file) == log.size();
@@ -109,17 +114,28 @@ void run(NvmeSet& set, uint64_t trial, uint64_t count, const char* path) {
 } // namespace
 
 int main(int argc, char** argv) try {
+#ifdef TOWER_PHASE_PROBE
+    constexpr const char* name = "phase_probe";
+#else
+    constexpr const char* name = "address_probe";
+#endif
     if (argc != 4 && argc != 5)
-        throw std::invalid_argument("address_probe tcp|pcie TRANSPORT verify|write-new [TRACE]");
+        throw std::invalid_argument(std::string(name) + " tcp|pcie TRANSPORT verify|write-new [TRACE]");
     const bool tcp = std::string_view(argv[1]) == "tcp";
     const bool write = std::string_view(argv[3]) == "write-new";
     if ((!tcp && std::string_view(argv[1]) != "pcie") ||
         (!write && std::string_view(argv[3]) != "verify") || argc != (write ? 5 : 4))
         throw std::invalid_argument("invalid probe arguments");
+#ifdef TOWER_PHASE_PROBE
+    const auto count = tcp ? 4096 : pairs;
+    constexpr uint64_t base_slot = 73;
+#else
     const auto count = tcp ? 1000 : pairs;
+    constexpr uint64_t base_slot = 37;
+#endif
     pin(0);
     auto set = open_nvme_set(argv[2], 1, tcp, owners);
-    const auto trial = scratch::region.slot - 37;
+    const auto trial = scratch::region.slot - base_slot;
     for (size_t id = 0; id < owners; ++id) {
         verify(*set.owners[id], trial, id, write ? 0 : count);
         set.admin->service();
@@ -129,6 +145,6 @@ int main(int argc, char** argv) try {
     std::cout << "verified " << trial << ' ' << count << ' ' << scratch::pages << '\n';
     return 0;
 } catch (const std::exception& e) {
-    std::cerr << "address probe: " << e.what() << '\n';
+    std::cerr << "storage probe: " << e.what() << '\n';
     return 1;
 }

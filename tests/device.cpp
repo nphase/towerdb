@@ -167,6 +167,39 @@ int main() {
     rejects<std::invalid_argument>([&] { scratch::select_probe("a", "b", "probe-01", probe_capacity); });
     rejects<std::invalid_argument>([] { probe::pattern(0); });
     rejects<std::invalid_argument>([] { probe::pattern(17); });
+    constexpr auto phase_capacity = 337 * scratch::pages;
+    for (uint64_t t = 1; t <= 16; ++t) {
+        auto slot = std::string(t < 10 ? "phase-0" : "phase-") + std::to_string(t);
+        auto r = scratch::select_phase("sn", "sn", slot, phase_capacity);
+        CHECK(r.base() == (272 + 4 * t) * scratch::pages && r.length == scratch::pages);
+        rejects<std::invalid_argument>([&] { scratch::select("sn", "sn", slot, phase_capacity); });
+        rejects<std::invalid_argument>([&] { scratch::select_probe("sn", "sn", slot, phase_capacity); });
+        rejects<std::invalid_argument>([&] {
+            scratch::select_phase("sn", "sn", slot, r.base() + r.length - 1);
+        });
+        auto p = probe::phase_pattern(t);
+        auto mirror = probe::phase_pattern(17 - t);
+        CHECK(p.interval == ((t >= 5 && t <= 12) ? 1'250'000 : 1'000'000));
+        CHECK(p.reverse == (t > 8) && mirror.reverse != p.reverse);
+        for (size_t owner = 0; owner < probe::owners; ++owner) {
+            for (size_t stage = 0; stage < 2; ++stage) {
+                std::vector<bool> used(probe::half * 2);
+                for (size_t seq = 0; seq < probe::pairs; ++seq) {
+                    auto block = p.block(stage, seq, owner);
+                    CHECK(block / probe::half == (stage ^ p.reverse));
+                    CHECK((block ^ probe::half) == mirror.block(stage, seq, owner));
+                    CHECK(used[block] == (seq >= (stage ? p.second : p.first)));
+                    used[block] = true;
+                }
+            }
+        }
+    }
+    for (auto slot : {"phase-1", "phase-00", "phase-17", "phase-1a", "probe-01", "partial-4"})
+        rejects<std::invalid_argument>([&] { scratch::select_phase("sn", "sn", slot, phase_capacity); });
+    rejects<std::invalid_argument>([&] { scratch::select_phase("", "", "phase-01", phase_capacity); });
+    rejects<std::invalid_argument>([&] { scratch::select_phase("x", "y", "phase-01", phase_capacity); });
+    rejects<std::invalid_argument>([] { probe::phase_pattern(0); });
+    rejects<std::invalid_argument>([] { probe::phase_pattern(17); });
     using Outcome = SimDevice::Outcome;
     SimDevice dev(3, 4, 2);
     auto read = [&](size_t i) { return dev.complete(dev.read(i)).data; };

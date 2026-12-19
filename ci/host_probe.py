@@ -16,8 +16,11 @@ def guest(name, cache):
     # The workload keeps the placement of maintenance_trial. Only the
     # echo process uses an otherwise unassigned logical CPU.
     os.environ["PATH"] = "/opt/spdk/scripts:" + os.environ["PATH"]
-    cmd = [sys.executable, "-B", "/src/ci/maintenance_trial.py", name,
-           "--cache", str(cache), "--sockets", "tls", "--worker-gaps"]
+    if cache is None:
+        cmd = [sys.executable, "-B", "/src/ci/phase_trial.py", name]
+    else:
+        cmd = [sys.executable, "-B", "/src/ci/maintenance_trial.py", name,
+               "--cache", str(cache), "--sockets", "tls", "--worker-gaps"]
     with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=sys.stderr) as child:
         os.sched_setaffinity(0, {3})
         print("ready", flush=True)
@@ -53,15 +56,15 @@ def record(proc):
 
 
 def host(build, name, cache, image):
-    check((build/"towerd_scratch").is_file() and (build/"latency_scratch").is_file(),
-          "expected the Linux scratch build directory")
+    required = ("phase_probe", "address_probe") if cache is None else ("towerd_scratch", "latency_scratch")
+    check(all((build/tool).is_file() for tool in required), "expected the Linux scratch build directory")
     source = Path(__file__).resolve().parents[1]
     command = ["docker", "run", "--rm", "-i", "--network", "none",
                "--tmpfs", "/tmp:rw,size=2g,mode=1777",
                "-v", f"{source}:/src:ro", "-v", f"{build}:/out", "-w", "/out",
                "-e", "LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib",
                image, "python3", "-B", "/src/ci/host_probe.py", name,
-               "--cache", str(cache), "--guest"]
+               "--guest", *(["--phase"] if cache is None else ["--cache", str(cache)])]
     folder = build/name
     check(not folder.exists(), "use a fresh trial directory")
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
@@ -74,7 +77,9 @@ def host(build, name, cache, image):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("name")
-    cli.add_argument("--cache", required=True, choices=(2, 5), type=int)
+    fixture = cli.add_mutually_exclusive_group(required=True)
+    fixture.add_argument("--cache", choices=(2, 5), type=int)
+    fixture.add_argument("--phase", action="store_true")
     cli.add_argument("--image", default="towerdb-allocator")
     mode = cli.add_mutually_exclusive_group(required=True)
     mode.add_argument("--build", type=Path)

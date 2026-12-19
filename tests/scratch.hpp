@@ -74,6 +74,19 @@ inline Region select_probe(std::string_view expected, std::string_view actual,
         throw std::invalid_argument("invalid probe region");
     return result;
 }
+// A different binary and a disjoint range for offset/rate controls.
+inline Region select_phase(std::string_view expected, std::string_view actual,
+                           std::string_view index, uint64_t total) {
+    if (expected.empty() || expected != actual || index.size() != 8 ||
+        !index.starts_with("phase-") || index[6] < '0' || index[6] > '1' ||
+        index[7] < '0' || index[7] > '9')
+        throw std::invalid_argument("invalid phase serial or trial");
+    const auto trial = uint64_t((index[6] - '0') * 10 + index[7] - '0');
+    Region result{73 + trial, total, pages};
+    if (!trial || trial > 16 || result.base() + pages > total)
+        throw std::invalid_argument("invalid phase region");
+    return result;
+}
 inline std::string_view setting(const char* name) {
     auto* value = std::getenv(name);
     return value ? value : "";

@@ -6,6 +6,8 @@ There were 28 joint intervals in the two monitored minutes. In 14, the server re
 
 Across the four minutes, 56,613 of 56,853 GETs that reached the original 47.185920 ms threshold spent at least 80% of their time waiting for earlier replies. The slowdowns occurred in both controls without the echo process. This supports investigating scheduling on each side of the connection before changing the network stack. The [original virtual SSD incident](ssd-staging.md) used two hosts and an uncached dataset. These local runs do not establish its trigger.
 
+[Subsequent CPU-only controls](phase-controls.md) found shared gaps on four guest CPUs in three predicted windows, including one run with the host echo disabled.
+
 ## Results
 
 All four one-minute runs completed the same 85% GET and 15% SET schedule at 16,000 commands per second, with four native owners and 20 persistent mutual TLS connections. Each fresh SPDK NVMe/TCP fixture used the experimental descriptor rotation and 512 MiB of cache. The server recorded zero storage reads after startup. Every trial accepted all 144,000 durable SETs. After the replies drained, each forced process restart with caching disabled verified the same 58,000 live values or expected absences, for 232,000 checks across four runs.
