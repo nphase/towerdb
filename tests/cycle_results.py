@@ -16,6 +16,7 @@ from cycle_report import comparison, report, validate, verify_drives
 from cycle_trace import live_report, report as trace_report, verify
 import admission_report
 import wire_hosts
+import pcie_queue
 import pcie_restore
 import pcie_tail
 import pcie_space
@@ -432,6 +433,32 @@ assert sum(r["checked"] for r in guarded) == 1450000
 assert sum(r["LOAD"]["completed"] for r in guarded) == 21184000
 assert sum(r["SET"]["samples"] for r in guarded) == 3177600
 assert sum(len(r["windows"]) for r in guarded) == 1324
+
+def check_queue_overlap():
+    combined = pcie_queue.union([(8, 11), (0, 3), (2, 4), (0, 1), (12, 19), (11, 12)])
+    assert combined == [(0, 4), (8, 19)]
+    groups = [(1, 2, 3, 5, 6), (7, 7, 8, 11, 12)]
+    for start in range(14):
+        for stop in range(start, 14):
+            times = [0]*4
+            pcie_queue.charge(times, groups, [6, 12], start, stop)
+            assert times == [sum(group[i] <= t < group[i+1] for t in range(start, stop) for group in groups)
+                             for i in range(4)]
+    results = pcie_queue.read(repo/"docs/results/gce-pcie-queue.jsonl")
+    with redirect_stdout(StringIO()) as table:
+        pcie_queue.report(space[2:6]+minute_trials, traces+[peaks], results)
+    assert table.getvalue().strip() in (repo/"docs/ssd-space.md").read_text()
+    row, trace, detail = minute_trials[0], peaks, results[-1]
+    assert sum(detail["commits"]) == 131615
+    assert 0.40 < 1-detail["SET"]["active"]/detail["SET"]["queue"] < 0.42
+    for bad in (dict(detail, commits=[0]*4), dict(detail, trace_sha256="bad"),
+                dict(detail, SET=dict(detail["SET"], active=0)),
+                dict(detail, GET=dict(detail["GET"], publication=[0, 0, -1, 0]))):
+        reject(lambda data: pcie_queue.verify(row, trace, data), bad)
+    reject(lambda raw: pcie_queue.analyze(row, trace, raw), b"wrong recording")
+
+
+check_queue_overlap()
 
 remote_proxy = remote_trials("turnover", [236287, 267263, 1495039, 637951, 658431, 1579007, 248319, 239359])
 assert sum(r["GET"]["p99_ns"] < 250000 for r in remote_proxy) == 3

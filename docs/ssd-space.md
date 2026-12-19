@@ -241,3 +241,28 @@ python3 -B ci/pcie_trace.py --pcie-minute docs/results/gce-cycle-pcie-minute.jso
 | 8 | SET | 1 → 3 | 17.402 | 0.002 | 7.228 | 4.002 | 0.205 | 2.161 | 0.219 |
 | 1 | SET | 2 → 3 | 16.872 | 0.003 | 7.122 | 4.368 | 1.758 | 0.129 | 0.158 |
 | 7 | SET | 0 → 0 | 15.691 | 0.004 | 6.884 | 3.984 | 0.157 | 2.011 | 0.161 |
+
+## What ran while SETs were queued
+
+The [owner timing comparison](results/gce-pcie-queue.jsonl) uses the same server recordings for all five traced runs. **With cleaning active, 41–43% of SET queue time fell outside the execution of any traced foreground command on that owner.** Without cleaning that fell to 9–11%. During the short trials the unmatched interval totaled 5.15–5.19 seconds with cleaning and 0.22–0.23 seconds without. In the full minute, 16.60 of 40.49 seconds of waiting fell outside any foreground command. Only 7.98 seconds overlapped the data, flush and descriptor stages of an earlier foreground SET.
+
+This narrows the next experiment. Record when the owner is reclaiming space, expiring keys, handling sockets or waiting to run on its CPU. In the same run observe both client polling threads. The unmatched time can include any of those owner activities. The log-size comparison also changes physical addresses, occupancy and write traffic. It cannot prove the cleaner caused every unmatched interval or the original 47 ms result.
+
+For each queued request the [analyzer](../ci/pcie_queue.py) uses the interval from local admission or remote dequeue to issue. Merge all intervals from issue to reply readiness on **the same owner**. A request can be in flight while that owner processes another command. The columns measure elapsed time. They include intervals when the CPU might be idle. Concurrent waiters each contribute their own delay.
+
+Group members share completion boundaries. Count the interval from the earliest submission through final completion once per publication. Check each owner's publication count against scheduled writes minus followers. Subtract these nonoverlapping stages from the merged foreground intervals. The remaining covered time includes GETs, overwrite probes and other foreground processing. All intervals use the server clock. Raw input digests must match the earlier paired trace summaries.
+
+Reproduce the table from the repository root with `python3 -B ci/pcie_queue.py --results docs/results/gce-pcie-queue.jsonl`. To recompute it on the original recordings, pass `--collect SHORT MINUTE` with the respective trial directories. The command checks the recorded digests before using either set.
+
+| Slot | Op | Queue s | Data s | First flush s | Descriptor s | Last flush s | Other foreground s | No foreground s | No foreground % |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 11 | GET | 1.117 | 0.020 | 0.001 | 0.026 | 0.001 | 0.993 | 0.077 | 6.9 |
+| 11 | SET | 2.472 | 0.060 | 0.015 | 1.138 | 0.034 | 1.006 | 0.218 | 8.8 |
+| 12 | GET | 3.465 | 0.072 | 0.007 | 0.277 | 0.009 | 2.271 | 0.829 | 23.9 |
+| 12 | SET | 12.344 | 0.223 | 0.037 | 2.003 | 0.058 | 4.870 | 5.153 | 41.7 |
+| 13 | GET | 3.596 | 0.069 | 0.007 | 0.309 | 0.010 | 2.302 | 0.899 | 25.0 |
+| 13 | SET | 12.167 | 0.208 | 0.038 | 1.935 | 0.058 | 4.735 | 5.194 | 42.7 |
+| 14 | GET | 1.058 | 0.020 | 0.001 | 0.008 | 0.001 | 0.955 | 0.073 | 6.9 |
+| 14 | SET | 2.127 | 0.096 | 0.018 | 0.796 | 0.037 | 0.952 | 0.228 | 10.7 |
+| 25 | GET | 11.197 | 0.216 | 0.022 | 0.793 | 0.031 | 7.492 | 2.644 | 23.6 |
+| 25 | SET | 40.488 | 0.738 | 0.135 | 6.894 | 0.216 | 15.907 | 16.599 | 41.0 |
