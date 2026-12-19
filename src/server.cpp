@@ -658,6 +658,7 @@ struct Server {
     std::shared_ptr<RequestLog> requests;
 #ifdef TOWER_SCRATCH
     std::span<scratch::ServerSocket> sockets;
+    std::span<OwnerWatch::PublicationLog> publications;
     uint64_t poll_start = 0, poll_end = 0;
 #endif
     std::unique_ptr<Device> device;
@@ -1535,6 +1536,11 @@ struct Server {
 #ifdef TOWER_SCRATCH
         scratch::SocketTrace<scratch::ServerSocket> socket_trace;
         sockets = socket_trace.samples();
+        scratch::SocketTrace<OwnerWatch::PublicationLog, 4> commands("TOWER_SCRATCH_PUBLICATION_FD");
+        publications = commands.samples();
+        if (!publications.empty() && (cfg.shards != publications.size() || !watch_timeline ||
+                                      !cfg.request_watch_fd || !cfg.async_reclaim || !cfg.file.empty()))
+            throw std::invalid_argument("publication tracing requires the four-owner NVMe request fixture");
         if (!sockets.empty() && (!cfg.request_watch_fd || cfg.mtls_bind.empty()))
             throw std::invalid_argument("socket tracing requires mTLS and request recording");
 #endif
@@ -1635,6 +1641,7 @@ struct Server {
                             shard.requests = requests;
 #ifdef TOWER_SCRATCH
                             shard.sockets = sockets;
+                            shard.publications = publications;
 #endif
 #ifdef __linux__
                             shard.watch_buffer = watches.slice(i);
@@ -1815,6 +1822,8 @@ struct Server {
             if (watch_timeline && cfg.request_watch_fd && cfg.async_reclaim) {
 #ifdef TOWER_SCRATCH
                 watch->enable_slices(scratch::region.slot >= 34);
+                if (!publications.empty())
+                    watch->record_publications(publications[owner]);
 #else
                 watch->enable_slices();
 #endif

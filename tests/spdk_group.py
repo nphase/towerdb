@@ -90,8 +90,12 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
     socket_fd = scratch.get("socket_fd") if scratch and request_fd is not None else None
     if socket_fd is not None:
         server_env = dict(server_env, TOWER_SCRATCH_SOCKET_FD=str(socket_fd))
+    publication_fd = scratch.get("publication_fd") if scratch and request_fd is not None else None
+    if publication_fd is not None:
+        server_env = dict(server_env, TOWER_SCRATCH_PUBLICATION_FD=str(publication_fd))
+    descriptors = watch_fd, request_fd, socket_fd, publication_fd
     p = subprocess.Popen(cmd, env=server_env, stdout=stdout,
-                         pass_fds=tuple(fd for fd in (watch_fd, request_fd, socket_fd) if fd is not None))
+                         pass_fds=tuple(fd for fd in descriptors if fd is not None))
     try:
         wait_port(host, port, startup, p)
         with redis.Redis(host=host, port=port, password=env["TOWER_PASSWORD"],

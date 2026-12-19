@@ -18,9 +18,12 @@ from tls import certificates
 
 
 def trial(folder, trace, pace, rotation=None, cache=None, sockets=None, worker_gaps=False,
-          ring_cache=False):
+          ring_cache=False, publications=False):
     check(not worker_gaps or sockets == "tls", "worker gaps require TLS timing without extra polls")
-    check(not ring_cache or (cache in range(9, 13) and not trace), "ring cache trial settings")
+    check(not ring_cache or (cache in range(9, 13) and not trace and not publications), "ring cache trial settings")
+    if publications:
+        check(cache is None or cache in (2, 5), "invalid publication recording")
+        trace = True
     if sockets is not None:
         check(sockets in ("tls", "poll") and cache in (2, 5), "socket trial settings")
         trace = True
@@ -30,7 +33,7 @@ def trial(folder, trace, pace, rotation=None, cache=None, sockets=None, worker_g
     path.mkdir(parents=True)
     # Use the same command stream and narrow geometry as the SSD minute,
     # but a fresh AIO file and NVMe/TCP. There is no physical PCIe path here.
-    settings = dict(slot=1, serial="TOWER0001", pci=None, trace=trace, pace=pace)
+    settings = dict(slot=1, serial="TOWER0001", pci=None, trace=trace, pace=pace, publications=publications)
     if cache is not None:
         check(cache in range(1, 13) and rotation is None and not pace and
               (not trace or cache in (2, 5) or cache >= 9), "cache trial settings")
@@ -41,7 +44,7 @@ def trial(folder, trace, pace, rotation=None, cache=None, sockets=None, worker_g
         if ring_cache:
             settings["ring_cache"] = True
     if rotation is not None:
-        check(rotation in range(1, 9) and not (trace or pace), "rotation trial settings")
+        check(rotation in range(1, 9) and not pace and (not trace or publications), "rotation trial settings")
         settings.update(region=f"rotate-{rotation}", slot=53+rotation,
                         rotation=ROTATIONS[rotation-1])
     with tempfile.TemporaryDirectory() as name, ExitStack() as stack:
@@ -104,10 +107,11 @@ if __name__ == "__main__":
     cli.add_argument("--sockets", choices=("tls", "poll"), help="measure endpoint calls on cache trials 2 and 5")
     cli.add_argument("--worker-gaps", action="store_true", help="time client worker steps with --sockets tls")
     cli.add_argument("--pace", action="store_true")
+    cli.add_argument("--publications", action="store_true", help="capture every NVMe write and flush callback")
     cli.add_argument("--ring-cache", action="store_true", help="use log order on partial cache trials")
     layout = cli.add_mutually_exclusive_group()
     layout.add_argument("--cache", type=int, choices=range(1, 13))
     layout.add_argument("--rotation", type=int, choices=range(1, 9))
     args = cli.parse_args()
     trial(args.folder, args.trace, args.pace, args.rotation, args.cache, args.sockets, args.worker_gaps,
-          args.ring_cache)
+          args.ring_cache, args.publications)

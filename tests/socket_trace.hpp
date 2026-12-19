@@ -63,10 +63,10 @@ class SocketTrace {
         if (parsed.ec != std::errc{} || parsed.ptr != end || fd < 3 ||
             fcntl(fd, F_GET_SEALS) != seals || fstat(fd, &st) || !S_ISREG(st.st_mode) ||
             st.st_nlink || st.st_size != off_t(bytes))
-            throw std::invalid_argument("invalid scratch socket recording");
+            throw std::invalid_argument("invalid scratch recording descriptor or size");
         auto data = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         if (data == MAP_FAILED)
-            throw std::runtime_error("cannot map scratch socket recording");
+            throw std::runtime_error("cannot map scratch recording");
         rows = {new (data) Row[count]{}, count};
     }
     SocketTrace(const SocketTrace&) = delete;

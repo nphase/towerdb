@@ -61,4 +61,6 @@ python3 -B tests/write_bursts.py
 python3 -B ci/write_bursts.py --collect "$PROBE_DIRECTORY" > bursts.jsonl
 ```
 
+The [new database recorder](publication-trace.md) captures all write and flush callbacks on the same steady clock as the server's request timings. It has passed local NVMe/TCP verification.
+
 For the next matched database run, retain consecutive command timings across a queue buildup, including short commands, and the time when each owner first became busy. Compare the [two and 512 descriptor locations](descriptor-rotation.md) while keeping the data capacity, flush order, offered load and recovery checks fixed. A [full client and server trace](exchange-bounds.md) can then connect the queue to the GETs waiting behind those writes.

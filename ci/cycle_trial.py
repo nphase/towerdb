@@ -98,10 +98,13 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
             from owner_watch import recorder, snapshot
             check((multi or arrays) and not traced, "invalid owner fixture")
             fd = stack.enter_context(recorder(4))
-        requests = None
+        requests = publication_fd = None
         if scratch and scratch.get("trace"):
-            from owner_watch import recorder, sealed_recording
+            from owner_watch import PUBLICATION_STRIDE, recorder, sealed_recording
             fd = stack.enter_context(recorder(4, timing=True))
+            if scratch.get("publications"):
+                publication_fd = stack.enter_context(sealed_recording(4*PUBLICATION_STRIDE))
+                fixture["scratch"] = dict(scratch, publication_fd=publication_fd)
             seconds = 16 if WIRE_SUITES[path.name] == "pcie-space" else 60
             size = seconds * 16000 * 19 * 8
             requests = stack.enter_context(sealed_recording(size))
@@ -206,6 +209,14 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
             check(len(data) == size, "short SSD recording")
             (path/"requests.bin").write_bytes(data)
             (path/"observers.bin").write_bytes(os.pread(fd, os.fstat(fd).st_size, 0))
+            if publication_fd is not None:
+                with (path/"publications.bin").open("xb") as out:
+                    for i in range(4):
+                        chunk = os.pread(publication_fd, PUBLICATION_STRIDE, i*PUBLICATION_STRIDE)
+                        check(len(chunk) == PUBLICATION_STRIDE, "short publication recording")
+                        out.write(chunk)
+                fixture["scratch"] = scratch
+                result["publication_trace"] = 1
         if capture:
             load, = [line for line in (path / "client").read_text().splitlines() if line.startswith("LOAD ")]
             fields = dict(pair.split("=") for pair in load.split()[1:])

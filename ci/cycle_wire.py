@@ -267,10 +267,14 @@ if __name__ == "__main__":
     cli.add_argument("certs", type=Path, nargs="?")
     cli.add_argument("output", type=Path, nargs="?")
     cli.add_argument("--separate-kernels", action="store_true")
+    cli.add_argument("--publications", action="store_true", help="record all writes and flushes on a traced SSD server")
     cli.add_argument("--scratch-pci", help="explicit BDF for disposable PCIe test slices")
     cli.add_argument("--scratch-rebind", type=Path, help="local fixture hook to reclaim the test controller after SIGKILL")
     wire_arguments(cli)
     args = cli.parse_args()
+    if args.publications:
+        check(args.role == "server" and args.output and WIRE_SUITES[args.output.name] in MAINTENANCE
+              and space_arm(args.output.name).get("trace"), "publication recording needs a traced PCIe server")
     if args.role == "order":
         print(*wire_order(args.suite))
     else:
@@ -289,7 +293,7 @@ if __name__ == "__main__":
             selection = (space_arm(args.output.name) if WIRE_SUITES[args.output.name] in SPACE else
                          dict(slot=wire_order("pcie").index(args.output.name)+1))
             scratch = dict(pci=args.scratch_pci, serial=os.environ["TOWER_SCRATCH_SERIAL"],
-                           rebind=args.scratch_rebind, **selection)
+                           rebind=args.scratch_rebind, publications=args.publications, **selection)
         else:
             check(not args.scratch_pci and not args.scratch_rebind, "unexpected PCIe option")
         env["TOWER_PASSWORD"] = os.environ["TOWER_PASSWORD"]

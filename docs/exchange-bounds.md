@@ -80,10 +80,10 @@ The saved summary includes the raw recording digests, the duration and majority 
 
 ```sh
 python3 -B ci/exchange_bounds.py --results docs/results/exchange-bounds.jsonl
-python3 -B tests/exchange_bounds.py
+python3 -B tests/exchange_bounds_results.py
 ```
 
-Regenerating the summaries requires the original private recording directories, each containing the case directories. Use the [host trial order](host-progress.md#reproduction) for the last four. The [regression test](../tests/exchange_bounds.py) also compares the clock calculation with exhaustive bounds and simulated changing rates.
+Regenerating the summaries requires the original private recording directories, each containing the case directories. Use the [host trial order](host-progress.md#reproduction) for the last four. The [regression test](../tests/exchange_bounds_results.py) also compares the clock calculation with exhaustive bounds and simulated changing rates.
 
 ```sh
 python3 -B ci/exchange_bounds.py --collect gce-pcie-maintenance "$MAINT" > bounds.jsonl

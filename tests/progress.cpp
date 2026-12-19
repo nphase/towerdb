@@ -144,6 +144,8 @@ int main() {
     slice.finish(false);
     auto& skipped = buffer->entries[3];
     require(skipped.kind == 'X' && skipped.gap == skipped.end && skipped.end >= skipped.gap_end);
+    auto log = std::make_unique<OwnerWatch::PublicationLog>();
+    watch.record_publications(*log);
     watch.enable_slices(true);
     require(buffer->version == 4);
     watch.io('W', 1, budget, 0, budget, budget-1, true);
@@ -157,6 +159,14 @@ int main() {
     payload->finish(2+OwnerWatch::threshold);
     require(buffer->count == 7 && buffer->entries[4].kind == 'D' &&
             buffer->entries[5].kind == 'B' && buffer->entries[6].kind == 'W');
+    watch.io('F', 10, 30, 2, 20, 10);
+    watch.io('R', 10, 30, 2, 20, 10);
+    require(log->count == 4 && !log->lost && log->entries[0].kind == 'D' &&
+            log->entries[1].kind == 'D' && log->entries[2].kind == 'B' &&
+            log->entries[3].kind == 'F' && log->entries[3].gap == 10);
+    log->count = std::size(log->entries);
+    watch.io('F', 10, 30, 2, 20, 10);
+    require(log->count == std::size(log->entries) && log->lost == 1);
     buffer->count = std::size(buffer->entries);
     watch.io('R', 0, tick, 1, tick, tick);
     require(buffer->count == std::size(buffer->entries) && buffer->lost == 1);

@@ -26,6 +26,22 @@ class OwnerWatch {
         uint64_t kind, start, end, cpu_or_checks, gap_end, gap;
     };
     static_assert(sizeof(Event) == 48);
+    // Optional side recording for the disposable four-owner SSD fixture.
+    // Count is published only after the callback's complete row is visible.
+    struct PublicationLog {
+        uint64_t count, lost;
+        Event entries[1 << 19];
+        void record(Event event) {
+            const auto index = count;
+            if (index >= std::size(entries)) {
+                ++lost;
+                return;
+            }
+            entries[index] = event;
+            std::atomic_ref(count).store(index + 1, std::memory_order_release);
+        }
+    };
+    static_assert(sizeof(PublicationLog) == 16 + (sizeof(Event) << 19));
     struct Buffer {
         uint64_t version, owner, first, last, count, lost, marks, threshold_ns;
         Event entries[(stride - 64) / sizeof(Event)];
@@ -75,6 +91,7 @@ class OwnerWatch {
   private:
     Buffer* buffer;
     Timeline* timeline;
+    PublicationLog* publications = nullptr;
     uint64_t last_cpu = 0, refresh = 0, previous = 0;
     Event* append(Event entry) {
         auto slot = buffer->count;
@@ -139,6 +156,7 @@ class OwnerWatch {
         }
     };
     void enable_slices(bool writes = false) { buffer->version = writes ? 4 : 3; }
+    void record_publications(PublicationLog& log) { publications = &log; }
     void mark(char phase) {
         uint64_t at = now();
         // Ordinarily read only the steady clock. Refresh CPU time just
@@ -159,6 +177,10 @@ class OwnerWatch {
     }
     void io(char op, uint64_t start, uint64_t end, uint64_t checks, uint64_t gap_end, uint64_t gap,
             bool descriptor = false) {
+        if (publications && (op == 'W' || op == 'F')) {
+            char kind = op == 'F' ? 'F' : descriptor ? 'D' : 'B';
+            publications->record({uint64_t(kind), start, end, checks, gap_end, gap});
+        }
         // Version 4 adds one row per write at or above 250 us. The 5 ms
         // subset still has the original W events and independent counters.
         if (buffer->version == 4 && op == 'W' && end - start >= budget)

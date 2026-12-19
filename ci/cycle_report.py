@@ -293,6 +293,8 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     check(("cache_trial" in row) == ("reopened_cache_mib" in row) == cache, "cache trial identity")
     check(("SIZ" in row) == cache and not (cache and "rotation_trial" in row) and
           ("rotation_trial" in row or cache) == ("scratch_descriptor_pages" in m), "missing control identity")
+    if "publication_trace" in row:
+        check(row["publication_trace"] == 1 and gaps and suite in SPACE, "invalid publication recording")
     if "worker_gaps" in row:
         check(row["worker_gaps"] == 1 and row.get("socket_trace") == "tls", "unexpected worker timing")
     if "socket_trace" in row:
@@ -331,7 +333,8 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
             expected.update(scratch_slot=61+trial, scratch_device_pages=160*262144, pace_reclaim=0)
         if "rotation_trial" in row:
             trial = row["rotation_trial"]
-            check(type(trial) is int and trial in range(1, 9) and not gaps, "rotation schedule")
+            check(type(trial) is int and trial in range(1, 9) and (not gaps or "publication_trace" in row),
+                  "rotation schedule")
             expected.update(scratch_slot=53+trial, scratch_device_pages=128*262144, pace_reclaim=0,
                             scratch_descriptor_pages=ROTATIONS[trial-1])
         check("rebind_ns" not in row and row["reopen_ns"] > 0 and
