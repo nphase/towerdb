@@ -91,6 +91,29 @@ Run `python3 -B ci/pcie_tail.py docs/results/gce-pcie-failure.json` to reproduce
 
 In [15 matching repeat minutes](maintenance-queue.md#ssd-comparison), no GET reached the original p99 bin. The new traces identify the commit descriptor write and SET queue as major contributors to recurrent delays. Those timings cannot establish what started the original seven bursts. A [reconstruction of the slowest GET](stall-chains.md) covers 14 of the later remote minutes. A separate local run captured a 55.5 ms cached GET delayed by 12 earlier exchanges on its connection.
 
+### How much waiting could a single pause explain?
+
+**Less than 30% of the waiting in the seven bursts could occur directly inside one pause per connection per burst.** The remaining 833.857 seconds or more accumulated while other exchanges were outstanding or in gaps between exchanges. A single incident could still have started a longer backlog. These data show the importance of how quickly each connection caught up afterward.
+
+A pause here means a continuous interval during which the client verified no reply on that connection. It can cover a slow SET, a GET, a scheduling gap or a combination. For each of the 20 connections, choose the most damaging such interval separately in each burst. They can start and end at different times across connections. Count only overlap between the pause and GETs waiting for earlier replies. A read's own round trip is excluded.
+
+| Scheduled seconds | Longest GET ms | All waiting s | One pause per connection, s | Direct share at most | GETs at 80% of bin floor, at most |
+|---|---:|---:|---:|---:|---:|
+| 2 | 91.470 | 229.557 | 58.552 | 25.51% | 740 |
+| 11 | 86.679 | 166.784 | 52.640 | 31.56% | 680 |
+| 21 | 80.690 | 153.352 | 45.723 | 29.82% | 600 |
+| 30–31 | 74.881 | 144.573 | 39.478 | 27.31% | 520 |
+| 40 | 71.110 | 117.894 | 35.663 | 30.25% | 460 |
+| 49 | 110.538 | 221.720 | 85.067 | 38.37% | 1,020 |
+| 58–59 | 67.760 | 149.547 | 32.445 | 21.70% | 440 |
+| All | | 1,183.426 | 349.568 | 29.54% | 4,460 |
+
+These are upper bounds rounded for display. Time sums the waits of concurrent requests. To see the bound, take the earliest scheduled GET in the burst whose wait overlaps the chosen pause. It cannot finish until that pause ends. The time from its due date to the end of the pause therefore cannot exceed the longest observed GET in the burst. Call that maximum M. The GET scheduled k slots later can contribute at most `max(0, M − k × 1.25 ms)`. Count every intervening slot in k, including SETs. Sum only GET contributions. Try all 20 possible starting positions of the repeating operation sequence and allow each connection the most favorable result. Adjacent selected seconds count as one burst.
+
+The last column counts how many GETs could lose at least 37,748,736 ns inside the chosen pauses. This is 80% of the original p99 bin floor. At least 6,933 of the slowest reads spent that long waiting, but the pauses alone could account for that much time on at most 4,460. **At least 2,473 of those tail reads needed additional waiting outside the selected intervals**, even with the most favorable choice of one interval per connection per burst.
+
+Run `python3 -B ci/pcie_tail.py docs/results/gce-pcie-failure.json --pauses` to reproduce this table. The [test](../tests/cache_paths_results.py) replays pauses at different points on all 20 connections, including pauses that begin with an existing queue, and checks the ceiling against direct overlap. These limits say nothing about the identity of the initiating event.
+
 ## Guarded restarts on eight regions
 
 On December 19, 2026 [25b8dfe](https://github.com/nphase/towerdb/commit/25b8dfe9c5093489f4c077f61aad5436302bfc20) passed **eight of eight** forced restarts on a fresh N2 pair with the same VM sizes, guest kernel, SPDK version and zone as the failed test. The disposable controller exposed two 375 GiB namespaces. The operating system used a separate SCSI disk. The server used UIO and only the first test namespace. Each time, SIGKILL left CC at `0x460001` and CSTS at `0x1`. The operator hook returned the controller to Linux and rechecked ownership before rebinding it to UIO. It observed CC zero and CSTS `0x8` before reattachment in every trial.

@@ -69,6 +69,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare cache disabled and a measured cache budget](docs/resident-reads.md) on the same virtual SSD workload. Report hits, allocation, 8 KiB reads, durable admission, p99 and the cost of sending replies on local and forwarded paths.
 - [x] [Test smaller cache budgets](docs/resident-reads.md#when-the-cache-is-smaller-than-the-log) on the same SSD and compare the number of GETs reaching storage with the exact latency deadline counts.
 - [x] [Tag each GET locally](docs/stall-chains.md#which-gets-missed-the-deadline) as cached, issued to storage or handled without a plan. Reconcile scheduled p99 and exact late counts by path, with uninstrumented controls at each cache size.
+- [x] [Bound how much of the original waiting could fit inside one pause](docs/remote-ssd.md#how-much-waiting-could-a-single-pause-explain) on each connection. Check the bound against the client schedule across all 20 lanes.
 - [x] [Reconstruct the longest scheduled GET](docs/stall-chains.md) on 14 recorded remote minutes and two local repeats. Check the first and last exchange in each delay and match client and server measurements for all 840 remote one-second RTT maxima.
 - [ ] Measure time outside server admission through send completion. Separate socket readiness, TLS work and transport on the same persistent connections. Retain the response-only control.
 - [ ] Repeat tagged partial-cache reads on independent hosts. Measure access skew and working sets larger than memory.

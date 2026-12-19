@@ -78,6 +78,70 @@ def stalled_connections(row, second, age_ns):
     return count
 
 
+def one_pause(longest, floor, slots):
+    """Upper bounds per lane. The first affected GET must finish after the pause.
+
+    Even if all of its latency was inside the pause, every later GET has
+    at least another 1.25 ms of scheduled spacing per slot to discount.
+    Try every phase of the repeating SET pattern. Maximize the waiting
+    time and the count independently to avoid assuming a particular phase.
+    """
+    check(0 < floor <= longest and slots > 0, "invalid pause limits")
+    best_time = best_count = 0
+    for phase in range(20):
+        if phase in (0, 7, 14):
+            continue
+        total = count = 0
+        for distance in range(slots):
+            duration = longest - distance*1_250_000
+            if duration <= 0:
+                break
+            if (phase + distance) % 20 not in (0, 7, 14):
+                total += duration
+                count += 5*duration >= 4*floor
+        best_time = max(best_time, total)
+        best_count = max(best_count, count)
+    return best_time, best_count
+
+
+def pause_limits(row):
+    floor, _, _, windows = bound(row)
+    p = row["plan"]
+    check(p["clients"] == 20 and "key_lanes" not in p and p["rate"] == 16000 and
+          p["churn_ms"] == 100 and p["mixed_records"] == 1 and
+          all(w["gets"] == 13600 and w["sets"] == 2400 for w in windows),
+          "requires original serial client schedule")
+    groups = []
+    for w in windows:
+        if not groups or groups[-1][-1]["second"]+1 != w["second"]:
+            groups.append([])
+        groups[-1].append(w)
+    result = []
+    for group in groups:
+        longest = max(w["max_ns"] for w in group)
+        total, count = one_pause(longest, floor, len(group)*800)
+        wait = sum(w["blocked_ns"] for w in group)
+        result.append(dict(seconds=[w["second"] for w in group], longest=longest,
+                           wait=wait, direct=min(wait, 20*total), reads=20*count))
+    return result
+
+
+def pause_report(row):
+    limits = pause_limits(row)
+    print("| Scheduled seconds | Longest GET ms | All waiting s | One pause per connection, s | "
+          "Direct share at most | GETs at 80% of bin floor, at most |")
+    print("|---|---:|---:|---:|---:|---:|")
+    for group in limits:
+        seconds = "–".join(map(str, group["seconds"]))
+        wait, direct = group["wait"], group["direct"]
+        print(f'| {seconds} | {group["longest"]/1e6:.3f} | {wait/1e9:,.3f} | {direct/1e9:,.3f} '
+              f'| {direct/max(wait, 1):.2%} | {group["reads"]:,} |')
+    wait = sum(g["wait"] for g in limits)
+    direct = sum(g["direct"] for g in limits)
+    reads = sum(g["reads"] for g in limits)
+    print(f"| All | | {wait/1e9:,.3f} | {direct/1e9:,.3f} | {direct/max(wait, 1):.2%} | {reads:,} |")
+
+
 def report(row):
     floor, size, minimum, windows = bound(row)
     print(f'At least **{minimum:,} of the slowest {size:,} GETs** spent at least 80% of their '
@@ -145,10 +209,14 @@ if __name__ == "__main__":
     from pathlib import Path
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("result", type=Path)
+    cli.add_argument("--pauses", action="store_true", help="bound one interruption per lane per burst")
     cli.add_argument("--compare", type=Path, help="paired maintenance JSONL")
     args = cli.parse_args()
     original = json.loads(args.result.read_text())
-    report(original)
+    if args.pauses:
+        pause_report(original)
+    else:
+        report(original)
     if args.compare:
         runs = list(map(json.loads, args.compare.read_text().splitlines()))
         compare(original, controls(args.result.parent) + [(i["run"], i["row"]) for i in runs])

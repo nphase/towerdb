@@ -147,3 +147,39 @@ for tolerance in (1, 5, 10):
 for r, expected in zip(cached, [(5274608, 0), (0, 3043761)], strict=True):
     peak, ref = max(zip(r["maxima"], r["references"], strict=True), key=lambda x: x[0][1])
     assert slow_chain.outside_bounds(peak, ref, 5) == expected
+
+# Test the direct contribution of a single interval without a reply.
+# Enumerate the absolute schedule and clip waiting intervals, independent
+# of the phase arithmetic in the bound. A pause can start after several
+# requests are already queued and can end between two scheduled slots.
+from cycle_ledger import requests
+from pcie_tail import one_pause, pause_limits, pause_report
+
+limits = pause_limits(incident)
+assert [g["seconds"] for g in limits] == [[2], [11], [21], [30, 31], [40], [49], [58, 59]]
+assert sum(g["wait"] for g in limits) == 1_183_425_783_497
+assert sum(g["direct"] for g in limits) == 349_568_480_460
+assert sum(g["reads"] for g in limits) == 4460
+assert bound(incident)[2] - sum(g["reads"] for g in limits) == 2473
+reject(pause_limits, dict(incident, plan=dict(incident["plan"], clients=60)))
+reject(pause_limits, dict(incident, plan=dict(incident["plan"], key_lanes=20)))
+reject(one_pause, 100, 101, 80)
+assert one_pause(1_250_000, 1_250_000, 800) == (1_250_000, 1)
+with redirect_stdout(StringIO()) as table:
+    pause_report(incident)
+assert table.getvalue().strip() in (repo/"docs/remote-ssd.md").read_text()
+slots = list(requests(58000, 16000))
+for group in limits:
+    peak = group["longest"]
+    floor = slow_chain.FLOOR
+    cap_ns, cap_count = one_pause(peak, floor, 800)
+    possible = []
+    for lane in range(20):
+        times = [s*62500 for s in range(lane, len(slots), 20) if not slots[s][1]]
+        origin = times[0]
+        for debt in (0, 3_900_000, 36_000_000):
+            begin, end = origin+debt, origin+peak
+            waited = [max(0, end-max(t, begin)) for t in times if t < end]
+            possible.append((sum(waited), sum(5*w >= 4*floor for w in waited)))
+    assert max(n for n, _ in possible) == cap_ns
+    assert max(k for _, k in possible) == cap_count
