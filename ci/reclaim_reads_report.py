@@ -16,7 +16,8 @@ from stream_check import TARGET_NS, fields, verify
 from settle_cleaning import verify_pass, verify_settlement
 
 SOCKET_POLICIES = {"U": "mixed", "L": "local"}
-ORDERS = ["UL", "LU", "ULLU", "LUUL", "AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
+LAYOUT_ORDERS = ("OR", "RO", "ORRO", "ROOR", "orRO", "roOR", "orROORro", "roORROor")
+ORDERS = [*LAYOUT_ORDERS, "UL", "LU", "ULLU", "LUUL", "AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
 
 
 def idle(path, *, paced=False):
@@ -271,6 +272,10 @@ def route_totals(plan, policy):
 
 def compare(folder, order, *, settled=False, post_cleanup=None):
     baseline = None
+    layouts = order in LAYOUT_ORDERS
+    identities = set()
+    if layouts:
+        check(settled and post_cleanup in ("full", "cut"), "layout tests require two cold scans")
     results = []
     for i, mode in enumerate(order, 1):
         path = folder / f"{i}-{mode}"
@@ -301,7 +306,19 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
         summary["rtt_p99_ms"] = timing["rtt_p99_ns"] / 1e6
         summary["blocked_fraction"] = (timing["blocked_ns"] / timing["dispatch_ns"]
                                        if timing["dispatch_ns"] else None)
-        inputs = (row["load"], row["hashes"], row["initial"], stream["digest"], stream["seconds"],
+        check(("layout" in row) == layouts, "missing or unexpected replacement layout")
+        if layouts:
+            from set_layout_report import check_layout
+            summary["layout"] = check_layout(row, mode, summary, identities, post_cleanup)
+            if not order.isupper():
+                check(("commands" in row) == mode.isupper(), "missing or unexpected paired capture")
+            # Verify equality of logical images. Physical reads differ
+            # because rotation inspects an additional 512 slots per owner.
+            source = row["layout"]["files"], ("commands" in row if order.isupper() else None)
+        else:
+            check("commands" not in row and "commands" not in row.get("pass", {}), "unexpected recording")
+            source = row["initial"]
+        inputs = (row["load"], row["hashes"], source, stream["digest"], stream["seconds"],
                   row.get("resume", {}).get("depth"))
         if baseline is None:
             baseline = inputs

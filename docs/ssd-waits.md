@@ -4,6 +4,8 @@
 
 This is an accounting exercise with fixed service times. Adding connections, pipelining, changing the client or moving a barrier can change contention and the distribution of service. The bounds make no prediction about how much faster a particular implementation will be. They also leave open what started the [seven bursts](remote-ssd.md#what-caused-the-47-ms-tail).
 
+In a [separate four-controller experiment](set-layout.md#matching-requests-and-storage-callbacks), over 99% of GETs that reached 47 ms spent at least 80% of their delay behind earlier replies. That measurement includes same-kernel owner and storage traces unavailable for this original capture.
+
 ## Separate the measured intervals
 
 The [client used in the run](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/tools/latency.cpp#L663-L686) scheduled 16,000 commands per second for 60 seconds over 20 connections, with 85% GETs. Each connection could have one request outstanding. The client tracked three nonnegative intervals for a GET.

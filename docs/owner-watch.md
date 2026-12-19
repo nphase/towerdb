@@ -12,6 +12,12 @@ All 4.8 million requests succeeded. One finished 18.970 µs after the schedule e
 
 The [follow-up](target-watch.md) measures the target poller alongside the owners and client workers. Keep the uninstrumented comparison and test a separate host before changing scheduling or the TLS implementation. The 5 ms threshold is twenty times the GET budget, so this trace cannot diagnose every miss.
 
+## Recording writes on controller sets
+
+For [layout comparisons](set-layout.md) on Linux, a durable native server using `--nvme-set --ring` accepts a larger sealed `--owner-watch-fd`. The [recorder](../ci/owner_watch.py) places all regular owner buffers first, followed by every timeline and then one publication log per owner. Each log holds two 64-bit counters for completed and dropped entries followed by 524,288 slots of 48 bytes each. The command recorder adds just over 24 MiB per owner. The normal server allocates none of this by default.
+
+Each completed row contains the kind (B for a data extent, F for a flush, D for a commit descriptor), submission and completion times, completion check count, end of the longest polling gap and its length. Times use the same local monotonic nanosecond clock. Read the file only after the server exits. The [checker](../ci/set_commands.py) rejects overflow, impossible intervals, bad barrier ordering and disagreement with the timeline at rest. The last in-flight operation can be absent after a kill. These times include work in the initiator, transport, target and polling loop. They cannot isolate the time inside a drive.
+
 ## Trial
 
 This repeats the [300,000-record run](native-tls.md#larger-working-set) with a diagnostic on each of four native owners. The same Linux ARM64 VM hosts two containers, one for the client and one for the database and four RAM-backed SPDK NVMe/TCP targets. Guest CPUs 2, 4, 6 and 8 serve requests, CPU 1 serves storage, CPUs 10 and 11 run the client and CPU 7 samples the clock independently. The 20 established connections use direct mutual TLS and Redis AUTH. Each second schedules 13,600 GETs and 2,400 durable SETs. Some updates expire after 100 ms. The timer includes delays behind prior commands. Preload and handshakes precede the timed schedule.

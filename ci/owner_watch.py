@@ -47,9 +47,14 @@ def sealed_recording(size):
         os.close(fd)
 
 
-def recorder(owners, *, timing=False):
+def recording_size(owners, timing, publications=False):
+    check(not publications or timing, "publication recording needs a timeline")
     extra = HISTORY * SECOND.size if timing else 0
-    return sealed_recording((STRIDE + extra) * owners)
+    return (STRIDE + extra + (PUBLICATION_STRIDE if publications else 0)) * owners
+
+
+def recorder(owners, *, timing=False, publications=False):
+    return sealed_recording(recording_size(owners, timing, publications))
 
 
 def extract_origin(data):
@@ -183,10 +188,10 @@ def validate_timing(series, records, origin, duration):
                   "inconsistent phase timings")
 
 
-def read_timing(fd, owners, origin, duration, records):
+def read_timing(fd, owners, origin, duration, records, *, publications=False):
     """Read only complete seconds in the arrival interval, after process exit."""
     size = HISTORY * SECOND.size
-    check(os.fstat(fd).st_size == (STRIDE + size) * owners, "owner timing size")
+    check(os.fstat(fd).st_size == recording_size(owners, True, publications), "owner timing size")
     validate(records, owners, duration)
     begin = (origin + NS - 1) // NS
     stop = (origin + duration) // NS

@@ -16,6 +16,8 @@ Read the [project overview](status.md) for a short account of each phase and the
 
 [NVMe set rotation](rotated-set.md#validation) passed 140 simulated restore interruptions and 32 overwrite interruptions. The SPDK fixture covered conversion, process loss, 10,000 acknowledged SETs, cleaning and rollback to fresh ordinary media. It used temporary backing files with power maintained. [Independent ledgers](rotated-set.md#independent-acknowledgment-checks) also matched 8,160 recorded group successes and eight uncertain replies across descriptor wrap, plus a separate run of 8,192 SETs.
 
+A [matched layout comparison](set-layout.md) restored identical logical images to new ordinary and rotated sets, served 380,700 durable SETs, then checked 512,000 key states across two scans per trial. In two instrumented minutes, more than half of total waiting for earlier replies elapsed while earlier requests were queued at the storage owner. The [live preflight](live-capacity.md#checking-a-planned-population-against-the-live-server) also rejected a missing reservation for rotation before changing the store.
+
 ## Evidence by milestone
 
 | Stage | Implemented and exercised | Remaining validation or limits |
@@ -36,7 +38,7 @@ The [original MGET series](async-mget.md#concurrent-encrypted-traffic) and [matc
 
 ## Recent latency and capacity checks
 
-**129 of 805 runs** accepted every scheduled operation and had scheduled-arrival GET p99 under 250 µs. The first 49 passes used four owners and loopback. Eight used [4,096 maximum-size records at low occupancy](wide.md). With 4,608 records at 84.4% live occupancy, 19 passed in [64 write and pacing trials](write-delays.md) and 22 passed in [52 further trials](client-pacing.md). All eight one-minute runs at 32,000/s missed the target.
+**129 of 821 runs** accepted every scheduled operation and had scheduled-arrival GET p99 under 250 µs. The first 49 passes used four owners and loopback. Eight used [4,096 maximum-size records at low occupancy](wide.md). With 4,608 records at 84.4% live occupancy, 19 passed in [64 write and pacing trials](write-delays.md) and 22 passed in [52 further trials](client-pacing.md). All eight one-minute runs at 32,000/s missed the target.
 
 At 16,000/s, 5 of [12 one-minute runs with 16,384 resident keys](progress.md) passed, including Seastar without cleaning and four native owners with cleaning. One of [32 allocator and reply reuse trials](allocator.md) met both conditions. All [eight runs with retained poll storage](allocator.md#mixed-traffic-after-the-poll-change) exceeded 250 µs. The [eight runs testing earlier cleanup](prefix.md#mixed-traffic) also exceeded 250 µs. With separate reader and writer sockets and [mixed record sizes](independent.md), 22 of 24 one-owner runs met both conditions. All eight [packing comparisons](packing.md) also passed. Five of eight [four-owner runs with updates and expiry](cycle.md) passed. The [repeat with asynchronous TTL probes](cycle.md#expiring-writes-under-pressure) missed the target in all eight runs. Both revisions missed the target in all eight [alternating trials](cycle.md#alternating-revisions). Five of the [20 backlog trials](backlog.md) passed, all with packing enabled.
 
@@ -52,7 +54,7 @@ All twelve [queued read comparisons](probe-queue.md) completed recovery and miss
 
 [Overlapping a verified SET with unrelated GETs](publish-gets.md) passed 99 simulated publication histories and eight mixed workload restarts. The 250 µs GET target was missed in all eight minutes. The shared VM also paused before some requests could be sent.
 
-The 116 local SPDK comparisons below exclude the separate cached and periodic benchmarks. The [12 expiry churn trials](expiry.md#churn-under-load) add a second client issuing PEXPIRE, GET and replacement SET commands alongside the timed stream. A [second 12-run series](expiry.md#replacement-writes-scheduled-at-100-ms) schedules the first replacement attempts independently of the sweep. A further [16 paired trials](async-expiry.md#paired-trials) compare waiting for expiry with serving GETs while it runs. The three expiry series are reported separately.
+The 120 local SPDK comparisons below exclude the separate cached and periodic benchmarks. The [12 expiry churn trials](expiry.md#churn-under-load) add a second client issuing PEXPIRE, GET and replacement SET commands alongside the timed stream. A [second 12-run series](expiry.md#replacement-writes-scheduled-at-100-ms) schedules the first replacement attempts independently of the sweep. A further [16 paired trials](async-expiry.md#paired-trials) compare waiting for expiry with serving GETs while it runs. The three expiry series are reported separately.
 
 | Comparison | Runs | Scheduled | Successful | Storage refusals | Values checked after restart |
 |---|---:|---:|---:|---:|---:|
@@ -172,9 +174,13 @@ The 116 local SPDK comparisons below exclude the separate cached and periodic be
 | [Socket routing at 16,000/s](owner-sockets.md) | 4 | 512,000 | 512,000 | 0 | 232,000 |
 | [Socket routing at 3,000/s](owner-sockets.md) | 8 | 1,440,000 | 1,440,000 | 0 | 464,000 |
 | [Socket routing through full-value turnover](owner-sockets.md) | 4 | 720,000 | 720,000 | 0 | 64,000 |
-| Total | 805 | 295,718,000 | 295,156,343 | 561,657 | 38,027,192 |
+| [Controller set pilot](set-layout.md) | 2 | 18,000 | 18,000 | 0 | 64,000 |
+| [Controller sets before fixture failure](set-layout.md) | 4 | 720,000 | 720,000 | 0 | 128,000 |
+| [Matched controller sets](set-layout.md) | 8 | 1,440,000 | 1,440,000 | 0 | 256,000 |
+| [Controller set request timing](set-layout.md) | 2 | 360,000 | 360,000 | 0 | 64,000 |
+| Total | 821 | 298,256,000 | 297,694,343 | 561,657 | 38,539,192 |
 
-The eight explicit pass runs include two cold scans each, one after automatic cleanup and one after a complete or interrupted pass. Their 992,000 checks include expected expirations. Checkpoint commands and both verification scans are outside the scheduled workload.
+The eight explicit pass runs and the sixteen controller set runs include two cold scans each, one after automatic cleanup and one after a complete or interrupted pass. Their 1,504,000 checks include expected expirations. Checkpoint commands and both verification scans are outside the scheduled workload.
 
 These totals count operations across different load levels. The mixed-size file-backed trials include ten eight-second runs with 16,000 keys and one 60-second run with a million keys, all at 3,000 operations/s. Preload commands and recovery reads are outside the timed counts. The two saturation trials exclude the separate observer, probe commands and 768 deliberate excess connection refusals. The 28 connection turnover runs count only the scheduled 85/15 workload. Fourteen of them added a total of 84,000 fresh TLS sessions with AUTH, PING and QUIT outside that workload. The first five multi-controller tests used six seconds at 16,000/s. Their reopen column omits the interrupted pilot and counts one pass per completed trial. Each replacement set passed the same checks again. The first two comparisons and the series from four-owner CPU sharing through client timing use 32,000 scheduled operations/s for six seconds on two or four owners. The first eight one-minute trials keep 32,000/s and the sweep covers 24,000–64,000/s over six seconds. The queue progress trials use one or four owners at 16,000/s for one minute. The allocator, poll storage and cleanup comparisons use four owners at 16,000/s for twelve seconds and exclude sixteen instrumented runs, twelve idle controls and the separate versioned bursts. The three independent read series use one owner with mixed record sizes, 17 GET sockets and three SET sockets at 16,000/s for twelve seconds. The first 24 four-owner update and expiry runs use twelve seconds at 16,000/s. The 20 backlog runs use six seconds at that rate. Their 16 traced runs use orderly shutdown and four controls use SIGKILL before recovery.
 

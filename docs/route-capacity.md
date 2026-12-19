@@ -38,6 +38,26 @@ Only the ID distribution was measured at full scale. The table models an initial
 
 At four owners the modeled circular layout requires about 1.504 TB for slots and expiry metadata and 1.6384 PB of storage. The [multi-controller layout](nvme-set.md) distributes equal owner slices across devices. A four-controller configuration would require about 409.6 TB per device at this width. With 64 owners and 64 controllers the requirement is about 25.60 TB per device. The scan held counters only. It did not allocate the indexes, write the values, serve requests or recover at 100 billion keys. Neither the 75% trigger nor the higher [experimental triggers](queue-recovery.md#earlier-cleaning-and-write-cost) establish sustainable admission or device endurance.
 
+## Physical capacity of controller sets
+
+Using the saved 100 billion ID histogram, 64 owners and the 75% cleaning trigger, an empty [rotated set](rotated-set.md) needs **1,638,514,733,088,768 bytes** of provisioned namespaces to hold the initial 8 KiB values without starting reclamation. This is a sizing calculation. A single host with these live values, a full recovery and sustained write admission remains unverified.
+
+| Owners | Members | Owners per member | Logical pages per owner | Ordinary pages per member | Rotated pages per member | Rotated bytes per member |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 4 | 16 | 6,250,437,160 | 100,006,994,560 | 100,007,002,752 | 409,628,683,272,192 |
+| 64 | 8 | 8 | 6,250,437,160 | 50,003,497,280 | 50,003,501,376 | 204,814,341,636,096 |
+| 64 | 16 | 4 | 6,250,437,160 | 25,001,748,640 | 25,001,750,688 | 102,407,170,818,048 |
+| 64 | 32 | 2 | 6,250,437,160 | 12,500,874,320 | 12,500,875,344 | 51,203,585,409,024 |
+| 64 | 64 | 1 | 6,250,437,160 | 6,250,437,160 | 6,250,437,672 | 25,601,792,704,512 |
+
+The logical slice includes the two descriptor addresses. Rotation uses those two pages as guards and reserves 512 extra 4 KiB pages per owner. The difference is 128 MiB across 64 owners. A set divides whole owners equally among members, with one equal-sized namespace per member. The member count must divide the owner count. For an offline conversion, size the destination from the **actual source's logical page count**, which can exceed this minimum, and retain separate room for the original media and backup.
+
+```sh
+python3 -B ci/route_capacity.py docs/results/routes-100b.json --owners 64 --set-members 4 8 16 32 64
+```
+
+[Live preflight](live-capacity.md#checking-a-planned-population-against-the-live-server) verifies the logical and physical counts separately. Add headroom for service traffic and growth before provisioning.
+
 ## Initial write volume with conditional batches
 
 This [calculation](../ci/insert_report.py) uses the same 100 billion distinct IDs, full 8 KiB values, four owners, eight loader workers and a durable journal checkpoint every 65,536 keys. It assumes an uninterrupted fill with no reclamation, updates, expiry or refusals. Each successful [conditional batch](live-capacity.md#conditional-batches) shares a single descriptor publication among up to seven keys. Each key still consumes three data pages. Each owner initializes one additional descriptor.

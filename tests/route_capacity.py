@@ -21,7 +21,7 @@ import insert_report
 import capacity_plan
 import replay_report
 import resume_report
-from route_capacity import LIMIT, MASK, OWNERS, expiry_report, parent_bytes, parse, plan, report, slice_pages, trigger
+from route_capacity import LIMIT, MASK, OWNERS, expiry_report, parent_bytes, parse, plan, report, set_report, slice_pages, trigger
 
 
 def count(first, n, workers):
@@ -154,6 +154,28 @@ def check_full(path):
     actual = {f"reactor_{i}_keys": c for i, c in enumerate(bound["expected_keys"])}
     actual.update(shards=4, keys=LIMIT)
     assert capacity_plan.match(bound, actual)["observed_keys"] == bound["expected_keys"]
+    for members in (2, 4):
+        for reserved in (0, 512):
+            pages = server["pages_per_shard"]
+            physical = (pages + reserved) * (4//members)
+            full = dict(server, **{k: v for k, v in actual.items() if k != "shards"},
+                        nvme_set_members=members, nvme_set_pages=physical*members,
+                        nvme_namespace_pages=physical, nvme_shard_pages=pages)
+            if reserved:
+                full["nvme_rotated_pages_per_owner"] = reserved
+            sized = capacity_plan.layout(row, 0, LIMIT, full)
+            assert capacity_plan.match(sized, full)["nvme_set"]["reserved"] == reserved
+            for field in ("nvme_set_pages", "nvme_namespace_pages", "nvme_shard_pages", "nvme_set_members"):
+                bad = dict(full, **{field: full[field]-1})
+                rejects(capacity_plan.layout, row, 0, LIMIT, bad)
+                rejects(capacity_plan.match, sized, bad)
+            rejects(capacity_plan.match, sized, actual)
+            rejects(capacity_plan.layout, row, 0, LIMIT, dict(full, nvme_rotated_pages_per_owner=2))
+    for members in (1, 3, 5, 65):
+        rejects(capacity_plan.set_geometry, 4, members, 8192)
+    with redirect_stdout(StringIO()) as table:
+        set_report(row, (64,), (4, 8, 16, 32, 64), 75)
+    assert table.getvalue().strip() in (root / "docs/route-capacity.md").read_text()
     actual["reactor_0_keys"] -= 1
     actual["reactor_1_keys"] += 1
     rejects(capacity_plan.match, bound, actual)

@@ -26,7 +26,7 @@ class OwnerWatch {
         uint64_t kind, start, end, cpu_or_checks, gap_end, gap;
     };
     static_assert(sizeof(Event) == 48);
-    // Optional side recording for the disposable four-owner SSD fixture.
+    // Optional per-owner recording for ring sets and the scratch SSD fixture.
     // Count is published only after the callback's complete row is visible.
     struct PublicationLog {
         uint64_t count, lost;
@@ -195,10 +195,10 @@ class OwnerWatch {
 #ifdef __linux__
 class WatchMapping {
     void* memory = nullptr;
-    size_t bytes = 0, extension = 0;
+    size_t bytes = 0, extension = 0, command_offset = 0;
 
   public:
-    WatchMapping(int fd, size_t owners) {
+    WatchMapping(int fd, size_t owners, bool ring_set = false) {
         if (!fd)
             return;
         bytes = owners * OwnerWatch::stride;
@@ -208,7 +208,14 @@ class WatchMapping {
         if (fd < 3 || seals != required || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 0)
             throw std::invalid_argument("owner watch requires a sealed memfd");
         const size_t extra = owners * sizeof(OwnerWatch::Timeline);
-        if (st.st_size == static_cast<off_t>(bytes + extra)) {
+        // An extended memfd explicitly opts a native ring set into a
+        // bounded log of data writes, descriptors and both barriers.
+        const size_t commands = owners * sizeof(OwnerWatch::PublicationLog);
+        if (ring_set && st.st_size == static_cast<off_t>(bytes + extra + commands)) {
+            extension = bytes;
+            command_offset = bytes + extra;
+            bytes += extra + commands;
+        } else if (st.st_size == static_cast<off_t>(bytes + extra)) {
             extension = bytes;
             bytes += extra;
         } else if (st.st_size != static_cast<off_t>(bytes)) {
@@ -221,6 +228,8 @@ class WatchMapping {
             auto* b = new (slice(i)) OwnerWatch::Buffer{};
             if (extension)
                 new (timeline(i)) OwnerWatch::Timeline{};
+            if (command_offset)
+                new (publications(i)) OwnerWatch::PublicationLog{};
             b->version = extension ? 2 : 1;
             b->owner = i;
             b->threshold_ns = OwnerWatch::threshold;
@@ -231,6 +240,12 @@ class WatchMapping {
     ~WatchMapping() {
         if (memory)
             munmap(memory, bytes);
+    }
+    OwnerWatch::PublicationLog* publications(size_t id) const {
+        if (!command_offset)
+            return nullptr;
+        return reinterpret_cast<OwnerWatch::PublicationLog*>(
+            static_cast<char*>(memory) + command_offset + id * sizeof(OwnerWatch::PublicationLog));
     }
     OwnerWatch::Timeline* timeline(size_t id) const {
         return extension ? reinterpret_cast<OwnerWatch::Timeline*>(

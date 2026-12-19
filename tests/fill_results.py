@@ -270,7 +270,9 @@ if all(path.exists() for path in sources):
                          ("stall-pilot", "PA"), ("stall-minute", "PA"),
                          ("stage-pilot", "PA"), ("stage-minute", "PA"), ("maint-pilot", "MI"),
                          ("maint-minute", "IMMI"), ("lap-cut", "PA"), ("lap-turnover", "APPA"),
-                         ("lap-minute", "PA"), ("socket-turnover", "ULLU")):
+                         ("lap-minute", "PA"), ("socket-turnover", "ULLU"),
+                         ("set-pilot", "RO"), ("set-partial", "orRO"),
+                         ("set-minute", "orROORro"), ("set-joined", "OR")):
         folder = results / "reclaim-reads" / scale
         arms = [folder / f"{i}-{mode}" for i, mode in enumerate(order, 1)]
         groups.append([live_trial(arm / "stream.txt", arm / "verified.json") for arm in arms])
@@ -285,7 +287,7 @@ if all(path.exists() for path in sources):
         assert counts in register, (group[0]["case"] if group is not trials else "Total", counts)
     fast = [r for r in trials if r["GET"]["p99_ns"] < 250000]
     qualified = [r for r in fast if r["LOAD"]["completed"] == r["plan"]["rate"] * r["plan"]["seconds"]]
-    assert len(trials) == 805 and len(fast) == 140 and len(qualified) == 129
+    assert len(trials) == 821 and len(fast) == 140 and len(qualified) == 129
     assert {r["case"].split("-")[0] for r in qualified} == {
         "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp", "progress", "alloc", "prefix", "cycle", "set"}
     assert all(r["CAPACITY"]["refused"] == 0 for r in qualified)

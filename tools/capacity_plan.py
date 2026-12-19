@@ -78,6 +78,29 @@ def plan(bins, owners, percent=75):
                 parent_bytes=parent_bytes((slots + 255) // 256) * owners)
 
 
+def set_geometry(owners, members, pages, reserved=0):
+    """Equal namespace sizes, in 4 KiB pages. The engine sees only logical pages."""
+    check(all(type(n) is int for n in (owners, members, pages, reserved))
+          and 2 <= members <= owners <= 64 and owners % members == 0,
+          "set members must evenly divide the owner count")
+    check(32 <= pages <= (1 << 39) + 1 and reserved in (0, 512), "invalid set slice")
+    return dict(nvme_set_members=members, nvme_shard_pages=pages, reserved=reserved,
+                nvme_namespace_pages=(owners//members)*(pages + reserved),
+                nvme_set_pages=owners*(pages + reserved))
+
+
+def live_set(info):
+    fields = ("nvme_set_members", "nvme_set_pages", "nvme_rotated_pages_per_owner")
+    if not any(k in info for k in fields):
+        return None
+    reserved = info.get("nvme_rotated_pages_per_owner", 0)
+    expected = set_geometry(info.get("shards"), info.get("nvme_set_members"),
+                            info.get("pages_per_shard"), reserved)
+    check(all(type(info.get(k)) is int and info[k] == v for k, v in expected.items() if k != "reserved"),
+          "inconsistent logical and physical NVMe set capacity")
+    return expected
+
+
 def layout(routes, first, count, info):
     """Check a full-value population against the live circular-log geometry."""
     check((routes["first"], routes["count"]) == (first, count), "routing range mismatch")
@@ -93,12 +116,17 @@ def layout(routes, first, count, info):
           f"owner {busiest} needs {sizing['peak']} keys, configured limit {limit}")
     check(pages >= sizing["pages"],
           f"owner {busiest} needs {sizing['pages']} pages to avoid cleaning, configured {pages}")
-    return dict(expected_keys=sizing["counts"], key_limit_per_shard=limit,
-                pages_per_shard=pages, required_pages=sizing["pages"], ring_start_pct=pct)
+    result = dict(expected_keys=sizing["counts"], key_limit_per_shard=limit,
+                  pages_per_shard=pages, required_pages=sizing["pages"], ring_start_pct=pct)
+    physical = live_set(info)
+    if physical:
+        result["nvme_set"] = physical
+    return result
 
 
 def match(sizing, info):
     counts = sizing["expected_keys"]
+    check(live_set(info) == sizing.get("nvme_set"), "NVMe set geometry changed during load")
     actual = ([info.get("keys")] if len(counts) == 1 else
               [info.get(f"reactor_{i}_keys") for i in range(len(counts))])
     check(info.get("shards") == len(counts) and actual == counts and

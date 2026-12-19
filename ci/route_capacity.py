@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from capacity_plan import LIMIT, MASK, OWNERS, parent_bytes, parse, plan, slice_pages, trigger
+from capacity_plan import LIMIT, MASK, OWNERS, parent_bytes, parse, plan, set_geometry, slice_pages, trigger
 
 
 def expiry_report(row, owners):
@@ -28,15 +28,38 @@ def report(row, owners, percent):
               f"{r['namespace_bytes'] / 10**12:,.6f} |")
 
 
+def set_report(row, owners, members, percent):
+    lines = []
+    for n in owners:
+        pages = plan(row["bins"], n, percent)["pages"]
+        for count in members:
+            plain, rotated = [set_geometry(n, count, pages, r) for r in (0, 512)]
+            lines.append(f"| {n} | {count} | {n//count} | {pages:,} | {plain['nvme_namespace_pages']:,} | "
+                         f"{rotated['nvme_namespace_pages']:,} | {rotated['nvme_namespace_pages']*4096:,} |")
+    print("| Owners | Members | Owners per member | Logical pages per owner | Ordinary pages per member | "
+          "Rotated pages per member | Rotated bytes per member |")
+    print("| ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    print("\n".join(lines))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("counts", type=Path)
-    parser.add_argument("--owners", type=int, nargs="+", default=OWNERS)
+    parser.add_argument("--owners", type=int, nargs="+")
+    parser.add_argument("--set-members", type=int, nargs="+",
+                        help="physical pages for each controller count, default 64 owners")
     parser.add_argument("--ring-start-pct", type=int, default=75)
     parser.add_argument("--expiry-index", action="store_true", help="include optional TTL hierarchy")
     args = parser.parse_args()
     row = parse(args.counts.read_text())
-    report(row, args.owners, args.ring_start_pct)
+    owners = args.owners or ([64] if args.set_members else OWNERS)
+    if args.set_members:
+        try:
+            set_report(row, owners, args.set_members, args.ring_start_pct)
+        except ValueError as exc:
+            parser.error(str(exc))
+    else:
+        report(row, owners, args.ring_start_pct)
     if args.expiry_index:
         print()
-        expiry_report(row, args.owners)
+        expiry_report(row, owners)

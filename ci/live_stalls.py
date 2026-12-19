@@ -22,17 +22,17 @@ ROW = struct.Struct("<4q")
 
 
 @contextmanager
-def recording(owners, commands, enabled):
+def recording(owners, commands, enabled, *, publications=False):
     if not enabled:
         yield None, None
         return
     check(0 < commands <= 262144, "client recording too large")
-    with owner_watch.recorder(owners, timing=True) as watch, \
+    with owner_watch.recorder(owners, timing=True, publications=publications) as watch, \
             owner_watch.sealed_recording(ORIGIN.size + commands * ROW.size) as timing:
         yield watch, timing
 
 
-def capture(folder, watch, timing, result, before):
+def capture(folder, watch, timing, result, before, *, publications=False):
     # Both processes have exited. Measure through the last client reply,
     # even if the server stayed up after the driver to finish cleaning.
     size = ORIGIN.size + result["commands"] * ROW.size
@@ -48,7 +48,7 @@ def capture(folder, watch, timing, result, before):
     check(before <= origin <= time.monotonic_ns() - duration, "wrong local clock")
     owners = result["live"]["owners"]
     records = owner_watch.snapshot(watch, owners, origin, duration, timing=True)
-    series = owner_watch.read_timing(watch, owners, origin, duration, records)
+    series = owner_watch.read_timing(watch, owners, origin, duration, records, publications=publications)
     with gzip.open(folder/"owners.json.gz", "xt", encoding="ascii") as output:
         json.dump(dict(records=records, series=series, origin=origin, digest=result["digest"]), output)
     with gzip.open(folder/"client.bin.gz", "xb", compresslevel=1) as output:

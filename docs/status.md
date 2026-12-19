@@ -17,6 +17,8 @@
 
 **The 47 ms cloud incident.** [Subtracting prior reply waits](ssd-waits.md) leaves GET p99 between 0.935 and 4.673 ms. This accounts for at least 90% of the original p99 with other times fixed. The round trip alone took at least 250 µs on 92.5% of GETs.
 
+In two [local controller-set traces](set-layout.md#matching-requests-and-storage-callbacks), 3,833 of 3,865 GETs taking at least 47 ms spent at least 80% of that time waiting behind earlier replies. More than half the cumulative waiting across all GETs elapsed while earlier requests queued on the server. These traces used a file-backed SPDK target in one VM. The original seven PCIe bursts lack this instrumentation.
+
 [Replaying the original socket assignments](ssd-routes.md) reproduced every destination's transfer count. At least 317 local and 4,080 forwarded GETs had already waited 30 ms before sending. In [16 local SPDK trials](owner-sockets.md), direct routing eliminated transfers and preserved every expected value and expiration across restarts. At the same connection count, scheduled GET p99 improved for the mixed-size minutes and worsened for the full-value minutes with cleaning. Keep the option in the load generator for dedicated host tests.
 
 [At least 4,622 of the slowest 8,160 reads](remote-ssd.md#how-many-slow-gets-were-already-ahead) still had to wait at least 35.9 ms for an earlier read in that same 1% when they became due. [The client schedule alone](remote-ssd.md#how-much-waiting-had-accumulated-before-a-set-reply) shows that at least 2,346 of the slowest 8,160 GETs crossed 47.25 ms before the client verified the preceding SET reply. Across the run, at least 60.79% of all time waiting for earlier replies had accrued by the preceding SET reply. At least 295 cumulative seconds had accrued before the client even began sending those writes.
@@ -159,7 +161,7 @@ A separate [encrypted MGET comparison](async-mget.md#concurrent-encrypted-traffi
 
 In the [independent GET comparison](independent-gets.md), all four one-minute runs met the aggregate goal. Seven one-second windows still missed it. During a deliberately delayed commit, GETs on unrelated keys finished about 400 ms sooner on native and Seastar. Under ordinary mixed traffic the option advanced only 32 reads across two minutes. Keep it experimental.
 
-Across [805 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 129 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
+Across [821 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 129 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 In the [single-shard runtime comparison](desktop-path.md), Seastar reached 325 and 219 µs with a Linux client. Native reached 353 and 667 µs. Only one of the eight trials met the goal. Each server reopened the other runtime's data after process loss. The Linux client, macOS client and RAM target shared one physical machine.
 

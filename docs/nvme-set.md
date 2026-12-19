@@ -21,6 +21,8 @@ Each adjacent key mapped to an owner already at its limit. Both were refused and
 
 At [100 billion IDs with 8 KiB values](route-capacity.md#initial-load-sizing), 64 owners on 64 controllers would each need at least 6,250,437,160 pages, or 25.60 decimal TB. This is the initial circular-log sizing model. A [unit test](../tests/replacement.cpp) checks the last mapping and the maximum descriptor width. We have not connected 64 devices or loaded all 100 billion records. Physical PCIe, sustained admission and power-loss tests remain open.
 
+The [capacity tool](route-capacity.md#physical-capacity-of-controller-sets) can also report exact namespace sizes with and without the rotated tail for each controller count.
+
 ## Set file
 
 Use a private, trusted regular file. The first line holds the lowercase transport (`tcp` or `pcie`), a fresh nonzero 32-digit lowercase hexadecimal set ID, the total owner count and the number of controllers. Separate these fields with one space. Generate a new set ID for every fresh installation and retain the file across restarts. Each subsequent line holds the exact serial number, one tab and an explicit SPDK transport string. End every line with LF. Here is an example for disposable test targets.

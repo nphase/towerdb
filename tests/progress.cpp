@@ -35,6 +35,38 @@ void request_recording() {
         } catch (const std::invalid_argument&) {}
         require(!close(fd));
     }
+    constexpr size_t normal = OwnerWatch::stride + sizeof(OwnerWatch::Timeline);
+    constexpr size_t extended = normal + sizeof(OwnerWatch::PublicationLog);
+    for (auto bytes : {2*normal, 2*extended}) {
+        int fd = recording(bytes, true);
+        {
+            WatchMapping mapping(fd, 2, true);
+            require(mapping.timeline(0) && bool(mapping.publications(0)) == (bytes == 2*extended));
+            if (mapping.publications(0)) {
+                OwnerWatch owner(mapping.slice(1), mapping.timeline(1));
+                owner.record_publications(*mapping.publications(1));
+                owner.io('W', 1, 21, 2, 20, 10, true);
+                require(!mapping.publications(0)->count && mapping.publications(1)->count == 1);
+                OwnerWatch::Event event{};
+                require(pread(fd, &event, sizeof(event), 2*normal+sizeof(OwnerWatch::PublicationLog)+16)
+                        == sizeof(event) && event.kind == 'D');
+            }
+        }
+        if (bytes == 2*extended) {
+            try {
+                WatchMapping invalid(fd, 2);
+                require(false);
+            } catch (const std::invalid_argument&) {}
+        }
+        require(!close(fd));
+    }
+    for (auto fd : {recording(extended-1, true), recording(extended, false)}) {
+        try {
+            WatchMapping invalid(fd, 1, true);
+            require(false);
+        } catch (const std::invalid_argument&) {}
+        require(!close(fd));
+    }
     int fd = recording(2*sizeof(RequestSample), true);
     {
         RequestWatch watch(fd);

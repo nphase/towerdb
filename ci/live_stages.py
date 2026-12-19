@@ -17,11 +17,15 @@ REQUEST = struct.Struct("<19Q")
 
 
 @contextmanager
-def recording(commands, enabled):
+def recording(commands, enabled, *, requests_only=False):
     if not enabled:
         yield None, None
         return
     check(0 < commands <= 262144, "too many requests")
+    if requests_only:
+        with sealed_recording(REQUEST.size * commands) as requests:
+            yield requests, None
+        return
     capacity = target_watch.HEADER.size + target_watch.MAX_EVENTS * target_watch.GAP.size
     with sealed_recording(REQUEST.size * commands) as requests, sealed_recording(capacity) as target:
         yield requests, target
@@ -35,6 +39,12 @@ def capture(folder, requests, poller, timing, result):
     check(count <= target_watch.MAX_EVENTS, "overflowed target recording")
     data = os.pread(poller, count * target_watch.GAP.size, len(header))
     target = target_watch.decode(header + data, origin, duration)
+    save_requests(folder, requests, result)
+    with gzip.open(folder/"target.json.gz", "xt", encoding="ascii") as output:
+        json.dump(dict(origin=origin, digest=result["digest"], target=target), output)
+
+
+def save_requests(folder, requests, result):
     raw = os.pread(requests, result["commands"] * REQUEST.size, 0)
     check(len(raw) == result["commands"] * REQUEST.size, "short server recording")
     if sys.byteorder == "big":
@@ -44,8 +54,6 @@ def capture(folder, requests, poller, timing, result):
         raw = words.tobytes()
     with gzip.open(folder/"requests.bin.gz", "xb", compresslevel=1) as output:
         output.write(raw)
-    with gzip.open(folder/"target.json.gz", "xt", encoding="ascii") as output:
-        json.dump(dict(origin=origin, digest=result["digest"], target=target), output)
 
 
 class Waits:

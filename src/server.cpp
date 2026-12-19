@@ -1626,9 +1626,12 @@ struct Server {
     }
     OwnerWatch::Buffer* watch_buffer = nullptr;
     OwnerWatch::Timeline* watch_timeline = nullptr;
+    OwnerWatch::PublicationLog* watch_publications = nullptr;
     void run() {
 #ifdef __linux__
-        WatchMapping watches(cfg.owner_watch_fd, cfg.shards);
+        WatchMapping watches(cfg.owner_watch_fd, cfg.shards,
+                             !cfg.nvme_set.empty() && cfg.format == Engine::Format::ring &&
+                             cfg.mode == "durable");
         watch_buffer = watches.slice(0);
         watch_timeline = watches.timeline(0);
 #endif
@@ -1753,6 +1756,7 @@ struct Server {
 #ifdef __linux__
                             shard.watch_buffer = watches.slice(i);
                             shard.watch_timeline = watches.timeline(i);
+                            shard.watch_publications = watches.publications(i);
 #endif
 #ifdef TOWER_SERVER_TLS
                             shard.tls_context = tls_context;
@@ -1932,6 +1936,8 @@ struct Server {
         std::optional<OwnerWatch> watch;
         if (watch_buffer) {
             watch.emplace(watch_buffer, watch_timeline);
+            if (watch_publications)
+                watch->record_publications(*watch_publications);
             if (watch_timeline && cfg.request_watch_fd && cfg.async_reclaim) {
 #ifdef TOWER_SCRATCH
                 watch->enable_slices(scratch::region.slot >= 34);

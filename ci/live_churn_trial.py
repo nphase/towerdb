@@ -19,7 +19,9 @@ from cleaning_seed import checksum
 from durable_report import check
 from resume_capacity import HOST, LOADER, OWNERS, certificates, env, four_controllers, kill, serve, target
 from route_capacity import LIMIT, parse, plan
-from reclaim_reads_report import ORDERS, SOCKET_POLICIES, control_trigger
+from reclaim_reads_report import LAYOUT_ORDERS, ORDERS, SOCKET_POLICIES, control_trigger
+import set_commands
+import set_layout_trial
 import capacity_journal
 import uncertain_set
 import settle_cleaning
@@ -49,14 +51,15 @@ def failure_snapshot(client, folder, phase, seconds):
 
 
 def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False, trace=False, stages=False,
-        post_cleanup=None):
+        post_cleanup=None, publications=False, join=False):
     first = LIMIT - count
     routes = root/"routes.json"
     routes.write_bytes(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
     layout = plan(parse(routes.read_bytes())["bins"], OWNERS)
     images = {root/f"disk{i}": uuid.uuid4() for i in range(OWNERS)}
     pages = layout["pages"] + 256
-    triggers = dict.fromkeys("ABPIMUL", 75)
+    layouts = comparison in LAYOUT_ORDERS
+    triggers = dict.fromkeys("ABPIMULORor", 75)
     if comparison and "C" in comparison:
         # Fail before allocating the images if this schedule cannot
         # separate foreground work from automatic reclamation.
@@ -79,7 +82,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         fds = () if timing_fd is None else (timing_fd,)
         if fds:
             args += ("--live-timing-fd", str(timing_fd))
-            if stages:
+            if stages or join:
                 args += ("--live-stages",)
         started = time.monotonic()
         try:
@@ -99,7 +102,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     @contextmanager
     def trial_target(media, epoch, folder, target_fd=None):
         try:
-            with target(root, media, epoch, watch_fd=target_fd) as counters:
+            with target(root, media, epoch, pollers=1 if layouts else None, watch_fd=target_fd) as counters:
                 yield counters
         except subprocess.CalledProcessError as error:
             # The first target has exited. Use the same images and IDs
@@ -149,10 +152,14 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             common.extend(["--cache-mib", "0", "--async-reclaim", "--work-budgets",
                            "--pack-reclaim", "--coalesce-reclaim"])
         maintenance = ["--allow-shard-checkpoints"] if post_cleanup else []
-        with target(root, media, epoch) as counters:
+        recording = "commands" in extra
+        with target(root, media, epoch) as counters, set_layout_trial.recording(recording) as watch:
             start = time.monotonic_ns()
-            with serve(OWNERS, *common, *maintenance, **opts) as (proc, client):
+            with serve(OWNERS, *common, *maintenance, watch_fd=watch, **opts) as (proc, client):
                 reopen = time.monotonic_ns() - start
+                if layouts:
+                    check(set_layout_trial.geometry(client.info()) == extra["layout"]["geometry"],
+                          "changed layout on restart")
                 recovered = invoke(client, folder, tool, "verify", witness, folder/"stream.txt",
                                    *host, "--workers", "4")
                 check(recovered["checked"] == count and recovered["digest"] == result["digest"]
@@ -165,6 +172,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 kill(proc)
             if post_cleanup:
                 lap["final"] = counters()
+                if recording:
+                    lap["commands"] = set_commands.capture(watch, interrupted=post_cleanup == "cut")
         if post_cleanup:
             # Drop both processes a second time and check the same version
             # journal, including every absent key, without the maintenance flag.
@@ -174,6 +183,9 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                     lap["reopen_ns"] = time.monotonic_ns()-start
                     reopened = client.info()
                     check(not reopened["allow_shard_checkpoints"], "unexpected maintenance access")
+                    if layouts:
+                        check(set_layout_trial.geometry(reopened) == extra["layout"]["geometry"],
+                              "changed layout after checkpoint")
                     lap["reopened"] = settle_cleaning.sample(reopened)
                     lap["recovered"] = invoke(client, folder, tool, "verify", witness,
                                               folder/"stream.txt", *host, "--workers", "4")
@@ -211,24 +223,30 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
 
     # Restart both arms from the same sealed files and namespace identities.
     # Never point the timed server at the originals. Keep one scratch copy.
-    baseline = [checksum(path) for path in images]
+    replacements = set_layout_trial.Replacements(root, images, opts, pages) if layouts else None
+    baseline = replacements.hashes if layouts else [checksum(path) for path in images]
     digests = set()
     for trial, mode in enumerate(comparison, 1):
+        # Lowercase runs restore the same source with recording disabled.
+        recorded = publications and mode.isupper()
         combined = mode == "B"
         paced = mode == "P"
         folder = output/f"{trial}-{mode}"
         folder.mkdir()
         print("restoring", folder.name, count, flush=True)
         with tempfile.TemporaryDirectory(dir=root) as tmp:
-            copies = {}
-            for src, ident in images.items():
-                dest = Path(tmp)/src.name
-                with src.open("rb") as source, dest.open("xb") as out:
-                    shutil.copyfileobj(source, out, 4 << 20)
-                    out.flush()
-                    os.fsync(out.fileno())
-                copies[dest] = ident
-            check([checksum(path) for path in copies] == baseline, "image copy mismatch")
+            if layouts:
+                copies, placement = replacements.install(Path(tmp), trial, mode.upper())
+            else:
+                copies = {}
+                for src, ident in images.items():
+                    dest = Path(tmp)/src.name
+                    with src.open("rb") as source, dest.open("xb") as out:
+                        shutil.copyfileobj(source, out, 4 << 20)
+                        out.flush()
+                        os.fsync(out.fileno())
+                    copies[dest] = ident
+                check([checksum(path) for path in copies] == baseline, "image copy mismatch")
             options = flags + (["--coalesce-reclaim-reads"] if combined else [])
             if paced:
                 options.append("--pace-reclaim")
@@ -237,18 +255,29 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 options[options.index("--resume-gets")+1] = policy
             pct = triggers[mode]
             options[options.index("--ring-start-pct")+1] = str(pct)
-            with live_stalls.recording(OWNERS, rate * seconds, trace) as (watch, timing), \
-                    live_stages.recording(rate * seconds, stages) as (requests, poller):
+            with live_stalls.recording(OWNERS, rate * seconds, trace or join,
+                                       publications=join) as (watch, timing), \
+                    live_stages.recording(rate * seconds, stages or join,
+                                          requests_only=join) as (requests, poller), \
+                    set_layout_trial.recording(recorded and not join) as log:
+                owner_fd = log if log is not None else watch
                 with trial_target(copies, 2 * trial, folder, poller) as counters:
-                    with serve(OWNERS, *options, watch_fd=watch, request_fd=requests, **opts) as (proc, client):
+                    with serve(OWNERS, *options, watch_fd=owner_fd,
+                               request_fd=requests, **opts) as (proc, client):
                         initial = counters()
                         check(not any(initial["bytes_written"]), "unexpected writes on open")
                         before = time.monotonic_ns()
                         result, info, extra = issue(proc, client, folder, counters, timing,
                                                     SOCKET_POLICIES.get(mode))
                     final = counters()
-                if trace:
-                    live_stalls.capture(folder, watch, timing, result, before)
+                if layouts:
+                    extra["layout"] = dict(placement, geometry=set_layout_trial.geometry(info))
+                    if recorded:
+                        extra["commands"] = set_commands.capture(owner_fd, folder=folder if join else None)
+                if trace or join:
+                    live_stalls.capture(folder, watch, timing, result, before, publications=join)
+                if join:
+                    live_stages.save_requests(folder, requests, result)
                 if stages:
                     live_stages.capture(folder, requests, poller, timing, result)
             check(info["coalesce_reclaim_reads"] == combined and info["ring_start_pct"] == pct,
@@ -287,10 +316,16 @@ if __name__ == "__main__":
     cli.add_argument("--seconds", type=int, default=60)
     cli.add_argument("--rate", type=int, default=3000)
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
-    cli.add_argument("--compare-reads", "--compare-cleaning", "--compare-sockets", choices=ORDERS,
+    cli.add_argument("--compare-reads", "--compare-cleaning", "--compare-sockets", "--compare-layout", choices=ORDERS,
                      help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages, "
                           "I scans during foreground publication, M also scans during maintenance, "
-                          "U uses mixed socket placement, L sends to the owning reactor")
+                          "U uses mixed socket placement, L sends to the owning reactor, "
+                          "O uses ordinary set pages, R rotates through 512 descriptor pages, "
+                          "lowercase inserts unrecorded controls")
+    cli.add_argument("--record-publications", action="store_true",
+                     help="capture every NVMe write and barrier for the layout comparison")
+    cli.add_argument("--join-publications", action="store_true",
+                     help="pair publication callbacks with same-kernel client and server requests")
     cli.add_argument("--trace-stages", action="store_true",
                      help="include request stages and single-core target gaps with stall timings")
     cli.add_argument("--trace-stalls", action="store_true",
@@ -300,6 +335,16 @@ if __name__ == "__main__":
     cli.add_argument("--post-cleanup", choices=("full", "cut"),
                      help="after settled recovery, finish or interrupt one explicit pass and verify again")
     args = cli.parse_args()
+    if args.join_publications:
+        check(args.compare_reads in LAYOUT_ORDERS and args.compare_reads.isupper()
+              and 2 <= args.seconds <= 87, "join requires an uppercase layout order and 2–87 seconds")
+        args.record_publications = True
+    if args.compare_reads in LAYOUT_ORDERS:
+        check(args.record_publications or args.compare_reads.isupper(), "paired controls require recording")
+        check(args.settle_cleaning and args.post_cleanup and not args.trace_stages and not args.trace_stalls,
+              "layout comparison requires a settled checkpoint pass without other tracing")
+    else:
+        check(not args.record_publications, "publication recording requires a layout comparison")
     if args.compare_reads and args.compare_reads[0] in SOCKET_POLICIES:
         check(not args.trace_stages and not args.trace_stalls and args.rate == 3000 and args.reopen_pct == 95,
               "owner sockets require 3000/s and --reopen-pct 95 without timing descriptors")
@@ -322,4 +367,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
         run(Path(d), args.output, args.count, args.seconds, args.rate, args.reopen_pct,
             args.compare_reads, args.settle_cleaning, args.trace_stalls, args.trace_stages,
-            args.post_cleanup)
+            args.post_cleanup, args.record_publications, args.join_publications)
