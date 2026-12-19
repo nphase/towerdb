@@ -90,3 +90,34 @@ bad = deepcopy(details)
 bad["storage"][0]["events"][0]["stats"]["guest"] += 1
 reject(timing.analyze, runs, bad)
 print("phase controls, command integrity, three readback series and CPU-only timing passed")
+
+# Threads can lose progress while the guest continues to report CPU usage.
+# Verify the known sleep and compute controls, and check simultaneous gaps
+# independently against all four-way intersections in the saved trials.
+import guest_accounting as account
+from itertools import product
+
+measurements = list(map(json.loads, (timing.ROOT/"docker-guest-accounting.jsonl").read_text().splitlines()))
+assert len(measurements) == 3
+for i, row in enumerate(measurements):
+    assert row["base"] == timing.BASE and row["center"] == timing.BASE+(52+i)*60*timing.NS
+    workers, joint = account.analyze(row)
+    assert row["before"] == row["after"] == ["max 100000", 0, 0]
+    duration = max([0] + [min(g[1] for g in group)-max(g[0] for g in group)
+                          for group in product(*(w[2] for w in workers))])
+    assert joint[1]-joint[0] == duration == [11_410_292, 6_520_084, 0][i]
+    assert [len(w[2]) for w in workers] == [[5, 4, 3, 3], [7, 5, 5, 4], [3, 0, 1, 0]][i]
+    all_gaps = [g for _, _, gaps in workers for g in gaps]
+    assert sum(row["center"]-timing.NS//2 <= g[0] < g[1] <= row["center"]+timing.NS//2
+               for g in all_gaps) == [15, 21, 3][i]
+    for sleep, busy, gaps in workers:
+        assert sleep[1] < sleep[0]//10 and busy[1] > busy[0]*9//10
+        for a, b, wall, cpu, voluntary, involuntary in gaps:
+            assert voluntary == involuntary == 0 and wall*998//1000 <= cpu <= wall
+    bad = deepcopy(row)
+    bad["workers"][0]["gaps"][0][1][4] += timing.NS
+    reject(account.analyze, bad)
+    bad = deepcopy(row)
+    bad["workers"][0]["sleep"][1][2] = bad["workers"][0]["sleep"][0][2]
+    reject(account.analyze, bad)
+print("Verified context switches and CPU accounting during predicted VM pauses")

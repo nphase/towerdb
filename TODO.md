@@ -89,6 +89,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Find the shortest measured sequences that can build 47 ms of latency](docs/write-bursts.md). Check simultaneous writes on all owners and replay identical service durations in different orders.
 - [x] [Compare repeated address patterns at burst onset](docs/write-onsets.md) against possible combinations of completed writes in the original SSD capture.
 - [x] [Change rate, starting addresses and per-owner offsets independently](docs/phase-controls.md) in a local storage fixture. Check recurring slowdowns against CPU-only controls with and without host observations.
+- [x] [Compare guest CPU time with thread progress](docs/phase-controls.md#does-linux-see-a-thread-switch-during-the-pause) in three predicted windows. Check thread switches, container throttling and sleep and compute controls.
 - [ ] Repeat those controls on a dedicated PCIe fixture. Track CPU progress independently during time windows without storage requests. Check whether slow writes follow elapsed time, operation count or physical alignment.
 - [x] [Test a 512-page descriptor rotation](docs/descriptor-rotation.md) after interrupted publications, slot wrap, foreign metadata and process loss. Compare with a two-page control at equal data capacity under remote mTLS.
 - [x] [Define an opt-in format for rotated NVMe sets](docs/rotated-set.md), verify conversion and rollback through the existing backup format and test interrupted installation and publication.

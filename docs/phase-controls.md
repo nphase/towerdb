@@ -42,6 +42,32 @@ Use 1172916 s on the Linux monotonic clock as the reference. The predicted secon
 
 All twelve individual maxima and each four-way overlap occurred in the predicted seconds. In the first two trials, the [host observer](host-progress.md) recorded sends, receives and timed wakeups, allowing a 5% clock-rate difference and unknown offset. The longest gaps between guest echoes were 103.7 and 512.6 ms. Host observations during the two storage outliers in the third pass totaled 186 and 43 over their respective common busy intervals. Echo delays can involve the host, VM or Docker pipes. The silent trial isolates the clock loops from that observer. In the first CPU window a second echo process was already waiting for the following control. The measurement cannot distinguish guest scheduling from vCPU scheduling or identify a particular host task.
 
+## Does Linux see a thread switch during the pause?
+
+**In 40 gaps of at least 2 ms the guest recorded zero voluntary switches, zero involuntary switches and zero container throttling events.** The guest charged the individual threads between 99.815% and 99.994% of the time in the surrounding intervals. A thread can appear fully occupied in this VM while making little observable progress. CPU utilization alone cannot tell us whether the reactor spent that time doing useful work.
+
+The [early overwrite comparison](early-probes.md#a-repeatable-timing-problem-in-this-vm) placed the worst second of all four delayed runs at the predicted position. The next [CPU-only experiment](../ci/guest_accounting.py) kept the same guest clock and sampled the next three selected windows 52, 53 and 54 minutes after the reference. Each observation lasted 12 seconds centered at the indicated time. No database or storage target ran in the container. Each of four independent single-threaded workers sampled its own monotonic clock, thread CPU time and Linux context switch counters. The [saved accounting data](results/docker-guest-accounting.jsonl) cover 138,866,114 sampling iterations.
+
+| Center, guest s | Gaps ≥2 ms in the predicted second | Gaps elsewhere | Longest gap on CPUs 2, 4, 6, 8 respectively, ms | Longest simultaneous gap, ms |
+|---:|---:|---:|---|---:|
+| 1,176,036 | 15 | 0 | 11.41, 14.99, 25.11, 24.91 | 11.41 |
+| 1,176,096 | 21 | 0 | 6.59, 10.46, 6.54, 11.48 | 6.52 |
+| 1,176,156 | 3 | 1 | 2.96, under 2, 3.40, under 2 | 0 |
+
+For a gap between two consecutive observations, use a CPU and switch reading taken before the first observation and another taken after the second. Compare the CPU delta with wall time enclosing **both** counter reads. A worker does not need to be switched out to stop reporting new samples. The container's `cpu.max` read `max 100000` and both `nr_throttled` and `throttled_usec` stayed at zero. These counters cover this container. They cannot exclude a pause in the host or hypervisor, an interrupt in the guest, or time spent inside a sampling call. The third window shows that a four-way pause is not guaranteed.
+
+Each worker also requested a 30 ms sleep before measurement and then consumed 30 ms of thread CPU in a tight loop. All 12 sleeps registered a voluntary switch and used at most 0.148 ms of thread CPU. All 12 busy loops used at least 30 ms of thread CPU. Five of those loops also recorded involuntary switches. These checks show that the sampler could detect switches and distinguish an ordinary sleep from charged CPU time. The data do not establish the cause of the [remote SSD incident](remote-ssd.md#what-caused-the-47-ms-tail).
+
+To repeat on Linux, use the same private container as the storage trials with cgroup v2 CPU counters and CPUs 2, 4, 6 and 8 available. Pass a reference in guest monotonic nanoseconds, chosen **before** collecting the samples. The script starts at the next matching minute with at least ten seconds of lead time. It records only the long gaps, their counter brackets, calibration intervals and aggregate counts.
+
+```sh
+python3 -B ci/guest_accounting.py --base "$GUEST_REFERENCE_NS" --count 3 > guest.jsonl
+python3 -B ci/guest_accounting.py --results guest.jsonl
+python3 -B ci/guest_accounting.py --results docs/results/docker-guest-accounting.jsonl
+```
+
+Per-worker columns are CPU, count of long gaps, start of the largest gap relative to the center, gap duration, enclosing duration, thread CPU duration, voluntary switches and involuntary switches. Durations are nanoseconds. The [test](../tests/phase_controls.py) verifies the three sets of readings and recomputes the longest simultaneous gaps by enumerating every four-way intersection.
+
 ## Repeat the checks
 
 The [command checker](../ci/phase_report.py) derives every address and deadline from the arm, checks both flushes and polling counts and reconstructs the beginning of each worst queue. Output columns are trial, pairs/s, descriptor width, offset, stagger, pair p99 in ns, late writes by position, late writes with a check gap of at least 50 µs, burst count and matches to elapsed time, sequence number, all addresses and any address. The [timing checker](../ci/phase_timing.py) matches the saved clock and host intervals. The [test](../tests/phase_controls.py) includes synthetic pauses and invalid command streams.

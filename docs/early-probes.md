@@ -77,6 +77,8 @@ The [CPU-only experiment](phase-controls.md#predict-the-next-windows-without-sto
 | Early 2 | 19 | 19 | 1,115.685 | 131.199 |
 | Drain 2 | 14 | 14 | 49.349 | 34.157 |
 
+A [CPU-only follow-up](phase-controls.md#does-linux-see-a-thread-switch-during-the-pause) found that Linux still charged nearly full thread CPU time during pauses in separate experiments.
+
 The last column is the longest time from the end of one clock sample to the start of the next, among gaps starting in that schedule second. The sampler requests a 5 ms sleep each time. This measures loss of sampling progress on another CPU. It neither times a storage operation nor identifies which task held up the client. A scheduled GET can also wait behind earlier exchanges long after a disturbance. The 60-second pattern cannot account for all seven bursts in the original one-minute cloud recording. Independent storage and a separate client remain necessary to measure the effect of this policy on the intended workload.
 
 ## Reproduce
