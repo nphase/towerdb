@@ -81,8 +81,14 @@ def write_volume(row):
     expiry = sum(o["expiry_commits"] for o in m["owners"])
     check((20 + SIZES[0][0]) * expiry <= extra <= (20 + SIZES[-1][0]) * row["CHURN"]["ttl_writes"],
           "logical SET or expiry bytes")
-    check(m["pages_written"] >= data_pages + m["commit_generations"] + expiry,
-          "missing data, publication or expiry pages")
+    # The per-record page total assumes separate writes. Appending a
+    # follower to a group can eliminate at most one rounding boundary.
+    # Charge relocation pages separately when the fixture records them.
+    joined = sum(o["joined_sets"] for o in m["owners"])
+    relocated = sum(o.get("ring_relocated_pages", 0) for o in m["owners"])
+    check(0 <= joined <= row["SET"]["samples"] and relocated >= 0 and
+          m["pages_written"] >= data_pages - joined + m["commit_generations"] + expiry + relocated,
+          "missing data, publication, relocation or expiry pages")
     return payload, data_pages
 
 

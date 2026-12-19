@@ -59,6 +59,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Fill the global client limit with the handshake worker enabled](docs/native-tls.md#reproduction-and-tests). Exercise the final available socket, existing durable operations, excess connection refusal and slot reuse.
 - [x] [Compare both native handshake placements and polling HAProxy on independent kernels](docs/remote-tls.md). Repeat in both orders and retain every missed deadline.
 - [x] Repeat the [58,000-key virtual PCIe comparison](docs/remote-ssd.md#guarded-restarts-on-eight-regions) on fresh regions with the UIO startup guard and operator-controlled reset. Verify every acknowledged value or expected expiry after each forced stop.
+- [x] [Compare cleaning with a larger log](docs/ssd-space.md#matched-results-on-virtual-nvme) using identical client schedules. Attribute prior-reply waits and match client and server durations for each request.
 - [ ] Repeat with physical NVMe and a larger working set. Check the 8 KiB class, worst second and exact deadline counts during sustained turnover with and without a spare handshake CPU.
 - [x] [Check exact p99 deadline counts](docs/deadlines.md) and consecutive misses across the five-minute runs. Distinguish histogram rounding from actual late reads.
 - [ ] Repeat [five-minute encrypted trials](docs/stream.md) with a separate client and physical storage. Record host-local scheduling pauses, first late requests, queue depth and recovery after each pass. Repeat the [reporter placement comparison](docs/target-watch.md) there.

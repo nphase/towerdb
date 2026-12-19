@@ -67,6 +67,7 @@ The five-minute [native TLS measurements](native-tls.md) used 20 persistent conn
 | [Separate handshake CPU with 100 new sessions/s](remote-tls.md#moving-handshakes-off-the-storage-owners) | 7,820 mixed-width records | 231.4 and 236.0 µs |
 | [Virtual PCIe and native TLS](remote-ssd.md), 16,000 commands/s, recovery failed | 58,000 mixed-width records | 47.25 ms |
 | [Virtual PCIe with controlled resets](remote-ssd.md#guarded-restarts-on-eight-regions), 16,000 commands/s | 58,000 mixed-width records | 2.02–7.91 ms |
+| [Virtual PCIe log size controls](ssd-space.md#matched-results-on-virtual-nvme), 16,000 commands/s | 58,000 mixed-width records | 1.97–2.04 ms with cleaning, 666–674 µs without |
 | [Two hosts with proxy TLS](network.md#two-host-spdk-comparison), 4,500 commands/s | Hot keys, separate experiment | 561.2 and 653.3 µs |
 
 On the [remote VMs](remote-tls.md#moving-handshakes-off-the-storage-owners), adding a handshake CPU during turnover cut late GETs from 80,014 to 7,602 across equal loads. Missed seconds fell from 120 to 2. The 8 KiB class reached 245.0 and 251.1 µs. Across both remote schedules all 15,360,000 commands completed, including 2,304,000 durable SETs. Post-restart checks verified 125,120 key states. Use a spare CPU for handshakes in the next high-turnover evaluation.
@@ -125,6 +126,6 @@ At 16,000 commands/s, the [planned 72-hour test](live-churn.md#can-the-schedule-
 
 ## Next engineering decisions
 
-1. [Repeat with space to avoid cleaning](ssd-space.md) and attribute client waits to earlier replies. Keep uninstrumented controls and use host-local durations for server work.
+1. [Test connection counts](ssd-space.md#separating-reply-waits-from-service-time) at both ring sizes. With cleaning active, 74–75% of blocked GET time overlapped previous SETs. Even without cleaning the round trip alone exceeded 250 µs for most GETs.
 2. Keep SPDK, native C++ reactors and Linux TCP for that comparison. [Seastar](runtime.md) remains an experimental single-shard option. Its 167 µs run reached 10.75 ms on repeat. [Redpanda's approach](redpanda.md) informs bounded work, per-core ownership and timing each part of the request. Revisit DPDK networking if the measurements identify a network bottleneck.
 3. Scale live records and validate physical storage before making a cost or production claim. Use the [operations procedures](operations.md) and [engineering task list](../TODO.md) to track the hardware checks. Distributed capacity comes later.

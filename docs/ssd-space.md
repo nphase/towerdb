@@ -1,6 +1,6 @@
 # Does running the cleaner explain the SSD stalls?
 
-Use the same two hosts, same 58,000 mixed records, same arrival order, same client and owner placement and same durable settings as the [virtual PCIe recovery test](remote-ssd.md). All trials use native TLS and 20 persistent connections. The only configured difference within a pair is the number of pages in each of four rings. Each trial starts in its own zero-checked region. The physical block addresses necessarily differ.
+Use the same two hosts, same 58,000 mixed records, same arrival order, same client and owner placement and same durable settings as the [virtual PCIe recovery test](remote-ssd.md). The first comparison uses native TLS and 20 persistent connections. The only configured difference within a pair is the number of pages in each of four rings. Each trial starts in its own zero-checked region. The physical block addresses necessarily differ.
 
 ## What changes
 
@@ -29,6 +29,74 @@ python3 -B "$ROOT/ci/wire_report.py" --pcie-space --separate-kernels --results s
 python3 -B "$ROOT/ci/pcie_trace.py" space.jsonl --collect "$OUT" > traces.jsonl
 python3 -B "$ROOT/ci/pcie_trace.py" space.jsonl --results traces.jsonl
 ```
+
+## Matched results on virtual NVMe
+
+On December 19, 2026 both orders showed the same effect. **With room to avoid cleaning, scheduled GET p99 fell by about two thirds.** The one-minute controls with no cleaner activity reached 666 and 674 µs, versus 1,972 and 2,044 µs with cleaning. The large region still missed 250 µs in all 120 seconds. For 775,557 and 774,199 of the 816,000 GETs per run, the round trip alone consumed at least 250 µs while dispatch was below budget. Even instantaneous dispatch would leave most reads late.
+
+The larger log also had a cost. Reopen took 6.75 seconds in both one-minute controls versus 1.04 seconds on the smaller log. Engine bytes per client byte fell from 5.87–5.88 to 2.77. A larger ring postpones cleaning. These short runs give no evidence that the gain survives a full wrap of that ring.
+
+The [eight measurements](results/gce-cycle-pcie-space.jsonl) cover 4,864,000 scheduled operations, 729,600 durable SETs, zero refusals and 464,000 key checks. The same two guests ran [fa115d5](https://github.com/nphase/towerdb/commit/fa115d5ff14b2d092b0abfa946fe0783420b607a) after the [guarded restart schedule](remote-ssd.md#guarded-restarts-on-eight-regions). In slot 9 the original verifier reopened the database, then failed in Python before comparing keys. A [verifier correction](https://github.com/nphase/towerdb/commit/3c0e535e141576491f8bf79dea634ae18ebfcce0) isolated the key lookup from the counter loop. The reset and reopen times for slot 9 are from the **retry** on the unchanged region. The timed client data are from the original pass. No trial reinitialized an occupied region.
+
+The first accounting report rejected the controls because it required each foreground SET to occupy separate rounded pages. The [group append path](../src/engine.cpp) can share the last page with the next record. The [revised check](../ci/cycle_ledger.py) allows at most one saved rounding boundary per joined SET and separately charges every reported relocation page. The ratio uses the original page counter. Both hosts used the same scheduled SET versions across matching durations. Run `python3 -B ci/wire_report.py --pcie-space --separate-kernels --results docs/results/gce-cycle-pcie-space.jsonl` to regenerate these tables.
+
+| Slot | Region MiB | Sockets | Trace | Seconds | GET p99 µs | Dispatch p99 µs | RTT p99 µs | SET p99 µs | Late GETs | Missed seconds | Refused |
+|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 9 | 512 | 20 | no | 60 | 1,972.2 | 1,525.8 | 677.9 | 3,641.3 | 783,604 | 60 | 0 |
+| 10 | 2048 | 20 | no | 60 | 665.6 | 46.5 | 533.5 | 2,723.8 | 782,762 | 60 | 0 |
+| 11 | 2048 | 20 | yes | 16 | 844.8 | 365.6 | 559.1 | 2,977.8 | 213,540 | 16 | 0 |
+| 12 | 512 | 20 | yes | 16 | 2,248.7 | 1,787.9 | 771.1 | 3,842.0 | 213,843 | 16 | 0 |
+| 13 | 512 | 20 | yes | 16 | 2,232.3 | 1,765.4 | 755.7 | 3,870.7 | 213,609 | 16 | 0 |
+| 14 | 2048 | 20 | yes | 16 | 650.2 | 34.2 | 537.6 | 2,633.7 | 213,609 | 16 | 0 |
+| 15 | 2048 | 20 | no | 60 | 673.8 | 71.7 | 523.3 | 2,760.7 | 781,759 | 60 | 0 |
+| 16 | 512 | 20 | no | 60 | 2,043.9 | 1,593.3 | 683.0 | 3,711.0 | 782,360 | 60 | 0 |
+
+| Slot | TLS | New/s | Client MiB | Engine MiB written | Write ratio | Cleaner commits | Peak backlog | Drain ms | Rebind ms | Reopen ms |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 9 | Inline | 0 | 876.35 | 5,150.27 | 5.88 | 102,491 | 30 | 0.315 | 273.3 | 1,037.3 |
+| 10 | Inline | 0 | 876.35 | 2,428.27 | 2.77 | 0 | 17 | 0.249 | 278.5 | 6,753.4 |
+| 11 | Inline | 0 | 417.52 | 1,144.43 | 2.74 | 0 | 20 | 0.261 | 278.7 | 2,435.7 |
+| 12 | Inline | 0 | 417.52 | 1,978.89 | 4.74 | 30,672 | 17 | 0.279 | 273.2 | 1,034.0 |
+| 13 | Inline | 0 | 417.52 | 1,980.52 | 4.74 | 30,705 | 15 | 0.305 | 276.9 | 1,035.1 |
+| 14 | Inline | 0 | 417.52 | 1,145.26 | 2.74 | 0 | 14 | 0.237 | 277.3 | 2,535.9 |
+| 15 | Inline | 0 | 876.35 | 2,427.95 | 2.77 | 0 | 16 | 0.240 | 266.9 | 6,753.9 |
+| 16 | Inline | 0 | 876.35 | 5,147.65 | 5.87 | 102,430 | 20 | 0.275 | 277.4 | 1,035.5 |
+
+## Where the delay accumulated
+
+The [four trace summaries](results/gce-pcie-traces.jsonl) matched 1,024,000 exchanges on the two guests. The SHA-256 digests of the summaries reproduced independently on the server and from local copies of the raw traces. The repository retains the summaries and input digests. The machine-local timestamps and raw binary recordings stay out of the repository.
+
+- With cleaning active, **13,590 of 16,697 GETs taking at least 1 ms** spent at least half that time waiting for earlier replies. Earlier SET exchanges accounted for 74.3–74.8% of blocked GET time despite being 15% of requests. With more space, the total wait fell to 2.26–2.77 seconds from 11.94–12.23 seconds over the same 16-second schedule.
+- Of **2,958 GET round trips** taking at least 1 ms with cleaning, 2,769 spent at least half of the round trip queued at the storage owner. Only 43 spent at least half in the data read. For SETs the corresponding owner queue count was 11,812 of 19,777. The queue interval can include other work on that owner.
+- SET descriptor publication reached 2.44–2.47 ms at p99 with cleaning and 1.42–1.98 ms without it. Neither flush reached 31 µs at p99. The [stage boundaries](../src/reactor.hpp) include submitting the following step. During the measured whole seconds with cleaning, 35,065 storage commands took at least 250 µs and none included a polling gap that long. These measurements do not separate virtual device service from the hypervisor.
+- No single slow operation in these shorter captures explains the seven earlier bursts. The traces show why regularly occurring SET delays can affect subsequent GETs. They also show a separate round-trip cost. A change to admission or connection count should be evaluated on both.
+
+Use `python3 -B ci/pcie_trace.py docs/results/gce-cycle-pcie-space.jsonl --results docs/results/gce-pcie-traces.jsonl` to regenerate the tables. The middle table shows p99 of each interval independently.
+
+| Slot | GETs ≥1 ms | Majority blocked | Wait behind GET s | Wait behind SET s | Wait between requests s |
+|---:|---:|---:|---:|---:|---:|
+| 11 | 1,861 | 1,726 | 0.574 | 2.186 | 0.013 |
+| 12 | 8,505 | 6,942 | 3.013 | 9.146 | 0.074 |
+| 13 | 8,192 | 6,648 | 3.008 | 8.867 | 0.061 |
+| 14 | 1,284 | 1,200 | 0.460 | 1.780 | 0.017 |
+
+| Slot | Op | RTT µs | Server µs | Owner queue µs | Probe µs | Data µs | Flush µs | Descriptor µs | Final flush µs | Outside µs |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 11 | GET | 559.1 | 366.6 | 176.1 | 0.0 | 217.9 | 0.0 | 0.0 | 0.0 | 259.3 |
+| 11 | SET | 2,973.7 | 2,789.4 | 1,493.0 | 223.0 | 162.8 | 27.8 | 1,976.3 | 24.4 | 258.8 |
+| 12 | GET | 771.1 | 555.0 | 333.8 | 0.0 | 241.4 | 0.0 | 0.0 | 0.0 | 278.0 |
+| 12 | SET | 3,821.6 | 3,629.1 | 2,846.7 | 238.8 | 238.8 | 30.3 | 2,469.9 | 27.7 | 274.4 |
+| 13 | GET | 755.7 | 555.0 | 344.1 | 0.0 | 234.0 | 0.0 | 0.0 | 0.0 | 265.7 |
+| 13 | SET | 3,850.2 | 3,661.8 | 2,891.8 | 235.5 | 227.1 | 29.0 | 2,437.1 | 26.4 | 262.7 |
+| 14 | GET | 537.6 | 349.2 | 173.1 | 0.0 | 211.2 | 0.0 | 0.0 | 0.0 | 246.8 |
+| 14 | SET | 2,609.2 | 2,433.0 | 1,060.9 | 215.8 | 152.8 | 29.7 | 1,423.4 | 26.7 | 249.6 |
+
+| Slot | Seconds | Reads | Writes | Flushes | ≥250 µs | With poll gap ≥250 µs | ≥5 ms | Owner phases ≥5 ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 11 | 15 | 238,402 | 75,667 | 75,225 | 1,796 | 0 | 0 | 0 |
+| 12 | 15 | 359,297 | 132,092 | 129,762 | 18,434 | 0 | 1 | 0 |
+| 13 | 15 | 358,676 | 131,963 | 129,724 | 16,631 | 0 | 0 | 0 |
+| 14 | 15 | 238,161 | 75,853 | 75,514 | 1,152 | 1 | 0 | 0 |
 
 ## Separating reply waits from service time
 

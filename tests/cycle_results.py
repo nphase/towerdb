@@ -318,6 +318,46 @@ for key, bad in (("rebind_ns", 0), ("reopen_ns", 0), ("verified_by_owner", [5800
     reject(validate, dict(pcie[0], **{key: bad}))
 reject(validate, dict(pcie[0], info=dict(pcie[0]["info"], scratch_slot=2)))
 
+def space_trials(suite, p99):
+    path = repo/f"docs/results/gce-cycle-{suite}.jsonl"
+    rows = list(map(json.loads, path.read_text().splitlines()))
+    with redirect_stdout(StringIO()) as table:
+        wire_report(rows, suite, separate=True)
+    assert table.getvalue().strip() in (repo/"docs/ssd-space.md").read_text()
+    assert [r["GET"]["p99_ns"] for r in rows] == p99
+    for r in rows:
+        seconds = r["plan"]["seconds"]
+        assert r["LOAD"]["completed"] == seconds * 16000 and not r["CAPACITY"]["refused"]
+        assert r["SET"]["samples"] == seconds * 2400 and r["checked"] == 58000
+        assert admission_report.exact_deadlines(r)["missed_seconds"] == seconds
+        assert r["info"]["scratch_device_pages"] == 98304000
+        if seconds == 60:
+            assert r["digest"] == pcie_digest
+    return rows
+
+
+space = space_trials("pcie-space", [1972223, 665599, 844799, 2248703, 2232319, 650239, 673791, 2043903])
+assert sum(r["LOAD"]["completed"] for r in space) == 4864000
+# A shared extent can avoid a rounding boundary for each follower.
+# Neither publications nor cleaning can be discounted as grouped SETs.
+for r in space:
+    m = r["info"]
+    _, pages = write_volume(r)
+    floor = pages + m["commit_generations"] + sum(
+        o["expiry_commits"] + o["ring_relocated_pages"] - o["joined_sets"] for o in m["owners"])
+    assert floor <= m["pages_written"] < floor + sum(o["joined_sets"] for o in m["owners"])
+    reject(write_volume, dict(r, info=dict(m, pages_written=floor-1)))
+traces = list(map(json.loads, (repo/"docs/results/gce-pcie-traces.jsonl").read_text().splitlines()))
+with redirect_stdout(StringIO()) as table:
+    pcie_trace.report(space, traces)
+assert table.getvalue().strip() in (repo/"docs/ssd-space.md").read_text()
+assert sum(t["tail_blocked"] for t in traces[1:3]) == 13590
+assert sum(t["large"]["GET"]["queue_majority"] for t in traces[1:3]) == 2769
+t = traces[0]
+for bad in (dict(t, blocked=t["blocked"]+1), dict(t, trace_sha256="bad"), traces[1],
+            dict(t, storage=dict(t["storage"], owners=t["storage"]["owners"][:-1]))):
+    reject(lambda trace: pcie_trace.verify(space[2], trace), bad)
+
 remote_proxy = remote_trials("turnover", [236287, 267263, 1495039, 637951, 658431, 1579007, 248319, 239359])
 assert sum(r["GET"]["p99_ns"] < 250000 for r in remote_proxy) == 3
 assert all(r["GET_8192"]["p99_ns"] > 250111 for r in remote_proxy)
