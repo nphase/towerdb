@@ -239,6 +239,10 @@ if all(path.exists() for path in sources):
                     CAPACITY=dict(refused=0), checked=recovered["checked"])
 
     results = repo / "docs/results"
+    # The published comparison combines both RAM runs and the delay control.
+    groups.append([json.loads(line) for suffix in ("probes", "delay", "repeat")
+                   for line in (results / f"docker-early-{suffix}.jsonl").read_text().splitlines()])
+    assert len(groups[-1]) == 12
     groups.append([live_trial(results / f"{stem}.txt", results / f"{stem}.json")
                    for stem in ("docker-live-churn", "docker-live-million")])
     for scale, order in (("pilot", "BA"), ("million", "BA"), ("control", "ABCCBA"),
@@ -257,10 +261,11 @@ if all(path.exists() for path in sources):
         refused = sum(t.get("CAPACITY", {}).get("refused", 0) for t in group)
         checked = sum(t["recovered"] if t["case"].startswith("progress-") else t["checked"] for t in group)
         assert offered == good + refused
-        assert f"| {len(group)} | {offered:,} | {good:,} | {refused:,} | {checked:,} |" in register
+        counts = f"| {len(group)} | {offered:,} | {good:,} | {refused:,} | {checked:,} |"
+        assert counts in register, (group[0]["case"] if group is not trials else "Total", counts)
     fast = [r for r in trials if r["GET"]["p99_ns"] < 250000]
     qualified = [r for r in fast if r["LOAD"]["completed"] == r["plan"]["rate"] * r["plan"]["seconds"]]
-    assert len(trials) == 725 and len(fast) == 140 and len(qualified) == 129
+    assert len(trials) == 737 and len(fast) == 140 and len(qualified) == 129
     assert {r["case"].split("-")[0] for r in qualified} == {
         "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp", "progress", "alloc", "prefix", "cycle", "set"}
     assert all(r["CAPACITY"]["refused"] == 0 for r in qualified)
