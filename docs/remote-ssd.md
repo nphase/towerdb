@@ -63,3 +63,23 @@ The [test-only region selector](../tests/scratch.hpp) checks the serial and name
 Each trial preloads 58,000 mixed records, then runs 20 persistent connections for 60 seconds at 16,000 commands per second. The mix is 85% GET and 15% durable SET with 100 ms expiry on one in sixteen SETs. Keys are 8, 64 or 256 bytes with 1, 4 or 8 KiB values. Value caching is disabled. Compare persistent connections alone and 100 additional authenticated sessions per second, each with inline and dedicated handshake processing. Repeat in reverse order. A successful latency trial needs GET p99 below 250 µs from scheduled arrival and no refusals. Keep all trials, including misses.
 
 After each trial kill the process, reopen its region without initialization and compare all expected values and expirations against a separate replay. Keep the per-owner counts. The elapsed reopen interval includes process startup, controller attachment, recovery, connection establishment and the first status checks. It excludes the full value comparison. This tests process loss with storage still attached. Power cuts and physical endurance require independent tests.
+
+## Cold restore on a separate kernel
+
+The [cold restore check](../ci/pcie_restore.py) works with the eight verified 512 MiB regions. Stop every writer and fence the test controller. Before any attachment after an abnormal exit, follow the [UIO restart procedure](#failed-recovery-on-direct-reattachment). On the source, run this from the build directory with the original scratch serial exported. The export path reads the test regions through SPDK and writes standalone backup files in a new private directory on a separate disk.
+
+```bash
+python3 -B "$ROOT/ci/pcie_restore.py" ./towerd_scratch ./towerctl_scratch \
+    pcie.jsonl "$BUNDLE" --pci "$BDF"
+```
+
+Record the receipt digest from standard output. Transfer the bundle, the original schedule and the digest over authenticated channels to another Linux machine. The destination requires the normal file-backed server and verifier. Pass the original digest as EXPECTED. Never generate the expected digest from the received files.
+
+```bash
+python3 -B "$ROOT/ci/pcie_restore.py" ./towerd ./towerctl \
+    pcie.jsonl "$BUNDLE" --expected "$EXPECTED" > restored.jsonl
+```
+
+The receipt binds each slot to its own backup manifest and shard generations. The destination requires a different running kernel. The [snapshot tool](../tools/snapshot.py) independently verifies each image before it can be opened. For each backup, start a new four-owner file server and compare all expected values and absences with the scheduled versions. Overwrite one key per owner with a fresh marker, require four acknowledgements, send SIGKILL and check the whole population a second time. No test mutations touch the source controller. The export and restore intervals cover the snapshot tool and verification, excluding transfer, server startup and value comparison.
+
+This test covers moving a stopped guest PCIe database to a file-backed service on another kernel. Physical controller replacement, recovery after a building power interruption and failover under concurrent writes require separate evidence.
