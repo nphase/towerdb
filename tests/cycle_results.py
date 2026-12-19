@@ -114,6 +114,20 @@ def check_space():
     assert [t["rotation"] for t in rotation] == [2, 512, 512, 2, 512, 2, 2, 512]
     assert [t["trace"] for t in rotation] == [True, True, False, False]*2
     assert all(not t["pace"] and t["pages"] == 131072 and t["clients"] == 20 for t in rotation)
+    # The summary reader must leave binary-paired CLIENT rows for the
+    # recording analyzer. The same lines are invalid in an untraced run.
+    import tempfile
+    from fill_report import read as read_summary
+    with tempfile.TemporaryDirectory() as folder:
+        for case in wire_order("pcie-rotation"):
+            path = Path(folder) / case
+            path.mkdir()
+            (path/"result").write_text(json.dumps(dict(case=case)))
+            (path/"client").write_text("GET samples=1\nCLIENT 1 0 GET 0 1 2\n")
+            if space_arm(case)["trace"]:
+                assert read_summary(path) == dict(case=case, GET=dict(samples=1))
+            else:
+                reject(read_summary, path)
     wire_hosts.private_endpoint("10.0.1.2", "pcie-rotation")
     wire_hosts.private_endpoint("10.0.1.2", "pcie-commands")
     wire_hosts.private_endpoint("10.0.1.2", "pcie-maintenance")

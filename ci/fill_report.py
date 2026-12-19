@@ -53,6 +53,8 @@ def read(path):
         if key == "CLIENT" and path.name.startswith(("cycle-trace-", "cycle-clock", "cycle-nativeinlineneartrace-",
                                                     "cycle-nativeinlinewidetrace-", "cycle-nativeinlineminute-",
                                                     "cycle-nativeinlinewritetrace-",
+                                                    "cycle-nativeinlinerotate2trace-",
+                                                    "cycle-nativeinlinerotate512trace-",
                                                     "cycle-nativeinlinemainttrace-", "cycle-nativeinlinemaintpacetrace-")):
             continue
         if key == "TIMING" and path.name.startswith("dispatch-"):

@@ -29,6 +29,10 @@ The [two local minutes](results/docker-rotation.jsonl) used four owners, 20 pers
 
 The larger rotation was slower in this single local pair. Both aggregate p99s passed while individual seconds missed. This target does not exercise the virtual PCIe controller that produced the slow descriptor writes. Keep these results as a recovery and timing check.
 
+## First remote verification
+
+After the first two-page trial on [dc98dac](https://github.com/nphase/towerdb/commit/dc98dac2f3a0b278a8f1de6d6f1a40755a7ca266), the summary reader attempted to parse a per-request CLIENT record as a list of counters. The client had delivered its ledger and the database had been killed. Recovery had not yet reattached. The [parser](../ci/fill_report.py) now routes those lines to the trace analyzer for both traced trial names. Untraced cases still reject them. Running verification on the original region and ledger, with the guarded reset, checked 58,000 states. The server and workload binaries stayed unchanged. The interruption extended the gap between the first two trials.
+
 ## Reproduction
 
 In an isolated SPDK container with no external networking, run the following from the build directory. Use a fresh temporary memory filesystem with at least 2 GiB available for sparse files, and expose CPUs 0 through 11. The test target can accept unauthenticated loopback connections.
