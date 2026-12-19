@@ -1141,6 +1141,8 @@ struct Server {
             field("nvme_shard_pages", device->blocks);
 #ifdef TOWER_SCRATCH
             field("scratch_slot", scratch::region.slot);
+            if (scratch::region.rotation)
+                field("scratch_descriptor_pages", scratch::region.rotation);
             field("scratch_device_pages", scratch::region.total);
             field("scratch_pcie", !cfg.pci.empty());
 #endif

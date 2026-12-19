@@ -35,7 +35,8 @@ void pin(size_t id) {
         throw std::runtime_error("probe needs CPUs 2,4,6,8");
 }
 void run(NvmeSet& set, uint64_t trial, uint64_t count, const char* path) {
-    std::unique_ptr<std::FILE, decltype(&std::fclose)> output(std::fopen(path, "wbx"), &std::fclose);
+    auto close_file = [](std::FILE* file) { std::fclose(file); };
+    std::unique_ptr<std::FILE, decltype(close_file)> output(std::fopen(path, "wbx"), close_file);
     if (!output)
         throw std::runtime_error("need a fresh trace path");
     auto layout = pattern(trial);

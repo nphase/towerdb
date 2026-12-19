@@ -129,6 +129,9 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
             info["pace_reclaim"] = m["pace_reclaim"]
         if scratch is not None:
             info.update({k: m[k] for k in ("scratch_slot", "scratch_device_pages", "scratch_pcie")})
+            if "rotation" in scratch:
+                check(m["scratch_descriptor_pages"] == scratch["rotation"], "wrong descriptor count")
+                info["scratch_descriptor_pages"] = m["scratch_descriptor_pages"]
         if arrays:
             check(base["mtls_pending_limit"] == m["mtls_pending_limit"] == 32, "array admission")
             info["async_mget"] = m["async_mget"]
@@ -212,6 +215,8 @@ def recover(path, fixture, count, multi, worker):
     row.update(digest=digest, model=events)
     time.sleep(.12)  # Every acknowledged PX 100 deadline has now elapsed.
     begin = time.monotonic_ns()
+    if scratch is not None and "rotation" in scratch:
+        row["rotation_trial"] = scratch["slot"] - 53
     if scratch is not None and scratch["pci"] is None:
         check(info["scratch_pcie"] == 0, "PCIe requires a rebind hook")
     elif scratch is not None:
@@ -231,6 +236,9 @@ def recover(path, fixture, count, multi, worker):
             if scratch is not None:
                 check(all(after[k] == info[k] for k in ("scratch_slot", "scratch_device_pages", "scratch_pcie")),
                       "changed scratch device")
+                if "rotation" in scratch:
+                    check(after["scratch_descriptor_pages"] == info["scratch_descriptor_pages"],
+                          "changed descriptor layout")
             row["verified_by_owner"] = []
         check(not after["pack_reclaim"] and after["commit_generations"] >= info["commit_generations"],
               "reopen settings")

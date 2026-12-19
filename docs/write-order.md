@@ -33,7 +33,7 @@ The [analyzer](../ci/write_order.py) uses the later of a pair's due time and its
 
 ### Engineering decision
 
-Test a 512-page descriptor rotation in an isolated database fixture, with the same data capacity and two barriers as a two-slot control. At 4 KiB per page, the new reservation is 2 MiB per owner. Maintain an independent generation and checksum check at reopen. Before testing remotely, exercise wraparound, torn writes, rejected identities, interrupted cleaning and replay of the last acknowledged state. Recheck the mixed workload with 20 persistent connections and 100 ms expiry, then with the larger log. A different metadata placement alone cannot solve the [read-side latency](read-path-budget.md). Keep the production format unchanged while investigating.
+The [experimental database build](descriptor-rotation.md) tests a 512-page descriptor rotation with the same data capacity and two barriers as a two-slot control. At 4 KiB per page, the new reservation is 2 MiB per owner. Maintain an independent generation and checksum check at reopen. Before testing remotely, exercise wraparound, torn writes, rejected identities, interrupted cleaning and replay of the last acknowledged state. Recheck the mixed workload with 20 persistent connections and 100 ms expiry, then with the larger log. A different metadata placement alone cannot solve the [read-side latency](read-path-budget.md). Keep the production format unchanged while investigating.
 
 ## Design
 

@@ -28,7 +28,14 @@ def live_order():
     return [f"cycle-live-7820-{arm}" for arm in ("single-1", "packed-1", "packed-2", "single-2")]
 
 
+ROTATIONS = (2, 512, 512, 2, 512, 2, 2, 512)
+
+
 def wire_order(suite="wire"):
+    if suite == "pcie-rotation":
+        return [f"cycle-nativeinlinerotate{pages}{mode}-16000-mtls-58000-packed-{i//4+1}"
+                for i, pages in enumerate(ROTATIONS)
+                for mode in ["trace" if i % 4 < 2 else "plain"]]
     if suite == "pcie-commands":
         return [f"cycle-nativeinlinewrite{arm}-16000-mtls-58000-packed-{rep}"
                 for rep, arm in [(1, "trace"), (1, "plain"), (2, "plain"), (2, "trace")]]
@@ -84,7 +91,7 @@ def wire_order(suite="wire"):
 TARGET_WATCHED = ("targetwatch", "reportcpu")
 OWNER_WATCHED = ("ownerwatch", *TARGET_WATCHED)
 MULTI = ("multidrive", *OWNER_WATCHED)
-SPACE = ("pcie-space", "pcie-sockets", "pcie-minute", "pcie-maintenance", "pcie-commands")
+SPACE = ("pcie-space", "pcie-sockets", "pcie-minute", "pcie-maintenance", "pcie-commands", "pcie-rotation")
 PCIE = ("pcie", *SPACE)
 ADMISSIONS = ("admission", "turnover", "burst", "handoff", *PCIE)
 WIRE_MODES = (*ADMISSIONS, "minute", "gaps", "proxy", "clock", "stream", "pulse", "native", "nativecheck", *MULTI)
@@ -101,6 +108,9 @@ def space_arm(case):
     if suite == "pcie-minute":
         return dict(region="minute-1", slot=25, pages=131072, trace=True, clients=20)
     index = wire_order(suite).index(case) + 1
+    if suite == "pcie-rotation":
+        return dict(region=f"rotate-{index}", slot=index+53, pages=131072, clients=20,
+                    trace="trace" in case, pace=False, rotation=ROTATIONS[index-1])
     if suite == "pcie-commands":
         return dict(region=f"write-{index}", slot=index+33, pages=131072, clients=20,
                     trace="trace" in case, pace=False)
@@ -210,7 +220,7 @@ def validate(row, *, local_maintenance=False):
     seconds = 300 if suite in STREAMING else 60 if minute else 6 if traced or live else 12
     control = space_arm(row["case"]) if suite in SPACE else None
     clients = control["clients"] if control else 20
-    if suite in ("pcie-maintenance", "pcie-commands"):
+    if suite in ("pcie-maintenance", "pcie-commands", "pcie-rotation"):
         gaps = control["trace"]
     if suite == "pcie-space" and control["trace"]:
         seconds = 16
@@ -248,9 +258,20 @@ def validate(row, *, local_maintenance=False):
                     work_budgets=1, adaptive_wake=1, poll_us=250, rotate_accept=1, expiry_budget=8,
                     async_expiry=1, ring_start_pct=93, rejected_commands=0)
     scratch_fields = {"scratch_slot", "scratch_device_pages", "scratch_pcie"}
+    check(("rotation_trial" in row) == ("scratch_descriptor_pages" in m), "missing rotation identity")
+    if suite == "pcie-rotation":
+        check(row.get("rotation_trial") == control["slot"]-53, "missing rotation schedule")
+        expected["scratch_descriptor_pages"] = control["rotation"]
+    elif "rotation_trial" in row:
+        check(local_maintenance, "unexpected rotation")
     if local_maintenance:
         expected.update(nvme_namespace_pages=131072, nvme_shard_pages=32768, scratch_pcie=0,
                         scratch_slot=1, scratch_device_pages=262144)
+        if "rotation_trial" in row:
+            trial = row["rotation_trial"]
+            check(type(trial) is int and trial in range(1, 9) and not gaps, "rotation schedule")
+            expected.update(scratch_slot=53+trial, scratch_device_pages=128*262144, pace_reclaim=0,
+                            scratch_descriptor_pages=ROTATIONS[trial-1])
         check("rebind_ns" not in row and row["reopen_ns"] > 0 and
               row["verified_by_owner"] == [layout(n).count(i) for i in range(4)],
               "local restart coverage")
@@ -258,10 +279,10 @@ def validate(row, *, local_maintenance=False):
         pages = control["pages"] if control else 131072
         expected.update(nvme_namespace_pages=pages, nvme_shard_pages=pages//4, scratch_pcie=1,
                         scratch_slot=control["slot"] if control else wire_order(suite).index(row["case"])+1)
-        if suite in ("pcie-maintenance", "pcie-commands"):
+        if suite in ("pcie-maintenance", "pcie-commands", "pcie-rotation"):
             expected["pace_reclaim"] = int(control["pace"])
         regions = {"pcie": 9, "pcie-space": 48, "pcie-sockets": 80, "pcie-minute": 81,
-                   "pcie-maintenance": 113, "pcie-commands": 129}[suite]
+                   "pcie-maintenance": 113, "pcie-commands": 129, "pcie-rotation": 226}[suite]
         check(m["scratch_device_pages"] >= regions*131072 and row.get("rebind_ns", 0) > 0
               and row["reopen_ns"] > 0
               and row["verified_by_owner"] == [layout(n).count(i) for i in range(4)],

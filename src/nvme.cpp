@@ -3,6 +3,7 @@
 #include "nvme_layout.hpp"
 #ifdef TOWER_SCRATCH
 #include "scratch.hpp"
+#include "rotation.hpp"
 #endif
 #include "nvme_reads.hpp"
 #include "progress_trace.hpp"
@@ -13,6 +14,7 @@
 #include <chrono>
 #include <cstring>
 #include <stdexcept>
+#include <algorithm>
 #include <array>
 #include <sched.h>
 
@@ -204,13 +206,53 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         if (publication.submit_failed(spdk_nvme_ns_cmd_flush(ns, queue, callback, &publication)))
             throw std::runtime_error("NVMe commit flush submission failed");
     }
+#ifdef TOWER_SCRATCH
+    std::optional<scratch::Rotation> rotation;
+    uint64_t directory = 0;
+    uint64_t rotation_sector(uint64_t slot, size_t count = 1) const {
+        if (slot >= scratch::Rotation::slots || !count || count > scratch::Rotation::slots - slot)
+            throw std::out_of_range("rotation bounds");
+        return (directory + slot) * factor;
+    }
+    void open_rotation() {
+        const auto& r = scratch::region;
+        static_assert(scratch::Rotation::slots == 512);
+        if (!slice || slice->count != 4 || blocks != scratch::pages / 4 ||
+            r.base() + r.length + 4 * scratch::Rotation::slots > r.total)
+            throw std::runtime_error("invalid rotation reservation");
+        directory = r.base() + r.length + slice->owner * scratch::Rotation::slots;
+        rotation.emplace(r.slot, r.rotation, *slice);
+        std::string image(scratch::Rotation::slots * page, 0);
+        for (size_t i = 0; i < scratch::Rotation::slots; i += depth)
+            media(rotation_sector(i, depth), image.data() + i * page, depth, false, false);
+        rotation->scan(image);
+        // Reject accidental overlap with an older log. A blank metadata
+        // area is not sufficient permission to initialize over live data.
+        std::array<char, depth * page> pages{};
+        const auto limit = rotation->latest() ? 2 : blocks;
+        for (uint64_t i = 0; i < limit; i += depth) {
+            auto n = std::min<uint64_t>(depth, limit - i);
+            media(lba(i, n, depth), pages.data(), n, false, false);
+            if (std::any_of(pages.begin(), pages.begin() + n * page, [](char c) { return c; }))
+                throw std::runtime_error("nonempty rotation fixture");
+        }
+    }
+#endif
     void submit_write(uint64_t block, std::string_view data) override {
         size_t count = data.size() / page;
         if (!count || count > 3 || data.size() % page || block >= blocks || count > blocks - block)
             throw std::logic_error("invalid NVMe publication extent");
         std::memcpy(commit_dma, data.data(), data.size());
+        auto sector = lba(block, count);
+#ifdef TOWER_SCRATCH
+        if (rotation && block < 2) {
+            if (count != 1)
+                throw std::logic_error("rotated descriptor size");
+            sector = rotation_sector(rotation->prepare(commit_dma, block));
+        }
+#endif
         arm(publication, 'W', block < 2);
-        int rc = spdk_nvme_ns_cmd_write(ns, queue, commit_dma, lba(block, count), count * factor,
+        int rc = spdk_nvme_ns_cmd_write(ns, queue, commit_dma, sector, count * factor,
                                         callback, &publication, 0);
         if (publication.submit_failed(rc))
             throw std::runtime_error("NVMe commit write submission failed");
@@ -343,18 +385,43 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
             spdk_dma_free(dma);
     }
     bool supports_read_ahead() const override { return true; }
-    void transfer(uint64_t block, char* data, size_t n, bool w) override {
-        // Synchronous scans reuse the existing gather buffer.
-        static_assert(replay_pages <= depth);
+    void media(uint64_t sector, char* data, size_t n, bool w, bool descriptor) {
         Completion c;
-        auto sector = lba(block, n, w ? 3 : replay_pages);
         if (w)
             std::memcpy(dma, data, page * n);
         auto submit = w ? spdk_nvme_ns_cmd_write : spdk_nvme_ns_cmd_read;
-        arm(c, w ? 'W' : 'R', w && block < 2);
+        arm(c, w ? 'W' : 'R', descriptor);
         wait(submit(ns, queue, dma, sector, n * factor, callback, &c, 0), c);
         if (!w)
             std::memcpy(data, dma, page * n);
+    }
+    void transfer(uint64_t block, char* data, size_t n, bool w) override {
+        static_assert(replay_pages <= depth);
+        auto sector = lba(block, n, w ? 3 : replay_pages);
+#ifdef TOWER_SCRATCH
+        if (rotation && block < 2) {
+            if (block + n > 2 || (w && n != 1))
+                throw std::logic_error("rotated transfer bounds");
+            if (w) {
+                std::string physical(data, page);
+                auto slot = rotation->prepare(physical.data(), block);
+                media(rotation_sector(slot), physical.data(), 1, true, true);
+            } else {
+                for (size_t i = 0; i < n; ++i) {
+                    auto g = rotation->expected(block + i);
+                    auto* dest = data + i * page;
+                    if (!g) {
+                        std::memset(dest, 0, page);
+                        continue;
+                    }
+                    media(rotation_sector(rotation->location(g)), dest, 1, false, false);
+                    rotation->decode(dest, g);
+                }
+            }
+            return;
+        }
+#endif
+        media(sector, data, n, w, w && block < 2);
     }
     void sync() override {
         Completion c;
@@ -505,6 +572,10 @@ NvmeSet connect_drives(const std::vector<std::string>& routes, unsigned nsid, bo
         io->dma = static_cast<char*>(spdk_dma_zmalloc(Nvme::depth * page, page, nullptr));
         if (!io->dma || !io->queue)
             throw std::runtime_error("SPDK DMA/queue allocation");
+#ifdef TOWER_SCRATCH
+        if (scratch::region.rotation)
+            io->open_rotation();
+#endif
         devices.owners.push_back(std::move(io));
     }
     return devices;

@@ -29,7 +29,7 @@ def collect(folder, case=None):
         client = (path/"client").read_bytes()
         trace = pcie_trace.analyze(row, raw, client)
         slices = []
-        writes = [] if WIRE_SUITES[row["case"]] == "pcie-commands" else None
+        writes = [] if WIRE_SUITES[row["case"]] in ("pcie-commands", "pcie-rotation") else None
         with (path/"observers.bin").open("rb") as f:
             trace["storage"] = pcie_trace.observe(raw, f.fileno(), slices=slices, writes=writes)
             f.seek(0)
@@ -52,7 +52,7 @@ def collect(folder, case=None):
 
 def verify(item):
     row = item["row"]
-    if WIRE_SUITES[row["case"]] in ("pcie-maintenance", "pcie-commands"):
+    if WIRE_SUITES[row["case"]] in ("pcie-maintenance", "pcie-commands", "pcie-rotation"):
         verify_wire(row)
     else:
         validate(row, local_maintenance=True)
@@ -69,7 +69,7 @@ def verify(item):
     trace, queue = item["trace"], item["queue"]
     pcie_queue.verify(row, trace, queue)
     blocked_queue.verify(row, trace, item["tail"])
-    check(("commands" in item) == (WIRE_SUITES[row["case"]] == "pcie-commands"),
+    check(("commands" in item) == (WIRE_SUITES[row["case"]] in ("pcie-commands", "pcie-rotation")),
           "unexpected or missing command trace")
     if "commands" in item:
         pcie_commands.verify(item)
@@ -84,7 +84,7 @@ def report(items):
     suites = {WIRE_SUITES[i["row"]["case"]] for i in items}
     check(len(suites) == 1, "mixed or empty comparison")
     suite, = suites
-    if suite in ("pcie-maintenance", "pcie-commands"):
+    if suite in ("pcie-maintenance", "pcie-commands", "pcie-rotation"):
         rows = [i["row"] for i in items]
         same_pair(rows, required=True)
         check([r["case"] for r in rows] == wire_order(suite) and
@@ -109,7 +109,7 @@ def report(items):
     traces = [item for item in items if "tail" in item]
     if traces:
         blocked_queue.report(traces)
-        if suite == "pcie-commands":
+        if suite in ("pcie-commands", "pcie-rotation"):
             pcie_commands.report(traces)
 
 
@@ -119,11 +119,14 @@ if __name__ == "__main__":
     source.add_argument("--collect", type=Path, nargs="+")
     source.add_argument("--pcie", type=Path)
     source.add_argument("--commands", type=Path)
+    source.add_argument("--rotation", type=Path)
     source.add_argument("--results", type=Path)
     args = cli.parse_args()
-    if args.pcie or args.commands:
-        for case in wire_order("pcie-commands" if args.commands else "pcie-maintenance"):
-            print(json.dumps(collect(args.pcie or args.commands, case), separators=(",", ":")), flush=True)
+    if args.pcie or args.commands or args.rotation:
+        suite = "pcie-rotation" if args.rotation else "pcie-commands" if args.commands else "pcie-maintenance"
+        for case in wire_order(suite):
+            print(json.dumps(collect(args.pcie or args.commands or args.rotation, case), separators=(",", ":")),
+                  flush=True)
     elif args.collect:
         for folder in args.collect:
             print(json.dumps(collect(folder), separators=(",", ":")), flush=True)

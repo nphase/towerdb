@@ -108,6 +108,13 @@ def check_space():
     assert [t["region"] for t in writes] == [f"write-{i}" for i in range(1, 5)]
     assert [t["trace"] for t in writes] == [True, False, False, True]
     assert all(not t["pace"] for t in writes)
+    rotation = [space_arm(case) for case in wire_order("pcie-rotation")]
+    assert [t["slot"] for t in rotation] == list(range(54, 62))
+    assert [t["region"] for t in rotation] == [f"rotate-{i}" for i in range(1, 9)]
+    assert [t["rotation"] for t in rotation] == [2, 512, 512, 2, 512, 2, 2, 512]
+    assert [t["trace"] for t in rotation] == [True, True, False, False]*2
+    assert all(not t["pace"] and t["pages"] == 131072 and t["clients"] == 20 for t in rotation)
+    wire_hosts.private_endpoint("10.0.1.2", "pcie-rotation")
     wire_hosts.private_endpoint("10.0.1.2", "pcie-commands")
     wire_hosts.private_endpoint("10.0.1.2", "pcie-maintenance")
     reject(space_arm, wire_order("pcie")[0])
@@ -474,6 +481,16 @@ with redirect_stdout(StringIO()):
     maintenance_report.report(local)
 assert [i["run"] for i in local] == ["trace1", "tmp-plain", "tmp-trace"]
 reject(validate, local[0]["row"])  # A local fixture must fail the PCIe checks.
+rotation = pcie_queue.read(repo/"docs/results/docker-rotation.jsonl")
+assert [r["info"]["scratch_descriptor_pages"] for r in rotation] == [2, 512]
+assert [r["rotation_trial"] for r in rotation] == [1, 2]
+assert len({r["digest"] for r in rotation}) == 1
+for row in rotation:
+    maintenance_report.verify(dict(row=row))
+    reject(validate, row)
+    reject(maintenance_report.verify, dict(row=dict(row, rotation_trial=3)))
+    reject(maintenance_report.verify, dict(row=dict(row, info=dict(row["info"], scratch_descriptor_pages=10))))
+    assert row["info"]["checkpoints"] > 0 and row["info"]["commit_generations"] > 4 * 512
 items = pcie_queue.read(repo/"docs/results/gce-pcie-maintenance.jsonl")
 maintenance = [i["row"] for i in items]
 restored = pcie_queue.read(repo/"docs/results/gce-maintenance-restored.jsonl")
