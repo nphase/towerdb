@@ -126,7 +126,7 @@ def pause_limits(row):
     return result
 
 
-def set_limits(row):
+def set_limits(row, *, optional=False):
     """Minimum inherited waits by distance from the latest SET on the same connection."""
     _, size, _, _ = bound(row)
     p, load, windows = row["plan"], row["LOAD"], row["windows"]
@@ -152,9 +152,13 @@ def set_limits(row):
     median = writes["p50_ns"]
     dispatch = low(writes["dispatch_p99_ns"])
     tail = row["GET"]["p99_ns"]
-    check(0 <= median <= tick and slow <= half and min(tail, dispatch-5*tick) > drain and
-          dispatch <= writes["p99_ns"] <= writes["p999_ns"] <= writes["max_ns"],
-          "outside median, tail or end-of-run assumptions")
+    check(0 <= median <= writes["p99_ns"] <= writes["p999_ns"] <= writes["max_ns"]
+          and 0 <= dispatch <= writes["p99_ns"], "wrong SET ranks")
+    if median > tick or slow > half or min(tail, dispatch-5*tick) <= drain:
+        # Fast dispatch or a long final drain can preclude this comparison.
+        # Direct recordings still measure the waits and the expiry decisions.
+        check(optional, "outside median, tail or end-of-run assumptions")
+        return []
     # At most slow SETs exceeded one tick. At least half took at most median.
     # Bound sum(min(elapsed, k*tick)) before subtracting it from sum(elapsed).
     short = half*median + (n-half-slow)*tick

@@ -204,6 +204,93 @@ void sample(uint64_t phase_ns, uint64_t span_ns, uint64_t wall_ns) {
     }
 }
 
+// Read the exported files after an interrupted test without expiring
+// anything on reopen. Validate all bytes before emitting a version.
+void inventory(const std::string& path) {
+    std::array<bool, population> seen{};
+    auto little = [](View s) {
+        uint64_t n = 0;
+        for (size_t j = 0; j < 8; ++j)
+            n |= uint64_t(uint8_t(s.at(j))) << (8*j);
+        return n;
+    };
+    for (size_t i = 0; i < 4; ++i) {
+        auto file = open_file(path + "/stopped.4." + std::to_string(i), 4096, false, OpenMode::existing);
+        Engine db(*file, 2048, false, Engine::Format::ring);
+        size_t count = 0;
+        db.visit([&](const Record& r) {
+            auto id = little(r.key);
+            require(id < population && !seen[id] && !r.deleted && owner_for(r.key, 4) == i);
+            seen[id] = true;
+            require(r.key.size() == mix::key_sizes[mix::width(id)]);
+            for (size_t j = 8; j < r.key.size(); ++j)
+                require(r.key[j] == char(j-8));
+            auto version = little(View(r.value).substr(8));
+            require(r.value == value(id, version));
+            std::cout << id << ' ' << version << ' ' << r.expires << '\n';
+            ++count;
+        });
+        require(count == db.size());
+    }
+}
+
+// Check which of several wall samples the engine actually uses. A SET
+// waits to stage, then a GET issued while live completes after expiry.
+void decisions() {
+    Media io;
+    Engine db(io, 32, true, Engine::Format::ring);
+    db.put({"key", "prior"});
+    db.commit();
+    VirtualClock::State time{3, 1000};
+    VirtualClock clock{time};
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 8, true, true, clock,
+                                 true, 1, true, false, true, false, true);
+    r.enable_async_ttl_sets(true, false);
+    std::array<RequestSample, 5> rows{};
+    RequestLog log(1, false, false, false, false, rows);
+    ReplyTarget set, before, after, absent, detached;
+    set.request = log.start(1, 0, false, clock.now());
+    send(r, set, {"SET", "key", "new", "PX", "100"});
+    require(set.awaiting_reply && r.ttl_probe_reads == 1 && !rows[0].complete);
+    time.steady += 4;
+    time.wall += 4;
+    for (size_t i = 0; i < 32 && set.awaiting_reply; ++i)
+        r.advance();
+    require(set.output == "+OK\r\n" && !rows[0].complete);
+    log.sent(*set.request, clock.now());
+    const auto& d = rows[0].expiry;
+    require(rows[0].complete && d.kind == ExpiryDecision::timed_set && d.wall == 1004 &&
+            d.deadline == 1104 && d.before == 7000000 && d.after == d.before &&
+            rows[0].probe_start == 3000000 && rows[0].probe_done <= d.before);
+    time.wall = 1103;
+    before.request = log.start(2, 0, true, clock.now());
+    send(r, before, {"GET", "key"});
+    require(before.awaiting_reply);
+    time.wall = 1104;
+    time.steady += 1;
+    after.request = log.start(3, 0, true, clock.now());
+    send(r, after, {"GET", "key"}, true);
+    absent.request = log.start(4, 0, true, clock.now());
+    send(r, absent, {"GET", "missing"}, true);
+    detached.request = log.start(5, 0, true, clock.now());
+    send(r, detached, {"GET", "key"});
+    r.disconnect(detached);
+    time.wall = 1105;
+    r.shutdown();
+    require(before.output == bulk("new") && after.output == "_\r\n" && absent.output == "_\r\n");
+    for (auto* t : {&before, &after, &absent})
+        log.sent(*t->request, clock.now());
+    require(rows[1].expiry.wall == 1103 && rows[1].expiry.deadline == 1104 &&
+            rows[1].expiry.kind == ExpiryDecision::planned_hit);
+    require(rows[2].expiry.wall == 1104 && rows[2].expiry.deadline == 1104 &&
+            rows[2].expiry.kind == ExpiryDecision::planned_expired);
+    require(rows[3].expiry.wall == 1104 && !rows[3].expiry.deadline &&
+            rows[3].expiry.kind == ExpiryDecision::inline_miss);
+    require(!rows[4].complete && !log.start(6, 0, true, clock.now()));
+    Engine reopened(io, 32, false, Engine::Format::ring);
+    require(reopened.get("key", 1103)->expires == 1104 && !reopened.get("key", 1104));
+}
+
 // Preserve both measured client intervals. The internal times of the
 // server's wall-clock samples were not recorded. Try two feasible splits.
 void interrupted(uint64_t phase, uint64_t span, uint64_t inner, uint64_t jump) {
@@ -234,6 +321,9 @@ void interrupted(uint64_t phase, uint64_t span, uint64_t inner, uint64_t jump) {
                                        true, 8, true, false, true, false, true, true, true);
             r.enable_resume_gets(ResumeGets::queued);
             ReplyTarget set, read;
+            RequestTrace set_trace{}, read_trace{};
+            set.request = &set_trace;
+            read.request = &read_trace;
             time.wall = start+(phase+stage_ns)/ms;
             const auto deadline = time.wall+100;
             send(r, set, {"SET", key, bytes, "PX", "100"});
@@ -247,6 +337,10 @@ void interrupted(uint64_t phase, uint64_t span, uint64_t inner, uint64_t jump) {
             bool nil = read.output == "$-1\r\n";
             require(nil == (time.wall >= deadline) && (nil || read.output == bulk(bytes)));
 
+            require(set_trace.expiry.kind == ExpiryDecision::timed_set &&
+                    set_trace.expiry.wall+100 == deadline && set_trace.expiry.deadline == deadline);
+            require(read_trace.expiry.wall == time.wall && read_trace.expiry.deadline == deadline &&
+                    read_trace.expiry.kind == (nil ? ExpiryDecision::planned_expired : ExpiryDecision::planned_hit));
             mix::State client;
             const auto at = mix::State::Time{};
             using std::chrono::nanoseconds;
@@ -275,6 +369,14 @@ void interrupted(uint64_t phase, uint64_t span, uint64_t inner, uint64_t jump) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 3 && View(argv[1]) == "inventory") {
+        inventory(argv[2]);
+        return 0;
+    }
+    if (argc == 2 && View(argv[1]) == "decisions") {
+        decisions();
+        return 0;
+    }
     if (argc == 6 && View(argv[1]) == "interrupted") {
         interrupted(std::stoull(argv[2]), std::stoull(argv[3]), std::stoull(argv[4]), std::stoull(argv[5]));
         return 0;
@@ -287,6 +389,8 @@ int main(int argc, char** argv) {
         (View(argv[1]) != "parallel" && View(argv[1]) != "serial") ||
         (View(argv[2]) != "0" && View(argv[2]) != "3" && View(argv[2]) != "4")) {
         std::cerr << "usage: expiry_replay {serial|parallel} {0|3|4} [oldest]\n"
+                  << "       expiry_replay inventory DIRECTORY\n"
+                  << "       expiry_replay decisions\n"
                   << "       expiry_replay interrupted PHASE_NS OUTER_NS INNER_NS JUMP_NS\n"
                   << "       expiry_replay sample PHASE_NS STEADY_NS WALL_NS\n";
         return 2;

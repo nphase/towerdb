@@ -6,11 +6,16 @@ export PATH="/opt/spdk/scripts:$PATH"
 export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
 cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build . -j5 --target towerd latency
+if [[ ${1:-} == expiry-interrupt ]]; then export TOWER_EXPIRY_WATCH=1; fi
+if [[ ${TOWER_EXPIRY_WATCH:-} == 1 ]]; then
+    cmake --build . -j4 --target towerd_expiry latency_scratch
+fi
 case "${1:-}" in
-    group-probes|early-*|independent-gets|overwrite-*|probe-queue*|runtime-probe-queue)
+    expiry-interrupt|group-probes|early-*|independent-gets|overwrite-*|probe-queue*|runtime-probe-queue)
         cmake --build . -j3 --target towerctl ;;
 esac
 case "${1:-}" in
+    expiry-interrupt) ;;
     prefix-burst*|prefix-width*|prefix-reads*|runtime*|expiry*|progress*|replace-*|ring-recovery|flow-recovery|fuse-recovery|queue-recovery|queue-paced-recovery|queue-trigger|queued-recovery)
         cmake -S /src -B . -DTOWER_SEASTAR=ON
         cmake --build . -j3 --target towerd_seastar ;;
@@ -157,7 +162,7 @@ trial() (
             if [[ $label == *arraywatch-* ]]; then finish_target_watch; fi
             return ;;
         cycle-nativepostcheck*|cycle-nativeduringcheck*|cycle-nativehotkey-*|cycle-nativediskkey-*|cycle-nativehotkeydelay-*|cycle-nativediskkeydelay-*|cycle-nativeearly-*|cycle-nativedrain-*|cycle-nativeearlydelay-*|cycle-nativedraindelay-*|cycle-nativeparallel-*|cycle-nativeserial-*|cycle-nativefifo-*|cycle-nativeindependent-*)
-            python3 -B /src/ci/group_probe_trial.py "$output"
+            python3 -B /src/ci/group_probe_trial.py "$output" "$@"
             return ;;
         cycle-wire-*|cycle-minute-*|cycle-gaps-*|cycle-wait[12]-*|cycle-poll[12]-*|cycle-clock*|cycle-stream*|cycle-pulse*|cycle-native*|cycle-turn*)
             if [[ -n ${independent_host:-} ]]; then
@@ -918,6 +923,8 @@ case "${1:-sweep}" in
     runtime-probe-queue)
         trial owners-probe-queue 0 ordering 1
         trial owners-probe-queue 0 ordering 2 ;;
+    expiry-interrupt)
+        trial cycle-nativepostcheckdelay-16000-mtls-7820-packed-1 16000 uniform --interrupt ;;
     probe-queue|probe-queue-delay)
         labels=$(cd /src/ci && python3 -B -c 'from cycle_report import probe_queue_order; import sys; print(*probe_queue_order(sys.argv[1] == "probe-queue-delay"))' "$1")
         for label in $labels; do

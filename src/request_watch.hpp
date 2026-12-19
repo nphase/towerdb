@@ -24,7 +24,9 @@ class RequestWatch {
 #ifdef __linux__
         constexpr int seals = F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL;
         struct stat st{};
-#ifdef TOWER_SCRATCH
+#ifdef TOWER_EXPIRY_WATCH
+        constexpr size_t limit = 60 * 16000;
+#elif defined(TOWER_SCRATCH)
         constexpr auto limit = scratch::trace_limit;
 #else
         constexpr auto limit = RequestTrace::group_limit;

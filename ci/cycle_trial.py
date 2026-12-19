@@ -11,7 +11,7 @@ import time
 
 from allocator_trial import OPTIONS
 from cycle_ledger import expires, key, layout, replay, value
-from cycle_report import SPACE, WIRE_SUITES, early_probe_order, independent_order, matched_mget_order, overwrite_order, probe_queue_order
+from cycle_report import SPACE, WIRE_SUITES, early_probe_order, group_probe_order, independent_order, matched_mget_order, overwrite_order, probe_queue_order
 from durable_report import check
 from fill_report import read
 from route_trial import measure, serve
@@ -30,7 +30,7 @@ PER_OWNER = ("cpu", "keys", "async_gets", "ring_inline_gets", "forwarded", "asyn
              "expiry_commits", "gets_during_expiry_reads", "gets_during_expiry_commit")
 
 
-def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
+def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=None):
     label, count, policy, rep = path.name.rsplit("-", 3)
     traced = label.startswith(("cycle-trace-", "cycle-clock"))
     live = label == "cycle-live" or driver is not None
@@ -117,8 +117,12 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
             seconds = 16 if WIRE_SUITES[path.name] == "pcie-space" else 60
             size = seconds * 16000 * 19 * 8
             requests = stack.enter_context(sealed_recording(size))
-        p, client = stack.enter_context(serve(4, "--initialize", *options, stdout=log,
-                                              watch_fd=fd, request_fd=requests, **fixture))
+        if expiry_fd is not None:
+            check((queued_probe or path.name in group_probe_order()) and driver and not scratch and not capture,
+                  "unexpected expiry recording")
+        p, client = stack.enter_context(serve(4, "--initialize", *options, stdout=log, watch_fd=fd,
+                                              request_fd=requests if expiry_fd is None else expiry_fd,
+                                              expiry_watch=expiry_fd is not None, **fixture))
         base = client.info()
         if admission:
             # Exclude the readiness TCP probe and the control session.
@@ -134,6 +138,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
               base["commit_generations"] == 4,
               "fresh target")
         result = driver(path, p) if driver else measure(path, cmd, p, capacity=True)
+        if expiry_fd is not None:
+            result["expiry_watch"] = 1
         end = time.monotonic() + 10
         m = client.info()
         while any(m[f"reactor_{i}_publishing"] for i in range(4)):

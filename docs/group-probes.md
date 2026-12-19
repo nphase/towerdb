@@ -32,7 +32,7 @@ The [12 cases](results/expiry-replay.txt) produced identical summaries on macOS 
 
 In all 12 cases, reading the recovered record with the expiry filter disabled found the same 8 KiB payload and deadline. The 4 ms change reproduced the premature-expiry symptom with the correct data still present. It occurred in both modes. We have no evidence of that clock change during the interrupted run. The cause remains open. Keep the original client deadline check.
 
-A [later measurement and replay](independent-gets.md#clock-samples-and-expiry) demonstrated the disagreement with actual clock pairs from two other schedules in the same kind of Linux guest. We still lack the clock readings and media from the original failure.
+A [later measurement and replay](independent-gets.md#clock-samples-and-expiry) demonstrated the disagreement with actual clock pairs from two other schedules in the same kind of Linux guest. We still lack the clock readings and media from the original failure. The [instrumented repeats](expiry-decisions.md#grouped-overwrites) capture both staging and lookup on that owner and compare them with the stored deadline.
 
 The [independent checker](../tests/group_probe_results.py) derives the owner population, operation counts and missing replies from the schedule. CTest runs the parallel case with no clock adjustment. To compare all combinations in a release build, run the following from the repository root.
 

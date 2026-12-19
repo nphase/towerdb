@@ -146,9 +146,9 @@ def classify(due, sent, finish, record):
     return "mixed"
 
 
-def paired(folder, item, summary):
+def paired(folder, item, summary, filename="requests.bin", record_type=REQUEST):
     trace = item["trace"]
-    raw = (folder/"requests.bin").read_bytes()
+    raw = (folder/filename).read_bytes()
     client = (folder/"client").read_bytes()
     check(sha256(raw).hexdigest() == trace["trace_sha256"] and
           sha256(client).hexdigest() == trace["client_sha256"], "wrong raw recording")
@@ -156,10 +156,10 @@ def paired(folder, item, summary):
     first, last = 1 << 64, 0
     groups = [set() for _ in range(4)]
     offsets = array("i", [-1])*count
-    for i, r in enumerate(REQUEST.iter_unpack(raw)):
+    for i, r in enumerate(record_type.iter_unpack(raw)):
         slot = 20*r[1]+r[0]-1
         check(slot < count and 1 <= r[0] <= 20 and offsets[slot] < 0, "server order")
-        offsets[slot] = i*REQUEST.size
+        offsets[slot] = i*record_type.size
         first, last = min(first, r[5]), max(last, r[12])
         if r[2] == 2:
             groups[r[4]].add(r[9:12])
@@ -185,7 +185,7 @@ def paired(folder, item, summary):
             saving[k] = min(saving[k], wait)
             if not write:
                 start, tx, rx, was_write = head[k]
-                record = REQUEST.unpack_from(raw, offsets[start])
+                record = record_type.unpack_from(raw, offsets[start])[:19]
                 check(record[2] == 1+was_write, "different head")
                 weights[classify(start*PERIOD, tx, rx, record)] += wait
                 if commands:
@@ -246,13 +246,15 @@ def verify(result, item):
               "wrong peak schedule")
 
 
-def collect(binary, folder, item):
+def collect(binary, folder, item, *, filename="requests.bin", record_type=REQUEST, live=None):
     with tempfile.TemporaryDirectory() as d:
         path = Path(d)/"origins"
         with (folder/"client").open("rb") as f:
             subprocess.run([binary, "16000", "60", path], stdin=f, check=True)
         result = inspect(path, item["row"]["windows"])
-    weights, writes = paired(folder, item, result)
+        if live is not None:
+            check(path.read_bytes() == live.read_bytes(), "live queue report differs from replay")
+    weights, writes = paired(folder, item, result, filename, record_type)
     result.update(case=item["row"]["case"], client=item["trace"]["client_sha256"],
                   server=item["trace"]["trace_sha256"], weights=weights, writes=writes)
     verify(result, item)

@@ -188,6 +188,7 @@ for group in limits:
 # client with known timestamps and compute those waits directly.
 from dispatch_report import percentile
 from pcie_tail import set_limits, set_report
+from set_waits import SetWaits, verify_waits
 
 rows = set_limits(incident)
 assert [r["past"] for r in rows] == [1441, 245, 220, 220, 220]
@@ -217,7 +218,7 @@ def replay_sets(pauses):
     sent_wait = [[] for _ in range(5)]
     ack_wait = [[] for _ in range(5)]
     blocked = other = after = 0
-    reads, writes, dispatch = [], [], []
+    reads, writes, dispatch, exchanges = [], [], [], []
     row["windows"] = []
     for i, duration in enumerate(pauses):
         current = extra = 0
@@ -231,6 +232,7 @@ def replay_sets(pauses):
             if i+1 == seconds and slot//20 == 799:
                 send += 1_400_000
             done[lane] = send + (400000 if write else 180000)
+            exchanges.append((write, at, send, done[lane]))
             if write:
                 last_set[lane] = (at, send, done[lane])
                 writes.append(done[lane]-at)
@@ -258,14 +260,22 @@ def replay_sets(pauses):
     tail = percentile(reads, 9900)
     row["GET"] = dict(samples=len(reads), p99_ns=tail, max_ns=reads[-1])
     row["DISPATCH"] = dict(after_set=after, blocked_ns=blocked, other_ns=other)
-    row["GET_SUM"] = dict(dispatch_ns=blocked+other)
+    row["GET_SUM"] = dict(dispatch_ns=blocked+other, elapsed_ns=sum(reads))
     row["SET"] = dict(samples=len(writes), p50_ns=percentile(writes, 5000),
                       p99_ns=percentile(writes, 9900), p999_ns=percentile(writes, 9990),
                       max_ns=writes[-1], dispatch_p99_ns=percentile(sorted(dispatch), 9900))
     row["SET_SUM"] = dict(elapsed_ns=sum(writes), dispatch_ns=sum(dispatch),
                           rtt_ns=sum(writes)-sum(dispatch))
     row["LOAD"] = dict(completed=seconds*16000, drain_ns=max(done)-seconds*10**9)
+    observed = SetWaits(row)
+    for slot, sample in enumerate(exchanges):
+        observed.add(slot, *sample)
+    row["set_waits"] = observed.summary()
+    verify_waits(row)
     for result, sent, ack in zip(set_limits(row), sent_wait, ack_wait, strict=True):
+        direct = row["set_waits"]["positions"][result["k"]-1]
+        assert direct["before_send"] == sum(sent) and direct["before_ack"] == sum(ack)
+        assert direct["past"] == sum(x > tail for x in ack)
         assert result["before_ack"] <= sum(ack) and result["before_send"] <= sum(sent)
         assert result["past"] <= sum(x > tail for x in ack)
         assert result["reads"] <= sum(x >= result["at_send"] for x in sent)

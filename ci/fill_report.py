@@ -14,6 +14,8 @@ def read(path):
     row = json.loads((path / "result").read_text())
     check(row["case"] == path.name, "wrong case")
     streamed = {}
+    watched = row.get("expiry_watch") == 1 and path.name.startswith(
+        ("cycle-nativepostcheck", "cycle-nativeduringcheck", "cycle-nativeparallel-", "cycle-nativeserial-"))
     for line in (path / "client").read_text().splitlines():
         key, *parts = line.split()
         if path.name.startswith(("mark-", "span-", "tick-", "pair-", "path-", "resume-", "hold-", "issued-")) and key in ("CLIENT", "LOOPBACK_START"):
@@ -25,9 +27,9 @@ def read(path):
         if key == "WINDOW" and path.name.startswith(("steady-", "ramp-", "watch-", "cycle-", "alloc-", "prefix-", "progress-", "expiry-", "expiry100-", "expirywait-", "expiryio-")):
             row.setdefault("windows", []).append({k: int(v) for k, v in (p.split("=") for p in parts)})
             continue
-        if key == "SCHEDULE_NS" and path.name.startswith(("cycle-nativeearlydelay-", "cycle-nativedraindelay-",
-                                                        "cycle-nativehotkeydelay-", "cycle-nativediskkeydelay-",
-                                                        "cycle-nativepostcheck", "cycle-nativeduringcheck")):
+        if key == "SCHEDULE_NS" and (watched or path.name.startswith((
+                "cycle-nativeearlydelay-", "cycle-nativedraindelay-", "cycle-nativehotkeydelay-",
+                "cycle-nativediskkeydelay-", "cycle-nativepostcheck", "cycle-nativeduringcheck"))):
             check(len(parts) == 1 and "schedule_ns" not in row and int(parts[0]) > 0, "invalid origin")
             row["schedule_ns"] = int(parts[0])
             continue
@@ -55,6 +57,8 @@ def read(path):
         if key == "REFUSED_SLOTS" and row["plan"].get("stream_slots"):
             check(not parts and key not in row, "invalid streaming footer")
             row[key] = streamed
+            continue
+        if key == "CLIENT" and watched:
             continue
         if key == "CLIENT" and path.name.startswith(("cycle-trace-", "cycle-clock", "cycle-nativeinlineneartrace-",
                                                     "cycle-nativeinlinewidetrace-", "cycle-nativeinlineminute-",

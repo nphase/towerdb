@@ -67,9 +67,12 @@ def refused(n, reason, *extra, allowed=cpus):
 @contextmanager
 def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, limit=None, startup=15,
           transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None, mtls=None, watch_fd=None, request_fd=None,
-          allowed=cpus, scratch=None):
+          allowed=cpus, scratch=None, expiry_watch=False):
     cmd = command(n, *extra, mode=mode, allowed=allowed, seastar=seastar, limit=limit, transport=transport, meter=meter,
                   nvme_set=nvme_set, scratch=scratch)
+    if expiry_watch:
+        assert n == 4 and request_fd is not None and not scratch and cmd[3] == "./towerd"
+        cmd[3] = "./towerd_expiry"
     server_env = dict(env, LD_PRELOAD="libmimalloc.so.2") if mimalloc else env
     if scratch is not None:
         server_env = dict(server_env, TOWER_SCRATCH_SERIAL=scratch["serial"],

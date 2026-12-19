@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "work_profile.hpp"
+#ifdef TOWER_EXPIRY_WATCH
+#include "expiry_watch.hpp"
+#endif
 #ifdef TOWER_SCRATCH
 #include "scratch.hpp"
 #endif
@@ -28,6 +31,9 @@ struct RequestTrace {
     Time posted{}, dequeued{}, released{}, received{};
     size_t free_pages = 0;
     bool refused = false, copying = false;
+#ifdef TOWER_EXPIRY_WATCH
+    testing::ExpiryDecision expiry{};
+#endif
 #ifdef TOWER_SCRATCH
     bool cached = false;
 #endif
@@ -55,8 +61,16 @@ struct RequestSample {
     uint64_t lane, sequence, op, origin, owner;
     uint64_t admitted, issued, submitted, data_done, flush_done, descriptor_done;
     uint64_t ready, sent, probe_start, probe_done, posted, dequeued, released, received;
+#ifdef TOWER_EXPIRY_WATCH
+    testing::ExpiryDecision expiry{};
+    uint64_t complete = 0;
+#endif
 };
+#ifdef TOWER_EXPIRY_WATCH
+static_assert(sizeof(RequestSample) == 25 * sizeof(uint64_t));
+#else
 static_assert(sizeof(RequestSample) == 19 * sizeof(uint64_t));
+#endif
 
 class RequestLog {
     using Time = RequestTrace::Time;
@@ -140,11 +154,18 @@ class RequestLog {
         if (r.get && r.cached && scratch::region.slot >= 70 && scratch::region.slot <= 73)
             op = 4;
 #endif
-        recording[&r - requests.data()] = {
+        auto& sample = recording[&r - requests.data()];
+        sample = {
             r.lane, r.sequence, op, r.origin, r.owner,
             ns(r.admitted), ns(r.issued), ns(r.submitted), ns(r.data_done), ns(r.flush_done),
             ns(r.descriptor_done), ns(r.ready), ns(r.sent), ns(r.probe_start), ns(r.probe_done),
             ns(r.posted), ns(r.dequeued), ns(r.released), ns(r.received)};
+#ifdef TOWER_EXPIRY_WATCH
+        sample.expiry = r.expiry;
+        // A killed server can leave an incomplete row. The harness must
+        // discard it even if some of the request timestamps are nonzero.
+        std::atomic_ref<uint64_t>(sample.complete).store(1, std::memory_order_release);
+#endif
     }
     // A socket poll may legitimately sleep for milliseconds when idle.
     // Count only time after returning and before entering the next poll.

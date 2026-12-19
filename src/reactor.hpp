@@ -492,6 +492,10 @@ template <class Clock> class BasicReactor {
                   ReplyTarget* target, bool resp3, std::optional<ReadTrace>& trace, View dma = {}) {
         auto before = db.read_ns();
         auto candidate = db.inspect_get(plan, key, now, pages);
+#ifdef TOWER_EXPIRY_WATCH
+        if (target && target->request && candidate.state != Engine::Candidate::collision)
+            target->request->expiry.planned(plan.address, pages[0], candidate.state == Engine::Candidate::expired);
+#endif
         if (!dma.empty())
             device.cache_fill(plan.block, dma);
         if (!target)
@@ -501,6 +505,11 @@ template <class Clock> class BasicReactor {
         std::optional<Record> fallback;
         if (candidate.state == Engine::Candidate::collision) {
             fallback = db.get(key, now);
+#ifdef TOWER_EXPIRY_WATCH
+            if (target->request)
+                target->request->expiry.kind = fallback ? testing::ExpiryDecision::collision_hit
+                                                       : testing::ExpiryDecision::collision_miss;
+#endif
             if (fallback) {
                 candidate.state = Engine::Candidate::hit;
                 candidate.value[0] = fallback->value;
@@ -1325,6 +1334,13 @@ template <class Clock> class BasicReactor {
             }
         }
     }
+    uint64_t decision_time([[maybe_unused]] ReplyTarget& target) {
+#ifdef TOWER_EXPIRY_WATCH
+        if (target.request)
+            return target.request->expiry.sample(clock);
+#endif
+        return clock.wall_ms();
+    }
     void issue(ReplyTarget& target, Args& args, bool resp3, bool get,
                std::optional<ReadTrace> trace) {
         WorkProfile::Scope issuing(db.work, WorkProfile::command);
@@ -1335,7 +1351,7 @@ template <class Clock> class BasicReactor {
                 ++gets_during_reclaim;
             if (trace)
                 trace->started = clock.now();
-            auto now = clock.wall_ms();
+            auto now = decision_time(target);
             if (auto plan = db.plan_get(args[1])) {
                 if (auto hit = device.cached_pages(plan->block, plan->pages)) {
                     ++cached_gets;
@@ -1456,12 +1472,26 @@ template <class Clock> class BasicReactor {
             } else {
                 // Start the TTL when staging the SET, after any probe wait.
                 // A deadline that now overflows follows the normal error path.
-                const auto now = clock.wall_ms();
+                const auto now = decision_time(target);
                 if (auto deadline = verified ? timed_set_deadline(args, now) : std::nullopt) {
                     db.put_checked({args[1], args[2], *deadline}, verified);
                     reply = "+OK\r\n";
                 } else
                     reply = execute(db, args, now, resp3);
+#ifdef TOWER_EXPIRY_WATCH
+                if (target.request) {
+                    auto& d = target.request->expiry;
+                    if (get)
+                        d.kind = reply == (resp3 ? "_\r\n" : "$-1\r\n")
+                                     ? testing::ExpiryDecision::inline_miss : testing::ExpiryDecision::inline_hit;
+                    else if (reply == "+OK\r\n") {
+                        if (auto deadline = timed_set_deadline(args, now)) {
+                            d.deadline = *deadline;
+                            d.kind = testing::ExpiryDecision::timed_set;
+                        }
+                    }
+                }
+#endif
             }
         } catch (const Full& failure) {
             ++storage_refusals;
