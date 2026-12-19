@@ -30,6 +30,100 @@ The [Linux startup check](../src/nvme_attach.hpp) reads [PCI resource 0](https:/
 
 On slot 8 a further 4,096 overwrites changed every value before SIGKILL. The patched offline verifier refused attachment with CC `0x460001` and CSTS `0x1`. Both registers remained unchanged. After the Linux rebind, CC was zero and CSTS was `0x8`. The four generations were 2,011, 2,011, 2,139 and 2,035. All 4,096 updated values matched. This is a startup guard. It cannot provide exclusive ownership by itself or certify the controller after a power cut.
 
+## Guarded restarts on eight regions
+
+On December 19, 2026 [25b8dfe](https://github.com/nphase/towerdb/commit/25b8dfe9c5093489f4c077f61aad5436302bfc20) passed **eight of eight** forced restarts on a fresh N2 pair with the same VM sizes, guest kernel, SPDK version and zone as the failed test. The disposable controller exposed two 375 GiB namespaces. The operating system used a separate SCSI disk. The server used UIO and only the first test namespace. Each time, SIGKILL left CC at `0x460001` and CSTS at `0x1`. The operator hook returned the controller to Linux and rechecked ownership before rebinding it to UIO. It observed CC zero and CSTS `0x8` before reattachment in every trial.
+
+The [eight runs](results/gce-cycle-pcie.jsonl) completed 7,680,000 scheduled operations, including 1,152,000 durable SETs with zero refusals. Each independent replay checked 54,714 live values and 3,286 expected absences, for **464,000 key checks** in total. Later writes supersede earlier ones. Checking the final state cannot show that every intermediate version would survive arbitrary loss of power. The rebind took 267–280 ms and startup through the first checks took another 1.03–1.04 s. The virtual health log reported zero host writes despite the workload. It cannot establish physical write amplification or endurance.
+
+**Latency still fails.** Every one of the 480 one-second windows missed 250 µs. Persistent inline TLS repeated at 2.12 and 2.13 ms GET p99. With 100 new sessions per second the worker was slightly faster in both orders, but the worst run was a worker trial without session turnover. The same worker setting went from 7.91 to 2.02 ms on repeat. The original 47.25 ms did not recur here. The reset occurs after the timing window and cannot explain the difference. See the [space and timing experiment](ssd-space.md) for a control with the same 58,000 keys and room to avoid cleaning.
+
+Reproduce the following tables from the repository root. Each pass has 60 scheduled seconds. The write ratio compares engine bytes with client key and value bytes, including preload. The final two tables aggregate deadline counts across both passes and list storage measurements per region, respectively.
+
+```bash
+python3 -B ci/wire_report.py --pcie --separate-kernels --results docs/results/gce-cycle-pcie.jsonl
+```
+
+| TLS | New/s | Pass | GET p99 µs | GET p99.9 ms | Median second p99 µs | SET p99 µs | Late GETs | Seconds over | Refused | Checked |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Inline | 0 | 1 | 2,121.7 | 4.13 | 1,785.9 | 3,764.2 | 784,397 | 60 | 0 | 58,000 |
+| Worker | 0 | 1 | 7,913.5 | 40.11 | 1,986.6 | 9,928.7 | 784,913 | 60 | 0 | 58,000 |
+| Worker | 100 | 1 | 2,240.5 | 4.64 | 1,894.4 | 3,870.7 | 784,365 | 60 | 0 | 58,000 |
+| Inline | 100 | 1 | 2,404.4 | 5.37 | 2,063.4 | 4,022.3 | 783,339 | 60 | 0 | 58,000 |
+| Inline | 100 | 2 | 2,207.7 | 4.06 | 2,068.5 | 3,813.4 | 781,900 | 60 | 0 | 58,000 |
+| Worker | 100 | 2 | 2,113.5 | 4.00 | 1,976.3 | 3,751.9 | 784,143 | 60 | 0 | 58,000 |
+| Worker | 0 | 2 | 2,019.3 | 4.68 | 1,868.8 | 3,665.9 | 781,812 | 60 | 0 | 58,000 |
+| Inline | 0 | 2 | 2,125.8 | 4.83 | 1,887.2 | 3,764.2 | 784,868 | 60 | 0 | 58,000 |
+
+| TLS | New/s | Pass | DB cores | Accepted | Handed back | Most late GETs in one second | Second | GET p99 then (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Inline | 0 | 1 | 3.33 | 21 | 0 | 13,544 | 1 | 1.52 |
+| Worker | 0 | 1 | 3.32 | 21 | 21 | 13,549 | 1 | 0.78 |
+| Worker | 100 | 1 | 3.34 | 6,021 | 6,021 | 13,530 | 1 | 1.00 |
+| Inline | 100 | 1 | 3.27 | 6,021 | 0 | 13,482 | 1 | 1.12 |
+| Inline | 100 | 2 | 3.30 | 6,021 | 0 | 13,466 | 2 | 2.69 |
+| Worker | 100 | 2 | 3.36 | 6,021 | 6,021 | 13,529 | 1 | 0.98 |
+| Worker | 0 | 2 | 3.26 | 21 | 21 | 13,490 | 2 | 2.80 |
+| Inline | 0 | 2 | 3.28 | 21 | 0 | 13,532 | 1 | 1.16 |
+
+| TLS | Pass | New sessions | Dispatch p99 ms | Start to AUTH p99 ms | Scheduled to AUTH p99 ms | Worst ms | Over 10 ms | AUTH in window |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Worker | 1 | 6,000 | 0.106 | 2.955 | 3.039 | 6.081 | 0 | 6,000 |
+| Inline | 1 | 6,000 | 0.112 | 2.999 | 3.078 | 6.048 | 0 | 6,000 |
+| Inline | 2 | 6,000 | 0.110 | 3.000 | 3.084 | 5.515 | 0 | 6,000 |
+| Worker | 2 | 6,000 | 0.108 | 3.059 | 3.158 | 7.735 | 0 | 6,000 |
+
+| TLS | New/s | Pass | Start s | Widest sample µs | Clock change µs | Worst window overlaps | Late inside | Late outside | Outside as % of all GETs |
+|---|---:|---:|---:|---:|---:|---|---:|---:|---:|
+| Inline | 0 | 1 | 10.380 | 2.08 | 0.09 | No | 26,909 | 757,488 | 92.83% |
+| Worker | 0 | 1 | 43.983 | 1.67 | 0.32 | No | 26,093 | 758,820 | 92.99% |
+| Worker | 100 | 1 | 19.522 | 1.45 | 0.06 | No | 25,711 | 758,654 | 92.97% |
+| Inline | 100 | 1 | 54.919 | 1.59 | 0.20 | No | 26,186 | 757,153 | 92.79% |
+| Inline | 100 | 2 | 29.063 | 1.35 | 0.03 | No | 25,816 | 756,084 | 92.66% |
+| Worker | 100 | 2 | 3.942 | 1.52 | 0.19 | No | 26,561 | 757,582 | 92.84% |
+| Worker | 0 | 2 | 39.825 | 1.56 | 0.25 | No | 25,883 | 755,929 | 92.64% |
+| Inline | 0 | 2 | 14.836 | 1.26 | 0.06 | No | 25,745 | 759,123 | 93.03% |
+
+| TLS | New/s | Pass | 1 KiB p99 µs | 4 KiB p99 µs | 8 KiB p99 µs | Hit p99 µs | Miss p99 µs | Worst second p99 µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Inline | 0 | 1 | 2,101.2 | 2,113.5 | 2,150.4 | 2,129.9 | 1,808.4 | 5,193.7 |
+| Worker | 0 | 1 | 7,634.9 | 7,790.6 | 8,257.5 | 8,110.1 | 3,821.6 | 53,542.9 |
+| Worker | 100 | 1 | 2,228.2 | 2,228.2 | 2,273.3 | 2,248.7 | 2,037.8 | 8,683.5 |
+| Inline | 100 | 1 | 2,375.7 | 2,404.4 | 2,441.2 | 2,420.7 | 2,072.6 | 8,601.6 |
+| Inline | 100 | 2 | 2,191.4 | 2,207.7 | 2,228.2 | 2,215.9 | 1,933.3 | 4,161.5 |
+| Worker | 100 | 2 | 2,093.1 | 2,113.5 | 2,142.2 | 2,121.7 | 1,869.8 | 5,357.6 |
+| Worker | 0 | 2 | 1,996.8 | 2,019.3 | 2,031.6 | 2,025.5 | 1,732.6 | 10,862.6 |
+| Inline | 0 | 2 | 2,078.7 | 2,142.2 | 2,158.6 | 2,142.2 | 1,785.9 | 11,829.2 |
+
+| TLS | New/s | Pass | Exact GET p99 met | Missed seconds | Longest streak (s) | Most late GETs in a second |
+|---|---:|---:|---|---:|---:|---:|
+| Inline | 0 | 1 | No | 60 | 60 | 13,544 |
+| Worker | 0 | 1 | No | 60 | 60 | 13,549 |
+| Worker | 100 | 1 | No | 60 | 60 | 13,530 |
+| Inline | 100 | 1 | No | 60 | 60 | 13,482 |
+| Inline | 100 | 2 | No | 60 | 60 | 13,466 |
+| Worker | 100 | 2 | No | 60 | 60 | 13,529 |
+| Worker | 0 | 2 | No | 60 | 60 | 13,490 |
+| Inline | 0 | 2 | No | 60 | 60 | 13,532 |
+
+| TLS | New/s | GETs | Dispatch only | RTT only | Both | Combined | Total late | Waited for prior reply | Exact missed seconds |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Inline | 0 | 1,632,000 | 2,107 | 1,505,839 | 60,237 | 1,082 | 1,569,265 | 80,172 | 120 |
+| Worker | 0 | 1,632,000 | 2,434 | 1,492,619 | 69,913 | 1,759 | 1,566,725 | 89,800 | 120 |
+| Worker | 100 | 1,632,000 | 2,309 | 1,501,946 | 62,820 | 1,433 | 1,568,508 | 83,628 | 120 |
+| Inline | 100 | 1,632,000 | 2,774 | 1,489,058 | 70,509 | 2,898 | 1,565,239 | 94,866 | 120 |
+
+| Slot | TLS | New/s | Client MiB | Engine MiB written | Write ratio | Cleaner commits | Peak backlog | Drain ms | Rebind ms | Reopen ms |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | Inline | 0 | 876.35 | 5,145.10 | 5.87 | 102,389 | 20 | 0.508 | 269.7 | 1,033.1 |
+| 2 | Worker | 0 | 876.35 | 5,135.27 | 5.86 | 102,182 | 521 | 0.498 | 273.7 | 1,036.9 |
+| 3 | Worker | 100 | 876.35 | 5,144.98 | 5.87 | 102,413 | 26 | 0.273 | 266.8 | 1,037.4 |
+| 4 | Inline | 100 | 876.35 | 5,129.91 | 5.85 | 102,073 | 18 | 0.332 | 280.2 | 1,035.4 |
+| 5 | Inline | 100 | 876.35 | 5,133.17 | 5.86 | 102,134 | 15 | 0.338 | 280.1 | 1,033.2 |
+| 6 | Worker | 100 | 876.35 | 5,149.66 | 5.88 | 102,514 | 19 | 0.256 | 277.7 | 1,037.1 |
+| 7 | Worker | 0 | 876.35 | 5,148.88 | 5.88 | 102,461 | 36 | 0.241 | 280.1 | 1,034.4 |
+| 8 | Inline | 0 | 876.35 | 5,144.23 | 5.87 | 102,336 | 17 | 0.786 | 268.9 | 1,036.8 |
+
 ## Procedure
 
 Use two isolated Linux hosts and the [private mTLS setup](admission.md#separate-linux-hosts). Restrict server ports 6502 and 6590 to the client. Include the server private IP in its certificate. Set `TOWER_PASSWORD` on both hosts. Use the same revision of the repository, Linux SPDK with huge pages on the server and OpenSSL plus Python with redis-py on both. The client needs guest CPUs 0, 1 and 3. The server uses 2, 4, 6 and 8 for owners, 5 for the optional handshake worker and 9 for orchestration.

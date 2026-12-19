@@ -274,6 +274,28 @@ assert all(2 <= page < 32768 for t in failed["failure"]["owners"] for page in t[
 assert write_volume(failed) == (918923480, 404110)
 assert replay(failed)[2] == failed["digest"]
 
+# Separate from the failed direct restart. Every region was reset and
+# reopened against a replay of the same stream on a fresh pair of VMs.
+pcie = list(map(json.loads, (repo/"docs/results/gce-cycle-pcie.jsonl").read_text().splitlines()))
+with redirect_stdout(StringIO()) as table:
+    wire_report(pcie, "pcie", separate=True)
+assert table.getvalue().strip() in (repo/"docs/remote-ssd.md").read_text()
+assert [r["GET"]["p99_ns"] for r in pcie] == [
+    2121727, 7913471, 2240511, 2404351, 2207743, 2113535, 2019327, 2125823]
+pcie_digest = hashlib.sha256(b"".join(v.to_bytes(8, "little") for v in latest(58000, 960000))).hexdigest()
+assert {r["digest"] for r in pcie} == {pcie_digest} and failed["digest"] == pcie_digest
+assert sum(len(r["ADMISSION"]["times"]) for r in pcie) == 24000
+for trial in pcie:
+    assert trial["checked"] == 58000 and trial["verified_by_owner"] == [14422, 14703, 14439, 14436]
+    assert sum(owner["expired"] for owner in trial["model"]) == 3286
+    assert trial["info"]["scratch_device_pages"] == 98304000
+    assert trial["LOAD"]["completed"] == 960000 and not trial["CAPACITY"]["refused"]
+    assert trial["SET"]["samples"] == 144000 and trial["CHURN"]["ttl_writes"] == 9000
+    assert admission_report.exact_deadlines(trial)["missed_seconds"] == 60
+for key, bad in (("rebind_ns", 0), ("reopen_ns", 0), ("verified_by_owner", [58000, 0, 0, 0])):
+    reject(validate, dict(pcie[0], **{key: bad}))
+reject(validate, dict(pcie[0], info=dict(pcie[0]["info"], scratch_slot=2)))
+
 remote_proxy = remote_trials("turnover", [236287, 267263, 1495039, 637951, 658431, 1579007, 248319, 239359])
 assert sum(r["GET"]["p99_ns"] < 250000 for r in remote_proxy) == 3
 assert all(r["GET_8192"]["p99_ns"] > 250111 for r in remote_proxy)
