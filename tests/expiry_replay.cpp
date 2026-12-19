@@ -203,9 +203,82 @@ void sample(uint64_t phase_ns, uint64_t span_ns, uint64_t wall_ns) {
                   << raw->value.size() << '\n';
     }
 }
+
+// Preserve both measured client intervals. The internal times of the
+// server's wall-clock samples were not recorded. Try two feasible splits.
+void interrupted(uint64_t phase, uint64_t span, uint64_t inner, uint64_t jump) {
+    constexpr uint64_t ms = 1000000, put = 280324, get = 14094*20+4, id = 1504;
+    require(phase < ms && span < 99*ms && inner < span && jump < 10*ms);
+    require(mix::timed(put) && mix::churn_key(put, population) == id &&
+            mix::churn_key(get, population) == id && mix::churn_write(put) && !mix::churn_write(get));
+    std::string key(8, '\0');
+    for (size_t j = 0; j < key.size(); ++j)
+        key[j] = char(id >> (j*8));
+    auto bytes = value(id, put+1);
+    require(bytes.size() == 1024);
+    for (bool later : {false, true}) {
+        const auto ack_ns = later ? (span-inner)*3/4 : (span-inner)/2;
+        const auto stage_ns = later ? 500000 : ack_ns/2;
+        const auto sent_ns = ack_ns+inner;
+        const auto issue_ns = later ? sent_ns : sent_ns+(span-sent_ns)/2;
+        require(stage_ns < ack_ns && ack_ns < sent_ns && sent_ns <= issue_ns && issue_ns < span);
+        for (bool adjusted : {false, true}) {
+            Media io;
+            Engine db(io, 32, true, Engine::Format::ring);
+            db.put({key, value(id, 0)});
+            db.commit();
+            VirtualClock::State time;
+            const auto start = time.wall;
+            const auto delta = adjusted ? jump : 0;
+            BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 8, true, true, {time},
+                                       true, 8, true, false, true, false, true, true, true);
+            r.enable_resume_gets(ResumeGets::queued);
+            ReplyTarget set, read;
+            time.wall = start+(phase+stage_ns)/ms;
+            const auto deadline = time.wall+100;
+            send(r, set, {"SET", key, bytes, "PX", "100"});
+            for (size_t i = 0; i < 32 && set.awaiting_reply; ++i)
+                r.advance();
+            require(set.output == "+OK\r\n" && !r.probe_reads);
+            time.steady = issue_ns/ms;
+            time.wall = start+(phase+issue_ns+delta)/ms;
+            send(r, read, {"GET", key});
+            r.shutdown();
+            bool nil = read.output == "$-1\r\n";
+            require(nil == (time.wall >= deadline) && (nil || read.output == bulk(bytes)));
+
+            mix::State client;
+            const auto at = mix::State::Time{};
+            using std::chrono::nanoseconds;
+            client.acknowledge(put+1, 100, at, at+nanoseconds(ack_ns), start);
+            bool flagged = false;
+            try {
+                client.check(nil, at+nanoseconds(sent_ns), at+nanoseconds(span));
+            } catch (const std::runtime_error& failure) {
+                require(View(failure.what()) == "premature expiry");
+                flagged = true;
+            }
+            require(flagged == nil && nil == (adjusted && !later));
+            Engine reopened(io, 32, false, Engine::Format::ring);
+            auto raw = reopened.get(key, 0);
+            require(raw && raw->expires == deadline && raw->value == bytes);
+            require(bool(reopened.get(key, time.wall)) == !nil);
+            std::cout << "later=" << later << " adjusted=" << adjusted << " key=" << id
+                      << " version=" << put+1 << " stage_ns=" << stage_ns << " issue_ns=" << issue_ns
+                      << " server_ms=" << time.wall+100-deadline
+                      << " client_ms=" << (phase+span+delta)/ms
+                      << " nil=" << nil << " flagged=" << flagged
+                      << " recovered_bytes=" << raw->value.size() << '\n';
+        }
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 6 && View(argv[1]) == "interrupted") {
+        interrupted(std::stoull(argv[2]), std::stoull(argv[3]), std::stoull(argv[4]), std::stoull(argv[5]));
+        return 0;
+    }
     if (argc == 5 && View(argv[1]) == "sample") {
         sample(std::stoull(argv[2]), std::stoull(argv[3]), std::stoull(argv[4]));
         return 0;
@@ -214,6 +287,7 @@ int main(int argc, char** argv) {
         (View(argv[1]) != "parallel" && View(argv[1]) != "serial") ||
         (View(argv[2]) != "0" && View(argv[2]) != "3" && View(argv[2]) != "4")) {
         std::cerr << "usage: expiry_replay {serial|parallel} {0|3|4} [oldest]\n"
+                  << "       expiry_replay interrupted PHASE_NS OUTER_NS INNER_NS JUMP_NS\n"
                   << "       expiry_replay sample PHASE_NS STEADY_NS WALL_NS\n";
         return 2;
     }

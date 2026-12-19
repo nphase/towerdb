@@ -1,0 +1,5 @@
+format=TOWERR02 generation=6 pages=18 indexed=2
+RECOVERED 1 4
+format=TOWERR02 generation=6 pages=18 indexed=2
+format=TOWERR02 generation=1 pages=0 indexed=0
+RECOVERED 2 4

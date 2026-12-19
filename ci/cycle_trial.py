@@ -11,7 +11,7 @@ import time
 
 from allocator_trial import OPTIONS
 from cycle_ledger import expires, key, layout, replay, value
-from cycle_report import SPACE, WIRE_SUITES, early_probe_order, independent_order, matched_mget_order, overwrite_order
+from cycle_report import SPACE, WIRE_SUITES, early_probe_order, independent_order, matched_mget_order, overwrite_order, probe_queue_order
 from durable_report import check
 from fill_report import read
 from route_trial import measure, serve
@@ -54,7 +54,10 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
     overwrite = path.name in overwrite_order() + overwrite_order(True)
     if overwrite and label.startswith("cycle-nativehotkey"):
         options.extend(["--overwrite-cache-mib", "1"])
-    groups = early or overwrite or label.startswith(("cycle-nativeparallel-", "cycle-nativeserial-"))
+    queued_probe = path.name in probe_queue_order() + probe_queue_order(True)
+    if queued_probe and label.startswith("cycle-nativeduringcheck"):
+        options[options.index("--resume-gets")+1] = "probes"
+    groups = early or overwrite or queued_probe or label.startswith(("cycle-nativeparallel-", "cycle-nativeserial-"))
     if label.startswith("cycle-nativeparallel-"):
         options.append("--group-probes")
     turnover = label.startswith("cycle-turn")
@@ -161,7 +164,10 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
         if overwrite:
             info["overwrite_cache_mib"] = m.get("overwrite_cache_mib", 0)
             info["overwrite_cache_bytes"] = m.get("overwrite_cache_bytes", 0)
-        if early or overwrite:
+        if queued_probe:
+            info.update({k: m[k] for k in ("queued_probe_gets", "maintenance_gets", "independent_gets")})
+            info["overwrite_cache_mib"] = m.get("overwrite_cache_mib", 0)
+        if early or overwrite or queued_probe:
             info["early_probes"] = m["early_probes"]
         if groups:
             info["group_probes"] = m["group_probes"]
@@ -193,6 +199,11 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
             if arrays and m["async_mget"]:
                 for k in ("mgets", "mget_reads", "mget_shared", "mget_collisions", "gets_during_mget"):
                     o[k] = m[prefix+k]
+            if queued_probe:
+                o["gets_during_probe"] = m[prefix+"gets_during_probe"]
+                for k in ("ring_queued_probe_gets", "ring_queued_probe_reads"):
+                    if prefix+k in m:
+                        o[k] = m[prefix+k]
             if overwrite:
                 o["overwrite_hits"] = m.get(prefix+"overwrite_hits", 0)
             if early and m["early_probes"]:

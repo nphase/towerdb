@@ -175,6 +175,12 @@ def independent_order():
             for policy, rep in (("fifo", 1), ("independent", 1), ("independent", 2), ("fifo", 2))]
 
 
+def probe_queue_order(delay=False):
+    suffix = "delay" if delay else ""
+    return [f"cycle-native{kind}{suffix}-16000-mtls-7820-packed-{rep}"
+            for kind, rep in (("postcheck", 1), ("duringcheck", 1), ("duringcheck", 2), ("postcheck", 2))]
+
+
 def overwrite_order(delay=False):
     suffix = "delay" if delay else ""
     return [f"cycle-native{kind}{suffix}-16000-mtls-7820-packed-{rep}"
@@ -249,7 +255,9 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     traced = row["case"] in trace_order() + compare_order()
     early = row["case"] in early_probe_order() + early_probe_order(True)
     overwrite = row["case"] in overwrite_order() + overwrite_order(True)
-    suite = "group-probes" if early or overwrite or row["case"] in group_probe_order() else WIRE_SUITES.get(row["case"])
+    queued_probe = row["case"] in probe_queue_order() + probe_queue_order(True)
+    grouped = early or overwrite or queued_probe or row["case"] in group_probe_order()
+    suite = "group-probes" if grouped else WIRE_SUITES.get(row["case"])
     if row["case"] in independent_order():
         suite = "independent"
     if row["case"] in mget_order() + matched_mget_order():
@@ -386,6 +394,11 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
                         mtls_pending=0, mtls_limit_refused=0, mtls_abandoned=0,
                         mtls_handshakes=21, mtls_authenticated=21,
                         independent_gets=int(label.startswith("cycle-nativeindependent-")))
+    if queued_probe:
+        enabled = label.startswith("cycle-nativeduringcheck")
+        expected.update(queued_probe_gets=int(enabled), early_probes=0, overwrite_cache_mib=0,
+                        maintenance_gets=0, independent_gets=0)
+        check(row.get("schedule_ns", 0) > 0, "missing probe queue schedule")
     if overwrite:
         enabled = label.startswith("cycle-nativehotkey")
         expected.update(overwrite_cache_mib=int(enabled), early_probes=0)
@@ -424,6 +437,17 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
         if expires(slot + 1):
             ttl_refusals[layout(n)[key_id(slot, n)]] += 1
     for e, o, refused_px in zip(events, owners, ttl_refusals):
+        if queued_probe:
+            for k in ("ring_queued_probe_gets", "ring_queued_probe_reads"):
+                check((k in o) == enabled, "unexpected queued probe counter")
+            check(0 < o["gets_during_probe"] <= min(o["async_gets"], o["probe_reads"]*(m["read_depth"]-1)),
+                  "invalid GETs during probes")
+            if enabled:
+                resumed = o["ring_queued_probe_gets"]
+                reads = o["ring_queued_probe_reads"]
+                check(0 < reads <= min(resumed, o["gets_during_probe"]) and
+                      resumed <= min(e["reads"], o["probe_reads"]*(m["read_depth"]-1)) and
+                      resumed-reads <= e["reads"]-o["async_gets"], "invalid queued probe GETs")
         if overwrite:
             hits = o["overwrite_hits"]
             check(type(hits) is int and 0 <= hits <= e["writes"]

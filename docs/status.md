@@ -35,6 +35,8 @@ In the [storage-only probe](write-bursts.md), 22 consecutive pairs could build 4
 
 **Rotating descriptors on NVMe sets.** The [experimental native layout](rotated-set.md) keeps both flushes and adds 2 MiB per owner. A four-owner test converted an ordinary backup after 530 writes per owner, checked every rotated slot after losing the server and target, then rolled back a newer backup onto fresh ordinary media. Its performance and physical durability still need validation.
 
+**Uncached GETs waiting for SET checks.** A [queued read experiment](probe-queue.md) advanced 117,432 GETs across six enabled minutes. The policy lowered scheduled p99 in five of six pairs, but only two pairs had fewer late GETs. All 12 completed runs passed restart checks. In an [interrupted control](probe-queue.md#an-interrupted-control-and-a-clock-change) a wall-clock change during the actual request was sufficient to reproduce an expiry warning. The server timestamps for that request are unknown.
+
 **Overlapping storage reads.** In [four virtual SSD traces](early-probes.md), 39% of asynchronous SET checks reached the owner during an earlier GET read. The new `--early-probes` option saved one deliberately delayed read in native and Seastar while preserving the previous value for the earlier reader. With 120 µs of delay the first pair improved and the second regressed. The worst second in each of the four minutes coincided with the recurring local timing disturbance. Keep the option off by default.
 
 **A separate local delay.** Across [48 storage trials and three CPU-only checks](phase-controls.md), the local VM repeatedly slowed at one-minute intervals. All four CPUs went 33–82 ms together without a clock sample even with no storage workload. The earlier cloud incident occurred on different machines and had seven bursts in one minute.
@@ -147,7 +149,7 @@ A separate [encrypted MGET comparison](async-mget.md#concurrent-encrypted-traffi
 
 In the [independent GET comparison](independent-gets.md), all four one-minute runs met the aggregate goal. Seven one-second windows still missed it. During a deliberately delayed commit, GETs on unrelated keys finished about 400 ms sooner on native and Seastar. Under ordinary mixed traffic the option advanced only 32 reads across two minutes. Keep it experimental.
 
-Across [725 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 129 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
+Across [761 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 129 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 In the [single-shard runtime comparison](desktop-path.md), Seastar reached 325 and 219 µs with a Linux client. Native reached 353 and 667 µs. Only one of the eight trials met the goal. Each server reopened the other runtime's data after process loss. The Linux client, macOS client and RAM target shared one physical machine.
 

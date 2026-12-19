@@ -337,12 +337,14 @@ Config options(int argc, char** argv) {
                 c.resume_gets = ResumeGets::commit;
             else if (v == "queued")
                 c.resume_gets = ResumeGets::queued;
+            else if (v == "probes")
+                c.resume_gets = ResumeGets::probes;
             else if (v == "independent")
                 c.resume_gets = ResumeGets::independent;
             else if (v == "maintenance")
                 c.resume_gets = ResumeGets::maintenance;
             else
-                throw std::invalid_argument("--resume-gets expects clean, commit, queued, independent or maintenance");
+                throw std::invalid_argument("--resume-gets expects clean, commit, queued, probes, independent or maintenance");
         } else if (k == "--ring-start-pct")
             c.ring_start_pct = number(v, 95);
         else if (k == "--reclaim-pause-us")
@@ -393,6 +395,8 @@ Config options(int argc, char** argv) {
         (!c.reactor || c.mode != "durable" || c.async_checkpoint ||
          c.reserve_checkpoint || c.checkpoint_step_pct != 50))
         throw std::invalid_argument("--ring requires a durable reactor without bank options");
+    if (c.resume_gets == ResumeGets::probes && !c.async_probes)
+        throw std::invalid_argument("--resume-gets probes requires --async-probes");
     if (c.resume_gets != ResumeGets::off && (!c.async_reclaim || !c.work_budgets))
         throw std::invalid_argument("--resume-gets requires --async-reclaim and --work-budgets");
     if (c.ring_cache && (c.format != Engine::Format::ring || !c.cache_mib))
@@ -753,6 +757,10 @@ struct Server {
             inbox->reclaim_writes = reactor->reclaim_writes;
             inbox->completed_during_reclaim = reactor->completed_during_reclaim;
             inbox->inline_gets = reactor->reclaim_inline_gets;
+            if (cfg.resume_gets == ResumeGets::probes) {
+                inbox->queued_probe_gets = reactor->queued_probe_gets;
+                inbox->queued_probe_reads = reactor->queued_probe_reads;
+            }
             if (cfg.resume_gets == ResumeGets::maintenance) {
                 inbox->maintenance_gets = reactor->maintenance_gets;
                 inbox->maintenance_checks = reactor->maintenance_checks;
@@ -999,6 +1007,10 @@ struct Server {
                     }
                     field(prefix + "ring_gets_completed", peer.completed_during_reclaim);
                     field(prefix + "ring_inline_gets", peer.inline_gets);
+                    if (cfg.resume_gets == ResumeGets::probes) {
+                        field(prefix + "ring_queued_probe_gets", peer.queued_probe_gets);
+                        field(prefix + "ring_queued_probe_reads", peer.queued_probe_reads);
+                    }
                     if (cfg.resume_gets == ResumeGets::maintenance) {
                         field(prefix + "ring_maintenance_gets", peer.maintenance_gets);
                         field(prefix + "ring_maintenance_checks", peer.maintenance_checks);
@@ -1132,6 +1144,11 @@ struct Server {
         field("resume_gets", cfg.resume_gets != ResumeGets::off);
         field("commit_gets", cfg.resume_gets >= ResumeGets::commit);
         field("queued_commit_gets", cfg.resume_gets >= ResumeGets::queued);
+        field("queued_probe_gets", cfg.resume_gets == ResumeGets::probes);
+        if (!group && cfg.resume_gets == ResumeGets::probes) {
+            field("ring_queued_probe_gets", reactor->queued_probe_gets);
+            field("ring_queued_probe_reads", reactor->queued_probe_reads);
+        }
         field("independent_gets", cfg.resume_gets >= ResumeGets::independent);
         field("maintenance_gets", cfg.resume_gets == ResumeGets::maintenance);
         if (!group && cfg.resume_gets == ResumeGets::maintenance) {

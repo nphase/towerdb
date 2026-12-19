@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from threading import Event, Thread
@@ -11,9 +12,23 @@ import time
 
 from clock_bounds import bounds
 from cycle_trial import measure, run
-from cycle_report import early_probe_order, group_probe_order, independent_order, overwrite_order, validate
+from cycle_report import early_probe_order, group_probe_order, independent_order, overwrite_order, probe_queue_order, validate
 from durable_report import check
 from tls import certificates
+
+
+def capture_stopped(path, proc, owners):
+    """Keep the last committed ring image from the private RAM target after client failure."""
+    from runtime_trial import TRANSPORT
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait(15)
+    prefix = path/"stopped"
+    subprocess.run(["taskset", "-c", "2,4,6,8", "./towerctl", "export-tcp", TRANSPORT, str(owners),
+                    prefix], check=True, timeout=90)
+    for i in range(owners):
+        image = f"{prefix}.{owners}.{i}"
+        subprocess.run(["./towerctl", "verify", image, str(8192//owners)], check=True, timeout=45)
 
 
 def clock_samples(stop, samples):
@@ -29,8 +44,9 @@ def clock_samples(stop, samples):
 
 
 def trial(path):
-    delayed = path.name in early_probe_order(True) + overwrite_order(True)
-    check(delayed or path.name in overwrite_order() + group_probe_order() + independent_order() + early_probe_order(),
+    announced = path.name in (early_probe_order(True) + overwrite_order(True) +
+                              probe_queue_order(True) + probe_queue_order())
+    check(announced or path.name in overwrite_order() + group_probe_order() + independent_order() + early_probe_order(),
           "unexpected trial")
     os.sched_setaffinity(0, {9})
     with tempfile.TemporaryDirectory() as name:
@@ -38,7 +54,7 @@ def trial(path):
         certificates(root)
         host = "127.0.0.1"
         cmd = ["taskset", "-c", "10,11", "./latency", "--churn-ms", "100", "--windows",
-               "--poll-workers", "2", *(["--announce-start"] if delayed else []),
+               "--poll-workers", "2", *(["--announce-start"] if announced else []),
                "--tls", host, root/"server-ca.crt", root/"client.crt",
                root/"client.key", "6502", "20", "16000", "60", "7820"]
 
@@ -53,6 +69,13 @@ def trial(path):
             thread.start()
             try:
                 result = measure(output, cmd, proc, capacity=True)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                stop.set()
+                try:
+                    capture_stopped(path, proc, 4)
+                except (OSError, subprocess.SubprocessError) as error:
+                    print("Could not preserve interrupted image", error, file=sys.stderr, flush=True)
+                raise
             finally:
                 stop.set()
                 thread.join()

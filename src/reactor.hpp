@@ -43,8 +43,9 @@ struct ReactorClock {
     }
 };
 
-// Each level includes the preceding level's independent read windows.
-enum class ResumeGets { off, clean, commit, queued, independent, maintenance };
+// Probes and independent both extend queued. Only maintenance includes
+// independent, and only probes changes admission during SET verification.
+enum class ResumeGets { off, clean, commit, queued, probes, independent, maintenance };
 
 // Test clocks can advance maintenance deadlines independently of absolute
 // key expiry. Production clocks need no runtime indirection.
@@ -117,6 +118,7 @@ template <class Clock> class BasicReactor {
         std::optional<uint64_t> verified{};
         size_t checks = 0;
         bool leader_ready = false, closed = false;
+        size_t resumed_inline = 0;
     };
     std::optional<Overwrite> probing;
     // The target may be detached while the owner still owes DMA completions.
@@ -974,6 +976,7 @@ template <class Clock> class BasicReactor {
         coalesce_reclaim_reads = true;
     }
     size_t before_clean_gets = 0, queued_commit_gets = 0;
+    size_t queued_probe_gets = 0, queued_probe_reads = 0;
     size_t independent_gets = 0, independent_checks = 0;
     size_t maintenance_gets = 0, maintenance_checks = 0;
     size_t group_probe_reads = 0, group_probe_cached = 0, group_probe_joins = 0;
@@ -1017,6 +1020,8 @@ template <class Clock> class BasicReactor {
     void enable_resume_gets(ResumeGets policy) {
         if (reclamation == Phase::off || !work_budgets)
             throw std::invalid_argument("resuming queued GETs requires async reclamation and budgets");
+        if (policy == ResumeGets::probes && !async_probes)
+            throw std::invalid_argument("resuming during verification requires asynchronous probes");
         resume_gets = policy;
     }
     static constexpr unsigned early_limit = 4;
@@ -1217,12 +1222,24 @@ template <class Clock> class BasicReactor {
         }
         return 0;
     }
+    bool resume_probe() const {
+        return resume_gets == ResumeGets::probes && probing && !maintenance_due &&
+               !probing->leader_ready &&
+               probing->reads + probing->checks + probing->resumed_inline < slots.size() - 1;
+    }
     void resume() {
         // Bound each pass even when many cheap commands become eligible.
         for (size_t n = 0; n < 16 && !queue.empty(); ++n) {
             size_t offset = 0;
             if (publishing()) {
-                if (writing && resume_gets >= ResumeGets::queued) {
+                if (probing) {
+                    // Only the front GET may join the read-only window. Never
+                    // move a checked follower, cross a query or read the key
+                    // being overwritten. The SET still waits for every GET.
+                    if (!resume_probe() || !queue.front().get ||
+                        queue.front().args[1] == probing->args[1])
+                        break;
+                } else if (writing && resume_gets >= ResumeGets::queued) {
                     if (writing->extra_reads >= slots.size())
                         break;
                     if (!queue.front().get || !db.unchanged(queue.front().args[1])) {
@@ -1288,7 +1305,16 @@ template <class Clock> class BasicReactor {
                 command.target->awaiting_reply = false;
                 if (command.query)
                     command.target->append(command.query());
-                else
+                else if (probing) {
+                    // No slot drain is possible here. issue() charges device
+                    // reads to probing->reads. Bound inline replies as well.
+                    issue(*command.target, command.args, command.resp3, true, command.trace);
+                    ++queued_probe_gets;
+                    if (command.target->awaiting_reply)
+                        ++queued_probe_reads;
+                    else
+                        ++probing->resumed_inline;
+                } else
                     issue(*command.target, command.args, command.resp3, command.get, command.trace);
             } else if (!command.get && !command.query) {
                 // Accepted mutations survive a disconnect. Detach the reply
@@ -1525,7 +1551,8 @@ template <class Clock> class BasicReactor {
         // reply can be sent before starting the next queued write.
         const bool normal_turn = !was_publishing &&
                                  !(yield_reads && (maintenance_due || (had_reads && !pending)));
-        if (!queue.empty() && (normal_turn || (resume_gets >= ResumeGets::queued && writing)))
+        if (!queue.empty() &&
+            (normal_turn || (resume_gets >= ResumeGets::queued && writing) || resume_probe()))
             resume();
     }
     int timeout_ms() const {

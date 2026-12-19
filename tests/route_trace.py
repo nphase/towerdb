@@ -70,6 +70,9 @@ def exercise():
         for extra in ([], ["--ring"], ["--async-probes"]):
             failed = subprocess.run([*invalid, "1", *extra], capture_output=True, timeout=5)
             assert failed.returncode and b"--overwrite-cache-mib requires" in failed.stderr
+        invalid[-1] = "--resume-gets"
+        failed = subprocess.run([*invalid, "probes"], capture_output=True, timeout=5)
+        assert failed.returncode and b"--resume-gets probes requires --async-probes" in failed.stderr
         invalid[-1] = "--early-probes"
         for extra in ([], ["--async-probes"], ["--work-budgets"]):
             failed = subprocess.run([*invalid, *extra], capture_output=True, timeout=5)

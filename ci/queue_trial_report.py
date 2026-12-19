@@ -6,41 +6,52 @@ import json
 from pathlib import Path
 import re
 
-from cycle_report import early_probe_order, overwrite_order
+from cycle_report import early_probe_order, overwrite_order, probe_queue_order
 from durable_report import check
 from early_probe_report import clock_gaps, inspect as verify_trial, phase
 from group_probe_report import verify_runs
 from queue_origins import inspect, check_peak
 
 
-def series(overwrite):
+def series(overwrite, probe_queue=False):
+    if probe_queue:
+        check(probe_queue in ("both", "delay"), "unknown queued read schedule")
+        return probe_queue_order(True) + (probe_queue_order() if probe_queue == "both" else [])
     return overwrite_order(True) + overwrite_order() if overwrite else early_probe_order(True)
 
 
-def collect(folder, overwrite=False):
-    for case in series(overwrite):
+def collect(folder, overwrite=False, probe_queue=False):
+    for case in series(overwrite, probe_queue):
         path = folder/case
         r = json.loads((path/"verified.json").read_text())
         capture = path/"origins.jsonl"
         r["origins"] = inspect(capture, r["windows"])
         r["origins_sha256"] = sha256(capture.read_bytes()).hexdigest()
-        if overwrite and "schedule_ns" in r:
+        if (overwrite or probe_queue) and "schedule_ns" in r:
             r["clock_gaps"] = clock_gaps(r, path)
         yield r
 
 
-def verify(rows, folder=None, overwrite=False):
-    verify_runs(rows, series(overwrite), folder)
+def verify(rows, folder=None, overwrite=False, probe_queue=False):
+    verify_runs(rows, series(overwrite, probe_queue), folder)
     for r in rows:
         _, marks = verify_trial(r)
+        if (overwrite or probe_queue) and "schedule_ns" in r:
+            phase(r, folder/r["case"] if folder else None)
         if overwrite:
-            if "schedule_ns" in r:
-                phase(r, folder/r["case"] if folder else None)
             info = r["info"]
             for o in info["owners"]:
                 check(o["async_gets"] > 0 and
                       (o["probe_reads"] == 0) == bool(info["overwrite_cache_mib"]),
                       "unexpected probe read coverage")
+        if probe_queue:
+            outstanding = 0
+            for window in r["windows"]:
+                check(0 <= window["backlog"] <= outstanding+window["gets"]+window["sets"],
+                      "impossible backlog growth")
+                outstanding = window["backlog"]
+            check(outstanding == r["LOAD"]["completed"]-r["LOAD"]["in_window"]
+                  and bool(outstanding) == bool(r["LOAD"]["drain_ns"]), "wrong final backlog")
         q = r["origins"]
         check(re.fullmatch(r"[a-f0-9]{64}", r["origins_sha256"]), "missing origin digest")
         check(q["wait"] == r["DISPATCH"]["blocked_ns"] and
@@ -78,17 +89,53 @@ def overwrite_table(rows):
               f'{r["SET"]["p99_ns"]/1e6:,.3f} | {median/1e3:,.1f} | {r["origins"]["late"]:,} | {missed} |')
 
 
+def probe_queue_table(rows):
+    print("| Added delay | Policy | Queued GETs started | Of which read storage | GET p99 ms | RTT p99 µs | "
+          "No prior wait µs | SET p99 ms | Late GETs | Missed seconds |")
+    print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for r in rows:
+        mode = "Probes" if r["info"]["queued_probe_gets"] else "Queued"
+        delay = "120 µs" if r["case"] in probe_queue_order(True) else "None"
+        started, reads = [sum(o.get(k, 0) for o in r["info"]["owners"])
+                          for k in ("ring_queued_probe_gets", "ring_queued_probe_reads")]
+        missed = sum(w["late"] > w["gets"]//100 for w in r["windows"])
+        g, q = r["GET"], r["origins"]
+        print(f'| {delay} | {mode} | {started:,} | {reads:,} | {g["p99_ns"]/1e6:,.3f} | '
+              f'{g["rtt_p99_ns"]/1e3:,.1f} | {q["solo_p99_ns"]/1e3:,.1f} | '
+              f'{r["SET"]["p99_ns"]/1e6:,.3f} | {q["late"]:,} | {missed} |')
+
+
+def backlog_table(rows):
+    print("| Run | Peak due | Peak second | Due at end | Drain ms | Peak GET wait ms | "
+          "Earlier commands | Longest earlier service ms | Largest sampler gap ms |")
+    print("|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for i, r in enumerate(rows, 1):
+        peak = max(r["windows"], key=lambda w: w["backlog"])
+        gap = max(b-a for a, b in r["clock_gaps"])
+        earlier, _, _, longest, read = r["origins"]["peak"]
+        print(f'| {i} | {peak["backlog"]:,} | {peak["second"]} | {r["windows"][-1]["backlog"]:,} | '
+              f'{r["LOAD"]["drain_ns"]/1e6:,.3f} | {(read[3]-read[2])/1e6:,.3f} | {earlier:,} | '
+              f'{(longest[5]-longest[3])/1e6:,.3f} | {gap/1e6:,.3f} |')
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     source = cli.add_mutually_exclusive_group(required=True)
     source.add_argument("--collect", type=Path)
     source.add_argument("--results", type=Path)
     cli.add_argument("--logs", type=Path)
-    cli.add_argument("--overwrite", action="store_true", help="compare the exact-key cache at both read delays")
+    experiment = cli.add_mutually_exclusive_group()
+    experiment.add_argument("--probe-queue", choices=("both", "delay"), help="compare queued reads during SET checks")
+    experiment.add_argument("--overwrite", action="store_true", help="compare the exact-key cache at both read delays")
     args = cli.parse_args()
-    rows = (list(collect(args.collect, args.overwrite)) if args.collect else
+    rows = (list(collect(args.collect, args.overwrite, args.probe_queue)) if args.collect else
             list(map(json.loads, args.results.read_text().splitlines())))
-    verify(rows, args.collect or args.logs, args.overwrite)
+    verify(rows, args.collect or args.logs, args.overwrite, args.probe_queue)
+    if args.probe_queue and not args.collect:
+        probe_queue_table(rows)
+        print()
+        backlog_table(rows)
+        raise SystemExit(0)
     if args.overwrite and not args.collect:
         overwrite_table(rows)
         raise SystemExit(0)
