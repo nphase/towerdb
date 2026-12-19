@@ -67,8 +67,8 @@ def trial(path):
                      for f in ("towerd", "latency", path/"client")}
     validate(row)
     if origins:
-        from queue_origins import inspect
-        queues = inspect(origins, row["windows"])
+        from queue_origins import inspect_client
+        queues = inspect_client(origins, (path/"client").read_bytes(), 20)
         check(queues["p99_ns"] == row["GET"]["p99_ns"], "queue p99 mismatch")
         print("queue", queues, flush=True)
     (path/"verified.json").write_text(json.dumps(row, separators=(",", ":"))+"\n")

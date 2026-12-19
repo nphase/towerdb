@@ -39,7 +39,8 @@ def verify(rows, folder=None):
               and 0 <= q["set_wait"] <= q["wait"] and 0 <= q["replay_wait"] <= q["wait"],
               "incorrect queue totals")
         read = q["peak"][4]
-        check_peak(q["peak"], 20, read[0]%20, read[2]//10**9+1)
+        check(0 <= read[0] < 960000, "peak outside trial")
+        check_peak(q["peak"], 20, read[0]%20, read[2]//10**9+1, 16000)
         if folder:
             capture = folder/r["case"]/"origins.jsonl"
             check(q == inspect(capture, r["windows"]) and sha256(capture.read_bytes()).hexdigest()

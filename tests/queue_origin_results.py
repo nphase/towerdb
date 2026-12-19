@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Cross-check queue attribution using explicit per-GET replays from a cold start."""
 from copy import deepcopy
+from functools import partial
 import json
 from pathlib import Path
 import random
@@ -10,7 +11,7 @@ import tempfile
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo/"ci"))
-from queue_origins import COUNTS, TARGET, inspect, percentile, recordings, verify
+from queue_origins import COUNTS, TARGET, inspect, inspect_client, percentile, recordings, verify
 
 
 def reject(fn, *args):
@@ -89,19 +90,44 @@ with tempfile.TemporaryDirectory() as d:
     assert run(commands).returncode == 0
     original = path.read_text()
     assert list(map(json.loads, original.splitlines())) == expected
-    assert inspect(path, windows)["refused"] == 1
+    check_recording = partial(inspect, refused={0})
+    summary = check_recording(path, windows)
+    reject(inspect, path, windows)
+    assert summary["refused"] == 1
+    # Totals alone cannot detect a relabeled queue starter or an event
+    # from a different schedule. Keep the aggregate counters unchanged.
+    header = f"keys=40 clients=20 rate={rate} seconds=3\n"
+    body = "".join("WINDOW " + " ".join(f"{k}={v}" for k, v in w.items()) + "\n" for w in windows)
+    tail = f"GET samples={len(actual)} p99_ns={summary['p99_ns']}\n"
+
+    def report(refusals):
+        return (header+body+refusals+"\n"+tail).encode()
+
+    for tag in ("REFUSED_SLOT slot=0", "REFUSED_SLOTS s0=1"):
+        assert inspect_client(path, report(tag), 20) == summary
+    for bad in ("REFUSED_SLOTS", "REFUSED_SLOTS s1=1", "REFUSED_SLOTS s7=1", "REFUSED_SLOTS s0=1 s0=1",
+                "REFUSED_SLOT slot=0\nREFUSED_SLOT slot=0"):
+        reject(inspect_client, path, report(bad), 20)
+
     assert run(commands).returncode and path.read_text() == original  # exclusive create
     for bad in (commands[:-1], commands+[commands[0]], commands[1:],
                 [commands[0].replace("REFUSED", "GET")], [*commands[:20], "CLIENT 1 1 GET 10000000 10000000 10000001\n"]):
         path.unlink()
         assert run(bad).returncode
-        reject(inspect, path, windows)
+        reject(check_recording, path, windows)
     for n, field, changed in ((0, "lane", 1), (21, "wait", 0), (21, "peak", []),
                               (21, "replay_wait", 10**17), (-1, "seconds", 2)):
         broken = deepcopy(expected)
         broken[n][field] = changed
         path.write_text("".join(json.dumps(r)+"\n" for r in broken))
-        reject(inspect, path, windows)
+        reject(check_recording, path, windows)
+    for field, value in ((1, "G"), (1, "R"), (2, 0), (0, 1961)):
+        broken = deepcopy(expected)
+        head = broken[21]["peak"][2]
+        assert head[0] == 1981 and head[1] == "S"
+        head[field] = value
+        path.write_text("".join(json.dumps(r)+"\n" for r in broken))
+        reject(inspect_client, path, report("REFUSED_SLOT slot=0"), 20)
 
 results = repo/"docs/results/queue-origins.jsonl"
 if results.exists():
