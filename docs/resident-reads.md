@@ -79,6 +79,8 @@ The table reports each distribution independently. Subtracting these percentiles
 
 ### When the cache is smaller than the log
 
+**Follow-up.** In [local tests of log-order cache placement](ring-cache.md) at 496 MiB, the server eliminated storage reads after startup in both repeats. Both had worse scheduled GET p99 than their paired controls. The measurements below used the default physical placement.
+
 The [four follow-up trials](results/gce-partial.jsonl) used the same two hosts after the eight above. The client used the same binary. A [scratch build update](https://github.com/nphase/towerdb/commit/cce8a35c8a26dd81753a70deb04f8ffa49f5b775) reserved fresh regions and enabled the probe there. The cache budgets were 64 and 124 MiB per owner, or 256 and 496 MiB across four owners. Each ran twice in reverse order. These comparisons ran later than the full-cache controls, so timing drift between schedules is possible.
 
 **A 496 MiB cache still missed the goal in 118 of 120 seconds.** In both minutes about 3.2% of scheduled GETs needed an SSD read. The response probe stayed under 240 µs, while GET p99 reached 365–369 µs. Of 1,632,000 GETs across the two minutes, 58,451 were late. Even if every one of the 52,460 storage GETs was late, at least 5,991 other GETs missed too. The partial trials did not record individual commands, so they cannot identify exactly which GETs missed.

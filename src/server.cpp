@@ -105,7 +105,7 @@ struct Config {
     Engine::Format format = Engine::Format::banks;
     size_t ring_start_pct = 0, expiry_budget = 0, reclaim_pause_us = 0;
     bool async_appends = false, async_reclaim = false, async_expiry = false;
-    bool trace_reclaim_cpu = false, pack_reclaim = false;
+    bool trace_reclaim_cpu = false, pack_reclaim = false, ring_cache = false;
     bool coalesce_reclaim_reads = false, pace_reclaim = false;
     bool coalesce_reclaim = false, pace_groups = false, scale_reclaim = false;
     ResumeGets resume_gets = ResumeGets::off;
@@ -121,6 +121,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--ring") {
             c.format = Engine::Format::ring;
+            continue;
+        }
+        if (k == "--ring-cache") {
+            c.ring_cache = true;
             continue;
         }
         if (k == "--pack-reclaim") {
@@ -383,6 +387,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--ring requires a durable reactor without bank options");
     if (c.resume_gets != ResumeGets::off && (!c.async_reclaim || !c.work_budgets))
         throw std::invalid_argument("--resume-gets requires --async-reclaim and --work-budgets");
+    if (c.ring_cache && (c.format != Engine::Format::ring || !c.cache_mib))
+        throw std::invalid_argument("--ring-cache requires --ring and a positive --cache-mib");
     if (c.pack_reclaim && c.format != Engine::Format::ring)
         throw std::invalid_argument("--pack-reclaim requires --ring");
     if (c.pace_reclaim && (!c.async_reclaim || c.reclaim_pause_us))
@@ -1146,6 +1152,7 @@ struct Server {
         field("reactor_queue_peak", reactor ? reactor->queue_peak : 0);
         field("hardware_crc32c", crc32c::available());
         field("cache_mib", cfg.cache_mib * cfg.shards);
+        field("ring_cache", cfg.ring_cache);
         field("cache_page_hits", hits);
         field("cache_page_misses", misses);
         field("pages_read", r);
@@ -1711,7 +1718,11 @@ struct Server {
         if (cfg.trace_progress)
             device->progress_trace = std::make_shared<ProgressTrace>();
         device->profile_reads = cfg.profile_get;
-        device->configure_cache(cfg.cache_mib * (1048576 / page));
+        const size_t cache_pages = cfg.cache_mib * (1048576 / page);
+        if (cfg.ring_cache)
+            engine->configure_ring_cache(cache_pages);
+        else
+            device->configure_cache(cache_pages);
         reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), cfg.mode,
                                             cfg.flush_ms, cfg.read_depth, cfg.overlap,
                                             cfg.async_writes, ReactorClock{cfg.trace_reclaim_cpu},

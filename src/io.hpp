@@ -227,10 +227,15 @@ struct Device : CommitPublisher {
     // A separate handle and scratch buffer for publishing a sealed file extent.
     virtual std::unique_ptr<Device> publisher() { return {}; }
     uint64_t cache_hits = 0, cache_misses = 0;
-    void configure_cache(size_t pages) {
-        pool = PageCache(pages);
+    void configure_cache(size_t pages, std::optional<uint64_t> ring_head = {}) {
+        pool = PageCache(pages, ring_head ? blocks - 2 : 0, ring_head.value_or(0));
         cache_hits = cache_misses = 0;
     }
+    void reset_ring_cache() {
+        if (pool.ring_order())
+            configure_cache(0);
+    }
+    void retire_cache(uint64_t pages, uint64_t next) { pool.retire(pages, next); }
     std::vector<std::string> gather(const std::vector<uint64_t>& addresses);
     // Check an entire extent before reserving a device slot. The owner must
     // prevent block reuse until completion and install only complete pages.

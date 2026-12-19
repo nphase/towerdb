@@ -20,7 +20,9 @@ When the shard has queued work, the worker can yield between slots. It can still
 
 ### Optional page cache
 
-The [eight-way set-associative cache](../src/page_cache.hpp) uses a physical block number to select a set and replaces its least recently used page. Each worker owns its cache. A new process replays storage before enabling it. Writes still go to the device and update cached data after transfer. This also covers reuse of an old bank. The two commit pages bypass the cache, including asynchronous publication by a separate handle.
+The [eight-way set-associative cache](../src/page_cache.hpp) uses a physical block number by default to select a set and replaces its least recently used page. Each worker owns its cache. A new process replays storage before enabling it. Writes still go to the device and update cached data after transfer. This also covers reuse of an old bank. The two commit pages bypass the cache, including asynchronous publication by a separate handle.
+
+The optional [log-order placement](ring-cache.md) treats the part of the circular log below the durable head as a continuation of the upper part. It drops retired tags after the final flush, including any wrap padding. It keeps the same eight ways, page and tag counts, replacement rule and physical block identities.
 
 A multi-page read needs a complete hit to avoid device I/O. Any missing page causes one transfer for the full extent. An MGET gathers just the distinct missing pages and merges them with hits. Every decoded record still passes CRC32C and full-key checks. A cache hit can delay detection of latent storage damage until a later physical read. Keep offline checks and backup drills in place.
 

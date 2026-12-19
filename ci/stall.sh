@@ -872,6 +872,7 @@ case "${1:-sweep}" in
         trial owners-mixed 0 recovery 4 ;;
     runtime-test)
         timeout 40 python3 -B /src/tests/runtime_files.py ./towerd_seastar
+        timeout 40 python3 -B /src/tests/runtime_ring_cache.py ./towerd ./towerd_seastar
         timeout 30 python3 -B /src/tests/redis_compat.py ./towerd_seastar --reactor
         timeout 60 python3 -B /src/tests/tls.py ./towerd_seastar ./latency --reactor
         timeout 40 python3 -B /src/tests/request_trace.py ./towerd_seastar ./latency

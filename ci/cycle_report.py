@@ -232,7 +232,7 @@ def response_control(data):
           data["p99_ns"] >= data["rtt_p99_ns"] > 0, "response control totals")
 
 
-def validate(row, *, local_maintenance=False):
+def validate(row, *, local_maintenance=False, ring_cache=False):
     timed = row["case"].startswith("cycle-ttl-")
     traced = row["case"] in trace_order() + compare_order()
     suite = "group-probes" if row["case"] in group_probe_order() else WIRE_SUITES.get(row["case"])
@@ -298,6 +298,9 @@ def validate(row, *, local_maintenance=False):
     if "socket_trace" in row:
         check(local_maintenance and cache and row["cache_trial"] in (2, 5) and gaps and
               row["socket_trace"] in ("tls", "poll"), "invalid socket trace")
+    check(("ring_cache" in m) == ring_cache and
+          (not ring_cache or (local_maintenance and cache and not gaps and m["ring_cache"] == 1 and
+                              row["cache_trial"] in range(9, 13))), "unexpected ring cache")
     if cache:
         response_control(row["SIZ"])
         trial = row["cache_trial"]
@@ -308,7 +311,9 @@ def validate(row, *, local_maintenance=False):
         partial = trial > len(CACHES)
         expected.update(cache_mib=4*(CACHES+PARTIAL)[trial-1], scratch_descriptor_pages=512)
         hits, misses, reads = (m["trial_"+k] for k in ("cache_page_hits", "cache_page_misses", "pages_read"))
-        if partial:
+        if partial and ring_cache:
+            check(hits > 0 and misses == reads >= 0, "ring cache activity")
+        elif partial:
             check(min(hits, misses, reads) > 0, "partial cache needs both hits and reads")
         elif expected["cache_mib"]:
             check(hits >= row["GET_HIT"]["samples"] and misses == reads == 0, "resident cache evidence")
@@ -416,7 +421,10 @@ def validate(row, *, local_maintenance=False):
                 check(o["cached_gets"] > 0 and
                       o["async_gets"] + o["cached_gets"] + o["unplanned_gets"] == e["reads"],
                       "cached owner reads")
-                if partial:
+                if partial and ring_cache:
+                    check(o["async_gets"] + o["expiry_reads"] + o["ring_async_reads"] +
+                          o["probe_reads"] <= reads, "unexpected ring cache reads")
+                elif partial:
                     check(o["async_gets"] > 0, "partial cache served no GETs from SSD")
                 else:
                     check(o["async_gets"] == o["expiry_reads"] == o["ring_async_reads"] == 0,

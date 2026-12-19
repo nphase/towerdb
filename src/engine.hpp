@@ -235,6 +235,11 @@ class Engine {
                              data_limit() - put_reserve() - (relocation_reserve - 1));
         retry_after = 0;
     }
+    void configure_ring_cache(size_t pages) {
+        if (!ring || !pages || copying() || retirement.retired)
+            throw std::invalid_argument("ring cache requires an idle circular log");
+        io.configure_cache(pages, log.head);
+    }
     void enable_reclaim_packing() {
         if (!ring || copying())
             throw std::invalid_argument("reclamation packing requires an idle circular log");

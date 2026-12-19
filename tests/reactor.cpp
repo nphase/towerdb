@@ -1021,10 +1021,13 @@ void publication_counts() {
     r.shutdown();
 }
 
-void reclaim_expiry() {
+void reclaim_expiry(bool ordered = false, bool fail = false) {
     Media io;
-    io.configure_cache(128);
     Engine db(io, 32, true, Engine::Format::ring);
+    if (ordered)
+        db.configure_ring_cache(128);
+    else
+        io.configure_cache(128);
     db.batch({{"gone", "past", 1}, {"old", "stale"}});
     db.commit();
     db.put({"old", "", 0, true});
@@ -1035,7 +1038,22 @@ void reclaim_expiry() {
     io.forbid_sync = true;
     r.advance();
     require(r.reclaiming() && !r.copy_inflight());
-    r.shutdown();
+    // The superseded data and tombstone are both pinned through
+    // submission of the final flush, even when there is no relocation.
+    for (int i = 0; i < 10 && io.sequence != "FWF"; ++i)
+        r.advance();
+    require(io.sequence == "FWF" && !db.cleaned && io.cached_pages(2, 2));
+    if (fail)
+        io.fault = 5; // final flush completion
+    try {
+        r.shutdown();
+        require(!fail);
+    } catch (const Fault&) {
+        require(fail && !db.cleaned && io.cached_pages(2, 2));
+        return;
+    }
+    for (auto block : {2, 3})
+        require(io.cached_pages(block, 1).has_value() == !ordered);
     require(io.sequence == "FWF" && !r.copy_reads && db.expired == 1 && db.pages() == 0);
     io.forbid_sync = false;
     io.configure_cache(0);
@@ -3086,6 +3104,8 @@ int main() {
         churn("durable", true, true, true, true, false, false, true, false, true, true, policy);
     publication_counts();
     reclaim_expiry();
+    reclaim_expiry(true);
+    reclaim_expiry(true, true);
     reclaim_collision();
     hot_prefix(false, false);
     hot_prefix(true, false);

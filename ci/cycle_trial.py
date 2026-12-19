@@ -80,6 +80,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
         fixture.update(limit=16384, startup=180, scratch=scratch)
         if "cache" in scratch:
             options.extend(["--cache-mib", str(scratch["cache"])])
+        if scratch.get("ring_cache"):
+            options.append("--ring-cache")
         if scratch.get("pace"):
             options.append("--pace-reclaim")
     if worker:
@@ -133,6 +135,10 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
             info.update({k: m[k] for k in ("scratch_slot", "scratch_device_pages", "scratch_pcie")})
             if "cache" in scratch:
                 check(m["cache_mib"] == base["cache_mib"] == 4*scratch["cache"], "cache size")
+                ring_cache = int(scratch.get("ring_cache", False))
+                check(base.get("ring_cache", 0) == m.get("ring_cache", 0) == ring_cache, "cache order")
+                if ring_cache:
+                    info["ring_cache"] = ring_cache
                 for k in ("cache_page_hits", "cache_page_misses", "pages_read"):
                     info["trial_" + k] = m[k]-base[k]
             if "rotation" in scratch:
@@ -248,7 +254,8 @@ def recover(path, fixture, count, multi, worker):
                 check(all(after[k] == info[k] for k in ("scratch_slot", "scratch_device_pages", "scratch_pcie")),
                       "changed scratch device")
                 if "cache" in scratch:
-                    check(after["cache_mib"] == 0, "recovery requires cold storage reads")
+                    check(after["cache_mib"] == after.get("ring_cache", 0) == 0,
+                          "recovery requires cold storage reads")
                     row["reopened_cache_mib"] = after["cache_mib"]
                 if "rotation" in scratch:
                     check(after["scratch_descriptor_pages"] == info["scratch_descriptor_pages"],

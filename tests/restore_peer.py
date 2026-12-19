@@ -63,10 +63,12 @@ def check_wrapped(bundle):
         assert head < blocks - 2 - gap and head + used > blocks - 2
 
 
-def create(bundle, ring):
+def create(bundle, ring, ring_cache=False):
     with tempfile.TemporaryDirectory() as name:
         db = Path(name) / "db"
         options = dict(shards=2, reactor=True, ring=ring, pages=2048 if ring else 4096)
+        if ring_cache:
+            options.update(cache_mib=6, ring_cache=True)
         with serve(str(db), **options) as (port, proc), closing(Client(port)) as c:
             for version in range(3):
                 for i in range(count):
@@ -76,6 +78,10 @@ def create(bundle, ring):
             info = c("INFO").splitlines()
             switches = int(next(s.split(b":")[1] for s in info if s.startswith(b"checkpoints:")))
             assert switches >= 2 and b"rejected_commands:0" in info
+            if ring_cache:
+                assert b"ring_cache:1" in info and b"cache_mib:12" in info
+                hits = int(next(s.split(b":")[1] for s in info if s.startswith(b"cache_page_hits:")))
+                assert hits > 0
             assert c("PEXPIRE", key(2), 86400000) == b":1"
             assert c("PEXPIRE", key(1), 1000) == b":1"
             assert int(c("PTTL", key(1))[1:]) > 0
@@ -86,6 +92,8 @@ def create(bundle, ring):
     if ring:
         check_wrapped(bundle)
     receipt = dict(boot=boot(), switches=switches, ring=ring)
+    if ring_cache:
+        receipt.update(ring_cache_mib=12, cache_hits=hits)
     (bundle / "receipt.json").write_text(json.dumps(receipt, sort_keys=True))
     digest = fingerprint(bundle)
     work = "circular reclamation commits" if ring else "bank switches"
@@ -116,6 +124,10 @@ def restore(bundle, ring):
             options = dict(shards=2, reactor=ring or bool(attempt), ring=ring,
                            pages=2048 if ring else 4096)
             with serve(str(db), **options) as (port, _), closing(Client(port)) as c:
+                if "ring_cache_mib" in receipt:
+                    assert ring and receipt["ring_cache_mib"] == 12 and receipt["cache_hits"] > 0
+                    info = c("INFO").splitlines()
+                    assert b"ring_cache:0" in info and b"cache_mib:0" in info
                 for i in range(count):
                     wanted = None if not i % 11 or i == 1 else value(i, 2)
                     if i == 3 and attempt:
@@ -131,7 +143,13 @@ def restore(bundle, ring):
 
 
 if __name__ == "__main__":
-    ring = len(sys.argv) == 6 and sys.argv[5] == "--ring"
-    if not __debug__ or (len(sys.argv) != 5 and not ring) or sys.argv[3] not in ("create", "restore"):
-        raise SystemExit("use python3 restore_peer.py TOWERD TOWERCTL create|restore BUNDLE [--ring]")
-    (create if sys.argv[3] == "create" else restore)(Path(sys.argv[4]), ring)
+    flags = sys.argv[5:]
+    if (not __debug__ or len(sys.argv) < 5 or sys.argv[3] not in ("create", "restore") or
+            flags not in ([], ["--ring"], ["--ring", "--ring-cache"]) or
+            (sys.argv[3] == "restore" and "--ring-cache" in flags)):
+        raise SystemExit("use python3 restore_peer.py TOWERD TOWERCTL create|restore BUNDLE "
+                         "[--ring [--ring-cache on create only]]")
+    if sys.argv[3] == "create":
+        create(Path(sys.argv[4]), bool(flags), "--ring-cache" in flags)
+    else:
+        restore(Path(sys.argv[4]), bool(flags))

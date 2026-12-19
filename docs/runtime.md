@@ -12,6 +12,8 @@ The optional `towerd_seastar` executable uses [Seastar 25.05](https://github.com
 
 The [adapter](../src/seastar_runtime.hpp) integrates the existing [storage reactor](../src/reactor.hpp) with a Seastar poller. It checks the queue pair on the owning shard, resumes only ready clients and allows sleep when storage is idle, with a timer for maintenance and periodic publication. The experiment uses a 100 µs task quota and a zero idle polling window. It depends on [Seastar's internal polling API](https://github.com/scylladb/seastar/blob/8df8212e53577e1d8477a5c901457cd61d88afc7/include/seastar/core/internal/poll.hh). Recheck this API before changing Seastar versions.
 
+A [cross-runtime file test](ring-cache.md#recovery-coverage) verifies the optional log-order cache after multiple wraps. Both processes can reopen the other's log with the cache disabled after a forced stop.
+
 Both binaries share [command dispatch and storage startup](../src/server.cpp), RESP, the index, the page cache, checksums, SPDK DMA buffers, read slots and both durable commit barriers. They differ in socket polling, scheduling, buffering, reply and connection lifetimes. The native path can accumulate several replies before a send. The Seastar path flushes each one. The benchmark has one request outstanding per connection. Synchronous engine work can still delay either event loop. This experiment accepts a single `--reactor` and rejects native `--poll-us` and `--profile-get`. The usual `towerd` build and defaults are unchanged.
 
 The [asynchronous MGET test](async-mget.md#delayed-device) checks progress on both runtimes with a 250 ms target delay and verifies the next overwrite after switching runtimes.

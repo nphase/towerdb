@@ -72,6 +72,76 @@ void verify(Counted& disk, Engine& db) {
     db.put({"temp", "", 0, true});
     db.commit();
 }
+void ring_cache_test() {
+    // With an odd span and two sets, the active prefix can occupy nine
+    // ways in one physical set. Check every head and every wrap position.
+    constexpr size_t span = 19, capacity = 16;
+    auto block = [](size_t i) { return 2 + i % span; };
+    try {
+        PageCache invalid(capacity, span, span);
+        require(false);
+    } catch (const std::invalid_argument&) {
+    }
+    PageCache guard(capacity, span);
+    guard.install(2, value.data());
+    try {
+        guard.retire(1, 2);
+        require(false);
+    } catch (const std::logic_error&) {
+        require(guard.find(2));
+    }
+    for (size_t start = 0; start < span; ++start) {
+        PageCache pool(capacity, span, start);
+        auto write = [&](size_t i) {
+            pool.install(block(i), std::string(page, char(i)).data());
+        };
+        std::string metadata(page, 'm');
+        for (auto k : {0, 1}) {
+            pool.install(k, metadata.data());
+            require(!pool.find(k));
+        }
+        for (size_t i = start; i < start + capacity; ++i)
+            write(i);
+        for (size_t head = start; head < start + 10 * span;) {
+            for (size_t i = head; i < head + capacity; ++i) {
+                auto p = pool.find(block(i));
+                require(p && p[0] == char(i) && p[page - 1] == char(i));
+            }
+            // Even the most recently touched page is retired. A fresh
+            // copy at the same address must not inherit its old value.
+            auto count = head % 3 + 1;
+            require(pool.find(block(head)));
+            pool.retire(count, (head + count) % span);
+            for (size_t i = head; i < head + count; ++i) {
+                require(!pool.find(block(i)));
+                write(i + capacity);
+            }
+            head += count;
+        }
+    }
+
+    Counted disk;
+    constexpr auto ring = Engine::Format::ring;
+    Engine db(disk, 4, true, ring);
+    db.configure_ring_cache(224);
+    db.enable_reclaim_packing();
+    db.put({"anchor", "preserved"});
+    db.commit();
+    auto before = disk.reads;
+    for (size_t i = 0; i < 1000; ++i) {
+        auto updated = std::string(8192, char(i));
+        db.put({"hot", updated});
+        db.commit();
+        db.maintain(10, 4);
+        require(db.get("hot", 10)->value == updated && db.get("anchor", 10)->value == "preserved");
+    }
+    require(db.ring_stats.wraps > 10 && db.ring_stats.released_padding && disk.reads == before);
+    Engine opened(disk, 4, false, ring);
+    require(disk.reads > before + 2 && !disk.cache_hits && !disk.cache_misses);
+    opened.configure_ring_cache(16);
+    require(opened.get("hot", 10)->value == std::string(8192, char(999)));
+    require(opened.get("anchor", 10)->value == "preserved");
+}
 void cache_test() {
     Counted disk;
     disk.configure_cache(8);
@@ -341,6 +411,7 @@ int main() {
     expiry_tree();
     indexed_expiry();
     cache_test();
+    ring_cache_test();
     Counted disk;
     Engine db(disk, 100, true);
     db.put({"a", "1"});

@@ -14,6 +14,9 @@ def run(op,*args,ok=True):
 with tempfile.TemporaryDirectory() as d:
     for flags in (["--reactor", "--pack-reclaim"], ["--ring"], ["--ring", "--reactor", "--durability", "periodic"],
                   ["--ring", "--reactor", "--reserve-checkpoint"],
+                  ["--reactor", "--cache-mib", "1", "--ring-cache"],
+                  ["--reactor", "--ring", "--ring-cache"],
+                  ["--reactor", "--ring", "--ring-cache", "--cache-mib", "0"],
                   ["--ring", "--reactor", "--async-checkpoint"],
                   ["--reactor", "--async-reclaim"],
                   ["--ring", "--reactor", "--coalesce-reclaim"],
@@ -36,6 +39,15 @@ with tempfile.TemporaryDirectory() as d:
                                  capture_output=True, timeout=5)
         assert invalid.returncode != 0 and b"--overlap-reads requires" in invalid.stderr
         assert not (Path(d) / "invalid.1.0").exists()
+    for enabled in (True, False):
+        with serve(d+"/ring", reactor=True, ring=True, ring_cache=enabled,
+                   cache_mib=int(enabled)) as (port, _):
+            client = Client(port)
+            if enabled:
+                assert client("SET", "x", b"a"*8192) == b"+OK"
+            assert client("GET", "x") == b"a"*8192
+            assert b"ring_cache:%d\r\n" % enabled in client("INFO")
+            client.close()
     src=Path(d)/"db.1.0"
     dst=Path(d)/"copy.1.0"
     with serve(d+"/db") as (port,_):

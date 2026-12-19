@@ -17,8 +17,10 @@ from route_trial import measure
 from tls import certificates
 
 
-def trial(folder, trace, pace, rotation=None, cache=None, sockets=None, worker_gaps=False):
+def trial(folder, trace, pace, rotation=None, cache=None, sockets=None, worker_gaps=False,
+          ring_cache=False):
     check(not worker_gaps or sockets == "tls", "worker gaps require TLS timing without extra polls")
+    check(not ring_cache or (cache in range(9, 13) and not trace), "ring cache trial settings")
     if sockets is not None:
         check(sockets in ("tls", "poll") and cache in (2, 5), "socket trial settings")
         trace = True
@@ -36,6 +38,8 @@ def trial(folder, trace, pace, rotation=None, cache=None, sockets=None, worker_g
         settings.update(space_arm(cases[cache-1]))
         # Local timings have their own case name and cannot enter a two-host report.
         settings["trace"] = trace
+        if ring_cache:
+            settings["ring_cache"] = True
     if rotation is not None:
         check(rotation in range(1, 9) and not (trace or pace), "rotation trial settings")
         settings.update(region=f"rotate-{rotation}", slot=53+rotation,
@@ -87,7 +91,7 @@ def trial(folder, trace, pace, rotation=None, cache=None, sockets=None, worker_g
     if cache is not None:
         check(row["cache_trial"] == cache, "wrong cache trial")
     if cache is not None or rotation is not None:
-        validate(row, local_maintenance=True)
+        validate(row, local_maintenance=True, ring_cache=ring_cache)
     (path/"verified").write_text(json.dumps(row, separators=(",", ":"))+"\n")
     print(folder, "checked", row["checked"], "refused", row["CAPACITY"]["refused"],
           "GET p99 ns", row["GET"]["p99_ns"], flush=True)
@@ -100,8 +104,10 @@ if __name__ == "__main__":
     cli.add_argument("--sockets", choices=("tls", "poll"), help="measure endpoint calls on cache trials 2 and 5")
     cli.add_argument("--worker-gaps", action="store_true", help="time client worker steps with --sockets tls")
     cli.add_argument("--pace", action="store_true")
+    cli.add_argument("--ring-cache", action="store_true", help="use log order on partial cache trials")
     layout = cli.add_mutually_exclusive_group()
     layout.add_argument("--cache", type=int, choices=range(1, 13))
     layout.add_argument("--rotation", type=int, choices=range(1, 9))
     args = cli.parse_args()
-    trial(args.folder, args.trace, args.pace, args.rotation, args.cache, args.sockets, args.worker_gaps)
+    trial(args.folder, args.trace, args.pace, args.rotation, args.cache, args.sockets, args.worker_gaps,
+          args.ring_cache)

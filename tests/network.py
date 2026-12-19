@@ -56,7 +56,8 @@ def free_port():
 @contextlib.contextmanager
 def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=False, cache_mib=None, overlap=False, prefill=False,
           profile=False, poll_us=None, reactor=False, reserve=False, rotate=False, keys=1024, step=None,
-          ring=False, pages=4096, adaptive=False, expiry_budget=None, pack=False, watch_fd=None):
+          ring=False, pages=4096, adaptive=False, expiry_budget=None, pack=False, watch_fd=None,
+          ring_cache=False, executable=None):
     port = free_port()
     extra = [] if flush_ms is None else ["--flush-ms", str(flush_ms)]
     if cache_mib is not None:
@@ -65,6 +66,8 @@ def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=Fal
         extra += ["--checkpoint-step-pct", str(step)]
     if ring:
         extra.append("--ring")
+    if ring_cache:
+        extra.append("--ring-cache")
     if pack:
         extra.append("--pack-reclaim")
     if expiry_budget is not None:
@@ -89,7 +92,7 @@ def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=Fal
         extra.append("--overlap-reads")
     if direct:
         extra.append("--direct")
-    p = subprocess.Popen([sys.argv[1], "--file", path, "--port", str(port),
+    p = subprocess.Popen([executable or sys.argv[1], "--file", path, "--port", str(port),
                           "--shards", str(shards), "--keys", str(keys), "--pages", str(pages),
                           "--durability", mode, *extra], env=dict(os.environ, TOWER_PASSWORD=password),
                          stdout=subprocess.PIPE, pass_fds=() if watch_fd is None else (watch_fd,))

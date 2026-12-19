@@ -99,6 +99,8 @@ Local runs between Linux ARM64 in Docker and macOS ARM64 passed all 1,024 key ch
 
 The [circular log](ring.md) fixture uses 2,048 pages per shard. Both descriptors selected by offline replay must identify retained records on both sides of the physical end. A process kill on macOS ARM64 and a restore on Linux ARM64 in Docker passed 1,024 key checks. The reverse direction passed the same checks. Both source servers reported 134 reclamation commits before the final TTL updates. A same-kernel restore failed as expected. The two kernels shared one physical host.
 
+A separate run enabled [log-order caching](ring-cache.md) at 6 MiB per shard on each writer. Both writers reported 4,962 page hits and 134 reclamation commits before the TTL writes. The macOS-to-Linux and Linux-to-macOS restores each passed all 1,024 checks with both cache settings disabled on the receiver. This is a local option for the source process. To reproduce it, pass `--ring --ring-cache` to `create` and only `--ring` to `restore`. The usual CI fixture keeps caching disabled.
+
 To repeat manually, build towerd and towerctl on both systems. Start on a Linux test host with at least two allowed CPUs. Pass a new directory as BUNDLE. Transfer the resulting bundle to the second host and convey the printed digest independently. Complete the drill within 24 hours for the long TTL. For the circular test use a separate bundle and append `--ring` to both commands.
 
 ```sh

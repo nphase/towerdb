@@ -180,6 +180,8 @@ Engine::Engine(Device& device, size_t max_keys, bool initialize, Format format,
     static_assert(Index::location_mask == ((has_ttl << 1) - 1));
     if (owner && (initialize || owner->count > 64 || owner->id >= owner->count))
         throw std::invalid_argument("invalid replay owner");
+    // A previous owner may have attached a cache at a different head.
+    io.reset_ring_cache();
     auto s = read_descriptor(device, initialize, ring);
     if (ring)
         ring_start(75);
@@ -1018,6 +1020,7 @@ void Engine::finish_reclaim() {
     if (dirty || !retirement.retired || !staged.empty())
         throw std::logic_error("unpublished reclamation");
     const auto [before, retired, released, written, saved] = retirement;
+    io.retire_cache(retired + released, log.head);
     retirement = {};
     ring_stats.released_padding += released;
     ring_stats.relocated += written;
