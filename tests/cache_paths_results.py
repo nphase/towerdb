@@ -183,3 +183,46 @@ for group in limits:
             possible.append((sum(waited), sum(5*w >= 4*floor for w in waited)))
     assert max(n for n, _ in possible) == cap_ns
     assert max(k for _, k in possible) == cap_count
+
+# Strict endpoint boundaries. At tolerance 5%, a 1125 us pre-admission
+# interval can include a full sibling exchange plus two partial ones.
+def peer_case():
+    peak = [40, 1_500_000, 10_000, 1]
+    ref = [50_000, 1_250_000, 2_500_000, 2_500_000]
+    selection = dict(maxima=[peak], references=[ref])
+    (slot, direction, length), = slow_chain.peer_windows(selection)
+    assert (slot, direction, length) == (40, "before", 1_125_000)
+    lo, hi = 2_500_000, 3_625_000
+    client = (f"CLIENT 1 0 SET 0 0 1\nCLIENT 1 1 GET 0 1250000 1300000\n"
+              f"CLIENT 1 2 GET 0 {lo} 4000000\n"
+              f"CLIENT 2 0 GET 0 {lo} {lo+5}\n"
+              f"CLIENT 3 0 GET 0 {lo+7} {hi}\n"
+              f"CLIENT 4 0 GET 0 {lo+3} {hi-4}\n").encode()
+    records = []
+    begin = hi-length*100//105
+    for at in (begin, begin+10, hi):
+        rec = [0]*19
+        rec[5], rec[12] = at, at+5
+        records.append(rec)
+    raw = b"".join(slow_chain.REQUEST.pack(*x) for x in records)
+    actual, = slow_chain.peer_progress(selection, client, raw, {slot: records[-1]})
+    assert actual == dict(slot=40, direction="before", length=length, issued=2,
+                          finished=2, complete=1, admissions=1, sends=2)
+
+
+peer_case()
+observations = [p for r in cached for p in r["peers"]]
+assert len(observations) == 22 and min(p["issued"] for p in observations) > 0
+assert sum(not p["finished"] for p in observations) == 8
+assert sum(not (p["admissions"] or p["sends"]) for p in observations) == 1
+for r, expected in zip(cached, [(835228, 5274608, 80, 79, 19, 77, 76),
+                               (133232, 3043761, 44, 45, 18, 43, 41)], strict=True):
+    longest = max(r["peers"], key=lambda p: p["length"])
+    assert tuple(longest[k] for k in ("slot", "length", "issued", "finished",
+                                      "complete", "admissions", "sends")) == expected
+    item = next(i for i in remote if i["row"]["case"] == r["case"])
+    for k, v in (("slot", 1), ("length", 0), ("complete", 20), ("sends", -1)):
+        bad = deepcopy(r)
+        bad["peers"][0][k] = v
+        reject(slow_chain.verify, bad, item)
+    reject(slow_chain.verify, dict(r, peers=r["peers"][:-1]), item)

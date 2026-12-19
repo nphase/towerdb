@@ -66,6 +66,21 @@ after send       ≥ (client finish B − client finish A)
 
 Shorter and longer scale the server duration down and up by the stated allowance. Clamp each lower bound at zero and round down to whole nanoseconds. The last step avoids assuming that send completion on the server must precede receipt on the client. A missing predecessor gives no attribution. These bounds cannot separate a TLS delay, time in a socket buffer, time on the network and time waiting for the reactor or the client.
 
+### Did other connections make progress during the same delay?
+
+**All 19 other connections completed an entire exchange during the slowest cached GET's wait for server admission.** In the second full-cache trace, 18 of 19 did so during the longest GET's delay after send completion. In both cases the client and the server were making progress on many connections. A continuous pause of the entire VM cannot explain the whole delay in either case.
+
+The shorter stalls varied. Of the 22 millisecond peaks with a majority on one side at a 5% allowance, eight saw no other verified reply inside the bounded client interval. The client dispatched requests on other connections in all 22. In one interval, the server also recorded zero admissions and zero sends. A lack of observed replies in such a short interval cannot on its own establish a common outage.
+
+| Delayed request slot | Side | Client interval ms | Other dispatches | Other finishes | Other sockets completing an exchange | Server admissions | Server sends |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 835228 | Before admission | 5.275 | 80 | 79 | 19 | 77 | 76 |
+| 133232 | After send | 3.044 | 44 | 45 | 18 | 43 | 41 |
+
+Count only events strictly inside the relevant interval. For the client, take the lower bound above and anchor it at dispatch for a delay before admission, or at reply verification for a delay after send. A socket counts once if both dispatch and completion of an exchange fit inside that interval. Individual dispatch and completion counts can differ because some requests cross the interval boundaries.
+
+On the server clock use a duration of at most the lower bound divided by 1.05, rounding down to allow for clock rate in the opposite direction. Count all admissions in that interval and all sends that finished in it. The interval ends at the delayed request's admission or begins at its send completion. The two endpoints can observe different portions of the delay. The counts measure progress, so they need not match. The [saved observations](results/gce-stall-chains.jsonl) cover both fully resident traces, including the intervals in which no other reply finished.
+
 The next measurement should time the first and last request bytes, TLS reads and writes, and the wait for socket readiness on each endpoint. Keep a response-only control on the same connections. Compare the native and Seastar reactors only with the same client, transport and storage workload. Switching the reactor alone leaves the unmeasured part of these round trips unexplained.
 
 ## A local stall with a complete record

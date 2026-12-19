@@ -113,6 +113,8 @@ def analyze(folder, item):
                   client_sha256=trace["client_sha256"], observer_sha256=item["observer_sha256"],
                   above=counts, maxima=maxima, references=references,
                   shared_ns=[b-a for a, b in common], chain=entries)
+    if "cache_trial" in row and row["info"]["cache_mib"] == 512:
+        result["peers"] = peer_progress(result, client, raw, requests)
     verify(result, item)
     return result
 
@@ -153,6 +155,7 @@ def verify(result, item):
         prev_rtt, spacing, admissions, since_ready = result["references"][j]
         check(slot >= 20 and 0 < prev_rtt <= spacing and since_ready >= server and
               admissions >= since_ready-server, "incorrect reference timing")
+    verify_peers(result, item)
     entries = result["chain"]
     check(entries and entries[-1]["op"] != "SET" and entries[-1]["end"] == row["GET"]["max_ns"],
           "wrong maximum")
@@ -212,6 +215,72 @@ def outside_bounds(peak, reference, tolerance):
     check(low(prev_service) <= prev_rtt and before+after <= rtt,
           "inconsistent elapsed times for the requested allowance")
     return before, after
+
+
+def peer_windows(result):
+    """Client interval guaranteed to precede admission or follow send, at 5%."""
+    for peak, ref in zip(result["maxima"], result["references"], strict=True):
+        if peak[1] < 1_000_000 or ref is None:
+            continue
+        before, after = outside_bounds(peak, ref, 5)
+        if max(before, after)*2 > peak[1]:
+            yield peak[0], "before" if before > after else "after", max(before, after)
+
+
+def peer_progress(result, client, raw, selected):
+    """Count work from other lanes strictly inside each endpoint's own interval."""
+    from array import array
+    from bisect import bisect_left, bisect_right
+    starts = [array("Q") for _ in range(20)]
+    stops = [array("Q") for _ in range(20)]
+    for line in client.splitlines():
+        if line.startswith(b"CLIENT "):
+            _, lane, _, _, _, sent, end = line.split()
+            starts[int(lane)-1].append(int(sent))
+            stops[int(lane)-1].append(int(end))
+    # Client order was checked in chain(). Server rows are in reservation
+    # order, so sort admission and send timestamps before counting events.
+    admissions = sorted(x[5] for x in REQUEST.iter_unpack(raw))
+    sends = sorted(x[12] for x in REQUEST.iter_unpack(raw))
+    observations = []
+    for slot, direction, length in peer_windows(result):
+        lane, seq = slot%20, slot//20
+        server = selected[slot]
+        # A lower bound in client ns needs a second conversion to bound
+        # a *server* duration. Anchor both intervals on the side in question.
+        span = length*100//105
+        if direction == "before":
+            lo = starts[lane][seq]
+            hi = lo + length
+            x, y = server[5]-span, server[5]
+        else:
+            hi = stops[lane][seq]
+            lo = hi - length
+            x, y = server[12], server[12]+span
+        issued = finished = complete = 0
+        for other in range(20):
+            if other == lane:
+                continue
+            a, b = starts[other], stops[other]
+            first = bisect_right(a, lo)
+            issued += bisect_left(a, hi)-first
+            finished += bisect_left(b, hi)-bisect_right(b, lo)
+            complete += first < len(b) and b[first] < hi
+        observations.append(dict(slot=slot, direction=direction, length=length, issued=issued,
+            finished=finished, complete=complete, admissions=bisect_left(admissions, y)-bisect_right(admissions, x),
+            sends=bisect_left(sends, y)-bisect_right(sends, x)))
+    return observations
+
+
+def verify_peers(result, item):
+    active = "cache_trial" in item["row"] and item["row"]["info"]["cache_mib"] == 512
+    check(("peers" in result) == active, "unexpected peer fixture")
+    if not active:
+        return
+    for sample, (slot, direction, length) in zip(result["peers"], peer_windows(result), strict=True):
+        check((sample["slot"], sample["direction"], sample["length"]) == (slot, direction, length)
+              and 0 <= sample["complete"] <= min(19, sample["finished"], sample["issued"]) and
+              0 <= min(sample["admissions"], sample["sends"]), "peer interval counters")
 
 
 def allocation(results, tolerance):
