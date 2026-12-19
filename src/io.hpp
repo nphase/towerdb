@@ -194,6 +194,7 @@ struct NamespaceSlice {
     bool operator==(const NamespaceSlice&) const = default;
 };
 class ProgressTrace;
+class SetDevice;
 struct Device : CommitPublisher {
     std::shared_ptr<ProgressTrace> progress_trace;
     // A slice spans the logical group. The NVMe transport translates its
@@ -215,6 +216,8 @@ struct Device : CommitPublisher {
     uint64_t read_ns = 0;
     uint64_t blocks = 0, reads = 0, writes = 0, barriers = 0;
     virtual ~Device() = default;
+    // Available only on explicitly rotated NVMe sets.
+    virtual SetDevice* rotated() { return nullptr; }
     virtual void transfer(uint64_t block, char* data, size_t count, bool write) = 0;
     virtual void sync() = 0;
     // The device owner calls this on its maintenance timer even while idle.
@@ -282,6 +285,8 @@ struct NvmeSet {
     std::shared_ptr<NvmeAdmin> admin;
     std::vector<std::unique_ptr<Device>> owners;
 };
+std::vector<NvmeHealth> nvme_layout_health(const std::string& path, size_t owners,
+                                           std::string& identity);
 NvmeSet open_nvme_layout(const std::string& path, size_t owners,
                          std::optional<std::string_view> expected_serials = {});
 NvmeSet open_nvme_set(const std::string& transport, unsigned nsid, bool no_pci, size_t count,

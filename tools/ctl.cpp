@@ -27,9 +27,10 @@ int main(int argc, char** argv) try {
         auto width = multi ? positive(argv[3], 64, "invalid shard count") : 1;
         if (!multi && (View(argv[3]).empty() || View(argv[3]).size() > 20))
             throw std::invalid_argument("expected NVMe controller serial");
-        auto devices = multi ? open_nvme_layout(argv[2], width)
-                             : open_nvme_set(argv[2], 1, View(argv[1]) == "health-tcp", 1, argv[3]);
-        auto reports = devices.admin->health();
+        std::string identity;
+        auto reports = multi ? nvme_layout_health(argv[2], width, identity)
+                             : open_nvme_set(argv[2], 1, View(argv[1]) == "health-tcp", 1, argv[3])
+                                   .admin->health();
         auto hex = [](const auto& bytes) {
             constexpr char digits[] = "0123456789abcdef";
             std::string encoded;
@@ -41,7 +42,7 @@ int main(int argc, char** argv) try {
             return encoded;
         };
         std::cout << "TOWER_HEALTH_V1 " << argv[1] << ' ' << width << ' ' << reports.size()
-                  << ' ' << (multi ? hex(devices.owners.front()->set_identity) : "-") << '\n';
+                  << ' ' << (multi ? hex(identity) : "-") << '\n';
         for (const auto& r : reports)
             std::cout << "MEMBER " << hex(r.identity) << ' ' << r.group_id << ' '
                       << hex(r.smart) << ' ' << (r.group_id ? hex(r.endurance) : "-") << '\n';

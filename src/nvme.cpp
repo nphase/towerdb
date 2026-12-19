@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "nvme_attach.hpp"
 #include "nvme_layout.hpp"
+#include "set_device.hpp"
 #ifdef TOWER_SCRATCH
 #include "scratch.hpp"
 #include "rotation.hpp"
@@ -123,7 +124,7 @@ struct Controllers final : NvmeAdmin {
     }
 };
 
-struct Nvme final : Device, AsyncReader, AsyncCommit {
+struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
     std::shared_ptr<Controllers> admin;
     uint64_t base = 0;
     spdk_nvme_ns* ns = nullptr;
@@ -244,6 +245,11 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
             throw std::logic_error("invalid NVMe publication extent");
         std::memcpy(commit_dma, data.data(), data.size());
         auto sector = lba(block, count);
+        if (block < 2 && rotated()) {
+            if (count != 1)
+                throw std::logic_error("rotated set descriptor size");
+            sector = (base + prepare_descriptor(commit_dma, block)) * factor;
+        }
 #ifdef TOWER_SCRATCH
         if (rotation && block < 2) {
             if (count != 1)
@@ -304,6 +310,8 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         return this;
     }
     void submit(size_t slot, uint64_t block, size_t count) override {
+        if (block < 2 && rotated())
+            throw std::logic_error("async read includes rotated metadata");
         auto sector = lba(block, count);
         slots.reserve(slot, count);
         post_read(slot, sector, count);
@@ -345,6 +353,12 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
             if (a >= blocks)
                 throw std::out_of_range("gather address");
         std::vector<std::string> result(addresses.size(), std::string(page, 0));
+        if (rotated() && std::any_of(addresses.begin(), addresses.end(), [](auto b) { return b < 2; })) {
+            for (size_t i = 0; i < addresses.size(); ++i)
+                transfer(addresses[i], result[i].data(), 1, false);
+            reads += addresses.size();
+            return result;
+        }
         for (size_t pos = 0; pos < addresses.size(); pos += depth) {
             const size_t n = std::min(depth, addresses.size() - pos);
             size_t issued = 0;
@@ -395,9 +409,12 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
         if (!w)
             std::memcpy(data, dma, page * n);
     }
-    void transfer(uint64_t block, char* data, size_t n, bool w) override {
+    void physical(uint64_t block, char* data, size_t n, bool w) override {
         static_assert(replay_pages <= depth);
-        auto sector = lba(block, n, w ? 3 : replay_pages);
+        if (!n || n > (w ? 3 : replay_pages) || block >= physical_blocks() ||
+            n > physical_blocks() - block)
+            throw std::out_of_range("physical NVMe slice boundary");
+        auto sector = (base + block) * factor;
 #ifdef TOWER_SCRATCH
         if (rotation && block < 2) {
             if (block + n > 2 || (w && n != 1))
@@ -421,7 +438,7 @@ struct Nvme final : Device, AsyncReader, AsyncCommit {
             return;
         }
 #endif
-        media(sector, data, n, w, w && block < 2);
+        media(sector, data, n, w, w && (block < 2 || block >= blocks));
     }
     void sync() override {
         Completion c;
@@ -576,6 +593,8 @@ NvmeSet connect_drives(const std::vector<std::string>& routes, unsigned nsid, bo
         if (scratch::region.rotation)
             io->open_rotation();
 #endif
+        if (layout && layout->rotate)
+            io->open_rotated();
         devices.owners.push_back(std::move(io));
     }
     return devices;
@@ -586,6 +605,18 @@ NvmeSet connect_drives(const std::vector<std::string>& routes, unsigned nsid, bo
 NvmeSet open_nvme_set(const std::string& transport, unsigned nsid, bool no_pci, size_t count,
                       std::optional<std::string_view> restore_serial) {
     return connect_drives({transport}, nsid, no_pci, count, nullptr, restore_serial);
+}
+
+std::vector<NvmeHealth> nvme_layout_health(const std::string& path, size_t owners,
+                                           std::string& identity) {
+    std::ifstream input(path);
+    auto layout = NvmeLayout::parse(input, owners);
+    // Health probes issue admin commands only, including on damaged media.
+    // Do not expose these unscanned namespace handles to any callers.
+    layout.rotate = false;
+    auto devices = connect_drives(layout.transport, 1, layout.tcp, owners, &layout, {});
+    identity = devices.owners.front()->set_identity;
+    return devices.admin->health();
 }
 
 NvmeSet open_nvme_layout(const std::string& path, size_t owners,

@@ -6,7 +6,7 @@ TowerDB is an experimental, [source-available](#license) key-value store for lat
 
 See the [project update](docs/status.md) for all eight phases, the 100B-key capacity gap and the remote latency results. The [validation register](docs/validation.md#project-status) links the tests behind each claim.
 
-**PCIe recovery warning.** A [forced UIO restart corrupted three shards](docs/remote-ssd.md#failed-recovery-on-direct-reattachment) on a virtual controller. After process loss, fence the device and reset the dedicated controller before SPDK attachment. Disable unattended restarts on this path. [All 37 controlled restarts](docs/remote-ssd.md#recovery-coverage) passed on virtual NVMe. Physical power loss remains untested.
+**PCIe recovery warning.** A [forced UIO restart corrupted three shards](docs/remote-ssd.md#failed-recovery-on-direct-reattachment) on a virtual controller. After process loss, fence the device and reset the dedicated controller before SPDK attachment. Disable unattended restarts on this path. [All 57 controlled restarts](docs/remote-ssd.md#recovery-coverage) passed on virtual NVMe. Physical power loss remains untested.
 
 ## Run locally
 
@@ -75,6 +75,8 @@ In [16 isolated NVMe trials](docs/write-order.md), slow writes followed repeated
 [Timing four storage owners and three client threads](docs/owner-watch.md) during a five-minute encrypted repeat with 300,000 records measured **267.8 µs GET p99** and **135.79 ms p99.9**. The run accepted all 4.8 million requests and verified every value or expiry after restart. Fourteen pauses overlapped on all seven threads. The largest share of the measured backlog followed exchanges without that kind of shared pause.
 
 [Direct mutual TLS](docs/native-tls.md) measured **114.9 µs GET p99** at 16,000 commands per second in a five-minute run. A separate polling proxy measured **226.3 µs**. Both completed all 4.8 million commands, including 720,000 durable writes, and recovered the same state. The native path exceeded the target in 19 individual seconds and a short run reached 27.95 ms GET p99. With [300,000 mixed-size records on four controllers](docs/native-tls.md#larger-working-set), all 4.8 million requests succeeded and GET p99 reached **632.8 µs**. Both containers shared one VM and the storage target used RAM. Separate-host and physical SSD measurements remain open.
+
+[Experimental rotating descriptors for NVMe sets](docs/rotated-set.md) preserve both durability barriers. The new layout reserves 2 MiB per owner and supports offline migration and rollback via normal ring backups. Recovery tests covered 10,000 durable SETs and four process kills on file-backed NVMe/TCP. The two-page layout remains the default.
 
 [One server can now use multiple NVMe controllers](docs/nvme-set.md). With four RAM-backed NVMe/TCP controllers, the largest capacity trial admitted and recovered **261,224 live 8 KiB values**. Separate 85/15 trials exercised two controllers, killed the server and restored onto four replacement controllers. A slow run reached 104.86 ms GET p99. Physical SSD tests and the full 100B live population remain open.
 

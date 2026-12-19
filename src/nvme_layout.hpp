@@ -8,7 +8,7 @@ namespace tower {
 // The manifest binds identities and order, not transport addresses. Moving a
 // controller to another PCI slot does not change the durable placement.
 struct NvmeLayout {
-    bool tcp;
+    bool tcp, rotate;
     std::string id, serials;
     std::vector<std::string> serial, transport;
 
@@ -31,8 +31,10 @@ struct NvmeLayout {
         };
         auto header = line();
         NvmeLayout out{};
-        out.tcp = header.starts_with("tcp ");
-        const std::string mode = out.tcp ? "tcp " : "pcie ";
+        out.rotate = header.starts_with("tcp-rotate512 ") || header.starts_with("pcie-rotate512 ");
+        out.tcp = header.starts_with("tcp ") || header.starts_with("tcp-rotate512 ");
+        std::string mode = out.tcp ? "tcp" : "pcie";
+        mode += out.rotate ? "-rotate512 " : " ";
         if (!header.starts_with(mode) || header.size() < mode.size() + 32)
             throw std::invalid_argument("expected NVMe set transport and ID");
         out.id = header.substr(mode.size(), 32);

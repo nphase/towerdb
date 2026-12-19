@@ -116,6 +116,11 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
                 if nvme_set:
                     pages *= meta["nvme_set_members"]
                     assert pages == meta["nvme_set_pages"]
+                    if Path(nvme_set).read_bytes().startswith((b"tcp-rotate512 ", b"pcie-rotate512 ")):
+                        assert meta["nvme_rotated_pages_per_owner"] == 512
+                        pages -= 512 * n
+                    else:
+                        assert "nvme_rotated_pages_per_owner" not in meta
                 assert pages // n == meta["nvme_shard_pages"]
                 assert [meta[f"reactor_{i}_cpu"] for i in range(n)] == list(cpus[:n])
             else:

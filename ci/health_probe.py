@@ -33,7 +33,10 @@ with tempfile.TemporaryDirectory() as directory:
             os.posix_fallocate(f.fileno(), 0, 4096*4096)
     with target(root, images, 0) as counters:
         start = counters()
-        group = probe(root, "health-set", four_controllers(root), "4")
+        layout = four_controllers(root)
+        group = probe(root, "health-set", layout, "4")
+        layout.write_text(layout.read_text().replace("tcp ", "tcp-rotate512 ", 1))
+        check(probe(root, "health-set", layout, "4") == group, "rotated health identity")
         single = probe(root, "health-tcp", TRANSPORT, "TOWER0001")
         probe(root, "health-tcp", TRANSPORT, "WRONG")
         check(counters() == start, "health probe changed namespace I/O counters")

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "engine.hpp"
+#include "set_device.hpp"
 
 namespace tower {
 inline std::string commit_summary(const Engine::FileImage& image, const Engine& db) {
@@ -33,6 +34,8 @@ void inspect_images(const std::vector<std::unique_ptr<Device>>& owners, Service&
     scan(images);
     for (size_t i = 0; i < owners.size(); ++i) {
         service();
+        if (auto* area = owners[i]->rotated())
+            area->recheck();
         if (owners[i]->read(0, 2) != headers[i])
             throw std::runtime_error("source changed during " + operation);
     }

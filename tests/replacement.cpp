@@ -20,7 +20,7 @@ struct Interrupted {};
 struct Cut {
     size_t at, retained, step = 0;
 };
-struct Disk final : Device {
+struct Disk final : SetDevice {
     std::string stable, visible;
     Cut* cut = nullptr;
     bool corrupt = false;
@@ -29,7 +29,8 @@ struct Disk final : Device {
         stable.resize(blocks * page);
         visible = stable;
     }
-    void transfer(uint64_t b, char* p, size_t count, bool write) override {
+    void physical(uint64_t b, char* p, size_t count, bool write) override {
+        check(b < physical_blocks() && count <= physical_blocks() - b);
         const auto start = b * page;
         const auto length = count * page;
         if (!write) {
@@ -232,7 +233,11 @@ void layouts() {
         reject([&] { parse(text); }, "NVMe");
     reject([&] { parse(header + a + b, 2); }, "owner count");
     auto layout = parse(header + a + b);
-    check(layout.tcp && layout.serials == "AAA,BBB");
+    check(layout.tcp && !layout.rotate && layout.serials == "AAA,BBB");
+    check(parse("tcp-rotate512 " + header.substr(4) + a + b).rotate);
+    auto rotated = parse("pcie-rotate512 " + header.substr(4) + a + b);
+    check(!rotated.tcp && rotated.rotate);
+    reject([&] { parse("tcp-rotate2 " + header.substr(4) + a + b); }, "NVMe");
     std::vector<NvmeLayout::Identifiers> ids(2);
     for (auto field : {&NvmeLayout::Identifiers::uuid, &NvmeLayout::Identifiers::nguid}) {
         (ids[1].*field).back() = (ids[0].*field).back() = 1;
@@ -298,6 +303,180 @@ void layouts() {
         for (auto& owner : mixed)
             check(!owner->writes);
     }
+}
+
+// Keep raw bytes independent of the mapping. A restart discards every
+// volatile page and rebuilds the directory from physical media.
+std::unique_ptr<Disk> mapped(size_t i, Cut* cut = nullptr, const std::string& media = {},
+                             bool rotate = true) {
+    auto io = std::make_unique<Disk>(cut, 48 + SetDevice::slots);
+    io->set_identity = std::string("\x02" "0123456789abcdef0123456789abcdefAAA") +
+                       std::string(57, 0) + "BBB" + std::string(57, 0);
+    io->slice = NamespaceSlice{io->blocks * 2, 2, i};
+    if (!media.empty()) {
+        check(io->stable.size() == media.size());
+        io->visible = io->stable = media;
+    }
+    if (rotate)
+        io->open_rotated();
+    return io;
+}
+
+void rotated_cuts() {
+    Fixture source(2, Format::ring);
+    auto plan = source.prepare();
+    auto pair = [](Cut* cut) {
+        Set owners;
+        for (size_t i = 0; i < 2; ++i)
+            owners.push_back(mapped(i, cut));
+        return owners;
+    };
+    auto noop = [] {};
+    Cut trace{};
+    auto good = pair(&trace);
+    reject([&] { Fixture(2, Format::banks).prepare().install(good, noop); }, "ring backup");
+    check(!trace.step);
+    plan.install(good, noop);
+    check(verify_images(good, 8, noop) == source.claims);
+    const auto steps = trace.step;
+    size_t interrupted = 0, partial = 0, complete = 0;
+    for (size_t step = 1; step <= steps; ++step) {
+        for (size_t retained : {0, 512, 4096, 4097, 12288}) {
+            Cut cut{step, retained};
+            auto owners = pair(&cut);
+            try {
+                plan.install(owners, noop);
+            } catch (const Interrupted&) {
+                ++interrupted;
+            }
+            size_t valid = 0;
+            bool first = false;
+            for (size_t i = 0; i < 2; ++i) {
+                const auto& stable = static_cast<Disk&>(*owners[i]).stable;
+                // Old initializers cannot reuse a guarded set, even where
+                // only the first guard or part of that page reached media.
+                if (stable.find_first_not_of('\0') != stable.npos) {
+                    auto legacy = mapped(i, nullptr, stable, false);
+                    reject([&] { Engine::preflight_slice(*legacy, true, Format::ring); }, "blank commit");
+                    legacy->slice.reset();
+                    legacy->set_identity.clear();
+                    reject([&] { Engine wrong(*legacy, 8, true, Format::ring); }, "no valid commit");
+                }
+                std::unique_ptr<Disk> disk;
+                try {
+                    disk = mapped(i, nullptr, stable);
+                    Engine::preflight_slice(*disk, false, Format::ring);
+                } catch (const std::runtime_error& e) {
+                    const View reason(e.what());
+                    check(reason == "no valid commit page" || reason == "unpublished rotated set" ||
+                          reason == "rotated set guard or identity mismatch");
+                    continue;
+                }
+                Engine db(*disk, 8, false, Format::ring);
+                check(commit_summary(Engine::file_image(*disk), db) == source.claims[i]);
+                auto r = db.get(key(i, 2), 0);
+                check(r && r->value == std::string(8192, 17) && r->expires == 500 + i);
+                ++valid;
+                first |= i == 0;
+            }
+            check(first == (valid == 2));
+            complete += first;
+            partial += valid == 1;
+        }
+    }
+    check(complete && partial && interrupted == steps * 5);
+    std::cout << "ROTATED_RESTORE interrupted=" << interrupted << " partial=" << partial
+              << " complete=" << complete << '\n';
+
+    auto& head = static_cast<Disk&>(*good.front());
+    const auto original = head.stable;
+    reject([&] { mapped(1, nullptr, original); }, "identity");
+    auto bad = original;
+    bad[page + 100] ^= 1;
+    reject([&] { mapped(0, nullptr, bad); }, "guard");
+    bad = original;
+    std::memset(bad.data(), 0, 2 * page);
+    reject([&] { mapped(0, nullptr, bad); }, "misplaced");
+    // A changed generation in another process must be seen even though
+    // both prior logical descriptors still exist in unmodified slots.
+    auto other = mapped(0, nullptr, original);
+    Engine writer(*other, 8, false, Format::ring);
+    writer.put({key(0, 2), "new"});
+    writer.commit();
+    head.visible = other->stable;
+    reject([&] { verify_images(good, 8, noop); }, "changed during inspection");
+    head.visible = original;
+
+    // Advance the directory over a complete wrap with unchanged data.
+    // Tear the next victim and verify successful re-publication. Damage
+    // elsewhere (including at the previous wrap) must stop recovery.
+    auto history = mapped(0, nullptr, original);
+    const auto image = Engine::file_image(*history);
+    Engine old(*history, 8, false, Format::ring);
+    const auto end = old.epoch() + SetDevice::slots;
+    for (auto g = old.epoch() + 1; g <= end; ++g) {
+        auto bytes = image.descriptor_for(*history);
+        for (size_t j = 0; j < 8; ++j)
+            bytes[8 + j] = char(g >> (8 * j));
+        auto crc = crc32c::compute(View(bytes).substr(0, page - 4));
+        for (size_t j = 0; j < 4; ++j)
+            bytes[page - 4 + j] = char(crc >> (8 * j));
+        history->write(g % 2, std::move(bytes));
+    }
+    history->sync();
+    auto offset = [](uint64_t g) { return page * (48 + g % SetDevice::slots); };
+    for (bool blank : {true, false}) {
+        auto damage = [&](std::string& data, uint64_t g) {
+            if (blank)
+                std::memset(data.data() + offset(g), 0, page);
+            else
+                data[offset(g) + 77] ^= 1;
+        };
+        bad = history->stable;
+        damage(bad, end - 1);
+        reject([&] { mapped(0, nullptr, bad); }, blank ? "discontinuous" : "damage outside");
+        bad = history->stable;
+        damage(bad, end + 1);
+        auto repaired = mapped(0, nullptr, bad);
+        Engine recover(*repaired, 8, false, Format::ring);
+        check(recover.epoch() == end);
+        recover.put({key(0, 2), "repaired"});
+        recover.commit();
+        auto tested = mapped(0, nullptr, repaired->stable);
+        Engine reopened(*tested, 8, false, Format::ring);
+        check(reopened.epoch() == end + 1 && reopened.get(key(0, 2), 0)->value == "repaired");
+        damage(bad, end - 2);
+        reject([&] { mapped(0, nullptr, bad); }, blank ? "discontinuous" : "multiple torn");
+    }
+
+    size_t cuts = 0;
+    for (size_t stage = 1; stage <= 5; ++stage) {
+        for (size_t retained : {0, 16, 512, 4057, 4092, 4095, 4096, 12288}) {
+            Cut cut{stage, retained};
+            auto disk = mapped(0, &cut, original);
+            Engine db(*disk, 8, false, Format::ring);
+            const auto prior = db.epoch();
+            try {
+                db.put({key(0, 2), std::string(8192, 'v')});
+                db.commit();
+                check(stage == 5 && disk->barriers == 2);
+            } catch (const Interrupted&) {
+                ++cuts;
+            }
+            auto restart = mapped(0, nullptr, disk->stable);
+            Engine replay(*restart, 8, false, Format::ring);
+            const bool published = replay.epoch() == prior + 1;
+            check(published || (stage < 5 && replay.epoch() == prior));
+            check(replay.get(key(0, 2), 0)->value == std::string(8192, published ? 'v' : 17));
+            replay.put({key(0, 2), "after"});
+            replay.commit();
+            auto again = mapped(0, nullptr, restart->stable);
+            Engine check_db(*again, 8, false, Format::ring);
+            check(check_db.get(key(0, 2), 0)->value == "after");
+        }
+    }
+    check(cuts == 32);
+    std::cout << "ROTATED_COMMIT interrupted=" << cuts << " acknowledged=8\n";
 }
 
 void cuts(size_t n, Format format, bool multi = false) {
@@ -399,6 +578,7 @@ int main(int argc, char** argv) {
     refusals();
     layouts();
     inspection();
+    rotated_cuts();
     for (auto format : {Format::banks, Format::ring})
         for (size_t n : {2, 4})
             cuts(n, format, true);

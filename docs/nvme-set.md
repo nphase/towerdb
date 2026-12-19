@@ -4,6 +4,8 @@ The native Linux server can split its owners across **2 to 64 explicitly named c
 
 This layout adds capacity. It provides no redundancy. Keep an independent backup and fence other initiators. A missing member prevents startup. A device failure during service can stop the group. There is no degraded serving mode, online resize, automatic rebuild or disk hot swap.
 
+[Experimental descriptor rotation](rotated-set.md) is available on newly provisioned sets with circular logs. It changes the map header and needs 512 additional physical pages per owner. The rest of this page describes the default two-page layout.
+
 ## Live capacity
 
 A separate [five-minute test with native TLS](native-tls.md#larger-working-set) preloaded 300,000 mixed-width records on four controllers. After 720,000 durable updates the server recovered all 282,981 surviving values and 17,019 expected absences. Scheduled GET p99 exceeded the goal. The boundary tests below use the maximum value size for every key.

@@ -2,6 +2,8 @@
 
 The [write-order experiment](write-order.md) identified repeated writes to two pages as a source of long delays on a virtual controller. This test moves the database's two logical commit pages through 512 physical locations. It keeps both flushes and checks acknowledged writes after a process kill.
 
+The native server now has a [separate opt-in layout for NVMe sets](rotated-set.md) with permanent guards, offline conversion and rollback. The results here concern the disposable single-controller fixture.
+
 ## Matched remote results
 
 **Rotating through 512 pages cut scheduled GET p99 by 47–50% in all four matched pairs.** On this pair of VMs, the worst second in each rotating run still exceeded 1 ms. The two-page runs missed the 250 µs deadline on 96.26% of GETs and the rotating runs on 96.22%. Keep this a test-only format.

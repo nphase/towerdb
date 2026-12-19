@@ -6,6 +6,7 @@
 #include "handshake_worker.hpp"
 #endif
 #endif
+#include "set_device.hpp"
 #ifdef TOWER_SPDK
 #include "nvme_layout.hpp"
 #ifdef TOWER_SCRATCH
@@ -1163,10 +1164,13 @@ struct Server {
         field("checkpoints", g);
         if (device && device->slice) {
             const auto members = device->member_count();
-            field("nvme_namespace_pages", device->slice->pages / members);
+            const auto reserved = device->rotated() ? SetDevice::slots * cfg.shards : 0;
+            field("nvme_namespace_pages", (device->slice->pages + reserved) / members);
+            if (reserved)
+                field("nvme_rotated_pages_per_owner", SetDevice::slots);
             if (members > 1) {
                 field("nvme_set_members", members);
-                field("nvme_set_pages", device->slice->pages);
+                field("nvme_set_pages", device->slice->pages + reserved);
                 field("nvme_member", owner / (cfg.shards / members));
             }
             field("nvme_shard_pages", device->blocks);
@@ -1611,6 +1615,8 @@ struct Server {
                 // Check layouts in order before parallel recovery or any writes.
                 for (auto& io : nvme.owners) {
                     nvme.admin->service();
+                    if (io->rotated() && cfg.format != Engine::Format::ring)
+                        throw std::invalid_argument("rotate512 requires --ring");
                     Engine::preflight_slice(*io, cfg.initialize, cfg.format);
                 }
                 if (cfg.initialize) {
@@ -1621,6 +1627,12 @@ struct Server {
 #endif
                     if (scan_all)
                         check_blank(nvme.owners, [&] { nvme.admin->service(); });
+                    for (auto& io : nvme.owners) {
+                        if (auto* area = io->rotated()) {
+                            nvme.admin->service();
+                            area->reserve(1);
+                        }
+                    }
                     // Publish owner zero first so a partial format cannot
                     // subsequently open as a blank single-owner namespace.
                     for (auto& io : nvme.owners) {

@@ -12,6 +12,7 @@ class Replacement {
         std::unique_ptr<Device> file;
         Engine::FileImage image;
         std::string headers;
+        uint64_t generation;
     };
     std::vector<Source> sources;
 
@@ -30,7 +31,7 @@ class Replacement {
             Engine db(file, keys, false, image.format, Engine::ReplayOwner{i, files.size()});
             if (commit_summary(image, db) != commits[i])
                 throw std::runtime_error("backup commit mismatch");
-            sources.push_back({std::move(files[i]), std::move(image), std::move(headers)});
+            sources.push_back({std::move(files[i]), std::move(image), std::move(headers), db.epoch()});
         }
     }
 
@@ -41,10 +42,13 @@ class Replacement {
         const auto n = sources.size();
         if (owners.size() != n)
             throw std::invalid_argument("replacement owner count");
+        const bool rotating = owners.front()->rotated() != nullptr;
+        if (rotating && sources.front().image.format != Engine::Format::ring)
+            throw std::invalid_argument("rotate512 requires a ring backup");
         std::vector<std::string> descriptors;
         for (size_t i = 0; i < n; ++i) {
             auto& io = *owners[i];
-            if (io.set_identity != owners.front()->set_identity ||
+            if (bool(io.rotated()) != rotating || io.set_identity != owners.front()->set_identity ||
                 io.blocks != sources[i].file->blocks || (n == 1 && io.slice) ||
                 (n > 1 && io.slice != NamespaceSlice{io.blocks * n, n, i}))
                 throw std::invalid_argument("replacement geometry mismatch");
@@ -66,8 +70,10 @@ class Replacement {
             service();
             if (sources[i].file->read(0, 2) != sources[i].headers)
                 throw std::runtime_error("backup changed during restore");
+            if (rotating && marked)
+                owners[i]->rotated()->recheck();
             auto expected = blank;
-            if (marked && i % stride == 0)
+            if (marked && !rotating && i % stride == 0)
                 expected.replace(sources[i].image.slot * page, page, marker);
             if (owners[i]->read(0, 2) != expected)
                 throw std::runtime_error("replacement changed during restore");
@@ -92,10 +98,19 @@ class Replacement {
         };
         for (size_t i = 0; i < n; ++i)
             unchanged(i);
-        for (size_t i = 0; i < n; i += stride) {
-            service();
-            owners[i]->write(sources[i].image.slot, marker);
-            owners[i]->sync();
+        if (rotating) {
+            // Permanent, independently checksummed guards replace the transient
+            // marker. No logical descriptor exists until final publication.
+            for (size_t i = 0; i < n; ++i) {
+                service();
+                owners[i]->rotated()->reserve(sources[i].generation);
+            }
+        } else {
+            for (size_t i = 0; i < n; i += stride) {
+                service();
+                owners[i]->write(sources[i].image.slot, marker);
+                owners[i]->sync();
+            }
         }
         marked = true;
         for (size_t i = 0; i < n; i += stride)
@@ -119,6 +134,8 @@ class Replacement {
             io.write(image.slot, descriptors[i]);
             io.sync();
             service();
+            if (auto* area = io.rotated())
+                area->recheck();
             if (io.read(image.slot) != descriptors[i] ||
                 Engine::file_image(io).descriptor != image.descriptor)
                 throw std::runtime_error("replacement descriptor mismatch");
