@@ -16,7 +16,7 @@ The longest GET **round trip** in poll2 lasted 71.587 ms. After the client's wri
 
 The two uninstrumented controls had GET p99 of 330 and 148 µs and maxima of 236.768 and 25.220 ms. A response-only probe with no database access reached 6.734 ms p99 before the first timed minute. Across the two repeats the added readiness probe had very different costs. Long delays can occur without tracing or a lookup, and these trials do not isolate the cost of the probe.
 
-**Next test.** Retain per-connection ordering and both durability barriers. Record the start and end of the largest gap between client checks and the work running on that worker during the gap. Compare with progress on the other client worker, request owner and socket core. Repeat on dedicated hosts with independent clock domains before drawing conclusions about the two-host incident. Keep the current runtime and transport for this test.
+**Follow-up.** The [client worker recordings](worker-gaps.md) locate the longest gap for every request and match earlier replies to work on each polling thread. They retain per-connection ordering and both durability barriers. Both client threads and all four owners had simultaneous long intervals. Repeat on dedicated hosts with independent clock domains before drawing conclusions about the two-host incident. Keep the current runtime and transport for this test.
 
 ## Results
 

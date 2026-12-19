@@ -19,7 +19,7 @@ from network_trial import process, wait_port
 
 
 def measure(output, cmd, p, *, capacity=False, watch_target=None, timeout=90,
-            socket_fd=None, poll_readiness=False):
+            socket_fd=None, poll_readiness=False, worker_fd=None):
     def cpu():
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
         return round((usage.ru_utime + usage.ru_stime) * 1e9)
@@ -29,9 +29,13 @@ def measure(output, cmd, p, *, capacity=False, watch_target=None, timeout=90,
             check(watch_target is None and "./latency_scratch" in cmd, "scratch client required")
             settings = dict(env, TOWER_SCRATCH_SOCKET_FD=str(socket_fd))
             settings.pop("TOWER_SCRATCH_POLL", None)
+            settings.pop("TOWER_SCRATCH_WORKER_FD", None)
+            if worker_fd is not None:
+                settings["TOWER_SCRATCH_WORKER_FD"] = str(worker_fd)
             if poll_readiness:
                 settings["TOWER_SCRATCH_POLL"] = "1"
-            proc = subprocess.run(cmd, env=settings, stdout=out, timeout=timeout, pass_fds=(socket_fd,))
+            descriptors = (socket_fd,) if worker_fd is None else (socket_fd, worker_fd)
+            proc = subprocess.run(cmd, env=settings, stdout=out, timeout=timeout, pass_fds=descriptors)
         elif watch_target is not None:
             from watch_trial import watch
             proc = watch(cmd, env, out, p.pid, watch_target)

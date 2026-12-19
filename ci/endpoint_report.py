@@ -354,7 +354,8 @@ def collect(folder):
 
 
 def report(items):
-    check(len(items) == 8 and len({i["row"]["digest"] for i in items}) == 1, "incomplete socket comparison")
+    check(len(items) == 8 and len({i["row"]["digest"] for i in items}) == 1 and
+          all("worker_gaps" not in i["row"] for i in items), "incomplete socket comparison")
     traced = [i["trace"] for i in items if "trace" in i]
     check(all(len({t[k] for t in traced}) == 6 for k in ("trace_sha256", "client_sha256")),
           "missing or duplicated trace")

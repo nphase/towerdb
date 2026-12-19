@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
-#include "socket_trace.hpp"
+#include "worker_progress.hpp"
+#include <memory>
 #include <iostream>
 #include <string>
 #include <unistd.h>
@@ -48,6 +49,25 @@ int main() {
     close(fd);
     unsetenv(variable);
 
+    auto worker = std::make_unique<WorkerLog::Worker>();
+    WorkerProgress steps(worker.get());
+    steps.mark(100, 4, 'I');
+    steps.mark(200, 6, 'W');
+    steps.mark(1'000'199, 8, 'R');
+    steps.mark(2'000'199, 8, 'C');
+    steps.mark(4'000'200, 0, 0);
+    check(worker->first == 100 && worker->last == 4'000'200 && worker->marks == 5 && worker->count == 2);
+    check(worker->events[0].kind == 'R' && worker->events[0].slot == 8 &&
+          worker->events[0].begin == 1'000'199 && worker->events[0].end == 2'000'199);
+    check(worker->events[1].kind == 'C' && worker->events[1].slot == 8);
+    worker->count = WorkerLog::capacity;
+    bool caught = false;
+    try {
+        steps.mark(5'000'200, 2, 'I');
+    } catch (const std::runtime_error&) {
+        caught = true;
+    }
+    check(caught);
     Transfer transfer;
     auto first = stamp();
     transfer.record(first, 0);

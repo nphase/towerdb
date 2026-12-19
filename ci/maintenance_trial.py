@@ -17,7 +17,8 @@ from route_trial import measure
 from tls import certificates
 
 
-def trial(folder, trace, pace, rotation=None, cache=None, sockets=None):
+def trial(folder, trace, pace, rotation=None, cache=None, sockets=None, worker_gaps=False):
+    check(not worker_gaps or sockets == "tls", "worker gaps require TLS timing without extra polls")
     if sockets is not None:
         check(sockets in ("tls", "poll") and cache in (2, 5), "socket trial settings")
         trace = True
@@ -41,7 +42,9 @@ def trial(folder, trace, pace, rotation=None, cache=None, sockets=None):
                         rotation=ROTATIONS[rotation-1])
     with tempfile.TemporaryDirectory() as name, ExitStack() as stack:
         root = Path(name)
-        client_fd = None
+        client_fd = worker_fd = None
+        if worker_gaps:
+            worker_fd = stack.enter_context(sealed_recording(8*(2*(4+5*65536)+960000)))
         if sockets:
             settings["socket_fd"] = stack.enter_context(sealed_recording(960000 * 18 * 8))
             client_fd = stack.enter_context(sealed_recording(960000 * 19 * 8))
@@ -61,13 +64,17 @@ def trial(folder, trace, pace, rotation=None, cache=None, sockets=None):
                    "--tls", HOST, root/"server-ca.crt", root/"client.crt", root/"client.key",
                    "6502", "20", "16000", "60", "58000"]
             return measure(out, cmd, p, capacity=True, timeout=600,
-                           socket_fd=client_fd, poll_readiness=sockets == "poll")
+                           socket_fd=client_fd, poll_readiness=sockets == "poll", worker_fd=worker_fd)
 
         with target(root, images, 0):
             row = run(path, driver, mtls=(HOST, root), scratch=settings)
         if sockets:
             row["socket_trace"] = sockets
-            for side, fd in (("client", client_fd), ("server", settings["socket_fd"])):
+            recordings = {"client": client_fd, "server": settings["socket_fd"]}
+            if worker_gaps:
+                row["worker_gaps"] = 1
+                recordings["worker"] = worker_fd
+            for side, fd in recordings.items():
                 count = os.fstat(fd).st_size
                 raw = os.pread(fd, count, 0)
                 check(len(raw) == count, "short socket recording")
@@ -91,9 +98,10 @@ if __name__ == "__main__":
     cli.add_argument("folder", type=Path)
     cli.add_argument("--trace", action="store_true")
     cli.add_argument("--sockets", choices=("tls", "poll"), help="measure endpoint calls on cache trials 2 and 5")
+    cli.add_argument("--worker-gaps", action="store_true", help="time client worker steps with --sockets tls")
     cli.add_argument("--pace", action="store_true")
     layout = cli.add_mutually_exclusive_group()
     layout.add_argument("--cache", type=int, choices=range(1, 13))
     layout.add_argument("--rotation", type=int, choices=range(1, 9))
     args = cli.parse_args()
-    trial(args.folder, args.trace, args.pace, args.rotation, args.cache, args.sockets)
+    trial(args.folder, args.trace, args.pace, args.rotation, args.cache, args.sockets, args.worker_gaps)

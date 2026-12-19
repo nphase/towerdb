@@ -6,6 +6,7 @@
 #include "request_trace.hpp"
 #ifdef TOWER_SCRATCH
 #include "scratch.hpp"
+#include "worker_progress.hpp"
 #include "response_control.hpp"
 #endif
 #include "latency_connection.hpp"
@@ -360,6 +361,10 @@ int main(int argc, char** argv) try {
 #ifdef TOWER_SCRATCH
     tower::scratch::SocketTrace<tower::scratch::ClientSocket> socket_trace;
     const auto sockets = socket_trace.samples();
+    tower::scratch::SocketTrace<tower::scratch::WorkerLog, 1> worker_trace("TOWER_SCRATCH_WORKER_FD");
+    auto* worker_log = worker_trace.samples().empty() ? nullptr : worker_trace.samples().data();
+    if (worker_log && sockets.empty())
+        return 2;
     const bool poll_readiness = std::getenv("TOWER_SCRATCH_POLL") != nullptr;
     if ((poll_readiness && sockets.empty()) ||
         (!sockets.empty() && (!calibrate || !relative_trace || !poll_gaps || clients != 20)))
@@ -760,6 +765,9 @@ int main(int argc, char** argv) try {
                     return;
                 }
                 auto* progress = watch ? &watch->workers[w] : nullptr;
+#ifdef TOWER_SCRATCH
+                tower::scratch::WorkerProgress steps(worker_log ? &worker_log->threads[w] : nullptr);
+#endif
                 int active = 0;
                 for (i = w; i < clients; i += workers) {
                     if (lanes[i].slot < operations) {
@@ -775,6 +783,11 @@ int main(int argc, char** argv) try {
                         if (l.slot >= operations)
                             continue;
                         const auto now = Clock::now();
+#ifdef TOWER_SCRATCH
+                        if (worker_log)
+                            steps.mark(tower::scratch::stamp(now), l.slot, !l.pending ?
+                                (now < l.target ? 'I' : 'W') : l.pending->remaining.empty() ? 'R' : 'W');
+#endif
                         if (progress)
                             progress->sample(now);
                         if (!l.pending) {
@@ -812,6 +825,8 @@ int main(int argc, char** argv) try {
 #ifdef TOWER_SCRATCH
                         if (!sockets.empty())
                             sockets[l.slot].gap = gaps[l.slot].ns;
+                        if (worker_log)
+                            steps.mark(tower::scratch::stamp(finish), l.slot, 'C');
 #endif
                         complete(i, l, l.pending->accepted, finish);
                         l.pending.reset();
@@ -821,6 +836,10 @@ int main(int argc, char** argv) try {
                             --active;
                     }
                 }
+#ifdef TOWER_SCRATCH
+                if (worker_log)
+                    steps.mark(tower::scratch::stamp(), 0, 0);
+#endif
                 if (progress)
                     progress->sample(Clock::now());
             } catch (const std::exception& e) {
@@ -975,6 +994,11 @@ int main(int argc, char** argv) try {
         }
     }
     pool.clear();
+#ifdef TOWER_SCRATCH
+    if (worker_log && !failed)
+        for (size_t j = 0; j < gaps.size(); ++j)
+            worker_log->gap_end[j] = gaps[j].end;
+#endif
     if (failed)
         throw std::runtime_error("benchmark request failed, incomplete results, " + first_error);
 #ifdef __linux__

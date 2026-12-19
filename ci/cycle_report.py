@@ -293,6 +293,8 @@ def validate(row, *, local_maintenance=False):
     check(("cache_trial" in row) == ("reopened_cache_mib" in row) == cache, "cache trial identity")
     check(("SIZ" in row) == cache and not (cache and "rotation_trial" in row) and
           ("rotation_trial" in row or cache) == ("scratch_descriptor_pages" in m), "missing control identity")
+    if "worker_gaps" in row:
+        check(row["worker_gaps"] == 1 and row.get("socket_trace") == "tls", "unexpected worker timing")
     if "socket_trace" in row:
         check(local_maintenance and cache and row["cache_trial"] in (2, 5) and gaps and
               row["socket_trace"] in ("tls", "poll"), "invalid socket trace")

@@ -45,13 +45,13 @@ static_assert(sizeof(ClientSocket) == 19 * sizeof(uint64_t));
 
 // Scratch binaries only. Separate fixed-size anonymous files for the two
 // processes. The launcher reads the server file only after process loss.
-template<class Row>
+template<class Row, size_t count = trace_limit>
 class SocketTrace {
     std::span<Row> rows;
 
   public:
-    SocketTrace() {
-        auto value = std::getenv("TOWER_SCRATCH_SOCKET_FD");
+    explicit SocketTrace(const char* setting_name = "TOWER_SCRATCH_SOCKET_FD") {
+        auto value = std::getenv(setting_name);
         if (!value)
             return;
         auto end = value + std::string_view(value).size();
@@ -59,7 +59,7 @@ class SocketTrace {
         auto parsed = std::from_chars(value, end, fd);
         struct stat st{};
         constexpr int seals = F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
-        constexpr size_t bytes = trace_limit * sizeof(Row);
+        constexpr size_t bytes = count * sizeof(Row);
         if (parsed.ec != std::errc{} || parsed.ptr != end || fd < 3 ||
             fcntl(fd, F_GET_SEALS) != seals || fstat(fd, &st) || !S_ISREG(st.st_mode) ||
             st.st_nlink || st.st_size != off_t(bytes))
@@ -67,7 +67,7 @@ class SocketTrace {
         auto data = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         if (data == MAP_FAILED)
             throw std::runtime_error("cannot map scratch socket recording");
-        rows = {new (data) Row[trace_limit]{}, trace_limit};
+        rows = {new (data) Row[count]{}, count};
     }
     SocketTrace(const SocketTrace&) = delete;
     SocketTrace& operator=(const SocketTrace&) = delete;
