@@ -11,7 +11,7 @@ import time
 
 from allocator_trial import OPTIONS
 from cycle_ledger import expires, key, layout, replay, value
-from cycle_report import WIRE_SUITES, independent_order, matched_mget_order
+from cycle_report import SPACE, WIRE_SUITES, independent_order, matched_mget_order
 from durable_report import check
 from fill_report import read
 from route_trial import measure, serve
@@ -55,7 +55,7 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
     profile = label.startswith(("cycle-nativejoin-", "cycle-nativehold-"))
     worker = label.startswith("cycle-nativeworker")
     handoff = worker or label.startswith(("cycle-nativeinlinehold-", "cycle-nativeinlinejoin-"))
-    handoff = handoff or WIRE_SUITES.get(path.name) == "pcie-space"
+    handoff = handoff or WIRE_SUITES.get(path.name) in SPACE
     admission = (independent or arrays or profile or handoff or
                  label.startswith("cycle-nativeburst-") or (turnover and mtls is not None))
     if admission:
@@ -159,7 +159,7 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
             if groups and m["group_probes"]:
                 for k in ("group_probe_reads", "group_probe_cached", "group_probe_joins"):
                     o[k] = m[prefix+k]
-            if WIRE_SUITES.get(path.name) == "pcie-space":
+            if WIRE_SUITES.get(path.name) in SPACE:
                 for field in ("ring_retired_pages", "ring_relocated_pages", "ring_async_reads", "ring_async_writes"):
                     o[field] = m[prefix + field]
             o["accepted"] = m[prefix+"accepted"] - base[prefix+"accepted"]

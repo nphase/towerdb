@@ -13,7 +13,7 @@ import tempfile
 import time
 
 import wire_hosts
-from cycle_report import (ADMISSIONS, MULTI, OWNER_WATCHED, PCIE, PROFILED, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
+from cycle_report import (ADMISSIONS, MULTI, OWNER_WATCHED, PCIE, PROFILED, SPACE, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
                           proxy_mode, space_arm, validate, wire_arguments, wire_order)
 from cycle_trial import run
 from durable_report import check
@@ -47,6 +47,9 @@ def issue(args, case):
     window = "--windows-gaps" if WIRE_SUITES[case] == "gaps" else "--windows"
     if WIRE_SUITES[case] in STREAMING:
         seconds, window = "300", "--windows-stream"
+    clients = "20"
+    if WIRE_SUITES[case] == "pcie-sockets":
+        clients, window = str(space_arm(case)["clients"]), "--windows-stream"
     watch = ["--watch-cpu", "7"] if WIRE_SUITES[case] in WATCHED else []
     if WIRE_SUITES[case] in ADMISSIONS:
         watch.append("--announce-start")
@@ -60,7 +63,7 @@ def issue(args, case):
     if args.separate_kernels:
         cpus = "0,1"  # The independent probe keeps CPU 3 on the client host.
     cmd = ["taskset", "-c", cpus, "./latency", *trace, "--churn-ms", "100", window,
-           "--poll-workers", "2", *watch, *auth, port, "20", rate, seconds, count]
+           "--poll-workers", "2", *watch, *auth, port, clients, rate, seconds, count]
 
     def cpu():
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -271,7 +274,7 @@ if __name__ == "__main__":
                   and args.scratch_rebind and args.scratch_rebind.is_absolute()
                   and args.scratch_rebind.is_file() and os.access(args.scratch_rebind, os.X_OK)
                   and os.environ.get("TOWER_SCRATCH_SERIAL"), "dedicated controller and reset hook required")
-            selection = (space_arm(args.output.name) if WIRE_SUITES[args.output.name] == "pcie-space" else
+            selection = (space_arm(args.output.name) if WIRE_SUITES[args.output.name] in SPACE else
                          dict(slot=wire_order("pcie").index(args.output.name)+1))
             scratch = dict(pci=args.scratch_pci, serial=os.environ["TOWER_SCRATCH_SERIAL"],
                            rebind=args.scratch_rebind, **selection)

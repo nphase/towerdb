@@ -18,14 +18,17 @@ struct Region {
 inline Region region{};
 inline Region select(std::string_view expected, std::string_view actual,
                      std::string_view index, uint64_t total) {
+    const bool sockets = index.starts_with("split-");
+    if (sockets)
+        index.remove_prefix(6);
     const bool wide = index.starts_with("wide-");
     const bool control = wide || index.starts_with("near-");
     if (control)
         index.remove_prefix(5);
-    if (expected.empty() || expected != actual || index.size() != 1 ||
+    if ((sockets && !control) || expected.empty() || expected != actual || index.size() != 1 ||
         index.front() < '1' || index.front() > '8')
         throw std::invalid_argument("invalid scratch serial or trial number");
-    auto slot = uint64_t(index.front() - '0') + (control ? 8 : 0);
+    auto slot = uint64_t(index.front() - '0') + (sockets ? 16 : control ? 8 : 0);
     Region trial{slot, total, wide ? 4 * pages : pages};
     if (trial.base() + trial.length > total)
         throw std::invalid_argument("scratch trial outside namespace");

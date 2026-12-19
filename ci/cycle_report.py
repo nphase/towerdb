@@ -29,8 +29,9 @@ def live_order():
 
 
 def wire_order(suite="wire"):
-    if suite == "pcie-space":
-        arms = ("near", "wide", "widetrace", "neartrace")
+    if suite in ("pcie-space", "pcie-sockets"):
+        arms = (("near", "wide", "widetrace", "neartrace") if suite == "pcie-space"
+                else ("near20", "near60", "wide60", "wide20"))
         return [f"cycle-nativeinline{arm}-16000-mtls-58000-packed-{rep}"
                 for rep in (1, 2) for arm in (arms if rep == 1 else reversed(arms))]
     if suite in ("handoff", "pcie"):
@@ -74,7 +75,8 @@ def wire_order(suite="wire"):
 TARGET_WATCHED = ("targetwatch", "reportcpu")
 OWNER_WATCHED = ("ownerwatch", *TARGET_WATCHED)
 MULTI = ("multidrive", *OWNER_WATCHED)
-PCIE = ("pcie", "pcie-space")
+SPACE = ("pcie-space", "pcie-sockets")
+PCIE = ("pcie", *SPACE)
 ADMISSIONS = ("admission", "turnover", "burst", "handoff", *PCIE)
 WIRE_MODES = (*ADMISSIONS, "minute", "gaps", "proxy", "clock", "stream", "pulse", "native", "nativecheck", *MULTI)
 PROFILED = ("turnover", "proxy", "clock", "stream", "pulse", "native", "nativecheck")
@@ -85,11 +87,15 @@ WIRE_SUITES = {case: suite for suite in ("wire", *WIRE_MODES) for case in wire_o
 
 def space_arm(case):
     """Fixed disjoint reservations, including when a control changes geometry."""
-    check(WIRE_SUITES.get(case) == "pcie-space", "unknown space trial")
-    index = wire_order("pcie-space").index(case) + 1
+    suite = WIRE_SUITES.get(case)
+    check(suite in SPACE, "unknown space trial")
+    index = wire_order(suite).index(case) + 1
     arm = "wide" if "wide" in case else "near"
-    return dict(region=f"{arm}-{index}", slot=index + 8, pages=524288 if arm == "wide" else 131072,
-                trace="trace" in case)
+    sockets = suite == "pcie-sockets"
+    prefix = "split-" if sockets else ""
+    return dict(region=f"{prefix}{arm}-{index}", slot=index + (16 if sockets else 8),
+                pages=524288 if arm == "wide" else 131072, trace="trace" in case,
+                clients=60 if case.split("-")[1].endswith("60") else 20)
 
 
 def proxy_mode(case):
@@ -183,7 +189,8 @@ def validate(row):
     rate = int(row["case"].split("-")[2]) if wire else 16000
     check(traced or live or row["case"] in order(timed), "unknown trial")
     seconds = 300 if suite in STREAMING else 60 if minute else 6 if traced or live else 12
-    control = space_arm(row["case"]) if suite == "pcie-space" else None
+    control = space_arm(row["case"]) if suite in SPACE else None
+    clients = control["clients"] if control else 20
     if control and control["trace"]:
         seconds = 16
     if suite == "arrays":
@@ -191,19 +198,22 @@ def validate(row):
     label, keys, policy, _ = row["case"].rsplit("-", 3)
     n, pack = int(keys), policy == "packed"
     flags = {"poll_gaps": 1} if gaps else {}
-    check(("STREAM" in row) == (suite in STREAMING), "unexpected stream mode")
+    streaming = suite in STREAMING or suite == "pcie-sockets"
+    check(("STREAM" in row) == streaming, "unexpected stream mode")
     check(("WATCH" in row) == (suite in WATCHED), "unexpected observer mode")
     if suite in WATCHED:
         flags["watch_cpu"] = 7
     if suite == "reportcpu":
         flags["report_cpu"] = 5
-    if suite in STREAMING:
+    if streaming:
         flags["stream_slots"] = 16384
         peaks = [w["peak_kib"] for w in row["windows"]]
         check(0 < row["STREAM"]["peak_per_lane"] <= flags["stream_slots"] and
               len(peaks) == seconds and min(peaks) > 0 and peaks == sorted(peaks),
               "stream queue or resident memory")
-    check(row["plan"] == dict(keys=n, clients=20, rate=rate, seconds=seconds, windows=1, poll_workers=2,
+    if clients != 20:
+        flags["key_lanes"] = 20
+    check(row["plan"] == dict(keys=n, clients=clients, rate=rate, seconds=seconds, windows=1, poll_workers=2,
                               mixed_records=1, write_keys=n, max_value_bytes=8192, max_key_bytes=256,
                               capacity=1, churn_ms=100, **flags) and row["checked"] == n and
           ("start_ns" not in row if wire else row["start_ns"] > 0) and
@@ -221,7 +231,8 @@ def validate(row):
         pages = control["pages"] if control else 131072
         expected.update(nvme_namespace_pages=pages, nvme_shard_pages=pages//4, scratch_pcie=1,
                         scratch_slot=control["slot"] if control else wire_order(suite).index(row["case"])+1)
-        check(m["scratch_device_pages"] >= (48 if control else 9)*131072 and row.get("rebind_ns", 0) > 0
+        regions = 80 if suite == "pcie-sockets" else 48 if control else 9
+        check(m["scratch_device_pages"] >= regions*131072 and row.get("rebind_ns", 0) > 0
               and row["reopen_ns"] > 0
               and row["verified_by_owner"] == [layout(n).count(i) for i in range(4)],
               "scratch geometry or restart coverage")
@@ -301,7 +312,7 @@ def validate(row):
     def total(k):
         return sum(o[k] for o in owners)
 
-    connections = 22 if suite == "arrays" else 21
+    connections = 22 if suite == "arrays" else clients + 1
     if suite in ADMISSIONS:
         from admission_report import connections as extra_sessions
         connections += extra_sessions(row["case"])

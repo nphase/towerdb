@@ -28,13 +28,16 @@ def threshold(pages):
     return ((pages - 7) * 93 + 99) // 100
 
 
-def report(rows):
-    check([r["case"] for r in rows] == wire_order("pcie-space"), "space schedule")
-    print("| Slot | Region MiB | Trace | Seconds | GET p99 µs | Dispatch p99 µs | RTT p99 µs | SET p99 µs | Late GETs | Missed seconds | Refused |")
-    print("|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+def report(rows, suite="pcie-space"):
+    check([r["case"] for r in rows] == wire_order(suite), "space schedule")
+    print("| Slot | Region MiB | Sockets | Trace | Seconds | GET p99 µs | Dispatch p99 µs | RTT p99 µs | SET p99 µs | Late GETs | Missed seconds | Refused |")
+    print("|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|")
     versions = {}
     for r in rows:
         mode = space_arm(r["case"])
+        if suite == "pcie-sockets":
+            from socket_scaling import counters
+            counters(r)
         m = r["info"]
         seconds = r["plan"]["seconds"]
         initial, maximum = occupancy(seconds)
@@ -51,7 +54,19 @@ def report(rows):
             check((min(activity) > 0) if m["checkpoints"] else (not any(activity)), "cleaner counters")
         g, d = r["GET"], exact_deadlines(r)
         trace = "yes" if mode["trace"] else "no"
-        print(f'| {mode["slot"]} | {mode["pages"]//256} | {trace} | {seconds} | '
+        print(f'| {mode["slot"]} | {mode["pages"]//256} | {mode["clients"]} | {trace} | {seconds} | '
               f'{g["p99_ns"]/1000:,.1f} | {g["dispatch_p99_ns"]/1000:,.1f} | '
               f'{g["rtt_p99_ns"]/1000:,.1f} | {r["SET"]["p99_ns"]/1000:,.1f} | '
               f'{d["late"]:,} | {d["missed_seconds"]} | {r["CAPACITY"]["refused"]:,} |')
+
+    if suite == "pcie-sockets":
+        print()
+        print("| Slot | Sockets | Blocked GETs | Wait after GET | Wait after SET | Blocked s | Other dispatch s | "
+              "8 KiB GET p99 µs | Worst second p99 ms |")
+        print("|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+        for r in rows:
+            d = r["DISPATCH"]
+            print(f'| {r["info"]["scratch_slot"]} | {r["plan"]["clients"]} | '
+                  f'{d["after_get"]+d["after_set"]:,} | {d["after_get"]:,} | {d["after_set"]:,} | '
+                  f'{d["blocked_ns"]/1e9:,.3f} | {d["other_ns"]/1e9:,.3f} | '
+                  f'{r["GET_8192"]["p99_ns"]/1000:,.1f} | {max(w["p99_ns"] for w in r["windows"])/1e6:,.3f} |')

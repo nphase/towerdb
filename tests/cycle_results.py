@@ -39,6 +39,7 @@ def check_kernels():
     wire_hosts.private_endpoint("10.0.1.2", "handoff")
     wire_hosts.private_endpoint("10.0.1.2", "pcie")
     wire_hosts.private_endpoint("172.29.2.1", "pcie-space")
+    wire_hosts.private_endpoint("172.29.2.1", "pcie-sockets")
     for host in ("127.0.0.1", "192.0.2.1", "0.0.0.0", "172.32.0.1", "no-host"):
         reject(lambda ip: wire_hosts.private_endpoint(ip, "turnover"), host)
     reject(lambda mode: wire_hosts.private_endpoint("172.31.0.1", mode), "ownerwatch")
@@ -79,6 +80,11 @@ def check_space():
     assert [a["pages"]//256 for a in arms] == [512, 2048, 2048, 512, 512, 2048, 2048, 512]
     assert pcie_space.occupancy(60) == ((28871, 29539, 28992, 28614), (103515, 105432, 102599, 101564))
     assert pcie_space.threshold(32768) == 30468 and pcie_space.threshold(131072) == 121891
+    sockets = [space_arm(case) for case in wire_order("pcie-sockets")]
+    assert [a["slot"] for a in sockets] == list(range(17, 25))
+    assert [a["clients"] for a in sockets] == [20, 60, 60, 20, 20, 60, 60, 20]
+    assert [a["pages"]//256 for a in sockets] == [512, 512, 2048, 2048, 2048, 2048, 512, 512]
+    assert all(a["region"].startswith("split-") and not a["trace"] for a in sockets)
     reject(space_arm, wire_order("pcie")[0])
     # A previous SET can delay multiple future GETs on the same connection.
     arrivals = [0, 100, 300, 400, 500]

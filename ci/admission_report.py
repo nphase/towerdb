@@ -43,9 +43,10 @@ def verify(row):
               "invalid admission timing")
         previous = due+times[-1]
     stats = row["info"]
-    expected = 21 + count  # one preload and 20 persistent connections
-    from cycle_report import WIRE_SUITES, space_arm
-    idle = (WIRE_SUITES.get(row["case"]) == "pcie-space" and space_arm(row["case"])["pages"] == 524288)
+    from cycle_report import SPACE, WIRE_SUITES, space_arm
+    control = space_arm(row["case"]) if WIRE_SUITES.get(row["case"]) in SPACE else None
+    expected = 1 + (control["clients"] if control else 20) + count
+    idle = control and control["pages"] == 524288
     check(sum(o["accepted"] for o in stats["owners"]) == expected
           and all((o["ring_async_commits"] == 0 if idle else o["ring_async_commits"] > 0) for o in stats["owners"]),
           "owner or cleaner counters")

@@ -29,3 +29,9 @@ python3 -B "$ROOT/ci/wire_report.py" --pcie-space --separate-kernels --results s
 python3 -B "$ROOT/ci/pcie_trace.py" space.jsonl --collect "$OUT" > traces.jsonl
 python3 -B "$ROOT/ci/pcie_trace.py" space.jsonl --results traces.jsonl
 ```
+
+## Separating reply waits from service time
+
+The [original 47 ms result](remote-ssd.md#what-caused-the-47-ms-tail) makes queueing on an individual connection a plausible cause of long scheduled latencies. The next comparison varies the number of sockets on both region sizes. Keep the 20 logical arrival streams. Run the existing [client connection experiment](socket-count.md) over private mutual TLS with two polling threads. The 60-socket client assigns each key to a fixed connection by key ID modulo 60. All operations on a key remain ordered. Check every socket's GET and SET counts against the scheduled key IDs and compare the final versions. More sockets also change concurrency, owner assignment for incoming connections and client polling work.
+
+For this comparison only, use `--pcie-sockets` in the [two-host procedure](remote-ssd.md#procedure), including collection and reporting. Use a fresh directory and reserve 24 GiB through 40 GiB exclusively on the same disposable namespace. These eight trials use the streaming reporter for both socket counts. Each lasts a minute without new sessions, tracing or value caching. Run 20 then 60 on 512 MiB, 60 then 20 on 2 GiB and then reverse all four. Keep misses, refusals and worst seconds. Compare the scheduled end-to-end tail, the round trip, and the total GET delay from previous replies separately. A backlog can include many future requests waiting behind one late exchange.

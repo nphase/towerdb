@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from cycle_ledger import write_volume
-from cycle_report import (ADMISSIONS, OWNER_WATCHED, PCIE, PROFILED, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
+from cycle_report import (ADMISSIONS, OWNER_WATCHED, PCIE, PROFILED, SPACE, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
                           proxy_mode, validate, wire_arguments, wire_order)
 import admission_report
 import burst_report
@@ -64,7 +64,7 @@ def verify(row):
     check(row["case"] in WIRE_SUITES, "unexpected path")
     # The streaming client reports resident memory. Absolute peak exchange
     # timestamps and all other peak diagnostics remain loopback-only.
-    allowed = {"peak_kib"} if WIRE_SUITES[row["case"]] in STREAMING else set()
+    allowed = {"peak_kib"} if WIRE_SUITES[row["case"]] in (*STREAMING, "pcie-sockets") else set()
     check(all({k for k in w if k.startswith("peak_")} == allowed for w in row["windows"]), "local timing")
     check(not {"_origin", "domain", "origin"}.intersection(row), "local clock in report")
     suite = WIRE_SUITES[row["case"]]
@@ -173,9 +173,9 @@ def report(rows, suite="wire", *, separate=False):
     if suite in ADMISSIONS:
         for row in rows:
             verify(row)
-        if suite == "pcie-space":
+        if suite in SPACE:
             from pcie_space import report as compare_space
-            compare_space(rows)
+            compare_space(rows, suite)
             storage(rows)
         elif suite == "burst":
             burst_report.report(rows)
@@ -275,7 +275,7 @@ if __name__ == "__main__":
     if args.baseline and (args.suite != "handoff" or args.separate_kernels or not args.results):
         cli.error("--baseline requires a local --handoff --results comparison")
     if args.separate_kernels and args.suite not in ("turnover", "handoff", *PCIE):
-        cli.error("--separate-kernels requires --turnover, --handoff, --pcie or --pcie-space")
+        cli.error("--separate-kernels requires --turnover, --handoff or a PCIe schedule")
     if args.collect:
         pairs = []
         for case in wire_order(args.suite):

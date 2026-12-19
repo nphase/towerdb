@@ -97,6 +97,20 @@ int main() {
                                 slot, trial.base() + trial.length - 1);
             });
     }
+    constexpr auto split_capacity = 80 * scratch::pages;
+    for (uint64_t i = 1; i <= 8; ++i) {
+        for (auto size : {"near-", "wide-"}) {
+            auto slot = std::string("split-") + size + std::to_string(i);
+            auto trial = scratch::select("disk", "disk", slot, split_capacity);
+            CHECK(trial.slot == i + 16 && trial.base() == controls + (i - 1) * 4 * scratch::pages);
+            CHECK(trial.length == (slot.starts_with("split-near") ? 1 : 4) * scratch::pages);
+            rejects<std::invalid_argument>([&] {
+                scratch::select("disk", "disk", slot, trial.base() + trial.length - 1);
+            });
+        }
+    }
+    for (auto slot : {"split-1", "split-wide-0", "split-near-9", "split-wide-09", "split-split-wide-1"})
+        rejects<std::invalid_argument>([&] { scratch::select("disk", "disk", slot, split_capacity); });
     for (auto slot : {"", "0", "9", "10", "01", " 1", "-1", "x", "wide-0", "near-9", "wide-01", "wide-"})
         rejects<std::invalid_argument>([&] { scratch::select("disk", "disk", slot, controls); });
     rejects<std::invalid_argument>([&] { scratch::select("a", "b", "1", capacity); });
