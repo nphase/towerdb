@@ -192,6 +192,8 @@ With multiple owners and `--async-reclaim`, INFO reports `reactor_I_ring_cleanup
 
 Use [`--coalesce-reclaim`](coalesce.md) with `--async-reclaim` to submit adjacent relocation extents together. It increases the publication buffer by 36 KiB per owner. The default still submits one write per extent. In INFO, compare `ring_async_writes` with `ring_async_extents` on an idle owner. With multiple owners use the `reactor_I_` prefix.
 
+[`--wide-reclaim`](wide-reclaim.md) lets automatic cleaning move up to seven extents within one publication when the log has room. It requires `--coalesce-reclaim`. Direct checkpoint requests and low-space slices keep the four-extent limit. Each device command still transfers at most 48 KiB. INFO reports `wide_reclaim` and, when enabled, `ring_wide_commits` after the final flush. On a multi-owner server use `reactor_I_ring_wide_commits`. Leave this option off by default.
+
 For [multi-owner cleaning traces](read-queue.md#where-reads-wait), use `--trace-owners --trace-capacity` on the native server and `--trace-capacity` on the loopback latency client. This keeps routing data and reserves space for 262,144 requests, 524,288 maintenance intervals, 262,144 reclamation intervals with asynchronous cleaning, and 65,536 long poll gaps. Stop the server gracefully to collect the log.
 
 With asynchronous reclamation, request tracing also captures [cleaner boundaries](reclaim-traces.md). Add `--trace-reclaim-cpu` for thread CPU samples. It requires `--async-reclaim` and one of `--trace-requests`, `--trace-capacity` or `--trace-owners`. Keep these diagnostics off in baseline runs.

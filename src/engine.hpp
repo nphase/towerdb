@@ -150,6 +150,7 @@ class Engine {
         uint64_t checkpoint = 0;
         unsigned bank = 0;
         size_t start = 0, count = 0, changed = 0;
+        size_t reclaim_limit = slice_extents;
     };
     uint64_t checkpoint_id = 0;
     bool defer_unscanned = false, skip_empty = false;
@@ -159,7 +160,7 @@ class Engine {
     void inspect_expiry(uint64_t now, size_t slot, const Record& r);
     void plan_expiry(uint64_t now, CopyBatch& batch);
     bool stage_expiry(uint64_t now, CopyBatch& batch, AsyncCommit& writer);
-    void plan_reclaim(CopyBatch& batch);
+    void plan_reclaim(CopyBatch& batch, bool wide);
     void stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, bool coalesce);
     void plan_copy(CopyBatch& batch, size_t budget);
     bool apply_copy(uint64_t now, CopyBatch& batch, AsyncCommit* writer);

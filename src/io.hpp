@@ -60,7 +60,12 @@ struct DataWrite {
 // completes. A submission or completion error is fatal at every stage.
 class AsyncCommit {
   public:
-    static constexpr size_t max_reclaim_pages = 12;
+    // A wide publication can use two DMA runs plus one split at wrap.
+    // The device still needs room for at most four extents per command.
+    static constexpr size_t run_extents = 4;
+    static constexpr size_t max_reclaim_pages = 3 * run_extents;
+    static constexpr size_t wide_extents = AsyncReader::copy_slots - 1;
+    static_assert(wide_extents == 7);
     enum class Stage { idle, shadow, data, data_flush, descriptor, final_flush };
     Stage current_stage() const { return stage; }
     size_t unissued_extents() const { return unissued.size(); }
@@ -81,7 +86,8 @@ class AsyncCommit {
             // Stop at a physical discontinuity, including the end of
             // the owner's circular range. The logical extents stay intact.
             size_t pages = first.data.size() / page;
-            while (count < unissued.size() && unissued[count].block == first.block + pages) {
+            while (count < run_extents && count < unissued.size() &&
+                   unissued[count].block == first.block + pages) {
                 pages += unissued[count].data.size() / page;
                 ++count;
             }
@@ -144,12 +150,20 @@ class AsyncCommit {
         if (stage != Stage::idle || block > 1 || data.size() != page)
             throw std::logic_error("invalid async commit");
         if (coalesce) {
-            if (extents.size() > 4)
+            if (extents.size() > wide_extents)
                 throw std::logic_error("oversized reclamation slice");
             for (const auto& e : extents)
                 if (e.block < 2 || e.block > UINT64_MAX - 3 || e.data.empty() ||
                     e.data.size() > 3 * page || e.data.size() % page)
                     throw std::logic_error("invalid reclamation extent");
+            if (extents.size() > run_extents) {
+                unsigned breaks = 0;
+                for (size_t i = 1; i < extents.size(); ++i) {
+                    const auto& prior = extents[i - 1];
+                    if (extents[i].block != prior.block + prior.data.size() / page && ++breaks > 1)
+                        throw std::logic_error("fragmented reclamation slice");
+                }
+            }
         }
         combine = coalesce;
         commands = 0;

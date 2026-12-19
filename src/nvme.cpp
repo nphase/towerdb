@@ -266,7 +266,7 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
     void submit_run(std::span<const DataWrite> run) override {
         // Copy straight into the one publication DMA buffer. A run can
         // never include either descriptor or cross a namespace slice.
-        if (!commit_dma || run.size() < 2 || run.size() > 4 || current_stage() != Stage::data)
+        if (!commit_dma || run.size() < 2 || run.size() > run_extents || current_stage() != Stage::data)
             throw std::logic_error("unexpected NVMe relocation run");
         const auto block = run.front().block;
         size_t used = 0;

@@ -143,7 +143,7 @@ template <class Clock> class BasicReactor {
     Phase reclamation = Phase::off, expiry = Phase::off;
     bool foreground_due = false, coalesce_reclaim = false, pace_groups = false;
     bool scale_reclaim = false, ttl_probes = false, ttl_reclaim = false;
-    bool coalesce_reclaim_reads = false;
+    bool coalesce_reclaim_reads = false, wide_reclaim = false;
     ResumeGets resume_gets = ResumeGets::off;
     static constexpr unsigned max_extra_slices = 16;
     unsigned extra_slices = 0;
@@ -336,7 +336,7 @@ template <class Clock> class BasicReactor {
             reclaim_trace = requests->reclaim(trace_owner, db.epoch() + 1, extra_slices);
         if (reclaim_trace)
             reclaim_trace->begin = clock.point();
-        db.plan_reclaim(*copy);
+        db.plan_reclaim(*copy, wide_reclaim);
         submit_copy();
         if (slice_watch && !copy_pending)
             maintenance_slice.loaded();
@@ -781,6 +781,7 @@ template <class Clock> class BasicReactor {
                 maintenance_slice.finish();
             reclamation = Phase::idle;
             ++reclaim_commits;
+            wide_commits += copy->reclaim_limit > Engine::slice_extents;
             reclaim_writes += writer->data_commands();
             // A queued SET can reach the reserve while the cleaner is
             // relocating a run of live records. Try bounded extra slices
@@ -1021,7 +1022,12 @@ template <class Clock> class BasicReactor {
     size_t reclaim_commits = 0, reclaim_extents = 0, reclaim_extra_slices = 0;
     uint64_t extra_runs = 0, extra_ns = 0, extra_max_ns = 0, extra_ge_250us = 0;
     size_t reclaim_writes = 0, paced_groups = 0, resumed_gets = 0;
-    size_t reclaim_reads_saved = 0;
+    size_t reclaim_reads_saved = 0, wide_commits = 0;
+    void enable_wide_reclaim() {
+        if (!coalesce_reclaim)
+            throw std::invalid_argument("wide reclamation requires combined relocation writes");
+        wide_reclaim = true;
+    }
     size_t reclaim_growth_slices = 0, reclaim_timer_slices = 0, reclaim_pressure_slices = 0;
     void enable_coalesced_reclaim_reads() {
         if (reclamation == Phase::off)

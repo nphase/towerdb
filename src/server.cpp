@@ -109,7 +109,7 @@ struct Config {
     size_t ring_start_pct = 0, expiry_budget = 0, reclaim_pause_us = 0;
     bool async_appends = false, async_reclaim = false, async_expiry = false;
     bool trace_reclaim_cpu = false, pack_reclaim = false, ring_cache = false;
-    bool coalesce_reclaim_reads = false, pace_reclaim = false;
+    bool coalesce_reclaim_reads = false, pace_reclaim = false, wide_reclaim = false;
     bool allow_shard_checkpoints = false;
     bool coalesce_reclaim = false, pace_groups = false, scale_reclaim = false;
     ResumeGets resume_gets = ResumeGets::off;
@@ -141,6 +141,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--scale-reclaim") {
             c.scale_reclaim = true;
+            continue;
+        }
+        if (k == "--wide-reclaim") {
+            c.wide_reclaim = true;
             continue;
         }
         if (k == "--pace-reclaim") {
@@ -425,6 +429,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--pace-groups requires --async-reclaim and --group-sets above 1");
     if (c.coalesce_reclaim_reads && !c.async_reclaim)
         throw std::invalid_argument("--coalesce-reclaim-reads requires --async-reclaim");
+    if (c.wide_reclaim && !c.coalesce_reclaim)
+        throw std::invalid_argument("--wide-reclaim requires --coalesce-reclaim");
     if (c.coalesce_reclaim && !c.async_reclaim)
         throw std::invalid_argument("--coalesce-reclaim requires --async-reclaim");
     if (c.async_reclaim && (c.format != Engine::Format::ring || !c.async_writes))
@@ -763,6 +769,8 @@ struct Server {
             }
             inbox->reclaim_commits = reactor->reclaim_commits;
             inbox->reclaim_extents = reactor->reclaim_extents;
+            if (cfg.wide_reclaim)
+                inbox->wide_commits = reactor->wide_commits;
             inbox->reclaim_reads = reactor->copy_reads;
             inbox->reclaim_reads_saved = reactor->reclaim_reads_saved;
             if (cfg.pace_reclaim) {
@@ -1018,6 +1026,8 @@ struct Server {
                     field(prefix + "ring_extra_max_ns", peer.extra_max_ns);
                     field(prefix + "ring_extra_ge_250us", peer.extra_ge_250us);
                     field(prefix + "ring_async_commits", sample.reclaim_commits);
+                    if (cfg.wide_reclaim)
+                        field(prefix + "ring_wide_commits", peer.wide_commits);
                     field(prefix + "ring_async_extents", peer.reclaim_extents);
                     field(prefix + "ring_async_reads", peer.reclaim_reads);
                     field(prefix + "ring_async_reads_saved", peer.reclaim_reads_saved);
@@ -1200,6 +1210,7 @@ struct Server {
         field("reclaim_pause_us", cfg.reclaim_pause_us);
         field("allow_shard_checkpoints", cfg.allow_shard_checkpoints);
         field("pace_reclaim", cfg.pace_reclaim);
+        field("wide_reclaim", cfg.wide_reclaim);
         field("pack_reclaim", cfg.pack_reclaim);
         field("pace_groups", cfg.pace_groups);
         if (!group && cfg.pace_groups)
@@ -1281,6 +1292,8 @@ struct Server {
                 field("ring_deleted_slots", engine->deleted_slots());
                 field("ring_async_commits", reactor->reclaim_commits);
                 field("ring_async_extents", reactor->reclaim_extents);
+                if (cfg.wide_reclaim)
+                    field("ring_wide_commits", reactor->wide_commits);
                 field("ring_async_reads", reactor->copy_reads);
                 field("ring_async_reads_saved", reactor->reclaim_reads_saved);
                 field("ring_async_writes", reactor->reclaim_writes);
@@ -1862,6 +1875,8 @@ struct Server {
             reactor->enable_async_ttl_sets(cfg.ttl_probes, cfg.ttl_reclaim);
         if (cfg.coalesce_reclaim_reads)
             reactor->enable_coalesced_reclaim_reads();
+        if (cfg.wide_reclaim)
+            reactor->enable_wide_reclaim();
         if (cfg.scale_reclaim)
             reactor->enable_scaled_reclaim();
         if (cfg.pace_reclaim)

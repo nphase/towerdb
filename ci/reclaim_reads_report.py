@@ -16,22 +16,28 @@ from stream_check import TARGET_NS, fields, verify
 from settle_cleaning import verify_pass, verify_settlement
 
 SOCKET_POLICIES = {"U": "mixed", "L": "local"}
-LAYOUT_ORDERS = ("OR", "RO", "ORRO", "ROOR", "orRO", "roOR", "orROORro", "roORROor")
+WIDTH_ORDERS = ("NW", "WN", "NWWN", "WNNW")
+LAYOUT_ORDERS = (*WIDTH_ORDERS, "OR", "RO", "ORRO", "ROOR", "orRO", "roOR", "orROORro", "roORROor")
 ORDERS = [*LAYOUT_ORDERS, "UL", "LU", "ULLU", "LUUL", "AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
 
 
-def idle(path, *, paced=False):
+def idle(path, *, paced=False, wide=False, paired_reads=False):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
-    modes = [False] if paced else [False, True]
+    modes = [False] if paced and not paired_reads else [False, True]
+    commits, combined_reads = (147, 293) if wide else (256, 256)
     check(len(rows) == 2 * len(modes), "incomplete idle comparison")
     cases = [(runtime, merged) for runtime in ("native", "seastar") for merged in modes]
     for row, (runtime, merged) in zip(rows, cases):
         if paced:
-            check(row["timer"] == 255 and row["growth"] == row["pressure"] == 0
-                  and row["observed_ns"] >= 2 * 10**9, "invalid idle pacing")
+            check(row["timer"] == commits - 1 and row["growth"] == row["pressure"] == 0
+                  and row["observed_ns"] >= (1 if wide else 2) * 10**9, "invalid idle pacing")
+        check(("wide" in row) == wide and (not wide or row["wide"] == 146 and row["writes"] == 294),
+              "wrong number of wide relocations")
+        if paired_reads:
+            check(row["writes"] == (294 if wide else 257), "unexpected output runs")
         check(row["runtime"] == runtime and row["combined"] is merged and row["observed_ns"] > 0
-              and row["commits"] == 256 and row["pages"] == 6542 and row["verified"] == 1023
-              and row["reads"] == (256 if merged else 1023), "wrong idle comparison")
+              and row["commits"] == commits and row["pages"] == 6286 + commits and row["verified"] == 1023
+              and row["reads"] == (combined_reads if merged else 1023), "wrong idle comparison")
     return rows
 
 
@@ -171,13 +177,20 @@ def validate(row, stream, merged, *, control=False, paced=False, settled=False, 
     reasons = dict(growth=0, timer=0, pressure=0)
     check(row.get("paced", False) is paced and len(row.get("pacing", [])) == (4 if paced else 0)
           and not (paced and (merged or control)), "wrong cleaner pacing")
+    wide = row.get("width", {}).get("enabled", False)
+    batches = row.get("width", {}).get("commits", [0]*4)
+    check(type(wide) is bool and len(batches) == 4 and (not wide or settled) and
+          all(type(n) is int and n >= 0 for n in batches) and bool(sum(batches)) == wide,
+          "invalid wide cleanup counts")
     for i, owner in enumerate(row["cleaner"]):
         commands, saved, commits = (owner[k] for k in ("reads", "reads_saved", "commits"))
-        # Up to two physical pieces at wrap and five logical sources. INFO
-        # can sample one additional submitted slice before its publication.
-        check(0 <= commits <= commands <= (commits + 1) * (2 if merged else 5)
+        # A wide slice can read three additional sources and write one
+        # more run. An unsettled INFO can include a pending read window.
+        windows = commits + int(not settled)
+        n = batches[i]
+        check(n <= commits <= commands <= windows * (2 if merged else 5) + n * (1 if merged else 3)
               and 0 <= saved <= 3 * commands and (merged or not saved)
-              and 0 <= owner["writes"] <= 2 * commits, "invalid owner counts")
+              and 0 <= owner["writes"] <= 2 * commits + n, "invalid owner counts")
         if paced:
             counts = row["pacing"][i]
             # One start per non-initial slice. INFO can include the
@@ -307,6 +320,10 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
         summary["blocked_fraction"] = (timing["blocked_ns"] / timing["dispatch_ns"]
                                        if timing["dispatch_ns"] else None)
         check(("layout" in row) == layouts, "missing or unexpected replacement layout")
+        check(("width" in row) == (order in WIDTH_ORDERS), "missing or unexpected width data")
+        if order in WIDTH_ORDERS:
+            check(row["width"]["enabled"] == (mode == "W"), "changed automatic cleanup width")
+            summary["wide_commits"] = sum(row["width"]["commits"])
         if layouts:
             from set_layout_report import check_layout
             summary["layout"] = check_layout(row, mode, summary, identities, post_cleanup)

@@ -89,8 +89,9 @@ def verify_settlement(row, coverage, bounds):
               "unbalanced post-traffic counters")
         generations = last["commit_generations"] - start["commit_generations"]
         commits = last["ring_async_commits"]
+        wide = row.get("width", {}).get("commits", [0]*4)[i]
         check(commits == row["cleaner"][i]["commits"] and commits <= generations
-              and commits <= last["ring_retired_pages"] <= 12 * commits
+              and commits + 4*wide <= last["ring_retired_pages"] <= 12 * commits + 9*wide
               # Every relocated value occupies exactly three pages.
               and last["ring_relocated_pages"] % 3 == 0
               and last["ring_relocated_pages"] <= last["ring_retired_pages"],

@@ -19,7 +19,7 @@ from cleaning_seed import checksum
 from durable_report import check
 from resume_capacity import HOST, LOADER, OWNERS, certificates, env, four_controllers, kill, serve, target
 from route_capacity import LIMIT, parse, plan
-from reclaim_reads_report import LAYOUT_ORDERS, ORDERS, SOCKET_POLICIES, control_trigger
+from reclaim_reads_report import LAYOUT_ORDERS, ORDERS, SOCKET_POLICIES, WIDTH_ORDERS, control_trigger
 import set_commands
 import set_layout_trial
 import capacity_journal
@@ -59,7 +59,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     images = {root/f"disk{i}": uuid.uuid4() for i in range(OWNERS)}
     pages = layout["pages"] + 256
     layouts = comparison in LAYOUT_ORDERS
-    triggers = dict.fromkeys("ABPIMULORor", 75)
+    triggers = dict.fromkeys("ABPIMULORorNW", 75)
     if comparison and "C" in comparison:
         # Fail before allocating the images if this schedule cannot
         # separate foreground work from automatic reclamation.
@@ -236,7 +236,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         print("restoring", folder.name, count, flush=True)
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             if layouts:
-                copies, placement = replacements.install(Path(tmp), trial, mode.upper())
+                copies, placement = replacements.install(Path(tmp), trial, "R" if mode.upper() == "R" else "O")
             else:
                 copies = {}
                 for src, ident in images.items():
@@ -250,6 +250,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             options = flags + (["--coalesce-reclaim-reads"] if combined else [])
             if paced:
                 options.append("--pace-reclaim")
+            if mode == "W":
+                options.append("--wide-reclaim")
             if mode in "IM":
                 policy = "maintenance" if mode == "M" else "independent"
                 options[options.index("--resume-gets")+1] = policy
@@ -288,6 +290,12 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             cleaner = [{key: info[f"reactor_{i}_ring_async_{key}"]
                         for key in ("reads", "reads_saved", "writes", "commits")}
                        for i in range(OWNERS)]
+            if comparison in WIDTH_ORDERS:
+                wide = mode == "W"
+                fields = [f"reactor_{i}_ring_wide_commits" for i in range(OWNERS)]
+                check(info["wide_reclaim"] == wide and all((k in info) == wide for k in fields),
+                      "unexpected cleanup width")
+                extra["width"] = dict(enabled=wide, commits=[info.get(k, 0) for k in fields])
             if mode in "IM":
                 check(info["independent_gets"] and info["maintenance_gets"] == (mode == "M"),
                       "unexpected read resumption policy")
@@ -316,12 +324,13 @@ if __name__ == "__main__":
     cli.add_argument("--seconds", type=int, default=60)
     cli.add_argument("--rate", type=int, default=3000)
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
-    cli.add_argument("--compare-reads", "--compare-cleaning", "--compare-sockets", "--compare-layout", choices=ORDERS,
+    cli.add_argument("--compare-reads", "--compare-cleaning", "--compare-sockets", "--compare-layout",
+                     "--compare-reclaim-width", choices=ORDERS,
                      help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages, "
                           "I scans during foreground publication, M also scans during maintenance, "
                           "U uses mixed socket placement, L sends to the owning reactor, "
                           "O uses ordinary set pages, R rotates through 512 descriptor pages, "
-                          "lowercase inserts unrecorded controls")
+                          "lowercase inserts unrecorded controls, N and W compare four and seven extents")
     cli.add_argument("--record-publications", action="store_true",
                      help="capture every NVMe write and barrier for the layout comparison")
     cli.add_argument("--join-publications", action="store_true",

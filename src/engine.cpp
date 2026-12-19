@@ -901,7 +901,7 @@ bool Engine::stage_expiry(uint64_t now, CopyBatch& batch, AsyncCommit& writer) {
 // Read a bounded prefix in parallel, before decoding its extent boundaries.
 // Each record is at most three pages. A wrapped prefix can need one extra
 // DMA slot, since neither the device end nor a skipped suffix is readable.
-void Engine::plan_reclaim(CopyBatch& batch) {
+void Engine::plan_reclaim(CopyBatch& batch, bool wide) {
     if (!ring || dirty || !staged.empty() || batch.count || retirement.retired)
         throw std::logic_error("invalid reclamation source");
     io.service();
@@ -911,11 +911,18 @@ void Engine::plan_reclaim(CopyBatch& batch) {
     }
     if (!log.remaining)
         throw std::logic_error("empty reclamation source");
-    static_assert(slice_extents + 1 <= AsyncReader::copy_slots);
+    // Never change foreground reserves to fund an extra relocation.
+    // At most six three-page extents may need space before the last
+    // uses the normal relocation reserve. The eighth read slot covers wrap.
+    constexpr auto larger = AsyncCommit::wide_extents;
+    static_assert(larger + 1 <= AsyncReader::copy_slots);
+    const bool room = log.occupied - log.gap + (larger - 1) * relocation_reserve <= data_limit();
+    batch.reclaim_limit = wide && log.automatic && log.remaining_extents > slice_extents && room
+                              ? larger : slice_extents;
     batch.start = log.head;
     batch.checkpoint = generation;
     size_t block = log.head;
-    size_t left = std::min(log.remaining, slice_extents * relocation_reserve);
+    size_t left = std::min(log.remaining, batch.reclaim_limit * relocation_reserve);
     while (left) {
         auto& s = batch.sources.at(batch.count++);
         s.block = offset(active) + block;
@@ -934,17 +941,21 @@ void Engine::stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, 
     static_assert(slice_extents * relocation_reserve == AsyncCommit::max_reclaim_pages);
     if (!ring || !batch.count || batch.start != log.head || batch.checkpoint != generation)
         throw std::logic_error("stale reclamation source");
+    if (batch.reclaim_limit != slice_extents &&
+        !(batch.reclaim_limit == AsyncCommit::wide_extents && coalesce && log.automatic))
+        throw std::logic_error("invalid automatic reclamation width");
+    const auto expected = std::min(log.remaining, batch.reclaim_limit * relocation_reserve);
     std::string window;
-    window.reserve(slice_extents * relocation_reserve * page);
+    window.reserve(expected * page);
     for (size_t j = 0; j < batch.count; ++j) {
         auto& s = batch.sources[j];
         if (s.reading || s.bytes.size() != s.pages * page)
             throw std::logic_error("incomplete reclamation read");
         window += s.bytes;
     }
-    if (window.size() != std::min(log.remaining, slice_extents * relocation_reserve) * page)
+    if (window.size() != expected * page)
         throw std::logic_error("invalid reclamation window");
-    reclaim(now, slice_extents, nullptr, window);
+    reclaim(now, batch.reclaim_limit, nullptr, window);
     if (!begin_publication(writer, coalesce))
         throw std::logic_error("missing reclamation descriptor");
     batch.count = 0;
@@ -985,7 +996,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
     size_t saved = 0;
     // Keep every source page pinned until this entire slice is published.
     // Charge a deferred partial page in full before reading another extent.
-    budget = std::min(budget, slice_extents);
+    budget = std::min(budget, prefetched.empty() ? slice_extents : AsyncCommit::wide_extents);
     while (budget-- && log.remaining &&
            log.occupied - log.gap + size_t(!pending.bytes.empty()) <= data_limit()) {
         auto limit = std::min(log.remaining, span - log.gap - head);

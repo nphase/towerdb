@@ -59,7 +59,9 @@ def slice_rows(server, coalesce=False):
         yield tuple(row)
 
 
-def owner_slices(server, owners, coalesce=False, *, mixed=False):
+def owner_slices(server, owners, coalesce=False, *, mixed=False, wide=False):
+    check(not wide or coalesce, "wide cleaner requires combined writes")
+    maximum = 21 if wide else 12
     count, trailer = 0, None
     previous = [(0, 0, 0, 0)] * owners
     for line in server.splitlines():
@@ -74,10 +76,10 @@ def owner_slices(server, owners, coalesce=False, *, mixed=False):
                   (extra == 0 or (extra == last_extra+1 <= 16 and epoch == last_epoch+1)),
                   "cleaner order")
             unit = 1 if mixed else 3
-            commands = (int(written > 0) <= n <= min(2, written//unit) if coalesce
+            commands = ((written+11)//12 <= n <= min(3 if wide else 2, written//unit) if coalesce
                         else written == 3*n)
-            check(0 <= written <= retired <= 12 and written % unit == 0 and commands and
-                  retired in range(unit, 13, unit) and len(pairs) == 2*(8+n), "cleaner geometry")
+            check(0 <= written <= retired <= maximum and written % unit == 0 and commands and
+                  retired in range(unit, maximum+1, unit) and len(pairs) == 2*(8+n), "cleaner geometry")
             wall, cpu = pairs[::2], pairs[1::2]
             check(wall[0] > 0 and wall[0] >= last_wall and cpu[0] >= last_cpu and
                   wall == sorted(wall) and cpu == sorted(cpu), "cleaner clocks")

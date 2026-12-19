@@ -618,6 +618,126 @@ void async_reclamation(bool coalesce = false, bool combine_reads = false) {
     require(recovered.get("a", 0)->value == "new" && recovered.get("e", 0)->value == value);
 }
 
+void wide_bounds() {
+    Media io;
+    Engine db(io, 32, true, Engine::Format::ring);
+    Reactor normal(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+                   1, true, false, false, false, true, false);
+    try {
+        normal.enable_wide_reclaim();
+        require(false);
+    } catch (const std::invalid_argument&) {}
+    // Neither an eighth extent nor a second discontinuity is a legal
+    // relocation. Reject both before submitting the first data command.
+    for (auto size : {7, 8}) {
+        std::vector<DataWrite> parts;
+        for (int i = 0; i < size; ++i)
+            parts.push_back({2 + size_t(i) * (size == 7 ? 2 : 1), std::string(page, 'v')});
+        try {
+            io.start(0, std::string(page, 0), parts, true);
+            require(false);
+        } catch (const std::logic_error&) {}
+        require(io.sequence.empty() && io.current_stage() == AsyncCommit::Stage::idle);
+    }
+}
+
+void wide_source_wrap(bool merge) {
+    constexpr auto ring = Engine::Format::ring;
+    Media io;
+    { Engine seed(io, 96, true, ring); }
+    // Move the empty head six pages from the end. One short record and
+    // one full record leave two pages of padding. A 21-page prefix then
+    // needs 3+1 pages at the high end and 3+3+3+3+3+2 at the low end.
+    auto desc = io.read(1);
+    auto put = [&](size_t at, uint64_t value, size_t bytes) {
+        for (size_t i = 0; i < bytes; ++i)
+            desc[at+i] = char(value >> (i*8));
+    };
+    put(16, io.blocks - 2 - 6, 8);
+    put(page - 4, crc32c::compute(View(desc).substr(0, page - 4)), 4);
+    io.write(1, desc);
+    Engine db(io, 96, false, ring);
+    db.put({"0", "small"});
+    db.commit();
+    for (size_t i = 1; i < 63; ++i)
+        db.put({std::to_string(i), std::string(8192, char(i))});
+    db.commit();
+    require(db.needs_cleaning() && db.gap_pages() == 2);
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              1, true, false, false, false, true, true);
+    r.enable_wide_reclaim();
+    if (merge)
+        r.enable_coalesced_reclaim_reads();
+    io.hold_copy = io.forbid_sync = true;
+    r.advance();
+    require(r.copy_inflight() == (merge ? 3u : 8u));
+    require(r.copy_reads + r.reclaim_reads_saved == 8);
+    if (merge)
+        require(io.data[2].size() == 4*page && io.data[4].size() == 12*page && io.data[8].size() == 5*page);
+    else
+        require(io.data[9].size() == 2*page);
+    io.hold_copy = false;
+    r.shutdown();
+    require(io.sequence == "DDFWF" && db.checkpoints.retired_pages == 19 && r.wide_commits == 1);
+    require(!db.gap_pages() && db.ring_stats.released_padding == 2);
+    io.forbid_sync = false;
+    Engine reopened(io, 96, false, ring);
+    require(reopened.get("0", 0)->value == "small");
+    for (size_t i = 1; i < 63; ++i)
+        require(reopened.get(std::to_string(i), 0)->value == std::string(8192, char(i)));
+}
+
+void wide_reclamation(bool merge, bool pressure, bool manual) {
+    // At 63 live records the automatic pass can relocate seven. With 80,
+    // a seven-extent batch would spend space reserved for foreground work.
+    Media io;
+    Engine db(io, 96, true, Engine::Format::ring);
+    const size_t count = pressure ? 80 : 63;
+    const bool wide = !pressure && !manual;
+    auto value = [](size_t i) { return std::string(8192, char(i)); };
+    for (size_t i = 0; i < count; ++i)
+        db.put({std::to_string(i), value(i)});
+    db.commit();
+    if (manual)
+        db.checkpoint();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              1, true, false, false, false, true, true);
+    r.enable_wide_reclaim();
+    if (merge)
+        r.enable_coalesced_reclaim_reads();
+    io.hold_copy = io.forbid_sync = true;
+    r.advance();
+    const auto sources = wide ? 7u : 4u;
+    const auto reads = merge ? (wide ? 2u : 1u) : sources;
+    require(r.copy_inflight() == reads && r.reclaim_reads_saved == sources - reads);
+    require(!r.wide_commits && !r.reclaim_commits && r.reclaiming());
+    ReplyTarget before, set, after;
+    send(r, before, {"GET", "6"});
+    send(r, set, {"SET", "6", "updated"});
+    send(r, after, {"GET", "6"});
+    r.advance();
+    require(before.output == bulk(value(6)) && r.waiting() == 2);
+    io.hold_copy = false;
+    for (int i = 0; i < 64 && io.current_stage() != AsyncCommit::Stage::final_flush; ++i)
+        r.advance();
+    require(io.sequence == (wide ? "DDFWF" : "DFWF"));
+    require(r.reclaim_extents == sources);
+    require(!r.wide_commits && !r.reclaim_commits && set.output.empty() && after.output.empty());
+    io.forbid_sync = false;
+    for (int i = 0; i < 4 && !r.reclaim_commits; ++i)
+        r.advance();
+    require(r.wide_commits == wide && r.reclaim_commits == 1);
+    // Under pressure the next four-extent slice can already be staged
+    // if a single combined read completed on this same reactor pass.
+    require(r.reclaim_extents == sources + (pressure && merge ? 4 : 0));
+    require(r.reclaim_writes == (wide ? 2u : 1u));
+    r.shutdown();
+    require(set.output == "+OK\r\n" && after.output == bulk("updated"));
+    Engine reopened(io, 96, false, Engine::Format::ring);
+    for (size_t i = 0; i < count; ++i)
+        require(reopened.get(std::to_string(i), 0)->value == (i == 6 ? "updated" : value(i)));
+}
+
 void reclaim_read_cache() {
     // The second three-page source is cached. Join only the final two and
     // verify the earlier miss still owns its buffer while they complete.
@@ -3249,6 +3369,13 @@ int main() {
     async_reclamation(true);
     async_reclamation(false, true);
     async_reclamation(true, true);
+    wide_bounds();
+    for (bool merge : {false, true}) {
+        wide_source_wrap(merge);
+        wide_reclamation(merge, false, false);
+        wide_reclamation(merge, false, true);
+        wide_reclamation(merge, true, false);
+    }
     reclaim_read_cache();
     reclaim_resume(false);
     reclaim_resume(true);

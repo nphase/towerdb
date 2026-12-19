@@ -1019,6 +1019,72 @@ static void reclaim_pressure_cuts(bool early, bool coalesce = false, bool scaled
               << " reclamation pressure cuts, " << acks << " after ACK passed\n";
 }
 
+static void wide_reclaim_cuts(bool merged) {
+    // The acknowledged replacement crosses 75%. The first slice emits
+    // four then three extents. Only five pages remain to the physical end,
+    // so the second emits one, skips two pages, then emits four and two.
+    constexpr auto ring = Engine::Format::ring;
+    CopyMedia base;
+    base.blocks = 100;
+    base.stable.resize(base.blocks * page);
+    base.cache = base.stable;
+    Engine seed(base, 32, true, ring);
+    const std::string old(8192, 'o'), next(8192, 'n');
+    for (size_t i = 0; i < 23; ++i)
+        seed.put({std::to_string(i), old});
+    seed.commit();
+    size_t traces = 0, acknowledged = 0;
+    for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288, 24576, 36864, 49151, 49152}) {
+        for (int boundary = 0;; ++boundary) {
+            check_ring(boundary < 64);
+            CopyMedia media;
+            media.blocks = base.blocks;
+            media.cache = media.stable = base.stable;
+            media.paused = false;
+            ReplyTarget reply;
+            bool done = false;
+            try {
+                Engine db(media, 32, false, ring);
+                testing::VirtualClock::State time;
+                BasicReactor<testing::VirtualClock> r(media, db, nullptr, "durable", 10, 2, true,
+                                                       true, {time}, true, 1, true, false, false,
+                                                       false, true, true);
+                r.enable_wide_reclaim();
+                if (merged)
+                    r.enable_coalesced_reclaim_reads();
+                media.remaining = boundary;
+                media.tear = tear;
+                Args set{"SET", "22", next};
+                check_ring(r.dispatch(reply, set, false, false));
+                for (int i = 0; i < 128 && r.reclaim_commits < 2; ++i)
+                    r.advance();
+                check_ring(r.reclaim_commits == 2 && r.wide_commits == 2 && r.reclaim_writes == 5);
+                check_ring(reply.output == "+OK\r\n" && db.ring_stats.wraps == 1);
+                r.shutdown();
+                done = true;
+            } catch (const Loss&) {
+            }
+            media.remaining = -1;
+            media.cache = media.stable;
+            Engine reopened(media, 32, false, ring);
+            check_ring(reopened.size() == 23);
+            const bool ack = reply.output == "+OK\r\n";
+            for (size_t i = 0; i < 23; ++i) {
+                auto record = reopened.get(std::to_string(i), 0);
+                check_ring(record && (i == 22 ? record->value == next || (!ack && record->value == old)
+                                             : record->value == old));
+            }
+            if (done)
+                break;
+            ++traces;
+            acknowledged += ack;
+        }
+    }
+    check_ring(acknowledged && acknowledged < traces);
+    std::cout << (merged ? "merged " : "") << traces << " wide cuts, " << acknowledged
+              << " after ACK passed\n";
+}
+
 // The first relocation leaves five pages at the end of the device.
 // Resume either on the idle timer after one SET or on growth from the
 // second SET. Both paths wrap and reuse space retired by the first flush.
@@ -1298,6 +1364,8 @@ int main() {
     ring_start();
     ring_replay();
     ring_replay(true);
+    wide_reclaim_cuts(false);
+    wide_reclaim_cuts(true);
     paced_cuts(false);
     paced_cuts(true);
     expiry_cuts(false);

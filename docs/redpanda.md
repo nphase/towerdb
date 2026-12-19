@@ -16,6 +16,8 @@ The [physical fill study](ring-density.md) illustrates why a limit on the number
 
 [Pacing automatic reclamation](reclaim-pacing.md) applies that lesson to the amount of storage work during a pass. Each owner counts newly appended pages separately from the pages it relocates. A virtual clock exercises idle progress, expiry and space pressure. The native and Seastar checks use the same persistent layout. The timed client measures the effect of this policy on the native runtime alone. The [queue analysis](live-stalls.md) measures how long the client waits after the first blocking reply has arrived. The [full accounting](settled-cleaning.md) tracks work that continues after the client exits and checks latency after every owner has acknowledged enough new data to fill its log.
 
+The [cleanup batch comparison](wide-reclaim.md) tests another scheduling tradeoff. Sharing two durability barriers across more extents can reduce the number of flushes and lengthen the time a queued writer waits. Record both the completed work and the wait for each foreground class before choosing a batch size.
+
 ### First application
 
 TowerDB already had simulated storage faults and a fake completion queue. The [reactor](../src/reactor.hpp) now accepts a clock at compile time. Production uses steady time for deadlines and wall time for key expiry. The test clock advances each independently. The [reactor tests](../tests/reactor.cpp) run 128 schedules covering eight poll positions in a data write, flush, descriptor write and final flush, four elapsed times (9, 10, 11 and 500 ms), two read orders and a writer that stays or disconnects.
