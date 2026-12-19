@@ -93,6 +93,8 @@ Run `python3 -B ci/pcie_tail.py docs/results/gce-pcie-failure.json` to reproduce
 
 In [15 matching repeat minutes](maintenance-queue.md#ssd-comparison), no GET reached the original p99 bin. The new traces identify the commit descriptor write and SET queue as major contributors to recurrent delays. Those timings cannot establish what started the original seven bursts. A [reconstruction of the slowest GET](stall-chains.md) covers 14 of the later remote minutes. A separate local run captured a 55.5 ms cached GET delayed by 12 earlier exchanges on its connection. In [four subsequent local endpoint recordings](socket-endpoints.md), 98.9% of GETs reaching the original bin floor spent at least 80% of their time waiting behind earlier replies. A [later local trial](worker-gaps.md) reached 43.84 ms p99, with 99.54% of elapsed time for the slowest 1% of GETs spent waiting for previous replies. The shared VM showed simultaneous delays on both client workers and all storage owners. The local runs did not reproduce the original seven-burst pattern.
 
+The [timing comparison across all 14 remote traces](exchange-bounds.md) separates earlier SET work from the current GET. A repeated delay near 5.008 seconds cannot have overlapped all seven original bursts, even allowing skipped cycles.
+
 ### How much waiting could a single pause explain?
 
 **Less than 30% of the waiting in the seven bursts could occur directly inside one pause per connection per burst.** The remaining 833.857 seconds or more accumulated while other exchanges were outstanding or in gaps between exchanges. A single incident could still have started a longer backlog. These data show the importance of how quickly each connection caught up afterward.

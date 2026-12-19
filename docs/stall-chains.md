@@ -2,6 +2,8 @@
 
 The [original 47.25 ms p99](remote-ssd.md#what-caused-the-47-ms-tail) came mostly from waiting for earlier replies. That run lacked a full request trace. The [surviving expiry timestamps](ssd-staging.md) locate individual SETs during its final burst. We can reconstruct later stalls and test which explanations fit them. A single slow GET and a minute at 47 ms p99 are very different outcomes. At 816,000 reads a minute, more than eight thousand reads would need to reach that range to move p99 there.
 
+The [full exchange analysis](exchange-bounds.md) extends the per-second checks below to every request. It also checks each time bound against four recordings with a shared clock.
+
 ## Remote results
 
 The [fourteen recordings](results/gce-stall-chains.jsonl) cover 13,440,000 operations on virtual PCIe under mutual TLS. **No GET reached the original p99 bin** and no interval of at least 5 ms spanned slow reactor phases on all four owners. These are the previously recorded [maintenance](results/gce-pcie-maintenance.jsonl), [write timing](results/gce-pcie-commands.jsonl), [descriptor rotation](results/gce-rotation.jsonl) and [cache](results/gce-cache.jsonl) trials with tracing enabled. Each counts once in the [57 restarts](remote-ssd.md#recovery-coverage).
