@@ -93,7 +93,8 @@ jobs:
           bash ci/publication-model.sh "$jar"
   sanitizers:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The serial recovery suite can take 14 minutes before the fuzz build.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
