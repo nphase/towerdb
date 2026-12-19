@@ -80,6 +80,8 @@ def analyze(row, raw, client):
     lines = (line.split() for line in client.splitlines() if line.startswith(b"CLIENT "))
     samples = {op: defaultdict(list) for op in ("GET", "SET")}
     costs = {op: 0 for op in samples}
+    blockers = dict(queue=0, descriptor=0, other=0)
+    budget = dict(server=0, outside=0, both=0, combined=0)
     counts = ("samples", "server_majority", "queue_majority", "data_majority", "publish_majority")
     large = {op: dict.fromkeys(counts, 0) for op in samples}
     total_blocked = late = tail = tail_blocked = 0
@@ -109,7 +111,24 @@ def analyze(row, raw, client):
         # send() may return after the peer has received the last byte.
         # Keep signed residuals and count any negative observations.
         s["outside"].append(rtt-server)
-        costs[op] += later_wait(gets[k], sums[k], at, start, stop)
+        overlap = later_wait(gets[k], sums[k], at, start, stop)
+        costs[op] += overlap
+        if write:
+            # Classify the earlier exchange as a whole. We do not know
+            # when a remote stage ran relative to a later client arrival.
+            category = "other"
+            if rtt >= server:
+                if 2*spans[2] > rtt:
+                    category = "queue"
+                elif 2*spans[7] > rtt:
+                    category = "descriptor"
+            blockers[category] += overlap
+        elif rtt >= 250000:
+            inside = server >= 250000
+            outside = rtt-server >= 250000
+            category = ("both" if inside and outside else "server" if inside else
+                        "outside" if outside else "combined")
+            budget[category] += 1
         if rtt >= 1_000_000:
             large[op]["samples"] += 1
             large[op]["server_majority"] += 2*server >= rtt
@@ -130,7 +149,7 @@ def analyze(row, raw, client):
     result = dict(case=row["case"], trace_sha256=hashlib.sha256(raw).hexdigest(),
                   client_sha256=hashlib.sha256(client).hexdigest(), blocked=total_blocked,
                   behind=costs, gaps=total_blocked-sum(costs.values()), tail=tail,
-                  tail_blocked=tail_blocked, large=large)
+                  tail_blocked=tail_blocked, large=large, blockers=blockers, budget=budget)
     for op, times in samples.items():
         check(len(times["rtt"]) == row[op]["samples"], "trace counts")
         p99 = {field: percentile(sorted(values), 9900) for field, values in times.items()}
@@ -149,6 +168,12 @@ def verify(row, result):
           result["gaps"] + result["behind"]["GET"] + result["behind"]["SET"] and
           min(result["gaps"], *result["behind"].values()) >= 0, "missing wait time")
     check(0 <= result["tail_blocked"] <= result["tail"] <= row["GET"]["samples"], "tail counts")
+    blockers, budget = result["blockers"], result["budget"]
+    check(set(blockers) == {"queue", "descriptor", "other"} and min(blockers.values()) >= 0
+          and sum(blockers.values()) == result["behind"]["SET"], "SET wait classification")
+    check(set(budget) == {"server", "outside", "both", "combined"} and min(budget.values()) >= 0
+          and sum(budget.values()) == row["GET_LATE"]["rtt_only"] + row["GET_LATE"]["both"],
+          "round-trip budget classification")
     if "storage" in result:
         totals(result["storage"])
     for op in ("GET", "SET"):
@@ -188,6 +213,19 @@ def report(rows, traces):
         print(f'| {r["info"]["scratch_slot"]} | {t["tail"]:,} | {t["tail_blocked"]:,} | '
               f'{t["behind"]["GET"]/1e9:,.3f} | {t["behind"]["SET"]/1e9:,.3f} | {t["gaps"]/1e9:,.3f} |')
     print()
+    print("| Slot | Queue > half of SET RTT (s) | Descriptor > half of SET RTT (s) | Other SETs (s) |")
+    print("|---:|---:|---:|---:|")
+    for r, t in zip(traced, traces):
+        print(f'| {r["info"]["scratch_slot"]} | ' +
+              " | ".join(f'{t["blockers"][k]/1e9:,.3f}' for k in ("queue", "descriptor", "other")) + " |")
+    print()
+    print("| Slot | GET RTT ≥250 µs | Server alone | Outside alone | Both | Only combined |")
+    print("|---:|---:|---:|---:|---:|---:|")
+    for r, t in zip(traced, traces):
+        b = t["budget"]
+        print(f'| {r["info"]["scratch_slot"]} | {sum(b.values()):,} | {b["server"]:,} | '
+              f'{b["outside"]:,} | {b["both"]:,} | {b["combined"]:,} |')
+    print()
     print("| Slot | Op | RTT µs | Server µs | Owner queue µs | Probe µs | Data µs | Flush µs | Descriptor µs | Final flush µs | Outside µs |")
     print("|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for r, t in zip(traced, traces):
@@ -195,7 +233,6 @@ def report(rows, traces):
             fields = ("rtt", "server", "queue", "probe", "data", "flush", "descriptor", "final_flush", "outside")
             print(f'| {r["info"]["scratch_slot"]} | {op} | ' +
                   " | ".join(f'{t[op]["p99"][k]/1000:,.1f}' for k in fields) + " |")
-
 
     print()
     print("| Slot | Seconds | Reads | Writes | Flushes | ≥250 µs | With poll gap ≥250 µs | ≥5 ms | Owner phases ≥5 ms |")

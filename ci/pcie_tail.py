@@ -42,6 +42,42 @@ def bound(row):
     return floor, size, max(0, size-exceptions), selected
 
 
+def stalled_connections(row, second, age_ns):
+    """Minimum connections with any unfinished command older than age_ns."""
+    p = row["plan"]
+    check(p["clients"] == 20 and "key_lanes" not in p and p["rate"] == 16000 and
+          p["churn_ms"] == 100 and p.get("mixed_records") == 1 and
+          1 <= second <= len(row["windows"]) and age_ns >= 0,
+          "requires the original 20-connection schedule")
+    target = row["windows"][second-1]["backlog"]
+    check(target >= 0, "negative backlog")
+    gains = []
+    # Each lane is sequential. Count backwards until a command whose
+    # latency ceiling proves it had already finished at the boundary.
+    for lane in range(20):
+        capacity = young = 0
+        for slot in range(second*16000 - 20 + lane, -1, -20):
+            age = second * 10**9 - slot * 62500
+            write = (lane + slot // 20) % 20 in (0, 7, 14)
+            ceiling = row["SET"]["max_ns"] if write else row["windows"][slot//16000]["max_ns"]
+            if age >= ceiling:
+                break
+            capacity += 1
+            young += age <= age_ns
+        # First allow every connection to have all its young arrivals
+        # unfinished, then let the largest remaining capacities go first.
+        target -= young
+        gains.append(capacity - young)
+    count = 0
+    for extra in sorted(gains, reverse=True):
+        if target <= 0:
+            break
+        target -= extra
+        count += 1
+    check(target <= 0, "backlog exceeds the latency ceilings")
+    return count
+
+
 def report(row):
     floor, size, minimum, windows = bound(row)
     print(f'At least **{minimum:,} of the slowest {size:,} GETs** spent at least 80% of their '
@@ -54,6 +90,15 @@ def report(row):
         values = [w[k]/1e6 for k in ("p99_ns", "dispatch_p99_ns", "rtt_p99_ns", "max_ns")]
         values.extend(w[k]/1e9 for k in ("blocked_ns", "other_ns"))
         print(f'| {w["second"]} | ' + " | ".join(f"{n:.3f}" for n in values) + f' | {w["backlog"]} |')
+
+    print()
+    print("| End of second | Due and unfinished | Connections | With work >20 ms old | "
+          "With work >40 ms old | With work >47 ms old |")
+    print("|---:|---:|---:|---:|---:|---:|")
+    for w in windows:
+        if w["backlog"] > row["plan"]["clients"]:
+            counts = [stalled_connections(row, w["second"], ms*10**6) for ms in (0, 20, 40, 47)]
+            print(f'| {w["second"]} | {w["backlog"]} | ' + " | ".join(map(str, counts)) + " |")
 
 
 if __name__ == "__main__":

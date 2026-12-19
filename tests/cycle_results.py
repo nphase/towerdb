@@ -289,6 +289,16 @@ floor, size, minimum, bursts = pcie_tail.bound(failed)
 assert (floor, size, minimum) == (47185920, 8160, 6933)
 assert [w["second"] for w in bursts] == [2, 11, 21, 30, 31, 40, 49, 58, 59]
 assert sum(w["blocked_ns"] for w in bursts) == 1183425783497
+assert [pcie_tail.stalled_connections(failed, 30, ms*10**6) for ms in (0, 20, 40, 47)] == [14, 12, 7, 4]
+assert pcie_tail.stalled_connections(failed, 58, 0) == 10
+assert all(not o["ring_limit_hits"] for o in failed["info"]["owners"])
+assert max(o["ring_extra_max_ns"] for o in failed["info"]["owners"]) == 5821415
+reject(lambda row: pcie_tail.stalled_connections(row, 30, 0),
+       dict(failed, plan=dict(failed["plan"], clients=60)))
+# At the first boundary, even the latest slot is already 62.5 µs old.
+short = dict(failed, SET=dict(failed["SET"], max_ns=62500),
+             windows=[dict(failed["windows"][0], max_ns=62500, backlog=1)])
+reject(lambda row: pcie_tail.stalled_connections(row, 1, 0), short)
 reject(pcie_tail.bound, dict(failed, windows=failed["windows"][1:]))
 reject(pcie_tail.bound, dict(failed, DISPATCH=dict(failed["DISPATCH"], other_ns=0)))
 # A window with a high enough RTT p99 could explain the entire tail.
@@ -364,8 +374,10 @@ with redirect_stdout(StringIO()) as table:
 assert table.getvalue().strip() in (repo/"docs/ssd-space.md").read_text()
 assert sum(t["tail_blocked"] for t in traces[1:3]) == 13590
 assert sum(t["large"]["GET"]["queue_majority"] for t in traces[1:3]) == 2769
+assert sum(t["budget"]["combined"] for t in (traces[0], traces[3])) == 408190
 t = traces[0]
-for bad in (dict(t, blocked=t["blocked"]+1), dict(t, trace_sha256="bad"), traces[1],
+for bad in (dict(t, blockers=dict(t["blockers"], queue=0)), dict(t, budget=dict(t["budget"], both=0)),
+            dict(t, blocked=t["blocked"]+1), dict(t, trace_sha256="bad"), traces[1],
             dict(t, storage=dict(t["storage"], owners=t["storage"]["owners"][:-1]))):
     reject(lambda trace: pcie_trace.verify(space[2], trace), bad)
 

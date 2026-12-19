@@ -64,14 +64,18 @@ The first accounting report rejected the controls because it required each foreg
 
 ## Where the delay accumulated
 
-The [four trace summaries](results/gce-pcie-traces.jsonl) matched 1,024,000 exchanges on the two guests. The SHA-256 digests of the summaries reproduced independently on the server and from local copies of the raw traces. The repository retains the summaries and input digests. The machine-local timestamps and raw binary recordings stay out of the repository.
+The [four trace summaries](results/gce-pcie-traces.jsonl) matched 1,024,000 exchanges on the two guests. The [initial summaries](https://github.com/nphase/towerdb/blob/691a8051bf991bb4db9baff888bfaaa3a5d73eff/docs/results/gce-pcie-traces.jsonl) had identical SHA-256 digests on the server and when reconstructed locally. Replaying the same raw traces locally added the two classifications below and reproduced every original field. The repository retains the summaries and input digests. The machine-local timestamps and raw binary recordings stay out of the repository.
 
 - With cleaning active, **13,590 of 16,697 GETs taking at least 1 ms** spent at least half that time waiting for earlier replies. Earlier SET exchanges accounted for 74.3–74.8% of blocked GET time despite being 15% of requests. With more space, the total wait fell to 2.26–2.77 seconds from 11.94–12.23 seconds over the same 16-second schedule.
 - Of **2,958 GET round trips** taking at least 1 ms with cleaning, 2,769 spent at least half of the round trip queued at the storage owner. Only 43 spent at least half in the data read. For SETs the corresponding owner queue count was 11,812 of 19,777. The queue interval can include other work on that owner.
 - SET descriptor publication reached 2.44–2.47 ms at p99 with cleaning and 1.42–1.98 ms without it. Neither flush reached 31 µs at p99. The [stage boundaries](../src/reactor.hpp) include submitting the following step. During the measured whole seconds with cleaning, 35,065 storage commands took at least 250 µs and none included a polling gap that long. These measurements do not separate virtual device service from the hypervisor.
 - No single slow operation in these shorter captures explains the seven earlier bursts. The traces show why regularly occurring SET delays can affect subsequent GETs. They also show a separate round-trip cost. A change to admission or connection count should be evaluated on both.
 
-Use `python3 -B ci/pcie_trace.py docs/results/gce-cycle-pcie-space.jsonl --results docs/results/gce-pcie-traces.jsonl` to regenerate the tables. The middle table shows p99 of each interval independently.
+The second table classifies each earlier SET by whichever of two stages occupied more than half of its round trip. All durations shown there are cumulative waits by subsequent GETs. In the two runs with cleaning, **68.4–68.9% of the time behind SETs** overlapped SETs dominated by the owner queue and 24.8–25.4% overlapped SETs dominated by descriptor publication. These are associations with whole exchanges. The two clocks cannot establish the overlap of a specific remote stage with a client's wait. The remaining category includes ties and any negative residuals.
+
+The third table partitions GET round trips reaching 250 µs. A request falls in the final column if neither component alone reached that limit. This happened for **95.3–95.9% of late round trips without cleaning**, and 90.9–91.6% with cleaning. Outside time includes client polling, reply validation, the network and work before admission. Treating all of it as network latency would overstate the case for changing the TCP stack.
+
+Use `python3 -B ci/pcie_trace.py docs/results/gce-cycle-pcie-space.jsonl --results docs/results/gce-pcie-traces.jsonl` to regenerate the tables. The fourth table shows p99 of each interval independently.
 
 | Slot | GETs ≥1 ms | Majority blocked | Wait behind GET s | Wait behind SET s | Wait between requests s |
 |---:|---:|---:|---:|---:|---:|
@@ -79,6 +83,20 @@ Use `python3 -B ci/pcie_trace.py docs/results/gce-cycle-pcie-space.jsonl --resul
 | 12 | 8,505 | 6,942 | 3.013 | 9.146 | 0.074 |
 | 13 | 8,192 | 6,648 | 3.008 | 8.867 | 0.061 |
 | 14 | 1,284 | 1,200 | 0.460 | 1.780 | 0.017 |
+
+| Slot | Queue > half of SET RTT (s) | Descriptor > half of SET RTT (s) | Other SETs (s) |
+|---:|---:|---:|---:|
+| 11 | 0.968 | 1.111 | 0.107 |
+| 12 | 6.255 | 2.325 | 0.566 |
+| 13 | 6.111 | 2.199 | 0.557 |
+| 14 | 0.663 | 0.690 | 0.426 |
+
+| Slot | GET RTT ≥250 µs | Server alone | Outside alone | Both | Only combined |
+|---:|---:|---:|---:|---:|---:|
+| 11 | 213,450 | 7,246 | 2,680 | 145 | 203,379 |
+| 12 | 213,599 | 15,466 | 3,559 | 353 | 194,221 |
+| 13 | 213,306 | 14,990 | 2,699 | 233 | 195,384 |
+| 14 | 213,514 | 6,747 | 1,855 | 101 | 204,811 |
 
 | Slot | Op | RTT µs | Server µs | Owner queue µs | Probe µs | Data µs | Flush µs | Descriptor µs | Final flush µs | Outside µs |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|

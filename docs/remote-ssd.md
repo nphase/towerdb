@@ -50,11 +50,21 @@ At least **6,933 of the slowest 8,160 GETs** spent at least 80% of their elapsed
 | 58 | 58.065 | 57.410 | 3.318 | 67.760 | 126.239 | 0.084 | 542 |
 | 59 | 36.700 | 36.176 | 0.927 | 49.250 | 23.308 | 0.045 | 5 |
 
+| End of second | Due and unfinished | Connections | With work >20 ms old | With work >40 ms old | With work >47 ms old |
+|---:|---:|---:|---:|---:|---:|
+| 2 | 28 | 1 | 0 | 0 | 0 |
+| 30 | 827 | 14 | 12 | 7 | 4 |
+| 58 | 542 | 10 | 6 | 0 | 0 |
+
+The second table gives **lower bounds** at boundaries where backlog exceeded the connection count. At 30 seconds, at least 14 of 20 connections had unfinished work. At least seven had an operation scheduled more than 40 ms earlier. This rules out a backlog confined to one socket. The data cannot distinguish a slow shared owner, pauses on either host or a delay lower in the storage or network stack.
+
+Each connection has a fixed order. Walk backwards from the last due request on that connection until its age reaches the recorded maximum latency, using that scheduled second's ceiling for GETs and the full-run ceiling for SETs. That command and all earlier ones must have completed. To bound how many connections have old work, first assign as many recent requests as possible to **every** connection. Fit the remaining backlog on the fewest possible connections by filling the largest remaining capacities first.
+
 Only these nine seconds contained a GET long enough to reach the p99 bin. They form seven clusters starting in seconds 2, 11, 21, 30, 40, 49 and 58. They account for 97.7% of all blocked GET time. No other second contained a GET over 7.32 ms. The backlog at a one-second boundary can miss an entire spike. Blocked time adds concurrent waits and can exceed wall time. This pattern did not recur at the same cadence in the eight guarded trials.
 
 For each eligible second, allow **every** GET above that second's RTT p99 to be an exception, at most 136 of 13,600. Any remaining GET in the slowest 1% with less than 80% of its time blocked needs more than one fifth of the p99 bin floor in RTT plus other dispatch time. Subtract the window's RTT ceiling for those remaining requests and divide the entire other-dispatch budget by the minimum cost of an exception. Also cap the candidates using that second's scheduled p99 and p99.9. Even granting all these exceptions, at most 1,227 of the 8,160 requests could have spent less than 80% of their time blocked.
 
-Run `python3 -B ci/pcie_tail.py docs/results/gce-pcie-failure.json` to reproduce the table. The calculation identifies how stalls propagated. The first run did not capture individual server stages or polling gaps. Neither the trigger of those seven bursts nor a physical drive fault can be inferred from those windows. The [paired controls](ssd-space.md) examine the cost of cleaning and durable writes on a fresh pair of VMs.
+Run `python3 -B ci/pcie_tail.py docs/results/gce-pcie-failure.json` to reproduce the table. The calculation identifies how stalls propagated. All four owners reported zero log reserve limit hits. The longest recorded run of extra cleaner slices lasted 5.82 ms. These counters cover only one part of cleaning. They cannot exclude time queued behind routine cleaning or publication. The first run did not capture individual server stages or polling gaps. Neither the trigger of those seven bursts nor a physical drive fault can be inferred from those windows. The [paired controls](ssd-space.md) examine the cost of cleaning and durable writes on a fresh pair of VMs.
 
 ## Guarded restarts on eight regions
 
