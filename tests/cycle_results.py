@@ -16,6 +16,7 @@ from cycle_report import comparison, report, validate, verify_drives
 from cycle_trace import live_report, report as trace_report, verify
 import admission_report
 import wire_hosts
+import pcie_tail
 import pcie_space
 import pcie_trace
 import burst_report
@@ -273,6 +274,21 @@ assert [len(t["duplicates"]) for t in failed["failure"]["owners"]] == [0, 7, 13,
 assert all(2 <= page < 32768 for t in failed["failure"]["owners"] for page in t["duplicates"])
 assert write_volume(failed) == (918923480, 404110)
 assert replay(failed)[2] == failed["digest"]
+
+with redirect_stdout(StringIO()) as table:
+    pcie_tail.report(failed)
+assert table.getvalue().strip() in (repo/"docs/remote-ssd.md").read_text()
+floor, size, minimum, bursts = pcie_tail.bound(failed)
+assert (floor, size, minimum) == (47185920, 8160, 6933)
+assert [w["second"] for w in bursts] == [2, 11, 21, 30, 31, 40, 49, 58, 59]
+assert sum(w["blocked_ns"] for w in bursts) == 1183425783497
+reject(pcie_tail.bound, dict(failed, windows=failed["windows"][1:]))
+reject(pcie_tail.bound, dict(failed, DISPATCH=dict(failed["DISPATCH"], other_ns=0)))
+# A window with a high enough RTT p99 could explain the entire tail.
+# There is no positive lower bound on blocking for those requests.
+windows = list(failed["windows"])
+windows[1] = dict(windows[1], rtt_p99_ns=windows[1]["p99_ns"])
+assert pcie_tail.bound(dict(failed, windows=windows))[2] == 0
 
 # Separate from the failed direct restart. Every region was reset and
 # reopened against a replay of the same stream on a fresh pair of VMs.

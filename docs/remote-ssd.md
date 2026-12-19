@@ -30,6 +30,32 @@ The [Linux startup check](../src/nvme_attach.hpp) reads [PCI resource 0](https:/
 
 On slot 8 a further 4,096 overwrites changed every value before SIGKILL. The patched offline verifier refused attachment with CC `0x460001` and CSTS `0x1`. Both registers remained unchanged. After the Linux rebind, CC was zero and CSTS was `0x8`. The four generations were 2,011, 2,011, 2,139 and 2,035. All 4,096 updated values matched. This is a startup guard. It cannot provide exclusive ownership by itself or certify the controller after a power cut.
 
+## What caused the 47 ms tail
+
+The [failed trial](results/gce-pcie-failure.json) recorded latency **before** the restart. The client schedules 16,000 commands per second over 20 persistent connections. Each connection gets a request every 1.25 ms and waits for the previous reply to be checked before sending the next one. A slow exchange can therefore delay many subsequent requests. Those requests still count from their original due times. Neither repeated handshakes nor retransmissions appear in this run.
+
+The [client](../tools/latency.cpp) separates waiting for earlier replies from all other dispatch time. Waiting accounted for 99.81% of cumulative dispatch delay on late GETs. That total alone cannot say which delays affected the slowest requests. The [window calculation](../ci/pcie_tail.py) gives a conservative lower bound on the same requests, without adding or subtracting percentiles.
+
+At least **6,933 of the slowest 8,160 GETs** spent at least 80% of their elapsed time waiting for earlier replies. The p99 bin starts at 47,185,920 ns.
+
+| Scheduled second | GET p99 ms | Dispatch p99 ms | RTT p99 ms | Longest GET ms | Blocked GET time s | Other dispatch s | Backlog at end |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2 | 76.284 | 75.629 | 4.440 | 91.470 | 229.557 | 0.113 | 28 |
+| 11 | 70.386 | 69.861 | 3.359 | 86.679 | 166.784 | 0.110 | 5 |
+| 21 | 68.289 | 67.633 | 4.653 | 80.690 | 153.352 | 0.102 | 5 |
+| 30 | 59.179 | 58.589 | 1.286 | 74.881 | 64.036 | 0.053 | 827 |
+| 31 | 48.693 | 47.972 | 2.380 | 54.434 | 80.537 | 0.084 | 6 |
+| 40 | 58.393 | 57.672 | 3.506 | 71.110 | 117.894 | 0.096 | 5 |
+| 49 | 95.551 | 94.896 | 3.973 | 110.538 | 221.720 | 0.108 | 6 |
+| 58 | 58.065 | 57.410 | 3.318 | 67.760 | 126.239 | 0.084 | 542 |
+| 59 | 36.700 | 36.176 | 0.927 | 49.250 | 23.308 | 0.045 | 5 |
+
+Only these nine seconds contained a GET long enough to reach the p99 bin. They form seven clusters starting in seconds 2, 11, 21, 30, 40, 49 and 58. They account for 97.7% of all blocked GET time. No other second contained a GET over 7.32 ms. The backlog at a one-second boundary can miss an entire spike. Blocked time adds concurrent waits and can exceed wall time. This pattern did not recur at the same cadence in the eight guarded trials.
+
+For each eligible second, allow **every** GET above that second's RTT p99 to be an exception, at most 136 of 13,600. Any remaining GET in the slowest 1% with less than 80% of its time blocked needs more than one fifth of the p99 bin floor in RTT plus other dispatch time. Subtract the window's RTT ceiling for those remaining requests and divide the entire other-dispatch budget by the minimum cost of an exception. Also cap the candidates using that second's scheduled p99 and p99.9. Even granting all these exceptions, at most 1,227 of the 8,160 requests could have spent less than 80% of their time blocked.
+
+Run `python3 -B ci/pcie_tail.py docs/results/gce-pcie-failure.json` to reproduce the table. The calculation identifies how stalls propagated. The first run did not capture individual server stages or polling gaps. Neither the trigger of those seven bursts nor a physical drive fault can be inferred from those windows. The [paired controls](ssd-space.md) examine the cost of cleaning and durable writes on a fresh pair of VMs.
+
 ## Guarded restarts on eight regions
 
 On December 19, 2026 [25b8dfe](https://github.com/nphase/towerdb/commit/25b8dfe9c5093489f4c077f61aad5436302bfc20) passed **eight of eight** forced restarts on a fresh N2 pair with the same VM sizes, guest kernel, SPDK version and zone as the failed test. The disposable controller exposed two 375 GiB namespaces. The operating system used a separate SCSI disk. The server used UIO and only the first test namespace. Each time, SIGKILL left CC at `0x460001` and CSTS at `0x1`. The operator hook returned the controller to Linux and rechecked ownership before rebinding it to UIO. It observed CC zero and CSTS `0x8` before reattachment in every trial.

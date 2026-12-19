@@ -160,8 +160,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
                 for k in ("group_probe_reads", "group_probe_cached", "group_probe_joins"):
                     o[k] = m[prefix+k]
             if WIRE_SUITES.get(path.name) == "pcie-space":
-                o.update({key: m[prefix + key] for key in ("ring_retired_pages", "ring_relocated_pages",
-                                                           "ring_async_reads", "ring_async_writes")})
+                for field in ("ring_retired_pages", "ring_relocated_pages", "ring_async_reads", "ring_async_writes"):
+                    o[field] = m[prefix + field]
             o["accepted"] = m[prefix+"accepted"] - base[prefix+"accepted"]
             o["saved"] = m.get(prefix+"ring_packed_pages_saved", 0)
             if live:
@@ -194,7 +194,14 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
     if multi:
         result["controller_bytes"] = controller_bytes()
     (path/"result").write_text(json.dumps(result) + "\n")
+    return recover(path, fixture, count, multi, worker)
+
+
+def recover(path, fixture, count, multi, worker):
+    """Check a stopped trial using the saved client ledger. Never initialize on reopen."""
     row = read(path)
+    info = row["info"]
+    scratch = fixture.get("scratch")
     events, versions, digest = replay(row)
     check(row.pop("VERSIONS") == {f"k{i}": v for i, v in enumerate(versions)}, "client ledger")
     row.update(digest=digest, model=events)
