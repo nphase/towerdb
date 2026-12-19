@@ -34,7 +34,9 @@ def run(args, state, owners):
     cmd = [args.latency, "--churn-ms", str(args.ttl_ms), "--live-range", str(state.first),
            *(["--live-timing-fd", str(fds[0])] if fds else []),
            *(["--live-stages"] if args.live_stages else []),
-           "--verify-mget", str(owners), "--windows-stream", "--poll-workers", str(args.workers),
+           "--verify-mget", str(owners), "--windows-stream",
+           *(["--owner-sockets", args.owner_sockets] if args.owner_sockets else []),
+           "--poll-workers", str(args.workers),
            "--tls", args.host, args.certs / "server-ca.crt", args.certs / "client.crt",
            args.certs / "client.key", str(args.port), "20", str(args.rate), str(args.seconds),
            str(state.count)]
@@ -44,6 +46,7 @@ def run(args, state, owners):
     result = inspect(args.log, state, owners)
     require(result["commands"] == args.rate * args.seconds and result["seconds"] == args.seconds
             and result["live"]["ttl_ms"] == args.ttl_ms, "unexpected schedule")
+    require(result.get("routing", {}).get("mode") == args.owner_sockets, "unexpected owner socket mode")
     return result
 
 
@@ -101,6 +104,8 @@ def main():
     parser.add_argument("certs", type=Path)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--latency", help="path to the OpenSSL-enabled latency client")
+    parser.add_argument("--owner-sockets", choices=("single", "mixed", "local", "next"),
+                        help="use rotating socket acceptance and verify cross-owner forwarding")
     parser.add_argument("--live-stages", action="store_true", help="pair local request traces")
     parser.add_argument("--live-timing-fd", type=int, help="sealed Linux recording for local diagnostics")
     parser.add_argument("--rate", type=int)
@@ -110,6 +115,8 @@ def main():
     mutate = args.action == "run"
     if any((v is not None) != mutate for v in (args.latency, args.rate, args.seconds, args.ttl_ms)):
         parser.error("--latency, --rate, --seconds and --ttl-ms are required only for run")
+    if args.owner_sockets and (not mutate or args.live_timing_fd is not None):
+        parser.error("--owner-sockets requires a run without live timing")
     if args.live_stages and args.live_timing_fd is None:
         parser.error("--live-stages requires --live-timing-fd")
     if args.live_timing_fd is not None and (not mutate or args.live_timing_fd < 3 or args.host != "127.0.0.1"):

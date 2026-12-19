@@ -43,6 +43,8 @@ The last row of the first table keeps the client round trip less the server inte
 
 Continue the [write-order control](write-order.md) for stalls. For the common read path, measure data completion and socket output under the same arrival schedule. Compare the existing page cache with cache disabled and report the hit rate and memory cost. A hot 58,000-key working set cannot establish a hit rate for 100 billion records. Keep SPDK and the native reactor as the baseline. A Seastar comparison needs the same device, routing and response timing to test a runtime change.
 
+[Direct routing to the reactor that owns each key](owner-sockets.md) eliminated cross-core transfers in the local client comparison. GET p99 still exceeded 250 µs. Repeat on the same remote devices with an equal socket count and keep arrival order fixed to measure how much service time it can save there.
+
 Use the private raw files named in the [command recording procedure](ssd-commands.md#reproduction). The collector checks both SHA-256 digests, all lane and owner assignments, the per-width populations, and the original client percentiles and timing totals. The retained summaries can be checked without the raw data.
 
 ```sh

@@ -43,15 +43,23 @@ def initial(count):
     return result
 
 
-def validate(row, *, restored=False, clients=20):
+def validate(row, *, restored=False, clients=20, owner_sockets=None):
     n = row["plan"]["keys"]
-    check(n in (16000, 1000000), "unexpected population")
-    seconds, pages = (8, 9600) if n == 16000 else (60, 580000)
     extra = dict(verify_preload=1) if restored else {}
+    if owner_sockets is not None:
+        rate, seconds, mode = owner_sockets
+        check(n == 58000 and restored and clients == 20 and mode in (1, 2, 3, 4)
+              and seconds in (8, 60) and rate in (3000, 16000), "unexpected socket trial")
+        pages = 131072
+        extra.update(owner_sockets=mode, sockets=20 if mode == 1 else 80)
+    else:
+        check(n in (16000, 1000000), "unexpected population")
+        rate = 3000
+        seconds, pages = (8, 9600) if n == 16000 else (60, 580000)
     check(clients == 20 or (restored and clients in (40, 60)), "unsupported connection count")
     if clients != 20:
         extra["key_lanes"] = 20
-    check(row["plan"] == dict(keys=n, clients=clients, rate=3000, seconds=seconds, windows=1,
+    check(row["plan"] == dict(keys=n, clients=clients, rate=rate, seconds=seconds, windows=1,
                               poll_workers=2, mixed_records=1, write_keys=n, max_value_bytes=8192,
                               max_key_bytes=256, capacity=1, churn_ms=100, preload_owners=4,
                               stream_slots=16384, **extra), "schedule")
@@ -90,13 +98,14 @@ def validate(row, *, restored=False, clients=20):
     check(batch["elapsed_ns"] > 0 and row["open_ns"] > 0 and
           row["elapsed_ns"] >= batch["elapsed_ns"] + seconds*10**9 + row["LOAD"]["drain_ns"],
           "trial duration")
-    check_replies(row, end, row["GET"]["samples"], seconds*2550, seconds*3000)
+    gets = rate*17//20
+    check_replies(row, end, row["GET"]["samples"], seconds*gets, seconds*rate)
     windows(row)
     outcomes(row)
     widths(row)
     peaks = [w["peak_kib"] for w in row["windows"]]
     check(0 < row["STREAM"]["peak_per_lane"] <= 16384 and peaks == sorted(peaks) and peaks[0] > 0 and
-          all(w["gets"] == 2550 for w in row["windows"]) and
+          all(w["gets"] == gets for w in row["windows"]) and
           all(sum(w[k] for w in row["windows"]) == row["DISPATCH"][k]
               for k in ("blocked_ns", "other_ns")) and
           sum(w["late"] for w in row["windows"]) == sum(row["GET_LATE"][k] for k in

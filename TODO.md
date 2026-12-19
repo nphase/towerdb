@@ -85,6 +85,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Bound how much of the original waiting could fit inside one pause](docs/remote-ssd.md#how-much-waiting-could-a-single-pause-explain) on each connection. Check the bound against the client schedule across all 20 lanes.
 - [x] [Recover sparse staging timestamps from the original SSD capture](docs/ssd-staging.md). Verify the scheduled values and deadlines, bound prior-reply waits and check whether other owners made progress during the last burst.
 - [x] [Bound client dispatch and storage owner entry](docs/ssd-staging.md#before-the-write-reached-its-owner) in the final SSD burst. Separate evidence from expiry timestamps and conditional evidence from the original append order.
+- [x] [Reconstruct the original SSD socket placements](docs/ssd-routes.md) from acceptance and forwarding counters. Bound delays before sending on both routes and check against the surviving expiry timestamps.
+- [x] [Route each request to its key's owner](docs/owner-sockets.md) while preserving the original 20 serial streams. Verify server forwarding counters, repeat with a control at the same connection count and check recovery after log turnover.
+- [ ] Repeat mixed and direct socket placement with isolated remote clients and dedicated physical NVMe. Record the first delayed request, owner wake-up, read completion and response delivery together.
 - [x] [Bound the original GET p99 after subtracting waits for earlier replies](docs/ssd-waits.md) and check the bounds on 18 independent recordings.
 - [x] [Count completed exchanges during the final SSD delay](docs/ssd-progress.md). Bound time without replies on the affected thread and connection. Validate against complete client and owner timings from 12 workloads.
 - [x] [Count concurrent overdue GETs in the original SSD capture](docs/ssd-staging.md#how-many-connections-were-behind-at-the-same-instant) across both client polling threads.

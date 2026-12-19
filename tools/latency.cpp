@@ -10,6 +10,7 @@
 #include "response_control.hpp"
 #endif
 #include "latency_connection.hpp"
+#include "owner_sockets.hpp"
 #include "poll_gaps.hpp"
 #include "queue_origins.hpp"
 #include "sample_queue.hpp"
@@ -270,6 +271,12 @@ int main(int argc, char** argv) try {
         return 2;
     if (probe && (windows || dispatch_trace))
         return 2;
+    auto route_mode = bench::OwnerSockets::off;
+    if (argc > 2 && std::string_view(argv[1]) == "--owner-sockets") {
+        route_mode = bench::OwnerSockets::parse(argv[2]);
+        argc -= 2;
+        argv += 2;
+    }
     const char* queue_path = nullptr;
     if (argc > 2 && std::string_view(argv[1]) == "--queue-origins") {
         if (!churn || prepare_only || !*argv[2])
@@ -347,10 +354,10 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
-               "latency [--trace-capacity | --trace-requests | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
+               "latency [--trace-capacity | --trace-requests | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
                "latency --churn-ms N --live-range FIRST [--live-timing-fd FD [--live-stages]] --verify-mget OWNERS --windows-stream "
-               "[--queue-origins FILE] --poll-workers N --tls HOST CA CERT KEY PORT 20 RATE SECONDS KEYS\n"
+               "[--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N --tls HOST CA CERT KEY PORT 20 RATE SECONDS KEYS\n"
                "40 or 60 connections require --windows-stream without a clock observer\n";
         return 2;
     }
@@ -360,6 +367,10 @@ int main(int argc, char** argv) try {
     // Keep the 20-lane arrival stream fixed. Additional sockets split each
     // lane by key, never by request, so independent workers cannot race a key.
     const bool split = streaming && (clients == 40 || clients == 60);
+    if (route_mode && (!streaming || prepare_only || preload_owners < 2 || clients != mix::clients ||
+                       trace || timing_fd >= 0 || watch_cpu >= 0 || queue_path || !auth))
+        return 2;
+    bench::OwnerSockets routes(route_mode, preload_owners);
     if (split && (watch_cpu >= 0 || prepare_only || keys < clients || poll_workers > mix::clients))
         return 2;
     if (mixed && (argc != 6 || (!split && clients != mix::clients) || rate % mix::clients ||
@@ -490,6 +501,8 @@ int main(int argc, char** argv) try {
         std::cout << " capacity=1 key_bytes=256";
     if (split)
         std::cout << " key_lanes=" << mix::clients;
+    if (route_mode)
+        std::cout << " owner_sockets=" << int(route_mode) << " sockets=" << clients * routes.width();
     if (preload_owners)
         std::cout << " preload_owners=" << preload_owners;
     if (prepare_only)
@@ -556,6 +569,8 @@ int main(int argc, char** argv) try {
     if (queue_path)
         origins.emplace(queue_path, clients);
     bench::Connection preload(endpoint);
+    if (route_mode && !verify)
+        routes.socket_owner(preload); // Reject incompatible servers before the first MSETNX.
     if (preload_owners) {
         auto begin = Clock::now();
         auto groups = grouped_preload(endpoint, preload, preload_owners, keys, raw_key, value, verify);
@@ -576,12 +591,19 @@ int main(int argc, char** argv) try {
     // Finish handshakes and AUTH before starting the arrival schedule.
     std::vector<std::unique_ptr<bench::Connection>> connections;
     for (int i = 0; i < clients; ++i) {
-        connections.push_back(std::make_unique<bench::Connection>(endpoint));
-        if ((trace && !client_only) || live_stages)
-            connections.back()->request("*2\r\n" + bulk("TOWER.TRACE") + bulk(std::to_string(i + 1)), ok);
-        if (poll_workers)
-            connections.back()->enable_polling();
+        const size_t count = route_mode ? routes.width() : 1;
+        for (size_t j = 0; j < count; ++j) {
+            auto& socket = *connections.emplace_back(std::make_unique<bench::Connection>(endpoint));
+            if (route_mode)
+                routes.attach(i, socket);
+            if ((trace && !client_only) || live_stages)
+                socket.request("*2\r\n" + bulk("TOWER.TRACE") + bulk(std::to_string(i + 1)), ok);
+            if (poll_workers)
+                socket.enable_polling();
+        }
     }
+    if (route_mode)
+        routes.begin(preload);
 #ifdef TOWER_SCRATCH
     auto calibration = calibrate ? bench::response_control(connections, key, value) : std::string{};
 #endif
@@ -595,10 +617,11 @@ int main(int argc, char** argv) try {
     std::cout << calibration;
 #endif
     const auto deadline = start + std::chrono::seconds(seconds);
-    // A lane always owns exactly one connection, its deterministic request
-    // stream and its next absolute slot. Only its assigned thread touches it.
+    // A lane has at most one exchange outstanding across its sockets.
+    // Only its assigned thread touches the lane and its version history.
     struct Lane {
         int64_t slot;
+        bench::Connection* socket = nullptr;
         std::mt19937 rng, cohort;
         bool read = false, popular = false, previous_read = false;
         uint8_t width = 0;
@@ -623,6 +646,8 @@ int main(int argc, char** argv) try {
     lanes.reserve(clients);
     for (int i = 0; i < clients; ++i) {
         lanes.emplace_back(i);
+        if (!route_mode)
+            lanes.back().socket = connections[i].get();
         if (split)
             lanes.back().slot = seek(i, i % mix::clients);
     }
@@ -662,8 +687,14 @@ int main(int argc, char** argv) try {
             l.read = l.rng() % 100 < 85 || probe;
             l.data = ping ? std::string("+PONG\r\n") : value(k);
         }
-        l.command = ping ? std::string("*1\r\n$4\r\nPING\r\n")
-                         : l.read ? get + key(k) : set + key(k) + l.data;
+        if (route_mode) {
+            auto bytes = raw_key(k);
+            l.socket = routes.select(j, bytes, l.read);
+            l.command = l.read ? get + bulk(bytes) : set + bulk(bytes) + l.data;
+        } else {
+            l.command = ping ? std::string("*1\r\n$4\r\nPING\r\n")
+                             : l.read ? get + key(k) : set + key(k) + l.data;
+        }
         if (l.ttl) {
             l.command[1] = '5';
             l.command += px;
@@ -829,7 +860,7 @@ int main(int argc, char** argv) try {
                             check_gap(l, now);
                         else
                             l.last_check = now;
-                        if (!connections[i]->advance(*l.pending, now, previous))
+                        if (!l.socket->advance(*l.pending, now, previous))
                             continue;
                         auto finish = Clock::now();
                         if (!gaps.empty())
@@ -1050,6 +1081,8 @@ int main(int argc, char** argv) try {
         report_windows();
     if (origins)
         origins->close();
+    if (route_mode)
+        routes.finish(preload, std::cout);
     if (streaming) {
         uint64_t peak = 0;
         for (int i = 0; i < clients; ++i)

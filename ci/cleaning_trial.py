@@ -15,12 +15,18 @@ from file_cycle_trial import issue, recover
 from owner_watch import read_timing, recorder, snapshot
 
 
-def run(folder, root, path, trigger, pause, timing=False, pollers=None, *, plain=False, clients=20):
+def run(folder, root, path, trigger, pause, timing=False, pollers=None, *, plain=False, clients=20, socket_mode=None, socket_rate=16000):
     check(not plain or (pollers and not timing), "plain target trial cannot record owner timings")
     check(clients == 20 or (clients in (40, 60) and plain), "extra connections require plain trials")
     seed = json.loads((folder/"seed.json").read_text())
     count, seconds = seed["count"], seed["seconds"]
-    check(count in (16000, 1000000) and len(seed["uuids"]) == 4, "unexpected seed")
+    if socket_mode:
+        check(socket_mode in ("single", "mixed", "local", "next") and count == 58000 and
+              seconds in (8, 60) and socket_rate in (3000, 16000) and plain and clients == 20 and pollers == 1 and
+              trigger == 95 and not pause, "unexpected owner socket settings")
+    else:
+        check(count in (16000, 1000000), "unexpected population")
+    check(len(seed["uuids"]) == 4, "unexpected seed")
     print("restoring", path.name, count, trigger, flush=True)
     images = {}
     hashes = []
@@ -45,8 +51,14 @@ def run(folder, root, path, trigger, pause, timing=False, pollers=None, *, plain
             with serve(4, *server_flags, watch_fd=fd, **opts) as (proc, client):
                 before_io = media()
                 check(sum(before_io["bytes_written"]) == 0, "unexpected writes on open")
-                result = issue(path, root, client, count, seconds, 3000,
-                               command=command(root, count, seconds, False, clients))
+                cmd = command(root, count, seconds, False, clients)
+                rate = 3000
+                if socket_mode:
+                    rate = socket_rate
+                    cmd[-3] = str(rate)
+                    start = cmd.index("--windows-stream") + 1
+                    cmd[start:start] = ["--owner-sockets", socket_mode]
+                result = issue(path, root, client, count, seconds, rate, command=cmd)
                 kill(proc)
             after_io = media()
         result.update(written=after_io["bytes_written"], initial=seed["initial"], restored=hashes,

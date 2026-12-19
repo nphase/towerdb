@@ -42,8 +42,11 @@ def checksum(path):
     return digest.hexdigest()
 
 
-def prepare(folder, large):
+def prepare(folder, large, *, socket_seconds=None):
     count, pages, seconds = (1000000, 580000, 60) if large else (16000, 9600, 8)
+    if socket_seconds is not None:
+        check(not large and socket_seconds in (8, 60), "invalid owner socket workload")
+        count, pages, seconds = 58000, 131072, socket_seconds
     sizes = initial(count)
     folder.mkdir()
     images = {folder / f"disk{i}": uuid.uuid4() for i in range(4)}

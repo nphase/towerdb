@@ -7,6 +7,7 @@
 #endif
 #include <arpa/inet.h>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <netdb.h>
 #include <netinet/tcp.h>
@@ -220,6 +221,41 @@ class Connection {
             x.consume({buf, size_t(n)});
         }
         return x.accepted;
+    }
+
+    // Blocking, RESP2 only. No pending or pipelined exchanges during discovery.
+    std::string info() {
+        request("*1\r\n$4\r\nINFO\r\n", {});
+        auto read_exactly = [&](char* out, size_t count) {
+            while (count) {
+                auto n = read_some(out, count);
+                if (n <= 0)
+                    throw std::runtime_error("incomplete INFO response");
+                count -= n;
+                out += n;
+            }
+        };
+        char header[16];
+        size_t used = 0;
+        do {
+            if (used == sizeof(header))
+                throw std::runtime_error("bad INFO length");
+            read_exactly(header + used, 1);
+            ++used;
+        } while (header[used-1] != '\n');
+        if (used < 4 || header[0] != '$' || header[used-2] != '\r')
+            throw std::runtime_error("expected INFO bulk string");
+        size_t bytes = 0;
+        auto end = header + used - 2;
+        auto [p, ec] = std::from_chars(header + 1, end, bytes);
+        if (ec != std::errc{} || p != end || bytes > 1024 * 1024)
+            throw std::runtime_error("invalid INFO size");
+        std::string body(bytes+2, '\0');
+        read_exactly(body.data(), body.size());
+        if (!body.ends_with("\r\n"))
+            throw std::runtime_error("bad INFO terminator");
+        body.resize(bytes);
+        return body;
     }
 
     // Connect, validate the peer, authenticate and register any trace before

@@ -211,6 +211,11 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
     if "watch_cpu" in p:
         check("WATCH" in rows, "missing watch data")
         verify_watch(p, rows.pop("WATCH"), rows)
+    route = None
+    if "owner_sockets" in p or "sockets" in p:
+        from socket_routing import routing
+        check("owner_sockets" in p and "ROUTES" in rows, "incomplete owner socket stream")
+        route = routing(p, rows.pop("ROUTES"))
     groups = {"GET", "SET", "REFUSED", "GET_HIT", "GET_MISS", "GET_1024", "GET_4096", "GET_8192"}
     check(set(rows) == groups | {k + "_SUM" for k in groups} |
           {"STREAM", "LOAD", "DISPATCH", "CAPACITY", "GET_LATE", "REFUSED_SLOTS",
@@ -254,6 +259,8 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
                   peak_backlog=peak_backlog, client_peak_kib=rss, digest=rows["VERSIONS"],
                   get_p99_ns=rows["GET"]["p99_ns"], get_p999_ns=rows["GET"]["p999_ns"],
                   checked=0)
+    if route:
+        result["routing"] = route
     if live:
         result["live"] = live_plan
     exact = counts.summary(rows["GET"])

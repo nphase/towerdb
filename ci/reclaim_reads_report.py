@@ -10,12 +10,13 @@ from durable_report import check
 from insert_report import load_bounds
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
 from capacity_plan import trigger
-from cycle_ledger import expires, shard
+from cycle_ledger import expires, key_id, shard
 from live_schedule import Versions
 from stream_check import TARGET_NS, fields, verify
 from settle_cleaning import verify_pass, verify_settlement
 
-ORDERS = ["AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
+SOCKET_POLICIES = {"U": "mixed", "L": "local"}
+ORDERS = ["UL", "LU", "ULLU", "LUUL", "AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
 
 
 def idle(path, *, paced=False):
@@ -246,17 +247,45 @@ def resumption(row, mode):
     return dict(depth=depth, **totals)
 
 
+def route_totals(plan, policy):
+    """Independent routing check for every full-width SET and GET."""
+    schedule = Versions(plan["count"], plan["commands"])
+    stride = pow(schedule.inverse, -1, schedule.width)
+    issued = [0]*20
+    counts = dict(gets=0, sets=0, to0=0, to1=0, to2=0, to3=0)
+    for slot in range(plan["commands"]):
+        block, lane = divmod(slot, 20)
+        write = (lane + block) % 20 in (0, 7, 14)
+        index = issued[lane] if write else key_id(slot, plan["count"])//20
+        issued[lane] += write
+        if policy == "local" or (lane + block//20) % 4 == 0:
+            continue
+        position = (index*stride + lane*31337) % schedule.width
+        key = plan["first"] + position*20 + lane
+        owner = shard(key.to_bytes(8, "little"), 4)
+        counts[f"to{owner}"] += 1
+        counts["sets" if write else "gets"] += 1
+    check(issued == schedule.counts, "different live schedule")
+    return dict(mode=policy, sockets=80, forwarded=counts)
+
+
 def compare(folder, order, *, settled=False, post_cleanup=None):
     baseline = None
     results = []
     for i, mode in enumerate(order, 1):
         path = folder / f"{i}-{mode}"
         row = json.loads((path/"verified.json").read_text())
-        stream = verify(path/"stream.txt", deadlines=True, timing=True, wait_bounds=bool(post_cleanup))
+        stream = verify(path/"stream.txt", deadlines=True, timing=True, wait_bounds=bool(post_cleanup) or mode in SOCKET_POLICIES)
         timing = stream.pop("timing")
         waits = stream.pop("no_prior_wait", None)
         summary = validate(row, stream, mode == "B", control=mode == "C", paced=mode == "P",
                            settled=settled, post_cleanup=post_cleanup)
+        if mode in SOCKET_POLICIES:
+            check(stream.get("routing") == route_totals(stream["live"], SOCKET_POLICIES[mode]),
+                  "wrong full-value socket placement")
+            summary["routing"] = stream["routing"]
+        else:
+            check("routing" not in stream, "unexpected owner sockets")
         if waits:
             summary["no_prior_wait"] = waits
         check(("resume" in row) == (mode in "IM"), "missing or unexpected resumption data")

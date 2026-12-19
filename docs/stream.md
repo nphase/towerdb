@@ -83,6 +83,8 @@ See the [nine measured runs](socket-count.md) for dispatch delay, reply time and
 
 The [socket test](../tests/stream_client.py) holds back the first write reply until a later command for a different key in the same logical stream reaches another connection. The test checks the actual commands and final versions at both connection counts, including a key population that does not divide evenly between sockets.
 
+For a comparison with fixed concurrency, [owner-aware sockets](owner-sockets.md) keep 20 requests in flight at most. With four owners, `--owner-sockets mixed` and `--owner-sockets local` both open 80 timed connections. The stream records `owner_sockets` (1 single, 2 mixed, 3 local, 4 next), `sockets` and a `ROUTES` row with forwarding counts. Blocking time follows the preceding reply in the lane even when the next request changes sockets.
+
 ## Verification
 
 The [full replay](../ci/cycle_ledger.py) generates the schedule one operation at a time for streaming logs. It checks refusal positions, versions, widths, timed writes, updated reads and owner activity. The [faster offline check](../tools/stream_check.py) requires a refusal-free log. It walks SETs backward from the final round until every key has a last scheduled write or it reaches preload. Each key has a single ordered connection. The last scheduled SET therefore gives its final version when every SET succeeded. Untouched keys retain version zero. This verifier holds the final versions and summary counters without saving every one-second record. It checks the aggregate counters and final ledger. It cannot recompute percentiles without raw request timings.

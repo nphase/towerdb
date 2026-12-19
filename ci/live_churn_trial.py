@@ -19,7 +19,7 @@ from cleaning_seed import checksum
 from durable_report import check
 from resume_capacity import HOST, LOADER, OWNERS, certificates, env, four_controllers, kill, serve, target
 from route_capacity import LIMIT, parse, plan
-from reclaim_reads_report import ORDERS, control_trigger
+from reclaim_reads_report import ORDERS, SOCKET_POLICIES, control_trigger
 import capacity_journal
 import uncertain_set
 import settle_cleaning
@@ -56,7 +56,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     layout = plan(parse(routes.read_bytes())["bins"], OWNERS)
     images = {root/f"disk{i}": uuid.uuid4() for i in range(OWNERS)}
     pages = layout["pages"] + 256
-    triggers = dict.fromkeys("ABPIM", 75)
+    triggers = dict.fromkeys("ABPIMUL", 75)
     if comparison and "C" in comparison:
         # Fail before allocating the images if this schedule cannot
         # separate foreground work from automatic reclamation.
@@ -122,12 +122,13 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             # Even an exact match cannot supply the lost acknowledgment.
             raise
 
-    def issue(proc, client, folder, counters=None, timing_fd=None):
+    def issue(proc, client, folder, counters=None, timing_fd=None, socket_policy=None):
         start = settle_cleaning.sample(client.info()) if settle else None
         try:
             result = invoke(client, folder, tool, "run", witness, folder/"stream.txt", *host,
                             "--rate", str(rate), "--seconds", str(seconds), "--ttl-ms", "100",
-                            "--latency", "./latency", timing_fd=timing_fd)
+                            "--latency", "./latency",
+                            *(["--owner-sockets", socket_policy] if socket_policy else []), timing_fd=timing_fd)
         except subprocess.CalledProcessError:
             if proc.poll() is None:
                 kill(proc)
@@ -243,7 +244,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                         initial = counters()
                         check(not any(initial["bytes_written"]), "unexpected writes on open")
                         before = time.monotonic_ns()
-                        result, info, extra = issue(proc, client, folder, counters, timing)
+                        result, info, extra = issue(proc, client, folder, counters, timing,
+                                                    SOCKET_POLICIES.get(mode))
                     final = counters()
                 if trace:
                     live_stalls.capture(folder, watch, timing, result, before)
@@ -285,9 +287,10 @@ if __name__ == "__main__":
     cli.add_argument("--seconds", type=int, default=60)
     cli.add_argument("--rate", type=int, default=3000)
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
-    cli.add_argument("--compare-reads", "--compare-cleaning", choices=ORDERS,
+    cli.add_argument("--compare-reads", "--compare-cleaning", "--compare-sockets", choices=ORDERS,
                      help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages, "
-                          "I scans during foreground publication, M also scans during maintenance")
+                          "I scans during foreground publication, M also scans during maintenance, "
+                          "U uses mixed socket placement, L sends to the owning reactor")
     cli.add_argument("--trace-stages", action="store_true",
                      help="include request stages and single-core target gaps with stall timings")
     cli.add_argument("--trace-stalls", action="store_true",
@@ -297,6 +300,9 @@ if __name__ == "__main__":
     cli.add_argument("--post-cleanup", choices=("full", "cut"),
                      help="after settled recovery, finish or interrupt one explicit pass and verify again")
     args = cli.parse_args()
+    if args.compare_reads and args.compare_reads[0] in SOCKET_POLICIES:
+        check(not args.trace_stages and not args.trace_stalls and args.rate == 3000 and args.reopen_pct == 95,
+              "owner sockets require 3000/s and --reopen-pct 95 without timing descriptors")
     if args.post_cleanup:
         check(args.settle_cleaning and not args.trace_stalls and not args.trace_stages,
               "an explicit pass requires --settle-cleaning without tracing")

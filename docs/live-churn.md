@@ -56,6 +56,8 @@ python3 -B tools/live_churn.py verify "$run/ids.db" "$run/stream.txt" \
 
 The [checker](../tools/live_churn.py) matches the saved seed fingerprint, range and owner count, waits out the final TTL and scans every ID with GET and PTTL. It requires the exact 8 KiB payload and no deadline for persistent values, or absence and PTTL -2 for expired writes. It reports both counts. Server-side cleanup may still write storage during this check. Use `tools/stream_check.py --deadlines` on the log for an offline timing report alone. Keep the original journal private. The log contains a SHA-256 fingerprint of the seed. Protect both files against substitution.
 
+To measure [forwarding between reactors](owner-sockets.md), add `--owner-sockets mixed` or `--owner-sockets local` to the run command on a dedicated server using `--rotate-accept`. Keep the normal verification command. The first policy rotates the origin and the second sends to each key's owner. Both use one socket per lane per owner and allow one outstanding operation per lane. Omit timing descriptors and all other traffic.
+
 ## Reconstructing the final values
 
 Each group of 20 scheduled arrivals contains 17 GETs and three SETs. Rotating the writers across connections lets each connection own its keys in request order. Each connection visits its keys once per write cycle in a fixed permutation. GETs sample that permutation with replacement. This gives predictable coverage of updates and differs from the [mixed-width workload](stream.md), where both operations sample with replacement. Every sixteenth group puts a deadline on its three writes when `--ttl-ms` is positive. Zero disables expiry.
