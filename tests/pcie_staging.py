@@ -32,6 +32,15 @@ overlap = p.waiting({0: 11_000_000, 140: 11_250_000})
 assert 140 not in overlap and overlap[160] == 1_250_000 and 180 not in overlap
 assert not p.waiting({0: 1_250_000})
 assert not p.waiting({p.END-20: p.END*p.NS+1})
+assert p.concurrent({1: p.NS, 2: p.NS}, 0) == (1, p.NS, (0, 1), 0)
+assert p.concurrent({1: p.NS, 2: p.NS}, p.NS) == (0, 0, (0, 0), 0)
+assert p.concurrent({1: p.NS+1, 2: p.NS}, 0) == (2, 2*p.NS, (1, 1), 0)
+reject(p.concurrent, {0: p.NS}, 0)
+reject(p.concurrent, {1: p.NS}, -1)
+one_per_lane = [next(i for i in range(lane, 60, 20) if not p.is_set(i)) for lane in range(20)]
+together = {i: (100-i)*p.NS for i in one_per_lane}
+start = max(together)*p.NS+100
+assert p.concurrent(together, 100) == (20, start, (10, 10), 100*p.NS-start)
 
 # Simulate distinct offsets, changing rates at the limits of the allowance,
 # truncation, overtaking and a scheduled burst. A lower bound may never
@@ -62,6 +71,13 @@ for error in (0, 1, 5):
         ordered = p.earliest(slots, markers, use, edges)
         assert all(i*p.NS <= plain[i] <= ordered[i] <= actual[i] for i in slots)
         assert all(n <= observed[slot] for slot, n in p.waiting(ordered).items())
+        for age in (250_000, 20_000_000, 47_185_920):
+            peak, at, workers, longest = p.concurrent(p.waiting(ordered), age)
+            active = [s for s, length in observed.items() if age <= at-s*p.NS < length]
+            assert peak <= len(active)
+            for w in range(2):
+                assert workers[w] <= len({s % 20 for s in active if s % 2 == w})
+            assert longest <= p.concurrent(observed, age)[3]
 
 
 row = json.loads(p.SOURCE.read_text())
@@ -73,6 +89,10 @@ with redirect_stdout(StringIO()) as table:
 assert table.getvalue().strip() in (repo/"docs/ssd-staging.md").read_text()
 assert "60.053 | 4 | 1,074 | 23 | 18.974" in table.getvalue()
 assert "62.220 | 22 | 4,112 | 58 | 79.199" in table.getvalue()
+assert "157 | 57.752000000 | 5 | 3 |" in table.getvalue()
+assert "498 | 57.752062500 | 10 | 10 | 16.792" in table.getvalue()
+reject(p.validate, dict(row, plan=dict(row["plan"], poll_workers=1)), data)
+reject(p.validate, dict(row, plan=dict(row["plan"], key_lanes=20)), data)
 for index in range(4):
     bad = deepcopy(data)
     bad["records"][0][index] += 1 if index != 1 else p.SLICE

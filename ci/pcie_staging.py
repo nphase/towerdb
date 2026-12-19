@@ -85,6 +85,7 @@ def validate(row, data):
     check(failure["error"] == "reactor fenced: invalid record" and
           data["region_sha256"] == failure["region_sha256"] and row["plan"]["keys"] == 58000 and
           row["plan"]["clients"] == 20 and row["plan"]["rate"] == RATE and
+          row["plan"]["poll_workers"] == 2 and "key_lanes" not in row["plan"] and
           row["plan"]["churn_ms"] == 100 and row["CAPACITY"]["refused"] == 0,
           "requires the failed 58,000-key minute")
     check(len(data["heads"]) == len(failure["owners"]) == 4, "missing owner")
@@ -182,6 +183,36 @@ def waiting(staged):
     return costs
 
 
+def concurrent(waits, age):
+    """Lower bound on simultaneous, already-aged GETs waiting for earlier SETs."""
+    check(age >= 0, "negative queue age")
+    events = defaultdict(list)
+    for slot, length in waits.items():
+        check(length > 0 and not is_set(slot), "invalid GET wait")
+        if length > age:
+            events[slot*NS + age].append((slot % 20, 1))
+            events[slot*NS + length].append((slot % 20, -1))
+    # Use half-open intervals. At coincident endpoints apply every change
+    # before measuring. A read waiting for several SETs still counts once.
+    counts = [0]*20
+    peak = instant = longest = 0
+    start = None
+    lanes = (0, 0)
+    for at, changes in sorted(events.items()):
+        for lane, delta in changes:
+            counts[lane] += delta
+        if sum(counts) > peak:
+            peak, instant = sum(counts), at
+            lanes = tuple(sum(n > 0 for n in counts[w::2]) for w in range(2))
+        if all(counts):
+            if start is None:
+                start = at
+        elif start is not None:
+            longest = max(longest, at-start)
+            start = None
+    return peak, instant, lanes, longest
+
+
 def summary(staged, row, floor):
     waits = waiting(staged)
     late = {i: t-i*NS for i, t in staged.items()}
@@ -261,6 +292,16 @@ def report(row, data):
     for error in (5, 1, 0):
         width, upper = max_gap(times, error)
         print(f"| {error}% | {width} | {(upper+999)//1000/1000:.3f} |")
+    print()
+    print("| Evidence | Wait threshold ms | Simultaneous GETs | Client time s | "
+          "Worker 0 lanes | Worker 1 lanes | Longest overlap on all 20 lanes ms |")
+    print("|---|" + "---:|"*6)
+    for label, constraints in (("Expiry only", ()), ("With append order", edges)):
+        waits = waiting(earliest(slots, times, 5, constraints))
+        for age in (250_000, 20_000_000, 40_000_000, floor):
+            peak, instant, (even, odd), longest = concurrent(waits, age)
+            print(f"| {label} | {age/1e6:.6f} | {peak} | {instant/1e9:.9f} | "
+                  f"{even} | {odd} | {longest//1000/1000:.3f} |")
 
 
 if __name__ == "__main__":

@@ -11,6 +11,8 @@ This is evidence from the [original failed virtual SSD run](remote-ssd.md#what-c
 - **Ordering matters for the reads.** With only the expiry timestamps, at least 1,074 later GETs had to wait for earlier SETs to reach staging. They accumulated at least 18.97 seconds of the measured 149.55 seconds of waiting in the last two scheduled seconds of the burst. At least 23 of those reads waited past the original p99 bin floor before their own dispatch.
 - **The first six bursts remain unresolved.** The earliest surviving timestamp belongs to an arrival after 49 seconds. The circular log had already turned over. The estimates below apply to arrivals in seconds 58 and 59, measured from 57.000 seconds inclusive to 59.000 exclusive.
 
+**At 57.752 seconds, at least 157 scheduled GETs had already waited 250 µs behind earlier writes.** Those reads were spread across eight connections, five managed by one polling thread and three by the other. At 57.7516875 seconds, at least 16 GETs across both threads had already waited 40 ms. A backlog confined to one connection or to the sockets of a single client thread cannot explain this part of the burst. The evidence still allows a shared bottleneck that affected both threads.
+
 The next useful measurement is the first delayed command on each lane in a repeat on separate hosts. Keep timings for the previous reply, admission, overwrite probe, owner queue, data, each barrier, descriptor and send. Include the client and host progress measurements. Compare the [two and 512 descriptor locations](descriptor-rotation.md) while keeping the data capacity and both barriers fixed. The [write-order experiment](write-order.md) shows that rapid address reuse can build a queue this large. These timestamps cannot identify the original initiating event.
 
 ## The 60 ms example
@@ -73,6 +75,19 @@ The second table lists all four timestamped writes meeting the bin floor with a 
 | 1% | 40 | 41.415 |
 | 0% | 40 | 41.000 |
 
+| Evidence | Wait threshold ms | Simultaneous GETs | Client time s | Worker 0 lanes | Worker 1 lanes | Longest overlap on all 20 lanes ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Expiry only | 0.250000 | 157 | 57.752000000 | 5 | 3 | 0.000 |
+| Expiry only | 20.000000 | 67 | 57.751937500 | 3 | 2 | 0.000 |
+| Expiry only | 40.000000 | 16 | 57.751687500 | 1 | 1 | 0.000 |
+| Expiry only | 47.185920 | 9 | 58.020873420 | 0 | 1 | 0.000 |
+| With append order | 0.250000 | 498 | 57.752062500 | 10 | 10 | 16.792 |
+| With append order | 20.000000 | 238 | 57.752000000 | 10 | 8 | 0.000 |
+| With append order | 40.000000 | 46 | 57.752000000 | 5 | 3 | 0.000 |
+| With append order | 47.185920 | 14 | 57.753873420 | 1 | 2 | 0.000 |
+
+The final table counts scheduled reads on the client before dispatch. It uses the 5% rate allowance. Each row gives the highest simultaneous count established by that model and the first instant the count was reached. Precision reflects the deterministic arrival schedule. The last column gives a lower bound on continuous time with at least one such GET on every connection. A zero means the evidence cannot establish simultaneous waiting on all connections.
+
 ## How the evidence was recovered
 
 The [archived summary](results/gce-pcie-failure.json) identifies the first 512 MiB region by its SHA-256 digest. The [read-only analyzer](../ci/pcie_staging.py) first verifies that digest and the newest descriptor for each 128 MiB owner slice. It scans for the record header independently of the failed startup walk. The [saved projection](results/gce-pcie-staging.json) contains the region digest, the four log heads and occupied lengths, and rows of slot number, byte offset, absolute expiration in milliseconds and stored CRC32C. It includes all expiring records found and all scheduled SETs from the chosen two seconds.
@@ -92,6 +107,12 @@ The allowance is a sensitivity test. There is no independent record of wall-cloc
 Each of 20 connections issues at most one command before verifying the reply. A GET due before a preceding SET could have reached staging had to wait at least until then. For each GET take the largest such wait across all earlier commands on that connection. Adding these waits across GETs counts each read once. The result must fit the measured blocked time and maximum latency in each client window.
 
 For the conditional append-order model, sort the selected records by distance from the head around each owner's circular log. Add the ordering of writes on each connection. Check that these constraints have no cycles and that no timestamp must precede a strictly earlier timestamp. Propagate due times along this ordering, apply the timestamp bounds, then propagate again. The model passes both consistency checks. Cleaning may have relocated a record, and the original region had misplaced descriptors. **The 53% estimate depends on this extra assumption.** The expiry-only estimate does not.
+
+### How many connections were behind at the same instant?
+
+For a given wait threshold, a read starts counting at its scheduled time plus that threshold. Stop counting it at the earliest possible staging time for the last blocking write, excluding that endpoint. Apply starts and stops together at each instant. The [original polling loop](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/tools/latency.cpp#L730-L756) assigned even and odd connections to separate threads. Count distinct connections with at least one waiting read on each thread. A count of waiting GETs does not imply that the database had received those GETs or that either polling thread stopped running.
+
+If physical order preserved the original append sequence, all 20 connections had a GET past the deadline for at least 16.792 ms continuously. Under this assumption at least 498 GETs were already late and waiting together at 57.7520625 seconds. The timing-only count of 157 needs no assumption about relocation.
 
 ## Reproduction
 
