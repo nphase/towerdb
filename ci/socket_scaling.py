@@ -4,30 +4,12 @@ import argparse
 import json
 from pathlib import Path
 
-from cycle_ledger import requests
+from target_scaling import validate as validate_target
+from cycle_ledger import socket_counts as counters
 from durable_report import check
 
 
-def counters(row):
-    p, values = row["plan"], row["STREAM"]
-    clients = p["clients"]
-    expected = {"peak_per_lane": values["peak_per_lane"]}
-    if clients != 20:
-        for i in range(clients):
-            expected[f"gets{i}"] = expected[f"sets{i}"] = 0
-        for key, write in requests(p["keys"], p["rate"] * p["seconds"]):
-            expected[("sets" if write else "gets") + str(key % clients)] += 1
-    check(values == expected, "different request distribution across sockets")
-    wait, total = row["DISPATCH"], row["GET_SUM"]
-    check(min(wait.values()) >= 0 and wait["after_get"] + wait["after_set"] <= row["GET"]["samples"]
-          and all(sum(w[key] for w in row["windows"]) == wait[key] for key in ("blocked_ns", "other_ns"))
-          and wait["blocked_ns"] + wait["other_ns"] == total["dispatch_ns"]
-          and row["GET_LATE"]["blocked_ns"] <= wait["blocked_ns"]
-          and total["dispatch_ns"] + total["rtt_ns"] == total["elapsed_ns"], "client timing totals")
-
-
 def validate(row):
-    from target_scaling import validate as validate_target
     clients = row["plan"]["clients"]
     check(row["target_cores"] == 4 and clients in (20, 40, 60), "unexpected configuration")
     counts = validate_target(row, plain=True, clients=clients)

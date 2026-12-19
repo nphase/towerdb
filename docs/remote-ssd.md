@@ -2,6 +2,20 @@
 
 The `pcie` schedule repeats the [handshake worker experiment](remote-tls.md) with a bigger working set and a guest PCIe controller. Two things change at once, so a difference between the two experiments cannot be attributed to storage alone. Compare worker and inline trials **within** a schedule. The timings include client backlog, network round trips and reply validation.
 
+## Recovery coverage
+
+**All 25 guarded virtual SSD trials recovered the expected state.** They include 21 one-minute runs and four shorter traces on the same pair of Linux VMs. The original failed restart is excluded. In each trial the server drained replies, lost the process to SIGKILL and reopened after an operator-controlled reset. The guest kernel and virtual SSD survived. One comparison needed a second verification pass after an error in the Python checker. The table counts only completed value comparisons.
+
+| Evidence | Forced stops | Scheduled commands | Durable SETs | Key checks after restart |
+|---|---:|---:|---:|---:|
+| [TLS placement and turnover](#guarded-restarts-on-eight-regions) | 8 | 7,680,000 | 1,152,000 | 464,000 |
+| [Log size and short traces](ssd-space.md#matched-results-on-virtual-nvme) | 8 | 4,864,000 | 729,600 | 464,000 |
+| [Connection counts](ssd-space.md#connection-count-results) | 8 | 7,680,000 | 1,152,000 | 464,000 |
+| [Full-minute trace](ssd-space.md#which-requests-held-up-the-most-reads) | 1 | 960,000 | 144,000 | 58,000 |
+| Total | 25 | 21,184,000 | 3,177,600 | 1,450,000 |
+
+Every trial used 58,000 keys and verified all final values and expected expiries. There were no refusals. **None of 1,324 scheduled seconds met the latency target.** The [cross-host restore](#cold-restore-on-a-separate-kernel) added another 928,000 key checks on file copies. These counts describe repeated checks of the same population. The tests do not establish capacity at 100 billion records or durability through loss of power.
+
 ## Failed recovery on direct reattachment
 
 **Do not reconnect SPDK directly to a UIO controller after process loss.** Fence every writer and every namespace sharing the controller. Have the operator reset the whole controller and reestablish exclusive ownership before verification. Disable automatic restarts that skip this step. Recovery on the test host returned the controller to Linux `nvme`, waited for device discovery, rechecked identity and assignment, then rebound it to `uio_pci_generic`. This procedure requires a dedicated, unmounted controller. A reset cannot repair data already overwritten.

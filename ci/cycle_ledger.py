@@ -64,6 +64,25 @@ def planned_sets(count, operations):
     return tuple(sets)
 
 
+def socket_counts(row):
+    """Check streaming lanes and their wait counters against the arrival sequence."""
+    p, values = row["plan"], row["STREAM"]
+    clients = p["clients"]
+    expected = {"peak_per_lane": values["peak_per_lane"]}
+    if clients != 20:
+        for i in range(clients):
+            expected[f"gets{i}"] = expected[f"sets{i}"] = 0
+        for key, write in requests(p["keys"], p["rate"] * p["seconds"]):
+            expected[("sets" if write else "gets") + str(key % clients)] += 1
+    check(values == expected, "different request distribution across sockets")
+    wait, total = row["DISPATCH"], row["GET_SUM"]
+    check(min(wait.values()) >= 0 and wait["after_get"] + wait["after_set"] <= row["GET"]["samples"]
+          and all(sum(w[key] for w in row["windows"]) == wait[key] for key in ("blocked_ns", "other_ns"))
+          and wait["blocked_ns"] + wait["other_ns"] == total["dispatch_ns"]
+          and row["GET_LATE"]["blocked_ns"] <= wait["blocked_ns"]
+          and total["dispatch_ns"] + total["rtt_ns"] == total["elapsed_ns"], "client timing totals")
+
+
 def write_volume(row):
     """For a validated mixed trial, separate client payload from engine writes."""
     n = row["plan"]["keys"]

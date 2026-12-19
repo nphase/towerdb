@@ -11,7 +11,7 @@ from types import SimpleNamespace
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
 from control_report import report as control_report
-from cycle_ledger import replay, write_volume
+from cycle_ledger import replay, socket_counts, write_volume
 from cycle_report import comparison, report, validate, verify_drives
 from cycle_trace import live_report, report as trace_report, verify
 import admission_report
@@ -410,9 +410,28 @@ for a, b in ((0, 1), (3, 2), (4, 5), (7, 6)):
     assert after["DISPATCH"]["blocked_ns"] < before["DISPATCH"]["blocked_ns"] / 3
     if before["info"]["checkpoints"]:
         assert before["GET"]["rtt_p99_ns"] < after["GET"]["rtt_p99_ns"]
-from socket_scaling import counters as socket_counts
 reject(socket_counts, dict(sockets[1], STREAM=dict(sockets[1]["STREAM"], gets0=1)))
 reject(validate, dict(sockets[1], plan=dict(sockets[1]["plan"], key_lanes=60)))
+
+minute_trials = space_trials("pcie-minute", [2095103])
+peaks = json.loads((repo/"docs/results/gce-pcie-peaks.jsonl").read_text())
+with redirect_stdout(StringIO()) as table:
+    pcie_trace.report(minute_trials, [peaks])
+assert table.getvalue().strip() in (repo/"docs/ssd-space.md").read_text()
+assert len(peaks["peaks"]) == 60 and sum(p["op"] == "SET" for p in peaks["peaks"]) == 59
+assert sum(p["spans"][2]*2 > p["rtt"] for p in peaks["peaks"]) == 34
+assert sum(p["spans"][7]*2 > p["rtt"] for p in peaks["peaks"]) == 4
+assert peaks["large"]["GET"]["queue_majority"] == 3917
+assert peaks["behind"]["SET"] == 29294545430
+reject(lambda t: pcie_trace.verify(minute_trials[0], t), dict(peaks, peaks=peaks["peaks"][::-1]))
+# The first direct attachment failed. Only the subsequent controlled
+# restarts enter these totals. Cold restore checks are counted separately.
+guarded = pcie + space + sockets + minute_trials
+assert [r["info"]["scratch_slot"] for r in guarded] == list(range(1, 26))
+assert sum(r["checked"] for r in guarded) == 1450000
+assert sum(r["LOAD"]["completed"] for r in guarded) == 21184000
+assert sum(r["SET"]["samples"] for r in guarded) == 3177600
+assert sum(len(r["windows"]) for r in guarded) == 1324
 
 remote_proxy = remote_trials("turnover", [236287, 267263, 1495039, 637951, 658431, 1579007, 248319, 239359])
 assert sum(r["GET"]["p99_ns"] < 250000 for r in remote_proxy) == 3

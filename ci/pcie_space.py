@@ -3,7 +3,7 @@
 from functools import lru_cache
 
 from admission_report import exact_deadlines
-from cycle_ledger import expires, layout, stream, width
+from cycle_ledger import expires, layout, socket_counts, stream, width
 from cycle_report import space_arm, wire_order
 from durable_report import check
 
@@ -36,8 +36,7 @@ def report(rows, suite="pcie-space"):
     for r in rows:
         mode = space_arm(r["case"])
         if suite == "pcie-sockets":
-            from socket_scaling import counters
-            counters(r)
+            socket_counts(r)
         m = r["info"]
         seconds = r["plan"]["seconds"]
         initial, maximum = occupancy(seconds)

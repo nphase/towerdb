@@ -137,7 +137,7 @@ The 512 MiB comparison is particularly informative. **GET round-trip p99 rose** 
 
 Even the best 60-socket control had 778,309 of 816,000 GET round trips at or above 250 µs. A client with more connections can limit the impact of a slow request on later commands. It cannot deliver the target here on its own. Preserve 20 sockets as the baseline, and repeat both counts on physical storage through full log turnover before choosing pool sizes.
 
-All scheduled commands completed, including 1,152,000 durable SETs, with no refusals. Eight forced restarts verified 464,000 key states. The first reporting attempt on the guest required an unrelated module used only by the local scaling test. Loading it only in that test let both the guest and the local checkout validate the same retained measurements without repeating the workload.
+All scheduled commands completed, including 1,152,000 durable SETs, with no refusals. Eight forced restarts verified 464,000 key states. The first reporting attempt on the guest required an unrelated module used only by the local scaling test. The guest validated the saved measurements after deferring that import. A local regression test then caught a name collision with a test module. The shared counter check now lives in the request ledger. Both paths use the same check without importing the local scaling test into the remote fixture.
 
 Regenerate the following tables with `python3 -B ci/wire_report.py --pcie-sockets --separate-kernels --results docs/results/gce-cycle-pcie-sockets.jsonl`. The counts after GET and SET use the immediately preceding command on the same connection. The earlier overlap calculations count every command that occupied the connection during a wait.
 
@@ -186,3 +186,58 @@ For each scheduled second, identify the single exchange that overlapped the most
 python3 -B "$ROOT/ci/pcie_trace.py" --pcie-minute minute.jsonl --collect "$OUT" > peaks.jsonl
 python3 -B "$ROOT/ci/pcie_trace.py" --pcie-minute minute.jsonl --results peaks.jsonl
 ```
+
+## Which requests held up the most reads
+
+On December 19, 2026 [the instrumented run](results/gce-cycle-pcie-minute.jsonl) used [2fe5a12](https://github.com/nphase/towerdb/commit/2fe5a121abdaf6cfdbb4e43f8fe34422daf7a174) and the same pair of hosts. **In 59 of 60 seconds, a SET caused the most waiting for subsequent GETs on its connection.** In 34 of the 60 examples, the earlier command spent more than half its round trip in the owner queue. In four, it spent more than half in descriptor publication.
+
+The most expensive exchange in [the paired recording](results/gce-pcie-peaks.jsonl) was a 9.274 ms SET in second 3, including 7.819 ms queued at the owner. It occupied its connection during 29.415 ms of cumulative waiting by later GETs. Across the minute, SETs accounted for **75.2%** of the 38.98 seconds of blocked GET time. Of the 4,272 GET round trips lasting at least a millisecond, 3,917 spent at least half the interval queued at their owner. A long owner queue can build while that owner processes earlier writes or runs the cleaner. The measurements do not identify its precise contents.
+
+All 960,000 commands completed, including 144,000 durable SETs. The forced restart verified all 58,000 keys and expected expiries. The worst one-second GET p99 was 5.005 ms. The longest single GET took 10.133 ms. The [earlier seven bursts](remote-ssd.md#what-caused-the-47-ms-tail) did not recur. No storage command was observed taking at least 5 ms in the 59 complete seconds. The 9.274 ms SET covered multiple stages.
+
+Both the workload and trace reports reproduced byte for byte from the private recordings on a different machine. Regenerate the tables from the repository root with the following commands.
+
+```bash
+python3 -B ci/wire_report.py --pcie-minute --separate-kernels --results docs/results/gce-cycle-pcie-minute.jsonl
+python3 -B ci/pcie_trace.py --pcie-minute docs/results/gce-cycle-pcie-minute.jsonl --results docs/results/gce-pcie-peaks.jsonl
+```
+
+| Slot | Region MiB | Sockets | Trace | Seconds | GET p99 µs | Dispatch p99 µs | RTT p99 µs | SET p99 µs | Late GETs | Missed seconds | Refused |
+|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 25 | 512 | 20 | yes | 60 | 2,095.1 | 1,636.4 | 696.3 | 3,756.0 | 784,570 | 60 | 0 |
+
+| Slot | TLS | New/s | Client MiB | Engine MiB written | Write ratio | Cleaner commits | Peak backlog | Drain ms | Rebind ms | Reopen ms |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 25 | Inline | 0 | 876.35 | 5,142.81 | 5.87 | 102,359 | 22 | 0.271 | 277.0 | 1,033.4 |
+
+| Slot | GETs ≥1 ms | Majority blocked | Wait behind GET s | Wait behind SET s | Wait between requests s |
+|---:|---:|---:|---:|---:|---:|
+| 25 | 25,865 | 21,328 | 9.491 | 29.295 | 0.192 |
+
+| Slot | Queue > half of SET RTT (s) | Descriptor > half of SET RTT (s) | Other SETs (s) |
+|---:|---:|---:|---:|
+| 25 | 19.478 | 7.672 | 2.145 |
+
+| Slot | GET RTT ≥250 µs | Server alone | Outside alone | Both | Only combined |
+|---:|---:|---:|---:|---:|---:|
+| 25 | 782,968 | 50,836 | 9,611 | 734 | 721,787 |
+
+| Slot | Op | RTT µs | Server µs | Owner queue µs | Probe µs | Data µs | Flush µs | Descriptor µs | Final flush µs | Outside µs |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 25 | GET | 696.3 | 497.2 | 295.4 | 0.0 | 231.4 | 0.0 | 0.0 | 0.0 | 263.7 |
+| 25 | SET | 3,715.1 | 3,530.8 | 2,748.4 | 229.6 | 233.0 | 31.2 | 2,412.5 | 28.0 | 260.1 |
+
+| Slot | Seconds | Reads | Writes | Flushes | ≥250 µs | With poll gap ≥250 µs | ≥5 ms | Owner phases ≥5 ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 25 | 59 | 1,320,917 | 486,105 | 478,384 | 57,818 | 7 | 0 | 0 |
+
+| Second | Op | Origin → owner | Later GET wait ms | Dispatch ms | RTT ms | Owner queue ms | Data ms | Descriptor ms | Outside ms |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 3 | SET | 0 → 1 | 29.415 | 0.003 | 9.274 | 7.819 | 0.199 | 0.064 | 0.186 |
+| 29 | SET | 1 → 0 | 28.327 | 0.000 | 9.096 | 2.473 | 0.298 | 2.974 | 0.217 |
+| 2 | SET | 0 → 2 | 21.893 | 1.397 | 6.651 | 5.511 | 0.269 | 0.081 | 0.193 |
+| 30 | SET | 0 → 1 | 18.791 | 0.004 | 7.503 | 1.745 | 0.518 | 4.648 | 0.202 |
+| 9 | SET | 0 → 1 | 18.056 | 0.001 | 7.360 | 4.009 | 0.219 | 2.063 | 0.141 |
+| 8 | SET | 1 → 3 | 17.402 | 0.002 | 7.228 | 4.002 | 0.205 | 2.161 | 0.219 |
+| 1 | SET | 2 → 3 | 16.872 | 0.003 | 7.122 | 4.368 | 1.758 | 0.129 | 0.158 |
+| 7 | SET | 0 → 0 | 15.691 | 0.004 | 6.884 | 3.984 | 0.157 | 2.011 | 0.161 |
