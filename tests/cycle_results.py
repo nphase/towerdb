@@ -114,12 +114,19 @@ def check_space():
     assert [t["rotation"] for t in rotation] == [2, 512, 512, 2, 512, 2, 2, 512]
     assert [t["trace"] for t in rotation] == [True, True, False, False]*2
     assert all(not t["pace"] and t["pages"] == 131072 and t["clients"] == 20 for t in rotation)
+    cache = [space_arm(case) for case in wire_order("pcie-cache")]
+    assert [t["slot"] for t in cache] == list(range(62, 70))
+    assert [t["region"] for t in cache] == [f"cache-{i}" for i in range(1, 9)]
+    assert [t["cache"] for t in cache] == [0, 128, 128, 0, 128, 0, 0, 128]
+    assert [t["trace"] for t in cache] == [True, True, False, False]*2
+    assert all(t["rotation"] == 512 and t["clients"] == 20 and not t["pace"] for t in cache)
+    wire_hosts.private_endpoint("10.0.1.2", "pcie-cache")
     # The summary reader must leave binary-paired CLIENT rows for the
     # recording analyzer. The same lines are invalid in an untraced run.
     import tempfile
     from fill_report import read as read_summary
     with tempfile.TemporaryDirectory() as folder:
-        for case in wire_order("pcie-rotation"):
+        for case in wire_order("pcie-rotation") + wire_order("pcie-cache"):
             path = Path(folder) / case
             path.mkdir()
             (path/"result").write_text(json.dumps(dict(case=case)))
@@ -505,6 +512,24 @@ for row in rotation:
     reject(maintenance_report.verify, dict(row=dict(row, rotation_trial=3)))
     reject(maintenance_report.verify, dict(row=dict(row, info=dict(row["info"], scratch_descriptor_pages=10))))
     assert row["info"]["checkpoints"] > 0 and row["info"]["commit_generations"] > 4 * 512
+resident = pcie_queue.read(repo/"docs/results/docker-cache.jsonl")
+assert [r["cache_trial"] for r in resident] == [5, 6]
+assert [r["info"]["cache_mib"] for r in resident] == [512, 0]
+assert len({r["digest"] for r in resident}) == 1
+for row in resident:
+    maintenance_report.verify(dict(row=row))
+    reject(validate, row)
+    reject(maintenance_report.verify, dict(row=dict(row, reopened_cache_mib=512)))
+    reject(maintenance_report.verify, dict(row=dict(row, SIZ=dict(row["SIZ"], samples=136001))))
+    reject(maintenance_report.verify, dict(row=dict(row, SIZ=dict(row["SIZ"], **{"8192_samples": 1}))))
+    reject(maintenance_report.verify, dict(row=dict(row, cache_trial=1)))
+    reject(maintenance_report.verify, dict(row=dict(row, info=dict(row["info"], trial_cache_page_misses=1))))
+r = resident[0]
+reject(maintenance_report.verify, dict(row=dict(r, info=dict(r["info"], trial_pages_read=1))))
+for counter in ("cached_gets", "unplanned_gets", "cached_expiry_sources"):
+    owners = [dict(o) for o in r["info"]["owners"]]
+    owners[0][counter] = 0
+    reject(maintenance_report.verify, dict(row=dict(r, info=dict(r["info"], owners=owners))))
 items = pcie_queue.read(repo/"docs/results/gce-pcie-maintenance.jsonl")
 maintenance = [i["row"] for i in items]
 restored = pcie_queue.read(repo/"docs/results/gce-maintenance-restored.jsonl")

@@ -55,6 +55,8 @@ def read(path):
                                                     "cycle-nativeinlinewritetrace-",
                                                     "cycle-nativeinlinerotate2trace-",
                                                     "cycle-nativeinlinerotate512trace-",
+                                                    "cycle-nativeinlinecache0trace-",
+                                                    "cycle-nativeinlinecache128trace-",
                                                     "cycle-nativeinlinemainttrace-", "cycle-nativeinlinemaintpacetrace-")):
             continue
         if key == "TIMING" and path.name.startswith("dispatch-"):

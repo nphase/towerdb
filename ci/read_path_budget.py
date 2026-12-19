@@ -14,6 +14,7 @@ from pcie_trace import REQUEST, durations
 DIRECTORY = Path(__file__).resolve().parents[1] / "docs/results"
 BASE = DIRECTORY / "gce-pcie-commands.jsonl"
 ROTATION = DIRECTORY / "gce-rotation.jsonl"
+CACHE = DIRECTORY / "gce-cache.jsonl"
 FIELDS = ("elapsed", "rtt", "no_queue", "no_queue_or_handoff", "no_queue_or_data",
           "no_queue_handoff_data", "outside")
 
@@ -27,12 +28,12 @@ def subtract(elapsed, rtt, spans):
             remaining-handoff-spans[5], rtt-sum(spans))
 
 
-def recordings(rotation=False):
+def recordings(rotation=False, cache=False):
     from cycle_report import wire_order
-    source = ROTATION if rotation else BASE
+    source = CACHE if cache else ROTATION if rotation else BASE
     items = list(map(json.loads, source.read_text().splitlines()))
     check([item["row"]["case"] for item in items] ==
-          wire_order("pcie-rotation" if rotation else "pcie-commands"), "wrong input schedule")
+          wire_order("pcie-cache" if cache else "pcie-rotation" if rotation else "pcie-commands"), "wrong input schedule")
     return [item for item in items if "commands" in item]
 
 
@@ -140,16 +141,18 @@ def report(items):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rotation", action="store_true", help="use the descriptor rotation recordings")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cache", action="store_true", help="use the page cache recordings")
+    mode.add_argument("--rotation", action="store_true", help="use the descriptor rotation recordings")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--collect", type=Path)
     source.add_argument("--results", type=Path)
     args = parser.parse_args()
     if args.collect:
-        for trial in recordings(args.rotation):
+        for trial in recordings(args.rotation, args.cache):
             print(json.dumps(analyze(args.collect, trial), separators=(",", ":"), sort_keys=True))
     else:
         results = list(map(json.loads, args.results.read_text().splitlines()))
-        for result, trial in zip(results, recordings(args.rotation), strict=True):
+        for result, trial in zip(results, recordings(args.rotation, args.cache), strict=True):
             verify(result, trial)
         report(results)

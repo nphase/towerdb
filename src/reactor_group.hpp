@@ -35,6 +35,7 @@ struct Inbox {
     std::atomic<size_t> loans = 0;
     std::atomic<size_t> keys = 0, reads = 0, writes = 0, epoch = 0, cleaned = 0;
     std::atomic<size_t> logical = 0, hits = 0, misses = 0, commands = 0, rejected = 0;
+    std::atomic<size_t> cached_gets = 0, unplanned_gets = 0, cached_expiry_sources = 0;
     std::atomic<size_t> inflight = 0, submitted = 0, commits = 0, publishing = 0;
     std::atomic<size_t> storage_refusals = 0, key_limit_refusals = 0;
     std::atomic<size_t> expiry_interleaves = 0, expiry_reads = 0, expiry_commits = 0;

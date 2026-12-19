@@ -308,6 +308,7 @@ void cached() {
     require(hot.output == bulk(value) + "_\r\n" && !hot.awaiting_reply && a.awaiting_reply &&
             b.awaiting_reply);
     require(io.cache_hits == 3 && io.cache_misses == 8 && io.order.size() == 2);
+    require(r.cached_gets == 1 && r.unplanned_gets == 1);
     require(r.full == 0 && r.submitted == 3 && profile->storage.samples.sum == storage);
     r.disconnect(b);
     send(r, writer, {"SET", key, "new"});
@@ -1061,6 +1062,7 @@ void reclaim_collision() {
     require(two.output == bulk("second") && one.output == bulk("first"));
     r.shutdown();
     require(r.reclaim_inline_gets == 2 && r.reclaim_extents == 1 && db.cleaned == 1);
+    require(r.cached_gets == 0 && r.unplanned_gets == 2);
 }
 
 void reclaim_pause(bool explicit_pass, bool expiry, bool paced = false) {

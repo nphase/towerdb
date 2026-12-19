@@ -143,7 +143,20 @@ int main() {
         reject([&] { scratch::select("sn", "other", slot, end); });
         reject([&] { scratch::select_probe("sn", "sn", slot, end); });
     }
-    for (auto slot : {"rotate-0", "rotate-9", "rotate-01", "rotate-", "rotate-x"})
+    constexpr auto cache_capacity = 257 * scratch::pages + 4 * Rotation::slots;
+    for (unsigned i = 1; i <= 8; ++i) {
+        auto slot = "cache-" + std::to_string(i);
+        auto r = scratch::select("sn", "sn", slot, cache_capacity);
+        require(r.slot == 61+i && r.base() == (224+4*i)*scratch::pages &&
+                r.length == scratch::pages && r.rotation == 512);
+        auto end = r.base() + r.length + 4*Rotation::slots;
+        reject([&] { scratch::select("sn", "sn", slot, end-1); });
+        reject([&] { scratch::select("", "", slot, end); });
+        reject([&] { scratch::select("sn", "other", slot, end); });
+        reject([&] { scratch::select_probe("sn", "sn", slot, end); });
+    }
+    for (auto slot : {"cache-0", "cache-9", "cache-01", "cache-", "cache-x",
+                      "rotate-0", "rotate-9", "rotate-01", "rotate-", "rotate-x"})
         reject([&] { scratch::select("sn", "sn", slot, capacity); });
     size_t cuts = 0;
     for (auto width : {2, 512}) {

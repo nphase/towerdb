@@ -85,6 +85,7 @@ def analyze(row, raw, client):
     counts = ("samples", "server_majority", "queue_majority", "data_majority", "publish_majority")
     large = {op: dict.fromkeys(counts, 0) for op in samples}
     total_blocked = late = tail = tail_blocked = 0
+    read_submissions = [0]*4
     peaks = {}
     for slot, parts in zip(range(count), lines, strict=True):
         _, lane, seq, kind, scheduled, sent, finish = parts
@@ -101,6 +102,8 @@ def analyze(row, raw, client):
         check(origin == origins[k] < 4 and owner == owners[index] and sample[2] == 1+write,
               "incorrect owner or operation")
         spans = durations(sample)
+        if not write and sample[7]:
+            read_submissions[owner] += 1
         s = samples[op]
         for field, value in zip(STAGES, spans, strict=True):
             s[field].append(value)
@@ -152,6 +155,9 @@ def analyze(row, raw, client):
     check(total_blocked == row["DISPATCH"]["blocked_ns"] and sum(costs.values()) <= total_blocked,
           "client waiting balance")
     check(late == sum(w["late"] for w in row["windows"]), "late reads")
+    if "cache_trial" in row:
+        check(read_submissions == [o["async_gets"] for o in row["info"]["owners"]],
+              "GET submissions differ from owner counters")
     result = dict(case=row["case"], trace_sha256=hashlib.sha256(raw).hexdigest(),
                   client_sha256=hashlib.sha256(client).hexdigest(), blocked=total_blocked,
                   behind=costs, gaps=total_blocked-sum(costs.values()), tail=tail,
@@ -192,6 +198,8 @@ def verify(row, result):
         times, counts = result[op]["p99"], result["large"][op]
         check(times["elapsed"] == row[op]["p99_ns"] and times["rtt"] == row[op]["rtt_p99_ns"]
               and 0 <= result[op]["negative"] <= row[op]["samples"], "different client percentiles")
+        if op == "GET" and row["info"]["cache_mib"]:
+            check(times["data"] == counts["data_majority"] == 0, "unexpected cached GET I/O")
         check(all(0 <= times[key] <= times["server"] for key in STAGES), "stage outside server time")
         check(0 <= counts["samples"] <= row[op]["samples"] and
               all(0 <= v <= counts["samples"] for v in counts.values()), "long round trips")

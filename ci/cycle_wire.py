@@ -13,7 +13,7 @@ import tempfile
 import time
 
 import wire_hosts
-from cycle_report import (ADMISSIONS, MULTI, OWNER_WATCHED, PCIE, PROFILED, SPACE, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
+from cycle_report import (ADMISSIONS, MAINTENANCE, MULTI, OWNER_WATCHED, PCIE, PROFILED, SPACE, STREAMING, TARGET_WATCHED, WATCHED, WIRE_SUITES,
                           proxy_mode, space_arm, validate, wire_arguments, wire_order)
 from cycle_trial import run
 from durable_report import check
@@ -27,7 +27,7 @@ LOOPBACK = "127.0.0.1"
 
 
 def max_log(case):
-    return (80 if WIRE_SUITES[case] in ("pcie-minute", "pcie-maintenance", "pcie-commands", "pcie-rotation") else 24) * 1024 * 1024
+    return (80 if WIRE_SUITES[case] in ("pcie-minute", *MAINTENANCE) else 24) * 1024 * 1024
 
 
 def settings(case):
@@ -46,15 +46,17 @@ def issue(args, case):
     trace = ["--trace-requests"] if WIRE_SUITES[case] == "clock" else []
     seconds = "6" if trace or WIRE_SUITES[case] in ("wire", "nativecheck") else "60"
     binary = "./latency"
-    maintenance = WIRE_SUITES[case] in ("pcie-maintenance", "pcie-commands", "pcie-rotation")
+    maintenance = WIRE_SUITES[case] in MAINTENANCE
     if maintenance:
         binary = "./latency_scratch"
         trace = ["--trace-requests"] if space_arm(case)["trace"] else []
+        if WIRE_SUITES[case] == "pcie-cache":
+            trace.insert(0, "--response-control")
     elif WIRE_SUITES[case] == "pcie-minute":
         binary, trace = "./latency_scratch", ["--trace-requests"]
     elif WIRE_SUITES[case] == "pcie-space" and space_arm(case)["trace"]:
         trace, seconds = ["--trace-requests"], "16"
-    window = "--windows-gaps" if WIRE_SUITES[case] == "gaps" or (maintenance and trace) else "--windows"
+    window = "--windows-gaps" if WIRE_SUITES[case] == "gaps" or (maintenance and "--trace-requests" in trace) else "--windows"
     if WIRE_SUITES[case] in STREAMING:
         seconds, window = "300", "--windows-stream"
     clients = "20"

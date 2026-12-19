@@ -10,8 +10,8 @@ from durable_report import check
 
 
 def private_endpoint(host, suite):
-    check(suite in ("handoff", "turnover", "pcie", "pcie-space", "pcie-sockets", "pcie-minute", "pcie-maintenance",
-                    "pcie-commands", "pcie-rotation"), "unsupported two-host schedule")
+    from cycle_report import PCIE
+    check(suite in ("handoff", "turnover", *PCIE), "unsupported two-host schedule")
     address = IPv4Address(host)
     check(any(address in IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")),
           "expected the private server IPv4 address")

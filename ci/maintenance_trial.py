@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import uuid
 
-from cycle_report import ROTATIONS, wire_order
+from cycle_report import ROTATIONS, space_arm, validate, wire_order
 from cycle_trial import run
 from durable_report import check
 from resume_capacity import HOST, target
@@ -15,7 +15,7 @@ from route_trial import measure
 from tls import certificates
 
 
-def trial(folder, trace, pace, rotation=None):
+def trial(folder, trace, pace, rotation=None, cache=None):
     os.sched_setaffinity(0, {9})
     case, = wire_order("pcie-minute")
     path = folder / case
@@ -23,6 +23,11 @@ def trial(folder, trace, pace, rotation=None):
     # Use the same command stream and narrow geometry as the SSD minute,
     # but a fresh AIO file and NVMe/TCP. There is no physical PCIe path here.
     settings = dict(slot=1, serial="TOWER0001", pci=None, trace=trace, pace=pace)
+    if cache is not None:
+        check(cache in range(1, 9) and rotation is None and not (trace or pace), "cache trial settings")
+        settings.update(space_arm(wire_order("pcie-cache")[cache-1]))
+        # Local timings have their own case name and cannot enter a two-host report.
+        settings["trace"] = False
     if rotation is not None:
         check(rotation in range(1, 9) and not (trace or pace), "rotation trial settings")
         settings.update(region=f"rotate-{rotation}", slot=53+rotation,
@@ -33,11 +38,13 @@ def trial(folder, trace, pace, rotation=None):
         images = {root/f"disk{i}": uuid.uuid4() for i in range(4)}
         for i, image in enumerate(images):
             with image.open("xb") as f:
-                size = (128 if rotation else 1) << 30
+                size = (160 if cache else 128 if rotation else 1) << 30
                 f.truncate(size if i == 0 else 64 * 4096)
 
         def driver(out, p):
             options = ["--trace-requests"] if trace else []
+            if cache is not None:
+                options.insert(0, "--response-control")
             cmd = ["taskset", "-c", "10,11", "./latency_scratch", *options, "--churn-ms", "100",
                    "--windows-gaps" if trace else "--windows", "--poll-workers", "2",
                    "--tls", HOST, root/"server-ca.crt", root/"client.crt", root/"client.key",
@@ -51,7 +58,9 @@ def trial(folder, trace, pace, rotation=None):
     row["fixture"] = "file-nvme-tcp"
     if rotation is not None:
         check(row["rotation_trial"] == rotation, "wrong rotation trial")
-        from cycle_report import validate
+    if cache is not None:
+        check(row["cache_trial"] == cache, "wrong cache trial")
+    if cache is not None or rotation is not None:
         validate(row, local_maintenance=True)
     (path/"verified").write_text(json.dumps(row, separators=(",", ":"))+"\n")
     print(folder, "checked", row["checked"], "refused", row["CAPACITY"]["refused"],
@@ -63,6 +72,8 @@ if __name__ == "__main__":
     cli.add_argument("folder", type=Path)
     cli.add_argument("--trace", action="store_true")
     cli.add_argument("--pace", action="store_true")
-    cli.add_argument("--rotation", type=int, choices=range(1, 9))
+    layout = cli.add_mutually_exclusive_group()
+    layout.add_argument("--cache", type=int, choices=range(1, 9))
+    layout.add_argument("--rotation", type=int, choices=range(1, 9))
     args = cli.parse_args()
-    trial(args.folder, args.trace, args.pace, args.rotation)
+    trial(args.folder, args.trace, args.pace, args.rotation, args.cache)

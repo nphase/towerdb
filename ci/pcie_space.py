@@ -50,6 +50,8 @@ def report(rows, suite="pcie-space"):
         for o in m["owners"]:
             activity = [o[key] for key in ("ring_retired_pages", "ring_relocated_pages",
                                            "ring_async_reads", "ring_async_writes")]
+            if suite == "pcie-cache" and m["cache_mib"]:
+                check(activity.pop(2) == 0, "resident cleaner read")
             check((min(activity) > 0) if m["checkpoints"] else (not any(activity)), "cleaner counters")
         g, d = r["GET"], exact_deadlines(r)
         trace = "yes" if mode["trace"] else "no"

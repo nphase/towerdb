@@ -12,9 +12,12 @@ from pcie_queue import read
 from wire_hosts import same_pair
 
 
-def pairs(items):
+def pairs(items, *, cache=False):
+    suite = "pcie-cache" if cache else "pcie-rotation"
+    field = "cache_mib" if cache else "scratch_descriptor_pages"
+    treatments = (0, 512) if cache else (2, 512)
     rows = [t["row"] for t in items]
-    check([r["case"] for r in rows] == wire_order("pcie-rotation"), "incomplete rotation schedule")
+    check([r["case"] for r in rows] == wire_order(suite), "incomplete paired schedule")
     same_pair(rows, required=True)
     check(len({r["digest"] for r in rows}) == 1 and
           len({r["info"]["scratch_device_pages"] for r in rows}) == 1, "changed workload or capacity")
@@ -26,9 +29,8 @@ def pairs(items):
               r["reopened"] >= r["info"]["commit_generations"], "incomplete rotated log")
     out = []
     for i in range(0, len(rows), 2):
-        a, b = sorted(items[i:i+2], key=lambda t: t["row"]["info"]["scratch_descriptor_pages"])
-        check(a["row"]["info"]["scratch_descriptor_pages"] == 2 and
-              b["row"]["info"]["scratch_descriptor_pages"] == 512 and
+        a, b = sorted(items[i:i+2], key=lambda t: t["row"]["info"][field])
+        check((a["row"]["info"][field], b["row"]["info"][field]) == treatments and
               ("commands" in a) == ("commands" in b), "unmatched treatments")
         out.append((a, b))
     return out

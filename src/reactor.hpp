@@ -396,6 +396,8 @@ template <class Clock> class BasicReactor {
                     ++run;
                 }
             } else if (auto hit = device.cached_read(s.block, s.pages)) {
+                if (expiring())
+                    ++cached_expiry_sources;
                 s.bytes = std::move(*hit);
                 continue;
             }
@@ -902,6 +904,7 @@ template <class Clock> class BasicReactor {
     RequestLog* requests = nullptr;
     OwnerWatch* slice_watch = nullptr;
     size_t trace_owner = 0;
+    size_t cached_gets = 0, unplanned_gets = 0, cached_expiry_sources = 0;
     size_t submitted = 0, peak = 0, full = 0, storage_refusals = 0, key_limit_refusals = 0;
     size_t probe_reads = 0, ttl_probe_reads = 0, gets_during_probe = 0;
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
@@ -1248,6 +1251,7 @@ template <class Clock> class BasicReactor {
             auto now = clock.wall_ms();
             if (auto plan = db.plan_get(args[1])) {
                 if (auto hit = device.cached_pages(plan->block, plan->pages)) {
+                    ++cached_gets;
                     if (reclaiming())
                         ++reclaim_inline_gets;
                     complete(*plan, args[1], now, *hit, &target, resp3, trace);
@@ -1297,6 +1301,7 @@ template <class Clock> class BasicReactor {
                 peak = std::max(peak, ++pending);
                 return;
             }
+            ++unplanned_gets;
             if (reclaiming())
                 ++reclaim_inline_gets;
         }

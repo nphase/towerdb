@@ -78,6 +78,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
     if scratch is not None:
         check(handoff and count == 58000 and mtls and driver, "wrong scratch fixture")
         fixture.update(limit=16384, startup=180, scratch=scratch)
+        if "cache" in scratch:
+            options.extend(["--cache-mib", str(scratch["cache"])])
         if scratch.get("pace"):
             options.append("--pace-reclaim")
     if worker:
@@ -129,6 +131,10 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
             info["pace_reclaim"] = m["pace_reclaim"]
         if scratch is not None:
             info.update({k: m[k] for k in ("scratch_slot", "scratch_device_pages", "scratch_pcie")})
+            if "cache" in scratch:
+                check(m["cache_mib"] == base["cache_mib"] == 4*scratch["cache"], "cache size")
+                for k in ("cache_page_hits", "cache_page_misses", "pages_read"):
+                    info["trial_" + k] = m[k]-base[k]
             if "rotation" in scratch:
                 check(m["scratch_descriptor_pages"] == scratch["rotation"], "wrong descriptor count")
                 info["scratch_descriptor_pages"] = m["scratch_descriptor_pages"]
@@ -156,6 +162,9 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None):
         for i in range(4):
             prefix = f"reactor_{i}_"
             o = {k: m[prefix+k] for k in PER_OWNER}
+            if scratch and scratch.get("cache"):
+                for k in ("cached_gets", "unplanned_gets", "cached_expiry_sources"):
+                    o[k] = m[prefix+k]
             if independent:
                 for k in ("ring_queued_commit_gets", "ring_before_clean_gets",
                           "ring_independent_gets", "ring_independent_checks"):
@@ -215,7 +224,9 @@ def recover(path, fixture, count, multi, worker):
     row.update(digest=digest, model=events)
     time.sleep(.12)  # Every acknowledged PX 100 deadline has now elapsed.
     begin = time.monotonic_ns()
-    if scratch is not None and "rotation" in scratch:
+    if scratch is not None and "cache" in scratch:
+        row["cache_trial"] = scratch["slot"] - 61
+    elif scratch is not None and "rotation" in scratch:
         row["rotation_trial"] = scratch["slot"] - 53
     if scratch is not None and scratch["pci"] is None:
         check(info["scratch_pcie"] == 0, "PCIe requires a rebind hook")
@@ -236,6 +247,9 @@ def recover(path, fixture, count, multi, worker):
             if scratch is not None:
                 check(all(after[k] == info[k] for k in ("scratch_slot", "scratch_device_pages", "scratch_pcie")),
                       "changed scratch device")
+                if "cache" in scratch:
+                    check(after["cache_mib"] == 0, "recovery requires cold storage reads")
+                    row["reopened_cache_mib"] = after["cache_mib"]
                 if "rotation" in scratch:
                     check(after["scratch_descriptor_pages"] == info["scratch_descriptor_pages"],
                           "changed descriptor layout")

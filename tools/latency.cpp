@@ -6,6 +6,7 @@
 #include "request_trace.hpp"
 #ifdef TOWER_SCRATCH
 #include "scratch.hpp"
+#include "response_control.hpp"
 #endif
 #include "latency_connection.hpp"
 #include "poll_gaps.hpp"
@@ -154,6 +155,13 @@ static uint64_t grouped_preload(const bench::Endpoint& endpoint, bench::Connecti
 }
 int main(int argc, char** argv) try {
     std::signal(SIGPIPE, SIG_IGN);
+#ifdef TOWER_SCRATCH
+    const bool calibrate = argc > 1 && std::string_view(argv[1]) == "--response-control";
+    if (calibrate) {
+        --argc;
+        ++argv;
+    }
+#endif
     const bool owners = argc > 1 && std::string_view(argv[1]) == "--trace-owners";
     const bool client_only = argc > 1 && std::string_view(argv[1]) == "--trace-client";
     const bool trace_capacity = argc > 1 && std::string_view(argv[1]) == "--trace-capacity";
@@ -349,6 +357,11 @@ int main(int argc, char** argv) try {
         return 2;
     if (churn && (keys % mix::clients || (!live_first && keys > 4194304)))
         return 2;
+#ifdef TOWER_SCRATCH
+    if (calibrate && (!tls || !churn || live_first || local_windows || streaming ||
+                      poll_workers != 2 || keys != 58000 || rate != 16000 || seconds != 60))
+        return 2;
+#endif
     const auto bytes = mixed ? 8192 : argc > 6 ? std::stoi(argv[6]) : 128;
     const auto hot_keys = argc == 9 ? std::stoll(argv[7]) : 0;
     const auto hot_pct = argc == 9 ? std::stoi(argv[8]) : 0;
@@ -546,12 +559,18 @@ int main(int argc, char** argv) try {
         if (poll_workers)
             connections.back()->enable_polling();
     }
+#ifdef TOWER_SCRATCH
+    auto calibration = calibrate ? bench::response_control(connections, key, value) : std::string{};
+#endif
     std::atomic<bool> failed{false};
     std::string first_error;
     auto start = Clock::now() + milliseconds(300);
     // Allow a local companion to schedule an independent connection stream.
     if (announce)
         std::cout << "SCHEDULE_NS " << ns(start.time_since_epoch()) << std::endl;
+#ifdef TOWER_SCRATCH
+    std::cout << calibration;
+#endif
     const auto deadline = start + std::chrono::seconds(seconds);
     // A lane always owns exactly one connection, its deterministic request
     // stream and its next absolute slot. Only its assigned thread touches it.

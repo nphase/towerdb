@@ -261,6 +261,8 @@ INFO aggregates worker counters, including logical mutation bytes, written 4 KiB
 
 INFO reports `hardware_crc32c`, total `cache_mib`, `cache_page_hits` and `cache_page_misses`. The counters refer to data pages, including reads for overwrite checks and maintenance. They exclude replay, metadata and pending records. A partial extent miss charges every page in that transfer as a miss. With the cache disabled, both cache counters remain zero. `pages_read` includes startup and counts pages fetched from the backend. CONFIG GET tower-cache-mib reports the per-shard setting.
 
+With a reactor and a nonzero cache, INFO counts `cached_gets` served from resident extents, `unplanned_gets` that need no read plan (missing keys or records still in memory), and `cached_expiry_sources` copied from cache for expiration. Look for the `reactor_N_` prefix for each owner in a group. For the [resident read trial](resident-reads.md), each owner's GET count equals `async_gets` plus `cached_gets` plus `unplanned_gets`. A GET can also increment `ring_inline_gets` during cleaning. Adding it to those three counters would double count some reads.
+
 With `--overlap-reads`, INFO reports `overlap_reads:1`. The counters accumulate over the server process lifetime.
 
 | Field | Meaning |

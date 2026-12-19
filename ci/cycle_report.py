@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from cycle_ledger import expires, key_id, layout, replay
+from cycle_ledger import SIZES, expires, key_id, layout, replay, stream, width
 from dispatch_report import windows
 from durable_report import check
 from fill_report import check_replies
@@ -28,13 +28,15 @@ def live_order():
     return [f"cycle-live-7820-{arm}" for arm in ("single-1", "packed-1", "packed-2", "single-2")]
 
 
+CACHES = (0, 128, 128, 0, 128, 0, 0, 128)
 ROTATIONS = (2, 512, 512, 2, 512, 2, 2, 512)
 
 
 def wire_order(suite="wire"):
-    if suite == "pcie-rotation":
-        return [f"cycle-nativeinlinerotate{pages}{mode}-16000-mtls-58000-packed-{i//4+1}"
-                for i, pages in enumerate(ROTATIONS)
+    if suite in ("pcie-rotation", "pcie-cache"):
+        kind, sizes = ("cache", CACHES) if suite == "pcie-cache" else ("rotate", ROTATIONS)
+        return [f"cycle-nativeinline{kind}{size}{mode}-16000-mtls-58000-packed-{i//4+1}"
+                for i, size in enumerate(sizes)
                 for mode in ["trace" if i % 4 < 2 else "plain"]]
     if suite == "pcie-commands":
         return [f"cycle-nativeinlinewrite{arm}-16000-mtls-58000-packed-{rep}"
@@ -91,7 +93,9 @@ def wire_order(suite="wire"):
 TARGET_WATCHED = ("targetwatch", "reportcpu")
 OWNER_WATCHED = ("ownerwatch", *TARGET_WATCHED)
 MULTI = ("multidrive", *OWNER_WATCHED)
-SPACE = ("pcie-space", "pcie-sockets", "pcie-minute", "pcie-maintenance", "pcie-commands", "pcie-rotation")
+COMMANDS = ("pcie-commands", "pcie-rotation", "pcie-cache")
+MAINTENANCE = ("pcie-maintenance", *COMMANDS)
+SPACE = ("pcie-space", "pcie-sockets", "pcie-minute", *MAINTENANCE)
 PCIE = ("pcie", *SPACE)
 ADMISSIONS = ("admission", "turnover", "burst", "handoff", *PCIE)
 WIRE_MODES = (*ADMISSIONS, "minute", "gaps", "proxy", "clock", "stream", "pulse", "native", "nativecheck", *MULTI)
@@ -108,6 +112,9 @@ def space_arm(case):
     if suite == "pcie-minute":
         return dict(region="minute-1", slot=25, pages=131072, trace=True, clients=20)
     index = wire_order(suite).index(case) + 1
+    if suite == "pcie-cache":
+        return dict(region=f"cache-{index}", slot=index+61, pages=131072, clients=20,
+                    trace="trace" in case, pace=False, rotation=512, cache=CACHES[index-1])
     if suite == "pcie-rotation":
         return dict(region=f"rotate-{index}", slot=index+53, pages=131072, clients=20,
                     trace="trace" in case, pace=False, rotation=ROTATIONS[index-1])
@@ -201,6 +208,23 @@ def verify_drives(row, events):
           "per-drive writes")
 
 
+def response_control(data):
+    check(data["seconds"] == 10, "response control duration")
+    counts = [0]*3
+    for i, write in stream(58000, 160000):
+        if not write:
+            counts[width(i)] += 1
+    late = 0
+    for i, (_, size) in enumerate(SIZES):
+        prefix = f"{size}_"
+        check(data[prefix+"samples"] == counts[i] and
+              0 <= data[prefix+"late"] <= counts[i] and
+              data[prefix+"p99_ns"] >= data[prefix+"rtt_p99_ns"] > 0, "response size schedule")
+        late += data[prefix+"late"]
+    check(sum(counts) == data["samples"] == 136000 and data["late"] == late and
+          data["p99_ns"] >= data["rtt_p99_ns"] > 0, "response control totals")
+
+
 def validate(row, *, local_maintenance=False):
     timed = row["case"].startswith("cycle-ttl-")
     traced = row["case"] in trace_order() + compare_order()
@@ -220,7 +244,7 @@ def validate(row, *, local_maintenance=False):
     seconds = 300 if suite in STREAMING else 60 if minute else 6 if traced or live else 12
     control = space_arm(row["case"]) if suite in SPACE else None
     clients = control["clients"] if control else 20
-    if suite in ("pcie-maintenance", "pcie-commands", "pcie-rotation"):
+    if suite in MAINTENANCE:
         gaps = control["trace"]
     if suite == "pcie-space" and control["trace"]:
         seconds = 16
@@ -258,7 +282,20 @@ def validate(row, *, local_maintenance=False):
                     work_budgets=1, adaptive_wake=1, poll_us=250, rotate_accept=1, expiry_budget=8,
                     async_expiry=1, ring_start_pct=93, rejected_commands=0)
     scratch_fields = {"scratch_slot", "scratch_device_pages", "scratch_pcie"}
-    check(("rotation_trial" in row) == ("scratch_descriptor_pages" in m), "missing rotation identity")
+    cache = suite == "pcie-cache" or (local_maintenance and "cache_trial" in row)
+    check(("cache_trial" in row) == ("reopened_cache_mib" in row) == cache, "cache trial identity")
+    check(("SIZ" in row) == cache and not (cache and "rotation_trial" in row) and
+          ("rotation_trial" in row or cache) == ("scratch_descriptor_pages" in m), "missing control identity")
+    if cache:
+        response_control(row["SIZ"])
+        trial = row["cache_trial"]
+        check(type(trial) is int and trial in range(1, 9) and row["reopened_cache_mib"] == 0 and
+              (not gaps if local_maintenance else control["slot"] == trial + 61), "cache schedule")
+        expected.update(cache_mib=4*CACHES[trial-1], scratch_descriptor_pages=512)
+        hits, misses, reads = (m["trial_"+k] for k in ("cache_page_hits", "cache_page_misses", "pages_read"))
+        check(min(hits, misses, reads) >= 0 and
+              ((hits >= row["GET_HIT"]["samples"] and misses == reads == 0) if expected["cache_mib"]
+               else (hits == misses == 0 and reads >= row["GET_HIT"]["samples"])), "cache evidence")
     if suite == "pcie-rotation":
         check(row.get("rotation_trial") == control["slot"]-53, "missing rotation schedule")
         expected["scratch_descriptor_pages"] = control["rotation"]
@@ -267,6 +304,8 @@ def validate(row, *, local_maintenance=False):
     if local_maintenance:
         expected.update(nvme_namespace_pages=131072, nvme_shard_pages=32768, scratch_pcie=0,
                         scratch_slot=1, scratch_device_pages=262144)
+        if cache:
+            expected.update(scratch_slot=61+trial, scratch_device_pages=160*262144, pace_reclaim=0)
         if "rotation_trial" in row:
             trial = row["rotation_trial"]
             check(type(trial) is int and trial in range(1, 9) and not gaps, "rotation schedule")
@@ -279,10 +318,10 @@ def validate(row, *, local_maintenance=False):
         pages = control["pages"] if control else 131072
         expected.update(nvme_namespace_pages=pages, nvme_shard_pages=pages//4, scratch_pcie=1,
                         scratch_slot=control["slot"] if control else wire_order(suite).index(row["case"])+1)
-        if suite in ("pcie-maintenance", "pcie-commands", "pcie-rotation"):
+        if suite in MAINTENANCE:
             expected["pace_reclaim"] = int(control["pace"])
         regions = {"pcie": 9, "pcie-space": 48, "pcie-sockets": 80, "pcie-minute": 81,
-                   "pcie-maintenance": 113, "pcie-commands": 129, "pcie-rotation": 226}[suite]
+                   "pcie-maintenance": 113, "pcie-commands": 129, "pcie-rotation": 226, "pcie-cache": 258}[suite]
         check(m["scratch_device_pages"] >= regions*131072 and row.get("rebind_ns", 0) > 0
               and row["reopen_ns"] > 0
               and row["verified_by_owner"] == [layout(n).count(i) for i in range(4)],
@@ -347,6 +386,16 @@ def validate(row, *, local_maintenance=False):
         elif timed or traced:
             check(0 < o["ttl_probe_reads"] <= min(o["probe_reads"], e["ttl"] + refused_px),
                   "expiring probe count")
+        # A resident read during reclamation increments both cached_gets
+        # and ring_inline_gets. Never add those overlapping populations.
+        expiry_sources = o["expiry_reads"]
+        if cache:
+            check(all((field in o) == bool(m["cache_mib"]) for field in
+                      ("cached_gets", "unplanned_gets", "cached_expiry_sources")), "cache owner metrics")
+            if m["cache_mib"]:
+                expiry_sources += o["cached_expiry_sources"]
+                check(o["async_gets"] == o["expiry_reads"] == o["ring_async_reads"] == 0 and
+                      0 < o["cached_gets"] + o["unplanned_gets"] == e["reads"], "resident owner reads")
         check(min(o.values()) >= 0 and
               o["ring_scaled_slices"] <= o["ring_early_slices"] <= o["ring_extra_slices"] and
               o["storage_refusals"] == e["errors"] and o["key_limit_refusals"] == 0 and
@@ -355,7 +404,7 @@ def validate(row, *, local_maintenance=False):
               o["async_gets"] + o["ring_inline_gets"] <= e["reads"] and
               # At the space reserve the ring cleaner can retire expired
               # records directly without issuing separate expiry tombstones.
-              0 <= o["expiry_commits"] <= min(o["expiry_reads"], e["ttl"]) and
+              0 <= o["expiry_commits"] <= min(expiry_sources, e["ttl"]) and
               (o["expiry_commits"] or (o["ring_async_commits"] and o["ring_limit_hits"] and
                                        o["keys"] == e["initial"] - e["expired"])) and
               (o["saved"] > 0) == (pack and not (control and control["pages"] == 524288)), "owner activity")
@@ -367,9 +416,11 @@ def validate(row, *, local_maintenance=False):
     if suite in ADMISSIONS:
         from admission_report import connections as extra_sessions
         connections += extra_sessions(row["case"])
-    # An absent key can complete inline without even a read plan.
+    # Missing keys and values in staged extents can finish without a read plan.
+    inline = (total("cached_gets") + total("unplanned_gets") if cache and m["cache_mib"]
+              else total("ring_inline_gets"))
     check(total("expiry_commits") > 0 and
-          row["GET_HIT"]["samples"] <= total("async_gets") + total("ring_inline_gets") and
+          row["GET_HIT"]["samples"] <= total("async_gets") + inline and
           total("accepted") == connections and total("forwarded") == m["reactor_forwarded"] and
           total("keys") == m["keys"] and total("ring_async_commits") == m["checkpoints"] and
           4 + total("async_commits") + total("expiry_commits") + m["checkpoints"] ==

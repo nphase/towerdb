@@ -20,13 +20,14 @@ struct Region {
 inline Region region{};
 inline Region select(std::string_view expected, std::string_view actual,
                      std::string_view index, uint64_t total) {
-    if (index.starts_with("rotate-")) {
-        if (expected.empty() || expected != actual || index.size() != 8 ||
+    const bool cache = index.starts_with("cache-");
+    if (cache || index.starts_with("rotate-")) {
+        if (expected.empty() || expected != actual || index.size() != (cache ? 7 : 8) ||
             index.back() < '1' || index.back() > '8')
             throw std::invalid_argument("invalid rotation serial or trial");
         const auto trial = uint64_t(index.back() - '0');
-        const bool wide = trial == 2 || trial == 3 || trial == 5 || trial == 8;
-        Region r{53 + trial, total, pages, wide ? 512ULL : 2ULL};
+        const bool wide = cache || trial == 2 || trial == 3 || trial == 5 || trial == 8;
+        Region r{(cache ? 61 : 53) + trial, total, pages, wide ? 512ULL : 2ULL};
         // Both treatments reserve 512 additional pages per owner.
         if (r.base() + r.length + 4 * 512 > total)
             throw std::invalid_argument("rotation outside namespace");

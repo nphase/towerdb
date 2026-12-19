@@ -27,7 +27,7 @@ For the two traced 512-page runs, the [per-request accounting](results/gce-rotat
 | Also remove read I/O | 312.3 | 316.9 |
 | Round trip less entire recorded server interval | 289.3 | 293.4 |
 
-This last residual alone reached 250 µs on 25,712 and 29,485 GETs. It includes client work, transport, TLS and any server activity outside the timestamps. Send and receive work can overlap. It cannot be attributed entirely to the network. The residual was lower on the [previous pair of hosts](read-path-budget.md). Compare a matched in-memory read control and a response of the same size without a database lookup on the same endpoints before deciding on a runtime or transport change.
+This last residual alone reached 250 µs on 25,712 and 29,485 GETs. It includes client work, transport, TLS and any server activity outside the timestamps. Send and receive work can overlap. It cannot be attributed entirely to the network. The residual was lower on the [previous pair of hosts](read-path-budget.md). The [resident read trial](resident-reads.md) compares a full cache and a response of the same size without a database lookup on the same endpoints.
 
 ### Trial details
 

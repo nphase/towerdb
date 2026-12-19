@@ -679,6 +679,11 @@ struct Server {
             inbox->key_limit_refusals = reactor->key_limit_refusals;
         }
         inbox->submitted = reactor->submitted;
+        if (cfg.cache_mib) {
+            inbox->cached_gets = reactor->cached_gets;
+            inbox->unplanned_gets = reactor->unplanned_gets;
+            inbox->cached_expiry_sources = reactor->cached_expiry_sources;
+        }
         inbox->joined_sets = reactor->joined_sets;
         if (cfg.async_appends) {
             inbox->append_extents = reactor->append_extents;
@@ -979,6 +984,11 @@ struct Server {
                         field(prefix + "ring_paced_groups", peer.paced_groups);
                 }
                 field(prefix + "async_gets", peer.submitted);
+                if (cfg.cache_mib) {
+                    field(prefix + "cached_gets", peer.cached_gets);
+                    field(prefix + "unplanned_gets", peer.unplanned_gets);
+                    field(prefix + "cached_expiry_sources", peer.cached_expiry_sources);
+                }
                 field(prefix + "joined_sets", sample.joined_sets);
                 if (cfg.async_mget) {
                     field(prefix + "mgets", peer.mgets);
@@ -1023,6 +1033,11 @@ struct Server {
 #endif
         field("read_depth", cfg.read_depth);
         field("async_gets", reactor ? reactor->submitted : 0);
+        if (reactor && cfg.cache_mib) {
+            field("cached_gets", reactor->cached_gets);
+            field("unplanned_gets", reactor->unplanned_gets);
+            field("cached_expiry_sources", reactor->cached_expiry_sources);
+        }
         field("async_read_peak", reactor ? reactor->peak : 0);
         field("async_read_full", reactor ? reactor->full : 0);
         field("poll_us", cfg.poll_us);
@@ -1246,6 +1261,22 @@ struct Server {
             out += "-NOAUTH Authentication required\r\n";
             return;
         }
+#ifdef TOWER_SCRATCH
+        // Explicit response-size probe on the cache test slices only. No
+        // database operation, tracing slot or write acknowledgement.
+        if (op == "SIZ" && scratch::region.slot >= 62 && scratch::region.slot <= 69) {
+            auto n = a.size() == 2 ? a[1].size() : 0;
+            if (n != 8 && n != 64 && n != 256) {
+                out += "-ERR invalid response probe\r\n";
+                return;
+            }
+            std::string payload(n == 8 ? 1024 : n == 64 ? 4096 : 8192, 'x');
+            payload.replace(0, 8, a[1].data(), 8);
+            payload.replace(8, 8, 8, '\0');
+            out += bulk(payload);
+            return;
+        }
+#endif
         if (requests && op == "TOWER.TRACE") {
             size_t lane = 0;
             if (!client.lane && a.size() == 2) {
