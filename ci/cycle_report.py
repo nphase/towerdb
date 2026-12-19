@@ -28,11 +28,15 @@ def live_order():
     return [f"cycle-live-7820-{arm}" for arm in ("single-1", "packed-1", "packed-2", "single-2")]
 
 
+PARTIAL = (64, 124, 124, 64)
 CACHES = (0, 128, 128, 0, 128, 0, 0, 128)
 ROTATIONS = (2, 512, 512, 2, 512, 2, 2, 512)
 
 
 def wire_order(suite="wire"):
+    if suite == "pcie-partial":
+        return [f"cycle-nativeinlinepartial{size}plain-16000-mtls-58000-packed-{i//2+1}"
+                for i, size in enumerate(PARTIAL)]
     if suite in ("pcie-rotation", "pcie-cache"):
         kind, sizes = ("cache", CACHES) if suite == "pcie-cache" else ("rotate", ROTATIONS)
         return [f"cycle-nativeinline{kind}{size}{mode}-16000-mtls-58000-packed-{i//4+1}"
@@ -94,7 +98,7 @@ TARGET_WATCHED = ("targetwatch", "reportcpu")
 OWNER_WATCHED = ("ownerwatch", *TARGET_WATCHED)
 MULTI = ("multidrive", *OWNER_WATCHED)
 COMMANDS = ("pcie-commands", "pcie-rotation", "pcie-cache")
-MAINTENANCE = ("pcie-maintenance", *COMMANDS)
+MAINTENANCE = ("pcie-maintenance", *COMMANDS, "pcie-partial")
 SPACE = ("pcie-space", "pcie-sockets", "pcie-minute", *MAINTENANCE)
 PCIE = ("pcie", *SPACE)
 ADMISSIONS = ("admission", "turnover", "burst", "handoff", *PCIE)
@@ -112,6 +116,9 @@ def space_arm(case):
     if suite == "pcie-minute":
         return dict(region="minute-1", slot=25, pages=131072, trace=True, clients=20)
     index = wire_order(suite).index(case) + 1
+    if suite == "pcie-partial":
+        return dict(region=f"partial-{index}", slot=index+69, pages=131072, clients=20,
+                    trace=False, pace=False, rotation=512, cache=PARTIAL[index-1])
     if suite == "pcie-cache":
         return dict(region=f"cache-{index}", slot=index+61, pages=131072, clients=20,
                     trace="trace" in case, pace=False, rotation=512, cache=CACHES[index-1])
@@ -282,20 +289,24 @@ def validate(row, *, local_maintenance=False):
                     work_budgets=1, adaptive_wake=1, poll_us=250, rotate_accept=1, expiry_budget=8,
                     async_expiry=1, ring_start_pct=93, rejected_commands=0)
     scratch_fields = {"scratch_slot", "scratch_device_pages", "scratch_pcie"}
-    cache = suite == "pcie-cache" or (local_maintenance and "cache_trial" in row)
+    cache = suite in ("pcie-cache", "pcie-partial") or (local_maintenance and "cache_trial" in row)
     check(("cache_trial" in row) == ("reopened_cache_mib" in row) == cache, "cache trial identity")
     check(("SIZ" in row) == cache and not (cache and "rotation_trial" in row) and
           ("rotation_trial" in row or cache) == ("scratch_descriptor_pages" in m), "missing control identity")
     if cache:
         response_control(row["SIZ"])
         trial = row["cache_trial"]
-        check(type(trial) is int and trial in range(1, 9) and row["reopened_cache_mib"] == 0 and
+        check(type(trial) is int and trial in range(1, 13) and row["reopened_cache_mib"] == 0 and
               (not gaps if local_maintenance else control["slot"] == trial + 61), "cache schedule")
-        expected.update(cache_mib=4*CACHES[trial-1], scratch_descriptor_pages=512)
+        partial = trial > len(CACHES)
+        expected.update(cache_mib=4*(CACHES+PARTIAL)[trial-1], scratch_descriptor_pages=512)
         hits, misses, reads = (m["trial_"+k] for k in ("cache_page_hits", "cache_page_misses", "pages_read"))
-        check(min(hits, misses, reads) >= 0 and
-              ((hits >= row["GET_HIT"]["samples"] and misses == reads == 0) if expected["cache_mib"]
-               else (hits == misses == 0 and reads >= row["GET_HIT"]["samples"])), "cache evidence")
+        if partial:
+            check(min(hits, misses, reads) > 0, "partial cache needs both hits and reads")
+        elif expected["cache_mib"]:
+            check(hits >= row["GET_HIT"]["samples"] and misses == reads == 0, "resident cache evidence")
+        else:
+            check(hits == misses == 0 and reads >= row["GET_HIT"]["samples"], "uncached evidence")
     if suite == "pcie-rotation":
         check(row.get("rotation_trial") == control["slot"]-53, "missing rotation schedule")
         expected["scratch_descriptor_pages"] = control["rotation"]
@@ -321,7 +332,8 @@ def validate(row, *, local_maintenance=False):
         if suite in MAINTENANCE:
             expected["pace_reclaim"] = int(control["pace"])
         regions = {"pcie": 9, "pcie-space": 48, "pcie-sockets": 80, "pcie-minute": 81,
-                   "pcie-maintenance": 113, "pcie-commands": 129, "pcie-rotation": 226, "pcie-cache": 258}[suite]
+                   "pcie-maintenance": 113, "pcie-commands": 129, "pcie-rotation": 226, "pcie-cache": 258,
+                   "pcie-partial": 274}[suite]
         check(m["scratch_device_pages"] >= regions*131072 and row.get("rebind_ns", 0) > 0
               and row["reopen_ns"] > 0
               and row["verified_by_owner"] == [layout(n).count(i) for i in range(4)],
@@ -394,8 +406,14 @@ def validate(row, *, local_maintenance=False):
                       ("cached_gets", "unplanned_gets", "cached_expiry_sources")), "cache owner metrics")
             if m["cache_mib"]:
                 expiry_sources += o["cached_expiry_sources"]
-                check(o["async_gets"] == o["expiry_reads"] == o["ring_async_reads"] == 0 and
-                      0 < o["cached_gets"] + o["unplanned_gets"] == e["reads"], "resident owner reads")
+                check(o["cached_gets"] > 0 and
+                      o["async_gets"] + o["cached_gets"] + o["unplanned_gets"] == e["reads"],
+                      "cached owner reads")
+                if partial:
+                    check(o["async_gets"] > 0, "partial cache served no GETs from SSD")
+                else:
+                    check(o["async_gets"] == o["expiry_reads"] == o["ring_async_reads"] == 0,
+                          "resident owner reads")
         check(min(o.values()) >= 0 and
               o["ring_scaled_slices"] <= o["ring_early_slices"] <= o["ring_extra_slices"] and
               o["storage_refusals"] == e["errors"] and o["key_limit_refusals"] == 0 and

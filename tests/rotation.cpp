@@ -155,6 +155,19 @@ int main() {
         reject([&] { scratch::select("sn", "other", slot, end); });
         reject([&] { scratch::select_probe("sn", "sn", slot, end); });
     }
+    constexpr auto partial_capacity = 273 * scratch::pages + 4 * Rotation::slots;
+    for (unsigned i = 1; i <= 4; ++i) {
+        auto slot = "partial-" + std::to_string(i);
+        auto r = scratch::select("sn", "sn", slot, partial_capacity);
+        require(r.slot == 69+i && r.base() == (256+4*i)*scratch::pages &&
+                r.length == scratch::pages && r.rotation == 512);
+        auto end = r.base() + r.length + 4*Rotation::slots;
+        reject([&] { scratch::select("sn", "sn", slot, end-1); });
+        reject([&] { scratch::select("sn", "other", slot, end); });
+        reject([&] { scratch::select_probe("sn", "sn", slot, end); });
+    }
+    for (auto slot : {"partial-0", "partial-5", "partial-01", "partial-", "partial-x"})
+        reject([&] { scratch::select("sn", "sn", slot, partial_capacity); });
     for (auto slot : {"cache-0", "cache-9", "cache-01", "cache-", "cache-x",
                       "rotate-0", "rotate-9", "rotate-01", "rotate-", "rotate-x"})
         reject([&] { scratch::select("sn", "sn", slot, capacity); });

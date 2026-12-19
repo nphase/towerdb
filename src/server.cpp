@@ -1264,7 +1264,7 @@ struct Server {
 #ifdef TOWER_SCRATCH
         // Explicit response-size probe on the cache test slices only. No
         // database operation, tracing slot or write acknowledgement.
-        if (op == "SIZ" && scratch::region.slot >= 62 && scratch::region.slot <= 69) {
+        if (op == "SIZ" && scratch::region.slot >= 62 && scratch::region.slot <= 73) {
             auto n = a.size() == 2 ? a[1].size() : 0;
             if (n != 8 && n != 64 && n != 256) {
                 out += "-ERR invalid response probe\r\n";

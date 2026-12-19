@@ -50,7 +50,7 @@ def issue(args, case):
     if maintenance:
         binary = "./latency_scratch"
         trace = ["--trace-requests"] if space_arm(case)["trace"] else []
-        if WIRE_SUITES[case] == "pcie-cache":
+        if WIRE_SUITES[case] in ("pcie-cache", "pcie-partial"):
             trace.insert(0, "--response-control")
     elif WIRE_SUITES[case] == "pcie-minute":
         binary, trace = "./latency_scratch", ["--trace-requests"]

@@ -121,12 +121,19 @@ def check_space():
     assert [t["trace"] for t in cache] == [True, True, False, False]*2
     assert all(t["rotation"] == 512 and t["clients"] == 20 and not t["pace"] for t in cache)
     wire_hosts.private_endpoint("10.0.1.2", "pcie-cache")
+    partial = [space_arm(case) for case in wire_order("pcie-partial")]
+    assert [t["slot"] for t in partial] == list(range(70, 74))
+    assert [t["region"] for t in partial] == [f"partial-{i}" for i in range(1, 5)]
+    assert [t["cache"] for t in partial] == [64, 124, 124, 64]
+    assert all(t["rotation"] == 512 and t["clients"] == 20 and not (t["trace"] or t["pace"])
+               for t in partial)
+    wire_hosts.private_endpoint("10.0.1.2", "pcie-partial")
     # The summary reader must leave binary-paired CLIENT rows for the
     # recording analyzer. The same lines are invalid in an untraced run.
     import tempfile
     from fill_report import read as read_summary
     with tempfile.TemporaryDirectory() as folder:
-        for case in wire_order("pcie-rotation") + wire_order("pcie-cache"):
+        for case in wire_order("pcie-rotation") + wire_order("pcie-cache") + wire_order("pcie-partial"):
             path = Path(folder) / case
             path.mkdir()
             (path/"result").write_text(json.dumps(dict(case=case)))
@@ -524,6 +531,15 @@ for row in resident:
     reject(maintenance_report.verify, dict(row=dict(row, SIZ=dict(row["SIZ"], **{"8192_samples": 1}))))
     reject(maintenance_report.verify, dict(row=dict(row, cache_trial=1)))
     reject(maintenance_report.verify, dict(row=dict(row, info=dict(row["info"], trial_cache_page_misses=1))))
+partial_rows = pcie_queue.read(repo/"docs/results/docker-partial.jsonl")
+assert [r["cache_trial"] for r in partial_rows] == [9, 10]
+assert [r["info"]["cache_mib"] for r in partial_rows] == [256, 496]
+for row in partial_rows:
+    maintenance_report.verify(dict(row=row))
+    assert row["digest"] == resident[0]["digest"] and row["reopened_cache_mib"] == 0
+    reject(validate, row)
+    for name in ("trial_cache_page_hits", "trial_cache_page_misses", "trial_pages_read"):
+        reject(maintenance_report.verify, dict(row=dict(row, info=dict(row["info"], **{name: 0}))))
 r = resident[0]
 reject(maintenance_report.verify, dict(row=dict(r, info=dict(r["info"], trial_pages_read=1))))
 for counter in ("cached_gets", "unplanned_gets", "cached_expiry_sources"):

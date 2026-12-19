@@ -24,8 +24,9 @@ def trial(folder, trace, pace, rotation=None, cache=None):
     # but a fresh AIO file and NVMe/TCP. There is no physical PCIe path here.
     settings = dict(slot=1, serial="TOWER0001", pci=None, trace=trace, pace=pace)
     if cache is not None:
-        check(cache in range(1, 9) and rotation is None and not (trace or pace), "cache trial settings")
-        settings.update(space_arm(wire_order("pcie-cache")[cache-1]))
+        check(cache in range(1, 13) and rotation is None and not (trace or pace), "cache trial settings")
+        cases = wire_order("pcie-cache") + wire_order("pcie-partial")
+        settings.update(space_arm(cases[cache-1]))
         # Local timings have their own case name and cannot enter a two-host report.
         settings["trace"] = False
     if rotation is not None:
@@ -73,7 +74,7 @@ if __name__ == "__main__":
     cli.add_argument("--trace", action="store_true")
     cli.add_argument("--pace", action="store_true")
     layout = cli.add_mutually_exclusive_group()
-    layout.add_argument("--cache", type=int, choices=range(1, 9))
+    layout.add_argument("--cache", type=int, choices=range(1, 13))
     layout.add_argument("--rotation", type=int, choices=range(1, 9))
     args = cli.parse_args()
     trial(args.folder, args.trace, args.pace, args.rotation, args.cache)

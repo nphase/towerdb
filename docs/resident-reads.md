@@ -14,7 +14,11 @@ Before each measured minute the scratch client replays just the first ten second
 
 This is a delivery control. It includes client scheduling, TLS, sockets, server event processing, parsing and response construction. It omits lookup, owner handoff, concurrent writes and cleaning. Its results are separate from database performance and recovery totals. It runs before the mixed workload, so a change in network conditions within a trial could affect the comparison. Never subtract the two p99 values to estimate a stage duration.
 
-The probe exists only on scratch slots 62–69 after authentication. Production servers have no SIZ command. No GET or SET changes semantics. A full cache for a small test log is a diagnostic control. At 100 billion records, keeping all data resident would defeat the intended storage design.
+The probe exists only on scratch slots 62–73 after authentication. Production servers have no SIZ command. No GET or SET changes semantics. A full cache for a small test log is a diagnostic control. At 100 billion records, keeping all data resident would defeat the intended storage design.
+
+### Smaller caches
+
+A second schedule uses 64, 124, 124 and 64 MiB per owner in that order. Both budgets allow eviction. It uses no timing recorders. Every owner must serve some GETs from the SSD and some from cache. The three counts for GETs submitted to storage, served by a planned cache lookup and handled without a plan must sum to the owner's scheduled reads. Page hits also include maintenance and overwrite lookups. Report the two populations separately.
 
 ## Local check
 
@@ -24,6 +28,8 @@ Both [Docker controls](results/docker-cache.jsonl) used SPDK over NVMe/TCP with 
 |---:|---:|---:|---:|---:|---:|---:|
 | 512 | 3,123,438 | 0 | 79.5 | 215.0 | 410.6 | 7,096 |
 | 0 | 0 | 3,123,980 | 96.6 | 189.4 | 337.9 | 5,575 |
+
+The two later [partial cache checks](results/docker-partial.jsonl) also recovered all 58,000 states each without a refusal. At 256 MiB total, GET p99 was 30.11 ms and round-trip p99 was 520 µs. At 496 MiB those numbers were 22.84 ms and 400 µs. The second response probe alone had a scheduled p99 of 205.26 ms, before mixed traffic started. The largest GET took 311 ms in the first run, which had 2,151 outstanding requests at the end of second 24. These local runs illustrate how a short pause can affect many subsequent requests. They cannot establish what triggered the [original remote incident](remote-ssd.md#what-caused-the-47-ms-tail).
 
 An initial harness run used a validator loaded before the cache fields were added. A subsequent run found six more successful GETs than planned cache lookups. The [engine](../src/engine.cpp) can read staged records directly. The revised [reactor counters](server.md) separate those reads and absent keys from planned cache hits. The table includes only reruns that reconciled the entire workload.
 
@@ -49,3 +55,5 @@ python3 -B ci/maintenance_report.py --cache /out > intervals.jsonl
 python3 -B ci/maintenance_report.py --results intervals.jsonl
 python3 -B ci/cache_report.py intervals.jsonl
 ```
+
+For the four smaller-cache trials use `--pcie-partial` in place of `--pcie-cache`, and `--partial` in place of `--cache` for the maintenance report. These reservations use slots 70–73 starting at 130 GiB and need at least 137 GiB. Keep the two schedules separate. For isolated local controls, use `maintenance_trial.py` with `--cache 9` and `--cache 10`.

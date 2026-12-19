@@ -6,12 +6,13 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
-from read_path_budget import recordings, subtract, verify
+from read_path_budget import recordings, stages, subtract, verify
 
 # No write stages on a GET. Preserve decode, preparation and final send.
 spans = (1, 2, 4, 8, 0, 16, 0, 0, 0, 32, 64, 128, 256)
 assert subtract(800, 700, spans) == (800, 700, 696, 501, 680, 485, 189)
 assert subtract(800, 500, spans)[-1] == -11
+assert stages(800, spans) == (4, 195, 16, 40, 256, 796, 605, 601)
 
 rows = list(map(json.loads, (root / "docs/results/gce-read-path.jsonl").read_text().splitlines()))
 assert len(rows) == 2

@@ -19,6 +19,18 @@ FIELDS = ("elapsed", "rtt", "no_queue", "no_queue_or_handoff", "no_queue_or_data
           "no_queue_handoff_data", "outside")
 
 
+STAGES = ("queue", "handoff", "data", "work", "send", "scheduled_no_queue",
+          "scheduled_no_handoff", "scheduled_no_queue_handoff")
+
+
+def stages(elapsed, spans):
+    """Use one server clock for each disjoint GET stage. Retain all dispatch time."""
+    queue = spans[2]
+    handoff = spans[0] + spans[1] + spans[10] + spans[11]
+    return (queue, handoff, spans[5], spans[3]+spans[9], spans[12],
+            elapsed-queue, elapsed-handoff, elapsed-queue-handoff)
+
+
 def subtract(elapsed, rtt, spans):
     # A local read has zero post, inbox, release and return spans. The two
     # middle cases are siblings: they each start from a queue-free RTT.
@@ -58,7 +70,9 @@ def analyze(folder, item):
         check(1 <= sample[0] <= 20 and slot < len(schedule) and offsets[slot] < 0, "server order")
         offsets[slot] = i * REQUEST.size
     check(min(offsets) >= 0, "missing server samples")
-    groups = {(size, route): [array("q") for _ in FIELDS]
+    detail = "cache_trial" in row
+    fields = FIELDS + STAGES if detail else FIELDS
+    groups = {(size, route): [array("q") for _ in fields]
               for _, size in SIZES for route in ("local", "forwarded")}
     lines = (line.split() for line in client.splitlines() if line.startswith(b"CLIENT "))
     for slot, parts in zip(range(len(schedule)), lines, strict=True):
@@ -73,19 +87,42 @@ def analyze(folder, item):
         spans = durations(sample)
         route = "local" if sample[3] == sample[4] else "forwarded"
         bucket = groups[SIZES[width(key)][1], route]
-        for field, t in zip(bucket, subtract(stop-at, stop-start, spans), strict=True):
+        values = subtract(stop-at, stop-start, spans)
+        if detail:
+            values += stages(stop-at, spans)
+        for field, t in zip(bucket, values, strict=True):
             field.append(t)
     rows = []
     for (size, route), columns in groups.items():
         rows.append(dict(size=size, route=route, count=len(columns[0]),
-                         **{name: summarize(col) for name, col in zip(FIELDS, columns, strict=True)}))
+                         **{name: summarize(col) for name, col in zip(fields, columns, strict=True)}))
     merged = {name: summarize(v for cols in groups.values() for v in cols[i])
-              for i, name in enumerate(FIELDS)}
+              for i, name in enumerate(fields)}
     rows.append(dict(size=0, route="all", count=sum(r["count"] for r in rows), **merged))
     result = dict(case=row["case"], trace_sha256=trace["trace_sha256"],
                   client_sha256=trace["client_sha256"], groups=rows)
     verify(result, item)
     return result
+
+
+def verify_stages(group, resident):
+    duration = lambda key: group[key]["ns"]
+    e, r, q, h, d, b, o = map(duration, FIELDS)
+    queue, handoff, data, work, send, sq, sh, sb = map(duration, STAGES)
+    check(r == queue+handoff+data+work+send+o and q == r-queue and
+          h == q-handoff and d == q-data and b == d-handoff and
+          sq == e-queue and sh == e-handoff and sb == e-queue-handoff, "unbalanced read stages")
+    for metric in ("ns", "p99", "late"):
+        values = [group[name][metric] for name in STAGES]
+        check(min(values) >= 0 and
+              group["elapsed"][metric] >= max(values[5:7]) >= min(values[5:7]) >=
+              values[7] >= group["no_queue_or_handoff"][metric] and
+              max(values[:5]) <= group["rtt"][metric], "stage ordering")
+        if resident:
+            check(values[2] == 0, "data transfer in resident control")
+        if group["route"] == "local":
+            check(values[1] == 0 and values[6] == group["elapsed"][metric] and
+                  values[5] == values[7], "local GET crossed cores")
 
 
 def verify(result, item):
@@ -101,7 +138,15 @@ def verify(result, item):
     for _, size in SIZES:
         check(sum(g["count"] for g in groups if g["size"] == size)
               == row[f"GET_{size}"]["samples"], "wrong width count")
-    for name in FIELDS:
+    detail = "cache_trial" in row
+    if detail:
+        for group in result["groups"]:
+            check(all(name in group for name in STAGES), "missing read stages")
+            verify_stages(group, row["info"]["cache_mib"])
+        check(total["queue"]["ns"] == item["queue"]["GET"]["queue"], "owner queue mismatch")
+        for name in ("queue", "data", "send"):
+            check(total[name]["p99"] == trace["GET"]["p99"][name], "stage p99 mismatch")
+    for name in (FIELDS + STAGES if detail else FIELDS):
         for column in ("late", "ns"):
             check(total[name][column] == sum(g[name][column] for g in groups), "bad sum")
     for group in result["groups"]:
@@ -125,17 +170,18 @@ def verify(result, item):
 
 
 def report(items):
-    print("| Run | Bytes | Route | GETs | " + " | ".join(FIELDS) + " |")
-    print("|---|---:|---|" + "---:|"*(len(FIELDS)+1))
+    fields = FIELDS + STAGES if "send" in items[0]["groups"][0] else FIELDS
+    print("| Run | Bytes | Route | GETs | " + " | ".join(fields) + " |")
+    print("|---|---:|---|" + "---:|"*(len(fields)+1))
     for i, item in enumerate(items, 1):
         for g in item["groups"]:
-            cells = " | ".join(f'{g[name]["p99"]/1000:.1f}' for name in FIELDS)
+            cells = " | ".join(f'{g[name]["p99"]/1000:.1f}' for name in fields)
             print(f'| {i} | {g["size"] or "all"} | {g["route"]} | {g["count"]} | {cells} |')
     print()
-    print("| Run | " + " | ".join(FIELDS) + " |")
-    print("|---|" + "---:|"*len(FIELDS))
+    print("| Run | " + " | ".join(fields) + " |")
+    print("|---|" + "---:|"*len(fields))
     for i, item in enumerate(items, 1):
-        cells = " | ".join(f'{item["groups"][-1][name]["late"]:,}' for name in FIELDS)
+        cells = " | ".join(f'{item["groups"][-1][name]["late"]:,}' for name in fields)
         print(f"| {i} | {cells} |")
 
 
