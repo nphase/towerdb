@@ -11,7 +11,7 @@ if [[ ${TOWER_EXPIRY_WATCH:-} == 1 ]]; then
     cmake --build . -j4 --target towerd_expiry latency_scratch
 fi
 case "${1:-}" in
-    expiry-interrupt|group-probes|early-*|independent-gets|overwrite-*|probe-queue*|runtime-probe-queue)
+    expiry-interrupt|group-probes|publish-gets*|early-*|independent-gets|overwrite-*|probe-queue*|runtime-probe-queue)
         cmake --build . -j3 --target towerctl ;;
 esac
 case "${1:-}" in
@@ -105,13 +105,14 @@ trial() (
         rpc.py bdev_delay_create -b scratch -d delayed -r 250000 -t 250000 -w 0 -n 0
         target=delayed
     fi
-    if [[ $label == cycle-nativepostcheckdelay-* || $label == cycle-nativeduringcheckdelay-* ||
+    if [[ $label == cycle-nativedrainwritedelay-* || $label == cycle-nativepublishdelay-* ||
+          $label == cycle-nativepostcheckdelay-* || $label == cycle-nativeduringcheckdelay-* ||
           $label == cycle-nativehotkeydelay-* || $label == cycle-nativediskkeydelay-* ||
           $label == cycle-nativeearlydelay-* || $label == cycle-nativedraindelay-* ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 120 -t 120 -w 0 -n 0
         target=delayed
     fi
-    if [[ $label == owners-probe-queue ]]; then
+    if [[ $label == owners-probe-queue || $label == owners-publish ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 120000 -t 120000 -w 0 -n 0
         target=delayed
     fi
@@ -161,7 +162,7 @@ trial() (
             python3 -B /src/ci/mget_trial.py "$output"
             if [[ $label == *arraywatch-* ]]; then finish_target_watch; fi
             return ;;
-        cycle-nativepostcheck*|cycle-nativeduringcheck*|cycle-nativehotkey-*|cycle-nativediskkey-*|cycle-nativehotkeydelay-*|cycle-nativediskkeydelay-*|cycle-nativeearly-*|cycle-nativedrain-*|cycle-nativeearlydelay-*|cycle-nativedraindelay-*|cycle-nativeparallel-*|cycle-nativeserial-*|cycle-nativefifo-*|cycle-nativeindependent-*)
+        cycle-nativedrainwrite*|cycle-nativepublish*|cycle-nativepostcheck*|cycle-nativeduringcheck*|cycle-nativehotkey-*|cycle-nativediskkey-*|cycle-nativehotkeydelay-*|cycle-nativediskkeydelay-*|cycle-nativeearly-*|cycle-nativedrain-*|cycle-nativeearlydelay-*|cycle-nativedraindelay-*|cycle-nativeparallel-*|cycle-nativeserial-*|cycle-nativefifo-*|cycle-nativeindependent-*)
             python3 -B /src/ci/group_probe_trial.py "$output" "$@"
             return ;;
         cycle-wire-*|cycle-minute-*|cycle-gaps-*|cycle-wait[12]-*|cycle-poll[12]-*|cycle-clock*|cycle-stream*|cycle-pulse*|cycle-native*|cycle-turn*)
@@ -233,6 +234,10 @@ trial() (
     fi
     if [[ $label == export-* ]]; then
         python3 -B /src/tests/spdk_export.py "$@"
+        return
+    fi
+    if [[ $label == owners-publish ]]; then
+        python3 -B /src/tests/runtime_publish.py "$@"
         return
     fi
     if [[ $label == owners-probe-queue ]]; then
@@ -917,6 +922,14 @@ case "${1:-sweep}" in
         done ;;
     independent-gets)
         labels=$(cd /src/ci && python3 -B -c 'from cycle_report import independent_order; print(*independent_order())')
+        for label in $labels; do
+            trial "$label" 16000 uniform
+        done ;;
+    runtime-publish)
+        trial owners-publish 0 ordering 1
+        trial owners-publish 0 ordering 2 ;;
+    publish-gets|publish-gets-delay)
+        labels=$(cd /src/ci && python3 -B -c 'from cycle_report import publish_order; import sys; print(*publish_order(sys.argv[1] == "publish-gets-delay"))' "$1")
         for label in $labels; do
             trial "$label" 16000 uniform
         done ;;

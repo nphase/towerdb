@@ -200,9 +200,218 @@ void safe_read_failure(bool short_read) {
     require(writer.output.empty() && read.output.empty() && later.output.empty());
     require(io.sequence.empty() && io.released == 2);
 }
+// Hold an unrelated read across all four publication stages. The
+// asynchronous test device rejects any write over outstanding read pages.
+void publish(bool enabled, bool detach, int fault = -1) {
+    Media io;
+    Engine db(io, 16, true, ring);
+    db.batch({{key, old}, {"other", fresh}});
+    db.commit();
+    auto generation = db.epoch(), logical = db.logical_bytes;
+    VirtualClock::State t;
+    Owner r(io, db, nullptr, "durable", 10, 4, true, true, {t}, true, 4, true,
+            false, true, false, true);
+    if (enabled)
+        r.enable_publish_during_gets();
+    r.enable_async_ttl_sets(true, false);
+    ReplyTarget writer, safe, dependent;
+    io.forbid_sync = true;
+    send(r, writer, {"SET", key, fresh, "PX", "17"});
+    send(r, safe, {"GET", "other"});
+    send(r, dependent, {"GET", key});
+    require(io.order == std::vector<size_t>({3, 0}));
+    if (detach) {
+        r.disconnect(writer);
+        r.disconnect(safe);
+    } else
+        io.observe = &writer;
+    io.hold_slot = 0;
+    io.oldest_first = true;
+    io.fault = fault;
+    t.wall += 5;
+    try {
+        r.advance();
+        require(io.order == std::vector<size_t>({0}) && io.sequence == (enabled ? "D" : ""));
+        require(r.visible_counts().second == logical && writer.output.empty());
+        for (int i = 0; i < 7; ++i) {
+            r.advance();
+            require(writer.output.empty() && dependent.output.empty() && safe.output.empty());
+            require(r.visible_counts().second == logical && db.epoch() == generation);
+        }
+        t.wall += 2;
+        r.advance();
+        require(fault < 0 && db.epoch() == generation + enabled);
+        require(writer.output == (enabled && !detach ? "+OK\r\n" : ""));
+        require(io.order == std::vector<size_t>({0}) && safe.output.empty());
+        require(r.overlap_publications == enabled && r.overlap_readers == enabled);
+        io.hold_slot = SIZE_MAX;
+        r.shutdown();
+    } catch (const Fault&) {
+        require(fault >= 0 && db.epoch() == generation && writer.output.empty());
+        require(dependent.output.empty() && io.order == std::vector<size_t>({0}));
+        Media image;
+        image.bytes = io.bytes;
+        Engine cold(image, 16, false, ring);
+        require(cold.get("other", 0)->value == fresh);
+        // Faults 6 and 7 leave the completed descriptor on this medium.
+        require(cold.get(key, 0)->value == (fault < 6 ? old : fresh));
+        return;
+    }
+    require(writer.output == (detach ? "" : "+OK\r\n") && dependent.output == bulk(fresh));
+    require(safe.output == (detach ? "" : bulk(fresh)));
+    require(io.sequence == "DFWF" && io.order.empty());
+    io.forbid_sync = false;
+    Engine cold(io, 16, false, ring);
+    const auto deadline = enabled ? 1022 : 1024;
+    require(cold.get(key, deadline-1)->value == fresh && !cold.get(key, deadline));
+    require(cold.get("other", deadline)->value == fresh);
+}
+
+void grouped_publish(int conflict, bool check, bool detach) {
+    Media io;
+    Engine db(io, 16, true, ring);
+    db.batch({{"a", "old"}, {"b", "old"}, {"c", "old"}});
+    db.commit();
+    VirtualClock::State t;
+    Owner r(io, db, nullptr, "durable", 10, 4, true, true, {t}, true, 4, true,
+            false, true, false, true);
+    r.enable_publish_during_gets();
+    r.enable_early_probes();
+    if (check)
+        r.enable_group_probes();
+    ReplyTarget read, leader, follower, later;
+    send(r, read, {"GET", conflict == 1 ? "a" : conflict == 2 ? "b" : "c"});
+    send(r, leader, {"SET", "a", "first"});
+    send(r, follower, {"SET", "b", "second"});
+    send(r, later, {"GET", "b"});
+    if (detach) {
+        r.disconnect(read);
+        r.disconnect(follower);
+    }
+    io.hold_slot = 0;
+    io.forbid_sync = true;
+    for (int i = 0; i < 3; ++i)
+        r.advance();
+    bool can = !conflict && check;
+    require(r.overlap_publications == can && r.overlap_readers == can);
+    require(io.sequence == (can ? "D" : "") && io.order == std::vector<size_t>({0}));
+    require(leader.output.empty() && follower.output.empty() && later.output.empty());
+    io.hold_slot = SIZE_MAX;
+    io.forbid_sync = false;
+    r.shutdown();
+    require(leader.output == "+OK\r\n" && follower.output == (detach ? "" : leader.output));
+    require(later.output == bulk("second") && read.output == (detach ? "" : bulk("old")));
+    require(io.sequence == "DFWF" && r.shared_commits == 1 && r.group_probe_joins == check);
+    Engine cold(io, 16, false, ring);
+    require(cold.get("a", 0)->value == "first" && cold.get("b", 0)->value == "second");
+}
+
+// Same home and fingerprint. An old GET for the second candidate may
+// need the full index again after the first candidate has changed.
+void collision_publish(bool mismatch) {
+    Media io;
+    Engine db(io, 4, true, ring);
+    db.batch({{"88274", "first"}, {"45500", "second"}});
+    db.commit();
+    VirtualClock::State t;
+    Owner r(io, db, nullptr, "durable", 10, 4, true, true, {t}, true, 1, true,
+            false, true, false, true);
+    r.enable_publish_during_gets();
+    r.enable_early_probes();
+    ReplyTarget reader, writer;
+    send(r, reader, {"GET", mismatch ? "88274" : "45500"});
+    send(r, writer, {"SET", mismatch ? "45500" : "88274", "new"});
+    r.advance();
+    require(r.overlap_publications == !mismatch && io.sequence == (mismatch ? "" : "D"));
+    r.shutdown();
+    require(reader.output == bulk(mismatch ? "first" : "second") && writer.output == "+OK\r\n");
+    Engine cold(io, 4, false, ring);
+    require(cold.get("45500", 0)->value == (mismatch ? "new" : "second"));
+    require(cold.get("88274", 0)->value == (mismatch ? "first" : "new"));
+}
+
+// Expiry becomes due between verification and the commit. The original
+// GET still observes the value at admission. Its extent must stay live.
+void expiry_after_publish() {
+    Media io;
+    Engine db(io, 16, true, ring);
+    db.enable_expiry_budget(2);
+    db.put({"short", old, 1001});
+    db.put({"keep", "old"});
+    db.commit();
+    VirtualClock::State t;
+    Owner r(io, db, nullptr, "durable", 10, 4, true, true, {t}, true, 1, true,
+            false, true, false, true, false, false, true);
+    r.enable_publish_during_gets();
+    ReplyTarget read, write;
+    io.forbid_sync = io.oldest_first = true;
+    io.hold_slot = 0;
+    send(r, write, {"SET", "keep", fresh});
+    send(r, read, {"GET", "short"});
+    r.advance();
+    require(io.sequence == "D" && r.overlap_publications == 1);
+    t.steady = 10;
+    t.wall += 10;
+    for (int i = 0; i < 16; ++i)
+        r.advance();
+    require(write.output == "+OK\r\n" && read.output.empty() && io.sequence == "DFWF");
+    require(!r.expiring() && !r.expiry_reads && db.size() == 2 && !db.expired);
+    io.hold_slot = SIZE_MAX;
+    for (int i = 0; i < 24; ++i)
+        r.advance();
+    require(read.output == bulk(old) && r.expiry_commits == 1 && db.expired == 1);
+    require(io.sequence == "DFWFDFWF" && db.size() == 1);
+    io.forbid_sync = false;
+    r.shutdown();
+    Engine cold(io, 16, false, ring);
+    require(!cold.get("short", 0) && cold.get("keep", 0)->value == fresh);
+}
+
+void one_publish_per_batch() {
+    Media io;
+    Engine db(io, 16, true, ring);
+    db.batch({{"a", "old"}, {"b", "old"}, {"c", "old"}});
+    db.commit();
+    VirtualClock::State t;
+    Owner r(io, db, nullptr, "durable", 10, 4, true, true, {t}, true, 1, true,
+            false, true, false, true);
+    r.enable_early_probes();
+    r.enable_publish_during_gets();
+    for (int j = 0; j < 2; ++j) {
+        ReplyTarget read, one, two;
+        io.hold_slot = 0;
+        send(r, read, {"GET", "a"});
+        send(r, one, {"SET", "b", "updated"});
+        for (int i = 0; i < 12; ++i)
+            r.advance();
+        require(read.output.empty() && one.output == "+OK\r\n");
+        send(r, two, {"SET", "c", "updated"});
+        for (int i = 0; i < 12; ++i)
+            r.advance();
+        require(two.output.empty() && r.overlap_publications == size_t(j+1));
+        io.hold_slot = SIZE_MAX;
+        for (int i = 0; i < 12; ++i)
+            r.advance();
+        require(read.output == bulk("old") && two.output == one.output);
+    }
+    r.shutdown();
+    require(r.commits == 4 && r.overlap_readers == 2);
+}
 } // namespace
 
 int main() {
+    for (int fault = 0; fault < 8; ++fault)
+        publish(true, false, fault);
+    expiry_after_publish();
+    one_publish_per_batch();
+    for (bool detach : {false, true}) {
+        collision_publish(detach);
+        for (bool option : {false, true}) {
+            publish(option, detach);
+            for (int conflict = 0; conflict < 3; ++conflict)
+                grouped_publish(conflict, option, detach);
+        }
+    }
     for (bool flag : {false, true}) {
         for (bool detach : {false, true}) {
             ordered(false, flag, detach);

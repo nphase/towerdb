@@ -21,7 +21,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
     size_t read_depth = 0;
     bool forbid_sync = false;
     bool hold_copy = false, fail_shadow = false, hold_shadow = false;
-    size_t truncate_slot = SIZE_MAX;
+    size_t truncate_slot = SIZE_MAX, hold_slot = SIZE_MAX;
     // Normal tests use every byte. For very large logical namespaces
     // retain only the first and last 128 pages. Reject middle addresses.
     size_t byte_offset(uint64_t block, size_t count) const {
@@ -149,7 +149,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
         require(!order.empty());
         if (oldest_first)
             std::rotate(order.begin(), order.begin() + 1, order.end());
-        if (hold_copy && order.back() >= 2) {
+        if (order.back() == hold_slot || (hold_copy && order.back() >= 2)) {
             ready = -1;
             return;
         }

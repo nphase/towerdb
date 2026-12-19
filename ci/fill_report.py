@@ -29,7 +29,8 @@ def read(path):
             continue
         if key == "SCHEDULE_NS" and (watched or path.name.startswith((
                 "cycle-nativeearlydelay-", "cycle-nativedraindelay-", "cycle-nativehotkeydelay-",
-                "cycle-nativediskkeydelay-", "cycle-nativepostcheck", "cycle-nativeduringcheck"))):
+                "cycle-nativediskkeydelay-", "cycle-nativepublish", "cycle-nativedrainwrite",
+                "cycle-nativepostcheck", "cycle-nativeduringcheck"))):
             check(len(parts) == 1 and "schedule_ns" not in row and int(parts[0]) > 0, "invalid origin")
             row["schedule_ns"] = int(parts[0])
             continue

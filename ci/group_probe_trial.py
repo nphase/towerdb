@@ -13,7 +13,7 @@ import time
 
 from clock_bounds import bounds
 from cycle_trial import measure, run
-from cycle_report import early_probe_order, group_probe_order, independent_order, overwrite_order, probe_queue_order, validate
+from cycle_report import early_probe_order, group_probe_order, independent_order, overwrite_order, probe_queue_order, publish_order, validate
 from durable_report import check
 from tls import certificates
 
@@ -69,7 +69,7 @@ def expiry_recording(path, enabled):
 
 def trial(path, *, interrupt=False):
     announced = path.name in (early_probe_order(True) + overwrite_order(True) +
-                              probe_queue_order(True) + probe_queue_order())
+                              probe_queue_order(True) + probe_queue_order() + publish_order(True) + publish_order())
     check(announced or path.name in overwrite_order() + group_probe_order() + independent_order() + early_probe_order(),
           "unexpected trial")
     watch = os.environ.get("TOWER_EXPIRY_WATCH") == "1"

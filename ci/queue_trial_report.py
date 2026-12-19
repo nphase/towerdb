@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 
-from cycle_report import early_probe_order, overwrite_order, probe_queue_order
+from cycle_report import early_probe_order, overwrite_order, probe_queue_order, publish_order
 from durable_report import check
 from early_probe_report import clock_gaps, inspect as verify_trial, phase
 from group_probe_report import verify_runs
@@ -14,6 +14,8 @@ from queue_origins import inspect, check_peak
 
 
 def series(overwrite, probe_queue=False):
+    if probe_queue in ("publish", "publish-delay"):
+        return publish_order(True) + (publish_order() if probe_queue == "publish" else [])
     if probe_queue:
         check(probe_queue in ("both", "delay"), "unknown queued read schedule")
         return probe_queue_order(True) + (probe_queue_order() if probe_queue == "both" else [])
@@ -105,6 +107,51 @@ def probe_queue_table(rows):
               f'{r["SET"]["p99_ns"]/1e6:,.3f} | {q["late"]:,} | {missed} |')
 
 
+def publish_table(rows):
+    print("| Added delay | Policy | Groups started during GETs | Outstanding GETs | GET p99 ms | RTT p99 µs | "
+          "No prior wait µs | SET p99 ms | Late GETs | Missed seconds |")
+    print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for r in rows:
+        mode = "Overlap" if r["info"]["publish_during_gets"] else "Drain"
+        delay = "120 µs" if r["case"] in publish_order(True) else "None"
+        groups, reads = [sum(o.get(k, 0) for o in r["info"]["owners"])
+                         for k in ("overlap_publications", "overlap_readers")]
+        missed = sum(w["late"] > w["gets"]//100 for w in r["windows"])
+        g, q = r["GET"], r["origins"]
+        print(f'| {delay} | {mode} | {groups:,} | {reads:,} | {g["p99_ns"]/1e6:,.3f} | '
+              f'{g["rtt_p99_ns"]/1e3:,.1f} | {q["solo_p99_ns"]/1e3:,.1f} | '
+              f'{r["SET"]["p99_ns"]/1e6:,.3f} | {q["late"]:,} | {missed} |')
+
+
+def publish_waits(rows):
+    print("| Run | Blocked GETs | Wait s | Started by SET s | Wait left s | Replayed p99 ms | "
+          "Late with no prior wait | Worst queue starts with | First service ms |")
+    print("|---:|---:|---:|---:|---:|---:|---:|---|---:|")
+    for i, r in enumerate(rows, 1):
+        q = r["origins"]
+        first = q["peak"][2]
+        op = {"S": "SET", "G": "GET"}[first[1]]
+        print(f'| {i} | {q["blocked"]:,} | {q["wait"]/1e9:,.3f} | {q["set_wait"]/1e9:,.3f} | '
+              f'{q["replay_wait"]/1e9:,.3f} | {q["replay_p99_ns"]/1e6:,.3f} | {q["solo_late"]:,} | '
+              f'{op} | {(first[5]-first[3])/1e6:,.3f} |')
+
+
+def service_gaps(rows):
+    print("| Run | Longest prior command | Ready to send ms | Send to verified ms | "
+          "Gap before send ms | Gap after send ms | Peak second by wait | Share of wait |")
+    print("|---:|---|---:|---:|---:|---:|---:|---:|")
+    for i, r in enumerate(rows, 1):
+        q = r["origins"]
+        _, op, _, ready, sent, finish = q["peak"][3]
+        command = {"S": "SET", "G": "GET"}[op]
+        def overlap(start, end):
+            return max(max(0, min(b, end)-max(a, start)) for a, b in r["clock_gaps"])
+        peak = max(r["windows"], key=lambda w: w["blocked_ns"])
+        print(f'| {i} | {command} | {(sent-ready)/1e6:,.3f} | {(finish-sent)/1e6:,.3f} | '
+              f'{overlap(ready, sent)/1e6:,.3f} | {overlap(sent, finish)/1e6:,.3f} | '
+              f'{peak["second"]} | {100*peak["blocked_ns"]/q["wait"]:.1f}% |')
+
+
 def backlog_table(rows):
     print("| Run | Peak due | Peak second | Due at end | Drain ms | Peak GET wait ms | "
           "Earlier commands | Longest earlier service ms | Largest sampler gap ms |")
@@ -125,14 +172,22 @@ if __name__ == "__main__":
     source.add_argument("--results", type=Path)
     cli.add_argument("--logs", type=Path)
     experiment = cli.add_mutually_exclusive_group()
-    experiment.add_argument("--probe-queue", choices=("both", "delay"), help="compare queued reads during SET checks")
+    experiment.add_argument("--probe-queue", choices=("both", "delay", "publish", "publish-delay"),
+                            help="compare queued reads or publication during GETs")
     experiment.add_argument("--overwrite", action="store_true", help="compare the exact-key cache at both read delays")
     args = cli.parse_args()
     rows = (list(collect(args.collect, args.overwrite, args.probe_queue)) if args.collect else
             list(map(json.loads, args.results.read_text().splitlines())))
     verify(rows, args.collect or args.logs, args.overwrite, args.probe_queue)
     if args.probe_queue and not args.collect:
-        probe_queue_table(rows)
+        if args.probe_queue.startswith('publish'):
+            publish_table(rows)
+            print()
+            publish_waits(rows)
+            print()
+            service_gaps(rows)
+        else:
+            probe_queue_table(rows)
         print()
         backlog_table(rows)
         raise SystemExit(0)

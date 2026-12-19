@@ -11,7 +11,7 @@ import time
 
 from allocator_trial import OPTIONS
 from cycle_ledger import expires, key, layout, replay, value
-from cycle_report import SPACE, WIRE_SUITES, early_probe_order, group_probe_order, independent_order, matched_mget_order, overwrite_order, probe_queue_order
+from cycle_report import SPACE, WIRE_SUITES, early_probe_order, group_probe_order, independent_order, matched_mget_order, overwrite_order, probe_queue_order, publish_order
 from durable_report import check
 from fill_report import read
 from route_trial import measure, serve
@@ -54,8 +54,11 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     overwrite = path.name in overwrite_order() + overwrite_order(True)
     if overwrite and label.startswith("cycle-nativehotkey"):
         options.extend(["--overwrite-cache-mib", "1"])
-    queued_probe = path.name in probe_queue_order() + probe_queue_order(True)
-    if queued_probe and label.startswith("cycle-nativeduringcheck"):
+    publish = path.name in publish_order() + publish_order(True)
+    if publish and label.startswith("cycle-nativepublish"):
+        options.append("--publish-during-gets")
+    queued_probe = publish or path.name in probe_queue_order() + probe_queue_order(True)
+    if publish or (queued_probe and label.startswith("cycle-nativeduringcheck")):
         options[options.index("--resume-gets")+1] = "probes"
     groups = early or overwrite or queued_probe or label.startswith(("cycle-nativeparallel-", "cycle-nativeserial-"))
     if label.startswith("cycle-nativeparallel-"):
@@ -170,6 +173,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
         if overwrite:
             info["overwrite_cache_mib"] = m.get("overwrite_cache_mib", 0)
             info["overwrite_cache_bytes"] = m.get("overwrite_cache_bytes", 0)
+        if publish:
+            info["publish_during_gets"] = m["publish_during_gets"]
         if queued_probe:
             info.update({k: m[k] for k in ("queued_probe_gets", "maintenance_gets", "independent_gets")})
             info["overwrite_cache_mib"] = m.get("overwrite_cache_mib", 0)
@@ -204,6 +209,9 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
                         o[k] = m[prefix+k]
             if arrays and m["async_mget"]:
                 for k in ("mgets", "mget_reads", "mget_shared", "mget_collisions", "gets_during_mget"):
+                    o[k] = m[prefix+k]
+            if publish and m["publish_during_gets"]:
+                for k in ("overlap_publications", "overlap_readers"):
                     o[k] = m[prefix+k]
             if queued_probe:
                 o["gets_during_probe"] = m[prefix+"gets_during_probe"]

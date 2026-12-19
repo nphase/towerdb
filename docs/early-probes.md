@@ -2,6 +2,8 @@
 
 **Yes. Keep `--early-probes` experimental.** In a controlled test, an earlier GET, a durable SET and a subsequent GET of the same key needed three storage reads. Starting the first two together saved one read interval in both the native and Seastar runtimes. The index update and both durability barriers still followed the earlier read. Read overlap alone did not get the mixed workload under 250 µs.
 
+The measurements here use the default rule that all GET storage reads finish before SET staging. A [separate experiment](publish-gets.md) relaxes this rule for verified ring overwrites of unrelated keys.
+
 ## Why try it
 
 In the [four traced virtual SSD runs](descriptor-rotation.md), **184,522 of 471,313** asynchronous overwrite checks reached their owner while at least one GET had a storage read outstanding. The [server traces](results/gce-probe-overlap.jsonl) cover 3,137,709 GET storage reads and use a single server clock. They predate this change. The original [47 ms incident](remote-ssd.md#what-caused-the-47-ms-tail) has no comparable trace.

@@ -140,6 +140,82 @@ static void reactor_cuts() {
     std::cout << traces << " reactor publication fault traces passed" << std::endl;
 }
 
+// Keep slot zero in flight through the entire commit, including the
+// final flush. Only leader and follower verification reads return.
+struct HeldGetMedia final : ReactorMedia {
+    std::array<std::string, 4> reads;
+    void submit(size_t i, uint64_t block, size_t count) override {
+        testing::require(reads.at(i).empty() && count && block + count <= blocks);
+        reads[i] = cache.substr(block * page, count * page);
+    }
+    void poll_reads() override {}
+    std::optional<View> completed(size_t i) override {
+        testing::require(!reads.at(i).empty());
+        if (!i)
+            return {};
+        return reads[i];
+    }
+    void release(size_t i) noexcept override { reads[i].clear(); }
+};
+
+static void publish_during_gets_cuts() {
+    using testing::require;
+    constexpr auto ring = Engine::Format::ring;
+    const std::string first(8192, 'n'), second(8192, 's'), key(256, '\0');
+    size_t traces = 0;
+    for (bool grouped : {false, true}) {
+        // One or two data extents, data flush, descriptor, final flush.
+        const int steps = grouped ? 5 : 4;
+        for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288}) {
+            for (int boundary = 0; boundary <= steps; ++boundary) {
+                HeldGetMedia media;
+                ReplyTarget reader, leader, follower;
+                bool ack = boundary == steps;
+                {
+                    Engine db(media, 16, true, ring);
+                    db.batch({{key, "old"}, {"b", "old"}, {"other", "safe"}});
+                    db.commit();
+                    testing::VirtualClock::State time;
+                    BasicReactor<testing::VirtualClock> r(media, db, nullptr, "durable", 10, 4,
+                        true, true, {time}, true, 4, true, false, true, false, true);
+                    r.enable_publish_during_gets();
+                    r.enable_early_probes();
+                    r.enable_group_probes();
+                    media.tear = tear;
+                    media.remaining = boundary;
+                    try {
+                        testing::send(r, reader, {"GET", "other"});
+                        testing::send(r, leader, {"SET", key, first});
+                        if (grouped)
+                            testing::send(r, follower, {"SET", "b", second});
+                        for (int i = 0; i < 16 && leader.output.empty(); ++i)
+                            r.advance();
+                        require(ack && media.remaining == 0);
+                    } catch (const Loss&) {
+                        require(!ack);
+                    }
+                    require(!media.reads[0].empty() && reader.output.empty());
+                    require(r.overlap_publications == 1 && r.overlap_readers == 1);
+                    require(leader.output == (ack ? "+OK\r\n" : ""));
+                    require(follower.output == (ack && grouped ? "+OK\r\n" : ""));
+                }
+                // A new device gets only stable bytes, never pending DMA
+                // buffers, unflushed data or the first owner's page cache.
+                Media cold;
+                cold.cache = cold.stable = media.stable;
+                Engine reopened(cold, 16, false, ring);
+                const auto a = reopened.get(key, 0), b = reopened.get("b", 0);
+                require(a && b && reopened.get("other", 0).value().value == "safe");
+                bool before = a->value == "old" && b->value == "old";
+                bool after = a->value == first && b->value == (grouped ? second : "old");
+                require(after || (!ack && before));
+                ++traces;
+            }
+        }
+    }
+    std::cout << traces << " publication traces with an outstanding GET passed" << std::endl;
+}
+
 // Pause the first barrier after the owner has sealed the data extent.
 // Promises order all access to Media, even on a single-core runner.
 struct PausedMedia : Media {
@@ -1258,6 +1334,7 @@ int main() {
         reuse_cuts(true, repeat);
     }
     reactor_cuts();
+    publish_during_gets_cuts();
     periodic_cut(false);
     periodic_cut(true);
     Media baseline;

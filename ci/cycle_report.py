@@ -175,6 +175,12 @@ def independent_order():
             for policy, rep in (("fifo", 1), ("independent", 1), ("independent", 2), ("fifo", 2))]
 
 
+def publish_order(delay=False):
+    suffix = "delay" if delay else ""
+    return [f"cycle-native{kind}{suffix}-16000-mtls-7820-packed-{rep}"
+            for kind, rep in (("drainwrite", 1), ("publish", 1), ("publish", 2), ("drainwrite", 2))]
+
+
 def probe_queue_order(delay=False):
     suffix = "delay" if delay else ""
     return [f"cycle-native{kind}{suffix}-16000-mtls-7820-packed-{rep}"
@@ -255,7 +261,8 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     traced = row["case"] in trace_order() + compare_order()
     early = row["case"] in early_probe_order() + early_probe_order(True)
     overwrite = row["case"] in overwrite_order() + overwrite_order(True)
-    queued_probe = row["case"] in probe_queue_order() + probe_queue_order(True)
+    publish = row["case"] in publish_order() + publish_order(True)
+    queued_probe = publish or row["case"] in probe_queue_order() + probe_queue_order(True)
     grouped = early or overwrite or queued_probe or row["case"] in group_probe_order()
     suite = "group-probes" if grouped else WIRE_SUITES.get(row["case"])
     if row["case"] in independent_order():
@@ -395,7 +402,9 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
                         mtls_handshakes=21, mtls_authenticated=21,
                         independent_gets=int(label.startswith("cycle-nativeindependent-")))
     if queued_probe:
-        enabled = label.startswith("cycle-nativeduringcheck")
+        enabled = publish or label.startswith("cycle-nativeduringcheck")
+        if publish:
+            expected.update(publish_during_gets=int(label.startswith("cycle-nativepublish")))
         expected.update(queued_probe_gets=int(enabled), early_probes=0, overwrite_cache_mib=0,
                         maintenance_gets=0, independent_gets=0)
         check(row.get("schedule_ns", 0) > 0, "missing probe queue schedule")
@@ -437,6 +446,14 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
         if expires(slot + 1):
             ttl_refusals[layout(n)[key_id(slot, n)]] += 1
     for e, o, refused_px in zip(events, owners, ttl_refusals):
+        if publish:
+            for field in ("overlap_publications", "overlap_readers"):
+                check((field in o) == bool(m["publish_during_gets"]), "unexpected publication counters")
+            if m["publish_during_gets"]:
+                groups, reads = o["overlap_publications"], o["overlap_readers"]
+                check(0 < groups <= min(o["async_commits"], o["probe_reads"])
+                      and groups <= reads <= min(o["gets_during_probe"], groups*(m["read_depth"]-1)),
+                      "inconsistent overlap counts")
         if queued_probe:
             for k in ("ring_queued_probe_gets", "ring_queued_probe_reads"):
                 check((k in o) == enabled, "unexpected queued probe counter")

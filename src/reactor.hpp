@@ -107,8 +107,8 @@ template <class Clock> class BasicReactor {
     AsyncCommit* writer = nullptr;
     std::optional<Write> writing;
     // A simple SET can borrow the last foreground slot while its old record
-    // is checked. No index change, bank reuse or second writer until all
-    // earlier reads and the bounded independent GETs have completed.
+    // is checked. Only may_publish() can let a verified ring overwrite
+    // stage a change before all independent GETs have completed.
     struct Overwrite {
         ReplyTarget* target;
         Args args;
@@ -117,7 +117,7 @@ template <class Clock> class BasicReactor {
         bool ready = false;
         std::optional<uint64_t> verified{};
         size_t checks = 0;
-        bool leader_ready = false, closed = false;
+        bool leader_ready = false, closed = false, drain_reads = false;
         size_t resumed_inline = 0;
     };
     std::optional<Overwrite> probing;
@@ -199,6 +199,7 @@ template <class Clock> class BasicReactor {
         Time started{}, finished{};
     };
     bool group_probes = false, early_probes = false;
+    bool publish_during_gets = false, batch_published = false;
     std::array<GroupProbe, max_sets - 1> checks{};
 
     // Only successful, unconditional SETs can share this reply and publication.
@@ -241,6 +242,10 @@ template <class Clock> class BasicReactor {
                 if (plan && plan->address == *checks[members].address)
                     match = &checks[members];
             }
+            // Never fall back to a synchronous follower lookup while
+            // publishing alongside GETs. Leave it at the head instead.
+            if (pending && !match)
+                break;
             try {
                 db.put_checked({w.args[1], w.args[2]}, match ? match->address : std::nullopt);
             } catch (const Full&) {
@@ -268,8 +273,9 @@ template <class Clock> class BasicReactor {
             if (followers[i])
                 fn(*followers[i]);
     }
-    // Quiesce outstanding read plans before a mutation or a maintenance
-    // slice. Once a waiter is present no new GET can refill the slots
+    // Quiesce reads before mutations and maintenance. Only a verified
+    // ring overwrite can opt into the narrower gate in may_publish().
+    // Once a waiter is present no new GET can refill the slots
     // ahead of it. During publication the original dependency filter holds.
     bool wait_for_copy(bool get) const {
         return get && (copy_pending || appending || reclaiming() || expiring()) && reads_since_copy >= slots.size();
@@ -597,8 +603,8 @@ template <class Clock> class BasicReactor {
         auto command = std::move(w);
         queue.pop_front();
         track(command, -1);
-        // Keep only the address. The normal finish_probe gate still
-        // requires all older GETs to finish before staging any change.
+        // Keep only the address. may_publish() checks any remaining
+        // readers again before staging the verified overwrite.
         if (auto hit = device.cached_pages(plan->block, plan->pages)) {
             auto checked = verify_key(*plan, command.args[1], *hit);
             auto& p = probing.emplace(command.target, std::move(command.args), *plan, read_batch);
@@ -678,6 +684,36 @@ template <class Clock> class BasicReactor {
             p.ready &= check.done;
         }
     }
+    bool may_publish() {
+        if (!pending)
+            return true;
+        auto& p = *probing;
+        if (!publish_during_gets || batch_published || p.drain_reads || !p.verified)
+            return false;
+        // A ring append cannot reuse a live extent. No cleaner or expiry
+        // slice may retire it until all read slots drain. On a fingerprint
+        // collision complete() repeats the lookup, so protect the entire
+        // requested key even if it is different from the first candidate.
+        // Check the whole potential group once, including detached readers.
+        p.drain_reads = true;
+        auto reading = [&](View key) {
+            return std::any_of(slots.begin(), slots.end(), [&](const Slot& s) {
+                return s.active && s.key == key;
+            });
+        };
+        if (reading(p.args[1]))
+            return false;
+        if (simple_set(p.args)) {
+            for (size_t i = 0; i + 1 < group_limit && i < queue.size(); ++i) {
+                const auto& w = queue[i];
+                if (w.query || w.get || !simple_set(w.args))
+                    break;
+                if (i >= p.checks || !checks[i].address || reading(w.args[1]))
+                    return false;
+            }
+        }
+        return true;
+    }
     void finish_probe() {
         WorkProfile::Scope issuing(db.work, WorkProfile::command);
         auto p = std::move(*probing);
@@ -689,6 +725,11 @@ template <class Clock> class BasicReactor {
         // Unconditional SET has the same reply under RESP2 and RESP3.
         // Detach disconnected writers after staging.
         execute_ready(target, p.args, false, false, {}, p.verified, p.checks);
+        if (pending && writing) {
+            batch_published = true;
+            ++overlap_publications;
+            overlap_readers += pending;
+        }
         if (!p.target)
             disconnect(discarded);
     }
@@ -872,10 +913,12 @@ template <class Clock> class BasicReactor {
             if (!done)
                 continue;
             s = {};
-            if (!--pending)
+            if (!--pending) {
                 read_batch = 0;
+                batch_published = false;
+            }
         }
-        if (probing && probing->ready && !pending)
+        if (probing && probing->ready && may_publish())
             finish_probe();
     }
     void drain() {
@@ -969,6 +1012,7 @@ template <class Clock> class BasicReactor {
     size_t submitted = 0, peak = 0, full = 0, storage_refusals = 0, key_limit_refusals = 0;
     size_t probe_reads = 0, ttl_probe_reads = 0, gets_during_probe = 0;
     size_t early_probe_reads = 0, early_probe_cached = 0;
+    size_t overlap_publications = 0, overlap_readers = 0;
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
     size_t expiry_interleaves = 0, expiry_reads = 0, expiry_commits = 0;
@@ -994,6 +1038,11 @@ template <class Clock> class BasicReactor {
         if (!yield_reads || !reader || !writer || slots.size() < 2)
             throw std::invalid_argument("async MGET requires yielding reads and durable overlap");
         async_mget = true;
+    }
+    void enable_publish_during_gets() {
+        if (!db.ring || !async_probes || !work_budgets)
+            throw std::invalid_argument("overlapping publication requires ring, async probes and work budgets");
+        publish_during_gets = true;
     }
     void enable_early_probes() {
         if (!async_probes || !work_budgets)
@@ -1244,7 +1293,7 @@ template <class Clock> class BasicReactor {
                 if (probing) {
                     // Only the front GET may join the read-only window. Never
                     // move a checked follower, cross a query or read the key
-                    // being overwritten. The SET still waits for every GET.
+                    // being overwritten. may_publish() governs staging.
                     if (!resume_probe() || !queue.front().get ||
                         queue.front().args[1] == probing->args[1])
                         break;

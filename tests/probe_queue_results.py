@@ -13,7 +13,7 @@ repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo/"ci"))
 from probe_expiry import inspect as expiry_capture
 from probe_queue import recordings, verify, window
-from queue_trial_report import verify as paired, probe_queue_table, backlog_table
+from queue_trial_report import verify as paired, probe_queue_table, backlog_table, publish_table, publish_waits, service_gaps
 
 data = repo/"docs/results"
 
@@ -140,3 +140,39 @@ assert len({r["sha256"]["client"] for r in runs}) == 12
 for binary in ("towerd", "latency"):
     assert len({r["sha256"][binary] for r in runs}) == 1
 print("Verified owner queue estimates, socket ordering and recovery on 12 scheduled runs")
+
+published = rows("docker-publish-gets.jsonl")
+paired(published, None, False, "publish")
+for mode, size in (("publish", 8), ("publish-delay", 4)):
+    assert len(published[:size]) == size
+    reject(paired, published[:size][::-1], None, False, mode)
+for index, key, wrong in ((0, "overlap_readers", 1), (1, "overlap_readers", 0),
+                          (2, "overlap_publications", 999999), (5, "overlap_publications", 0)):
+    bad = deepcopy(published)
+    bad[index]["info"]["owners"][0][key] = wrong
+    reject(paired, bad, None, False, "publish")
+for k in ("client", "towerd", "latency"):
+    assert len({r["sha256"][k] for r in published}) == (8 if k == "client" else 1)
+assert len({r["origins_sha256"] for r in published}) == 8
+document = (repo/"docs/publish-gets.md").read_text()
+for report in (publish_table, publish_waits, service_gaps, backlog_table):
+    table = StringIO()
+    with redirect_stdout(table):
+        report(published)
+    assert table.getvalue().strip() in document
+
+socket_rows = iter((data/"docker-publish-order.txt").read_text().splitlines())
+for n in (1, 2):
+    for arm in range(4):
+        runtime = "seastar" if n == 1 and arm >= 2 else "native"
+        enabled = arm in (1, 2)
+        for i in range(4):
+            row = next(socket_rows).split()
+            assert row[:5] == ["PUBLISH", str(n), runtime, str(arm), str(i)]
+            active, advanced, start, ack, other, done = map(int, row[5:])
+            assert active == 1 and advanced == int(enabled)
+            assert 0 < start < 120_000_000 <= min(ack, other) < max(ack, other) < done
+            assert (ack < other) == enabled and other >= start + 120_000_000
+    assert next(socket_rows) == f"PUBLISH_RECOVERED {n} 4"
+assert not list(socket_rows)
+print("Verified 32 ordered SETs, eight reopens and eight mixed publication trials")

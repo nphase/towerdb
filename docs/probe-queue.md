@@ -2,6 +2,8 @@
 
 **A read at the front of the queue can use a spare slot while the owner verifies an overwrite.** The option stays experimental. An independent read may finish sooner, but a slow read can hold up the SET. The new policy never relaxes the durability barriers.
 
+The measurements here use the default rule that all GET storage reads finish before SET staging. A [separate experiment](publish-gets.md) relaxes this rule for verified ring overwrites of unrelated keys.
+
 ## What was waiting
 
 In the [four remote virtual SSD traces](descriptor-rotation.md), **48,009 of 471,313** asynchronous SET checks began with at least one potentially independent GET waiting at the front of the owner's queue. The earlier [overlap analysis](overwrite-cache.md#evidence-from-the-virtual-ssd) includes reads arriving later. Here the question is what was already waiting when the old record read began.
