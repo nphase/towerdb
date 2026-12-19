@@ -86,7 +86,13 @@ The second table lists all four timestamped writes meeting the bin floor with a 
 | With append order | 40.000000 | 46 | 57.752000000 | 5 | 3 | 0.000 |
 | With append order | 47.185920 | 14 | 57.753873420 | 1 | 2 | 0.000 |
 
-The final table counts scheduled reads on the client before dispatch. It uses the 5% rate allowance. Each row gives the highest simultaneous count established by that model and the first instant the count was reached. Precision reflects the deterministic arrival schedule. The last column gives a lower bound on continuous time with at least one such GET on every connection. A zero means the evidence cannot establish simultaneous waiting on all connections.
+| Owner | Last SET slot before wrap | First SET slot after wrap | Earliest possible wrap s | Latest possible wrap s |
+|---:|---:|---:|---:|---:|
+| 3 | 921,042 | 921,124 | 57.565125000 | 57.639260483 |
+
+Conditional interval without an append wrap on any owner, from 57.639260483 to 58.997312500 seconds.
+
+The table of simultaneous GETs counts scheduled reads on the client before dispatch. It uses the 5% rate allowance. Each row gives the highest simultaneous count established by that model and the first instant the count was reached. Precision reflects the deterministic arrival schedule. The last column gives a lower bound on continuous time with at least one such GET on every connection. A zero means the evidence cannot establish simultaneous waiting on all connections.
 
 ## How the evidence was recovered
 
@@ -113,6 +119,12 @@ For the conditional append-order model, sort the selected records by distance fr
 For a given wait threshold, a read starts counting at its scheduled time plus that threshold. Stop counting it at the earliest possible staging time for the last blocking write, excluding that endpoint. Apply starts and stops together at each instant. The [original polling loop](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/tools/latency.cpp#L730-L756) assigned even and odd connections to separate threads. Count distinct connections with at least one waiting read on each thread. A count of waiting GETs does not imply that the database had received those GETs or that either polling thread stopped running.
 
 If physical order preserved the original append sequence, all 20 connections had a GET past the deadline for at least 16.792 ms continuously. Under this assumption at least 498 GETs were already late and waiting together at 57.7520625 seconds. The timing-only count of 157 needs no assumption about relocation.
+
+### Did the log wrap when the queue grew?
+
+**The observed wrap preceded the four delayed SETs by at least 60 ms**, if the selected records remained at their original append positions within the retained arc. Only owner 3's sequence crosses from the high addresses to the low addresses. The first SET after that crossing, slot 921,124, was followed on the same connection by GET 921,144, due at 57.5715 seconds. The client verified every GET due in that second within 67.760483 ms. The SET and hence the crossing must already have happened by 57.639260483 seconds. The first of the four SETs at least 47 ms late was due at 57.700 seconds.
+
+For each owner, take the increasing address sequence after the last crossing, or the whole sequence if there was none. The earliest upper bound from any following GET puts a ceiling on the start of that sequence. The last scheduled arrival puts a floor on its end. Intersect the four intervals. This uses client times alone. It depends on original record placement and no intervening lap, a stronger assumption than relative order. It excludes a simultaneous append wrap as a direct explanation for the four delays under that model. It leaves open a queue already in progress, cleanup at the head, repeated writes to the descriptor slots and stalls outside storage.
 
 ## Reproduction
 

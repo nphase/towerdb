@@ -232,6 +232,33 @@ def max_gap(times, error):
     return widest, ((widest+1)*100_000_000 + 99-error)//(100-error)
 
 
+def placement_interval(row, data, sequences):
+    """Bound the final unwrapped run on each owner, conditional on original locations."""
+    positions = {s: pos % SLICE for s, pos, *_ in data["records"]}
+    starts, ends, crossings = [], [], []
+    for owner, seq in enumerate(sequences):
+        changes = [n for n in range(1, len(seq)) if positions[seq[n]] < positions[seq[n-1]]]
+        check(len(changes) <= 1, "more than one wrap in the retained arc")
+        cut = changes[0] if changes else 0
+        # The SET has committed by the next GET reply on its connection.
+        # The per-second GET maximum puts a ceiling on that reply.
+        ceilings = []
+        for slot in seq[cut:]:
+            follow = slot+20
+            check(not is_set(follow), "unexpected successive writes")
+            ceilings.append(follow*NS + row["windows"][follow//RATE]["max_ns"])
+        start, end = min(ceilings), max(seq[cut:])*NS
+        check(start < end, "no common placement interval on owner")
+        starts.append(start)
+        ends.append(end)
+        if cut:
+            before, after = seq[cut-1], seq[cut]
+            check(max(seq[:cut])*NS <= start, "wrap outside timing bounds")
+            crossings.append((owner, before, after, max(seq[:cut])*NS, start))
+    check(max(starts) < min(ends), "no common placement interval")
+    return crossings, max(starts), min(ends)
+
+
 def record_owner(slot):
     return shard(key(key_id(slot, 58000)), 4)
 
@@ -302,6 +329,17 @@ def report(row, data):
             peak, instant, (even, odd), longest = concurrent(waits, age)
             print(f"| {label} | {age/1e6:.6f} | {peak} | {instant/1e9:.9f} | "
                   f"{even} | {odd} | {longest//1000/1000:.3f} |")
+
+    crossings, start, end = placement_interval(row, data, sequences)
+    print()
+    print("| Owner | Last SET slot before wrap | First SET slot after wrap | "
+          "Earliest possible wrap s | Latest possible wrap s |")
+    print("|---:|" + "---:|"*4)
+    for o, before, after, low, high in crossings:
+        print(f"| {o} | {before:,} | {after:,} | {low/1e9:.9f} | {high/1e9:.9f} |")
+    print()
+    print(f"Conditional interval without an append wrap on any owner, "
+          f"from {start/1e9:.9f} to {end/1e9:.9f} seconds.")
 
 
 if __name__ == "__main__":

@@ -91,6 +91,15 @@ assert "60.053 | 4 | 1,074 | 23 | 18.974" in table.getvalue()
 assert "62.220 | 22 | 4,112 | 58 | 79.199" in table.getvalue()
 assert "157 | 57.752000000 | 5 | 3 |" in table.getvalue()
 assert "498 | 57.752062500 | 10 | 10 | 16.792" in table.getvalue()
+assert "921,042 | 921,124 | 57.565125000 | 57.639260483" in table.getvalue()
+assert "57.639260483 to 58.997312500" in table.getvalue()
+# An increasing suffix on each owner must overlap, including when an
+# address appears on the low side of a wrap.
+placement = dict(records=[[0, 100], [7, 2], [400, 6], [14, 50], [414, 52]])
+assert p.placement_interval({"windows": [{"max_ns": 10}]}, placement, [[0, 7, 400], [14, 414]]) == (
+    [(0, 0, 7, 0, 27*p.NS+10)], 34*p.NS+10, 400*p.NS)
+reject(p.placement_interval, row, placement, [[0, 400, 7]])
+reject(p.placement_interval, {"windows": [{"max_ns": 30_000_000}]}, placement, [[7, 400]])
 reject(p.validate, dict(row, plan=dict(row["plan"], poll_workers=1)), data)
 reject(p.validate, dict(row, plan=dict(row["plan"], key_lanes=20)), data)
 for index in range(4):
