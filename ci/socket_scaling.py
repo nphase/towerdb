@@ -4,7 +4,6 @@ import argparse
 import json
 from pathlib import Path
 
-from target_scaling import validate as validate_target
 from cycle_ledger import requests
 from durable_report import check
 
@@ -28,6 +27,7 @@ def counters(row):
 
 
 def validate(row):
+    from target_scaling import validate as validate_target
     clients = row["plan"]["clients"]
     check(row["target_cores"] == 4 and clients in (20, 40, 60), "unexpected configuration")
     counts = validate_target(row, plain=True, clients=clients)

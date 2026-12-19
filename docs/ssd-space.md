@@ -122,6 +122,58 @@ The [original 47 ms result](remote-ssd.md#what-caused-the-47-ms-tail) makes queu
 
 For this comparison only, use `--pcie-sockets` in the [two-host procedure](remote-ssd.md#procedure), including collection and reporting. Use a fresh directory and reserve 24 GiB through 40 GiB exclusively on the same disposable namespace. These eight trials use the streaming reporter for both socket counts. Each lasts a minute without new sessions, tracing or value caching. Run 20 then 60 on 512 MiB, 60 then 20 on 2 GiB and then reverse all four. Keep misses, refusals and worst seconds. Compare the scheduled end-to-end tail, the round trip, and the total GET delay from previous replies separately. A backlog can include many future requests waiting behind one late exchange.
 
+## Connection count results
+
+All [eight runs](results/gce-cycle-pcie-sockets.jsonl) used [f7c279b](https://github.com/nphase/towerdb/commit/f7c279b6c5f0e279fa2a3de40118144a4999ec96) on the same pair on December 19. The two orders matched on the direction of the change. With the smaller log, 60 sockets reduced scheduled GET p99 by **32–37%**. With the larger log the reduction was **16–19%**. At the same time, cumulative GET delay behind prior replies fell by **68–83%** across the four paired comparisons.
+
+| Region | Sockets | Scheduled GET p99 µs | GET RTT p99 µs | 8 KiB GET p99 µs | Seconds meeting target |
+|---|---:|---:|---:|---:|---:|
+| 512 MiB | 20 | 2,011 / 2,007 | 654 / 669 | 2,044 / 2,046 | 0 of 120 |
+| 512 MiB | 60 | 1,266 / 1,366 | 768 / 843 | 1,335 / 1,430 | 0 of 120 |
+| 2 GiB | 20 | 650 / 658 | 527 / 515 | 669 / 698 | 0 of 120 |
+| 2 GiB | 60 | 544 / 531 | 522 / 508 | 570 / 557 | 0 of 120 |
+
+The 512 MiB comparison is particularly informative. **GET round-trip p99 rose** at 60 sockets in both orders. The improvement in scheduled p99 comes with a reduction in waiting before sending. On 20 sockets, second 11 in slot 17 reached 36.83 ms GET p99, 36.04 ms dispatch p99 and 1.43 ms round-trip p99. Its repeat's worst second reached 4.01 ms. Keep both trials. The 36.83 ms figure describes a single second within a 2.01 ms run. It does not reproduce the original 47.25 ms whole-minute p99.
+
+Even the best 60-socket control had 778,309 of 816,000 GET round trips at or above 250 µs. A client with more connections can limit the impact of a slow request on later commands. It cannot deliver the target here on its own. Preserve 20 sockets as the baseline, and repeat both counts on physical storage through full log turnover before choosing pool sizes.
+
+All scheduled commands completed, including 1,152,000 durable SETs, with no refusals. Eight forced restarts verified 464,000 key states. The first reporting attempt on the guest required an unrelated module used only by the local scaling test. Loading it only in that test let both the guest and the local checkout validate the same retained measurements without repeating the workload.
+
+Regenerate the following tables with `python3 -B ci/wire_report.py --pcie-sockets --separate-kernels --results docs/results/gce-cycle-pcie-sockets.jsonl`. The counts after GET and SET use the immediately preceding command on the same connection. The earlier overlap calculations count every command that occupied the connection during a wait.
+
+| Slot | Region MiB | Sockets | Trace | Seconds | GET p99 µs | Dispatch p99 µs | RTT p99 µs | SET p99 µs | Late GETs | Missed seconds | Refused |
+|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 17 | 512 | 20 | no | 60 | 2,011.1 | 1,579.0 | 654.3 | 3,678.2 | 783,823 | 60 | 0 |
+| 18 | 512 | 60 | no | 60 | 1,265.7 | 238.8 | 768.0 | 3,608.6 | 783,874 | 60 | 0 |
+| 19 | 2048 | 60 | no | 60 | 543.7 | 23.1 | 521.7 | 2,682.9 | 783,292 | 60 | 0 |
+| 20 | 2048 | 20 | no | 60 | 650.2 | 46.9 | 527.4 | 2,707.5 | 783,527 | 60 | 0 |
+| 21 | 2048 | 20 | no | 60 | 658.4 | 82.2 | 515.1 | 2,727.9 | 780,768 | 60 | 0 |
+| 22 | 2048 | 60 | no | 60 | 531.5 | 21.2 | 507.9 | 2,678.8 | 779,419 | 60 | 0 |
+| 23 | 512 | 60 | no | 60 | 1,366.0 | 374.3 | 842.8 | 3,706.9 | 782,766 | 60 | 0 |
+| 24 | 512 | 20 | no | 60 | 2,007.0 | 1,550.3 | 668.7 | 3,657.7 | 784,370 | 60 | 0 |
+
+| Slot | Sockets | Blocked GETs | Wait after GET | Wait after SET | Blocked s | Other dispatch s | 8 KiB GET p99 µs | Worst second p99 ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 17 | 20 | 35,691 | 17,252 | 18,439 | 56.456 | 2.059 | 2,043.9 | 36.831 |
+| 18 | 60 | 10,758 | 2,777 | 7,981 | 9.675 | 2.494 | 1,335.3 | 1.907 |
+| 19 | 60 | 2,191 | 434 | 1,757 | 2.059 | 2.147 | 570.4 | 0.638 |
+| 20 | 20 | 7,970 | 3,854 | 4,116 | 7.910 | 2.042 | 668.7 | 4.153 |
+| 21 | 20 | 8,441 | 3,965 | 4,476 | 7.545 | 1.962 | 698.4 | 2.462 |
+| 22 | 60 | 2,185 | 416 | 1,769 | 1.963 | 1.964 | 557.1 | 0.672 |
+| 23 | 60 | 12,244 | 3,320 | 8,924 | 11.371 | 2.446 | 1,429.5 | 2.757 |
+| 24 | 20 | 37,064 | 17,845 | 19,219 | 35.706 | 2.185 | 2,046.0 | 4.010 |
+
+| Slot | TLS | New/s | Client MiB | Engine MiB written | Write ratio | Cleaner commits | Peak backlog | Drain ms | Rebind ms | Reopen ms |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 17 | Inline | 0 | 876.35 | 5,152.08 | 5.88 | 102,503 | 15 | 0.782 | 268.3 | 1,035.7 |
+| 18 | Inline | 0 | 876.35 | 5,153.91 | 5.88 | 102,563 | 24 | 0.701 | 272.4 | 1,033.4 |
+| 19 | Inline | 0 | 876.35 | 2,428.62 | 2.77 | 0 | 9 | 0.286 | 273.4 | 6,751.6 |
+| 20 | Inline | 0 | 876.35 | 2,428.47 | 2.77 | 0 | 23 | 0.237 | 266.3 | 6,755.0 |
+| 21 | Inline | 0 | 876.35 | 2,428.49 | 2.77 | 0 | 18 | 0.231 | 277.6 | 6,651.3 |
+| 22 | Inline | 0 | 876.35 | 2,428.99 | 2.77 | 0 | 15 | 0.237 | 268.3 | 6,753.5 |
+| 23 | Inline | 0 | 876.35 | 5,142.33 | 5.87 | 102,282 | 18 | 0.436 | 279.4 | 1,033.5 |
+| 24 | Inline | 0 | 876.35 | 5,153.12 | 5.88 | 102,586 | 22 | 0.255 | 276.5 | 1,035.3 |
+
 ## A full minute of request timing
 
 The [seven bursts](remote-ssd.md#what-caused-the-47-ms-tail) occurred in one minute. A 16-second trace could miss most of them. Use a single 60-second pass of the 512 MiB configuration with 20 persistent connections and inline TLS. Record all 960,000 request pairs. This run measures an instrumented system. Compare with the uninstrumented trials separately.

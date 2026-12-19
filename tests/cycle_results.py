@@ -400,6 +400,20 @@ for bad in (dict(t, blockers=dict(t["blockers"], queue=0)), dict(t, budget=dict(
             dict(t, storage=dict(t["storage"], owners=t["storage"]["owners"][:-1]))):
     reject(lambda trace: pcie_trace.verify(space[2], trace), bad)
 
+sockets = space_trials("pcie-sockets", [2011135, 1265663, 543743, 650239, 658431, 531455, 1366015, 2007039])
+assert sum(r["LOAD"]["completed"] for r in sockets) == 7680000
+for a, b in ((0, 1), (3, 2), (4, 5), (7, 6)):
+    before, after = sockets[a], sockets[b]
+    assert (before["plan"]["clients"], after["plan"]["clients"]) == (20, 60)
+    assert before["info"]["nvme_shard_pages"] == after["info"]["nvme_shard_pages"]
+    assert before["GET"]["p99_ns"] > after["GET"]["p99_ns"]
+    assert after["DISPATCH"]["blocked_ns"] < before["DISPATCH"]["blocked_ns"] / 3
+    if before["info"]["checkpoints"]:
+        assert before["GET"]["rtt_p99_ns"] < after["GET"]["rtt_p99_ns"]
+from socket_scaling import counters as socket_counts
+reject(socket_counts, dict(sockets[1], STREAM=dict(sockets[1]["STREAM"], gets0=1)))
+reject(validate, dict(sockets[1], plan=dict(sockets[1]["plan"], key_lanes=60)))
+
 remote_proxy = remote_trials("turnover", [236287, 267263, 1495039, 637951, 658431, 1579007, 248319, 239359])
 assert sum(r["GET"]["p99_ns"] < 250000 for r in remote_proxy) == 3
 assert all(r["GET_8192"]["p99_ns"] > 250111 for r in remote_proxy)

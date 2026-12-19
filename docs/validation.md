@@ -164,6 +164,8 @@ The [guarded virtual PCIe comparison](remote-ssd.md#guarded-restarts-on-eight-re
 
 The [ring size controls](ssd-space.md#matched-results-on-virtual-nvme) completed another 4,864,000 scheduled operations and checked 464,000 key states with no refusals. The first verification was retried after a client-side scripting error. The two one-minute runs with no cleaning still missed the deadline in all 120 seconds.
 
+The [20 and 60 connection comparison](ssd-space.md#connection-count-results) completed 7,680,000 scheduled operations, refused none and verified 464,000 key states after forced stops. No one-second window met the 250 µs target.
+
 The [two-host TLS schedules](remote-tls.md) are separate from the local totals. Each eight-run schedule completed 7,680,000 commands, including 1,152,000 durable SETs, and checked 62,560 final key states. Each also included 24,000 additional authenticated probe sessions.
 
 The [desktop network comparison](desktop-path.md) is separate. Its eight one-minute runs used one owner and a shared TLS proxy with Linux and macOS clients. They completed 2,160,000 requests and checked 32,800 key states across runtime changes. The short pilot is also excluded.
