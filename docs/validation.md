@@ -14,7 +14,7 @@ Read the [project overview](status.md) for a short account of each phase and the
 
 [Clustering (M8)](cluster.md) remains a separate three-voter fault test. Each voter retains the full data set. It contributes no capacity to the single-node goal.
 
-[NVMe set rotation](rotated-set.md#validation) passed 140 simulated restore interruptions and 32 overwrite interruptions. The SPDK fixture covered conversion, process loss, 10,000 acknowledged SETs, cleaning and rollback to fresh ordinary media. It used temporary backing files with power maintained.
+[NVMe set rotation](rotated-set.md#validation) passed 140 simulated restore interruptions and 32 overwrite interruptions. The SPDK fixture covered conversion, process loss, 10,000 acknowledged SETs, cleaning and rollback to fresh ordinary media. It used temporary backing files with power maintained. [Independent ledgers](rotated-set.md#independent-acknowledgment-checks) also matched 8,160 recorded group successes and eight uncertain replies across descriptor wrap, plus a separate run of 8,192 SETs.
 
 ## Evidence by milestone
 

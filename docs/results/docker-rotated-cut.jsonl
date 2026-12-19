@@ -1,0 +1,5 @@
+{"owners":4,"rounds":509,"recorded":2034,"unresolved":2,"prior":1,"applied":1,"prior_owners":[3],"checked":28,"live":28,"anchors":4,"verb":"mset","generations":[511,511,511,510]}
+{"owners":4,"rounds":510,"recorded":2038,"unresolved":2,"prior":1,"applied":1,"prior_owners":[3],"checked":28,"live":7,"anchors":4,"verb":"delete","generations":[512,512,512,511]}
+{"owners":4,"rounds":511,"recorded":2042,"unresolved":2,"prior":1,"applied":1,"prior_owners":[3],"checked":28,"live":21,"anchors":4,"verb":"msetnx","generations":[513,513,513,512]}
+{"owners":4,"rounds":512,"recorded":2046,"unresolved":2,"prior":1,"applied":1,"prior_owners":[3],"checked":28,"live":28,"anchors":4,"verb":"mset","generations":[514,514,514,513]}
+{"verb":"set","recorded":8192,"checked":512,"generations":[1873,2081,2241,2001]}

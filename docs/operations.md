@@ -152,6 +152,8 @@ The [negative controls](../tests/group_witness.py) interrupt inserts, overwrites
 
 ### Four-controller interruption results
 
+The [rotated set trials](rotated-set.md#independent-acknowledgment-checks) targeted generations 511–514 on the new descriptor layout. All 8,160 recorded group acknowledgments and eight unresolved operations agreed with restart. A separate check recovered the latest states after 8,192 recorded SETs.
+
 The [SPDK drill](../ci/group_cut.py) runs four pinned native owners with mutual TLS, AUTH, durable writes and a 1,024-page circular log on each of four disposable file-backed NVMe/TCP controllers. Each owner has eight groups of seven keys plus its run identifier. All four clients reach the final round. The driver receives three complete successes, hides the third from the ledger, transmits the fourth request over TLS, then kills the server without reading the fourth reply. It kills the storage target and restarts both processes against the same files without initialization.
 
 | Interrupted command | Round | Recorded successes | Unresolved | Applied / prior | Live data keys | States checked |

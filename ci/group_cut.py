@@ -21,12 +21,14 @@ GROUPS = 8
 CONFIG = ("--ring", "--async-reclaim", "--coalesce-reclaim", "--pack-reclaim")
 
 
-def interrupt(client, proc, wire, path, verb, round_no):
+def interrupt(client, proc, wire, path, verb, round_no, groups=GROUPS):
     # Three owners receive the normal reply before the last request goes
     # onto a fourth TLS socket. Suppress one success at the witness, and
     # never read the last response. Neither command can be retried.
     sync = Barrier(4, timeout=10)
     calls = [0]*4
+    check(("msetnx", "mset", "delete")[(round_no-1)//groups % 3] == verb, "wrong cut round")
+    target_call = (round_no-1)//(3*groups)*groups + (round_no-1) % groups + 1
     original = getattr(client, verb)
 
     def cut(*args):
@@ -34,7 +36,7 @@ def interrupt(client, proc, wire, path, verb, round_no):
         first = args[0] if delete else next(iter(args[0]))
         lane = owner(first, 4)
         calls[lane] += 1
-        if calls[lane] <= 2*GROUPS:
+        if calls[lane] < target_call:
             return original(*args)
         if lane == 3:
             fields = args if delete else [field for pair in args[0].items() for field in pair]
@@ -52,10 +54,10 @@ def interrupt(client, proc, wire, path, verb, round_no):
 
     setattr(client, verb, cut)
     try:
-        write(client, path, GROUPS, round_no+1)
+        write(client, path, groups, round_no+1)
     except ValueError as exc:
         check(str(exc) == f"lost reply in round {round_no}, unresolved=2" and
-              calls == [2*GROUPS+1]*4, "unexpected interruption")
+              calls == [target_call]*4, "unexpected interruption")
     else:
         raise AssertionError("witness did not stop")
 

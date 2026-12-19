@@ -83,11 +83,31 @@ The [device model](../tests/replacement.cpp) stopped a two-owner restore at all 
 
 The [Linux SPDK test](../tests/rotated_set.py) ran two pairs of file-backed NVMe/TCP controllers. It restored at generation 531 per owner, checked both manifests, wrote another 530 versions per owner and killed the database and storage target. It checked every guard and all 2,048 physical descriptor slots at generation 1,061 before restarting. It wrote once more on each owner, killed the database again and rolled back the **current** backup to a fresh ordinary set. A fresh rotating set then ran through cleaning and log wrap with another process kill. The test verified all 64 maximum-size keys and 8 KiB values after recovery. Across all stages it acknowledged 10,000 SETs and killed four server processes. It checked that six invalid opens or installs produced no device writes.
 
+### Independent acknowledgment checks
+
+The [encrypted interruption test](../ci/rotated_cut.py) used four file-backed NVMe/TCP controllers, one owner per controller and a separate SQLite ledger. It killed the server and target in every trial, reopened the same files, checked each generation with `towerctl verify-set` and compared every recovered key with the witness. Device counters recorded zero bytes written during verification and restart. The client, server and target shared one powered Linux VM.
+
+For each [multi-key trial](results/docker-rotated-cut.jsonl), four owners first received one anchor key each. A round then updated seven maximum-size records per owner using one command. With a single group per owner the sequence repeats MSETNX, MSET and DEL. Initialization and the anchor consume generations one and two. No cleaning intervened. The cut round therefore selected an exact generation and physical slot.
+
+| Cut command | Round | Generation on owners 0–2 | Physical slot | Owner 3 generation | Ledger successes | Unresolved | Live group keys |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| MSET | 509 | 511 | 511 | 510 | 2,034 | 2 | 28 |
+| DEL | 510 | 512 | 0 | 511 | 2,038 | 2 | 7 |
+| MSETNX | 511 | 513 | 1 | 512 | 2,042 | 2 | 21 |
+| MSET | 512 | 514 | 2 | 513 | 2,046 | 2 | 28 |
+
+The ledger recorded 8,160 successful group commands and eight unresolved outcomes. On each final round the driver withheld the third success from the ledger, sent the fourth request, then killed the server without reading that reply. The third group always survived completely. The fourth always retained its prior state. That request could have been interrupted before admission. All 112 group key states and 16 anchors matched across the four trials.
+
+A fifth trial recorded 8,192 SET acknowledgments across 512 keys using [powercheck](../tools/powercheck.py). It verified the latest 8 KiB value for every 256-byte key after restart. Each key was overwritten 15 times. The per-owner generations were 1,873, 2,081, 2,241 and 2,001, including initialization. Neither witness substitutes for [physical power cuts with an independent powered client](operations.md#four-controller-interruption-results).
+
+### Reproduction
+
 Run the model in any standard build. Use the [isolated Linux SPDK image](allocator.md#reproduce) for the other checks with the source at `/src`, SPDK RPC tools on PATH and a private network namespace. The Python fixtures start private controllers over temporary files and need no raw device access.
 
 ```sh
 cmake --build . --target towerd towerctl replacement_tests
 ./replacement_tests
 python3 -B /src/tests/rotated_set.py
+python3 -B /src/ci/rotated_cut.py
 python3 -B /src/ci/health_probe.py
 ```

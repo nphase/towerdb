@@ -122,6 +122,21 @@ if evidence.exists():
         assert row["generations"] >= 8 + row["recorded"] + row["applied"]
         assert len(row["written"]) == 4 and all(b > 0 and b % 4096 == 0 for b in row["written"])
 
+rotated = evidence.with_name("docker-rotated-cut.jsonl")
+if rotated.exists():
+    groups = [json.loads(line) for line in rotated.read_text().splitlines()]
+    sets = groups.pop()
+    assert sets["verb"] == "set" and sets["recorded"] == 8192 and sets["checked"] == 512
+    assert len(sets["generations"]) == 4 and sum(sets["generations"]) == 8196
+    assert all(g > 512 and (g-1) % 16 == 0 for g in sets["generations"])
+    assert [r["verb"] for r in groups] == ["mset", "delete", "msetnx", "mset"]
+    for generation, row in enumerate(groups, 511):
+        assert row["rounds"] == generation-2 and row["recorded"] == 4*row["rounds"]-2
+        assert row["owners"] == row["anchors"] == 4 and row["checked"] == 28
+        assert row["unresolved"] == 2 and row["applied"] == row["prior"] == 1
+        assert row["prior_owners"] == [3] and row["generations"] == [generation]*3 + [generation-1]
+        assert row["live"] == {"mset": 28, "delete": 7, "msetnx": 21}[row["verb"]]
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     guards(root)
