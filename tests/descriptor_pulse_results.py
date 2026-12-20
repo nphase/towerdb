@@ -9,12 +9,14 @@ repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo/"ci"))
 from descriptor_cadence import counts, observe
 from cleanup_pulses import progress as cleanup_progress, table as cleanup_table, verify_backlog, verify_cleanup
-from cycle_report import class_order, reuse_order
-from descriptor_load import loads, measured as measure_load, table as load_table
+from cycle_report import class_order, reuse_order, timeline_order
+from descriptor_load import calendar, loads, measured as measure_load, table as load_table
+from descriptor_timeline import (inputs as timeline_inputs, replays as timeline_replays, table as timeline_table,
+                                 verify as verify_timeline, verify_all as verify_timelines)
 from publication_classes import (check_classes, counts as class_counts, label, replays, set_overlaps,
                                  table as class_table, verify_all as verify_classes)
 from cycle_ledger import expires, requests
-from descriptor_pulses import (LENGTH, PULSE, ROUNDS, delays, holds, table, union_time,
+from descriptor_pulses import (LENGTH, PULSE, ROUNDS, delays, holds, plan, table, union_time,
                                verify, verify_all)
 
 
@@ -310,3 +312,73 @@ doc = (repo/"docs/publication-classes.md").read_text()
 for render in (class_table, class_counts, replays):
     assert "\n".join(render(classes)) in doc
 assert "\n".join(load_table(peaks)) in doc
+
+# Preserve per-owner SSD times including the gaps. The two passes use
+# identical windows, in reverse trial order. Zero intervals is a control.
+schedules = timeline_order()
+calendars = [calendar(c) for c in schedules[:7]]
+assert calendars == [calendar(c) for c in schedules[7:][::-1]]
+assert [c["pages"] for c in calendars] == [0, 2, 2, 2, 512, 512, 2]
+assert [c["offset"]//10**9 for c in calendars] == [0, 1, 1, 1, 44, 51, 1]
+assert [sum(map(len, c["windows"])) for c in calendars] == [0, 1141, 1170, 1213, 22, 14, 1233]
+for case in schedules:
+    text = plan(case)
+    assert text.startswith("timed,") and text.endswith(",")
+    parts = iter(map(int, text[6:-1].split(",")))
+    for group in calendar(case)["windows"]:
+        assert [(next(parts), next(parts)) for i in range(next(parts))] == group
+    assert next(parts, None) is None
+reject(calendar, class_order()[0])
+
+timelines = rows("docker-descriptor-timeline")
+verify_timelines(timelines)
+reject(verify_timelines, timelines[::-1])
+assert len({r["digest"] for r in timelines}) == 1
+assert len({r["holds"]["publications"] for r in timelines}) == 14
+assert len({r["decisions"]["trace"] for r in timelines}) == 14
+assert sum(r["LOAD"]["completed"] for r in timelines) == 2688000
+assert sum(r["SET"]["samples"] for r in timelines) == 403200
+assert sum(r["checked"] for r in timelines) == 109480
+assert all(not r["CAPACITY"]["refused"] and r["GET"]["p99_ns"] >= 250000 for r in timelines)
+for path in (("holds", "owners", 0, "counts", 1), ("holds", "owners", 0, "max_extra_ns"),
+             ("holds", "requested_ns"), ("client", "during", "n"), ("decisions", "budget", "prior")):
+    bad = deepcopy(timelines[1])
+    part = bad
+    for field in path[:-1]:
+        part = part[field]
+    part[path[-1]] = 10**12
+    reject(verify_timeline, bad)
+doc = (repo/"docs/descriptor-timeline.md").read_text()
+assert "\n".join(timeline_inputs()) in doc
+assert "\n".join(timeline_table(timelines)) in doc
+assert "\n".join(timeline_replays(timelines)) in doc
+
+assert sum(r["client"]["during"]["n"] for r in timelines) == 1523200
+assert all(r["client"]["during"]["extreme"] == 0 for r in timelines)
+owners = [o for r in timelines for o in r["holds"]["owners"]]
+assert [sum(o["counts"][i] for o in owners) for i in range(3)] == [5851, 653, 170]
+assert sum(o["requested_ns"] for o in owners) == 8556774510
+assert sum(o["extra_ns"] for o in owners) == 31999546
+assert max(o["max_extra_ns"] for o in owners) == 743169
+assert sum(r["decisions"]["ttl"]["reads"] for r in timelines) == 106148
+assert sum(r["decisions"]["ttl"]["uncertain"] for r in timelines) == 4
+assert sum(r["client"]["total"]["extreme"] for r in timelines) == 6212
+later = timelines[10]
+post = later["after"]
+assert (post["n"], post["prior"]) == (6212, 6169)
+assert post["first"]*62500-post["released"] == 2354531955
+assert len(post["caught"]) == 20
+assert min(j*62500 for j, _ in post["caught"]) >= later["holds"]["origin"]+10348000000
+assert [g["end"]-g["start"] for g in post["gaps"]] == [18633541, 15113166, 11033167]
+assert [len(g["pending"]) for g in post["gaps"]] == [3, 20, 20]
+assert [sorted(p[2] for p in g["pending"]) for g in post["gaps"][:2]] == [
+    [1, 4, 4], [1]*7+[2]*11+[3]*2]
+for g in post["gaps"]:
+    assert {p[0]%2 for p in g["pending"]} == {0, 1}
+    assert all(p[5] <= g["start"] and g["end"] <= p[6] for p in g["pending"])
+bad = deepcopy(later)
+bad["after"]["caught"][1] = bad["after"]["caught"][0]
+reject(verify_timeline, bad)
+bad = deepcopy(later)
+bad["after"]["gaps"][0]["pending"][0][5] = post["gaps"][0]["start"]+1
+reject(verify_timeline, bad)

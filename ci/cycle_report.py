@@ -57,8 +57,16 @@ def class_order():
             for arm in (arms if i == 1 else reversed(arms))]
 
 
+def timeline_order():
+    # Keep four-extent cleanup and grouping fixed. Replay the two paired
+    # layouts from the rotation comparison and both earlier SSD captures.
+    sources = (0, 5, 6, 7, 8, 9, 10)
+    return [f"cycle-dpulsetime{run}w4-7820-packed-{i}" for i in (1, 2)
+            for run in (sources if i == 1 else reversed(sources))]
+
+
 def pulse_cases():
-    return pulse_order() + pulse_order(paired=True) + width_order() + reuse_order() + class_order()
+    return pulse_order() + pulse_order(paired=True) + width_order() + reuse_order() + class_order() + timeline_order()
 
 
 def sector_order():
@@ -365,7 +373,7 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
         reuse = row["case"] in reuse_order()
         if reuse:
             expected.update(reuse_reclaim_reads=int("reuse" in label))
-        roles = row["case"] in class_order()
+        roles = row["case"] in class_order() + timeline_order()
         if reuse or roles or row["case"] in width_order():
             expected.update(wide_reclaim=int(label.endswith("7")))
         if label == "cycle-dpulsesolo":

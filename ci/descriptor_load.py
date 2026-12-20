@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Compare exact sliding descriptor totals to bounds from 10 ms progress counters."""
+from functools import lru_cache
 from itertools import groupby
 from pathlib import Path
 import sys
@@ -28,6 +29,31 @@ def measured(completions, ms):
     lo, hi = bounds["lower"]["ns"], bounds["upper"]["ns"]
     check(lo <= best <= hi, "bucket limits exclude actual burst")
     return best, lo, hi
+
+
+@lru_cache(maxsize=14)
+def calendar(case):
+    """Select the busiest eight whole seconds by sum of fully contained intervals."""
+    from cycle_report import timeline_order
+    check(case in timeline_order(), "unknown timeline")
+    run = int(case.split("-")[1].removeprefix("dpulsetime").removesuffix("w4"))
+    if not run:
+        return dict(run=0, offset=0, pages=0, windows=[[] for _ in range(4)])
+    item = sources()[run-5]
+    names = ("writetrace1", "writetrace2", "rotate2trace1", "rotate512trace1", "rotate512trace2", "rotate2trace2")
+    check(item["run"] == names[run-5], "wrong source minute")
+    streams = [o["intervals"] for o in item["commands"]]
+    seconds = item["trace"]["storage"]["seconds"]
+    def load(start):
+        return sum(b-a for v in streams for a, b in v if start <= a and b <= start+8*10**9)
+    offset = max(range(0, (seconds-7)*10**9, 10**9), key=load)
+    windows = [[(a-offset, b-offset) for a, b in v if offset <= a and b <= offset+8*10**9]
+               for v in streams]
+    check(len(windows) == 4 and max(map(len, windows)) <= 632 and
+          all(a < b and b-a >= LIMIT for v in windows for a, b in v) and
+          all(t <= u for v in windows for (_, t), (u, _) in zip(v, v[1:])), "bad source intervals")
+    return dict(run=run, offset=offset, pages=item["row"]["info"].get("scratch_descriptor_pages", 2),
+                windows=windows)
 
 
 def loads():

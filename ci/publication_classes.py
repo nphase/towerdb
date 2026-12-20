@@ -10,7 +10,7 @@ from pathlib import Path
 
 from cleanup_pulses import backlog, verify_backlog
 from cycle_ledger import layout, requests
-from cycle_report import class_order
+from cycle_report import class_order, timeline_order
 from descriptor_pulses import (CLASSES_SIZE, CLASS_CAPACITY, LENGTH, PUBLICATION, PULSE, SLOTS, TIMING,
                                ROUNDS, delays, selection, verify)
 from dispatch_report import percentile
@@ -22,6 +22,34 @@ BUDGET = 240000000
 WATCH = (84814, 4436*20+14)  # key 7494 in the interrupted comparison
 
 
+def owner_publications(row, raw, owner, info):
+    step = CLASS_CAPACITY*PUBLICATION.size
+    samples = []
+    last = 0
+    for seq, p in enumerate(PUBLICATION.iter_unpack(raw[owner*step:(owner+1)*step]), 1):
+        if not any(p):
+            continue
+        kind, units, queued, begin, released, final = p
+        check(seq == len(samples)+1 and 1 <= kind <= 3 and queued <= 512 and
+              (1 <= units <= 8 if kind == 1 else
+               1 <= units <= (21 if row["info"]["wide_reclaim"] else 12) if kind == 2 else units == 0),
+              "invalid publication context")
+        check(0 < last <= begin if samples else begin > 0, "missing or overlapping final flush")
+        check(begin <= released and (not final or released <= final), "bad flush ordering")
+        last = final
+        samples.append(p)
+    n = info["async_commits"]+info["ring_async_commits"]+info["expiry_commits"]
+    check(n >= 3000 and len(samples) >= n and samples[n-1][-1] and
+          all(p[0] != 1 for p in samples[n:]), "wrong INFO boundary")
+    prefix = samples[:n]
+    check([sum(p[0] == k for p in prefix) for k in (1, 2, 3)] ==
+          [info["async_commits"], info["ring_async_commits"], info["expiry_commits"]] and
+          sum(p[1] for p in prefix if p[0] == 1) == info["async_commits"]+info["joined_sets"] and
+          sum(p[1] for p in prefix if p[0] == 2) == info["ring_retired_pages"],
+          "publication counts disagree with INFO")
+    return samples, prefix
+
+
 def publications(row, raw, pulses):
     check(len(raw) == CLASSES_SIZE and len(pulses) == 4*LENGTH*ROUNDS*PULSE.size, "wrong trace size")
     start = row["start_ns"]
@@ -30,31 +58,8 @@ def publications(row, raw, pulses):
     plan = delays(row["case"])
     pulse = PULSE.iter_unpack(pulses)
     result = []
-    step = CLASS_CAPACITY*PUBLICATION.size
     for owner, info in enumerate(row["info"]["owners"]):
-        samples = []
-        last = 0
-        for seq, p in enumerate(PUBLICATION.iter_unpack(raw[owner*step:(owner+1)*step]), 1):
-            if not any(p):
-                continue
-            kind, units, queued, begin, released, final = p
-            check(seq == len(samples)+1 and 1 <= kind <= 3 and queued <= 512 and
-                  (1 <= units <= 8 if kind == 1 else
-                   1 <= units <= (21 if row["info"]["wide_reclaim"] else 12) if kind == 2 else units == 0),
-                  "invalid publication context")
-            check(0 < last <= begin if samples else begin > 0, "missing or overlapping final flush")
-            check(begin <= released and (not final or released <= final), "bad flush ordering")
-            last = final
-            samples.append(p)
-        n = info["async_commits"]+info["ring_async_commits"]+info["expiry_commits"]
-        check(n >= 3000 and len(samples) >= n and samples[n-1][-1] and
-              all(p[0] != 1 for p in samples[n:]), "wrong INFO boundary")
-        prefix = samples[:n]
-        check([sum(p[0] == k for p in prefix) for k in (1, 2, 3)] ==
-              [info["async_commits"], info["ring_async_commits"], info["expiry_commits"]] and
-              sum(p[1] for p in prefix if p[0] == 1) == info["async_commits"]+info["joined_sets"] and
-              sum(p[1] for p in prefix if p[0] == 2) == info["ring_retired_pages"],
-              "publication counts disagree with INFO")
+        samples, prefix = owner_publications(row, raw, owner, info)
         events = []
         held = set()
         for event in range(ROUNDS//2):
@@ -80,7 +85,7 @@ def publications(row, raw, pulses):
                                expiry=sum(p[0] == 3 for p in done),
                                final=sum(j in held and p[5] < at+BUDGET for j, p in chosen)))
         check(all(j in held or p[3] == p[4] for j, p in enumerate(samples, 1)), "unexpected hold")
-        result.append(dict(trigger=prefix[2999][3]-start, extra=len(samples)-n, events=events))
+        result.append(dict(trigger=prefix[2999][3]-start, extra=len(samples)-len(prefix), events=events))
     return dict(trace=sha256(raw).hexdigest(), owners=result)
 
 
@@ -215,6 +220,9 @@ def decisions(row, samples, timing, classes):
     late = []
     early = [[] for _ in range(4)]
     origin = row["holds"]["origin"]
+    timed = row["case"] in timeline_order()
+    # The calendar comparison covers all eight seconds, including gaps.
+    width = 2*10**9 if timed else BUDGET
     for slot, ((key, write), (sent, end, gap_end, gap)) in enumerate(
             zip(requests(7820, SLOTS), TIMING.iter_unpack(timing[8:]), strict=True)):
         x = ROW.unpack_from(samples, offsets[slot])
@@ -264,7 +272,7 @@ def decisions(row, samples, timing, classes):
         burst, offset = divmod(due-origin, 2*10**9)
         # Replay entire serial connections, including requests before each
         # measurement interval. Keep dispatch overhead and other service fixed.
-        interval = not write and 0 <= burst < 4 and offset < BUDGET
+        interval = not write and 0 <= burst < 4 and offset < width
         saved = unchanged
         if write:
             a, b, c, own = set_overlaps(x, holds[owner])
@@ -295,10 +303,12 @@ def decisions(row, samples, timing, classes):
     windows = []
     for i in range(4):
         first = origin + i*2000000000
-        release = max(x[2] for x in row["holds"]["schedule"][2*i+1])
         part = [t-first for t, *_ in late if first <= t < first+2000000000]
-        windows.append(dict(extreme=len(part), first=min(part, default=-1), last=max(part, default=-1),
-                            active=sum(x < release-first for x in part)))
+        window = dict(extreme=len(part), first=min(part, default=-1), last=max(part, default=-1))
+        if not timed:
+            release = max(x[2] for x in row["holds"]["schedule"][2*i+1])
+            window["active"] = sum(x < release-first for x in part)
+        windows.append(window)
     short = [item for period in early for item in period]
     tails = [item for item in short if item[0] >= ORIGINAL]
     heads = Counter(x[2] for x in tails)
@@ -334,7 +344,10 @@ def check_decisions(row):
           0 <= d["following_hold"] <= n-d["roots"][0] <= d["following_hold"]+d["leaders"] and
           d["roots"][4] <= d["from_set"] <= n, "invalid connection roots")
     b = d["budget"]
-    check(len(b["seconds"]) == 4 and b["n"] == sum(w[-1]["get"][0]-w[0]["get"][0] for w in row["backlog"])
+    timed = row["case"] in timeline_order()
+    expected = (row["client"]["during"]["n"] if timed else
+                sum(w[-1]["get"][0]-w[0]["get"][0] for w in row["backlog"]))
+    check(len(b["seconds"]) == 4 and b["n"] == expected
           and 0 < min(b["seconds"]) <= b["p99_ns"] <= max(b["seconds"]) <= row["GET"]["max_ns"]
           and (b["p99_ns"] >= ORIGINAL) == (b["extreme"] > b["n"]//100)
           and 0 <= b["extreme"] == sum(b["roots"]) <= min(b["n"], n)
@@ -345,11 +358,13 @@ def check_decisions(row):
     check(len(d["windows"]) == 4, "incomplete event checks")
     for i, w in enumerate(d["windows"]):
         total = sum(v["extreme"] for v in row["client"]["windows"][2*i:2*i+2])
-        end = max(x[2] for x in row["holds"]["schedule"][2*i+1])-row["holds"]["origin"]-2*i*10**9
-        check(w["extreme"] == total and 0 <= w["active"] <= total and
-              (0 <= w["first"] <= w["last"] < 2*10**9 and (w["first"] < end) == bool(w["active"])
-               and (w["last"] < end) == (w["active"] == total) if total else
+        check(w["extreme"] == total and (0 <= w["first"] <= w["last"] < 2*10**9 if total else
                w["first"] == w["last"] == -1), "wrong event extremes")
+        if not timed:
+            end = max(x[2] for x in row["holds"]["schedule"][2*i+1])-row["holds"]["origin"]-2*i*10**9
+            check(0 <= w["active"] <= total and (not total or
+                  ((w["first"] < end) == bool(w["active"]) and (w["last"] < end) == (w["active"] == total))),
+                  "wrong number before release")
 
 
 def collect(path):

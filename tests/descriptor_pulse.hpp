@@ -34,6 +34,13 @@ struct DescriptorPulse {
         SocketTrace<Record, 4 * length * rounds> log{"TOWER_PULSE_FD"};
         SocketTrace<Publication, 4 * capacity> publications{"TOWER_PULSE_CLASSES_FD"};
         unsigned target = any;
+        // Test a time window once, without moving it to a later command.
+        struct Interval {
+            uint64_t start, stop;
+        };
+        bool timed = false;
+        std::array<unsigned, 4> count{};
+        std::array<std::array<Interval, rounds*length>, 4> windows{};
         std::atomic<uint64_t> origin{0};
         std::array<uint64_t, length> delays{};
         unsigned stride = 1, copies = 1;
@@ -51,6 +58,30 @@ struct DescriptorPulse {
                     throw std::invalid_argument("invalid pulse plan");
                 text.remove_prefix(r.ptr - p + 1);
             };
+            if (text.starts_with("timed,")) {
+                timed = true;
+                text.remove_prefix(6);
+                if (publications.samples().empty())
+                    throw std::invalid_argument("missing timed publication trace");
+                for (unsigned owner = 0; owner < count.size(); ++owner) {
+                    take(count[owner]);
+                    if (count[owner] > windows[owner].size())
+                        throw std::invalid_argument("too many descriptor intervals");
+                    uint64_t last = 0;
+                    for (unsigned i = 0; i < count[owner]; ++i) {
+                        auto& interval = windows[owner][i];
+                        take(interval.start);
+                        take(interval.stop);
+                        if (interval.start < last || interval.start >= interval.stop ||
+                            interval.stop > rounds*second)
+                            throw std::invalid_argument("invalid descriptor interval");
+                        last = interval.stop;
+                    }
+                }
+                if (!text.empty())
+                    throw std::invalid_argument("extra descriptor intervals");
+                return;
+            }
             take(copies);
             take(stride);
             if ((stride != 1 && stride != 6) || (copies != 1 && copies != 2))
@@ -118,6 +149,22 @@ struct DescriptorPulse {
         }
         if (!origin || now < origin + (round / plan.copies) * plan.copies * second)
             return true;
+        if (plan.timed) {
+            // Each owner sees the same clock origin but its own SSD trace.
+            // If no descriptor completes during a window it has no effect.
+            const auto dt = now-origin;
+            const auto& windows = plan.windows[owner];
+            while (index < plan.count[owner] && windows[index].stop <= dt)
+                ++index;
+            if (index == plan.count[owner] || dt < windows[index].start)
+                return true;
+            auto& row = plan.log.samples()[owner * rounds * length + index];
+            row = {origin, sequence, now, windows[index].stop-dt, 0};
+            ++index;
+            active->released = 0;
+            waiting = &row;
+            return false;
+        }
         if (plan.target && current.role != plan.target)
             return true;
         if (skip) {

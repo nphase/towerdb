@@ -97,6 +97,8 @@ Use the [ten later SSD captures](descriptor-impact.md), each with 59 complete se
 
 The two-page layout reached 35.046 ms on one owner in 240 ms. The largest figure with 512-page rotation was 3.686 ms. In a full second the maximum on one owner was 121.114 ms. By comparison 104 of the 158 artificial waits per owner were at least 250 µs, totaling 237.517 ms per event or 950.067 ms across all four owners. Every event released its last hold within 682 ms. These are extra waits after a successful callback, while the SSD table measures actual time up to callback. Treat the concentrated injection as a stress case.
 
+The [timing comparison](descriptor-timeline.md) applies the original gaps and offsets to the same local setup. It also checks for new queues after replay has ended.
+
 [The shutdown report](server.md) can bound the same maximum from 10 ms buckets without a per-command file. For a 240 ms interval the best 24 consecutive buckets give a lower bound. At most 25 can intersect it, giving an upper bound. [The checker](../ci/descriptor_load.py) compares both bounds to exact timestamps for every owner and the combined stream at both widths, 100 comparisons in total.
 
 ## Recovery and expiry

@@ -722,6 +722,12 @@ case "${1:-sweep}" in
             rate=${label#cycle-*-}
             trial "$label" "${rate%%-*}" churn
         done ;;
+    descriptor-timeline)
+        cmake --build . -j3 --target towerd_pulse latency_scratch towerctl
+        labels=$(cd /src/ci && python3 -B -c 'from cycle_report import timeline_order; print(*timeline_order())')
+        for label in $labels; do
+            trial "$label" 16000 churn
+        done ;;
     descriptor-classes)
         cmake --build . -j3 --target towerd_pulse latency_scratch towerctl
         labels=$(cd /src/ci && python3 -B -c 'from cycle_report import class_order; print(*class_order())')

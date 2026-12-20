@@ -13,7 +13,7 @@ from allocator_trial import OPTIONS
 from cycle_ledger import expires, key, layout, replay, value
 from cycle_report import (SPACE, WIRE_SUITES, class_order, early_probe_order, group_probe_order,
                           independent_order, matched_mget_order, overwrite_order, probe_queue_order,
-                          publish_order, pulse_cases, reuse_order, sector_order, width_order)
+                          publish_order, pulse_cases, reuse_order, sector_order, timeline_order, width_order)
 from durable_report import check
 from fill_report import read
 from route_trial import measure, serve
@@ -38,7 +38,7 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     sector = path.name in sector_order()
     pulse = path.name in pulse_cases()
     reuse = path.name in reuse_order()
-    roles = path.name in class_order()
+    roles = path.name in class_order() + timeline_order()
     width = roles or reuse or path.name in width_order()
     live = sector or pulse or label == "cycle-live" or driver is not None
     switches = {"base": [], "probe": ["--ttl-probes"], "space": ["--ttl-reclaim"],

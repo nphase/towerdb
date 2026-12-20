@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import struct
 
-from cycle_report import class_order, pulse_cases, pulse_order, reuse_order, validate, width_order
+from cycle_report import class_order, pulse_cases, pulse_order, reuse_order, timeline_order, validate, width_order
 from dispatch_report import percentile
 from durable_report import check
 from write_order import ORIGINAL
@@ -44,6 +44,10 @@ def selection(case):
 
 
 def plan(case):
+    if case in timeline_order():
+        from descriptor_load import calendar
+        groups = calendar(case)["windows"]
+        return "timed," + "".join(f"{len(g)}," + "".join(f"{a},{b}," for a, b in g) for g in groups)
     stride = 6 if "pulsespaced" in case else 1
     suffix = [selection(case)] if case in class_order() else []
     return "".join(f"{n}," for n in (copies(case), stride, *delays(case), *suffix))
@@ -190,6 +194,10 @@ def verify(row, pilot):
     check(("client" in row) != pilot, "wrong timing coverage")
     if pilot:
         return
+    verify_client(row, bool(sum(values)))
+
+
+def verify_client(row, delayed):
     recording = row["client"]
     total, windows, during = recording["total"], recording["windows"], recording["during"]
     check(len(bytes.fromhex(recording["trace"])) == 32 and
@@ -208,7 +216,7 @@ def verify(row, pilot):
               and 0 <= w["prior"] <= w["extreme"] <= w["n"]
               and w["prior"]*ORIGINAL <= w["wait"]
               and (w["extreme"] > w["n"]//100) == (w["p99_ns"] >= ORIGINAL)
-              and (sum(values) > 0 or w["held"] == 0), "invalid tail or previous reply wait")
+              and (delayed or w["held"] == 0), "invalid tail or previous reply wait")
 
 
 def collect(path, pilot):
