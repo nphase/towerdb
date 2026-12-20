@@ -598,6 +598,13 @@ int main(int argc, char** argv) try {
     bench::Endpoint endpoint(port);
     if (tls)
         endpoint.tls(options[2], options[3], options[4], options[5]);
+#ifdef TOWER_PUBLICATION_CUT
+    if (!tls || !relative_trace || !poll_gaps || poll_workers != 2 || clients != 20 ||
+        rate != 16000 || keys != 58000 || seconds != 60 || ttl_ms != 100 || live || split ||
+        route_mode || preload_owners || endpoint.address.sin_addr.s_addr != htonl(INADDR_LOOPBACK))
+        throw std::invalid_argument("publication witness requires the local mixed workload");
+    std::atomic<bool> unexpected_failure{false};
+#endif
     if ((loopback || local_windows) && endpoint.address.sin_addr.s_addr != htonl(INADDR_LOOPBACK))
         throw std::invalid_argument("local timing requires the 127.0.0.1 fixture");
     if (auth) {
@@ -929,6 +936,11 @@ int main(int argc, char** argv) try {
                 if (progress)
                     progress->sample(Clock::now());
             } catch (const std::exception& e) {
+#ifdef TOWER_PUBLICATION_CUT
+                const std::string_view reason(e.what());
+                if (reason != "TLS receive failed" && reason != "TLS send failed")
+                    unexpected_failure = true;
+#endif
                 // One writer, read by main only after every jthread joins.
                 if (!failed.exchange(true)) {
                     first_error = "lane=" + std::to_string(i + 1) +
@@ -1090,6 +1102,28 @@ int main(int argc, char** argv) try {
     if (worker_log && !failed)
         for (size_t j = 0; j < gaps.size(); ++j)
             worker_log->gap_end[j] = gaps[j].end;
+#endif
+#ifdef TOWER_PUBLICATION_CUT
+    if (failed && !unexpected_failure) {
+        // Only a verified reply advances a lane. The next slot may
+        // already be on the wire, so preserve it separately on disconnect.
+        for (int i = 0; i < clients; ++i) {
+            const auto& l = lanes[i];
+            const auto& m = stats[i];
+            auto count = l.slot / clients;
+            if (refused[i].elapsed.count || m.gets.elapsed.count + m.puts.elapsed.count != uint64_t(count))
+                throw std::runtime_error("incomplete publication witness");
+            std::cout << "CUT_LANE " << i << ' ' << count << ' ' << m.puts.elapsed.count
+                      << ' ' << bool(l.pending) << ' ' << (l.pending ? ns(l.sent - start) : 0)
+                      << ' ' << (count ? ns(m.last - start) : 0) << '\n';
+        }
+        std::cout << "CUT_VERSIONS";
+        for (const auto& state : states)
+            std::cout << ' ' << state.version;
+        std::cout << std::endl;
+        if (!std::cout)
+            throw std::runtime_error("incomplete publication witness output");
+    }
 #endif
     if (failed)
         throw std::runtime_error("benchmark request failed, incomplete results, " + first_error);

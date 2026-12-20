@@ -536,6 +536,12 @@ Config options(int argc, char** argv) {
         c.mode != "durable" || c.format != Engine::Format::ring)
         throw std::invalid_argument("scratch requires four durable ring reactors on one NVMe controller");
 #endif
+#ifdef TOWER_PUBLICATION_CUT
+    if (!c.initialize || !c.async_writes || !c.request_watch_fd || c.mtls_bind != "127.0.0.1" ||
+        c.tcp != "trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:nqn.2025-01.io.towerdb:stall")
+        throw std::invalid_argument("publication interruption requires the local NVMe/TCP test fixture");
+    tower::testing::publication_cut.configure();
+#endif
     return c;
 }
 void pin(size_t id) {

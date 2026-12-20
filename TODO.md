@@ -136,6 +136,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Locate the first deadline crossing in the 60,965 remaining late GETs](docs/queue-clock.md#which-stage-crossed-250-µs-after-replay). Replay each shortened connection and preserve the original schedule.
 - [x] [Split dispatch to admission](docs/arrival-clocks.md) alongside the SET queue clock. Separate client write, socket observation, TLS read and parsing. Compare both polling orders with ordinary server and client controls.
 - [x] [Count visits to a delayed connection](docs/socket-returns.md) during the original SSD backlog and later two-host round trips. Cross-check with recorded TLS calls and retain exact per-request polling gaps in new traces.
+- [x] [Count repeated descriptor delays within one SET](docs/commit-chain.md) and compare the impact of the first write with all the slow writes before a queue.
 - [ ] Match the client’s [longest gap per request](docs/socket-returns.md#keep-exact-gaps-in-a-new-ssd-run) with server admission and descriptor completions in two-host SSD rotation trials. Keep the untraced controls and reset before reopening.
 - [ ] Repeat the 250 µs and 10 ms socket spin comparison with a separate client host. Keep clocks local to each host. Check the client workers against the independent CPU on their own machine and report scheduled GET p99 with round-trip p99 and CPU cost.
 - [ ] Repeat the [SET queue comparison](docs/queue-clock.md#same-workload-at-two-timings) on independent hosts. Monitor an otherwise idle CPU on each machine, correlate owner states with individual descriptor writes and both flushes, and distinguish overlapping waits from a common pause.
@@ -241,6 +242,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [ ] Repeat the allocator comparison on dedicated CPUs with a separate client and a larger working set. Measure full-process RSS with live keys and during recovery. Keep the allocator and the reply policy independent.
 
 ## Backup and recovery
+
+- [x] [Interrupt live SETs at five publication boundaries](docs/publication-cuts.md) on both scratch layouts, reconstruct the partial client ledger and verify all 58,000 keys on each reopen.
 
 - [x] [Refuse attachment during UIO controller shutdown](docs/remote-ssd.md#failed-recovery-on-direct-reattachment) and test the shutdown field together with enable, ready and fatal status before SPDK initialization.
 - [x] [Compare every non-expiring final version with the failed SSD image](docs/ssd-image.md). Check retired pages, value prefixes, misplaced descriptors and the ordering relative to the seven bursts.

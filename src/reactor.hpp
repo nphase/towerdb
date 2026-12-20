@@ -8,6 +8,9 @@
 #include "read_profile.hpp"
 #include "record_location.hpp"
 #include "request_trace.hpp"
+#ifdef TOWER_PUBLICATION_CUT
+#include "publication_cut.hpp"
+#endif
 #include <array>
 #include <algorithm>
 #include <chrono>
@@ -614,6 +617,9 @@ template <class Clock> class BasicReactor {
                 case Stage::shadow:
                 case Stage::idle: break;
                 }
+#ifdef TOWER_PUBLICATION_CUT
+                testing::publication_cut.check(*request);
+#endif
             });
         }
         return done;
@@ -1751,6 +1757,9 @@ template <class Clock> class BasicReactor {
                         w.request->submitted = clock.now();
                         if (!writer->writing_data())
                             w.request->data_done = w.request->submitted;
+#ifdef TOWER_PUBLICATION_CUT
+                        testing::publication_cut.check(*w.request);
+#endif
                     }
                 });
                 if (profile)

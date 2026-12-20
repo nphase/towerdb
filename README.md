@@ -8,6 +8,8 @@ See the [project update](docs/status.md) for all eight phases, the 100B-key capa
 
 **PCIe recovery warning.** After a [forced UIO restart](docs/remote-ssd.md#failed-recovery-on-direct-reattachment) on a virtual controller, [15 acknowledged values were absent from the captured region](docs/ssd-image.md). After process loss, fence the device and reset the dedicated controller before SPDK attachment. Disable unattended restarts on this path. [All 57 controlled restarts](docs/remote-ssd.md#recovery-coverage) passed on virtual NVMe. Physical power loss remains untested.
 
+[Interrupting writes on a powered local target](docs/publication-cuts.md) passed 928,000 key checks across 16 restarts. Physical power-loss testing remains open.
+
 ## Run locally
 
 Use CMake 3.20+, a C++23 compiler and Python 3 for the network tests. The default build targets Linux and macOS. SPDK and Raft are optional.

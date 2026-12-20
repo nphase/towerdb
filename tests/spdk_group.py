@@ -68,7 +68,7 @@ def refused(n, reason, *extra, allowed=cpus):
 def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, limit=None, startup=15,
           transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None, mtls=None, watch_fd=None, request_fd=None,
           allowed=cpus, scratch=None, expiry_watch=False, pulse=None, pulse_classes=None, step_watch=False,
-          poll_fd=None, turn_watch=False, arrival_fd=None):
+          poll_fd=None, turn_watch=False, arrival_fd=None, cut=None):
     cmd = command(n, *extra, mode=mode, allowed=allowed, seastar=seastar, limit=limit, transport=transport, meter=meter,
                   nvme_set=nvme_set, scratch=scratch)
     if expiry_watch:
@@ -101,6 +101,13 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
     if scratch is not None:
         server_env = dict(server_env, TOWER_SCRATCH_SERIAL=scratch["serial"],
                           TOWER_SCRATCH_SLOT=str(scratch.get("region", scratch["slot"])))
+    errors = None
+    if cut is not None:
+        slot, point, errors = cut
+        assert scratch and not scratch["pci"] and transport == TRANSPORT and request_fd is not None
+        assert cmd[3] == "./towerd_scratch" and mtls[0] == "127.0.0.1" and "--initialize" in extra
+        cmd[3] = "./towerd_cuts"
+        server_env = dict(server_env, TOWER_TEST_CUT_SLOT=str(slot), TOWER_TEST_CUT_POINT=str(point))
     host, port, tls = "127.0.0.1", 6380, {}
     if mtls:
         host, certs = mtls
@@ -121,7 +128,7 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
     if publication_fd is not None:
         server_env = dict(server_env, TOWER_SCRATCH_PUBLICATION_FD=str(publication_fd))
     descriptors = watch_fd, request_fd, socket_fd, publication_fd, pulse_fd, pulse_classes, poll_fd, arrival_fd
-    p = subprocess.Popen(cmd, env=server_env, stdout=stdout,
+    p = subprocess.Popen(cmd, env=server_env, stdout=stdout, stderr=errors,
                          pass_fds=tuple(fd for fd in descriptors if fd is not None))
     try:
         wait_port(host, port, startup, p)
@@ -157,6 +164,8 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
         if p.poll() is None:
             p.terminate()
             assert p.wait(12) == 0
+        elif cut is not None:
+            assert p.returncode == 80+point
         else:
             assert p.returncode in (0, -signal.SIGKILL)
 

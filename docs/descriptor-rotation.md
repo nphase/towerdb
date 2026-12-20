@@ -64,7 +64,7 @@ Both the schedule and the detailed timing report reproduced byte for byte on a s
 
 ## Format boundary
 
-Only the explicit `towerd_scratch` and `towerctl_scratch` binaries understand these test regions. The production server still alternates its two original pages. Never point either scratch binary at data you want to keep. There is no migration or in-place conversion.
+The explicit scratch binaries and the [loopback interruption fixture](publication-cuts.md) understand these test regions. The production server still alternates its two original pages. Never point either scratch binary at data you want to keep. There is no migration or in-place conversion.
 
 - Both layouts have the same four 128 MiB logical slices. Logical pages 2 and above retain their original positions. The first two physical pages of each slice stay zero. A separate 8 MiB reservation after the four slices contains 512 pages per owner. The control uses only the first two pages there.
 - The [SPDK path](../src/nvme.cpp) translates the generation to a physical slot by taking the remainder modulo 2 or 512. Data, flush, descriptor, flush and the acknowledgment boundary are unchanged. Both synchronous and asynchronous descriptor writes use the same translation.

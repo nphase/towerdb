@@ -4,6 +4,8 @@
 
 This is the [original failed direct UIO reattachment](remote-ssd.md#failed-recovery-on-direct-reattachment) on a virtual PCIe controller. The archive was captured **after** the attempted restart. There is no earlier image to establish when the damage occurred. The later [57 guarded trials](remote-ssd.md#recovery-coverage) all passed after fencing and an operator reset. None of these trials removed power from a physical drive.
 
+The [live interruption comparison](publication-cuts.md) reissued the same logical writes on fresh memory-backed targets, stopped the server during publication and matched each connection’s actual replies against the reopened keys. The earlier capture predates this test and remains damaged.
+
 ## Checking all final versions
 
 The original client completed 960,000 scheduled operations, including 144,000 durable SETs, with no refusals. Each key stayed on one serial connection. Every successful update encoded its slot plus one in the value. Version zero identifies the preloaded value. The [ledger replay](../ci/cycle_ledger.py) agrees with all 58,000 entries in the archived client's final version line and its [saved digest](results/gce-pcie-failure.json).

@@ -73,6 +73,8 @@ In [2,597 groups of delayed descriptors across four owners](descriptor-progress.
 
 In two [later minutes with individual callbacks](descriptor-impact.md), a single write lasting under 3 ms coincided with the start of queues on 12 connections. In both, capping earlier writes in the owner queue helped scheduled GET p99 more in replay than capping only a SET's own descriptor. Both durability flushes retained their measured durations.
 
+In the [four two-page minutes with write callbacks](commit-chain.md), a SET overlapping several slow descriptor writes started the queue for 71 of the 97 GETs waiting at least 5 ms. The same pattern accounted for just 5.1% of all queued GETs in those runs.
+
 In [12 later uncached minutes](queue-origins.md), queues starting with a SET accounted for 94.69% of cumulative GET waiting. In two of those minutes, slow descriptor writes with frequent completion checks covered most of the first command's time in queues responsible for 80% of waiting. The matched rotation controls in a separate experiment showed 43–46% on two pages and less than 0.003% on 512 pages.
 
 [Two slowdowns inside the final burst](ssd-waves.md) affected the same eight connections. Both scheduled GET latency and waiting for earlier replies rose, fell and rose again by at least 20 ms each time, allowing 5% clock variation. All eight first slow reads finished at least 91.302 ms before any of the second eight was due. A single underlying problem could persist while the connections made partial progress.

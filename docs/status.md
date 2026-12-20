@@ -17,6 +17,8 @@
 
 **The 47 ms cloud incident.** [Both TCP retransmission counters stayed at zero](remote-ssd.md#did-tcp-retransmit-during-the-seven-bursts). [The client measured at least 46.465 ms p99 before send](ssd-waits.md#before-the-client-sent-the-get). At least 8,039 GETs had already waited 40 ms for prior replies. [Subtracting prior reply waits](ssd-waits.md) leaves GET p99 between 0.935 and 4.673 ms. This accounts for at least 90% of the original p99 with other times fixed. The round trip alone took at least 250 µs on 92.5% of GETs.
 
+In [four later two-page recordings](commit-chain.md), a SET that encountered several slow descriptor writes started the queue for **71 of 97** GETs waiting at least 5 ms. This pattern affected just 5.1% of all queued GETs. The original minute lacks the per-write timestamps to check for it.
+
 [The client tried the blocked connection at least 60 times](socket-returns.md) while one GET waited for earlier work in that burst. At least 28 attempts came after 20 ms of waiting. This excludes a single client pause lasting the entire wait on that connection. The trigger for the seven bursts is still unknown.
 
 [The last burst contained two separate slowdowns](ssd-waves.md). On eight connections the prior-reply wait and scheduled GET latency rose, fell and rose again by at least 20 ms on each change. The two groups of slow reads were separated by at least 91.302 ms. The result assumes a continuous clock within 5% of the client clock.
@@ -112,6 +114,8 @@ The [million-key file-backed comparison](reclaim-reads.md#one-million-full-value
 ## What works today
 
 The [Redis interface](server.md#supported-subset) handles binary keys through 256 bytes and values through 8 KiB. It includes GET, SET, conditional writes including [MSETNX](server.md#atomic-conditional-inserts), expiry, counters and pipelining. Multi-key operations require the same storage owner. Collections, transactions, scripting and Redis Cluster are outside the current subset. [Native TLS](native-tls.md) and [HAProxy](network.md) both support mutual TLS and Redis AUTH. The default listener is local.
+
+In [16 forced exits during live SETs](publication-cuts.md), all 928,000 recovered key states matched the client’s verified replies and the allowed outcomes of in-flight requests. Both descriptor layouts ran against a powered, memory-backed target. This leaves real SSD power cuts open.
 
 A [four-controller interruption test](operations.md#four-controller-interruption-results) checked 672 key states after concurrent conditional inserts, overwrites and deletes. Each run lost two replies at the ledger. The checker required whole groups to survive together. Both processes were killed while the machine stayed powered.
 
