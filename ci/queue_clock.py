@@ -13,7 +13,7 @@ from expiry_decisions import event, MISSES
 from guest_period import BASE, MINUTE, near_minute
 from queue_clock_trial import cases
 from read_timing import Coverage, summary, verify_summary
-from step_report import COUNT, N, ORIGINAL, TICK, owners, simultaneous, spare, threads, verify_workload
+from step_report import COUNT, N, ORIGINAL, TICK, LIMIT, owners, simultaneous, spare, threads, verify_workload
 
 STATES = ("single", "group", "probe", "stage", "relocate", "retire", "ttl_read", "ttl_write",
           "readers", "maintenance", "ack", "drained", "budget", "next", "other", "dispatch")
@@ -54,10 +54,10 @@ def costs(times, quiet, overlap):
             quiet,quiet+low,quiet+high,quiet+wait-overlap)
 
 
-def replay(exchanges):
+def replay(exchanges, modes=MODES):
     """Keep the original schedule and rebuild each connection after one reduction."""
     result = {}
-    for i,mode in enumerate(MODES):
+    for i,mode in enumerate(modes):
         last = [0]*20
         times = []
         for j,(write,elapsed,finish,reductions) in enumerate(exchanges):
@@ -73,17 +73,104 @@ def replay(exchanges):
     return result
 
 
-def joint(groups, samples, commands, origin, first, last):
-    # All four owners, both client workers and the independent CPU must
-    # be between marks. Reject intervals containing a request milestone.
-    intervals = simultaneous(groups, first, last)
-    if not intervals:
-        return []
+def milestones(samples, commands, origin, first, last):
     marks = [t for x in samples for t in x[5:21] if first <= t <= last]
     marks.extend(x[25] for x in samples if x[25])
     marks.extend(origin+t for _,sent,done,stop,gap in commands for t in (sent,done,stop-gap,stop))
     marks.sort()
+    return marks
+
+
+def joint(groups, marks, first, last):
+    # All four owners, both client workers and the independent CPU must
+    # be between marks. Reject intervals containing a request milestone.
+    intervals = simultaneous(groups, first, last)
     return [(a,b) for a,b in intervals if (k := bisect_right(marks,a)) == len(marks) or marks[k] >= b]
+
+
+RULES = ("seven","six","clients","owners","spare","any")
+
+
+def silence_rules(groups, marks, first, last):
+    """Split at every milestone before intersecting with each thread selection."""
+    check(len(groups) == 7 and first < last, "wrong monitor set")
+    # Include the boundaries even if the caller gave only interior marks.
+    points = [first]
+    points.extend(t for t in marks if first < t < last)
+    points.append(last)
+    quiet = [(a,b) for a,b in zip(points,points[1:]) if b-a >= LIMIT]
+    choices = (groups,groups[:6],groups[4:6],groups[:4],groups[-1:],[])
+    return {name:simultaneous([quiet,*selection],first,last)
+            for name,selection in zip(RULES,choices,strict=True)}
+
+
+CROSSINGS = ("prior","dispatch","admit","inbox","queue","prepare","read","result","handoff","send","verify")
+
+
+def surviving_stages(origin, command, x, prior, free, lost):
+    """Charge the shortened GET in its original stage order on the new lane timeline."""
+    _,sent,end,_,_ = command
+    ready = x[11]
+    # The origin can stamp a successful send after the client observes
+    # the reply. Clip at the client's end, never create a negative wait.
+    finish = end+origin
+    marks = (origin+free,origin+sent,x[5],x[16] or x[5],x[6],x[7] or ready,
+             x[8] or ready,ready,min(x[18] or ready,finish),min(x[12],finish),finish)
+    return (prior,*(b-a-lost(a,b) for a,b in zip(marks,marks[1:])))
+
+
+def crossings(origin, samples, commands, changed, lost, expected):
+    original,shortened = [0]*20,[0]*20
+    first = dict.fromkeys(CROSSINGS,0)
+    alone = dict.fromkeys(CROSSINGS,0)
+    times = []
+    for j,(x,cmd,entry) in enumerate(zip(samples,commands,changed,strict=True)):
+        lane,due = j%20,j*TICK
+        start = max(shortened[lane],due)
+        free = max(original[lane],due)
+        original[lane] = cmd[2]
+        shortened[lane] = start+entry[1]-entry[3][2]
+        if cmd[0]:
+            continue
+        elapsed = shortened[lane]-due
+        times.append(elapsed)
+        if elapsed < LIMIT:
+            continue
+        parts = surviving_stages(origin,cmd,x,start-due,free,lost)
+        check(min(parts) >= 0 and sum(parts) == elapsed, "unbalanced surviving GET")
+        total = 0
+        for key,duration in zip(CROSSINGS,parts,strict=True):
+            first[key] += total < LIMIT <= total+duration
+            alone[key] += duration >= LIMIT
+            total += duration
+    check(summary(times) == expected and sum(first.values()) == expected["late"], "lost a late GET")
+    return dict(first=first,alone=alone)
+
+
+def sensitivity(intervals, origin, samples, commands):
+    """Keep the original schedule and discount only the union inside each service interval."""
+    results = {}
+    for name,ranges in intervals.items():
+        coverage = Coverage(ranges)
+        def lost(a,b):
+            return sum(y-x for x,y in coverage.within(a,b))
+        previous = [0]*20
+        changed = []
+        for j,(x,(write,_,end,_,_)) in enumerate(zip(samples,commands,strict=True)):
+            free = max(previous[j%20],j*TICK)
+            previous[j%20] = end
+            silence = lost(origin+free,origin+end)
+            extra = 0
+            if write:
+                a,b = x[16] or x[5],x[6]
+                extra = b-a-lost(a,b)
+            changed.append((write,end-free,end,(0,silence,silence+extra)))
+        models = replay(changed,("observed","alone","combined"))
+        results[name] = dict(n=len(ranges),ns=sum(b-a for a,b in ranges),
+                             alone=models["alone"],combined=models["combined"])
+        if name == "any":
+            results[name]["crossings"] = crossings(origin,samples,commands,changed,lost,models["combined"])
+    return results
 
 
 def load_clock(folder, row):
@@ -113,7 +200,13 @@ def record(folder, row, log, clock):
     last = max(x[12] for x in samples)
     phases = (folder/"phases.bin").read_bytes()
     groups,_ = owners(phases,first,last)
-    gaps = joint(groups+[w.items for w in workers]+[clock],samples,commands,origin,first,last) if clock is not None else []
+    gaps = []
+    if clock is not None:
+        monitors = groups+[w.items for w in workers]+[clock]
+        marks = milestones(samples,commands,origin,first,last)
+        gaps = joint(monitors,marks,first,last)
+        intervals = silence_rules(monitors,marks,first,last)
+        del marks
     coverage = Coverage(gaps)
     def overlap(a,b):
         return sum(y-x for x,y in coverage.within(a,b))
@@ -164,6 +257,8 @@ def record(folder, row, log, clock):
         exchanges.append((write,finish-free,finish,removed))
     check(service == row["SET_SUM"]["rtt_ns"] and checked == row["CHURN"]["ttl_reads"] and
           missing == row["GET_MISS"]["samples"], "wrong SET cost or deadline checks")
+    if clock is not None:
+        row["sensitivity"] = sensitivity(intervals,origin,samples,commands)
     return dict(raw=sha256(raw).hexdigest(), phases=sha256(phases).hexdigest(),
                 queued=queued, behind=behind, peak=peak, turns=turns, wait_ns=owner_wait,
                 ns=dict(zip(STATES,totals)), joint_ns=sum(b-a for a,b in gaps), joint=len(gaps),
@@ -218,6 +313,38 @@ def verify_queue(r):
                   v["cleanup"] == v["joint_min"] == v["joint_max"], "phantom shared delay")
 
 
+def verify_sensitivity(r):
+    s = r["sensitivity"]
+    q = r["queue"]
+    check(set(s) == set(RULES), "missing silence selections")
+    # Removing a superset of intervals cannot raise a percentile or
+    # a threshold count on a serial connection with fixed arrivals.
+    def dominates(a,b):
+        check(all(a[k] >= b[k] for k in a), "silence replay increased latency")
+    for item in s.values():
+        check(0 <= item["n"]*LIMIT <= item["ns"]
+              and bool(item["n"]) == bool(item["ns"]), "invalid silence duration")
+        for key in ("alone","combined"):
+            verify_summary(item[key])
+            check(item[key]["n"] == N, "missing silence replies")
+        dominates(item["alone"],item["combined"])
+    check(all(("crossings" in v) == (k == "any") for k,v in s.items()), "wrong deadline selection")
+    c = s["any"]["crossings"]
+    n = s["any"]["combined"]["late"]
+    check(set(c) == {"first","alone"} and all(set(t) == set(CROSSINGS) and
+          all(type(v) is int and 0 <= v <= n for v in t.values()) for t in c.values())
+          and sum(c["first"].values()) == n and c["first"]["prior"] == c["alone"]["prior"],
+          "wrong surviving stages")
+    check(q["joint_ns"] <= s["seven"]["ns"], "lost a common interval")
+    dominates(q["replay"]["joint"],s["seven"]["alone"])
+    dominates(q["replay"]["joint_queue"],s["seven"]["combined"])
+    for a,b in (("seven","six"),("seven","spare"),("six","clients"),("six","owners"),
+                ("clients","any"),("owners","any"),("spare","any")):
+        check(s[a]["ns"] <= s[b]["ns"], "lost a subset of silence")
+        for key in ("alone","combined"):
+            dominates(s[a][key],s[b][key])
+
+
 def verify(rows, pilot=False):
     check(len(rows) == len(cases(pilot)), "wrong comparison length")
     builds = {}
@@ -247,6 +374,9 @@ def verify(rows, pilot=False):
                   0 <= c["max_ns"] <= c["ns"], "incorrect guest gaps")
         if mode == "timed":
             verify_queue(r)
+        check(("sensitivity" in r) == (mode == "timed" and not pilot), "wrong silence controls")
+        if "sensitivity" in r:
+            verify_sensitivity(r)
     if not pilot:
         check(all(a != b for a,b in zip(builds["timed"],builds["plain"])), "identical control")
 
@@ -289,6 +419,40 @@ def gaps(rows):
                f"{q['quiet_wait']/1e6:.2f} | {counts} |")
 
 
+def selections(rows):
+    yield "| Threads required | Quiet ms | ≥47.186 ms | ≥47.186 ms after both | Late GETs | Late after both |"
+    yield "|---|---:|---:|---:|---:|---:|"
+    labels = ("All seven", "Owners and clients", "Both clients", "Four owners", "Spare CPU", "None")
+    for rule,label in zip(RULES,labels,strict=True):
+        totals = [r["sensitivity"][rule] for r in rows if "queue" in r]
+        counts = " | ".join(f"{sum(s[key][field] for s in totals):,}"
+                            for field in ("extreme","late") for key in ("alone","combined"))
+        yield f"| {label} | {sum(s['ns'] for s in totals)/1e6:,.2f} | {counts} |"
+
+
+def ceiling(rows):
+    yield "| Run | Recorded GET p99 | Remove all long gaps | Also remove SET waits | Late GETs left |"
+    yield "|---:|---:|---:|---:|---:|"
+    for i,r in enumerate(rows,1):
+        if "queue" in r:
+            x = r["sensitivity"]["any"]
+            yield (f"| {i} | {r['GET']['p99_ns']/1e6:.3f} | {x['alone']['p99_ns']/1e6:.3f} | "
+                   f"{x['combined']['p99_ns']/1e6:.3f} | {x['combined']['late']:,} |")
+
+
+def deadlines(rows):
+    yield "| Stage | First crossing | Center | Offset | Alone ≥250 µs |"
+    yield "|---|---:|---:|---:|---:|"
+    labels = ("Prior reply","Client dispatch","Admission","Inbound handoff","Owner queue",
+              "Read setup","Read in flight","Result","Return handoff","Server send","Client finish")
+    traces = [r for r in rows if "queue" in r]
+    for key,label in zip(CROSSINGS,labels,strict=True):
+        center,offset = [sum(r["sensitivity"]["any"]["crossings"]["first"][key] for r in traces
+                             if near_minute(r["center"]) == at) for at in (True,False)]
+        alone = sum(r["sensitivity"]["any"]["crossings"]["alone"][key] for r in traces)
+        yield f"| {label} | {center+offset:,} | {center:,} | {offset:,} | {alone:,} |"
+
+
 def impacts(rows):
     yield "| Run | Observed | Earlier writes | Probe | Cleanup | Queue | Joint gaps | Gaps + cleanup | Gaps + queue | ≥47.186 ms | Already waiting |"
     yield "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
@@ -316,6 +480,6 @@ if __name__ == "__main__":
         for record in rows:
             print(json.dumps(record,separators=(",",":")))
     else:
-        for render in ((results,waits) if args.pilot else (results,waits,impacts,gaps)):
+        for render in ((results,waits) if args.pilot else (results,waits,impacts,gaps,selections,ceiling,deadlines)):
             print("\n".join(render(rows)))
             print()

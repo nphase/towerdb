@@ -115,6 +115,64 @@ The gap counts use a 1 ms minimum and the [preselected two-second window](guest-
 
 In all four centered traces, removing joint gaps reduced p99 more than removing all SET wait. Run 5 still reached 74.580 ms after removing the shared gaps, and 35.783 ms after also removing the remaining SET wait. Across the eight traces, 66,271 GETs remain late even in the combined replay. That includes 23,726 in offset runs. Shortening these queues alone cannot close the latency gap in this environment.
 
+## How much depends on the pause definition?
+
+**Removing every stretch of at least 250 µs with no recorded request progress eliminated all 18,533 GETs at or above 47.186 ms in replay.** It still left 62,822 GETs at or above 250 µs. Even after removing the remaining SET wait, 60,965 of 1,305,600 GETs (4.67%) missed the deadline. The long tail and the everyday latency budget call for separate measurements.
+
+The first replay discarded a whole joint gap if any request milestone fell inside it. Here we split the timeline at every milestone first. Between the first admission and last server send, combine all connections on one clock. Include client sends and completions, both ends of each request's longest recorded client poll gap, server admission, owner handoffs, queue entry, issue, probe and publication marks, decision sample boundaries, reply readiness and send. Scheduled arrivals alone show no progress. Keep each interval of at least 250 µs between adjacent marks.
+
+Intersect those intervals with the times between observations on the selected threads. Keep each intersection of at least 250 µs. A single milestone inside a 1 ms pause could now leave two qualifying pieces. The **All seven** row therefore includes at least as much time as the stricter definition above. **Owners and clients** excludes only the spare CPU. The final row drops all thread constraints. It represents the most time we can remove as continuous gaps of this size between these milestones. A thread might still be working or polling. The test does not require the storage target to have stopped.
+
+Each row covers the same eight instrumented runs. Quiet time counts each interval once per run. Counts give GETs remaining after removing that time from all commands. **After both** also removes the rest of the SET wait, counting overlap once.
+
+| Threads required | Quiet ms | ≥47.186 ms | ≥47.186 ms after both | Late GETs | Late after both |
+|---|---:|---:|---:|---:|---:|
+| All seven | 807.23 | 3,546 | 999 | 68,740 | 65,975 |
+| Owners and clients | 917.21 | 2,891 | 529 | 68,252 | 65,519 |
+| Both clients | 1,086.82 | 1,640 | 73 | 66,779 | 64,240 |
+| Four owners | 1,067.40 | 651 | 25 | 66,702 | 64,159 |
+| Spare CPU | 1,027.05 | 1,231 | 28 | 66,484 | 64,028 |
+| None | 1,446.16 | 0 | 0 | 62,822 | 60,965 |
+
+The four-owner rule alone left 651 extreme GETs. The two-client rule alone left 1,640. The independent CPU rule alone left 1,231. Each rule still requires no request milestone anywhere. They overlap, so the counts cannot be added or used to assign a delay to a single thread.
+
+The next table breaks down the last row by run. It shows scheduled GET p99 in ms, with the original arrivals preserved. Even this generous replay left all eight runs over budget. It does not predict the result of a faster drive or a change to the reactor.
+
+| Run | Recorded GET p99 | Remove all long gaps | Also remove SET waits | Late GETs left |
+|---:|---:|---:|---:|---:|
+| 1 | 173.801 | 2.044 | 1.559 | 10,843 |
+| 2 | 0.937 | 0.771 | 0.767 | 6,519 |
+| 3 | 94.110 | 1.729 | 1.260 | 9,947 |
+| 4 | 0.906 | 0.746 | 0.744 | 6,386 |
+| 5 | 167.772 | 3.543 | 1.804 | 9,720 |
+| 6 | 0.646 | 0.616 | 0.616 | 4,931 |
+| 7 | 222.298 | 1.204 | 0.843 | 7,852 |
+| 8 | 0.628 | 0.602 | 0.602 | 4,767 |
+
+## Which stage crossed 250 µs after replay?
+
+**33,626 of 60,965 late GETs (55.2%) reached the deadline by server admission.** The largest single count was 18,809 first crossings between client dispatch and admission. Across the full set of late GETs, that interval alone consumed at least 250 µs in 16,277 cases. Another 10,794 crossed while a storage read was in flight. These numbers come from the most generous replay above.
+
+For each command advance its connection to the later of scheduled arrival and the previous shortened reply. Remove the long quiet intervals where they occurred and skip all remaining SET queue time. For a late GET, charge the surviving wait for the previous reply, then the remaining parts of that GET in their original order. Check that the sum equals the replayed latency. Count the first stage to reach 250 µs exactly once. The last column independently counts every stage at least that long. Multiple stages can qualify on one GET. Center and offset refer to the full runs.
+
+| Stage | First crossing | Center | Offset | Alone ≥250 µs |
+|---|---:|---:|---:|---:|
+| Prior reply | 7,024 | 6,171 | 853 | 7,024 |
+| Client dispatch | 7,793 | 4,082 | 3,711 | 7,933 |
+| Admission | 18,809 | 10,026 | 8,783 | 16,277 |
+| Inbound handoff | 7,466 | 4,301 | 3,165 | 6,494 |
+| Owner queue | 1,998 | 1,554 | 444 | 2,012 |
+| Read setup | 210 | 111 | 99 | 29 |
+| Read in flight | 10,794 | 7,136 | 3,658 | 7,138 |
+| Result | 278 | 183 | 95 | 37 |
+| Return handoff | 2,469 | 1,816 | 653 | 2,468 |
+| Server send | 1,765 | 1,264 | 501 | 305 |
+| Client finish | 2,359 | 1,718 | 641 | 1,853 |
+
+**Admission** includes the client's send path, transport, socket scheduling, TLS processing and parsing through the request timestamp. **Inbound handoff** ends when a forwarded command reaches its storage owner. **Owner queue** ends when that owner issues the GET. **Read setup** ends at storage submission or completion of an inline lookup. The next two intervals end at consumption of the read and result readiness. **Return handoff** ends on receipt by the origin. Local commands have zero handoff costs. **Server send** is clipped at client verification if the server timestamps its return later.
+
+Measure the admission interval on both endpoints before attributing these misses to the drive. The [earlier endpoint experiments](socket-endpoints.md) separated several of these events. A repeat needs the request and owner clocks on the same commands to distinguish late dispatch, delayed socket service and TLS work.
+
 ## Recovery and reproduction
 
 The main series finished all 3,072,000 commands, including 460,800 durable writes, with zero refusals. Each run killed the server with the RAM target still running, waited for the short expiries and reopened without initialization on the ordinary native server. The [ledger check](../ci/cycle_trial.py) verified every expected value and absence. All 125,120 restart checks passed. The two pilots added 15,640 successful checks. See [guarded virtual SSD recovery](remote-ssd.md#recovery-coverage) for the separate controller reset procedure. Physical power cuts remain untested here.

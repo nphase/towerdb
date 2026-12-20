@@ -54,11 +54,46 @@ assert models["observed"]["total_ns"]-models["queue"]["total_ns"] == 15
 reject(q.replay,[(True,1,1,(0,)+(2,)*(len(z)-1))])
 reject(q.replay,[(False,1,2,z)])
 
+# The first SET overlaps a 15 ns pause by 10 ns. The combined
+# reduction is 20 ns and leaves the next GET due at the lane release.
+writer = [0]*43
+writer[5],writer[6] = 5,20
+commands = [(put,0,end,0,0) for put,_,end,_ in entries]
+point = q.sensitivity({"any":[(0,15)]},0,[writer]+[()]*(len(entries)-1),commands)["any"]
+assert point["alone"]["max_ns"] == 15 and point["combined"]["max_ns"] == 10
+assert point["alone"]["total_ns"]-point["combined"]["total_ns"] == 5
+
 # A request timestamp inside a gap disproves silence for that interval.
 groups = [[(10,300010),(400000,700000)]]*7
 mark = [0]*43
 mark[11] = 200000
-assert q.joint(groups,[mark],[],0,1,800000) == [(400000,700000)]
+marks = q.milestones([mark],[],0,1,800000)
+assert q.joint(groups,marks,1,800000) == [(400000,700000)]
+# One milestone can divide a rejected interval into two valid gaps.
+# A gap precisely equal to the threshold qualifies. Adjacent marks
+# on different threads can constrain the two halves independently.
+groups = [[(10,600010)]]*6+[[(50010,550010)]]
+assert not q.joint(groups,[300010],10,600010)
+rules = q.silence_rules(groups,[300010,300010],10,600010)
+assert rules["seven"] == [(50010,300010),(300010,550010)]
+assert rules["six"] == rules["any"] == [(10,300010),(300010,600010)]
+assert q.silence_rules(groups,[300011],10,600010)["seven"] == [(50010,300011)]
+reject(q.silence_rules,groups[:-1],[],10,600010)
+
+
+# The first GET is forwarded. After shortening the read by 70 us
+# the deadline falls in the handoff back to the origin. A send
+# timestamp after verification contributes no time past the finish.
+x = [0]*43
+x[5:13] = [10000,30000,35000,260000,0,0,270000,310000]
+x[16],x[18] = 20000,280000
+cmd = (False,5000,300000,0,0)
+def lost(a,b):
+    return max(0,min(b,150000)-max(a,80000))
+parts = q.surviving_stages(0,cmd,x,45000,0,lost)
+assert sum(parts) == 275000 and parts[-2:] == (20000,0)
+assert parts[q.CROSSINGS.index("read")] == 155000
+assert sum(parts[:8]) == 245000 and sum(parts[:9]) == 255000
 
 
 def load(suffix):
@@ -75,6 +110,8 @@ reject(q.verify,[dict(rows[0],checked=1)]+rows[1:])
 reject(q.verify,[dict(rows[0],center=rows[0]["center"]+1)]+rows[1:])
 for path in (("info","wide_reclaim"),("info","pace_reclaim"),("clock","ns"),("queue","peak"),
              ("queue","joint_ms"),("queue","ns","probe"),("queue","wait_ns"),("queue","blocked"),
+             ("sensitivity","any","crossings","first","read"), ("sensitivity","any","crossings","alone","prior"),
+             ("sensitivity","seven","ns"),("sensitivity","any","combined","late"),
              ("queue","replay","observed","total_ns"),("queue","replay","joint_queue","p99_ns")):
     row = deepcopy(rows[0])
     part = row
@@ -84,7 +121,7 @@ for path in (("info","wide_reclaim"),("info","pace_reclaim"),("clock","ns"),("qu
     reject(q.verify,[row]+rows[1:])
 
 doc = (repo/"docs"/"queue-clock.md").read_text()
-for method in (q.results,q.waits,q.impacts,q.gaps):
+for method in (q.results,q.waits,q.impacts,q.gaps,q.selections,q.ceiling,q.deadlines):
     assert "\n".join(method(rows)) in doc
 for method in (q.results,q.waits):
     assert "\n".join(method(pilot)) in doc
@@ -99,7 +136,18 @@ assert sum(qt["replay"]["joint_queue"]["late"] for qt in traces) == 66271
 assert all(qt["replay"]["joint"]["p99_ns"] < qt["replay"]["queue"]["p99_ns"] for qt in traces[::2])
 assert all(r["GET"]["p99_ns"] >= q.ORIGINAL for r in rows[::2])
 assert all(250000 <= r["GET"]["p99_ns"] < 1000000 for r in rows[1::2])
+checks = [r["sensitivity"]["any"]["crossings"] for r in rows if "queue" in r]
+assert sum(c["first"][k] for c in checks for k in ("prior","dispatch","admit")) == 33626
+assert sum(c["first"]["admit"] for c in checks) == 18809
+assert sum(c["alone"]["admit"] for c in checks) == 16277
+assert sum(c["first"]["read"] for c in checks) == 10794
 assert all(not r["clock"]["throttled"] for r in rows)
+for rule,extreme,both in (("seven",3546,999),("six",2891,529),("clients",1640,73),
+                          ("owners",651,25),("spare",1231,28),("any",0,0)):
+    controls = [r["sensitivity"][rule] for r in rows if "queue" in r]
+    assert sum(c["alone"]["extreme"] for c in controls) == extreme
+    assert sum(c["combined"]["extreme"] for c in controls) == both
+assert sum(r["sensitivity"]["any"]["combined"]["late"] for r in rows if "queue" in r) == 60965
 for wide,commits,pages in ((0,218651,2611452),(1,117310,2404704)):
     group = [r["info"] for r in rows if r["info"]["wide_reclaim"] == wide]
     assert sum(m["pages_written"] for m in group) == pages
