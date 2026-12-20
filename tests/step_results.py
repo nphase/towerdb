@@ -68,6 +68,25 @@ for broken in (lines[:-1], lines[1:], lines[:1]+lines[2:], lines[:1]+lines,
 reject(examine, lines, "10000", 10000, 2)
 reject(examine, lines, "10000", 2000, 4)
 
+# Ignore a read on another owner and commands starting just outside the
+# issue window. Reject an inference when two slow reads start inside it.
+edge = dict.fromkeys(report.EDGE_FIELDS, 0)
+get = [0]*25
+get[4], get[20], get[7], get[8], get[11] = 1, 150, 200, 500000, 550000
+read = (150, 400000, 2, 380000, 300000)
+io = [[read], [(149, 400000, 2, 380000, 300000), (201, 400000, 2, 380000, 300000)]]
+report.at_deadline(edge, get, 250000, io, 600000, 590000, 100000)
+assert edge["no_slow"] == 1
+io[1].insert(1, read)
+report.at_deadline(edge, get, 250000, io, 600000, 590000, 100000)
+assert edge["inside"] == edge["pending"] == edge["long"] == 1
+io[1].insert(2, (200, 400000, 2, 380000, 300000))
+report.at_deadline(edge, get, 250000, io, 600000, 590000, 100000)
+assert edge["ambiguous"] == 1
+get[12] = 650000
+report.at_deadline(edge, get, 600000, io, 600000, 600000, 250000)
+assert edge["send"] == edge["poll_long"] == edge["early"] == 1
+
 # A silent interval spans two exchanges. A successor waits only for the
 # shortened SET. The last GET is idle again and cannot move before its due time.
 tiny = [(True,0,350000), (False,350000,400000), (False,400000,410000)]
@@ -92,7 +111,7 @@ bad = deepcopy(runs[2])
 bad["progress"]["server"]["client"] = runs[3]["progress"]["server"]["client"]
 reject(report.verify_progress, bad, False, False)
 for path in (("server", "all", "bounds", 0, 0), ("crossings", "io", "first"),
-             ("server", "all", "quiet", "all", "count"), ("baseline", "max_ns"),
+             ("server", "all", "quiet", "all", "count"), ("baseline", "max_ns"), ("edges", "send"),
              ("rest", "n"), ("tail_split", 1), ("full", "extreme")):
     bad = deepcopy(runs[4])
     part = bad["progress"]
@@ -115,8 +134,11 @@ assert joint["ms"] == joint["minute"] == 31 and joint["duration_ns"] == 9961541 
 assert joint["quiet"]["all"]["p99_ns"] == 48955391 and joint["quiet"]["all"]["extreme"] == 1806
 assert sum(a["crossings"]["io"]["first"] for a in linux[2:]) == 7425
 assert sum(a["crossings"]["reply"]["first"] for a in linux[2:]) == 6194
+assert sum(a["edges"]["no_slow"] for a in linux[2:]) == 3986
+assert sum(a["edges"]["pending"] for a in linux[2:]) == 3439
+assert sum(a["edges"]["inside"] for a in linux[2:]) == 439
 doc = (repo/"docs"/"guest-period.md").read_text()
-for method in (report.table, report.partitions, report.deadlines, report.contributions):
+for method in (report.table, report.partitions, report.deadlines, report.edges, report.contributions):
     assert "\n".join(method(runs)) in doc
 assert "\n".join(control.table(controls)) in doc
 print("Verified both client paths, recovery ledgers, deadline crossings and CPU-only timing windows")

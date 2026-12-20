@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Account for GET service on each kernel and validate predicted guest timing windows."""
 import argparse
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -43,6 +43,61 @@ def crossing(totals, due, free, sent, x, end):
         item["ns"] += b-a
 
 
+def at_deadline(edge, x, deadline, commands, finish, stop, gap):
+    """Distinguish a late result on the owner from a late callback on the qpair."""
+    if x[7] and x[7] < deadline <= x[8]:
+        # A non-shared read arms its watch after the decision sample
+        # and before submit returns. A full slot array may cause the
+        # owner to make other progress here. Never infer identity from
+        # a nearest timestamp or match a different owner's operation.
+        events = commands[x[4]]
+        i = bisect_left(events, (x[20],))
+        j = bisect_left(events, (x[7]+1,))
+        if i == j:
+            edge["no_slow"] += 1
+        elif j-i > 1:
+            edge["ambiguous"] += 1
+        else:
+            begin, end, checks, last, span = events[i]
+            if not (x[7] <= end <= x[8]):
+                edge["ambiguous"] += 1
+                return
+            edge["frequent" if span < 50000 else "long" if span >= LIMIT else "middle"] += 1
+            edge["pending"] += deadline <= end
+            edge["inside"] += span >= LIMIT and last-span < deadline <= last
+    elif x[11] < deadline <= finish:
+        # A client can finish while the server is between handing bytes
+        # to the socket and marking the reply as sent.
+        if deadline <= x[17]:
+            edge["release"] += 1
+        elif deadline <= x[18]:
+            edge["receive"] += 1
+        elif deadline <= x[12]:
+            edge["send"] += 1
+        else:
+            edge["verification"] += 1
+        edge["poll"] += stop-gap < deadline <= stop
+        edge["poll_long"] += gap >= LIMIT and stop-gap < deadline <= stop
+        edge["early"] += finish <= x[12]
+
+
+EDGE_FIELDS = ("no_slow", "ambiguous", "frequent", "middle", "long", "pending", "inside",
+               "release", "receive", "send", "verification", "poll", "poll_long", "early")
+
+
+def verify_edges(a):
+    e = a["edges"]
+    read = a["crossings"]["io"]["first"]
+    reply = a["crossings"]["reply"]["first"]
+    candidates = e["frequent"]+e["middle"]+e["long"]
+    check(set(e) == set(EDGE_FIELDS) and all(type(v) is int and v >= 0 for v in e.values()) and
+          candidates+e["no_slow"]+e["ambiguous"] == read and e["pending"] <= candidates and
+          e["inside"] <= min(e["long"], e["pending"]) and
+          e["release"]+e["receive"]+e["send"]+e["verification"] == reply and
+          e["poll_long"] <= e["poll"] <= reply and e["early"] <= reply-e["verification"],
+          "unbalanced read or reply intervals")
+
+
 def p99(times):
     return percentile(sorted(times), 9900)
 
@@ -72,7 +127,7 @@ def spare(data):
 
 def owners(raw, first, last):
     check(len(raw) == STRIDE*4, "incomplete owner log")
-    events = []
+    events, reads = [], [[] for _ in range(4)]
     for i in range(4):
         offset = i*STRIDE
         version, owner, start, end, n, lost, marks, threshold = HEADER.unpack_from(raw, offset)
@@ -89,8 +144,11 @@ def owners(raw, first, last):
                     part.append((a,b,c,chr(k)))
             else:
                 check(chr(k) in "RWF" and a <= x-y < x <= b and b-a <= (c+1)*y, "invalid I/O gap")
+                if chr(k) == "R":
+                    reads[i].append((a,b,c,x,y))
         events.append(part)
-    return events
+        reads[i].sort()
+    return events, reads
 
 
 class Gaps:
@@ -220,7 +278,7 @@ def trace(row, path, local, monitored):
         samples[j] = x
     first = min(x[5] for x in samples)
     last = max(x[12] for x in samples)
-    groups = owners(phases, first, last)
+    groups, callbacks = owners(phases, first, last)
     origins = [Gaps(group) for group in groups]
     obs = None
     clock = []
@@ -253,6 +311,7 @@ def trace(row, path, local, monitored):
     checked = missing = 0
     route = layout(KEYS)
     remaining = {k:dict(first=0, alone=0, ns=0) for k in STAGES}
+    edge = dict.fromkeys(EDGE_FIELDS, 0)
     for slot, ((key, write), x, command) in enumerate(zip(requests(KEYS, COUNT), samples, commands, strict=True)):
         kind = event(x, slot, write, route[key])
         put, sent, end, stop, gap = command
@@ -291,6 +350,7 @@ def trace(row, path, local, monitored):
         if local:
             if end-due >= TARGET and not phase and not near_minute(start+due):
                 crossing(remaining, start+due, start+free, start+sent, x, start+end)
+                at_deadline(edge, x, start+due+TARGET, callbacks, start+end, start+stop, gap)
             fields = (before-start-sent, end+start-ready, near_minute(start+due),
                       witness.hits(start+free, start+end))
         reads.append((end-due, free-due, sent-free, end-sent, ready-before, transfer, queue, io,
@@ -307,6 +367,7 @@ def trace(row, path, local, monitored):
     result = costs(reads, local)
     if local:
         result["crossings"] = remaining
+        result["edges"] = edge
         milestones = [t for x in samples for t in x[5:13] if t]
         milestones.extend(start+t for x in commands for t in x[1:3])
         milestones.sort()
@@ -450,11 +511,12 @@ def verify_progress(r, local, monitored):
                g["p99_ns"]["elapsed"] <= LAST_ON_TIME_BIN), "incorrect timing totals")
     for v in (full, tail, a["admitted"]):
         check_cohort(v)
-    for k in ("inside", "outside", "minute", "periodic", "rest", "crossings", "tail_split", "spare_late", "baseline"):
+    for k in ("inside", "outside", "minute", "periodic", "rest", "crossings", "tail_split", "spare_late", "baseline", "edges"):
         check((k in a) == local, "foreign absolute clock")
     check(("train" in r) == local, "unexpected clock fit")
     if local:
         verify_silences(r)
+        verify_edges(a)
         count, stages = a["rest"]["late"], a["crossings"]
         check(set(stages) == set(STAGES) and sum(x["first"] for x in stages.values()) == count and
               all(0 <= x["first"] <= count and 0 <= x["alone"] <= count and x["alone"]*TARGET <= x["ns"]
@@ -544,6 +606,18 @@ def deadlines(rows):
             yield f"| {n} | {hits} | {values['io']['alone']:,} |"
 
 
+def edges(rows):
+    yield "| Run | No slow read | Ambiguous | Gap <50 µs | 50 to <250 µs | ≥250 µs | In long gap | Release | Handoff | Send | Verification | In long client gap |"
+    yield "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    for n,r in enumerate(rows,1):
+        if "edges" in r.get("progress", {}):
+            durations = r["progress"]["edges"]
+            keys = ("no_slow", "ambiguous", "frequent", "middle", "long", "inside",
+                    "release", "receive", "send", "verification", "poll_long")
+            hits = " | ".join(f"{durations[k]:,}" for k in keys)
+            yield f"| {n} | {hits} |"
+
+
 def contributions(rows):
     yield "| Run | Previous reply | Other dispatch | Round trip | Server admission to ready | Worker steps | Low CPU bound |"
     yield "|---:|---:|---:|---:|---:|---:|---:|"
@@ -572,6 +646,6 @@ if __name__ == "__main__":
         for record in rows:
             print(json.dumps(record, separators=(",", ":")))
     else:
-        for report in (table, partitions, deadlines, contributions):
+        for report in (table, partitions, deadlines, edges, contributions):
             print("\n".join(report(rows)))
             print()

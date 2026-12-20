@@ -80,9 +80,28 @@ For each remaining late GET, count the first stage in which the elapsed time sin
 | 8 | 495 | 172 | 1,159 | 748 | 201 | 63 | 3,631 | 108 | 3,046 | 2,088 |
 | 9 | 722 | 116 | 1,310 | 751 | 264 | 66 | 3,794 | 121 | 3,148 | 2,360 |
 
-Prior ends at the previous verified reply or the due time, whichever is later. Dispatch ends at the client's send marker. Admission covers the trip through server admission. Inbound ends on owner dequeue, or at admission for a local owner. Queue ends at issue. Prepare ends at read submission, I/O at its callback and result at reply readiness. An inline GET ends prepare at readiness with zero I/O and result time. Reply includes returning the result to the connection owner, sending it and the client verifying it.
+Prior ends at the previous verified reply or the due time, whichever is later. Dispatch ends at the client's send marker. Admission covers the trip through server admission. Inbound ends on owner dequeue, or at admission for a local owner. Queue ends at issue. Prepare ends when read submission returns, I/O ends when the owner starts processing the completed read and result ends at reply readiness. An inline GET ends prepare at readiness with zero I/O and result time. Reply includes returning the result to the connection owner, sending it and the client verifying it.
 
-In runs 8 and 9, 7,425 reads crossed the deadline between submission and callback. For 4,448 that interval alone consumed at least 250 µs. Another 6,194 first crossed after the result was ready. The I/O interval includes time until software polls for completion on a RAM target. Distinguish the target's service time from polling delays before tuning the drive or changing runtimes.
+In runs 8 and 9, 7,425 reads crossed the deadline while the owner was waiting for or processing a read. Across **all** late reads outside the windows in those two runs, the I/O interval alone took at least 250 µs in 4,448 cases. The last column also includes reads that had already missed the deadline before submission. Another 6,194 first crossed after the result was ready.
+
+## Did the owner check for a completion?
+
+A request records the end of submission and the start of [processing the completed read](../src/reactor.hpp). The [NVMe queue](../src/nvme.cpp) samples earlier on both ends, just before submission and inside the completion callback. A reactor can process other work between the callback and consuming a result. The request interval therefore cannot by itself establish the duration of a device command.
+
+For each I/O crossing, look for a read lasting at least 250 µs on that owner whose start falls between the end of the expiry decision sample and the end of submission, inclusive. The fixture has neither shared GETs nor a value cache. Classify no candidates separately. Treat multiple candidates or a callback outside the request's I/O interval as ambiguous. A unique candidate establishes timing overlap. It has no request ID and other work can make progress while a GET waits for a slot.
+
+The three gap columns classify the longest interval between [poll starts](../src/progress_trace.hpp), including the intervals from command start to the first poll and from the last poll to the callback. **In long gap** is the subset whose deadline fell within that longest gap when it lasted at least 250 µs.
+
+| Run | No slow read | Ambiguous | Gap <50 µs | 50 to <250 µs | ≥250 µs | In long gap | Release | Handoff | Send | Verification | In long client gap |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 16 | 0 | 3 | 0 | 0 | 0 | 2 | 8 | 12 | 9 | 0 |
+| 5 | 37 | 0 | 17 | 13 | 12 | 8 | 2 | 11 | 20 | 33 | 8 |
+| 8 | 1,947 | 0 | 865 | 559 | 260 | 213 | 181 | 874 | 1,101 | 890 | 193 |
+| 9 | 2,039 | 0 | 814 | 654 | 287 | 226 | 180 | 903 | 1,198 | 867 | 167 |
+
+Of those 7,425 crossings, **3,986 had no slow read in the submission window**. The other 3,439 had one candidate each, with its callback at or after the deadline. In 1,679 cases every measured gap was under 50 µs. Just 439 deadlines fell in a longest poll gap of at least 250 µs. Shorter gaps still matter when a request has spent most of its budget before I/O. Only an independent timestamp at the target can distinguish target service from transport and the wait for the next poll.
+
+For reply crossings, the last four disjoint stages end when the owner releases the result, the connection owner receives it, the server records the send and the client verifies the reply. A local owner bypasses the first two. Of 6,194 reply crossings in runs 8 and 9, 1,777 occurred in the handoff and 1,757 after the send marker. The server can record a send after the client reads the bytes. This happened at or after verification for 834 replies, so the send stage is an upper bound on the time until bytes were handed to the socket. The final column independently checks whether the deadline fell in the client's longest interval between socket checks, counting only gaps of at least 250 µs. There were 360 such cases across the two runs.
 
 ## What drove the slowest one percent?
 
