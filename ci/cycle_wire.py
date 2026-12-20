@@ -36,7 +36,7 @@ def settings(case):
     return rate, route, count
 
 
-def issue(args, case):
+def issue(args, case, *, gap_fd=None):
     rate, route, count = settings(case)
     tls = route in ("tls", "peer", "mtls")
     host = args.host if route in ("peer", "mtls") else LOOPBACK
@@ -90,7 +90,7 @@ def issue(args, case):
         limit = 360
     if WIRE_SUITES[case] in ADMISSIONS:
         import admission_trial
-        result = admission_trial.run(cmd, limit, args, case)
+        result = admission_trial.run(cmd, limit, args, case, gap_fd=gap_fd)
     else:
         result = subprocess.run(cmd, stdout=subprocess.PIPE, timeout=limit)
     meta = dict(case=case, route=route, tls=tls, elapsed_ns=time.monotonic_ns() - start,
@@ -133,9 +133,15 @@ def client(args):
                     raise ValueError("plaintext database reachable on the network")
             except (ConnectionRefusedError, TimeoutError):
                 pass
-            meta, data = issue(args, case)
+            gap_fd = None
+            if args.request_gaps and space_arm(case)["trace"]:
+                import request_gaps
+                gap_fd = stack.enter_context(request_gaps.record())
+            meta, data = issue(args, case, gap_fd=gap_fd)
             link.sendall(json.dumps(meta).encode() + b"\n" + data)
             check(stream.readline(16) == b"OK\n", "incomplete transfer")
+            if gap_fd is not None:
+                request_gaps.save(args.request_gaps/(case+".bin"), gap_fd, data)
             print("sent", case, flush=True)
 
 
@@ -273,6 +279,7 @@ if __name__ == "__main__":
     cli.add_argument("output", type=Path, nargs="?")
     cli.add_argument("--separate-kernels", action="store_true")
     cli.add_argument("--queue-origins", type=Path, help="new client-side directory for per-connection queue evidence")
+    cli.add_argument("--request-gaps", type=Path, help="new client-side directory for traced SSD polling gaps")
     cli.add_argument("--publications", action="store_true", help="record all writes and flushes on a traced SSD server")
     cli.add_argument("--scratch-pci", help="explicit BDF for disposable PCIe test slices")
     cli.add_argument("--scratch-rebind", type=Path, help="local fixture hook to reclaim the test controller after SIGKILL")
@@ -280,6 +287,10 @@ if __name__ == "__main__":
     args = cli.parse_args()
     if args.queue_origins:
         check(args.role == "client", "queue origin recording is client-side")
+    if args.request_gaps:
+        check(args.role == "client" and args.suite in MAINTENANCE and
+              any(space_arm(case)["trace"] for case in wire_order(args.suite)),
+              "request gaps need a traced SSD client suite")
     if args.publications:
         check(args.role == "server" and args.output and WIRE_SUITES[args.output.name] in MAINTENANCE
               and space_arm(args.output.name).get("trace"), "publication recording needs a traced PCIe server")
@@ -308,6 +319,8 @@ if __name__ == "__main__":
         if args.role == "client":
             if args.queue_origins:
                 args.queue_origins.mkdir(mode=0o700)
+            if args.request_gaps:
+                args.request_gaps.mkdir(mode=0o700)
             client(args)
         else:
             path = args.output

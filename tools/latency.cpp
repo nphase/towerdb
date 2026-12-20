@@ -510,6 +510,16 @@ int main(int argc, char** argv) try {
         int64_t ns = 0, end = 0;
     };
     std::vector<CheckGap> gaps((local_windows || poll_gaps || timing_fd >= 0) && poll_workers ? operations : 0);
+#ifdef TOWER_SCRATCH
+    // Reuse the measurements already needed for --windows-gaps. The
+    // optional client-only copy is made after both workers have stopped.
+    static_assert(sizeof(CheckGap) == 16);
+    tower::scratch::SocketTrace<CheckGap> gap_trace("TOWER_SCRATCH_GAPS_FD");
+    const auto recorded_gaps = gap_trace.samples();
+    if (!recorded_gaps.empty() && (!relative_trace || !tls || !poll_gaps || poll_workers != 2 ||
+                                   clients != 20 || rate != 16000 || gaps.size() > recorded_gaps.size()))
+        return 2;
+#endif
     auto flush_stream = [&] {
         if (streaming && !std::cout.flush())
             throw std::runtime_error("incomplete streaming output");
@@ -1075,6 +1085,8 @@ int main(int argc, char** argv) try {
     }
     pool.clear();
 #ifdef TOWER_SCRATCH
+    if (!failed && !recorded_gaps.empty())
+        std::copy(gaps.begin(), gaps.end(), recorded_gaps.begin());
     if (worker_log && !failed)
         for (size_t j = 0; j < gaps.size(); ++j)
             worker_log->gap_end[j] = gaps[j].end;

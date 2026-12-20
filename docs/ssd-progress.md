@@ -6,6 +6,8 @@ The [47.25 ms GET p99](remote-ssd.md#what-caused-the-47-ms-tail) was measured be
 
 [Comparing GETs on either side of four successive markers](ssd-waves.md) shows that the same connections partially caught up and then slowed again.
 
+[The client’s polling order](socket-returns.md) also proves that the worker kept returning to the delayed connection. Between the scheduled arrival of the next GET and staging of SET 927,379, the worker attempted at least 60 TLS calls on connection 19.
+
 ## Five connections give a direct count
 
 SET 927,379 was scheduled at 57.9611875 seconds on connection 19. Five SETs scheduled later have earlier expiration timestamps. They all requested PX 100. The ordering requires a nondecreasing server clock and correct retained records. It needs no estimate of the clock offset or rate and no assumption about where a cleaner put a record.

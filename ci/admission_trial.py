@@ -44,7 +44,7 @@ def clock_phase(origin):
     return [(wall + origin - (before + after)//2) % (60*SECOND), after-before]
 
 
-def run(cmd, limit, args, case):
+def run(cmd, limit, args, case, *, gap_fd=None):
     # Reuse the trust store, never a TLS session or an authenticated connection.
     ctx = ssl.create_default_context(cafile=args.certs / "server-ca.crt")
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -55,7 +55,10 @@ def run(cmd, limit, args, case):
     burst = case.startswith("cycle-nativeburst-")
     stamps = []
     start = time.monotonic_ns()
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=0) as child:
+    options = {}
+    if gap_fd is not None:
+        options = dict(pass_fds=(gap_fd,), env=dict(os.environ, TOWER_SCRATCH_GAPS_FD=str(gap_fd)))
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=0, **options) as child:
         try:
             os.sched_setaffinity(0, {3})
             plan = child.stdout.readline(1024)

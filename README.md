@@ -94,6 +94,8 @@ In [16 isolated NVMe trials](docs/write-order.md), slow writes followed repeated
 
 [Tracing SET waits through cleanup](docs/queue-clock.md) showed why fewer cleanup commits alone cannot explain the tail. With both batch sizes and both server builds, eight runs centered on guest slowdowns reached 69–231 ms GET p99. All eight offset by 30 seconds stayed at 611–937 µs.
 
+[The original SSD capture](docs/socket-returns.md) shows that the client checked one blocked connection at least 60 times while a later GET waited. At least 28 checks occurred after 20 ms. The two-host test can now retain each request’s longest gap between checks.
+
 [Extending socket polling](docs/arrival-clocks.md) from 250 µs to 10 ms improved round-trip p99 in all four pairs away from the periodic guest slowdown. Scheduled GET p99 rose in each pair. The longer setting used more server CPU and more than doubled the count already late at dispatch.
 
 [Read progress during slow writes](docs/descriptor-progress.md) rules out a continuous controller-wide stop throughout the first delayed descriptor in 2,597 four-owner episodes. GETs completed while all four descriptors were outstanding in 2,545 episodes. The original 47 ms run did not record these callbacks.

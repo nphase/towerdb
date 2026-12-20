@@ -17,6 +17,8 @@
 
 **The 47 ms cloud incident.** [Both TCP retransmission counters stayed at zero](remote-ssd.md#did-tcp-retransmit-during-the-seven-bursts). [The client measured at least 46.465 ms p99 before send](ssd-waits.md#before-the-client-sent-the-get). At least 8,039 GETs had already waited 40 ms for prior replies. [Subtracting prior reply waits](ssd-waits.md) leaves GET p99 between 0.935 and 4.673 ms. This accounts for at least 90% of the original p99 with other times fixed. The round trip alone took at least 250 µs on 92.5% of GETs.
 
+[The client tried the blocked connection at least 60 times](socket-returns.md) while one GET waited for earlier work in that burst. At least 28 attempts came after 20 ms of waiting. This excludes a single client pause lasting the entire wait on that connection. The trigger for the seven bursts is still unknown.
+
 [The last burst contained two separate slowdowns](ssd-waves.md). On eight connections the prior-reply wait and scheduled GET latency rose, fell and rose again by at least 20 ms on each change. The two groups of slow reads were separated by at least 91.302 ms. The result assumes a continuous clock within 5% of the client clock.
 
 In two [local controller-set traces](set-layout.md#matching-requests-and-storage-callbacks), 3,833 of 3,865 GETs taking at least 47 ms spent at least 80% of that time waiting behind earlier replies. More than half the cumulative waiting across all GETs elapsed while earlier requests queued on the server. These traces used a file-backed SPDK target in one VM. The original seven PCIe bursts lack this instrumentation.
@@ -60,6 +62,8 @@ In the [storage-only probe](write-bursts.md), 22 consecutive pairs could build 4
 **Measuring the SET queue.** The [cleanup batch comparison](queue-clock.md) tracked overwrite checks, cleaning, expiry, grouped publication and short turns on the owner. Moving from four to seven extents reduced cleanup commits by about 46%. The ordinary server had one faster and one slower seven-extent run in the predicted slowdown windows. Keep the four-extent default. All 125,120 checks after process loss passed across 16 trials. The 250 µs goal remains open.
 
 **After removing long gaps.** A [replay of those eight timed runs](queue-clock.md#how-much-depends-on-the-pause-definition) removed every interval of at least 250 µs between recorded request events across all connections. No GET still reached 47.186 ms. Even after additionally removing SET wait on the owner, 60,965 of 1,305,600 GETs missed 250 µs. Of those, [33,626 reached the deadline by server admission](queue-clock.md#which-stage-crossed-250-µs-after-replay). This is a sensitivity test on one guest. The cause of the original cloud bursts remains open.
+
+**Three more local recovery checks passed.** [The full client recordings](socket-returns.md#three-local-restart-controls) show one sustained overload and intermittent delays in two runs on memory-backed files. Across the two memory-backed runs, more than half of the recorded client gap time behind earlier requests overlapped work on the server. Scheduled GET p99 varied from 11.34 to 233.31 ms.
 
 **Socket polling.** In [16 additional trials](arrival-clocks.md), increasing the spin window from 250 µs to 10 ms nearly eliminated timed GETs reaching a poll allowed to wait. In four pairs offset from the guest slowdown, GETs already late by dispatch rose from 3,500 to 7,890. Scheduled p99 rose in each pair despite faster round trips. Both spin settings exceeded the target. All 125,120 restart checks passed.
 

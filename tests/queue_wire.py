@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"ci"))
 from cycle_wire import issue, wire_order
 from queue_origins import inspect_client
 from tls import certificates
+import admission_trial
+import request_gaps
 
 
 @contextmanager
@@ -76,7 +78,50 @@ with tempfile.TemporaryDirectory() as d:
                    mode, "--queue-origins", path, "--poll-workers", "2", "--tls", args.host,
                    root/"server-ca.crt", root/"client.crt", root/"client.key",
                    "6502", "20", "16000", "6", "7820"]
-            client = subprocess.check_output(cmd, timeout=90)
+            if mode == "--windows-gaps":
+                cmd.insert(cmd.index("--tls"), "--announce-start")
+                gaps = root/"poll.bin"
+                with request_gaps.record() as fd:
+                    run = admission_trial.run(cmd, 90, args, case, gap_fd=fd)
+                    assert not run.returncode
+                    client = run.stdout
+                    counts = request_gaps.save(gaps, fd, client)
+                    assert counts["GET"] == 81600 and counts["SET"] == 14400
+                    assert request_gaps.inspect(gaps, client) == counts
+                    assert b"SCHEDULE_NS" not in client
+                    try:
+                        request_gaps.save(gaps, fd, client)
+                    except FileExistsError:
+                        pass
+                    else:
+                        raise AssertionError("existing gap file overwritten")
+                for bad in (client+b" ", client[:-1]):
+                    try:
+                        request_gaps.inspect(gaps, bad)
+                    except ValueError:
+                        pass
+                    else:
+                        raise AssertionError("unmatched client log accepted")
+                damaged = bytearray(gaps.read_bytes())
+                raw = damaged[72:]
+                raw[:16] = bytes(16)
+                for data in (raw, raw[:-1]):
+                    try:
+                        request_gaps.verify(client, data)
+                    except ValueError:
+                        pass
+                    else:
+                        raise AssertionError("bad polling interval accepted")
+                gaps.write_bytes(damaged[:-1])
+                try:
+                    request_gaps.inspect(gaps, client)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("truncated gap recording accepted")
+                print("Verified 96,000 TLS gap intervals against the command trace and all window counters")
+            else:
+                client = subprocess.check_output(cmd, timeout=90)
             summary = inspect_client(path, client, 20)
             assert (summary["gets"], summary["sets"], summary["refused"]) == (81600, 14400, 0)
             subprocess.run(["./queue_replay", "16000", "6", replay], input=client, check=True, timeout=30)
