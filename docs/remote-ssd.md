@@ -55,6 +55,8 @@ On slot 8 a further 4,096 overwrites changed every value before SIGKILL. The pat
 
 [Reconstructing the connection owners](ssd-routes.md) from the 21 accepts and all 764,238 forwards puts at least 317 local and 4,080 forwarded GETs at 30 ms of waiting before sending. In the last burst, five local GETs had reached the p99 bin floor while earlier SETs were still waiting to stage, allowing 5% clock variation. Earlier forwarded work could still have delayed the queue.
 
+In [2,597 groups of delayed descriptors across four owners](descriptor-progress.md) a GET started and completed its storage read within the middle half of every first write. This rules out a complete stop throughout those later writes. The earlier capture lacked the required callback timestamps.
+
 In two [later minutes with individual callbacks](descriptor-impact.md), a single write lasting under 3 ms coincided with the start of queues on 12 connections. In both, capping earlier writes in the owner queue helped scheduled GET p99 more in replay than capping only a SET's own descriptor. Both durability flushes retained their measured durations.
 
 In [12 later uncached minutes](queue-origins.md), queues starting with a SET accounted for 94.69% of cumulative GET waiting. In two of those minutes, slow descriptor writes with frequent completion checks covered most of the first command's time in queues responsible for 80% of waiting. The matched rotation controls in a separate experiment showed 43–46% on two pages and less than 0.003% on 512 pages.

@@ -49,6 +49,43 @@ void write_delays() {
     require(after.str().find("WRITE_PROGRESS 3 3 D") == std::string::npos);
 }
 
+void nested_reads() {
+    constexpr uint64_t t = ProgressTrace::quantum;
+    ProgressTrace trace(2);
+    auto* before = trace.issue('R', t - 150'001);
+    auto* descriptor = trace.issue('W', t - 150'000);
+    descriptor->descriptor = true;
+    auto* tied = trace.issue('R', t - 150'000);
+    auto* early = trace.issue('R', t - 125'000);
+    auto* failed = trace.issue('R', t - 122'000);
+    auto* newer = trace.issue('R', t - 120'000);
+    // Failed submissions and callbacks, pre-existing reads and equal
+    // starts cannot count. Completions can be out of order across ticks.
+    trace.issue('R', t - 100'000)->release();
+    failed->finish(t - 90'000, false);
+    newer->finish(t - 50'000);
+    before->finish(t - 30'000);
+    tied->finish(t);
+    early->finish(t + 100'000);
+    auto* pending = trace.issue('R', t + 125'000);
+    descriptor->finish(t + 200'000);
+    pending->finish(t + 210'000);
+    auto* second = trace.issue('W', t + 220'000);
+    second->descriptor = true;
+    second->finish(t + 470'000);
+    auto* fast = trace.issue('W', t + 480'000);
+    fast->descriptor = true;
+    trace.issue('R', t + 500'000)->finish(t + 550'000);
+    fast->finish(t + 600'000);
+    std::ostringstream out;
+    trace.dump(out, 0);
+    require(out.str().find("DESCRIPTOR_READS 0 1 1 2 1 2 150000\n") != std::string::npos);
+    trace.issue('W', 3*t)->finish(3*t + 1);
+    std::ostringstream wrapped;
+    trace.dump(wrapped, 0);
+    require(wrapped.str().find("DESCRIPTOR_READS") == std::string::npos);
+}
+
 void request_recording() {
     using namespace tower;
     RequestWatch disabled(0);
@@ -126,6 +163,7 @@ void request_recording() {
 
 int main() {
     write_delays();
+    nested_reads();
     request_recording();
     constexpr auto tick = ProgressTrace::quantum;
     for (size_t size : {size_t(0), size_t(-1)}) {

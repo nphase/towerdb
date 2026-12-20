@@ -112,7 +112,7 @@ def verify(item):
               "invalid long descriptor stages")
 
 
-def concurrent(rows):
+def components(rows):
     """Connected components of overlapping, half-open descriptor intervals."""
     intervals = sorted((a, b, i) for i, row in enumerate(rows) for a, b in row["intervals"])
     groups = []
@@ -123,6 +123,11 @@ def concurrent(rows):
             end = b
         groups[-1].append((a, b, owner))
         end = max(end, b)
+    return groups
+
+
+def concurrent(rows):
+    groups = components(rows)
     starts, finishes = [], []
     for group in groups:
         if len(group) != 4 or len({o for _, _, o in group}) != 4:

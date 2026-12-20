@@ -80,6 +80,8 @@ In [16 isolated NVMe trials](docs/write-order.md), slow writes followed repeated
 
 [Direct mutual TLS](docs/native-tls.md) measured **114.9 µs GET p99** at 16,000 commands per second in a five-minute run. A separate polling proxy measured **226.3 µs**. Both completed all 4.8 million commands, including 720,000 durable writes, and recovered the same state. The native path exceeded the target in 19 individual seconds and a short run reached 27.95 ms GET p99. With [300,000 mixed-size records on four controllers](docs/native-tls.md#larger-working-set), all 4.8 million requests succeeded and GET p99 reached **632.8 µs**. Both containers shared one VM and the storage target used RAM. Separate-host and physical SSD measurements remain open.
 
+[Read progress during slow writes](docs/descriptor-progress.md) rules out a continuous controller-wide stop throughout the first delayed descriptor in 2,597 four-owner episodes. GETs completed while all four descriptors were outstanding in 2,545 episodes. The original 47 ms run did not record these callbacks.
+
 [Tracing a delayed write across connections](docs/descriptor-impact.md) found a single descriptor overlapping queues on 12 of 20 sockets in two later virtual SSD runs. The diagnostic server now separates slow data and descriptor writes on native and Seastar.
 
 [The final burst in the 47 ms SSD incident](docs/ssd-waves.md) included two distinct slowdowns. On eight connections GET latency and prior-reply wait both rose, fell and rose again by at least 20 ms per change, allowing 5% clock variation. The original trigger remains unknown.

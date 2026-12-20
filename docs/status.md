@@ -45,6 +45,8 @@ In the [storage-only probe](write-bursts.md), 22 consecutive pairs could build 4
 
 [A check against the original append positions](write-onsets.md) found no way for all four owners to be within four pages of a 1 MiB boundary together at 57.752 seconds, assuming intact physical order. This alignment occurred at 531 of 551 burst starts in six isolated probes but only two of the seven that reached 47.186 ms.
 
+**What continued during the writes.** In [2,597 groups of overlapping descriptor writes](descriptor-progress.md), a GET reached storage and completed in the middle half of the first command in every group. A cleaner submitted the first command in 1,650 groups. The groups accounted for 58–59% of GET waiting in two subsequent virtual SSD minutes and 5–7% in two others. The next comparison needs to separate cleaner timing from address reuse.
+
 **How descriptor writes spread delays.** [In two recorded virtual SSD minutes](descriptor-impact.md), a single slow descriptor overlapped the first commands in queues on 12 of 20 connections. One was a foreground SET and the other was cleanup. Shortening all matching intervals beyond 250 µs in replay still left 93.9% of GETs late across eight uncached traces. The diagnostic server can now [separate slow descriptor and data writes](server.md#measuring-long-stalls).
 
 **Where to reduce waiting.** In [14 later SSD recordings](lane-replay.md#which-wait-matters-more-on-the-virtual-ssd), removing SET queue time in replay helped GET p99 more than removing SET publication time in all 12 uncached minutes. On the 512-page layout, GET queues mattered more than SET queues. Even with both waits removed, 91.1% of uncached GETs missed 250 µs. Focus next on GET service during a cache miss.

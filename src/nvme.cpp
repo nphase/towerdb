@@ -160,9 +160,9 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
     }
     static void callback(void* arg, const spdk_nvme_cpl* result) {
         auto& c = *static_cast<Completion*>(arg);
-        if (c.watch)
-            c.watch->finish(ProgressTrace::now());
         c.error = spdk_nvme_cpl_is_error(result);
+        if (c.watch)
+            c.watch->finish(ProgressTrace::now(), !c.error);
         c.done = true;
     }
     void service() override {

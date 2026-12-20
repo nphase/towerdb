@@ -36,6 +36,29 @@ for i, bad in enumerate(("1", "3", "Z", "3", "3", "2", "149999", "20000000", "24
     changed[i] = bad
     reject([base, data, " ".join(changed)])
 
+# The first descriptor completed after a later submission, crossing
+# multiple buckets. Its read count and silence must come from its own row.
+reads = "DESCRIPTOR_READS 0 1 1 2 1 2 150000"
+silent = "DESCRIPTOR_READS 0 2 0 0 0 0 12000000"
+lines = [base, data, desc, reads, next_tick, straddle, silent]
+s, = summarize(lines, 1, require_reads=True)
+assert s["descriptor"] == dict(count=3, late=3, frequent=1, excess_ns=11900000,
+                                with_reads=1, completions=2, dense=1,
+                                first=dict(start_ns=8000010, end_ns=20000010, gap_ns=3000000,
+                                           checks=5, reads=0, silence_ns=12000000))
+reject(lines[:-1])
+reject([*lines, reads])
+try:
+    summarize([base, data, desc], 1, require_reads=True)
+except ValueError:
+    pass
+else:
+    raise AssertionError("accepted missing descriptor read counts")
+for i, bad in enumerate(("1", "3", "0", "1", "2", "3", "110000"), 1):
+    changed = reads.split()
+    changed[i] = bad
+    reject([base, data, desc, " ".join(changed)])
+
 rows = list(map(json.loads, (repo/"docs/results/docker-write-progress.jsonl").read_text().splitlines()))
 assert [r["case"] for r in rows] == ["writes-"+v for v in (
     "native-0", "native-2000", "seastar-2000", "seastar-0", "four-0", "four-2000")]

@@ -71,11 +71,21 @@ The optional [`--skip-empty` experiment](sparse.md) requires `--async-checkpoint
 
 For isolated native multicore runs, [`--trace-owners --trace-cpu`](pause.md) records guest thread CPU time during gaps of at least 250 µs between socket polls. The client can inject one missed arrival with `--pause-us` in loopback tracing modes. Use [`--trace-owners --trace-work`](work.md) for exclusive time by activity on each owner. This also enables the thread CPU clock. Keep all tracing off when measuring uninstrumented performance.
 
-On SPDK reactors, [`--trace-progress`](progress.md) records the longest gap between reactor turns, longest NVMe submission to callback and longest queue poll in each 10 ms bucket. It also tracks checks made while each command is pending. The option is off by default. It adds about 4.4 MiB per owner plus 80 fixed tickets, clock reads and bookkeeping per outstanding command on each completion poll. It retains the last 16,384 buckets (163.84 s) and emits `PROGRESS` and `WRITE_PROGRESS` lines to stdout on clean shutdown. Redirect output to a file or keep it draining. No key or value bytes are logged.
+On SPDK reactors, [`--trace-progress`](progress.md) records the longest gap between reactor turns, longest NVMe submission to callback and longest queue poll in each 10 ms bucket. It also tracks checks made while each command is pending. The option is off by default. It adds about 5 MiB per owner plus 80 fixed tickets, clock reads and bookkeeping per outstanding command on each completion poll. It retains the last 16,384 buckets (163.84 s) and emits `PROGRESS`, `WRITE_PROGRESS` and `DESCRIPTOR_READS` lines to stdout on clean shutdown. Redirect output to a file or keep it draining. No key or value bytes are logged.
 
 The [field list](../ci/progress_report.py) starts with the owner and monotonic tick, followed by turns, polls, peak queued requests, peak outstanding commands, read/write/flush callback counts, foreground groups and cleaner publications. Next come the end and duration of the largest turn interval and command, the command type, its check count and largest interval, then the end and duration of the longest poll call. Times are monotonic nanoseconds except for the tick, which counts 10 ms units. Use [the calibration](progress.md#controlled-delay) to distinguish a device delay observed while actively polling from a delay that overlaps an interval without a new poll.
 
 For each bucket with write completions, `WRITE_PROGRESS` emits one row per nonempty class. Fields are owner, tick, class (`B` for data or `D` for a descriptor), completion count, count taking at least 250 µs, delayed count with all check gaps below 50 µs, summed nanoseconds beyond 250 µs, then the end time, duration, check count and longest gap for the earliest submitted delayed write in that class. The last four fields are zero if none were late. A write belongs to the bucket containing its callback. The gaps include time from submission to first check and from last check to callback. Run `python3 -B tools/write_progress.py server.log --owners 4` with the actual number of owners to [summarize the recording](descriptor-impact.md#capture-the-first-slow-write). This adds no clock calls beyond the existing progress trace.
+
+Each bucket with late descriptors also emits [`DESCRIPTOR_READS`](descriptor-progress.md#live-diagnostics). After the owner and tick come five fields.
+
+1. Late descriptors during which at least one read completed.
+2. Total qualifying read completions during those descriptors.
+3. Late descriptors where the longest interval without a qualifying callback was strictly less than half the descriptor duration (`dense` in the summary).
+4. Read count for the earliest submitted late descriptor in this bucket.
+5. Longest interval without a qualifying read callback during that same descriptor, in nanoseconds. Include the two end gaps. With no reads this equals the descriptor duration.
+
+Only successful reads submitted strictly after the descriptor on the same queue pair and completed before its callback count. A completion in an earlier bucket stays with the descriptor. This includes reads for background work. On a read callback the recorder checks at most 80 outstanding tickets. It uses no extra clock reads. Add `--require-reads` to the summary command to reject a legacy log missing the extra rows for late descriptors. A silent interval alone cannot tell whether there was any demand for reads.
 
 ### Optional listener rotation
 

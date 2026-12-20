@@ -37,13 +37,14 @@ class ProgressTrace {
         uint64_t count = 0, late = 0, frequent = 0, excess = 0;
         Interval first;
         uint64_t checks = 0, gap = 0;
-        void note(uint64_t at, uint64_t elapsed, uint64_t polls, uint64_t longest_gap) {
+        bool note(uint64_t at, uint64_t elapsed, uint64_t polls, uint64_t longest_gap) {
             ++count;
             if (elapsed < OwnerWatch::budget)
-                return;
+                return false;
             // Keep the earliest submission among late writes completing
             // in this bucket, even if callbacks returned out of order.
-            if (!late || at - elapsed < first.end - first.ns) {
+            const bool earliest = !late || at - elapsed < first.end - first.ns;
+            if (earliest) {
                 first = {at, elapsed};
                 checks = polls;
                 gap = longest_gap;
@@ -51,6 +52,20 @@ class ProgressTrace {
             ++late;
             frequent += longest_gap < 50'000;
             excess += elapsed - OwnerWatch::budget;
+            return earliest;
+        }
+    };
+    struct DescriptorReads {
+        uint64_t with_reads = 0, completions = 0, dense = 0;
+        uint64_t first_count = 0, first_silence = 0;
+        void note(uint64_t elapsed, uint64_t count, uint64_t silence, bool earliest) {
+            with_reads += count != 0;
+            completions += count;
+            dense += silence < elapsed - silence;
+            if (earliest) {
+                first_count = count;
+                first_silence = silence;
+            }
         }
     };
     struct Window {
@@ -58,6 +73,7 @@ class ProgressTrace {
         uint64_t reads = 0, writes = 0, flushes = 0, groups = 0, cleanings = 0;
         Interval loop, io, poll;
         Writes data_writes, descriptors;
+        DescriptorReads descriptor_reads;
         uint64_t checks = 0, gap = 0;
         char op = '-';
     };
@@ -68,6 +84,12 @@ class ProgressTrace {
         size_t index = 0;
         uint64_t gap_end = 0;
         bool descriptor = false;
+        uint64_t reads = 0, last_read = 0, silence = 0;
+        void read_done(uint64_t at) {
+            silence = std::max(silence, at - (reads ? last_read : start));
+            last_read = at;
+            ++reads;
+        }
         void sample(uint64_t at) {
             if (at - last > gap) {
                 gap = at - last;
@@ -75,14 +97,30 @@ class ProgressTrace {
             }
             last = at;
         }
-        void finish(uint64_t at) {
+        void finish(uint64_t at, bool success = true) {
             sample(at);
+            // This owner alone handles the qpair. Only count successful
+            // reads issued after the descriptor, including across buckets.
+            // Failed submissions never enter finish().
+            if (op == 'R' && success && !log->owner_watch && log->outstanding > 1) {
+                for (size_t i = 0; i < log->outstanding; ++i) {
+                    auto* write = log->active[i];
+                    if (write->op == 'W' && write->descriptor && start > write->start)
+                        write->read_done(at);
+                }
+            }
             if (log->owner_watch)
                 log->owner_watch->io(op, start, at, checks, gap_end, gap, descriptor);
             auto& w = log->window(at);
             ++(op == 'R' ? w.reads : op == 'W' ? w.writes : w.flushes);
-            if (op == 'W' && !log->owner_watch)
-                (descriptor ? w.descriptors : w.data_writes).note(at, at - start, checks, gap);
+            if (op == 'W' && !log->owner_watch) {
+                auto& writes = descriptor ? w.descriptors : w.data_writes;
+                const auto earliest = writes.note(at, at - start, checks, gap);
+                if (descriptor && at - start >= OwnerWatch::budget) {
+                    const auto longest = std::max(silence, at - (reads ? last_read : start));
+                    w.descriptor_reads.note(at - start, reads, longest, earliest);
+                }
+            }
             if (w.io.note(at, at - start)) {
                 w.checks = checks;
                 w.gap = gap;
@@ -205,6 +243,12 @@ class ProgressTrace {
             };
             writes('B', w.data_writes);
             writes('D', w.descriptors);
+            if (w.descriptors.late) {
+                const auto& d = w.descriptor_reads;
+                out << "DESCRIPTOR_READS " << owner << ' ' << w.tick << ' ' << d.with_reads
+                    << ' ' << d.completions << ' ' << d.dense << ' ' << d.first_count
+                    << ' ' << d.first_silence << '\n';
+            }
         });
     }
 };

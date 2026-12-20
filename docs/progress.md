@@ -4,6 +4,8 @@
 
 **Four native owners accepted all 3,840,000 operations and reached 177–247 µs GET p99 in all four minutes.** The two runs with cleaning reached 193 and 184 µs. GET p99.9 was still 35.7–91.1 ms. Only one of the eight single-owner trials met the 250 µs threshold. Across the twelve runs, 11,519,981 of 11,520,000 operations succeeded, 19 SETs were refused and all 196,608 value checks passed after restart. These results cover a small loopback workload on a virtual RAM target.
 
+[Read progress during descriptor writes](descriptor-progress.md#live-diagnostics) is available on the current server. It uses the same per-owner clock and reports only successful reads submitted after the delayed descriptor.
+
 ## Measuring progress
 
 The [earlier timing controls](client-pacing.md#timing-without-towerdb) saw large gaps even with no database. Counting time between submission and completion in TowerDB alone would charge every such gap to storage. The new [trace](../src/progress_trace.hpp) records how often the owner asks SPDK for completions while a command is outstanding. The client also records how often it tries to advance a pending exchange. An independent process samples the three process CPU clocks.
