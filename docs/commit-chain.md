@@ -4,6 +4,8 @@
 
 These are ten later virtual SSD recordings with per-command timing. None reached the [original 47.25 ms GET p99](ssd-waits.md). The original capture tells us how queues amplified delays. It lacks the timestamps needed to identify the first slow command in each burst. **A wait here ends when the connection is free** and excludes the GET’s own dispatch and round trip.
 
+[Removing the worker handoffs](reply-gaps.md#replaying-the-cloud-waits) ahead of the same 97 GETs saved just 1.673 ms of their combined 547.777 ms wait. That isolates the post-to-dequeue interval from later waiting on the storage owner.
+
 ## Following SET 37,143
 
 In run 6, the longest GET of the minute took 8.323869 ms. GET 37,163 waited **7.989137 ms** for SET 37,143 on the same connection, then took 14.501 µs to dispatch and 321.231 µs for the round trip. The SET took 9.234960 ms from dispatch through verification. It spent 5.876114 ms waiting to issue on owner 0. Its own descriptor stage added 2.702318 ms.

@@ -65,6 +65,8 @@ Across 1,536,000 requests, the client made 63,941,626 calls between its first wr
 
 ## Keep exact gaps in a new SSD run
 
+[Match the gaps to publication callbacks and inbox transfers](reply-gaps.md#reproduction) when capturing both ends of a rotation trial. The local controls verify the procedure under a common clock and with a 5% rate allowance.
+
 For a traced [two-host maintenance, command, rotation or cache suite](remote-ssd.md), add `--request-gaps NEW_DIRECTORY` to the **client** invocation of `ci/cycle_wire.py`. It applies only to the traced cases. The partial cache suite has no traced cases. Use the rebuilt Linux `latency_scratch` client. The regular client, server and control connection formats stay unchanged.
 
 The optional client recorder uses a fixed-size sealed memory file. After the workers finish, it copies the largest gap and its end for each slot from the existing window samples. It adds no clock calls to the timed loop. After the server acknowledges the normal log, the launcher checks the gap ranges and all ten polling counters per second, then creates a new file without overwriting an earlier one. A complete minute takes 15,360,072 bytes. The header has eight bytes of magic followed by the client log and data SHA-256 digests. Each slot contains two little-endian 64-bit nanosecond values, duration then end relative to the client schedule. No absolute host clock is needed. Retain the matching client report stored on the server.

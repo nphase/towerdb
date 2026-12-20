@@ -19,6 +19,8 @@
 
 In [four later two-page recordings](commit-chain.md), a SET that encountered several slow descriptor writes started the queue for **71 of 97** GETs waiting at least 5 ms. This pattern affected just 5.1% of all queued GETs. The original minute lacks the per-write timestamps to check for it.
 
+[Removing the post-to-dequeue delay](reply-gaps.md) for all exchanges ahead of those 97 reads in replay left 96 waits at or above 5 ms. On the shared Linux VM, some transfers took tens of milliseconds. The local timing pattern differs from the cloud recordings.
+
 [The client tried the blocked connection at least 60 times](socket-returns.md) while one GET waited for earlier work in that burst. At least 28 attempts came after 20 ms of waiting. This excludes a single client pause lasting the entire wait on that connection. The trigger for the seven bursts is still unknown.
 
 [The last burst contained two separate slowdowns](ssd-waves.md). On eight connections the prior-reply wait and scheduled GET latency rose, fell and rose again by at least 20 ms on each change. The two groups of slow reads were separated by at least 91.302 ms. The result assumes a continuous clock within 5% of the client clock.

@@ -19,13 +19,19 @@ from network_trial import process, wait_port
 
 
 def measure(output, cmd, p, *, capacity=False, watch_target=None, timeout=90,
-            socket_fd=None, poll_readiness=False, worker_fd=None, timing_fd=None):
+            socket_fd=None, poll_readiness=False, worker_fd=None, timing_fd=None, gap_fd=None):
     def cpu():
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
         return round((usage.ru_utime + usage.ru_stime) * 1e9)
     begin, server, client = time.monotonic_ns(), ticks(p), cpu()
     with (output / "client").open("x") as out:
-        if timing_fd is not None:
+        if gap_fd is not None:
+            check(socket_fd is worker_fd is timing_fd is watch_target is None and not poll_readiness
+                  and "./latency_scratch" in cmd and "--windows-gaps" in cmd and "--trace-requests" in cmd,
+                  "expected a traced polling client")
+            settings = dict(env, TOWER_SCRATCH_GAPS_FD=str(gap_fd))
+            proc = subprocess.run(cmd, env=settings, stdout=out, timeout=timeout, pass_fds=(gap_fd,))
+        elif timing_fd is not None:
             check(socket_fd is watch_target is None and "--cycle-timing-fd" in cmd, "wrong timing client")
             proc = subprocess.run(cmd, env=env, stdout=out, timeout=timeout, pass_fds=(timing_fd,))
         elif socket_fd is not None:

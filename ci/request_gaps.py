@@ -153,13 +153,17 @@ def save(path, fd, client):
     return counts
 
 
-def inspect(path, client, *, include_tail=False):
+def read_recording(path, client):
     with path.open("rb") as f:
         check(f.read(40) == MAGIC+sha256(client).digest(), "different client recording")
         digest = f.read(32)
         raw = f.read(LIMIT*ROW.size+1)
     check(sha256(raw).digest() == digest, "damaged gap recording")
-    return verify(client, raw, include_tail=include_tail)
+    return raw
+
+
+def inspect(path, client, *, include_tail=False):
+    return verify(client, read_recording(path, client), include_tail=include_tail)
 
 
 if __name__ == "__main__":

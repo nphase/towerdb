@@ -18,7 +18,9 @@ from tls import certificates
 
 
 def trial(folder, trace, pace, rotation=None, cache=None, sockets=None, worker_gaps=False,
-          ring_cache=False, publications=False):
+          ring_cache=False, publications=False, gaps=False):
+    check(not gaps or (publications and sockets is None and rotation in (1, 2, 5, 6)),
+          "paired client gaps require a traced rotation arm with --publications")
     check(not worker_gaps or sockets == "tls", "worker gaps require TLS timing without extra polls")
     check(not ring_cache or (cache in range(9, 13) and not trace and not publications), "ring cache trial settings")
     if publications:
@@ -49,7 +51,10 @@ def trial(folder, trace, pace, rotation=None, cache=None, sockets=None, worker_g
                         rotation=ROTATIONS[rotation-1])
     with tempfile.TemporaryDirectory() as name, ExitStack() as stack:
         root = Path(name)
-        client_fd = worker_fd = None
+        client_fd = worker_fd = gap_fd = None
+        if gaps:
+            import request_gaps
+            gap_fd = stack.enter_context(request_gaps.record())
         if worker_gaps:
             worker_fd = stack.enter_context(sealed_recording(8*(2*(4+5*65536)+960000)))
         if sockets:
@@ -71,10 +76,15 @@ def trial(folder, trace, pace, rotation=None, cache=None, sockets=None, worker_g
                    "--tls", HOST, root/"server-ca.crt", root/"client.crt", root/"client.key",
                    "6502", "20", "16000", "60", "58000"]
             return measure(out, cmd, p, capacity=True, timeout=600,
-                           socket_fd=client_fd, poll_readiness=sockets == "poll", worker_fd=worker_fd)
+                           socket_fd=client_fd, poll_readiness=sockets == "poll", worker_fd=worker_fd,
+                           gap_fd=gap_fd)
 
         with target(root, images, 0):
             row = run(path, driver, mtls=(HOST, root), scratch=settings)
+        if gaps:
+            # Preserve the measured interval and stop the server at the ordinary
+            # boundary before copying the client log, as on separate hosts.
+            request_gaps.save(path/"gaps.bin", gap_fd, (path/"client").read_bytes())
         if sockets:
             row["socket_trace"] = sockets
             recordings = {"client": client_fd, "server": settings["socket_fd"]}
@@ -108,10 +118,11 @@ if __name__ == "__main__":
     cli.add_argument("--worker-gaps", action="store_true", help="time client worker steps with --sockets tls")
     cli.add_argument("--pace", action="store_true")
     cli.add_argument("--publications", action="store_true", help="capture every NVMe write and flush callback")
+    cli.add_argument("--request-gaps", action="store_true", help="pair client gaps with rotation callbacks")
     cli.add_argument("--ring-cache", action="store_true", help="use log order on partial cache trials")
     layout = cli.add_mutually_exclusive_group()
     layout.add_argument("--cache", type=int, choices=range(1, 13))
     layout.add_argument("--rotation", type=int, choices=range(1, 9))
     args = cli.parse_args()
     trial(args.folder, args.trace, args.pace, args.rotation, args.cache, args.sockets, args.worker_gaps,
-          args.ring_cache, args.publications)
+          args.ring_cache, args.publications, args.request_gaps)
