@@ -92,6 +92,8 @@ In [16 isolated NVMe trials](docs/write-order.md), slow writes followed repeated
 
 [Matching 1,558,824 GETs to the storage target](docs/read-timing.md) separated target execution, completion polling and delivery in the Linux RAM fixture. Four trials centered on predicted delays reached 31–137 ms GET p99. All four offset by 30 seconds reached 559–575 µs. Every restart passed.
 
+[Tracing SET waits through cleanup](docs/queue-clock.md) showed why fewer cleanup commits alone cannot explain the tail. With both batch sizes and both server builds, eight runs centered on guest slowdowns reached 69–231 ms GET p99. All eight offset by 30 seconds stayed at 611–937 µs.
+
 [Read progress during slow writes](docs/descriptor-progress.md) rules out a continuous controller-wide stop throughout the first delayed descriptor in 2,597 four-owner episodes. GETs completed while all four descriptors were outstanding in 2,545 episodes. The original 47 ms run did not record these callbacks.
 
 [Tracing a delayed write across connections](docs/descriptor-impact.md) found a single descriptor overlapping queues on 12 of 20 sockets in two later virtual SSD runs. The diagnostic server now separates slow data and descriptor writes on native and Seastar.

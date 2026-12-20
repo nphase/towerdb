@@ -160,7 +160,7 @@ Total wait sums all SETs in milliseconds. Concurrent SETs can wait through the s
 | 7 | 2,457.7 | 15.1% | 30.1% | 6.5% | 48.4% | 119,799.8 | 82,968.6 | 98,828.3 |
 | 8 | 85.2 | 7.8% | 0.0% | 0.0% | 92.2% | 559.1 | 559.1 | 559.1 |
 
-Only 17–23% of SET wait overlapped an earlier foreground commit in the three affected runs. In run 7, removing those intervals left 119.80 ms. Removing the complementary wait left 82.97 ms. Nearly half the time in these three runs had neither marker. These intervals include normal short owner turns. They can also contain cleaning, expiry and overwrite probes. This test cannot attribute the unmarked portion to any one of them. Record the owner's reason for leaving the SET queued on each turn before changing its scheduling policy.
+Only 17–23% of SET wait overlapped an earlier foreground commit in the three affected runs. In run 7, removing those intervals left 119.80 ms. Removing the complementary wait left 82.97 ms. Nearly half the time in these three runs had neither marker. These intervals include normal short owner turns. They can also contain cleaning, expiry and overwrite probes. This test cannot attribute the unmarked portion to any one of them. The [follow-up queue clock](queue-clock.md) measures these states on short and long turns, then tests wider batches with the ordinary binaries.
 
 ## Recovery
 

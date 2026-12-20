@@ -236,6 +236,25 @@ template <class Clock> class BasicReactor {
                can_overwrite(a, ttl_reclaim) &&
                (db.copying() || db.needs_cleaning());
     }
+#ifdef TOWER_TURN_CLOCK
+    using Turns = testing::TurnClock;
+    Turns turns;
+    Turns::State waiting_on(Turns::State fallback) const {
+        if (writing)
+            return members ? Turns::group : Turns::single;
+        if (probing)
+            return Turns::probe;
+        if (reclaiming())
+            return reclamation == Phase::publishing ? Turns::retire : Turns::relocate;
+        if (expiring())
+            return expiry == Phase::publishing ? Turns::ttl_write : Turns::ttl_read;
+        if (pending)
+            return Turns::readers;
+        if (maintenance_due)
+            return Turns::maintenance;
+        return fallback;
+    }
+#endif
     void join_waiting_sets(size_t checked) {
         while (members + 1 < group_limit && !queue.empty()) {
             auto& w = queue.front();
@@ -271,6 +290,9 @@ template <class Clock> class BasicReactor {
             if (w.target && w.target->request) {
                 auto& trace = *w.target->request;
                 trace.issued = match ? match->started : issued;
+#ifdef TOWER_TURN_CLOCK
+                turns.leave(trace.wait, trace.issued);
+#endif
                 if (match) {
                     trace.probe_start = match->started;
                     trace.probe_done = match->finished;
@@ -638,6 +660,10 @@ template <class Clock> class BasicReactor {
         foreground_due = false;
         if (w.target && w.target->request)
             w.target->request->issued = clock.now();
+#ifdef TOWER_TURN_CLOCK
+        if (w.target && w.target->request)
+            turns.leave(w.target->request->wait, w.target->request->issued);
+#endif
         auto command = std::move(w);
         queue.pop_front();
         track(command, -1);
@@ -653,6 +679,10 @@ template <class Clock> class BasicReactor {
             start_probe(command.target, command.args, *plan, read_batch);
             ++early_probe_reads;
         }
+#ifdef TOWER_TURN_CLOCK
+        if (!queue.empty())
+            turns.mark(clock.now(), Turns::probe);
+#endif
     }
     void offer_group_probes() {
         auto& p = *probing;
@@ -754,6 +784,10 @@ template <class Clock> class BasicReactor {
     }
     void finish_probe() {
         WorkProfile::Scope issuing(db.work, WorkProfile::command);
+#ifdef TOWER_TURN_CLOCK
+        if (!queue.empty())
+            turns.mark(clock.now(), Turns::stage);
+#endif
         auto p = std::move(*probing);
         probing.reset();
         ReplyTarget discarded;
@@ -1172,6 +1206,10 @@ template <class Clock> class BasicReactor {
         early_probes = true;
     }
     void enable_group_probes() {
+#ifdef TOWER_TURN_CLOCK
+        // Followers in this mode can be issued before their join decision.
+        throw std::invalid_argument("queue clock requires serial follower probes");
+#endif
         if (!async_probes || group_limit < 2 || slots.size() < 3)
             throw std::invalid_argument("group probes require asynchronous probes, SET groups and depth >= 3");
         group_probes = true;
@@ -1350,6 +1388,13 @@ template <class Clock> class BasicReactor {
                     ++(read ? read_budget_stops : group_budget_stops);
                 queue.push_back({&target, std::move(args), resp3, get, trace, std::move(query)});
                 track(queue.back(), 1);
+#ifdef TOWER_TURN_CLOCK
+                if (!read && target.request) {
+                    auto fallback = queue.size() > 1 ? turns.current :
+                                    spent ? Turns::budget : Turns::other;
+                    turns.enter(target.request->wait, clock.now(), queue.size(), waiting_on(fallback));
+                }
+#endif
                 if (group_probes && probing)
                     offer_group_probes();
                 target.awaiting_reply = true;
@@ -1517,6 +1562,10 @@ template <class Clock> class BasicReactor {
         WorkProfile::Scope issuing(db.work, WorkProfile::command);
         if (target.request)
             target.request->issued = clock.now();
+#ifdef TOWER_TURN_CLOCK
+        if (!get && target.request)
+            turns.leave(target.request->wait, target.request->issued);
+#endif
         if (reader && get) {
             if (reclaiming())
                 ++gets_during_reclaim;
@@ -1724,6 +1773,9 @@ template <class Clock> class BasicReactor {
   public:
     // Called even when sockets stay busy. Timers never depend on an idle poll.
     void advance() {
+#ifdef TOWER_TURN_CLOCK
+        ++turns.turns;
+#endif
         if (auto* trace = device.progress_trace.get())
             trace->turn(ProgressTrace::now(), queue.size(), commits, reclaim_commits);
         if (work_budgets)
@@ -1737,6 +1789,10 @@ template <class Clock> class BasicReactor {
             progress();
         }
         auto now = clock.now();
+#ifdef TOWER_TURN_CLOCK
+        if (!queue.empty())
+            turns.mark(now, waiting_on(Turns::other));
+#endif
         if (now >= flush) {
             drain();
             db.periodic();
@@ -1766,8 +1822,13 @@ template <class Clock> class BasicReactor {
                     reclaim_owed = true;
                     ++reclaim_yields;
                 }
-            } else
+            } else {
+#ifdef TOWER_TURN_CLOCK
+                if (!queue.empty())
+                    turns.mark(clock.now(), Turns::maintenance);
+#endif
                 maintain(now, true);
+            }
         }
         // Send the previous ACK before starting another queued mutation.
         // Yield one pass after draining the last read so a completed
@@ -1777,6 +1838,15 @@ template <class Clock> class BasicReactor {
         if (!queue.empty() &&
             (normal_turn || (resume_gets >= ResumeGets::queued && writing) || resume_probe()))
             resume();
+#ifdef TOWER_TURN_CLOCK
+        if (!queue.empty()) {
+            auto fallback = was_publishing ? Turns::ack :
+                            had_reads && !pending ? Turns::drained :
+                            exhausted(queue.front().get || bool(queue.front().query)) ? Turns::budget :
+                            Turns::next;
+            turns.mark(clock.now(), waiting_on(fallback));
+        }
+#endif
     }
     int timeout_ms() const {
         if (pending || publishing() || !queue.empty() || maintenance_due || (copy && copy->count))

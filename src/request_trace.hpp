@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "work_profile.hpp"
+#ifdef TOWER_TURN_CLOCK
+#include "turn_clock.hpp"
+#endif
 #ifdef TOWER_READ_CLOCK
 #include "read_clock.hpp"
 #endif
@@ -37,6 +40,9 @@ struct RequestTrace {
 #ifdef TOWER_READ_CLOCK
     testing::ReadClock read{};
 #endif
+#ifdef TOWER_TURN_CLOCK
+    testing::TurnClock::Sample wait{};
+#endif
 #ifdef TOWER_EXPIRY_WATCH
     testing::ExpiryDecision expiry{};
 #endif
@@ -70,6 +76,9 @@ struct RequestSample {
 #ifdef TOWER_EXPIRY_WATCH
     testing::ExpiryDecision expiry{};
     uint64_t complete = 0;
+#ifdef TOWER_TURN_CLOCK
+    testing::TurnClock::Sample wait{};
+#endif
 #ifdef TOWER_READ_CLOCK
     testing::ReadClock read{};
 #endif
@@ -77,6 +86,8 @@ struct RequestSample {
 };
 #ifdef TOWER_READ_CLOCK
 static_assert(sizeof(RequestSample) == 33 * sizeof(uint64_t));
+#elif defined(TOWER_TURN_CLOCK)
+static_assert(sizeof(RequestSample) == 43 * sizeof(uint64_t));
 #elif defined(TOWER_EXPIRY_WATCH)
 static_assert(sizeof(RequestSample) == 25 * sizeof(uint64_t));
 #else
@@ -173,6 +184,9 @@ class RequestLog {
             ns(r.posted), ns(r.dequeued), ns(r.released), ns(r.received)};
 #ifdef TOWER_EXPIRY_WATCH
         sample.expiry = r.expiry;
+#ifdef TOWER_TURN_CLOCK
+        sample.wait = r.wait;
+#endif
 #ifdef TOWER_READ_CLOCK
         sample.read = r.read;
 #endif
