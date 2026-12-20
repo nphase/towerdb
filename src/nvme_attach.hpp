@@ -39,8 +39,10 @@ inline void check_pcie_attach(const std::filesystem::path& device) {
     auto cc = le32toh(regs[0x14 / 4]);
     auto csts = le32toh(regs[0x1c / 4]);
     ::munmap(bar, length);
-    // CC.EN, CSTS.RDY, CSTS.CFS. SHST=complete alone is normal on detach.
-    if ((cc & 1u) || (csts & 3u))
+    // CC.EN, CSTS.RDY and CSTS.CFS must all be clear. Accept only
+    // normal or completed shutdown, never an in-progress or unknown state.
+    const auto shutdown = (csts >> 2) & 3u;
+    if ((cc & 1u) || (csts & 3u) || (shutdown != 0 && shutdown != 2))
         throw std::runtime_error("unsafe UIO NVMe state: fence writers and reset controller before SPDK attach");
 }
 } // namespace tower

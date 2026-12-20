@@ -54,17 +54,20 @@ static void attach_states() {
     };
     for (auto driver : {"uio_pci_generic", "igb_uio"}) {
         bind(driver);
-        status(0, 0);
-        check_pcie_attach(dev);
-        status(0, 8);
-        check_pcie_attach(dev);
-        for (auto state : {1u, 2u, 0xffffffffu}) {
+        // Exercise every RDY, CFS and SHST combination. A prior
+        // subsystem reset indication alone does not change the result.
+        for (uint32_t state = 0; state < 32; ++state) {
             status(0, state);
+            if (state == 0 || state == 8 || state == 16 || state == 24)
+                check_pcie_attach(dev);
+            else
+                refused();
+            status(0x460001, state);
             refused();
         }
-        status(0x460001, 0);
+        status(0, 0xffffffffu);
         refused();
-        status(0x460001, 1);
+        status(0xffffffffu, 0);
         refused();
     }
     fs::remove_all(dev);

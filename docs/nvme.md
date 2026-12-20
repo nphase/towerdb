@@ -45,7 +45,7 @@ Collect the four READ lines in order. Run `python3 ci/nvme_report.py measurement
 
 ## PCIe restart safety
 
-[Forced UIO restarts corrupted data in a virtual PCIe test](remote-ssd.md#failed-recovery-on-direct-reattachment). After a process loss, stop all users, reset the dedicated controller under operator control and confirm exclusive ownership before attaching again. An offline verifier also attaches to the controller. The UIO startup guard applies before SPDK initialization in both the server and offline tools.
+[Forced UIO restarts corrupted data in a virtual PCIe test](remote-ssd.md#failed-recovery-on-direct-reattachment). After a process loss, stop all users, reset the dedicated controller under operator control and confirm exclusive ownership before attaching again. An offline verifier also attaches to the controller. The UIO startup guard applies before SPDK initialization in both the server and offline tools. It now also refuses an in-progress or unrecognized shutdown state. The [archived image audit](ssd-image.md) identified 15 non-expiring values missing from the original captured region.
 
 ## Google Cloud virtual PCIe results
 
