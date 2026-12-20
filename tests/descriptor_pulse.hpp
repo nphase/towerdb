@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: BUSL-1.1
+#pragma once
+#include "socket_trace.hpp"
+#include <array>
+#include <atomic>
+
+namespace tower::scratch {
+// Confined to towerd_pulse and the local RAM target. Delay consumption of a
+// successful asynchronous descriptor completion. The queue pair stays live.
+struct DescriptorPulse {
+    static constexpr unsigned rounds = 8, length = 79;
+    static constexpr uint64_t second = 1000000000;
+    struct Record {
+        uint64_t origin, sequence, observed, delay, released;
+    };
+    static_assert(sizeof(Record) == 40);
+
+    struct Plan {
+        SocketTrace<Record, 4 * length * rounds> log{"TOWER_PULSE_FD"};
+        std::atomic<uint64_t> origin{0};
+        std::array<uint64_t, length> delays{};
+        unsigned stride = 1, copies = 1;
+
+        Plan() {
+            const auto* raw = std::getenv("TOWER_PULSE_PLAN");
+            if (!raw || log.samples().empty())
+                throw std::invalid_argument("missing pulse plan");
+            std::string_view text(raw);
+            auto take = [&](auto& value) {
+                auto p = text.data();
+                auto end = p + text.size();
+                auto r = std::from_chars(p, end, value);
+                if (r.ec != std::errc{} || r.ptr == end || *r.ptr != ',')
+                    throw std::invalid_argument("invalid pulse plan");
+                text.remove_prefix(r.ptr - p + 1);
+            };
+            take(copies);
+            take(stride);
+            if ((stride != 1 && stride != 6) || (copies != 1 && copies != 2))
+                throw std::invalid_argument("invalid pulse spacing");
+            for (auto& ns : delays) {
+                take(ns);
+                if (ns > 4000000)
+                    throw std::invalid_argument("invalid pulse duration");
+            }
+            if (!text.empty())
+                throw std::invalid_argument("extra pulse durations");
+        }
+    };
+    static Plan& schedule() {
+        static Plan plan;
+        return plan;
+    }
+    Plan& plan = schedule();
+    Record* waiting = nullptr;
+    uint64_t sequence = 0;
+    unsigned round = 0, index = 0, skip = 0;
+
+    bool ready(size_t owner) {
+        if (waiting) {
+            auto now = stamp();
+            if (now - waiting->observed < waiting->delay)
+                return false;
+            waiting->released = now;
+            waiting = nullptr;
+            return true;
+        }
+        if (round == rounds)
+            return true;
+        ++sequence;
+        auto now = stamp();
+        auto origin = plan.origin.load();
+        // Preload finishes below 3000 per owner. The first owner across
+        // that mark arms all four. Confirm against the client clock later.
+        if (!origin && sequence == 3000) {
+            plan.origin.compare_exchange_strong(origin, now);
+            origin = plan.origin.load();
+        }
+        if (!origin || now < origin + (round / plan.copies) * plan.copies * second)
+            return true;
+        if (skip) {
+            --skip;
+            return true;
+        }
+        auto& row = plan.log.samples()[(owner * rounds + round) * length + index];
+        row = {origin, sequence, now, plan.delays[index], 0};
+        if (++index == length) {
+            index = 0;
+            ++round;
+        }
+        if (index || round % plan.copies) {
+            skip = plan.stride - 1;
+        }
+        if (!row.delay) {
+            row.released = now;
+            return true;
+        }
+        waiting = &row;
+        return false;
+    }
+};
+} // namespace tower::scratch

@@ -6,6 +6,9 @@
 #include "scratch.hpp"
 #include "rotation.hpp"
 #endif
+#ifdef TOWER_DESCRIPTOR_PULSE
+#include "descriptor_pulse.hpp"
+#endif
 #include "nvme_reads.hpp"
 #include "progress_trace.hpp"
 #include <fstream>
@@ -286,11 +289,18 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         if (publication.submit_failed(rc))
             throw std::runtime_error("NVMe relocation submission failed");
     }
+#ifdef TOWER_DESCRIPTOR_PULSE
+    scratch::DescriptorPulse pulse;
+#endif
     bool step_done() override {
         if (!publication.done)
             poll_reads();
         if (publication.error)
             throw std::runtime_error("NVMe commit completion failed");
+#ifdef TOWER_DESCRIPTOR_PULSE
+        if (publication.done && current_stage() == Stage::descriptor)
+            return pulse.ready(slice->owner);
+#endif
         return publication.done;
     }
 
@@ -468,6 +478,12 @@ NvmeSet connect_drives(const std::vector<std::string>& routes, unsigned nsid, bo
 #ifdef TOWER_SCRATCH
     if (nsid != 1 || routes.size() != 1 || count != 4 || layout || restore_serial)
         throw std::invalid_argument("scratch requires one controller and four owners");
+#endif
+#ifdef TOWER_DESCRIPTOR_PULSE
+    if (!tcp || nsid != 1 || routes.size() != 1 || count != 4 || layout || restore_serial ||
+        routes.front() != "trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 "
+                          "subnqn:nqn.2025-01.io.towerdb:stall")
+        throw std::invalid_argument("descriptor pulses require the local four-owner test target");
 #endif
     auto admin = std::make_shared<Controllers>();
     admin->attached.reserve(routes.size());

@@ -24,6 +24,16 @@ def paired_order():
             for case in (pair if i < 2 else reversed(pair))]
 
 
+def pulse_order(pilot=False, paired=False):
+    arms = ("plain", "spaced", "burst", "yield", "paced")
+    if paired:
+        arms = tuple(arm+"pair" for arm in arms[1:])
+    elif not pilot:
+        arms += ("solo",)
+    return [f"cycle-dpulse{arm}-7820-packed-{i}" for i in (1, 2)
+            for arm in (arms if i == 1 else reversed(arms))]
+
+
 def sector_order():
     return [f"cycle-{mode}-7820-packed-{i}" for mode, i in
             (("pages", 1), ("sectors", 1), ("sectors", 2), ("pages", 2))]
@@ -280,10 +290,11 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     sector = row["case"] in sector_order()
     minute = sector or suite in ("minute", "gaps", "proxy", "group-probes", "independent", *ADMISSIONS)
     wire = suite is not None
-    live = sector or row["case"] in live_order() or wire
+    pulse = row["case"] in pulse_order() + pulse_order(paired=True)
+    live = sector or pulse or row["case"] in live_order() or wire
     rate = int(row["case"].split("-")[2]) if wire else 16000
     check(traced or live or row["case"] in order(timed), "unknown trial")
-    seconds = 300 if suite in STREAMING else 60 if minute else 6 if traced or live else 12
+    seconds = 300 if suite in STREAMING else 60 if minute else 6 if traced or (live and not pulse) else 12
     control = space_arm(row["case"]) if suite in SPACE else None
     clients = control["clients"] if control else 20
     if suite in MAINTENANCE:
@@ -323,6 +334,11 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
                     pack_reclaim=int(pack), group_sets=8, pace_groups=1, queued_commit_gets=1,
                     work_budgets=1, adaptive_wake=1, poll_us=250, rotate_accept=1, expiry_budget=8,
                     async_expiry=1, ring_start_pct=93, rejected_commands=0)
+    if pulse:
+        if label == "cycle-dpulsesolo":
+            expected.update(group_sets=1, pace_groups=0)
+        expected.update(yield_reclaim=int(label.startswith("cycle-dpulseyield")),
+                        pace_reclaim=int(label.startswith("cycle-dpulsepaced")))
     if sector:
         expected.update(sector_gets=int(label == "cycle-sectors"), share_gets=0)
         check(row["reopened_sector_gets"] == 0, "sector reads enabled on recovery")

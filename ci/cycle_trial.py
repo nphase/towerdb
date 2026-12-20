@@ -11,7 +11,7 @@ import time
 
 from allocator_trial import OPTIONS
 from cycle_ledger import expires, key, layout, replay, value
-from cycle_report import SPACE, WIRE_SUITES, early_probe_order, group_probe_order, independent_order, matched_mget_order, overwrite_order, probe_queue_order, publish_order, sector_order
+from cycle_report import SPACE, WIRE_SUITES, early_probe_order, group_probe_order, independent_order, matched_mget_order, overwrite_order, probe_queue_order, publish_order, pulse_order, sector_order
 from durable_report import check
 from fill_report import read
 from route_trial import measure, serve
@@ -34,7 +34,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     label, count, policy, rep = path.name.rsplit("-", 3)
     traced = label.startswith(("cycle-trace-", "cycle-clock"))
     sector = path.name in sector_order()
-    live = sector or label == "cycle-live" or driver is not None
+    pulse = path.name in pulse_order() + pulse_order(paired=True)
+    live = sector or pulse or label == "cycle-live" or driver is not None
     switches = {"base": [], "probe": ["--ttl-probes"], "space": ["--ttl-reclaim"],
                 "both": ["--async-ttl-sets"]}
     mode = label.removeprefix("cycle-trace-") if traced else "both"
@@ -44,6 +45,14 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     check(policy in ("single", "packed") and
           (rep in ("1", "2") or (capture and rep in ("3", "4"))), "workload")
     options = list(OPTIONS)
+    solo = pulse and label == "cycle-dpulsesolo"
+    if solo:
+        options[options.index("--group-sets")+1] = "1"
+        options.remove("--pace-groups")
+    if pulse and label.startswith("cycle-dpulseyield"):
+        options.append("--yield-reclaim")
+    if pulse and label.startswith("cycle-dpulsepaced"):
+        options.append("--pace-reclaim")
     if sector and label == "cycle-sectors":
         options.append("--sector-gets")
     independent = path.name in independent_order()
@@ -86,7 +95,7 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
         options.append("--pack-reclaim")
     trace = ["--trace-capacity"] if traced else []
     cmd = ["taskset", "-c", "10,11", "./latency", *trace, "--churn-ms", "100", "--windows-local",
-           "--poll-workers", "2", "--auth", "6380", "20", "16000", "60" if sector else "6" if traced or live else "12", count]
+           "--poll-workers", "2", "--auth", "6380", "20", "16000", "60" if sector else "6" if traced or (live and not pulse) else "12", count]
     count = int(count)
     server = (path/"server").open("x") if traced else nullcontext(subprocess.DEVNULL)
     fixture = dict(limit=2048, mtls=mtls)
@@ -109,6 +118,16 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
         check(controller_bytes() == [0] * 4, "expected fresh targets")
     with ExitStack() as stack, server as log:
         fd = None
+        timing = {}
+        if pulse:
+            from owner_watch import sealed_recording
+            from descriptor_pulses import PLAN_SIZE, TIMING_SIZE, plan
+            pulse_fd = stack.enter_context(sealed_recording(PLAN_SIZE))
+            timing_fd = stack.enter_context(sealed_recording(TIMING_SIZE))
+            fixture["pulse"] = (pulse_fd, plan(path.name))
+            timing["timing_fd"] = timing_fd
+            cmd[3] = "./latency_scratch"
+            cmd[6:6] = ["--cycle-timing-fd", str(timing_fd)]
         if capture:
             from owner_watch import recorder, snapshot
             check((multi or arrays) and not traced, "invalid owner fixture")
@@ -143,7 +162,7 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
               base["keys"] == base["checkpoints"] == 0 and
               base["commit_generations"] == 4,
               "fresh target")
-        result = driver(path, p) if driver else measure(path, cmd, p, capacity=True)
+        result = driver(path, p) if driver else measure(path, cmd, p, capacity=True, **timing)
         if expiry_fd is not None:
             result["expiry_watch"] = 1
         end = time.monotonic() + 10
@@ -153,6 +172,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             time.sleep(.005)
             m = client.info()
         info = {k: m[k] for k in FIELDS}
+        if pulse:
+            info.update(yield_reclaim=m["yield_reclaim"], pace_reclaim=m["pace_reclaim"])
         if sector:
             info.update(sector_gets=m["sector_gets"], share_gets=m["share_gets"])
             check(m["sector_gets"] == (label == "cycle-sectors") and not m["share_gets"], "read policy")
@@ -204,7 +225,7 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
         info["owners"] = []
         for i in range(4):
             prefix = f"reactor_{i}_"
-            o = {k: m[prefix+k] for k in PER_OWNER}
+            o = {k: m[prefix+k] for k in PER_OWNER if not (solo and k == "ring_paced_groups")}
             if scratch and scratch.get("cache"):
                 for k in ("cached_gets", "unplanned_gets", "cached_expiry_sources"):
                     o[k] = m[prefix+k]
@@ -240,6 +261,10 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             if live:
                 for k in ("ring_extra_runs", "ring_extra_ns", "ring_extra_max_ns", "ring_extra_ge_250us"):
                     o[k] = m[prefix+k]
+            if pulse:
+                for k in ("ring_reclaim_yields", "ring_reclaim_growth", "ring_reclaim_timer", "ring_reclaim_pressure"):
+                    if prefix+k in m:
+                        o[k] = m[prefix+k]
             if sector and m["sector_gets"]:
                 for k in ("get_sector_bytes", "trimmed_gets", "get_bytes_saved"):
                     o[k] = m[prefix+k]
@@ -254,6 +279,10 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
         else:
             p.kill()
             check(p.wait(12) == -signal.SIGKILL, "expected process loss")
+        if pulse:
+            del fixture["pulse"]
+            (path/"pulses.bin").write_bytes(os.pread(pulse_fd, PLAN_SIZE, 0))
+            (path/"timings.bin").write_bytes(os.pread(timing_fd, TIMING_SIZE, 0))
         if requests is not None:
             data = os.pread(requests, size, 0)
             check(len(data) == size, "short SSD recording")

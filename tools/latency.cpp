@@ -223,11 +223,15 @@ int main(int argc, char** argv) try {
         argv += 2;
     }
     int timing_fd = -1;
-    if (argc > 2 && std::string_view(argv[1]) == "--live-timing-fd") {
+    bool cycle_timing = false;
+#ifdef TOWER_SCRATCH
+    cycle_timing = argc > 2 && std::string_view(argv[1]) == "--cycle-timing-fd";
+#endif
+    if (cycle_timing || (argc > 2 && std::string_view(argv[1]) == "--live-timing-fd")) {
         std::string_view fd(argv[2]);
         auto end = fd.data() + fd.size();
         auto [p, ec] = std::from_chars(fd.data(), end, timing_fd);
-        if (!live_first || ec != std::errc{} || p != end || timing_fd < 3)
+        if ((!live_first && !cycle_timing) || ec != std::errc{} || p != end || timing_fd < 3)
             return 2;
         argc -= 2;
         argv += 2;
@@ -425,11 +429,14 @@ int main(int argc, char** argv) try {
         int64_t sent, finish, gap_end, gap;
     };
     static_assert(sizeof(Timing) == 32);
+    if (cycle_timing && (!local_windows || !churn || live_first || live_stages || tls ||
+                         clients != 20 || poll_workers != 2 || rate != 16000 || seconds != 12))
+        return 2;
     if (timing_fd >= 0) {
 #ifdef __linux__
         struct stat st{};
         constexpr int seals = F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL;
-        if (std::string_view(options[2]) != "127.0.0.1" || operations > 262144 ||
+        if ((!cycle_timing && std::string_view(options[2]) != "127.0.0.1") || operations > 262144 ||
             fcntl(timing_fd, F_GET_SEALS) != seals || fstat(timing_fd, &st) ||
             !S_ISREG(st.st_mode) || st.st_nlink || st.st_size != off_t(8 + operations * sizeof(Timing)))
             return 2;
@@ -1048,15 +1055,6 @@ int main(int argc, char** argv) try {
 #endif
     if (failed)
         throw std::runtime_error("benchmark request failed, incomplete results, " + first_error);
-#ifdef __linux__
-    if (timing_fd >= 0) {
-        const int64_t origin = ns(start.time_since_epoch());
-        auto bytes = timings.size() * sizeof(Timing);
-        if (pwrite(timing_fd, timings.data(), bytes, sizeof(origin)) != ssize_t(bytes) ||
-            pwrite(timing_fd, &origin, sizeof(origin), 0) != sizeof(origin))
-            throw std::runtime_error("incomplete live timing recording");
-    }
-#endif
     if (watch_origin)
         std::cout << "WATCH_ORIGIN " << ns(start.time_since_epoch()) << '\n';
     if (watch)
@@ -1079,6 +1077,15 @@ int main(int argc, char** argv) try {
     }
     if (windows && !streaming)
         report_windows();
+#ifdef __linux__
+    if (timing_fd >= 0) {
+        const int64_t origin = ns(start.time_since_epoch());
+        auto bytes = timings.size() * sizeof(Timing);
+        if (pwrite(timing_fd, timings.data(), bytes, sizeof(origin)) != ssize_t(bytes) ||
+            pwrite(timing_fd, &origin, sizeof(origin), 0) != sizeof(origin))
+            throw std::runtime_error("incomplete live timing recording");
+    }
+#endif
     if (origins)
         origins->close();
     if (route_mode)

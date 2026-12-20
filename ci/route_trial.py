@@ -19,13 +19,16 @@ from network_trial import process, wait_port
 
 
 def measure(output, cmd, p, *, capacity=False, watch_target=None, timeout=90,
-            socket_fd=None, poll_readiness=False, worker_fd=None):
+            socket_fd=None, poll_readiness=False, worker_fd=None, timing_fd=None):
     def cpu():
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
         return round((usage.ru_utime + usage.ru_stime) * 1e9)
     begin, server, client = time.monotonic_ns(), ticks(p), cpu()
     with (output / "client").open("x") as out:
-        if socket_fd is not None:
+        if timing_fd is not None:
+            check(socket_fd is watch_target is None and "--cycle-timing-fd" in cmd, "wrong timing client")
+            proc = subprocess.run(cmd, env=env, stdout=out, timeout=timeout, pass_fds=(timing_fd,))
+        elif socket_fd is not None:
             check(watch_target is None and "./latency_scratch" in cmd, "scratch client required")
             settings = dict(env, TOWER_SCRATCH_SOCKET_FD=str(socket_fd))
             settings.pop("TOWER_SCRATCH_POLL", None)
