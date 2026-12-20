@@ -63,6 +63,8 @@ On slot 8 a further 4,096 overwrites changed every value before SIGKILL. The pat
 
 [Repeating the local test without added holds](guest-period.md) reproduced 4,684 Linux GETs reaching the same threshold. All were scheduled within a two-second window that contained 31 gaps of at least 1 ms across four owners, two client workers and a spare CPU. The guest also showed recurring gaps without any storage workload. The seven bursts on the two cloud machines still require independent evidence.
 
+[Following the GETs through the RAM target](read-timing.md#replaying-shorter-stages) found 10,207 reads reaching 47.186 ms in ten instrumented schedules. All were due in predicted minute windows. On the worst of those runs, even removing complete GET storage commands in a per-connection replay still left 83.49 ms p99. Do not extrapolate those target service times to the virtual PCIe controller.
+
 In [2,597 groups of delayed descriptors across four owners](descriptor-progress.md) a GET started and completed its storage read within the middle half of every first write. This rules out a complete stop throughout those later writes. The earlier capture lacked the required callback timestamps.
 
 In two [later minutes with individual callbacks](descriptor-impact.md), a single write lasting under 3 ms coincided with the start of queues on 12 connections. In both, capping earlier writes in the owner queue helped scheduled GET p99 more in replay than capping only a SET's own descriptor. Both durability flushes retained their measured durations.

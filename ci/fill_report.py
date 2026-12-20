@@ -15,7 +15,7 @@ def read(path):
     check(row["case"] == path.name, "wrong case")
     streamed = {}
     watched = row.get("expiry_watch") == 1 and path.name.startswith(
-        ("cycle-steps-", "cycle-dpulse", "cycle-nativepostcheck", "cycle-nativeduringcheck", "cycle-nativeparallel-", "cycle-nativeserial-"))
+        ("cycle-steps-", "cycle-ends-", "cycle-dpulse", "cycle-nativepostcheck", "cycle-nativeduringcheck", "cycle-nativeparallel-", "cycle-nativeserial-"))
     for line in (path / "client").read_text().splitlines():
         key, *parts = line.split()
         if path.name.startswith(("mark-", "span-", "tick-", "pair-", "path-", "resume-", "hold-", "issued-")) and key in ("CLIENT", "LOOPBACK_START"):
@@ -28,6 +28,7 @@ def read(path):
             row.setdefault("windows", []).append({k: int(v) for k, v in (p.split("=") for p in parts)})
             continue
         if key == "SCHEDULE_NS" and (watched or path.name.startswith((
+                "cycle-ends-pair-",
                 "cycle-nativeearlydelay-", "cycle-nativedraindelay-", "cycle-nativehotkeydelay-",
                 "cycle-nativediskkeydelay-", "cycle-nativepublish", "cycle-nativedrainwrite",
                 "cycle-nativepostcheck", "cycle-nativeduringcheck"))):
@@ -59,7 +60,7 @@ def read(path):
             check(not parts and key not in row, "invalid streaming footer")
             row[key] = streamed
             continue
-        if path.name.startswith("cycle-steps-") and key in ("WORKER", "STEP"):
+        if path.name.startswith(("cycle-steps-", "cycle-ends-")) and key in ("WORKER", "STEP"):
             continue
         if key == "CLIENT" and watched:
             continue

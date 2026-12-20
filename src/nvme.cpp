@@ -10,6 +10,9 @@
 #include "descriptor_pulse.hpp"
 #endif
 #include "nvme_reads.hpp"
+#ifdef TOWER_READ_CLOCK
+#include "read_clock.hpp"
+#endif
 #include "progress_trace.hpp"
 #include <fstream>
 #include <spdk/env.h>
@@ -136,6 +139,9 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         bool done = false, error = false;
         uint32_t bytes = 0;
         ProgressTrace::Watch* watch = nullptr;
+#ifdef TOWER_READ_CLOCK
+        testing::ReadClock* read = nullptr;
+#endif
         bool submit_failed(int rc) {
             if (rc && watch) {
                 watch->release();
@@ -156,6 +162,9 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         if (!trace)
             return spdk_nvme_qpair_process_completions(queue, maximum);
         auto start = ProgressTrace::now();
+#ifdef TOWER_READ_CLOCK
+        testing::poll_start(start);
+#endif
         trace->poll_begin(start);
         auto rc = spdk_nvme_qpair_process_completions(queue, maximum);
         trace->poll_end(start, ProgressTrace::now());
@@ -164,8 +173,18 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
     static void callback(void* arg, const spdk_nvme_cpl* result) {
         auto& c = *static_cast<Completion*>(arg);
         c.error = spdk_nvme_cpl_is_error(result);
-        if (c.watch)
-            c.watch->finish(ProgressTrace::now(), !c.error);
+        if (c.watch) {
+            const auto at = ProgressTrace::now();
+#ifdef TOWER_READ_CLOCK
+            if (auto* r = c.read) {
+                r->cid = result->cid;
+                r->callback = at;
+                r->checks = c.watch->checks;
+                --testing::outstanding;
+            }
+#endif
+            c.watch->finish(at, !c.error);
+        }
         c.done = true;
     }
     void service() override {
@@ -349,9 +368,24 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
     void post_read(size_t slot, uint64_t sector, size_t bytes) {
         arm(pending[slot], 'R');
         pending[slot].bytes = bytes;
+#ifdef TOWER_READ_CLOCK
+        if (auto* r = testing::posting) {
+            auto* trace = pending[slot].watch;
+            if (!trace || r->issue)
+                throw std::logic_error("expected a single traced command");
+            pending[slot].read = r;
+            *r = {spdk_nvme_qpair_get_id(queue), 0, sector, bytes * factor / page,
+                  trace->start, 0, testing::history->count, 0};
+            ++testing::outstanding;
+        }
+#endif
         int rc = spdk_nvme_ns_cmd_read(ns, queue, async_dma + slot * 3 * page, sector,
                                        bytes * factor / page, callback, &pending[slot], 0);
         if (pending[slot].submit_failed(rc)) {
+#ifdef TOWER_READ_CLOCK
+            if (pending[slot].read)
+                --testing::outstanding;
+#endif
             slots.release(slot);
             throw std::runtime_error("NVMe read submission failed");
         }

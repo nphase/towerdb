@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "work_profile.hpp"
+#ifdef TOWER_READ_CLOCK
+#include "read_clock.hpp"
+#endif
 #ifdef TOWER_EXPIRY_WATCH
 #include "expiry_watch.hpp"
 #endif
@@ -31,6 +34,9 @@ struct RequestTrace {
     Time posted{}, dequeued{}, released{}, received{};
     size_t free_pages = 0;
     bool refused = false, copying = false;
+#ifdef TOWER_READ_CLOCK
+    testing::ReadClock read{};
+#endif
 #ifdef TOWER_EXPIRY_WATCH
     testing::ExpiryDecision expiry{};
 #endif
@@ -64,9 +70,14 @@ struct RequestSample {
 #ifdef TOWER_EXPIRY_WATCH
     testing::ExpiryDecision expiry{};
     uint64_t complete = 0;
+#ifdef TOWER_READ_CLOCK
+    testing::ReadClock read{};
+#endif
 #endif
 };
-#ifdef TOWER_EXPIRY_WATCH
+#ifdef TOWER_READ_CLOCK
+static_assert(sizeof(RequestSample) == 33 * sizeof(uint64_t));
+#elif defined(TOWER_EXPIRY_WATCH)
 static_assert(sizeof(RequestSample) == 25 * sizeof(uint64_t));
 #else
 static_assert(sizeof(RequestSample) == 19 * sizeof(uint64_t));
@@ -162,6 +173,9 @@ class RequestLog {
             ns(r.posted), ns(r.dequeued), ns(r.released), ns(r.received)};
 #ifdef TOWER_EXPIRY_WATCH
         sample.expiry = r.expiry;
+#ifdef TOWER_READ_CLOCK
+        sample.read = r.read;
+#endif
         // A killed server can leave an incomplete row. The harness must
         // discard it even if some of the request timestamps are nonzero.
         std::atomic_ref<uint64_t>(sample.complete).store(1, std::memory_order_release);

@@ -32,16 +32,16 @@ def cases(pilot):
             for i, (place, mode) in enumerate(order, 1)]
 
 
-def issue(folder, certs, binary, port, secret, place, mode):
+def issue(folder, certs, binary, port, secret, place, mode, *, host=None, announce=False):
     local = place == "linux"
     cmd = ["taskset", "-c", "10,11"] if local else []
     cmd.append(binary)
     if mode != "plain":
         cmd.append("--trace-requests")
     cmd.extend(["--churn-ms", "100", "--windows-gaps", "--poll-workers", "2"])
-    if mode != "plain":
+    if announce or mode != "plain":
         cmd.append("--announce-start")
-    cmd.extend(["--tls", "tower-test" if local else "127.0.0.1",
+    cmd.extend(["--tls", host or ("tower-test" if local else "127.0.0.1"),
                 certs/"server-ca.crt", certs/"client.crt", certs/"client.key",
                 str(port), "20", str(RATE), str(SECONDS), str(KEYS)])
     with (folder/"client").open("xb") as log:

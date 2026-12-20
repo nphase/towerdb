@@ -1728,6 +1728,13 @@ struct Server {
         if (!sockets.empty() && (!cfg.request_watch_fd || cfg.mtls_bind.empty()))
             throw std::invalid_argument("socket tracing requires mTLS and request recording");
 #endif
+#ifdef TOWER_READ_CLOCK
+        scratch::SocketTrace<testing::PollHistory, 4> polls("TOWER_TEST_POLL_FD");
+        testing::histories = polls.samples();
+        if (cfg.shards != 4 || testing::histories.size() != 4 || !watch_buffer ||
+            !cfg.request_watch_fd || cfg.share_gets || cfg.cache_mib || cfg.mtls_bind.empty())
+            throw std::invalid_argument("poll tracing requires the four-owner uncached test server");
+#endif
         RequestWatch recording(cfg.request_watch_fd);
         if (cfg.trace_requests || cfg.trace_owners)
             requests = std::make_shared<RequestLog>(cfg.shards, cfg.trace_cpu, cfg.trace_work,

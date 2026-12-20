@@ -67,7 +67,7 @@ def refused(n, reason, *extra, allowed=cpus):
 @contextmanager
 def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, limit=None, startup=15,
           transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None, mtls=None, watch_fd=None, request_fd=None,
-          allowed=cpus, scratch=None, expiry_watch=False, pulse=None, pulse_classes=None, step_watch=False):
+          allowed=cpus, scratch=None, expiry_watch=False, pulse=None, pulse_classes=None, step_watch=False, poll_fd=None):
     cmd = command(n, *extra, mode=mode, allowed=allowed, seastar=seastar, limit=limit, transport=transport, meter=meter,
                   nvme_set=nvme_set, scratch=scratch)
     if expiry_watch:
@@ -77,6 +77,10 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
         assert expiry_watch and watch_fd is not None and mtls and transport == TRANSPORT and not nvme_set
         cmd[3] = "./towerd_steps"
     server_env = dict(env, LD_PRELOAD="libmimalloc.so.2") if mimalloc else env
+    if poll_fd is not None:
+        assert step_watch and cmd[3] == "./towerd_steps" and mtls[0] == "127.0.0.1"
+        cmd[3] = "./towerd_endpoints"
+        server_env = dict(server_env, TOWER_TEST_POLL_FD=str(poll_fd))
     pulse_fd = None
     if pulse is not None:
         assert n == 4 and transport == TRANSPORT and not nvme_set and cmd[3] == "./towerd"
@@ -108,7 +112,7 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
     publication_fd = scratch.get("publication_fd") if scratch and request_fd is not None else None
     if publication_fd is not None:
         server_env = dict(server_env, TOWER_SCRATCH_PUBLICATION_FD=str(publication_fd))
-    descriptors = watch_fd, request_fd, socket_fd, publication_fd, pulse_fd, pulse_classes
+    descriptors = watch_fd, request_fd, socket_fd, publication_fd, pulse_fd, pulse_classes, poll_fd
     p = subprocess.Popen(cmd, env=server_env, stdout=stdout,
                          pass_fds=tuple(fd for fd in descriptors if fd is not None))
     try:

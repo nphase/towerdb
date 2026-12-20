@@ -42,7 +42,7 @@ def receive():
 
 
 @contextmanager
-def ram(root):
+def ram(root, *, read_fd=None, delay=False):
     # No PCI access, device mounts or non-loopback transport listeners.
     sock = root/"rpc.sock"
     def rpc(*args):
@@ -53,8 +53,13 @@ def ram(root):
         check(len(devices) == 1 and devices[0]["name"] == "scratch", "unexpected backing store")
         return devices[0]["bytes_written"]
 
-    with subprocess.Popen(["/opt/spdk/build/bin/nvmf_tgt", "--no-pci", "--no-huge", "-r", sock,
-                           "-s", "1024", "-m", "0x2"], stdout=sys.stderr) as proc:
+    target = ["/opt/spdk/build/bin/nvmf_tgt", "--no-pci", "--no-huge", "-r", sock,
+              "-s", "1024", "-m", "0x2"]
+    files = ()
+    if read_fd is not None:
+        target = ["./tower_reads", sock, str(read_fd), "delay" if delay else "plain"]
+        files = (read_fd,)
+    with subprocess.Popen(target, stdout=sys.stderr, pass_fds=files) as proc:
         try:
             until = time.monotonic() + 15
             while not sock.is_socket():

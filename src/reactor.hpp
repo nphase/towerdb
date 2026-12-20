@@ -1560,6 +1560,10 @@ template <class Clock> class BasicReactor {
                 if (trace)
                     s.issued = clock.now();
                 if (!share_gets || !pending || !join_get(i)) {
+#ifdef TOWER_READ_CLOCK
+                    testing::AttachRead arm(target.request ? &target.request->read : nullptr,
+                                            target.request ? target.request->owner : 0);
+#endif
                     const auto range = get_range(*plan);
                     if (range.bytes == plan->pages * page) {
                         reader->submit(i, plan->block, plan->pages);
