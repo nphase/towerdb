@@ -5,9 +5,11 @@
 #include "store.hpp"
 #include "request_trace.hpp"
 #ifdef TOWER_SCRATCH
-#include "scratch.hpp"
-#include "worker_progress.hpp"
+#include "socket_trace.hpp"
 #include "response_control.hpp"
+#endif
+#if defined(TOWER_SCRATCH) || defined(TOWER_POLL_STEPS)
+#include "worker_progress.hpp"
 #endif
 #include "latency_connection.hpp"
 #include "owner_sockets.hpp"
@@ -172,7 +174,10 @@ int main(int argc, char** argv) try {
                           (argc > 1 && std::string_view(argv[1]) == "--trace-loopback");
     const bool relative_trace = argc > 1 && std::string_view(argv[1]) == "--trace-requests";
     bool trace = loopback || relative_trace;
-    if (trace) {
+    // Arrival logs reuse the bounded window samples. They need no server
+    // instrumentation, absolute clock origin or TOWER.TRACE handshake.
+    const bool arrivals = argc > 1 && std::string_view(argv[1]) == "--trace-arrivals";
+    if (trace || arrivals) {
         --argc;
         ++argv;
     }
@@ -341,6 +346,9 @@ int main(int argc, char** argv) try {
     }
     const auto flag = argc > 1 ? std::string_view(argv[1]) : std::string_view{};
     bool tls = flag == "--tls", auth = tls || flag == "--auth";
+    if (arrivals && (!churn || !windows || local_windows || streaming || announce ||
+                     prepare_only || timing_fd >= 0))
+        return 2;
     if (churn && !poll_workers)
         return 2;
     auto options = argv;
@@ -358,7 +366,7 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
-               "latency [--trace-capacity | --trace-requests | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
+               "latency [--trace-capacity | --trace-requests | --trace-arrivals | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
                "latency --churn-ms N --live-range FIRST [--live-timing-fd FD [--live-stages]] --verify-mget OWNERS --windows-stream "
                "[--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N --tls HOST CA CERT KEY PORT 20 RATE SECONDS KEYS\n"
@@ -423,6 +431,12 @@ int main(int argc, char** argv) try {
     if (watch_cpu >= 0)
         bench::PollWatch::validate(poll_workers, watch_cpu, report_cpu);
     auto operations = int64_t(rate) * seconds;
+#ifdef TOWER_POLL_STEPS
+    if (!relative_trace || !tls || !poll_gaps || !announce || poll_workers != 2 ||
+        clients != 20 || operations > int64_t(tower::RequestTrace::group_limit))
+        return 2;
+    auto worker_log = std::make_unique<tower::scratch::WorkerLog>();
+#endif
     // A bounded, same-host diagnostic. Publish the timing rows only after
     // all responses have been checked. The public stream format is unchanged.
     struct Timing {
@@ -815,7 +829,7 @@ int main(int argc, char** argv) try {
                     return;
                 }
                 auto* progress = watch ? &watch->workers[w] : nullptr;
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_POLL_STEPS)
                 tower::scratch::WorkerProgress steps(worker_log ? &worker_log->threads[w] : nullptr);
 #endif
                 int active = 0;
@@ -833,9 +847,9 @@ int main(int argc, char** argv) try {
                         if (l.slot >= operations)
                             continue;
                         const auto now = Clock::now();
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_POLL_STEPS)
                         if (worker_log)
-                            steps.mark(tower::scratch::stamp(now), l.slot, !l.pending ?
+                            steps.mark(ns(now.time_since_epoch()), l.slot, !l.pending ?
                                 (now < l.target ? 'I' : 'W') : l.pending->remaining.empty() ? 'R' : 'W');
 #endif
                         if (progress)
@@ -875,8 +889,10 @@ int main(int argc, char** argv) try {
 #ifdef TOWER_SCRATCH
                         if (!sockets.empty())
                             sockets[l.slot].gap = gaps[l.slot].ns;
+#endif
+#if defined(TOWER_SCRATCH) || defined(TOWER_POLL_STEPS)
                         if (worker_log)
-                            steps.mark(tower::scratch::stamp(finish), l.slot, 'C');
+                            steps.mark(ns(finish.time_since_epoch()), l.slot, 'C');
 #endif
                         complete(i, l, l.pending->accepted, finish);
                         l.pending.reset();
@@ -886,9 +902,9 @@ int main(int argc, char** argv) try {
                             --active;
                     }
                 }
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_POLL_STEPS)
                 if (worker_log)
-                    steps.mark(tower::scratch::stamp(), 0, 0);
+                    steps.mark(ns(Clock::now().time_since_epoch()), 0, 0);
 #endif
                 if (progress)
                     progress->sample(Clock::now());
@@ -1055,6 +1071,20 @@ int main(int argc, char** argv) try {
 #endif
     if (failed)
         throw std::runtime_error("benchmark request failed, incomplete results, " + first_error);
+#ifdef TOWER_POLL_STEPS
+    // Write only after both workers have finished. Times on this clock
+    // may only be compared with the same client's schedule.
+    for (int id = 0; id < 2; ++id) {
+        auto& w = worker_log->threads[id];
+        std::cout << "WORKER " << id << ' ' << w.first << ' ' << w.last << ' ' << w.marks
+                  << ' ' << w.count << '\n';
+        for (size_t j = 0; j < w.count; ++j) {
+            auto& e = w.events[j];
+            std::cout << "STEP " << id << ' ' << char(e.kind) << ' ' << e.slot
+                      << ' ' << e.begin << ' ' << e.end << ' ' << e.cpu_upper << '\n';
+        }
+    }
+#endif
     if (watch_origin)
         std::cout << "WATCH_ORIGIN " << ns(start.time_since_epoch()) << '\n';
     if (watch)
@@ -1066,14 +1096,22 @@ int main(int argc, char** argv) try {
     if (pause_us)
         std::cout << "PAUSE " << pause_slot << ' ' << pause_us << ' ' << pause_begin << ' '
                   << pause_end << '\n';
-    for (size_t j = 0; (trace || dispatch_trace) && j < samples.size(); ++j) {
+#ifdef TOWER_POLL_STEPS
+    constexpr bool log_gap = true;
+#else
+    const bool log_gap = arrivals && poll_gaps;
+#endif
+    for (size_t j = 0; (trace || dispatch_trace || arrivals) && j < samples.size(); ++j) {
         auto& s = samples[j];
         std::cout << (dispatch_trace ? "TIMING " : "CLIENT ") << j % clients + 1 << ' ' << j / clients
                   << (s.get ? " GET" : s.accepted ? " SET" : " REFUSED")
                   << ' ' << s.scheduled;
         if (dispatch_trace)
             std::cout << ' ' << pacing[j].prepared << ' ' << pacing[j].awake;
-        std::cout << ' ' << s.sent << ' ' << s.finish << '\n';
+        std::cout << ' ' << s.sent << ' ' << s.finish;
+        if (log_gap)
+            std::cout << ' ' << gaps[j].end << ' ' << gaps[j].ns;
+        std::cout << '\n';
     }
     if (windows && !streaming)
         report_windows();

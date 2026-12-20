@@ -176,7 +176,15 @@ int main() {
     auto buffer = std::make_unique<tower::OwnerWatch::Buffer>();
     using tower::OwnerWatch;
     auto timeline = std::make_unique<OwnerWatch::Timeline>();
+    {
+        auto short_buffer = std::make_unique<OwnerWatch::Buffer>();
+        OwnerWatch probe(short_buffer.get(), nullptr, 250'000);
+        probe.io('R', 1, 250'000, 1, 250'000, 249'999);
+        probe.io('F', 1, 250'001, 1, 250'001, 250'000);
+        require(short_buffer->count == 1 && short_buffer->entries[0].kind == 'F');
+    }
     OwnerWatch watch(buffer.get(), timeline.get());
+    require(buffer->threshold_ns == 5'000'000);
     trace.owner_watch = &watch;
     auto undrained = [&] {
         try {

@@ -167,7 +167,19 @@ def benchmark(binary, root, port, password, host):
         env=dict(os.environ, TOWER_PASSWORD=password), timeout=15, text=True)
     assert "LOAD completed=400 " in churn and "GET samples=340 " in churn and "SET samples=60 " in churn
     assert " ttl_writes=6 " in churn and " blocked_ns=" in churn and "LOOPBACK_START" not in churn
-    assert password not in churn
+    assert password not in churn and "CLIENT " not in churn
+    arrivals = subprocess.check_output(
+        [binary, "--trace-arrivals", "--churn-ms", "100", "--windows-gaps", "--poll-workers", "2",
+         "--tls", host, root / "server-ca.crt", root / "client.crt", root / "client.key",
+         str(port), "20", "400", "1", "40"],
+        env=dict(os.environ, TOWER_PASSWORD=password), timeout=15, text=True)
+    assert not any(token in arrivals for token in ("LOOPBACK_START", "SCHEDULE_NS", password))
+    samples = [line.split() for line in arrivals.splitlines() if line.startswith("CLIENT ")]
+    assert len(samples) == 400
+    for j, (_, lane, seq, kind, *stamps) in enumerate(samples):
+        due, sent, finish, stop, gap = map(int, stamps)
+        assert kind in ("GET", "SET") and (int(lane), int(seq), due) == (j%20+1, j//20, j*2500000)
+        assert due <= sent <= stop-gap < stop <= finish
     if host == "127.0.0.1":
         log = root / "stream.log"
         env = dict(os.environ, TOWER_PASSWORD=password)

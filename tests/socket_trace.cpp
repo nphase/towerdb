@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
+#include "socket_trace.hpp"
 #include "worker_progress.hpp"
 #include <memory>
 #include <iostream>

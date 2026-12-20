@@ -88,6 +88,8 @@ In [16 isolated NVMe trials](docs/write-order.md), slow writes followed repeated
 
 [Replaying the recorded SSD spacing](docs/descriptor-timeline.md) produced 0.531–0.691 ms GET p99. All 1,523,200 GETs in the replay windows stayed below 47.186 ms. A later slowdown began after every connection had caught up. Its full-run p99 was 139.723 ms.
 
+[Tracing both client workers and all four owners](docs/guest-period.md) reproduced a long local queue without injecting a storage delay. In one run all six threads and an independent clock went quiet together 31 times for at least 1 ms. The original cloud capture lacks those measurements.
+
 [Read progress during slow writes](docs/descriptor-progress.md) rules out a continuous controller-wide stop throughout the first delayed descriptor in 2,597 four-owner episodes. GETs completed while all four descriptors were outstanding in 2,545 episodes. The original 47 ms run did not record these callbacks.
 
 [Tracing a delayed write across connections](docs/descriptor-impact.md) found a single descriptor overlapping queues on 12 of 20 sockets in two later virtual SSD runs. The diagnostic server now separates slow data and descriptor writes on native and Seastar.

@@ -52,6 +52,23 @@ for ttl, mode, workers, count in (("-1", "--windows-local", 2, 40),
         cmd.extend(["--poll-workers", str(workers)])
     assert subprocess.run([*cmd, "1", "20", "400", "1", str(count)], timeout=5).returncode == 2
 
+# The relative arrival log does not require the server-side trace command.
+for flags in (["--windows-local"], ["--windows-stream"], ["--windows", "--poll-workers", "2", "--announce-start"]):
+    args = flags if "--poll-workers" in flags else [*flags, "--poll-workers", "2"]
+    assert subprocess.run([latency, "--trace-arrivals", "--churn-ms", "100", *args,
+                           "1", "20", "400", "1", "40"], timeout=5).returncode == 2
+with tempfile.TemporaryDirectory() as d:
+    with serve(str(Path(d)/"data"), mode="periodic", flush_ms=10) as (port, _):
+        log = subprocess.check_output([latency, "--trace-arrivals", "--churn-ms", "100", "--windows",
+                                      "--poll-workers", "2", str(port), "20", "400", "1", "40"],
+                                      text=True, timeout=12)
+    assert "SCHEDULE_NS" not in log and "LOOPBACK_START" not in log
+    rows = [line.split() for line in log.splitlines() if line.startswith("CLIENT ")]
+    assert len(rows) == 400
+    for j, (tag, lane, seq, kind, due, sent, end) in enumerate(rows):
+        assert (int(lane), int(seq), int(due)) == (j%20+1, j//20, j*2500000)
+        assert kind in ("GET", "SET") and int(due) <= int(sent) < int(end)
+
 # A client-only trace must work with a normal server. Both origin markers
 # must refer to the same schedule as the companion MGET connection.
 with tempfile.TemporaryDirectory() as d:

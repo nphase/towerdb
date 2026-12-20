@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
-#include "socket_trace.hpp"
+#include "scratch.hpp"
 #include <ctime>
 
 namespace tower::scratch {
 // Record only unusually long steps. Visits to a single socket can be
 // separated by work on all nine other sockets on this client thread.
 struct WorkerLog {
-    static constexpr uint64_t threshold = 1'000'000, capacity = 65536;
+#ifdef TOWER_POLL_STEPS
+    static constexpr uint64_t threshold = 250'000;
+#else
+    static constexpr uint64_t threshold = 1'000'000;
+#endif
+    static constexpr uint64_t capacity = 65536;
     struct Event {
         uint64_t kind, slot, begin, end, cpu_upper;
     };

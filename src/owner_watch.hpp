@@ -115,7 +115,9 @@ class OwnerWatch {
     }
 
   public:
-    explicit OwnerWatch(Buffer* b, Timeline* t = nullptr) : buffer(b), timeline(t) {
+    explicit OwnerWatch(Buffer* b, Timeline* t = nullptr, uint64_t interval = threshold)
+        : buffer(b), timeline(t) {
+        buffer->threshold_ns = interval;
         last_cpu = cpu();
         previous = now();
         buffer->first = previous;
@@ -169,7 +171,7 @@ class OwnerWatch {
         }
         if (timeline)
             timeline->phase(phase, at, at - previous);
-        if (at - previous >= threshold)
+        if (at - previous >= buffer->threshold_ns)
             append({uint64_t(phase), previous, at, cpu() - floor, 0, 0});
         ++buffer->marks;
         previous = at;
@@ -187,7 +189,7 @@ class OwnerWatch {
             append({uint64_t(descriptor ? 'D' : 'B'), start, end, checks, gap_end, gap});
         if (timeline)
             timeline->command(op, end, end - start, gap);
-        if (end - start >= threshold)
+        if (end - start >= buffer->threshold_ns)
             append({uint64_t(op), start, end, checks, gap_end, gap});
     }
 };

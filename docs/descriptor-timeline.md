@@ -64,7 +64,7 @@ For that interval, start at the earliest of those 20 fresh commands and end at t
 - In the next gap all 20 connections had outstanding commands, spread across all four owners. Seven were admitted but still waiting to issue, 11 were issued and two had results ready. All 20 client check gaps spanned the interval.
 - The third gap also covered all 20 connections and both workers.
 
-This shows a loss of recorded progress across multiple parts of the same guest. An unrecorded I/O, a scheduling delay or another system event could contribute. There is no host scheduling trace to prove a VM pause. A repeat with a separate client kernel, per-thread CPU time and independent clocks would distinguish a server stall from a simultaneous delay of both client and server.
+This shows a loss of recorded progress across multiple parts of the same guest. An unrecorded I/O, a scheduling delay or another system event could contribute. There is no host scheduling trace to prove a VM pause. In a [follow-up with independent clocks and a second client kernel](guest-period.md), the Linux client experienced a long queue with no artificial delays. In that run, all four owners, both client workers and a separate busy observer had 31 shared gaps of at least 1 ms.
 
 ## How much delay traveled through SETs?
 

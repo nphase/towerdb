@@ -2027,7 +2027,11 @@ struct Server {
             group->fence.arrive_and_wait();
         std::optional<OwnerWatch> watch;
         if (watch_buffer) {
+#ifdef TOWER_POLL_STEPS
+            watch.emplace(watch_buffer, watch_timeline, 250'000);
+#else
             watch.emplace(watch_buffer, watch_timeline);
+#endif
             if (watch_publications)
                 watch->record_publications(*watch_publications);
             if (watch_timeline && cfg.request_watch_fd && cfg.async_reclaim) {

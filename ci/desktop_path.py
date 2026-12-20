@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Compare macOS and Linux clients of the same isolated Linux service on one computer."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -76,47 +77,25 @@ def receive(proc, name, event):
     return msg
 
 
-def run(build, client, out, seconds):
-    check(platform.system() == "Darwin", "run the desktop client from macOS")
-    check(all((build/x).is_file() for x in ("towerd", "towerd_seastar", "latency", "towerctl"))
-          and client.is_file(), "build both runtimes, clients and towerctl first")
-    out.mkdir()
+@contextmanager
+def bridge(build, out, script, argument):
+    """Expose just an ephemeral TLS port on host loopback for one guest fixture."""
     with tempfile.TemporaryDirectory(dir=out) as name:
         private = Path(name)
         exchange = private/"exchange"
         exchange.mkdir(mode=0o700)
         cidfile = private/"cid"
-        # Only the test proxy is published. The database, RPC and NVMe/TCP
+        # Only the test TLS endpoint is published. RPC, plaintext and NVMe/TCP
         # stay on the guest loopback. Keep the CA signing keys in the guest.
         cmd = ["docker", "run", "--rm", "--init", "-i", "--network", "bridge",
                "--hostname", "tower-test", "--cidfile", cidfile,
                "--publish", "127.0.0.1::6502", "-v", f"{ROOT}:/src:ro", "-v", f"{build}:/bin-test:ro",
                "-v", f"{exchange}:/exchange", "-w", "/bin-test",
                "-e", "LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib",
-               "towerdb-allocator", "python3", "-B", "/src/ci/desktop_trial.py", str(seconds)]
+               "towerdb-allocator", "python3", "-B", f"/src/ci/{script}", argument]
         with subprocess.Popen(cmd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
             try:
-                for case, place, _ in cases(seconds):
-                    receive(proc, case, "ready")
-                    port = published(cidfile.read_text().strip())
-                    password = secrets.token_hex(32)
-                    proc.stdin.write(password + "\n")
-                    proc.stdin.flush()
-                    receive(proc, case, "listening")
-                    if place == "macos":
-                        issue(client, exchange, port, seconds, exchange/case, password, guest=False)
-                    proc.stdin.write(case + "\n")
-                    proc.stdin.flush()
-                    result = receive(proc, case, "verified")["row"]
-                    result["client_system"] = platform.system() if place == "macos" else result["system"]
-                    result["client_binary"] = digest(client if place == "macos" else build/"latency")
-                    result["client_log"] = digest(exchange/case)
-                    (exchange/case).rename(out/case)
-                    with (out/"runs.jsonl").open("a") as log:
-                        log.write(json.dumps(result, separators=(",", ":"))+"\n")
-                    print(case, result["GET"]["p99_ns"], result["recovery"]["checked"], flush=True)
-                    proc.stdin.write("next\n")
-                    proc.stdin.flush()
+                yield proc, exchange, cidfile
                 check(proc.wait(15) == 0, "storage fixture failed")
             finally:
                 proc.stdin.close()
@@ -129,6 +108,35 @@ def run(build, client, out, seconds):
                         cid = cidfile.read_text().strip()
                         check(re.fullmatch("[0-9a-f]{64}", cid), "invalid container ID")
                         subprocess.run(["docker", "stop", "-t", "5", cid], timeout=20, check=True)
+
+
+def run(build, client, out, seconds):
+    check(platform.system() == "Darwin", "run the desktop client from macOS")
+    check(all((build/x).is_file() for x in ("towerd", "towerd_seastar", "latency", "towerctl"))
+          and client.is_file(), "build both runtimes, clients and towerctl first")
+    out.mkdir()
+    with bridge(build, out, "desktop_trial.py", str(seconds)) as (proc, exchange, cidfile):
+        for case, place, _ in cases(seconds):
+            receive(proc, case, "ready")
+            port = published(cidfile.read_text().strip())
+            password = secrets.token_hex(32)
+            proc.stdin.write(password + "\n")
+            proc.stdin.flush()
+            receive(proc, case, "listening")
+            if place == "macos":
+                issue(client, exchange, port, seconds, exchange/case, password, guest=False)
+            proc.stdin.write(case + "\n")
+            proc.stdin.flush()
+            result = receive(proc, case, "verified")["row"]
+            result["client_system"] = platform.system() if place == "macos" else result["system"]
+            result["client_binary"] = digest(client if place == "macos" else build/"latency")
+            result["client_log"] = digest(exchange/case)
+            (exchange/case).rename(out/case)
+            with (out/"runs.jsonl").open("a") as log:
+                log.write(json.dumps(result, separators=(",", ":"))+"\n")
+            print(case, result["GET"]["p99_ns"], result["recovery"]["checked"], flush=True)
+            proc.stdin.write("next\n")
+            proc.stdin.flush()
 
 
 if __name__ == "__main__":

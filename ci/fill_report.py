@@ -15,7 +15,7 @@ def read(path):
     check(row["case"] == path.name, "wrong case")
     streamed = {}
     watched = row.get("expiry_watch") == 1 and path.name.startswith(
-        ("cycle-dpulse", "cycle-nativepostcheck", "cycle-nativeduringcheck", "cycle-nativeparallel-", "cycle-nativeserial-"))
+        ("cycle-steps-", "cycle-dpulse", "cycle-nativepostcheck", "cycle-nativeduringcheck", "cycle-nativeparallel-", "cycle-nativeserial-"))
     for line in (path / "client").read_text().splitlines():
         key, *parts = line.split()
         if path.name.startswith(("mark-", "span-", "tick-", "pair-", "path-", "resume-", "hold-", "issued-")) and key in ("CLIENT", "LOOPBACK_START"):
@@ -58,6 +58,8 @@ def read(path):
         if key == "REFUSED_SLOTS" and row["plan"].get("stream_slots"):
             check(not parts and key not in row, "invalid streaming footer")
             row[key] = streamed
+            continue
+        if path.name.startswith("cycle-steps-") and key in ("WORKER", "STEP"):
             continue
         if key == "CLIENT" and watched:
             continue

@@ -228,6 +228,8 @@ The [two-host TLS schedules](remote-tls.md) are separate from the local totals. 
 
 The [desktop network comparison](desktop-path.md) is separate. Its eight one-minute runs used one owner and a shared TLS proxy with Linux and macOS clients. They completed 2,160,000 requests and checked 32,800 key states across runtime changes. The short pilot is also excluded.
 
+The [four-owner desktop comparison](guest-period.md) also stays separate. Its 12 schedules on two kernels completed 2,304,000 commands, including 345,600 durable SETs, with no refusals. All 93,840 checks after process loss passed. No run met the scheduled latency target. Two pilots added 384,000 commands and 15,640 checks. Three CPU-only runs had no database workload.
+
 ## What would qualify a single node
 
 1. **Measure the requested service.** Run the same 85/15 client with production-sized requests from a separate machine. Report scheduled GET P99 against 250 µs, P99.9, SET P99, completed load, errors and queue growth. Exercise hot keys, uniform reads larger than cache, expiry and cleaning. Retain the slow passes.
