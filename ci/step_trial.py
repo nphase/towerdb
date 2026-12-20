@@ -32,7 +32,7 @@ def cases(pilot):
             for i, (place, mode) in enumerate(order, 1)]
 
 
-def issue(folder, certs, binary, port, secret, place, mode, *, host=None, announce=False):
+def issue(folder, certs, binary, port, secret, place, mode, *, host=None, announce=False, arrival_fd=None):
     local = place == "linux"
     cmd = ["taskset", "-c", "10,11"] if local else []
     cmd.append(binary)
@@ -45,7 +45,12 @@ def issue(folder, certs, binary, port, secret, place, mode, *, host=None, announ
                 certs/"server-ca.crt", certs/"client.crt", certs/"client.key",
                 str(port), "20", str(RATE), str(SECONDS), str(KEYS)])
     with (folder/"client").open("xb") as log:
-        proc = subprocess.run(cmd, stdout=log, env=dict(os.environ, TOWER_PASSWORD=secret), timeout=145)
+        env = dict(os.environ, TOWER_PASSWORD=secret)
+        if arrival_fd is not None:
+            check(local and mode == "arrivals" and host == "127.0.0.1", "unexpected clock client")
+            env["TOWER_TEST_SOCKET_FD"] = str(arrival_fd)
+        proc = subprocess.run(cmd, stdout=log, env=env, timeout=145,
+                              pass_fds=(arrival_fd,) if arrival_fd is not None else ())
         check(proc.returncode == 0, f"client exit {proc.returncode} on {place}")
 
 

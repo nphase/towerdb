@@ -151,7 +151,7 @@ The next table breaks down the last row by run. It shows scheduled GET p99 in ms
 
 ## Which stage crossed 250 µs after replay?
 
-**33,626 of 60,965 late GETs (55.2%) reached the deadline by server admission.** The largest single count was 18,809 first crossings between client dispatch and admission. Across the full set of late GETs, that interval alone consumed at least 250 µs in 16,277 cases. Another 10,794 crossed while a storage read was in flight. These numbers come from the most generous replay above.
+**33,626 of 60,965 late GETs (55.2%) reached the deadline by server admission.** The largest single count was 18,809 first crossings between client dispatch and admission. Across the full set of late GETs, that interval alone consumed at least 250 µs in 16,277 cases. Another 10,794 crossed while a storage read was in flight. These numbers come from the most generous replay above. The [socket polling follow-up](arrival-clocks.md) adds client writes, socket readiness, TLS reception and parsing to that accounting in a new series.
 
 For each command advance its connection to the later of scheduled arrival and the previous shortened reply. Remove the long quiet intervals where they occurred and skip all remaining SET queue time. For a late GET, charge the surviving wait for the previous reply, then the remaining parts of that GET in their original order. Check that the sum equals the replayed latency. Count the first stage to reach 250 µs exactly once. The last column independently counts every stage at least that long. Multiple stages can qualify on one GET. Center and offset refer to the full runs.
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include <algorithm>
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
 #include "socket_trace.hpp"
 #include <poll.h>
 #endif
@@ -140,7 +140,7 @@ class Connection {
         std::chrono::steady_clock::time_point progress{};
         bool may_miss = false, missed = false;
         std::chrono::steady_clock::duration largest_poll_gap{};
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
         tower::scratch::ClientSocket* timing = nullptr;
         bool poll_readiness = false;
 #endif
@@ -289,7 +289,7 @@ class Connection {
             // The thread rotates across sessions. Clear its error queue
             // before each call and inspect the result before any other SSL
             // operation. A WANT leaves both buffers and lengths unchanged.
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
             if (x.timing && x.poll_readiness && !writing && !x.timing->read.positive) {
                 // Observe, never gate a TLS call on kernel readiness.
                 pollfd probe{sock.fd, POLLIN, 0};
@@ -310,7 +310,7 @@ class Connection {
             if (rc <= 0) {
                 const int error = SSL_get_error(session.get(), rc);
                 if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE) {
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
                     if (x.timing)
                         (writing ? x.timing->write : x.timing->read).record(at, 0);
 #endif
@@ -318,7 +318,7 @@ class Connection {
                 }
                 throw std::runtime_error(writing ? "TLS send failed" : "TLS receive failed");
             }
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
             if (x.timing)
                 (writing ? x.timing->write : x.timing->read).record(at, rc);
 #endif

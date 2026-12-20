@@ -35,15 +35,24 @@ struct Transfer {
 struct ServerSocket {
     uint64_t slot = 0, poll_start = 0, poll_end = 0, readable = 0;
     Transfer read, write;
+#ifdef TOWER_ADMISSION_CLOCK
+    // First read attempt, then the parse that actually admitted the frame.
+    uint64_t previous_start = 0, previous_end = 0, wait_ms = 0, parse_start = 0, parsed = 0;
+#endif
 };
 struct ClientSocket {
     uint64_t slot = 0, dispatch = 0, readable = 0, polling = 0, gap = 0;
     Transfer write, read;
 };
+#ifdef TOWER_ADMISSION_CLOCK
+static_assert(sizeof(ServerSocket) == 23 * sizeof(uint64_t));
+constexpr size_t arrival_limit = 12 * 16000;
+#else
 static_assert(sizeof(ServerSocket) == 18 * sizeof(uint64_t));
+#endif
 static_assert(sizeof(ClientSocket) == 19 * sizeof(uint64_t));
 
-// Scratch binaries only. Separate fixed-size anonymous files for the two
+// Diagnostic binaries only. Separate fixed-size anonymous files for the two
 // processes. The launcher reads the server file only after process loss.
 template<class Row, size_t count = trace_limit>
 class SocketTrace {

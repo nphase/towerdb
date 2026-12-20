@@ -9,8 +9,7 @@
 #include "set_device.hpp"
 #ifdef TOWER_SPDK
 #include "nvme_layout.hpp"
-#ifdef TOWER_SCRATCH
-#include "scratch.hpp"
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
 #include "socket_trace.hpp"
 #endif
 #endif
@@ -673,7 +672,7 @@ struct Worker : JobQueue {
     }
 };
 struct Client : ReplyTarget {
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
     scratch::ServerSocket timing;
 #endif
     size_t lane = 0, sequence = 0;
@@ -718,10 +717,15 @@ struct Server {
     std::string password;
     std::unique_ptr<ReadProfile> profile;
     std::shared_ptr<RequestLog> requests;
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
     std::span<scratch::ServerSocket> sockets;
-    std::span<OwnerWatch::PublicationLog> publications;
     uint64_t poll_start = 0, poll_end = 0;
+#endif
+#ifdef TOWER_ADMISSION_CLOCK
+    uint64_t previous_start = 0, previous_end = 0, wait_ms = 0;
+#endif
+#ifdef TOWER_SCRATCH
+    std::span<OwnerWatch::PublicationLog> publications;
 #endif
     std::unique_ptr<Device> device;
     std::unique_ptr<Engine> engine;
@@ -1585,7 +1589,7 @@ struct Server {
         }
     }
     bool service(int fd, Client& c, short events) {
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
         const bool timing = !sockets.empty() && c.lane;
         const bool readable = events & POLLIN; // before SSL_pending can synthesize readiness
 #endif
@@ -1603,16 +1607,21 @@ struct Server {
             ssize_t n;
 #ifdef TOWER_SERVER_TLS
             if (c.tls) {
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
                 if (timing && !c.timing.read.calls) {
                     c.timing.poll_start = poll_start;
                     c.timing.poll_end = poll_end;
                     c.timing.readable = readable;
+#ifdef TOWER_ADMISSION_CLOCK
+                    c.timing.previous_start = previous_start;
+                    c.timing.previous_end = previous_end;
+                    c.timing.wait_ms = wait_ms;
+#endif
                 }
                 auto at = timing ? scratch::stamp() : 0;
 #endif
                 auto step = c.tls->receive(buffer, sizeof(buffer), n);
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
                 if (timing)
                     c.timing.read.record(at, step == NativeTls::Step::proceed && n > 0 ? n : 0);
 #endif
@@ -1645,8 +1654,16 @@ struct Server {
         if (c.parse_ready()) {
             try {
                 Args a;
+#ifdef TOWER_ADMISSION_CLOCK
+                if (timing)
+                    c.timing.parse_start = scratch::stamp();
+#endif
                 size_t used = parse(c.input, a);
                 if (used) {
+#ifdef TOWER_ADMISSION_CLOCK
+                    if (timing)
+                        c.timing.parsed = scratch::stamp();
+#endif
                     c.input.erase(0, used);
                     dispatch(c, std::move(a));
                 } else if (c.input.size() >= 65536)
@@ -1660,13 +1677,13 @@ struct Server {
         if (!c.output.empty()) {
 #ifdef TOWER_SERVER_TLS
             if (c.tls) {
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
                 auto bytes = c.output.size();
                 auto at = timing ? scratch::stamp() : 0;
 #endif
                 if (!c.tls->send(c.output))
                     return false;
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
                 if (timing)
                     c.timing.write.record(at, bytes - c.output.size());
 #endif
@@ -1681,7 +1698,7 @@ struct Server {
             }
             if (c.request && c.output.empty()) {
                 requests->sent(*c.request, steady_clock::now());
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
                 if (timing) {
                     if (c.lane > 20 || !c.sequence || c.sequence > sockets.size()/20)
                         throw std::runtime_error("invalid socket recording slot");
@@ -1692,7 +1709,7 @@ struct Server {
 #endif
                 c.request = nullptr;
             }
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
             // Trace registration and SIZ probes must not enter the next GET.
             if (timing && c.output.empty())
                 c.timing = {};
@@ -1716,6 +1733,13 @@ struct Server {
                              cfg.mode == "durable");
         watch_buffer = watches.slice(0);
         watch_timeline = watches.timeline(0);
+#endif
+#ifdef TOWER_ADMISSION_CLOCK
+        scratch::SocketTrace<scratch::ServerSocket, scratch::arrival_limit> socket_trace("TOWER_TEST_SOCKET_FD");
+        sockets = socket_trace.samples();
+        if (sockets.empty() || !watch_buffer || !cfg.request_watch_fd || cfg.shards != 4 ||
+            cfg.mtls_bind != "127.0.0.1" || !cfg.file.empty() || !cfg.nvme_set.empty())
+            throw std::invalid_argument("arrival tracing requires the loopback four-owner test fixture");
 #endif
 #ifdef TOWER_SCRATCH
         scratch::SocketTrace<scratch::ServerSocket> socket_trace;
@@ -1838,8 +1862,10 @@ struct Server {
                         try {
                             Server shard{cfg, &peers, i, &peers.inboxes[i]};
                             shard.requests = requests;
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
                             shard.sockets = sockets;
+#endif
+#ifdef TOWER_SCRATCH
                             shard.publications = publications;
 #endif
 #ifdef __linux__
@@ -2122,12 +2148,17 @@ struct Server {
                 int wait = buffered || spin ? 0 : timeout;
                 if (cfg.adaptive_wake && wait && !inbox->arm())
                     wait = 0;
-#ifdef TOWER_SCRATCH
+#ifdef TOWER_ADMISSION_CLOCK
+                previous_start = poll_start;
+                previous_end = poll_end;
+                wait_ms = wait;
+#endif
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
                 if (!sockets.empty())
                     poll_start = scratch::stamp();
 #endif
                 events = poll(fds.data(), fds.size(), wait);
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
                 if (!sockets.empty() && events >= 0)
                     poll_end = scratch::stamp();
 #endif

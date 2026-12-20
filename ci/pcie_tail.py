@@ -335,6 +335,47 @@ def compare(original, repeats):
               f'{hits} | {peak} | {100*share/row["DISPATCH"]["blocked_ns"]:.1f}% |')
 
 
+def retransmit_counts(row):
+    """Both deltas cover at least preload and the entire scheduled client run."""
+    from wire_hosts import same_pair
+    same_pair([row],required=True)
+    p = row["plan"]
+    counts = row["client_retransmits"],row["server_retransmits"]
+    check(row["route"] == "mtls" and row["tls"] and row["info"]["scratch_pcie"]
+          and row["LOAD"]["completed"] == p["seconds"]*p["rate"]
+          and min(row["elapsed_ns"],row["server_elapsed_ns"]) >= p["seconds"]*10**9
+          and all(type(n) is int and n >= 0 for n in counts), "invalid TCP observation")
+    return counts
+
+
+def retransmission_report(original, root):
+    """Compare counters for the original failure and the distinct guarded SSD restarts."""
+    import json
+    groups = [[],[]]
+    trials = set()
+    for suite in ("cycle-pcie","cycle-pcie-space","cycle-pcie-sockets","cycle-pcie-minute",
+                  "pcie-maintenance","pcie-commands","rotation","cache","partial"):
+        for record in map(json.loads,(root/f"gce-{suite}.jsonl").read_text().splitlines()):
+            r = record.get("row",record)
+            key = r["case"],r["elapsed_ns"],r["server_elapsed_ns"]
+            check(r["checked"] == r["plan"]["keys"] == 58000 and key not in trials,
+                  "missing recovery or duplicated SSD measurement")
+            trials.add(key)
+            groups[any(retransmit_counts(r))].append(r)
+    check(len(trials) == 57 and all(groups) and "failure" in original and "checked" not in original,
+          "incomplete SSD coverage")
+    floor = validate_windows(original)[0]
+    yield "| Runs | Count | Client Δ | Server Δ | Highest GET p99 ms | Longest GET ms | Runs reaching original bin |"
+    yield "|---|---:|---:|---:|---:|---:|---:|"
+    for label,rows in zip(("Original","Guarded, both zero","Guarded, either positive"),
+                          ([original],*groups),strict=True):
+        client,server = map(sum,zip(*(retransmit_counts(r) for r in rows)))
+        reads = [r["GET"] for r in rows]
+        yield (f"| {label} | {len(rows)} | {client} | {server} | "
+               f"{max(g['p99_ns'] for g in reads)/1e6:.3f} | {max(g['max_ns'] for g in reads)/1e6:.3f} | "
+               f"{sum(g['max_ns'] >= floor for g in reads)} |")
+
+
 def controls(root):
     import json
     selected = []
@@ -354,13 +395,16 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("result", type=Path)
     mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--tcp", action="store_true", help="compare TCP retransmit counters in SSD runs")
     mode.add_argument("--pending", action="store_true", help="bound earlier slow GETs pending at arrival")
     mode.add_argument("--sets", action="store_true", help="bound waits before earlier SETs were sent and acknowledged")
     mode.add_argument("--pauses", action="store_true", help="bound one interruption per lane per burst")
     cli.add_argument("--compare", type=Path, help="paired maintenance JSONL")
     args = cli.parse_args()
     original = json.loads(args.result.read_text())
-    if args.pending:
+    if args.tcp:
+        print("\n".join(retransmission_report(original,args.result.parent)))
+    elif args.pending:
         pending_report(original)
     elif args.sets:
         set_report(original)

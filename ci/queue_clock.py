@@ -186,7 +186,7 @@ def load_clock(folder, row):
     return gaps
 
 
-def record(folder, row, log, clock):
+def record(folder, row, log, clock, endpoints=None):
     origin = row["schedule_ns"]
     commands,workers = threads(log,origin)
     raw = (folder/"turns").read_bytes()
@@ -259,6 +259,8 @@ def record(folder, row, log, clock):
           missing == row["GET_MISS"]["samples"], "wrong SET cost or deadline checks")
     if clock is not None:
         row["sensitivity"] = sensitivity(intervals,origin,samples,commands)
+        if endpoints:
+            row["arrival"] = endpoints(folder,origin,samples,commands,intervals["any"],groups,clock,workers)
     return dict(raw=sha256(raw).hexdigest(), phases=sha256(phases).hexdigest(),
                 queued=queued, behind=behind, peak=peak, turns=turns, wait_ns=owner_wait,
                 ns=dict(zip(STATES,totals)), joint_ns=sum(b-a for a,b in gaps), joint=len(gaps),
@@ -267,13 +269,13 @@ def record(folder, row, log, clock):
                 quiet_wait=quiet_wait, blocked=blocked, minute=extreme, replay=replay(exchanges))
 
 
-def collect(folder, mode, pilot):
+def collect(folder, mode, pilot, endpoints=None):
     row = json.loads((folder/"verified").read_text())
     log = (folder/"client").read_bytes()
     row["log"] = sha256(log).hexdigest()
     clock = None if pilot else load_clock(folder,row)
     if mode == "timed":
-        row["queue"] = record(folder,row,log,clock)
+        row["queue"] = record(folder,row,log,clock,endpoints)
     return row
 
 
@@ -345,20 +347,23 @@ def verify_sensitivity(r):
             dominates(s[a][key],s[b][key])
 
 
-def verify(rows, pilot=False):
-    check(len(rows) == len(cases(pilot)), "wrong comparison length")
+def verify(rows, pilot=False, schedule=None):
+    if schedule is None:
+        schedule = cases(pilot)
+    check(len(rows) == len(schedule), "wrong comparison length")
     builds = {}
-    for i,(r,(case,mode,extra)) in enumerate(zip(rows,cases(pilot),strict=True)):
+    for i,(r,(case,mode,extra)) in enumerate(zip(rows,schedule,strict=True)):
+        wide_enabled = "--wide-reclaim" in extra
         verify_workload(r,case,"linux")
         m = r["info"]
-        check(m["wide_reclaim"] == bool(extra) and not any(m[k] for k in SWITCHES) and
+        check(m["wide_reclaim"] == wide_enabled and not any(m[k] for k in SWITCHES) and
               m["read_depth"] == 8 and
               ("queue" in r) == bool(r["expiry_watch"]) == (mode == "timed"),
               "wrong instrumentation or policy")
         for j in range(4):
             commits = m[f"reactor_{j}_ring_async_commits"]
             wide = m.get(f"reactor_{j}_ring_wide_commits",0)
-            check(0 <= wide <= commits and (wide > 0) == bool(extra) and commits > 0,
+            check(0 <= wide <= commits and (wide > 0) == wide_enabled and commits > 0,
                   "missing cleanup")
         identity = r["binary"],r["client_binary"]
         check(builds.setdefault(mode,identity) == identity and
@@ -377,7 +382,7 @@ def verify(rows, pilot=False):
         check(("sensitivity" in r) == (mode == "timed" and not pilot), "wrong silence controls")
         if "sensitivity" in r:
             verify_sensitivity(r)
-    if not pilot:
+    if "plain" in builds:
         check(all(a != b for a,b in zip(builds["timed"],builds["plain"])), "identical control")
 
 

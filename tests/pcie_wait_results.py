@@ -10,6 +10,7 @@ repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo/"ci"))
 from dispatch_report import percentile
 from pcie_staging import SOURCE
+from pcie_tail import retransmit_counts, retransmission_report
 from pcie_wait import controls, dispatch_bound, dispatch_report, exceeding, interval, misses, report
 
 
@@ -77,6 +78,11 @@ check_ranks([[(1, 0, 0)]*100])  # zero remaining time after full subtraction
 reject(interval, summarize([[(0, 0, 0)]*100]), 100)  # no measured latency
 
 original = json.loads(SOURCE.read_text())
+assert retransmit_counts(original) == (0,0)
+for k in ("elapsed_ns","server_elapsed_ns","server_retransmits","client_retransmits"):
+    reject(retransmit_counts,dict(original,**{k:-1}))
+reject(retransmit_counts,dict(original,kernels=dict.fromkeys(("server","client"),"a"*64)))
+assert "\n".join(retransmission_report(original,SOURCE.parent)) in (repo/"docs/remote-ssd.md").read_text()
 assert dispatch_bound(original["GET"], original["windows"], 40_000_000) == (
     46465024, 8161, 794400598, 8039)
 assert "\n".join(dispatch_report(original)) in (repo/"docs/ssd-waits.md").read_text()

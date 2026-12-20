@@ -202,6 +202,22 @@ The last column counts how many GETs could lose at least 37,748,736 ns inside th
 
 Run `python3 -B ci/pcie_tail.py docs/results/gce-pcie-failure.json --pauses` to reproduce this table. The [test](../tests/cache_paths_results.py) replays pauses at different points on all 20 connections, including pauses that begin with an existing queue, and checks the ceiling against direct overlap. These limits say nothing about the identity of the initiating event.
 
+### Did TCP retransmit during the seven bursts?
+
+**Both hosts recorded zero retransmitted TCP segments across the original run.** The [client measurement](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/ci/cycle_wire.py#L63-L79) covered 79.479 seconds including preload and the entire 60-second schedule. The [server measurement](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/ci/cycle_wire.py#L200-L228) covered 80.525 seconds including the control exchange. Each took the difference in [Linux TCP RetransSegs](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/ci/network_trial.py#L35-L38) on its own kernel. With continuous counters, a TCP retransmission cannot explain the original delay.
+
+The only guarded repeat with an individual GET reaching 47.185920 ms also recorded zero at both ends. That [worker trial](results/gce-cycle-pcie.jsonl) reached 69.059 ms on its longest GET and 7.913 ms at p99. The remaining 56 trials stayed below that threshold even at the maximum.
+
+| Runs | Count | Client Δ | Server Δ | Highest GET p99 ms | Longest GET ms | Runs reaching original bin |
+|---|---:|---:|---:|---:|---:|---:|
+| Original | 1 | 0 | 0 | 47.251 | 110.538 | 1 |
+| Guarded, both zero | 24 | 0 | 0 | 7.913 | 69.059 | 1 |
+| Guarded, either positive | 33 | 23 | 64 | 2.404 | 43.579 | 0 |
+
+The deltas sum each host's counter changes across the indicated runs. The counters cover all TCP traffic in the measured network namespace. An increase can include unrelated traffic or preload. A zero delta cannot exclude network queueing, delayed acknowledgments, socket scheduling or a guest pause. The 57 repeats vary in workload and storage layout. Their grouping checks the counters and makes no estimate of the latency cost of a retransmission.
+
+Reproduce with `python3 -B ci/pcie_tail.py docs/results/gce-pcie-failure.json --tcp`. The [socket clocks](arrival-clocks.md) measured client and server progress on a later shared guest. They cannot reconstruct missing timestamps on this pair of hosts.
+
 ## Guarded restarts on eight regions
 
 On December 19, 2026 [25b8dfe](https://github.com/nphase/towerdb/commit/25b8dfe9c5093489f4c077f61aad5436302bfc20) passed **eight of eight** forced restarts on a fresh N2 pair with the same VM sizes, guest kernel, SPDK version and zone as the failed test. The disposable controller exposed two 375 GiB namespaces. The operating system used a separate SCSI disk. The server used UIO and only the first test namespace. Each time, SIGKILL left CC at `0x460001` and CSTS at `0x1`. The operator hook returned the controller to Linux and rechecked ownership before rebinding it to UIO. It observed CC zero and CSTS `0x8` before reattachment in every trial.

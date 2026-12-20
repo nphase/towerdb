@@ -21,6 +21,8 @@ POLL_SIZE = 8*(1+(4 << 20))
 TARGET_SIZE = 32+48*(1 << 21)
 SAMPLE = struct.Struct("<33Q")
 TURN = struct.Struct("<43Q")
+INBOUND = struct.Struct("<23Q")
+OUTBOUND = struct.Struct("<19Q")
 
 
 def cases(pilot, paired=False):
@@ -37,8 +39,9 @@ def save(folder, fd, name, size, offset=0):
     (folder/name).write_bytes(data)
 
 
-def trial(root, out, case, mode, center=None, changes=None, witness=False):
+def trial(root, out, case, mode, center=None, changes=None, witness=False, meter=False):
     from allocator_trial import OPTIONS
+    from network_trial import ticks
     from cycle_trial import recover
     from desktop_trial import ram
     from resume_capacity import serve, kill, env
@@ -52,21 +55,32 @@ def trial(root, out, case, mode, center=None, changes=None, witness=False):
     options.extend(["--scale-reclaim", "--pack-reclaim"])
     timed = mode != "plain"
     turns = changes is not None
+    arrivals = mode == "arrivals"
     if turns:
+        if "--poll-us" in changes:
+            i = options.index("--poll-us")
+            del options[i:i+2]
         options.extend(changes)
     server = ("towerd_turns" if turns else "towerd_endpoints") if timed else "towerd"
     client = "latency_steps" if timed else "latency"
+    if arrivals:
+        check(turns and center is not None and witness, "missing owner or spare clock")
+        server,client = "towerd_arrivals","latency_arrivals"
     with ExitStack() as stack:
         def file(size):
             return stack.enter_context(sealed_recording(size))
         flags = {}
-        target = None
+        target = outbound = None
         if timed:
             phases = stack.enter_context(recorder(4))
             reqs = file(RATE*SECONDS*(TURN if turns else SAMPLE).size)
             flags.update(expiry_watch=True, step_watch=True, watch_fd=phases, request_fd=reqs)
             if turns:
                 flags.update(turn_watch=True)
+                if arrivals:
+                    inbound = file(RATE*SECONDS*INBOUND.size)
+                    outbound = file(RATE*SECONDS*OUTBOUND.size)
+                    flags.update(arrival_fd=inbound)
             else:
                 polls, target = file(4*POLL_SIZE), file(TARGET_SIZE)
                 flags.update(poll_fd=polls)
@@ -79,9 +93,14 @@ def trial(root, out, case, mode, center=None, changes=None, witness=False):
                         wait = (center-time.monotonic_ns())/1e9 - 6.5
                         check(0 < wait < 60, "missed timing window")
                         time.sleep(wait)
+                    if meter:
+                        start_ns,cpu = time.monotonic_ns(),ticks(proc)
                     with observe(folder) if witness else nullcontext():
                         issue(folder, root, Path.cwd()/client, 6502, env["TOWER_PASSWORD"], "linux", mode,
-                              host="127.0.0.1", announce=center is not None)
+                              host="127.0.0.1", announce=center is not None, arrival_fd=outbound)
+                    if meter:
+                        measured = dict(ticks=ticks(proc)-cpu, hz=os.sysconf("SC_CLK_TCK"),
+                                        wall_ns=time.monotonic_ns()-start_ns)
                     end = control.info()
                     kill(proc)
                 except Exception:
@@ -96,6 +115,7 @@ def trial(root, out, case, mode, center=None, changes=None, witness=False):
                     "scale_reclaim", "ring_start_pct", "native_mtls", "async_reclaim", "async_writes",
                     "share_gets", "read_depth")
             if turns:
+                keys += ("poll_us", "adaptive_wake", "rotate_accept")
                 keys += ("pace_reclaim", "wide_reclaim", "coalesce_reclaim_reads", "reclaim_pause_us",
                          "yield_reclaim", "reuse_reclaim_reads", "early_probes", "publish_during_gets")
                 keys += tuple(f"reactor_{i}_{k}" for i in range(4) for k in (
@@ -107,6 +127,8 @@ def trial(root, out, case, mode, center=None, changes=None, witness=False):
                        expiry_watch=int(timed), binary=digest(Path(server)), client_binary=digest(Path(client)),
                        client_system="Linux", target_binary=digest(Path("tower_reads") if target is not None else
                                                                   Path("/opt/spdk/build/bin/nvmf_tgt")))
+            if meter:
+                row["server_cpu"] = measured
             if center is not None:
                 row["center"] = center
             (folder/"result").write_text(json.dumps(row))
@@ -117,6 +139,9 @@ def trial(root, out, case, mode, center=None, changes=None, witness=False):
             save(folder, phases, "phases.bin", recording_size(4, False))
         if timed and turns:
             save(folder, reqs, "turns", RATE*SECONDS*TURN.size)
+        if arrivals:
+            save(folder, inbound, "inbound", RATE*SECONDS*INBOUND.size)
+            save(folder, outbound, "outbound", RATE*SECONDS*OUTBOUND.size)
         if target is not None:
             save(folder, reqs, "reads", RATE*SECONDS*SAMPLE.size)
             for i in range(4):
@@ -131,7 +156,7 @@ def trial(root, out, case, mode, center=None, changes=None, witness=False):
         print(case, "GET p99 ns", row["GET"]["p99_ns"], "recovered", row["checked"], flush=True)
 
 
-def run(out, trials, paired, witness=False):
+def run(out, trials, paired, witness=False, meter=False):
     check(Path("/.dockerenv").is_file() and len(Path("/proc/net/route").read_text().splitlines()) == 1 and
           all(name == "lo" or Path("/sys/class/net",name,"operstate").read_text().strip() == "down"
               for _,name in socket.if_nameindex()) and
@@ -145,7 +170,7 @@ def run(out, trials, paired, witness=False):
         earliest = time.monotonic_ns()+12*10**9
         first = earliest+(BASE-earliest)%MINUTE
         for i,(label,mode,changes) in enumerate(trials):
-            trial(base, out, label, mode, first+i*MINUTE//2 if paired else None, changes, witness)
+            trial(base, out, label, mode, first+i*MINUTE//2 if paired else None, changes, witness, meter)
 
 
 if __name__ == "__main__":

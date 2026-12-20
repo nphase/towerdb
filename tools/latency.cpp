@@ -4,8 +4,10 @@
 #include "live_schedule.hpp"
 #include "store.hpp"
 #include "request_trace.hpp"
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
 #include "socket_trace.hpp"
+#endif
+#ifdef TOWER_SCRATCH
 #include "response_control.hpp"
 #endif
 #if defined(TOWER_SCRATCH) || defined(TOWER_POLL_STEPS)
@@ -437,6 +439,14 @@ int main(int argc, char** argv) try {
         return 2;
     auto worker_log = std::make_unique<tower::scratch::WorkerLog>();
 #endif
+#ifdef TOWER_ADMISSION_CLOCK
+    tower::scratch::SocketTrace<tower::scratch::ClientSocket, tower::scratch::arrival_limit>
+        socket_trace("TOWER_TEST_SOCKET_FD");
+    const auto sockets = socket_trace.samples();
+    constexpr bool poll_readiness = false;
+    if (sockets.size() != size_t(operations))
+        return 2;
+#endif
     // A bounded, same-host diagnostic. Publish the timing rows only after
     // all responses have been checked. The public stream format is unchanged.
     struct Timing {
@@ -863,7 +873,7 @@ int main(int argc, char** argv) try {
                             if (dispatch_trace)
                                 pacing[l.slot].awake = ns(now - start);
                             l.pending.emplace(l.command, l.read ? l.data : ok, capacity && !l.read, true, now);
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
                             if (!sockets.empty()) {
                                 auto& sample = sockets[l.slot];
                                 sample.slot = l.slot + 1;
@@ -886,7 +896,7 @@ int main(int argc, char** argv) try {
                         auto finish = Clock::now();
                         if (!gaps.empty())
                             check_gap(l, finish);
-#ifdef TOWER_SCRATCH
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
                         if (!sockets.empty())
                             sockets[l.slot].gap = gaps[l.slot].ns;
 #endif
