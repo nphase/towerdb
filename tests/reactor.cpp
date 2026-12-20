@@ -618,6 +618,101 @@ void async_reclamation(bool coalesce = false, bool combine_reads = false) {
     require(recovered.get("a", 0)->value == "new" && recovered.get("e", 0)->value == value);
 }
 
+enum class YieldCase { off, simple, group, disconnected, manual, pressure, tick, expiry, timed, conditional, read };
+
+void yield_reclamation(YieldCase mode) {
+    Media io;
+    Engine db(io, 96, true, Engine::Format::ring);
+    const bool expiry = mode == YieldCase::expiry, grouped = mode == YieldCase::group;
+    const bool grant = grouped || mode == YieldCase::simple || mode == YieldCase::disconnected;
+    const size_t count = mode == YieldCase::pressure ? 78 : 62;
+    if (expiry)
+        db.enable_expiry_budget(8);
+    const std::string value(8192, 'v'), next(8192, 'n');
+    for (size_t i = 0; i < count; ++i)
+        db.put({std::to_string(i), value, (expiry && i == 15) ? 1001u : 0u});
+    db.commit();
+    if (mode == YieldCase::manual)
+        db.checkpoint();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time}, true,
+                                 grouped ? 2 : 1, true, false, false, false, true, true, grouped, expiry);
+    if (mode != YieldCase::off)
+        r.enable_yield_reclaim();
+    io.hold_copy = true;
+    ReplyTarget first, second, third, fourth, fifth;
+    send(r, first, {"SET", "61", next});
+    if (mode == YieldCase::timed)
+        send(r, second, {"SET", "60", next, "PX", "500"});
+    else if (mode == YieldCase::conditional)
+        send(r, second, {"SET", "60", next, "XX"});
+    else if (mode == YieldCase::read)
+        send(r, second, {"GET", "61"});
+    else
+        send(r, second, {"SET", "60", next});
+    if (mode == YieldCase::disconnected)
+        r.disconnect(second);
+    send(r, third, {"SET", "59", next});
+    send(r, fourth, {"SET", "58", next});
+    send(r, fifth, {"SET", "57", next});
+    for (int i = 0; i < 32 && !r.commits; ++i)
+        r.advance();
+    require(first.output == "+OK\r\n" && r.commits == 1 && !r.reclaim_yields);
+    require(second.output.empty() && r.waiting() == 4);
+    // Expiration and timers can become due on the ACK handoff pass.
+    if (mode == YieldCase::tick)
+        time.steady = 10;
+    if (expiry)
+        ++time.wall;
+    if (grant || expiry || mode == YieldCase::tick)
+        require(!r.reclaiming() && !r.publishing());
+    r.advance();
+    if (grant) {
+        require(r.publishing() && !r.reclaiming() && r.reclaim_yields == 1);
+        for (int i = 0; i < 32 && r.commits < 2; ++i)
+            r.advance();
+        require(r.commits == 2 && r.reclaiming() && r.joined_sets == grouped);
+        require(second.output == (mode == YieldCase::disconnected ? "" : "+OK\r\n"));
+        require(third.output == (grouped ? "+OK\r\n" : ""));
+        require(fourth.output.empty() && fifth.output.empty());
+    } else {
+        require(!r.reclaim_yields && r.commits == 1);
+        require(r.reclaiming() || (expiry && r.expiring()));
+    }
+    require(!r.reclaim_commits && r.reclaim_yields == grant);
+    io.hold_copy = false;
+    if (grant) {
+        for (int i = 0; i < 64 && r.commits < 3; ++i)
+            r.advance();
+        // One normal foreground turn follows successful reclamation.
+        // Another grant is possible only after that reclamation.
+        require(r.commits == 3 && r.reclaim_commits == 1 && r.reclaim_yields == 1);
+        r.advance();
+        require(r.reclaim_yields == (grouped ? 1u : 2u));
+    }
+    r.shutdown();
+    require(third.output == "+OK\r\n" && fourth.output == "+OK\r\n");
+    // All leading extents are live. Under pressure the fifth overwrite
+    // would consume the reserve. It must leave the old value intact.
+    const bool refused = mode == YieldCase::pressure;
+    require(r.storage_refusals == refused);
+    require(fifth.output == (refused ? "-OOM storage capacity reached\r\n" : "+OK\r\n"));
+    if (mode == YieldCase::read)
+        require(second.output == bulk(next));
+    else
+        require(second.output == (mode == YieldCase::disconnected ? "" : "+OK\r\n"));
+    Engine reopened(io, 96, false, Engine::Format::ring);
+    for (size_t i = 0; i < count; ++i) {
+        auto record = reopened.get(std::to_string(i), time.wall);
+        if (expiry && i == 15)
+            require(!record);
+        else {
+            const bool changed = i >= (refused ? 58u : 57u) && i <= 61 && !(mode == YieldCase::read && i == 60);
+            require(record && record->value == (changed ? next : value));
+        }
+    }
+}
+
 void wide_bounds() {
     Media io;
     Engine db(io, 32, true, Engine::Format::ring);
@@ -3369,6 +3464,10 @@ int main() {
     async_reclamation(true);
     async_reclamation(false, true);
     async_reclamation(true, true);
+    for (auto mode : {YieldCase::off, YieldCase::simple, YieldCase::group, YieldCase::disconnected,
+                      YieldCase::manual, YieldCase::pressure, YieldCase::tick, YieldCase::expiry,
+                      YieldCase::timed, YieldCase::conditional, YieldCase::read})
+        yield_reclamation(mode);
     wide_bounds();
     for (bool merge : {false, true}) {
         wide_source_wrap(merge);

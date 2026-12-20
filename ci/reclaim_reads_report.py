@@ -17,7 +17,8 @@ from settle_cleaning import verify_pass, verify_settlement
 
 SOCKET_POLICIES = {"U": "mixed", "L": "local"}
 WIDTH_ORDERS = ("NW", "WN", "NWWN", "WNNW")
-LAYOUT_ORDERS = (*WIDTH_ORDERS, "OR", "RO", "ORRO", "ROOR", "orRO", "roOR", "orROORro", "roORROor")
+YIELD_ORDERS = ("NY", "YN", "NYYN", "YNNY")
+LAYOUT_ORDERS = (*YIELD_ORDERS, *WIDTH_ORDERS, "OR", "RO", "ORRO", "ROOR", "orRO", "roOR", "orROORro", "roORROor")
 ORDERS = [*LAYOUT_ORDERS, "UL", "LU", "ULLU", "LUUL", "AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
 
 
@@ -283,6 +284,25 @@ def route_totals(plan, policy):
     return dict(mode=policy, sockets=80, forwarded=counts)
 
 
+def check_priority(row, mode, bounds):
+    p, settled = row["priority"], row["settlement"]
+    check(p["enabled"] is (mode == "Y"), "changed cleanup priority")
+    for key in ("commits", "joined", "expiry", "yields"):
+        check(len(p[key]) == 4 and all(type(n) is int and n >= 0 for n in p[key]),
+              "invalid scheduling counters")
+    for i, owner in enumerate(bounds["owners"]):
+        groups, joined, expiry = p["commits"][i], p["joined"][i], p["expiry"][i]
+        advanced = settled["verified"][i]["commit_generations"] - settled["initial"][i]["commit_generations"]
+        cleaned = row["cleaner"][i]["commits"]
+        check(groups + joined == owner["sets"] <= 8*groups and expiry <= owner["ttls"]
+              and groups + expiry + cleaned == advanced, "missing SETs or unaccounted generations")
+        # A foreground grant can precede the first retirement. A second
+        # requires a complete cleaner publication on this owner.
+        check(p["yields"][i] <= min(groups, cleaned+1) and (p["enabled"] or not p["yields"][i]),
+              "invalid priority grant count")
+    return sum(p["yields"])
+
+
 def compare(folder, order, *, settled=False, post_cleanup=None):
     baseline = None
     layouts = order in LAYOUT_ORDERS
@@ -320,6 +340,9 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
         summary["blocked_fraction"] = (timing["blocked_ns"] / timing["dispatch_ns"]
                                        if timing["dispatch_ns"] else None)
         check(("layout" in row) == layouts, "missing or unexpected replacement layout")
+        check(("priority" in row) == (order in YIELD_ORDERS), "missing or unexpected scheduling data")
+        if order in YIELD_ORDERS:
+            summary["yields"] = check_priority(row, mode, summary["bounds"])
         check(("width" in row) == (order in WIDTH_ORDERS), "missing or unexpected width data")
         if order in WIDTH_ORDERS:
             check(row["width"]["enabled"] == (mode == "W"), "changed automatic cleanup width")

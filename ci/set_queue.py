@@ -9,13 +9,14 @@ import re
 import sys
 
 from durable_report import check
+from lane_replay import Lane
 import live_stages
 import live_stalls
 from owner_watch import EVENT, NS, PUBLICATION_LIMIT
 from reclaim_reads_report import cleaning_plan
 from route_report import STAGES as PHASES
 from set_commands import STAGES, summarize
-from stream_check import verify
+from stream_check import TARGET_NS, verify
 
 
 class Publications:
@@ -88,6 +89,71 @@ def empty():
                 phases={k: dict.fromkeys((*PHASES[1:], "probe"), 0) for k in ("reads", "writes")})
 
 
+class Replay:
+    """Reschedule each lane after shortening one measured stage of service."""
+    cases = ("actual", "half_set_queue", "set_queue", "set_publication", "set_service", "both_queues")
+
+    def __init__(self):
+        self.lanes = [Lane(self.cases) for _ in range(20)]
+        self.gets = {k: [] for k in (*self.cases, "no_prior")}
+
+    def observe(self, lane, due, begin, end, write, queue, publication):
+        service = end - begin
+        check(0 <= queue and 0 <= publication and queue + publication <= service
+              and (write or not publication), "overlapping owner stages")
+        client = self.lanes[lane]
+        check(begin == max(due, client.ready[0]), "broken client chain")
+        waiting = queue if write else 0
+        reductions = (0, waiting//2, waiting, publication, service if write else 0, queue)
+        # Include the residual dispatch cost in service. Only the
+        # extreme set_service case discounts it with the round trip.
+        replies = client.advance_by(due, begin, end, reductions)
+        if not write:
+            for label, (elapsed, _) in zip(self.cases, replies, strict=True):
+                self.gets[label].append(elapsed)
+            self.gets["no_prior"].append(service)
+
+    def report(self):
+        result = {}
+        for label, times in self.gets.items():
+            times.sort()
+            n = len(times)
+            result[label] = dict(p99_ns=times[n-1-n//100], late=sum(t >= TARGET_NS for t in times),
+                                 slow=sum(t >= 47_000_000 for t in times))
+        return result
+
+
+def check_replay(replay, stream, tail):
+    check(set(replay) == {*Replay.cases, "no_prior"}, "missing queue replay")
+    actual = replay["actual"]
+    n = 17*stream["commands"]//20
+    # The stream reports the high edge of its ten-bit histogram bin,
+    # clipped to the maximum. The trace has the exact order statistic.
+    exact = actual["p99_ns"]
+    high = exact | ((1 << max(0, exact.bit_length()-10))-1)
+    check(actual["late"] == stream["late_gets"] and actual["slow"] == tail["gets"]
+          and exact <= stream["get_p99_ns"] <= high, "replay differs from client")
+    for result in replay.values():
+        check(set(result) == {"late", "slow", "p99_ns"} and
+              all(type(v) is int and v >= 0 for v in result.values())
+              and result["slow"] <= result["late"] <= n and
+              (result["late"] > n//100) == (result["p99_ns"] >= TARGET_NS) and
+              (result["slow"] > n//100) == (result["p99_ns"] >= 47_000_000), "invalid replay")
+    # Removing a superset of intervals can only move replies earlier.
+    for chain in (("actual", "half_set_queue", "set_queue", "set_service", "no_prior"),
+                  ("actual", "set_publication", "set_service"),
+                  ("set_queue", "both_queues")):
+        for before, after in zip(chain, chain[1:]):
+            check(all(replay[after][k] <= replay[before][k] for k in actual), "impossible replay order")
+
+
+def queue_distribution(samples):
+    samples.sort()
+    n = len(samples)
+    return dict(count=n, total_ns=sum(samples), p50_ns=samples[(n-1)//2], p99_ns=samples[n-1-n//100],
+                max_ns=samples[-1], late=sum(ns >= 250_000 for ns in samples))
+
+
 def analyze(folder):
     stream = verify(folder/"stream.txt", deadlines=True, timing=True)
     count, plan = stream["commands"], stream["live"]
@@ -117,6 +183,8 @@ def analyze(folder):
     last, output = [0]*20, [0]*20
     client = live_stalls.ROW.iter_unpack(memoryview(raw)[8:])
     totals, heads = empty(), empty()
+    delays = dict(reads=[], writes=[]) if "priority" in receipt else None
+    replay = Replay() if delays is not None else None
     tail = dict(gets=0, queued=0, slow_rtt=0, blocked_ns=0, elapsed_ns=0, owner_ns=0,
                 commands=dict.fromkeys(STAGES, 0), accounted_ns=0)
     for slot, (row, (sent, end, _, _)) in enumerate(zip(live_stages.ordered(requests, plan), client, strict=True)):
@@ -130,6 +198,12 @@ def analyze(folder):
         head = begin == due and slot+20 < count and end > (slot+20)*NS//rate
         write = row[2] == 2
         op = "writes" if write else "reads"
+        if delays is not None:
+            # Include zero-duration waits, including SETs that share a
+            # publication. Local requests skip the cross-owner inbox.
+            waiting = row[6] - (row[16] or row[5])
+            delays[op].append(waiting)
+            replay.observe(lane, due, begin, end, write, waiting, row[11]-row[7] if write else 0)
         if not write and end-due >= 47_000_000:
             tail["gets"] += 1
             tail["blocked_ns"] += begin-due
@@ -172,6 +246,9 @@ def analyze(folder):
                   client=sha256(raw).hexdigest(), commands=[s["sha256"] for s in logs],
                   groups=[len(p.used) for p in pubs], queues=queues["all"], sets=queues["sets"],
                   heads=heads, totals=totals, tail=tail, overlap=overlaps(pubs))
+    if delays is not None:
+        result["replay"] = replay.report()
+        result["owner_queue"] = {k: queue_distribution(v) for k, v in delays.items()}
     validate(result, stream, receipt)
     return result
 
@@ -186,6 +263,19 @@ def validate(row, stream, receipt):
     check(len(logs) == len(groups) == 4 and sum(groups) <= writes <= 8*sum(groups)
           and all(0 <= n <= log["stages"]["final_flush"]["count"] for n, log in zip(groups, logs)),
           "invalid SET groups")
+    check(("owner_queue" in row) == ("priority" in receipt), "missing or unexpected owner timing")
+    check(("replay" in row) == ("priority" in receipt), "missing or unexpected replay")
+    if "priority" in receipt:
+        check_replay(row["replay"], stream, row["tail"])
+        check(groups == receipt["priority"]["commits"], "wrong number of matched SET groups")
+        for op, count in (("writes", writes), ("reads", stream["commands"]-writes)):
+            d = row["owner_queue"][op]
+            p50, p99, peak, late = (d[k] for k in ("p50_ns", "p99_ns", "max_ns", "late"))
+            check(all(type(n) is int and n >= 0 for n in d.values()) and d["count"] == count
+                  and p50 <= p99 <= peak and max(peak, 250_000*late) <= d["total_ns"] <= count*peak
+                  and late <= count and (peak >= 250_000) == bool(late)
+                  and (p50 >= 250_000) == (late > count//2)
+                  and (p99 >= 250_000) == (late > count//100), "inconsistent owner timing")
     owners = cleaning_plan(stream["live"], receipt["load"]["routing"], stream["commands"]//stream["seconds"])["owners"]
     for i, owner in enumerate(owners):
         total = logs[i]["stages"]["final_flush"]["count"]

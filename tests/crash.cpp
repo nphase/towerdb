@@ -1019,6 +1019,84 @@ static void reclaim_pressure_cuts(bool early, bool coalesce = false, bool scaled
               << " reclamation pressure cuts, " << acks << " after ACK passed\n";
 }
 
+static void yield_reclaim_cuts(bool grouped) {
+    // All three SETs are admitted before the first ACK. SET 2 takes
+    // the cleaner's turn. SET 3 either joins it or waits for retirement.
+    constexpr auto ring = Engine::Format::ring;
+    CopyMedia base;
+    base.blocks = 100;
+    base.stable.resize(base.blocks * page);
+    base.cache = base.stable;
+    Engine seed(base, 32, true, ring);
+    const std::string old(8192, 'o'), next(8192, 'n');
+    for (size_t i = 0; i < 23; ++i)
+        seed.put({std::to_string(i), old});
+    seed.commit();
+    size_t traces = 0, acknowledged = 0, granted = 0;
+    for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288, 24576, 36864, 49151, 49152}) {
+        for (int boundary = 0;; ++boundary) {
+            check_ring(boundary < 64);
+            CopyMedia media;
+            media.blocks = base.blocks;
+            media.cache = media.stable = base.stable;
+            media.paused = false;
+            ReplyTarget replies[3];
+            bool done = false;
+            try {
+                Engine db(media, 32, false, ring);
+                testing::VirtualClock::State time;
+                BasicReactor<testing::VirtualClock> r(media, db, nullptr, "durable", 10, 2, true,
+                                                       true, {time}, true, grouped ? 2 : 1, true,
+                                                       false, false, false, true, true, grouped);
+                r.enable_yield_reclaim();
+                media.remaining = boundary;
+                media.tear = tear;
+                for (int i = 0; i < 3; ++i) {
+                    Args set{"SET", std::to_string(22 - i), next};
+                    check_ring(r.dispatch(replies[i], set, false, false));
+                }
+                for (int i = 0; i < 128 && !r.reclaim_commits; ++i)
+                    r.advance();
+                check_ring(r.reclaim_commits == 1 && r.reclaim_yields == 1 && r.joined_sets == grouped);
+                check_ring(replies[0].output == "+OK\r\n" && replies[1].output == "+OK\r\n" &&
+                           replies[2].output == (grouped ? "+OK\r\n" : ""));
+                r.shutdown();
+                check_ring(replies[2].output == "+OK\r\n" && r.commits == (grouped ? 2u : 3u));
+                done = true;
+            } catch (const Loss&) {
+            }
+            media.remaining = -1;
+            media.cache = media.stable;
+            Engine reopened(media, 32, false, ring);
+            check_ring(reopened.size() == 23);
+            bool updated[3]{}, ack[3]{};
+            for (int i = 0; i < 23; ++i) {
+                auto record = reopened.get(std::to_string(22 - i), 0);
+                if (i >= 3) {
+                    check_ring(record && record->value == old);
+                    continue;
+                }
+                ack[i] = replies[i].output == "+OK\r\n";
+                updated[i] = record && record->value == next;
+                check_ring(updated[i] || (!ack[i] && record && record->value == old));
+            }
+            // A whole group can survive before its response. A later
+            // group cannot appear before the prior reply was released.
+            check_ring(!updated[1] || ack[0]);
+            check_ring(grouped ? (updated[1] == updated[2] && ack[1] == ack[2])
+                               : (!updated[2] || ack[1]));
+            if (done)
+                break;
+            ++traces;
+            acknowledged += ack[0];
+            granted += ack[1];
+        }
+    }
+    check_ring(granted && granted < acknowledged && acknowledged < traces);
+    std::cout << (grouped ? "grouped " : "") << traces << " yield cuts, " << acknowledged
+              << " after first ACK, " << granted << " after priority ACK passed\n";
+}
+
 static void wide_reclaim_cuts(bool merged) {
     // The acknowledged replacement crosses 75%. The first slice emits
     // four then three extents. Only five pages remain to the physical end,
@@ -1364,6 +1442,8 @@ int main() {
     ring_start();
     ring_replay();
     ring_replay(true);
+    yield_reclaim_cuts(false);
+    yield_reclaim_cuts(true);
     wide_reclaim_cuts(false);
     wide_reclaim_cuts(true);
     paced_cuts(false);

@@ -55,6 +55,66 @@ The [cache trials](results/gce-cache-lanes.jsonl) show a limit of holding indepe
 | cache128 2 | 227.1 | 227.1 | 227.1 | 227.1 | 226.6 | 222.0 | 221.7 | 221.7 |
 | cache0 2 | 743.4 | 743.4 | 669.7 | 564.2 | 535.6 | 728.1 | 497.7 | 266.2 |
 
+## Which wait matters more on the virtual SSD?
+
+**The answer changed with descriptor placement.** In all eight uncached two-page traces, removing SET owner waits reduced scheduled GET p99 by 39.7–43.1%. Removing the SET publication interval alone reduced it by 20.3–26.3%. In all four uncached [512-page traces](descriptor-rotation.md), GET queue time mattered more. Removing it reduced p99 by 15.4–17.8%, compared with 9.9–12.4% for removing SET queues.
+
+With both owner waits removed, **8,924,871 of 9,792,000 uncached GETs still missed 250 µs**. Per-minute p99 remained between 535.6 and 659.5 µs. The two fully cached traces already met the aggregate goal. The `cache128` label means 128 MiB per owner, [512 MiB total](resident-reads.md). Read service on cache misses remains a separate problem even when reducing write delays helps the worst queues.
+
+We used [all fourteen two-host SSD minutes](results/gce-ssd-priority.jsonl), including the earlier [maintenance tests](maintenance-queue.md#ssd-comparison). Each has 960,000 exchanges on 20 ordered connections. **No SET queue** removes only time from local admission or remote inbox removal to issue. **Half SET queue** removes half of each such interval rounded down. **No SET publication** removes the interval from submission through reply readiness, including both flushes. It retains any earlier overwrite probe and time waiting for the owner. **Neither SET stage** removes both intervals. **No GET queue** removes only the reads' owner waits. **Neither queue** removes the owner wait for both operations, retaining SET publication.
+
+Each replay recomputes when a connection becomes free. All unrelated durations stay fixed, including time from the later of scheduled arrival or prior completion to actual client dispatch. The calculations use elapsed intervals on each host separately. They do not require a shared clock origin. Results are scheduled GET p99 in microseconds, rounded to the client histogram bin.
+
+| Remote minute | Measured | Half SET queue | No SET queue | No SET publication | Neither SET stage | No GET queue | Neither queue |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| maint 1 | 1,808.4 | 1,226.8 | 1,071.1 | 1,361.9 | 640.0 | 1,667.1 | 568.3 |
+| maintpace 1 | 1,806.3 | 1,214.5 | 1,040.4 | 1,349.6 | 614.4 | 1,685.5 | 571.4 |
+| maintpace 2 | 1,828.9 | 1,224.7 | 1,040.4 | 1,347.6 | 619.5 | 1,710.1 | 604.2 |
+| maint 2 | 1,794.0 | 1,216.5 | 1,060.9 | 1,347.6 | 635.9 | 1,642.5 | 561.2 |
+| write 1 | 1,845.2 | 1,257.5 | 1,093.6 | 1,384.4 | 647.2 | 1,681.4 | 577.5 |
+| write 2 | 1,843.2 | 1,261.6 | 1,097.7 | 1,386.5 | 654.3 | 1,693.7 | 577.5 |
+| rotate2 1 | 1,521.7 | 1,101.8 | 917.5 | 1,212.4 | 775.2 | 1,349.6 | 658.4 |
+| rotate512 1 | 800.8 | 713.7 | 707.6 | 748.5 | 707.6 | 674.8 | 579.6 |
+| rotate512 2 | 816.1 | 722.9 | 714.8 | 757.8 | 714.8 | 690.2 | 584.7 |
+| rotate2 2 | 1,546.2 | 1,116.2 | 918.5 | 1,222.7 | 769.0 | 1,392.6 | 659.5 |
+| cache0 1 | 775.2 | 688.1 | 682.0 | 719.9 | 682.0 | 636.9 | 542.7 |
+| cache128 1 | 235.8 | 235.8 | 235.8 | 235.8 | 235.8 | 235.3 | 235.3 |
+| cache128 2 | 227.1 | 227.1 | 227.1 | 227.1 | 227.1 | 226.6 | 226.6 |
+| cache0 2 | 743.4 | 673.8 | 669.7 | 699.4 | 669.7 | 613.4 | 535.6 |
+
+| Remote minute | Measured | No foreground overlap | No cleaning overlap | No expiry overlap | No SET queue |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| maint 1 | 1,808.4 | 1,278.0 | 1,435.6 | 1,792.0 | 1,071.1 |
+| maintpace 1 | 1,806.3 | 1,265.7 | 1,413.1 | 1,790.0 | 1,040.4 |
+| maintpace 2 | 1,828.9 | 1,267.7 | 1,441.8 | 1,812.5 | 1,040.4 |
+| maint 2 | 1,794.0 | 1,269.8 | 1,417.2 | 1,777.7 | 1,060.9 |
+| write 1 | 1,845.2 | 1,304.6 | 1,458.2 | 1,826.8 | 1,093.6 |
+| write 2 | 1,843.2 | 1,304.6 | 1,460.2 | 1,826.8 | 1,097.7 |
+| rotate2 1 | 1,521.7 | 1,073.2 | 1,222.7 | 1,505.3 | 917.5 |
+| rotate512 1 | 800.8 | 711.7 | 731.1 | 797.7 | 707.6 |
+| rotate512 2 | 816.1 | 719.9 | 739.3 | 813.1 | 714.8 |
+| rotate2 2 | 1,546.2 | 1,085.4 | 1,241.1 | 1,531.9 | 918.5 |
+| cache0 1 | 775.2 | 686.1 | 702.5 | 773.1 | 682.0 |
+| cache128 1 | 235.8 | 235.8 | 235.8 | 235.8 | 235.8 |
+| cache128 2 | 227.1 | 227.1 | 227.1 | 227.1 | 227.1 |
+| cache0 2 | 743.4 | 671.7 | 686.1 | 742.4 | 669.7 |
+
+The second table shortens SET owner waits only. Merge intervals when another foreground operation was active on that owner, then count cleaning and expiry only outside that union. Leave unclassified time in place. Each column removes one category across the whole run. On the two-page layout, removing foreground overlap lowered p99 by 29.2–30.7%, cleaning by 19.7–21.8% and expiry by 0.9–1.1%. These effects do not add. Each intervention changes which GET occupies the p99 rank. Overlap alone cannot tell us whether the waiting SET could safely have run earlier.
+
+The [checker](../ci/ssd_priority.py) verifies the client, request and owner recording hashes, per-stage totals against the earlier queue accounting, per-request routing and order, the unmodified schedule, and the monotonicity of nested reductions. A change to SETs alone must preserve the sum of GET durations after waiting for earlier replies. In ten minutes the two common scenarios must also reproduce the earlier replay above. The [local priority comparison](yield-reclaim.md#recorded-minutes-with-completed-checkpoints) has a different request rate, payload distribution and storage path. None of these later recordings identify the first event in the seven [original bursts](remote-ssd.md#what-caused-the-47-ms-tail).
+
+To check the published aggregates, run `python3 -B ci/ssd_priority.py --results docs/results/gce-ssd-priority.jsonl`. To regenerate them, use the four private capture directories with a `client`, `requests.bin` and `observers.bin` for each case.
+
+```sh
+set -eu
+out=$(mktemp)
+for suite in maintenance commands rotation cache
+do
+  python3 -B ci/ssd_priority.py --collect "$suite" --raw "$captures/$suite" >> "$out"
+done
+python3 -B ci/ssd_priority.py --results "$out"
+```
+
 ## Reproduction
 
 Use the original per-request recordings on a private machine. Each trial directory must contain the files `client` and `requests.bin` with the digests in the corresponding trace summary. The small JSONL results in the repository support checking the totals and regenerating the tables without the raw recordings.

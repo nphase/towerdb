@@ -19,7 +19,7 @@ from cleaning_seed import checksum
 from durable_report import check
 from resume_capacity import HOST, LOADER, OWNERS, certificates, env, four_controllers, kill, serve, target
 from route_capacity import LIMIT, parse, plan
-from reclaim_reads_report import LAYOUT_ORDERS, ORDERS, SOCKET_POLICIES, WIDTH_ORDERS, control_trigger
+from reclaim_reads_report import LAYOUT_ORDERS, ORDERS, SOCKET_POLICIES, WIDTH_ORDERS, YIELD_ORDERS, control_trigger
 import set_commands
 import set_layout_trial
 import capacity_journal
@@ -59,7 +59,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     images = {root/f"disk{i}": uuid.uuid4() for i in range(OWNERS)}
     pages = layout["pages"] + 256
     layouts = comparison in LAYOUT_ORDERS
-    triggers = dict.fromkeys("ABPIMULORorNW", 75)
+    triggers = dict.fromkeys("ABPIMULORorNWY", 75)
     if comparison and "C" in comparison:
         # Fail before allocating the images if this schedule cannot
         # separate foreground work from automatic reclamation.
@@ -250,6 +250,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             options = flags + (["--coalesce-reclaim-reads"] if combined else [])
             if paced:
                 options.append("--pace-reclaim")
+            if mode == "Y":
+                options.append("--yield-reclaim")
             if mode == "W":
                 options.append("--wide-reclaim")
             if mode in "IM":
@@ -290,6 +292,15 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             cleaner = [{key: info[f"reactor_{i}_ring_async_{key}"]
                         for key in ("reads", "reads_saved", "writes", "commits")}
                        for i in range(OWNERS)]
+            if comparison in YIELD_ORDERS:
+                enabled = mode == "Y"
+                fields = [f"reactor_{i}_ring_reclaim_yields" for i in range(OWNERS)]
+                check(info["yield_reclaim"] == enabled and not info["wide_reclaim"]
+                      and all((k in info) == enabled for k in fields), "unexpected cleanup priority")
+                extra["priority"] = dict(enabled=enabled, yields=[info.get(k, 0) for k in fields],
+                                         commits=[info[f"reactor_{i}_async_commits"] for i in range(OWNERS)],
+                                         joined=[info[f"reactor_{i}_joined_sets"] for i in range(OWNERS)],
+                                         expiry=[info[f"reactor_{i}_expiry_commits"] for i in range(OWNERS)])
             if comparison in WIDTH_ORDERS:
                 wide = mode == "W"
                 fields = [f"reactor_{i}_ring_wide_commits" for i in range(OWNERS)]
@@ -325,12 +336,13 @@ if __name__ == "__main__":
     cli.add_argument("--rate", type=int, default=3000)
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
     cli.add_argument("--compare-reads", "--compare-cleaning", "--compare-sockets", "--compare-layout",
-                     "--compare-reclaim-width", choices=ORDERS,
+                     "--compare-reclaim-width", "--compare-reclaim-yield", choices=ORDERS,
                      help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages, "
                           "I scans during foreground publication, M also scans during maintenance, "
                           "U uses mixed socket placement, L sends to the owning reactor, "
                           "O uses ordinary set pages, R rotates through 512 descriptor pages, "
-                          "lowercase inserts unrecorded controls, N and W compare four and seven extents")
+                          "lowercase inserts unrecorded controls, N and W compare four and seven extents, "
+                          "Y gives one queued SET group priority over automatic cleaning")
     cli.add_argument("--record-publications", action="store_true",
                      help="capture every NVMe write and barrier for the layout comparison")
     cli.add_argument("--join-publications", action="store_true",

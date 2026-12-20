@@ -144,6 +144,7 @@ template <class Clock> class BasicReactor {
     bool foreground_due = false, coalesce_reclaim = false, pace_groups = false;
     bool scale_reclaim = false, ttl_probes = false, ttl_reclaim = false;
     bool coalesce_reclaim_reads = false, wide_reclaim = false;
+    bool yield_reclaim = false, reclaim_owed = false;
     ResumeGets resume_gets = ResumeGets::off;
     static constexpr unsigned max_extra_slices = 16;
     unsigned extra_slices = 0;
@@ -309,6 +310,22 @@ template <class Clock> class BasicReactor {
     bool defer_reclaim(Time now) const {
         return now < tick && wait_for_growth(now) &&
                (publishing() || !db.expiry_pending(clock.wall_ms()));
+    }
+    // Called after the shared writer and every GET have drained. A
+    // foreground group may take one automatic cleaner turn. The next
+    // grant must wait for actual retirement, even if a timer intervenes.
+    bool prefer_queued_set(Time now) const {
+        if (reclaim_owed || queue.empty() || now >= tick || reclamation != Phase::idle ||
+            (!db.needs_cleaning() && !(db.log.automatic && db.log.remaining)))
+            return false;
+        const auto& head = queue.front();
+        if (head.get || head.query || !simple_set(head.args))
+            return false;
+        // Test a maximum-size SET, including room to clean a prefix of
+        // small records. Followers still obey the ordinary pacing gate.
+        constexpr auto coverage = Engine::slice_extents * (1 + early_limit);
+        return !db.needs_set_space(256, 8192, true, coverage) &&
+               !(db.expiry_budget && db.expiry_pending(clock.wall_ms()));
     }
     std::vector<Slot> slots;
     size_t pending = 0;
@@ -781,6 +798,7 @@ template <class Clock> class BasicReactor {
                 maintenance_slice.finish();
             reclamation = Phase::idle;
             ++reclaim_commits;
+            reclaim_owed = false;
             wide_commits += copy->reclaim_limit > Engine::slice_extents;
             reclaim_writes += writer->data_commands();
             // A queued SET can reach the reserve while the cleaner is
@@ -1023,6 +1041,12 @@ template <class Clock> class BasicReactor {
     uint64_t extra_runs = 0, extra_ns = 0, extra_max_ns = 0, extra_ge_250us = 0;
     size_t reclaim_writes = 0, paced_groups = 0, resumed_gets = 0;
     size_t reclaim_reads_saved = 0, wide_commits = 0;
+    size_t reclaim_yields = 0;
+    void enable_yield_reclaim() {
+        if (reclamation == Phase::off || !work_budgets || (group_limit > 1 && !pace_groups))
+            throw std::invalid_argument("yielding reclamation requires budgeted cleanup and paced groups");
+        yield_reclaim = true;
+    }
     void enable_wide_reclaim() {
         if (!coalesce_reclaim)
             throw std::invalid_argument("wide reclamation requires combined relocation writes");
@@ -1628,6 +1652,15 @@ template <class Clock> class BasicReactor {
                 if (yield_reads && had_reads && !maintenance_due)
                     ++maintenance_yields;
                 maintenance_due = true;
+            } else if (yield_reclaim && prefer_queued_set(now)) {
+                // Preserve the ACK handoff pass. Recheck deadlines,
+                // the queue head and headroom on the next poll before
+                // spending the turn. Otherwise resume() runs below.
+                maintenance_due = was_publishing;
+                if (!was_publishing) {
+                    reclaim_owed = true;
+                    ++reclaim_yields;
+                }
             } else
                 maintain(now, true);
         }

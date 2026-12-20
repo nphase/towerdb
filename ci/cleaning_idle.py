@@ -27,7 +27,7 @@ def value(i):
     return key(i) + b"x" * (8192-8)
 
 
-def run(root, seastar, combine=False, paced=False, wide=False):
+def run(root, seastar, combine=False, paced=False, wide=False, priority=False):
     # 1,023 extents fit 146 full seven-extent slices and one tail.
     # Each full slice has two read runs. The relocation output wraps
     # after 341 extents, splitting one five-plus-two slice into three runs.
@@ -42,6 +42,8 @@ def run(root, seastar, combine=False, paced=False, wide=False):
     opts = opts[opts.index("--ring"):] + (["--pace-reclaim"] if paced else ["--reclaim-pause-us", "4000"])
     if wide:
         opts.append("--wide-reclaim")
+    if priority:
+        opts.append("--yield-reclaim")
     if combine:
         opts.append("--coalesce-reclaim-reads")
     with target(root, images, 0) as counters:
@@ -81,7 +83,9 @@ def run(root, seastar, combine=False, paced=False, wide=False):
                   end["keys"] == KEYS and not end["storage_refusals"], "incomplete idle lap")
             check(end["wide_reclaim"] == wide and end.get("ring_wide_commits", 0) == (146 if wide else 0),
                   "wrong automatic width")
-            pacing = {}
+            check(end["yield_reclaim"] == priority and ("ring_reclaim_yields" in end) == priority
+                  and not end.get("ring_reclaim_yields", 0), "idle workload yielded to a missing SET")
+            pacing = dict(yields=0) if priority else {}
             check(end["ring_async_writes"] == (294 if wide else 257), "wrong wrapped output runs")
             if wide:
                 pacing.update(wide=end["ring_wide_commits"])
@@ -110,12 +114,17 @@ if __name__ == "__main__":
     cli.add_argument("--compare-reads", action="store_true")
     cli.add_argument("--pace-reclaim", action="store_true")
     cli.add_argument("--wide-reclaim", action="store_true")
+    cli.add_argument("--yield-reclaim", action="store_true")
     args = cli.parse_args()
     os.sched_setaffinity(0, {9})
     refused(1, b"--reclaim-pause-us requires", "--reclaim-pause-us", "4000")
     for value_us in ("0", "10001"):
         refused(1, b"invalid numeric option", "--reclaim-pause-us", value_us)
     refused(1, b"--coalesce-reclaim-reads requires", "--coalesce-reclaim-reads")
+    refused(1, b"--yield-reclaim requires", "--yield-reclaim")
+    refused(1, b"--yield-reclaim requires", "--ring", "--async-reclaim", "--yield-reclaim")
+    refused(1, b"--yield-reclaim requires", "--ring", "--async-reclaim", "--yield-reclaim",
+            "--group-sets", "2", "--work-budgets")
     refused(1, b"--wide-reclaim requires", "--wide-reclaim")
     refused(1, b"--pace-reclaim requires", "--pace-reclaim")
     refused(1, b"--pace-reclaim requires", "--ring", "--async-reclaim", "--pace-reclaim",
@@ -123,4 +132,4 @@ if __name__ == "__main__":
     for runtime in (False, True):
         for combine in ((False, True) if args.compare_reads else (False,)):
             with tempfile.TemporaryDirectory() as tmp:
-                run(Path(tmp), runtime, combine, args.pace_reclaim, args.wide_reclaim)
+                run(Path(tmp), runtime, combine, args.pace_reclaim, args.wide_reclaim, args.yield_reclaim)

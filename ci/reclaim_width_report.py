@@ -5,13 +5,13 @@ import json
 from pathlib import Path
 
 from durable_report import check
-from reclaim_reads_report import WIDTH_ORDERS, compare
+from reclaim_reads_report import WIDTH_ORDERS, YIELD_ORDERS, compare
 import set_queue
 from stream_check import verify
 
 
 def load(folder, order, pass_mode):
-    check(order in WIDTH_ORDERS, "expected a cleanup width comparison")
+    check(order in WIDTH_ORDERS + YIELD_ORDERS, "expected a cleanup width or priority comparison")
     rows = compare(folder, order, settled=True, post_cleanup=pass_mode)
     queue = folder/"queue.jsonl"
     recorded = queue.exists()
@@ -38,6 +38,9 @@ def load(folder, order, pass_mode):
         if recorded:
             check(trace["trial"] == row["trial"], "misordered queue record")
             set_queue.validate(trace, stream, receipt)
+            if order in YIELD_ORDERS:
+                row["owner_queue"] = trace["owner_queue"]
+                row["replay"] = trace["replay"]
             stats = trace["totals"]
             background = trace["overlap"]["background"]["commands"]
             row.update(owner_ns=sum(p["queue"] for p in stats["phases"].values()),
@@ -57,11 +60,13 @@ def tables(rows):
                f"{r['late']:,} | {r['waiting']:,} | {r['peak_backlog']:,} | {r['drain_ms']:,.3f} | "
                f"{r['settlement']['observed_ms']:,.1f} |")
     yield ""
-    yield "| Run | Cleaner commits | Wide | Reads | Writes | Flushes | Pages retired | Pages moved | All flushes | Write ratio | Pass commits |"
+    priority = "yields" in rows[0]
+    counter, label = ("yields", "Yields") if priority else ("wide_commits", "Wide")
+    yield f"| Run | Cleaner commits | {label} | Reads | Writes | Flushes | Pages retired | Pages moved | All flushes | Write ratio | Pass commits |"
     yield "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
     for r in rows:
         s = r["settlement"]
-        yield (f"| {r['trial']} | {r['commits']:,} | {r['wide_commits']:,} | {r['reads']:,} | "
+        yield (f"| {r['trial']} | {r['commits']:,} | {r[counter]:,} | {r['reads']:,} | "
                f"{r['cleaner_writes']:,} | {2*r['commits']:,} | {s['retired']:,} | {s['relocated']:,} | "
                f"{r['layout']['flushes']:,} | {r['controller_write_ratio']:.3f} | {r['pass']['generations']:,} |")
     yield ""
@@ -73,6 +78,21 @@ def tables(rows):
         io = r["reads"] + r["cleaner_writes"] + 3*commits
         yield (f"| {r['trial']} | {pages/commits:.2f} | {2000*commits/pages:.1f} | {1000*io/pages:.1f} | "
                f"{s['relocated']/pages:.2%} | {io/r['sets']:.2f} |")
+    if "owner_queue" in rows[0]:
+        yield ""
+        yield "| Run | SET p50 µs | SET p99 µs | SET ≥250 µs | GET p50 µs | GET p99 µs | GET ≥250 µs |"
+        yield "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"
+        for r in rows:
+            def columns(d):
+                return f"{d['p50_ns']/1000:,.1f} | {d['p99_ns']/1000:,.1f} | {d['late']:,}"
+            q = r["owner_queue"]
+            yield f"| {r['trial']} | {columns(q['writes'])} | {columns(q['reads'])} |"
+        yield ""
+        yield "| Run | Exact p99 ms | Half SET queue | No SET queue | No SET publication | No SET service | Neither queue | No prior wait |"
+        yield "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        for r in rows:
+            values = [r["replay"][k]["p99_ns"] for k in (*set_queue.Replay.cases, "no_prior")]
+            yield f"| {r['trial']} | " + " | ".join(f"{n/1e6:,.3f}" for n in values) + " |"
     if "owner_ns" in rows[0]:
         yield ""
         yield "| Run | Wait µs | Owner queue µs | Background µs | Of which flushes µs | Other SET µs | Own SET µs | GETs ≥47 ms | Of those ≥80% behind replies |"
@@ -88,7 +108,7 @@ def tables(rows):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("folder", type=Path)
-    cli.add_argument("order", choices=WIDTH_ORDERS)
+    cli.add_argument("order", choices=WIDTH_ORDERS + YIELD_ORDERS)
     cli.add_argument("pass_mode", choices=("cut", "full"))
     args = cli.parse_args()
     print("\n".join(tables(load(args.folder, args.order, args.pass_mode))))
