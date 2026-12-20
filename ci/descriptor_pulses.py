@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import struct
 
-from cycle_report import pulse_order, validate
+from cycle_report import pulse_cases, pulse_order, reuse_order, validate, width_order
 from dispatch_report import percentile
 from durable_report import check
 from write_order import ORIGINAL
@@ -21,7 +21,7 @@ TIMING_SIZE = 8 + SLOTS * TIMING.size
 
 
 def delays(case):
-    check(case in pulse_order() + pulse_order(paired=True), "unknown pulse case")
+    check(case in pulse_cases(), "unknown pulse case")
     source = json.loads((ROOT/"docs/results/gce-write-bursts.jsonl").read_text().splitlines()[0])
     w = source["witness"]
     values = [cost[2] for cost in w["costs"]]
@@ -31,7 +31,7 @@ def delays(case):
 
 
 def copies(case):
-    return 2 if case in pulse_order(paired=True) else 1
+    return 2 if case in pulse_order(paired=True) + width_order() + reuse_order() else 1
 
 
 def plan(case):

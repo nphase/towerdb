@@ -151,6 +151,14 @@ class Engine {
         unsigned bank = 0;
         size_t start = 0, count = 0, changed = 0;
         size_t reclaim_limit = slice_extents;
+        // Only the next ring prefix may reuse the undecoded suffix. These
+        // bytes are owned by the reactor, never borrowed from a DMA slot.
+        struct ReadAhead {
+            std::string bytes;
+            size_t head = 0;
+            uint64_t completed = 0;
+        };
+        std::optional<ReadAhead> ahead;
     };
     uint64_t checkpoint_id = 0;
     bool defer_unscanned = false, skip_empty = false;

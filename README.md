@@ -82,6 +82,8 @@ In [16 isolated NVMe trials](docs/write-order.md), slow writes followed repeated
 
 [Replaying delayed commit writes](docs/descriptor-pulses.md) produced 60–66 ms scheduled GET p99 during the eight-second test window with writes delayed in bursts, versus 1.71 ms when spaced apart. Both tests requested the same delays. This demonstrates how a queue like the original can form. The original trigger remains unknown.
 
+[Batching and pacing cleanup](docs/cleanup-pulses.md) brought GET p99 during the same injected delays from 60–61 ms to 17–20 ms. Across the two runs, GETs taking at least 47.186 ms in those windows fell from 4,995 to two. The 250 µs target remains open.
+
 [Read progress during slow writes](docs/descriptor-progress.md) rules out a continuous controller-wide stop throughout the first delayed descriptor in 2,597 four-owner episodes. GETs completed while all four descriptors were outstanding in 2,545 episodes. The original 47 ms run did not record these callbacks.
 
 [Tracing a delayed write across connections](docs/descriptor-impact.md) found a single descriptor overlapping queues on 12 of 20 sockets in two later virtual SSD runs. The diagnostic server now separates slow data and descriptor writes on native and Seastar.
@@ -138,7 +140,7 @@ In separate [versioned pipeline tests](docs/queue-recovery.md), all 24 crashes r
 
 [Splitting the same workload across more connections](docs/socket-count.md) reduced late reads by 10.1% across two million-key trials at 60 sockets compared with 20. The fastest GET p99 was 2.74 ms, and the same setting reached 1.70 seconds on repeat. All 172,800 scheduled writes across both population sizes succeeded.
 
-In [943 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), 129 met the 250 µs GET p99 target with every write accepted. Those passes include five of [twelve one-minute runs](docs/progress.md) at 16,000 requests/s. Four native owners passed all four runs at **177–247 µs GET p99** with no refusals. GET p99.9 reached 35.7–91.1 ms. Seastar reached 167 µs without cleaning, then 10.75 ms in the repeat. The one-minute progress comparisons used loopback and RAM-backed NVMe/TCP.
+In [967 local SPDK trials](docs/validation.md#recent-latency-and-capacity-checks), 129 met the 250 µs GET p99 target with every write accepted. Those passes include five of [twelve one-minute runs](docs/progress.md) at 16,000 requests/s. Four native owners passed all four runs at **177–247 µs GET p99** with no refusals. GET p99.9 reached 35.7–91.1 ms. Seastar reached 167 µs without cleaning, then 10.75 ms in the repeat. The one-minute progress comparisons used loopback and RAM-backed NVMe/TCP.
 
 [Starting cleanup earlier for a hot shard](docs/prefix.md) eliminated four refused writes per 320-write burst on both native and Seastar reactors. The two scaled 85/15 hot-key runs reached 537 and 547 µs GET p99. All eight timed runs missed 250 µs. [Mixed-size bursts](docs/prefix.md#mixed-record-sizes) avoided refusals with extent counting at both 90% and 93%. The option remains experimental.
 

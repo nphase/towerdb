@@ -22,6 +22,8 @@ The [physical fill study](ring-density.md) illustrates why a limit on the number
 
 The [cleanup batch comparison](wide-reclaim.md) tests another scheduling tradeoff. Sharing two durability barriers across more extents can reduce the number of flushes and lengthen the time a queued writer waits. Record both the completed work and the wait for each foreground class before choosing a batch size.
 
+Under [controlled bursts of descriptor delays](cleanup-pulses.md), increasing cleanup work per publication and pacing it by new pages allowed 764 more SET replies to finish across eight fixed intervals. The clients accumulated 83% fewer outstanding GETs. Separately, reusing already fetched source pages cut read traffic on both native and Seastar. Keep measuring client delay alongside device work. The reduction in reads alone gave mixed latency results.
+
 ### First application
 
 TowerDB already had simulated storage faults and a fake completion queue. The [reactor](../src/reactor.hpp) now accepts a clock at compile time. Production uses steady time for deadlines and wall time for key expiry. The test clock advances each independently. The [reactor tests](../tests/reactor.cpp) run 128 schedules covering eight poll positions in a data write, flush, descriptor write and final flush, four elapsed times (9, 10, 11 and 500 ms), two read orders and a writer that stays or disconnects.

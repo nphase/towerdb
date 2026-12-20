@@ -111,7 +111,7 @@ struct Config {
     bool async_appends = false, async_reclaim = false, async_expiry = false;
     bool trace_reclaim_cpu = false, pack_reclaim = false, ring_cache = false;
     bool coalesce_reclaim_reads = false, pace_reclaim = false, wide_reclaim = false;
-    bool yield_reclaim = false;
+    bool yield_reclaim = false, reuse_reclaim_reads = false;
     bool allow_shard_checkpoints = false;
     bool coalesce_reclaim = false, pace_groups = false, scale_reclaim = false;
     ResumeGets resume_gets = ResumeGets::off;
@@ -159,6 +159,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--pace-groups") {
             c.pace_groups = true;
+            continue;
+        }
+        if (k == "--reuse-reclaim-reads") {
+            c.reuse_reclaim_reads = true;
             continue;
         }
         if (k == "--coalesce-reclaim-reads") {
@@ -441,6 +445,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--scale-reclaim requires --async-reclaim and --pace-groups for grouped SETs");
     if (c.pace_groups && (!c.async_reclaim || c.group_sets < 2))
         throw std::invalid_argument("--pace-groups requires --async-reclaim and --group-sets above 1");
+    if (c.reuse_reclaim_reads && !c.async_reclaim)
+        throw std::invalid_argument("--reuse-reclaim-reads requires --async-reclaim");
     if (c.coalesce_reclaim_reads && !c.async_reclaim)
         throw std::invalid_argument("--coalesce-reclaim-reads requires --async-reclaim");
     if (c.yield_reclaim && (!c.async_reclaim || !c.work_budgets || (c.group_sets > 1 && !c.pace_groups)))
@@ -803,6 +809,8 @@ struct Server {
             if (cfg.wide_reclaim)
                 inbox->wide_commits = reactor->wide_commits;
             inbox->reclaim_reads = reactor->copy_reads;
+            inbox->reclaim_read_pages = reactor->reclaim_read_pages;
+            inbox->reclaim_reused_pages = reactor->reclaim_reused_pages;
             inbox->reclaim_reads_saved = reactor->reclaim_reads_saved;
             if (cfg.pace_reclaim) {
                 inbox->reclaim_growth = reactor->reclaim_growth_slices;
@@ -1063,6 +1071,8 @@ struct Server {
                         field(prefix + "ring_wide_commits", peer.wide_commits);
                     field(prefix + "ring_async_extents", peer.reclaim_extents);
                     field(prefix + "ring_async_reads", peer.reclaim_reads);
+                    field(prefix + "ring_reclaim_read_pages", peer.reclaim_read_pages);
+                    field(prefix + "ring_reclaim_reused_pages", peer.reclaim_reused_pages);
                     field(prefix + "ring_async_reads_saved", peer.reclaim_reads_saved);
                     field(prefix + "ring_async_writes", peer.reclaim_writes);
                     if (cfg.pace_reclaim) {
@@ -1264,6 +1274,7 @@ struct Server {
         field("allow_shard_checkpoints", cfg.allow_shard_checkpoints);
         field("pace_reclaim", cfg.pace_reclaim);
         field("wide_reclaim", cfg.wide_reclaim);
+        field("reuse_reclaim_reads", cfg.reuse_reclaim_reads);
         field("yield_reclaim", cfg.yield_reclaim);
         field("pack_reclaim", cfg.pack_reclaim);
         field("pace_groups", cfg.pace_groups);
@@ -1351,6 +1362,8 @@ struct Server {
                 if (cfg.wide_reclaim)
                     field("ring_wide_commits", reactor->wide_commits);
                 field("ring_async_reads", reactor->copy_reads);
+                field("ring_reclaim_read_pages", reactor->reclaim_read_pages);
+                field("ring_reclaim_reused_pages", reactor->reclaim_reused_pages);
                 field("ring_async_reads_saved", reactor->reclaim_reads_saved);
                 field("ring_async_writes", reactor->reclaim_writes);
                 if (cfg.pace_reclaim) {
@@ -1933,6 +1946,8 @@ struct Server {
             reactor->enable_group_probes();
         if (cfg.ttl_probes || cfg.ttl_reclaim)
             reactor->enable_async_ttl_sets(cfg.ttl_probes, cfg.ttl_reclaim);
+        if (cfg.reuse_reclaim_reads)
+            reactor->enable_reclaim_reuse();
         if (cfg.coalesce_reclaim_reads)
             reactor->enable_coalesced_reclaim_reads();
         if (cfg.wide_reclaim)

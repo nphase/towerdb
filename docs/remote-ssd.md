@@ -57,6 +57,8 @@ On slot 8 a further 4,096 overwrites changed every value before SIGKILL. The pat
 
 [Replaying the same total added write delay in different orders](descriptor-pulses.md) produced queues this long with four local owners, 20 clients and the original SET grouping policy. Even the longest single requested delay was under 3.51 ms. Spacing the delays apart avoided the long queues in the matched comparison. This identifies a sufficient mechanism in a RAM-backed fixture. The cloud incident has no per-command trace to establish whether it happened there.
 
+[Changing cleanup width and pacing](cleanup-pulses.md#work-completed-before-the-holds-ended) reduced the number of pending GETs in that controlled replay by 83% at 240 ms into the bursts. The same change let the clients verify 764 more SET replies across eight such intervals.
+
 In [2,597 groups of delayed descriptors across four owners](descriptor-progress.md) a GET started and completed its storage read within the middle half of every first write. This rules out a complete stop throughout those later writes. The earlier capture lacked the required callback timestamps.
 
 In two [later minutes with individual callbacks](descriptor-impact.md), a single write lasting under 3 ms coincided with the start of queues on 12 connections. In both, capping earlier writes in the owner queue helped scheduled GET p99 more in replay than capping only a SET's own descriptor. Both durability flushes retained their measured durations.

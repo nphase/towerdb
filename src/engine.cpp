@@ -943,6 +943,20 @@ void Engine::plan_reclaim(CopyBatch& batch, bool wide) {
     batch.checkpoint = generation;
     size_t block = log.head;
     size_t left = std::min(log.remaining, batch.reclaim_limit * relocation_reserve);
+    if (batch.ahead) {
+        auto& saved = *batch.ahead;
+        // Foreground appends and TTL sweeps cannot modify a sealed source.
+        // Another retirement, even a full lap back to this same physical
+        // address, invalidates the suffix. A narrower turn may use less.
+        if (saved.head != block || saved.completed != cleaned)
+            saved.bytes.clear();
+        const auto carry = std::min(left, saved.bytes.size() / page);
+        saved.bytes.resize(carry * page);
+        left -= carry;
+        block += carry;
+        if (block >= span - log.gap)
+            block -= span - log.gap;
+    }
     while (left) {
         auto& s = batch.sources.at(batch.count++);
         s.block = offset(active) + block;
@@ -959,13 +973,15 @@ void Engine::plan_reclaim(CopyBatch& batch, bool wide) {
 
 void Engine::stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, bool coalesce) {
     static_assert(slice_extents * relocation_reserve == AsyncCommit::max_reclaim_pages);
-    if (!ring || !batch.count || batch.start != log.head || batch.checkpoint != generation)
+    if (!ring || (!batch.count && (!batch.ahead || batch.ahead->bytes.empty())) ||
+        batch.start != log.head || batch.checkpoint != generation)
         throw std::logic_error("stale reclamation source");
     if (batch.reclaim_limit != slice_extents &&
         !(batch.reclaim_limit == AsyncCommit::wide_extents && coalesce && log.automatic))
         throw std::logic_error("invalid automatic reclamation width");
     const auto expected = std::min(log.remaining, batch.reclaim_limit * relocation_reserve);
-    std::string window;
+    std::string local;
+    auto& window = batch.ahead ? batch.ahead->bytes : local;
     window.reserve(expected * page);
     for (size_t j = 0; j < batch.count; ++j) {
         auto& s = batch.sources[j];
@@ -976,6 +992,13 @@ void Engine::stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, 
     if (window.size() != expected * page)
         throw std::logic_error("invalid reclamation window");
     reclaim(now, batch.reclaim_limit, nullptr, window);
+    if (batch.ahead) {
+        // Retirement counts data pages only. The read plan skipped any
+        // wrap gap. finish_reclaim advances cleaned after the final flush.
+        window.erase(0, retirement.retired * page);
+        batch.ahead->head = log.head;
+        batch.ahead->completed = cleaned + 1;
+    }
     if (!begin_publication(writer, coalesce))
         throw std::logic_error("missing reclamation descriptor");
     batch.count = 0;

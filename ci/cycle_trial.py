@@ -11,7 +11,7 @@ import time
 
 from allocator_trial import OPTIONS
 from cycle_ledger import expires, key, layout, replay, value
-from cycle_report import SPACE, WIRE_SUITES, early_probe_order, group_probe_order, independent_order, matched_mget_order, overwrite_order, probe_queue_order, publish_order, pulse_order, sector_order
+from cycle_report import SPACE, WIRE_SUITES, early_probe_order, group_probe_order, independent_order, matched_mget_order, overwrite_order, probe_queue_order, publish_order, pulse_cases, reuse_order, sector_order, width_order
 from durable_report import check
 from fill_report import read
 from route_trial import measure, serve
@@ -34,7 +34,9 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     label, count, policy, rep = path.name.rsplit("-", 3)
     traced = label.startswith(("cycle-trace-", "cycle-clock"))
     sector = path.name in sector_order()
-    pulse = path.name in pulse_order() + pulse_order(paired=True)
+    pulse = path.name in pulse_cases()
+    reuse = path.name in reuse_order()
+    width = reuse or path.name in width_order()
     live = sector or pulse or label == "cycle-live" or driver is not None
     switches = {"base": [], "probe": ["--ttl-probes"], "space": ["--ttl-reclaim"],
                 "both": ["--async-ttl-sets"]}
@@ -49,9 +51,13 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     if solo:
         options[options.index("--group-sets")+1] = "1"
         options.remove("--pace-groups")
+    if width and label.endswith("7"):
+        options.append("--wide-reclaim")
     if pulse and label.startswith("cycle-dpulseyield"):
         options.append("--yield-reclaim")
-    if pulse and label.startswith("cycle-dpulsepaced"):
+    if reuse and "reuse" in label:
+        options.append("--reuse-reclaim-reads")
+    if reuse or (pulse and label.startswith("cycle-dpulsepaced")):
         options.append("--pace-reclaim")
     if sector and label == "cycle-sectors":
         options.append("--sector-gets")
@@ -172,6 +178,10 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             time.sleep(.005)
             m = client.info()
         info = {k: m[k] for k in FIELDS}
+        if reuse:
+            info["reuse_reclaim_reads"] = m["reuse_reclaim_reads"]
+        if width:
+            info["wide_reclaim"] = m["wide_reclaim"]
         if pulse:
             info.update(yield_reclaim=m["yield_reclaim"], pace_reclaim=m["pace_reclaim"])
         if sector:
@@ -253,7 +263,12 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             if groups and m["group_probes"]:
                 for k in ("group_probe_reads", "group_probe_cached", "group_probe_joins"):
                     o[k] = m[prefix+k]
-            if WIRE_SUITES.get(path.name) in SPACE:
+            if reuse:
+                for k in ("ring_reclaim_read_pages", "ring_reclaim_reused_pages"):
+                    o[k] = m[prefix+k]
+            if width and m["wide_reclaim"]:
+                o["ring_wide_commits"] = m[prefix+"ring_wide_commits"]
+            if width or WIRE_SUITES.get(path.name) in SPACE:
                 for field in ("ring_retired_pages", "ring_relocated_pages", "ring_async_reads", "ring_async_writes"):
                     o[field] = m[prefix + field]
             o["accepted"] = m[prefix+"accepted"] - base[prefix+"accepted"]

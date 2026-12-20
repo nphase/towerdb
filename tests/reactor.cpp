@@ -914,6 +914,146 @@ void wide_bounds() {
     }
 }
 
+void reuse_reclamation(bool merge, bool intervene) {
+    constexpr auto ring = Engine::Format::ring;
+    Media io;
+    Engine db(io, 32, true, ring);
+    for (size_t i = 0; i < 16; ++i) {
+        db.put({std::to_string(i), "old"});
+        db.commit();
+    }
+    db.checkpoint();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              1, false, false, false, false, true, true);
+    r.enable_reclaim_reuse();
+    if (merge)
+        r.enable_coalesced_reclaim_reads();
+    io.forbid_sync = true;
+    for (int i = 0; i < 64 && !r.reclaim_commits; ++i)
+        r.advance();
+    require(r.reclaim_commits == 1 && !r.reclaiming() && r.reclaim_read_pages == 12);
+    // The old record is in the saved suffix. A newer locator wins. An
+    // intervening synchronous retirement invalidates the entire suffix.
+    io.forbid_sync = false;
+    db.put({"9", "new"});
+    db.commit();
+    if (intervene)
+        db.maintain(0, 4);
+    io.forbid_sync = true;
+    for (int i = 0; i < 128 && (db.copying() || r.reclaiming()); ++i)
+        r.advance();
+    require(!db.copying() && !r.reclaiming() && !r.copy_inflight());
+    require(r.reclaim_commits == (intervene ? 3u : 4u));
+    // With no intervening retirement the last two slices need no DMA.
+    require(r.reclaim_read_pages == (intervene ? 20u : 16u));
+    require(r.reclaim_reused_pages == (intervene ? 4u : 20u));
+    require(r.copy_reads == (merge ? 2u : intervene ? 7u : 6u));
+    r.shutdown();
+    io.forbid_sync = false;
+    Engine reopened(io, 32, false, ring);
+    require(reopened.size() == 16);
+    for (size_t i = 0; i < 16; ++i)
+        require(reopened.get(std::to_string(i), 0)->value == (i == 9 ? "new" : "old"));
+}
+
+void reuse_under_pressure(bool merge) {
+    Media io;
+    Engine db(io, 96, true, Engine::Format::ring);
+    auto value = [](size_t i) { return std::string(i < 21 ? 3000 : 8192, char(i)); };
+    for (size_t i = 0; i < 77; ++i) {
+        db.put({std::to_string(i), value(i)});
+        db.commit();
+    }
+    // A cached unit spans the records needed after the first slice.
+    io.configure_cache(32);
+    for (size_t i = 9; i < 12; ++i)
+        require(db.get(std::to_string(i), 0)->value == value(i));
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              1, true, false, false, false, true, true);
+    r.enable_wide_reclaim();
+    r.enable_reclaim_reuse();
+    if (merge)
+        r.enable_coalesced_reclaim_reads();
+    io.forbid_sync = true;
+    r.advance();
+    r.shutdown();
+    require(r.wide_commits == 1 && db.checkpoints.retired_pages == 7 && r.reclaim_read_pages == 18);
+    // Appends force the next slice to narrow to four. Of the 14 saved
+    // pages it can use only 12. None depend on the old cache or DMA.
+    io.forbid_sync = false;
+    io.configure_cache(0);
+    for (size_t i = 77; i < 93; ++i)
+        db.put({std::to_string(i), value(i)});
+    db.commit();
+    io.forbid_sync = true;
+    r.advance();
+    r.shutdown();
+    require(r.reclaim_commits == 2 && r.wide_commits == 1 && db.checkpoints.retired_pages == 11);
+    require(r.reclaim_read_pages == 18 && r.reclaim_reused_pages == 12);
+    r.advance();
+    r.shutdown();
+    require(r.reclaim_commits == 3 && db.checkpoints.retired_pages == 15);
+    require(r.reclaim_read_pages == 22 && r.reclaim_reused_pages == 20);
+    io.forbid_sync = false;
+    Engine reopened(io, 96, false, Engine::Format::ring);
+    for (size_t i = 0; i < 93; ++i)
+        require(reopened.get(std::to_string(i), 0)->value == value(i));
+}
+
+void reuse_across_gap(bool merge, bool corrupt) {
+    constexpr auto ring = Engine::Format::ring;
+    Media io;
+    { Engine seed(io, 32, true, ring); }
+    auto desc = io.read(1);
+    auto put = [&](size_t at, uint64_t value, size_t bytes) {
+        for (size_t i = 0; i < bytes; ++i)
+            desc[at+i] = char(value >> (i*8));
+    };
+    put(16, io.blocks - 2 - 7, 8);
+    put(page - 4, crc32c::compute(View(desc).substr(0, page - 4)), 4);
+    io.write(1, desc);
+    Engine db(io, 32, false, ring);
+    auto value = [](size_t i) { return std::string(i < 5 ? 13 : 8192, char(i)); };
+    for (size_t i = 0; i < 8; ++i) {
+        db.put({std::to_string(i), value(i)});
+        db.commit();
+    }
+    require(db.gap_pages() == 2);
+    db.checkpoint();
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              1, false, false, false, false, true, true);
+    r.enable_reclaim_reuse();
+    if (merge)
+        r.enable_coalesced_reclaim_reads();
+    io.forbid_sync = true;
+    r.advance();
+    // Five high pages and seven low pages. Damage only the DMA copy
+    // of the fifth, still unread extent. The first slice may publish.
+    require(r.reclaim_read_pages == 12 && io.order.size() == (merge ? 2u : 5u));
+    if (corrupt)
+        io.data[merge ? 2 : 3][(merge ? 4 : 1)*page + 17] ^= 1;
+    for (int i = 0; i < 64 && !r.reclaim_commits; ++i)
+        r.advance();
+    require(r.reclaim_commits == 1 && db.gap_pages() == 2);
+    r.advance();
+    // Complete the partially carried final record after the gap.
+    require(r.reclaim_reused_pages == 8 && r.reclaim_read_pages == 14);
+    require(io.order.size() == 1 && io.blocks_read[2] == 9 && io.pages_read[2] == 2);
+    bool failed = false;
+    try {
+        r.shutdown();
+    } catch (const std::runtime_error& error) {
+        require(View(error.what()) == "record CRC32C");
+        failed = true;
+    }
+    require(failed == corrupt && r.reclaim_commits == (corrupt ? 1u : 2u));
+    require(db.ring_stats.released_padding == (corrupt ? 0u : 2u));
+    io.forbid_sync = false;
+    Engine reopened(io, 32, false, ring);
+    for (size_t i = 0; i < 8; ++i)
+        require(reopened.get(std::to_string(i), 0)->value == value(i));
+}
+
 void wide_source_wrap(bool merge) {
     constexpr auto ring = Engine::Format::ring;
     Media io;
@@ -3659,6 +3799,11 @@ int main() {
         yield_reclamation(mode);
     wide_bounds();
     for (bool merge : {false, true}) {
+        for (bool variant : {false, true}) {
+            reuse_reclamation(merge, variant);
+            reuse_across_gap(merge, variant);
+        }
+        reuse_under_pressure(merge);
         wide_source_wrap(merge);
         wide_reclamation(merge, false, false);
         wide_reclamation(merge, false, true);

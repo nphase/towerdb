@@ -1115,7 +1115,7 @@ static void yield_reclaim_cuts(bool grouped) {
               << " after first ACK, " << granted << " after priority ACK passed\n";
 }
 
-static void wide_reclaim_cuts(bool merged) {
+static void wide_reclaim_cuts(bool merged, bool reuse = false) {
     // The acknowledged replacement crosses 75%. The first slice emits
     // four then three extents. Only five pages remain to the physical end,
     // so the second emits one, skips two pages, then emits four and two.
@@ -1126,9 +1126,20 @@ static void wide_reclaim_cuts(bool merged) {
     base.cache = base.stable;
     Engine seed(base, 32, true, ring);
     const std::string old(8192, 'o'), next(8192, 'n');
-    for (size_t i = 0; i < 23; ++i)
+    // Keep occupancy constant while moving two pages into the second
+    // window. Its first record now straddles the retained/read boundary.
+    const std::string small("small"), extra(4096, 'x');
+    if (reuse) {
+        seed.put({"0", small});
+        seed.commit();
+    }
+    for (size_t i = reuse; i < 23; ++i)
         seed.put({std::to_string(i), old});
     seed.commit();
+    if (reuse) {
+        seed.put({"extra", extra});
+        seed.commit();
+    }
     size_t traces = 0, acknowledged = 0;
     for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288, 24576, 36864, 49151, 49152}) {
         for (int boundary = 0;; ++boundary) {
@@ -1146,6 +1157,8 @@ static void wide_reclaim_cuts(bool merged) {
                                                        true, {time}, true, 1, true, false, false,
                                                        false, true, true);
                 r.enable_wide_reclaim();
+                if (reuse)
+                    r.enable_reclaim_reuse();
                 if (merged)
                     r.enable_coalesced_reclaim_reads();
                 media.remaining = boundary;
@@ -1155,6 +1168,8 @@ static void wide_reclaim_cuts(bool merged) {
                 for (int i = 0; i < 128 && r.reclaim_commits < 2; ++i)
                     r.advance();
                 check_ring(r.reclaim_commits == 2 && r.wide_commits == 2 && r.reclaim_writes == 5);
+                check_ring(r.reclaim_reused_pages == (reuse ? 2u : 0u));
+                check_ring(r.reclaim_read_pages == (reuse ? 40u : 42u));
                 check_ring(reply.output == "+OK\r\n" && db.ring_stats.wraps == 1);
                 r.shutdown();
                 done = true;
@@ -1163,9 +1178,13 @@ static void wide_reclaim_cuts(bool merged) {
             media.remaining = -1;
             media.cache = media.stable;
             Engine reopened(media, 32, false, ring);
-            check_ring(reopened.size() == 23);
+            check_ring(reopened.size() == (reuse ? 24u : 23u));
+            if (reuse) {
+                check_ring(reopened.get("0", 0)->value == small);
+                check_ring(reopened.get("extra", 0)->value == extra);
+            }
             const bool ack = reply.output == "+OK\r\n";
-            for (size_t i = 0; i < 23; ++i) {
+            for (size_t i = reuse; i < 23; ++i) {
                 auto record = reopened.get(std::to_string(i), 0);
                 check_ring(record && (i == 22 ? record->value == next || (!ack && record->value == old)
                                              : record->value == old));
@@ -1177,7 +1196,7 @@ static void wide_reclaim_cuts(bool merged) {
         }
     }
     check_ring(acknowledged && acknowledged < traces);
-    std::cout << (merged ? "merged " : "") << traces << " wide cuts, " << acknowledged
+    std::cout << (reuse ? "reuse " : "") << (merged ? "merged " : "") << traces << " wide cuts, " << acknowledged
               << " after ACK passed\n";
 }
 
@@ -1464,6 +1483,8 @@ int main() {
     yield_reclaim_cuts(true);
     wide_reclaim_cuts(false);
     wide_reclaim_cuts(true);
+    wide_reclaim_cuts(false, true);
+    wide_reclaim_cuts(true, true);
     paced_cuts(false);
     paced_cuts(true);
     expiry_cuts(false);

@@ -722,6 +722,12 @@ case "${1:-sweep}" in
             rate=${label#cycle-*-}
             trial "$label" "${rate%%-*}" churn
         done ;;
+    descriptor-width|descriptor-reuse)
+        cmake --build . -j3 --target towerd_pulse latency_scratch
+        labels=$(cd /src/ci && python3 -B -c 'from cycle_report import width_order, reuse_order; import sys; print(*(width_order if sys.argv[1] == "descriptor-width" else reuse_order)())' "$1")
+        for label in $labels; do
+            trial "$label" 16000 churn
+        done ;;
     descriptor-pulses|descriptor-pairs)
         cmake --build . -j3 --target towerd_pulse latency_scratch
         labels=$(cd /src/ci && python3 -B -c 'from cycle_report import pulse_order; import sys; print(*pulse_order(paired=sys.argv[1] == "descriptor-pairs"))' "$1")

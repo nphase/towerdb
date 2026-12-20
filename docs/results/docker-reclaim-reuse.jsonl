@@ -1,0 +1,8 @@
+{"runtime": "native", "verified": 3067, "width": 4, "reuse": false, "reads": 767, "written": 9969, "commits": 767, "read_pages": 9189, "reused_pages": 0}
+{"runtime": "native", "verified": 3067, "width": 4, "reuse": true, "reads": 765, "written": 9969, "commits": 767, "read_pages": 3067, "reused_pages": 6122}
+{"runtime": "seastar", "verified": 3067, "width": 4, "reuse": false, "reads": 767, "written": 9969, "commits": 767, "read_pages": 9189, "reused_pages": 0}
+{"runtime": "seastar", "verified": 3067, "width": 4, "reuse": true, "reads": 765, "written": 9969, "commits": 767, "read_pages": 3067, "reused_pages": 6122}
+{"runtime": "native", "verified": 3067, "width": 7, "reuse": false, "reads": 876, "written": 9641, "commits": 439, "read_pages": 9180, "reused_pages": 0}
+{"runtime": "native", "verified": 3067, "width": 7, "reuse": true, "reads": 438, "written": 9641, "commits": 439, "read_pages": 3067, "reused_pages": 6113}
+{"runtime": "seastar", "verified": 3067, "width": 7, "reuse": false, "reads": 876, "written": 9641, "commits": 439, "read_pages": 9180, "reused_pages": 0}
+{"runtime": "seastar", "verified": 3067, "width": 7, "reuse": true, "reads": 438, "written": 9641, "commits": 439, "read_pages": 3067, "reused_pages": 6113}

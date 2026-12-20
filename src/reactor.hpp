@@ -365,6 +365,8 @@ template <class Clock> class BasicReactor {
         if (reclaim_trace)
             reclaim_trace->begin = clock.point();
         db.plan_reclaim(*copy, wide_reclaim);
+        if (copy->ahead)
+            reclaim_reused_pages += copy->ahead->bytes.size() / page;
         submit_copy();
         if (slice_watch && !copy_pending)
             maintenance_slice.loaded();
@@ -444,6 +446,8 @@ template <class Clock> class BasicReactor {
                 reader->submit_reclaim(slots.size() + j, s.block, pages);
                 reclaim_reads_saved += run - 1;
             }
+            if (reclamation == Phase::reading)
+                reclaim_read_pages += pages;
             s.reading = run;
             j += run - 1;
             ++copy_pending;
@@ -1107,6 +1111,13 @@ template <class Clock> class BasicReactor {
     uint64_t extra_runs = 0, extra_ns = 0, extra_max_ns = 0, extra_ge_250us = 0;
     size_t reclaim_writes = 0, paced_groups = 0, resumed_gets = 0;
     size_t reclaim_reads_saved = 0, wide_commits = 0;
+    uint64_t reclaim_read_pages = 0, reclaim_reused_pages = 0;
+    void enable_reclaim_reuse() {
+        if (reclamation != Phase::idle || copy->ahead)
+            throw std::invalid_argument("reusing source pages requires idle async reclamation");
+        auto& saved = copy->ahead.emplace();
+        saved.bytes.reserve(AsyncCommit::wide_extents * Engine::relocation_reserve * page);
+    }
     size_t reclaim_yields = 0;
     void enable_yield_reclaim() {
         if (reclamation == Phase::off || !work_budgets || (group_limit > 1 && !pace_groups))

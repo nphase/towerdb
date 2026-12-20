@@ -284,7 +284,7 @@ if all(path.exists() for path in sources):
     for suite in ("gets", "cycle"):
         path = results / f"docker-sector-{suite}.jsonl"
         groups.append(list(map(json.loads, path.read_text().splitlines())))
-    for suite in ("pilot", "pulses", "pairs", "repeat"):
+    for suite in ("pilot", "pulses", "pairs", "repeat", "width", "reuse"):
         path = results / f"docker-descriptor-{suite}.jsonl"
         groups.append(list(map(json.loads, path.read_text().splitlines())))
     trials = [r for group in groups for r in group]
@@ -298,7 +298,7 @@ if all(path.exists() for path in sources):
         assert counts in register, (group[0]["case"] if group is not trials else "Total", counts)
     fast = [r for r in trials if r["GET"]["p99_ns"] < 250000]
     qualified = [r for r in fast if r["LOAD"]["completed"] == r["plan"]["rate"] * r["plan"]["seconds"]]
-    assert len(trials) == 943 and len(fast) == 140 and len(qualified) == 129
+    assert len(trials) == 967 and len(fast) == 140 and len(qualified) == 129
     assert {r["case"].split("-")[0] for r in qualified} == {
         "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp", "progress", "alloc", "prefix", "cycle", "set"}
     assert all(r["CAPACITY"]["refused"] == 0 for r in qualified)

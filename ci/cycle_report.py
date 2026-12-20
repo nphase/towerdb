@@ -34,6 +34,25 @@ def pulse_order(pilot=False, paired=False):
             for arm in (arms if i == 1 else reversed(arms))]
 
 
+def width_order():
+    # Keep eight copies of the same sequence, in four pairs as before.
+    arms = ("burst4", "burst7", "paced7", "paced4")
+    return [f"cycle-dpulse{arm}-7820-packed-{i}" for i in (1, 2)
+            for arm in (arms if i == 1 else reversed(arms))]
+
+
+def reuse_order():
+    # Hold page pacing fixed in both the paired bursts and the no-delay controls.
+    arms = ("plainread4", "plainreuse4", "plainreuse7", "plainread7",
+            "pacedread7", "pacedreuse7", "pacedreuse4", "pacedread4")
+    return [f"cycle-dpulse{arm}-7820-packed-{i}" for i in (1, 2)
+            for arm in (arms if i == 1 else reversed(arms))]
+
+
+def pulse_cases():
+    return pulse_order() + pulse_order(paired=True) + width_order() + reuse_order()
+
+
 def sector_order():
     return [f"cycle-{mode}-7820-packed-{i}" for mode, i in
             (("pages", 1), ("sectors", 1), ("sectors", 2), ("pages", 2))]
@@ -290,7 +309,7 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     sector = row["case"] in sector_order()
     minute = sector or suite in ("minute", "gaps", "proxy", "group-probes", "independent", *ADMISSIONS)
     wire = suite is not None
-    pulse = row["case"] in pulse_order() + pulse_order(paired=True)
+    pulse = row["case"] in pulse_cases()
     live = sector or pulse or row["case"] in live_order() or wire
     rate = int(row["case"].split("-")[2]) if wire else 16000
     check(traced or live or row["case"] in order(timed), "unknown trial")
@@ -335,10 +354,15 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
                     work_budgets=1, adaptive_wake=1, poll_us=250, rotate_accept=1, expiry_budget=8,
                     async_expiry=1, ring_start_pct=93, rejected_commands=0)
     if pulse:
+        reuse = row["case"] in reuse_order()
+        if reuse:
+            expected.update(reuse_reclaim_reads=int("reuse" in label))
+        if reuse or row["case"] in width_order():
+            expected.update(wide_reclaim=int(label.endswith("7")))
         if label == "cycle-dpulsesolo":
             expected.update(group_sets=1, pace_groups=0)
         expected.update(yield_reclaim=int(label.startswith("cycle-dpulseyield")),
-                        pace_reclaim=int(label.startswith("cycle-dpulsepaced")))
+                        pace_reclaim=int(reuse or label.startswith("cycle-dpulsepaced")))
     if sector:
         expected.update(sector_gets=int(label == "cycle-sectors"), share_gets=0)
         check(row["reopened_sector_gets"] == 0, "sector reads enabled on recovery")

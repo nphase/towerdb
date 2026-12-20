@@ -6,6 +6,8 @@ The [original virtual SSD minute](remote-ssd.md#what-caused-the-47-ms-tail) reco
 
 **Recovery passed in all 42 trials.** All 8,064,000 operations completed, including 1,209,600 durable SETs. All 328,440 key checks after process loss matched. The final client digest was identical across every arm. None of the 42 trials met the 250 µs target. These checks cover a local RAM target with power maintained.
 
+[Follow-up tests](cleanup-pulses.md) apply the paired delays to different cleanup batch sizes. At 240 ms into the bursts the wider, paced configuration had 83% fewer pending GETs. The same study measures read reuse independently.
+
 ## Could a delay after a write prevent these stalls?
 
 A cleaner issued the first descriptor in [1,650 of 2,597 four-owner stalls](descriptor-progress.md) on later virtual SSD runs. We checked what the scheduler could have observed at the start of each cleaning slice. The [collector](../ci/descriptor_cadence.py) verifies the archived request and owner recordings. Across ten minutes it found 1,019,480 cleanup starts in complete seconds. The table covers the four minutes with two descriptor pages, runs 5, 6, 7 and 10. The six runs with 512 pages had no qualifying four-owner groups.

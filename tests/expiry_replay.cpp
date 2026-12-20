@@ -366,6 +366,65 @@ void interrupted(uint64_t phase, uint64_t span, uint64_t inner, uint64_t jump) {
         }
     }
 }
+// In the interrupted cleanup comparison the client's clocks disagreed.
+// Put the exact timed record in the saved suffix, advance wall time before
+// relocation and check visibility with the real client and again on reopen.
+void cleanup_expiry(bool reuse, uint64_t wall_ms) {
+    constexpr uint64_t put = 176642, get = 8907*20+2, id = 642;
+    require(mix::churn_key(put, population) == id && mix::churn_key(get, population) == id &&
+            mix::timed(put) && mix::churn_write(put) && !mix::churn_write(get));
+    std::string key(mix::key_sizes[mix::width(id)], '\0');
+    for (size_t j = 0; j < key.size(); ++j)
+        key[j] = j < 8 ? char(id >> (j*8)) : char(j-8);
+    auto bytes = value(id, put+1);
+    require(key.size() == 256 && bytes.size() == 8192);
+    Media io;
+    Engine db(io, 32, true, Engine::Format::ring);
+    for (int i = 0; i < 4; ++i) {
+        db.put({std::to_string(i), "v"});
+        db.commit();
+    }
+    VirtualClock::State time;
+    const auto start = time.wall;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 8, true, true, {time},
+                                 true, 8, true, false, true, false, true, true, true);
+    if (reuse)
+        r.enable_reclaim_reuse();
+    ReplyTarget set, read;
+    send(r, set, {"SET", key, bytes, "PX", "100"});
+    r.shutdown();
+    require(set.output == "+OK\r\n" && db.get(key, 0)->expires == start+100);
+    db.checkpoint();
+    for (int i = 0; i < 64 && !r.reclaim_commits; ++i)
+        r.advance();
+    require(r.reclaim_commits == 1 && db.copying() && r.reclaim_read_pages == 7);
+    time.steady = 93;
+    time.wall = start+wall_ms;
+    for (int i = 0; i < 64 && r.reclaim_commits < 2; ++i)
+        r.advance();
+    require(r.reclaim_commits == 2 && !db.copying() && r.reclaim_reused_pages == (reuse ? 3u : 0u));
+    send(r, read, {"GET", key});
+    r.shutdown();
+    const bool nil = wall_ms >= 100;
+    require(read.output == (nil ? "$-1\r\n" : bulk(bytes)));
+    using namespace std::chrono;
+    mix::State client;
+    const auto at = mix::State::Time{};
+    // Only the sum of the SET and GET round trips was recorded. Split
+    // the 82,208 ns remainder evenly, keeping both observed spans exact.
+    client.acknowledge(put+1, 100, at, at+nanoseconds(41104), start);
+    bool flagged = false;
+    try {
+        client.check(nil, at+nanoseconds(41104+93691333), at+nanoseconds(93773541));
+    } catch (const std::runtime_error& failure) {
+        require(View(failure.what()) == "premature expiry");
+        flagged = true;
+    }
+    require(flagged == nil);
+    Engine reopened(io, 32, false, Engine::Format::ring);
+    auto raw = reopened.get(key, 0);
+    require(nil ? !raw : raw && raw->expires == start+100 && raw->value == bytes);
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -375,6 +434,9 @@ int main(int argc, char** argv) {
     }
     if (argc == 2 && View(argv[1]) == "decisions") {
         decisions();
+        for (bool reuse : {false, true})
+            for (auto elapsed : {93, 99, 100, 106})
+                cleanup_expiry(reuse, elapsed);
         return 0;
     }
     if (argc == 6 && View(argv[1]) == "interrupted") {

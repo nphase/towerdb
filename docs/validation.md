@@ -38,7 +38,7 @@ The [original MGET series](async-mget.md#concurrent-encrypted-traffic) and [matc
 
 ## Recent latency and capacity checks
 
-**129 of 943 runs** accepted every scheduled operation and had scheduled-arrival GET p99 under 250 µs. The first 49 passes used four owners and loopback. Eight used [4,096 maximum-size records at low occupancy](wide.md). With 4,608 records at 84.4% live occupancy, 19 passed in [64 write and pacing trials](write-delays.md) and 22 passed in [52 further trials](client-pacing.md). All eight one-minute runs at 32,000/s missed the target.
+**129 of 967 runs** accepted every scheduled operation and had scheduled-arrival GET p99 under 250 µs. The first 49 passes used four owners and loopback. Eight used [4,096 maximum-size records at low occupancy](wide.md). With 4,608 records at 84.4% live occupancy, 19 passed in [64 write and pacing trials](write-delays.md) and 22 passed in [52 further trials](client-pacing.md). All eight one-minute runs at 32,000/s missed the target.
 
 At 16,000/s, 5 of [12 one-minute runs with 16,384 resident keys](progress.md) passed, including Seastar without cleaning and four native owners with cleaning. One of [32 allocator and reply reuse trials](allocator.md) met both conditions. All [eight runs with retained poll storage](allocator.md#mixed-traffic-after-the-poll-change) exceeded 250 µs. The [eight runs testing earlier cleanup](prefix.md#mixed-traffic) also exceeded 250 µs. With separate reader and writer sockets and [mixed record sizes](independent.md), 22 of 24 one-owner runs met both conditions. All eight [packing comparisons](packing.md) also passed. Five of eight [four-owner runs with updates and expiry](cycle.md) passed. The [repeat with asynchronous TTL probes](cycle.md#expiring-writes-under-pressure) missed the target in all eight runs. Both revisions missed the target in all eight [alternating trials](cycle.md#alternating-revisions). Five of the [20 backlog trials](backlog.md) passed, all with packing enabled.
 
@@ -54,7 +54,7 @@ All twelve [queued read comparisons](probe-queue.md) completed recovery and miss
 
 [Overlapping a verified SET with unrelated GETs](publish-gets.md) passed 99 simulated publication histories and eight mixed workload restarts. The 250 µs GET target was missed in all eight minutes. The shared VM also paused before some requests could be sent.
 
-The 134 local SPDK comparisons below exclude the separate cached and periodic benchmarks. The [12 expiry churn trials](expiry.md#churn-under-load) add a second client issuing PEXPIRE, GET and replacement SET commands alongside the timed stream. A [second 12-run series](expiry.md#replacement-writes-scheduled-at-100-ms) schedules the first replacement attempts independently of the sweep. A further [16 paired trials](async-expiry.md#paired-trials) compare waiting for expiry with serving GETs while it runs. The three expiry series are reported separately.
+The 136 local SPDK comparisons below exclude the separate cached and periodic benchmarks. The [12 expiry churn trials](expiry.md#churn-under-load) add a second client issuing PEXPIRE, GET and replacement SET commands alongside the timed stream. A [second 12-run series](expiry.md#replacement-writes-scheduled-at-100-ms) schedules the first replacement attempts independently of the sweep. A further [16 paired trials](async-expiry.md#paired-trials) compare waiting for expiry with serving GETs while it runs. The three expiry series are reported separately.
 
 | Comparison | Runs | Scheduled | Successful | Storage refusals | Values checked after restart |
 |---|---:|---:|---:|---:|---:|
@@ -192,7 +192,11 @@ The 134 local SPDK comparisons below exclude the separate cached and periodic be
 | [Clustered and spaced descriptors](descriptor-pulses.md#shorter-bursts) | 12 | 2,304,000 | 2,304,000 | 0 | 93,840 |
 | [Longer descriptor bursts](descriptor-pulses.md#longer-bursts-with-grouping-enabled) | 8 | 1,536,000 | 1,536,000 | 0 | 62,560 |
 | [Clustered and spaced repeat](descriptor-pulses.md#shorter-bursts) | 12 | 2,304,000 | 2,304,000 | 0 | 93,840 |
-| Total | 943 | 316,660,000 | 316,098,343 | 561,657 | 39,653,600 |
+| [Cleanup width during bursts](cleanup-pulses.md#batch-size-and-pacing) | 8 | 1,536,000 | 1,536,000 | 0 | 62,560 |
+| [Cleanup source reuse](cleanup-pulses.md#source-reads) | 16 | 3,072,000 | 3,072,000 | 0 | 125,120 |
+| Total | 967 | 321,268,000 | 320,706,343 | 561,657 | 39,841,280 |
+
+The [idle reuse comparison](cleanup-pulses.md#checking-the-target) adds 24,536 checks after restart across eight native and Seastar cases. These and the [interrupted comparison](cleanup-pulses.md#interrupted-comparison) are separate from the table.
 
 The [read progress analysis](descriptor-progress.md) reuses ten virtual SSD recordings. Six additional local SPDK socket tests checked overlapping read callbacks, target byte counts and 24 values across cold restarts. These diagnostic tests are outside the latency totals.
 

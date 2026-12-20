@@ -47,6 +47,8 @@ In the [storage-only probe](write-bursts.md), 22 consecutive pairs could build 4
 
 **Reproducing long queues.** In [two controlled local tests](descriptor-pulses.md), holding up 158 consecutive descriptor completions at a time pushed GET p99 to 60–66 ms in the eight scheduled test seconds. Spreading the same delays over every sixth publication kept it near 1.71 ms. Of 5,520 reads reaching the original 47 ms bin floor during those bursts and intervening seconds, 5,398 had already waited that long for earlier replies. An additional slowdown outside the test window pushed one full-run p99 to 144 ms. These are artificial delays over SPDK on a RAM target. The original cloud capture lacks the timing needed to identify the initiating event.
 
+**Limiting the backlog.** [Wider cleanup batches and page pacing](cleanup-pulses.md) lowered GET p99 from 60–61 ms to 17–20 ms during injected delays. A second comparison found 24.6% fewer cleaner pages read with `--reuse-reclaim-reads`, with mixed latency results. Keep the existing defaults. All 24 timed trials passed recovery. A separate interrupted attempt failed a 100 ms expiry check.
+
 **What continued during the writes.** In [2,597 groups of overlapping descriptor writes](descriptor-progress.md), a GET reached storage and completed in the middle half of the first command in every group. A cleaner submitted the first command in 1,650 groups. The groups accounted for 58–59% of GET waiting in two subsequent virtual SSD minutes and 5–7% in two others. A [check of 404,685 cleanup starts](descriptor-pulses.md#could-a-delay-after-a-write-prevent-these-stalls) found that a 250 µs pause after each publication would have affected 99.7% of starts in those four runs.
 
 **How descriptor writes spread delays.** [In two recorded virtual SSD minutes](descriptor-impact.md), a single slow descriptor overlapped the first commands in queues on 12 of 20 connections. One was a foreground SET and the other was cleanup. Shortening all matching intervals beyond 250 µs in replay still left 93.9% of GETs late across eight uncached traces. The diagnostic server can now [separate slow descriptor and data writes](server.md#measuring-long-stalls).
@@ -179,7 +181,7 @@ A separate [encrypted MGET comparison](async-mget.md#concurrent-encrypted-traffi
 
 In the [independent GET comparison](independent-gets.md), all four one-minute runs met the aggregate goal. Seven one-second windows still missed it. During a deliberately delayed commit, GETs on unrelated keys finished about 400 ms sooner on native and Seastar. Under ordinary mixed traffic the option advanced only 32 reads across two minutes. Keep it experimental.
 
-Across [943 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 129 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
+Across [967 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 129 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 In the [single-shard runtime comparison](desktop-path.md), Seastar reached 325 and 219 µs with a Linux client. Native reached 353 and 667 µs. Only one of the eight trials met the goal. Each server reopened the other runtime's data after process loss. The Linux client, macOS client and RAM target shared one physical machine.
 
