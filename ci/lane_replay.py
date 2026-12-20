@@ -52,7 +52,7 @@ class Lane:
         return delays
 
 
-def replay(folder, item, scenarios, discount):
+def replay(folder, item, scenarios, discount, *, observe=None):
     """Apply per-request savings on a fixed client schedule, then rebuild each backlog."""
     row, trace = item["row"], item["trace"]
     path = folder / row["case"]
@@ -84,6 +84,8 @@ def replay(folder, item, scenarios, discount):
         spans = durations(x)
         check(sum(spans) <= finish-sent, "server outside client interval")
         times = lanes[slot%20].advance_by(due, sent, finish, discount(x, finish-sent, spans))
+        if observe is not None:
+            observe(slot, write, times[0][1])
         if not write:
             for i, (elapsed, wait) in enumerate(times):
                 reads[i].append(elapsed)

@@ -14,6 +14,41 @@ void require(bool ok) {
         throw std::runtime_error("progress trace mismatch");
 }
 
+void write_delays() {
+    constexpr uint64_t tick = ProgressTrace::quantum;
+    ProgressTrace trace(2);
+    // Failed submissions and flushes never count as writes. The first
+    // descriptor crosses a bucket and finishes after a later submission.
+    trace.issue('W', tick - 300'000)->release();
+    auto* a = trace.issue('W', tick - 100'000);
+    a->descriptor = true;
+    auto* b = trace.issue('W', tick);
+    b->descriptor = true;
+    for (uint64_t t = 0; t < 250'000; t += 25'000)
+        trace.poll_begin(tick + t);
+    b->finish(tick + 250'000);
+    a->finish(tick + 300'000);
+    auto* data = trace.issue('W', tick + 400'000);
+    data->finish(tick + 649'999);
+    data = trace.issue('W', tick + 700'000);
+    for (uint64_t t = 0; t < 250'000; t += 50'000)
+        trace.poll_begin(tick + 700'000 + t);
+    data->finish(tick + 950'000);
+    trace.issue('F', tick + 960'000)->finish(tick + 1'600'000);
+    std::ostringstream out;
+    trace.dump(out, 3);
+    require(out.str().find("WRITE_PROGRESS 3 1 D 2 2 1 150000 10300000 400000 10 100000\n")
+            != std::string::npos);
+    require(out.str().find("WRITE_PROGRESS 3 1 B 2 1 0 0 10950000 250000 5 50000\n")
+            != std::string::npos);
+    trace.issue('W', 3*tick)->finish(3*tick + 1);
+    std::ostringstream after;
+    trace.dump(after, 3);
+    require(after.str().find("WRITE_PROGRESS 3 1") == std::string::npos);
+    require(after.str().find("WRITE_PROGRESS 3 3 B 1 0 0 0 0 0 0 0\n") != std::string::npos);
+    require(after.str().find("WRITE_PROGRESS 3 3 D") == std::string::npos);
+}
+
 void request_recording() {
     using namespace tower;
     RequestWatch disabled(0);
@@ -90,6 +125,7 @@ void request_recording() {
 }
 
 int main() {
+    write_delays();
     request_recording();
     constexpr auto tick = ProgressTrace::quantum;
     for (size_t size : {size_t(0), size_t(-1)}) {

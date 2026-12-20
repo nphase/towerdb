@@ -120,6 +120,10 @@ trial() (
         rpc.py bdev_delay_create -b scratch -d delayed -r 120000 -t 120000 -w 200000 -n 200000
         target=delayed
     fi
+    if [[ $label == writes-*-2000 ]]; then
+        rpc.py bdev_delay_create -b scratch -d delayed -r 0 -t 0 -w 2000 -n 2000
+        target=delayed
+    fi
     if [[ $label == runtime-copy ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 1000 -t 1000 -w 0 -n 0
         target=delayed
@@ -131,6 +135,7 @@ trial() (
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     case "$label" in
+        writes-*) python3 -B /src/tests/write_progress_trial.py "$output"; return ;;
         runtime-shared) python3 -B /src/tests/runtime_shared.py; return ;;
         shared-*) python3 -B /src/ci/shared_get_trial.py "$output"; return ;;
         set-disconnect)
@@ -934,6 +939,10 @@ case "${1:-sweep}" in
         labels=$(cd /src/ci && python3 -B -c 'from cycle_report import publish_order; import sys; print(*publish_order(sys.argv[1] == "publish-gets-delay"))' "$1")
         for label in $labels; do
             trial "$label" 16000 uniform
+        done ;;
+    runtime-writes)
+        for setting in native-0 native-2000 seastar-2000 seastar-0 four-0 four-2000; do
+            trial "writes-$setting" 0 progress
         done ;;
     runtime-shared) trial runtime-shared 0 ordering ;;
     runtime-share)

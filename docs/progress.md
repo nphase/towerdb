@@ -1,5 +1,7 @@
 # When an NVMe command looks slow
 
+[New write diagnostics](descriptor-impact.md#capture-the-first-slow-write) split the existing write count by data and descriptor, retaining the earliest slow submission in each class. The earlier recordings on this page contain the original combined rows.
+
 **Four native owners accepted all 3,840,000 operations and reached 177–247 µs GET p99 in all four minutes.** The two runs with cleaning reached 193 and 184 µs. GET p99.9 was still 35.7–91.1 ms. Only one of the eight single-owner trials met the 250 µs threshold. Across the twelve runs, 11,519,981 of 11,520,000 operations succeeded, 19 SETs were refused and all 196,608 value checks passed after restart. These results cover a small loopback workload on a virtual RAM target.
 
 ## Measuring progress

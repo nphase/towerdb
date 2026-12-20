@@ -52,6 +52,8 @@ Require the sum of those non-overlapping intervals, **shortened by 5%**, to exce
 
 Compare **7 with 8** and **9 with 10**. Recording 9 retained 142,897 ns of qualifying GET waiting out of 4,944,835,679 ns. The other four later cache comparisons had no qualifying waiting. The roughly 80% shares for 5 and 6 are a separate experiment. The observed reduction in wait with rotation supports an independent physical comparison using both barriers. Power-cut validation of rotated sets is still required. For the residual GET cost, measure [owner delay, handoffs, the actual read and response](read-path-budget.md) on a working set larger than RAM.
 
+The [per-descriptor replay](descriptor-impact.md) clips callbacks at 250 µs, follows their overlap across clients and checks how far shortening the first exchange can propagate. Both writes and cleanup affected multiple connections.
+
 ## Live check
 
 The same recorder ran during four [early overwrite checks](early-probes.md#scheduled-8515-workload) with a 120 µs read delay on an isolated SPDK NVMe/TCP RAM target. The Linux VM shared its host with other work, including replay on saved recordings. These are functional checks of the recorder, ordering and recovery. No dedicated scheduling or physical NVMe was available. All 3,840,000 commands completed, including 576,000 writes. All 31,280 final key states matched after four server kills and cold reopens with the storage process powered. Each run reused the same 7,820-key schedule. All 240 seconds missed the target.

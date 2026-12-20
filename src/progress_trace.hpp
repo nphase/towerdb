@@ -33,10 +33,31 @@ class ProgressTrace {
             return true;
         }
     };
+    struct Writes {
+        uint64_t count = 0, late = 0, frequent = 0, excess = 0;
+        Interval first;
+        uint64_t checks = 0, gap = 0;
+        void note(uint64_t at, uint64_t elapsed, uint64_t polls, uint64_t longest_gap) {
+            ++count;
+            if (elapsed < OwnerWatch::budget)
+                return;
+            // Keep the earliest submission among late writes completing
+            // in this bucket, even if callbacks returned out of order.
+            if (!late || at - elapsed < first.end - first.ns) {
+                first = {at, elapsed};
+                checks = polls;
+                gap = longest_gap;
+            }
+            ++late;
+            frequent += longest_gap < 50'000;
+            excess += elapsed - OwnerWatch::budget;
+        }
+    };
     struct Window {
         uint64_t tick = 0, turns = 0, polls = 0, queued = 0, inflight = 0;
         uint64_t reads = 0, writes = 0, flushes = 0, groups = 0, cleanings = 0;
         Interval loop, io, poll;
+        Writes data_writes, descriptors;
         uint64_t checks = 0, gap = 0;
         char op = '-';
     };
@@ -60,6 +81,8 @@ class ProgressTrace {
                 log->owner_watch->io(op, start, at, checks, gap_end, gap, descriptor);
             auto& w = log->window(at);
             ++(op == 'R' ? w.reads : op == 'W' ? w.writes : w.flushes);
+            if (op == 'W' && !log->owner_watch)
+                (descriptor ? w.descriptors : w.data_writes).note(at, at - start, checks, gap);
             if (w.io.note(at, at - start)) {
                 w.checks = checks;
                 w.gap = gap;
@@ -173,6 +196,15 @@ class ProgressTrace {
                 << ' ' << w.flushes << ' ' << w.groups << ' ' << w.cleanings << ' ' << w.loop.end
                 << ' ' << w.loop.ns << ' ' << w.io.end << ' ' << w.io.ns << ' ' << w.op
                 << ' ' << w.checks << ' ' << w.gap << ' ' << w.poll.end << ' ' << w.poll.ns << '\n';
+            // Preserve the original PROGRESS row for existing readers.
+            auto writes = [&](char kind, const Writes& d) {
+                if (d.count)
+                    out << "WRITE_PROGRESS " << owner << ' ' << w.tick << ' ' << kind
+                        << ' ' << d.count << ' ' << d.late << ' ' << d.frequent << ' ' << d.excess
+                        << ' ' << d.first.end << ' ' << d.first.ns << ' ' << d.checks << ' ' << d.gap << '\n';
+            };
+            writes('B', w.data_writes);
+            writes('D', w.descriptors);
         });
     }
 };
