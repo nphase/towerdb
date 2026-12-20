@@ -1115,8 +1115,7 @@ template <class Clock> class BasicReactor {
     void enable_reclaim_reuse() {
         if (reclamation != Phase::idle || copy->ahead)
             throw std::invalid_argument("reusing source pages requires idle async reclamation");
-        auto& saved = copy->ahead.emplace();
-        saved.bytes.reserve(AsyncCommit::wide_extents * Engine::relocation_reserve * page);
+        copy->ahead.emplace(AsyncCommit::wide_extents * Engine::relocation_reserve * page);
     }
     size_t reclaim_yields = 0;
     void enable_yield_reclaim() {

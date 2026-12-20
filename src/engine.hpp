@@ -154,6 +154,7 @@ class Engine {
         // Only the next ring prefix may reuse the undecoded suffix. These
         // bytes are owned by the reactor, never borrowed from a DMA slot.
         struct ReadAhead {
+            explicit ReadAhead(size_t capacity) { bytes.reserve(capacity); }
             std::string bytes;
             size_t head = 0;
             uint64_t completed = 0;
