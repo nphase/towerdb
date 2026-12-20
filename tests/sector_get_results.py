@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Guard the sector read comparisons, client queue bounds and cold verification."""
 from copy import deepcopy
+import json
 from pathlib import Path
 import sys
 
@@ -19,6 +20,16 @@ def reject(row, check=validate):
 
 data = repo/"docs/results"
 doc = (repo/"docs/sector-gets.md").read_text()
+sockets = list(map(json.loads, (data/"docker-sector-sockets.jsonl").read_text().splitlines()))
+assert len(sockets) == 8
+for i, row in enumerate(sockets):
+    runtime, other = ("native", "seastar") if i % 2 == 0 else ("seastar", "native")
+    sharing = i//2 in (1, 2)
+    sent = 2 if sharing else 9
+    assert row == dict(runtime=runtime, enabled=sharing, followers=7*sharing, pages=3*sent+3,
+                       verified=1, old_replies=6, new_replies=1, detached=2, reopened=other,
+                       trimmed=sent, bytes_read=sent*8704+12288, packed_write=4*4096,
+                       cold_bytes=2*8704+4096, packed=1)
 rows = load(data/"docker-sector-gets.jsonl", order)
 assert len(rows) == 24 and sum(r["checked"] for r in rows) == 49152
 assert sum(r["LOAD"]["completed"] for r in rows) == 1536000

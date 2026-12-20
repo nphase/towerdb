@@ -87,7 +87,7 @@ trial() (
     esac
     if [[ $label == plain-clean-bank-* ]]; then capacity=1000000; fi
     local sector=4096
-    if [[ $label == sectors512-* || $label == cycle-sectors-* || $label == cycle-pages-* ]]; then
+    if [[ $label == sectors512-* || $label == runtime-sectors || $label == cycle-sectors-* || $label == cycle-pages-* ]]; then
         sector=512
     fi
     rpc.py bdev_malloc_create -b scratch "$size" "$sector"
@@ -105,7 +105,7 @@ trial() (
         rpc.py bdev_delay_create -b scratch -d delayed -r 20000 -t 20000 -w 0 -n 0
         target=delayed
     fi
-    if [[ $label == runtime-probe || $label == runtime-mget || $label == runtime-shared ]]; then
+    if [[ $label == runtime-probe || $label == runtime-mget || $label == runtime-shared || $label == runtime-sectors ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 250000 -t 250000 -w 0 -n 0
         target=delayed
     fi
@@ -140,6 +140,7 @@ trial() (
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     case "$label" in
         writes-*) python3 -B /src/tests/write_progress_trial.py "$output"; return ;;
+        runtime-sectors) python3 -B /src/tests/runtime_shared.py --sector-gets; return ;;
         runtime-shared) python3 -B /src/tests/runtime_shared.py; return ;;
         shared-*|sectors512-*|sectors4096-*) python3 -B /src/ci/shared_get_trial.py "$output"; return ;;
         set-disconnect)
@@ -953,6 +954,7 @@ case "${1:-sweep}" in
         for setting in native-0 native-2000 seastar-2000 seastar-0 four-0 four-2000; do
             trial "writes-$setting" 0 progress
         done ;;
+    runtime-sectors) trial runtime-sectors 0 ordering ;;
     runtime-shared) trial runtime-shared 0 ordering ;;
     runtime-ranges)
         for label in "${@:2}"; do

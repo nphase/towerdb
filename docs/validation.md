@@ -190,6 +190,8 @@ The 130 local SPDK comparisons below exclude the separate cached and periodic be
 | [Sector GETs under reclamation](sector-gets.md) | 4 | 3,840,000 | 3,840,000 | 0 | 31,280 |
 | Total | 901 | 308,596,000 | 308,034,343 | 561,657 | 39,325,160 |
 
+The [sector read trials](sector-gets.md) include 24 maximum-size comparisons and four one-minute reclamation runs. They verified 80,432 key states with full-page reads after process loss. The separate [eight cross-runtime restarts](sector-gets.md#restarting-with-sector-reads-enabled) verified sector reads after replay. Those socket checks and 198 additional simulated interruptions are outside the latency totals.
+
 The [shared GET comparison](shared-gets.md) includes all 32 timed runs. None reached 250 µs. Every run reopened without sharing and verified all 2,048 values, including one new marker per owner. The eight socket tests and 99 additional simulated interruptions are separate M3 and M5 checks outside these latency totals.
 
 The eight explicit pass runs, sixteen controller layout runs, ten cleanup batch runs and ten queued SET priority runs include two cold scans each, one after automatic cleanup and one after a complete or interrupted pass. Their 2,144,000 checks include expected expirations. Checkpoint commands and both verification scans are outside the scheduled workload.

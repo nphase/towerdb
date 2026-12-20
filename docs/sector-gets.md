@@ -14,6 +14,19 @@ A shared read must cover the exact same sectors. Every follower still has its ow
 - [Reactor tests](../tests/reactor.cpp) cover distinct slices of one packed page, matching slices for different keys, a nonzero prefix before a three-page record, detachment, collision fallback, TTL changes, short transfers and bad checksums.
 - [198 additional interruption cases](../tests/crash.cpp) hold a shortened GET through each step of a single or grouped durable update. Half also join a second reader and drop the first connection. Only stable bytes reach a new engine. Every acknowledged update must survive and a group must be entirely old or entirely new.
 
+## Restarting with sector reads enabled
+
+The [eight socket cases](results/docker-sector-sockets.jsonl) cover the reverse path from the timed comparisons below. A native server first writes full pages with the option disabled. A two-key MSET puts a 3,800-byte value and an 8 KiB value together. The second header starts at byte 3,827. The target recorded two writes totaling 16,384 bytes, accounting for three packed pages and one descriptor. Each subsequent restart rebuilds the read hints with sector reads enabled.
+
+The [fixture](../tests/runtime_shared.py) adds 250 ms of read delay to a disposable 512-byte-sector target. Eight clients issue a GET for another 8 KiB record. The submitting socket and one other client disconnect. A writer sends SET and GET together. All six surviving readers get the old version. The writer receives its acknowledgement followed by the new version. The target counts the GETs plus one full overwrite probe.
+
+| Read sharing | GET submissions | Full probes | Bytes read | Cold verification bytes |
+|---|---:|---:|---:|---:|
+| Off | 9 | 1 | 90,624 | 21,504 |
+| On | 2 | 1 | 29,696 | 21,504 |
+
+The process is killed after the writer's reply. Native reopens Seastar's data and Seastar reopens native's data, four times each. All cold checks read the new version plus both packed records with sharing and cache disabled. After replay the target reports three reads totaling 21,504 bytes, consistent with two 8,704-byte transfers and one full page. These cases are separate from the timed trials. The initial eight-case pass checked the read counts. The published repeat also checks both setup writes.
+
 ## Maximum-size records
 
 The [24 runs](results/docker-sector-gets.jsonl) used authenticated sockets on an isolated Linux VM, a 512 MiB SPDK RAM target over NVMe/TCP, durable writes, a circular log, zero page cache, read depth eight and no sharing. There was no TLS or physical SSD. Each fresh namespace started with 2,048 binary keys of 256 bytes and 8 KiB values. Two poll workers offered 16,000 commands per second for four seconds across 16 ordered sockets. Every run completed the same 54,418 GETs and 9,582 SETs. Zero hot keys means uniform access. The skewed schedule sends 90% of operations to 128 keys. The target added either zero or 120 µs per read, including probes.
@@ -94,6 +107,7 @@ run_sector_fixture() {
 }
 run_sector_fixture runtime-ranges $(python3 -B ci/sector_get_report.py --order)
 run_sector_fixture sector-cycle
+run_sector_fixture runtime-sectors
 python3 -B ci/sector_get_report.py --collect "$out" > "$out/summary.jsonl"
 python3 -B ci/sector_get_report.py --results "$out/summary.jsonl"
 python3 -B ci/sector_get_report.py --collect-cycle "$out" > "$out/cycle.jsonl"
