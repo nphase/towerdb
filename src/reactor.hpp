@@ -57,6 +57,11 @@ template <class Clock> class BasicReactor {
         bool active = false;
         ReplyTarget* target = nullptr;
         bool resp3 = false;
+        // A shared read still consumes one logical slot per request.
+        // Only the source owns a DMA buffer. Followers link by slot,
+        // never by socket, so either endpoint can disconnect.
+        bool borrowed = false;
+        uint8_t next = AsyncReader::limit;
         Engine::ReadPlan plan{};
         std::string key;
         uint64_t now = 0;
@@ -122,7 +127,7 @@ template <class Clock> class BasicReactor {
     };
     std::optional<Overwrite> probing;
     // The target may be detached while the owner still owes DMA completions.
-    bool async_mget = false;
+    bool async_mget = false, share_gets = false;
     std::optional<AsyncMget> mget;
     ReplyTarget* mget_target = nullptr;
     void step_mget() {
@@ -898,6 +903,32 @@ template <class Clock> class BasicReactor {
             reclamation = Phase::publishing;
         }
     }
+    bool join_get(size_t slot) {
+        auto& next = slots[slot];
+        for (size_t i = 0; i < slots.size(); ++i) {
+            auto& source = slots[i];
+            if (i == slot || !source.active || source.borrowed ||
+                source.plan.block != next.plan.block || source.plan.pages != next.plan.pages)
+                continue;
+            // Match a whole sealed extent, never a hash or a borrowed
+            // value. Each request still verifies its own key and TTL.
+            next.borrowed = true;
+            next.next = source.next;
+            source.next = uint8_t(slot);
+            ++shared_gets;
+            shared_get_pages += next.plan.pages;
+            return true;
+        }
+        return false;
+    }
+    void finish_get(Slot& s, const PageViews& pages, View dma) {
+        if (s.target && s.target->request)
+            s.target->request->data_done = clock.now();
+        if (s.trace)
+            s.trace->storage_ns =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(clock.now() - s.issued).count();
+        complete(s.plan, s.key, s.now, pages, s.target, s.resp3, s.trace, dma);
+    }
     void poll_reads() {
         reader->poll_reads();
         if (mget && mget->reading())
@@ -913,21 +944,24 @@ template <class Clock> class BasicReactor {
         }
         for (size_t i = 0; i < slots.size(); ++i) {
             auto& s = slots[i];
-            if (!s.active)
+            if (!s.active || s.borrowed)
                 continue;
             bool done = reader->consume(i, [&](View data) {
-                if (s.target && s.target->request)
-                    s.target->request->data_done = clock.now();
-                if (s.trace)
-                    s.trace->storage_ns =
-                        std::chrono::duration_cast<std::chrono::nanoseconds>(clock.now() - s.issued)
-                            .count();
                 if (data.size() != s.plan.pages * page)
                     throw std::runtime_error("invalid DMA read size");
                 PageViews pages{};
                 for (size_t n = 0; n < s.plan.pages; ++n)
                     pages[n] = data.substr(n * page, page);
-                complete(s.plan, s.key, s.now, pages, s.target, s.resp3, s.trace, data);
+                finish_get(s, pages, data);
+                // All views still belong to this consume() call. Cache
+                // installation is per transfer, reply encoding per GET.
+                for (auto next = s.next; next != AsyncReader::limit;) {
+                    auto& follower = slots[next];
+                    next = follower.next;
+                    finish_get(follower, pages, {});
+                    follower = {};
+                    --pending;
+                }
             });
             if (!done)
                 continue;
@@ -1028,6 +1062,12 @@ template <class Clock> class BasicReactor {
     OwnerWatch* slice_watch = nullptr;
     size_t trace_owner = 0;
     size_t cached_gets = 0, unplanned_gets = 0, cached_expiry_sources = 0;
+    size_t shared_gets = 0, shared_get_pages = 0;
+    void enable_shared_gets() {
+        if (!reader)
+            throw std::invalid_argument("shared GETs require asynchronous reads");
+        share_gets = true;
+    }
     size_t submitted = 0, peak = 0, full = 0, storage_refusals = 0, key_limit_refusals = 0;
     size_t probe_reads = 0, ttl_probe_reads = 0, gets_during_probe = 0;
     size_t early_probe_reads = 0, early_probe_cached = 0;
@@ -1464,14 +1504,16 @@ template <class Clock> class BasicReactor {
                     std::find_if(slots.begin(), slots.end(), [](auto& s) { return !s.active; }) -
                     slots.begin();
                 auto& s = slots[i];
-                s = {true, &target, resp3, *plan, std::move(args[1]), now, trace, {}};
+                s = {true, &target, resp3, false, AsyncReader::limit, *plan, std::move(args[1]), now, trace, {}};
                 if (trace)
                     s.issued = clock.now();
-                reader->submit(i, plan->block, plan->pages);
+                if (!share_gets || !pending || !join_get(i)) {
+                    reader->submit(i, plan->block, plan->pages);
+                    ++submitted;
+                }
                 if (target.request)
                     target.request->submitted = clock.now();
                 target.awaiting_reply = true;
-                ++submitted;
                 if (mget)
                     --mget->independent;
                 if (probing) {

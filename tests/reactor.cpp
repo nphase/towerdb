@@ -280,6 +280,125 @@ void page_boundaries() {
     }
 }
 
+void shared_gets(bool enabled) {
+    Media io;
+    Engine db(io, 32, true, Engine::Format::ring);
+    std::string key(256, '\0'), prior(8192, 'x');
+    db.put({key, prior, 1001});
+    db.commit();
+    VirtualClock::State clock;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 4, true, true, {clock},
+                                 true, 1, true, false, true);
+    if (enabled)
+        r.enable_shared_gets();
+    ReplyTarget before, also, expired, resp3, writer, after;
+    send(r, before, {"GET", key});
+    send(r, also, {"GET", key});
+    ++clock.wall;
+    send(r, expired, {"GET", key});
+    send(r, resp3, {"GET", key}, true);
+    send(r, writer, {"SET", key, "new"});
+    send(r, after, {"GET", key});
+    require(r.peak == 4 && r.waiting() == 2 && io.order.size() == (enabled ? 1u : 4u));
+    require(r.submitted == io.order.size() && r.shared_gets == (enabled ? 3u : 0u));
+    require(r.shared_get_pages == 3 * r.shared_gets);
+    for (int i = 0; i < 4 && !io.order.empty(); ++i)
+        r.advance();
+    require(io.released == (enabled ? 1u : 4u) && before.output == bulk(prior) &&
+            also.output == bulk(prior) && expired.output == "$-1\r\n" && resp3.output == "_\r\n");
+    require(writer.output.empty() && after.output.empty());
+    r.shutdown();
+    require(writer.output == "+OK\r\n" && after.output == bulk("new"));
+    Engine cold(io, 32, false, Engine::Format::ring);
+    require(cold.get(key, clock.wall)->value == "new");
+}
+
+void shared_packed(bool collision) {
+    Media io;
+    Engine db(io, 4, true);
+    // These keys have the same home slot and tag at this capacity.
+    // In one case the correct second record lives outside the DMA.
+    db.put({"88274", "first"});
+    if (collision)
+        db.commit();
+    db.put({"45500", "second"});
+    db.put({"other", "third"});
+    db.commit();
+    io.configure_cache(16);
+    Reactor r(io, db, nullptr, "durable", 10, 4);
+    r.enable_shared_gets();
+    ReplyTarget a, b, c;
+    send(r, a, {"GET", "88274"});
+    send(r, b, {"GET", "45500"});
+    send(r, c, {"GET", "other"});
+    require(r.submitted == (collision ? 2u : 1u) && r.shared_gets + r.submitted == 3);
+    r.shutdown();
+    require(a.output == bulk("first") && b.output == bulk("second") && c.output == bulk("third"));
+    require(io.released == r.submitted && io.order.empty());
+    // Each cache hit has its own reply even after DMA was poisoned.
+    a.output.clear();
+    send(r, a, {"GET", "88274"});
+    require(!a.awaiting_reply && a.output == bulk("first") && r.cached_gets == 1);
+}
+
+void shared_sparse() {
+    Media io;
+    Engine db(io, 32, true);
+    db.put({"a", std::string(8192, 'a')});
+    db.commit();
+    db.put({"b", "second"});
+    db.commit();
+    io.oldest_first = true;
+    Reactor r(io, db, nullptr, "durable", 10, 4);
+    r.enable_shared_gets();
+    ReplyTarget first, source, detached, live, reused;
+    send(r, first, {"GET", "a"});
+    send(r, source, {"GET", "b"});
+    send(r, detached, {"GET", "b"});
+    r.advance();
+    require(io.released == 1 && source.awaiting_reply && detached.awaiting_reply);
+    // A follower now sits below the source slot. Reuse two targets
+    // before the transfer completes, including the source's target.
+    send(r, live, {"GET", "b"});
+    r.disconnect(source);
+    r.disconnect(detached);
+    send(r, source, {"GET", "missing"}, true);
+    send(r, detached, {"GET", "a"});
+    require(r.shared_gets == 2 && r.submitted == 3 && io.order.size() == 2);
+    r.advance();
+    require(live.output == bulk("second") && source.output == "_\r\n" && detached.awaiting_reply);
+    send(r, reused, {"GET", "a"});
+    r.shutdown();
+    require(r.shared_gets == 3 && r.shared_get_pages == 5 && io.released == 3 &&
+            detached.output == first.output && reused.output == bulk(std::string(8192, 'a')));
+}
+
+void shared_bad_read(bool short_read) {
+    Media io;
+    Engine db(io, 16, true);
+    db.put({"item", std::string(8192, 'x')});
+    db.commit();
+    io.configure_cache(16);
+    Reactor r(io, db, nullptr, "durable", 10, 8);
+    r.enable_shared_gets();
+    ReplyTarget readers[8];
+    for (auto& t : readers)
+        send(r, t, {"GET", "item"});
+    if (short_read)
+        io.truncate_slot = 0;
+    else
+        io.data[0].at(page) ^= 1;
+    try {
+        r.advance();
+        require(false);
+    } catch (const std::runtime_error& e) {
+        require(View(e.what()) == (short_read ? "invalid DMA read size" : "record CRC32C"));
+    }
+    require(r.submitted == 1 && r.shared_gets == 7 && io.released == 1 && !io.cached_pages(2, 1));
+    for (auto& t : readers)
+        require(t.output.empty());
+}
+
 void cached() {
     Media io;
     Engine db(io, 64, true);
@@ -3457,6 +3576,12 @@ int main() {
     page_boundaries();
     cached();
     read_slots();
+    for (bool option : {false, true}) {
+        shared_gets(option);
+        shared_packed(option);
+        shared_bad_read(option);
+    }
+    shared_sparse();
     high_ring_addresses();
     high_ring_addresses(true);
     wrap_relocation();

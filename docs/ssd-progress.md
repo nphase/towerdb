@@ -4,6 +4,8 @@
 
 The [47.25 ms GET p99](remote-ssd.md#what-caused-the-47-ms-tail) was measured before the failed restart. Client queues spread earlier delays to subsequent GETs. In the final burst, other connections and storage owners continued making progress during a long wait. The evidence rules out a continuous stop of the whole system for that entire wait. Shorter interruptions, repeated delays and slow service on a particular path remain possible. The image does not cover the first six bursts with comparable detail.
 
+[Comparing GETs on either side of four successive markers](ssd-waves.md) shows that the same connections partially caught up and then slowed again.
+
 ## Five connections give a direct count
 
 SET 927,379 was scheduled at 57.9611875 seconds on connection 19. Five SETs scheduled later have earlier expiration timestamps. They all requested PX 100. The ordering requires a nondecreasing server clock and correct retained records. It needs no estimate of the clock offset or rate and no assumption about where a cleaner put a record.

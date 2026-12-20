@@ -101,11 +101,11 @@ trial() (
         rpc.py bdev_delay_create -b scratch -d delayed -r 20000 -t 20000 -w 0 -n 0
         target=delayed
     fi
-    if [[ $label == runtime-probe || $label == runtime-mget ]]; then
+    if [[ $label == runtime-probe || $label == runtime-mget || $label == runtime-shared ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 250000 -t 250000 -w 0 -n 0
         target=delayed
     fi
-    if [[ $label == cycle-nativedrainwritedelay-* || $label == cycle-nativepublishdelay-* ||
+    if [[ $label == shared-*-120-* || $label == cycle-nativedrainwritedelay-* || $label == cycle-nativepublishdelay-* ||
           $label == cycle-nativepostcheckdelay-* || $label == cycle-nativeduringcheckdelay-* ||
           $label == cycle-nativehotkeydelay-* || $label == cycle-nativediskkeydelay-* ||
           $label == cycle-nativeearlydelay-* || $label == cycle-nativedraindelay-* ]]; then
@@ -131,6 +131,8 @@ trial() (
     rpc.py nvmf_subsystem_add_ns "$nqn" "$target"
     rpc.py nvmf_subsystem_add_listener "$nqn" -t tcp -a 127.0.0.1 -s 4420
     case "$label" in
+        runtime-shared) python3 -B /src/tests/runtime_shared.py; return ;;
+        shared-*) python3 -B /src/ci/shared_get_trial.py "$output"; return ;;
         set-disconnect)
             rpc.py bdev_malloc_create -b backing "$size" 4096
             rpc.py bdev_delay_create -b backing -d delayed -r 0 -t 0 -w 300000 -n 300000
@@ -932,6 +934,12 @@ case "${1:-sweep}" in
         labels=$(cd /src/ci && python3 -B -c 'from cycle_report import publish_order; import sys; print(*publish_order(sys.argv[1] == "publish-gets-delay"))' "$1")
         for label in $labels; do
             trial "$label" 16000 uniform
+        done ;;
+    runtime-shared) trial runtime-shared 0 ordering ;;
+    runtime-share)
+        # One fresh namespace per arm, same physical size and key schedule.
+        for label in "${@:2}"; do
+            trial "shared-$label" 16000 comparison
         done ;;
     runtime-probe-queue)
         trial owners-probe-queue 0 ordering 1

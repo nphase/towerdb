@@ -306,6 +306,38 @@ void grouped_publish(int conflict, bool check, bool detach) {
     require(cold.get("a", 0)->value == "first" && cold.get("b", 0)->value == "second");
 }
 
+// Even if both GETs use one page, changing only a follower's key
+// must wait for the transfer. Disconnection does not change the gate.
+void shared_conflict(bool detach) {
+    Media io;
+    Engine db(io, 16, true, ring);
+    db.batch({{"a", "first"}, {"b", "second"}});
+    db.commit();
+    VirtualClock::State t;
+    Owner r(io, db, nullptr, "durable", 10, 4, true, true, {t}, true, 1, true,
+            false, true, false, true);
+    r.enable_shared_gets();
+    r.enable_publish_during_gets();
+    r.enable_early_probes();
+    ReplyTarget first, second, writer;
+    io.hold_slot = 0;
+    send(r, first, {"GET", "a"});
+    send(r, second, {"GET", "b"});
+    require(r.shared_gets == 1 && io.order.size() == 1);
+    if (detach)
+        r.disconnect(second);
+    send(r, writer, {"SET", "b", "new"});
+    for (int i = 0; i < 10; ++i)
+        r.advance();
+    require(r.early_probe_reads == 1 && io.sequence.empty() && !r.overlap_publications);
+    io.hold_slot = SIZE_MAX;
+    r.shutdown();
+    require(first.output == bulk("first") && second.output == (detach ? "" : bulk("second")));
+    require(writer.output == "+OK\r\n" && !r.overlap_publications);
+    Engine cold(io, 16, false, ring);
+    require(cold.get("a", 0)->value == "first" && cold.get("b", 0)->value == "new");
+}
+
 // Same home and fingerprint. An old GET for the second candidate may
 // need the full index again after the first candidate has changed.
 void collision_publish(bool mismatch) {
@@ -400,6 +432,8 @@ void one_publish_per_batch() {
 } // namespace
 
 int main() {
+    shared_conflict(false);
+    shared_conflict(true);
     for (int fault = 0; fault < 8; ++fault)
         publish(true, false, fault);
     expiry_after_publish();

@@ -103,7 +103,7 @@ struct Config {
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_ttl_sets = false, ttl_probes = false, ttl_reclaim = false;
     bool publish_during_gets = false;
-    bool group_probes = false, early_probes = false, async_mget = false;
+    bool group_probes = false, early_probes = false, async_mget = false, share_gets = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
     size_t ring_start_pct = 0, expiry_budget = 0, reclaim_pause_us = 0;
@@ -190,6 +190,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--async-ttl-sets") {
             c.async_ttl_sets = true;
+            continue;
+        }
+        if (k == "--share-gets") {
+            c.share_gets = true;
             continue;
         }
         if (k == "--async-mget") {
@@ -452,6 +456,8 @@ Config options(int argc, char** argv) {
         c.ttl_probes = c.async_probes;
         c.ttl_reclaim = c.async_reclaim;
     }
+    if (c.share_gets && (!c.reactor || c.read_depth < 2 || !c.file.empty()))
+        throw std::invalid_argument("--share-gets requires SPDK, --reactor and --read-depth at least 2");
     if (c.async_mget && (!c.yield_reads || !c.overlap || c.read_depth < 2 || !c.file.empty()))
         throw std::invalid_argument("--async-mget requires SPDK, --overlap-reads, --read-depth at least 2 and --yield-reads or --work-budgets");
     if (c.overwrite_cache_mib && (!c.async_probes || c.format != Engine::Format::ring))
@@ -737,6 +743,10 @@ struct Server {
             inbox->key_limit_refusals = reactor->key_limit_refusals;
         }
         inbox->submitted = reactor->submitted;
+        if (cfg.share_gets) {
+            inbox->shared_gets = reactor->shared_gets;
+            inbox->shared_get_pages = reactor->shared_get_pages;
+        }
         if (cfg.cache_mib) {
             inbox->cached_gets = reactor->cached_gets;
             inbox->unplanned_gets = reactor->unplanned_gets;
@@ -1072,6 +1082,10 @@ struct Server {
                         field(prefix + "ring_paced_groups", peer.paced_groups);
                 }
                 field(prefix + "async_gets", peer.submitted);
+                if (cfg.share_gets) {
+                    field(prefix + "shared_gets", peer.shared_gets);
+                    field(prefix + "shared_get_pages", peer.shared_get_pages);
+                }
                 if (cfg.cache_mib) {
                     field(prefix + "cached_gets", peer.cached_gets);
                     field(prefix + "unplanned_gets", peer.unplanned_gets);
@@ -1131,6 +1145,11 @@ struct Server {
 #endif
         field("read_depth", cfg.read_depth);
         field("async_gets", reactor ? reactor->submitted : 0);
+        field("share_gets", cfg.share_gets);
+        if (cfg.share_gets && !group) {
+            field("shared_gets", reactor->shared_gets);
+            field("shared_get_pages", reactor->shared_get_pages);
+        }
         if (reactor && cfg.cache_mib) {
             field("cached_gets", reactor->cached_gets);
             field("unplanned_gets", reactor->unplanned_gets);
@@ -1877,6 +1896,8 @@ struct Server {
                                             cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint,
                                             cfg.async_probes, cfg.async_appends, cfg.async_reclaim,
                                             cfg.coalesce_reclaim, cfg.pace_groups, cfg.async_expiry);
+        if (cfg.share_gets)
+            reactor->enable_shared_gets();
         if (cfg.async_mget)
             reactor->enable_async_mget();
         if (cfg.publish_during_gets)

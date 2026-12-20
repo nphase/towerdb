@@ -158,7 +158,7 @@ struct HeldGetMedia final : ReactorMedia {
     void release(size_t i) noexcept override { reads[i].clear(); }
 };
 
-static void publish_during_gets_cuts() {
+static void publish_during_gets_cuts(bool shared) {
     using testing::require;
     constexpr auto ring = Engine::Format::ring;
     const std::string first(8192, 'n'), second(8192, 's'), key(256, '\0');
@@ -169,7 +169,7 @@ static void publish_during_gets_cuts() {
         for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288}) {
             for (int boundary = 0; boundary <= steps; ++boundary) {
                 HeldGetMedia media;
-                ReplyTarget reader, leader, follower;
+                ReplyTarget reader, joined, leader, follower;
                 bool ack = boundary == steps;
                 {
                     Engine db(media, 16, true, ring);
@@ -178,6 +178,8 @@ static void publish_during_gets_cuts() {
                     testing::VirtualClock::State time;
                     BasicReactor<testing::VirtualClock> r(media, db, nullptr, "durable", 10, 4,
                         true, true, {time}, true, 4, true, false, true, false, true);
+                    if (shared)
+                        r.enable_shared_gets();
                     r.enable_publish_during_gets();
                     r.enable_early_probes();
                     r.enable_group_probes();
@@ -185,6 +187,11 @@ static void publish_during_gets_cuts() {
                     media.remaining = boundary;
                     try {
                         testing::send(r, reader, {"GET", "other"});
+                        if (shared) {
+                            testing::send(r, joined, {"GET", "other"});
+                            r.disconnect(reader);
+                            require(r.submitted == 1 && r.shared_gets == 1);
+                        }
                         testing::send(r, leader, {"SET", key, first});
                         if (grouped)
                             testing::send(r, follower, {"SET", "b", second});
@@ -195,7 +202,8 @@ static void publish_during_gets_cuts() {
                         require(!ack);
                     }
                     require(!media.reads[0].empty() && reader.output.empty());
-                    require(r.overlap_publications == 1 && r.overlap_readers == 1);
+                    require(r.overlap_publications == 1 && r.overlap_readers == (shared ? 2u : 1u));
+                    require(joined.output.empty() && joined.awaiting_reply == shared);
                     require(leader.output == (ack ? "+OK\r\n" : ""));
                     require(follower.output == (ack && grouped ? "+OK\r\n" : ""));
                 }
@@ -213,7 +221,7 @@ static void publish_during_gets_cuts() {
             }
         }
     }
-    std::cout << traces << " publication traces with an outstanding GET passed" << std::endl;
+    std::cout << traces << (shared ? " shared" : "") << " publication traces with an outstanding GET passed" << std::endl;
 }
 
 // Pause the first barrier after the owner has sealed the data extent.
@@ -1482,7 +1490,8 @@ int main() {
         reuse_cuts(true, repeat);
     }
     reactor_cuts();
-    publish_during_gets_cuts();
+    publish_during_gets_cuts(false);
+    publish_during_gets_cuts(true);
     periodic_cut(false);
     periodic_cut(true);
     Media baseline;

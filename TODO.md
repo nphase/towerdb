@@ -124,6 +124,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [ ] Isolate the [premature expiry at key 3,351](docs/group-probes.md#interrupted-comparison). Preserve the SET and GET clock intervals, owner expiry decision and recovered record if it recurs.
 - [x] [Read past a blocked queue head during a durable commit](docs/independent-gets.md). Enforce dependency and work limits, inject commit faults, test native and Seastar, and measure use under encrypted load.
 - [x] [Check queued reads during maintenance](docs/independent-gets.md#reading-during-maintenance), including expiry rollback, a detached writer and a full-value comparison in both orders.
+- [x] [Separate two slowdowns within the last SSD burst](docs/ssd-waves.md) using the GETs beside dated SETs. Verify both the wait for earlier replies and total scheduled latency against exact client timings.
+- [x] [Share outstanding GET transfers](docs/shared-gets.md) within each owner's read budget. Test disconnected and expired readers, packed records, interruption during publication, native and Seastar restarts and the effect of key popularity on device reads and scheduled latency.
 - [x] [Yield during owner-local MGET](docs/async-mget.md). Check ordering, collisions, TTL, independent reads, disconnects, cross-runtime restart and encrypted load with a separate array client.
 - [x] [Repeat the encrypted array schedule](docs/async-mget.md#matched-admission-and-stall-timing) with matched TLS limits. Compare client, owner and target timing with untraced runs. The original 2.62 s run lacks a per-request trace.
 - [ ] Separate client startup delays from sustained stalls on dedicated hosts. Interleave traced and untraced runs. Keep startup and backlogged GETs in the reported p99.
