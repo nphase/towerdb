@@ -281,6 +281,9 @@ if all(path.exists() for path in sources):
         groups.append([live_trial(arm / "stream.txt", arm / "verified.json") for arm in arms])
     shared = list(map(json.loads, (results / "docker-shared-gets.jsonl").read_text().splitlines()))
     groups.extend((shared[:20], shared[20:]))
+    for suite in ("gets", "cycle"):
+        path = results / f"docker-sector-{suite}.jsonl"
+        groups.append(list(map(json.loads, path.read_text().splitlines())))
     trials = [r for group in groups for r in group]
     for group in [*groups, trials]:
         offered = sum(t["plan"]["rate"] * t["plan"]["seconds"] for t in group)
@@ -292,7 +295,7 @@ if all(path.exists() for path in sources):
         assert counts in register, (group[0]["case"] if group is not trials else "Total", counts)
     fast = [r for r in trials if r["GET"]["p99_ns"] < 250000]
     qualified = [r for r in fast if r["LOAD"]["completed"] == r["plan"]["rate"] * r["plan"]["seconds"]]
-    assert len(trials) == 873 and len(fast) == 140 and len(qualified) == 129
+    assert len(trials) == 901 and len(fast) == 140 and len(qualified) == 129
     assert {r["case"].split("-")[0] for r in qualified} == {
         "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp", "progress", "alloc", "prefix", "cycle", "set"}
     assert all(r["CAPACITY"]["refused"] == 0 for r in qualified)

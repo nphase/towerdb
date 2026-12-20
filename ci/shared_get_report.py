@@ -21,15 +21,18 @@ def order():
 
 
 def validate(r):
-    _, runtime, skew, delay, arm = r["case"].split("-")
+    suite, runtime, skew, delay, arm = r["case"].split("-")
+    sector = {"shared": 0, "sectors512": 512, "sectors4096": 4096}[suite]
     n = 4 if runtime == "four" else 1
     enabled = arm.startswith("S")
     m = r["info"]
     expected = dict(shards=n, durability="durable", ring=1, cache_mib=0, keys=2048, checkpoints=0,
                     read_depth=8, storage_refusals=0, rejected_commands=0, async_writes=1, async_probes=1,
                     work_budgets=1, group_sets=1, poll_us=250 if runtime in ("four", "native") else 0,
-                    share_gets=int(enabled),
+                    share_gets=int(enabled and not sector),
                     seastar=int(runtime == "seastar"))
+    if sector:
+        expected["sector_gets"] = int(enabled)
     check(all(m[k] == v for k, v in expected.items()), "changed server settings")
     owners = m["owners"]
     check(len(owners) == n and [o["keys"] for o in owners] == ([502, 508, 531, 507] if n == 4 else [2048]),
@@ -42,11 +45,18 @@ def validate(r):
           and r["elapsed_ns"] >= 4_000_000_000 + r["LOAD"]["drain_ns"], "client totals")
     check(("GET_HOT" in r) == ("GET_COLD" in r) == bool(hot) and
           (not hot or r["GET_HOT"]["samples"] == 49042), "wrong hot schedule")
-    issued = shared = probes = 0
+    issued = shared = probes = trimmed_bytes = 0
     for o in owners:
-        check(("shared_gets" in o) == ("shared_get_pages" in o) == enabled and
+        check(("shared_gets" in o) == ("shared_get_pages" in o) == (enabled and not sector) and
               all(type(v) is int and v >= 0 for v in o.values()) and not o["joined_sets"]
               and o["probe_reads"] + o["keys"] == o["async_commits"], "wrong publication counts")
+        trimmed = o["async_gets"] if sector == 512 and enabled else 0
+        for field in ("get_sector_bytes", "trimmed_gets", "get_bytes_saved"):
+            check((field in o) == bool(enabled and sector), "unexpected sector fields")
+        if enabled and sector:
+            check(o["get_sector_bytes"] == sector and o["trimmed_gets"] == trimmed
+                  and o["get_bytes_saved"] == 3584*trimmed, "incorrect sector accounting")
+            trimmed_bytes += o["get_bytes_saved"]
         saved = o.get("shared_gets", 0)
         check(saved <= 7 * o["async_gets"] and o.get("shared_get_pages", 0) == 3*saved,
               "unbounded GET sharing")
@@ -55,15 +65,15 @@ def validate(r):
         probes += o["probe_reads"]
     check(issued + shared == 54418 and probes == sets, "missing reads")
     total = sets + 2048
-    # Every GET transfer or overwrite probe reads three pages. Every
+    # Every GET or overwrite probe covers three logical pages. Every
     # SET writes its three pages and a separate one-page descriptor.
     reads = issued + probes
     check(r["pages"] == dict(pages_read=3*reads, pages_written=4*total, commit_generations=total)
-          and r["device"] == dict(bytes_read=3*reads*4096, num_read_ops=reads,
+          and r["device"] == dict(bytes_read=3*reads*4096-trimmed_bytes, num_read_ops=reads,
                                   bytes_written=4*total*4096, num_write_ops=2*total), "physical I/O mismatch")
     check(r["markers"] == n and m["commit_generations"] == n+total and r["reopened"] == 2*n+total
           and r["seastar_reopen"] == (runtime in ("native", "idle")), "missing restart or marker")
-    return shared
+    return trimmed_bytes if sector else shared
 
 
 def table(rows):
@@ -79,9 +89,9 @@ def table(rows):
                f"{late:,} | {peak:,} |")
 
 
-def load(path):
+def load(path, schedule=order):
     rows = list(map(json.loads, path.read_text().splitlines()))
-    check([r["case"] for r in rows] == list(order()), "missing or reordered trials")
+    check([r["case"] for r in rows] == list(schedule()), "missing or reordered trials")
     for r in rows:
         validate(r)
     for i in range(0, len(rows), 4):

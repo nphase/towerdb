@@ -131,6 +131,7 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
     spdk_nvme_qpair* queue = nullptr;
     struct Completion {
         bool done = false, error = false;
+        uint32_t bytes = 0;
         ProgressTrace::Watch* watch = nullptr;
         bool submit_failed(int rc) {
             if (rc && watch) {
@@ -314,19 +315,30 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
             throw std::logic_error("async read includes rotated metadata");
         auto sector = lba(block, count);
         slots.reserve(slot, count);
-        post_read(slot, sector, count);
+        post_read(slot, sector, count * page);
+    }
+    size_t sector_bytes() const override { return page / factor; }
+    void submit_range(size_t slot, uint64_t block, size_t count, size_t skip, size_t bytes) override {
+        const auto start = lba(block, count);
+        const size_t unit = sector_bytes();
+        if (block < 2 || !bytes || skip >= page || skip % unit || bytes % unit ||
+            bytes > count * page - skip || skip + bytes <= (count - 1) * page)
+            throw std::logic_error("invalid NVMe sector range");
+        slots.reserve(slot, count);
+        post_read(slot, start + skip / unit, bytes);
     }
     void submit_reclaim(size_t slot, uint64_t block, size_t count) override {
         if (block < 2)
             throw std::logic_error("reclamation read includes descriptor");
         auto sector = lba(block, count, max_reclaim_pages);
         slots.reserve_reclaim(slot, count);
-        post_read(slot, sector, count);
+        post_read(slot, sector, count * page);
     }
-    void post_read(size_t slot, uint64_t sector, size_t count) {
+    void post_read(size_t slot, uint64_t sector, size_t bytes) {
         arm(pending[slot], 'R');
+        pending[slot].bytes = bytes;
         int rc = spdk_nvme_ns_cmd_read(ns, queue, async_dma + slot * 3 * page, sector,
-                                       count * factor, callback, &pending[slot], 0);
+                                       bytes * factor / page, callback, &pending[slot], 0);
         if (pending[slot].submit_failed(rc)) {
             slots.release(slot);
             throw std::runtime_error("NVMe read submission failed");
@@ -338,12 +350,12 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
             throw std::runtime_error("NVMe disconnected during read");
     }
     std::optional<std::string_view> completed(size_t slot) override {
-        const auto count = slots.length(slot);
+        slots.length(slot);
         if (!pending[slot].done)
             return {};
         if (pending[slot].error)
             throw std::runtime_error("NVMe read completion failed");
-        return std::string_view(async_dma + slot * 3 * page, count * page);
+        return std::string_view(async_dma + slot * 3 * page, pending[slot].bytes);
     }
     void release(size_t slot) noexcept override {
         reads += slots.release(slot);

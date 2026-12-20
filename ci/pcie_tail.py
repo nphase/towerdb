@@ -26,6 +26,16 @@ def validate_windows(row):
     return floor, size
 
 
+def window_exceptions(w, floor, cap, other_ns):
+    """Upper bound given a dispatch budget for at least this window."""
+    # elapsed = blocked + other + RTT. For a request with less than
+    # 80% blocked, 5*(other+RTT) > elapsed >= floor. Allow every RTT
+    # above its own window p99 to be an exception. All others must
+    # spend a strictly positive minimum of the other budget.
+    minimum = floor // 5 + 1 - w["rtt_p99_ns"]
+    return cap if minimum <= 0 else min(cap, w["gets"] // 100 + other_ns // minimum)
+
+
 def bound(row):
     floor, size = validate_windows(row)
     check(size > 0, "empty slowest 1%")
@@ -39,12 +49,7 @@ def bound(row):
         # Bound how many of the tail requests could have arrived here.
         cap = n if w["p99_ns"] >= floor else n // 100 if w["p999_ns"] >= floor else n // 1000
         capacity += cap
-        # elapsed = blocked + other + RTT. For a request with less than
-        # 80% blocked, 5*(other+RTT) > elapsed >= floor. Allow every RTT
-        # above its own window p99 to be an exception. All others must
-        # spend a strictly positive minimum of that window's other budget.
-        minimum = floor // 5 + 1 - w["rtt_p99_ns"]
-        exceptions += cap if minimum <= 0 else min(cap, n // 100 + w["other_ns"] // minimum)
+        exceptions += window_exceptions(w, floor, cap, w["other_ns"])
     check(capacity >= size, "window ranks cannot account for the overall tail")
     return floor, size, max(0, size-exceptions), selected
 

@@ -38,7 +38,7 @@ The [original MGET series](async-mget.md#concurrent-encrypted-traffic) and [matc
 
 ## Recent latency and capacity checks
 
-**129 of 873 runs** accepted every scheduled operation and had scheduled-arrival GET p99 under 250 µs. The first 49 passes used four owners and loopback. Eight used [4,096 maximum-size records at low occupancy](wide.md). With 4,608 records at 84.4% live occupancy, 19 passed in [64 write and pacing trials](write-delays.md) and 22 passed in [52 further trials](client-pacing.md). All eight one-minute runs at 32,000/s missed the target.
+**129 of 901 runs** accepted every scheduled operation and had scheduled-arrival GET p99 under 250 µs. The first 49 passes used four owners and loopback. Eight used [4,096 maximum-size records at low occupancy](wide.md). With 4,608 records at 84.4% live occupancy, 19 passed in [64 write and pacing trials](write-delays.md) and 22 passed in [52 further trials](client-pacing.md). All eight one-minute runs at 32,000/s missed the target.
 
 At 16,000/s, 5 of [12 one-minute runs with 16,384 resident keys](progress.md) passed, including Seastar without cleaning and four native owners with cleaning. One of [32 allocator and reply reuse trials](allocator.md) met both conditions. All [eight runs with retained poll storage](allocator.md#mixed-traffic-after-the-poll-change) exceeded 250 µs. The [eight runs testing earlier cleanup](prefix.md#mixed-traffic) also exceeded 250 µs. With separate reader and writer sockets and [mixed record sizes](independent.md), 22 of 24 one-owner runs met both conditions. All eight [packing comparisons](packing.md) also passed. Five of eight [four-owner runs with updates and expiry](cycle.md) passed. The [repeat with asynchronous TTL probes](cycle.md#expiring-writes-under-pressure) missed the target in all eight runs. Both revisions missed the target in all eight [alternating trials](cycle.md#alternating-revisions). Five of the [20 backlog trials](backlog.md) passed, all with packing enabled.
 
@@ -54,7 +54,7 @@ All twelve [queued read comparisons](probe-queue.md) completed recovery and miss
 
 [Overlapping a verified SET with unrelated GETs](publish-gets.md) passed 99 simulated publication histories and eight mixed workload restarts. The 250 µs GET target was missed in all eight minutes. The shared VM also paused before some requests could be sent.
 
-The 128 local SPDK comparisons below exclude the separate cached and periodic benchmarks. The [12 expiry churn trials](expiry.md#churn-under-load) add a second client issuing PEXPIRE, GET and replacement SET commands alongside the timed stream. A [second 12-run series](expiry.md#replacement-writes-scheduled-at-100-ms) schedules the first replacement attempts independently of the sweep. A further [16 paired trials](async-expiry.md#paired-trials) compare waiting for expiry with serving GETs while it runs. The three expiry series are reported separately.
+The 130 local SPDK comparisons below exclude the separate cached and periodic benchmarks. The [12 expiry churn trials](expiry.md#churn-under-load) add a second client issuing PEXPIRE, GET and replacement SET commands alongside the timed stream. A [second 12-run series](expiry.md#replacement-writes-scheduled-at-100-ms) schedules the first replacement attempts independently of the sweep. A further [16 paired trials](async-expiry.md#paired-trials) compare waiting for expiry with serving GETs while it runs. The three expiry series are reported separately.
 
 | Comparison | Runs | Scheduled | Successful | Storage refusals | Values checked after restart |
 |---|---:|---:|---:|---:|---:|
@@ -186,7 +186,9 @@ The 128 local SPDK comparisons below exclude the separate cached and periodic be
 | [Queued SET priority without timing](yield-reclaim.md) | 4 | 720,000 | 720,000 | 0 | 128,000 |
 | [Shared GETs, four owners](shared-gets.md) | 20 | 1,280,000 | 1,280,000 | 0 | 40,960 |
 | [Shared GETs, single owner](shared-gets.md) | 12 | 768,000 | 768,000 | 0 | 24,576 |
-| Total | 873 | 303,220,000 | 302,658,343 | 561,657 | 39,244,728 |
+| [Sector GETs at maximum size](sector-gets.md) | 24 | 1,536,000 | 1,536,000 | 0 | 49,152 |
+| [Sector GETs under reclamation](sector-gets.md) | 4 | 3,840,000 | 3,840,000 | 0 | 31,280 |
+| Total | 901 | 308,596,000 | 308,034,343 | 561,657 | 39,325,160 |
 
 The [shared GET comparison](shared-gets.md) includes all 32 timed runs. None reached 250 µs. Every run reopened without sharing and verified all 2,048 values, including one new marker per owner. The eight socket tests and 99 additional simulated interruptions are separate M3 and M5 checks outside these latency totals.
 

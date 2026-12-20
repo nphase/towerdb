@@ -109,6 +109,8 @@ In [15 matching repeat minutes](maintenance-queue.md#ssd-comparison), no GET rea
 
 The [timing comparison across all 14 remote traces](exchange-bounds.md) separates earlier SET work from the current GET. A repeated delay near 5.008 seconds cannot have overlapped all seven original bursts, even allowing skipped cycles.
 
+[Before sending a GET](ssd-waits.md#before-the-client-sent-the-get), p99 delay reached at least 46.465 ms. Among the 8,161 GETs at or above the dispatch p99 rank, at least 8,039 spent 40 ms or longer waiting for an earlier reply. All three size classes and misses had a dispatch p99 above 45 ms. These ranks use the client clock alone.
+
 ### How many slow GETs were already ahead?
 
 **At least 4,622 of the 8,160 slowest GETs still had at least 35.935920 ms to wait for an earlier GET in that same slowest 1% when they became due.** At least 4,603 had two such reads ahead with at least 22.185920 ms until even the earlier of the two finished. This puts a lower bound on how much the slow reads clustered on individual connections. It uses only the original client counters and schedule.

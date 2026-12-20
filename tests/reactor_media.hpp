@@ -18,7 +18,8 @@ struct Media final : Device, AsyncReader, AsyncCommit {
     std::string bytes;
     std::array<std::string, 8 + AsyncReader::copy_slots> data;
     std::array<uint64_t, 8 + AsyncReader::copy_slots> blocks_read{};
-    size_t read_depth = 0;
+    std::array<size_t, 8 + AsyncReader::copy_slots> pages_read{};
+    size_t read_depth = 0, sector = page;
     bool forbid_sync = false;
     bool hold_copy = false, fail_shadow = false, hold_shadow = false;
     size_t truncate_slot = SIZE_MAX, hold_slot = SIZE_MAX;
@@ -35,7 +36,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
     void check_writes(uint64_t block, size_t count) {
         for (auto i : order)
             require(block + count <= blocks_read[i] ||
-                    blocks_read[i] + data[i].size() / page <= block);
+                    blocks_read[i] + pages_read[i] <= block);
     }
     std::vector<size_t> order;
     int ready = -1;
@@ -137,9 +138,17 @@ struct Media final : Device, AsyncReader, AsyncCommit {
         read_depth = depth;
         return this;
     }
+    size_t sector_bytes() const override { return sector; }
+    void submit_range(size_t slot, uint64_t block, size_t count, size_t skip, size_t size) override {
+        require(block >= 2 && count && count <= 3 && skip < page && !(skip % sector) &&
+                size && !(size % sector) && skip + size <= count * page && skip + size > (count - 1) * page);
+        submit(slot, block, count);
+        data[slot] = data[slot].substr(skip, size);
+    }
     void submit(size_t slot, uint64_t block, size_t count) override {
         require(slot < read_depth && data[slot].empty());
         blocks_read[slot] = block;
+        pages_read[slot] = count;
         order.push_back(slot);
         data[slot] = bytes.substr(byte_offset(block, count), count * page);
         if (corrupt)

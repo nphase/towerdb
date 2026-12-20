@@ -207,6 +207,9 @@ class Engine {
         PageViews value{};
     };
     Candidate inspect_get(const ReadPlan& plan, View key, uint64_t now, const PageViews& pages) const;
+    // Contiguous bytes starting at the record header, with no borrowed
+    // prefix or padding outside the completed transfer.
+    Candidate inspect_record(const ReadPlan& plan, View key, uint64_t now, View bytes) const;
     std::vector<std::optional<Record>> multi_get(const std::vector<View>& keys, uint64_t now);
     void configure_overwrite_cache(size_t bytes);
     size_t overwrite_cache_bytes() const { return overwrite_slots * sizeof(OverwriteKey); }

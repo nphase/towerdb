@@ -15,7 +15,7 @@
 | Can it recover acknowledged writes? | The [fault model](reclaim-reads.md#validation) covered 8,025 simulated interruptions. On virtual PCIe, [resetting between process loss and SPDK reattachment](remote-ssd.md) preserved the expected state in 3,306,000 checks across 57 forced restarts, including 20 on an experimental layout. Direct reattachment corrupted data before the guard was added. | Use the [independent ledger](operations.md#independent-acknowledgment-ledger) for physical power cuts before trusting the durability guarantee. |
 | Is Seastar the next production runtime? | [One of eight shared-machine trials](desktop-path.md) met the latency goal. Both runtimes reopened the other runtime's data. | Keep Seastar available for single-shard comparisons. Repeat on dedicated hardware before moving the multicore server. |
 
-**The 47 ms cloud incident.** [Subtracting prior reply waits](ssd-waits.md) leaves GET p99 between 0.935 and 4.673 ms. This accounts for at least 90% of the original p99 with other times fixed. The round trip alone took at least 250 µs on 92.5% of GETs.
+**The 47 ms cloud incident.** [The client measured at least 46.465 ms p99 before send](ssd-waits.md#before-the-client-sent-the-get). At least 8,039 GETs had already waited 40 ms for prior replies. [Subtracting prior reply waits](ssd-waits.md) leaves GET p99 between 0.935 and 4.673 ms. This accounts for at least 90% of the original p99 with other times fixed. The round trip alone took at least 250 µs on 92.5% of GETs.
 
 [The last burst contained two separate slowdowns](ssd-waves.md). On eight connections the prior-reply wait and scheduled GET latency rose, fell and rose again by at least 20 ms on each change. The two groups of slow reads were separated by at least 91.302 ms. The result assumes a continuous clock within 5% of the client clock.
 
@@ -48,6 +48,8 @@ In the [storage-only probe](write-bursts.md), 22 consecutive pairs could build 4
 **How descriptor writes spread delays.** [In two recorded virtual SSD minutes](descriptor-impact.md), a single slow descriptor overlapped the first commands in queues on 12 of 20 connections. One was a foreground SET and the other was cleanup. Shortening all matching intervals beyond 250 µs in replay still left 93.9% of GETs late across eight uncached traces. The diagnostic server can now [separate slow descriptor and data writes](server.md#measuring-long-stalls).
 
 **Where to reduce waiting.** In [14 later SSD recordings](lane-replay.md#which-wait-matters-more-on-the-virtual-ssd), removing SET queue time in replay helped GET p99 more than removing SET publication time in all 12 uncached minutes. On the 512-page layout, GET queues mattered more than SET queues. Even with both waits removed, 91.1% of uncached GETs missed 250 µs. Focus next on GET service during a cache miss.
+
+**Smaller reads and queue delays.** [Sector-aligned GETs](sector-gets.md) reduced each maximum-size GET from 12,288 to 8,704 bytes with 512-byte sectors. Two whole-page controls on a RAM target reached 174 ms and 50 ms GET p99. At least 392 and 361 of their slowest 544 GETs respectively spent 80% of their time waiting for prior replies. This demonstrates queue amplification on a different system. The first stall on the original SSD run remains unidentified.
 
 **Concurrent reads of the same record.** [Sharing in-flight GETs](shared-gets.md) avoided 318,176 transfers in 16 enabled runs. All 32 trials passed cold recovery. None met 250 µs. Keep sharing optional on native and Seastar. The original cloud workload routed each key to a single ordered connection, so duplicate GET transfers cannot explain its 47 ms p99.
 
@@ -173,7 +175,7 @@ A separate [encrypted MGET comparison](async-mget.md#concurrent-encrypted-traffi
 
 In the [independent GET comparison](independent-gets.md), all four one-minute runs met the aggregate goal. Seven one-second windows still missed it. During a deliberately delayed commit, GETs on unrelated keys finished about 400 ms sooner on native and Seastar. Under ordinary mixed traffic the option advanced only 32 reads across two minutes. Keep it experimental.
 
-Across [873 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 129 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
+Across [901 local SPDK trials](validation.md#recent-latency-and-capacity-checks), 129 met both the GET latency and write acceptance goals. These runs differ in duration, load, routing and experimental settings. The count describes coverage and cannot predict a production success rate.
 
 In the [single-shard runtime comparison](desktop-path.md), Seastar reached 325 and 219 µs with a Linux client. Native reached 353 and 667 µs. Only one of the eight trials met the goal. Each server reopened the other runtime's data after process loss. The Linux client, macOS client and RAM target shared one physical machine.
 

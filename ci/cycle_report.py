@@ -24,6 +24,11 @@ def paired_order():
             for case in (pair if i < 2 else reversed(pair))]
 
 
+def sector_order():
+    return [f"cycle-{mode}-7820-packed-{i}" for mode, i in
+            (("pages", 1), ("sectors", 1), ("sectors", 2), ("pages", 2))]
+
+
 def live_order():
     return [f"cycle-live-7820-{arm}" for arm in ("single-1", "packed-1", "packed-2", "single-2")]
 
@@ -272,9 +277,10 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     if local_maintenance:
         check(suite == "pcie-minute" and row["fixture"] == "file-nvme-tcp", "local maintenance fixture")
     gaps = suite == "gaps" or (local_maintenance and "poll_gaps" in row["plan"])
-    minute = suite in ("minute", "gaps", "proxy", "group-probes", "independent", *ADMISSIONS)
+    sector = row["case"] in sector_order()
+    minute = sector or suite in ("minute", "gaps", "proxy", "group-probes", "independent", *ADMISSIONS)
     wire = suite is not None
-    live = row["case"] in live_order() or wire
+    live = sector or row["case"] in live_order() or wire
     rate = int(row["case"].split("-")[2]) if wire else 16000
     check(traced or live or row["case"] in order(timed), "unknown trial")
     seconds = 300 if suite in STREAMING else 60 if minute else 6 if traced or live else 12
@@ -317,6 +323,9 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
                     pack_reclaim=int(pack), group_sets=8, pace_groups=1, queued_commit_gets=1,
                     work_budgets=1, adaptive_wake=1, poll_us=250, rotate_accept=1, expiry_budget=8,
                     async_expiry=1, ring_start_pct=93, rejected_commands=0)
+    if sector:
+        expected.update(sector_gets=int(label == "cycle-sectors"), share_gets=0)
+        check(row["reopened_sector_gets"] == 0, "sector reads enabled on recovery")
     scratch_fields = {"scratch_slot", "scratch_device_pages", "scratch_pcie"}
     cache = suite in ("pcie-cache", "pcie-partial") or (local_maintenance and "cache_trial" in row)
     check(("cache_trial" in row) == ("reopened_cache_mib" in row) == cache, "cache trial identity")
@@ -446,6 +455,14 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
         if expires(slot + 1):
             ttl_refusals[layout(n)[key_id(slot, n)]] += 1
     for e, o, refused_px in zip(events, owners, ttl_refusals):
+        if sector:
+            for field in ("get_sector_bytes", "trimmed_gets", "get_bytes_saved"):
+                check((field in o) == bool(expected["sector_gets"]), "sector counter coverage")
+            if expected["sector_gets"]:
+                trimmed, saved = o["trimmed_gets"], o["get_bytes_saved"]
+                check(o["get_sector_bytes"] == 512 and 0 < trimmed <= o["async_gets"] and
+                      saved % 512 == 0 and trimmed * 512 <= saved <= trimmed * (12288 - 512),
+                      "sector activity")
         if publish:
             for field in ("overlap_publications", "overlap_readers"):
                 check((field in o) == bool(m["publish_during_gets"]), "unexpected publication counters")

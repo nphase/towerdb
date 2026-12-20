@@ -27,6 +27,12 @@ struct AsyncReader {
     static constexpr size_t copy_slots = 8;
     virtual ~AsyncReader() = default;
     virtual void submit(size_t slot, uint64_t block, size_t count) = 0;
+    // A sub-page GET receives exactly the requested bytes. Other reads
+    // use whole pages, including every page that can enter the cache.
+    virtual size_t sector_bytes() const { return page; }
+    virtual void submit_range(size_t, uint64_t, size_t, size_t, size_t) {
+        throw std::logic_error("sector reads unavailable");
+    }
     // Contiguous runs use consecutive maintenance slots. Implementations
     // with an owned buffer per request can handle them like ordinary reads.
     virtual void submit_reclaim(size_t slot, uint64_t block, size_t count) {

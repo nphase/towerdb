@@ -21,7 +21,9 @@ def media():
 
 
 def run(folder):
-    _, runtime, hot, delay, arm = folder.name.split("-")
+    suite, runtime, hot, delay, arm = folder.name.split("-")
+    check(suite in ("shared", "sectors512", "sectors4096"), "unknown read policy")
+    sector_test = suite != "shared"
     check(runtime in ("four", "native", "idle", "seastar") and int(hot) in (0, 1, 8, 128)
           and delay in ("0", "120") and arm in ("N1", "S1", "S2", "N2"), "unknown case")
     n = 4 if runtime == "four" else 1
@@ -34,14 +36,15 @@ def run(folder):
     if n > 1:
         options.extend(["--rotate-accept", "--adaptive-wake"])
     if enabled:
-        options.append("--share-gets")
+        options.append("--sector-gets" if sector_test else "--share-gets")
     cmd = ["taskset", "-c", "10,11", "./latency", "--capacity", "--windows", "--poll-workers",
            "2", "--auth", "6380", "16", "16000", "4", str(COUNT), "8192"]
     if int(hot):
         cmd.extend([hot, "90"])
     with serve(n, "--initialize", *options, seastar=runtime == "seastar", limit=4096) as (proc, client):
         base = client.info()
-        check(base["keys"] == base["cache_mib"] == 0 and base["share_gets"] == enabled, "settings")
+        check(base["keys"] == base["cache_mib"] == 0 and base["share_gets"] == (enabled and not sector_test)
+              and base["sector_gets"] == (enabled and sector_test), "settings")
         initial = media()
         result = measure(folder, cmd, proc, capacity=True)
         end = media()
@@ -52,12 +55,16 @@ def run(folder):
                   "read_depth", "work_budgets", "async_writes", "async_probes", "ring", "group_sets",
                   "storage_refusals", "rejected_commands", "share_gets", "commit_generations", "poll_us")}
         record["seastar"] = info.get("seastar", 0)
+        if sector_test:
+            record["sector_gets"] = info["sector_gets"]
         record["owners"] = []
         for i in range(n):
             prefix = f"reactor_{i}_" if n > 1 else ""
             fields = ["keys", "async_gets", "async_commits", "joined_sets", "probe_reads"]
-            for field in ("shared_gets", "shared_get_pages"):
-                check((prefix+field in info) == enabled, "unexpected sharing counters")
+            optional = (("get_sector_bytes", "trimmed_gets", "get_bytes_saved") if sector_test
+                        else ("shared_gets", "shared_get_pages"))
+            for field in optional:
+                check((prefix+field in info) == enabled, "unexpected read counters")
                 if enabled:
                     fields.append(field)
             record["owners"].append({k: info[prefix+k] for k in fields})
@@ -72,7 +79,7 @@ def run(folder):
     with serve(n, "--ring", "--ring-start-pct", "95", limit=4096,
                seastar=runtime in ("native", "idle")) as (_, client):
         recovered = client.info()
-        check(not recovered["share_gets"] and not recovered["cache_mib"] and recovered["keys"] == COUNT
+        check(not recovered["share_gets"] and not recovered["sector_gets"] and not recovered["cache_mib"] and recovered["keys"] == COUNT
               and recovered["commit_generations"] == info["commit_generations"] + n, "cold generation")
         for i, group in enumerate(ids):
             for start in range(0, len(group), 32):

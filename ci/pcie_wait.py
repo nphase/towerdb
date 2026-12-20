@@ -97,6 +97,41 @@ def controls():
         yield low, measured, high
 
 
+def dispatch_bound(group, windows, wait_ns):
+    """Minimum GETs waiting at least wait_ns before send, at the group's dispatch p99 or above."""
+    d = group["dispatch_p99_ns"]
+    floor = bin_floor(d)
+    check(0 <= d <= group["p99_ns"] <= group["max_ns"] and group["samples"] > 0
+          and wait_ns > 0, "bad dispatch rank")
+    # Include the nearest-rank p99 sample itself. Every such GET occurred
+    # in a window whose maximum elapsed time reached the dispatch floor.
+    count = group["samples"] // 100 + 1
+    selected = [w for w in windows if w["max_ns"] >= floor]
+    check(sum(w["gets"] for w in selected) >= count, "inconsistent dispatch windows")
+    budget = sum(w["other_ns"] for w in selected)
+    # A shorter prior wait is at most wait_ns-1 in integer nanoseconds.
+    cost = floor - wait_ns + 1
+    minimum = max(0, count - budget // cost) if cost > 0 else 0
+    return floor, count, budget, minimum
+
+
+def dispatch_report(row):
+    validate_windows(row)
+    for parts in (("GET_HIT", "GET_MISS"), ("GET_1024", "GET_4096", "GET_8192")):
+        check(sum(row[k]["samples"] for k in parts) == row["GET"]["samples"]
+              and max(row[k]["max_ns"] for k in parts) == row["GET"]["max_ns"]
+              and all(sum(row[k+"_SUM"][field] for k in parts) == total
+                      for field, total in row["GET_SUM"].items()), "inconsistent GET groups")
+    yield "| GET group | GETs | Scheduled p99 ms | Before send p99 floor ms | At or above that rank | Waited ≥40 ms for earlier replies, at least |"
+    yield "|---|---:|---:|---:|---:|---:|"
+    for label, key in (("All", "GET"), ("1 KiB", "GET_1024"), ("4 KiB", "GET_4096"),
+                       ("8 KiB", "GET_8192"), ("Hit", "GET_HIT"), ("Miss", "GET_MISS")):
+        g = row[key]
+        floor, count, _, minimum = dispatch_bound(g, row["windows"], 40_000_000)
+        yield (f"| {label} | {g['samples']:,} | {g['p99_ns']/1e6:.6f} | {floor/1e6:.6f} | "
+               f"{count:,} | {minimum:,} |")
+
+
 def report(row):
     yield "| Prior wait subtracted | GET p99 lower bound (ms) | GET p99 upper bound (ms) |"
     yield "| ---: | ---: | ---: |"
@@ -109,5 +144,6 @@ if __name__ == "__main__":
     from pcie_staging import SOURCE
     original = json.loads(SOURCE.read_text())
     print("\n".join(report(original)))
+    print("\n".join(dispatch_report(original)))
     print("Deadline misses after full subtraction", misses(original))
     print("Independent comparisons", len(list(controls())))

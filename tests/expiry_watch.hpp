@@ -29,11 +29,10 @@ struct ExpiryDecision {
     }
     // Called only for a matching key after the engine checked the header
     // and CRC. Read the stored deadline before the cache can evict the page.
-    void planned(uint64_t address, std::string_view first, bool expired) {
-        auto offset = position(address) % page + 8;
+    void planned(std::string_view header, bool expired) {
         deadline = 0;
         for (size_t i = 0; i < 8; ++i)
-            deadline |= uint64_t(uint8_t(first.at(offset+i))) << (8*i);
+            deadline |= uint64_t(uint8_t(header.at(8+i))) << (8*i);
         kind = expired ? planned_expired : planned_hit;
     }
 };

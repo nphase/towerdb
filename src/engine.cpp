@@ -38,10 +38,14 @@ size_t length(View s) {
         throw std::runtime_error("invalid lengths");
     return header + k + (v == 65535 ? 0 : v);
 }
-Record decode(View s) {
-    size_t n = length(s), k = number(s, 4, 2);
+size_t verified_length(View s) {
+    size_t n = length(s);
     if (n > s.size() || crc32c::compute(s.substr(0, n - 4)) != number(s, n - 4, 4))
         throw std::runtime_error("record CRC32C");
+    return n;
+}
+Record decode(View s) {
+    size_t n = verified_length(s), k = number(s, 4, 2);
     return {std::string(s.substr(16, k)), std::string(s.substr(16 + k, n - header - k)),
             number(s, 8, 8), number(s, 6, 2) == 65535};
 }
@@ -697,6 +701,22 @@ Engine::Candidate Engine::inspect_get(const ReadPlan& plan, View key, uint64_t n
     Candidate result{Candidate::hit};
     size_t i = 0;
     visit(16 + k, n - header - k, [&](View part) { result.value[i++] = part; });
+    return result;
+}
+
+Engine::Candidate Engine::inspect_record(const ReadPlan& plan, View key, uint64_t now, View bytes) const {
+    const auto n = verified_length(bytes);
+    const auto expires = number(bytes, 8, 8);
+    if (number(bytes, 6, 2) == 65535 || plan.pages != extent(plan.address) ||
+        location(position(plan.address), n, expires) != plan.address)
+        throw std::runtime_error("record extent mismatch");
+    const size_t k = number(bytes, 4, 2);
+    if (bytes.substr(16, k) != key)
+        return {Candidate::collision};
+    if (expires && expires <= now)
+        return {Candidate::expired};
+    Candidate result{Candidate::hit};
+    result.value[0] = bytes.substr(16 + k, n - header - k);
     return result;
 }
 

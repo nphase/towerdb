@@ -11,7 +11,7 @@ import time
 
 from allocator_trial import OPTIONS
 from cycle_ledger import expires, key, layout, replay, value
-from cycle_report import SPACE, WIRE_SUITES, early_probe_order, group_probe_order, independent_order, matched_mget_order, overwrite_order, probe_queue_order, publish_order
+from cycle_report import SPACE, WIRE_SUITES, early_probe_order, group_probe_order, independent_order, matched_mget_order, overwrite_order, probe_queue_order, publish_order, sector_order
 from durable_report import check
 from fill_report import read
 from route_trial import measure, serve
@@ -33,7 +33,8 @@ PER_OWNER = ("cpu", "keys", "async_gets", "ring_inline_gets", "forwarded", "asyn
 def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=None):
     label, count, policy, rep = path.name.rsplit("-", 3)
     traced = label.startswith(("cycle-trace-", "cycle-clock"))
-    live = label == "cycle-live" or driver is not None
+    sector = path.name in sector_order()
+    live = sector or label == "cycle-live" or driver is not None
     switches = {"base": [], "probe": ["--ttl-probes"], "space": ["--ttl-reclaim"],
                 "both": ["--async-ttl-sets"]}
     mode = label.removeprefix("cycle-trace-") if traced else "both"
@@ -43,6 +44,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     check(policy in ("single", "packed") and
           (rep in ("1", "2") or (capture and rep in ("3", "4"))), "workload")
     options = list(OPTIONS)
+    if sector and label == "cycle-sectors":
+        options.append("--sector-gets")
     independent = path.name in independent_order()
     if independent and label.startswith("cycle-nativeindependent-"):
         options[options.index("--resume-gets")+1] = "independent"
@@ -83,7 +86,7 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
         options.append("--pack-reclaim")
     trace = ["--trace-capacity"] if traced else []
     cmd = ["taskset", "-c", "10,11", "./latency", *trace, "--churn-ms", "100", "--windows-local",
-           "--poll-workers", "2", "--auth", "6380", "20", "16000", "6" if traced or live else "12", count]
+           "--poll-workers", "2", "--auth", "6380", "20", "16000", "60" if sector else "6" if traced or live else "12", count]
     count = int(count)
     server = (path/"server").open("x") if traced else nullcontext(subprocess.DEVNULL)
     fixture = dict(limit=2048, mtls=mtls)
@@ -150,6 +153,9 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             time.sleep(.005)
             m = client.info()
         info = {k: m[k] for k in FIELDS}
+        if sector:
+            info.update(sector_gets=m["sector_gets"], share_gets=m["share_gets"])
+            check(m["sector_gets"] == (label == "cycle-sectors") and not m["share_gets"], "read policy")
         if scratch is not None and "pace" in scratch:
             info["pace_reclaim"] = m["pace_reclaim"]
         if scratch is not None:
@@ -234,6 +240,9 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             if live:
                 for k in ("ring_extra_runs", "ring_extra_ns", "ring_extra_max_ns", "ring_extra_ge_250us"):
                     o[k] = m[prefix+k]
+            if sector and m["sector_gets"]:
+                for k in ("get_sector_bytes", "trimmed_gets", "get_bytes_saved"):
+                    o[k] = m[prefix+k]
             info["owners"].append(o)
         result["info"] = info
         if traced or live:
@@ -297,6 +306,9 @@ def recover(path, fixture, count, multi, worker):
     reopen_options = ["--handshake-cpu", "5"] if worker else []
     with serve(4, "--ring", *reopen_options, **fixture) as (_, client):
         after = client.info()
+        if path.name in sector_order():
+            row["reopened_sector_gets"] = after["sector_gets"]
+            check(not after["sector_gets"] and not after["cache_mib"], "recovery requires cold page reads")
         if multi or scratch is not None:
             row["reopen_ns"] = time.monotonic_ns() - begin
             check(after["native_mtls"] == 1, "reopen route")

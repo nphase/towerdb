@@ -280,7 +280,7 @@ void page_boundaries() {
     }
 }
 
-void shared_gets(bool enabled) {
+void shared_gets(bool enabled, bool sectors = false) {
     Media io;
     Engine db(io, 32, true, Engine::Format::ring);
     std::string key(256, '\0'), prior(8192, 'x');
@@ -291,6 +291,10 @@ void shared_gets(bool enabled) {
                                  true, 1, true, false, true);
     if (enabled)
         r.enable_shared_gets();
+    if (sectors) {
+        io.sector = 512;
+        r.enable_sector_gets();
+    }
     ReplyTarget before, also, expired, resp3, writer, after;
     send(r, before, {"GET", key});
     send(r, also, {"GET", key});
@@ -302,6 +306,8 @@ void shared_gets(bool enabled) {
     require(r.peak == 4 && r.waiting() == 2 && io.order.size() == (enabled ? 1u : 4u));
     require(r.submitted == io.order.size() && r.shared_gets == (enabled ? 3u : 0u));
     require(r.shared_get_pages == 3 * r.shared_gets);
+    require(r.trimmed_gets == (sectors ? r.submitted : 0));
+    require(r.get_bytes_saved == 3584 * r.trimmed_gets);
     for (int i = 0; i < 4 && !io.order.empty(); ++i)
         r.advance();
     require(io.released == (enabled ? 1u : 4u) && before.output == bulk(prior) &&
@@ -313,7 +319,7 @@ void shared_gets(bool enabled) {
     require(cold.get(key, clock.wall)->value == "new");
 }
 
-void shared_packed(bool collision) {
+void shared_packed(bool collision, bool sectors = false) {
     Media io;
     Engine db(io, 4, true);
     // These keys have the same home slot and tag at this capacity.
@@ -324,9 +330,14 @@ void shared_packed(bool collision) {
     db.put({"45500", "second"});
     db.put({"other", "third"});
     db.commit();
-    io.configure_cache(16);
+    if (!sectors)
+        io.configure_cache(16);
     Reactor r(io, db, nullptr, "durable", 10, 4);
     r.enable_shared_gets();
+    if (sectors) {
+        io.sector = 512;
+        r.enable_sector_gets();
+    }
     ReplyTarget a, b, c;
     send(r, a, {"GET", "88274"});
     send(r, b, {"GET", "45500"});
@@ -335,10 +346,53 @@ void shared_packed(bool collision) {
     r.shutdown();
     require(a.output == bulk("first") && b.output == bulk("second") && c.output == bulk("third"));
     require(io.released == r.submitted && io.order.empty());
+    if (sectors) {
+        require(r.trimmed_gets == r.submitted && r.get_bytes_saved == r.submitted * (page-512));
+        return;
+    }
     // Each cache hit has its own reply even after DMA was poisoned.
     a.output.clear();
     send(r, a, {"GET", "88274"});
     require(!a.awaiting_reply && a.output == bulk("first") && r.cached_gets == 1);
+}
+
+void sector_slices(Engine::Format format) {
+    Media io;
+    io.sector = 512;
+    Engine db(io, 32, true, format);
+    const std::string x(555, 'x'), y(150, 'y'), z(160, 'z'), wide(8192, 'b');
+    db.put({"x", x});
+    db.put({"y", y});
+    db.put({"z", z});
+    db.commit();
+    db.put({"a", std::string(3800, 'a')});
+    db.put({"b", wide});
+    db.commit();
+    Reactor r(io, db, nullptr, "durable", 10, 8);
+    r.enable_sector_gets();
+    r.enable_shared_gets();
+    ReplyTarget first, detached, last, large;
+    send(r, first, {"GET", "x"});
+    send(r, detached, {"GET", "y"});
+    send(r, last, {"GET", "z"});
+    // x covers [0,1536), y and z cover [512,1536) on the same page.
+    require(io.data[0].size() == 1536 && io.data[1].size() == 1024 &&
+            io.blocks_read[0] == io.blocks_read[1] && r.shared_gets == 1);
+    r.disconnect(detached);
+    send(r, large, {"GET", "b"});
+    require(io.data[3].size() == 8704 && r.submitted == 3 && r.trimmed_gets == 3);
+    require(r.get_bytes_saved == 5 * page - 1536 - 1024 - 8704);
+    r.shutdown();
+    require(first.output == bulk(x) && last.output == bulk(z) && detached.output.empty() &&
+            large.output == bulk(wide) && io.released == 3);
+    io.sector = page;
+    Reactor full(io, db, nullptr, "durable", 10, 8);
+    full.enable_sector_gets();
+    ReplyTarget untrimmed;
+    send(full, untrimmed, {"GET", "b"});
+    require(io.data[0].size() == 3 * page && !full.trimmed_gets && !full.get_bytes_saved);
+    full.shutdown();
+    require(untrimmed.output == bulk(wide));
 }
 
 void shared_sparse() {
@@ -373,14 +427,19 @@ void shared_sparse() {
             detached.output == first.output && reused.output == bulk(std::string(8192, 'a')));
 }
 
-void shared_bad_read(bool short_read) {
+void shared_bad_read(bool short_read, bool sectors = false) {
     Media io;
     Engine db(io, 16, true);
     db.put({"item", std::string(8192, 'x')});
     db.commit();
-    io.configure_cache(16);
+    if (!sectors)
+        io.configure_cache(16);
     Reactor r(io, db, nullptr, "durable", 10, 8);
     r.enable_shared_gets();
+    if (sectors) {
+        io.sector = 512;
+        r.enable_sector_gets();
+    }
     ReplyTarget readers[8];
     for (auto& t : readers)
         send(r, t, {"GET", "item"});
@@ -3580,7 +3639,12 @@ int main() {
         shared_gets(option);
         shared_packed(option);
         shared_bad_read(option);
+        shared_gets(option, true);
+        shared_packed(option, true);
+        shared_bad_read(option, true);
     }
+    sector_slices(Engine::Format::ring);
+    sector_slices(Engine::Format::banks);
     shared_sparse();
     high_ring_addresses();
     high_ring_addresses(true);

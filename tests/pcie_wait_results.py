@@ -10,7 +10,7 @@ repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo/"ci"))
 from dispatch_report import percentile
 from pcie_staging import SOURCE
-from pcie_wait import controls, exceeding, interval, misses, report
+from pcie_wait import controls, dispatch_bound, dispatch_report, exceeding, interval, misses, report
 
 
 def reject(fn, *args):
@@ -42,6 +42,18 @@ def summarize(seconds):
 
 def check_ranks(seconds):
     row = summarize(seconds)
+    # Treat a subset as a GET class with no per-class budget counters.
+    # Compare against individual timestamps, selecting by dispatch rank.
+    for step in (1, 3):
+        group = [entry for second in seconds for entry in second][::step]
+        group.sort(key=lambda t: t[0]+t[1], reverse=True)
+        times = sorted(map(sum, group))
+        g = dict(samples=len(group), max_ns=times[-1], p99_ns=percentile(times, 9900),
+                 dispatch_p99_ns=percentile(sorted(b+o for b, o, r in group), 9900))
+        for wait in (1, 1024, 250000, 40_000_000):
+            floor, count, _, minimum = dispatch_bound(g, row["windows"], wait)
+            assert all(b+o >= floor for b, o, r in group[:count])
+            assert minimum <= sum(b >= wait for b, o, r in group[:count])
     for pct in (0, 1, 25, 50, 75, 90, 99, 100):
         lo, hi = interval(row, pct)
         total = []
@@ -65,6 +77,16 @@ check_ranks([[(1, 0, 0)]*100])  # zero remaining time after full subtraction
 reject(interval, summarize([[(0, 0, 0)]*100]), 100)  # no measured latency
 
 original = json.loads(SOURCE.read_text())
+assert dispatch_bound(original["GET"], original["windows"], 40_000_000) == (
+    46465024, 8161, 794400598, 8039)
+assert "\n".join(dispatch_report(original)) in (repo/"docs/ssd-waits.md").read_text()
+for field in ("GET_4096", "GET_MISS"):
+    bad = deepcopy(original)
+    bad[field]["samples"] -= 1
+    reject(list, dispatch_report(bad))
+    bad = deepcopy(original)
+    bad[field]["dispatch_p99_ns"] = bad[field]["max_ns"] + 1
+    reject(list, dispatch_report(bad))
 assert interval(original, 100) == (934912, 4672712)
 assert interval(original, 0) == (47185920, 47251455)
 assert misses(original) == (754936, 762359)

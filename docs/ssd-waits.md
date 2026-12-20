@@ -28,6 +28,25 @@ We keep every GET in the population, subtract the specified percentage of *its o
 
 Even after subtracting the entire prior wait, **92.52% to 93.43%** of GETs would still miss the deadline. The [client](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/tools/latency.cpp#L40-L57) counted 693,712 late on round trip alone with dispatch below 250 µs, and 61,224 late on both. All of these would still be late. Of the 762,359 original misses, at most 7,423 could become timely from this subtraction. A client with no dispatch delay at all would still have the measured round-trip p99 of about 935 µs.
 
+## Before the client sent the GET
+
+**GET p99 was already at least 46.465 ms before send.** In the [original minute](results/gce-pcie-failure.json), all three value sizes and even misses had over 45 ms of dispatch delay at p99. For each GET, set only its own round trip to zero and keep its actual dispatch time. The resulting latency is exactly dispatch, so the histogram bounds its p99 directly. At least 98.3% of the original p99 remains in this calculation. This does not predict the effect of speeding up *earlier* requests. Their replies can bring later send times forward.
+
+| GET group | GETs | Scheduled p99 ms | Before send p99 floor ms | At or above that rank | Waited ≥40 ms for earlier replies, at least |
+|---|---:|---:|---:|---:|---:|
+| All | 816,000 | 47.251455 | 46.465024 | 8,161 | 8,039 |
+| 1 KiB | 271,768 | 47.054847 | 46.268416 | 2,718 | 2,592 |
+| 4 KiB | 272,042 | 47.513599 | 46.727168 | 2,721 | 2,603 |
+| 8 KiB | 272,190 | 47.120383 | 46.333952 | 2,722 | 2,597 |
+| Hit | 784,439 | 47.251455 | 46.465024 | 7,845 | 7,723 |
+| Miss | 31,561 | 46.202879 | 45.809664 | 316 | 180 |
+
+The table ranks each group by time from scheduled arrival to the start of sending. The scheduled p99 column is the original end-to-end histogram ceiling. The two rankings can contain different GETs. Record sizes describe the requested key's value class, including when it was absent. Hits and misses are a separate split of the same population.
+
+There are 8,161 GETs from the nearest-rank dispatch p99 through the end, including that rank itself. Each must have taken at least 46,465,024 ns before send and at least that long overall. Only nine seconds had any GET that slow. Across those seconds **794,400,598 ns** of dispatch time was outside waits for earlier replies. Any of these 8,161 GETs that waited less than 40 ms for earlier replies had to spend at least 6,465,025 ns of that budget. There can be at most 122 of them, leaving **at least 8,039** that waited 40 ms or longer. Each subgroup gets the entire eligible budget separately, which makes the lower bounds conservative. This uses only the client clock.
+
+The [sector read trials](sector-gets.md) target uncached service time. For the original tail, the more important question is which *preceding* exchanges delayed the next send. The [later captures](queue-origins.md) contain those exchanges. The original minute lacks a complete sequence of sends, replies and storage callbacks.
+
 ## Why the upper bound holds
 
 The [saved counters](results/gce-pcie-failure.json) give the sums of both dispatch components and several ranks for each second of scheduled arrivals. For complete subtraction, a GET has only other dispatch and round trip left. Test a candidate upper bound of **4,672,712 ns**.

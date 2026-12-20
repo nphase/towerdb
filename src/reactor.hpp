@@ -3,6 +3,7 @@
 #include "async_mget.hpp"
 #include "progress_trace.hpp"
 #include "read_profile.hpp"
+#include "record_location.hpp"
 #include "request_trace.hpp"
 #include <array>
 #include <algorithm>
@@ -128,6 +129,11 @@ template <class Clock> class BasicReactor {
     std::optional<Overwrite> probing;
     // The target may be detached while the owner still owes DMA completions.
     bool async_mget = false, share_gets = false;
+    size_t sector_size = page;
+    ReadRange get_range(const Engine::ReadPlan& plan) const {
+        return sector_size == page ? ReadRange{0, plan.pages * page}
+                                   : read_range(plan.address, sector_size);
+    }
     std::optional<AsyncMget> mget;
     ReplyTarget* mget_target = nullptr;
     void step_mget() {
@@ -517,12 +523,15 @@ template <class Clock> class BasicReactor {
         }
     }
     void complete(const Engine::ReadPlan& plan, View key, uint64_t now, const PageViews& pages,
-                  ReplyTarget* target, bool resp3, std::optional<ReadTrace>& trace, View dma = {}) {
+                  ReplyTarget* target, bool resp3, std::optional<ReadTrace>& trace, View dma = {}, View record = {}) {
         auto before = db.read_ns();
-        auto candidate = db.inspect_get(plan, key, now, pages);
+        auto candidate = record.empty() ? db.inspect_get(plan, key, now, pages)
+                                        : db.inspect_record(plan, key, now, record);
 #ifdef TOWER_EXPIRY_WATCH
         if (target && target->request && candidate.state != Engine::Candidate::collision)
-            target->request->expiry.planned(plan.address, pages[0], candidate.state == Engine::Candidate::expired);
+            target->request->expiry.planned(record.empty() ? pages[0].substr(position(plan.address) % page)
+                                                            : record,
+                                             candidate.state == Engine::Candidate::expired);
 #endif
         if (!dma.empty())
             device.cache_fill(plan.block, dma);
@@ -908,9 +917,10 @@ template <class Clock> class BasicReactor {
         for (size_t i = 0; i < slots.size(); ++i) {
             auto& source = slots[i];
             if (i == slot || !source.active || source.borrowed ||
-                source.plan.block != next.plan.block || source.plan.pages != next.plan.pages)
+                source.plan.block != next.plan.block || source.plan.pages != next.plan.pages ||
+                (sector_size != page && get_range(source.plan) != get_range(next.plan)))
                 continue;
-            // Match a whole sealed extent, never a hash or a borrowed
+            // Match the exact sealed range, never a hash or a borrowed
             // value. Each request still verifies its own key and TTL.
             next.borrowed = true;
             next.next = source.next;
@@ -921,13 +931,20 @@ template <class Clock> class BasicReactor {
         }
         return false;
     }
-    void finish_get(Slot& s, const PageViews& pages, View dma) {
+    void finish_get(Slot& s, const PageViews& pages, View data, size_t skip) {
         if (s.target && s.target->request)
             s.target->request->data_done = clock.now();
         if (s.trace)
             s.trace->storage_ns =
                 std::chrono::duration_cast<std::chrono::nanoseconds>(clock.now() - s.issued).count();
-        complete(s.plan, s.key, s.now, pages, s.target, s.resp3, s.trace, dma);
+        // Partial transfers never become cache pages. Each matching
+        // reader may refer to a different record within the same sectors.
+        if (pages[0].empty()) {
+            auto record = data.substr(position(s.plan.address) % page - skip);
+            complete(s.plan, s.key, s.now, pages, s.target, s.resp3, s.trace, {}, record);
+        } else {
+            complete(s.plan, s.key, s.now, pages, s.target, s.resp3, s.trace, s.borrowed ? View{} : data);
+        }
     }
     void poll_reads() {
         reader->poll_reads();
@@ -947,18 +964,20 @@ template <class Clock> class BasicReactor {
             if (!s.active || s.borrowed)
                 continue;
             bool done = reader->consume(i, [&](View data) {
-                if (data.size() != s.plan.pages * page)
+                const auto range = get_range(s.plan);
+                if (data.size() != range.bytes)
                     throw std::runtime_error("invalid DMA read size");
                 PageViews pages{};
-                for (size_t n = 0; n < s.plan.pages; ++n)
-                    pages[n] = data.substr(n * page, page);
-                finish_get(s, pages, data);
+                if (data.size() == s.plan.pages * page)
+                    for (size_t n = 0; n < s.plan.pages; ++n)
+                        pages[n] = data.substr(n * page, page);
+                finish_get(s, pages, data, range.skip);
                 // All views still belong to this consume() call. Cache
                 // installation is per transfer, reply encoding per GET.
                 for (auto next = s.next; next != AsyncReader::limit;) {
                     auto& follower = slots[next];
                     next = follower.next;
-                    finish_get(follower, pages, {});
+                    finish_get(follower, pages, data, range.skip);
                     follower = {};
                     --pending;
                 }
@@ -1062,6 +1081,13 @@ template <class Clock> class BasicReactor {
     OwnerWatch* slice_watch = nullptr;
     size_t trace_owner = 0;
     size_t cached_gets = 0, unplanned_gets = 0, cached_expiry_sources = 0;
+    size_t trimmed_gets = 0, get_bytes_saved = 0;
+    void enable_sector_gets() {
+        if (!reader || !reader->sector_bytes() || page % reader->sector_bytes())
+            throw std::invalid_argument("sector GETs require asynchronous sector reads");
+        sector_size = reader->sector_bytes();
+    }
+    size_t get_sector_bytes() const { return sector_size; }
     size_t shared_gets = 0, shared_get_pages = 0;
     void enable_shared_gets() {
         if (!reader)
@@ -1508,7 +1534,14 @@ template <class Clock> class BasicReactor {
                 if (trace)
                     s.issued = clock.now();
                 if (!share_gets || !pending || !join_get(i)) {
-                    reader->submit(i, plan->block, plan->pages);
+                    const auto range = get_range(*plan);
+                    if (range.bytes == plan->pages * page) {
+                        reader->submit(i, plan->block, plan->pages);
+                    } else {
+                        reader->submit_range(i, plan->block, plan->pages, range.skip, range.bytes);
+                        ++trimmed_gets;
+                        get_bytes_saved += plan->pages * page - range.bytes;
+                    }
                     ++submitted;
                 }
                 if (target.request)

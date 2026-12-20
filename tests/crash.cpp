@@ -144,6 +144,12 @@ static void reactor_cuts() {
 // final flush. Only leader and follower verification reads return.
 struct HeldGetMedia final : ReactorMedia {
     std::array<std::string, 4> reads;
+    size_t sector_bytes() const override { return 512; }
+    void submit_range(size_t i, uint64_t block, size_t count, size_t skip, size_t bytes) override {
+        testing::require(!i && count == 1 && !skip && bytes == 512);
+        submit(i, block, count);
+        reads[i].resize(bytes);
+    }
     void submit(size_t i, uint64_t block, size_t count) override {
         testing::require(reads.at(i).empty() && count && block + count <= blocks);
         reads[i] = cache.substr(block * page, count * page);
@@ -158,7 +164,7 @@ struct HeldGetMedia final : ReactorMedia {
     void release(size_t i) noexcept override { reads[i].clear(); }
 };
 
-static void publish_during_gets_cuts(bool shared) {
+static void publish_during_gets_cuts(bool shared, bool sectors = false) {
     using testing::require;
     constexpr auto ring = Engine::Format::ring;
     const std::string first(8192, 'n'), second(8192, 's'), key(256, '\0');
@@ -180,6 +186,8 @@ static void publish_during_gets_cuts(bool shared) {
                         true, true, {time}, true, 4, true, false, true, false, true);
                     if (shared)
                         r.enable_shared_gets();
+                    if (sectors)
+                        r.enable_sector_gets();
                     r.enable_publish_during_gets();
                     r.enable_early_probes();
                     r.enable_group_probes();
@@ -201,7 +209,8 @@ static void publish_during_gets_cuts(bool shared) {
                     } catch (const Loss&) {
                         require(!ack);
                     }
-                    require(!media.reads[0].empty() && reader.output.empty());
+                    require(media.reads[0].size() == (sectors ? 512 : page) && reader.output.empty());
+                    require(r.trimmed_gets == size_t(sectors));
                     require(r.overlap_publications == 1 && r.overlap_readers == (shared ? 2u : 1u));
                     require(joined.output.empty() && joined.awaiting_reply == shared);
                     require(leader.output == (ack ? "+OK\r\n" : ""));
@@ -221,7 +230,8 @@ static void publish_during_gets_cuts(bool shared) {
             }
         }
     }
-    std::cout << traces << (shared ? " shared" : "") << " publication traces with an outstanding GET passed" << std::endl;
+    std::cout << traces << (shared ? " shared" : "") << (sectors ? " sector" : "")
+              << " publication traces with an outstanding GET passed" << std::endl;
 }
 
 // Pause the first barrier after the owner has sealed the data extent.
@@ -1492,6 +1502,8 @@ int main() {
     reactor_cuts();
     publish_during_gets_cuts(false);
     publish_during_gets_cuts(true);
+    publish_during_gets_cuts(false, true);
+    publish_during_gets_cuts(true, true);
     periodic_cut(false);
     periodic_cut(true);
     Media baseline;

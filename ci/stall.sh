@@ -86,7 +86,11 @@ trial() (
         runtime-overload-*|schedule-*|*-clean-*) size=192 ;;
     esac
     if [[ $label == plain-clean-bank-* ]]; then capacity=1000000; fi
-    rpc.py bdev_malloc_create -b scratch "$size" 4096
+    local sector=4096
+    if [[ $label == sectors512-* || $label == cycle-sectors-* || $label == cycle-pages-* ]]; then
+        sector=512
+    fi
+    rpc.py bdev_malloc_create -b scratch "$size" "$sector"
     rpc.py nvmf_create_subsystem "$nqn" -a -s TOWER0001
     local target=scratch
     if [[ $label == progress-cal-* ]]; then
@@ -105,7 +109,7 @@ trial() (
         rpc.py bdev_delay_create -b scratch -d delayed -r 250000 -t 250000 -w 0 -n 0
         target=delayed
     fi
-    if [[ $label == shared-*-120-* || $label == cycle-nativedrainwritedelay-* || $label == cycle-nativepublishdelay-* ||
+    if [[ $label == sectors*-*-120-* || $label == shared-*-120-* || $label == cycle-nativedrainwritedelay-* || $label == cycle-nativepublishdelay-* ||
           $label == cycle-nativepostcheckdelay-* || $label == cycle-nativeduringcheckdelay-* ||
           $label == cycle-nativehotkeydelay-* || $label == cycle-nativediskkeydelay-* ||
           $label == cycle-nativeearlydelay-* || $label == cycle-nativedraindelay-* ]]; then
@@ -137,7 +141,7 @@ trial() (
     case "$label" in
         writes-*) python3 -B /src/tests/write_progress_trial.py "$output"; return ;;
         runtime-shared) python3 -B /src/tests/runtime_shared.py; return ;;
-        shared-*) python3 -B /src/ci/shared_get_trial.py "$output"; return ;;
+        shared-*|sectors512-*|sectors4096-*) python3 -B /src/ci/shared_get_trial.py "$output"; return ;;
         set-disconnect)
             rpc.py bdev_malloc_create -b backing "$size" 4096
             rpc.py bdev_delay_create -b backing -d delayed -r 0 -t 0 -w 300000 -n 300000
@@ -712,6 +716,11 @@ case "${1:-sweep}" in
             rate=${label#cycle-*-}
             trial "$label" "${rate%%-*}" churn
         done ;;
+    sector-cycle)
+        labels=$(cd /src/ci && python3 -B -c 'from cycle_report import sector_order; print(*sector_order())')
+        for label in $labels; do
+            trial "$label" 16000 churn
+        done ;;
     cycle-live)
         for arm in single-1 packed-1 packed-2 single-2; do
             trial "cycle-live-7820-$arm" 16000 churn
@@ -945,6 +954,10 @@ case "${1:-sweep}" in
             trial "writes-$setting" 0 progress
         done ;;
     runtime-shared) trial runtime-shared 0 ordering ;;
+    runtime-ranges)
+        for label in "${@:2}"; do
+            trial "sectors$label" 16000 comparison
+        done ;;
     runtime-share)
         # One fresh namespace per arm, same physical size and key schedule.
         for label in "${@:2}"; do

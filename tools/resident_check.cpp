@@ -91,9 +91,12 @@ int main(int argc, char** argv) try {
                             } else {
                                 auto found = index.address(probe);
                                 if (position(found) != id * 3 * page || extent(found) != 3 ||
-                                    bool(found & has_ttl) != bool(id & 1))
+                                    read_end(found) != 8704 || bool(found & has_ttl) != bool(id & 1))
                                     throw std::runtime_error("location mismatch");
-                                local += found;
+                                // Preserve the published checksum of decoded page extents
+                                // across changes to the in-memory hint encoding.
+                                local += (position(found) + 2) | ((extent(found) - 1) << 52) |
+                                         (found & has_ttl);
                             }
                         }
                         if (verify) {

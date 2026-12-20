@@ -255,6 +255,21 @@ void packed_addresses() {
             require(position(word) == pos && (word & address_mask) > 1);
             require(extent(word) == 1 + (pos + bytes - 1) / page - pos / page);
             require(bool(word & has_ttl) == bool(ttl) && (word >> 55) == 0);
+            for (size_t sector : {512, 1024, 2048, 4096}) {
+                auto range = read_range(word, sector);
+                require(range.skip == (off / sector) * sector && !(range.bytes % sector) &&
+                        off + bytes <= range.skip + range.bytes &&
+                        range.skip + range.bytes <= page * extent(word));
+                if (sector == page)
+                    require(!range.skip && range.bytes == extent(word) * page);
+            }
+        }
+    }
+    for (size_t sector : {0, 768, 8192}) {
+        try {
+            (void)read_range(location(0, 20, 0), sector);
+            require(false);
+        } catch (const std::logic_error&) {
         }
     }
     require(location(0, 20, 0) == 2);
@@ -265,6 +280,38 @@ void packed_addresses() {
     rejects(end - 19, 20);
     rejects(end, 1);
     rejects(SIZE_MAX, 1);
+}
+
+void sector_crc() {
+    Counted io;
+    Engine db(io, 32, true);
+    // The CRC straddles the 512-byte boundary.
+    db.put({"x", std::string(493, 'x'), 100});
+    db.commit();
+    const auto plan = db.plan_get("x").value();
+    auto bytes = io.read(plan.block, plan.pages);
+    require(db.inspect_record(plan, "x", 99, bytes).state == Engine::Candidate::hit);
+    require(db.inspect_record(plan, "x", 100, bytes).state == Engine::Candidate::expired);
+    require(db.inspect_record(plan, "y", 99, bytes).state == Engine::Candidate::collision);
+    auto rejects = [&](Engine::ReadPlan p, View view) {
+        try {
+            (void)db.inspect_record(p, "x", 0, view);
+        } catch (const std::runtime_error&) {
+            return;
+        }
+        throw std::runtime_error("invalid sector read accepted");
+    };
+    rejects(plan, View(bytes).substr(0, 513));
+    auto bad = plan;
+    bad.address ^= has_ttl;
+    rejects(bad, bytes);
+    bad.address = location(position(plan.address), 512, 100);
+    rejects(bad, bytes);
+    for (size_t i : {0, 6, 510, 513}) {
+        bytes[i] ^= 1;
+        rejects(plan, bytes);
+        bytes[i] ^= 1;
+    }
 }
 
 void expiry_tree() {
@@ -407,6 +454,7 @@ int main() {
     profile_boundaries();
     expiry_boundaries();
     packed_addresses();
+    sector_crc();
     ttl_test();
     expiry_tree();
     indexed_expiry();
