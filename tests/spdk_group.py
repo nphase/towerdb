@@ -67,7 +67,7 @@ def refused(n, reason, *extra, allowed=cpus):
 @contextmanager
 def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, limit=None, startup=15,
           transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None, mtls=None, watch_fd=None, request_fd=None,
-          allowed=cpus, scratch=None, expiry_watch=False, pulse=None):
+          allowed=cpus, scratch=None, expiry_watch=False, pulse=None, pulse_classes=None):
     cmd = command(n, *extra, mode=mode, allowed=allowed, seastar=seastar, limit=limit, transport=transport, meter=meter,
                   nvme_set=nvme_set, scratch=scratch)
     if expiry_watch:
@@ -80,6 +80,9 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
         pulse_fd, plan = pulse
         server_env = dict(server_env, TOWER_PULSE_FD=str(pulse_fd), TOWER_PULSE_PLAN=plan)
         cmd[3] = "./towerd_pulse"
+    if pulse_classes is not None:
+        assert pulse is not None
+        server_env["TOWER_PULSE_CLASSES_FD"] = str(pulse_classes)
     if scratch is not None:
         server_env = dict(server_env, TOWER_SCRATCH_SERIAL=scratch["serial"],
                           TOWER_SCRATCH_SLOT=str(scratch.get("region", scratch["slot"])))
@@ -102,7 +105,7 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
     publication_fd = scratch.get("publication_fd") if scratch and request_fd is not None else None
     if publication_fd is not None:
         server_env = dict(server_env, TOWER_SCRATCH_PUBLICATION_FD=str(publication_fd))
-    descriptors = watch_fd, request_fd, socket_fd, publication_fd, pulse_fd
+    descriptors = watch_fd, request_fd, socket_fd, publication_fd, pulse_fd, pulse_classes
     p = subprocess.Popen(cmd, env=server_env, stdout=stdout,
                          pass_fds=tuple(fd for fd in descriptors if fd is not None))
     try:

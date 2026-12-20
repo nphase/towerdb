@@ -2,6 +2,8 @@
 
 **Wider cleanup batches with page pacing reduced GET p99 by 68–71% in the eight seconds containing the injected delays.** With four extents per batch and no pacing it was 61.41 and 59.83 ms. With seven and pacing it was 19.69 and 17.33 ms. The same change reduced the number of GETs at or above the [original virtual SSD p99 bin](remote-ssd.md#what-caused-the-47-ms-tail) from 4,995 to two across those windows.
 
+A [follow-up with per-commit timing](publication-classes.md) counts SETs at the final flush and separates cleanup, foreground and expiry work. It also checks for an existing backlog when each delay starts.
+
 This identifies a way to limit a growing queue. **The 250 µs goal remains open.** None of the 24 full trials passed it. The original minute had no per-command recording of storage delays. Earlier [uninstrumented comparisons](wide-reclaim.md#uninstrumented-comparison) gave mixed results. Keep the four-extent default and test wider batches on the intended storage and client hosts.
 
 ## Batch size and pacing

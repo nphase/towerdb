@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import struct
 
-from cycle_report import pulse_cases, pulse_order, reuse_order, validate, width_order
+from cycle_report import class_order, pulse_cases, pulse_order, reuse_order, validate, width_order
 from dispatch_report import percentile
 from durable_report import check
 from write_order import ORIGINAL
@@ -15,6 +15,9 @@ from write_order import ORIGINAL
 ROOT = Path(__file__).resolve().parents[1]
 PULSE = struct.Struct("<5Q")
 TIMING = struct.Struct("<4Q")
+PUBLICATION = struct.Struct("<6Q")
+CLASS_CAPACITY = 32768
+CLASSES_SIZE = 4 * CLASS_CAPACITY * PUBLICATION.size
 ROUNDS, LENGTH, SLOTS = 8, 79, 12 * 16000
 PLAN_SIZE = 4 * ROUNDS * LENGTH * PULSE.size
 TIMING_SIZE = 8 + SLOTS * TIMING.size
@@ -31,12 +34,19 @@ def delays(case):
 
 
 def copies(case):
-    return 2 if case in pulse_order(paired=True) + width_order() + reuse_order() else 1
+    return 2 if case in pulse_order(paired=True) + width_order() + reuse_order() + class_order() else 1
+
+
+def selection(case):
+    if case not in class_order():
+        return 0
+    return 1 if "setroles" in case else 2 if "cleanroles" in case else 0
 
 
 def plan(case):
     stride = 6 if "pulsespaced" in case else 1
-    return "".join(f"{n}," for n in (copies(case), stride, *delays(case)))
+    suffix = [selection(case)] if case in class_order() else []
+    return "".join(f"{n}," for n in (copies(case), stride, *delays(case), *suffix))
 
 
 def holds(row, raw):
@@ -45,6 +55,7 @@ def holds(row, raw):
     values = delays(row["case"])
     stride = 6 if "pulsespaced" in row["case"] else 1
     count = copies(row["case"])
+    selected = selection(row["case"])
     start = row["start_ns"]
     origin = PULSE.unpack_from(raw)[0]
     check(0 < origin-start < 4*10**9, "trigger outside workload")
@@ -60,7 +71,7 @@ def holds(row, raw):
             for j, delay in enumerate(values):
                 t, seq, begin, n, end = next(records)
                 check(t == origin and window <= begin <= end < window + count*10**9 and
-                      begin >= stop and seq > previous and ((not j and not i%count) or seq-previous == stride)
+                      begin >= stop and seq > previous and (selected or (not j and not i%count) or seq-previous == stride)
                       and n == delay and end-begin >= n, "incorrect hold or overlap")
                 if first is None:
                     first = [seq, begin-start]
@@ -156,7 +167,9 @@ def verify(row, pilot):
     check(len(schedule) == ROUNDS and len(bytes.fromhex(data["trace"])) == 32 and
           0 < origin < 4*10**9 and data["stride"] == stride and
           data["requested_ns"] == sum(values), "incorrect hold settings")
-    check(any(r[0] == 3000 and r[1] == origin for r in schedule[0]), "incorrect trigger")
+    selected = selection(row["case"])
+    if not selected:
+        check(any(r[0] == 3000 and r[1] == origin for r in schedule[0]), "incorrect trigger")
     for owner, o in enumerate(owners):
         latest = 0
         check((o.get("ring_reclaim_yields", 0) > 0) == bool(row["info"]["yield_reclaim"]) and
@@ -167,7 +180,7 @@ def verify(row, pilot):
             seq, first, last, extra, peak = round_[owner]
             start = origin + (i-i%count)*10**9
             if i%count:
-                check(seq == latest+stride and first >= schedule[i-1][owner][2], "broken pair")
+                check((selected or seq == latest+stride) and first >= schedule[i-1][owner][2], "broken pair")
             check(start <= first <= last < start+count*10**9 and 0 <= peak <= extra <= LENGTH*peak
                   and sum(values)+extra <= last-first and latest < seq
                   and (sum(values) > 0 or not extra), "invalid pulse interval")

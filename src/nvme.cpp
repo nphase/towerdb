@@ -300,6 +300,8 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
 #ifdef TOWER_DESCRIPTOR_PULSE
         if (publication.done && current_stage() == Stage::descriptor)
             return pulse.ready(slice->owner);
+        if (publication.done && current_stage() == Stage::final_flush)
+            pulse.flushed();
 #endif
         return publication.done;
     }

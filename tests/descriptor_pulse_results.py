@@ -9,7 +9,10 @@ repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo/"ci"))
 from descriptor_cadence import counts, observe
 from cleanup_pulses import progress as cleanup_progress, table as cleanup_table, verify_backlog, verify_cleanup
-from cycle_report import reuse_order
+from cycle_report import class_order, reuse_order
+from descriptor_load import loads, measured as measure_load, table as load_table
+from publication_classes import (check_classes, counts as class_counts, label, replays, set_overlaps,
+                                 table as class_table, verify_all as verify_classes)
 from cycle_ledger import expires, requests
 from descriptor_pulses import (LENGTH, PULSE, ROUNDS, delays, holds, table, union_time,
                                verify, verify_all)
@@ -219,3 +222,91 @@ for i, row in enumerate(idle):
     assert row == dict(runtime=runtime, width=width, reuse=enabled, verified=3067,
                        written=1+3*3067+commits, commits=commits, read_pages=read,
                        reused_pages=pages-read, reads=(767, 765, 876, 438)[(i//4)*2+int(enabled)])
+
+# The interval is half open. Exact peaks and bounds agree on the sparse
+# case and a 240 ms boundary belongs to only one side of the window.
+assert measure_load([], 240) == (0, 0, 0)
+assert measure_load([(0, 10), (239999999, 13), (240000000, 20)], 240) == (33, 33, 43)
+peaks = list(loads())
+assert [r[0] for r in peaks] == list(range(5, 15))
+assert max(r[2][0][0] for r in peaks if r[1] == 512) < 3700000
+assert 121000000 < max(r[3][0][0] for r in peaks) < 122000000
+assert 462000000 < max(r[3][1] for r in peaks) < 463000000
+costs = delays(class_order()[1])*2
+assert sum(costs) == 241334662 and sum(t for t in costs if t >= 250000) == 237516692
+
+# Earlier holds may overlap only part of the SET queue. The final hold
+# must be entirely within the descriptor stage of the same SET.
+x = [0]*25
+x[5], x[16], x[6], x[9], x[10] = 4, 9, 24, 35, 40
+spans = [(1, 7, 3), (8, 12, 1), (12, 15, 3), (21, 28, 2), (36, 40, 1)]
+ends = [e for _, e, _ in spans]
+assert set_overlaps(x, (spans, ends)) == (3, 3, 3, 4)
+x[16] = 0
+assert set_overlaps(x, (spans, ends)) == (4, 3, 6, 4)
+x[10] = 39
+reject(set_overlaps, x, (spans, ends))
+
+classes = rows("docker-descriptor-classes")
+verify_classes(classes)
+reject(verify_classes, classes[::-1])
+assert len({r["decisions"]["trace"] for r in classes}) == 16
+assert len({r["classes"]["trace"] for r in classes}) == 16
+assert len({r["digest"] for r in classes}) == 1
+assert all(not r["CAPACITY"]["refused"] and r["GET"]["p99_ns"] >= 250000 for r in classes)
+assert sum(r["checked"] for r in classes) == 125120
+assert sum(r["SET"]["samples"] for r in classes) == 460800
+assert sum(r["LOAD"]["completed"] for r in classes) == 3072000
+assert sum(o["ring_async_commits"] for r in classes for o in r["info"]["owners"]) == 333336
+assert {k: sum(r["decisions"]["ttl"][k] for r in classes) for k in classes[0]["decisions"]["ttl"]} == dict(
+    sets=28800, reads=121312, misses=116792, uncertain=26, at_deadline=4, last_live=30)
+for r in classes:
+    for i, group in enumerate(r["holds"]["schedule"][1::2]):
+        assert max(x[2] for x in group)-r["holds"]["origin"]-i*2*10**9 < 682000000
+    if label(r).startswith(("set-", "clean-", "plain-")):
+        assert r["decisions"]["budget"]["extreme"] == 0
+watched = [r["decisions"]["watched"] for r in classes]
+assert all(w["kind"] == "inline_miss" and w["owner"] == 1 for w in watched)
+assert min(w["wall_ms"] for w in watched) == 217 and max(w["wall_ms"] for w in watched) == 245
+four = [r["decisions"] for r in classes if label(r) == "all-4"]
+assert [sum(d["budget"][k] for d in four) for k in ("n", "extreme", "prior", "from_set")] == [
+    26112, 5316, 5203, 3956]
+assert [sum(v) for v in zip(*(d["budget"]["roots"] for d in four))] == [0, 2881, 2274, 161, 0]
+assert [sum(d["replay"][k]["extreme"] for d in four) for k in (
+    "prior_set", "cleanup", "expiry", "own", "prior", "both", "instant_set")] == [646, 169, 4133, 1873, 1, 0, 0]
+worst = max(classes, key=lambda r: r["GET"]["p99_ns"])
+assert label(worst) == "all-7" and worst["decisions"]["budget"]["roots"] == [3264, 0, 0, 0, 0]
+start = worst["backlog"][-1][0]
+assert [start[k][0]-start[k][2] for k in ("get", "set")] == [3664, 653]
+assert worst["decisions"]["windows"][2]["extreme"] == 5471
+for path, delta in (
+    (("classes", "owners", 0, "events", 0, "counts", 2), 1),
+    (("classes", "owners", 0, "events", 0, "last"), 1),
+    (("classes", "owners", 1, "events", 1, "ns", 1), 1),
+    (("classes", "owners", 2, "events", 0, "groups", 7), 3),
+    (("decisions", "ttl", "at_deadline"), 192000),
+    (("decisions", "watched", "wall_ms"), 1),
+    (("decisions", "budget", "roots", 1), 1),
+    (("decisions", "replay", "prior", "extreme"), 5000)):
+    bad = deepcopy(classes)
+    part = bad[1]
+    for k in path[:-1]:
+        part = part[k]
+    part[path[-1]] += delta
+    reject(verify_classes, bad)
+
+failed = json.loads((data/"docker-descriptor-classes-interrupted.json").read_text())
+assert [r["case"] for r in failed["completed"]] == class_order()[:11]
+for r in failed["completed"]:
+    check_classes(r)
+assert failed["case"] == class_order()[11]
+assert "lane=15 seq=4436 GET expired version returned key_id=7494 version=84815 ttl_ms=100" in failed["error"]
+assert "set_to_reply_ns=102058666 ack_to_get_ns=101238207 client_wall_ms=103" in failed["error"]
+get = 4436*20+14
+changes = [(i, put) for i, (k, put) in enumerate(requests(7820, get+1)) if k == 7494]
+assert changes[-1] == (get, False) and max(i for i, put in changes if put) == 84814 and expires(84815)
+
+doc = (repo/"docs/publication-classes.md").read_text()
+for render in (class_table, class_counts, replays):
+    assert "\n".join(render(classes)) in doc
+assert "\n".join(load_table(peaks)) in doc

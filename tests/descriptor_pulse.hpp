@@ -15,8 +15,25 @@ struct DescriptorPulse {
     };
     static_assert(sizeof(Record) == 40);
 
+    // The local test has one reactor per owner thread. On descriptor
+    // polls it reports the active writer, group size or retired pages,
+    // and current local queue depth. No keys or values are recorded.
+    enum Role : uint64_t { any = 0, foreground = 1, cleanup = 2, expiry = 3 };
+    struct Context {
+        Role role;
+        uint64_t units, queued;
+    };
+    static inline thread_local Context current{};
+    struct Publication {
+        Context context;
+        uint64_t observed, released, flushed;
+    };
+    static_assert(sizeof(Publication) == 48);
+    static constexpr unsigned capacity = 32768;
     struct Plan {
         SocketTrace<Record, 4 * length * rounds> log{"TOWER_PULSE_FD"};
+        SocketTrace<Publication, 4 * capacity> publications{"TOWER_PULSE_CLASSES_FD"};
+        unsigned target = any;
         std::atomic<uint64_t> origin{0};
         std::array<uint64_t, length> delays{};
         unsigned stride = 1, copies = 1;
@@ -43,6 +60,11 @@ struct DescriptorPulse {
                 if (ns > 4000000)
                     throw std::invalid_argument("invalid pulse duration");
             }
+            if (!publications.samples().empty()) {
+                take(target);
+                if (target > cleanup || copies != 2 || stride != 1)
+                    throw std::invalid_argument("invalid publication class");
+            }
             if (!text.empty())
                 throw std::invalid_argument("extra pulse durations");
         }
@@ -53,6 +75,13 @@ struct DescriptorPulse {
     }
     Plan& plan = schedule();
     Record* waiting = nullptr;
+    Publication* active = nullptr;
+    void flushed() {
+        if (active) {
+            active->flushed = stamp();
+            active = nullptr;
+        }
+    }
     uint64_t sequence = 0;
     unsigned round = 0, index = 0, skip = 0;
 
@@ -62,13 +91,24 @@ struct DescriptorPulse {
             if (now - waiting->observed < waiting->delay)
                 return false;
             waiting->released = now;
+            if (active)
+                active->released = now;
             waiting = nullptr;
             return true;
         }
-        if (round == rounds)
+        auto publications = plan.publications.samples();
+        if (round == rounds && publications.empty())
             return true;
         ++sequence;
         auto now = stamp();
+        if (!publications.empty()) {
+            if (active || current.role == any || owner >= 4 || sequence > capacity)
+                throw std::logic_error("unexpected descriptor context");
+            active = &publications[owner * capacity + sequence - 1];
+            *active = {current, now, now, 0};
+        }
+        if (round == rounds)
+            return true;
         auto origin = plan.origin.load();
         // Preload finishes below 3000 per owner. The first owner across
         // that mark arms all four. Confirm against the client clock later.
@@ -77,6 +117,8 @@ struct DescriptorPulse {
             origin = plan.origin.load();
         }
         if (!origin || now < origin + (round / plan.copies) * plan.copies * second)
+            return true;
+        if (plan.target && current.role != plan.target)
             return true;
         if (skip) {
             --skip;
@@ -95,6 +137,8 @@ struct DescriptorPulse {
             row.released = now;
             return true;
         }
+        if (active)
+            active->released = 0;
         waiting = &row;
         return false;
     }

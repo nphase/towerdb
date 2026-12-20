@@ -11,7 +11,9 @@ import time
 
 from allocator_trial import OPTIONS
 from cycle_ledger import expires, key, layout, replay, value
-from cycle_report import SPACE, WIRE_SUITES, early_probe_order, group_probe_order, independent_order, matched_mget_order, overwrite_order, probe_queue_order, publish_order, pulse_cases, reuse_order, sector_order, width_order
+from cycle_report import (SPACE, WIRE_SUITES, class_order, early_probe_order, group_probe_order,
+                          independent_order, matched_mget_order, overwrite_order, probe_queue_order,
+                          publish_order, pulse_cases, reuse_order, sector_order, width_order)
 from durable_report import check
 from fill_report import read
 from route_trial import measure, serve
@@ -36,7 +38,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     sector = path.name in sector_order()
     pulse = path.name in pulse_cases()
     reuse = path.name in reuse_order()
-    width = reuse or path.name in width_order()
+    roles = path.name in class_order()
+    width = roles or reuse or path.name in width_order()
     live = sector or pulse or label == "cycle-live" or driver is not None
     switches = {"base": [], "probe": ["--ttl-probes"], "space": ["--ttl-reclaim"],
                 "both": ["--async-ttl-sets"]}
@@ -57,7 +60,7 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
         options.append("--yield-reclaim")
     if reuse and "reuse" in label:
         options.append("--reuse-reclaim-reads")
-    if reuse or (pulse and label.startswith("cycle-dpulsepaced")):
+    if reuse or (roles and label.endswith("7")) or (pulse and label.startswith("cycle-dpulsepaced")):
         options.append("--pace-reclaim")
     if sector and label == "cycle-sectors":
         options.append("--sector-gets")
@@ -131,6 +134,10 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             pulse_fd = stack.enter_context(sealed_recording(PLAN_SIZE))
             timing_fd = stack.enter_context(sealed_recording(TIMING_SIZE))
             fixture["pulse"] = (pulse_fd, plan(path.name))
+            if roles:
+                from descriptor_pulses import CLASSES_SIZE, SLOTS
+                classes_fd = stack.enter_context(sealed_recording(CLASSES_SIZE))
+                fixture["pulse_classes"] = classes_fd
             timing["timing_fd"] = timing_fd
             cmd[3] = "./latency_scratch"
             cmd[6:6] = ["--cycle-timing-fd", str(timing_fd)]
@@ -139,6 +146,13 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             check((multi or arrays) and not traced, "invalid owner fixture")
             fd = stack.enter_context(recorder(4))
         requests = publication_fd = None
+        if roles:
+            # One request per timed operation. Preserve each clock decision
+            # even if the client refuses to publish a ledger after a mismatch.
+            from expiry_decisions import ROW
+            decision_bytes = SLOTS * ROW.size
+            requests = stack.enter_context(sealed_recording(decision_bytes))
+            cmd.insert(4, "--trace-requests")
         if scratch and scratch.get("trace"):
             from owner_watch import PUBLICATION_STRIDE, recorder, sealed_recording
             fd = stack.enter_context(recorder(4, timing=True))
@@ -168,8 +182,21 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
               base["keys"] == base["checkpoints"] == 0 and
               base["commit_generations"] == 4,
               "fresh target")
-        result = driver(path, p) if driver else measure(path, cmd, p, capacity=True, **timing)
-        if expiry_fd is not None:
+        try:
+            result = driver(path, p) if driver else measure(path, cmd, p, capacity=True, **timing)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if roles:
+                from group_probe_trial import capture_stopped
+                try:
+                    capture_stopped(path, p, 4)
+                except (OSError, subprocess.SubprocessError) as error:
+                    print("Could not preserve interrupted image", error, file=sys.stderr, flush=True)
+                finally:
+                    (path/"expiry.bin").write_bytes(os.pread(requests, decision_bytes, 0))
+                    (path/"classes.bin").write_bytes(os.pread(classes_fd, CLASSES_SIZE, 0))
+                    (path/"pulses.bin").write_bytes(os.pread(pulse_fd, PLAN_SIZE, 0))
+            raise
+        if expiry_fd is not None or roles:
             result["expiry_watch"] = 1
         end = time.monotonic() + 10
         m = client.info()
@@ -296,6 +323,11 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             check(p.wait(12) == -signal.SIGKILL, "expected process loss")
         if pulse:
             del fixture["pulse"]
+            if roles:
+                del fixture["pulse_classes"]
+                (path/"expiry.bin").write_bytes(os.pread(requests, decision_bytes, 0))
+                requests = None
+                (path/"classes.bin").write_bytes(os.pread(classes_fd, CLASSES_SIZE, 0))
             (path/"pulses.bin").write_bytes(os.pread(pulse_fd, PLAN_SIZE, 0))
             (path/"timings.bin").write_bytes(os.pread(timing_fd, TIMING_SIZE, 0))
         if requests is not None:

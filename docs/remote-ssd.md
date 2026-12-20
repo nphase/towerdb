@@ -59,6 +59,8 @@ On slot 8 a further 4,096 overwrites changed every value before SIGKILL. The pat
 
 [Changing cleanup width and pacing](cleanup-pulses.md#work-completed-before-the-holds-ended) reduced the number of pending GETs in that controlled replay by 83% at 240 ms into the bursts. The same change let the clients verify 764 more SET replies across eight such intervals.
 
+[Classifying every delayed commit](publication-classes.md) showed SETs waiting behind earlier commits could drive the backlog in this test. The requested artificial waits of at least 250 µs added 237.517 ms per owner in less than a second. In [ten subsequent SSD traces](publication-classes.md#how-hard-was-the-injection) the busiest owner accumulated at most 121.114 ms in a second from slow descriptor writes. A replay at the observed spacing is still needed.
+
 In [2,597 groups of delayed descriptors across four owners](descriptor-progress.md) a GET started and completed its storage read within the middle half of every first write. This rules out a complete stop throughout those later writes. The earlier capture lacked the required callback timestamps.
 
 In two [later minutes with individual callbacks](descriptor-impact.md), a single write lasting under 3 ms coincided with the start of queues on 12 connections. In both, capping earlier writes in the owner queue helped scheduled GET p99 more in replay than capping only a SET's own descriptor. Both durability flushes retained their measured durations.

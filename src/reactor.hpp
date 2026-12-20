@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "async_mget.hpp"
+#ifdef TOWER_DESCRIPTOR_PULSE
+#include "descriptor_pulse.hpp"
+#endif
 #include "progress_trace.hpp"
 #include "read_profile.hpp"
 #include "record_location.hpp"
@@ -789,6 +792,19 @@ template <class Clock> class BasicReactor {
         return done;
     }
     void progress() {
+#ifdef TOWER_DESCRIPTOR_PULSE
+        if (writer && writer->current_stage() == AsyncCommit::Stage::descriptor) {
+            using Pulse = scratch::DescriptorPulse;
+            if (reclamation == Phase::publishing)
+                Pulse::current = {Pulse::cleanup, db.retirement.retired, queue.size()};
+            else if (expiry == Phase::publishing)
+                Pulse::current = {Pulse::expiry, 0, queue.size()};
+            else if (writing)
+                Pulse::current = {Pulse::foreground, members + 1, queue.size()};
+            else
+                throw std::logic_error("descriptor outside publication");
+        }
+#endif
         if (expiry == Phase::publishing && db.poll_publication(*writer)) {
             ++expiry_commits;
             finish_expiry();

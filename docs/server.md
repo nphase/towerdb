@@ -77,6 +77,8 @@ The [field list](../ci/progress_report.py) starts with the owner and monotonic t
 
 For each bucket with write completions, `WRITE_PROGRESS` emits one row per nonempty class. Fields are owner, tick, class (`B` for data or `D` for a descriptor), completion count, count taking at least 250 µs, delayed count with all check gaps below 50 µs, summed nanoseconds beyond 250 µs, then the end time, duration, check count and longest gap for the earliest submitted delayed write in that class. The last four fields are zero if none were late. A write belongs to the bucket containing its callback. The gaps include time from submission to first check and from last check to callback. Run `python3 -B tools/write_progress.py server.log --owners 4` with the actual number of owners to [summarize the recording](descriptor-impact.md#capture-the-first-slow-write). This adds no clock calls beyond the existing progress trace.
 
+To measure how closely delayed descriptor writes cluster, run `python3 -B tools/write_progress.py server.log --owners 4 --burst-ms 240`. Use a positive multiple of 10 ms. For each owner, `descriptor.burst.lower.ns` and `upper.ns` [bound the largest total duration](publication-classes.md#how-hard-was-the-injection) of writes taking at least 250 µs in any such window. Each bound reports its own command count (`late`) and last included 10 ms tick (`end_tick`, null if empty). The bounds apply to elapsed time. The counts and ticks describe the contributing buckets. Only callbacks in the retained log are covered.
+
 Each bucket with late descriptors also emits [`DESCRIPTOR_READS`](descriptor-progress.md#live-diagnostics). After the owner and tick come five fields.
 
 1. Late descriptors during which at least one read completed.

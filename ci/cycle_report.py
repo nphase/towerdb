@@ -49,8 +49,16 @@ def reuse_order():
             for arm in (arms if i == 1 else reversed(arms))]
 
 
+def class_order():
+    # Keep delay count and requested hold time constant across writer classes.
+    arms = ("plainroles4", "allroles4", "setroles4", "cleanroles4",
+            "cleanroles7", "setroles7", "allroles7", "plainroles7")
+    return [f"cycle-dpulse{arm}-7820-packed-{i}" for i in (1, 2)
+            for arm in (arms if i == 1 else reversed(arms))]
+
+
 def pulse_cases():
-    return pulse_order() + pulse_order(paired=True) + width_order() + reuse_order()
+    return pulse_order() + pulse_order(paired=True) + width_order() + reuse_order() + class_order()
 
 
 def sector_order():
@@ -357,12 +365,14 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
         reuse = row["case"] in reuse_order()
         if reuse:
             expected.update(reuse_reclaim_reads=int("reuse" in label))
-        if reuse or row["case"] in width_order():
+        roles = row["case"] in class_order()
+        if reuse or roles or row["case"] in width_order():
             expected.update(wide_reclaim=int(label.endswith("7")))
         if label == "cycle-dpulsesolo":
             expected.update(group_sets=1, pace_groups=0)
         expected.update(yield_reclaim=int(label.startswith("cycle-dpulseyield")),
-                        pace_reclaim=int(reuse or label.startswith("cycle-dpulsepaced")))
+                        pace_reclaim=int(reuse or (roles and label.endswith("7")) or
+                                         label.startswith("cycle-dpulsepaced")))
     if sector:
         expected.update(sector_gets=int(label == "cycle-sectors"), share_gets=0)
         check(row["reopened_sector_gets"] == 0, "sector reads enabled on recovery")

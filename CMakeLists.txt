@@ -299,7 +299,7 @@ if(OpenSSL_FOUND)
         endforeach()
         # Only the test target can postpone a completed descriptor.
         add_executable(towerd_pulse EXCLUDE_FROM_ALL src/server.cpp src/nvme.cpp)
-        target_compile_definitions(towerd_pulse PRIVATE TOWER_DESCRIPTOR_PULSE)
+        target_compile_definitions(towerd_pulse PRIVATE TOWER_DESCRIPTOR_PULSE TOWER_EXPIRY_WATCH)
         target_include_directories(towerd_pulse PRIVATE tests)
         target_include_directories(towerd_pulse SYSTEM PRIVATE ${SPDK_INCLUDE_DIRS})
         target_link_libraries(towerd_pulse PRIVATE towerdb Threads::Threads)

@@ -6,7 +6,7 @@ import sys
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo/"tools"))
-from write_progress import summarize
+from write_progress import burst_bounds, summarize
 
 base = "PROGRESS 0 1 4 100 0 3 1 3 1 1 0 0 0 10400000 400000 W 10 40000 10450000 100"
 data = "WRITE_PROGRESS 0 1 B 1 0 0 0 0 0 0 0"
@@ -46,6 +46,20 @@ assert s["descriptor"] == dict(count=3, late=3, frequent=1, excess_ns=11900000,
                                 with_reads=1, completions=2, dense=1,
                                 first=dict(start_ns=8000010, end_ns=20000010, gap_ns=3000000,
                                            checks=5, reads=0, silence_ns=12000000))
+s, = summarize(lines, 1, require_reads=True, burst_ms=10)
+assert s["descriptor"]["burst"] == dict(ms=10, lower=dict(ns=12000000, late=1, end_tick=2),
+                                        upper=dict(ns=12650000, late=3, end_tick=2))
+empty = dict(ns=0, late=0, end_tick=None)
+assert burst_bounds([], 240) == dict(ms=240, lower=empty, upper=empty)
+sparse = [(3, 1, 500000), (500, 2, 700000), (524, 1, 600000)]
+assert burst_bounds(sparse, 240) == dict(ms=240, lower=dict(ns=700000, late=2, end_tick=500),
+                                         upper=dict(ns=1300000, late=3, end_tick=524))
+for invalid in (0, -10, 11, 1.5):
+    try:
+        summarize(lines, 1, burst_ms=invalid)
+    except ValueError:
+        continue
+    raise AssertionError("invalid rolling window accepted")
 reject(lines[:-1])
 reject([*lines, reads])
 try:
