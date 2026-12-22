@@ -117,7 +117,7 @@ The [million-key file-backed comparison](reclaim-reads.md#one-million-full-value
 
 The [Redis interface](server.md#supported-subset) handles binary keys through 256 bytes and values through 8 KiB. It includes GET, SET, conditional writes including [MSETNX](server.md#atomic-conditional-inserts), expiry, counters and pipelining. Multi-key operations require the same storage owner. Collections, transactions, scripting and Redis Cluster are outside the current subset. [Native TLS](native-tls.md) and [HAProxy](network.md) both support mutual TLS and Redis AUTH. The default listener is local.
 
-In [16 forced exits during live SETs](publication-cuts.md), all 928,000 recovered key states matched the client’s verified replies and the allowed outcomes of in-flight requests. Both descriptor layouts ran against a powered, memory-backed target. This leaves real SSD power cuts open.
+In [16 forced exits during live SETs](publication-cuts.md), all 928,000 recovered key states matched the client’s verified replies and the allowed outcomes of in-flight requests. [Ten more crashes during cleanup](relocation-cuts.md) preserved one of the versions previously found only on retired pages. All 580,000 key checks passed on fresh images. Both descriptor layouts ran against a powered, memory-backed target. This leaves real SSD power cuts open.
 
 A [four-controller interruption test](operations.md#four-controller-interruption-results) checked 672 key states after concurrent conditional inserts, overwrites and deletes. Each run lost two replies at the ledger. The checker required whole groups to survive together. Both processes were killed while the machine stayed powered.
 

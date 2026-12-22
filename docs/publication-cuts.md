@@ -4,6 +4,8 @@
 
 This tests a server crash with a **powered** SPDK NVMe/TCP target backed by RAM. Each run used a new image. We did not recover the damaged image, reset a PCIe controller, detach a driver or interrupt power. Keep the [direct reattachment warning](remote-ssd.md#failed-recovery-on-direct-reattachment) and the [57 reset-guarded PCIe restarts](remote-ssd.md#recovery-coverage) separate from these results.
 
+The [cleanup interruption test](relocation-cuts.md) separately follows an already acknowledged value as its physical location changes.
+
 ## What was interrupted
 
 The mixed schedule has 20 serial connections, two polling workers, 16,000 arrivals/s, 85% reads and 15% writes. Each connection owns a disjoint key set. The client preloads 58,000 keys with version zero, then starts the timed schedule with 8, 64 and 256 byte keys and 1, 4 and 8 KiB values. Each timed SET encodes its zero-based slot plus one. Some writes have a 100 ms lifetime.

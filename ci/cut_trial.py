@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BUSL-1.1
-"""Stop a disposable four-owner server in a selected foreground publication."""
+"""Stop a disposable four-owner server in a selected SET or relocation."""
 import argparse
 from hashlib import sha256
 import json
@@ -12,6 +12,7 @@ import uuid
 
 from resume_capacity import HOST, env, target
 from allocator_trial import OPTIONS
+import relocation
 from cut_replay import KEYS, TOTAL, cases, compare, outcome, read_client, selection, verify
 from cycle_ledger import key, layout
 from durable_report import check
@@ -87,6 +88,10 @@ def trial(path, root, slot, point, pages):
     check(len(markers) == 1 and list(map(int,markers[0][:2])) == [slot,point], "missing cut marker")
     lanes, versions, pending = read_client(run.stdout)
     time.sleep(.12)
+    marker = list(map(int,markers[0][2:]))
+    if slot == relocation.SLOT:
+        relocation.capture(path,root/"disk0",pages)
+        media = relocation.inspect(path,pages,marker)
     start = time.monotonic_ns()
     # Reopen using the ordinary scratch executable without the cut hook,
     # without --initialize, and with no client-side retry of pending SETs.
@@ -96,21 +101,28 @@ def trial(path, root, slot, point, pages):
         check(after["scratch_descriptor_pages"] == pages and after["cache_mib"] == 0
               and after["commit_generations"] >= KEYS, "unexpected reopened layout")
         owners, recovered = restart(db, versions, pending)
-    result = dict(slot=slot, point=point, pages=pages, marker=list(map(int,markers[0][2:])),
+    result = dict(slot=slot, point=point, pages=pages, marker=marker,
                   lanes=lanes, checked=owners, generations=after["commit_generations"], reopen_ns=reopen,
-                  state=selection(versions,pending,recovered), target=outcome(slot,point,versions,pending,recovered),
+                  state=selection(versions,pending,recovered),
                   logs={name:digest(path/name) for name in ("server.log","client","client.log")})
+    if slot == relocation.SLOT:
+        result["media"] = media
+        result["target"] = relocation.verify(result,versions,pending,recovered)
+    else:
+        result["target"] = outcome(slot,point,versions,pending,recovered)
     verify(result,(slot,point,pages))
     (path/"verified").write_text(json.dumps(result,separators=(",",":"))+"\n")
     print(path.name, sum(l[2] for l in lanes), "acknowledged", len(pending), "pending", result["target"],
           sum(owners), "checked", result["state"]["missing_checked"], "original versions", flush=True)
 
 
-def run(folder, first, last):
+def run(folder, first, last, moves=False):
     check_guards()
     os.sched_setaffinity(0,{9})
     folder.mkdir(exist_ok=True)
-    order = list(cases())
+    order = list(cases(moves))
+    if last is None:
+        last = len(order)
     check(1 <= first <= last <= len(order), "wrong case range")
     for number in range(first,last+1):
         slot, point, pages = order[number-1]
@@ -130,6 +142,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("out", type=Path)
     cli.add_argument("--first", type=int, default=1)
-    cli.add_argument("--last", type=int, default=len(list(cases())))
+    cli.add_argument("--last", type=int)
+    cli.add_argument("--relocation", action="store_true", help="interrupt the cleaner moving key 16997")
     args = cli.parse_args()
-    run(args.out,args.first,args.last)
+    run(args.out,args.first,args.last,args.relocation)

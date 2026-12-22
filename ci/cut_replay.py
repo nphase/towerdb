@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import struct
 
+import relocation
 from cycle_ledger import expires, key_id, layout, value
 from durable_report import check
 
@@ -18,7 +19,12 @@ STEPS = ("Data submitted", "First flush submitted", "Descriptor submitted",
 RESULTS = Path(__file__).resolve().parents[1]/"docs/results"
 
 
-def cases():
+def cases(moves=False):
+    if moves:
+        for i in range(1,6):
+            for pages in ((2,512) if i%2 else (512,2)):
+                yield relocation.SLOT, i, pages
+        return
     # Alternate which layout goes first. Every case gets a fresh target.
     for slot, points in ((EARLY, range(1,6)), (LATE, (3,5))):
         for point in points:
@@ -118,12 +124,13 @@ def verify(row, case):
     slot, point, pages = case
     check((row["slot"],row["point"],row["pages"]) == case, "wrong case or order")
     owners = layout(KEYS)
-    marker = row["marker"]
-    times = marker[2:4+point]
-    check(len(marker) == 9 and all(type(x) is int for x in marker)
-          and 0 <= marker[0] < 4 and marker[1] == owners[key_id(slot,KEYS)]
-          and 0 < times[0] and sorted(times) == times and marker[4+point:] == [0]*(5-point),
-          "unexpected publication boundary")
+    if slot != relocation.SLOT:
+        marker = row["marker"]
+        times = marker[2:4+point]
+        check(len(marker) == 9 and all(type(x) is int for x in marker)
+              and 0 <= marker[0] < 4 and marker[1] == owners[key_id(slot,KEYS)]
+              and 0 < times[0] and sorted(times) == times and marker[4+point:] == [0]*(5-point),
+              "unexpected publication boundary")
     check(row["checked"] == [owners.count(i) for i in range(4)]
           and row["reopen_ns"] > 0 and row["generations"] >= KEYS, "incomplete reopen")
     check(set(row["logs"]) == {"server.log","client","client.log"} and
@@ -134,11 +141,13 @@ def verify(row, case):
         check(i in pending and pending[i] == attempted and type(result) is int, "wrong pending request")
         recovered[i] = result
     check(row["state"] == selection(versions,pending,recovered), "recovery replay mismatch")
-    check(row["target"] == outcome(slot,point,versions,pending,recovered), "wrong target outcome")
+    expected = (relocation.verify(row,versions,pending,recovered) if slot == relocation.SLOT
+                else outcome(slot,point,versions,pending,recovered))
+    check(row["target"] == expected, "wrong target outcome")
 
 
-def collect(folder):
-    for n, case in enumerate(cases(),1):
+def collect(folder, moves=False):
+    for n, case in enumerate(cases(moves),1):
         slot, point, pages = case
         d = folder/f"{n:02d}-{slot}-{point}-{pages}"
         row = json.loads((d/"verified").read_text())
@@ -152,14 +161,20 @@ def collect(folder):
         check(read_client(files["client"])[0] == row["lanes"] and
               b"benchmark request failed" in files["client.log"] and
               b"TLS " in files["client.log"], "client witness mismatch")
+        if moves:
+            check(relocation.inspect(d,pages,row["marker"]) == row["media"], "snapshot changed")
         yield row
 
 
-def report(rows):
-    lines = ["| SET slot | Stop after | Pages | SET replies | Unresolved SETs | Selected value | Original 15 verified |",
-             "|---:|---|---:|---:|---:|---|---:|"]
+def report(rows, moves=False):
+    if moves:
+        lines = ["| Stop after | Pages | SET replies | Unresolved SETs | Source offset | Destination offset | Reopened from |",
+                 "|---|---:|---:|---:|---:|---:|---|"]
+    else:
+        lines = ["| SET slot | Stop after | Pages | SET replies | Unresolved SETs | Selected value | Original 15 verified |",
+                 "|---:|---|---:|---:|---:|---|---:|"]
     logs = set()
-    for row, case in zip(rows,cases(),strict=True):
+    for row, case in zip(rows,cases(moves),strict=True):
         verify(row,case)
         marker = row["logs"]["server.log"]
         check(marker not in logs, "repeated interruption")
@@ -167,6 +182,15 @@ def report(rows):
         slot, point, pages = case
         state = row["state"]
         count = sum(lane[2] for lane in row["lanes"])
+        if moves:
+            info = row["media"]
+            dest = row["marker"][6]
+            old = info["prior"][0]
+            src, = relocation.locations(info,old,row["marker"][3],info["prior"][2])
+            copied = f"{dest:,}" if dest in info["copies"] else "—"
+            lines.append(f"| {STEPS[point-1]} | {pages} | {count:,} | {len(state['pending'])} | "
+                         f"{src:,} | {copied} | {row['target']} |")
+            continue
         lines.append(f"| {slot:,} | {STEPS[point-1]} | {pages} | {count:,} | {len(state['pending'])} | "
                      f"{row['target']} | {state['missing_checked']} |")
     return "\n".join(lines)
@@ -174,12 +198,13 @@ def report(rows):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--relocation", action="store_true", help="check the relocation cases")
     source = cli.add_mutually_exclusive_group(required=True)
     source.add_argument("--collect", type=Path, help="check the original logs and print compact results")
     source.add_argument("--results", type=Path, help="check the saved rows and print a Markdown table")
     args = cli.parse_args()
     if args.collect:
-        for record in collect(args.collect):
+        for record in collect(args.collect,args.relocation):
             print(json.dumps(record,separators=(",",":")))
     else:
-        print(report([json.loads(line) for line in args.results.read_text().splitlines()]))
+        print(report([json.loads(line) for line in args.results.read_text().splitlines()],args.relocation))

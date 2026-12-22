@@ -811,7 +811,17 @@ template <class Clock> class BasicReactor {
         if (!p.target)
             disconnect(discarded);
     }
+#ifdef TOWER_PUBLICATION_CUT
+    testing::RelocationCut relocation_cut;
+#endif
     bool poll_reclaim() {
+#ifdef TOWER_PUBLICATION_CUT
+        if (relocation_cut.dest) {
+            const auto done = db.poll_publication(*writer);
+            relocation_cut.check(*writer);
+            return done;
+        }
+#endif
         if (!reclaim_trace)
             return db.poll_publication(*writer);
         using Stage = AsyncCommit::Stage;
@@ -959,6 +969,10 @@ template <class Clock> class BasicReactor {
             if (slice_watch)
                 maintenance_slice.drained();
             db.stage_reclaim(clock.wall_ms(), *copy, *writer, coalesce_reclaim);
+#ifdef TOWER_PUBLICATION_CUT
+            relocation_cut.start(trace_owner, db.epoch(), db.log.head, db.retirement.retired,
+                                 db.retirement.released, db.retirement.written, db.staged, *writer);
+#endif
             if (slice_watch)
                 maintenance_slice.staged();
             if (reclaim_trace) {

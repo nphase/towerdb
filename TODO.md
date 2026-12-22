@@ -244,6 +244,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 
 ## Backup and recovery
 
+- [x] [Interrupt cleanup while moving an acknowledged record](docs/relocation-cuts.md) from the failed image's retired-only list. Check the source and destination against the on-disk descriptor before restart, then verify the full ledger.
 - [x] [Interrupt live SETs at five publication boundaries](docs/publication-cuts.md) on both scratch layouts, reconstruct the partial client ledger and verify all 58,000 keys on each reopen.
 
 - [x] [Refuse attachment during UIO controller shutdown](docs/remote-ssd.md#failed-recovery-on-direct-reattachment) and test the shutdown field together with enable, ready and fatal status before SPDK initialization.
