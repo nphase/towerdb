@@ -2,7 +2,7 @@
 
 **Sixteen forced process exits, 928,000 key checks, no unexpected values.** Every confirmed write among the [15 versions absent from the failed SSD image](ssd-image.md) survived in full in the late runs.
 
-This tests a server crash with a **powered** SPDK NVMe/TCP target backed by RAM. Each run used a new image. We did not recover the damaged image, reset a PCIe controller, detach a driver or interrupt power. Keep the [direct reattachment warning](remote-ssd.md#failed-recovery-on-direct-reattachment) and the [57 reset-guarded PCIe restarts](remote-ssd.md#recovery-coverage) separate from these results.
+This tests a server crash with a **powered** SPDK NVMe/TCP target backed by RAM. Each run used a new image. We did not recover the damaged image, reset a PCIe controller, detach a driver or interrupt power. Keep the [direct reattachment warning](remote-ssd.md#failed-recovery-on-direct-reattachment) and the [65 reset-guarded PCIe restarts](remote-ssd.md#recovery-coverage) separate from these results.
 
 The [cleanup interruption test](relocation-cuts.md) separately follows an already acknowledged value as its physical location changes.
 

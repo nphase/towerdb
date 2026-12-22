@@ -4,7 +4,7 @@ The `pcie` schedule repeats the [handshake worker experiment](remote-tls.md) wit
 
 ## Recovery coverage
 
-**All 57 guarded virtual SSD trials recovered the expected state.** They include 53 one-minute runs and four shorter traces on four pairs of Linux VMs. The first 37 used the original layout. The next eight [compared two and 512 descriptor pages](descriptor-rotation.md). The last 12 [varied the cache budget](resident-reads.md) on the experimental layout and reopened with the cache disabled. The original failed restart is excluded. In each trial the server drained replies, lost the process to SIGKILL and reopened after an operator-controlled reset. The guest kernel and virtual SSD survived. One comparison needed a second verification pass after an error in the Python checker. In another trial, an unrecognized trace name delayed the first verification until the parser was fixed. The table counts only completed value comparisons.
+**All 65 guarded virtual SSD trials recovered the expected state.** They include 61 one-minute runs and four shorter traces on five pairs of Linux VMs. The first 37 used the original layout. The next eight [compared two and 512 descriptor pages](descriptor-rotation.md). The following 12 [varied the cache budget](resident-reads.md) on the experimental layout and reopened with the cache disabled. The final eight [paired client checks with both flushes](paired-ssd.md) in a new layout comparison. The original failed restart is excluded. In each trial the server drained replies, lost the process to SIGKILL and reopened after an operator-controlled reset. The guest kernel and virtual SSD survived. One comparison needed a second verification pass after an error in the Python checker. In another trial, an unrecognized trace name delayed the first verification until the parser was fixed. The table counts only completed value comparisons.
 
 | Evidence | Forced stops | Scheduled commands | Durable SETs | Key checks after restart |
 |---|---:|---:|---:|---:|
@@ -17,9 +17,12 @@ The `pcie` schedule repeats the [handshake worker experiment](remote-tls.md) wit
 | [Two vs 512 descriptor pages](descriptor-rotation.md) | 8 | 7,680,000 | 1,152,000 | 464,000 |
 | [Resident and uncached reads](resident-reads.md#virtual-ssd-results) | 8 | 7,680,000 | 1,152,000 | 464,000 |
 | [Partial cache](resident-reads.md#when-the-cache-is-smaller-than-the-log) | 4 | 3,840,000 | 576,000 | 232,000 |
-| Total | 57 | 51,904,000 | 7,785,600 | 3,306,000 |
+| [Client polling and publication timing](paired-ssd.md) | 8 | 7,680,000 | 1,152,000 | 464,000 |
+| Total | 65 | 59,584,000 | 8,937,600 | 3,770,000 |
 
-Every trial used 58,000 keys and verified all final values and expected expiries. There were no refusals. **239 of 3,244 scheduled seconds met the latency target.** Four full-cache trials passed 237 seconds. Two partial-cache trials passed one second each. Only the four full-cache minutes passed at the run level. The totals exclude preload and synthetic response probes. The [cross-host restore](#cold-restore-on-a-separate-kernel) added another 1,856,000 key checks on file copies. These counts describe repeated checks of the same population. The tests do not establish capacity at 100 billion records or durability through loss of power.
+Every trial used 58,000 keys and verified all final values and expected expiries. There were no refusals. **239 of 3,724 scheduled seconds met the latency target.** Four full-cache trials passed 237 seconds. Two partial-cache trials passed one second each. Only the four full-cache minutes passed at the run level. The totals exclude preload and synthetic response probes. The [cross-host restore](#cold-restore-on-a-separate-kernel) added another 1,856,000 key checks on file copies. These counts describe repeated checks of the same population. The tests do not establish capacity at 100 billion records or durability through loss of power.
+
+In the [new paired recording](paired-ssd.md), rotating the commit descriptor lowered GET p99 in all four matched pairs. Shortening descriptor callbacks in replay changed p99 on the two-page layout. Shortening either flush separately left it unchanged. The largest individual GET in these eight trials spent at least 14.59 ms before server admission.
 
 ## Failed recovery on direct reattachment
 
@@ -210,13 +213,13 @@ Run `python3 -B ci/pcie_tail.py docs/results/gce-pcie-failure.json --pauses` to 
 
 **Both hosts recorded zero retransmitted TCP segments across the original run.** The [client measurement](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/ci/cycle_wire.py#L63-L79) covered 79.479 seconds including preload and the entire 60-second schedule. The [server measurement](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/ci/cycle_wire.py#L200-L228) covered 80.525 seconds including the control exchange. Each took the difference in [Linux TCP RetransSegs](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/ci/network_trial.py#L35-L38) on its own kernel. With continuous counters, a TCP retransmission cannot explain the original delay.
 
-The only guarded repeat with an individual GET reaching 47.185920 ms also recorded zero at both ends. That [worker trial](results/gce-cycle-pcie.jsonl) reached 69.059 ms on its longest GET and 7.913 ms at p99. The remaining 56 trials stayed below that threshold even at the maximum.
+The only guarded repeat with an individual GET reaching 47.185920 ms also recorded zero at both ends. That [worker trial](results/gce-cycle-pcie.jsonl) reached 69.059 ms on its longest GET and 7.913 ms at p99. The remaining 64 trials stayed below that threshold even at the maximum.
 
 | Runs | Count | Client Δ | Server Δ | Highest GET p99 ms | Longest GET ms | Runs reaching original bin |
 |---|---:|---:|---:|---:|---:|---:|
 | Original | 1 | 0 | 0 | 47.251 | 110.538 | 1 |
-| Guarded, both zero | 24 | 0 | 0 | 7.913 | 69.059 | 1 |
-| Guarded, either positive | 33 | 23 | 64 | 2.404 | 43.579 | 0 |
+| Guarded, both zero | 27 | 0 | 0 | 7.913 | 69.059 | 1 |
+| Guarded, either positive | 38 | 26 | 67 | 2.404 | 43.579 | 0 |
 
 The deltas sum each host's counter changes across the indicated runs. The counters cover all TCP traffic in the measured network namespace. An increase can include unrelated traffic or preload. A zero delta cannot exclude network queueing, delayed acknowledgments, socket scheduling or a guest pause. The 57 repeats vary in workload and storage layout. Their grouping checks the counters and makes no estimate of the latency cost of a retransmission.
 

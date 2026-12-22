@@ -109,3 +109,76 @@ for path,v in ((("trace_sha256",),"missing"), (("rate",),5), (("peak","head"),0)
     cursor[path[-1]] = v
     reject(rg.verify,corrupt,rows[0],0)
 reject(rg.portable,rows[0]["joined"],rows[1]["relaxed"])
+
+# On distinct hosts every traced minute also has an uninstrumented
+# counterpart on the same layout. Check the original order and recovery
+# ledger before comparing where the extra waiting appears.
+remote = records("gce-reply-gaps")
+trials = records("gce-paired-rotation")
+remote_doc = (repo/"docs/paired-ssd.md").read_text()
+assert "\n".join(rg.schedule(remote,trials)) in remote_doc
+assert "\n".join(rg.stages(remote)) in remote_doc
+assert sum(t["checked"] for t in trials) == 464000
+assert sum(t["SET"]["samples"] for t in trials) == 1152000
+assert sum(t["GET"]["samples"] for t in trials) == 6528000
+
+
+def check_order(test):
+    list(rg.schedule(remote,test))
+
+
+reject(check_order,trials[::-1])
+reject(check_order,trials[:-1])
+for field,value in (("kernels",{"client":"a"*64,"server":"b"*64}),
+                    ("checked",57999), ("digest","bad"), ("publication_trace",1)):
+    changed = deepcopy(trials)
+    changed[2][field] = value
+    reject(check_order,changed)
+reject(rg.paired,remote[:2]+rows[2:])
+for item in remote:
+    joined = item["joined"]
+    assert "relaxed" not in item
+    for stage in rg.STAGES:
+        changed = deepcopy(joined)
+        del changed["scenarios"][stage]
+        reject(rg.verify,changed,item,5)
+        changed = deepcopy(joined)
+        changed["scenarios"][stage]["elapsed_ns"] -= 1
+        reject(rg.verify,changed,item,5)
+    changed = deepcopy(joined)
+    changed["totals"]["GET"]["descriptor"] += 1
+    reject(rg.verify,changed,item,5)
+
+from pcie_commands import concurrent
+
+assert "\n".join(rg.origins(remote)) in remote_doc
+assert sum(w["late"] for t in trials for w in t["windows"]) == 6177658
+for pages,miss,blocked,commands,data,aligned in (
+        (2,3084258,124885937661,13390,71,2281), (512,3093400,4411056742,59,93,0)):
+    group = [t for t in trials if t["info"]["scratch_descriptor_pages"] == pages]
+    assert sum(w["late"] for t in group for w in t["windows"]) == miss
+    assert sum(t["DISPATCH"]["blocked_ns"] for t in group) == blocked
+    items = [r for r in remote if r["row"] in group]
+    assert sum(o["descriptor"][0] for r in items for o in r["commands"]) == commands
+    assert sum(o["data"][0] for r in items for o in r["commands"]) == data
+    assert sum(concurrent(r["commands"])["aligned"] for r in items) == aligned
+assert sum(sum(o[k] for k in "BDF") for r in remote for o in r["publications"]["owners"]) == 4898457
+assert sum(o["commits"] for r in remote for o in r["publications"]["owners"]) == 1218947
+assert not any(o["long"][k]["ms"] for r in remote for o in r["publications"]["owners"] for k in "BDF")
+for item in remote:
+    replay = item["joined"]["scenarios"]
+    assert all(replay[k]["p99_ns"] == replay["observed"]["p99_ns"]
+               for k in ("data","first_flush","final_flush"))
+    assert replay["descriptor"]["p99_ns"] == replay["callbacks"]["p99_ns"]
+
+peak = remote[-1]["joined"]["peak"]
+witness = peak["neighbors"]
+assert (peak["head"],peak["slot"],witness["witness"][0]) == (712232,712252,712469)
+assert (witness["delay"],len(witness["client"]),len(witness["server"])) == (14589862,102,44)
+for path in (("delay",),("witness",1),("client",0,0),("server",0,2)):
+    damaged = deepcopy(peak)
+    cursor = damaged["neighbors"]
+    for key in path[:-1]:
+        cursor = cursor[key]
+    cursor[path[-1]] += 1 if path[0] != "server" else 100000000
+    reject(rg.verify_neighbors,damaged,5)

@@ -354,7 +354,7 @@ def retransmission_report(original, root):
     groups = [[],[]]
     trials = set()
     for suite in ("cycle-pcie","cycle-pcie-space","cycle-pcie-sockets","cycle-pcie-minute",
-                  "pcie-maintenance","pcie-commands","rotation","cache","partial"):
+                  "pcie-maintenance","pcie-commands","rotation","cache","partial","paired-rotation"):
         for record in map(json.loads,(root/f"gce-{suite}.jsonl").read_text().splitlines()):
             r = record.get("row",record)
             key = r["case"],r["elapsed_ns"],r["server_elapsed_ns"]
@@ -362,7 +362,7 @@ def retransmission_report(original, root):
                   "missing recovery or duplicated SSD measurement")
             trials.add(key)
             groups[any(retransmit_counts(r))].append(r)
-    check(len(trials) == 57 and all(groups) and "failure" in original and "checked" not in original,
+    check(len(trials) == 65 and all(groups) and "failure" in original and "checked" not in original,
           "incomplete SSD coverage")
     floor = validate_windows(original)[0]
     yield "| Runs | Count | Client Δ | Server Δ | Highest GET p99 ms | Longest GET ms | Runs reaching original bin |"

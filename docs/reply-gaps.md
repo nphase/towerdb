@@ -4,6 +4,8 @@
 
 On a shared Linux VM the first requests in two of the largest queues spent 49.252 and 29.110 ms in transit between workers. A client polling gap coincided with that transfer in both cases. Treat this local observation separately from the cloud evidence.
 
+The [subsequent paired cloud trial](paired-ssd.md) recorded client polling, server admission and both flushes simultaneously. It isolates descriptor delays from a separate wait before server admission.
+
 ## Replaying the cloud waits
 
 The [ten archived two-host minutes](commit-chain.md) covered 9,600,000 operations, 7,206,770 of them forwarded to another worker. A queue starts with the first request whose connection was free when it came due. Follow each connection, starting at that request and stopping just before the waiting GET. The interval removed starts at [posting under the inbox lock](../src/reactor_group.hpp) and ends at dequeue on the destination worker. Local requests have a zero-length transfer. This excludes the return path and the wait to issue once dequeued.

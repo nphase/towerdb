@@ -158,9 +158,9 @@ FIELDS = ("gap", "before", "work", "confirmed", "post", "concurrent", "frequent"
           "inbox", "gap_inbox", "phase", "poll", "off_cpu")
 
 
-def summarize(durations, waits):
+def summarize(durations, waits, cases=CASES):
     result = {}
-    for mode, samples, blocked in zip(CASES, durations, waits, strict=True):
+    for mode, samples, blocked in zip(cases, durations, waits, strict=True):
         check(len(samples) == 816000, "wrong read count")
         values = sorted(samples)
         result[mode] = dict(elapsed_ns=sum(values), blocked_ns=blocked,
@@ -169,14 +169,17 @@ def summarize(durations, waits):
     return result
 
 
-def compare(samples, raw, gaps, commands, phases, rate):
+def compare(samples, raw, gaps, commands, phases, rate, *, split=False):
+    # The remote comparison retains each barrier separately. Run every
+    # alternative against the same schedule to preserve queue propagation.
+    cases = CASES + STAGES if split else CASES
     starts, ends, _, _, _ = samples
     clock = Clocks(samples, rate)
     heads = [None]*20
-    lanes = [Lane(CASES) for _ in heads]
-    waits = [0]*len(CASES)
-    reads = [array("Q") for _ in CASES]
-    large = [0]*len(CASES)
+    lanes = [Lane(cases) for _ in heads]
+    waits = [0]*len(cases)
+    reads = [array("Q") for _ in cases]
+    large = [0]*len(cases)
     sums = {op:[0]*len(FIELDS) for op in ("GET","SET")}
     peak = None
     offsets = array("i",[-1])*len(starts)
@@ -206,6 +209,8 @@ def compare(samples, raw, gaps, commands, phases, rate):
         combined = both + inbox
         changes = (0,post,gap,frequent,callback,both,both if first else 0,
                    inbox,combined,combined if first else 0)
+        if split:
+            changes += parts[8:12]
         times = lanes[k].advance_by(due,start,end,changes)
         if first:
             heads[k] = (j,start,end,stop,parts,x)
@@ -220,8 +225,59 @@ def compare(samples, raw, gaps, commands, phases, rate):
             peak = dict(slot=j,wait=times[0][1],head=h,start=a,end=b,gap_end=stop,
                         parts=dict(zip(FIELDS,detail)),replayed=[p[1] for p in times],
                         request=list(record),phases=list(inbox_phases(record,phases)))
-    return dict(scenarios=summarize(reads,waits), large=dict(zip(CASES,large)),
+    return dict(scenarios=summarize(reads,waits,cases), large=dict(zip(cases,large,strict=True)),
                 totals={op:dict(zip(FIELDS,v)) for op,v in sums.items()}, peak=peak)
+
+
+def earlier(peak, other_start, other_admit, rate):
+    """A peer cannot arrive before its client dispatch, even if the clocks drift."""
+    delta = peak["request"][5]-other_admit
+    return max(0,other_start-peak["start"]+delta-rate_ceil(abs(delta),rate))
+
+
+def rate_ceil(duration, rate):
+    return (duration*rate+99)//100
+
+
+def neighbors(peak, samples, routes, rate):
+    """Keep a witness for the lower bound and full peer exchanges inside it."""
+    starts, ends, admits, _, sends = samples
+    h = peak["head"]
+    nearby = range(max(0,h-1000),min(len(starts),h+1001))
+    delay, peer = max((earlier(peak,starts[k],admits[k],rate),k) for k in nearby if k != h)
+    a, x = peak["start"], peak["request"][5]
+    left = x-delay*100//(100+rate)
+    return dict(witness=[peer,starts[peer],admits[peer]], delay=delay,
+                client=[[k,starts[k],ends[k]] for k in nearby if k%2 == h%2
+                        and a < starts[k] < ends[k] < a+delay],
+                server=[[k,admits[k],sends[k]] for k in nearby if routes[k%20] == routes[h%20]
+                        and left < admits[k] <= sends[k] < x],
+                routes=routes)
+
+
+def verify_neighbors(peak, rate):
+    evidence = peak["neighbors"]
+    h, a, b, req = peak["head"], peak["start"], peak["end"], peak["request"]
+    peer, start, admit = evidence["witness"]
+    delay = evidence["delay"]
+    routes = evidence["routes"]
+    check(len(routes) == 20 and all(type(x) is int and 0 <= x < 4 for x in routes)
+          and routes[h%20] == req[3], "inconsistent socket owners")
+    check(0 <= peer < 960000 and 0 < abs(peer-h) <= 1000 and peer*PERIOD <= start and admit > 0
+          and delay == earlier(peak,start,admit,rate)
+          and delay+(req[11]-req[5])*(100-rate)//100 <= b-a, "invalid pre-admission bound")
+    for side in ("client","server"):
+        previous = -1
+        for k,first,last in evidence[side]:
+            check(previous < k < 960000 and 0 < abs(k-h) <= 1000 and k%20 != h%20,
+                  "duplicate or invalid peer")
+            previous = k
+            if side == "client":
+                check(k%2 == h%2 and k*PERIOD <= first and a < first < last < a+delay,
+                      "exchange outside client interval")
+            else:
+                check(routes[k%20] == req[3] and req[5]-delay*100//(100+rate) < first <= last < req[5],
+                      "exchange outside server interval")
 
 
 def source(path, gap_path, item, *, rate):
@@ -236,7 +292,7 @@ def source(path, gap_path, item, *, rate):
     counts = verify_gaps(client,gaps)
     check(counts["GET"] == 816000 and counts["SET"] == 144000, "incomplete client")
     commands = read_writes(root/"publications.bin",item["publications"])
-    samples,_,_,_ = load(path,item)
+    samples,_,_,routes = load(path,item)
     raw = (root/"requests.bin").read_bytes()
     check(sha256(raw).hexdigest() == item["trace"]["trace_sha256"], "changed server trace")
     first = min(samples[2])
@@ -246,7 +302,9 @@ def source(path, gap_path, item, *, rate):
     for owner in owners:
         entries = [[k,a+first,b+first,c] for k,a,b,c in owner["phases"]]
         phases.append((entries,[v[2] for v in entries]))
-    result = compare(samples,raw,gaps,commands,phases,rate)
+    result = compare(samples,raw,gaps,commands,phases,rate,split=bool(row["info"]["scratch_pcie"]))
+    if row["info"]["scratch_pcie"] and result["peak"]:
+        result["peak"]["neighbors"] = neighbors(result["peak"],samples,routes,rate)
     result.update({k:item["trace"][k] for k in ("case","trace_sha256","client_sha256")})
     result.update(rate=rate, gaps_sha256=sha256(gaps).hexdigest())
     return result
@@ -270,10 +328,12 @@ def check_totals(parts, rate, rtt):
 def verify(result, item, rate):
     from pcie_trace import durations
     check(result["rate"] == rate and len(bytes.fromhex(result["gaps_sha256"])) == 32, "bad gap source")
-    verify_metrics(result,item,CASES,())
+    split = bool(item["row"]["info"]["scratch_pcie"])
+    cases = CASES + STAGES if split else CASES
+    verify_metrics(result,item,cases,())
     s, large = result["scenarios"], result["large"]
-    check(set(large) == set(CASES), "missing floor counts")
-    for mode in CASES:
+    check(set(large) == set(cases), "missing floor counts")
+    for mode in cases:
         check(type(large[mode]) is int and 0 <= large[mode] <= s[mode]["late"]
               and bool(large[mode]) == (s[mode]["max_ns"] >= FLOOR), "wrong long GET count")
     for a,b in (("post_ready","full_gap"), ("post_ready","both"), ("frequent","callbacks"),
@@ -281,7 +341,7 @@ def verify(result, item, rate):
                 ("both","combined"), ("inbox","combined"), ("first_combined","combined")):
         check(large[b] <= large[a] and all(s[b][k] <= s[a][k] for k in METRICS),
               "non-monotone replay")
-    check(all(large[k] <= large["observed"] for k in CASES), "new long GET")
+    check(all(large[k] <= large["observed"] for k in cases), "new long GET")
     check(set(result["totals"]) == {"GET","SET"}, "missing timing totals")
     for op,p in result["totals"].items():
         check_totals(p,rate,item["row"][op+"_SUM"]["rtt_ns"])
@@ -291,6 +351,14 @@ def verify(result, item, rate):
     for k,n in (("full_gap",p["gap"]), ("post_ready",p["post"]), ("frequent",p["frequent"]),
                 ("callbacks",sum(p[t] for t in STAGES)), ("both",sum(p[t] for t in STAGES)+p["post"])):
         check(base-s[k]["elapsed_ns"]+s[k]["blocked_ns"] == n, "GET service differs from savings")
+    if split:
+        for stage in STAGES:
+            check(base-s[stage]["elapsed_ns"]+s[stage]["blocked_ns"] == p[stage]
+                  and large["callbacks"] <= large[stage]
+                  and all(s["callbacks"][k] <= s[stage][k] for k in METRICS),
+                  "isolated stage savings do not reconcile")
+            if p[stage]+result["totals"]["SET"][stage] == 0:
+                check(s[stage] == s["observed"], "no-op replay changed latency")
     if rate == 0:
         check(base-s["inbox"]["elapsed_ns"]+s["inbox"]["blocked_ns"] == p["inbox"],
               "GET handoff budget")
@@ -309,12 +377,14 @@ def verify(result, item, rate):
           and 0 < w <= s["observed"]["max_ns"] and b <= w+slot*PERIOD,
           "invalid head of largest queue")
     check_totals(h,rate,b-a)
+    if split:
+        verify_neighbors(peak,rate)
     check(h["inbox"] == r[16]-r[15] and all(k in ("A","I","S","P") and 0 <= low <= n
           for k,n,low in peak["phases"]) and h["phase"] == sum(n for _,n,_ in peak["phases"])
           and h["off_cpu"] == sum(low for _,_,low in peak["phases"])
           and h["poll"] == sum(n for k,n,_ in peak["phases"] if k == "P"), "inbox phase totals")
-    check(len(peak["replayed"]) == len(CASES) and peak["replayed"][0] == w
-          and all(0 <= v <= min(w,s[k]["max_ns"]) for k,v in zip(CASES,peak["replayed"],strict=True)),
+    check(len(peak["replayed"]) == len(cases) and peak["replayed"][0] == w
+          and all(0 <= v <= min(w,s[k]["max_ns"]) for k,v in zip(cases,peak["replayed"],strict=True)),
           "invalid replay of largest wait")
 
 
@@ -378,6 +448,54 @@ def collect(path, client=None):
     return rows
 
 
+def schedule(rows, trials):
+    """Reconcile all traced rows with the ordinary eight-run wire report."""
+    from wire_report import verify as verify_wire
+    paired(rows)
+    same_pair(trials,required=True)
+    check([t["case"] for t in trials] == wire_order("pcie-rotation") and
+          [trials[i-1] for i in ARMS] == [r["row"] for r in rows] and
+          len({t["digest"] for t in trials}) == 1, "unmatched traced and control runs")
+    yield "| Trial | Pages | Recorded | GET p99 µs | RTT p99 µs | Worst second p99 µs | GETs ≥250 µs |"
+    yield "|"+"---:|"*7
+    for i,t in enumerate(trials,1):
+        verify_wire(t)
+        check(t["checked"] == 58000 and t["LOAD"]["completed"] == 960000
+              and t["SET"]["samples"] == 144000 and t["CAPACITY"]["refused"] == 0
+              and t.get("publication_trace",0) == int(i in ARMS), "wrong SSD schedule or coverage")
+        g = t["GET"]
+        late = sum(w["late"] for w in t["windows"])
+        worst = max(w["p99_ns"] for w in t["windows"])
+        yield (f'| {i} | {t["info"]["scratch_descriptor_pages"]} | {"yes" if i in ARMS else "no"} | '
+               f'{g["p99_ns"]/1000:,.1f} | {g["rtt_p99_ns"]/1000:,.1f} | {worst/1000:,.1f} | {late:,} |')
+
+
+def stages(rows):
+    paired(rows)
+    yield "| Trial | Observed | Data | First flush | Descriptor | Final flush | All four | Frequent | After ready |"
+    yield "|"+"---:|"*9
+    for arm,item in zip(ARMS,rows,strict=True):
+        check(item["row"]["info"]["scratch_pcie"] == 1,"stage breakdown requires the PCIe comparison")
+        values = item["joined"]["scenarios"]
+        modes = ("observed", *STAGES, "callbacks", "frequent", "post_ready")
+        yield f"| {arm} | " + " | ".join(f'{values[k]["p99_ns"]/1000:,.1f}' for k in modes) + " |"
+
+
+def origins(rows):
+    yield "| Trial | First slot | Command | Waiting GET | Wait | Round trip | Before admission ≥ | Client peers | Server peers |"
+    yield "|"+"---:|"*9
+    for arm,item in zip(ARMS,rows,strict=True):
+        p = item["joined"]["peak"]
+        if p is None:
+            yield f"| {arm} | — | — | — | 0 | — | — | — | — |"
+            continue
+        info = p["neighbors"]
+        op = "SET" if is_write(p["head"]) else "GET"
+        yield (f'| {arm} | {p["head"]:,} | {op} | {p["slot"]:,} | {p["wait"]/1000:,.1f} | '
+               f'{(p["end"]-p["start"])/1000:,.1f} | {info["delay"]/1000:,.1f} | '
+               f'{len(info["client"])} | {len(info["server"])} |')
+
+
 def table(rows):
     paired(rows)
     modes = ("observed","post_ready","frequent","callbacks","inbox","first_combined","combined")
@@ -410,9 +528,18 @@ if __name__ == "__main__":
     mode.add_argument("--local",type=Path,help="control directory with arm1, arm2, arm5, arm6")
     mode.add_argument("--pcie",type=Path,nargs=2,metavar=("SERVER","CLIENT_GAPS"))
     mode.add_argument("--results",type=Path)
+    cli.add_argument("--schedule",type=Path,help="verify and show the eight companion PCIe runs with --results")
     args = cli.parse_args()
+    if args.schedule and not args.results:
+        cli.error("--schedule requires --results")
     if args.results:
-        print("\n".join(table(list(map(json.loads,args.results.read_text().splitlines())))))
+        rows = list(map(json.loads,args.results.read_text().splitlines()))
+        if args.schedule:
+            trials = list(map(json.loads,args.schedule.read_text().splitlines()))
+            print("\n".join(schedule(rows,trials))+"\n")
+            print("\n".join(stages(rows))+"\n")
+            print("\n".join(origins(rows))+"\n")
+        print("\n".join(table(rows)))
     else:
         for record in collect(*(args.pcie or [args.local])):
             print(json.dumps(record,separators=(",",":")))

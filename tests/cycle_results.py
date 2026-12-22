@@ -701,6 +701,24 @@ assert sum(len(r["windows"])-exact_deadlines(r)["missed_seconds"] for r in all_r
 assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 4
 
 
+# Repeat both descriptor placements with separate client and publication
+# timing and keep every uninstrumented control in the recovery counts.
+paired_runs = pcie_queue.read(repo/"docs/results/gce-paired-rotation.jsonl")
+assert [r["rotation_trial"] for r in paired_runs] == list(range(1,9))
+for row in paired_runs:
+    wire_verify(row)
+assert not ({tuple(r["kernels"].values()) for r in all_restarts} &
+            {tuple(r["kernels"].values()) for r in paired_runs})
+all_restarts += paired_runs
+assert len(all_restarts) == 65 and sum(r["checked"] for r in all_restarts) == 3770000
+assert sum(r["LOAD"]["completed"] for r in all_restarts) == 59584000
+assert sum(r["SET"]["samples"] for r in all_restarts) == 8937600
+assert sum(r["CAPACITY"]["refused"] for r in all_restarts) == 0
+assert sum(len(r["windows"]) for r in all_restarts) == 3724
+assert sum(len(r["windows"])-exact_deadlines(r)["missed_seconds"] for r in all_restarts) == 239
+assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 4
+
+
 def check_maintenance():
     import tempfile
     from owner_watch import EVENT, HEADER, LIMIT

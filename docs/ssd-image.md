@@ -2,7 +2,7 @@
 
 **Fifteen acknowledged, non-expiring values were absent from the entire captured database region.** Another 35 final records had complete copies only outside the ranges selected by the latest descriptors. The server refused to reopen the database. There was no successful recovery of this image.
 
-This is the [original failed direct UIO reattachment](remote-ssd.md#failed-recovery-on-direct-reattachment) on a virtual PCIe controller. The archive was captured **after** the attempted restart. There is no earlier image to establish when the damage occurred. The later [57 guarded trials](remote-ssd.md#recovery-coverage) all passed after fencing and an operator reset. None of these trials removed power from a physical drive.
+This is the [original failed direct UIO reattachment](remote-ssd.md#failed-recovery-on-direct-reattachment) on a virtual PCIe controller. The archive was captured **after** the attempted restart. There is no earlier image to establish when the damage occurred. The later [65 guarded trials](remote-ssd.md#recovery-coverage) all passed after fencing and an operator reset. None of these trials removed power from a physical drive.
 
 The [live interruption comparison](publication-cuts.md) reissued the same logical writes on fresh memory-backed targets, stopped the server during publication and matched each connection’s actual replies against the reopened keys. In a [separate cleanup test](relocation-cuts.md), we interrupted the move of one retired-only key version and checked both locations against the committed log. The earlier capture predates these tests and remains damaged.
 
