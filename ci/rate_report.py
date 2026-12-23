@@ -119,7 +119,7 @@ def replay(folder):
                 crossing=dict(timeline.crossing), tail=timeline.tail(), segments=timeline.segments(),
                 windows=list(timeline.windows()))
 
-def validate(folder, case, plan, row, trial, timeline):
+def validate_trial(case, plan, row, trial):
     counts = row["owner_counts"]
     keys = [3997, 3911, 4029, 4063]
     expected = dict(clients=500, preload_owners=4, keys=16000, live_first=99999984000, poll_workers=2,
@@ -139,8 +139,7 @@ def validate(folder, case, plan, row, trial, timeline):
           trial["coalesce_sets"] is case.combine and len(trial["owners"]) == len(trial["hashes"]) ==
           len(set(trial["hashes"])) == len(trial["controller_bytes"]) == len(trial["recovery_bytes"]) == 4,
           "different geometry, policy or restart")
-    check(all(re.fullmatch("[0-9a-f]{64}", h) for h in trial["hashes"] +
-              [timeline["client_sha256"], timeline["server_sha256"]]) and
+    check(all(re.fullmatch("[0-9a-f]{64}", h) for h in trial["hashes"]) and
           all(type(n) is int and n >= 0 and not n % 4096 for n in trial["controller_bytes"] + trial["recovery_bytes"])
           and sum(trial["controller_bytes"]) >= trial["before"]["pages_written"] * 4096 > 0,
           "invalid controller measurements")
@@ -156,6 +155,13 @@ def validate(folder, case, plan, row, trial, timeline):
         commands, members = owner["group_commands"], owner["group_extents"]
         check(0 <= commands <= members <= sets and bool(commands) == bool(members)
               and (case.combine or members == commands), "inconsistent SET grouping")
+
+
+def validate(folder, case, plan, row, trial, timeline):
+    validate_trial(case, plan, row, trial)
+    counts = row["owner_counts"]
+    check(all(re.fullmatch("[0-9a-f]{64}", timeline[k+"_sha256"]) for k in ("client", "server")),
+          "invalid recording fingerprints")
     tail = timeline["tail"]
     misses = timeline["crossing"]
     segments = timeline["segments"]

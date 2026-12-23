@@ -9,6 +9,8 @@ Two measurements explain why clearing the backlog alone is insufficient.
 
 **Keep coalescing optional.** With it enabled, the server issued 3,382 data commands for 7,628 grouped extents, saving 55.7% within those groups. GET p99 improved in seven of twelve pairs. At 4,000/s it improved in both orders, with 7,193 of 7,200 SETs verified by the scheduled deadlines compared with 6,244 for separate writes. At 1,600/s both pairs favored separate writes. At 800/s, switching order moved the long stall to the other policy. The 24 runs verified all 86,400 durable SET replies after drain and passed 384,000 post-restart checks.
 
+The [follow-up](controller-reads.md) splits read time at the target, observes the owner's completion polls and measures overlap with synchronous file flushes on all four controllers.
+
 ## Method
 
 The [earlier overload test](inbox.md) used 16,000 commands/s. Here every trial schedules **the same 24,000 commands** across 500 persistent mutual TLS sockets. The two client pollers share a 16-request limit per destination owner. Four native reactors each own one file-backed SPDK NVMe/TCP namespace. All processes share one ARM64 Linux Docker guest with one target poller. The server runs without a value cache. Both durability barriers and the limit of eight SETs per group stay enabled.

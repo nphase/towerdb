@@ -50,7 +50,7 @@ def stop_after_failure(proc, error):
 
 
 @contextmanager
-def target(root, images, epoch, *, pollers=None, watch_fd=None):
+def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, delay=False, sync_fd=None):
     """The socket and image paths always belong to this isolated process."""
     check(pollers in (None, 1, 4), "target CPU count")
     mask = "0xaa" if pollers == 4 else "0x2"  # CPUs 1, 3, 5 and 7 sit between owners.
@@ -85,8 +85,16 @@ def target(root, images, epoch, *, pollers=None, watch_fd=None):
     if watch_fd is not None:
         check(pollers is None, "target timing requires one poller")
         cmd = ["./tower_target", "1024", socket, str(watch_fd)]
+    if read_fd is not None:
+        check(pollers is None and watch_fd is None and len(images) == 4, "invalid read recording")
+        cmd = ["./tower_reads", socket, str(read_fd), "set-delay" if delay else "set"]
+    check(not delay or read_fd is not None, "delay requires the instrumented target")
+    if sync_fd is not None:
+        check(read_fd is not None and sync_fd != read_fd, "flush recording requires separate read trace")
+        cmd[0] = "./tower_syncs"
+        cmd.append(str(sync_fd))
     with subprocess.Popen(cmd, stdout=sys.stderr,
-                          pass_fds=() if watch_fd is None else (watch_fd,)) as proc:
+                          pass_fds=tuple(fd for fd in (watch_fd, read_fd, sync_fd) if fd is not None)) as proc:
         try:
             end = time.monotonic() + 15
             while not Path(socket).is_socket():

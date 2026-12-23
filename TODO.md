@@ -256,6 +256,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Reconstruct per-owner outstanding requests after a disconnect](docs/owner-window.md#which-owner-had-the-outstanding-work). Check the limit with a refused command still holding a permit and reconcile each owner's unresolved SETs against cold recovery.
 - [x] [Reproduce full inboxes with and without cleaning](docs/inbox.md). Join each socket's outstanding work to the destination at refusal, verify the cold scan, and compare coalesced data writes at the same owner limit.
 - [x] [Replay fixed workloads in both orders](docs/rate-sweep.md) over 500 sockets. Separate late GETs from unsent commands and reconcile controller writes with offline inspection on the cleaning controls.
+- [x] [Match read commands across four controllers](docs/controller-reads.md), time blocking file syncs and test one target thread per controller in both orders with production binaries.
+
 - [ ] Repeat 4,000 and 8,000 commands/s on independent hosts with per-controller read submission, completion and polling intervals. Keep the same bounded client, include untraced controls and run long enough to measure sustained cleaning.
 - [ ] Test bounded per-owner admission with separate clients on physical storage. Measure scheduled latency, sustained SETs per owner and end-of-window backlog across the full load. Account for the sum of independent client windows.
 - [x] [Split the live range across 20, 40 or 60 sockets](docs/turnover.md#splitting-the-live-workload-across-connections) with the same per-key order and verify acknowledged writes per owner by the scheduled deadline after restart.

@@ -71,17 +71,19 @@ def set_costs(x, sent, finish):
     return (*parts,x[11]-x[7],dequeued-x[5],x[6]-dequeued)
 
 
-def index(raw, delayed):
+def index(raw, delayed, *, set_pages=None):
     version, n, complete, every = HEADER.unpack_from(raw)
-    check(version == 1 and every == (256 if delayed else 0) and 0 < complete <= n and
+    controllers = 4 if set_pages is not None else 1
+    sectors = set_pages if set_pages is not None else 16384
+    check(version == (2 if set_pages is not None else 1) and every == (256 if delayed else 0) and 0 < complete <= n and
           HEADER.size+n*READ.size == len(raw) <= TARGET_SIZE, "bad target recording")
     by_id = defaultdict(list)
     previous = finished = 0
     for i,(qid,cid,lba,blocks,begin,end) in enumerate(READ.iter_unpack(memoryview(raw)[HEADER.size:]),1):
         key = qid,cid
-        check(0 < qid < 16 and cid < 4096 and blocks and lba+blocks <= 16384 and
-              previous <= begin and (not end or begin <= end) and
-              (not by_id[key] or by_id[key][-1][1] <= begin), "invalid command or overlapping CID reuse")
+        check(qid < 16*controllers and qid % 16 and cid < 4096 and blocks and lba+blocks <= sectors and
+              0 < begin and previous <= begin and (not end or begin <= end) and
+              (not by_id[key] or 0 < by_id[key][-1][1] <= begin), "invalid command or overlapping CID reuse")
         held = bool(every and i%every == 0)
         if held and end:
             check(end-begin >= 350000, "missing target control delay")

@@ -144,9 +144,11 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             raise
 
     @contextmanager
-    def trial_target(media, epoch, folder, target_fd=None):
+    def trial_target(media, epoch, folder, target_fd=None, **read_options):
         try:
-            with target(root, media, epoch, pollers=1 if layouts else None, watch_fd=target_fd) as counters:
+            if layouts:
+                read_options["pollers"] = 1
+            with target(root, media, epoch, watch_fd=target_fd, **read_options) as counters:
                 yield counters
         except subprocess.CalledProcessError as error:
             # The first target has exited. Use the same images and IDs
@@ -365,22 +367,27 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                     copies[dest] = ident
                 check([checksum(path) for path in copies] == baseline, "image copy mismatch")
             if sweep:
-                rate, seconds, coalesce_sets, trace_sockets = arm.rate, arm.seconds, arm.combine, True
+                from set_read_trial import capture, POLLERS
+                rate, seconds, coalesce_sets = arm.rate, arm.seconds, arm.combine
+                trace_sockets = arm.recording != "plain" and arm.recording not in POLLERS
                 options = flags + (["--coalesce-sets"] if coalesce_sets else [])
                 pct = triggers["C"] if arm.no_clean else 75
                 options[options.index("--ring-start-pct")+1] = str(pct)
-                with live_stages.socket_recording(folder, rate * seconds, True) as (req, clock):
-                    with trial_target(copies, 2 * trial, folder) as counters:
-                        with serve(OWNERS, *options, request_fd=req, **opts) as (proc, client):
-                            check(not any(counters()["bytes_written"]), "unexpected writes on open")
+                with capture(folder, arm) as (server, storage, clock):
+                    with trial_target(copies, 2 * trial, folder, **storage) as counters:
+                        with serve(OWNERS, *options, **server, **opts) as (proc, client):
+                            opened = counters()
+                            check(not any(opened["bytes_written"]), "unexpected writes on open")
                             result, info, _ = issue(proc, client, folder, timing_fd=clock)
                         final = counters()
+                    placement = dict(opening=opened, closed=final) if "pollers" in storage else {}
                     check(info["ring_start_pct"] == pct, "unexpected cleaning trigger")
                     if arm.no_clean:
                         check(info["checkpoints"] == 0 and not any(o["ring_async_commits"] for o in owner_progress(info)),
                               "unexpected control cleaning")
                     digests.add(recover(folder, copies, result, info, final["bytes_written"],
-                                        epoch=2 * trial + 1, hashes=baseline, trial_pct=pct))
+                                        epoch=2 * trial + 1, hashes=baseline, trial_pct=pct,
+                                        recording=arm.recording, **placement))
                 check(len(digests) == 1, "changed workload across rates")
                 continue
             # Lowercase runs restore the same source with recording disabled.

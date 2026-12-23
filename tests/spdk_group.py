@@ -86,7 +86,12 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
         cmd[3] = "./towerd_arrivals"
         server_env = dict(server_env, TOWER_TEST_SOCKET_FD=str(arrival_fd))
     if poll_fd is not None:
-        assert step_watch and cmd[3] == "./towerd_steps" and mtls[0] == "127.0.0.1"
+        assert mtls[0] == "127.0.0.1" and transport == TRANSPORT
+        if nvme_set:
+            assert n == 4 and not any((step_watch, expiry_watch, turn_watch, arrival_fd, scratch, pulse))
+            assert cmd[3] == "./towerd" and watch_fd is not None and request_fd is not None
+        else:
+            assert step_watch and cmd[3] == "./towerd_steps"
         cmd[3] = "./towerd_endpoints"
         server_env = dict(server_env, TOWER_TEST_POLL_FD=str(poll_fd))
     pulse_fd = None

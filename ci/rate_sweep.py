@@ -15,6 +15,7 @@ class Case(NamedTuple):
     seconds: int
     combine: bool
     no_clean: bool
+    recording: str = "sockets"
 
 
 def cases(rates=RATES, commands=COMMANDS, cleaning_control=False):

@@ -4,6 +4,8 @@
 
 The test uses Linux on Docker Desktop, with a RAM target, an authenticated client and TowerDB sharing a kernel. The [original virtual SSD incident](remote-ssd.md#what-caused-the-47-ms-tail) was on two cloud hosts. At least [8,039 reads there waited 40 ms](ssd-waits.md#before-the-client-sent-the-get) just for preceding replies. The original recording lacks the command identities and independent timestamps needed to assign that delay to one trigger.
 
+The [four-controller extension](controller-reads.md) uses a file-backed target and checks command reuse across controllers, including overlap with another controller's file flush.
+
 ## Timing the repeats
 
 Each trial starts with an empty 64 MiB NVMe/TCP namespace. SPDK runs on CPU 1, native owners on 2, 4, 6 and 8, and two Linux client workers on 10 and 11. The [driver](../ci/endpoint_trial.py) uses mutual TLS and AUTH on loopback. It preloads 7,820 mixed-width records with keys up to 256 bytes and values up to 8 KiB. It schedules 16,000 commands/s for 12 seconds on 20 serial connections with the 85/15 mix, 100 ms expiry on every sixteenth write group, a 93% reclamation threshold, packed and scaled cleaning, and durable groups of up to eight SETs. Both flushes stay enabled. Read depth is eight per owner. The cache and shared reads are off.
