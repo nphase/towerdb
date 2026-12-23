@@ -343,6 +343,28 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         from socket_routing import routing
         check("owner_sockets" in p and "ROUTES" in rows, "incomplete owner socket stream")
         route = routing(p, rows.pop("ROUTES"))
+    # Preparation changes client execution only. Keep these counters out
+    # of the logical mutation digest so matched controls can share a seed.
+    preparation = None
+    check(("prepare_depth" in p) == ("PREPARED" in rows), "missing value preparation evidence")
+    if "prepare_depth" in p:
+        stats = rows.pop("PREPARED")
+        check(live and p["live_format"] >= 2 and p["prepare_depth"] == 16
+              and set(stats) == {"total", "deferred", "overdue"}
+              and stats["total"] == offered and 0 <= stats["overdue"] <= stats["deferred"] <= offered,
+              "invalid value preparation totals")
+        preparation = dict(depth=p["prepare_depth"], **stats)
+    pinned = None
+    check(("pin_workers" in p) == ("PINNED" in rows), "missing worker CPU evidence")
+    if "pin_workers" in p:
+        assignment = rows.pop("PINNED")
+        names = [f"poll{i}" for i in range(p["poll_workers"])] + ["reporter"]
+        check(live and p["pin_workers"] == 1
+              and assignment.keys() == set(names) | ({"producer"} if preparation else set()),
+              "invalid worker CPU fields")
+        pinned = [assignment[k] for k in names]
+        check(pinned == sorted(set(pinned)) and (not preparation or assignment["producer"] == pinned[-1]),
+              "wrong worker CPU assignment")
     groups = {"GET", "SET", "REFUSED", "GET_HIT", "GET_MISS", "GET_1024", "GET_4096", "GET_8192"}
     check(set(rows) == groups | {k + "_SUM" for k in groups} |
           {"STREAM", "LOAD", "DISPATCH", "CAPACITY", "GET_LATE", "REFUSED_SLOTS",
@@ -386,6 +408,10 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
                   peak_backlog=peak_backlog, client_peak_kib=rss, digest=rows["VERSIONS"],
                   get_p99_ns=rows["GET"]["p99_ns"], get_p999_ns=rows["GET"]["p999_ns"],
                   checked=0)
+    if pinned:
+        result["pinned_cpus"] = pinned
+    if preparation:
+        result["preparation"] = preparation
     if route:
         result["routing"] = route
     if live:

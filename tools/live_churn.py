@@ -40,7 +40,8 @@ def run(args, state, owners):
            *(["--live-stages"] if args.live_stages else []),
            "--verify-mget", str(owners), "--windows-stream",
            *(["--owner-sockets", args.owner_sockets] if args.owner_sockets else []),
-           "--poll-workers", str(args.workers),
+           *(["--prepare-values"] if args.prepare_values else []),
+           "--poll-workers", str(args.workers), *(["--pin-workers"] if args.pin_workers else []),
            "--tls", args.host, args.certs / "server-ca.crt", args.certs / "client.crt",
            args.certs / "client.key", str(args.port), str(args.sockets or 20), str(args.rate), str(args.seconds),
            str(state.count)]
@@ -55,6 +56,10 @@ def run(args, state, owners):
             and result["live"].get("read_seconds") == args.read_seconds
             and result["live"]["ttl_ms"] == args.ttl_ms
             and result["live"].get("sockets", 20) == (args.sockets or 20), "unexpected schedule")
+    require(("pinned_cpus" in result) == args.pin_workers, "unexpected CPU pinning")
+    if args.pin_workers:
+        require(result["pinned_cpus"] == sorted(os.sched_getaffinity(0)), "unexpected worker assignment")
+    require(("preparation" in result) == args.prepare_values, "unexpected value preparation")
     require(result.get("routing", {}).get("mode") == args.owner_sockets, "unexpected owner socket mode")
     return result
 
@@ -145,6 +150,10 @@ def main():
                         help="use rotating socket acceptance and verify cross-owner forwarding")
     parser.add_argument("--live-stages", action="store_true", help="pair local request traces")
     parser.add_argument("--live-timing-fd", type=int, help="sealed Linux recording for local diagnostics")
+    parser.add_argument("--pin-workers", action="store_true",
+                        help="Linux run only, pin each poller and reserve the last allowed CPU for other client work")
+    parser.add_argument("--prepare-values", action="store_true",
+                        help="run only, generate up to 16 live payloads per socket on one additional worker")
     parser.add_argument("--rate", type=int)
     parser.add_argument("--seconds", type=int)
     parser.add_argument("--read-seconds", type=int,
@@ -162,6 +171,11 @@ def main():
                                          or (args.seconds - args.read_seconds) % 2 or args.sockets
                                          or args.owner_sockets or args.live_timing_fd is not None):
         parser.error("--read-seconds needs equal mixed halves, 20 sockets and no live timing")
+    if args.pin_workers and (not mutate or not hasattr(os, "sched_getaffinity")
+                             or len(os.sched_getaffinity(0)) != args.workers + 1):
+        parser.error("--pin-workers requires Linux run with one more allowed CPU than pollers")
+    if args.prepare_values and not mutate:
+        parser.error("--prepare-values requires run")
     if args.require_turnover and mutate:
         parser.error("--require-turnover requires verify")
     if args.expiry_wait_ms is not None and (mutate or args.expiry_wait_ms < 0):

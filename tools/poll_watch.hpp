@@ -114,16 +114,45 @@ class PollWatch {
 #endif
     }
 
-    static void pin_reporter(int cpu) {
+    static std::vector<int> worker_cpus(int workers) {
+#ifdef __linux__
+        cpu_set_t mask;
+        if (sched_getaffinity(0, sizeof(mask), &mask) || CPU_COUNT(&mask) != workers + 1)
+            throw std::invalid_argument("need one CPU per poller and one for reporting and preparation");
+        std::vector<int> cpus;
+        for (int i = 0; i < CPU_SETSIZE; ++i)
+            if (CPU_ISSET(i, &mask))
+                cpus.push_back(i);
+        return cpus;
+#else
+        (void)workers;
+        throw std::invalid_argument("pinning requires Linux CPU affinity");
+#endif
+    }
+
+    static void verify_cpu(int cpu) {
+#ifdef __linux__
+        cpu_set_t mask;
+        if (sched_getaffinity(0, sizeof(mask), &mask) || CPU_COUNT(&mask) != 1 ||
+            !CPU_ISSET(cpu, &mask) || sched_getcpu() != cpu)
+            throw std::runtime_error("unexpected benchmark CPU");
+#else
+        (void)cpu;
+        throw std::invalid_argument("pinning requires Linux CPU affinity");
+#endif
+    }
+
+    static void pin_thread(int cpu) {
 #ifdef __linux__
         cpu_set_t only;
         CPU_ZERO(&only);
         CPU_SET(cpu, &only);
         if (sched_setaffinity(0, sizeof(only), &only))
-            throw std::runtime_error("cannot isolate reporter CPU");
+            throw std::runtime_error("cannot pin benchmark thread");
+        verify_cpu(cpu);
 #else
         (void)cpu;
-        throw std::invalid_argument("reporter requires Linux CPU affinity");
+        throw std::invalid_argument("pinning requires Linux CPU affinity");
 #endif
     }
 

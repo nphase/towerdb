@@ -2,6 +2,8 @@
 #include "../tools/latency_connection.hpp"
 #include "../tools/mixed_records.hpp"
 #include "../tools/live_schedule.hpp"
+#include "../tools/live_payloads.hpp"
+#include <thread>
 #include <vector>
 #include "../tools/poll_gaps.hpp"
 #include "../tools/sample_queue.hpp"
@@ -95,7 +97,40 @@ void live_schedule() {
     require(!history.before(1, 0).expiring && !history.before(0, 100).expiring);
 }
 
+void prepared_values() {
+    bench::live::PayloadQueue q;
+    std::string data;
+    require(!q.take(0, data));
+    auto make = [](int64_t i) { return std::to_string(i) + std::string(8192, char(i % 256)); };
+    constexpr int64_t depth = bench::live::PayloadQueue::depth;
+    for (int64_t i = 0; i < depth; ++i)
+        require(q.offer(i, [&] { return make(i); }));
+    require(!q.offer(depth, []() -> std::string { throw std::runtime_error("full"); }));
+    reject([&] { q.take(1, data); });
+    reject([&] { q.completed(); });
+    require(q.take(0, data) && data == make(0));
+    require(q.offer(depth, [&] { return make(depth); }));
+    require(data == make(0)); // reusing the cell cannot change an outstanding reply
+    for (int64_t i = 1; i <= depth; ++i)
+        require(q.take(i, data) && data == make(i));
+    reject([&] { q.offer(42, []() -> std::string { throw std::runtime_error("generator"); }); });
+    require(!q.take(42, data));
+    constexpr int64_t base = 100000000000LL;
+    std::jthread producer([&](std::stop_token stop) {
+        for (int64_t i = base; i < base+2048 && !stop.stop_requested();)
+            if (q.offer(i, [&] { return make(i); }))
+                ++i;
+    });
+    for (int64_t i = base; i < base+2048;) {
+        if (q.take(i, data))
+            require(data == make(i++));
+    }
+    producer.join();
+    require(q.completed() == depth+1+2048);
+}
+
 int main() {
+    prepared_values();
     live_schedule();
     // Overflow must preserve the unread entries. Exercise repeated reuse.
     bench::SampleQueue<int, 3> queue;

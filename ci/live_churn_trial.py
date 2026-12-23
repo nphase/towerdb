@@ -68,7 +68,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     vary_client = comparison in client_placement.ORDERS
     if vary_client:
         topology = client_placement.topology()
-        masks = client_placement.masks(topology)
+        masks = client_placement.masks(topology, prepare=comparison in client_placement.PREPARATION)
     if comparison in ROOM_ORDERS or comparison in read_interval.DUTY_ORDERS or vary_client:
         triggers.update(dict.fromkeys(ROOM_MODES, ROOM_PCT))
     if comparison and "C" in comparison:
@@ -145,6 +145,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                           "--rate", str(rate), "--seconds", str(seconds), "--ttl-ms", "100",
                           *(["--read-seconds", str(read_seconds)] if read_seconds else []),
                           "--latency", "./latency", *(["--sockets", str(sockets)] if sockets else []),
+                          *(["--pin-workers"] if comparison in client_placement.PREPARATION else []),
+                          *(["--prepare-values"] if comparison in client_placement.PREPARATION and mode == "G" else []),
                           *(["--owner-sockets", socket_policy] if socket_policy else []), timing_fd=timing_fd)
 
         extra = {}
@@ -394,7 +396,7 @@ if __name__ == "__main__":
                           "D paces by pages and drains after 100 ms of write inactivity, "
                           "H uses a 76 percent trigger, E adds page pacing and idle drain at that trigger, "
                           "J adds a 50 percent duty after overlapping GETs in E's idle drain, "
-                          "K runs E with the client on separate guest cores, "
+                          "K runs E with the client on separate guest cores, F pins the client and G adds prepared values, "
                           "I scans during foreground publication, M also scans during maintenance, "
                           "U uses mixed socket placement, L sends to the owning reactor, "
                           "O uses ordinary set pages, R rotates through 512 descriptor pages, "
@@ -440,7 +442,7 @@ if __name__ == "__main__":
         check(args.compare_reads in read_interval.ORDERS and args.settle_cleaning
               and not args.trace_stalls and not args.post_cleanup
               and (args.count, args.seconds, args.read_seconds, args.rate) in read_interval.FIXTURES,
-              "read interval needs AD, HE, EJ or EK controls, a supported schedule and settlement")
+              "read interval needs AD, HE, EJ, EK or FG controls, a supported schedule and settlement")
     elif args.compare_reads in ROOM_ORDERS:
         check(args.settle_cleaning and not args.trace_stalls and not args.post_cleanup
               and (args.count, args.seconds) in ((16000, 12), (1000000, 120)),

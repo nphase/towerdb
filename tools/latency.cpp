@@ -2,6 +2,7 @@
 #include "histogram.hpp"
 #include "mixed_records.hpp"
 #include "live_schedule.hpp"
+#include "live_payloads.hpp"
 #include "store.hpp"
 #include "request_trace.hpp"
 #if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
@@ -306,6 +307,13 @@ int main(int argc, char** argv) try {
         argc -= 2;
         argv += 2;
     }
+    const bool prepare_values = argc > 1 && std::string_view(argv[1]) == "--prepare-values";
+    if (prepare_values) {
+        if (!live_first || !streaming)
+            return 2;
+        --argc;
+        ++argv;
+    }
     int poll_workers = 0;
     if (argc > 2 && std::string_view(argv[1]) == "--poll-workers") {
         size_t used = 0;
@@ -314,6 +322,13 @@ int main(int argc, char** argv) try {
             return 2;
         argc -= 2;
         argv += 2;
+    }
+    const bool pin_workers = argc > 1 && std::string_view(argv[1]) == "--pin-workers";
+    if (pin_workers) {
+        if (!live_first || !poll_workers)
+            return 2;
+        --argc;
+        ++argv;
     }
     int watch_cpu = -1;
     if (argc > 2 && std::string_view(argv[1]) == "--watch-cpu") {
@@ -381,7 +396,7 @@ int main(int argc, char** argv) try {
                "latency [--trace-capacity | --trace-requests | --trace-arrivals | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
                "latency --churn-ms N --live-range FIRST [--read-seconds N] [--live-timing-fd FD [--live-stages]] --verify-mget OWNERS --windows-stream "
-               "[--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N --tls HOST CA CERT KEY PORT 20|40|60 RATE SECONDS KEYS\n"
+               "[--owner-sockets single|mixed|local|next | --queue-origins FILE] [--prepare-values] --poll-workers N [--pin-workers] --tls HOST CA CERT KEY PORT 20|40|60 RATE SECONDS KEYS\n"
                "40 or 60 connections require --windows-stream without a clock observer\n";
         return 2;
     }
@@ -451,6 +466,7 @@ int main(int argc, char** argv) try {
     }
     if (watch_cpu >= 0)
         bench::PollWatch::validate(poll_workers, watch_cpu, report_cpu);
+    const auto cpus = pin_workers ? bench::PollWatch::worker_cpus(poll_workers) : std::vector<int>{};
     auto operations = int64_t(rate) * seconds;
 #ifdef TOWER_POLL_STEPS
     if (!relative_trace || !tls || !poll_gaps || !announce || poll_workers != 2 ||
@@ -573,6 +589,10 @@ int main(int argc, char** argv) try {
         std::cout << " capacity=1 key_bytes=256";
     if (read_seconds)
         std::cout << " read_seconds=" << read_seconds;
+    if (pin_workers)
+        std::cout << " pin_workers=1";
+    if (prepare_values)
+        std::cout << " prepare_depth=" << bench::live::PayloadQueue::depth;
     if (split)
         std::cout << " key_lanes=" << mix::clients;
     if (route_mode)
@@ -705,6 +725,8 @@ int main(int argc, char** argv) try {
         bench::Connection* socket = nullptr;
         std::mt19937 rng, cohort;
         bool read = false, popular = false, previous_read = false;
+        bool waiting_value = false, due_without_value = false;
+        uint64_t deferred = 0, overdue = 0;
         uint8_t width = 0;
         mix::State* state = nullptr;
         int ttl = 0;
@@ -734,9 +756,63 @@ int main(int argc, char** argv) try {
         if (split)
             lanes.back().slot = seek(i, i % mix::clients);
     }
+    // Keep value generation off socket workers without changing which
+    // version is expected. A backed-up lane cannot block other lanes.
+    using PayloadQueue = bench::live::PayloadQueue;
+    auto payloads = prepare_values ? std::make_unique<PayloadQueue[]>(clients) : nullptr;
+    std::jthread producer;
+    if (payloads) {
+        producer = std::jthread([&](std::stop_token stop) {
+            try {
+                if (pin_workers)
+                    bench::PollWatch::pin_thread(cpus.back());
+                std::vector<int64_t> next(clients);
+                for (int i = 0; i < clients; ++i)
+                    next[i] = split ? seek(i, i % mix::clients) : i;
+                for (int64_t remaining = operations; remaining && !stop.stop_requested() && !failed;) {
+                    bool advanced = false;
+                    for (int i = 0; i < clients; ++i) {
+                        auto& slot = next[i];
+                        if (slot >= operations)
+                            continue;
+                        if (payloads[i].offer(slot, [&] {
+                                auto target = interval.target(*live, slot);
+                                auto logical = interval.mixed_slot(slot);
+                                auto read = interval.contains(slot) || !mix::churn_write(logical);
+                                return value(target.offset, read ? target.version : logical + 1);
+                            })) {
+                            slot = split ? seek(i, slot + mix::clients) : slot + clients;
+                            --remaining;
+                            advanced = true;
+                        }
+                    }
+                    if (!advanced)
+                        std::this_thread::sleep_for(microseconds(25));
+                }
+                if (pin_workers)
+                    bench::PollWatch::verify_cpu(cpus.back());
+            } catch (const std::exception& e) {
+                if (!failed.exchange(true))
+                    first_error = std::string("preparing live values: ") + e.what();
+            }
+        });
+    }
     auto prepare = [&](int i, Lane& l) {
         auto j = l.slot;
         l.target = start + nanoseconds((j / rate) * 1000000000LL + (j % rate) * 1000000000LL / rate);
+        if (payloads) {
+            if (!payloads[i].take(j, l.data)) {
+                if (!l.waiting_value)
+                    ++l.deferred;
+                l.waiting_value = true;
+                if (!l.due_without_value && Clock::now() >= l.target) {
+                    l.due_without_value = true;
+                    ++l.overdue;
+                }
+                return;
+            }
+            l.waiting_value = l.due_without_value = false;
+        }
         uint64_t k = l.rng();
         if (keys > UINT32_MAX)
             k = (k << 32) | l.rng();
@@ -755,7 +831,8 @@ int main(int argc, char** argv) try {
                 l.width = mix::width(k);
             }
             l.ttl = !l.read && mix::timed(logical) ? ttl_ms : 0;
-            l.data = value(k, l.read ? l.state->version : logical + 1);
+            if (!payloads)
+                l.data = value(k, l.read ? l.state->version : logical + 1);
         } else if (mixed) {
             const int id = mix::write_key(j);
             l.read = id < 0;
@@ -897,6 +974,8 @@ int main(int argc, char** argv) try {
                     }
                     return;
                 }
+                if (pin_workers)
+                    bench::PollWatch::pin_thread(cpus[w]);
                 auto* progress = watch ? &watch->workers[w] : nullptr;
 #if defined(TOWER_SCRATCH) || defined(TOWER_POLL_STEPS)
                 tower::scratch::WorkerProgress steps(worker_log ? &worker_log->threads[w] : nullptr);
@@ -915,6 +994,11 @@ int main(int argc, char** argv) try {
                         auto& l = lanes[i];
                         if (l.slot >= operations)
                             continue;
+                        if (l.waiting_value) {
+                            prepare(i, l);
+                            if (l.waiting_value)
+                                continue;
+                        }
                         const auto now = Clock::now();
 #if defined(TOWER_SCRATCH) || defined(TOWER_POLL_STEPS)
                         if (worker_log)
@@ -998,6 +1082,10 @@ int main(int argc, char** argv) try {
 #endif
                 if (progress)
                     progress->sample(Clock::now());
+                if (pin_workers) {
+                    i = w;
+                    bench::PollWatch::verify_cpu(cpus[w]);
+                }
             } catch (const std::exception& e) {
 #ifdef TOWER_PUBLICATION_CUT
                 const std::string_view reason(e.what());
@@ -1191,14 +1279,20 @@ int main(int argc, char** argv) try {
         try {
             // Workers already inherited a mask excluding both dedicated CPUs.
             if (report_cpu >= 0)
-                bench::PollWatch::pin_reporter(report_cpu);
+                bench::PollWatch::pin_thread(report_cpu);
+            if (pin_workers)
+                bench::PollWatch::pin_thread(cpus.back());
             report_windows();
+            if (pin_workers)
+                bench::PollWatch::verify_cpu(cpus.back());
         } catch (...) {
             failed = true;
             throw;
         }
     }
     pool.clear();
+    if (producer.joinable())
+        producer.join();
 #ifdef TOWER_SCRATCH
     if (!failed && !recorded_gaps.empty())
         std::copy(gaps.begin(), gaps.end(), recorded_gaps.begin());
@@ -1287,6 +1381,25 @@ int main(int argc, char** argv) try {
         origins->close();
     if (route_mode)
         routes.finish(preload, std::cout);
+    if (pin_workers) {
+        std::cout << "PINNED reporter=" << cpus.back();
+        for (int w = 0; w < workers; ++w)
+            std::cout << " poll" << w << '=' << cpus[w];
+        if (payloads)
+            std::cout << " producer=" << cpus.back();
+        std::cout << '\n';
+    }
+    if (payloads) {
+        uint64_t total = 0, deferred = 0, overdue = 0;
+        for (int i = 0; i < clients; ++i) {
+            total += payloads[i].completed();
+            deferred += lanes[i].deferred;
+            overdue += lanes[i].overdue;
+        }
+        if (total != uint64_t(operations))
+            throw std::runtime_error("incomplete prepared values");
+        std::cout << "PREPARED total=" << total << " deferred=" << deferred << " overdue=" << overdue << '\n';
+    }
     if (streaming) {
         uint64_t peak = 0;
         for (int i = 0; i < clients; ++i)

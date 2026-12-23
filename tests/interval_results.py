@@ -295,6 +295,8 @@ with tempfile.TemporaryDirectory() as tmp:
 # Recompute the two masks from guest topology. Keep CPU 11 unchanged.
 layout = [[n, 0, n % 8] for n in range(16)]
 assert client_placement.masks(layout) == {"E": [10, 11], "K": [11, 13]}
+assert client_placement.masks(layout, prepare=True) == {"F": [11, 13, 15], "G": [11, 13, 15]}
+reject(lambda: client_placement.masks([row for row in layout if row[2] != 7], prepare=True))
 reject(lambda: client_placement.masks(layout + [layout[0]]))
 reject(lambda: client_placement.masks([[n, 0, n] for n in range(16)]))
 reject(lambda: client_placement.masks([r for r in layout if r[2] not in (5, 7)]))
@@ -381,6 +383,28 @@ with tempfile.TemporaryDirectory() as tmp:
             values[1] -= 1
         path.write_text(json.dumps(row))
         reject(lambda: compare(pair, "EK"))
+
+
+# CPU claims must account for all pollers and the payload worker.
+with tempfile.TemporaryDirectory() as tmp:
+    log = Path(tmp)/"stream.txt"
+    original = (duty_records/"mask"/"1-E"/"stream.txt").read_text()
+    pins = "PINNED reporter=15 poll0=11 poll1=13"
+    header = "pin_workers=1 prepare_depth=16 "
+    prepared = "PREPARED total=48000 deferred=92 overdue=17"
+    fixture = header + original.replace("STREAM peak", pins+" producer=15\n"+prepared+"\nSTREAM peak", 1)
+    log.write_text(fixture)
+    row = verify(log)
+    assert row["pinned_cpus"] == [11, 13, 15]
+    assert row["preparation"] == dict(depth=16, total=48000, deferred=92, overdue=17)
+    assert row["digest"] == verify(duty_records/"mask"/"1-E"/"stream.txt")["digest"]
+    for before, after in [("poll1=13", "poll1=11"), ("producer=15", "producer=11"),
+                          ("pin_workers=1 ", ""), (pins+" producer=15\n", ""),
+                          ("prepare_depth=16 ", ""), ("overdue=17", "overdue=93"),
+                          ("total=48000", "total=47999"), (prepared+"\n", "")]:
+        assert before in fixture
+        log.write_text(fixture.replace(before, after, 1))
+        reject(lambda: verify(log))
 
 
 # One late GET waited behind a SET. One on-time GET waited behind a GET.

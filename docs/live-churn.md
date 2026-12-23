@@ -64,6 +64,8 @@ To test [40 or 60 connections](turnover.md#splitting-the-live-workload-across-co
 
 To measure [forwarding between reactors](owner-sockets.md), add `--owner-sockets mixed` or `--owner-sockets local` to the run command on a dedicated server using `--rotate-accept`. Keep the normal verification command. The first policy rotates the origin and the second sends to each key's owner. Both use one socket per lane per owner and allow one outstanding operation per lane. Omit timing descriptors and all other traffic.
 
+To move the generation of expected reply bytes and SET payloads off the pollers, add [`--prepare-values`](live-payloads.md) to `live_churn.py run`. This works with 20, 40 and 60 connections. The normal verifier reads the settings from the log. On Linux, `--pin-workers` uses an inherited mask with exactly one more CPU than the number of pollers. Reserve the last CPU for reporting and any payload generation thread.
+
 ## Reconstructing the final values
 
 Each group of 20 scheduled arrivals contains 17 GETs and three SETs. The writers rotate across 20 logical lanes. Each lane visits its keys once per write cycle in a fixed permutation. GETs sample that permutation with replacement. This gives predictable coverage of updates and differs from the [mixed-width workload](stream.md), where both operations sample with replacement. Every sixteenth group puts a deadline on its three writes when `--ttl-ms` is positive. Zero disables expiry.

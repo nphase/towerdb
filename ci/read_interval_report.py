@@ -136,7 +136,12 @@ def match_windows(folder, trials, order):
         pair = trials[i:i+2]
         check(all("read_interval" in t for t in pair) and pair[0]["trial_pct"] == pair[1]["trial_pct"],
               "expected a fixed trigger and continuous reads in both runs")
-        if order in client_placement.ORDERS:
+        if order in client_placement.PREPARATION:
+            ordinary, paced = sorted(pair, key=lambda t: "preparation" in t)
+            check(ordinary["client_cpus"] == paced["client_cpus"] and
+                  "preparation" not in ordinary and "preparation" in paced and
+                  "pacing" in ordinary and "pacing" in paced, "unmatched payload preparation")
+        elif order in client_placement.ORDERS:
             ordinary, paced = sorted(pair, key=lambda t: t["client_cpus"] != client_placement.ORIGINAL)
             check("pacing" in ordinary and "pacing" in paced, "need page pacing in both placements")
         elif order in DUTY_ORDERS:
@@ -263,6 +268,15 @@ def tables(trials):
             yield (f'| {t["trial"]} | {cpus} | {t["p99_ms"]*1000:,.1f} | {t["rtt_p99_ms"]*1000:,.1f} | '
                    f'{t["set_p99_ms"]*1000:,.1f} | {t["late"]:,} | {t["missed"]} | {coverage} | '
                    f'{t["controller_write_ratio"]:.2f} |')
+        if any("preparation" in t for t in trials):
+            yield ""
+            yield "| Run | Values generated in advance | Empty on first check | Empty at or after due time | GET dispatch p99 µs | SET p99 µs | Late GETs with prior wait |"
+            yield "|---|---:|---:|---:|---:|---:|---:|"
+            for t in trials:
+                p = t.get("preparation")
+                stats = f'{p["total"]:,} | {p["deferred"]:,} | {p["overdue"]:,}' if p else "— | — | —"
+                yield (f'| {t["trial"]} | {stats} | {t["dispatch_p99_ms"]*1000:,.1f} | '
+                       f'{t["set_p99_ms"]*1000:,.1f} | {t["read_interval"]["delay"]["blocked"]:,} |')
         if any(t["turnover"] for t in trials):
             yield ""
             yield "| Run | Minimum SETs by deadline | Full spans per owner, at least | GETs after first span | Late after first span | Worst GET p99 after first span µs |"

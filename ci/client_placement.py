@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: BUSL-1.1
-"""Compare a client sharing an owner core with a client on separate guest cores."""
+"""Validate guest CPU placement for the live TLS workload and preparation trials."""
 import os
 from pathlib import Path
 
 from durable_report import check
 
-ORDERS = ("EK", "KE", "EKKE", "KEEK")
+PREPARATION = ("FG", "GF", "FGGF", "GFFG", "FGGFGFFG")
+ORDERS = ("EK", "KE", "EKKE", "KEEK", *PREPARATION)
 ORIGINAL = [10, 11]
 OWNERS = [2, 4, 6, 8]
 TARGET = 1
@@ -20,8 +21,8 @@ def topology():
     return rows
 
 
-def masks(rows):
-    """Keep one worker CPU unchanged. Prefer a spare in the same logical CPU range."""
+def masks(rows, *, prepare=False):
+    """Keep both timing policies on the same three non-storage cores in F/G."""
     check(all(len(row) == 3 and all(type(n) is int and n >= 0 for n in row) for row in rows),
           "invalid guest topology")
     cores = {cpu: (package, core) for cpu, package, core in rows}
@@ -29,6 +30,16 @@ def masks(rows):
           "missing or duplicate CPU")
     storage = {cores[cpu] for cpu in [*OWNERS, TARGET]}
     check(len(storage) == 1 + len(OWNERS), "storage threads share cores")
+    if prepare:
+        cpus = []
+        used = storage.copy()
+        for cpu in sorted(cores, key=lambda c: (c < min(ORIGINAL), c)):
+            if cores[cpu] not in used:
+                used.add(cores[cpu])
+                cpus.append(cpu)
+                if len(cpus) == 3:
+                    return {"F": sorted(cpus), "G": sorted(cpus)}
+        raise ValueError("need three client cores separate from the owners and target")
     common = [cpu for cpu in ORIGINAL if cores[cpu] not in storage]
     check(len(common) == 1 and any(cores[c] == cores[o] for c in ORIGINAL for o in OWNERS),
           "need exactly one client CPU sharing an owner core")
@@ -39,7 +50,7 @@ def masks(rows):
 
 
 def verify(placement, mode):
-    expected = masks(placement["topology"])[mode]
+    expected = masks(placement["topology"], prepare=mode in ("F", "G"))[mode]
     check(placement["owners"] == OWNERS and placement["target"] == TARGET
           and placement["client"] == expected, "different client or storage affinity")
     return expected
