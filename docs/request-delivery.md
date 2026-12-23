@@ -20,6 +20,10 @@ Use the [clock bounds](exchange-bounds.md) with a maximum relative rate differen
 
 The result is a lower bound on elapsed time **after the client write and before the server observed the socket**. The interval can include network transit, time waiting for a server poll, and scheduling delays at either end. A poll can reflect partial input. The count `delayed` includes only observations with `POLLIN` and a bound of at least 250 µs. The report separately measures the time from poll return to the first TLS call, the span of all receive calls including retries, the remaining time to admission, and the interval from admission until the reply was ready. The last interval includes any queueing, forwarding and storage work.
 
+### Classifying long round trips
+
+For round trips of at least 1 ms, count an interval only if it must occupy more than half the round trip. The four candidates are the time between write completion and the poll returning with readable input, poll return to admission, admission to reply readiness, and reply readiness to client verification. For the two intervals entirely on the server, multiply elapsed time by 0.95 and round down. For the final interval, subtract the latest feasible reply readiness from client verification and clip at zero. If no interval clears half the round trip, the request stays unresolved. The partition excludes waiting behind prior replies before dispatch.
+
 ## Two local forced restarts
 
 **All 288,000 timed SETs succeeded, and both cold reopens matched every one of the 58,000 expected keys and expirations.** The [two runs](results/docker-request-delivery.jsonl) used SPDK over NVMe/TCP on a temporary memory filesystem inside one shared Linux VM. They used 20 persistent mutual TLS connections, two polling workers and four storage owners. Each scheduled 16,000 commands per second for 60 seconds with 85% reads. After collecting the client log the driver killed the server, left the target powered and reopened the same data. These are process crashes on a local fixture. They do not increase the count of virtual PCIe restarts.
@@ -42,7 +46,9 @@ In the second run all 960,000 exchanges matched the server recording. For **33,3
 - **GET 555,883** took 145.918 ms round trip. After 9.5 µs the client had finished its TLS write. At least 126.577 ms then passed before the server poll returned. The poll itself took 5.541 µs, and another 20.709 µs elapsed before admission. This does not locate the packet on the wire or indicate when the server could first have read it.
 - **GET 884,227** took 498.345 ms round trip. The server spent 491.717 ms from admission to reply readiness. Of that time, 490.159 ms was spent queued after the storage owner received the request. The read itself took 101.250 µs. This recording cannot distinguish a device pause from a delay in running the code that handles completion.
 
-Keep the independent cloud comparison open. Neither local trace measures the network path of the original incident.
+Of 197,643 GET round trips at or above 1 ms in the second local run, the time from admission to reply readiness dominated 115,165. Reply readiness to verification dominated 55,799, write completion to poll return dominated 11,117 and poll return to admission dominated 383. The remaining 15,179 had no proven majority.
+
+The [next cloud comparison](delivery-cache.md) tested a new pair of hosts. Neither local trace measures the network path of the original incident.
 
 ## Reproduction
 

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Per-connection boundaries, including loss between requests and corrupt recordings."""
+from copy import deepcopy
 import json
 from pathlib import Path
 import sys
@@ -85,6 +86,17 @@ row = delivery.intervals(0, server, sample, 1130, 1150, 1180, clock)
 assert row["before_admission_min_ns"] == 120 and row["write_to_poll_min_ns"] == 50
 assert row["to_read_ns"] == row["to_admission_ns"] == row["poll_ns"] == 10
 assert row["during"] == 1 and row["read_ns"] == 20 and row["readable"] == 1
+assert delivery.dominant(row, 200, 150) == "unresolved"
+simple = dict(row, rtt_ns=100, write_to_poll_min_ns=0, to_read_ns=0, read_ns=0,
+              to_admission_ns=0, admitted_to_ready_ns=0)
+assert delivery.dominant(dict(simple, write_to_poll_min_ns=51), 100, 100) == "write_to_poll"
+assert delivery.dominant(dict(simple, write_to_poll_min_ns=51, readable=0), 100, 100) == "unresolved"
+assert delivery.dominant(dict(simple, to_read_ns=53), 100, 100) == "unresolved"
+assert delivery.dominant(dict(simple, read_ns=54), 100, 100) == "poll_to_admission"
+assert delivery.dominant(dict(simple, admitted_to_ready_ns=54), 100, 100) == "service"
+assert delivery.dominant(simple, 100, 49) == "reply"
+assert delivery.dominant(simple, 100, 50) == "unresolved"
+reject(delivery.dominant, dict(simple, admitted_to_ready_ns=54), 100, 45)
 overlap = (10, 20, 96, *sample[3:])
 assert delivery.intervals(0, server, overlap, 1130, 1150, 1180, clock)["write_to_poll_min_ns"] == 0
 reject(delivery.intervals, 1, server, sample, 1130, 1150, 1180, clock)
@@ -118,8 +130,67 @@ if results.exists():
             stages = record["server_ns"]
             assert sum(stages[k] for k in delivery.STAGES[:10]) == record["admitted_to_ready_ns"]
     gets = both["delivery"]["GET"]
+    assert sum(gets["long_rtt"].values()) == 197643 and gets["long_rtt"]["service"] == 115165
     assert gets["delayed"] == 33348 and both["delivery"]["SET"]["delayed"] == 5690
     assert gets["largest_bound"]["write_to_poll_min_ns"] == 126577545
     assert gets["longest"]["server_ns"]["queue"] == 490158500
+
+    # Verify the saved count of GET and SET round trips >= 1 ms.
+    trace = dict(client_sha256=both["client_sha256"], trace_sha256=both["delivery"]["trace_sha256"],
+                 large=dict(GET=dict(samples=197643), SET=dict(samples=81978)))
+    item = dict(row=both, trace=trace)
+    detail = dict(both["delivery"], client_sha256=both["client_sha256"], tcp=both["tcp"])
+    delivery.verify_pair(item, detail)
+    reject(delivery.verify_pair, item, dict(detail, clock_rate_percent=0))
+    reject(delivery.verify_pair, item, dict(detail, client_sha256=first["client_sha256"]))
+    wrong = deepcopy(detail)
+    wrong["GET"]["long_rtt"]["unresolved"] += 1
+    reject(delivery.verify_pair, item, wrong)
+    wrong = deepcopy(detail)
+    wrong["SET"]["longest"]["server_ns"]["queue"] += 1
+    reject(delivery.verify_pair, item, wrong)
+
+remote = repo/"docs/results/gce-request-delivery.jsonl"
+if remote.exists():
+    trials = list(map(json.loads, remote.with_name("gce-delivery-cache.jsonl").read_text().splitlines()))
+    socket_runs = list(map(json.loads, remote.read_text().splitlines()))
+    traced = [item for item in trials if "trace" in item]
+    assert [r["row"]["cache_trial"] for r in traced] == [1,2,5,6]
+    assert len({r["server_sha256"] for r in socket_runs}) == 4
+    for item, details in zip(traced, socket_runs, strict=True):
+        delivery.verify_pair(item, details)
+    reject(delivery.verify_pair, traced[0], socket_runs[1])
+    groups = [[d for item,d in zip(traced, socket_runs, strict=True) if item["row"]["info"]["cache_mib"] == mib]
+              for mib in (0,512)]
+    totals = [[sum(d["GET"]["long_rtt"][k] for d in subset) for k in delivery.STEPS] for subset in groups]
+    assert totals == [[163,0,4029,118,135], [65,0,2,93,55]]
+    assert sum(d["tcp"]["during"] + d["tcp"]["between"] for d in socket_runs) == 1
+    get = socket_runs[0]["GET"]["largest_bound"]
+    put = socket_runs[0]["SET"]["longest"]
+    assert (get["slot"], put["slot"], get["during"], put["during"]) == (316030,316034,0,1)
+    assert get["origin"] == put["origin"] and get["owner"] == put["owner"] == 3
+    assert put["start_ns"]-get["start_ns"] == 249854
+    assert put["poll_return_ns"]-get["poll_return_ns"] == 8221
+    peak = socket_runs[-1]["peak"]
+    chain = peak["chain"]
+    assert (len(chain),chain[0]["slot"],chain[-1]["slot"]) == (17,944401,944721)
+    assert not any(r["during"] for r in chain)
+    assert sum(r["server_ns"]["queue"] for r in chain[:-1]) == 22897428
+    assert [delivery.replay_queue(peak, k) for k in (0,50,95)] == [17127726,5071920,446532]
+    reject(delivery.replay_queue, peak, 101)
+    broken = deepcopy(socket_runs[-1])
+    del broken["peak"]["chain"][4]
+    reject(delivery.verify_pair, traced[-1], broken)
+    runs = [t["row"] for t in trials]
+    assert sum(r["SIZ"]["p99_ns"] >= 250000 for r in runs) == 7
+    assert all(r["SIZ"]["8192_p99_ns"] >= 250000 and r["GET"]["rtt_p99_ns"] >= 250000 for r in runs)
+    assert max(r["GET"]["max_ns"] for r in runs) == 17127726
+    for mib, late, pages in ((0,3134271,12411816), (512,134363,0)):
+        group = [r for r in runs if r["info"]["cache_mib"] == mib]
+        assert len(group) == 4 and sum(r["info"]["trial_pages_read"] for r in group) == pages
+        assert sum(w["late"] for r in group for w in r["windows"]) == late
+    for i in range(0,8,2):
+        uncached, cached = sorted(runs[i:i+2], key=lambda x: x["info"]["cache_mib"])
+        assert uncached["GET"]["p99_ns"] > cached["GET"]["p99_ns"]
 
 print("Verified per-socket retransmission brackets, idle gaps, arrival bounds and corruption rejection")

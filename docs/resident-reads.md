@@ -2,6 +2,8 @@
 
 The [descriptor experiment](descriptor-rotation.md) reduced severe stalls on a virtual SSD. Most GETs still exceeded 250 µs. This trial separates two questions. What changes if the owner never has to read from the SSD? How fast can these same connections deliver comparable replies without involving a database?
 
+[A repeat on another host pair](delivery-cache.md) missed 250 µs in all four cached minutes. Seven of eight response-only trials on that pair also missed it. The results below describe the original machines.
+
 ## Virtual SSD results
 
 **All four full-cache minutes met the 250 µs scheduled GET p99 goal.** On [these eight trials](results/gce-cache.jsonl), the full-cache runs reached 224–241 µs. The uncached results ranged from 743 µs to 1.29 ms. Keeping all 512 MiB in RAM improved both GET and durable SET latency in all four comparisons. The two sides of each pair had the same tracing settings. The second pass reversed the order within each pair.

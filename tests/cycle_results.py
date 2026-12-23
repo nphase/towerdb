@@ -719,6 +719,22 @@ assert sum(len(r["windows"])-exact_deadlines(r)["missed_seconds"] for r in all_r
 assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 4
 
 
+# Repeat the cache comparison with both socket endpoints on a fresh pair.
+delivery_items = pcie_queue.read(repo/"docs/results/gce-delivery-cache.jsonl")
+assert len(rotation_pairs(delivery_items, cache=True)) == 4
+delivery_runs = [item["row"] for item in delivery_items]
+assert not ({tuple(r["kernels"].values()) for r in all_restarts} &
+            {tuple(r["kernels"].values()) for r in delivery_runs})
+all_restarts += delivery_runs
+assert len(all_restarts) == 73 and sum(r["checked"] for r in all_restarts) == 4234000
+assert sum(r["LOAD"]["completed"] for r in all_restarts) == 67264000
+assert sum(r["SET"]["samples"] for r in all_restarts) == 10089600
+assert sum(r["CAPACITY"]["refused"] for r in all_restarts) == 0
+assert sum(len(r["windows"]) for r in all_restarts) == 4204
+assert sum(len(r["windows"])-exact_deadlines(r)["missed_seconds"] for r in all_restarts) == 260
+assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 4
+
+
 def check_maintenance():
     import tempfile
     from owner_watch import EVENT, HEADER, LIMIT

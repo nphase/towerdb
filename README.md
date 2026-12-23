@@ -6,7 +6,7 @@ TowerDB is an experimental, [source-available](#license) key-value store for lat
 
 See the [project update](docs/status.md) for all eight phases, the 100B-key capacity gap and the remote latency results. The [validation register](docs/validation.md#project-status) links the tests behind each claim.
 
-**PCIe recovery warning.** After a [forced UIO restart](docs/remote-ssd.md#failed-recovery-on-direct-reattachment) on a virtual controller, [15 acknowledged values were absent from the captured region](docs/ssd-image.md). After process loss, fence the device and reset the dedicated controller before SPDK attachment. Disable unattended restarts on this path. [All 65 controlled restarts](docs/remote-ssd.md#recovery-coverage) passed on virtual NVMe. Physical power loss remains untested.
+**PCIe recovery warning.** After a [forced UIO restart](docs/remote-ssd.md#failed-recovery-on-direct-reattachment) on a virtual controller, [15 acknowledged values were absent from the captured region](docs/ssd-image.md). After process loss, fence the device and reset the dedicated controller before SPDK attachment. Disable unattended restarts on this path. [All 73 controlled restarts](docs/remote-ssd.md#recovery-coverage) passed on virtual NVMe. Physical power loss remains untested.
 
 [Interrupting writes on a powered local target](docs/publication-cuts.md) passed 928,000 key checks across 16 restarts. [Crashing during cleanup](docs/relocation-cuts.md) added 580,000 key checks across ten restarts. Physical power-loss testing remains open.
 
@@ -38,7 +38,9 @@ See the [engineering task list](TODO.md) and [lessons from Redpanda](docs/redpan
 
 ## Latest experiments
 
-[Four remote SSD trials](docs/resident-reads.md) reached **224–241 µs scheduled GET p99** with all data in cache, active cleaning, native mutual TLS and durable writes. The four uncached trials reached 743–1,286 µs. All eight passed cold restart checks. Each minute scheduled 16,000 commands/s at 85% reads across 58,000 keys. The cache occupied 512 MiB for a 512 MiB test log. [Reducing it to 496 MiB](docs/resident-reads.md#when-the-cache-is-smaller-than-the-log) raised GET p99 to 365–369 µs on the same hosts. Three one-second windows in the cached runs missed 250 µs. The experimental layout remains test-only.
+[On a second pair of cloud hosts](docs/delivery-cache.md), **seven of eight response-only probes exceeded 250 µs p99** without any database lookup. Cached GET p99 was 285–316 µs and uncached GET p99 was 643–2,818 µs. All eight cold restarts passed. The latency target still needs repeatable results across hosts.
+
+[Four earlier remote SSD trials](docs/resident-reads.md) reached **224–241 µs scheduled GET p99** with all data in cache, active cleaning, native mutual TLS and durable writes. The four uncached trials reached 743–1,286 µs. All eight passed cold restart checks. Each minute scheduled 16,000 commands/s at 85% reads across 58,000 keys. The cache occupied 512 MiB for a 512 MiB test log. [Reducing it to 496 MiB](docs/resident-reads.md#when-the-cache-is-smaller-than-the-log) raised GET p99 to 365–369 µs on the same hosts. Three one-second windows in the cached runs missed 250 µs. The experimental layout remains test-only.
 
 [Virtual NVMe on a separate server](docs/ssd-space.md#connection-count-results) reached **531–544 µs scheduled GET p99** with 60 mutual TLS connections and enough space to avoid cleaning for one minute. With cleaning active the same workload reached 1.27–1.37 ms. All eight connection trials recovered their final key states after forced restarts and controlled resets. [The earlier 47 ms result](docs/remote-ssd.md#what-caused-the-47-ms-tail) included long waits for prior replies. The trigger of its seven bursts remains unresolved. In [four subsequent traces](docs/maintenance-queue.md#ssd-comparison), the slowest 1% of GETs spent 70–72% of their time waiting for earlier SETs on the same connection.
 
