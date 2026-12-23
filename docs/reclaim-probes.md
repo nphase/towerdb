@@ -97,6 +97,56 @@ The unpaced traced controls here and in the [previous experiment](results/gce-du
 
 The measured GET owner queue p99 rose from 266–287 µs to 4.19–4.31 ms across those controls. Their GET data p99 rose from 293–307 µs to 1.57–1.61 ms. A callback includes the guest and virtual storage path. The hosts and software revision changed together. The [first 47 ms run](remote-ssd.md#what-caused-the-47-ms-tail) has no per-command recording, so the initiating event in that run remains unknown.
 
+## What occupied the storage owners
+
+**Test cleaner source reads first.** Across the four traces, 458.992 seconds of cumulative GET and SET waiting overlapped the cleaner planning and reading the records it would move. That represents 57.27% of the 801.435 seconds overlapping any maintenance. In every trace, removing just the queue time that overlapped this stage in a fixed replay lowered GET p99 more than doing the same for any other single maintenance stage. Even this optimistic replay missed 250 µs.
+
+The [activity calculation](../ci/queue_exposure.py) divides each command’s owner wait into disjoint intervals. Foreground work spans issue through reply readiness. Maintenance spans the entire cleaning or expiry slice. A later GET reached that same owner strictly after the waiting request. “Other GETs alone” includes earlier and simultaneous GETs, with or without later GETs, as long as no SET or maintenance was active. “Mixed” means two or more classes of work among GET, SET and maintenance. The unclassified time can include other work on the owner.
+
+The first table sums seconds across requests. The second gives scheduled GET p99 in milliseconds after deleting the specified part of each command’s owner wait and rebuilding all 20 socket queues. “Any” includes overlapping classes, so those columns cannot be added. In the third table each pair gives **cumulative seconds of queue overlap / replayed GET p99 in milliseconds** for that single stage. Source reads include planning. Read drain runs from the last source completion until all prior GETs have drained. Staging ends when publication starts.
+
+| Run | Waiting | Total s | Later GETs alone s | Other GETs alone s | SETs alone s | Maintenance alone s | Mixed s | Uncovered s |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | GET | 205.989 | 8.574 | 40.783 | 51.648 | 43.345 | 60.393 | 1.246 |
+| 1 | SET | 198.160 | 14.725 | 17.688 | 28.808 | 56.770 | 79.019 | 1.150 |
+| 2 | GET | 168.437 | 3.076 | 38.609 | 26.996 | 31.726 | 67.178 | 0.851 |
+| 2 | SET | 160.643 | 5.645 | 16.596 | 15.631 | 41.725 | 80.368 | 0.678 |
+| 5 | GET | 186.032 | 4.622 | 34.895 | 32.182 | 32.442 | 81.001 | 0.889 |
+| 5 | SET | 199.538 | 8.794 | 14.694 | 23.071 | 46.040 | 106.179 | 0.759 |
+| 6 | GET | 199.821 | 8.126 | 40.970 | 49.135 | 42.092 | 58.255 | 1.243 |
+| 6 | SET | 190.892 | 13.905 | 17.384 | 26.820 | 55.410 | 76.226 | 1.147 |
+
+| Run | Observed | Later GETs alone | GETs alone | SETs alone | Maintenance alone | Any GET | Any SET | Any maintenance | All owner waits removed |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 411.566 | 307.233 | 103.285 | 112.329 | 85.197 | 7.643 | 60.948 | 7.938 | 2.380 |
+| 2 | 119.538 | 89.784 | 34.800 | 38.273 | 22.708 | 5.530 | 12.501 | 5.186 | 2.626 |
+| 5 | 200.278 | 131.858 | 49.283 | 32.113 | 31.818 | 5.857 | 10.568 | 6.021 | 2.564 |
+| 6 | 520.618 | 389.022 | 82.706 | 123.470 | 50.135 | 6.423 | 50.790 | 8.405 | 2.433 |
+
+| Run | Source reads | Read drain | Staging | Publication | All expiry |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 118.324 / 70.779 | 34.740 / 225.706 | 6.308 / 386.925 | 36.645 / 262.144 | 9.918 / 373.293 |
+| 2 | 110.006 / 11.764 | 33.304 / 43.319 | 5.702 / 105.513 | 23.771 / 54.985 | 9.086 / 86.770 |
+| 5 | 115.525 / 18.252 | 39.011 / 62.587 | 6.537 / 173.539 | 41.747 / 40.698 | 12.098 / 138.936 |
+| 6 | 115.137 / 27.460 | 33.310 / 294.126 | 6.330 / 483.918 | 34.914 / 315.097 | 9.022 / 460.849 |
+
+Later GETs alone account for 67.468 of 1,509.512 seconds (4.47%). The [recorded overlaps and replays](results/gce-reclaim-probes-exposure.jsonl) reconcile every owner wait to the earlier independent foreground and maintenance counts. The analysis uses each storage owner's own clock. Overlap shows when different work was active. It cannot establish that the other work blocked a request or that moving a GET past a pending write would be safe.
+
+### Could the slowest reads explain the queues?
+
+The [owner records](results/gce-reclaim-probes-slow-reads.jsonl) identify **291 read commands lasting at least 5 ms** in complete server seconds. The longest lasted 14.572 ms. The largest gap between completion checks was 168.3 µs. Taking the union of these intervals per owner and intersecting it with each waiting request covers 17.033 seconds, **1.13% of total owner waiting**. This comparison includes all measured owner waits in the denominator. It excludes slow commands ending in partial seconds and it cannot count a backlog that persists after a callback.
+
+| Run | ≥5 ms reads | GET only | Probe only | SET staging only | Cleaner only | Expiry only | Multiple | Max poll gap µs | Owner wait during slow reads s | All owner wait s |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 71 | 42 | 2 | 1 | 24 | 1 | 1 | 142.1 | 4.012 | 404.149 |
+| 2 | 53 | 27 | 2 | 2 | 21 | 0 | 1 | 85.5 | 3.161 | 329.080 |
+| 5 | 77 | 42 | 7 | 2 | 24 | 2 | 0 | 79.3 | 3.529 | 385.570 |
+| 6 | 90 | 48 | 6 | 2 | 30 | 3 | 1 | 168.3 | 6.331 | 390.712 |
+
+The [read analysis](../ci/slow_read_windows.py) checks the independent per-second counts and matches each read to candidate time intervals on the same owner. For a GET the command must start between issue and the post-submission timestamp and finish by data completion. Other candidates are an old-value probe, SET preparation after any probe, cleaner planning through source completion and expiry source reads. “Only” means a single matching class. Three commands fit both a GET and a cleaner window. These intervals lack an explicit command-to-request identifier.
+
+The next comparison should change just [combining adjacent cleaner source reads](reclaim-reads.md), leaving the commit layout, packing and durability barriers fixed. Retain both traced and plain runs. Compare source bytes, command counts, drain time, GET and SET latency, acceptance and cold recovery. Shorter queues can still leave the read service time above the client budget.
+
 ## Second recovery scan
 
 The initial post-kill scan verified bytes and expected absences after the controller reset. A value can still match its expected bytes while carrying an unexpected expiration time. A local negative control reproduced that blind spot with a 60-second TTL.
@@ -123,6 +173,8 @@ base=docs/results/gce-reclaim-probes
 python3 -B ci/reclaim_probe_report.py "$base.jsonl" --details "$base-timing.jsonl"
 python3 -B ci/serial_backlog.py "$base.jsonl" --chains "$base-backlog.jsonl"
 python3 -B ci/backlog_budget.py "$base.jsonl" --budgets "$base-budgets.jsonl"
+python3 -B ci/queue_exposure.py "$base.jsonl" --exposure "$base-exposure.jsonl"
+python3 -B ci/slow_read_windows.py "$base.jsonl" --windows "$base-slow-reads.jsonl"
 python3 -B -c 'import json,sys
 for line in sys.stdin:
     print(json.dumps(json.loads(line)["row"]))' < "$base.jsonl" > schedule.jsonl
@@ -138,4 +190,6 @@ python3 -B ci/maintenance_report.py --ahead "$raw" > intervals.jsonl
 python3 -B ci/reclaim_probe_report.py intervals.jsonl --recordings "$raw" > timing.jsonl
 python3 -B ci/serial_backlog.py intervals.jsonl --recordings "$raw" > backlog.jsonl
 python3 -B ci/backlog_budget.py intervals.jsonl --recordings "$raw" > budgets.jsonl
+python3 -B ci/queue_exposure.py intervals.jsonl --recordings "$raw" > exposure.jsonl
+python3 -B ci/slow_read_windows.py intervals.jsonl --recordings "$raw" > slow-reads.jsonl
 ```

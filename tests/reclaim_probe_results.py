@@ -14,6 +14,8 @@ import backlog_budget
 import recheck_recovery
 import serial_backlog
 import pcie_trace
+import queue_exposure as exposure
+import slow_read_windows
 
 
 def reject(fn, *args):
@@ -188,3 +190,92 @@ for key in ("slot", "reopened", "persistent", "absent", "scan_ns"):
     bad[0][key] = -1
     reject(recheck_recovery.validate, rows, bad)
 reject(recheck_recovery.validate, rows, checks[:-1])
+
+# Vary arrival order independently of start and completion order. Compare
+# the sweep to a slow one-tick reference, including duplicate SET groups,
+# overlapping readers, maintenance boundaries and simultaneous arrivals.
+for _ in range(100):
+    jobs = []
+    for j in range(24):
+        start = rng.randrange(100)
+        stop = start+rng.randrange(25)
+        kind = rng.choice([exposure.EARLIER, exposure.SET, exposure.MAINT])
+        jobs.append((start, stop, rng.randrange(start+1), kind))
+    jobs.extend([(36, 58, 0, exposure.SET), (42, 58, 1, exposure.SET)])
+    timeline = exposure.Intervals(jobs)
+    for a, b in [(0, 0), (35, 42), (42, 58), (58, 60), (rng.randrange(75), 110)]:
+        reference = [0]*16
+        for tick in range(a, b):
+            mask = 0
+            for start, stop, entered, kind in jobs:
+                if start <= tick < stop:
+                    mask |= exposure.LATER if kind == exposure.EARLIER and entered > a else kind
+            reference[mask] += 1
+        assert exposure.partition(a, b, timeline) == reference
+        reductions = exposure.discounts(reference)
+        assert reductions[0] == 0 and reductions[-1] == b-a
+        assert reductions[1] <= reductions[2] <= reductions[5] <= b-a
+reject(exposure.partition, 2, 1, timeline)
+
+# Intervals touching a boundary contribute zero. An uncommitted expiry
+# attempt can end at staging without a publication.
+maintenance = exposure.Maintenance([("C", (0, 1, 3, 4, 10)), ("E", (10, 12, 15, 16, 18)),
+                                    ("X", (21, 22, 23, 24, 24)), ("C", (25, 26, 28, 29, 30))])
+assert maintenance.measure(1, 10) == [0, 2, 1, 6, 0, 0, 0, 0]
+assert maintenance.measure(10, 25) == [0, 0, 0, 0, 3, 4, 2, 2]
+assert exposure.phase_costs(maintenance.measure(3, 28)) == (1, 2, 1, 6, 11)
+trials = read(results/"gce-reclaim-probes-exposure.jsonl")
+with redirect_stdout(StringIO()) as table:
+    exposure.report(items, trials)
+assert table.getvalue().strip() in article
+reject(exposure.report, items, trials[::-1])
+reject(exposure.report, items, trials[:-1])
+for op in ("GET", "SET"):
+    bad = deepcopy(trials[0])
+    bad["times"][op][exposure.MAINT] += 1
+    bad["times"][op][0] -= 1
+    reject(exposure.verify, items[0], bad)
+bad = deepcopy(trials[0])
+bad["times"]["GET"][exposure.LATER] -= 1
+bad["times"]["GET"][exposure.EARLIER] += 1
+reject(exposure.verify, items[0], bad)
+bad = deepcopy(trials[0])
+bad["scenarios"]["any_maintenance"]["blocked_ns"] += 1
+reject(exposure.verify, items[0], bad)
+bad = deepcopy(trials[0])
+bad["observer_sha256"] = trials[1]["observer_sha256"]
+reject(exposure.verify, items[0], bad)
+bad = deepcopy(trials[0])
+bad["phases"]["GET"][0] += 1
+bad["phases"]["GET"][1] -= 1
+reject(exposure.verify, items[0], bad)
+
+# Two outstanding commands, one long wait. Each operation can have
+# multiple plausible issuers, but their intersection is charged once.
+windows = slow_read_windows.Windows([(5, 14, 1), (2, 10, 3), (16, 23, 2)])
+windows.candidate("G", 1, 11, 4)
+windows.candidate("C", 2, 15)
+windows.candidate("P", 15, 21)
+reject(windows.summary)
+windows.candidate("S", 15, 24)
+windows.account("GET", 3, 19)
+windows.account("SET", 9, 21)
+assert windows.summary() == dict(commands=[[8, 3, "CG"], [9, 1, "C"], [7, 2, "S"]], GET=14, SET=10)
+windows = read(results/"gce-reclaim-probes-slow-reads.jsonl")
+with redirect_stdout(StringIO()) as table:
+    slow_read_windows.report(items, windows)
+assert table.getvalue().strip() in article
+reject(slow_read_windows.report, items, windows[1:])
+observed = [w for row in windows for w in row["owners"]]
+assert sum(len(w["commands"]) for w in observed) == 291
+assert sum(w["GET"]+w["SET"] for w in observed) == 17033381962
+assert sum(sum(t) for row in trials for t in row["times"].values()) == 1509511553087
+assert sum(t[0] for row in trials for t in row["phases"].values()) == 458991778142
+for field, wrong in ((0, 4999999), (1, 0), (2, "GG")):
+    bad = deepcopy(windows[0])
+    bad["owners"][0]["commands"][0][field] = wrong
+    reject(slow_read_windows.verify, items[0], bad)
+bad = deepcopy(windows[0])
+bad["owners"][0]["commands"].pop()
+reject(slow_read_windows.verify, items[0], bad)
+reject(slow_read_windows.verify, items[0], windows[1])
