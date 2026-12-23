@@ -44,6 +44,14 @@ The deadline breakdown splits late GETs into four disjoint groups across the ent
 
 For each failing second, the last table gives a conservative lower bound on late GETs that **did not wait for a prior reply**. Assign every late GET with a prior wait in the entire run to that second, limited by the late count and one nanosecond of recorded wait per such GET. Subtract that maximum from the second's late count. When the remainder exceeds the allowance, removing just the direct waits from this recorded schedule cannot bring p99 under the target. This calculation does not predict how the server would behave under different arrivals. The same run-wide bound is used independently per failing second.
 
+### Separating a queue from a slow round trip
+
+The [report](../ci/read_interval_report.py) counts a second as failing on dispatch or round trip alone only when the **lower** edge of that p99 histogram bin reaches 250 µs. The two columns can overlap. A second with neither flag may still fail on elapsed time. Never add component percentiles.
+
+For a lower bound on how many seconds would still fail after subtracting the time waiting for earlier replies, leave all other observed times unchanged. A second with a failing round trip cannot be saved. In another failing second, at least the excess late GET count over the allowance must become timely. Exclude seconds where the recorded waits cannot cover that count. Credit the remaining seconds in increasing order of cost, spending each late GET with a prior wait at most once across the run. This gives waits every benefit of the doubt. Changing request timing on a live server could also change the round trips.
+
+The [10 ms calculation](../ci/pcie_wait.py) uses each failing second's dispatch p99. At least one more than the 1% allowance reached that bin's lower edge. For each of those GETs to have waited less than 10 ms, the rest of its dispatch time must cover the difference from 9,999,999 ns. Give this group all other dispatch time measured in the second. The uncovered count is a lower bound on GETs waiting at least 10 ms for a prior reply. The peak columns show the failed second with the highest scheduled GET p99. Times cover all GETs scheduled in that second, even when replies arrive later.
+
 ## Short pilot
 
 The [two pilot runs](results/reclaim-reads/continuous/pilot) started from the same four images. Each verified 15,661 surviving values and 339 absences after a forced restart. The client received every reply on schedule by each second boundary. There were still 54 individual GETs taking at least 250 µs. The read-only GET p99 was 114.7 µs for both arms.
@@ -119,6 +127,13 @@ In [four runs](results/reclaim-reads/continuous/early) at 3,000/s, pacing and id
 | 2-D | 92 | 78 | 4 | 0 | 10 | 0 | 0 | 0 | 1,153.5 |
 | 3-D | 96 | 73 | 9 | 0 | 14 | 0 | 0 | 0 | 837.8 |
 | 4-A | 93 | 72 | 8 | 0 | 13 | 0 | 0 | 0 | 988.3 |
+
+| Run | Failed s | RTT alone ≥ | Dispatch alone ≥ | After removing prior waits ≥ | GETs waiting ≥10 ms, at least | Peak second | GET p99 µs | Dispatch p99 µs | RTT p99 µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-A | 1 | 1 | 0 | 1 | 0 | 77 | 383.5 | 2.3 | 373.2 |
+| 2-D | 0 | 0 | 0 | 0 | 0 | — | — | — | — |
+| 3-D | 0 | 0 | 0 | 0 | 0 | — | — | — | — |
+| 4-A | 0 | 0 | 0 | 0 | 0 | — | — | — | — |
 
 | Run | Second | GETs | Late | Allowed | Late without prior wait, at least | GET p99 µs | Dispatch p99 µs | RTT p99 µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -215,6 +230,13 @@ The [four higher-rate runs](results/reclaim-reads/continuous/fast) used the 76% 
 | 2-E | 942 | 408 | 162 | 59 | 313 | 1 | 2 | 3 | 1,264.2 |
 | 3-E | 1,226 | 876 | 27 | 0 | 323 | 1 | 8 | 1 | 1,253.1 |
 | 4-H | 1,796 | 1,135 | 176 | 68 | 417 | 0 | 15 | 10 | 1,153.3 |
+
+| Run | Failed s | RTT alone ≥ | Dispatch alone ≥ | After removing prior waits ≥ | GETs waiting ≥10 ms, at least | Peak second | GET p99 µs | Dispatch p99 µs | RTT p99 µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-H | 1 | 1 | 0 | 1 | 0 | 122 | 388.6 | 62.4 | 374.3 |
+| 2-E | 2 | 1 | 0 | 2 | 0 | 137 | 571.4 | 210.2 | 270.8 |
+| 3-E | 2 | 2 | 0 | 2 | 0 | 122 | 441.3 | 46.3 | 439.3 |
+| 4-H | 3 | 3 | 1 | 3 | 0 | 88 | 596.0 | 277.5 | 310.8 |
 
 | Run | Second | GETs | Late | Allowed | Late without prior wait, at least | GET p99 µs | Dispatch p99 µs | RTT p99 µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|

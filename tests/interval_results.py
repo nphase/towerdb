@@ -10,7 +10,7 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"ci"))
 import client_placement
-from read_interval_report import compare, latency, missed_seconds, summarize, tables
+from read_interval_report import compare, latency, missed_seconds, summarize, tables, tail_bounds
 from live_schedule import Versions
 from stream_check import check_waits, verify
 
@@ -201,6 +201,30 @@ def reject(run):
     except ValueError:
         return
     raise AssertionError("inconsistent read interval accepted")
+
+
+# A histogram bin straddling 250 µs cannot prove an RTT miss. Two
+# windows each need three of the same four waits to become timely.
+boundary = dict(allowance=2, late=5, no_wait=1, gets=200, p99_ns=300031, max_ns=320000,
+                dispatch_p99_ns=50047, rtt_p99_ns=250111, blocked_ns=40000, other_ns=200000)
+credit = dict(blocked=4, blocked_ns=80000, rtt_only=6, dispatch_only=0, both=0)
+assert tail_bounds([boundary]*2, credit) == dict(rtt=0, dispatch=0, still_missed=1, waits=0)
+over = dict(boundary, rtt_p99_ns=250367)
+assert tail_bounds([over]*2, credit)["still_missed"] == 2
+assert tail_bounds([dict(boundary, no_wait=3)], credit)["still_missed"] == 1
+# Three GETs spent at least the bin floor near 12 ms before dispatch.
+# Give them just enough other dispatch time to excuse one of them.
+floor = 12000000 >> 14 << 14
+burst = dict(boundary, p99_ns=13008895, max_ns=14000000, dispatch_p99_ns=floor+16383,
+             blocked_ns=36000000, other_ns=floor-9999999)
+credit = dict(blocked=3, blocked_ns=36000000, rtt_only=0, dispatch_only=3, both=0)
+assert tail_bounds([burst], credit)["waits"] == 2
+assert tail_bounds([dict(burst, other_ns=burst["other_ns"]-1)], credit)["waits"] == 3
+reject(lambda: tail_bounds([burst], dict(credit, blocked=1)))
+reject(lambda: tail_bounds([burst], dict(credit, dispatch_only=2)))
+reject(lambda: tail_bounds([dict(burst, blocked_ns=19999999)], credit))
+assert sum(i["tail_bounds"]["rtt"] for i in intervals) == 7
+assert sum(i["tail_bounds"]["still_missed"] for i in intervals) == 8
 
 
 # Recompute the two masks from guest topology. Keep CPU 11 unchanged.

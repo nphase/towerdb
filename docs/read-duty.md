@@ -20,6 +20,8 @@ The matched seconds use J as the reference. Two complete INFO samples within the
 
 The subset GET and RTT columns are medians of one-second p99s, in microseconds. The phase tables use pooled histograms. Requested seconds sum the four owners' requested pauses from the first INFO observation to confirmed settlement. That total can exceed the time on the clock. The later counter extends from there through resumption and final settlement. The [report checks](../ci/read_interval.py) bound each owner's counters against its completed cleaner publications and the 10 ms cap.
 
+The table of [latency bounds](read-interval.md#separating-a-queue-from-a-slow-round-trip) gives minimum counts of failing seconds. The 10 ms column counts individual GETs with a direct prior-reply wait that long. The peak is the failed second with the highest scheduled GET p99. Component p99s can refer to different requests.
+
 ## Short comparison
 
 A fresh N2 guest with 16 vCPUs ran the [native four-owner build](https://github.com/nphase/towerdb/commit/07786c22ee15ebaba61e1baeeffc84593d28c6bc), the client and the SPDK v25.05 NVMe/TCP target on one kernel. Four files on tmpfs held the namespaces. This tests process loss on a powered target. It cannot qualify physical NVMe wear, power loss or remote latency.
@@ -52,6 +54,11 @@ The [16,000-key pilot](results/reclaim-reads/read-duty/pilot) used six seconds o
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 1-E | 2,662 | 2,602 | 3 | 1 | 56 | 0 | 0 | 0 | 1,142.5 |
 | 2-J | 1,421 | 1,374 | 3 | 1 | 43 | 0 | 0 | 0 | 3,291.7 |
+
+| Run | Failed s | RTT alone ≥ | Dispatch alone ≥ | After removing prior waits ≥ | GETs waiting ≥10 ms, at least | Peak second | GET p99 µs | Dispatch p99 µs | RTT p99 µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-E | 16 | 16 | 0 | 16 | 0 | 6 | 355.8 | 9.1 | 355.3 |
+| 2-J | 15 | 15 | 0 | 15 | 0 | 2 | 334.8 | 8.5 | 332.8 |
 
 | Run | Duty % | Pauses during reads | Requested s across owners | Later pauses | Both cleaning s | Both GET µs | Both RTT µs | Extra cleaning s | Extra GET µs | Extra RTT µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|

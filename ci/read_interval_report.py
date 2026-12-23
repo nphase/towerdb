@@ -8,8 +8,9 @@ from statistics import median
 import client_placement
 from drain_report import load
 from durable_report import check
+from pcie_wait import bin_floor, dispatch_bound
 from read_interval import DUTY_ORDERS, NS, ORDERS
-from stream_check import fields, meets_deadline
+from stream_check import TARGET_NS, fields, meets_deadline
 
 
 def missed_seconds(windows, blocked):
@@ -21,6 +22,57 @@ def missed_seconds(windows, blocked):
         # Each counted wait also consumes at least one ns from this window.
         waited = min(blocked, w["late"], w["blocked_ns"])
         yield dict(w, allowance=w["gets"]//100, no_wait=w["late"] - waited)
+
+
+def tail_bounds(failures, delay):
+    """Lower bounds with the same requests, schedule and recorded reply times."""
+    # A GET waiting at least 10 ms is always late. Treat all 'other'
+    # dispatch time in each second as available to its slowest 1%.
+    waits = rtt = dispatch = 0
+    rtt_gets = dispatch_gets = 0
+    costs = []
+    for w in failures:
+        floor, count, budget, minimum = dispatch_bound(dict(w, samples=w["gets"]), [w], 10_000_000)
+        check(floor*count <= budget + w["blocked_ns"], "insufficient window dispatch time")
+        check(minimum * 10_000_000 <= w["blocked_ns"], "insufficient window wait time")
+        waits += minimum
+        if floor >= TARGET_NS:
+            dispatch += 1
+            dispatch_gets += count
+        if bin_floor(w["rtt_p99_ns"]) >= TARGET_NS:
+            rtt += 1
+            rtt_gets += count
+        elif w["no_wait"] <= w["allowance"]:
+            costs.append(w["late"] - w["allowance"])
+    check(rtt_gets <= delay["rtt_only"] + delay["both"]
+          and dispatch_gets <= delay["dispatch_only"] + delay["both"], "too few late GET components")
+    check(waits <= delay["blocked"] and waits*10_000_000 <= delay["blocked_ns"],
+          "insufficient late GET waits")
+    # Credit every late GET with a prior wait as if it would now pass.
+    # The same GET cannot be credited in two separate arrival windows.
+    remaining = delay["blocked"]
+    still_missed = len(failures)
+    for cost in sorted(costs):
+        if cost > remaining:
+            break
+        remaining -= cost
+        still_missed -= 1
+    return dict(rtt=rtt, dispatch=dispatch, still_missed=still_missed, waits=waits)
+
+
+def tail_table(trials):
+    yield "| Run | Failed s | RTT alone ≥ | Dispatch alone ≥ | After removing prior waits ≥ | GETs waiting ≥10 ms, at least | Peak second | GET p99 µs | Dispatch p99 µs | RTT p99 µs |"
+    yield "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    for t in trials:
+        r = t["read_interval"]
+        bounds = r["tail_bounds"]
+        peak = max(r["failures"], key=lambda w: w["p99_ns"], default=None)
+        times = "— | — | — | —"
+        if peak:
+            times = (f'{peak["second"]} | {peak["p99_ns"]/1000:,.1f} | '
+                     f'{peak["dispatch_p99_ns"]/1000:,.1f} | {peak["rtt_p99_ns"]/1000:,.1f}')
+        yield (f'| {t["trial"]} | {t["missed"]} | {bounds["rtt"]} | {bounds["dispatch"]} | '
+               f'{bounds["still_missed"]} | {bounds["waits"]:,} | {times} |')
 
 
 def read_windows(folder, trial):
@@ -91,6 +143,7 @@ def compare(folder, order):
             check(len(failures) == t["missed"], "inconsistent failed windows")
             r = t["read_interval"]
             r["failures"] = failures
+            r["tail_bounds"] = tail_bounds(failures, r["delay"])
             r["matched"] = summarize([w for w in periods if w["elapsed"] in matched])
             r["indices"] = matched
             r["quiet"] = summarize([w for w in periods if w["elapsed"] in quiet])
@@ -158,6 +211,8 @@ def tables(trials):
                f'{d["both"]:,} | {d["combined"]:,} | {d["after_get"]:,} | {d["after_set"]:,} | '
                f'{d["blocked"]:,} | {peak/1000:,.1f} |')
     if any(t["missed"] for t in trials):
+        yield ""
+        yield from tail_table(trials)
         yield ""
         yield "| Run | Second | GETs | Late | Allowed | Late without prior wait, at least | GET p99 µs | Dispatch p99 µs | RTT p99 µs |"
         yield "|---|---:|---:|---:|---:|---:|---:|---:|---:|"
