@@ -2,6 +2,8 @@
 
 **Keep `--reply-slots` opt-in.** A connection can avoid about three C++ allocations per forwarded GET. Even with every command forwarded, both faster runs missed the 250 µs scheduled GET p99 target by several seconds on the overloaded VM.
 
+[Eight one-minute trials on separate VMs with virtual NVMe](remote-reply-slots.md) tested the same option with mutual TLS, normal socket assignment and enough throughput to drain within 0.8 ms of the scheduled end. GET p99 rose in three of four matched pairs. All eight passed cold restart checks.
+
 ## What changes
 
 A [native multi-reactor server](server.md#multicore-file-reactors) runs at most one command at a time per connection. Usually a forwarded command creates a promise and a future. The storage owner puts the reply target on a list so outstanding work has a stable address. With `--reactor --shards 4 --reply-slots` the same connection can instead use one [reply slot](../src/reactor_group.hpp) for many commands, even when consecutive keys belong to different owners.
