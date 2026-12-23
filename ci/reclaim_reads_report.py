@@ -14,7 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
 from capacity_plan import trigger
 from cycle_ledger import expires, key_id, shard
 from live_schedule import Versions
-from stream_check import TARGET_NS, fields, verify
+from stream_check import fields, verify
+import client_placement
 import read_interval
 from settle_cleaning import verify_pass, verify_settlement, verify_stop
 
@@ -25,9 +26,9 @@ LAYOUT_ORDERS = (*YIELD_ORDERS, *WIDTH_ORDERS, "OR", "RO", "ORRO", "ROOR", "orRO
 DRAIN_ORDERS = ("APD", "DPA", "APDDPA", "DPAAPD", "PD", "DP", "PDDP", "DPPD")
 DRAIN_MS = 100
 ROOM_ORDERS = ("AH", "HA", "AHHA", "HAAH", "HE", "EH", "HEEH", "EHHE")
-IDLE_MODES = ("D", "E", "J")
+IDLE_MODES = ("D", "E", "J", "K")
 PACED_MODES = ("P", *IDLE_MODES)
-ROOM_MODES = ("H", "E", "J")
+ROOM_MODES = ("H", "E", "J", "K")
 ROOM_PCT = 76
 ORDERS = [*ROOM_ORDERS, *(o for o in read_interval.ORDERS if o not in ROOM_ORDERS), *DRAIN_ORDERS, *LAYOUT_ORDERS, "UL", "LU", "ULLU", "LUUL", "AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
 
@@ -85,7 +86,7 @@ def turnover_timing(path, plan, pages, rate):
                 after["seconds"] += 1
                 after["gets"] += w["gets"]
                 after["late"] += w["late"]
-                after["missed"] += int(w["p99_ns"] >= TARGET_NS)
+                after["missed"] += int(w["late"] > w["gets"] // 100)
                 after["worst_p99_ns"] = max(after["worst_p99_ns"], w["p99_ns"])
                 continue
             for _ in range(w["sets"]):
@@ -354,6 +355,11 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
         summary = validate(row, stream, mode == "B", control=mode == "C", paced=mode in PACED_MODES,
                            settled=settled, post_cleanup=post_cleanup, extra_room=mode in ROOM_MODES)
         interrupted = "read_seconds" in stream["live"]
+        placement = order in client_placement.ORDERS
+        check(("placement" in row) == placement and (not placement or interrupted),
+              "missing or unexpected client placement")
+        if placement:
+            summary["client_cpus"] = client_placement.verify(row["placement"], mode)
         duty = order in read_interval.DUTY_ORDERS
         check(("end_pauses" in row) == duty and
               all((k in row.get("read_interval", {})) == duty for k in ("begin_pauses", "settled_pauses")),
@@ -418,7 +424,7 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
             check("commands" not in row and "commands" not in row.get("pass", {}), "unexpected recording")
             source = row["initial"]
         inputs = (row["load"], row["hashes"], source, stream["digest"], stream["seconds"],
-                  row.get("resume", {}).get("depth"), "at_stop" in row)
+                  row.get("resume", {}).get("depth"), "at_stop" in row, row.get("placement", {}).get("topology"))
         if baseline is None:
             baseline = inputs
         check(inputs == baseline, "different initial images or schedules")

@@ -28,6 +28,7 @@ import set_layout_trial
 import capacity_journal
 import uncertain_set
 import settle_cleaning
+import client_placement
 import read_interval
 import live_stalls
 import live_stages
@@ -64,7 +65,11 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     pages = layout["pages"] + 256
     layouts = comparison in LAYOUT_ORDERS
     triggers = dict.fromkeys("ABPDIMULORorNWY", 75)
-    if comparison in ROOM_ORDERS or comparison in read_interval.DUTY_ORDERS:
+    vary_client = comparison in client_placement.ORDERS
+    if vary_client:
+        topology = client_placement.topology()
+        masks = client_placement.masks(topology)
+    if comparison in ROOM_ORDERS or comparison in read_interval.DUTY_ORDERS or vary_client:
         triggers.update(dict.fromkeys(ROOM_MODES, ROOM_PCT))
     if comparison and "C" in comparison:
         # Fail before allocating the images if this schedule cannot
@@ -91,9 +96,10 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             if stages or join:
                 args += ("--live-stages",)
         started = time.monotonic()
+        cpus = masks[mode] if vary_client and args[1] == "run" else client_placement.ORIGINAL
         try:
             return json.loads(subprocess.check_output(
-                ["taskset", "-c", "10,11", sys.executable, "-B", *args], env=env, timeout=1800, pass_fds=fds,
+                ["taskset", "-c", ",".join(map(str, cpus)), sys.executable, "-B", *args], env=env, timeout=1800, pass_fds=fds,
                 stderr=subprocess.PIPE if args[1] == "run" else None))
         except (subprocess.SubprocessError, ValueError) as error:
             if getattr(error, "stderr", None):
@@ -321,6 +327,11 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                   "unexpected read policy or cleaning trigger")
             check(info["pace_reclaim"] == paced and info["reclaim_idle_ms"] == idle_ms,
                   "unexpected cleaner pacing")
+            if vary_client:
+                extra["placement"] = dict(topology=topology, client=result["client_cpus"],
+                                          target=client_placement.TARGET,
+                                          owners=[info[f"reactor_{i}_cpu"] for i in range(OWNERS)])
+                client_placement.verify(extra["placement"], mode)
             if comparison in read_interval.DUTY_ORDERS:
                 extra["end_pauses"] = read_interval.read_pauses(info)
             if comparison in DRAIN_ORDERS or mode in IDLE_MODES:
@@ -383,6 +394,7 @@ if __name__ == "__main__":
                           "D paces by pages and drains after 100 ms of write inactivity, "
                           "H uses a 76 percent trigger, E adds page pacing and idle drain at that trigger, "
                           "J adds a 50 percent duty after overlapping GETs in E's idle drain, "
+                          "K runs E with the client on separate guest cores, "
                           "I scans during foreground publication, M also scans during maintenance, "
                           "U uses mixed socket placement, L sends to the owning reactor, "
                           "O uses ordinary set pages, R rotates through 512 descriptor pages, "
@@ -428,7 +440,7 @@ if __name__ == "__main__":
         check(args.compare_reads in read_interval.ORDERS and args.settle_cleaning
               and not args.trace_stalls and not args.post_cleanup
               and (args.count, args.seconds, args.read_seconds, args.rate) in read_interval.FIXTURES,
-              "read interval needs AD, HE or EJ controls, 16K/16s/4s at 3000/s or 1M/150s/30s at 3000 or 16000/s and settlement")
+              "read interval needs AD, HE, EJ or EK controls, a supported schedule and settlement")
     elif args.compare_reads in ROOM_ORDERS:
         check(args.settle_cleaning and not args.trace_stalls and not args.post_cleanup
               and (args.count, args.seconds) in ((16000, 12), (1000000, 120)),

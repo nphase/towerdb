@@ -46,7 +46,7 @@ INFO exposes `reclaim_read_duty_pct`. When enabled, `ring_reclaim_read_pauses` c
 
 In [eight SPDK checks](results/reclaim-reads/read-duty.jsonl), four native and four Seastar runs each completed 256 cleanup publications and recovered 1,023 full values after process loss. With no readers all four requested zero pauses. The other four verified 10,748 concurrent GET replies and requested 141–165 pauses each. An initial test miscounted all GETs as controller reads. During publication a GET can read a staged extent inline. The [corrected test](../ci/cleaning_idle.py) reconciles the seven inline replies, the submitted GET count and the cleaner's separate or combined reads against controller operations and bytes. The shared Docker guest checks behavior only. Seastar used its fallback stall timer and lacked real-time scheduling privileges.
 
-From a Linux SPDK build with both runtimes, run `python3 -B /src/ci/cleaning_idle.py --pace-reclaim --reclaim-idle-ms 100 --read-duty --compare-reads`. For the [continuous read trial](read-interval.md), compare E (100 ms idle drain) with J (the same policy plus 50% read duty) using `--compare-cleaning EJJE`.
+From a Linux SPDK build with both runtimes, run `python3 -B /src/ci/cleaning_idle.py --pace-reclaim --reclaim-idle-ms 100 --read-duty --compare-reads`. For the [read duty comparison](read-duty.md), compare E (100 ms idle drain) with J (the same policy plus 50% read duty) using `--compare-cleaning EJJE`.
 
 ## Idle progress and recovery
 

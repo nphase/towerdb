@@ -193,6 +193,16 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text("\n".join(lines) + "\n")
     adjusted = turnover_timing(path, plan, 16516, 3000)
     assert adjusted["by_second"] == 52 and adjusted["seconds"] == 8
+    # The p99 bin spanning the deadline can include on-time samples.
+    # With 2,550 GETs, 25 late replies pass while 26 fail.
+    for n, missed in ((25, 0), (26, 1)):
+        replacement = f"WINDOW second=60 gets=2550 sets=450 late={n} p99_ns=250111"
+        path.write_text("\n".join(replacement if line.startswith("WINDOW second=60 ") else line
+                                  for line in lines) + "\n")
+        result = turnover_timing(path, plan, 16516, 3000)
+        prior = next(line for line in lines if line.startswith("WINDOW second=60 "))
+        old = int(prior.split("late=")[1].split()[0]) > 25
+        assert result["missed"] == adjusted["missed"] - old + missed
 
 large = compare(data/"quiet-minute", "PA", settled=True)
 assert all(r["seconds"] == r["missed"] == 60 and r["keys"] == 200000 and r["expired"] == 1689

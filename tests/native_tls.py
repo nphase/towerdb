@@ -554,6 +554,8 @@ def live_churn(root, owners, latency):
                                                 "--read-seconds", bad, fail=True)
         result = execute("live_churn.py", "run", journal, log, *run, "--read-seconds", "2")
         assert result["commands"] == 6320 and result["live"]["commands"] == 3160
+        if hasattr(os, "sched_getaffinity"):
+            assert result["client_cpus"] == sorted(os.sched_getaffinity(0))
         assert [q["sets"] for q in result["phases"]] == [237, 0, 237]
         assert [q["gets"] for q in result["phases"]] == [1343, 3160, 1343]
         server.kill()

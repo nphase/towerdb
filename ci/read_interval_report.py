@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from statistics import median
 
+import client_placement
 from drain_report import load
 from durable_report import check
 from read_interval import DUTY_ORDERS, NS, ORDERS
@@ -67,7 +68,10 @@ def compare(folder, order):
         pair = trials[i:i+2]
         check(all("read_interval" in t for t in pair) and pair[0]["trial_pct"] == pair[1]["trial_pct"],
               "expected a fixed trigger and continuous reads in both runs")
-        if order in DUTY_ORDERS:
+        if order in client_placement.ORDERS:
+            ordinary, paced = sorted(pair, key=lambda t: t["client_cpus"] != client_placement.ORIGINAL)
+            check("pacing" in ordinary and "pacing" in paced, "need page pacing in both placements")
+        elif order in DUTY_ORDERS:
             ordinary, paced = sorted(pair, key=lambda t: t["read_interval"]["duty"]["pct"])
             check("pacing" in ordinary and "pacing" in paced, "need page pacing for both idle drains")
         else:
@@ -173,6 +177,17 @@ def tables(trials):
             yield (f'| {t["trial"]} | {d["pct"] or "off"} | {during["count"]:,} | {during["ns"]/NS:.3f} | '
                    f'{later["count"]:,} | {both["windows"]} | {latency(both)} | '
                    f'{extra["windows"]} | {latency(extra)} |')
+    if "client_cpus" in trials[0]:
+        yield ""
+        yield "| Run | Client CPUs | GET p99 µs | RTT p99 µs | SET p99 µs | Late GETs | Failed seconds | First span by s | Failures after span | Controller ratio |"
+        yield "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"
+        for t in trials:
+            cpus = ", ".join(map(str, t["client_cpus"]))
+            span = t["turnover"]
+            coverage = f'{span["by_second"]} | {span["missed"]}/{span["seconds"]}' if span else "— | —"
+            yield (f'| {t["trial"]} | {cpus} | {t["p99_ms"]*1000:,.1f} | {t["rtt_p99_ms"]*1000:,.1f} | '
+                   f'{t["set_p99_ms"]*1000:,.1f} | {t["late"]:,} | {t["missed"]} | {coverage} | '
+                   f'{t["controller_write_ratio"]:.2f} |')
 
 
 if __name__ == "__main__":

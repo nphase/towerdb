@@ -48,6 +48,9 @@ def run(args, state, owners):
         subprocess.run(cmd, check=True, stdout=log, pass_fds=fds, env=dict(os.environ, TOWER_CAPACITY_SEED=state.seed.hex()))
         os.fsync(log.fileno())
     result = inspect(args.log, state, owners)
+    if args.read_seconds and hasattr(os, "sched_getaffinity"):
+        # The latency subprocess inherits this Linux affinity mask.
+        result["client_cpus"] = sorted(os.sched_getaffinity(0))
     require(result["commands"] == args.rate * args.seconds and result["seconds"] == args.seconds
             and result["live"].get("read_seconds") == args.read_seconds
             and result["live"]["ttl_ms"] == args.ttl_ms

@@ -9,6 +9,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"ci"))
+import client_placement
 from read_interval_report import compare, latency, missed_seconds, summarize, tables
 from live_schedule import Versions
 from stream_check import check_waits, verify
@@ -162,12 +163,73 @@ assert intervals[0]["failures"][0]["no_wait"] == 377
 assert max(p["max_ns"] for r in intervals for p in r["phases"]) == 1307114
 
 
+duty_records = records.parent / "read-duty"
+duty_report = (root/"docs/read-duty.md").read_text()
+
+
+def drain_checked(series, order, n, late, missed):
+    rows = compare(duty_records/series, order)
+    assert [t["missed"] for t in rows] == missed and sum(t["late"] for t in rows) == late
+    for t, mode in zip(rows, order, strict=True):
+        r = t["read_interval"]
+        duty = r["duty"]
+        assert t["keys"] == n and t["trial_pct"] == 76 and "pacing" in t
+        assert duty["pct"] == (50 if mode == "J" else 0)
+        assert bool(duty["periods"][1]["count"]) == (mode == "J")
+        assert r["both"]["lower_bound"] >= r["both"]["windows"] > 0
+        assert not set(r["both"]["indices"]) & set(r["extra"]["indices"])
+        assert r["both"]["windows"] + r["extra"]["windows"] <= r["matched"]["windows"]
+        if mode == "E":
+            assert not r["extra"]["lower_bound"]
+        else:
+            assert r["extra"]["lower_bound"] >= r["extra"]["windows"]
+        assert not t["turnover"]
+    for table in "\n".join(tables(rows)).split("\n\n"):
+        if not table.startswith("| Run | Second |"):
+            assert table in duty_report
+    return rows
+
+
+pilot_duty = drain_checked("pilot", "EJ", 16000, 4083, [16, 15])
+assert pilot_duty[1]["read_interval"]["duty"]["periods"][1]["count"] == 389
+assert all(t["expired"] == 339 and t["write_bytes"] == 428642304 for t in pilot_duty)
+
+
 def reject(run):
     try:
         run()
     except ValueError:
         return
     raise AssertionError("inconsistent read interval accepted")
+
+
+# Recompute the two masks from guest topology. Keep CPU 11 unchanged.
+layout = [[n, 0, n % 8] for n in range(16)]
+assert client_placement.masks(layout) == {"E": [10, 11], "K": [11, 13]}
+reject(lambda: client_placement.masks(layout + [layout[0]]))
+reject(lambda: client_placement.masks([[n, 0, n] for n in range(16)]))
+reject(lambda: client_placement.masks([r for r in layout if r[2] not in (5, 7)]))
+reject(lambda: client_placement.verify(dict(topology=layout, owners=[2, 4, 6, 8],
+                                            target=1, client=[10, 11]), "K"))
+
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp)/"duty"
+    shutil.copytree(duty_records/"pilot", folder)
+    path = folder/"2-J"/"verified.json"
+    saved = json.loads(path.read_text())
+    for change in ("pct", "too_long", "no_credit", "regression"):
+        row = deepcopy(saved)
+        end = row["end_pauses"]
+        if change == "pct":
+            end["pct"] = 0
+        elif change == "too_long":
+            end["owners"][0][1] = end["owners"][0][0]*10_000_000 + 1
+        elif change == "no_credit":
+            row["read_interval"]["settled_pauses"] = row["read_interval"]["begin_pauses"]
+        else:
+            end["owners"] = [[0, 0]]*4
+        path.write_text(json.dumps(row))
+        reject(lambda: compare(folder, "EJ"))
 
 
 # One late GET waited behind a SET. One on-time GET waited behind a GET.

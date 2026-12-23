@@ -237,6 +237,8 @@ Only 60 GETs waited for an earlier reply, of which 38 were late. In **every fail
 
 ## Decision
 
+[Testing a pause after an overlapping GET](read-duty.md) isolates the cost of spacing automatic cleanup during reads.
+
 Keep page pacing and the idle drain optional. In all six pairs the paced run improved mixed GET p99 and increased read-only p99. Fewer controller bytes did not translate into fewer failing seconds at 16,000/s. The cost of copying live data still dominates resumed writes.
 
 Repeat across full log turnover with a separate client and independent physical storage. Include a control without request tracing. For the first slow exchanges, measure the time from dispatch to the owner's receipt, controller completion and client verification, with each elapsed interval measured on a single clock. Record the amount of cleanup outstanding at the start of a write pause and reconcile physical drive wear separately from controller traffic.
