@@ -54,7 +54,11 @@ python3 -B tools/live_churn.py verify "$run/ids.db" "$run/stream.txt" \
   "$host" "$port" "$certs" --workers 4
 ```
 
-The [checker](../tools/live_churn.py) matches the saved seed fingerprint, range and owner count, waits out the final TTL and scans every ID with GET and PTTL. It requires the exact 8 KiB payload and no deadline for persistent values, or absence and PTTL -2 for expired writes. It reports both counts. Server-side cleanup may still write storage during this check. Use `tools/stream_check.py --deadlines` on the log for an offline timing report alone. Keep the original journal private. The log contains a SHA-256 fingerprint of the seed. Protect both files against substitution.
+The [checker](../tools/live_churn.py) matches the saved seed fingerprint, range and owner count, waits out the final TTL and scans every ID with GET and PTTL. It requires the exact 8 KiB payload and no deadline for persistent values, or absence and PTTL -2 for expired writes. It reports both counts. It also requires DBSIZE to equal the number of surviving values. Server-side cleanup may still write storage during this check.
+
+The checker allows up to five seconds after the last read for the expiry sweeper to clear stale index entries. Set `--expiry-wait-ms` on `verify` to change this interval. Zero requires an exact count on the first poll. A count below the expected survivors or above the original load fails immediately. The scan timer includes any extra wait. Keep other clients from writing throughout verification.
+
+Earlier results used a range check from surviving values to the original population. An [encrypted restart test](../tests/native_tls.py) reproduced a false pass by inserting an unrelated persistent key after an expected expiry. All expected IDs still matched. The checker now rejects the extra key, then succeeds after removing it. Use `tools/stream_check.py --deadlines` on the log for an offline timing report alone. Keep the original journal private. The log contains a SHA-256 fingerprint of the seed. Protect both files against substitution.
 
 To measure [forwarding between reactors](owner-sockets.md), add `--owner-sockets mixed` or `--owner-sockets local` to the run command on a dedicated server using `--rotate-accept`. Keep the normal verification command. The first policy rotates the origin and the second sends to each key's owner. Both use one socket per lane per owner and allow one outstanding operation per lane. Omit timing descriptors and all other traffic.
 

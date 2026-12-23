@@ -19,6 +19,8 @@ from live_schedule import Versions
 from powercheck import connect, require, value
 import stream_check
 
+EXPIRY_WAIT_MS = 5000
+
 
 def inspect(path, state, owners):
     result = stream_check.verify(path, deadlines=True)
@@ -50,7 +52,24 @@ def run(args, state, owners):
     return result
 
 
-def recover(client, state, result, workers):
+def check_population(client, persistent, count, expiry_wait_ms):
+    """After the full scan allow the expiry sweeper to remove stale index entries."""
+    require(0 <= persistent <= count and expiry_wait_ms >= 0, "invalid population check")
+    deadline = time.monotonic_ns() + expiry_wait_ms*1_000_000
+    while True:
+        observed = client.dbsize()
+        if observed == persistent:
+            return
+        remaining = deadline-time.monotonic_ns()
+        # Wait only for counts compatible with stale expiry entries.
+        # A missing persistent key or a count beyond the original range
+        # is a hard failure even if another poll would match.
+        require(persistent < observed <= count and remaining > 0,
+                f"unexpected final key count: expected {persistent}, observed {observed}")
+        time.sleep(min(50_000_000, remaining)/1_000_000_000)
+
+
+def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
     plan = result["live"]
     versions = Versions(state.count, plan["commands"])
     if plan["ttl_ms"]:
@@ -86,10 +105,9 @@ def recover(client, state, result, workers):
     with ThreadPoolExecutor(max_workers=workers) as pool:
         totals = list(pool.map(scan, range(workers)))
     checked, expired = map(sum, zip(*totals))
-    # The expiry sweeper may still have indexed, logically expired keys.
     require(expired == versions.coverage(plan["ttl_ms"])["expired"], "unexpected expiry count")
-    require(checked == state.count and checked - expired <= client.dbsize() <= checked,
-            "incomplete recovery scan or unexpected key count")
+    require(checked == state.count, "incomplete recovery scan")
+    check_population(client, checked-expired, checked, expiry_wait_ms)
     return dict(result, checked=checked, expired=expired, persistent=checked - expired,
                 recovery_scan_ns=time.monotonic_ns() - start)
 
@@ -111,10 +129,14 @@ def main():
     parser.add_argument("--rate", type=int)
     parser.add_argument("--seconds", type=int)
     parser.add_argument("--ttl-ms", type=int, help="0 disables expiry")
+    parser.add_argument("--expiry-wait-ms", type=int,
+                        help="verify only, wait for the exact persistent count after scanning (default 5000)")
     args = parser.parse_args()
     mutate = args.action == "run"
     if any((v is not None) != mutate for v in (args.latency, args.rate, args.seconds, args.ttl_ms)):
         parser.error("--latency, --rate, --seconds and --ttl-ms are required only for run")
+    if args.expiry_wait_ms is not None and (mutate or args.expiry_wait_ms < 0):
+        parser.error("--expiry-wait-ms requires verify and a nonnegative delay")
     if args.owner_sockets and (not mutate or args.live_timing_fd is not None):
         parser.error("--owner-sockets requires a run without live timing")
     if args.live_stages and args.live_timing_fd is None:
@@ -134,7 +156,8 @@ def main():
         if mutate:
             result = run(args, state, owners)
         else:
-            result = recover(client, state, inspect(args.log, state, owners), args.workers)
+            result = recover(client, state, inspect(args.log, state, owners), args.workers,
+                             EXPIRY_WAIT_MS if args.expiry_wait_ms is None else args.expiry_wait_ms)
     print(json.dumps(result, sort_keys=True))
 
 

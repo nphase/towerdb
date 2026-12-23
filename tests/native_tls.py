@@ -424,6 +424,15 @@ def live_churn(root, owners, latency):
         with redis.Redis(host=HOST, port=port, password=PASSWORD, ssl=True, ssl_check_hostname=True,
                          ssl_ca_certs=str(root/"server-ca.crt"), ssl_certfile=str(root/"client.crt"),
                          ssl_keyfile=str(root/"client.key"), socket_timeout=5) as client:
+            # A stray persistent key fits under the original population
+            # count after one or more keys expire.
+            assert client.set(b"outside-capacity-range", b"stray")
+            assert verified["persistent"] < client.dbsize() <= count
+            assert b"unexpected final key count" in execute(
+                "live_churn.py", "verify", journal, log, *args, "--expiry-wait-ms", "100", fail=True)
+            assert client.delete(b"outside-capacity-range") == 1
+            assert execute("live_churn.py", "verify", journal, log, *args,
+                           "--expiry-wait-ms", "0")["persistent"] == verified["persistent"]
             for i in range(first, first + count):
                 key = i.to_bytes(8, "little")
                 data = client.get(key)
