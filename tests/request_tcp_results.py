@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Per-connection boundaries, including loss between requests and corrupt recordings."""
+from collections import Counter
 from copy import deepcopy
+from random import Random
 import json
 from pathlib import Path
 import sys
@@ -10,6 +12,7 @@ repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo/"ci"))
 import request_delivery as delivery
 import request_tcp as tcp
+import queue_overlap as overlap
 
 
 def reject(fn, *args):
@@ -19,6 +22,33 @@ def reject(fn, *args):
         return
     raise AssertionError("invalid TCP evidence accepted")
 
+
+# A second implementation samples every integer instant. Include ties,
+# partial coverage, nesting, and completions in a different order to issue.
+rng = Random(716)
+for _ in range(128):
+    requests = []
+    for i in range(12):
+        x = rng.randrange(25)
+        requests.append((x, x+rng.randrange(15), rng.randint(0,x), 1+i%2, i))
+    maintenance = [(a, a+rng.randrange(10)) for a in range(0,40,10)]
+    start = rng.randrange(14)
+    stop = start+rng.randrange(20)
+    measured = overlap.partition(start, stop, overlap.Intervals(requests), overlap.Intervals(maintenance))
+    expected = Counter(samples=1, wait=stop-start)
+    passed = set()
+    for ns in range(start, stop):
+        mask = 4 if any(a <= ns < b for a,b in maintenance) else 0
+        for a,b,t,op,num in requests:
+            if a <= ns < b:
+                mask |= 1 if t <= start else 2
+                if t > start:
+                    passed.add((num, op))
+        expected[overlap.LABELS[mask]] += 1
+    expected["with_later"] = int(bool(passed))
+    for _,op in passed:
+        expected["gets" if op == 1 else "sets"] += 1
+    assert measured == expected
 
 client = bytearray(b"clients=20 rate=16000 seconds=1 poll_workers=2 poll_gaps=1\n")
 raw = bytearray()
@@ -97,8 +127,8 @@ assert delivery.dominant(dict(simple, admitted_to_ready_ns=54), 100, 100) == "se
 assert delivery.dominant(simple, 100, 49) == "reply"
 assert delivery.dominant(simple, 100, 50) == "unresolved"
 reject(delivery.dominant, dict(simple, admitted_to_ready_ns=54), 100, 45)
-overlap = (10, 20, 96, *sample[3:])
-assert delivery.intervals(0, server, overlap, 1130, 1150, 1180, clock)["write_to_poll_min_ns"] == 0
+early_receive = (10, 20, 96, *sample[3:])
+assert delivery.intervals(0, server, early_receive, 1130, 1150, 1180, clock)["write_to_poll_min_ns"] == 0
 reject(delivery.intervals, 1, server, sample, 1130, 1150, 1180, clock)
 reject(delivery.intervals, 0, server, sample, 1110, 1150, 1180, clock)
 reject(delivery.intervals, 0, server, sample, 1130, 1150, 1180, lambda t: t)
@@ -160,6 +190,21 @@ if remote.exists():
     for item, details in zip(traced, socket_runs, strict=True):
         delivery.verify_pair(item, details)
     reject(delivery.verify_pair, traced[0], socket_runs[1])
+    activity = list(map(json.loads, remote.with_name("gce-queue-overlap.jsonl").read_text().splitlines()))
+    totals = {mib: Counter() for mib in (0,512)}
+    for summary, item, detail in zip(activity, traced, socket_runs, strict=True):
+        overlap.verify(summary, item, detail)
+        totals[item["row"]["info"]["cache_mib"]].update(summary["groups"]["millisecond"])
+    cold, hot = totals[0], totals[512]
+    assert (cold["samples"],cold["with_later"],cold["sets"]) == (4105,4037,0)
+    assert cold["wait"] == 6289753482 and cold["later"] == 542224000
+    assert cold["maintenance"]+cold["earlier_maintenance"]+cold["later_maintenance"]+cold["all"] == 3644965731
+    assert hot["samples"] == hot["with_later"] == 374 and hot["later"] == hot["sets"] == 0
+    assert activity[-1]["groups"]["peak"]["later"] == 1957891
+    mismatch = deepcopy(activity[0])
+    mismatch["groups"]["GET"]["uncovered"] += 1
+    reject(overlap.verify, mismatch, traced[0], socket_runs[0])
+    reject(overlap.verify, activity[0], traced[1], socket_runs[1])
     groups = [[d for item,d in zip(traced, socket_runs, strict=True) if item["row"]["info"]["cache_mib"] == mib]
               for mib in (0,512)]
     totals = [[sum(d["GET"]["long_rtt"][k] for d in subset) for k in delivery.STEPS] for subset in groups]

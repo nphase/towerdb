@@ -74,9 +74,26 @@ Follow that connection backwards until the prior reply finished before the next 
 
 This sensitivity check does not predict a live speedup. Changing queue time could change batching, expiry work and storage demand. The example shows how shorter waits accumulated across several owners. It cannot establish which event triggered the seven bursts in the original 47 ms minute.
 
+## Which work overlapped the queue?
+
+**Later GETs ran during 4,037 of 4,105 uncached owner waits of at least 1 ms.** They were the only measured activity for just 8.62% of the combined wait. Cleaning or expiry overlapped 57.95%. The [four recordings](results/gce-queue-overlap.jsonl) include 41 uncached waits of at least 5 ms. Every one overlapped a later GET. In the cached runs all 374 waits of at least 1 ms overlapped later GETs, but those GETs never ran alone during a measured wait.
+
+For each waiting command, start the clock at local admission or dequeue on the destination owner and stop it at issue. Use that owner's timeline only. A later command reaches the owner strictly after the waiting command, starts service before it and is active for part of the wait. No later SETs met that condition in the waits of at least 1 ms.
+
+The [interval calculation](../ci/queue_overlap.py) partitions each wait using the time from issue to reply readiness for every overlapping command and the time from start to finish for each cleaning or expiry slice. Concurrent activity of the same type counts once per waiting request. Two different waiting requests can accumulate time simultaneously. The entries below are total milliseconds for all waits of at least 1 ms. They include both waiting GETs and waiting SETs.
+
+| Active requests on the owner | Uncached, no maintenance | Uncached, maintenance | Cached, no maintenance | Cached, maintenance |
+|---|---:|---:|---:|---:|
+| Neither earlier nor later | 44.154 | 1,786.857 | 0.755 | 273.465 |
+| Earlier or simultaneous only | 1,585.167 | 61.985 | 174.716 | 0.002 |
+| Later only | 542.224 | 1,770.233 | 0.000 | 2.895 |
+| Both | 473.243 | 25.891 | 1.649 | 0.000 |
+
+For the 17-exchange chain above, the owners recorded 24.112 ms in queues, including the final GET's own wait. Later reads were active during 14.404 ms. They overlapped neither earlier requests nor maintenance for only 1.958 ms. The measurements establish concurrency. They do not identify the blocking dependency or quantify time that a scheduler could save. A period with no recorded activity could still include other reactor work.
+
 ## Decision
 
-Keep the durable barriers and the native SPDK reactor. For the uncached path, measure which outstanding operation holds each storage owner while GETs wait, and test the effect of bounding that wait on the next command on the same connection. For the delivery path, compare closer host placement with the same response probe and 8 KiB workload. The broad delivery interval includes TLS and scheduling. These measurements leave the [Seastar and networking decisions](../TODO.md#reactor-and-networking) open.
+Keep the durable barriers and the native SPDK reactor. For the uncached path, compare maintenance scheduling at fixed queue depth, read load and free-space reserve before limiting new reads. Preserve cleaning progress and check expiry decisions and the recovery ledger in each arm. For the delivery path, compare closer host placement with the same response probe and 8 KiB workload. The broad delivery interval includes TLS and scheduling. These measurements leave the [Seastar and networking decisions](../TODO.md#reactor-and-networking) open.
 
 ## Reproduction
 
@@ -89,6 +106,7 @@ for arm in 0:1 128:1 128:2 0:2; do
     name="cycle-nativeinlinecache${arm%:*}trace-16000-mtls-58000-packed-${arm#*:}"
     python3 -B ci/request_delivery.py "$SERVER/$name" "$CLIENT_GAPS/$name.tcp" --queue
 done > delivery.jsonl
+python3 -B ci/queue_overlap.py "$SERVER" intervals.jsonl delivery.jsonl > overlap.jsonl
 ```
 
 [The tests](../tests/request_tcp_results.py) match the four delivery reports to the client and server recording digests and the independently counted round trips of at least 1 ms. [The full schedule test](../tests/cycle_results.py) validates all eight workload and recovery summaries. The raw recordings stay outside the repository.
