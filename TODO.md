@@ -206,6 +206,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Test earlier cleaning under pressure](docs/async-reclaim.md#cleaning-through-live-records). Account for extra waits and any remaining refusals.
 - [x] [Trace scheduled GET outliers through asynchronous reclamation](docs/reclaim-traces.md). Compare observed completion intervals, active work and client scheduling with and without CPU samples.
 - [x] [Pace automatic cleaning by newly appended pages](docs/reclaim-pacing.md). Check idle progress on native and Seastar and compare controller writes, queueing and restart on matching full-value images.
+- [x] [Adjust growth waits when cleaning frees no pages](docs/reclaim-feedback.md). Bound the adjustment by the remaining work, check native and Seastar recovery and compare both short and sustained traffic through idle.
+- [ ] Repeat the [sustained feedback test](docs/reclaim-feedback.md#replacing-the-entire-population-repeatedly) on isolated hosts. Match the first blocked exchange to free space, pressure overrides, queued writes and flush durations. Include untraced controls.
 - [x] [Measure writes after the client exits](docs/settled-cleaning.md) until automatic cleaning and expiry settle. Include a sustained load larger than the log and measure latency after turnover.
 - [x] [Measure a full quiet pass after automatic cleaning](docs/quiet-pass.md). Account for the remaining stale pages and verify every key after both interrupted and completed passes.
 - [ ] Repeat high-fill and sustained tests on dedicated hardware before choosing a default. Record controller writes and drive wear separately.

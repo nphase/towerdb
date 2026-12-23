@@ -117,6 +117,7 @@ struct Config {
     bool async_appends = false, async_reclaim = false, async_expiry = false;
     bool trace_reclaim_cpu = false, pack_reclaim = false, ring_cache = false;
     bool coalesce_reclaim_reads = false, pace_reclaim = false, wide_reclaim = false;
+    bool reclaim_feedback = false;
     bool yield_reclaim = false, reuse_reclaim_reads = false;
     bool allow_shard_checkpoints = false;
     bool coalesce_reclaim = false, pace_groups = false, scale_reclaim = false;
@@ -158,6 +159,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--wide-reclaim") {
             c.wide_reclaim = true;
+            continue;
+        }
+        if (k == "--reclaim-feedback") {
+            c.reclaim_feedback = true;
             continue;
         }
         if (k == "--pace-reclaim") {
@@ -482,6 +487,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--reclaim-duty-pct requires --async-reclaim without --pace-reclaim or --reclaim-pause-us");
     if (c.reclaim_read_duty_pct && !c.reclaim_idle_ms)
         throw std::invalid_argument("--reclaim-read-duty-pct requires --reclaim-idle-ms");
+    if (c.reclaim_feedback && !c.pace_reclaim)
+        throw std::invalid_argument("--reclaim-feedback requires --pace-reclaim");
     if (c.reclaim_idle_ms && !c.pace_reclaim)
         throw std::invalid_argument("--reclaim-idle-ms requires --pace-reclaim");
     if (c.pace_reclaim && (!c.async_reclaim || c.reclaim_pause_us))
@@ -923,6 +930,10 @@ struct Server {
                 inbox->reclaim_timer = reactor->reclaim_timer_slices;
                 inbox->reclaim_pressure = reactor->reclaim_pressure_slices;
             }
+            if (cfg.reclaim_feedback) {
+                inbox->reclaim_extended = reactor->feedback->extended;
+                inbox->reclaim_shortened = reactor->feedback->shortened;
+            }
             if (cfg.reclaim_read_duty_pct) {
                 inbox->reclaim_read_pauses = reactor->reclaim_read_pauses;
                 inbox->reclaim_read_pause_ns = reactor->reclaim_read_pause_ns;
@@ -1226,6 +1237,10 @@ struct Server {
                         field(prefix + "ring_reclaim_timer", peer.reclaim_timer);
                         field(prefix + "ring_reclaim_pressure", peer.reclaim_pressure);
                     }
+                    if (cfg.reclaim_feedback) {
+                        field(prefix + "ring_reclaim_extended", peer.reclaim_extended);
+                        field(prefix + "ring_reclaim_shortened", peer.reclaim_shortened);
+                    }
                     if (cfg.reclaim_read_duty_pct) {
                         field(prefix + "ring_reclaim_read_pauses", peer.reclaim_read_pauses);
                         field(prefix + "ring_reclaim_read_pause_ns", peer.reclaim_read_pause_ns);
@@ -1475,6 +1490,7 @@ struct Server {
         field("reclaim_duty_pct", cfg.reclaim_duty_pct);
         field("allow_shard_checkpoints", cfg.allow_shard_checkpoints);
         field("pace_reclaim", cfg.pace_reclaim);
+        field("reclaim_feedback", cfg.reclaim_feedback);
         field("wide_reclaim", cfg.wide_reclaim);
         field("reuse_reclaim_reads", cfg.reuse_reclaim_reads);
         field("yield_reclaim", cfg.yield_reclaim);
@@ -1575,6 +1591,10 @@ struct Server {
                     field("ring_reclaim_growth", reactor->reclaim_growth_slices);
                     field("ring_reclaim_timer", reactor->reclaim_timer_slices);
                     field("ring_reclaim_pressure", reactor->reclaim_pressure_slices);
+                }
+                if (cfg.reclaim_feedback) {
+                    field("ring_reclaim_extended", reactor->feedback->extended);
+                    field("ring_reclaim_shortened", reactor->feedback->shortened);
                 }
                 if (cfg.reclaim_read_duty_pct) {
                     field("ring_reclaim_read_pauses", reactor->reclaim_read_pauses);
@@ -2344,7 +2364,7 @@ struct Server {
         if (cfg.scale_reclaim)
             reactor->enable_scaled_reclaim();
         if (cfg.pace_reclaim)
-            reactor->enable_page_pacing(cfg.reclaim_idle_ms, cfg.reclaim_read_duty_pct);
+            reactor->enable_page_pacing(cfg.reclaim_idle_ms, cfg.reclaim_read_duty_pct, cfg.reclaim_feedback);
         if (cfg.reclaim_duty_pct)
             reactor->set_reclaim_duty(cfg.reclaim_duty_pct);
         if (cfg.reclaim_pause_us)

@@ -44,6 +44,15 @@ def owner_progress(info):
             for i in range(OWNERS)]
 
 
+def pacing_snapshot(info):
+    check(info["pace_reclaim"] == 1 and info["reclaim_idle_ms"] == 100
+          and info["reclaim_feedback"] in (0, 1), "wrong page pacing settings")
+    feedback = bool(info["reclaim_feedback"])
+    names = ["growth", "timer", "pressure"] + (["extended", "shortened"] if feedback else [])
+    return dict(feedback=feedback, owners=[{k: info[f"reactor_{i}_ring_reclaim_{k}"] for k in names}
+                                           for i in range(OWNERS)])
+
+
 def failure_snapshot(client, folder, phase, seconds):
     # The control connection is independent of every loader and timed lane.
     # Record that the driver failed even if INFO cannot complete afterwards.
@@ -77,9 +86,11 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
           "verifier comparison needs a single local trial")
     check(not audit_recovery or (sweep and reopen_pct == 95), "offline audit requires a sweep and 95% reopen")
     if sweep is not None:
-        check(sweep and not any((comparison, settle, trace, stages, post_cleanup, publications, join,
+        check(sweep and not any((comparison, trace, stages, post_cleanup, publications, join,
                                 read_seconds, capture_window, peer, roomy_log, coalesce_sets, trace_sockets))
               and sockets and sockets > 20 and owner_window
+              and all((case.feedback is not None) == settle for case in sweep)
+              and (not settle or all(not c.no_clean and c.recording == "plain" for c in sweep))
               and all(case.seconds * case.rate == seconds * rate for case in sweep),
               "expected fixed-work split-socket trials")
     first = LIMIT - count
@@ -103,7 +114,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         masks = client_placement.masks(topology, prepare=comparison in client_placement.PINNED)
     if comparison in ROOM_ORDERS or comparison in read_interval.DUTY_ORDERS or vary_client:
         triggers.update(dict.fromkeys(ROOM_MODES, ROOM_PCT))
-    if (comparison and "C" in comparison) or (sweep and any(c.no_clean for c in sweep)) or audit_recovery:
+    if (comparison and "C" in comparison) or (sweep and any(c.no_clean for c in sweep)) or (audit_recovery and not settle):
         # Fail before allocating the images if this schedule cannot
         # separate foreground work from automatic reclamation.
         triggers["C"] = control_trigger(
@@ -233,8 +244,13 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             raise
         exited = time.monotonic_ns()
         info = client.info()
+        if settle and sweep:
+            extra["pacing"] = pacing_snapshot(info)
         if settle:
             info, extra["settlement"] = settle_cleaning.settle(client, counters, result, start, info, exited)
+            if sweep:
+                extra["idle_pacing"] = pacing_snapshot(info)
+                extra["cleaner"] = [dict(commits=o["ring_async_commits"]) for o in extra["settlement"]["verified"]]
         elif stages:
             # Preserve the same INFO used for the aggregate counters.
             # A second sample could let background work catch up before the kill.
@@ -402,6 +418,10 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 rate, seconds, coalesce_sets = arm.rate, arm.seconds, arm.combine
                 trace_sockets = arm.recording != "plain" and arm.recording not in POLLERS
                 options = flags + (["--coalesce-sets"] if coalesce_sets else [])
+                if settle:
+                    options.extend(["--pace-reclaim", "--reclaim-idle-ms", "100"])
+                    if arm.feedback:
+                        options.append("--reclaim-feedback")
                 pct = triggers["C"] if arm.no_clean else 75
                 options[options.index("--ring-start-pct")+1] = str(pct)
                 with capture(folder, arm) as (server, storage, clock):
@@ -409,7 +429,9 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                         with serve(OWNERS, *options, **server, **opts) as (proc, client):
                             opened = counters()
                             check(not any(opened["bytes_written"]), "unexpected writes on open")
-                            result, info, _ = issue(proc, client, folder, timing_fd=clock)
+                            result, info, measured = issue(proc, client, folder, counters=counters, timing_fd=clock)
+                            if settle:
+                                check(measured["pacing"]["feedback"] == arm.feedback, "wrong cleaner feedback mode")
                         final = counters()
                     placement = dict(opening=opened, closed=final) if "pollers" in storage else {}
                     check(info["ring_start_pct"] == pct, "unexpected cleaning trigger")
@@ -418,7 +440,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                               "unexpected control cleaning")
                     digests.add(recover(folder, copies, result, info, final["bytes_written"],
                                         epoch=2 * trial + 1, hashes=baseline, trial_pct=pct,
-                                        recording=arm.recording, **placement))
+                                        recording=arm.recording, **placement, **measured))
                 check(len(digests) == 1, "changed workload across rates")
                 continue
             # Lowercase runs restore the same source with recording disabled.

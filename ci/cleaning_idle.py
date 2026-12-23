@@ -28,7 +28,7 @@ def value(i):
 
 
 def run(root, seastar, combine=False, paced=False, wide=False, priority=False, duty=False,
-        idle_ms=0, read_duty=0, reads=False):
+        idle_ms=0, read_duty=0, reads=False, feedback=False):
     # 1,023 extents fit 146 full seven-extent slices and one tail.
     # Each full slice has two read runs. The relocation output wraps
     # after 341 extents, splitting one five-plus-two slice into three runs.
@@ -45,6 +45,8 @@ def run(root, seastar, combine=False, paced=False, wide=False, priority=False, d
              ["--pace-reclaim"] if paced else ["--reclaim-pause-us", "4000"])
     if idle_ms:
         opts.extend(["--reclaim-idle-ms", str(idle_ms)])
+    if feedback:
+        opts.append("--reclaim-feedback")
     if read_duty:
         opts.extend(["--reclaim-read-duty-pct", str(read_duty)])
     if wide:
@@ -113,6 +115,14 @@ def run(root, seastar, combine=False, paced=False, wide=False, priority=False, d
             check(end["yield_reclaim"] == priority and ("ring_reclaim_yields" in end) == priority
                   and not end.get("ring_reclaim_yields", 0), "idle workload yielded to a missing SET")
             pacing = dict(yields=0) if priority else {}
+            check(end["reclaim_feedback"] == feedback and
+                  ("ring_reclaim_extended" in end) == ("ring_reclaim_shortened" in end) == feedback,
+                  "wrong feedback configuration")
+            if feedback:
+                extended, shortened = end["ring_reclaim_extended"], end["ring_reclaim_shortened"]
+                check(extended > 0 and shortened > 0 and extended + shortened <= commits - 1,
+                      "missing growth weight adjustment")
+                pacing.update(extended=extended, shortened=shortened)
             check(end["ring_async_writes"] == (294 if wide else 257), "wrong wrapped output runs")
             if wide:
                 pacing.update(wide=end["ring_wide_commits"])
@@ -153,12 +163,14 @@ if __name__ == "__main__":
     cli.add_argument("--compare-reads", action="store_true")
     pace = cli.add_mutually_exclusive_group()
     pace.add_argument("--pace-reclaim", action="store_true")
+    cli.add_argument("--reclaim-feedback", action="store_true")
     pace.add_argument("--duty", action="store_true")
     cli.add_argument("--reclaim-idle-ms", type=int, default=0)
     cli.add_argument("--read-duty", action="store_true", help="test a 50% duty after overlapping GETs")
     cli.add_argument("--wide-reclaim", action="store_true")
     cli.add_argument("--yield-reclaim", action="store_true")
     args = cli.parse_args()
+    check(not args.reclaim_feedback or args.pace_reclaim, "feedback needs page pacing")
     check(not args.reclaim_idle_ms or (args.pace_reclaim and 1 <= args.reclaim_idle_ms <= 1000),
           "idle drain requires page pacing and 1 to 1000 ms")
     check(not args.read_duty or args.reclaim_idle_ms, "read duty needs an idle interval")
@@ -177,6 +189,7 @@ if __name__ == "__main__":
     for invalid in ("0", "1001", "-1"):
         refused(1, b"invalid numeric option", "--reclaim-idle-ms", invalid)
     refused(1, b"--pace-reclaim requires", "--pace-reclaim")
+    refused(1, b"--reclaim-feedback requires", "--reclaim-feedback")
     refused(1, b"--pace-reclaim requires", "--ring", "--async-reclaim", "--pace-reclaim",
             "--reclaim-pause-us", "1")
     for pct in ("0", "100", "-1", "50.0"):
@@ -191,4 +204,4 @@ if __name__ == "__main__":
             for reads in ((False, True) if args.read_duty else (False,)):
                 with tempfile.TemporaryDirectory() as tmp:
                     run(Path(tmp), runtime, combine, args.pace_reclaim, args.wide_reclaim, args.yield_reclaim,
-                        args.duty, args.reclaim_idle_ms, 50 if args.read_duty else 0, reads)
+                        args.duty, args.reclaim_idle_ms, 50 if args.read_duty else 0, reads, args.reclaim_feedback)

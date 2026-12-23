@@ -1758,7 +1758,7 @@ void reclaim_collision() {
     require(r.cached_gets == 0 && r.unplanned_gets == 2);
 }
 
-void reclaim_pause(bool explicit_pass, bool expiry, bool paced = false) {
+void reclaim_pause(bool explicit_pass, bool expiry, bool paced = false, bool feedback = false) {
     Media io;
     Engine db(io, 100, true, Engine::Format::ring);
     db.enable_expiry_budget(8);
@@ -1782,7 +1782,7 @@ void reclaim_pause(bool explicit_pass, bool expiry, bool paced = false) {
         require(rejected);
     }
     if (paced) {
-        r.enable_page_pacing();
+        r.enable_page_pacing(0, 0, feedback);
         try {
             r.set_reclaim_pause(4000);
             require(false);
@@ -1795,6 +1795,8 @@ void reclaim_pause(bool explicit_pass, bool expiry, bool paced = false) {
     for (int i = 0; !r.reclaim_commits && i < 64; ++i)
         r.advance();
     require(r.reclaim_commits == 1 && db.copying() && !r.publishing() && io.order.empty());
+    if (feedback)
+        require(r.feedback->extended == size_t(!explicit_pass));
     require(r.timeout_ms() == (explicit_pass ? 0 : delay));
     if (explicit_pass) {
         r.advance();
@@ -2120,8 +2122,72 @@ void reclaim_growth(size_t idle_ms = 0) {
     }
 }
 
+void feedback_limits() {
+    // One-page tails, large room values, packing, and arbitrary mixtures
+    // of useful and zero-yield slices. No pass can promise more repayment
+    // than its remaining source pages can provide.
+    std::mt19937 random(7);
+    for (size_t n = 1; n <= 2048; ++n) {
+        ReclaimFeedback f;
+        size_t total = 0;
+        for (auto left = n; left;) {
+            const auto k = std::min<size_t>(left, 1 + random() % 21);
+            left -= k;
+            const size_t room = (1ULL << 37) + n;
+            auto amount = f.weight(k, random() % 3 ? k : k - 1, left, random() % 2 ? room : room/2, room);
+            require(amount >= k && amount <= 4*k);
+            total += amount;
+            require(f.outstanding <= left && total == 2*(n-left) + f.outstanding);
+        }
+        require(!f.outstanding && total == 2*n);
+    }
+    ReclaimFeedback f;
+    require(f.weight(12, 12, 100, 30, 61) == 24); // less than half the initial space
+    require(f.weight(12, 12, 100, 31, 61) == 48);
+    require(f.weight(12, 9, 88, 34, 61) == 12); // recovered three pages
+    require(f.weight(12, 12, 76, 30, 61) == 12);
+    require(f.extended == 1 && f.shortened == 2 && f.outstanding == 0);
+}
+
+void feedback_growth() {
+    Media io;
+    Engine db(io, 100, true, Engine::Format::ring);
+    const std::string value(8192, 'v'), next(8192, 'n');
+    for (size_t i = 0; i < 68; ++i)
+        db.put({std::to_string(i), value});
+    db.commit();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, true, false, false, false, true);
+    r.enable_page_pacing(100, 0, true);
+    for (int i = 0; i < 64; ++i)
+        r.advance();
+    require(r.reclaim_commits == 1 && r.feedback->extended == 1 && r.feedback->outstanding == 24);
+    for (int n = 1; n <= 6; ++n) {
+        ReplyTarget set;
+        send(r, set, {"SET", std::to_string(47 + n), next});
+        for (int i = 0; i < 64; ++i)
+            r.advance();
+        require(set.output == "+OK\r\n");
+        // 18 appended pages at the 187/62 ratio pay for 54 weighted
+        // pages. Two extended slices cost 24 each. The third costs 6
+        // below half room, so the fourth can start on carried credit.
+        require(r.reclaim_commits == size_t(1 + n / 3 + (n == 6)));
+    }
+    require(r.feedback->extended == 2 && r.feedback->shortened == 2 && r.feedback->outstanding == 24);
+    require(r.reclaim_growth_slices == 3 && !r.reclaim_pressure_slices && !r.reclaim_timer_slices);
+    time.steady = 100;
+    for (int i = 0; i < 2048; ++i)
+        r.advance();
+    require(!r.publishing() && !db.copying() && !db.needs_cleaning() && !r.feedback->outstanding);
+    r.shutdown();
+    Engine reopened(io, 100, false, Engine::Format::ring);
+    for (int i = 0; i < 68; ++i)
+        require(reopened.get(std::to_string(i), 0)->value == (48 <= i && i <= 53 ? next : value));
+}
+
 void reclaim_pressure(bool space, bool scale = false, bool timed = false, bool pause = false,
-                      bool paced = false, bool duty = false, size_t idle_ms = 0) {
+                      bool paced = false, bool duty = false, size_t idle_ms = 0, bool feedback = false) {
     Media io;
     Engine db(io, 100, true, Engine::Format::ring);
     const std::string old(8192, 'o'), next(8192, 'n');
@@ -2137,7 +2203,7 @@ void reclaim_pressure(bool space, bool scale = false, bool timed = false, bool p
     if (scale)
         r.enable_scaled_reclaim();
     if (paced)
-        r.enable_page_pacing(idle_ms);
+        r.enable_page_pacing(idle_ms, 0, feedback);
     if (pause)
         r.set_reclaim_pause(10000); // Frozen clock. Pressure must override the timer.
     if (duty)
@@ -4344,6 +4410,12 @@ int main() {
     reclaim_after_idle();
     reclaim_growth();
     reclaim_growth(100);
+    feedback_limits();
+    feedback_growth();
+    reclaim_pause(true, false, true, true);
+    reclaim_pause(false, true, true, true);
+    reclaim_pressure(true, true, false, false, true, false, 100, true);
+    reclaim_pressure(false, true, false, false, true, false, 100, true);
     reclaim_pressure(true, true, false, false, true, false, 100);
     reclaim_pressure(false, true, false, false, true, false, 100);
     reclaim_pressure(true, true, false, false, false, true);

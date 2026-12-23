@@ -6,6 +6,7 @@
 #endif
 #include "progress_trace.hpp"
 #include "read_profile.hpp"
+#include "reclaim_feedback.hpp"
 #include "record_location.hpp"
 #include "request_trace.hpp"
 #include "reply_target.hpp"
@@ -180,21 +181,24 @@ template <class Clock> class BasicReactor {
     // In a fresh automatic pass, retire roughly start pages for every
     // (data_limit - start) new pages. Account only after the final flush.
     // Time and pressure can pay off a shortfall. Never accumulate a burst
-    // larger than one source window, even following a large MSETNX.
+    // larger than one window of ordinary growth credit, even following
+    // a large MSETNX. Feedback may halve the weight of a retirement.
     struct PagePace {
         size_t baseline = 0, next = 0;
         int64_t debt = 0;
-        void charge(size_t used, size_t retired, size_t written, int64_t start, int64_t room) {
+        void charge(size_t used, size_t retired, size_t written, int64_t start, int64_t room,
+                    size_t weight) {
             // Exclude relocation and wrap padding. Between cleaner slices
             // only foreground appends and expiry can add data pages.
             const auto prior = used + retired - written;
             const auto added = baseline && prior > baseline ? prior - baseline : 0;
             constexpr int64_t window = AsyncCommit::max_reclaim_pages;
-            // Each factor is at most 39 bits times a bounded page count.
-            const int64_t earned = int64_t(std::min<size_t>(added, 2 * window)) * start;
-            debt = std::clamp(debt - earned, -window * room, int64_t(0)) + int64_t(retired) * room;
+            // Weights are in half pages. The ordinary weight of 2 * retired
+            // preserves both rounding and the one-window burst limit.
+            const int64_t earned = int64_t(std::min<size_t>(added, 2 * window)) * (2 * start);
+            debt = std::clamp(debt - earned, -2 * window * room, int64_t(0)) + int64_t(weight) * room;
             baseline = used;
-            next = used + (debt > 0 ? (debt + start - 1) / start : 0);
+            next = used + (debt > 0 ? (debt + 2 * start - 1) / (2 * start) : 0);
         }
     };
     std::optional<PagePace> page_pace;
@@ -918,10 +922,16 @@ template <class Clock> class BasicReactor {
                                 reclaim_after - done).count();
                         }
                     }
-                    page_pace->charge(db.pages() - db.log.gap, retired, written, db.log.start,
-                                      db.data_limit() - db.log.start);
+                    const auto used = db.pages() - db.log.gap;
+                    const auto room = db.data_limit() - db.log.start;
+                    const auto weight = feedback ? feedback->weight(retired, written, db.log.remaining,
+                                                                    db.data_limit() - used, room)
+                                                 : 2 * retired;
+                    page_pace->charge(used, retired, written, db.log.start, room, weight);
                 } else {
                     *page_pace = {};
+                    if (feedback)
+                        feedback->outstanding = 0;
                 }
             } else if (reclaim_duty && db.log.automatic)
                 pace_by_time(clock.now(), reclaim_duty);
@@ -1262,6 +1272,7 @@ template <class Clock> class BasicReactor {
         wide_reclaim = true;
     }
     size_t reclaim_growth_slices = 0, reclaim_timer_slices = 0, reclaim_pressure_slices = 0;
+    std::optional<ReclaimFeedback> feedback;
     size_t reclaim_read_pauses = 0;
     uint64_t reclaim_read_pause_ns = 0;
     void enable_coalesced_reclaim_reads() {
@@ -1321,11 +1332,13 @@ template <class Clock> class BasicReactor {
             throw std::invalid_argument("cleaner duty requires idle async reclamation and 1 to 99 percent");
         reclaim_duty = pct;
     }
-    void enable_page_pacing(size_t idle_ms = 0, size_t read_duty = 0) {
+    void enable_page_pacing(size_t idle_ms = 0, size_t read_duty = 0, bool use_feedback = false) {
         if (reclamation != Phase::idle || page_pace || reclaim_pause.count() || reclaim_duty ||
             idle_ms > 1000 || read_duty > 99 || (read_duty && !idle_ms))
             throw std::invalid_argument("invalid async reclamation page pacing");
         page_pace.emplace();
+        if (use_feedback)
+            feedback.emplace();
         reclaim_idle = Ms(idle_ms);
         reclaim_read_duty = read_duty;
         if (idle_ms) {

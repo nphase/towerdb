@@ -1323,7 +1323,8 @@ static void reclaim_probe_cuts(bool slow, bool coalesce) {
 // The first relocation leaves five pages at the end of the device.
 // Resume either on the idle timer after one SET or on growth from the
 // second SET. Both paths wrap and reuse space retired by the first flush.
-static void paced_cuts(bool timer, bool duty = false, size_t idle_ms = 0, bool read_duty = false) {
+static void paced_cuts(bool timer, bool duty = false, size_t idle_ms = 0, bool read_duty = false,
+                       bool feedback = false) {
     CopyMedia base;
     Engine seed(base, 16, true, ring);
     const std::string old(8192, 'o'), next(8192, 'n');
@@ -1337,7 +1338,10 @@ static void paced_cuts(bool timer, bool duty = false, size_t idle_ms = 0, bool r
             CopyMedia media;
             media.cache = media.stable = base.stable;
             media.paused = false;
-            ReplyTarget replies[2];
+            // With zero pages freed, feedback needs three full SETs to
+            // cross the growth target. Stop one earlier for the timer case.
+            const size_t writes = (feedback ? 3u : 2u) - size_t(timer);
+            ReplyTarget replies[3];
             bool done = false;
             try {
                 Engine db(media, 16, false, ring);
@@ -1348,7 +1352,7 @@ static void paced_cuts(bool timer, bool duty = false, size_t idle_ms = 0, bool r
                 if (duty)
                     r.set_reclaim_duty(25);
                 else
-                    r.enable_page_pacing(idle_ms, read_duty ? 50 : 0);
+                    r.enable_page_pacing(idle_ms, read_duty ? 50 : 0, feedback);
                 media.remaining = boundary;
                 media.tear = tear;
                 r.advance();
@@ -1357,13 +1361,15 @@ static void paced_cuts(bool timer, bool duty = false, size_t idle_ms = 0, bool r
                 for (int i = 0; i < 64; ++i)
                     r.advance();
                 check_ring(r.reclaim_commits == 1 && r.timeout_ms() == (duty ? 3 : 10));
-                for (int i = 0; i < (timer ? 1 : 2); ++i) {
+                if (feedback)
+                    check_ring(r.feedback->extended == 1 && r.feedback->outstanding == 24);
+                for (size_t i = 0; i < writes; ++i) {
                     Args set{"SET", std::to_string(i), next};
                     check_ring(r.dispatch(replies[i], set, false, false));
                     for (int turn = 0; turn < 64 && replies[i].awaiting_reply; ++turn)
                         r.advance();
                     check_ring(replies[i].output == "+OK\r\n");
-                    if (!i)
+                    if (i + 1 < writes || timer)
                         check_ring(r.reclaim_commits == 1 && !r.reclaiming());
                 }
                 if (timer)
@@ -1402,8 +1408,8 @@ static void paced_cuts(bool timer, bool duty = false, size_t idle_ms = 0, bool r
             bool prior = true;
             for (size_t i = 0; i < 15; ++i) {
                 auto record = reopened.get(std::to_string(i), 0);
-                bool ack = i < 2 && replies[i].output == "+OK\r\n";
-                bool allowed = prior && i < (timer ? 1u : 2u);
+                bool ack = i < writes && replies[i].output == "+OK\r\n";
+                bool allowed = prior && i < writes;
                 check_ring(record && ((!ack && record->value == old) || (allowed && record->value == next)));
                 prior = ack;
             }
@@ -1414,6 +1420,8 @@ static void paced_cuts(bool timer, bool duty = false, size_t idle_ms = 0, bool r
         }
     }
     check_ring(acks > 0 && traces > acks);
+    if (feedback)
+        std::cout << "feedback ";
     if (read_duty)
         std::cout << "read duty ";
     if (idle_ms)
@@ -1643,6 +1651,8 @@ int main() {
     paced_cuts(false, false, 100);
     paced_cuts(true, false, 100);
     paced_cuts(true, false, 100, true);
+    paced_cuts(false, false, 100, false, true);
+    paced_cuts(true, false, 100, false, true);
     expiry_cuts(false);
     expiry_cuts(true);
     ring_cuts(false);
