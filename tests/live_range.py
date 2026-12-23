@@ -422,6 +422,14 @@ with tempfile.TemporaryDirectory() as name:
                 assert client.set(mixed_key(i), mixed_value(i, v))
         assert sum(verify_versions(client, versions, True)) == len(versions)
         reject("recovery value", verify_versions, client, versions, False)
+        assert client.set(b"outside-mixed", b"unexpected")
+
+        def immediate_scan():
+            verify_versions(client, versions, True, expiry_wait_ms=0)
+
+        reject("unexpected final key count", immediate_scan)
+        assert client.delete(b"outside-mixed") == 1
+        immediate_scan()
         assert client.set(mixed_key(399), mixed_value(399, 400), px=60000)
         reject("unexpected expiry", verify_versions, client, versions, True)
-    print("verified four-owner mixed data and rejected live TTL on persistent bytes")
+    print("verified four-owner mixed data and rejected extra keys and live TTL on persistent bytes")

@@ -380,11 +380,12 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     return recover(path, fixture, count, multi, worker)
 
 
-def verify_versions(client, versions, timed):
+def verify_versions(client, versions, timed, *, expiry_wait_ms=None):
     """Check every expected record and its final expiry status on a quiescent store."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-    from recovery_reads import read_batch
+    from recovery_reads import EXPIRY_WAIT_MS, check_population, read_batch
     counts = []
+    persistent = 0
     owners = layout(len(versions))
     with client.pipeline(transaction=False) as pipe:
         for owner in range(4):
@@ -395,7 +396,10 @@ def verify_versions(client, versions, timed):
                                  context=f"owner {owner} offset {start}")
                 expected = [None if timed and expires(versions[i]) else value(i, versions[i]) for i in part]
                 check(got == expected, "recovery value or expiry mismatch")
+                persistent += sum(v is not None for v in expected)
             counts.append(len(ids))
+    check_population(client, persistent, len(versions),
+                     EXPIRY_WAIT_MS if expiry_wait_ms is None else expiry_wait_ms)
     return counts
 
 

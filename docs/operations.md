@@ -132,6 +132,8 @@ The verifier checks ledger integrity and sequence, then compares every slot with
 
 A negative control replaced an acknowledged value with the same bytes and a 60-second TTL. The prior byte-only scan passed before that deadline. The new scan rejects it, including both admissible versions of an unresolved overwrite. This is a verifier regression test. It does not demonstrate a storage engine failure.
 
+The [four-owner benchmark checker](../ci/cycle_trial.py) now applies the same population check after each isolated mixed-size run, allowing five seconds for expiry sweeping. A [400-key test](../tests/live_range.py) inserts one unrelated key when expected absences leave room below the preload size. Verification fails immediately with the wait set to zero and succeeds after deletion. Earlier archived PCIe results cover the scheduled keys only.
+
 The [Linux process-loss test](../tests/witness.py) killed a reactor after 63 recorded writes and a 64th in flight at the ledger boundary. It verified all eight slots on recovery, accepted either permitted final version and rejected a stale value, missing key, damaged value and a ledger gap. The [TLS tests](../tests/tls.py) also executed the CLI on one- and two-owner fixtures. Physical power loss remains untested.
 
 ## Concurrent group witness
