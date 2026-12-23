@@ -78,7 +78,7 @@ struct LateGets {
 struct Pair {
     LateGets late;
     Samples gets, puts;
-    uint64_t in_window = 0, refused_in_window = 0;
+    uint64_t in_window = 0, refused_in_window = 0, live_sets_in_window = 0;
     Clock::time_point last{};
     uint64_t after_get = 0, after_set = 0, blocked_ns = 0, other_ns = 0;
 };
@@ -371,7 +371,7 @@ int main(int argc, char** argv) try {
                "latency [--trace-capacity | --trace-requests | --trace-arrivals | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
                "latency --churn-ms N --live-range FIRST [--live-timing-fd FD [--live-stages]] --verify-mget OWNERS --windows-stream "
-               "[--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N --tls HOST CA CERT KEY PORT 20 RATE SECONDS KEYS\n"
+               "[--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N --tls HOST CA CERT KEY PORT 20|40|60 RATE SECONDS KEYS\n"
                "40 or 60 connections require --windows-stream without a clock observer\n";
         return 2;
     }
@@ -423,7 +423,8 @@ int main(int argc, char** argv) try {
     std::optional<bench::live::Schedule> live;
     std::optional<bench::live::Values> values;
     if (live_first) {
-        if (!verify || !tls || !streaming || split || watch_cpu >= 0 || announce || pause_us)
+        if (!verify || !tls || !streaming || watch_cpu >= 0 || announce || pause_us ||
+            (split && (timing_fd >= 0 || queue_path)))
             return 2;
         for (int i = 1; i < argc; ++i)
             if (std::string_view(argv[i]).find_first_not_of("0123456789") != std::string_view::npos)
@@ -542,7 +543,8 @@ int main(int argc, char** argv) try {
               << " clients=" << clients
               << " rate=" << rate << " seconds=" << seconds;
     if (live)
-        std::cout << " capacity=1 live_format=2 live_first=" << live->first
+        std::cout << " capacity=1 live_format=" << (split ? 3 : 2)
+                  << " live_first=" << live->first
                   << " max_key_bytes=8 write_keys=" << keys << " churn_ms=" << ttl_ms;
     else if (churn)
         std::cout << " capacity=1 mixed_records=1 max_key_bytes=256 write_keys=" << keys
@@ -693,6 +695,8 @@ int main(int argc, char** argv) try {
         explicit Lane(int i) : slot(i), rng(42 + i), cohort(1042 + i) {}
     };
     auto connection = [&](int64_t slot) -> int {
+        if (live && split)
+            return int(live->socket(slot, clients / mix::clients));
         return split ? int(mix::churn_key(slot, keys) % clients) : int(slot % clients);
     };
     auto seek = [&](int i, int64_t slot) {
@@ -710,7 +714,7 @@ int main(int argc, char** argv) try {
         if (split)
             lanes.back().slot = seek(i, i % mix::clients);
     }
-    auto prepare = [&](Lane& l) {
+    auto prepare = [&](int i, Lane& l) {
         auto j = l.slot;
         l.target = start + nanoseconds((j / rate) * 1000000000LL + (j % rate) * 1000000000LL / rate);
         uint64_t k = l.rng();
@@ -722,7 +726,7 @@ int main(int argc, char** argv) try {
                 auto target = live->target(j);
                 k = target.offset;
                 if (l.read)
-                    l.state = &history[j % clients].before(target.version, ttl_ms);
+                    l.state = &history[i].before(target.version, ttl_ms);
                 l.width = 2;
             } else {
                 k = mix::churn_key(j, keys);
@@ -810,8 +814,11 @@ int main(int argc, char** argv) try {
         }
         l.previous_read = l.read;
         m.last = finish;
-        if (finish <= deadline)
+        if (finish <= deadline) {
             ++(accepted ? m.in_window : m.refused_in_window);
+            if (live && split && !l.read && accepted)
+                ++m.live_sets_in_window;
+        }
         auto record = [&](Samples& s) {
             s.schedule.add(ns(sent - target));
             s.elapsed.add(ns(finish - target));
@@ -833,6 +840,9 @@ int main(int argc, char** argv) try {
     };
     std::vector<Samples> widths(mixed ? mix::value_sizes.size() : 0), outcomes(churn ? 2 : 0);
     uint64_t ttl_writes = 0, ttl_reads = 0, updated = 0, uncertain = 0;
+    // The reporter independently reconstructs each socket's last
+    // in-window round from the ordered samples for the split live ledger.
+    std::array<uint64_t, 64> last_round{};
     LateGets late_gets;
     uint64_t late_blocked = 0, prior_ns = 0;
     std::array<int64_t, mix::mutable_keys> latest{};
@@ -848,7 +858,7 @@ int main(int argc, char** argv) try {
                 if (!poll_workers) {
                     auto& l = lanes[i];
                     while (l.slot < operations && !failed) {
-                        prepare(l);
+                        prepare(i, l);
                         std::this_thread::sleep_until(l.target - microseconds(spin_us));
                         if (dispatch_trace)
                             pacing[l.slot].awake = ns(Clock::now() - start);
@@ -873,7 +883,7 @@ int main(int argc, char** argv) try {
                 int active = 0;
                 for (i = w; i < clients; i += workers) {
                     if (lanes[i].slot < operations) {
-                        prepare(lanes[i]);
+                        prepare(i, lanes[i]);
                         ++active;
                     }
                 }
@@ -956,7 +966,7 @@ int main(int argc, char** argv) try {
                         complete(i, l, l.pending->accepted, finish);
                         l.pending.reset();
                         if (l.slot < operations)
-                            prepare(l);
+                            prepare(i, l);
                         else
                             --active;
                     }
@@ -1020,8 +1030,11 @@ int main(int argc, char** argv) try {
                     timings[j] = {s.sent, s.finish, gaps[j].end, gaps[j].ns};
                 const auto elapsed = s.finish - s.scheduled;
                 const auto bucket = std::max<int64_t>(i, (s.finish - 1) / 1000000000);
-                if (bucket < seconds)
+                if (bucket < seconds) {
                     ++completions[bucket];
+                    if (live && split)
+                        last_round[lane] = j / mix::clients + 1;
+                }
                 if (streaming) {
                     auto& sum = sums[s.get ? 0 : s.accepted ? 1 : 2];
                     if (UINT64_MAX - sum < uint64_t(elapsed))
@@ -1304,6 +1317,10 @@ int main(int argc, char** argv) try {
             // counters behind LOAD identify its prefix at the deadline.
             for (size_t i = 0; i < stats.size(); ++i)
                 std::cout << " c" << i << '=' << stats[i].in_window;
+            if (split)
+                for (size_t i = 0; i < stats.size(); ++i)
+                    std::cout << " r" << i << '=' << last_round[i]
+                              << " a" << i << '=' << stats[i].live_sets_in_window;
             for (size_t i = 0; i < values->fingerprint.size(); ++i)
                 std::cout << " seed" << i << '=' << values->fingerprint[i];
         } else {

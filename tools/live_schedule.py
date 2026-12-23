@@ -26,8 +26,16 @@ class Versions:
     def version(self, offset):
         return self.history(offset)[0]
 
+    def socket_sets(self, socket, sockets, prefix):
+        """SETs on one socket among the first prefix SETs of its original lane."""
+        group, groups = socket // 20, sockets // 20
+        full, tail = divmod(prefix, self.width)
+        # The last group can be shorter. Start at group zero every time
+        # the original permutation wraps, even for uneven partitions.
+        return full * ((self.width + groups - 1 - group) // groups) + (tail + groups - 1 - group) // groups
+
     def history(self, offset, prefix=None):
-        """Final version, total writes and writes within a lane prefix of SETs."""
+        """Version, total writes and writes by the socket's original lane cutoff."""
         position, lane = divmod(offset, 20)
         if not 0 <= position < self.width:
             raise ValueError("key outside live schedule")
@@ -37,8 +45,10 @@ class Versions:
         if ordinal >= total:
             return 0, 0, 0
         within = 0
-        if prefix is not None and ordinal < prefix[lane]:
-            within = 1 + (prefix[lane] - 1 - ordinal) // self.width
+        if prefix is not None:
+            cutoff = prefix[lane + 20 * (ordinal % (len(prefix) // 20))]
+            if ordinal < cutoff:
+                within = 1 + (cutoff - 1 - ordinal) // self.width
         repeats = (total - 1 - ordinal) // self.width
         last = ordinal + repeats * self.width
         cycle, rotation = divmod(last, 3)

@@ -64,3 +64,43 @@ done
 ```
 
 The current client always includes the completion counts. The two historical format 1 captures remain as compatibility checks. For an operator-run fixture, add [`--require-turnover`](live-churn.md#checking-the-deadline) to verification to fail when any owner misses the threshold.
+
+## Splitting the live workload across connections
+
+**All six runs missed the write deadline on all four owners.** Each run recovered 749 persistent values and 51 expected absences, with the correct PTTL for each key. The clients verified 6,580 of 10,800 SET replies by the 20-second deadline across the six runs. The remaining 4,220 arrived during the drain. After draining, all owners had covered one log of foreground SETs in every run. There were no refusals.
+
+Each trial used a fresh 800-key load at the top of the 100 billion ID range, 8 KiB values, two client workers, native mutual TLS and the same four file-backed SPDK NVMe/TCP controllers in a shared Linux VM. The workload scheduled 600 operations/s for 20 seconds, giving the same 12,000 operations and visits as the earlier 200/s control over 60 seconds. At 1,164 pages per owner, each owner needs 388 SETs. All six runs eventually verified 422, 466, 498 and 414 SETs on owners 0 through 3. The order reverses for the second pass. Payload seeds vary between trials.
+
+The first link in each row opens the client log and the second opens the recovery and controller counters. The completion rate divides 12,000 by the schedule plus drain time. Peak MiB measures client resident memory. The final two columns count SET replies verified by the scheduled end.
+
+| Run | Sockets | Commands by 20 s | Drain s | Completed/s | GET p99 s | Peak MiB | SETs by 20 s | By owner |
+|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| [1](results/split-1-20.txt) | 20 | 8,416 | 12.40 | 370.4 | 12.499 | 70.0 | [1,258](results/split-1-20.json) | 300 / 323 / 343 / 292 |
+| [2](results/split-2-40.txt) | 40 | 8,355 | 9.14 | 411.7 | 10.788 | 123.5 | [1,239](results/split-2-40.json) | 300 / 320 / 329 / 290 |
+| [3](results/split-3-60.txt) | 60 | 6,393 | 21.44 | 289.5 | 22.985 | 177.1 | [953](results/split-3-60.json) | 234 / 256 / 240 / 223 |
+| [4](results/split-4-60.txt) | 60 | 6,406 | 22.21 | 284.3 | 26.038 | 177.0 | [944](results/split-4-60.json) | 236 / 250 / 233 / 225 |
+| [5](results/split-5-40.txt) | 40 | 6,613 | 15.17 | 341.2 | 17.281 | 123.5 | [981](results/split-5-40.json) | 242 / 260 / 255 / 224 |
+| [6](results/split-6-20.txt) | 20 | 8,075 | 13.57 | 357.5 | 14.579 | 70.0 | [1,205](results/split-6-20.json) | 286 / 313 / 329 / 277 |
+
+Only 11 of 61,200 GETs finished in less than 250 µs. Waiting for prior replies consumed at least 98.64% of cumulative GET latency in every run. Even the best GET round-trip p99 was 334 ms. The 40-socket run had the shortest drain on the first pass. The repeat with 40 sockets fell behind the 20-socket repeat. Both 60-socket trials finished fewer SETs by the deadline than any other run. Peak client memory grew from about 70 MiB with 20 sockets to 177 MiB with 60. Keep 20 by default. All components shared a machine, so these timings cannot establish a physical SSD or network limit.
+
+### Preserving write order
+
+For a [live capacity load](live-churn.md#run-on-a-dedicated-test-database), append `--sockets 40` or `--sockets 60` to the `run` command. Keep `verify` unchanged. A connection still has at most one request outstanding. This option requires at least one key per connection and cannot be combined with owner-directed sockets or local timing descriptors.
+
+The [client](../tools/live_schedule.hpp) generates the same 20 logical lanes and the same GETs, writes, versions and expiry selections. Each lane traverses a permutation of its keys. Within each original lane, even and odd positions in the permutation go to separate sockets with 40 connections. With 60 connections the partition uses the remainder modulo three. Reduce the position by the lane's width first, then choose the socket. That order keeps each key on its socket even when the width is uneven and the next pass begins. Each socket has its own expiry history. The [encrypted restart test](../tests/native_tls.py) uses seven positions per original lane to exercise both uneven splits.
+
+For split runs, `live_format=3` records four counts per socket. The worker reports total SETs, completed commands by the deadline and SETs verified by the deadline. The reporter independently records the last original round completed on that socket by the deadline, using one-based rounds and zero for no completion. The [stream checker](../tools/stream_check.py) counts the writes assigned to the socket through that round. It reconciles these counts with the worker totals, final backlog, socket selection at the cutoff and the 20 original lanes. During recovery, the [verifier](../tools/live_churn.py) selects the right socket cutoff for each ID, counts all writes through it and compares the totals by storage owner with the separate socket totals. The [fixture tests](../tests/live_versions.py) also replay every request and reject inconsistent records. The extra counters scale with connection count.
+
+### Repeat on disposable storage
+
+Use the [file-backed SPDK setup](live-churn.md#reproduce-the-file-test) with four temporary controllers. Run the series from the Linux build directory and use a fresh output directory. To require passage by the deadline on a live database, use [the turnover check](live-churn.md#checking-the-deadline).
+
+```bash
+set -eu
+out=$(mktemp -d)
+for trial in 1-20 2-40 3-60 4-60 5-40 6-20; do
+    python3 -B /src/ci/live_churn_trial.py "$out/$trial" --count 800 \
+        --sockets "${trial#*-}" --rate 600 --seconds 20 --reopen-pct 95
+done
+```

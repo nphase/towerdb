@@ -541,6 +541,44 @@ def live_churn(root, owners, latency):
                     assert client.set(key, data[:-1] + bytes([data[-1] ^ 1]))
                     break
         assert b"recovery mismatch" in execute("live_churn.py", "verify", journal, log, *args, fail=True)
+    # Seven positions in each original lane divide unevenly over both
+    # socket counts. Each key is revisited on the same socket after wrap.
+    count = 140
+    for sockets in (40, 60):
+        prefix = f"split{sockets}"
+        journal, log = root/f"{prefix}.db", root/f"{prefix}.log"
+        with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, server):
+            endpoint = [HOST, str(port), root]
+            execute("live_capacity.py", "load", journal, *endpoint, "--first", str(10**11-count),
+                    "--count", str(count), "--checkpoint-keys", "37", "--msetnx")
+            result = execute("live_churn.py", "run", journal, log, *endpoint, "--latency", latency,
+                             "--rate", "1600", "--seconds", "1", "--ttl-ms", "100",
+                             "--sockets", str(sockets), "--workers", "3")
+            assert result["live"]["sockets"] == sockets and result["live"]["format"] == 3
+            assert len(result["completed_per_socket"]) == sockets
+            server.kill()
+            assert server.wait(10) == -signal.SIGKILL
+        with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, _):
+            endpoint = [HOST, str(port), root]
+            recovered = execute("live_churn.py", "verify", journal, log, *endpoint)
+            assert recovered["checked"] == count and recovered["digest"] == result["digest"]
+            assert sum(recovered["owner_counts"]["sets"]) == 240
+            expected = [0] * owners
+            writes = [0] * 20
+            for slot in range(1600):
+                r, lane = divmod(slot, 20)
+                if (lane + r) % 20 in (0, 7, 14):
+                    j = writes[lane] % 7
+                    writes[lane] += 1
+                    sock = lane + 20*(j % (sockets//20))
+                    if r < result["last_round_per_socket"][sock]:
+                        key = 10**11 - count + (31337*lane + 1000003*j) % 7 * 20 + lane
+                        expected[shard(key.to_bytes(8, "little"), owners)] += 1
+            assert expected == recovered["owner_counts"]["sets_in_window"]
+            altered.write_text(log.read_text().replace(" a0=", " a0=9999 old="))
+            assert b"invalid split live prefix" in execute(
+                "live_churn.py", "verify", journal, altered, *endpoint, fail=True)
+            print("verified encrypted split capacity recovery", sockets, expected, flush=True)
     print("verified full-width capacity churn and encrypted recovery", owners, flush=True)
 
 

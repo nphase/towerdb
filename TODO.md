@@ -217,6 +217,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [ ] Measure the cost of each work class and the gap between socket polls on dedicated hardware before testing a deficit scheduler.
 - [x] [Compare up-front checkpoint memory and incremental reset](docs/operations.md#reserving-checkpoint-memory) with allocation on demand.
 - [x] [Bound scheduled turnover for 100 billion keys](docs/live-churn.md#can-the-schedule-turn-over-every-log) from the routing histogram. Cross-check the smaller workloads against the exact per-owner schedule.
+- [x] [Split the live range across 20, 40 or 60 sockets](docs/turnover.md#splitting-the-live-workload-across-connections) with the same per-key order and verify acknowledged writes per owner by the scheduled deadline after restart.
+- [ ] Run the same live schedule with a dedicated client and separate storage host. Measure client CPU per verified reply, unfinished commands and controller service at fixed load before increasing concurrency again.
 - [x] [Check scheduled and drained SETs against live owner counts](docs/turnover.md). Compare both sides of the predicted threshold and measure the controller bytes separately from initial loading.
 - [x] [Replay the exact 100 billion ID schedule](docs/live-churn.md#checking-each-owner) for four and 64 owners. Reconcile owner populations after restart and separate acknowledged writes at the deadline from final totals after draining.
 - [x] [Count hash routing for 100 billion IDs](docs/route-capacity.md), size equal slices and verify admission and recovery on small live reactors.

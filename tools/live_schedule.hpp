@@ -41,10 +41,18 @@ struct Schedule {
     struct Target {
         uint64_t offset, version;
     };
+    uint64_t position(uint64_t slot) const {
+        return mixed::churn_write(slot) ? prior(slot % 20, slot / 20) % width
+                                        : mixed::churn_key(slot, width * 20) / 20;
+    }
+    // Partition the original lane by position in its permutation. Modulo
+    // width comes first so a key stays on one socket after wraparound.
+    uint64_t socket(uint64_t slot, uint64_t groups) const {
+        return slot % 20 + 20 * (position(slot) % groups);
+    }
     Target target(uint64_t slot) const {
         const auto lane = slot % 20, writes = prior(lane, slot / 20);
-        const auto ordinal = mixed::churn_write(slot) ? writes % width
-                                                     : mixed::churn_key(slot, width * 20) / 20;
+        const auto ordinal = position(slot);
         const auto key = offset(lane, ordinal);
         if (ordinal >= writes)
             return {key, 0};

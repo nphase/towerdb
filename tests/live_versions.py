@@ -7,8 +7,8 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"tools"))
-from live_schedule import Versions, turnover
-from stream_check import fields, verify
+from live_schedule import Versions, turnover, writes as lane_writes
+from stream_check import fields, split_live, verify
 from cycle_ledger import expires, requests, shard
 sys.path.insert(0, str(root/"ci"))
 from insert_report import churn_traffic
@@ -42,11 +42,58 @@ for n in (20, 40, 100, 7820):
     for commands in (20, 320, 400, 460, n * 19):
         compare(n, commands)
 
+def split_prefix(keys, sockets):
+    # Forward simulation of uneven, truncated socket streams. Give each
+    # socket an independent completion cutoff, including an empty prefix.
+    commands = keys * 30
+    rounds = commands // 20
+    schedule = Versions(keys, commands)
+    ledger = {f"{k}{i}": 0 for k in "carw" for i in range(sockets)}
+    stream = {f"{k}{i}": 0 for k in ("gets", "sets") for i in range(sockets)}
+    seen = [0] * 20
+    expected = [0] * keys
+    for slot, (key, writing) in enumerate(requests(keys, commands)):
+        r, lane = divmod(slot, 20)
+        ordinal = (seen[lane] % (keys//20)) if writing else key//20
+        sock = lane + 20 * (ordinal % (sockets//20))
+        stream[("sets" if writing else "gets") + str(sock)] += 1
+        if writing:
+            seen[lane] += 1
+            ledger[f"w{sock}"] += 1
+        if r < sock * rounds // (sockets - 1):
+            ledger[f"c{sock}"] += 1
+            ledger[f"r{sock}"] = r+1
+            if writing:
+                ledger[f"a{sock}"] += 1
+                expected[(ordinal * 1000003 + lane * 31337) % (keys//20) * 20 + lane] += 1
+    rows = dict(STREAM=stream, LOAD=dict(in_window=sum(ledger[f"c{i}"] for i in range(sockets))))
+    plan = dict(rate=commands, keys=keys, seconds=1, clients=sockets)
+    result = split_live(plan, rows, ledger.copy(), schedule)
+    prefix = [lane_writes(i % 20, n) for i, n in enumerate(result["last_round_per_socket"])]
+    assert [schedule.history(i, prefix)[2] for i in range(keys)] == expected
+    assert sum(result["sets_in_window_per_socket"]) == sum(expected)
+    for field in ("c0", "w0", "a0", "r0"):
+        bad = ledger.copy()
+        bad[field] += 1
+        try:
+            split_live(plan, rows, bad, schedule)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted corrupted split prefix {field}")
+
+
+for sockets in (40, 60):
+    for n in (60, 140, 320, 7820):
+        split_prefix(n, sockets)
+
 limit = 100_000_000_000
 for commands in (16_000 * 72 * 3600, 10_000_000 * 604800):
     schedule = Versions(limit, commands)
     assert sum(schedule.counts) == 3 * commands // 20
     coverage = schedule.coverage(100)
+    for sockets in (40, 60):
+        assert sum(schedule.socket_sets(i, sockets, schedule.counts[i%20])
+                   for i in range(sockets)) == coverage["sets"]
     if commands < limit:
         assert coverage["changed"] == 622080000 and coverage["expired"] == 38880000
     else:
@@ -117,7 +164,9 @@ def owners(row, stream):
     positions = [31337 * i % width for i in range(20)]
     written, on_time = [0]*4, [0]*4
     deadlines = set()
-    completed = stream.get("completed_per_lane")
+    completed = stream.get("completed_per_lane", stream.get("last_round_per_socket"))
+    groups = plan.get("sockets", 20) // 20
+    visits = [0] * 20
     for r in range(stream["commands"] // 20):
         for j in (0, 7, 14):
             lane = (j-r) % 20
@@ -125,7 +174,9 @@ def owners(row, stream):
             positions[lane] = (positions[lane] + 1000003) % width
             owner = shard(key.to_bytes(8, "little"), 4)
             written[owner] += 1
-            if completed and r < completed[lane]:
+            socket = lane + 20 * (visits[lane] % width % groups)
+            visits[lane] += 1
+            if completed and r < completed[socket]:
                 on_time[owner] += 1
             if r % 16:
                 deadlines.discard(key)
@@ -163,7 +214,7 @@ def owners(row, stream):
         raise AssertionError("accepted a missing controller page")
 
 
-def saved(stem, rate=3000):
+def saved(stem, rate=3000, seconds=60, sockets=20):
     folder = root/"docs/results"
     path = folder/(stem + ".txt")
     row = json.loads((folder/(stem + ".json")).read_text())
@@ -188,7 +239,13 @@ def saved(stem, rate=3000):
     for i, size in enumerate(row["controller_bytes"]):
         assert size >= 4096 * (1 + 3 * population[i] + row["load"]["msetnx_by_owner"][i])
     assert row["before"]["checkpoints"] > 0 and row["before"]["storage_refusals"] == 0
-    assert stream["commands"] == rate * 60 and stream["deadlines"]["gets"] == rate * 51
+    assert stream["commands"] == rate * seconds and stream["deadlines"]["gets"] == rate * seconds * 17 // 20
+    assert plan.get("sockets", 20) == sockets
+    if stem.startswith("split-"):
+        assert plan["format"] == (2 if sockets == 20 else 3) and count == 800
+        assert recovery["turnover"]["after_drain"] and not recovery["turnover"]["in_window"]
+        assert stream["deadlines"]["missed_seconds"] == seconds
+        owners(row, stream)
     if stem.startswith("turnover-"):
         assert plan["format"] == (2 if stem.startswith("turnover-prefix-") else 1)
         assert count == (800 if rate == 200 else 16000)
@@ -204,19 +261,30 @@ def saved(stem, rate=3000):
     last = {}
     next_write = list(range(20))
     updated = deadlines = 0
+    completes = [0] * sockets
+    acknowledgments = [0] * sockets
     for slot, (key, write) in enumerate(requests(count, stream["commands"])):
+        lane = slot % 20
+        if sockets > 20:
+            ordinal = (next_write[lane] if write else key) // 20
+            sock = lane + 20 * (ordinal % (sockets // 20))
+            if slot // 20 < stream["last_round_per_socket"][sock]:
+                completes[sock] += 1
+                acknowledgments[sock] += int(write)
         if write:
-            lane = slot % 20
             last[next_write[lane]] = slot + 1
             next_write[lane] = (next_write[lane] + 20) % count
         else:
             updated += key in last
             deadlines += expires(last.get(key, 0))
+    if sockets > 20:
+        assert completes == stream["completed_per_socket"]
+        assert acknowledgments == stream["sets_in_window_per_socket"]
     assert updated == row["updated_reads"] and deadlines == row["ttl_reads"]
     assert sum(map(expires, last.values())) == expired
     with tempfile.TemporaryDirectory() as d:
         bad = Path(d)/"changed.txt"
-        for before, after in ((f"live_format={plan['format']}", "live_format=3"), (" w0=", " missing="),
+        for before, after in ((f"live_format={plan['format']}", f"live_format={3 if sockets == 20 else 2}"), (" w0=", " missing="),
                               ("LIVE ", "VERSIONS "), ("max_key_bytes=8", "max_key_bytes=256"),
                               ("verify_preload=1", "verify_preload=0"), ("live_first=", "live_first=1")):
             assert before in text
@@ -226,6 +294,7 @@ def saved(stem, rate=3000):
             except (KeyError, ValueError):
                 continue
             raise AssertionError(f"accepted altered ledger {before}")
+    return recovery
 
 
 saved("docker-live-churn")
@@ -235,3 +304,21 @@ saved("turnover-baseline-2520", 2520)
 saved("turnover-prefix-200", 200)
 saved("turnover-prefix-2520", 2520)
 saved("turnover-prefix-2500", 2500)
+split_runs = []
+article = (root/"docs/turnover.md").read_text()
+for i, sockets in enumerate((20, 40, 60, 60, 40, 20), 1):
+    stem = f"split-{i}-{sockets}"
+    result = saved(stem, 600, 20, sockets)
+    split_runs.append(result)
+    d = result["deadlines"]
+    in_time = result["commands"] - d["final_backlog"]
+    drain = d["drain_ns"] / 1e9
+    sets = result["owner_counts"]["sets_in_window"]
+    assert max(sets) < 388 and result["expired"] == 51
+    line = (f'| [{i}](results/{stem}.txt) | {sockets} | {in_time:,} | {drain:.2f} | '
+            f'{result["commands"]/(result["seconds"] + drain):.1f} | {result["get_p99_ns"]/1e9:.3f} | '
+            f'{result["client_peak_kib"]/1024:.1f} | [{sum(sets):,}](results/{stem}.json) | '
+            + ' / '.join(map(str, sets)) + ' |')
+    assert line in article
+assert sum(sum(r["owner_counts"]["sets_in_window"]) for r in split_runs) == 6580
+assert sum(r["deadlines"]["gets"] - r["late_gets"] for r in split_runs) == 11

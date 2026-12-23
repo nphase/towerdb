@@ -103,6 +103,41 @@ def waiting_get_bound(window):
     return (delay + span - 1) // span
 
 
+def split_live(plan, rows, ledger, schedule):
+    """Reconcile worker ACK counts with the reporter's last completed original rounds."""
+    from live_schedule import writes
+    sockets = plan["clients"]
+    groups = sockets // 20
+    rounds = plan["rate"] * plan["seconds"] // 20
+    totals = [0] * 20
+    completed, acked, last = [], [], []
+    for i in range(sockets):
+        group, lane = divmod(i, 20)
+        # Worker totals c (completed), a (SETs by deadline) and w (all SETs)
+        # must agree with the reporter's last original round r.
+        c, a, w, r = (ledger.pop(f"{field}{i}") for field in ("c", "a", "w", "r"))
+        gets, sets = (rows["STREAM"][f"{field}{i}"] for field in ("gets", "sets"))
+        totals[lane] += gets + sets
+        check(0 <= a <= c <= r <= rounds and bool(c) == bool(r) and c-a <= gets and
+              gets + sets - c <= rounds - r and
+              sets == w == schedule.socket_sets(i, sockets, schedule.counts[lane]) and
+              a == schedule.socket_sets(i, sockets, writes(lane, r)), "invalid split live prefix")
+        if r:
+            slot = (r-1)*20 + lane
+            writing = (r-1 + lane) % 20 in (0, 7, 14)
+            ordinal = ((writes(lane, r)-1) % schedule.width if writing
+                       else key_id(slot, plan["keys"]) // 20)
+            check(ordinal % groups == group and (a if writing else c-a) > 0,
+                  "wrong final socket in split live prefix")
+        completed.append(c)
+        acked.append(a)
+        last.append(r)
+    check(totals == [rounds] * 20 and sum(completed) == rows["LOAD"]["in_window"],
+          "invalid split live completion totals")
+    return dict(completed_per_socket=completed, sets_in_window_per_socket=acked,
+                last_round_per_socket=last)
+
+
 def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=False, population_wait_ms=None):
     if population_wait_ms is not None:
         check(client is not None and population_wait_ms >= 0, "exact population needs an online check")
@@ -121,7 +156,8 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         split = p["clients"] in (40, 60)
         if live:
             check(client is None, "use live_churn.py verify with the capacity journal")
-            check(p["live_format"] in (1, 2) and "mixed_records" not in p and not split
+            check((p["live_format"] == 3 if split else p["live_format"] in (1, 2))
+                  and "mixed_records" not in p and not (split and "owner_sockets" in p)
                   and "watch_cpu" not in p and p.get("verify_preload") == 1
                   and 0 <= p["live_first"] <= 100_000_000_000 - keys, "invalid live plan")
         else:
@@ -202,16 +238,20 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         schedule = Versions(keys, offered)
         ledger = rows.pop("LIVE")
         seed = [ledger.pop(f"seed{i}") for i in range(4)]
-        if p["live_format"] == 2:
+        if split:
+            socket_prefixes = split_live(p, rows, ledger, schedule)
+        elif p["live_format"] == 2:
             completed = [ledger.pop(f"c{i}") for i in range(20)]
             check(max(completed) <= offered // 20 and sum(completed) == rows["LOAD"]["in_window"],
                   "invalid live completion prefixes")
         check("VERSIONS" not in rows and all(0 <= v < 1 << 64 for v in seed)
-              and ledger == {f"w{i}": n for i, n in enumerate(schedule.counts)}
+              and ledger == ({} if split else {f"w{i}": n for i, n in enumerate(schedule.counts)})
               and rows["GET_8192"]["samples"] == offered * 17 // 20, "invalid live totals")
         live_plan = dict(first=p["live_first"], count=keys, owners=p["preload_owners"],
                          ttl_ms=p["churn_ms"], commands=offered, format=p["live_format"],
                          seed_sha256=b"".join(v.to_bytes(8, "little") for v in seed).hex())
+        if split:
+            live_plan["sockets"] = p["clients"]
         rows["VERSIONS"] = hashlib.sha256(json.dumps(live_plan, sort_keys=True).encode()).hexdigest()
     check("report_cpu" not in p or "watch_cpu" in p, "reporter without clock observer")
     if "watch_cpu" in p:
@@ -269,7 +309,9 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         result["routing"] = route
     if live:
         result["live"] = live_plan
-        if p["live_format"] == 2:
+        if split:
+            result.update(socket_prefixes)
+        elif p["live_format"] == 2:
             # Timing varies between runs of the same schedule. Keep it
             # separate from the digest of the recovery plan.
             result["completed_per_lane"] = completed

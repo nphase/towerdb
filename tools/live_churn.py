@@ -41,14 +41,15 @@ def run(args, state, owners):
            *(["--owner-sockets", args.owner_sockets] if args.owner_sockets else []),
            "--poll-workers", str(args.workers),
            "--tls", args.host, args.certs / "server-ca.crt", args.certs / "client.crt",
-           args.certs / "client.key", str(args.port), "20", str(args.rate), str(args.seconds),
+           args.certs / "client.key", str(args.port), str(args.sockets or 20), str(args.rate), str(args.seconds),
            str(state.count)]
     with args.log.open("xb") as log:
         subprocess.run(cmd, check=True, stdout=log, pass_fds=fds, env=dict(os.environ, TOWER_CAPACITY_SEED=state.seed.hex()))
         os.fsync(log.fileno())
     result = inspect(args.log, state, owners)
     require(result["commands"] == args.rate * args.seconds and result["seconds"] == args.seconds
-            and result["live"]["ttl_ms"] == args.ttl_ms, "unexpected schedule")
+            and result["live"]["ttl_ms"] == args.ttl_ms
+            and result["live"].get("sockets", 20) == (args.sockets or 20), "unexpected schedule")
     require(result.get("routing", {}).get("mode") == args.owner_sockets, "unexpected owner socket mode")
     return result
 
@@ -63,6 +64,8 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
     owners = plan["owners"]
     completed = result.get("completed_per_lane")
     prefix = None if completed is None else [writes(i, n) for i, n in enumerate(completed)]
+    if plan["format"] == 3:
+        prefix = [writes(i % 20, n) for i, n in enumerate(result["last_round_per_socket"])]
 
     def scan(worker):
         counts = {k: [0] * owners for k in ("keys", "sets", "changed", "expired")}
@@ -110,7 +113,8 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
                   owner_counts=counts, recovery_scan_ns=time.monotonic_ns() - start)
     if prefix is not None:
         acked = counts["sets_in_window"]
-        require(sum(acked) == sum(prefix) and all(a <= b for a, b in zip(acked, counts["sets"])),
+        expected = sum(result.get("sets_in_window_per_socket", prefix))
+        require(sum(acked) == expected and all(a <= b for a, b in zip(acked, counts["sets"])),
                 "inconsistent in-window SET totals")
         if info.get("ring") == 1:
             pages = info.get("pages_per_shard")
@@ -130,6 +134,8 @@ def main():
     parser.add_argument("certs", type=Path)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--latency", help="path to the OpenSSL-enabled latency client")
+    parser.add_argument("--sockets", type=int, choices=(20, 40, 60),
+                        help="run only, split the 20 original lanes by key over this many connections")
     parser.add_argument("--owner-sockets", choices=("single", "mixed", "local", "next"),
                         help="use rotating socket acceptance and verify cross-owner forwarding")
     parser.add_argument("--live-stages", action="store_true", help="pair local request traces")
@@ -149,6 +155,8 @@ def main():
         parser.error("--require-turnover requires verify")
     if args.expiry_wait_ms is not None and (mutate or args.expiry_wait_ms < 0):
         parser.error("--expiry-wait-ms requires verify and a nonnegative delay")
+    if args.sockets and (not mutate or args.owner_sockets or args.live_timing_fd is not None):
+        parser.error("--sockets requires run without --owner-sockets or --live-timing-fd")
     if args.owner_sockets and (not mutate or args.live_timing_fd is not None):
         parser.error("--owner-sockets requires a run without live timing")
     if args.live_stages and args.live_timing_fd is None:
@@ -172,7 +180,7 @@ def main():
                              EXPIRY_WAIT_MS if args.expiry_wait_ms is None else args.expiry_wait_ms)
     print(json.dumps(result, sort_keys=True))
     if args.require_turnover:
-        require("turnover" in result, "need a circular log and live format 2 for turnover")
+        require("turnover" in result, "need a circular log and live format 2 or 3 for turnover")
         require(result["turnover"]["in_window"], "incomplete turnover at the scheduled deadline")
 
 

@@ -28,13 +28,19 @@ void live_schedule() {
     for (uint64_t count : {20, 40, 260, 7820}) {
         live::Schedule plan(live::limit - count, count);
         std::vector<uint64_t> seen(count);
+        std::vector<uint64_t> socket(count, 60);
         uint64_t writes[20]{};
         for (uint64_t slot = 0; slot < count * 30; ++slot) {
             auto lane = slot % 20;
             require(live::Schedule::prior(lane, slot / 20) == writes[lane]);
             auto [id, version] = plan.target(slot);
             require(id < count && id % 20 == lane && seen[id] == version);
+            auto client = plan.socket(slot, 3);
+            require(client < 60 && client % 20 == lane);
+            require(socket[id] == 60 || socket[id] == client);
+            socket[id] = client;
             if (mixed::churn_write(slot)) {
+                require(client == lane + 20 * (writes[lane] % (count / 20) % 3));
                 if (writes[lane] < count / 20)
                     require(!version);
                 ++writes[lane];
@@ -50,7 +56,9 @@ void live_schedule() {
         require(id < live::limit && id % 20 == slot % 20);
         if (version)
             require(version <= slot && mixed::churn_write(version - 1) &&
-                    full.target(version - 1).offset == id);
+                    full.target(version - 1).offset == id &&
+                    full.socket(version - 1, 2) == full.socket(slot, 2) &&
+                    full.socket(version - 1, 3) == full.socket(slot, 3));
     }
     live::Schedule factor(0, 1000003 * 20);
     require(factor.target(0).offset != factor.target(140).offset);

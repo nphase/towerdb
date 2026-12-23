@@ -52,7 +52,7 @@ def failure_snapshot(client, folder, phase, seconds):
 
 
 def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False, trace=False, stages=False,
-        post_cleanup=None, publications=False, join=False):
+        post_cleanup=None, publications=False, join=False, sockets=None):
     first = LIMIT - count
     routes = root/"routes.json"
     routes.write_bytes(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
@@ -131,7 +131,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         try:
             result = invoke(client, folder, tool, "run", witness, folder/"stream.txt", *host,
                             "--rate", str(rate), "--seconds", str(seconds), "--ttl-ms", "100",
-                            "--latency", "./latency",
+                            "--latency", "./latency", *(["--sockets", str(sockets)] if sockets else []),
                             *(["--owner-sockets", socket_policy] if socket_policy else []), timing_fd=timing_fd)
         except subprocess.CalledProcessError:
             if proc.poll() is None:
@@ -340,6 +340,8 @@ if __name__ == "__main__":
     cli.add_argument("--count", type=int, default=16000)
     cli.add_argument("--seconds", type=int, default=60)
     cli.add_argument("--rate", type=int, default=3000)
+    cli.add_argument("--sockets", type=int, choices=(20, 40, 60),
+                     help="partition the same live workload across this many persistent sockets")
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
     cli.add_argument("--compare-reads", "--compare-cleaning", "--compare-sockets", "--compare-layout",
                      "--compare-reclaim-width", "--compare-reclaim-yield", choices=ORDERS,
@@ -362,6 +364,8 @@ if __name__ == "__main__":
     cli.add_argument("--post-cleanup", choices=("full", "cut"),
                      help="after settled recovery, finish or interrupt one explicit pass and verify again")
     args = cli.parse_args()
+    if args.sockets:
+        check(not args.compare_reads and args.count >= args.sockets, "need one population with at least one key per socket")
     if args.join_publications:
         check(args.compare_reads in LAYOUT_ORDERS and args.compare_reads.isupper()
               and 2 <= args.seconds <= 87, "join requires an uppercase layout order and 2–87 seconds")
@@ -394,4 +398,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
         run(Path(d), args.output, args.count, args.seconds, args.rate, args.reopen_pct,
             args.compare_reads, args.settle_cleaning, args.trace_stalls, args.trace_stages,
-            args.post_cleanup, args.record_publications, args.join_publications)
+            args.post_cleanup, args.record_publications, args.join_publications, args.sockets)
