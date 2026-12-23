@@ -68,9 +68,12 @@ def refused(n, reason, *extra, allowed=cpus):
 def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, limit=None, startup=15,
           transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None, mtls=None, watch_fd=None, request_fd=None,
           allowed=cpus, scratch=None, expiry_watch=False, pulse=None, pulse_classes=None, step_watch=False,
-          poll_fd=None, turn_watch=False, arrival_fd=None, cut=None):
+          poll_fd=None, turn_watch=False, arrival_fd=None, cut=None, trigger_trial=False):
     cmd = command(n, *extra, mode=mode, allowed=allowed, seastar=seastar, limit=limit, transport=transport, meter=meter,
                   nvme_set=nvme_set, scratch=scratch)
+    if trigger_trial:
+        assert n == 4 and nvme_set and mtls[0] == "127.0.0.1" and cmd[3] == "./towerd"
+        cmd[3] = "./towerd_trigger"
     if expiry_watch:
         assert n == 4 and request_fd is not None and not scratch and cmd[3] == "./towerd"
         cmd[3] = "./towerd_expiry"

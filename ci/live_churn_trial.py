@@ -44,6 +44,16 @@ def owner_progress(info):
             for i in range(OWNERS)]
 
 
+def resumption_snapshot(info, policy):
+    check(policy in ("independent", "maintenance") and info["independent_gets"] and
+          info["maintenance_gets"] == (policy == "maintenance"), "unexpected read resumption policy")
+    fields = ("async_commits", "expiry_commits", "ring_independent_gets",
+              "ring_independent_checks", "ring_maintenance_gets", "ring_maintenance_checks")
+    owners = [{key: (0 if policy == "independent" and "maintenance" in key else info[f"reactor_{i}_{key}"])
+               for key in fields} for i in range(OWNERS)]
+    return dict(policy=policy, depth=info["read_depth"], owners=owners)
+
+
 def pacing_snapshot(info):
     check(info["pace_reclaim"] == 1 and info["reclaim_idle_ms"] == 100
           and info["reclaim_feedback"] in (0, 1), "wrong page pacing settings")
@@ -114,7 +124,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         masks = client_placement.masks(topology, prepare=comparison in client_placement.PINNED)
     if comparison in ROOM_ORDERS or comparison in read_interval.DUTY_ORDERS or vary_client:
         triggers.update(dict.fromkeys(ROOM_MODES, ROOM_PCT))
-    if (comparison and "C" in comparison) or (sweep and any(c.no_clean for c in sweep)) or (audit_recovery and not settle):
+    if ((comparison and "C" in comparison) or (sweep and any(c.no_clean or c.trigger for c in sweep))
+            or (audit_recovery and not settle)):
         # Fail before allocating the images if this schedule cannot
         # separate foreground work from automatic reclamation.
         triggers["C"] = control_trigger(
@@ -426,13 +437,25 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 rate, seconds, coalesce_sets = arm.rate, arm.seconds, arm.combine
                 trace_sockets = arm.recording != "plain" and arm.recording not in POLLERS
                 options = flags + (["--coalesce-sets"] if coalesce_sets else [])
+                if arm.resume:
+                    check(arm.resume in ("independent", "maintenance") and arm.trigger, "invalid read policy trial")
+                    options[options.index("--resume-gets")+1] = arm.resume
                 if settle:
                     options.extend(["--pace-reclaim", "--reclaim-idle-ms", "100"])
                     if arm.feedback:
                         options.append("--reclaim-feedback")
                 pct = triggers["C"] if arm.no_clean else 75
+                if arm.trigger is not None:
+                    from trigger_trial import thresholds
+                    choice = thresholds(arm, triggers["C"])
+                    pct = max(choice)
+                    if min(choice) < pct:
+                        options += ["--trial-clean-owner", str(choice.index(75)+1)]
                 options[options.index("--ring-start-pct")+1] = str(pct)
                 with capture(folder, arm) as (server, storage, clock):
+                    if arm.trigger is not None:
+                        server["trigger_trial"] = True
+                        storage["pollers"] = 1
                     with trial_target(copies, 2 * trial, folder, owner_lanes=arm.owner_lanes, **storage) as counters:
                         with serve(OWNERS, *options, **server, **opts) as (proc, client):
                             opened = counters()
@@ -443,6 +466,14 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                                 check(measured["pacing"]["feedback"] == arm.feedback, "wrong cleaner feedback mode")
                         final = counters()
                     placement = dict(opening=opened, closed=final) if "pollers" in storage else {}
+                    if arm.resume:
+                        measured["resume"] = resumption_snapshot(info, arm.resume)
+                    if arm.trigger is not None:
+                        measured["thresholds"] = [info[f"reactor_{i}_trial_pct"] for i in range(OWNERS)]
+                        measured["owner_cpus"] = [info[f"reactor_{i}_cpu"] for i in range(OWNERS)]
+                        measured["client_cpus"] = client_placement.ORIGINAL
+                        check(measured["thresholds"] == choice and measured["owner_cpus"] == client_placement.OWNERS,
+                              "unexpected thresholds or owner CPUs")
                     check(info["ring_start_pct"] == pct, "unexpected cleaning trigger")
                     if arm.no_clean:
                         check(info["checkpoints"] == 0 and not any(o["ring_async_commits"] for o in owner_progress(info)),
@@ -562,16 +593,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 owners = [{name: info[f"reactor_{i}_{name}"] for name in fields} for i in range(OWNERS)]
                 extra["probe"] = dict(policy=PROBE_MODES[mode], depth=info["read_depth"], owners=owners)
             if mode in "IM":
-                check(info["independent_gets"] and info["maintenance_gets"] == (mode == "M"),
-                      "unexpected read resumption policy")
-                owners = []
-                for i in range(OWNERS):
-                    prefix = f"reactor_{i}_"
-                    fields = ("async_commits", "expiry_commits", "ring_independent_gets",
-                              "ring_independent_checks", "ring_maintenance_gets", "ring_maintenance_checks")
-                    owners.append({key: (0 if mode == "I" and "maintenance" in key else info[prefix+key])
-                                   for key in fields})
-                extra["resume"] = dict(policy=policy, depth=info["read_depth"], owners=owners)
+                extra["resume"] = resumption_snapshot(info, policy)
             if mode == "C":
                 check(not info["checkpoints"] and not any(sum(o.values()) for o in cleaner),
                       "unexpected cleaning during control")

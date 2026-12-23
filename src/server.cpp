@@ -114,6 +114,13 @@ struct Config {
     Engine::Format format = Engine::Format::banks;
     size_t reclaim_idle_ms = 0, reclaim_read_duty_pct = 0;
     size_t ring_start_pct = 0, expiry_budget = 0, reclaim_pause_us = 0, reclaim_duty_pct = 0;
+#ifdef TOWER_TRIGGER_TRIAL
+    // Only the disposable four-controller comparison uses a nonuniform threshold.
+    std::optional<size_t> trial_owner;
+    size_t trial_pct(size_t n) const {
+        return trial_owner == n ? 75 : ring_start_pct;
+    }
+#endif
     bool async_appends = false, async_reclaim = false, async_expiry = false;
     bool trace_reclaim_cpu = false, pack_reclaim = false, ring_cache = false;
     bool coalesce_reclaim_reads = false, pace_reclaim = false, wide_reclaim = false;
@@ -418,6 +425,13 @@ Config options(int argc, char** argv) {
                 throw std::invalid_argument("--resume-gets expects clean, commit, queued, probes, probe-scan, independent or maintenance");
         } else if (k == "--ring-start-pct")
             c.ring_start_pct = number(v, 95);
+#ifdef TOWER_TRIGGER_TRIAL
+        else if (k == "--trial-clean-owner") {
+            if (c.trial_owner)
+                throw std::invalid_argument("select one trial owner");
+            c.trial_owner = number(v, 4) - 1;
+        }
+#endif
         else if (k == "--reclaim-idle-ms")
             c.reclaim_idle_ms = number(v, 1000);
         else if (k == "--reclaim-read-duty-pct")
@@ -468,6 +482,11 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--expiry-budget requires --ring");
     if (c.ring_start_pct && (c.ring_start_pct < 75 || c.format != Engine::Format::ring))
         throw std::invalid_argument("--ring-start-pct requires --ring and a value from 75 to 95");
+#ifdef TOWER_TRIGGER_TRIAL
+    if (c.shards != 4 || c.nvme_set.empty() || c.initialize || c.mtls_bind != "127.0.0.1" ||
+        !c.async_reclaim || !c.ring_start_pct || (c.trial_owner && c.ring_start_pct <= 75))
+        throw std::invalid_argument("trigger trial requires four loaded loopback owners and a deferred control");
+#endif
     if (c.format == Engine::Format::ring &&
         (!c.reactor || c.mode != "durable" || c.async_checkpoint ||
          c.reserve_checkpoint || c.checkpoint_step_pct != 50))
@@ -1186,6 +1205,9 @@ struct Server {
                 if (cfg.reply_slots)
                     field(prefix + "reply_slots", peer.reply_slots);
                 field(prefix + "keys", sample.keys);
+#ifdef TOWER_TRIGGER_TRIAL
+                field(prefix + "trial_pct", cfg.trial_pct(n));
+#endif
                 if (cfg.expiry_budget)
                     field(prefix + "expiry_interleaves", peer.expiry_interleaves);
                 if (cfg.async_expiry) {
@@ -2311,8 +2333,12 @@ struct Server {
             engine->enable_expiry_budget(cfg.expiry_budget);
         if (cfg.pack_reclaim)
             engine->enable_reclaim_packing();
+#ifdef TOWER_TRIGGER_TRIAL
+        engine->ring_start(cfg.trial_pct(owner));
+#else
         if (cfg.ring_start_pct)
             engine->ring_start(cfg.ring_start_pct);
+#endif
         if (cfg.reserve_checkpoint)
             engine->reserve_checkpoint();
         if (cfg.defer_mirrors)

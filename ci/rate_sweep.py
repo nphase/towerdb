@@ -18,6 +18,8 @@ class Case(NamedTuple):
     recording: str = "sockets"
     feedback: bool | None = None
     owner_lanes: bool = False
+    trigger: str | None = None
+    resume: str | None = None
 
 
 def cases(rates=RATES, commands=COMMANDS, cleaning_control=False):

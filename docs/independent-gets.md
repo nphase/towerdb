@@ -10,6 +10,8 @@ The [reactor tests](../tests/reactor.cpp) hold cleaner reads open, fill the read
 
 The [short comparison](results/reclaim-reads/maint-pilot) used an identical 16,000-key starting image, 20 connections, four native owners and 3,000 operations/s for three seconds per run. It advanced 11 of 7,650 GETs during maintenance after examining 118 entries. Scheduled GET p99 was 6.94 ms with maintenance and 3.73 ms with foreground scans alone. Each trial recovered 15,913 values and 87 expiries. Keep the setting experimental.
 
+With [480 connections and four controllers](trigger.md#advancing-independent-gets), maintenance advanced 6,514 of 163,200 GETs. All four comparisons improved scheduled GET p99 with only one owner cleaning. The ordering reversed with all four cleaning. All 256,000 key checks after restart passed.
+
 ### One minute with 200,000 keys
 
 In the [four-arm comparison](results/reclaim-reads/maint-minute) each arm restored the same namespaces and scheduled 153,000 GETs and 27,000 durable SETs. I scans during foreground publication. M adds maintenance. All records had 8 KiB values. No request, owner or target traces were enabled. The workload and database used a shared Linux VM, including file-backed SPDK NVMe/TCP and native TLS.

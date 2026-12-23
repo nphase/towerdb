@@ -130,6 +130,15 @@ def validate_trial(case, plan, row, trial, *, clients=500):
           and trial["load"]["routing"]["observed_keys"] == keys, "different load or schedule")
     routes = trial["load"]["routing"]
     pct = control_trigger(row["live"], routes, case.rate) if case.no_clean else 75
+    if case.trigger is not None:
+        from trigger_trial import thresholds
+        expected_pct = thresholds(case, control_trigger(row["live"], routes, case.rate))
+        pct = max(expected_pct)
+        check(trial["thresholds"] == expected_pct and trial["owner_cpus"] == [2, 4, 6, 8] and
+              trial["client_cpus"] == [10, 11] and all([g["cpu"] for g in trial[k]["groups"]] == [1]
+              for k in ("opening", "closed")), "different trigger or CPU placement")
+        check([o["ring_async_commits"] > 0 for o in trial["owners"]] == [p == 75 for p in expected_pct],
+              "unexpected cleaning on owner")
     if case.no_clean:
         check(trial["before"]["checkpoints"] == 0 and not any(o["ring_async_commits"] for o in trial["owners"]),
               "control reached cleaning")

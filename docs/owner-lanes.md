@@ -86,7 +86,7 @@ Owner 3 held 4,063 keys at load, more than the other owners' 3,997, 3,911 and 4,
 
 Across those four runs, 54,350 GETs reached the comparison threshold in 5,980 separate queues. The first requests in those queues spent a combined 98.57 seconds waiting on their owners. Cleaning on that same owner overlapped 44.0% of this wait. Publishing relocated data through the final flush accounted for 34.35% of total wait, included in the cleaning fraction. Expiry overlapped another 7.1%. Other foreground work and polling can occur during these intervals. The percentages measure overlap, so removing cleaning would not necessarily save that much time.
 
-The next comparison should change which owner reaches the trigger first while preserving the same client schedule, capacity and CPU placement. Measure the first queue and both flushes on separate client and storage hosts. Keep uninstrumented controls and the original deadline. These local observations do not isolate a physical drive, scheduler or network fault.
+The [follow-up comparison](trigger.md) moved the first cleaning trigger across all four owners while preserving the same client schedule, capacity and CPU placement. The concentration of waiting moved with the cleaner. A separate GET crossed the threshold before any cleaning began. Measuring the first queue and both flushes on independent hosts remains important.
 
 ## Recovery and interruptions
 

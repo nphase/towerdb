@@ -18,6 +18,8 @@ The [physical fill study](ring-density.md) illustrates why a limit on the number
 
 [Adjusting the wait when a slice frees no space](reclaim-feedback.md) tests whether an owner can spend less time copying live data while the client is active. A lower commit count at client exit can just mean that more cleanup runs afterwards. Compare both the deadline and the eventual cost, including pressure overrides and a cold read of every key.
 
+[Moving the first cleaning operation](trigger.md) isolated one effect of work on an individual reactor. Waiting followed that reactor in all eight single-cleaner traces. Counting which stages occupied all 16 permitted requests showed that 84.78% of their weighted time was spent queued on the owner. Independent reads helped in all four pairs with a single cleaner, but only half with all four cleaning. Keep the scheduling options separate from the runtime decision.
+
 [Assigning connections by storage owner](owner-lanes.md) tests whether a slow owner can delay an independent one through the same client socket. The assignment removed cross-owner waiting on the socket but only improved p99 in three of twelve pairs. The measured overlap of long queues with cleanup makes the timing of each owner's first cleanup turn worth testing separately.
 
 [Counting completed requests per connection](turnover.md) measures foreground progress without retaining the timing of every operation. A complete recovery after draining can hide how far an owner fell behind during the run. Require the same per-owner counts by the scheduled deadline when comparing future runtime and cleanup policies.

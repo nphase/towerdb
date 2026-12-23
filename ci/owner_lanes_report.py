@@ -147,7 +147,7 @@ def exposure(path, origin, row, sockets, leaders, first):
     return dict(sha256=hashlib.sha256(raw).hexdigest(), counts=counts, starts=starts, **totals)
 
 
-def replay(path):
+def replay(path, *, occupancy=False):
     plan, row, stop = receipt(path)
     check(stop is None, "all replies required")
     sockets, events = defaultdict(list), defaultdict(list)
@@ -165,6 +165,9 @@ def replay(path):
     summary = chain(sockets, leaders=leaders)
     if (path/"maintenance.json.gz").exists():
         summary["maintenance"] = exposure(path, trace["clock_ns"], row, sockets, leaders, summary["first"])
+    if occupancy:
+        from trigger_report import measure
+        summary["occupancy"] = measure(path, sockets, plan["owner_window"], trace["clock_ns"])
     check(summary["blocked_ns"] == trace["blocked_ns"], "different socket wait")
     return dict(summary, full_ns=full, over_ns=over, admission_ns=total, digest=row["digest"],
                 client_sha256=trace["client_sha256"], server_sha256=trace["server_sha256"])
@@ -222,7 +225,7 @@ def summarize(path, case, *, save=False, raw=False):
     if case.recording in ("sockets", "slices"):
         dest = path/"blocking.json"
         if save or raw:
-            profile = replay(path)
+            profile = replay(path, occupancy=case.trigger is not None)
             if save:
                 dest.write_text(json.dumps(profile, sort_keys=True)+"\n")
             else:
