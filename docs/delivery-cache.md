@@ -91,6 +91,21 @@ The [interval calculation](../ci/queue_overlap.py) partitions each wait using th
 
 For the 17-exchange chain above, the owners recorded 24.112 ms in queues, including the final GET's own wait. Later reads were active during 14.404 ms. They overlapped neither earlier requests nor maintenance for only 1.958 ms. The measurements establish concurrency. They do not identify the blocking dependency or quantify time that a scheduler could save. A period with no recorded activity could still include other reactor work.
 
+## SET arrivals during cleaning
+
+In [the same four traces](results/gce-delivery-cleaner.jsonl), roughly 22% of the 144,000 SETs per uncached minute reached an owner while it was already cleaning. The remainder of that first cleaner turn accounted for about 35% of all SET queue time. Pacing could change the distribution of waits even if the total amount of cleaning stayed constant.
+
+| Run | Cache MiB | Owner time cleaning | GET queue p99 µs | SET queue p99 µs | SETs arriving during cleaning | Initial turn overlap s | All SET queue s |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0 | 21.95% | 237.5 | 973.6 | 31,968 | 8.318 | 23.298 |
+| 2 | 512 | 10.10% | 1.1 | 347.5 | 14,209 | 1.435 | 2.398 |
+| 5 | 512 | 10.76% | 1.0 | 562.5 | 15,438 | 1.833 | 3.407 |
+| 6 | 0 | 21.89% | 243.4 | 1,040.7 | 32,155 | 8.386 | 23.999 |
+
+The [calculation](../ci/duty_report.py) uses server timestamps only. On each owner, intersect completed cleaner intervals with the time from first admission to last reply across all owners. Divide the sum by four times that window. A SET arrives at local admission or at dequeue on its destination owner. Count it if the cleaner has started and has yet to finish. Stop charging the SET at the earlier of its issue time and the end of that turn. Later cleaner turns and expiry are excluded. This measure includes any concurrent foreground work. It differs from [the queue partition](#which-work-overlapped-the-queue), which classifies every part of a wait.
+
+Queue percentiles use exact nearest ranks over all commands of each type, including immediate issues. The [tests](../tests/duty_results.py) check queue sums and recording hashes against the interval report and compare the calculation with direct counting on 64 small timelines.
+
 ## Decision
 
 Keep the durable barriers and the native SPDK reactor. For the uncached path, compare maintenance scheduling at fixed queue depth, read load and free-space reserve before limiting new reads. Preserve cleaning progress and check expiry decisions and the recovery ledger in each arm. For the delivery path, compare closer host placement with the same response probe and 8 KiB workload. The broad delivery interval includes TLS and scheduling. These measurements leave the [Seastar and networking decisions](../TODO.md#reactor-and-networking) open.
@@ -102,6 +117,7 @@ Use the [two-host cache procedure](resident-reads.md) and the guarded reset afte
 ```sh
 python3 -B ci/maintenance_report.py --cache "$SERVER" > intervals.jsonl
 python3 -B ci/cache_report.py intervals.jsonl
+python3 -B ci/duty_report.py intervals.jsonl --recordings "$SERVER" > cleaner.jsonl
 for arm in 0:1 128:1 128:2 0:2; do
     name="cycle-nativeinlinecache${arm%:*}trace-16000-mtls-58000-packed-${arm#*:}"
     python3 -B ci/request_delivery.py "$SERVER/$name" "$CLIENT_GAPS/$name.tcp" --queue
