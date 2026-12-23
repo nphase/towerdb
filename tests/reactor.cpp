@@ -796,6 +796,145 @@ void async_reclamation(bool coalesce = false, bool combine_reads = false) {
     require(recovered.get("a", 0)->value == "new" && recovered.get("e", 0)->value == value);
 }
 
+// Validate both completion orders, including a check submitted by a new
+// arrival after the cleaner is already writing. A dependent GET must never
+// see the value between the two publications.
+void reclaim_probe(bool slow, bool detached, bool late, bool timed) {
+    Media io;
+    Engine db(io, 32, true, Engine::Format::ring);
+    const std::string key(256, '\0'), old(8192, 'o'), next(8192, 'n');
+    for (auto k : {"a", "b", "c", "d", "other"})
+        db.put({k, old});
+    db.put({key, old});
+    db.commit();
+    const auto epoch = db.epoch();
+    VirtualClock::State time{1, 1000};
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, true, false, true, false, true, true);
+    r.enable_reclaim_probes();
+    r.enable_early_probes();
+    r.enable_async_ttl_sets(timed, timed);
+    db.checkpoint();
+    io.forbid_sync = true;
+    r.advance();
+    require(r.copy_inflight() && !io.submitted);
+    ReplyTarget writer, after, independent;
+    RequestTrace trace{1, 0, false};
+    if (!detached)
+        writer.request = &trace;
+    auto enqueue = [&] {
+        send(r, writer, timed ? Args{"SET", key, next, "PX", "5"} : Args{"SET", key, next});
+        if (detached)
+            r.disconnect(writer);
+        send(r, after, {"GET", key});
+    };
+    if (!late)
+        enqueue();
+    while (r.copy_inflight())
+        r.advance();
+    if (late)
+        enqueue();
+    require(io.sequence == "D" && io.order == std::vector<size_t>{1});
+    require(r.reclaim_probe_reads == 1 && r.probe_reads == 1 && !r.early_probe_reads);
+    require(r.waiting() == 1 && db.unchanged(key) && r.ttl_probe_reads == timed);
+    if (slow)
+        io.hold_slot = 1;
+    ++time.steady;
+    r.advance();
+    require(io.order.empty() != slow && db.unchanged(key));
+    send(r, independent, {"GET", "other"});
+    require(io.order.back() == 0);
+    r.advance();
+    require(independent.output == bulk(old) && r.gets_during_probe == 1);
+    time.wall += 20;
+    while (!r.reclaim_commits) {
+        require(db.unchanged(key) && db.epoch() == epoch && writer.output.empty() && after.output.empty());
+        ++time.steady;
+        r.advance();
+    }
+    require(r.reclaim_probe_ready == !slow && db.epoch() == epoch + 1);
+    if (slow) {
+        require(db.unchanged(key) && io.sequence == "DFWF");
+        io.hold_slot = SIZE_MAX;
+        ++time.steady;
+        r.advance();
+    }
+    require(!db.unchanged(key) && io.sequence == "DFWFD" && after.output.empty());
+    if (!detached) {
+        require(trace.issued == trace.probe_start && trace.probe_start < trace.probe_done);
+        require(trace.probe_done <= trace.submitted && trace.submitted == VirtualClock{time}.now());
+        io.observe = &writer;
+    }
+    r.shutdown();
+    io.forbid_sync = false;
+    require(writer.output == (detached ? "" : "+OK\r\n") && after.output == bulk(next));
+    require(io.sequence == "DFWFDFWF" && io.order.empty() && r.commits == 1);
+    Engine opened(io, 32, false, Engine::Format::ring);
+    require(opened.epoch() == epoch + 2 && opened.get(key, 1024)->value == next);
+    require(bool(opened.get(key, 1025)) != timed);
+    require(opened.get("a", 0)->value == old && opened.get("other", 0)->value == old);
+}
+
+void reclaim_probe_limits() {
+    for (auto mode : {"disabled", "relocated", "conditional", "missing", "warm", "pressure",
+                      "truncated", "failed", "barrier", "group"}) {
+        const View kind(mode);
+        Media io;
+        Engine db(io, 96, true, Engine::Format::ring);
+        const std::string old(8192, 'o');
+        const int count = kind == "pressure" ? 80 : 6;
+        for (int i = 0; i < count; ++i)
+            db.put({std::to_string(i), old});
+        db.commit();
+        if (kind == "warm") {
+            io.configure_cache(16);
+            require(db.get("4", 0)->value == old);
+        }
+        VirtualClock::State time{1, 1000};
+        BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 4, true, true, {time},
+                                     true, 2, true, false, true, false, true, true, true);
+        if (kind != "disabled")
+            r.enable_reclaim_probes();
+        if (kind == "group")
+            r.enable_group_probes();
+        db.checkpoint();
+        r.advance();
+        ReplyTarget writer, follower;
+        std::string key = kind == "relocated" ? "0" : kind == "missing" ? "new" : "4";
+        send(r, writer, kind == "conditional" ? Args{"SET", key, "new", "XX"} :
+                                               Args{"SET", key, "new"});
+        if (kind == "group")
+            send(r, follower, {"SET", "5", "other"});
+        while (r.copy_inflight())
+            r.advance();
+        if (kind == "truncated" || kind == "failed" || kind == "barrier") {
+            require(r.reclaim_probe_reads == 1);
+            if (kind == "truncated")
+                io.truncate_slot = 3;
+            if (kind == "failed")
+                io.fail_read = true;
+            if (kind == "barrier")
+                io.fault = 7; // Failure completing the cleaner's final flush.
+            bool failed = false;
+            try {
+                r.shutdown();
+            } catch (const Fault&) {
+                failed = kind != "truncated";
+            } catch (const std::runtime_error& e) {
+                failed = kind == "truncated" && View(e.what()) == "invalid overwrite DMA size";
+            }
+            require(failed && writer.output.empty() && !r.commits && db.unchanged(key));
+            continue;
+        }
+        require(r.reclaim_probe_reads == (kind == "group"));
+        r.shutdown();
+        require(writer.output == "+OK\r\n" && db.get(key, 0)->value == "new");
+        if (kind == "group")
+            require(r.group_probe_reads == 1 && r.group_probe_joins == 1 && r.commits == 1 &&
+                    follower.output == "+OK\r\n" && db.get("5", 0)->value == "other");
+    }
+}
+
 enum class YieldCase { off, simple, group, disconnected, manual, pressure, tick, expiry, timed, conditional, read };
 
 void yield_reclamation(YieldCase mode) {
@@ -3893,6 +4032,12 @@ int main() {
     high_ring_addresses();
     high_ring_addresses(true);
     wrap_relocation();
+    for (bool slow : {false, true})
+        for (bool detached : {false, true})
+            for (bool late : {false, true})
+                for (bool timed : {false, true})
+                    reclaim_probe(slow, detached, late, timed);
+    reclaim_probe_limits();
     async_reclamation();
     async_reclamation(true);
     async_reclamation(false, true);

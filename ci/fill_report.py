@@ -71,6 +71,8 @@ def read(path):
                                                     "cycle-nativeinlinerotate512trace-",
                                                     "cycle-nativeinlinecache0trace-",
                                                     "cycle-nativeinlinecache128trace-",
+                                                    "cycle-nativeinlineahead0trace-",
+                                                    "cycle-nativeinlineahead1trace-",
                                                     "cycle-nativeinlineduty0trace-",
                                                     "cycle-nativeinlineduty33trace-",
                                                     "cycle-nativeinlinemainttrace-", "cycle-nativeinlinemaintpacetrace-")):

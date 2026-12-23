@@ -1111,7 +1111,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
     dirty = true;
     retirement = {before, retired, released, written, saved};
     if (!prefetched.empty())
-        return; // The owner permits only GETs until poll_publication completes.
+        return; // Only read-only work may overlap the publication.
     commit();
     finish_reclaim();
 }

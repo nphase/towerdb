@@ -30,7 +30,7 @@ trial() (
     local label=$1 rate=$2 dist=$3
     shift 3
     local output="/out/$label"
-    if [[ $label != owners-* && $label != export-* && $label != runtime-overwrite && $label != runtime-signals && $label != runtime-order && $label != runtime-copy && $label != runtime-probe && $label != runtime-mget ]]; then
+    if [[ $label != runtime-reclaim && $label != owners-* && $label != export-* && $label != runtime-overwrite && $label != runtime-signals && $label != runtime-order && $label != runtime-copy && $label != runtime-probe && $label != runtime-mget ]]; then
         mkdir "$output"
     fi
     echo "RUN $label $rate $dist"
@@ -120,6 +120,10 @@ trial() (
         rpc.py bdev_delay_create -b scratch -d delayed -r 120000 -t 120000 -w 0 -n 0
         target=delayed
     fi
+    if [[ $label == runtime-reclaim ]]; then
+        rpc.py bdev_delay_create -b scratch -d delayed -r 45000 -t 45000 -w 30000 -n 30000
+        target=delayed
+    fi
     if [[ $label == owners-independent ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 120000 -t 120000 -w 200000 -n 200000
         target=delayed
@@ -145,6 +149,7 @@ trial() (
     case "$label" in
         nested-*) python3 -B /src/tests/descriptor_reads_trial.py "$output"; return ;;
         writes-*) python3 -B /src/tests/write_progress_trial.py "$output"; return ;;
+        runtime-reclaim) python3 -B /src/tests/runtime_reclaim.py "$@"; return ;;
         runtime-sectors) python3 -B /src/tests/runtime_shared.py --sector-gets; return ;;
         runtime-shared) python3 -B /src/tests/runtime_shared.py; return ;;
         shared-*|sectors512-*|sectors4096-*) python3 -B /src/ci/shared_get_trial.py "$output"; return ;;
@@ -1034,6 +1039,12 @@ case "${1:-sweep}" in
         trial runtime-mget 0 ordering
         trial owners-mget 0 recovery ;;
     runtime-overwrite) trial runtime-overwrite 0 ordering ;;
+    runtime-reclaim)
+        for overlap in 0 1 1 0; do
+            for runtime in native seastar; do
+                trial runtime-reclaim 0 ordering "$runtime" "$overlap"
+            done
+        done ;;
     runtime-early) trial runtime-probe 0 ordering ;;
     runtime-probes)
         trial runtime-probe 0 ordering

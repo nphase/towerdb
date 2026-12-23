@@ -121,6 +121,14 @@ def check_space():
     assert [t["trace"] for t in cache] == [True, True, False, False]*2
     assert all(t["rotation"] == 512 and t["clients"] == 20 and not t["pace"] for t in cache)
     wire_hosts.private_endpoint("10.0.1.2", "pcie-cache")
+    ahead = [space_arm(case) for case in wire_order("pcie-ahead")]
+    assert [t["slot"] for t in ahead] == list(range(98, 106))
+    assert [t["region"] for t in ahead] == [f"ahead-{i}" for i in range(1, 9)]
+    assert [t["ahead"] for t in ahead] == [0, 1, 1, 0, 1, 0, 0, 1]
+    assert [t["trace"] for t in ahead] == [True, True, False, False]*2
+    assert all(t["rotation"] == 512 and t["clients"] == 20 and not t["pace"] and not t["duty"]
+               for t in ahead)
+    wire_hosts.private_endpoint("10.0.1.2", "pcie-ahead")
     duty = [space_arm(case) for case in wire_order("pcie-duty")]
     assert [t["slot"] for t in duty] == list(range(90, 98))
     assert [t["region"] for t in duty] == [f"duty-{i}" for i in range(1, 9)]
@@ -141,7 +149,7 @@ def check_space():
     from fill_report import read as read_summary
     with tempfile.TemporaryDirectory() as folder:
         for case in (wire_order("pcie-rotation") + wire_order("pcie-cache") +
-                     wire_order("pcie-partial") + wire_order("pcie-duty")):
+                     wire_order("pcie-partial") + wire_order("pcie-duty") + wire_order("pcie-ahead")):
             path = Path(folder) / case
             path.mkdir()
             (path/"result").write_text(json.dumps(dict(case=case)))

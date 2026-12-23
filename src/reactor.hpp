@@ -226,7 +226,7 @@ template <class Clock> class BasicReactor {
         bool done = false;
         Time started{}, finished{};
     };
-    bool group_probes = false, early_probes = false;
+    bool group_probes = false, early_probes = false, reclaim_probes = false;
     bool publish_during_gets = false, batch_published = false;
     std::array<GroupProbe, max_sets - 1> checks{};
 
@@ -660,9 +660,13 @@ template <class Clock> class BasicReactor {
     // Only the queue head may borrow the last slot. GETs reserve from
     // zero up. read_batch bounds even a sparse set of occupied slots,
     // including the ones released out of order since the last drain.
-    void try_early_probe() {
-        if (!pending || publishing() || maintenance_due || exhausted(false) ||
-            read_batch >= slots.size())
+    void try_early_probe(bool during_reclaim = false) {
+        if (maintenance_due || exhausted(false) || read_batch >= slots.size())
+            return;
+        if (during_reclaim) {
+            if (reclamation != Phase::publishing || probing)
+                return;
+        } else if (!pending || publishing())
             return;
         auto& w = queue.front();
         if (w.tried_probe || w.get || w.query)
@@ -670,8 +674,20 @@ template <class Clock> class BasicReactor {
         w.tried_probe = true;
         if (!can_overwrite(w.args, ttl_probes) || space_pressure(w.args))
             return;
+        // Relocation has staged its final head, occupancy and extents.
+        // Leave the SET queued if the cleaner could need another slice
+        // for it. No writer may change this projection before the barrier.
+        constexpr auto coverage = Engine::slice_extents * (1 + early_limit);
+        if (during_reclaim && db.needs_set_space(w.args[1].size(), w.args[2].size(), true,
+                                                 scale_reclaim ? coverage : 0))
+            return;
         auto plan = db.plan_overwrite(w.args[1]);
         if (!plan)
+            return;
+        // plan_overwrite excludes staged and unsealed candidates. A cache
+        // hit has no device wait to hide behind the cleaner's flush.
+        auto hit = device.cached_pages(plan->block, plan->pages);
+        if (during_reclaim && hit)
             return;
         WorkProfile::Scope issuing(db.work, WorkProfile::command);
         charge(false);
@@ -687,7 +703,7 @@ template <class Clock> class BasicReactor {
         track(command, -1);
         // Keep only the address. may_publish() checks any remaining
         // readers again before staging the verified overwrite.
-        if (auto hit = device.cached_pages(plan->block, plan->pages)) {
+        if (hit) {
             auto checked = verify_key(*plan, command.args[1], *hit);
             auto& p = probing.emplace(command.target, std::move(command.args), *plan, read_batch);
             p.verified = checked;
@@ -695,7 +711,10 @@ template <class Clock> class BasicReactor {
             ++early_probe_cached;
         } else {
             start_probe(command.target, command.args, *plan, read_batch);
-            ++early_probe_reads;
+            if (during_reclaim)
+                ++reclaim_probe_reads;
+            else
+                ++early_probe_reads;
         }
 #ifdef TOWER_TURN_CLOCK
         if (!queue.empty())
@@ -902,11 +921,16 @@ template <class Clock> class BasicReactor {
             // A queued SET can reach the reserve while the cleaner is
             // relocating a run of live records. Try bounded extra slices
             // before executing that SET once. Never retry a mutation.
-            const bool blocked = !queue.empty() && space_pressure(queue.front().args);
+            // An overlapping probe already owns the next mutation. The
+            // queue now starts *after* that SET. Never run another slice
+            // under its verified locator or give its successor priority.
+            const bool queued_head = !probing && !queue.empty();
+            reclaim_probe_ready += probing && probing->leader_ready;
+            const bool blocked = queued_head && space_pressure(queue.front().args);
             // Runs of live records consume publications without freeing
             // data pages. Stop the early work as soon as one slice helps.
             const bool early = !blocked && !freed && extra_slices < early_limit &&
-                               !queue.empty() && space_pressure(queue.front().args, true);
+                               queued_head && space_pressure(queue.front().args, true);
             if ((blocked || early) && extra_slices < max_extra_slices) {
                 if (early && scale_reclaim) {
                     const auto& a = queue.front().args;
@@ -932,7 +956,7 @@ template <class Clock> class BasicReactor {
                     extra_ge_250us += ns >= 250000;
                 }
                 // A pending GET can defer resume() past this pass.
-                foreground_due = !queue.empty();
+                foreground_due = queued_head;
             }
         }
         if (appending && writer->poll_shadow()) {
@@ -960,8 +984,12 @@ template <class Clock> class BasicReactor {
             writing.reset();
             ++commits;
         }
-        if (pending || copy_pending || probing || (mget && mget->reading()))
+        if (pending || copy_pending || (probing && !probing->ready) || (mget && mget->reading()))
             poll_reads();
+        // The probe can finish first. Keep the verified address only,
+        // return DMA immediately and wait for the cleaner's final flush.
+        if (probing && probing->ready && !reclaiming() && may_publish())
+            finish_probe();
         if (mget)
             step_mget();
         // Drain plans on old locators before moving any index entry. This
@@ -1078,8 +1106,6 @@ template <class Clock> class BasicReactor {
                 batch_published = false;
             }
         }
-        if (probing && probing->ready && may_publish())
-            finish_probe();
     }
     void drain() {
         WorkProfile::Scope draining((pending || publishing()) ? db.work : nullptr, WorkProfile::drain);
@@ -1185,6 +1211,7 @@ template <class Clock> class BasicReactor {
     size_t submitted = 0, peak = 0, full = 0, storage_refusals = 0, key_limit_refusals = 0;
     size_t probe_reads = 0, ttl_probe_reads = 0, gets_during_probe = 0;
     size_t early_probe_reads = 0, early_probe_cached = 0;
+    size_t reclaim_probe_reads = 0, reclaim_probe_ready = 0;
     size_t overlap_publications = 0, overlap_readers = 0;
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
@@ -1233,6 +1260,11 @@ template <class Clock> class BasicReactor {
         if (!db.ring || !async_probes || !work_budgets)
             throw std::invalid_argument("overlapping publication requires ring, async probes and work budgets");
         publish_during_gets = true;
+    }
+    void enable_reclaim_probes() {
+        if (reclamation == Phase::off || !async_probes || !work_budgets)
+            throw std::invalid_argument("reclaim probes require async reclamation, probes and work budgets");
+        reclaim_probes = true;
     }
     void enable_early_probes() {
         if (!async_probes || !work_budgets)
@@ -1405,7 +1437,8 @@ template <class Clock> class BasicReactor {
             // change this key. Check before any cache or index access.
             if (!pause && !spent && get && (!mget || during_mget) && !expiry_blocks(args[1]) &&
                 (!writing || db.unchanged(args[1])) &&
-                (!probing || (!probing->ready && probing->reads + probing->checks < slots.size() - 1 &&
+                (!probing || ((!probing->ready || reclaiming()) &&
+                              probing->reads + probing->checks < slots.size() - 1 &&
                               args[1] != probing->args[1])) &&
                 (queue.empty() || !queued_keys[hash_key(args[1]) % queued_keys.size()])) {
                 if (mget)
@@ -1443,8 +1476,12 @@ template <class Clock> class BasicReactor {
                     writing->blocked = true;
                     ++deferred;
                 }
-                if (early_probes && queue.size() == 1 && !read)
-                    try_early_probe();
+                if (queue.size() == 1 && !read) {
+                    if (reclaim_probes && reclamation == Phase::publishing)
+                        try_early_probe(true);
+                    else if (early_probes)
+                        try_early_probe();
+                }
                 return true;
             }
         }
@@ -1872,6 +1909,8 @@ template <class Clock> class BasicReactor {
                 maintain(now, true);
             }
         }
+        if (reclaim_probes && reclamation == Phase::publishing && !queue.empty())
+            try_early_probe(true);
         // Send the previous ACK before starting another queued mutation.
         // Yield one pass after draining the last read so a completed
         // reply can be sent before starting the next queued write.

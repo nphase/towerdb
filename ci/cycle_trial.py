@@ -115,6 +115,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             options.extend(["--cache-mib", str(scratch["cache"])])
         if scratch.get("ring_cache"):
             options.append("--ring-cache")
+        if scratch.get("ahead"):
+            options.append("--reclaim-probes")
         if scratch.get("duty"):
             options.extend(["--reclaim-duty-pct", str(scratch["duty"])])
         if scratch.get("pace"):
@@ -220,6 +222,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             info["pace_reclaim"] = m["pace_reclaim"]
         if scratch is not None:
             info.update({k: m[k] for k in ("scratch_slot", "scratch_device_pages", "scratch_pcie")})
+            if "ahead" in scratch:
+                info["reclaim_probes"] = m["reclaim_probes"]
             if "duty" in scratch:
                 info.update(reclaim_duty_pct=m["reclaim_duty_pct"], reclaim_pause_us=m["reclaim_pause_us"])
             if "cache" in scratch:
@@ -267,6 +271,9 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
         for i in range(4):
             prefix = f"reactor_{i}_"
             o = {k: m[prefix+k] for k in PER_OWNER if not (solo and k == "ring_paced_groups")}
+            if scratch and scratch.get("ahead"):
+                for k in ("reclaim_probe_reads", "reclaim_probe_ready"):
+                    o[k] = m[prefix+k]
             if scratch and "duty" in scratch:
                 o["ring_min_free_pages"] = m[prefix+"ring_min_free_pages"]
                 if scratch["duty"]:
@@ -406,6 +413,8 @@ def recover(path, fixture, count, multi, worker):
                     check(after["cache_mib"] == after.get("ring_cache", 0) == 0,
                           "recovery requires cold storage reads")
                     row["reopened_cache_mib"] = after["cache_mib"]
+                if "ahead" in scratch:
+                    check(not after["reclaim_probes"], "reopen must use ordinary verification")
                 if "duty" in scratch:
                     check(after["cache_mib"] == after["reclaim_duty_pct"] == after["reclaim_pause_us"] == 0,
                           "cold recovery settings")

@@ -82,6 +82,10 @@ def exercise():
                       ["--async-probes", "--work-budgets"]):
             failed = subprocess.run([*invalid, *extra], capture_output=True, timeout=5)
             assert failed.returncode and b"--publish-during-gets requires" in failed.stderr
+        invalid[-1] = "--reclaim-probes"
+        for extra in ([], ["--work-budgets"], ["--work-budgets", "--async-probes"]):
+            failed = subprocess.run([*invalid, *extra], capture_output=True, timeout=5)
+            assert failed.returncode and b"--reclaim-probes requires" in failed.stderr
         invalid[-1] = "--early-probes"
         for extra in ([], ["--async-probes"], ["--work-budgets"]):
             failed = subprocess.run([*invalid, *extra], capture_output=True, timeout=5)

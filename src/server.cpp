@@ -101,7 +101,7 @@ struct Config {
     bool trace_cpu = false, trace_work = false, trace_capacity = false, trace_progress = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_ttl_sets = false, ttl_probes = false, ttl_reclaim = false;
-    bool publish_during_gets = false;
+    bool publish_during_gets = false, reclaim_probes = false;
     bool sector_gets = false;
     bool group_probes = false, early_probes = false, async_mget = false, share_gets = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
@@ -210,6 +210,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--publish-during-gets") {
             c.publish_during_gets = true;
+            continue;
+        }
+        if (k == "--reclaim-probes") {
+            c.reclaim_probes = true;
             continue;
         }
         if (k == "--early-probes") {
@@ -480,6 +484,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--overwrite-cache-mib requires --ring and --async-probes");
     if (c.publish_during_gets && (c.format != Engine::Format::ring || !c.async_probes || !c.work_budgets))
         throw std::invalid_argument("--publish-during-gets requires --ring --async-probes --work-budgets");
+    if (c.reclaim_probes && (!c.async_reclaim || !c.async_probes || !c.work_budgets))
+        throw std::invalid_argument("--reclaim-probes requires --async-reclaim --async-probes --work-budgets");
     if (c.early_probes && (!c.async_probes || !c.work_budgets))
         throw std::invalid_argument("--early-probes requires --async-probes and --work-budgets");
     if (c.group_probes && (!c.async_probes || c.group_sets < 2 || c.read_depth < 3))
@@ -869,6 +875,10 @@ struct Server {
             inbox->overlap_publications = reactor->overlap_publications;
             inbox->overlap_readers = reactor->overlap_readers;
         }
+        if (cfg.reclaim_probes) {
+            inbox->reclaim_probe_reads = reactor->reclaim_probe_reads;
+            inbox->reclaim_probe_ready = reactor->reclaim_probe_ready;
+        }
         if (cfg.early_probes) {
             inbox->early_probe_reads = reactor->early_probe_reads;
             inbox->early_probe_cached = reactor->early_probe_cached;
@@ -1151,6 +1161,10 @@ struct Server {
                     field(prefix + "overlap_publications", peer.overlap_publications);
                     field(prefix + "overlap_readers", peer.overlap_readers);
                 }
+                if (cfg.reclaim_probes) {
+                    field(prefix + "reclaim_probe_reads", peer.reclaim_probe_reads);
+                    field(prefix + "reclaim_probe_ready", peer.reclaim_probe_ready);
+                }
                 if (cfg.early_probes) {
                     field(prefix + "early_probe_reads", peer.early_probe_reads);
                     field(prefix + "early_probe_cached", peer.early_probe_cached);
@@ -1230,6 +1244,11 @@ struct Server {
         if (cfg.publish_during_gets && !group) {
             field("overlap_publications", reactor->overlap_publications);
             field("overlap_readers", reactor->overlap_readers);
+        }
+        field("reclaim_probes", cfg.reclaim_probes);
+        if (cfg.reclaim_probes && !group) {
+            field("reclaim_probe_reads", reactor->reclaim_probe_reads);
+            field("reclaim_probe_ready", reactor->reclaim_probe_ready);
         }
         field("early_probes", cfg.early_probes);
         if (cfg.early_probes && !group) {
@@ -1986,6 +2005,8 @@ struct Server {
             reactor->enable_async_mget();
         if (cfg.publish_during_gets)
             reactor->enable_publish_during_gets();
+        if (cfg.reclaim_probes)
+            reactor->enable_reclaim_probes();
         if (cfg.early_probes)
             reactor->enable_early_probes();
         if (cfg.group_probes)

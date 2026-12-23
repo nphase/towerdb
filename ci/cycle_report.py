@@ -82,6 +82,7 @@ PARTIAL = (64, 124, 124, 64)
 CACHES = (0, 128, 128, 0, 128, 0, 0, 128)
 ROTATIONS = (2, 512, 512, 2, 512, 2, 2, 512)
 DUTIES = (0, 33, 33, 0, 33, 0, 0, 33)
+AHEAD = (0, 1, 1, 0, 1, 0, 0, 1)
 
 
 def wire_order(suite="wire"):
@@ -89,7 +90,7 @@ def wire_order(suite="wire"):
         return [f"cycle-nativeinlinepartial{size}plain-16000-mtls-58000-packed-{i//2+1}"
                 for i, size in enumerate(PARTIAL)]
     paired = {"pcie-rotation": ("rotate", ROTATIONS), "pcie-cache": ("cache", CACHES),
-              "pcie-duty": ("duty", DUTIES)}
+              "pcie-duty": ("duty", DUTIES), "pcie-ahead": ("ahead", AHEAD)}
     if suite in paired:
         kind, sizes = paired[suite]
         return [f"cycle-nativeinline{kind}{size}{mode}-16000-mtls-58000-packed-{i//4+1}"
@@ -150,7 +151,7 @@ def wire_order(suite="wire"):
 TARGET_WATCHED = ("targetwatch", "reportcpu")
 OWNER_WATCHED = ("ownerwatch", *TARGET_WATCHED)
 MULTI = ("multidrive", *OWNER_WATCHED)
-COMMANDS = ("pcie-commands", "pcie-rotation", "pcie-cache", "pcie-duty")
+COMMANDS = ("pcie-commands", "pcie-rotation", "pcie-cache", "pcie-duty", "pcie-ahead")
 MAINTENANCE = ("pcie-maintenance", *COMMANDS, "pcie-partial")
 SPACE = ("pcie-space", "pcie-sockets", "pcie-minute", *MAINTENANCE)
 PCIE = ("pcie", *SPACE)
@@ -169,6 +170,9 @@ def space_arm(case):
     if suite == "pcie-minute":
         return dict(region="minute-1", slot=25, pages=131072, trace=True, clients=20)
     index = wire_order(suite).index(case) + 1
+    if suite == "pcie-ahead":
+        return dict(region=f"ahead-{index}", slot=index+97, pages=131072, clients=20,
+                    trace="trace" in case, pace=False, rotation=512, duty=0, ahead=AHEAD[index-1])
     if suite == "pcie-duty":
         return dict(region=f"duty-{index}", slot=index+89, pages=131072, clients=20,
                     trace="trace" in case, pace=False, rotation=512, duty=DUTIES[index-1])
@@ -393,7 +397,11 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     scratch_fields = {"scratch_slot", "scratch_device_pages", "scratch_pcie"}
     cache = suite in ("pcie-cache", "pcie-partial") or (local_maintenance and "cache_trial" in row)
     check(("cache_trial" in row) == ("reopened_cache_mib" in row) == cache, "cache trial identity")
-    duty = suite == "pcie-duty"
+    ahead = suite == "pcie-ahead"
+    duty = suite == "pcie-duty" or ahead
+    check(("reclaim_probes" in m) == ahead, "unexpected reclaim probe mode")
+    if ahead:
+        expected.update(reclaim_probes=control["ahead"])
     check(("reclaim_duty_pct" in m) == duty, "unexpected duty control")
     check(("SIZ" in row) == cache and not (cache and "rotation_trial" in row) and
           ("rotation_trial" in row or cache or duty) == ("scratch_descriptor_pages" in m), "missing control identity")
@@ -456,7 +464,7 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
             expected["pace_reclaim"] = int(control["pace"])
         regions = {"pcie": 9, "pcie-space": 48, "pcie-sockets": 80, "pcie-minute": 81,
                    "pcie-maintenance": 113, "pcie-commands": 129, "pcie-rotation": 226, "pcie-cache": 258,
-                   "pcie-partial": 274, "pcie-duty": 370}[suite]
+                   "pcie-partial": 274, "pcie-duty": 370, "pcie-ahead": 402}[suite]
         check(m["scratch_device_pages"] >= regions*131072 and row.get("rebind_ns", 0) > 0
               and row["reopen_ns"] > 0
               and row["verified_by_owner"] == [layout(n).count(i) for i in range(4)],
@@ -557,6 +565,13 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
             check(type(hits) is int and 0 <= hits <= e["writes"]
                   and (hits > 0) == enabled and hits + o["probe_reads"] <= e["writes"] + e["errors"],
                   "inconsistent overwrite counts")
+        if ahead:
+            fields = ("reclaim_probe_reads", "reclaim_probe_ready")
+            check(all((k in o) == bool(control["ahead"]) for k in fields), "reclaim probe counters")
+            if control["ahead"]:
+                reads, ready = (o[k] for k in fields)
+                check(0 <= ready <= reads <= min(o["ring_async_commits"], o["probe_reads"]) and
+                      reads > 0, "reclaim probe bounds")
         if duty:
             check(3 <= o["ring_min_free_pages"] < 32768 and o["ring_retired_pages"] > 0 and
                   o["ring_relocated_pages"] <= o["ring_retired_pages"], "cleaner reserve or progress")

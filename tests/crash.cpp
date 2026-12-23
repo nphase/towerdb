@@ -375,7 +375,7 @@ static void reuse_cuts(bool reserved, bool repeat, bool defer = false) {
 struct CopyMedia final : ReactorMedia {
     // Foreground slots 0 and 1 stay live while the copy window is held.
     std::array<std::string, 2 + copy_slots> reads_in_flight;
-    bool paused = true;
+    bool paused = true, hold_probe = false;
     size_t ready = SIZE_MAX;
     void submit(size_t slot, uint64_t block, size_t count) override {
         auto& bytes = reads_in_flight.at(slot);
@@ -390,6 +390,8 @@ struct CopyMedia final : ReactorMedia {
             return;
         if (cut())
             throw Loss{};
+        if (hold_probe && !reads_in_flight[1].empty())
+            return;
         for (size_t i = paused ? 2 : reads_in_flight.size(); i; --i)
             if (!reads_in_flight[i - 1].empty()) {
                 ready = i - 1;
@@ -1200,6 +1202,74 @@ static void wide_reclaim_cuts(bool merged, bool reuse = false) {
               << " after ACK passed\n";
 }
 
+// Lose power at every read submission, completion poll, write and flush
+// from source selection through the queued SET's acknowledgment. Recover
+// with neither the prior cache nor the in-flight verification buffer.
+static void reclaim_probe_cuts(bool slow, bool coalesce) {
+    const std::string old(8192, 'o'), next(8192, 'n'), key(256, '\0');
+    CopyMedia base;
+    Engine seed(base, 16, true, ring);
+    for (auto k : {"a", "b", "c", "d", "other"})
+        seed.put({k, old});
+    seed.put({key, old});
+    seed.commit();
+    size_t traces = 0, acks = 0;
+    for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12287, 12288, 12289,
+                        24576, 36864, 49151, 49152}) {
+        if (!coalesce && tear > 12288)
+            continue;
+        for (int boundary = 0;; ++boundary) {
+            check_ring(boundary < 64);
+            CopyMedia media;
+            media.cache = media.stable = base.stable;
+            media.paused = false;
+            media.hold_probe = slow;
+            ReplyTarget writer;
+            bool done = false;
+            try {
+                Engine db(media, 16, false, ring);
+                testing::VirtualClock::State time{1, 1000};
+                BasicReactor<testing::VirtualClock> owner(media, db, nullptr, "durable", 10, 2, true,
+                    true, {time}, true, 1, true, false, true, false, true, coalesce);
+                owner.enable_reclaim_probes();
+                db.checkpoint();
+                media.remaining = boundary;
+                media.tear = tear;
+                owner.advance();
+                testing::send(owner, writer, {"SET", key, next});
+                for (int turn = 0; turn < 64 && writer.awaiting_reply; ++turn) {
+                    if (owner.reclaim_commits)
+                        media.hold_probe = false;
+                    owner.advance();
+                }
+                check_ring(owner.reclaim_probe_reads == 1 && owner.reclaim_probe_ready == !slow);
+                check_ring(owner.commits == 1 && owner.reclaim_commits == 1 && writer.output == "+OK\r\n");
+                done = true;
+            } catch (const Loss&) {
+                // The same turn can ACK and submit the next cleaner read.
+                check_ring(writer.output.empty() || writer.output == "+OK\r\n");
+            }
+            const bool ack = !writer.output.empty();
+            Media cold;
+            cold.cache = cold.stable = media.stable;
+            Engine reopened(cold, 16, false, ring);
+            check_ring(reopened.size() == 6);
+            for (auto k : {"a", "b", "c", "d", "other"}) {
+                auto record = reopened.get(k, 0);
+                check_ring(record && record->value == old);
+            }
+            auto current = reopened.get(key, 0);
+            check_ring(current && (current->value == next || (!ack && current->value == old)));
+            ++traces;
+            acks += ack;
+            if (done)
+                break;
+        }
+    }
+    std::cout << traces << " reclaim probe traces (" << acks << " ACKs, slow=" << slow
+              << ", coalesced=" << coalesce << ") passed" << std::endl;
+}
+
 // The first relocation leaves five pages at the end of the device.
 // Resume either on the idle timer after one SET or on growth from the
 // second SET. Both paths wrap and reuse space retired by the first flush.
@@ -1491,6 +1561,9 @@ int main() {
     wide_reclaim_cuts(true);
     wide_reclaim_cuts(false, true);
     wide_reclaim_cuts(true, true);
+    for (bool slow : {false, true})
+        for (bool coalesce : {false, true})
+            reclaim_probe_cuts(slow, coalesce);
     paced_cuts(false);
     paced_cuts(true);
     paced_cuts(true, true);
