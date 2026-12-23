@@ -376,6 +376,26 @@ def live_churn(root, owners, latency):
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
+    # Reserve a separate database for a streaming wear trial. The
+    # ordinary verifier can also check a subset on shared test fixtures.
+    with serve(root, owners, "--durability", "durable", prefix="stream") as (port, _):
+        stream = root/"exact-stream"
+        with stream.open("x") as output:
+            subprocess.run([latency, "--churn-ms", "100", "--windows-stream", "--poll-workers", "2",
+                            "--tls", HOST, root/"server-ca.crt", root/"client.crt", root/"client.key",
+                            str(port), "20", "400", "1", "40"], stdout=output, check=True,
+                           env=environment(root), timeout=15)
+        args = ["verify-stream", stream, HOST, str(port), root]
+        exact = execute("powercheck.py", *args, "--exact-population")
+        assert exact["persistent"] + exact["expired"] == exact["checked"] == 40
+        with redis.Redis(host=HOST, port=port, password=PASSWORD, ssl=True, ssl_check_hostname=True,
+                         ssl_ca_certs=str(root/"server-ca.crt"), ssl_certfile=str(root/"client.crt"),
+                         ssl_keyfile=str(root/"client.key"), socket_timeout=5) as client:
+            assert client.set(b"outside-stream", b"unexpected")
+        assert execute("powercheck.py", *args)["checked"] == 40
+        assert b"unexpected final key count" in execute(
+            "powercheck.py", *args, "--exact-population", "--expiry-wait-ms", "0", fail=True)
+
     with serve(root, owners, "--durability", "durable", prefix="live") as (port, server):
         endpoint = [HOST, str(port), root]
         good = execute("live_capacity.py", "load", journal, *endpoint, "--first", str(first),

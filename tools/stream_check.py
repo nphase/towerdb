@@ -103,7 +103,9 @@ def waiting_get_bound(window):
     return (delay + span - 1) // span
 
 
-def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=False):
+def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=False, population_wait_ms=None):
+    if population_wait_ms is not None:
+        check(client is not None and population_wait_ms >= 0, "exact population needs an online check")
     # No refusal is acceptable in a qualification run. The operating
     # procedure separately requires checking the client's exit code.
     rows = {"status": 0}
@@ -290,12 +292,18 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         # No writes may race the check. Wait out even the last timed SET.
         if p["churn_ms"]:
             time.sleep(p["churn_ms"] / 1000 + .01)
-        from recovery_reads import scan
+        from recovery_reads import check_population, scan
+        present = 0
         for i, got in enumerate(scan(client, (key(i) for i in range(keys)))):
             v = versions[i]
             expected = None if p["churn_ms"] and expires(v) else value(i, v)
             check(got == expected, f"recovery mismatch key={i} version={v}")
             result["checked"] += 1
+            present += got is not None
+        if population_wait_ms is not None:
+            check_population(client, present, keys, population_wait_ms)
+            result["persistent"] = present
+            result["expired"] = keys-present
     return result
 
 

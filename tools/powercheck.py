@@ -12,7 +12,7 @@ import redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 
-from recovery_reads import scan
+from recovery_reads import EXPIRY_WAIT_MS, check_population, scan
 
 
 def key(seed, slot):
@@ -83,7 +83,9 @@ def verify(client, path):
         # Only the last issued write can have an unknown outcome. Recompute
         # exact expected bytes for each slot without storing the payloads.
         keys = (key(seed, slot) for slot in range(min(issued, slots)))
+        present = 0
         for slot, got in enumerate(scan(client, keys)):
+            present += got is not None
             seq = issued - (issued - 1 - slot) % slots
             if got == value(seed, slot, seq):
                 continue
@@ -92,6 +94,9 @@ def verify(client, path):
                 if got == previous:
                     continue
             raise ValueError(f"recovery mismatch slot={slot} last_issue={seq} recorded={acked}")
+        # Only an unresolved first insertion may be absent. The byte
+        # checks above establish which of its two outcomes we observed.
+        check_population(client, present, present, 0)
         print(f"verified_keys={min(issued, slots)} recorded={acked} unresolved={issued - acked}")
     finally:
         db.close()
@@ -119,13 +124,24 @@ def main():
     cli.add_argument("certs", type=Path, help="directory with server-ca.crt, client.crt and client.key")
     cli.add_argument("--keys", type=int, default=2048)
     cli.add_argument("--writes", type=int, default=100000)
+    cli.add_argument("--exact-population", action="store_true",
+                     help="verify-stream only, require a dedicated population with no other keys")
+    cli.add_argument("--expiry-wait-ms", type=int,
+                     help="time allowed for stale expiry entries with --exact-population (default 5000)")
     args = cli.parse_args()
+    if args.exact_population and args.action != "verify-stream":
+        cli.error("--exact-population requires verify-stream")
+    if args.expiry_wait_ms is not None and (not args.exact_population or args.expiry_wait_ms < 0):
+        cli.error("--expiry-wait-ms requires --exact-population and a nonnegative delay")
     with connect(args) as client:
         if args.action == "write":
             write(client, args.ledger, args.keys, args.writes)
         elif args.action == "verify-stream":
             from stream_check import verify as verify_stream
-            print(json.dumps(verify_stream(args.ledger, client), sort_keys=True))
+            wait_ms = None
+            if args.exact_population:
+                wait_ms = EXPIRY_WAIT_MS if args.expiry_wait_ms is None else args.expiry_wait_ms
+            print(json.dumps(verify_stream(args.ledger, client, population_wait_ms=wait_ms), sort_keys=True))
         else:
             verify(client, args.ledger)
 

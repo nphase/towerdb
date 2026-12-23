@@ -4,6 +4,27 @@
 Use only after timed writes have expired and all writers have stopped.
 """
 from itertools import islice
+import time
+
+EXPIRY_WAIT_MS = 5000
+
+
+def check_population(client, persistent, count, expiry_wait_ms):
+    """After the full scan allow the expiry sweeper to remove stale index entries."""
+    if not (0 <= persistent <= count and expiry_wait_ms >= 0):
+        raise ValueError("invalid population check")
+    deadline = time.monotonic_ns() + expiry_wait_ms*1_000_000
+    while True:
+        observed = client.dbsize()
+        if observed == persistent:
+            return
+        remaining = deadline-time.monotonic_ns()
+        # Wait only for counts compatible with stale expiry entries.
+        # A missing persistent key or a count beyond the original range
+        # is a hard failure even if another poll would match.
+        if not persistent < observed <= count or remaining <= 0:
+            raise ValueError(f"unexpected final key count, expected {persistent}, observed {observed}")
+        time.sleep(min(50_000_000, remaining)/1_000_000_000)
 
 
 def read_batch(pipe, keys, *, grouped=False, context="recovery"):

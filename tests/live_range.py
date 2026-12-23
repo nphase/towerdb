@@ -20,7 +20,7 @@ from live_capacity import (LIMIT, batches, bounds, grouped_insert, insert_groups
 from powercheck import value as payload
 from capacity_plan import plan
 import uncertain_set
-from live_churn import check_population
+from recovery_reads import check_population
 
 
 def histogram(first, n):
@@ -69,14 +69,14 @@ def reject(reason, func, *args):
 # Exercise the full ID limit and a sweeper that needs two extra polls.
 client = Mock()
 client.dbsize.side_effect = [LIMIT, LIMIT-1, LIMIT-2]
-with patch("live_churn.time.sleep") as sleep:
+with patch("recovery_reads.time.sleep") as sleep:
     check_population(client, LIMIT-2, LIMIT, 5000)
     assert sleep.call_count == 2
 for count, wait in ((LIMIT-3, 5000), (LIMIT+1, 5000), (LIMIT, 0)):
     client.dbsize.side_effect = [count]
     reject("unexpected final key count", check_population, client, LIMIT-2, LIMIT, wait)
 client.dbsize.side_effect = [LIMIT, LIMIT-1]
-with patch("live_churn.time.monotonic_ns", side_effect=[0, 0, 10_000_000]), patch("live_churn.time.sleep"):
+with patch("recovery_reads.time.monotonic_ns", side_effect=[0, 0, 10_000_000]), patch("recovery_reads.time.sleep"):
     reject("unexpected final key count", check_population, client, LIMIT-2, LIMIT, 10)
 reject("invalid population", check_population, client, 1, 1, -1)
 print("verified exact post-expiry counts and bounded sweep waits")

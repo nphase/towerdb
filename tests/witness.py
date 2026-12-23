@@ -47,6 +47,9 @@ with tempfile.TemporaryDirectory() as name:
             pass
     with serve(path) as (port, _), redis.Redis(port=port) as client:
         verify(client, witness)
+        assert client.set(b"not-in-witness", b"extra")
+        rejects("unexpected final key count", verify, client, witness)
+        assert client.delete(b"not-in-witness") == 1
         rejects("empty", write, client, Path(name) / "other.db", 8, 8)
         with sqlite3.connect(witness) as db:
             seed, = db.execute("SELECT seed FROM run").fetchone()
@@ -72,3 +75,17 @@ with tempfile.TemporaryDirectory() as name:
             db.execute("DELETE FROM events WHERE seq=10")
             db.commit()
             rejects("invalid witness sequence", verify, client, witness)
+
+    # With an unacknowledged first insertion the live count depends on
+    # the observed outcome. Both endpoints still reject additional keys.
+    new = Path(name) / "first.db"
+    with serve(name + "/new") as (port, _), redis.Redis(port=port) as client:
+        write(client, new, 4, 4)
+        with sqlite3.connect(new) as db:
+            seed, = db.execute("SELECT seed FROM run").fetchone()
+            db.execute("UPDATE events SET ack=0 WHERE seq=4")
+        verify(client, new)
+        assert client.delete(key(seed, 3)) == 1
+        verify(client, new)
+        assert client.set(b"not-in-witness", b"extra")
+        rejects("unexpected final key count", verify, client, new)

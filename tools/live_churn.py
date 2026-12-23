@@ -17,9 +17,8 @@ import capacity_journal as progress
 from live_capacity import batches, preflight
 from live_schedule import Versions
 from powercheck import connect, require, value
+from recovery_reads import EXPIRY_WAIT_MS, check_population
 import stream_check
-
-EXPIRY_WAIT_MS = 5000
 
 
 def inspect(path, state, owners):
@@ -50,23 +49,6 @@ def run(args, state, owners):
             and result["live"]["ttl_ms"] == args.ttl_ms, "unexpected schedule")
     require(result.get("routing", {}).get("mode") == args.owner_sockets, "unexpected owner socket mode")
     return result
-
-
-def check_population(client, persistent, count, expiry_wait_ms):
-    """After the full scan allow the expiry sweeper to remove stale index entries."""
-    require(0 <= persistent <= count and expiry_wait_ms >= 0, "invalid population check")
-    deadline = time.monotonic_ns() + expiry_wait_ms*1_000_000
-    while True:
-        observed = client.dbsize()
-        if observed == persistent:
-            return
-        remaining = deadline-time.monotonic_ns()
-        # Wait only for counts compatible with stale expiry entries.
-        # A missing persistent key or a count beyond the original range
-        # is a hard failure even if another poll would match.
-        require(persistent < observed <= count and remaining > 0,
-                f"unexpected final key count: expected {persistent}, observed {observed}")
-        time.sleep(min(50_000_000, remaining)/1_000_000_000)
 
 
 def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
