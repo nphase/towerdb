@@ -102,6 +102,14 @@ For long runs with individual cleanup and expiry intervals, configure a dedicate
 
 The [stage recorder](../ci/live_stalls.py) preserves the per-owner event counts and byte limit after the server exits. The reader rejects a nonzero lost count and includes the owner, count, losses and buffer size in its error. The [latency analysis](../ci/live_tail.py) reconstructs exact nearest ranks from individual exchanges, checks the histogram edges against the client and counts each SET group once when measuring publication stages.
 
+To preserve individual deadline misses, run `python3 -B ci/live_tail.py --misses DIRECTORY` on each [stage recording](live-stages.md#reproduce). This optional output grows with the number of late GETs. Every row starts with the zero-based arrival slot. The remaining fields are durations in nanoseconds, in order.
+
+- Time behind the previous reply and remaining time before dispatch
+- Owner queue, observed read and other time from admission to readiness
+- Dispatch to admission, release to the socket path, return to the socket owner, sending and client completion
+
+The last five fields together account for all round-trip time outside admission through readiness. The release interval starts at readiness. Return starts when the storage owner releases the response. Sending includes waiting for socket service and ends at the earlier of observed send completion and client verification. The [checker](../ci/live_misses.py) validates the slot order and operation type, reconciles the component deadline counts with the full population, and matches each second's late count and maximum against the original client stream whenever it has a miss. It counts the longest interval once per miss and reports ties separately. These durations include scheduling and can overlap other requests.
+
 The [three-run pilot](results/reclaim-reads/gce-controls/pilot) checked all 16,000 keys after each restart. An [initial million-key comparison](results/reclaim-reads/gce-controls/interrupted) stopped after one verified control. Its second minute completed all 180,000 exchanges but the 4 MiB reader rejected the owner header before the restart step. The original error combined malformed headers and lost events. The failed observation did not preserve the header, so its exact loss count is unknown. Retain the second client stream only as evidence of the interruption.
 
 ## Counting commands at the GET deadline

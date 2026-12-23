@@ -90,6 +90,23 @@ reject(lambda: compare(data/"page-pilot", "APPA", settled=True))
 arm = data/"quiet-pilot/1-P"
 row = json.loads((arm/"verified.json").read_text())
 stream = verify(arm/"stream.txt", deadlines=True)
+# Use the saved last-reply sample as an unsettled observation. Keep
+# the later target counters as upper bounds on submitted pages.
+snapshot = deepcopy(row)
+owners = snapshot["at_stop"] = snapshot.pop("settlement")["stop"]
+for k in ("keys", "commit_generations", "pages_written"):
+    snapshot["before"][k] = sum(o[k] for o in owners)
+for o, c in zip(owners, snapshot["cleaner"]):
+    c["commits"] = o["ring_async_commits"]
+stop = settle_cleaning.verify_stop(snapshot, settled[0]["bounds"])
+assert stop["pending"] and stop["relocated"] < stop["retired"]
+assert stop["excess_pages"] == sum(max(0, o["ring_data_pages"] - settled[0]["bounds"]["trigger_pages"] + 1)
+                                   for o in owners)
+for key in ("ring_data_pages", "ring_async_commits", "ring_cleanup_pending", "ring_retired_pages",
+            "ring_relocated_pages", "keys", "pages_written", "commit_generations"):
+    broken = deepcopy(snapshot)
+    broken["at_stop"][0][key] = 10**15
+    reject(lambda: settle_cleaning.verify_stop(broken, settled[0]["bounds"]))
 for path in (("initial", 0, "ring_data_pages"), ("initial", 1, "commit_generations"),
              ("stop", 0, "pages_written"), ("stop_bytes", 0), ("stop_ns",),
              ("verified", 0, "ring_wraps"), ("verified_ns",), ("sample_ns",)):

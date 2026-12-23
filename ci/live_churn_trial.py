@@ -142,6 +142,10 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         extra = {}
         if settle:
             info, extra["settlement"] = settle_cleaning.settle(client, counters, result, start, info, exited)
+        elif stages:
+            # Preserve the same INFO used for the aggregate counters.
+            # A second sample could let background work catch up before the kill.
+            extra["at_stop"] = settle_cleaning.sample(info)
         check(info["storage_refusals"] == 0 and info["cache_mib"] == 0, "refusal or cached values")
         kill(proc)
         return result, info, extra

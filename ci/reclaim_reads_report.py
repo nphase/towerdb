@@ -13,7 +13,7 @@ from capacity_plan import trigger
 from cycle_ledger import expires, key_id, shard
 from live_schedule import Versions
 from stream_check import TARGET_NS, fields, verify
-from settle_cleaning import verify_pass, verify_settlement
+from settle_cleaning import verify_pass, verify_settlement, verify_stop
 
 SOCKET_POLICIES = {"U": "mixed", "L": "local"}
 WIDTH_ORDERS = ("NW", "WN", "NWWN", "WNNW")
@@ -223,6 +223,9 @@ def validate(row, stream, merged, *, control=False, paced=False, settled=False, 
         check(sum(reasons.values()) > 0, "missing paced starts")
         totals["pacing"] = reasons
     check(("settlement" in row) == settled, "wrong cleanup observation policy")
+    if "at_stop" in row:
+        check(not settled, "ambiguous cleanup observation")
+        totals["at_stop"] = verify_stop(row, bounds)
     if settled:
         totals["settlement"] = verify_settlement(row, coverage, bounds)
     check(("pass" in row) == bool(post_cleanup), "wrong post-cleanup pass policy")
@@ -359,7 +362,7 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
             check("commands" not in row and "commands" not in row.get("pass", {}), "unexpected recording")
             source = row["initial"]
         inputs = (row["load"], row["hashes"], source, stream["digest"], stream["seconds"],
-                  row.get("resume", {}).get("depth"))
+                  row.get("resume", {}).get("depth"), "at_stop" in row)
         if baseline is None:
             baseline = inputs
         check(inputs == baseline, "different initial images or schedules")

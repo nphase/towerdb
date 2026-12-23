@@ -49,6 +49,49 @@ def settle(client, counters, result, initial, stop_info, start_ns):
         time.sleep(.05)
 
 
+def check_sample(owners):
+    check(len(owners) == 4 and all(o.keys() == set(FIELDS) and
+          all(type(n) is int and n >= 0 for n in o.values()) and
+          o["ring_cleanup_pending"] <= 1 and o["publishing"] <= 1 for o in owners),
+          "bad owner sample")
+
+
+def verify_stop(row, bounds):
+    """Bound outstanding work without treating concurrent INFO fields as a checkpoint."""
+    owners = row["at_stop"]
+    check_sample(owners)
+    for k in ("keys", "commit_generations"):
+        check(sum(o[k] for o in owners) == row["before"][k], "inconsistent owner snapshot")
+    # Unlike keys, epochs and cleanup commits, individual write counters
+    # are re-read after the aggregate, possibly across a publication.
+    check(sum(o["pages_written"] for o in owners) >= row["before"]["pages_written"],
+          "regressing write counter")
+    limit = trigger(row["pages_per_owner"], row["trial_pct"])
+    excess = 0
+    for i, o in enumerate(owners):
+        planned = bounds["owners"][i]
+        initial = row["load"]["routing"]["observed_keys"][i]
+        relocated = o["ring_relocated_pages"]
+        retired = o["ring_retired_pages"]
+        data = o["ring_data_pages"]
+        # Occupancy excludes padding. A live value needs three pages.
+        # Expiring SETs can each remove at most one live value.
+        check(initial - planned["ttls"] <= o["keys"] <= initial
+              and 3 * (initial - planned["ttls"]) <= data <= planned["max_pages"],
+              "impossible ring occupancy")
+        check(o["ring_async_commits"] == row["cleaner"][i]["commits"]
+              and relocated % 3 == 0 and relocated <= o["pages_written"]
+              and 3 * planned["sets"] <= o["pages_written"] <= row["controller_bytes"][i] // 4096
+              and retired <= o["pages_written"] + 3 * initial,
+              "impossible cleanup snapshot")
+        # Space is private to each owner. Surplus on one cannot help another.
+        excess += max(0, data - limit + 1)
+    return dict(pending=sum(o["ring_cleanup_pending"] for o in owners),
+                excess_pages=excess, data_pages=sum(o["ring_data_pages"] for o in owners),
+                retired=sum(o["ring_retired_pages"] for o in owners),
+                relocated=sum(o["ring_relocated_pages"] for o in owners))
+
+
 def verify_settlement(row, coverage, bounds):
     """Reconcile the client's load, the ring and the independent controller at rest."""
     q = row["settlement"]
@@ -58,10 +101,7 @@ def verify_settlement(row, coverage, bounds):
           "incomplete post-traffic observation")
     initial, stop, end = q["initial"], q["stop"], q["quiet"]
     for phase in (initial, stop, end, q["verified"]):
-        check(len(phase) == 4 and all(o.keys() == set(FIELDS) and
-              all(type(n) is int and n >= 0 for n in o.values()) and
-              o["ring_cleanup_pending"] <= 1 and o["publishing"] <= 1 for o in phase),
-              "bad owner sample")
+        check_sample(phase)
     check(end == q["verified"] and idle(initial, coverage["keys"]) and idle(end, coverage["persistent"])
           and row["before"]["keys"] == coverage["persistent"], "cleanup did not settle")
     check(len(q["stop_bytes"]) == 4 and all(type(n) is int and n % 4096 == 0 for n in q["stop_bytes"]),

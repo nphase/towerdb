@@ -48,7 +48,13 @@ for name in ("1-P", "2-A"):
     path = data / "stage-pilot" / name
     phases = json.loads((path / "stages.json").read_text())
     stream = verify(path / "stream.txt", deadlines=True, timing=True)
-    measured = live_tail.analyze(path, phases)
+    measured = live_tail.analyze(path, phases, include_misses=True)
+    assert sum(live_tail.verify_misses(path, stream, phases, measured).values()) == stream["late_gets"]
+    for index, value in ((0, 0), (1, -1), (3, 10**12)):
+        bad = deepcopy(measured)
+        bad["misses"][0][index] = value
+        reject(lambda: live_tail.verify_misses(path, stream, phases, bad))
+    reject(lambda: live_tail.verify_misses(path, stream, phases, dict(measured, misses=measured["misses"][1:])))
     for metric, field in (("prior", "ns"), ("outside", "ns"), ("set_flush", "n"),
                           ("read", "ns"), ("scheduled", "late"), ("scheduled", "p99")):
         bad = deepcopy(measured)

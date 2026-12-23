@@ -41,6 +41,8 @@ Each series restores byte-identical copies of its four controller images before 
 
 Client time starts at scheduled arrival and includes waiting for a prior reply. The controller ratio divides bytes written through process termination by incoming key and value bytes from the timed SETs. This includes metadata, expiry and relocation. The server and target are killed after the final replies and an INFO snapshot. The test can end with cleaning still due. A lower ratio during traffic could reflect work deferred until later. It cannot establish physical NAND wear or steady-state write cost.
 
+For new `--trace-stages` trials without `--settle-cleaning`, [the runner](../ci/live_churn_trial.py) retains per-owner ring counters in `at_stop` from the existing INFO after the last reply. The [checker](../ci/settle_cleaning.py) compares each owner with its scheduled writes, possible expirations and controller traffic. It sums `max(0, data pages − trigger pages + 1)` per owner to estimate the net space needed to get below the trigger. A different owner's free space cannot cover a shortfall. The pending flag includes publication in progress. Occupancy updates between publications and individual counters can advance while INFO is read. This sample cannot tell how many live pages must move to release that space. Use the [settled procedure](settled-cleaning.md) to include subsequent writes.
+
 ### Three seconds at 16,000 keys
 
 | Run | Cleanup commits | GET p99, ms | SET p99, ms | GETs ≥250 µs | Unfinished at 3 s | Controller ratio |

@@ -9,6 +9,7 @@ import sys
 
 from durable_report import check
 import live_stages
+from live_misses import OUTSIDE, verify_misses
 from live_stalls import ORIGIN, ROW, NS
 from owner_watch import EVENT, HEADER
 from slow_chain import FLOOR
@@ -23,7 +24,7 @@ def stats(samples):
                 late=sum(t >= TARGET_NS for t in samples), long=sum(t >= FLOOR for t in samples))
 
 
-def rank(stream, client, requests):
+def rank(stream, client, requests, misses=None):
     plan = stream["live"]
     count = plan["commands"]
     check(count == stream["commands"] <= 262144 and len(client) == ORIGIN.size + count * ROW.size,
@@ -39,7 +40,8 @@ def rank(stream, client, requests):
                                                   client_rows, strict=True)):
         lane = j % 20
         due = j * NS // rate
-        prior = max(0, previous[lane] - due)
+        last = previous[lane]
+        prior = max(0, last - due)
         previous[lane] = end
         owner, admitted, issued, submitted, data, flush, desc, ready = r[4:12]
         check(due + prior <= sent and start + sent <= admitted <= issued <= ready <= start + end,
@@ -59,6 +61,11 @@ def rank(stream, client, requests):
         queue = issued - (r[16] or admitted)
         read = data-submitted
         check(0 <= queue <= server-read, "overlapping queue and read")
+        if misses is not None and scheduled >= TARGET_NS:
+            spans = {k: b-a for k, a, b in live_stages.spans(r, due, sent, end, start, last)}
+            outside = [spans.get(k, 0) for k in OUTSIDE]
+            check(sum(outside) == rtt-server, "unbalanced late reply")
+            misses.append([j, prior, sent-due-prior, queue, read, server-queue-read, *outside])
         behind += scheduled >= FLOOR and 5*prior >= 4*scheduled
         for name, duration in (("scheduled", scheduled), ("prior", prior), ("dispatch", sent-due),
                                ("rtt", rtt), ("server", server), ("queue", queue),
@@ -133,7 +140,7 @@ def validate(stream, stages, result):
           and obs["scheduled"]["late"] == stream["late_gets"], "wrong scheduled tails")
 
 
-def analyze(path, stages):
+def analyze(path, stages, *, include_misses=False):
     stream = verify(path / "stream.txt", deadlines=True, timing=True)
     check(stream["commands"] <= 262144, "oversized trace")
     n = stream["commands"]
@@ -141,7 +148,11 @@ def analyze(path, stages):
         client = f.read(ORIGIN.size + n*ROW.size + 1)
     with gzip.open(path / "requests.bin.gz", "rb") as f:
         requests = f.read(n*live_stages.REQUEST.size + 1)
-    result = rank(stream, client, requests)
+    misses = [] if include_misses else None
+    result = rank(stream, client, requests, misses)
+    if include_misses:
+        result["misses"] = misses
+        verify_misses(path, stream, stages, result)
     with gzip.open(path / "owners.json.gz", "rt", encoding="ascii") as f:
         owners = json.load(f)
     if "event_counts" in owners:
@@ -154,6 +165,7 @@ def results(folder, order):
     from reclaim_reads_report import compare
 
     seen = set()
+    recorded = None
     for trial in compare(folder, order):
         path = folder / trial["trial"]
         timing = json.loads((path / "timing.json").read_text())
@@ -166,9 +178,16 @@ def results(folder, order):
         stream = verify(path / "stream.txt", deadlines=True, timing=True)
         validate(stream, timing["stages"], timing["tail"])
         recovered = json.loads((path / "verified.json").read_text())
+        if recorded is None:
+            recorded = "misses" in timing["tail"]
+        check(("misses" in timing["tail"]) == recorded, "inconsistent deadline capture")
+        if recorded:
+            trial["largest"] = verify_misses(path, stream, timing["stages"], timing["tail"])
         yield dict(trial, observations=timing["tail"]["observations"],
                    prior_dominated=timing["tail"]["prior_dominated"],
                    target_gaps=timing["stages"]["target_gaps"],
+                   event_counts=timing["tail"].get("event_counts"),
+                   stride=timing["tail"].get("stride"),
                    reopen_ns=recovered["reopen_ns"],
                    scan_ns=recovered["recovered"]["recovery_scan_ns"])
 
@@ -196,14 +215,36 @@ def tables(trials):
                f'{t["write_bytes"]:,} | {t["controller_write_ratio"]:.3f} | '
                f'{t["reopen_ns"]/NS:.2f} | {t["scan_ns"]/NS:.2f} |')
 
+    if trials and "largest" in trials[0]:
+        yield ""
+        yield ("| Run | Prior reply | Other dispatch | Owner queue | Read | Other server | "
+               "Admission | Release | Return | Send | Client | Tie |")
+        yield "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+        for t in trials:
+            yield f'| {t["trial"]} | ' + " | ".join(f"{n:,}" for n in t["largest"].values()) + " |"
+
+    if trials and "at_stop" in trials[0]:
+        yield ""
+        yield "| Run | Pending owners | Data pages | Pages to release | Retired pages | Relocated pages | Growth | Timer | Pressure |"
+        yield "|---|---:|---:|---:|---:|---:|---:|---:|---:|"
+        for t in trials:
+            stop = t["at_stop"]
+            counts = " | ".join(f'{stop[k]:,}' for k in
+                                ("pending", "data_pages", "excess_pages", "retired", "relocated"))
+            starts = "— | — | —"
+            if "pacing" in t:
+                starts = " | ".join(f'{t["pacing"][k]:,}' for k in ("growth", "timer", "pressure"))
+            yield f'| {t["trial"]} | {counts} | {starts} |'
+
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--results"]:
         _, _, directory, order = sys.argv
         print("\n".join(tables(list(results(Path(directory), order)))))
         sys.exit()
-    for name in sys.argv[1:]:
+    include = sys.argv[1:2] == ["--misses"]
+    for name in sys.argv[2 if include else 1:]:
         folder = Path(name)
         stages = live_stages.analyze(folder)
-        print(json.dumps(dict(trial=folder.name, stages=stages, tail=analyze(folder, stages)),
-                         sort_keys=True), flush=True)
+        tail = analyze(folder, stages, include_misses=include)
+        print(json.dumps(dict(trial=folder.name, stages=stages, tail=tail), sort_keys=True), flush=True)
