@@ -169,6 +169,20 @@ int main() {
     }
     for (auto slot : {"ahead-0", "ahead-9", "ahead-01", "ahead-", "ahead-x"})
         reject([&] { scratch::select("sn", "sn", slot, ahead_capacity); });
+    constexpr auto source_capacity = 433 * scratch::pages + 4 * Rotation::slots;
+    for (unsigned i = 1; i <= 8; ++i) {
+        auto slot = "source-" + std::to_string(i);
+        auto r = scratch::select("sn", "sn", slot, source_capacity);
+        require(r.slot == 105+i && r.base() == (400+4*i)*scratch::pages &&
+                r.length == scratch::pages && r.rotation == 512);
+        auto end = r.base() + r.length + 4*Rotation::slots;
+        reject([&] { scratch::select("sn", "sn", slot, end-1); });
+        reject([&] { scratch::select("sn", "other", slot, end); });
+        reject([&] { scratch::select_phase("sn", "sn", slot, end); });
+        reject([&] { scratch::select_probe("sn", "sn", slot, end); });
+    }
+    for (auto slot : {"source-0", "source-9", "source-01", "source-", "source-x"})
+        reject([&] { scratch::select("sn", "sn", slot, source_capacity); });
     constexpr auto duty_capacity = 369 * scratch::pages + 4 * Rotation::slots;
     for (unsigned i = 1; i <= 8; ++i) {
         auto slot = "duty-" + std::to_string(i);

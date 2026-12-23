@@ -82,7 +82,7 @@ PARTIAL = (64, 124, 124, 64)
 CACHES = (0, 128, 128, 0, 128, 0, 0, 128)
 ROTATIONS = (2, 512, 512, 2, 512, 2, 2, 512)
 DUTIES = (0, 33, 33, 0, 33, 0, 0, 33)
-AHEAD = (0, 1, 1, 0, 1, 0, 0, 1)
+PROBE_ORDER = (0, 1, 1, 0, 1, 0, 0, 1)
 
 
 def wire_order(suite="wire"):
@@ -90,7 +90,8 @@ def wire_order(suite="wire"):
         return [f"cycle-nativeinlinepartial{size}plain-16000-mtls-58000-packed-{i//2+1}"
                 for i, size in enumerate(PARTIAL)]
     paired = {"pcie-rotation": ("rotate", ROTATIONS), "pcie-cache": ("cache", CACHES),
-              "pcie-duty": ("duty", DUTIES), "pcie-ahead": ("ahead", AHEAD)}
+              "pcie-duty": ("duty", DUTIES), "pcie-ahead": ("ahead", PROBE_ORDER),
+              "pcie-source": ("source", PROBE_ORDER)}
     if suite in paired:
         kind, sizes = paired[suite]
         return [f"cycle-nativeinline{kind}{size}{mode}-16000-mtls-58000-packed-{i//4+1}"
@@ -151,7 +152,7 @@ def wire_order(suite="wire"):
 TARGET_WATCHED = ("targetwatch", "reportcpu")
 OWNER_WATCHED = ("ownerwatch", *TARGET_WATCHED)
 MULTI = ("multidrive", *OWNER_WATCHED)
-COMMANDS = ("pcie-commands", "pcie-rotation", "pcie-cache", "pcie-duty", "pcie-ahead")
+COMMANDS = ("pcie-commands", "pcie-rotation", "pcie-cache", "pcie-duty", "pcie-ahead", "pcie-source")
 MAINTENANCE = ("pcie-maintenance", *COMMANDS, "pcie-partial")
 SPACE = ("pcie-space", "pcie-sockets", "pcie-minute", *MAINTENANCE)
 PCIE = ("pcie", *SPACE)
@@ -170,9 +171,12 @@ def space_arm(case):
     if suite == "pcie-minute":
         return dict(region="minute-1", slot=25, pages=131072, trace=True, clients=20)
     index = wire_order(suite).index(case) + 1
+    if suite == "pcie-source":
+        return dict(region=f"source-{index}", slot=index+105, pages=131072, clients=20,
+                    trace="trace" in case, pace=False, rotation=512, duty=0, source=PROBE_ORDER[index-1])
     if suite == "pcie-ahead":
         return dict(region=f"ahead-{index}", slot=index+97, pages=131072, clients=20,
-                    trace="trace" in case, pace=False, rotation=512, duty=0, ahead=AHEAD[index-1])
+                    trace="trace" in case, pace=False, rotation=512, duty=0, ahead=PROBE_ORDER[index-1])
     if suite == "pcie-duty":
         return dict(region=f"duty-{index}", slot=index+89, pages=131072, clients=20,
                     trace="trace" in case, pace=False, rotation=512, duty=DUTIES[index-1])
@@ -398,8 +402,11 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     cache = suite in ("pcie-cache", "pcie-partial") or (local_maintenance and "cache_trial" in row)
     check(("cache_trial" in row) == ("reopened_cache_mib" in row) == cache, "cache trial identity")
     ahead = suite == "pcie-ahead"
-    duty = suite == "pcie-duty" or ahead
-    check(("reclaim_probes" in m) == ahead, "unexpected reclaim probe mode")
+    source = suite == "pcie-source"
+    duty = suite == "pcie-duty" or ahead or source
+    if source:
+        expected.update(coalesce_reclaim_reads=control["source"], reclaim_probes=0)
+    check(("reclaim_probes" in m) == (ahead or source), "unexpected reclaim probe mode")
     if ahead:
         expected.update(reclaim_probes=control["ahead"])
     check(("reclaim_duty_pct" in m) == duty, "unexpected duty control")
@@ -464,7 +471,7 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
             expected["pace_reclaim"] = int(control["pace"])
         regions = {"pcie": 9, "pcie-space": 48, "pcie-sockets": 80, "pcie-minute": 81,
                    "pcie-maintenance": 113, "pcie-commands": 129, "pcie-rotation": 226, "pcie-cache": 258,
-                   "pcie-partial": 274, "pcie-duty": 370, "pcie-ahead": 402}[suite]
+                   "pcie-partial": 274, "pcie-duty": 370, "pcie-ahead": 402, "pcie-source": 434}[suite]
         check(m["scratch_device_pages"] >= regions*131072 and row.get("rebind_ns", 0) > 0
               and row["reopen_ns"] > 0
               and row["verified_by_owner"] == [layout(n).count(i) for i in range(4)],
@@ -565,6 +572,15 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
             check(type(hits) is int and 0 <= hits <= e["writes"]
                   and (hits > 0) == enabled and hits + o["probe_reads"] <= e["writes"] + e["errors"],
                   "inconsistent overwrite counts")
+        if source:
+            reads = o["ring_async_reads"]
+            saved = o["ring_async_reads_saved"]
+            sources = reads+saved
+            source_pages = o["ring_reclaim_read_pages"]
+            check(all(type(n) is int for n in (reads, saved, source_pages)) and
+                  0 < reads <= sources <= 4*reads and sources <= source_pages <= 3*sources and
+                  (saved > 0) == bool(control["source"]) and not o["ring_reclaim_reused_pages"],
+                  "invalid cleaner source accounting")
         if ahead:
             fields = ("reclaim_probe_reads", "reclaim_probe_ready")
             check(all((k in o) == bool(control["ahead"]) for k in fields), "reclaim probe counters")

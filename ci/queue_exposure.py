@@ -146,7 +146,8 @@ def verify(item, trial):
 
 
 def schedule(items):
-    check([i["row"]["case"] for i in items] == wire_order("pcie-ahead"), "wrong owner schedule")
+    cases = [i["row"]["case"] for i in items]
+    check(cases in (wire_order("pcie-ahead"), wire_order("pcie-source")), "wrong owner schedule")
     trials = [(i, item) for i, item in enumerate(items, 1) if "trace" in item]
     check(len(trials) == 4, "missing traces")
     return trials
