@@ -354,7 +354,7 @@ def guarded_runs(root):
     trials = set()
     for suite in ("cycle-pcie", "cycle-pcie-space", "cycle-pcie-sockets", "cycle-pcie-minute",
                   "pcie-maintenance", "pcie-commands", "rotation", "cache", "partial", "paired-rotation",
-                  "delivery-cache", "duty", "reclaim-probes", "source", "reply-slots"):
+                  "delivery-cache", "duty", "reclaim-probes", "source", "reply-slots", "reply-tcp"):
         for record in map(json.loads, (root/f"gce-{suite}.jsonl").read_text().splitlines()):
             r = record.get("row", record)
             key = r["case"], r["elapsed_ns"], r["server_elapsed_ns"]

@@ -55,10 +55,20 @@ with tempfile.TemporaryDirectory() as directory:
         f.truncate(watch.recording_size(4, True))
         for owner in range(4):
             f.seek(owner*watch.STRIDE)
-            f.write(watch.HEADER.pack(4, owner, 1, 60*ns, int(owner == 0), 0, 5, watch.LIMIT))
+            f.write(watch.HEADER.pack(4, owner, 1, 60*ns, 3*int(owner == 0), 0, 5, watch.LIMIT))
             if owner == 0:
                 f.write(watch.EVENT.pack(ord("E"), ns, 3*ns, ns, ns, 3*ns))
-    result = floor.analyze(root, samples, clock, tcp, peer, gaps, trace)
+                for kind in ("D", "W"):
+                    f.write(watch.EVENT.pack(ord(kind), 6*ns, 52*ns, 2000, 7*ns, 40000))
+    trace["io"], slices, windows = floor.observe(root, min(admits), max(sent))
+    floor.verify_io(trace["io"])
+    result = floor.analyze(root, samples, clock, tcp, peer, gaps, trace, slices, windows)
+assert trace["io"]["descriptor"] == 1
+events = [[["B", 1, 15, 12], ["D", 8, 20, 1]],
+          [["D", 2, 17, 50000]], [["B", 4, 18, 7]], [["B", 9, 19, 2]]]
+assert floor.concurrency(events) == [0, 2, 3, 6, 8]
+assert floor.concurrency(events, tight=True)[4] == 0
+assert result["SET"]["writes"]["long_tight"] == 2*46*ns*95//100
 floor.verify(trace, result)
 assert result["prior"] == 55*ns-20*rt.STEP + 57*ns-40*rt.STEP
 assert result["elapsed"] == result["prior"] + 4*ns

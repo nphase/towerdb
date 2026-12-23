@@ -9,6 +9,7 @@ import sys
 from admission_report import exact_deadlines
 from cycle_report import space_arm, wire_order
 from durable_report import check
+import queue_floor
 import reply_tcp
 from wire_hosts import same_pair
 import wire_report
@@ -44,7 +45,7 @@ def verify(items):
         check(("tcp" in item) == traced, "unexpected or missing socket recording")
         if traced:
             check(item["tcp"]["client_sha256"] == digest, "different client capture")
-            check(("backlog" in item["tcp"]) == bool(item["tcp"]["tail"]["scheduled"]), "missing backlog")
+            check("io" in item["tcp"] and ("backlog" in item["tcp"]) == bool(item["tcp"]["tail"]["scheduled"]), "missing backlog")
             reply_tcp.verify(row, item["tcp"])
 
 
@@ -122,6 +123,18 @@ def tables(items):
             values = (op["wait"], d["five_ms"], d["changed"], d["gap"],
                       s["before"], s["queue"], s["data"], s["descriptor"], s["after"])
             yield f"| {i} | {kind} | " + " | ".join(f"{n/1e9:,.3f}" for n in values) + " |"
+
+
+    yield ""
+    yield "| Run | Data ≥250 µs | Descriptor ≥250 µs | Longest ms | ≥5 ms | ≥5 ms with gaps <50 µs | All four owners s |"
+    yield "|---:|---:|---:|---:|---:|---:|---:|"
+    for i, t in traced:
+        io = t["io"]
+        long = sum(x["long"] for x in io["owners"])
+        tight = sum(x["long_tight"] for x in io["owners"])
+        shared = queue_floor.concurrency(io["intervals"])[4]
+        yield (f'| {i} | {io["data"]:,} | {io["descriptor"]:,} | {io["longest_ns"]/1e6:.3f} | '
+               f'{long:,} | {tight:,} | {shared/1e9:.3f} |')
 
 
 if __name__ == "__main__":

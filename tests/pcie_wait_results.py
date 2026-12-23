@@ -83,14 +83,17 @@ for k in ("elapsed_ns","server_elapsed_ns","server_retransmits","client_retransm
     reject(retransmit_counts,dict(original,**{k:-1}))
 reject(retransmit_counts,dict(original,kernels=dict.fromkeys(("server","client"),"a"*64)))
 runs = list(guarded_runs(SOURCE.parent))
-assert len(runs) == 105 and sum(r["checked"] for r in runs) == 6090000
+assert len(runs) == 113 and sum(r["checked"] for r in runs) == 6554000
 minutes = [r for r in runs if len(r["windows"]) == 60]
-assert len(minutes) == 101 and sum(r["info"]["cache_mib"] == 0 for r in minutes) == 85
+assert len(minutes) == 109 and sum(r["info"]["cache_mib"] == 0 for r in minutes) == 89
 deadlines = [misses(r) for r in minutes]
-assert all((rtt > 8160) == (scheduled > 8160) for rtt, scheduled in deadlines)
-assert sum(rtt > 8160 for rtt, _ in deadlines) == 97
-assert min(rtt for rtt, scheduled in deadlines if scheduled > 8160) == 11046
-assert all("ahead" in r["case"] for r in minutes if r["GET"]["p99_ns"] >= 47_185_920)
+assert [(rtt, scheduled) for rtt, scheduled in deadlines if rtt <= 8160 < scheduled] == [(7406, 9696)]
+assert sum(rtt > 8160 for rtt, _ in deadlines) == 102
+assert sum(scheduled > 8160 for _, scheduled in deadlines) == 103
+assert min(rtt for rtt, _ in deadlines if rtt > 8160) == 11046
+assert all(misses(r)[0] > 8160 for r in minutes if not r["info"]["cache_mib"])
+severe = [r for r in minutes if r["GET"]["p99_ns"] >= 47_185_920]
+assert len(severe) == 11 and sum("ahead" in r["case"] for r in severe) == 7
 assert "\n".join(retransmission_report(original,SOURCE.parent)) in (repo/"docs/remote-ssd.md").read_text()
 assert dispatch_bound(original["GET"], original["windows"], 40_000_000) == (
     46465024, 8161, 794400598, 8039)

@@ -77,23 +77,109 @@ def charge(q, clock, start, end, cost, intervals, stages, queue):
         queue["cleaning" if kind < 4 else "expiry"] += stage(left, right)
 
 
-def analyze(path, samples, clock, tcp, peer, gaps, trace):
-    import reply_tcp
-    starts, ends, admits, _, sent = samples
-    result, lanes = arrivals(ends)
-    begin, stop = min(admits), max(sent)
-    slices = []
+COMMANDS = ("all", "tight", "long", "long_tight")
+
+
+def observe(path, begin, stop):
+    """Match the 5 ms callbacks to the independently tagged write rows."""
+    slices, writes = [], []
+    result = dict(data=0, descriptor=0, owners=[], intervals=[], longest_ns=0)
     with (path/"observers.bin").open("rb") as source:
         data = source.read()
         check(len(data) == recording_size(4, True), "wrong owner recording size")
         result["observer_sha256"] = sha256(data).hexdigest()
-        snapshot(source.fileno(), 4, begin, stop-begin, timing=True, slices=slices)
+        records = snapshot(source.fileno(), 4, begin, stop-begin, timing=True, slices=slices, writes=writes)
+    windows = []
+    for record, events in zip(records, writes, strict=True):
+        spans = {k: [] for k in COMMANDS}
+        slow, intervals = [], []
+        for kind, a, b, checks, gap_end, gap in events:
+            if b <= begin or a >= stop:
+                continue
+            result["longest_ns"] = max(result["longest_ns"], b-a)
+            result["data" if kind == "B" else "descriptor"] += 1
+            spans["all"].append((a, b))
+            if gap < request_gaps.TIGHT:
+                spans["tight"].append((a, b))
+            if b-a >= 5_000_000:
+                slow.append(["W", a-begin, b-begin, checks, gap_end-begin, gap])
+                intervals.append([kind, a-begin, b-begin, gap])
+                spans["long"].append((a, b))
+                if gap < request_gaps.TIGHT:
+                    spans["long_tight"].append((a, b))
+        check(slow == [e for e in record["io"] if e[0] == "W"], "different slow-write callbacks")
+        result["intervals"].append(intervals)
+        result["owners"].append({k: len(v) for k, v in spans.items()})
+        merged = {k: union(v) for k, v in spans.items()}
+        windows.append({k: (v, [end for _, end in v]) for k, v in merged.items()})
+    return result, slices, windows
+
+
+def pending(q, clock, cost, windows):
+    """Lower bound while this owner has both the request and a slow write outstanding."""
+    start = q[16] or q[5]
+    amount = 0
+    for a, b, _ in clipped(*windows, start, q[11]):
+        first = clock.earliest(a)
+        amount += cost(first, first + (b-a)*(100-RATE_ERROR)//100)
+    return amount
+
+
+def concurrency(intervals, *, tight=False):
+    """Count distinct owners with a slow write outstanding on one server clock."""
+    points = []
+    for owner in intervals:
+        for a, b in union((a, b) for _, a, b, gap in owner if not tight or gap < request_gaps.TIGHT):
+            points.extend(((a, 1), (b, -1)))
+    totals = [0]*5
+    if points:
+        points.sort()
+        last, active = points[0][0], 0
+        for at, delta in points:
+            totals[active] += at-last
+            active += delta
+            last = at
+        check(not active, "missing write completion")
+    return totals
+
+
+def verify_io(io):
+    digest = io["observer_sha256"]
+    check(len(digest) == 64 and bytes.fromhex(digest).hex() == digest and len(io["owners"]) == 4 and
+          min(io["data"], io["descriptor"], io["longest_ns"]) >= 0 and
+          sum(x["all"] for x in io["owners"]) == io["data"]+io["descriptor"] and
+          bool(sum(x["long"] for x in io["owners"])) == (io["longest_ns"] >= 5_000_000),
+          "unbalanced callback counts")
+    intervals = io.get("intervals", [])
+    check(len(intervals) == 4, "missing owner timestamps")
+    for counts, events in zip(io["owners"], intervals, strict=True):
+        check(len(events) == counts["long"] and
+              sum(x[3] < request_gaps.TIGHT for x in events) == counts["long_tight"] and
+              all(k in ("B", "D") and 5_000_000 <= b-a <= io["longest_ns"] and 0 < gap <= b-a
+                  for k, a, b, gap in events), "bad slow callback")
+        check(set(counts) == set(COMMANDS) and
+              0 <= counts["long_tight"] <= min(counts["long"], counts["tight"]) and
+              counts["tight"]+counts["long"]-counts["long_tight"] <= counts["all"], "bad subsets")
+
+
+    durations_ns = [b-a for events in intervals for _, a, b, _ in events]
+    if durations_ns:
+        check(max(durations_ns) == io["longest_ns"] and
+              sum(i*n for i, n in enumerate(concurrency(intervals))) <= sum(durations_ns),
+              "unbalanced slow writes")
+
+
+def analyze(path, samples, clock, tcp, peer, gaps, trace, slices, windows):
+    import reply_tcp
+    starts, ends = samples[:2]
+    result, lanes = arrivals(ends)
     raw = (path/"requests.bin").read_bytes()
     check(sha256(raw).hexdigest() == trace["trace_sha256"], "different storage trace")
     owners = list(coverage(raw, slices))
     for op in ("GET", "SET"):
         result[op] = dict(count=0, wait=0, dispatch=0, stages=dict.fromkeys(STAGES[:10]+EXTRA, 0),
-                          queue=dict.fromkeys(QUEUE, 0), diagnostic=dict.fromkeys(DIAGNOSTICS, 0))
+                          queue=dict.fromkeys(QUEUE, 0), writes=dict.fromkeys(COMMANDS, 0),
+                          diagnostic=dict.fromkeys(DIAGNOSTICS, 0))
     for q in REQUEST.iter_unpack(raw):
         j = q[0]-1+20*q[1]
         times, prefix = lanes[j%20]
@@ -115,6 +201,8 @@ def analyze(path, samples, clock, tcp, peer, gaps, trace):
         op["wait"] += wait
         op["dispatch"] += cost(available, start)
         charge(q, clock, start, end, cost, owners[q[4]], op["stages"], op["queue"])
+        for key, intervals in windows[q[4]].items():
+            op["writes"][key] += pending(q, clock, cost, intervals)
         d = op["diagnostic"]
         gap, when = request_gaps.ROW.unpack_from(gaps, j*request_gaps.ROW.size)
         d["gap"] += cost(when-gap, when)
@@ -140,8 +228,7 @@ def analyze(path, samples, clock, tcp, peer, gaps, trace):
 def verify(trace, result):
     tail = trace["tail"]
     expected = tail["scheduled"]
-    digest = result["observer_sha256"]
-    check(expected > 0 and len(digest) == 64 and bytes.fromhex(digest).hex() == digest and
+    check(expected > 0 and
           expected*FLOOR <= result["elapsed"] <= trace["slowest_get"]["elapsed_ns"]*expected and
           tail["rtt"]*FLOOR <= result["rtt"] and tail["prior"]*FLOOR <= result["prior"] and
           min(result["rtt"], result["dispatch"]) >= 0 and
@@ -158,6 +245,11 @@ def verify(trace, result):
               sum(stages.values()) == wait and sum(queue.values()) <= stages["queue"] and
               d["at_floor"] <= d["five_ms"] <= d["millisecond"] <= wait and max(d.values()) <= wait and
               (not d["changed"] or trace["client_during"]+trace["through_next_read"] > 0), "wrong prior stages")
+        # The separate lower bounds need not be nested after rounding.
+        costs = op["writes"]
+        check(set(costs) == set(COMMANDS) and all(0 <= costs[k] <= wait and
+              (not costs[k] or any(o[k] for o in trace["io"]["owners"])) for k in COMMANDS),
+              "invalid callback overlap")
         check(("peak" in op) == bool(wait), "missing peak exchange")
         if wait:
             x = op["peak"]

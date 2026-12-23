@@ -199,9 +199,12 @@ def report(path, client_tcp, client_gaps, *, short=False, queue_phases=False):
                         result[name].update(origin=q[3], owner=q[4],
                                             server_ns=dict(zip(STAGES, durations(q), strict=True)))
     check(digest.digest() == trace_hash, "changed storage trace")
-    if queue_phases and tail["scheduled"]:
+    if queue_phases:
         import queue_floor
-        result["backlog"] = queue_floor.analyze(path, samples, clock, tcp, peer, gaps, result)
+        result["io"], slices, windows = queue_floor.observe(path, min(admits), max(sends))
+        if tail["scheduled"]:
+            result["backlog"] = queue_floor.analyze(path, samples, clock, tcp, peer, gaps, result,
+                                                    slices, windows)
     return result
 
 
@@ -320,6 +323,9 @@ def verify(row, result):
           bool(tail["lanes"]) == bool(excess) == (row["GET"]["max_ns"] >= FLOOR) and
           bool(tail["rtt"]) == (result["longest_rtt_get"]["rtt_ns"] >= FLOOR) and
           tail["prior"] >= max(x["followers_at_floor"] for x in seen.values()), "wrong tail counts")
+    if "io" in result:
+        import queue_floor
+        queue_floor.verify_io(result["io"])
     if "backlog" in result:
         import queue_floor
         queue_floor.verify(result, result["backlog"])

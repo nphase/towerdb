@@ -7,6 +7,7 @@ import sys
 
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo/"ci"))
+import queue_floor
 import remote_tcp
 import reply_tcp
 
@@ -32,6 +33,19 @@ assert [x["row"]["cache_trial"] for x in traced] == [1, 2, 5, 6]
 assert sum(x["tcp"]["requests"] for x in traced) == 3840000
 for key in ("trace_sha256", "client_tcp_sha256", "reply_tcp_sha256", "socket_sha256", "gaps_sha256"):
     assert len({x["tcp"][key] for x in traced}) == 4
+assert [x["tcp"]["tail"]["scheduled"] for x in traced] == [11757, 79319, 0, 0]
+assert [x["tcp"]["tail"]["dominated"] for x in traced] == [11756, 79308, 0, 0]
+io = traced[1]["tcp"]["io"]
+assert [o["long"] for o in io["owners"]] == [376, 376, 376, 375]
+assert queue_floor.concurrency(io["intervals"]) == [110274486, 72607672, 77865236, 121177008, 4352444404]
+assert queue_floor.concurrency(io["intervals"], tight=True)[4] == 2680941756
+assert sum(x[0] == "B" for group in io["intervals"] for x in group) == 847
+bad = deepcopy(io)
+bad["intervals"][0].pop()
+reject(queue_floor.verify_io, bad)
+bad = deepcopy(traced[1]["tcp"]["backlog"])
+bad["GET"]["writes"]["long"] = bad["GET"]["wait"]+1
+reject(queue_floor.verify, traced[1]["tcp"], bad)
 reject(remote_tcp.schedule, rows[::-1])
 reject(remote_tcp.schedule, [dict(rows[0], digest="other"), *rows[1:]])
 reject(remote_tcp.verify, [dict(items[0], tcp=items[1]["tcp"]), *items[1:]])

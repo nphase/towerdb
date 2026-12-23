@@ -861,6 +861,24 @@ assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 4
 assert sum(len(r["windows"]) == 60 for r in all_restarts) == 101
 
 
+tcp_items = list(map(json.loads, (repo/"docs/results/gce-reply-tcp.jsonl").read_text().splitlines()))
+tcp_rows = [item["row"] for item in tcp_items]
+assert [r["case"] for r in tcp_rows] == wire_order("pcie-cache")
+wire_hosts.same_pair(tcp_rows, required=True)
+assert not ({tuple(r["kernels"].values()) for r in all_restarts} &
+            {tuple(r["kernels"].values()) for r in tcp_rows})
+all_restarts += tcp_rows
+assert len(all_restarts) == 113 and sum(r["checked"] for r in all_restarts) == 6554000
+assert sum(r["LOAD"]["completed"] for r in all_restarts) == 105664000
+assert sum(r["SET"]["samples"] for r in all_restarts) == 15849600
+assert sum(r["CAPACITY"]["refused"] for r in all_restarts) == 0
+assert sum(r["info"].get("scratch_descriptor_pages") == 512 for r in all_restarts) == 68
+assert sum(len(r["windows"]) for r in all_restarts) == 6604
+assert sum(len(r["windows"])-exact_deadlines(r)["missed_seconds"] for r in all_restarts) == 447
+assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 6
+assert sum(len(r["windows"]) == 60 for r in all_restarts) == 109
+
+
 def check_maintenance():
     import tempfile
     from owner_watch import EVENT, HEADER, LIMIT

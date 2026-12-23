@@ -2,6 +2,8 @@
 
 A [206.9 ms SET](remote-reply-slots.md#checking-the-original-47-ms-tail) kept at least 108 later GETs waiting for 47.186 ms. One client host retransmission was reported in that minute. The counters cannot tell us whether it involved the slow socket. The [original 47.25 ms p99 incident](remote-ssd.md#what-caused-the-47-ms-tail) had seven bursts and no observed host retransmissions. Treat the two incidents separately.
 
+The [separate-host comparison](remote-tcp.md) captured two large backlogs and two traced controls. Its four additional untraced runs include two more minutes above the historical p99 bin.
+
 ## What we measure
 
 Each of the 20 connections has at most one request in flight. The [offline report](../ci/reply_tcp.py) pairs the following intervals by lane and sequence number. All counter differences use the same connection on the same host.
