@@ -250,12 +250,14 @@ def main():
         parser.error("--require-turnover requires verify")
     if args.expiry_wait_ms is not None and (mutate or args.expiry_wait_ms < 0):
         parser.error("--expiry-wait-ms requires verify and a nonnegative delay")
-    if args.owner_window is not None and (not mutate or args.read_seconds or args.live_timing_fd is not None
+    split_trace = args.sockets and args.sockets > 20 and args.live_stages
+    if args.owner_window is not None and (not mutate or args.read_seconds
+                                         or (args.live_timing_fd is not None and not split_trace)
                                          or args.owner_sockets or args.due_sends
                                          or not 1 <= args.owner_window <= min(args.sockets or 20, 256)):
-        parser.error("--owner-window needs a mixed run, 1..min(sockets,256), no owner routing, timing or send priority")
-    if args.sockets and (not mutate or args.owner_sockets or args.live_timing_fd is not None):
-        parser.error("--sockets requires run without --owner-sockets or --live-timing-fd")
+        parser.error("--owner-window needs a mixed run, 1..min(sockets,256), no owner routing or send priority")
+    if args.sockets and (not mutate or args.owner_sockets or (args.live_timing_fd is not None and not split_trace)):
+        parser.error("--sockets requires run without --owner-sockets, timing needs split sockets and --live-stages")
     if args.owner_sockets and (not mutate or args.live_timing_fd is not None):
         parser.error("--owner-sockets requires a run without live timing")
     if args.live_stages and args.live_timing_fd is None and not args.capture_window:

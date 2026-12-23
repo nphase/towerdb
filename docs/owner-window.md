@@ -2,6 +2,8 @@
 
 **The smaller window reduced GET p99, but the workload still fell far behind.** With 500 mutual TLS connections, limiting each storage owner to 16 outstanding requests lowered scheduled GET p99 from 57.11 to 40.06 seconds in the first pair and from 66.77 to 41.47 seconds in the reverse pair. GET round-trip p99 fell from 933 and 1,353 ms to 90 and 108 ms. Both windows avoided the inbox refusal seen without a limit. Neither approached 250 µs. The client defaults stay unchanged. This benchmark used the native multicore server. The [single-shard Seastar comparison](desktop-path.md) evaluates a different runtime.
 
+The [follow-up](inbox.md) matched client dispatch to server service through four more refusals. At admission each affected owner had 257 unverified exchanges requiring forwarding, including the request it refused.
+
 ## Why test 500 connections?
 
 The [100-billion-ID schedule](live-churn.md#checking-each-owner) needs 3,429,800 requests/s to write one data span per owner in 72 hours with 64 owners and these 8 KiB values. At that rate, 60 serial connections allow 17.49 µs of average service time per request if evenly loaded. With 500 connections the budget rises to 145.78 µs. The calculation divides the connection count by the rate. It gives a concurrency bound. It says nothing about attainable throughput, tail latency or available storage.
@@ -40,7 +42,7 @@ Add `--owner-window N` to the [mixed live run](live-churn.md#run-on-a-dedicated-
 
 The [client](../tools/owner_window.hpp) assigns a ticket when a request first becomes eligible on a prepared, free socket. For a window of N, ticket T can start once at least T − N completions have returned capacity, using one-based tickets. The first N tickets can start immediately. Requests with permission may complete out of order across sockets. A delayed worker reuses its ticket. It never waits inside the admission check and can continue polling unrelated sockets. Each verified reply returns one slot. The schedule stays fixed, so delay before admission counts against dispatch and end-to-end latency.
 
-The `OWNER_WINDOW` record reports commands, SETs, peak outstanding requests, the number deferred at least once and accumulated admission delay in nanoseconds by owner. Admission delay starts with the first unsuccessful check and ends when the check succeeds. It excludes time waiting for a preceding reply or for a payload. The [stream checker](../tools/stream_check.py) verifies the bounds and reconciles totals. On recovery the independent scan also compares every owner's SET count to its reconstructed key history. The option requires mixed traffic without a read-only interval, per-request timing, owner-directed sockets or send priority.
+The `OWNER_WINDOW` record reports commands, SETs, peak outstanding requests, the number deferred at least once and accumulated admission delay in nanoseconds by owner. Admission delay starts with the first unsuccessful check and ends when the check succeeds. It excludes time waiting for a preceding reply or for a payload. The [stream checker](../tools/stream_check.py) verifies the bounds and reconciles totals. On recovery the independent scan also compares every owner's SET count to its reconstructed key history. The option requires mixed traffic without a read-only interval, owner-directed sockets or send priority. For per-request timings use the [split socket recorder](inbox.md#reproduction).
 
 ## Same schedule in both orders
 

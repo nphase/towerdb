@@ -122,7 +122,9 @@ class RequestLog {
     std::vector<ReclaimTrace> reclaims;
     std::atomic<size_t> reclaimed = 0;
     std::atomic<size_t> count = 0, slow = 0, serviced = 0;
-    std::array<std::atomic<bool>, 65> assigned{};
+    // Only the bounded binary recorder supports the split live client.
+    static constexpr size_t split_lanes = 500;
+    std::array<std::atomic<bool>, split_lanes + 1> assigned{};
 
   public:
     explicit RequestLog(size_t shards = 1, bool measure_cpu = false, bool work = false,
@@ -153,8 +155,8 @@ class RequestLog {
         return profiles.empty() ? nullptr : &profiles.at(owner);
     }
     bool claim(size_t lane) {
-        return lane && lane < assigned.size() && (!first_round || lane <= live_lanes) &&
-               !assigned[lane].exchange(true);
+        const size_t maximum = first_round ? live_lanes : recording.empty() ? 64 : split_lanes;
+        return lane && lane <= maximum && !assigned[lane].exchange(true);
     }
     // Reserve disjoint rows without reallocating. Inbox and promise handoffs
     // order writes within one row. Dump only after every producer has joined.

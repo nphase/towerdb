@@ -174,6 +174,12 @@ void request_recording() {
 void selected_rounds() {
     using namespace tower;
     std::array<RequestSample, 40> samples{};
+    {
+        RequestLog split(4, false, false, false, false, samples);
+        require(!split.claim(0) && !split.claim(501) && !split.claim(size_t(-1)));
+        for (size_t i = 1; i <= 500; ++i)
+            require(split.claim(i) && !split.claim(i));
+    }
     constexpr size_t first = 65 * 16000 / 20;
     RequestLog log(4, false, false, false, false, samples, first);
     require(!log.claim(0) && !log.claim(21));

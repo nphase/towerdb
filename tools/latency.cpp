@@ -334,7 +334,7 @@ int main(int argc, char** argv) try {
         auto end = value.data() + value.size();
         auto [p, ec] = std::from_chars(value.data(), end, owner_window);
         if (ec != std::errc{} || p != end || !owner_window || owner_window > 256 ||
-            !live_first || route_mode || read_seconds || queue_path || timing_fd >= 0)
+            !live_first || route_mode || read_seconds || queue_path)
             return 2;
         argc -= 2;
         argv += 2;
@@ -447,6 +447,9 @@ int main(int argc, char** argv) try {
     // 512-client limit, leaving space for the independent control session.
     const bool split = streaming && clients > mix::clients && clients % mix::clients == 0 &&
                        clients <= (live_first ? 500 : 60);
+    const bool inbox_trace = live_first && split && timing_fd >= 0 && live_stages;
+    if (timing_fd >= 0 && (owner_window || split) && !inbox_trace)
+        return 2;
     using bench::live::DueSends;
     if (owner_window && (due_sends || owner_window > unsigned(clients)))
         return 2;
@@ -504,7 +507,7 @@ int main(int argc, char** argv) try {
     }
     if (live_first) {
         if (!verify || !tls || !streaming || watch_cpu >= 0 || announce || pause_us ||
-            (split && (timing_fd >= 0 || queue_path)))
+            (split && queue_path))
             return 2;
         for (int i = 1; i < argc; ++i)
             if (std::string_view(argv[i]).find_first_not_of("0123456789") != std::string_view::npos)
@@ -535,6 +538,13 @@ int main(int argc, char** argv) try {
         int64_t sent, finish, gap_end, gap;
     };
     static_assert(sizeof(Timing) == 32);
+    // The split trace is indexed by original schedule slot. A worker
+    // owns its slots exclusively, even if the ordered reporter stops
+    // behind an exchange whose reply never arrives.
+    struct InboxTiming {
+        int64_t eligible, sent, finish, gap_end, gap, state;
+    };
+    static_assert(sizeof(InboxTiming) == 48);
     if (cycle_timing && (!local_windows || !churn || live_first || live_stages || tls ||
                          clients != 20 || poll_workers != 2 || rate != 16000 || seconds != 12))
         return 2;
@@ -544,7 +554,8 @@ int main(int argc, char** argv) try {
         constexpr int seals = F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL;
         if ((!cycle_timing && std::string_view(options[2]) != "127.0.0.1") || operations > 262144 ||
             fcntl(timing_fd, F_GET_SEALS) != seals || fstat(timing_fd, &st) ||
-            !S_ISREG(st.st_mode) || st.st_nlink || st.st_size != off_t(8 + operations * sizeof(Timing)))
+            !S_ISREG(st.st_mode) || st.st_nlink ||
+            st.st_size != off_t(8 + operations * (inbox_trace ? sizeof(InboxTiming) : sizeof(Timing))))
             return 2;
 #else
         return 2;
@@ -554,7 +565,8 @@ int main(int argc, char** argv) try {
         auto seed = std::getenv("TOWER_CAPACITY_SEED");
         values.emplace(seed ? seed : "");
     }
-    std::vector<Timing> timings(timing_fd >= 0 ? operations : 0);
+    std::vector<Timing> timings(timing_fd >= 0 && !inbox_trace ? operations : 0);
+    std::vector<InboxTiming> inbox_timings(inbox_trace ? operations : 0);
     auto limit = owners || client_only || trace_capacity || dispatch_trace || (relative_trace && churn)
                      ? tower::RequestTrace::group_limit
                      : tower::RequestTrace::limit;
@@ -952,6 +964,14 @@ int main(int argc, char** argv) try {
     };
     auto complete = [&](int worker, int i, Lane& l, bool accepted, Clock::time_point finish) {
         const auto target = l.target, sent = l.sent;
+        if (inbox_trace) {
+            const auto& gap = gaps[l.slot];
+            auto& row = inbox_timings[l.slot];
+            row.finish = ns(finish - start);
+            row.gap_end = gap.end;
+            row.gap = gap.ns;
+            row.state = 1; // published only after verification
+        }
         Sample current;
         if (!samples.empty() || streaming) {
             auto& s = streaming ? current : samples[l.slot];
@@ -1119,6 +1139,12 @@ int main(int argc, char** argv) try {
                             if (gates && !gates[l.destination].admit(l.ticket, owner_window, ns(now - start)))
                                 continue;
                             l.sent = now;
+                            if (inbox_trace) {
+                                auto& row = inbox_timings[l.slot];
+                                row.sent = ns(now - start);
+                                row.eligible = gates ? int64_t(l.ticket.since) : row.sent;
+                                row.state = 2; // issued, reply unresolved
+                            }
                             if (l.ttl)
                                 l.wall_sent_ms = wall_ms();
                             if (dispatch_trace)
@@ -1208,9 +1234,14 @@ int main(int argc, char** argv) try {
             } catch (const std::exception& e) {
                 // A timed-out exchange is still the sole outstanding
                 // command on this live socket. Never advance or retry it.
-                if (auto* refusal = dynamic_cast<const bench::LiveRefusal*>(&e); live && refusal)
+                if (auto* refusal = dynamic_cast<const bench::LiveRefusal*>(&e); live && refusal) {
                     lanes[i].refusal = refusal->code;
-                else if (!dynamic_cast<const bench::TlsExchangeFailure*>(&e) &&
+                    if (inbox_trace) {
+                        auto& row = inbox_timings[lanes[i].slot];
+                        row.finish = ns(Clock::now() - start);
+                        row.state = 3; // terminal refusal, never a verified reply
+                    }
+                } else if (!dynamic_cast<const bench::TlsExchangeFailure*>(&e) &&
                     !(live && dynamic_cast<const bench::ExchangeTimeout*>(&e)))
                     unexpected_failure = true;
                 // One writer, read by main only after every jthread joins.
@@ -1267,7 +1298,7 @@ int main(int argc, char** argv) try {
                     }
                 }
                 const auto& s = streaming ? current : samples[j];
-                if (timing_fd >= 0)
+                if (!timings.empty())
                     timings[j] = {s.sent, s.finish, gaps[j].end, gaps[j].ns};
                 const auto elapsed = s.finish - s.scheduled;
                 if (phase) {
@@ -1414,6 +1445,18 @@ int main(int argc, char** argv) try {
     pool.clear();
     if (producer.joinable())
         producer.join();
+    auto publish_timings = [&] {
+#ifdef __linux__
+        if (timing_fd >= 0) {
+            const int64_t origin = ns(start.time_since_epoch());
+            const void* data = inbox_trace ? static_cast<const void*>(inbox_timings.data()) : timings.data();
+            const auto bytes = inbox_trace ? inbox_timings.size() * sizeof(InboxTiming) : timings.size() * sizeof(Timing);
+            if (pwrite(timing_fd, data, bytes, sizeof(origin)) != ssize_t(bytes) ||
+                pwrite(timing_fd, &origin, sizeof(origin), 0) != sizeof(origin))
+                throw std::runtime_error("incomplete live timing recording");
+        }
+#endif
+    };
 #ifdef TOWER_SCRATCH
     if (!failed && !recorded_gaps.empty())
         std::copy(gaps.begin(), gaps.end(), recorded_gaps.begin());
@@ -1447,6 +1490,15 @@ int main(int argc, char** argv) try {
         std::cout << std::endl;
         if (!std::cout)
             throw std::runtime_error("incomplete live interruption output");
+        if (inbox_trace) {
+            // The wrapper seals the independent recovery witness only
+            // on exit 4. A diagnostic write failure must not suppress it.
+            try {
+                publish_timings();
+            } catch (const std::runtime_error& error) {
+                std::cerr << "latency: " << error.what() << '\n';
+            }
+        }
         std::cerr << "latency: benchmark request failed, incomplete results, " << first_error << '\n';
         return 4;
     }
@@ -1518,15 +1570,7 @@ int main(int argc, char** argv) try {
     }
     if (windows && !streaming)
         report_windows();
-#ifdef __linux__
-    if (timing_fd >= 0) {
-        const int64_t origin = ns(start.time_since_epoch());
-        auto bytes = timings.size() * sizeof(Timing);
-        if (pwrite(timing_fd, timings.data(), bytes, sizeof(origin)) != ssize_t(bytes) ||
-            pwrite(timing_fd, &origin, sizeof(origin), 0) != sizeof(origin))
-            throw std::runtime_error("incomplete live timing recording");
-    }
-#endif
+    publish_timings();
     if (capture_args)
         capture.publish(std::cout);
     if (origins)

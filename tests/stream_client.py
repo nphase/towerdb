@@ -37,6 +37,10 @@ for fd in ("-1", "2", "3x", "999999"):
            "--verify-mget", "4", *options[2:], "--tls", "127.0.0.1", "ca", "cert", "key",
            "1", "20", "120", "3", "40"]
     assert subprocess.run(cmd, timeout=5).returncode == 2
+    split = [binary, "--churn-ms", "0", "--live-range", "0", "--live-timing-fd", fd, "--live-stages",
+             "--verify-mget", "4", "--windows-stream", "--owner-window", "16", "--poll-workers", "2",
+             "--tls", "127.0.0.1", "ca", "cert", "key", "1", "500", "120", "3", "500"]
+    assert subprocess.run(split, timeout=5).returncode == 2
 
 refusals = {0, 7, 134, 248}
 third_second, printed = Event(), Event()

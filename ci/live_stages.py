@@ -14,6 +14,41 @@ from owner_watch import NS, BUDGET, sealed_recording
 import target_watch
 
 REQUEST = struct.Struct("<19Q")
+SOCKET = struct.Struct("<6q")
+
+
+@contextmanager
+def socket_recording(folder, count, enabled):
+    """Save both recordings on a verified run or after sealed interruption recovery."""
+    if not enabled:
+        yield None, None
+        return
+    check(0 < count <= 262144, "too many socket requests")
+    size = 8 + count * SOCKET.size
+    with sealed_recording(REQUEST.size * count) as requests, sealed_recording(size) as client:
+        def save():
+            raw = os.pread(client, size, 0)
+            check(len(raw) == size and struct.unpack_from("=q", raw)[0] > 0, "missing socket clock")
+            if sys.byteorder == "big":
+                from array import array
+                words = array("q", raw)
+                words.byteswap()
+                raw = words.tobytes()
+            with gzip.open(folder/"sockets.bin.gz", "xb", compresslevel=1) as output:
+                output.write(raw)
+            save_requests(folder, requests, dict(commands=count))
+
+        try:
+            yield requests, client
+        except Exception as failure:
+            if (folder/"interrupted.json").exists():
+                try:
+                    save()
+                except (ValueError, OSError) as error:
+                    failure.add_note(f"Could not save socket timings: {error}")
+            raise
+        else:
+            save()
 
 
 @contextmanager

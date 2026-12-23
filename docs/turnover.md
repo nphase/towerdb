@@ -86,7 +86,7 @@ Only 11 of 61,200 GETs finished in less than 250 µs. Waiting for prior replies 
 
 ### Preserving write order
 
-For a [live capacity load](live-churn.md#run-on-a-dedicated-test-database), append `--sockets N` to the `run` command. Choose a multiple of 20 from 20 through [500 sockets](owner-window.md). Keep `verify` unchanged. A connection still has at most one request outstanding. This option requires at least one key per connection and cannot be combined with owner-directed sockets or local timing descriptors.
+For a [live capacity load](live-churn.md#run-on-a-dedicated-test-database), append `--sockets N` to the `run` command. Choose a multiple of 20 from 20 through [500 sockets](owner-window.md). Keep `verify` unchanged. A connection still has at most one request outstanding. This option requires at least one key per connection and cannot be combined with owner-directed sockets. For local timing use the [split socket recorder](inbox.md#reproduction) with both client and server stages.
 
 The [client](../tools/live_schedule.hpp) generates the same 20 logical lanes and the same GETs, writes, versions and expiry selections. Each lane traverses a permutation of its keys. Within each original lane, even and odd positions in the permutation go to separate sockets with 40 connections. With 60 connections the partition uses the remainder modulo three. In general the group count is `N / 20`. Reduce the position by the lane's width first, then choose the socket. That order keeps each key on its socket even when the width is uneven and the next pass begins. Each socket has its own expiry history. The [encrypted restart test](../tests/native_tls.py) uses seven positions per original lane to exercise uneven splits across two, three and five groups.
 

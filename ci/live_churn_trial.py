@@ -35,6 +35,14 @@ import live_stalls
 import live_stages
 
 
+def owner_progress(info):
+    fields = ("async_commits", "inflight", "joined_sets", "group_extents", "group_commands",
+              "ring_async_commits", "ring_data_pages", "ring_retired_pages",
+              "ring_relocated_pages", "ring_wraps", "ring_scaled_slices", "ring_early_slices", "pages_written")
+    return [{k: info[f"reactor_{i}_{k}"] for k in fields if f"reactor_{i}_{k}" in info}
+            for i in range(OWNERS)]
+
+
 def failure_snapshot(client, folder, phase, seconds):
     # The control connection is independent of every loader and timed lane.
     # Record that the driver failed even if INFO cannot complete afterwards.
@@ -50,6 +58,7 @@ def failure_snapshot(client, folder, phase, seconds):
                           for key in ("keys", "inflight", "publishing", "async_commits",
                                       "ring_async_commits", "storage_refusals"))
             sample = {k: info[k] for k in fields if type(info.get(k)) is int}
+            sample["owners"] = owner_progress(info)
         except (redis.RedisError, OSError) as exc:
             sample = dict(info_error=type(exc).__name__)
         sample["info_ns"] = time.monotonic_ns() - started
@@ -59,13 +68,20 @@ def failure_snapshot(client, folder, phase, seconds):
 def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False, trace=False, stages=False,
         post_cleanup=None, publications=False, join=False, sockets=None, read_seconds=0, capture_window=None,
         capture_even_pairs=False, capture_stages=False, peer=None, capture_target=False, capture_cpu=False,
-        owner_window=None):
+        owner_window=None, trace_sockets=False, roomy_log=False, coalesce_sets=False):
     first = LIMIT - count
     routes = root/"routes.json"
     routes.write_bytes(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
     layout = plan(parse(routes.read_bytes())["bins"], OWNERS)
     images = {root/f"disk{i}": uuid.uuid4() for i in range(OWNERS)}
     pages = layout["pages"] + 256
+    if roomy_log:
+        from reclaim_reads_report import cleaning_plan
+        pages = 49154
+        bounds = cleaning_plan(dict(first=first, count=count, commands=rate*seconds, ttl_ms=100),
+                               dict(observed_keys=layout["counts"], pages_per_shard=pages, ring_start_pct=75), rate)
+        check(all(owner["max_pages"] < bounds["trigger_pages"] for owner in bounds["owners"]),
+              "larger log could reach cleaning trigger")
     layouts = comparison in LAYOUT_ORDERS
     triggers = dict.fromkeys("ABPDIMULORorNWYQS", 75)
     vary_client = comparison in client_placement.ORDERS
@@ -90,6 +106,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     flags = list(OPTIONS)
     flags[flags.index("--ring-start-pct")+1] = "75"
     flags += ["--scale-reclaim", "--pack-reclaim"]
+    if coalesce_sets:
+        flags.append("--coalesce-sets")
     witness = root/"fixture.db"
     host = [endpoint[0], "6502", endpoint[1]]
     tool = LOADER.with_name("live_churn.py")
@@ -98,7 +116,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         fds = () if timing_fd is None else (timing_fd,)
         if fds:
             args += ("--live-timing-fd", str(timing_fd))
-            if stages or join:
+            if stages or join or trace_sockets:
                 args += ("--live-stages",)
         started = time.monotonic()
         cpus = masks["G" if mode == "T" else mode] if vary_client and args[1] == "run" else client_placement.ORIGINAL
@@ -263,6 +281,15 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             extra["pass"] = lap
         if not comparison:
             extra["traffic"] = churn_traffic(loaded, recovered, load_bytes, written)
+            if sockets and sockets > 20:
+                extra["owners"] = owner_progress(info)
+                check(info["coalesce_sets"] == coalesce_sets and info["group_sets"] == 8,
+                      "different SET group settings")
+                extra["coalesce_sets"] = coalesce_sets
+            if roomy_log:
+                check(info["checkpoints"] == 0 and not any(o["ring_async_commits"] for o in extra["owners"]),
+                      "unexpected cleaning in larger log")
+                extra["cleaning_bound"] = bounds
         row = dict(load=loaded, recovered=recovered, reopen_ns=reopen, controller_bytes=written,
                    recovery_bytes=recovery_writes, pages_per_owner=pages, reopen_pct=reopen_pct,
                    before={k: info[k] for k in ("commit_generations", "keys", "checkpoints", "pages_written",
@@ -272,24 +299,27 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         return recovered["digest"]
 
     record = paired = False
-    with trial_target(images, 0, output) as counters:
-        with serve(OWNERS, "--initialize", *flags, **opts) as (proc, client):
-            loaded = invoke(client, output, LOADER, "load", witness, *host, "--first", str(first),
-                            "--count", str(count),
-                            "--checkpoint-keys", "4096", "--msetnx", "--routes", routes,
-                            "--progress", "--socket-timeout", "60")
-            check(loaded["written"] == count and loaded["routing"]["observed_keys"] == layout["counts"]
-                  and client.info()["checkpoints"] == 0, "load crossed cleaning trigger")
-            print("loaded", count, layout["counts"], flush=True)
-            if comparison:
-                kill(proc)
-            else:
-                load_bytes = counters()["bytes_written"]
-                result, info, _ = issue(proc, client, output)
-        written = counters()["bytes_written"]
-    if not comparison:
-        recover(output, images, result, info, written)
-        return
+    # Save diagnostic files only after the independent cold check. A full
+    # output volume must not prevent the attempt to reopen the images.
+    with live_stages.socket_recording(output, rate * seconds, trace_sockets) as (req, clock):
+        with trial_target(images, 0, output) as counters:
+            with serve(OWNERS, "--initialize", *flags, request_fd=req, **opts) as (proc, client):
+                loaded = invoke(client, output, LOADER, "load", witness, *host, "--first", str(first),
+                                "--count", str(count),
+                                "--checkpoint-keys", "4096", "--msetnx", "--routes", routes,
+                                "--progress", "--socket-timeout", "60")
+                check(loaded["written"] == count and loaded["routing"]["observed_keys"] == layout["counts"]
+                      and client.info()["checkpoints"] == 0, "load crossed cleaning trigger")
+                print("loaded", count, layout["counts"], flush=True)
+                if comparison:
+                    kill(proc)
+                else:
+                    load_bytes = counters()["bytes_written"]
+                    result, info, _ = issue(proc, client, output, timing_fd=clock)
+            written = counters()["bytes_written"]
+        if not comparison:
+            recover(output, images, result, info, written)
+            return
 
     # Restart both arms from the same sealed files and namespace identities.
     # Never point the timed server at the originals. Keep one scratch copy.
@@ -477,6 +507,12 @@ if __name__ == "__main__":
                      help="pair publication callbacks with same-kernel client and server requests")
     cli.add_argument("--trace-stages", action="store_true",
                      help="include request stages and single-core target gaps with stall timings")
+    cli.add_argument("--trace-sockets", action="store_true",
+                     help="record split socket dispatch, window admission and server stages on one kernel")
+    cli.add_argument("--roomy-log", action="store_true",
+                     help="size each split workload log for all writes without reaching the cleaning trigger")
+    cli.add_argument("--coalesce-sets", action="store_true",
+                     help="combine adjacent data writes in split workload SET groups")
     cli.add_argument("--trace-stalls", action="store_true",
                      help="capture same-VM client and owner timings for a bounded comparison")
     cli.add_argument("--settle-cleaning", action="store_true",
@@ -484,6 +520,10 @@ if __name__ == "__main__":
     cli.add_argument("--post-cleanup", choices=("full", "cut"),
                      help="after settled recovery, finish or interrupt one explicit pass and verify again")
     args = cli.parse_args()
+    if args.trace_sockets or args.roomy_log or args.coalesce_sets:
+        check(args.sockets and args.sockets > 20 and not args.compare_reads and not args.read_seconds and
+              20 <= args.rate and args.rate % 20 == 0 and 0 < args.rate * args.seconds <= 262144,
+              "socket experiments need a mixed split run with at most 262144 commands")
     if args.capture_cpu:
         check(args.capture_window, "CPU capture requires --capture-window")
     if args.capture_target:
@@ -554,4 +594,5 @@ if __name__ == "__main__":
             args.compare_reads, args.settle_cleaning, args.trace_stalls, args.trace_stages,
             args.post_cleanup, args.record_publications, args.join_publications, args.sockets, args.read_seconds,
             args.capture_window, args.capture_even_pairs, args.capture_stages, capture_target=args.capture_target,
-            capture_cpu=args.capture_cpu, owner_window=args.owner_window)
+            capture_cpu=args.capture_cpu, owner_window=args.owner_window, trace_sockets=args.trace_sockets,
+            roomy_log=args.roomy_log, coalesce_sets=args.coalesce_sets)
