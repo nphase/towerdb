@@ -213,8 +213,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare all three policies after a full span of foreground SETs](docs/idle-drain.md#foreground-turnover) on every owner. Keep overloaded local controls separate.
 - [x] [Compare 75% and 76% on paired million-key images](docs/cleanup-room.md#two-minutes-at-one-million-keys). Count subsequent work once all owners have started cleaning. Separate net space released from pages copied.
 - [x] [Combine the 76% trigger with page pacing and a 100 ms idle drain](docs/cleanup-room.md#adding-idle-drain-at-76). Compare GET and SET latency, controller traffic and final stale space in both orders.
-- [ ] Measure scheduled GET p99 while automatic cleanup drains after the last SET. Keep read traffic running across both the 100 ms idle threshold and the final cleanup slice.
-- [ ] Resume mixed traffic after confirmed idle on each matched million-key image at comparable occupancy. Measure the next minute separately and verify the combined version history after restart.
+- [x] [Measure scheduled GET p99 while automatic cleanup drains](docs/read-interval.md) after the last SET. Keep read traffic running across both the 100 ms idle threshold and the final cleanup slice.
+- [x] [Resume mixed traffic after confirmed idle](docs/read-interval.md#one-million-keys-at-75) on each matched million-key image at comparable occupancy. Measure the next minute separately and verify the combined version history after restart.
 - [x] [Repeat the million-key comparison in both orders](docs/million-controls.md) with the [calculated no-cleaning control](docs/reclaim-reads.md#predicting-when-cleaning-could-start). Keep the same files, arrivals and durability. Check storage latency independently from client scheduling.
 - [x] [Combine adjacent cleaner reads](docs/reclaim-reads.md), reuse reserved DMA slots and exercise physical wrap, cache holes, interruption and recovery on the native and Seastar paths.
 - [x] [Compare adjacent relocation writes in one transfer with separate submissions](docs/coalesce.md). Retain the same recovery protocol and measure scheduled GET P99, errors and write cost.

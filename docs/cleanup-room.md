@@ -139,7 +139,7 @@ Every midpoint sample arrived before the next reported window and after all owne
 
 ## Decision
 
-Keep both settings optional. The combined configuration is a candidate for a longer test with a separate network client and physical storage. This trial lasted only two minutes per arm and used a single Linux guest. Recheck GET latency with reads continuing during the ten seconds of cleanup. Then resume writes on the settled image, measure admission through multiple full spans of new values and record controller counters separately from actual NAND wear.
+Keep both settings optional. The combined configuration is a candidate for a longer test with a separate network client and physical storage. This trial lasted only two minutes per arm and used a single Linux guest. The [75% follow-up](read-interval.md#one-million-keys-at-75) found a read-only p99 cost while writes were paused. Repeat through multiple full spans of new values on physical devices. Record admission and controller counters separately from actual NAND wear.
 
 ## Reproduce
 

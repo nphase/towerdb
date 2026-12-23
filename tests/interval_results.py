@@ -52,6 +52,30 @@ assert [t["read_interval"]["read_commits"] for t in pilot] == [4, 1884]
 assert all(t["missed"] == 0 and t["read_interval"]["indices"] == [1] for t in pilot)
 
 
+def million(series, order, rate, late, missed):
+    rows = checked(series, order, 1_000_000, rate)
+    assert sum(t["late"] for t in rows) == late
+    assert [t["missed"] for t in rows] == missed
+    for ordinary, paced in (rows[:2], rows[:1:-1]):
+        assert "pacing" not in ordinary and "pacing" in paced
+        control, experiment = ordinary["read_interval"], paced["read_interval"]
+        assert control["indices"] == experiment["indices"] and experiment["indices"]
+        assert experiment["read_commits"] > control["read_commits"]
+    return rows
+
+
+early = million("early", "ADDA", 3000, 448, [1, 0, 0, 0])
+assert early[0]["read_interval"]["phases"][1]["deadlines"]["worst_second"] == 17
+for control, paced in (early[:2], early[:1:-1]):
+    a, d = control["read_interval"], paced["read_interval"]
+    assert d["indices"] == list(range(1, 15))
+    assert a["matched"]["missed"] == d["matched"]["missed"] == 0
+    assert abs(d["stale"] - a["stale"]) <= 3
+    assert .330 <= d["resumed"]/a["resumed"] <= .331
+    assert .312 <= paced["write_bytes"]/control["write_bytes"] <= .315
+    assert [v["p99_ns"] < w["p99_ns"] for v, w in zip(d["phases"], a["phases"], strict=True)] == [True, False, True]
+
+
 def reject(run):
     try:
         run()

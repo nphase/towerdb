@@ -45,6 +45,43 @@ The [two pilot runs](results/reclaim-reads/continuous/pilot) started from the sa
 | 1-H | 4 | 0.50 | 2,689 | 372,002,816 | 374,312,960 | 3,195 | 0.48 |
 | 2-E | 1,884 | 1.00 | 2,690 | 206,483,456 | 221,478,912 | 3,201 | 0.48 |
 
+## Million-key setup
+
+A new Ubuntu 24.04 N2 guest with 16 vCPUs ran the client, the native server and SPDK v25.05 on the same kernel. Four owners ran on guest CPUs 2, 4, 6 and 8. The two load workers ran on 10 and 11. The NVMe/TCP target ran on CPU 1 with four AIO files on tmpfs. These are guest CPU numbers. They do not guarantee physical isolation. The server had no value cache. The [server and client build](https://github.com/nphase/towerdb/commit/57291fde0f7c4f8cca36113abcc76a229ead1acc) used release settings.
+
+Each series loads a million full values and restores the same starting images before every run within the series. Compare runs 1 and 2, then 4 and 3 to reverse the order. The letters A and H denote ordinary cleaning at 75% and 76% respectively. D and E use the corresponding trigger with page pacing and a 100 ms idle drain. The percentage controls when cleaning starts. It does not describe the fraction of keys occupied.
+
+Each 3,000/s run schedules 396,000 GETs and 54,000 durable SETs. After killing both processes each scan must find the latest values for 996,625 keys and verify 3,375 absences with no recovery writes. These checks cover process loss on a powered RAM target. They give no evidence of power-loss survival or flash wear. The live population is 0.001% of 100 billion keys.
+
+## One million keys at 75%
+
+In [four runs](results/reclaim-reads/continuous/early) at 3,000/s, pacing and idle drain lowered mixed GET p99 in both orders. While only reads arrived, GET p99 **rose by 26.9 and 16.1 µs**. Both paced runs kept cleaning for much longer. The first 14 seconds of the pause in each pair had direct evidence of paced cleaning. All 56 matched one-second windows met the 250 µs target.
+
+| Run | First GET p99 µs | Read-only GET p99 µs | Resumed GET p99 µs | First SET p99 µs | Resumed SET p99 µs |
+|---|---:|---:|---:|---:|---:|
+| 1-A | 131.1 | 107.3 | 130.3 | 450.6 | 392.2 |
+| 2-D | 110.6 | 134.1 | 118.4 | 188.7 | 203.0 |
+| 3-D | 108.3 | 126.8 | 113.5 | 202.8 | 211.2 |
+| 4-A | 127.6 | 110.7 | 126.3 | 454.7 | 411.6 |
+
+| Run | First late | Read-only late | Resumed late | Failing seconds | Peak backlog | Matched seconds | Late in matched seconds | Worst matched p99 µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-A | 18 | 135 | 14 | 1 | 0 | 14 | 29 | 115.8 |
+| 2-D | 46 | 16 | 30 | 0 | 0 | 14 | 3 | 144.9 |
+| 3-D | 38 | 18 | 40 | 0 | 0 | 14 | 8 | 160.3 |
+| 4-A | 33 | 13 | 47 | 0 | 0 | 14 | 9 | 119.0 |
+
+| Run | Cleaning commits during reads | Idle confirmed s | Stale at pause | First bytes | Resumed bytes | Final stale | Final idle s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1-A | 8,551 | 2.00 | 18,193 | 39,796,658,176 | 34,605,764,608 | 23,250 | 0.48 |
+| 2-D | 201,904 | 14.00 | 18,190 | 11,846,492,160 | 11,435,384,832 | 23,250 | 12.60 |
+| 3-D | 201,904 | 14.00 | 18,190 | 11,846,492,160 | 11,435,384,832 | 23,250 | 12.56 |
+| 4-A | 7,077 | 1.50 | 18,191 | 39,389,147,136 | 34,581,315,584 | 23,249 | 0.49 |
+
+After reintroducing writes, pacing saved 66.9–67.0% of controller bytes at nearly identical final occupancy. The comparison includes the final cleanup after the last SET. Across both mixed minutes and both cleanups the savings were 68.5–68.7%. It took about 14 seconds to confirm idle during continuous reads with pacing, compared with 1.5–2.0 seconds in the controls.
+
+Of 1,584,000 GETs, 448 took at least 250 µs. The one failing second out of 600 came in [run 1-A](results/reclaim-reads/continuous/early/1-A/stream.txt) at second 77, well after the ordinary cleaner was idle. There were 78 late GETs out of 3,000. Scheduled p99 reached 383.5 µs, dispatch delay p99 reached 2.3 µs and round-trip p99 reached 373.2 µs. There was no backlog at the second boundary. Those percentiles describe separate distributions. The stream cannot establish what delayed the replies. All 216,000 SETs succeeded and all four million key checks passed.
+
 ## Reproduce
 
 Use the [Linux SPDK fixture](idle-drain.md#reproduce) and a fresh output path per command. The scripts use four temporary files, separate source reads, durable publication and zero TowerDB value cache. Every arm of one series starts from identical sealed images. At 75% compare A with D. At 76% compare H with E. A and H use ordinary automatic cleanup. D and E add page pacing and a 100 ms idle drain.
