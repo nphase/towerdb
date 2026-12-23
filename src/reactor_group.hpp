@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "reply_target.hpp"
+#include "reply_pass.hpp"
 #include "request_trace.hpp"
 #include "resp.hpp"
 #include <atomic>
@@ -34,6 +35,7 @@ class ReplySlot {
     // Origin only. Posting transfers exclusive access to target under
     // the destination's inbox lock, including a change of destination.
     bool busy() const { return state.load(std::memory_order_relaxed) != State::idle; }
+    bool ready() const { return state.load(std::memory_order_acquire) == State::ready; }
     void begin() {
         if (busy())
             throw std::logic_error("overlapping forwarded requests");
@@ -47,7 +49,7 @@ class ReplySlot {
         state.store(State::ready, std::memory_order_release);
     }
     bool collect(ReplyTarget& client) {
-        if (state.load(std::memory_order_acquire) != State::ready)
+        if (!ready())
             return false;
         if (client.request)
             client.request->received = std::chrono::steady_clock::now();
@@ -139,6 +141,7 @@ struct Inbox {
     bool adaptive = false; // Immutable after the group starts.
     std::atomic<State> state = State::active;
     std::atomic<size_t> pipe_signals = 0;
+    ReplyPassLog reply_log;
 
     bool arm() {
         auto expected = State::active;

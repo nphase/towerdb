@@ -99,6 +99,10 @@ struct Config {
     size_t poll_us = 0, read_depth = 1, group_sets = 1, checkpoint_step_pct = 50;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
     bool reply_slots = false;
+    ReplyPass trace_pass = ReplyPass::disabled;
+    bool check_replies() const {
+        return early_replies || trace_pass == ReplyPass::scan || trace_pass == ReplyPass::collect;
+    }
     bool adaptive_wake = false, rotate_accept = false, reuse_replies = false, early_replies = false;
     bool trace_cpu = false, trace_work = false, trace_capacity = false, trace_progress = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
@@ -341,7 +345,11 @@ Config options(int argc, char** argv) {
         if (++i == argc)
             throw std::invalid_argument("missing option value");
         View v = argv[i];
-        if (k == "--file")
+        if (k == "--trace-reply-pass") {
+            if (c.trace_pass != ReplyPass::disabled)
+                throw std::invalid_argument("specify one --trace-reply-pass");
+            c.trace_pass = reply_pass(v);
+        } else if (k == "--file")
             c.file = v;
 #ifdef TOWER_SERVER_TLS
 #ifdef __linux__
@@ -548,6 +556,11 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--adaptive-wake requires multiple reactors");
     if (c.reply_slots && (!c.reactor || c.shards < 2))
         throw std::invalid_argument("--reply-slots requires multiple reactors");
+    if (c.trace_pass != ReplyPass::disabled) {
+        if (c.early_replies || !c.reactor || c.shards < 2)
+            throw std::invalid_argument("--trace-reply-pass requires multiple reactors without --early-replies");
+        c.early_replies = c.trace_pass == ReplyPass::send;
+    }
     if (c.early_replies && (!c.reactor || c.shards < 2))
         throw std::invalid_argument("--early-replies requires multiple reactors");
     if (c.reuse_replies && (!c.reactor || !c.file.empty() || c.shards < 2))
@@ -1144,6 +1157,8 @@ struct Server {
             field("rotate_accept", cfg.rotate_accept);
             field("reuse_replies", cfg.reuse_replies);
             field("early_replies", cfg.early_replies);
+            if (cfg.trace_pass != ReplyPass::disabled)
+                field("trace_reply_pass", static_cast<size_t>(cfg.trace_pass));
             field("reply_slots", cfg.reply_slots);
             field("reactor_owner", owner);
             field("reactor_forwarded", routed);
@@ -1295,6 +1310,25 @@ struct Server {
                 field(prefix + "publishing", peer.publishing);
                 field(prefix + "inflight", peer.inflight);
                 field(prefix + "forwarded", sample.forwarded);
+                if (cfg.trace_pass != ReplyPass::disabled) {
+                    auto t = peer.reply_log.sample();
+                    field(prefix + "reply_turns", t.turns);
+                    field(prefix + "reply_visits", t.visits);
+                    field(prefix + "reply_checks", t.checks);
+                    field(prefix + "reply_local", t.local);
+                    field(prefix + "reply_remote", t.remote);
+                    field(prefix + "reply_deferred", t.deferred);
+                    field(prefix + "reply_sends", t.sends);
+                    field(prefix + "reply_partial", t.partial);
+                    field(prefix + "reply_failed", t.failed);
+                    field(prefix + "reply_pass_ns", t.pass_ns);
+                    field(prefix + "reply_ready_ns", t.ready_ns);
+                    field(prefix + "reply_send_ns", t.send_ns);
+                    field(prefix + "reply_max_ns", t.max_ns);
+                    field(prefix + "reply_gap_ns", t.gap_ns);
+                    field(prefix + "reply_slow", t.slow);
+                    field(prefix + "reply_depth", t.depth);
+                }
                 if (cfg.early_replies) {
                     field(prefix + "early_local", peer.early_local);
                     field(prefix + "early_forwarded", peer.early_forwarded);
@@ -1863,7 +1897,8 @@ struct Server {
     // Keep a descriptor, never a client pointer, across turns. Normal
     // socket service still runs for every connection after poll().
     int early_cursor = -1;
-    void send_ready_replies() {
+    template<bool trace>
+    void send_ready_replies(ReplyTurn* turn) {
         auto next = clients.upper_bound(early_cursor);
         size_t visits = std::min<size_t>(16, clients.size()), attempts = 0;
         for (size_t i = 0; i < visits && attempts < 4; ++i) {
@@ -1871,6 +1906,8 @@ struct Server {
                 next = clients.begin();
             auto& [fd, c] = *next++;
             early_cursor = fd;
+            if constexpr (trace)
+                ++turn->visits;
             if (!c.early_candidate || c.awaiting_reply)
                 continue;
 #ifdef TOWER_SERVER_TLS
@@ -1878,6 +1915,23 @@ struct Server {
                 continue;
 #endif
             const bool forwarded = c.remote_pending();
+            steady_clock::time_point began, sending;
+            if constexpr (trace) {
+                began = steady_clock::now();
+                turn->checks += forwarded;
+                // A future cannot expose its result size without consuming
+                // it. Count a ready future as one scan opportunity even if
+                // ordinary service will later find a large reply.
+                if (cfg.trace_pass == ReplyPass::scan) {
+                    if (forwarded && !(c.slot ? c.slot->ready() :
+                            c.pending.wait_for(seconds(0)) == std::future_status::ready))
+                        continue;
+                    ++attempts;
+                    ++(forwarded ? turn->remote : turn->local);
+                    turn->ready_ns += ReplyTurn::ns(steady_clock::now() - began);
+                    continue;
+                }
+            }
             if (forwarded)
                 collect_reply(c);
             if (c.remote_pending())
@@ -1885,10 +1939,30 @@ struct Server {
             c.early_candidate = false;
             // An 8 KiB bulk value plus RESP framing fits. Large arrays
             // go through normal service to bound extra TLS work.
-            if (c.output.empty() || c.output.size() > 8192 + 16)
+            if (c.output.empty() || c.output.size() > 8192 + 16) {
+                if constexpr (trace)
+                    ++turn->deferred;
                 continue;
+            }
             ++attempts;
-            if (!send_reply(fd, c)) {
+            if constexpr (trace) {
+                ++(forwarded ? turn->remote : turn->local);
+                if (cfg.trace_pass == ReplyPass::collect) {
+                    turn->ready_ns += ReplyTurn::ns(steady_clock::now() - began);
+                    continue;
+                }
+                sending = steady_clock::now();
+                ++turn->sends;
+            }
+            const bool ok = send_reply(fd, c);
+            if constexpr (trace) {
+                auto finished = steady_clock::now();
+                turn->ready_ns += ReplyTurn::ns(finished - began);
+                turn->send_ns += ReplyTurn::ns(finished - sending);
+                turn->failed += !ok;
+                turn->partial += ok && !c.output.empty();
+            }
+            if (!ok) {
                 ++inbox->early_failed;
                 drop_client(fd);
             } else if (!c.output.empty()) {
@@ -1985,7 +2059,7 @@ struct Server {
             return false;
         // Arm only an outstanding operation with no older queued bytes.
         // A partial write or a TLS retry stays on the ordinary poll path.
-        if (cfg.early_replies)
+        if (cfg.check_replies())
             c.early_candidate = !c.quit && !c.eof && c.output.empty() && c.busy();
         if (c.eof && !c.busy() && !c.needs_parse)
             c.quit = true;
@@ -2370,6 +2444,8 @@ struct Server {
         if (cfg.poll_us && !reactor)
             pin(cfg.shards);
         const bool time_pass = reactor && profile;
+        const bool trace_pass = cfg.trace_pass != ReplyPass::disabled;
+        std::optional<steady_clock::time_point> previous_poll;
         std::optional<steady_clock::time_point> poll_return;
         uint64_t cpu_at_return = 0;
         // A pending NVMe command may keep the owner polling for many turns.
@@ -2398,12 +2474,22 @@ struct Server {
                 fds.push_back({handshakes->event(owner), POLLIN, 0});
 #endif
             const auto first_client = fds.size();
+            std::optional<ReplyTurn> measurement;
+            size_t initial_depth = 0;
             if (inbox) {
                 WorkProfile::Scope servicing(work, WorkProfile::inbox);
                 snapshot();
+                if (trace_pass)
+                    initial_depth = inbox->depth.load(std::memory_order_relaxed);
                 receive(16);
-                if (cfg.early_replies)
-                    send_ready_replies();
+                if (trace_pass) {
+                    auto& turn = measurement.emplace();
+                    auto begin = steady_clock::now();
+                    if (cfg.check_replies())
+                        send_ready_replies<true>(&turn);
+                    turn.pass_ns = ReplyTurn::ns(steady_clock::now() - begin);
+                } else if (cfg.early_replies)
+                    send_ready_replies<false>(nullptr);
             }
             bool buffered = inbox && inbox->depth;
             for (auto& [fd, c] : clients) {
@@ -2424,7 +2510,7 @@ struct Server {
             // Bracket both CPU samples with the wall clock. Only the diagnostic
             // run pays for two thread clock reads per poll interval.
             uint64_t cpu_ns = cfg.trace_cpu && poll_return ? ReactorClock::thread_cpu_ns() - cpu_at_return : 0;
-            if (time_pass || requests)
+            if (time_pass || requests || trace_pass)
                 before_poll = steady_clock::now();
             if (poll_return)
                 requests->gap(*poll_return, before_poll, owner, cpu_ns);
@@ -2455,8 +2541,13 @@ struct Server {
             } while (!stopping);
             if (watch)
                 watch->mark('P'); // includes intentional waiting
-            if (time_pass || requests)
+            if (time_pass || requests || trace_pass)
                 after_poll = steady_clock::now();
+            if (measurement) {
+                auto gap = previous_poll ? ReplyTurn::ns(before_poll - *previous_poll) : 0;
+                inbox->reply_log.record(*measurement, gap, initial_depth);
+                previous_poll = after_poll;
+            }
             if (cfg.trace_cpu)
                 cpu_at_return = ReactorClock::thread_cpu_ns();
             if (requests)

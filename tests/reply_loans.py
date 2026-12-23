@@ -31,11 +31,19 @@ pid, options = int(sys.argv[1]), sys.argv[2:]
 assert pid > 1 and Path(f"/proc/{pid}/exe").resolve().name == "nvmf_tgt"
 status = Path(f"/proc/{pid}/status")
 assert f"PPid:\t{os.getppid()}" in status.read_text().splitlines()
-assert set(options) <= {"--early-replies", "--reply-slots"}
-early = "--early-replies" in options
+modes = ("control", "scan", "collect", "send")
+mode = None
+if options[:1] == ["--trace-reply-pass"]:
+    mode = options[1]
+    assert mode in modes and options[2:] in ([], ["--reply-slots"])
+else:
+    assert set(options) <= {"--early-replies", "--reply-slots"}
+early = mode == "send" or "--early-replies" in options
 with serve(2, "--initialize", "--reuse-replies", "--rotate-accept", "--adaptive-wake",
            *options) as (_, client):
     assert client.info()["early_replies"] == early
+    if mode:
+        assert client.info()["trace_reply_pass"] == modes.index(mode)+1
     assert client.info()["reply_slots"] == ("--reply-slots" in options)
     for group, pair in zip(keys, values):
         for k, v in zip(group, pair):
@@ -79,6 +87,12 @@ with serve(2, "--initialize", "--reuse-replies", "--rotate-accept", "--adaptive-
         c.socket.sendall(encode("GET", b))
         wait_for(client, prefix+"reply_loans", lambda n: n == before + 1)
         wait_for(client, prefix+"inflight", lambda n: n == 1)
+        if mode and mode != "control":
+            # Observe a real readiness check against the stopped read before
+            # destroying the client that owns its completion.
+            field = f"reactor_{origin}_reply_checks"
+            checks = client.info()[field]
+            wait_for(client, field, lambda n: n > checks)
         c.socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         c.close()
         wait_for(client, "connected_clients", lambda n: n == 1)
@@ -93,11 +107,21 @@ with serve(2, "--initialize", "--reuse-replies", "--rotate-accept", "--adaptive-
         local = info(fresh)[b"reactor_owner"]
         assert fresh("GET", keys[local][0]) == values[local][0]
         assert client.info()[f"reactor_{local}_early_local"] > 0
+    if mode:
+        metrics = client.info()
+        for i in range(2):
+            name = f"reactor_{i}_reply_"
+            assert metrics[name+"failed"] == 0
+            if not early:
+                assert metrics[name+"sends"] == 0
+            if mode == "control":
+                assert metrics[name+"visits"] == 0
     fresh.close()
 
 with serve(2) as (_, client):
     meta = client.info()
+    assert "trace_reply_pass" not in meta
     assert not meta["reuse_replies"] and not meta["early_replies"] and not meta["reply_slots"]
     for group, pair in zip(keys, values):
         assert client.mget(group) == [*pair, None]
-print("verified forwarded GET buffer ownership, pipeline, disconnect and restart")
+print("verified forwarded GET buffer ownership, pipeline, disconnect and restart", *options)

@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+import reply_pass
 from cycle_ledger import SIZES, expires, key_id, layout, replay, stream, width
 from dispatch_report import windows
 from durable_report import check
@@ -353,8 +354,9 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     minute = sector or suite in ("minute", "gaps", "proxy", "group-probes", "independent", *ADMISSIONS)
     wire = suite is not None
     pulse = row["case"] in pulse_cases()
-    light = row["case"] in reply_order(True)
-    replies = light or row["case"] in reply_order()
+    pass_mode = reply_pass.CASES.get(row["case"])
+    light = row["case"] in reply_order(True) or row["case"] in reply_pass.LIGHT
+    replies = light or row["case"] in reply_order() or pass_mode is not None
     live = sector or pulse or replies or row["case"] in live_order() or wire
     rate = int(row["case"].split("-")[2]) if wire else 4000 if light else 16000
     check(traced or live or row["case"] in order(timed), "unknown trial")
@@ -398,8 +400,12 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
                     pack_reclaim=int(pack), group_sets=8, pace_groups=1, queued_commit_gets=1,
                     work_budgets=1, adaptive_wake=1, poll_us=250, rotate_accept=1, expiry_budget=8,
                     async_expiry=1, ring_start_pct=93, rejected_commands=0)
+    check(("reply_pass" in row) == ("reopened_trace" in row) == bool(pass_mode), "reply trace identity")
+    if pass_mode:
+        expected.update(native_mtls=1)
+        reply_pass.validate_pass(row, pass_mode)
     if replies:
-        expected.update(early_replies=int(label.endswith("1")))
+        expected["early_replies"] = int(pass_mode in ("early", "send") if pass_mode else label.endswith("1"))
         check(row["reopened_early_replies"] == 0, "early sends enabled during recovery")
     if pulse:
         reuse = row["case"] in reuse_order()

@@ -2,6 +2,8 @@
 
 **Keep `--early-replies` off by default.** In the complete 16,000/s comparison, allowing an extra send before polling raised scheduled GET p99 from 215 ms to 1,931 ms and from 994 ms to 2,634 ms. Every run exceeded the 250 µs target. At 4,000/s the result changed direction when the order was reversed.
 
+The [follow-up with mutual TLS](reply-pass.md) measures the pre-poll scan, collection of completed replies and the send itself in separate runs.
+
 ## What the option does
 
 The [two-host bounds](get-bounds.md#traces-with-shorter-queues) showed that delays between preparing a reply and sending it could matter for both local and forwarded GETs. This experiment changes when the native socket owner can send a newly completed reply. It preserves the storage queue, polling timeout settings, publication barriers and ordering of replies on each connection. It does not shorten a read that is still pending.

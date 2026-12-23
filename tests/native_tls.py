@@ -33,6 +33,10 @@ def invalid(root):
     bind = ["--mtls-bind", HOST]
     for options in (["--reply-slots"], ["--reactor", "--reply-slots"],
                     ["--early-replies"], ["--reactor", "--early-replies"],
+                    ["--trace-reply-pass", "control"], ["--reactor", "--trace-reply-pass", "send"],
+                    ["--reactor", "--shards", "2", "--trace-reply-pass", "unknown"],
+                    ["--reactor", "--shards", "2", "--trace-reply-pass", "scan", "--early-replies"],
+                    ["--reactor", "--shards", "2", "--trace-reply-pass", "scan", "--trace-reply-pass", "send"],
                     ["--mtls-pending", "1"], ["--profile-handshakes"],
                     [*bind, "--mtls-pending", "0"], [*bind, "--mtls-pending", "513"],
                     [*bind, "--mtls-pending", "1", "--mtls-pending", "2"]):
@@ -274,10 +278,12 @@ def exercise(root, owners, *options):
     print("verified native TLS admission, pipelining, slow reader and recovery", owners, flush=True)
 
 
-def early_delivery(root, slots=False):
+def early_delivery(root, slots=False, mode=None):
     ctx = context(root)
     prefix = "ready-slot" if slots else "ready"
-    with serve(root, 2, "--early-replies", "--durability", "durable",
+    prefix += mode or ""
+    flags = ["--trace-reply-pass", mode] if mode else ["--early-replies"]
+    with serve(root, 2, *flags, "--durability", "durable",
                *(["--reply-slots"] if slots else []), prefix=prefix) as (port, proc):
         pipeline(ctx, port)
         backpressure(ctx, port)
@@ -313,13 +319,33 @@ def early_delivery(root, slots=False):
             sock, reader = clients[0]
             sock.sendall(encode("INFO"))
             stats = dict(line.split(b":", 1) for line in reply(reader).splitlines() if b":" in line)
-            assert stats[b"early_replies"] == b"1"
+            early = mode in (None, "send")
+            assert int(stats[b"early_replies"]) == early
             assert int(stats[b"reply_slots"]) == slots
             if slots:
                 assert sum(int(stats[f"reactor_{i}_reply_slots".encode()]) for i in range(2)) >= 37
+            if mode:
+                assert int(stats[b"trace_reply_pass"]) == ("control", "scan", "collect", "send").index(mode)+1
+                for i in range(2):
+                    def metric(k):
+                        return int(stats[f"reactor_{i}_reply_{k}".encode()])
+                    ready = metric("local") + metric("remote")
+                    assert metric("turns") > 0 and metric("depth") <= 256 and metric("failed") == 0
+                    assert metric("remote") <= metric("checks") <= metric("visits") <= 16*metric("turns")
+                    assert ready <= min(4*metric("turns"), metric("visits"))
+                    assert metric("send_ns") <= metric("ready_ns") <= metric("pass_ns")
+                    assert metric("sends") == (ready if early else 0)
+                    assert (metric("visits") == 0) == (mode == "control")
+                    if not early:
+                        assert not metric("send_ns") and not metric("partial")
+                    if mode == "scan":
+                        assert metric("deferred") == 0
+            else:
+                assert b"trace_reply_pass" not in stats
             for i in range(2):
-                assert int(stats[f"reactor_{i}_early_failed".encode()]) == 0
-            sent = sum(int(stats[f"reactor_{i}_early_forwarded".encode()]) for i in range(2))
+                key = f"reactor_{i}_early_failed".encode()
+                assert (key in stats) == early and not int(stats.get(key, 0))
+            sent = sum(int(stats.get(f"reactor_{i}_early_forwarded".encode(), 0)) for i in range(2))
         proc.kill()
         assert proc.wait(10) == -signal.SIGKILL
     with serve(root, 2, "--durability", "durable", prefix=prefix) as (port, _), connect(ctx, port) as (s, f):
@@ -327,8 +353,9 @@ def early_delivery(root, slots=False):
         s.sendall(encode("INFO")+b"".join(encode("GET", k) for k in KEYS))
         status = reply(f).splitlines()
         assert b"early_replies:0" in status and b"reply_slots:0" in status
+        assert not any(line.startswith(b"trace_reply_pass:") for line in status)
         assert [reply(f) for _ in KEYS] == VALUES
-    print("verified TLS pre-poll reply order and cold restart, early forwarded", sent, flush=True)
+    print("verified TLS pre-poll reply order and cold restart", mode, slots, "early forwarded", sent, flush=True)
 
 
 def handshakes(root):
@@ -807,8 +834,9 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         invalid(root)
         if multiple:
-            early_delivery(root)
-            early_delivery(root, slots=True)
+            for slots in (False, True):
+                for mode in (None, "control", "scan", "collect", "send"):
+                    early_delivery(root, slots=slots, mode=mode)
         for owners in ([0, 1, 2] if multiple else [0, 1]):
             exercise(root, owners)
             admission(root, owners)

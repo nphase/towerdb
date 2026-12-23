@@ -767,6 +767,13 @@ case "${1:-sweep}" in
         for label in $labels; do
             trial "$label" 16000 churn
         done ;;
+    socket-pass|socket-mild)
+        labels=$(cd /src/ci && python3 -B -c 'from reply_pass import pass_order; import sys; print(*pass_order(sys.argv[1] == "socket-mild"))' "$1")
+        rate=16000
+        if [[ $1 == socket-mild ]]; then rate=4000; fi
+        for label in $labels; do
+            trial "$label" "$rate" churn
+        done ;;
     socket-light)
         for arm in 0-1 1-1 1-2 0-2; do
             trial "cycle-light${arm%-*}-7820-packed-${arm#*-}" 4000 churn
@@ -977,6 +984,11 @@ case "${1:-sweep}" in
         for arm in promise slot slot promise; do
             n=$((n+1))
             trial owners-slots 0 recovery "/out/reply-slots-next/$n" next "$arm"
+        done ;;
+    reply-pass-disconnect)
+        for mode in control scan collect send; do
+            trial owners-loans 0 recovery --trace-reply-pass "$mode"
+            trial owners-loans 0 recovery --trace-reply-pass "$mode" --reply-slots
         done ;;
     reply-loans)
         trial owners-loans 0 recovery

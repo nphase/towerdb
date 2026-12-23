@@ -75,6 +75,8 @@ INFO reports `reply_slots`. When enabled, `reactor_I_reply_slots` counts allocat
 
 The optional [`--early-replies` experiment](socket-replies.md) requires multiple native reactors. It lets a socket owner inspect up to 16 connections and attempt up to four small replies before polling. The early pass never starts work on a new request. INFO exposes `early_replies` and, when enabled, per-owner counts of complete local and forwarded sends, partial sends and failures. The ordinary poll order remains the default.
 
+Use [`--trace-reply-pass control|scan|collect|send`](reply-pass.md) to measure one step at a time on a native server with `--reactor` and two or more shards. Choose one mode per launch and omit `--early-replies`. The trace adds clock reads and publishes per-owner counters in INFO. Only `send` enables early writes. Restart without the flag to restore the usual poll order and disable measurement.
+
 ### Empty index positions during checkpoints
 
 The optional [`--skip-empty` experiment](sparse.md) requires `--async-checkpoint`. It lets an owner advance past at most 64 consecutive vacant or deleted positions before planning one asynchronous read window. This can move the copy cursor ahead of more updates and increase destination traffic. INFO includes `skip_empty` and, on one reactor, the cumulative `checkpoint_skipped_slots`. It stays off by default.

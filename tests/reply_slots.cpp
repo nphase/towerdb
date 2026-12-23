@@ -18,6 +18,26 @@ void reject(auto action) {
     check(false);
 }
 
+void complete_turns() {
+    ReplyPassLog log;
+    ReplyTurn turn;
+    turn.visits = 16;
+    turn.checks = 7;
+    turn.remote = 3;
+    turn.local = 1;
+    turn.sends = 4;
+    turn.ready_ns = 70;
+    turn.send_ns = 60;
+    turn.pass_ns = 90;
+    log.record(turn, 249999, 6);
+    turn.pass_ns = 80;
+    log.record(turn, 250000, 3);
+    auto t = log.sample();
+    check(t.turns == 2 && t.slow == 1 && t.depth == 6 && t.gap_ns == 250000);
+    check(t.send_ns == 120 && t.ready_ns == 140 && t.pass_ns == 170 && t.max_ns == 90);
+    check(t.visits == 32 && t.checks == 14 && t.local == 2 && t.remote == 6 && t.sends == 8);
+}
+
 void lifecycle() {
     ReactorGroup group(2, true);
     auto& owner = group.inboxes[1];
@@ -31,7 +51,7 @@ void lifecycle() {
     check(!slot->busy() && !owner.loans && client.output.data() == storage);
     owner.inflight = 0;
     check(owner.post_slot(slot, {"GET", "key"}, false, true, nullptr, &client.output));
-    check(slot->busy() && !slot->collect(client));
+    check(slot->busy() && !slot->ready() && !slot->collect(client));
     reject([&] { owner.post_slot(slot, {"GET", "again"}, false, true); });
     check(owner.depth == 1 && owner.forwarded == 1 && owner.loans == 1);
     auto job = owner.pop();
@@ -45,11 +65,11 @@ void lifecycle() {
     target.awaiting_reply = false;
     --owner.inflight;
     slot->publish();
-    check(slot->busy());
+    check(slot->busy() && slot->ready() && slot->ready() && client.output.empty());
     reject([&] { slot->begin(); });
     reject([&] { slot->publish(); });
     check(slot->collect(client) && client.output.data() == storage && client.output == std::string(8192, 'x'));
-    check(!slot->busy() && !slot->collect(client));
+    check(!slot->busy() && !slot->ready() && !slot->collect(client));
     job.reset();
 
     // A job can outlive a disconnected socket. A new connection starts
@@ -94,14 +114,16 @@ void across_owners() {
         auto key = std::to_string(n);
         client.output = n % 3 ? "" : "+PONG\r\n";
         check(group.inboxes[id].post_slot(slot, {"GET", key}, false, true));
-        while (!slot->collect(client))
+        while (!slot->ready())
             std::this_thread::yield();
+        check(slot->busy() && slot->collect(client));
         check(client.output == (n % 3 ? "" : "+PONG\r\n") + key + std::string(n % 13 ? 2 : 8192, char(id)));
     }
 }
 } // namespace
 
 int main() {
+    complete_turns();
     lifecycle();
     across_owners();
 }

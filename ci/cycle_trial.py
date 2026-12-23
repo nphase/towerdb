@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 
+import reply_pass
 from allocator_trial import OPTIONS
 from cycle_ledger import expires, key, layout, replay, value
 from cycle_report import (SPACE, WIRE_SUITES, class_order, early_probe_order, group_probe_order,
@@ -40,8 +41,9 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     reuse = path.name in reuse_order()
     roles = path.name in class_order() + timeline_order()
     width = roles or reuse or path.name in width_order()
-    light = path.name in reply_order(True)
-    replies = light or path.name in reply_order()
+    pass_mode = reply_pass.CASES.get(path.name)
+    light = path.name in reply_order(True) or path.name in reply_pass.LIGHT
+    replies = light or path.name in reply_order() or pass_mode is not None
     live = sector or pulse or replies or label == "cycle-live" or driver is not None
     switches = {"base": [], "probe": ["--ttl-probes"], "space": ["--ttl-reclaim"],
                 "both": ["--async-ttl-sets"]}
@@ -52,7 +54,9 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     check(policy in ("single", "packed") and
           (rep in ("1", "2") or (capture and rep in ("3", "4"))), "workload")
     options = list(OPTIONS)
-    if replies and label.endswith("1"):
+    if pass_mode in reply_pass.TRACED:
+        options.extend(["--trace-reply-pass", pass_mode])
+    elif pass_mode == "early" or (replies and label.endswith("1")):
         options.append("--early-replies")
     solo = pulse and label == "cycle-dpulsesolo"
     if solo:
@@ -107,8 +111,13 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     if policy == "packed":
         options.append("--pack-reclaim")
     trace = ["--trace-capacity"] if traced else []
+    route = ["--auth", "6380"]
+    if pass_mode:
+        check(mtls and mtls[0] == "127.0.0.1" and driver is None, "expected local TLS client")
+        host, root = mtls
+        route = ["--tls", host, root/"server-ca.crt", root/"client.crt", root/"client.key", "6502"]
     cmd = ["taskset", "-c", "10,11", "./latency", *trace, "--churn-ms", "100", "--windows-local",
-           "--poll-workers", "2", "--auth", "6380", "20", "4000" if light else "16000",
+           "--poll-workers", "2", *route, "20", "4000" if light else "16000",
            "60" if sector else "6" if traced or (live and not pulse) else "12", count]
     count = int(count)
     server = (path/"server").open("x") if traced else nullcontext(subprocess.DEVNULL)
@@ -182,7 +191,7 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
                                               request_fd=requests if expiry_fd is None else expiry_fd,
                                               expiry_watch=expiry_fd is not None, **fixture))
         base = client.info()
-        if admission:
+        if admission or pass_mode:
             # Exclude the readiness TCP probe and the control session.
             deadline = time.monotonic() + 10
             while base["mtls_pending"] or base["connected_clients"] != 1:
@@ -282,7 +291,9 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             if worker:
                 info["mtls_handshake_cpu"] = m["mtls_handshake_cpu"]
                 info.update({k: m[k]-base[k] for k in ("mtls_submitted", "mtls_handoffs")})
-        if multi or turnover or label.startswith("cycle-native"):
+        if pass_mode:
+            result["reply_pass"] = reply_pass.snapshot(m)
+        if multi or turnover or pass_mode or label.startswith("cycle-native"):
             info["native_mtls"] = m["native_mtls"]
         info["owners"] = []
         for i in range(4):
@@ -449,7 +460,12 @@ def recover(path, fixture, count, multi, worker):
     reopen_options = ["--handshake-cpu", "5"] if worker else []
     with serve(4, "--ring", *reopen_options, **fixture) as (_, client):
         after = client.info()
-        if path.name in reply_order()+reply_order(True):
+        if path.name in reply_pass.CASES:
+            check(after["native_mtls"] == 1 and not after["cache_mib"] and
+                  reply_pass.snapshot(after) == dict(mode=0, owners=[], slots=0, reuse=0),
+                  "expected uninstrumented cold recovery")
+            row["reopened_trace"] = after.get("trace_reply_pass", 0)
+        if path.name in reply_order()+reply_order(True) or path.name in reply_pass.CASES:
             row["reopened_early_replies"] = after["early_replies"]
         if path.name in sector_order():
             row["reopened_sector_gets"] = after["sector_gets"]
@@ -493,7 +509,15 @@ def recover(path, fixture, count, multi, worker):
 if __name__ == "__main__":
     path = Path(sys.argv[1])
     os.sched_setaffinity(0, {9})
-    result = run(path)
+    if path.name in reply_pass.CASES:
+        import tempfile
+        from tls import certificates
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            certificates(root)
+            result = run(path, mtls=("127.0.0.1", root))
+    else:
+        result = run(path)
     (path / "verified").write_text(json.dumps(result, separators=(",", ":"))+"\n")
     print("verified", path.name, result["info"]["storage_refusals"], "refused,",
           result["checked"], "recovered", flush=True)

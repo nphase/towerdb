@@ -97,7 +97,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Keep PING on the authenticated socket owner](docs/reply-slots.md#a-stalled-shard-and-ping). Exercise binary echo payloads and a stopped storage target.
 - [x] [Reuse the completion object for forwarded replies](docs/reply-slots.md). Check changes of storage owner, disconnects during delayed reads, Redis compatibility, allocation counts, scheduled latency and recovery.
 - [x] [Test a bounded opportunity to send ready replies earlier](docs/socket-replies.md) on local and forwarded connections. Check ordered replies, durable writes, recovery and cleaner progress.
-- [ ] Separate the cost of scanning futures before poll from the timing of the actual sends. Hold the connection count and client arrivals fixed. Measure poll gaps, inbox depth, time per ready reply and scheduled GET p99 on independent hosts.
+- [x] [Separate scanning futures, collecting replies and sending before poll](docs/reply-pass.md) with a fixed TLS connection count, matched arrivals and cold recovery on a shared host.
+- [ ] Repeat the reply checks on independent hosts. Hold the connection count and arrivals fixed. Compare poll gaps, inbox depth, time per ready reply and scheduled GET p99. Include uninstrumented controls and longer runs.
 - [ ] Repeat mixed and direct socket placement with isolated remote clients and dedicated physical NVMe. Record the first delayed request, owner wake-up, read completion and response delivery together.
 - [x] [Bound the original GET p99 after subtracting waits for earlier replies](docs/ssd-waits.md) and check the bounds on 18 independent recordings.
 - [x] [Count completed exchanges during the final SSD delay](docs/ssd-progress.md). Bound time without replies on the affected thread and connection. Validate against complete client and owner timings from 12 workloads.
