@@ -16,7 +16,7 @@ TIMEOUT = re.compile(
     rb" owner=([0-9]+) dispatch_ns=([0-9]+)$", re.MULTILINE)
 
 
-def identify(stderr, state, owners, commands, sockets=20):
+def identify(stderr, state, owners, commands, sockets=20, *, owner_lanes=False):
     match = TIMEOUT.search(stderr)
     if not match:
         return None
@@ -31,7 +31,8 @@ def identify(stderr, state, owners, commands, sockets=20):
             1 <= lane <= sockets <= state.count and slot < commands
             and (seq + original) % 20 in (0, 7, 14), "unexpected timed mutation")
     position = writes(original, seq) % (state.count // 20)
-    require(group == position % (sockets // 20), "wrong timeout socket")
+    schedule = Versions(state.count, commands, first=state.first, owner_lanes=owners if owner_lanes else 0)
+    require(group == schedule.group(original, position, sockets // 20), "wrong timeout socket")
     require(state.first <= key < state.first + state.count
             and owner(key.to_bytes(8, "little"), owners) == shard, "unexpected timeout owner")
     # Every earlier SET on this key used this same serial connection.

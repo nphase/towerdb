@@ -39,13 +39,15 @@ struct Plan {
     std::set<uint64_t> pending;
     std::optional<Schedule> schedule;
 
-    Plan() {
+    explicit Plan(bool owner_lanes) {
         const auto sockets = number(cut ? 20 : 0, commands ? std::min(count, uint64_t(500)) : 0);
         const auto unresolved = number(0, cut ? sockets : 0);
         if (commands % 20 || sockets % 20)
             throw std::invalid_argument("incomplete rounds or socket groups");
+        if (owner_lanes && (!sockets || owners < 2 || sockets % (20 * owners)))
+            throw std::invalid_argument("invalid owner lane count");
         if (commands)
-            schedule.emplace(first, count);
+            schedule.emplace(first, count, owner_lanes ? owners : 0);
         for (size_t i = 0; i < sockets; ++i)
             prefix.push_back(number(0, Schedule::prior(i % 20, commands / 20)));
         for (size_t i = 0; i < unresolved; ++i)
@@ -122,10 +124,15 @@ std::vector<Counts> scan(const Plan& plan, const Values& values, const bench::En
 
 int main(int argc, char** argv) try {
     std::signal(SIGPIPE, SIG_IGN);
+    const bool owner_lanes = argc == 6 && std::string_view(argv[1]) == "--owner-lanes";
+    if (owner_lanes) {
+        --argc;
+        ++argv;
+    }
     if (argc != 5)
         throw std::invalid_argument("use --native-verifier with live_capacity.py or live_churn.py");
     const auto port = number(1, 65535);
-    Plan plan;
+    Plan plan(owner_lanes);
     std::string seed, extra;
     if (!(std::cin >> seed) || std::cin >> extra)
         throw std::invalid_argument("invalid scan input");

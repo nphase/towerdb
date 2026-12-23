@@ -213,6 +213,33 @@ void live_schedule() {
             require(cut.offset == id && cut.version == previous[id] && cut.visits == within[id]);
         }
     }
+    for (uint64_t size : {480, 500, 4000}) {
+        live::Schedule partition(live::limit - size, size, 4);
+        reject<std::invalid_argument>([&] { partition.socket(0, 25); });
+        std::vector<uint64_t> clients(size, 480), prefix(480), latest(size), confirmed(size);
+        uint64_t writes[20]{};
+        for (size_t i = 0; i < prefix.size(); ++i)
+            prefix[i] = live::Schedule::prior(i % 20, (i * 31) % (size * 30 / 20));
+        for (uint64_t slot = 0; slot < size * 30; ++slot) {
+            const auto [key, version] = partition.target(slot);
+            const auto sock = partition.socket(slot, 24);
+            require(sock < 480 && sock % 20 == slot % 20 && version == latest[key]);
+            require(sock / 20 % 4 == tower::owner_for(live::little(partition.first + key), 4));
+            require(clients[key] == 480 || clients[key] == sock);
+            clients[key] = sock;
+            if (mixed::churn_write(slot)) {
+                if (writes[slot % 20]++ < prefix[sock])
+                    confirmed[key] = slot + 1;
+                latest[key] = slot + 1;
+            }
+        }
+        for (uint64_t n = 0; n < size; ++n) {
+            auto r = partition.recovered(n, size * 30, prefix, false);
+            auto cut = partition.recovered(n, size * 30, prefix, true);
+            require(latest[r.offset] == r.version && confirmed[r.offset] == cut.version);
+            require(cut.offset == r.offset && cut.visits == r.within);
+        }
+    }
     for (uint64_t size : {20, 140, 16000}) {
         live::Schedule plan(live::limit - size, size);
         live::ReadInterval interval{1580, 2540};
@@ -232,6 +259,7 @@ void live_schedule() {
         }
     }
     live::Schedule full(0, live::limit);
+    live::Schedule partitioned(0, live::limit, 4);
     constexpr uint64_t commands = 604800ULL * 10000000;
     for (uint64_t n : {0ULL, 4294967296ULL, 99999999999ULL}) {
         const auto r = full.recovered(n, commands, {}, false);
@@ -243,6 +271,9 @@ void live_schedule() {
     }
     for (uint64_t slot : {4294967296ULL, 6912000000ULL, 6047999999999ULL}) {
         auto [id, version] = full.target(slot);
+        require(partitioned.socket(slot, 24) / 20 % 4 == tower::owner_for(live::little(id), 4));
+        if (version)
+            require(partitioned.socket(version - 1, 24) == partitioned.socket(slot, 24));
         require(id < live::limit && id % 20 == slot % 20);
         if (version)
             require(version <= slot && mixed::churn_write(version - 1) &&

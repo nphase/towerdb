@@ -17,7 +17,8 @@ import live_churn_trial as trial
 from durable_report import check
 
 
-def run(root, folder, late_exit=False):
+def run(root, folder, late_exit=False, owner_lanes=False):
+    out = folder/("1-owner" if owner_lanes else "1-G")
     original_serve = trial.serve
     original_output = subprocess.check_output
     server = None
@@ -50,7 +51,7 @@ def run(root, folder, late_exit=False):
             return original_output(cmd, *args, **kwargs)
         log = Path(cmd[8])
         check(server is not None and cmd[9:11] == ["127.0.0.1", "6502"] and
-              log == folder/"1-G"/"stream.txt", "unexpected test server or client")
+              log == out/"stream.txt", "unexpected test server or client")
         done = Event()
 
         def stall():
@@ -76,8 +77,14 @@ def run(root, folder, late_exit=False):
             patch.object(trial, "serve", tracked), patch.object(subprocess, "check_output", intercept), \
             patch.object(subprocess.Popen, "wait", wait_after_kill):
         try:
-            trial.run(root, folder, 16000, 70, 16000, 95, "GF", settle=True, read_seconds=10,
-                      capture_window=(1, 3), capture_cpu=late_exit)
+            if owner_lanes:
+                from rate_sweep import Case
+                cases = [Case("1-owner", 4000, 30, True, False, "plain", owner_lanes=True)]
+                trial.run(root, folder, 16000, 30, 4000, 95, None, sockets=480, owner_window=16,
+                          sweep=cases, paired_verifier=True)
+            else:
+                trial.run(root, folder, 16000, 70, 16000, 95, "GF", settle=True, read_seconds=10,
+                          capture_window=(1, 3), capture_cpu=late_exit)
         except subprocess.CalledProcessError as error:
             if late_exit:
                 check(len(delayed) == 2 and len(set(delayed)) == 2 and
@@ -88,14 +95,13 @@ def run(root, folder, late_exit=False):
                   b"interrupted stream sealed for verify-cut" in error.stderr, "unexpected client failure")
         else:
             raise AssertionError("timed-out benchmark succeeded")
-    out = folder/"1-G"
     report = json.loads((out/"interrupted.json").read_text())["recovered"]
     cut = report["interrupted"]
     check((out/"failure.jsonl").is_file() and not (out/"verified.json").exists()
-          and not (folder/"2-F").exists() and not (out/"stream.txt.capture").stat().st_size
+          and not (folder/"2-F").exists() and (owner_lanes or not (out/"stream.txt.capture").stat().st_size)
           and report["checked"] == 16000 and not report["complete"] and "deadlines" not in report
           and report["live"]["first"] + report["checked"] == 10**11
-          and cut["acknowledged_sets"] >= 2400 and cut["complete_seconds"] >= 1
+          and cut["acknowledged_sets"] >= (600 if owner_lanes else 2400) and cut["complete_seconds"] >= 1
           and cut["unresolved_commands"] > 0, "incomplete timeout evidence")
     print("verified after timeout", report["checked"], "IDs,", cut["acknowledged_sets"],
           "acknowledged SETs,", len(cut["pending"]), "unresolved SETs")
@@ -105,7 +111,8 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("output", type=Path)
     cli.add_argument("--late-exit", action="store_true", help="simulate both first shutdown waits timing out")
+    cli.add_argument("--owner-lanes", action="store_true", help="interrupt 480 partitioned connections")
     args = cli.parse_args()
     args.output.mkdir()
     with tempfile.TemporaryDirectory() as d:
-        run(Path(d), args.output, args.late_exit)
+        run(Path(d), args.output, args.late_exit, args.owner_lanes)

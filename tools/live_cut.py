@@ -26,7 +26,7 @@ def prefixes(plan, rows, windows):
     rounds = rate * seconds // 20
     gap = rate * pause // 20
     half = (rounds - gap) // 2
-    schedule = Versions(plan["keys"], (rounds - gap) * 20)
+    schedule = Versions.from_header(plan, (rounds - gap) * 20)
     prefix, pending = [], {}
     by_owner = [dict(pending_gets=0, pending_sets=0, refusals=0) for _ in range(plan["preload_owners"])]
     refused = []
@@ -47,8 +47,6 @@ def prefixes(plan, rows, windows):
         reading = half <= r < half + gap
         logical = r - min(gap, max(r - half, 0))
         position = writes(lane, logical)
-        check(schedule.socket_sets(socket, sockets, position) == a,
-              "interrupted SET count contradicts schedule")
         prefix.append(position)
         writing = not reading and (logical + lane) % 20 in (0, 7, 14)
         version = logical * 20 + lane + 1 if busy and writing else 0
@@ -58,7 +56,7 @@ def prefixes(plan, rows, windows):
             # the pause, then resumes at the original mixed slot.
             draw = r + half if reading else logical
             ordinal = position % schedule.width if writing else key_id(20 * draw + lane, plan["keys"]) // 20
-            check(ordinal % (sockets // 20) == group, "wrong socket at interruption")
+            check(schedule.group(lane, ordinal, sockets // 20) == group, "wrong socket at interruption")
             if busy or refusal:
                 offset = (schedule.stride * ordinal + lane * 31337) % schedule.width * 20 + lane
                 key = (plan["live_first"] + offset).to_bytes(8, "little")
@@ -78,6 +76,8 @@ def prefixes(plan, rows, windows):
         unresolved += busy
         replies += n
         acked += a
+    check([within for _, within in schedule.split_counts(prefix)] == [r["sets"] for r in rows],
+          "interrupted SET count contradicts schedule")
     check((unresolved or refused) and windows * rate <= replies < rate * seconds and acked,
           "no interrupted work or no acknowledged SETs")
     # Only a verified success releases a ticket. A refusal stops this
@@ -110,13 +110,14 @@ def inspect(log, state, owners, *, sealing=None):
           and p["max_value_bytes"] == 8192 and p["max_key_bytes"] == 8 and p["stream_slots"] == 16384
           and sockets in SOCKET_COUNTS and sockets <= state.count
           and (p.get("key_lanes") == 20 if sockets > 20 else "key_lanes" not in p)
-          and p["live_format"] == (4 if gap else 3 if sockets > 20 else 2)
+          and p["live_format"] == (4 if gap else 5 if "owner_lanes" in p else 3 if sockets > 20 else 2)
           and 20 <= rate <= 10_000_000 and rate % 20 == 0 and 1 <= seconds <= 604800
           and 0 <= p["churn_ms"] <= 60000 and 1 <= p["poll_workers"] <= 20
           and ("read_seconds" not in p or (sockets == 20 and 0 < gap < seconds and (seconds-gap) % 2 == 0)),
           "invalid interrupted live plan")
     if sealing is not None:
         check(("paired_pttl" in p) == getattr(sealing, "paired_pttl", False), "unexpected interrupted preflight")
+        check(("owner_lanes" in p) == getattr(sealing, "owner_lanes", False), "wrong interrupted owner lanes")
         check(p.get("owner_window") == getattr(sealing, "owner_window", None), "unexpected interrupted window")
         check(("due_sends" in p) == sealing.due_sends, "unexpected interrupted send priority")
         check((rate, seconds, p["churn_ms"], sockets, gap) ==

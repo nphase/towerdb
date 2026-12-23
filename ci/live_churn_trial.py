@@ -159,7 +159,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             raise
 
     @contextmanager
-    def trial_target(media, epoch, folder, target_fd=None, **read_options):
+    def trial_target(media, epoch, folder, target_fd=None, owner_lanes=False, **read_options):
         try:
             if layouts:
                 read_options["pollers"] = 1
@@ -176,6 +176,12 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                                             *host, "--workers", "4", *verifier)
                             check(report["checked"] == count and not report["complete"],
                                   "incomplete interruption scan")
+                            if owner_lanes and paired_verifier:
+                                reference = invoke(client, folder, tool, "verify-cut", witness,
+                                                   folder/"stream.txt", *host, "--workers", "4")
+                                check(reference == dict(report, recovery_scan_ns=reference["recovery_scan_ns"]),
+                                      "different Python and paired interruption recovery")
+                                (folder/"reference.json").write_text(json.dumps(reference, sort_keys=True)+"\n")
                             kill(proc)
                             recovery = counters()
                     with (folder/"interrupted.json").open("x") as out:
@@ -188,7 +194,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 try:
                     with capacity_journal.journal(witness, readonly=True) as db:
                         state = capacity_journal.read(db)
-                    request = uncertain_set.identify(error.stderr, state, OWNERS, seconds * rate, sockets or 20)
+                    request = uncertain_set.identify(error.stderr, state, OWNERS, seconds * rate,
+                                                     sockets or 20, owner_lanes=owner_lanes)
                     receipt.write_text(json.dumps(request, sort_keys=True) + "\n")
                     with target(root, media, epoch + 1):
                         with serve(OWNERS, "--ring", "--ring-start-pct", "95", **opts) as (proc, client):
@@ -201,7 +208,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             # Even an exact match cannot supply the lost acknowledgment.
             raise
 
-    def issue(proc, client, folder, counters=None, timing_fd=None, socket_policy=None):
+    def issue(proc, client, folder, counters=None, timing_fd=None, socket_policy=None, owner_lanes=False):
         start = settle_cleaning.sample(client.info()) if settle else None
 
         def workload():
@@ -214,6 +221,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                           *(["--live-stages"] if paired else []),
                           "--latency", "./latency", *(["--sockets", str(sockets)] if sockets else []),
                           *(["--owner-window", str(owner_window)] if owner_window else []),
+                          *(["--owner-lanes"] if owner_lanes else []),
                           *(["--pin-workers"] if comparison in client_placement.PINNED else []),
                           *(["--prepare-values"] if comparison in client_placement.PINNED and mode in ("G", "T") else []),
                           *(["--due-sends"] if comparison in client_placement.PRIORITY and mode == "T" else []),
@@ -425,11 +433,12 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 pct = triggers["C"] if arm.no_clean else 75
                 options[options.index("--ring-start-pct")+1] = str(pct)
                 with capture(folder, arm) as (server, storage, clock):
-                    with trial_target(copies, 2 * trial, folder, **storage) as counters:
+                    with trial_target(copies, 2 * trial, folder, owner_lanes=arm.owner_lanes, **storage) as counters:
                         with serve(OWNERS, *options, **server, **opts) as (proc, client):
                             opened = counters()
                             check(not any(opened["bytes_written"]), "unexpected writes on open")
-                            result, info, measured = issue(proc, client, folder, counters=counters, timing_fd=clock)
+                            result, info, measured = issue(proc, client, folder, counters=counters,
+                                                           timing_fd=clock, owner_lanes=arm.owner_lanes)
                             if settle:
                                 check(measured["pacing"]["feedback"] == arm.feedback, "wrong cleaner feedback mode")
                         final = counters()
@@ -438,9 +447,16 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                     if arm.no_clean:
                         check(info["checkpoints"] == 0 and not any(o["ring_async_commits"] for o in owner_progress(info)),
                               "unexpected control cleaning")
-                    digests.add(recover(folder, copies, result, info, final["bytes_written"],
-                                        epoch=2 * trial + 1, hashes=baseline, trial_pct=pct,
-                                        recording=arm.recording, **placement, **measured))
+                    digest = recover(folder, copies, result, info, final["bytes_written"],
+                                     epoch=2 * trial + 1, hashes=baseline, trial_pct=pct,
+                                     recording=arm.recording, **placement, **measured)
+                    # The recovery digest binds the socket mapping. Compare every other
+                    # schedule field across mappings after checking each exact digest.
+                    if any(case.owner_lanes for case in sweep):
+                        live = result["live"]
+                        check(live["format"] == (5 if arm.owner_lanes else 3), "wrong assignment")
+                        digest = json.dumps(dict(live, format=3), sort_keys=True)
+                    digests.add(digest)
                 check(len(digests) == 1, "changed workload across rates")
                 continue
             # Lowercase runs restore the same source with recording disabled.

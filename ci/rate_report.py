@@ -119,10 +119,10 @@ def replay(folder):
                 crossing=dict(timeline.crossing), tail=timeline.tail(), segments=timeline.segments(),
                 windows=list(timeline.windows()))
 
-def validate_trial(case, plan, row, trial):
+def validate_trial(case, plan, row, trial, *, clients=500):
     counts = row["owner_counts"]
     keys = [3997, 3911, 4029, 4063]
-    expected = dict(clients=500, preload_owners=4, keys=16000, live_first=99999984000, poll_workers=2,
+    expected = dict(clients=clients, preload_owners=4, keys=16000, live_first=99999984000, poll_workers=2,
                     rate=case.rate, seconds=case.seconds, owner_window=16, churn_ms=100, max_value_bytes=8192)
     check(all(plan[k] == v for k, v in expected.items()) and counts["keys"] == keys and
           counts["observed_keys"] == counts["persistent"] and sum(counts["persistent"]) == 16000-row["expired"]

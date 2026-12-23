@@ -47,12 +47,13 @@ for n in (20, 40, 100, 7820):
     for commands in (20, 320, 400, 460, n * 19):
         compare(n, commands)
 
-def split_prefix(keys, sockets):
+def split_prefix(keys, sockets, owners=0):
     # Forward simulation of uneven, truncated socket streams. Give each
     # socket an independent completion cutoff, including an empty prefix.
     commands = keys * 30
     rounds = commands // 20
-    schedule = Versions(keys, commands)
+    first = 100_000_000_000 - keys
+    schedule = Versions(keys, commands, first=first, owner_lanes=owners)
     ledger = {f"{k}{i}": 0 for k in "carw" for i in range(sockets)}
     stream = {f"{k}{i}": 0 for k in ("gets", "sets") for i in range(sockets)}
     seen = [0] * 20
@@ -60,7 +61,11 @@ def split_prefix(keys, sockets):
     for slot, (key, writing) in enumerate(requests(keys, commands)):
         r, lane = divmod(slot, 20)
         ordinal = (seen[lane] % (keys//20)) if writing else key//20
-        sock = lane + 20 * (ordinal % (sockets//20))
+        group = ordinal % (sockets//20)
+        if owners:
+            offset = (ordinal * 1000003 + lane * 31337) % (keys//20) * 20 + lane
+            group = ordinal % (sockets//(20*owners)) * owners + shard((first+offset).to_bytes(8, "little"), owners)
+        sock = lane + 20 * group
         stream[("sets" if writing else "gets") + str(sock)] += 1
         if writing:
             seen[lane] += 1
@@ -96,12 +101,18 @@ for sockets in (80, 140, 260, 500):
     split_prefix(3*sockets+20, sockets)
 
 
-def interrupted(sockets, pause):
+for owners, sockets, count in ((2, 40, 60), (3, 180, 320), (4, 480, 500), (4, 480, 4000)):
+    split_prefix(count, sockets, owners)
+
+
+def interrupted(sockets, pause, separate=False):
     """Forward ledger with uneven partitions, independent cuts and repeated wraps."""
     keys, rate, seconds = max(140, sockets+20), 1580, 6
     first = 100_000_000_000 - keys
     plan = dict(keys=keys, clients=sockets, rate=rate, seconds=seconds, read_seconds=pause,
                 live_first=first, preload_owners=4)
+    if separate:
+        plan.update(live_format=5, owner_lanes=1)
     outstanding = [dict(pending_gets=0, pending_sets=0, refusals=0) for _ in range(4)]
     rounds = rate * seconds // 20
     gap = rate * pause // 20
@@ -123,9 +134,12 @@ def interrupted(sockets, pause):
             else:
                 draw = slot + half*20 if half <= r < half+gap else slot
                 position = key_id(draw, keys) // 20
-            socket = lane + 20 * (position % (sockets//20))
-            row = rows[socket]
             offset = (position * 1000003 + 31337 * lane) % (keys//20) * 20 + lane
+            group = position % (sockets//20)
+            if separate:
+                group = position % (sockets//80) * 4 + shard((first+offset).to_bytes(8, "little"), 4)
+            socket = lane + 20 * group
+            row = rows[socket]
             if r >= (socket+1) * rounds // sockets:
                 if row["round"] == rounds:
                     row.update(round=r, pending=int(socket % 4 != 1))
@@ -140,7 +154,7 @@ def interrupted(sockets, pause):
                 latest[offset] = slot + 1
                 visits[offset] += 1
                 row["sets"] += 1
-    schedule = Versions(keys, (seconds-pause)*rate)
+    schedule = Versions.from_header(plan, (seconds-pause)*rate)
     cut = prefixes(plan, rows, 0)
     assert cut["by_owner"] == outstanding
     if not pause:
@@ -195,6 +209,8 @@ assert classify(b"old", None, None) is None
 
 for sockets, pause in ((20, 0), (20, 2), (40, 0), (60, 0), (80, 0), (500, 0)):
     interrupted(sockets, pause)
+for sockets in (80, 480):
+    interrupted(sockets, 0, True)
 
 limit = 100_000_000_000
 for commands in (16_000 * 72 * 3600, 3_429_800 * 72 * 3600, 10_000_000 * 604800):

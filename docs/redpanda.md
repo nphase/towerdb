@@ -18,6 +18,8 @@ The [physical fill study](ring-density.md) illustrates why a limit on the number
 
 [Adjusting the wait when a slice frees no space](reclaim-feedback.md) tests whether an owner can spend less time copying live data while the client is active. A lower commit count at client exit can just mean that more cleanup runs afterwards. Compare both the deadline and the eventual cost, including pressure overrides and a cold read of every key.
 
+[Assigning connections by storage owner](owner-lanes.md) tests whether a slow owner can delay an independent one through the same client socket. The assignment removed cross-owner waiting on the socket but only improved p99 in three of twelve pairs. The measured overlap of long queues with cleanup makes the timing of each owner's first cleanup turn worth testing separately.
+
 [Counting completed requests per connection](turnover.md) measures foreground progress without retaining the timing of every operation. A complete recovery after draining can hide how far an owner fell behind during the run. Require the same per-owner counts by the scheduled deadline when comparing future runtime and cleanup policies.
 
 [Sharing an outstanding read](shared-gets.md) keeps the work local to a single owner and uses its existing request limit. Verify the effect on device traffic separately from the effect on client latency. Both native and Seastar saved reads on a popular key. The four-owner case showed that fewer transfers can still coincide with a large backlog.

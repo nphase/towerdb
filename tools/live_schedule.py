@@ -16,7 +16,7 @@ def writes(lane, rounds):
 
 
 class Versions:
-    def __init__(self, count, commands):
+    def __init__(self, count, commands, *, first=0, owner_lanes=0):
         if not (20 <= count <= 100_000_000_000 and count % 20 == commands % 20 == 0 and commands > 0):
             raise ValueError("invalid live schedule")
         self.width = count // 20
@@ -27,6 +27,43 @@ class Versions:
         self.inverse = pow(stride, -1, self.width)
         self.rounds = [rotations(i) for i in range(20)]
         self.counts = [writes(i, commands // 20) for i in range(20)]
+
+        self.first = first
+        self.owner_lanes = owner_lanes
+        if owner_lanes:
+            from cycle_ledger import shard
+            self.shard = shard
+
+    @classmethod
+    def from_header(cls, plan, commands):
+        if plan.get("live_format") == 5:
+            return cls(plan["keys"], commands, first=plan["live_first"], owner_lanes=plan["preload_owners"])
+        return cls(plan["keys"], commands)
+
+    def group(self, lane, ordinal, groups):
+        if not self.owner_lanes:
+            return ordinal % groups
+        if groups < self.owner_lanes or groups % self.owner_lanes:
+            raise ValueError("unequal connection groups per owner")
+        key = self.first + (self.stride * ordinal + 31337 * lane) % self.width * 20 + lane
+        owner = self.shard(key.to_bytes(8, "little"), self.owner_lanes)
+        return (ordinal % (groups // self.owner_lanes)) * self.owner_lanes + owner
+
+    def split_counts(self, prefix):
+        """Count SETs on each connection through drain and through its own cutoff."""
+        sockets = len(prefix)
+        if not self.owner_lanes:
+            return [(self.socket_sets(i, sockets, self.counts[i % 20]), self.socket_sets(i, sockets, n))
+                    for i, n in enumerate(prefix)]
+        # Hash each distinct mutated key once, even after multiple rotations.
+        totals, within = [0] * sockets, [0] * sockets
+        for lane, total in enumerate(self.counts):
+            for pos in range(min(total, self.width)):
+                i = lane + 20 * self.group(lane, pos, sockets // 20)
+                totals[i] += 1 + (total - pos - 1) // self.width
+                if pos < prefix[i]:
+                    within[i] += 1 + (prefix[i] - pos - 1) // self.width
+        return list(zip(totals, within))
 
     def version(self, offset):
         return self.history(offset)[0]
@@ -51,7 +88,7 @@ class Versions:
         ordinal = ((position - 31337 * lane) * self.inverse) % self.width
         if interrupted and prefix is None:
             raise ValueError("missing interruption prefixes")
-        cutoff = 0 if prefix is None else prefix[lane + 20 * (ordinal % (len(prefix) // 20))]
+        cutoff = 0 if prefix is None else prefix[lane + 20 * self.group(lane, ordinal, len(prefix) // 20)]
         total = cutoff if interrupted else self.counts[lane]
         if ordinal >= total:
             return 0, 0, 0

@@ -341,6 +341,11 @@ int main(int argc, char** argv) try {
         argc -= 2;
         argv += 2;
     }
+    const bool owner_lanes = argc > 1 && std::string_view(argv[1]) == "--owner-lanes";
+    if (owner_lanes) {
+        --argc;
+        ++argv;
+    }
     const bool prepare_values = argc > 1 && std::string_view(argv[1]) == "--prepare-values";
     if (prepare_values) {
         if (!live_first || !streaming)
@@ -435,7 +440,7 @@ int main(int argc, char** argv) try {
                "latency [--trace-capacity | --trace-requests | --trace-arrivals | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
                "latency --churn-ms N --live-range FIRST [--read-seconds N [--capture-window FIRST LAST FILE [--capture-cpu] [--live-stages]]] [--live-timing-fd FD [--live-stages]] {--verify-mget | --verify-paired} OWNERS --windows-stream "
-               "[--owner-sockets single|mixed|local|next | --queue-origins FILE | --owner-window N] [--prepare-values [--due-sends]] --poll-workers N [--pin-workers] --tls HOST CA CERT KEY PORT SOCKETS RATE SECONDS KEYS\n"
+               "[--owner-sockets single|mixed|local|next | --queue-origins FILE | --owner-window N [--owner-lanes]] [--prepare-values [--due-sends]] --poll-workers N [--pin-workers] --tls HOST CA CERT KEY PORT SOCKETS RATE SECONDS KEYS\n"
                "live SOCKETS must be a multiple of 20 from 20 to 500\n"
                "additional connections require --windows-stream without a clock observer\n";
         return 2;
@@ -454,6 +459,9 @@ int main(int argc, char** argv) try {
         return 2;
     using bench::live::DueSends;
     if (owner_window && (due_sends || owner_window > unsigned(clients)))
+        return 2;
+    if (owner_lanes && (!owner_window || !split || preload_owners < 2 ||
+                        clients % (mix::clients * preload_owners)))
         return 2;
     if (due_sends && (!prepare_values || route_mode || clients != DueSends::workers * DueSends::width ||
                       poll_workers != DueSends::workers))
@@ -514,7 +522,7 @@ int main(int argc, char** argv) try {
         for (int i = 1; i < argc; ++i)
             if (std::string_view(argv[i]).find_first_not_of("0123456789") != std::string_view::npos)
                 return 2;
-        live.emplace(*live_first, keys);
+        live.emplace(*live_first, keys, owner_lanes ? preload_owners : 0);
     }
     if (watch_cpu >= 0)
         bench::PollWatch::validate(poll_workers, watch_cpu, report_cpu);
@@ -641,7 +649,7 @@ int main(int argc, char** argv) try {
               << " clients=" << clients
               << " rate=" << rate << " seconds=" << seconds;
     if (live)
-        std::cout << " capacity=1 live_format=" << (read_seconds ? 4 : split ? 3 : 2)
+        std::cout << " capacity=1 live_format=" << (read_seconds ? 4 : owner_lanes ? 5 : split ? 3 : 2)
                   << " live_first=" << live->first
                   << " max_key_bytes=8 write_keys=" << keys << " churn_ms=" << ttl_ms;
     else if (churn)
@@ -661,6 +669,8 @@ int main(int argc, char** argv) try {
         std::cout << " capture_first=" << capture.first << " capture_last=" << capture.last;
     if (owner_window)
         std::cout << " owner_window=" << owner_window;
+    if (owner_lanes)
+        std::cout << " owner_lanes=1";
     if (pin_workers)
         std::cout << " pin_workers=1";
     if (due_sends)
@@ -829,6 +839,19 @@ int main(int argc, char** argv) try {
     };
     auto seek = [&](int i, int64_t slot) {
         // A key ID is congruent to its original lane modulo 20.
+        if (owner_lanes) {
+            const auto groups = clients / mix::clients, bucket = i / mix::clients / preload_owners;
+            // There may be no key for this socket. In any seven rounds
+            // each lane writes at least once. A full rotation visits every key.
+            const auto end = std::min<int64_t>(operations, slot + 7 * keys);
+            for (; slot < end; slot += mix::clients) {
+                const auto pos = live->position(slot);
+                if (int(pos % (groups / preload_owners)) == bucket &&
+                    int(live->group(i % mix::clients, pos, groups)) == i / mix::clients)
+                    return slot;
+            }
+            return operations;
+        }
         while (split && slot < operations && connection(slot) != i)
             slot += mix::clients;
         return slot;

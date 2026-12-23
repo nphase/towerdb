@@ -87,6 +87,8 @@ The original sealed prefix described 2,424 acknowledged SETs and 20 unresolved c
 
 Run `TMPDIR=/dev/shm python3 -B /src/ci/timeout_trial.py /out/late --late-exit` in the disposable SPDK build directory, then run `python3 -B tests/interrupted_recovery.py` from the repository root to verify the checked-in evidence.
 
+[A separate timeout on 480 partitioned sockets](owner-lanes.md#recovery-and-interruptions) left 50 unresolved GETs and 14 unresolved SETs. Both verifiers matched all 16,000 IDs and independently applied the interrupted prefix for each socket. The format 5 stream identifies the original mapping. Use the same `verify-cut` procedure.
+
 ## Cross-runtime SPDK recovery
 
 All four stopped images and eight full online scans passed. Across four interrupted schedules the client verified 5,765 SET replies and left nine attempted SETs unresolved. All nine keys contained their previous state. The two reopenings of each image agreed on every ID and finished with matching image hashes. The two readers of one image count as one interruption.

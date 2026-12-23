@@ -138,8 +138,12 @@ def fields(parts):
 
 
 def check_send_policy(p):
+    check(("owner_lanes" in p) == (p.get("live_format") == 5), "missing or unexpected owner lanes")
+    if "owner_lanes" in p:
+        check(p["owner_lanes"] == 1 and "owner_window" in p and 2 <= p["preload_owners"] <= 25
+              and p["clients"] % (20 * p["preload_owners"]) == 0, "invalid owner lane plan")
     if "owner_window" in p:
-        check(p.get("live_format") in (2, 3) and 1 <= p["owner_window"] <= min(p["clients"], 256)
+        check(p.get("live_format") in (2, 3, 5) and 1 <= p["owner_window"] <= min(p["clients"], 256)
               and "owner_sockets" not in p and "due_sends" not in p, "invalid owner window plan")
     if "due_sends" in p:
         check(p["due_sends"] == 2 and p["poll_workers"] == 2 and p["clients"] == 20
@@ -159,6 +163,13 @@ def owner_admission(plan, rows):
         check(max(o["sets"], o["deferred"], o["peak"]) <= o["commands"]
               and bool(o["commands"]) == bool(o["peak"]) and o["peak"] <= limit
               and (not o["wait_ns"] or o["deferred"]), "invalid owner admission")
+        if "owner_lanes" in plan:
+            # One serial stream per socket. Even if the window is wider,
+            # one owner cannot have more requests active than sockets.
+            sockets = [j for j in range(plan["clients"]) if j // 20 % plan["preload_owners"] == i]
+            gets, sets = (sum(rows["STREAM"][f"{op}{j}"] for j in sockets) for op in ("gets", "sets"))
+            check(o["peak"] <= len(sockets) and o["commands"] == gets + sets and o["sets"] == sets,
+                  "owner admissions disagree with partitioned sockets")
         owners.append(o)
     check(sum(o["commands"] for o in owners) == rows["LOAD"]["completed"] and
           sum(o["sets"] for o in owners) == rows["SET"]["samples"] and
@@ -187,6 +198,7 @@ def split_live(plan, rows, ledger, schedule):
     rounds = plan["rate"] * plan["seconds"] // 20
     totals = [0] * 20
     completed, acked, last = [], [], []
+    expected = schedule.split_counts([writes(i % 20, ledger[f"r{i}"]) for i in range(sockets)])
     for i in range(sockets):
         group, lane = divmod(i, 20)
         # Worker totals c (completed), a (SETs by deadline) and w (all SETs)
@@ -196,14 +208,13 @@ def split_live(plan, rows, ledger, schedule):
         totals[lane] += gets + sets
         check(0 <= a <= c <= r <= rounds and bool(c) == bool(r) and c-a <= gets and
               gets + sets - c <= rounds - r and
-              sets == w == schedule.socket_sets(i, sockets, schedule.counts[lane]) and
-              a == schedule.socket_sets(i, sockets, writes(lane, r)), "invalid split live prefix")
+              sets == w and (w, a) == expected[i], "invalid split live prefix")
         if r:
             slot = (r-1)*20 + lane
             writing = (r-1 + lane) % 20 in (0, 7, 14)
             ordinal = ((writes(lane, r)-1) % schedule.width if writing
                        else key_id(slot, plan["keys"]) // 20)
-            check(ordinal % groups == group and (a if writing else c-a) > 0,
+            check(schedule.group(lane, ordinal, groups) == group and (a if writing else c-a) > 0,
                   "wrong final socket in split live prefix")
         completed.append(c)
         acked.append(a)
@@ -227,6 +238,7 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
     waiting_second = None
     with path.open(encoding="ascii") as f:
         p = fields(f.readline().split())
+        check_send_policy(p)
         rate, keys, duration = p["rate"], p["keys"], p["seconds"]
         live = "live_format" in p
         split = p["clients"] > 20 and p["clients"] in (SOCKET_COUNTS if live else (40, 60))
@@ -254,7 +266,7 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
             part_max = 0
         if live:
             check(client is None, "use live_churn.py verify with the capacity journal")
-            check((p["live_format"] == 3 if split else p["live_format"] in (1, 2, 4))
+            check((p["live_format"] in (3, 5) if split else p["live_format"] in (1, 2, 4))
                   and "mixed_records" not in p and not (split and "owner_sockets" in p)
                   and "watch_cpu" not in p and p.get("verify_preload") == 1
                   and 0 <= p["live_first"] <= 100_000_000_000 - keys, "invalid live plan")
@@ -353,7 +365,7 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
     if live:
         check("LIVE" in rows, "missing final live ledger")
         from live_schedule import Versions
-        schedule = Versions(keys, mixed)
+        schedule = Versions.from_header(p, mixed)
         ledger = rows.pop("LIVE")
         seed = [ledger.pop(f"seed{i}") for i in range(4)]
         if split:
@@ -402,7 +414,6 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
     if capture:
         capture_result, capture_timing = replay(path, p, rows.pop("CAPTURE"), windows, preparation,
                                                 TARGET_NS, rows["GET_LATE"])
-    check_send_policy(p)
     check(("owner_window" in p) == ("OWNER_WINDOW" in rows), "missing owner window evidence")
     if "owner_window" in p:
         admission = owner_admission(p, rows)

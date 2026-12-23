@@ -17,6 +17,7 @@ class Case(NamedTuple):
     no_clean: bool
     recording: str = "sockets"
     feedback: bool | None = None
+    owner_lanes: bool = False
 
 
 def cases(rates=RATES, commands=COMMANDS, cleaning_control=False):

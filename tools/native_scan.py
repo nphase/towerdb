@@ -3,13 +3,14 @@
 import subprocess
 
 
-def scan(args, first, count, seed, owners, workers, *, commands=0, ttl_ms=0, prefix=None, cut=None):
+def scan(args, first, count, seed, owners, workers, *, commands=0, ttl_ms=0, prefix=None, cut=None,
+         owner_lanes=False):
     prefix = prefix or []
     pending = sorted(cut["pending"]) if cut else []
     fields = [args.port, first, count, owners, workers, commands, int(bool(ttl_ms)), int(bool(cut)),
               int(args.paired_pttl), len(prefix), len(pending), *prefix, *pending, seed.hex()]
     # Keep the journal seed off the command line. TOWER_PASSWORD stays in the environment.
-    cmd = [args.native_verifier, args.host, args.certs / "server-ca.crt",
+    cmd = [args.native_verifier, *(["--owner-lanes"] if owner_lanes else []), args.host, args.certs / "server-ca.crt",
            args.certs / "client.crt", args.certs / "client.key"]
     result = subprocess.run(cmd, input=" ".join(map(str, fields)).encode("ascii"), stdout=subprocess.PIPE)
     if result.returncode:

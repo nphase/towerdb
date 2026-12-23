@@ -50,6 +50,12 @@ def capture(folder, arm):
         yield {}, dict(pollers=POLLERS[arm.recording]), None
         return
     with socket_recording(folder, count, arm.recording != "plain") as (req, clock):
+        if arm.recording == "slices":
+            from owner_lanes_trial import save_slices
+            with recorder(4, timing=True) as watch:
+                yield dict(request_fd=req, watch_fd=watch), {}, clock
+                save_slices(folder, watch, clock)
+            return
         if arm.recording in ("sockets", "plain"):
             yield dict(request_fd=req), {}, clock
             return

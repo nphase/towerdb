@@ -47,6 +47,7 @@ def run(args, state, owners):
            "--verify-paired" if args.paired_pttl else "--verify-mget", str(owners), "--windows-stream",
            *(["--owner-sockets", args.owner_sockets] if args.owner_sockets else []),
            *(["--owner-window", str(args.owner_window)] if args.owner_window else []),
+           *(["--owner-lanes"] if args.owner_lanes else []),
            *(["--prepare-values"] if args.prepare_values else []),
            *(["--due-sends"] if args.due_sends else []),
            "--poll-workers", str(args.workers), *(["--pin-workers"] if args.pin_workers else []),
@@ -81,6 +82,7 @@ def run(args, state, owners):
     if args.pin_workers:
         require(result["pinned_cpus"] == sorted(os.sched_getaffinity(0)), "unexpected worker assignment")
     require(result.get("owner_window", {}).get("limit") == args.owner_window, "unexpected owner window")
+    require((result["live"]["format"] == 5) == args.owner_lanes, "unexpected owner lanes")
     require(("due_sends" in result) == args.due_sends, "unexpected send priority")
     require(("paired_pttl" in result["live"]) == args.paired_pttl, "unexpected preflight mode")
     require(("preparation" in result) == args.prepare_values, "unexpected value preparation")
@@ -90,7 +92,8 @@ def run(args, state, owners):
 
 def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS, *, native=None):
     plan = result["live"]
-    versions = Versions(state.count, plan["commands"])
+    owner_lanes = plan["owners"] if plan["format"] == 5 else 0
+    versions = Versions(state.count, plan["commands"], first=state.first, owner_lanes=owner_lanes)
     if plan["ttl_ms"]:
         time.sleep(plan["ttl_ms"] / 1000 + .01)
     stop = threading.Event()
@@ -101,7 +104,7 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS, *, na
     cut = result.get("interrupted")
     if cut:
         prefix = cut["prefix"]
-    elif plan["format"] == 3:
+    elif plan["format"] in (3, 5):
         prefix = [writes(i % 20, n) for i, n in enumerate(result["last_round_per_socket"])]
 
     def expected(i, v):
@@ -156,7 +159,8 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS, *, na
     start = time.monotonic_ns()
     if native:
         counts = native_scan.scan(native, state.first, state.count, state.seed, owners, workers,
-                                  commands=plan["commands"], ttl_ms=plan["ttl_ms"], prefix=prefix, cut=cut)
+                                  commands=plan["commands"], ttl_ms=plan["ttl_ms"], prefix=prefix, cut=cut,
+                                  owner_lanes=bool(owner_lanes))
         skipped = counts.pop("skipped")
         if cut:
             # Only the bounded unresolved set needs two possible values.
@@ -194,6 +198,11 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS, *, na
         expected = sum(result.get("sets_in_window_per_socket", prefix))
         require(sum(acked) == expected and all(a <= b for a, b in zip(acked, counts["sets"])),
                 "inconsistent in-window SET totals")
+        if owner_lanes:
+            by_owner = [0] * owners
+            for i, n in enumerate(result["sets_in_window_per_socket"]):
+                by_owner[(i // 20) % owners] += n
+            require(by_owner == acked, "wrong per-owner SET cutoff")
         if info.get("ring") == 1:
             pages = info.get("pages_per_shard")
             needed = sets_per_span(pages)
@@ -217,6 +226,8 @@ def main():
     parser.add_argument("--latency", help="path to the OpenSSL-enabled latency client")
     parser.add_argument("--sockets", type=int, choices=SOCKET_COUNTS, metavar="N",
                         help="run only, split by key over 20 to 500 connections in multiples of 20")
+    parser.add_argument("--owner-lanes", action="store_true",
+                        help="partition split connections by storage owner, preserving key order")
     parser.add_argument("--owner-window", type=int, metavar="N",
                         help="limit unverified requests per storage owner to N (1 to 256)")
     parser.add_argument("--owner-sockets", choices=("single", "mixed", "local", "next"),
@@ -273,6 +284,8 @@ def main():
     if args.expiry_wait_ms is not None and (mutate or args.expiry_wait_ms < 0):
         parser.error("--expiry-wait-ms requires verify and a nonnegative delay")
     split_trace = args.sockets and args.sockets > 20 and args.live_stages
+    if args.owner_lanes and (not args.owner_window or not args.sockets or args.sockets <= 20):
+        parser.error("--owner-lanes needs split sockets and an owner window")
     if args.owner_window is not None and (not mutate or args.read_seconds
                                          or (args.live_timing_fd is not None and not split_trace)
                                          or args.owner_sockets or args.due_sends
@@ -298,6 +311,9 @@ def main():
         require(type(owners) is int and 1 <= owners <= 64, "invalid owner count")
         if mutate:
             require((args.sockets or 20) <= state.count, "need at least one key per socket")
+            if args.owner_lanes:
+                require(owners >= 2 and args.sockets % (20 * owners) == 0,
+                        "owner lanes need at least two owners and equal groups of 20 sockets per owner")
             result = run(args, state, owners)
         else:
             if args.action == "verify-cut":
@@ -310,7 +326,7 @@ def main():
                              native=args if args.native_verifier is not None else None)
     print(json.dumps(result, sort_keys=True))
     if args.require_turnover:
-        require("turnover" in result, "need a circular log and live format 2 or 3 for turnover")
+        require("turnover" in result, "need a circular log and a live completion ledger for turnover")
         require(result["turnover"]["in_window"], "incomplete turnover at the scheduled deadline")
 
 

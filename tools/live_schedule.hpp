@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "mixed_records.hpp"
+#include "store.hpp"
 #include <charconv>
 #include <memory>
 #include <numeric>
@@ -12,13 +13,15 @@
 
 namespace bench::live {
 constexpr uint64_t limit = 100000000000ULL;
+inline std::string little(uint64_t n);
 
 // Each lane owns its keys in connection order. SETs walk a permutation
 // without replacement. GETs sample that permutation with replacement.
 // This lets us find the last SET for any GET in constant space and time.
 struct Schedule {
-    uint64_t first, width, stride = 1000003;
-    Schedule(uint64_t start, uint64_t count) : first(start), width(count / mixed::clients) {
+    uint64_t first, width, stride = 1000003, owner_lanes;
+    Schedule(uint64_t start, uint64_t count, uint64_t owners = 0)
+        : first(start), width(count / mixed::clients), owner_lanes(owners) {
         if (start >= limit || count > limit - start || !width || count % mixed::clients)
             throw std::invalid_argument("invalid capacity range");
         while (std::gcd(stride, width) != 1)
@@ -48,8 +51,16 @@ struct Schedule {
     }
     // Partition the original lane by position in its permutation. Modulo
     // width comes first so a key stays on one socket after wraparound.
+    uint64_t group(uint64_t lane, uint64_t ordinal, uint64_t groups) const {
+        if (!owner_lanes)
+            return ordinal % groups;
+        if (!groups || groups % owner_lanes)
+            throw std::invalid_argument("unequal socket groups per owner");
+        const auto key = little(first + offset(lane, ordinal));
+        return (ordinal % (groups / owner_lanes)) * owner_lanes + tower::owner_for(key, owner_lanes);
+    }
     uint64_t socket(uint64_t slot, uint64_t groups) const {
-        return slot % 20 + 20 * (position(slot) % groups);
+        return slot % 20 + 20 * group(slot % 20, position(slot), groups);
     }
     Target target(uint64_t slot) const {
         return lookup(slot % 20, slot / 20, position(slot));
@@ -70,7 +81,7 @@ struct Schedule {
         // Walk the permutation forward once. A position stays on the
         // same socket across wraps, even when width % groups != 0.
         const auto ordinal = n / 20, lane = n % 20;
-        const auto cutoff = prefix.empty() ? 0 : prefix[lane + 20 * (ordinal % (prefix.size() / 20))];
+        const auto cutoff = prefix.empty() ? 0 : prefix[lane + 20 * group(lane, ordinal, prefix.size() / 20)];
         const auto total = cut ? cutoff : Schedule::prior(lane, commands / 20);
         auto visits = [&](uint64_t end) {
             return end <= ordinal ? 0 : 1 + (end - 1 - ordinal) / width;

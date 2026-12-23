@@ -34,7 +34,7 @@ def receipt(folder):
     check_send_policy(plan)
     count = plan["rate"] * plan["seconds"]
     sockets, owners = plan["clients"], plan["preload_owners"]
-    check(plan["live_format"] == 3 and 20 < sockets <= min(500, plan["keys"]) and not sockets % 20 and
+    check(plan["live_format"] in (3, 5) and 20 < sockets <= min(500, plan["keys"]) and not sockets % 20 and
           1 <= owners <= 64 and 0 < count <= LIMIT and plan["rate"] % 20 == 0,
           "expected a bounded split workload")
     cut = (folder/"interrupted.json").is_file()
@@ -44,7 +44,7 @@ def receipt(folder):
     recovered = trial["recovered"]
     live = recovered["live"]
     check(recovered["checked"] == live["count"] == plan["keys"] and
-          live["sockets"] == sockets and live["owners"] == owners and live["commands"] == count and
+          live["format"] == plan["live_format"] and live["sockets"] == sockets and live["owners"] == owners and live["commands"] == count and
           live["first"] == plan["live_first"] and live["ttl_ms"] == plan["churn_ms"],
           "cold scan belongs to a different workload")
     if cut:
@@ -83,7 +83,11 @@ def schedule(plan):
         issued[lane] += write
         sock = lane + 20 * (pos % (plan["clients"]//20))
         key = plan["live_first"] + (model.stride*pos + 31337*lane) % model.width * 20 + lane
-        yield sock, seq[sock], shard(key.to_bytes(8, "little"), plan["preload_owners"]), write
+        owner = shard(key.to_bytes(8, "little"), plan["preload_owners"])
+        if plan.get("live_format") == 5:
+            owners = plan["preload_owners"]
+            sock = lane + 20 * (owner + owners * (pos % (plan["clients"] // (20 * owners))))
+        yield sock, seq[sock], owner, write
         seq[sock] += 1
     check(issued == model.counts, "rotation disagrees with schedule")
 
