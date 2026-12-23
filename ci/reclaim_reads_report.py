@@ -21,7 +21,10 @@ YIELD_ORDERS = ("NY", "YN", "NYYN", "YNNY")
 LAYOUT_ORDERS = (*YIELD_ORDERS, *WIDTH_ORDERS, "OR", "RO", "ORRO", "ROOR", "orRO", "roOR", "orROORro", "roORROor")
 DRAIN_ORDERS = ("APD", "DPA", "APDDPA", "DPAAPD", "PD", "DP", "PDDP", "DPPD")
 DRAIN_MS = 100
-ROOM_ORDERS = ("AH", "HA", "AHHA", "HAAH")
+ROOM_ORDERS = ("AH", "HA", "AHHA", "HAAH", "HE", "EH", "HEEH", "EHHE")
+IDLE_MODES = ("D", "E")
+PACED_MODES = ("P", *IDLE_MODES)
+ROOM_MODES = ("H", "E")
 ROOM_PCT = 76
 ORDERS = [*ROOM_ORDERS, *DRAIN_ORDERS, *LAYOUT_ORDERS, "UL", "LU", "ULLU", "LUUL", "AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
 
@@ -174,7 +177,7 @@ def validate(row, stream, merged, *, control=False, paced=False, settled=False, 
     check(written >= 3 * writes * 4096, "missing foreground write traffic")
     bounds = cleaning_plan(plan, load["routing"], 3000)
     if extra_room:
-        check(settled and not (control or merged or paced or post_cleanup) and row["trial_pct"] == ROOM_PCT,
+        check(settled and not (control or merged or post_cleanup) and row["trial_pct"] == ROOM_PCT,
               "wrong headroom comparison")
         pct = ROOM_PCT
         bounds = cleaning_plan(plan, dict(load["routing"], ring_start_pct=pct), 3000)
@@ -330,15 +333,15 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
         stream = verify(path/"stream.txt", deadlines=True, timing=True, wait_bounds=bool(post_cleanup) or mode in SOCKET_POLICIES)
         timing = stream.pop("timing")
         waits = stream.pop("no_prior_wait", None)
-        check(row.get("reclaim_idle_ms", 0) == (DRAIN_MS if mode == "D" else 0), "wrong idle timer")
-        if order in DRAIN_ORDERS:
+        check(row.get("reclaim_idle_ms", 0) == (DRAIN_MS if mode in IDLE_MODES else 0), "wrong idle timer")
+        if order in DRAIN_ORDERS or mode in IDLE_MODES:
             check(settled and "reclaim_idle_ms" in row, "idle drain needs full settlement")
-        summary = validate(row, stream, mode == "B", control=mode == "C", paced=mode in ("P", "D"),
-                           settled=settled, post_cleanup=post_cleanup, extra_room=mode == "H")
+        summary = validate(row, stream, mode == "B", control=mode == "C", paced=mode in PACED_MODES,
+                           settled=settled, post_cleanup=post_cleanup, extra_room=mode in ROOM_MODES)
         check(("midpoint" in row) == (order in ROOM_ORDERS), "unexpected or missing mid-run sample")
         if order in ROOM_ORDERS:
             from cleanup_room import split
-            check(settled and not post_cleanup and not row.get("paced"), "need an unpaced settled run")
+            check(settled and not post_cleanup, "need a settled run without a checkpoint")
             summary["halves"] = split(row, path/"stream.txt", stream, summary)
         if mode in SOCKET_POLICIES:
             check(stream.get("routing") == route_totals(stream["live"], SOCKET_POLICIES[mode]),

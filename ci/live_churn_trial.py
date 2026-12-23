@@ -20,7 +20,8 @@ from durable_report import check
 from insert_report import churn_traffic
 from resume_capacity import HOST, LOADER, OWNERS, certificates, env, four_controllers, kill, serve, target
 from route_capacity import LIMIT, parse, plan
-from reclaim_reads_report import (DRAIN_MS, DRAIN_ORDERS, LAYOUT_ORDERS, ORDERS, ROOM_ORDERS, ROOM_PCT,
+from reclaim_reads_report import (DRAIN_MS, DRAIN_ORDERS, IDLE_MODES, LAYOUT_ORDERS, ORDERS,
+                                  PACED_MODES, ROOM_MODES, ROOM_ORDERS, ROOM_PCT,
                                   SOCKET_POLICIES, WIDTH_ORDERS, YIELD_ORDERS, control_trigger)
 import set_commands
 import set_layout_trial
@@ -63,7 +64,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     layouts = comparison in LAYOUT_ORDERS
     triggers = dict.fromkeys("ABPDIMULORorNWY", 75)
     if comparison in ROOM_ORDERS:
-        triggers["H"] = ROOM_PCT
+        triggers.update(dict.fromkeys(ROOM_MODES, ROOM_PCT))
     if comparison and "C" in comparison:
         # Fail before allocating the images if this schedule cannot
         # separate foreground work from automatic reclamation.
@@ -251,8 +252,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         # Lowercase runs restore the same source with recording disabled.
         recorded = publications and mode.isupper()
         combined = mode == "B"
-        paced = mode in ("P", "D")
-        idle_ms = DRAIN_MS if mode == "D" else 0
+        paced = mode in PACED_MODES
+        idle_ms = DRAIN_MS if mode in IDLE_MODES else 0
         folder = output/f"{trial}-{mode}"
         folder.mkdir()
         print("restoring", folder.name, count, flush=True)
@@ -312,7 +313,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                   "unexpected read policy or cleaning trigger")
             check(info["pace_reclaim"] == paced and info["reclaim_idle_ms"] == idle_ms,
                   "unexpected cleaner pacing")
-            if comparison in DRAIN_ORDERS:
+            if comparison in DRAIN_ORDERS or mode in IDLE_MODES:
                 extra["reclaim_idle_ms"] = info["reclaim_idle_ms"]
             pacing = [{k: info[f"reactor_{i}_ring_reclaim_{k}"] for k in ("growth", "timer", "pressure")}
                       for i in range(OWNERS)] if paced else []
@@ -368,7 +369,7 @@ if __name__ == "__main__":
                      "--compare-reclaim-width", "--compare-reclaim-yield", choices=ORDERS,
                      help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages, "
                           "D paces by pages and drains after 100 ms of write inactivity, "
-                          "H uses a 76 percent trigger and samples traffic at the midpoint, "
+                          "H uses a 76 percent trigger, E adds page pacing and idle drain at that trigger, "
                           "I scans during foreground publication, M also scans during maintenance, "
                           "U uses mixed socket placement, L sends to the owning reactor, "
                           "O uses ordinary set pages, R rotates through 512 descriptor pages, "

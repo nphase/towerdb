@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from durable_report import check
-from reclaim_reads_report import compare, DRAIN_MS, DRAIN_ORDERS, ROOM_ORDERS
+from reclaim_reads_report import compare, DRAIN_MS, DRAIN_ORDERS, IDLE_MODES, PACED_MODES, ROOM_ORDERS
 
 ORDERS = DRAIN_ORDERS + ROOM_ORDERS
 
@@ -17,8 +17,8 @@ def reconcile(t, row):
     mode = t["trial"].split("-")[1]
     check(n in (16000, 1000000) and sample["timeout_s"] == (600 if n == 16000 else 1800),
           "wrong fixture or settlement timeout")
-    check(row.get("reclaim_idle_ms", 0) == (DRAIN_MS if mode == "D" else 0)
-          and row["paced"] == (mode in ("P", "D")), "unexpected drain policy")
+    check(row.get("reclaim_idle_ms", 0) == (DRAIN_MS if mode in IDLE_MODES else 0)
+          and row["paced"] == (mode in PACED_MODES), "unexpected drain policy")
     if row["paced"]:
         for cleaner, reasons in zip(row["cleaner"], row["pacing"], strict=True):
             # One unclassified start per lap. In the settled sample there

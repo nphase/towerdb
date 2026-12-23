@@ -12,6 +12,7 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"ci"))
 from reclaim_reads_report import ROOM_PCT, cleaning_plan, validate, verify
 from cleanup_room import observe, split
+from drain_report import load, tables
 from capacity_plan import trigger
 
 records = root / "docs/results/reclaim-reads/drain"
@@ -71,3 +72,35 @@ with tempfile.TemporaryDirectory() as tmp:
         bad = deepcopy(mid)
         bad["owners"][0][k] += 10**8
         reject(lambda: split(dict(row, midpoint=bad), path, synthetic, summary))
+
+
+# These measurements are independent of the overloaded local runs.
+report = (root / "docs/cleanup-room.md").read_text()
+
+
+def recorded(folder, order, count, seconds, expired):
+    rows = load(records / folder, order)
+    for t, mode in zip(rows, order, strict=True):
+        assert t["trial_pct"] == (76 if mode in ("H", "E") else 75)
+        assert ("pacing" in t) == (mode == "E")
+        assert t["seconds"] == seconds and t["keys"] == count and t["expired"] == expired
+        assert t["sets"] == 450*seconds and t["gets"] == 2550*seconds
+        mid = t["halves"]
+        assert mid["before_next"] and mid["cleaning_owners"] == 4
+        assert abs(mid["observed_sets"] - t["sets"]//2) < 100
+        assert mid["first"]["late"] + mid["second"]["late"] == t["late"]
+        assert mid["first"]["missed"] + mid["second"]["missed"] == t["missed"]
+        assert mid["first"]["gets"] == mid["second"]["gets"] == t["gets"]//2
+        assert mid["copied"] + mid["later_copied"] == t["settlement"]["relocated"]
+        assert mid["written"] + mid["later"] == t["write_bytes"]
+        assert all(0 <= o["left"] <= 12 for o in t["by_owner"])
+    for table in "\n".join(tables(rows)).split("\n\n"):
+        assert table in report, "headroom results out of date"
+    return rows
+
+
+a, h = recorded("room-pilot", "AH", 16000, 12, 339)
+assert a["missed"] == h["missed"] == 0
+assert h["settlement"]["stale_pages"] - a["settlement"]["stale_pages"] == 658
+assert .704 < h["write_bytes"]/a["write_bytes"] < .705
+assert .784 < h["halves"]["later"]/a["halves"]["later"] < .785
