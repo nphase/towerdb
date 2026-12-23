@@ -4,6 +4,8 @@
 
 These runs explain a [local refusal](owner-window.md#the-interrupted-runs) under heavy overload. The [original 47.25 ms SSD incident](remote-ssd.md#what-caused-the-47-ms-tail) used different hosts and concurrency. We still lack its first delayed exchange.
 
+The [rate comparison](rate-sweep.md) replays 24,000 commands from identical controller images with a 16-request window. It measures where GETs cross the latency target and which commands are still waiting to dispatch at each second.
+
 ## Workload
 
 Each run had four native reactors, four file-backed SPDK NVMe/TCP controllers on one target poller, 500 persistent mutual TLS sockets, two client pollers and no value cache. All processes shared one Linux ARM64 Docker guest. The load consists of the last 16,000 IDs below 100 billion, eight-byte keys and 8 KiB values. Per-run seeds change the bytes. Each socket has at most one outstanding request. All trials use the same 85/15 arrival order at 16,000 commands/s, including 100 ms expiries. Both durability barriers remain enabled. The write-group limit is eight.

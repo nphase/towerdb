@@ -159,7 +159,7 @@ def publications(records, queues):
     return dict(groups=len(groups), sizes=sizes, ns=prefix[-1], phases=totals, queued_ns=overlap)
 
 
-def analyze(folder):
+def analyze(folder, observe=None):
     plan, recovered, stop = receipt(folder)
     count, sockets = plan["rate"]*plan["seconds"], plan["clients"]
     server = read(folder, "requests.bin.gz", REQUEST.size*count)
@@ -228,16 +228,21 @@ def analyze(folder):
         overlap[owner].append((finish, -1, write, sock))
         totals = o["stages"][int(write)]
         elapsed = 0
+        intervals = [] if observe is not None else None
         for name, a, b in spans(row, due, sent, finish, start, previous[sock]):
             if name == "pacing":
                 check(a <= eligible <= b and b == sent, "invalid pacing interval")
                 continue
             check(sent <= a <= b <= finish, "stage outside exchange")
+            if intervals is not None:
+                intervals.append((name, a, b))
             totals[name] += b-a
             elapsed += b-a
             if name == "queue" and (o["longest_queue"] is None or b-a > o["longest_queue"]["ns"]):
                 o["longest_queue"] = dict(slot=slot, socket=sock, write=write, ns=b-a, begin=a, end=b)
         check(elapsed == finish-sent, "exchange stage mismatch")
+        if observe is not None:
+            observe(slot, sock, owner, write, due, previous[sock], eligible, sent, row[6]-start, finish, intervals)
         if not write:
             blocked += max(previous[sock]-due, 0)
         previous[sock] = finish

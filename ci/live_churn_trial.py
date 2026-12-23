@@ -33,6 +33,7 @@ import client_placement
 import read_interval
 import live_stalls
 import live_stages
+import recovery_audit
 
 
 def owner_progress(info):
@@ -68,7 +69,15 @@ def failure_snapshot(client, folder, phase, seconds):
 def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False, trace=False, stages=False,
         post_cleanup=None, publications=False, join=False, sockets=None, read_seconds=0, capture_window=None,
         capture_even_pairs=False, capture_stages=False, peer=None, capture_target=False, capture_cpu=False,
-        owner_window=None, trace_sockets=False, roomy_log=False, coalesce_sets=False):
+        owner_window=None, trace_sockets=False, roomy_log=False, coalesce_sets=False, sweep=None,
+        audit_recovery=False):
+    check(not audit_recovery or (sweep and reopen_pct == 95), "offline audit requires a sweep and 95% reopen")
+    if sweep is not None:
+        check(sweep and not any((comparison, settle, trace, stages, post_cleanup, publications, join,
+                                read_seconds, capture_window, peer, roomy_log, coalesce_sets, trace_sockets))
+              and sockets and sockets > 20 and owner_window
+              and all(case.seconds * case.rate == seconds * rate for case in sweep),
+              "expected fixed-work split-socket trials")
     first = LIMIT - count
     routes = root/"routes.json"
     routes.write_bytes(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
@@ -90,7 +99,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         masks = client_placement.masks(topology, prepare=comparison in client_placement.PINNED)
     if comparison in ROOM_ORDERS or comparison in read_interval.DUTY_ORDERS or vary_client:
         triggers.update(dict.fromkeys(ROOM_MODES, ROOM_PCT))
-    if comparison and "C" in comparison:
+    if (comparison and "C" in comparison) or (sweep and any(c.no_clean for c in sweep)) or audit_recovery:
         # Fail before allocating the images if this schedule cannot
         # separate foreground work from automatic reclamation.
         triggers["C"] = control_trigger(
@@ -236,6 +245,9 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         maintenance = ["--allow-shard-checkpoints"] if post_cleanup else []
         recording = "commands" in extra
         with target(root, media, epoch) as counters, set_layout_trial.recording(recording) as watch:
+            if audit_recovery:
+                audit = dict(start=recovery_audit.inspect(opts, counters))
+                common.extend(["--expiry-budget", "1"])
             start = time.monotonic_ns()
             with serve(OWNERS, *common, *maintenance, watch_fd=watch, **opts) as (proc, client):
                 reopen = time.monotonic_ns() - start
@@ -248,12 +260,19 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                       and recovered["commands"] == seconds * rate, "incomplete recovery")
                 check(recovered["owner_counts"]["keys"] == loaded["routing"]["observed_keys"],
                       "recovery routing disagrees with the initial load")
+                if audit_recovery:
+                    audit["state"] = recovery_audit.snapshot(client.info())
                 first = counters()
                 recovery_writes = first["bytes_written"]
                 if post_cleanup:
                     print("checkpoint", folder.name, post_cleanup, flush=True)
                     lap = settle_cleaning.explicit_pass(client, first, post_cleanup)
                 kill(proc)
+            if audit_recovery:
+                audit["end"] = recovery_audit.inspect(opts, counters)
+                check(counters()["bytes_written"] == recovery_writes, "late recovery writes")
+                recovery_audit.validate(audit, recovery_writes, recovered["owner_counts"])
+                extra["audit"] = audit
             if post_cleanup:
                 lap["final"] = counters()
                 if recording:
@@ -280,7 +299,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 check(not any(lap["recovery"]["bytes_written"]), "unexpected recovery writes")
             extra["pass"] = lap
         if not comparison:
-            extra["traffic"] = churn_traffic(loaded, recovered, load_bytes, written)
+            if not sweep:
+                extra["traffic"] = churn_traffic(loaded, recovered, load_bytes, written)
             if sockets and sockets > 20:
                 extra["owners"] = owner_progress(info)
                 check(info["coalesce_sets"] == coalesce_sets and info["group_sets"] == 8,
@@ -311,13 +331,13 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 check(loaded["written"] == count and loaded["routing"]["observed_keys"] == layout["counts"]
                       and client.info()["checkpoints"] == 0, "load crossed cleaning trigger")
                 print("loaded", count, layout["counts"], flush=True)
-                if comparison:
+                if comparison or sweep:
                     kill(proc)
                 else:
                     load_bytes = counters()["bytes_written"]
                     result, info, _ = issue(proc, client, output, timing_fd=clock)
             written = counters()["bytes_written"]
-        if not comparison:
+        if not (comparison or sweep):
             recover(output, images, result, info, written)
             return
 
@@ -326,13 +346,9 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     replacements = set_layout_trial.Replacements(root, images, opts, pages) if layouts else None
     baseline = replacements.hashes if layouts else [checksum(path) for path in images]
     digests = set()
-    for trial, mode in enumerate(comparison, 1):
-        # Lowercase runs restore the same source with recording disabled.
-        recorded = publications and mode.isupper()
-        combined = mode == "B"
-        paced = mode in PACED_MODES
-        idle_ms = DRAIN_MS if mode in IDLE_MODES else 0
-        folder = output/f"{trial}-{mode}"
+    for trial, arm in enumerate(sweep or comparison, 1):
+        mode = None if sweep else arm
+        folder = output/(arm.name if sweep else f"{trial}-{mode}")
         folder.mkdir()
         print("restoring", folder.name, count, flush=True)
         with tempfile.TemporaryDirectory(dir=root) as tmp:
@@ -348,6 +364,30 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                         os.fsync(out.fileno())
                     copies[dest] = ident
                 check([checksum(path) for path in copies] == baseline, "image copy mismatch")
+            if sweep:
+                rate, seconds, coalesce_sets, trace_sockets = arm.rate, arm.seconds, arm.combine, True
+                options = flags + (["--coalesce-sets"] if coalesce_sets else [])
+                pct = triggers["C"] if arm.no_clean else 75
+                options[options.index("--ring-start-pct")+1] = str(pct)
+                with live_stages.socket_recording(folder, rate * seconds, True) as (req, clock):
+                    with trial_target(copies, 2 * trial, folder) as counters:
+                        with serve(OWNERS, *options, request_fd=req, **opts) as (proc, client):
+                            check(not any(counters()["bytes_written"]), "unexpected writes on open")
+                            result, info, _ = issue(proc, client, folder, timing_fd=clock)
+                        final = counters()
+                    check(info["ring_start_pct"] == pct, "unexpected cleaning trigger")
+                    if arm.no_clean:
+                        check(info["checkpoints"] == 0 and not any(o["ring_async_commits"] for o in owner_progress(info)),
+                              "unexpected control cleaning")
+                    digests.add(recover(folder, copies, result, info, final["bytes_written"],
+                                        epoch=2 * trial + 1, hashes=baseline, trial_pct=pct))
+                check(len(digests) == 1, "changed workload across rates")
+                continue
+            # Lowercase runs restore the same source with recording disabled.
+            recorded = publications and mode.isupper()
+            combined = mode == "B"
+            paced = mode in PACED_MODES
+            idle_ms = DRAIN_MS if mode in IDLE_MODES else 0
             options = flags + (["--coalesce-reclaim-reads"] if combined else [])
             if paced:
                 options.append("--pace-reclaim")
