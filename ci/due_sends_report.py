@@ -95,7 +95,7 @@ def rejected(folder, order):
     from reclaim_reads_report import cleaning_plan, read_interval, validate
 
     check(order in PRIORITY_PILOTS, "expected eight trials for a rejected pilot")
-    baseline = None
+    baseline = window = None
     results = []
     for i, mode in enumerate(order, 1):
         name = f"{i}-{mode}"
@@ -135,8 +135,10 @@ def rejected(folder, order):
             item["rejection"] = dict(reason=str(error), reply_ns=max(0, early), rpc_ns=max(0, late))
         if recorded:
             capture = stream["capture"]
-            check((capture["first"], capture["last"]) == (6, 11) and "worker_cpu" in capture
-                  and "poller" in row["paired"], "unexpected diagnostic capture")
+            if window is None:
+                window = (capture["first"], capture["last"])
+            check((capture["first"], capture["last"]) == window and window in ((1, 16), (6, 11))
+                  and "worker_cpu" in capture and "poller" in row["paired"], "unexpected diagnostic capture")
         measurements(item, path, stream, row)
         results.append(item)
     check(any("rejection" in r for r in results), "expected failed phase sampling")
@@ -149,10 +151,42 @@ def measurements(item, path, stream, evidence):
         item["moved"] = {k: counts[k+"0"] + counts[k+"1"] for k in ("turns", "doubles", "gets", "sets")}
     if "capture" in stream:
         check("paired" in evidence, "need paired request traces")
+        from live_pair_report import Paths
         progress = Progress(stream["live"]["rate"])
-        check(live_pair.inspect(path, stream, progress.observe) == evidence["paired"], "changed paired trace")
+        full = stream["capture"]["rows"] == stream["commands"]
+        paths = Paths(progress.rate) if full else None
+        gaps = None
+
+        def observe(r, s, parts):
+            progress.observe(r, s, parts)
+            if paths:
+                paths.observe(r, s, parts)
+
+        def target(origin, trace):
+            nonlocal gaps
+            if paths:
+                paths.target(origin, trace)
+                gaps = Gaps((origin+a, origin+b) for a, b, cpu in trace["gaps"])
+
+        check(live_pair.inspect(path, stream, observe, target=target) == evidence["paired"],
+              "changed paired trace")
         item["progress"] = progress.totals()
         item["after_send"] = after_send(progress.rows)
+        if paths and gaps is not None:
+            # A full schedule has no unknown queue entering the recording.
+            from live_queue_replay import replay
+            result = replay(progress.rows, stream["live"]["rate"], gaps)
+            actual = result["results"]["actual"]
+            check(result["carry"] == 0 and result["gets"] == item["progress"]["gets"]
+                  and actual["late"] == item["late"] and actual["p99"] == stream["get_p99_ns"]
+                  and actual["long"] == item["progress"]["long"], "incomplete queue replay")
+            item["replay"] = result["results"]
+            counts = paths.counts[SSD_FLOOR]
+            check(not counts["clipped"] and counts["get_head"] + counts["set_head"] == actual["long"]
+                  and counts["wait"] == item["progress"]["inherited"]
+                  and counts["data"] == item["progress"]["reads"], "inconsistent queue origins")
+            item["queues"] = dict(heads=len(paths.heads), gets=counts["get_head"], sets=counts["set_head"],
+                                  peak=paths.poller["peak"])
 
 
 def report(folder, order):
@@ -196,6 +230,26 @@ def table(results):
             for op, counts in r.get("after_send", {}).items():
                 values = " | ".join(f"{counts[k]:,}" for k in ("samples", "ready", "sent", "gap", "busy", "first", "retry"))
                 lines.append(f'| {r["trial"]} | {op.upper()} | {values} |')
+    if any("replay" in r for r in results):
+        lines.extend(["", "| Trial | Queues | GET at front | SET at front | Peak read slot | Read ms | Target gaps ms |",
+                      "|---|---:|---:|---:|---:|---:|---:|"])
+        for r in results:
+            if "queues" in r:
+                q = r["queues"]
+                p = q["peak"]
+                detail = (f'{p["slot"]:,} | {p["data"]/1e6:.3f} | {p["gaps"]/1e6:.3f}' if p else "— | — | —")
+                lines.append(f'| {r["trial"]} | {q["heads"]} | {q["gets"]:,} | {q["sets"]:,} | {detail} |')
+        lines.extend(["", "| Trial | Time removed | GET p99 ms | Late GETs | Long GETs |",
+                      "|---|---|---:|---:|---:|"])
+        for r in results:
+            if "replay" not in r:
+                continue
+            for mode, title in (("actual", "None"), ("queues", "All owner queues"),
+                                ("target", "Target gaps during service"), ("worker", "Client worker gaps"),
+                                ("service", "All server service"), ("rtt", "All round trips"),
+                                ("dispatch", "Round trips and dispatch gaps")):
+                m = r["replay"][mode]
+                lines.append(f'| {r["trial"]} | {title} | {m["p99"]/1e6:.3f} | {m["late"]:,} | {m["long"]:,} |')
     if any("rejection" in r for r in results):
         lines[:0] = ["**Rejected comparison.** These are individual observations only.", "",
                      "| Trial | Failed check | Reply overrun ms | Controller overrun ms |",

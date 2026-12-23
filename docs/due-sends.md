@@ -2,7 +2,7 @@
 
 TowerDB's [load generator](../tools/latency.cpp) can test whether sending ready requests earlier helps scheduled GET latency. The default is still round robin. In [earlier measurements](client-cpu.md#seconds-6-through-11), workers spent at least 250 µs on other connections while 993 prepared GETs waited to send.
 
-**Decision.** Keep the default. [Two full series](#two-rejected-comparisons) passed 256,000 restart checks and failed the timing comparison. Among the captured GETs that reached 47.186 ms, 95.3% had waited at least that long for the previous reply.
+**Keep round robin as the default.** Priority reduced late GETs by 68.3% in [one valid comparison](#reversing-all-eight-positions), but missed 19 of 64 one-second targets. The other three series missed sampling boundaries. In the [complete traces](#recording-all-16-seconds), 98.9% of GETs reaching 47.186 ms had already waited that long for the previous reply. Repeat on independent hosts before changing client defaults.
 
 ## What changes
 
@@ -25,6 +25,133 @@ Both completed runs accepted all 5,400 durable SETs and checked all 16,000 IDs a
 
 After server and target exit, the [cold scan](results/reclaim-reads/due-timeout/3-T/interrupted.json) checked all 16,000 IDs. It found 15,941 live values and 59 expected absences. **All 11 unresolved SETs, including the timed-out one, had the attempted value.** Their outcomes remain separate from the acknowledged count. The four namespaces recorded no recovery writes. This exercises process restart on the same software target. Physical power loss remains untested.
 
+## Reversing all eight positions
+
+[This series](results/reclaim-reads/due-reverse) used [c50dd46](https://github.com/nphase/towerdb/commit/c50dd46a5fae0f8312e0fd57ac861b135c68a82f). T took the first and seventh positions that failed in the two earlier series. Both policies passed the phase checks this time, including verification that cleaning finished before writes resumed. A quieter host coincided with much shorter delays across both policies. The reversal alone cannot explain the change.
+
+Each trial checked 16,000 IDs after restart and accepted all 5,400 durable SETs. Within each of the four pairs, **T had lower scheduled GET and SET p99 and fewer late GETs**. Over 170,400 GETs per policy, G missed 7,251 deadlines (4.26%) and T missed 2,295 (1.35%). T promoted just 325 GETs and 55 SETs. These counters cover the full schedule. They do not show that a particular promotion prevented a later queue.
+
+T missed **19 of 64** one-second p99 targets and G missed **26 of 64**. In the third pair T missed six seconds to G's three despite having the lower overall p99. Only 1-T met the full-run target at 187.647 µs and its worst second still reached 2.658 ms. No run met the deadline in every second.
+
+| Trial | Traced | GETs moved | SETs moved | GET p99 ms | Dispatch ms | Round trip ms | SET p99 ms | Late GETs | Missed seconds |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-T | no | 17 | 4 | 0.188 | 0.000 | 0.184 | 0.364 | 279 | 3 |
+| 2-G | no | — | — | 0.280 | 0.006 | 0.267 | 0.599 | 525 | 6 |
+| 3-G | yes | — | — | 23.986 | 19.464 | 2.912 | 39.518 | 2,444 | 8 |
+| 4-T | yes | 171 | 28 | 0.550 | 0.013 | 0.378 | 1.896 | 679 | 5 |
+| 5-G | no | — | — | 18.088 | 13.615 | 2.572 | 28.410 | 2,010 | 3 |
+| 6-T | no | 69 | 10 | 0.381 | 0.007 | 0.345 | 0.700 | 662 | 6 |
+| 7-T | yes | 68 | 13 | 0.356 | 0.003 | 0.332 | 0.822 | 675 | 5 |
+| 8-G | yes | — | — | 43.385 | 38.535 | 2.806 | 60.031 | 2,272 | 9 |
+
+| Trial | Prior reply | Ready GETs delayed | Ready p99 µs | GET reply p99 µs | SET reply p99 µs | GET gaps | SET gaps | Long GETs | Inherited | Storage |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3-G | 13 | 53 | 18.0 | 1,452.0 | 580.6 | 111 | 1 | 0 | 0 | 0 |
+| 4-T | 0 | 5 | 3.0 | 212.5 | 243.5 | 5 | 1 | 0 | 0 | 0 |
+| 7-T | 0 | 2 | 0.5 | 156.9 | 376.8 | 0 | 1 | 0 | 0 | 0 |
+| 8-G | 0 | 0 | 0.6 | 151.0 | 283.1 | 0 | 0 | 0 | 0 | 0 |
+
+| Trial | Command | Samples | After ready | After send | Between visits | Other attempts | First attempts | Later attempts |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 3-G | GET | 17,100 | 113 | 30 | 21 | 14 | 3 | 10 |
+| 3-G | SET | 900 | 1 | 0 | 0 | 0 | 0 | 0 |
+| 4-T | GET | 17,100 | 13 | 0 | 0 | 0 | 0 | 0 |
+| 4-T | SET | 900 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 7-T | GET | 17,100 | 1 | 0 | 0 | 0 | 0 | 0 |
+| 7-T | SET | 900 | 2 | 0 | 0 | 0 | 0 | 0 |
+| 8-G | GET | 17,100 | 1 | 0 | 0 | 0 | 0 | 0 |
+| 8-G | SET | 900 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+**What the trace missed.** In seconds 6 through 11, G had 53 ready GETs wait at least 250 µs and T had seven. There were 111 long gaps between attempts on outstanding GETs with G and five with T. All 111 came from one run. In the full logs, GETs reached 47.186 ms in second 1 of 3-G, seconds 13 and 14 of 5-G, and second 5 of 8-G. None of those seconds had a trace. In 8-G the fifth second had 87.818 ms scheduled GET p99 and 84.935 ms dispatch p99. The recorded six seconds of that trial had no long gaps on pending GETs. The trace cannot explain that earlier burst.
+
+## Recording all 16 seconds
+
+**Sixty queues accounted for all 5,309 GETs at or above 47.186 ms.** Each queue starts with a command on a free connection and ends when the previous reply no longer delays the next scheduled arrival. In [the complete recordings](results/reclaim-reads/due-full), 5,251 of those GETs had already waited that long for the preceding command. The current GET's own read took that long in 45 cases. Of the 5,309 long GETs, 4,169 belonged to queues that started with a GET and 1,140 to queues that started with a SET. These counts describe queue membership. They cannot assign all delay to the first command.
+
+This series returned to the original order. We recorded **192,000** consecutive exchanges across four complete runs, including 170,400 GETs. The other four runs omitted tracing. All eight runs completed 5,400 durable writes and 16,000 restart checks each. The first control's last mixed reply arrived 15.366 ms after sampling started, invalidating the policy comparison. The recorded requests still let us replay the delays from empty connections through the last reply.
+
+**How much waiting could one change explain?** In 3-T, removing all recorded owner queues in [replay](../ci/live_queue_replay.py) left GET p99 at 291.504 ms, down from 385.352 ms. Removing time overlapping gaps in SPDK target polling during server service left 84.017 ms. Separately removing measured client worker gaps left 69.599 ms. Both processes shared one guest. The two gap estimates can cover the same pause. In the same trial, the longest storage read took 114.027 ms and its entire interval overlapped recorded target gaps. That does not distinguish an unscheduled poller from a poller doing other work.
+
+The last table keeps every scheduled arrival, advances completion on the same connection when a delay is removed and preserves the other measured costs. All server service covers admission through readiness. Even removing every round trip from 3-T left 1.567 ms p99 from dispatch and the queues it induced. Only after also removing measured dispatch gaps did this optimistic replay fall below 250 µs. This is a sensitivity test. No measured 3-T run achieved that latency.
+
+<details>
+<summary>Full schedules, queue origins and replay estimates</summary>
+
+**Rejected comparison.** These are individual observations only.
+
+| Trial | Failed check | Reply overrun ms | Controller overrun ms |
+|---|---|---:|---:|
+| 1-G | wrong sample time or SET prefix | 15.366 | 0.000 |
+
+| Trial | Traced | GETs moved | SETs moved | GET p99 ms | Dispatch ms | Round trip ms | SET p99 ms | Late GETs | Missed seconds |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-G | no | — | — | 715.129 | 708.837 | 32.539 | 243.270 | 19,578 | 16 |
+| 2-T | no | 496 | 92 | 15.892 | 9.830 | 2.054 | 29.786 | 2,641 | 13 |
+| 3-T | yes | 4,907 | 852 | 385.352 | 380.109 | 16.384 | 400.556 | 11,330 | 16 |
+| 4-G | yes | — | — | 95.814 | 89.391 | 5.734 | 122.290 | 2,688 | 6 |
+| 5-T | no | 992 | 28 | 42.795 | 36.766 | 4.948 | 1.090 | 3,026 | 8 |
+| 6-G | no | — | — | 0.404 | 0.001 | 0.245 | 1.755 | 517 | 4 |
+| 7-G | yes | — | — | 0.149 | 0.001 | 0.143 | 0.230 | 222 | 3 |
+| 8-T | yes | 95 | 12 | 0.422 | 0.001 | 0.385 | 1.329 | 604 | 4 |
+
+| Trial | Prior reply | Ready GETs delayed | Ready p99 µs | GET reply p99 µs | SET reply p99 µs | GET gaps | SET gaps | Long GETs | Inherited | Storage |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3-T | 6,098 | 1,029 | 1,012.7 | 16,351.2 | 72,089.6 | 3,839 | 1,049 | 4,626 | 4,590 | 36 |
+| 4-G | 1,429 | 284 | 127.1 | 5,636.1 | 9,584.6 | 992 | 146 | 683 | 661 | 9 |
+| 7-G | 91 | 40 | 0.5 | 131.3 | 209.7 | 74 | 16 | 0 | 0 | 0 |
+| 8-T | 41 | 42 | 0.9 | 371.7 | 1,269.8 | 92 | 17 | 0 | 0 | 0 |
+
+| Trial | Command | Samples | After ready | After send | Between visits | Other attempts | First attempts | Later attempts |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 3-T | GET | 42,600 | 2,648 | 1,219 | 793 | 624 | 86 | 544 |
+| 3-T | SET | 5,400 | 573 | 249 | 138 | 114 | 20 | 100 |
+| 4-G | GET | 42,600 | 820 | 295 | 199 | 174 | 25 | 156 |
+| 4-G | SET | 5,400 | 89 | 28 | 13 | 11 | 0 | 11 |
+| 7-G | GET | 42,600 | 56 | 17 | 13 | 6 | 2 | 4 |
+| 7-G | SET | 5,400 | 10 | 3 | 1 | 0 | 0 | 0 |
+| 8-T | GET | 42,600 | 169 | 30 | 27 | 23 | 8 | 22 |
+| 8-T | SET | 5,400 | 41 | 3 | 2 | 2 | 1 | 1 |
+
+| Trial | Queues | GET at front | SET at front | Peak read slot | Read ms | Target gaps ms |
+|---|---:|---:|---:|---:|---:|---:|
+| 3-T | 40 | 3,588 | 1,038 | 12,597 | 114.027 | 114.027 |
+| 4-G | 20 | 581 | 102 | 2,895 | 73.734 | 70.408 |
+| 7-G | 0 | 0 | 0 | 47,031 | 13.545 | 12.773 |
+| 8-T | 0 | 0 | 0 | 15,427 | 3.879 | 3.314 |
+
+| Trial | Time removed | GET p99 ms | Late GETs | Long GETs |
+|---|---|---:|---:|---:|
+| 3-T | None | 385.352 | 11,330 | 4,626 |
+| 3-T | All owner queues | 291.504 | 10,716 | 2,410 |
+| 3-T | Target gaps during service | 84.017 | 9,821 | 726 |
+| 3-T | Client worker gaps | 69.599 | 10,109 | 856 |
+| 3-T | All server service | 59.310 | 6,019 | 511 |
+| 3-T | All round trips | 1.567 | 1,173 | 21 |
+| 3-T | Round trips and dispatch gaps | 0.220 | 357 | 0 |
+| 4-G | None | 95.814 | 2,688 | 683 |
+| 4-G | All owner queues | 37.814 | 2,599 | 354 |
+| 4-G | Target gaps during service | 6.898 | 2,407 | 29 |
+| 4-G | Client worker gaps | 10.453 | 2,487 | 104 |
+| 4-G | All server service | 5.194 | 1,659 | 20 |
+| 4-G | All round trips | 0.149 | 333 | 0 |
+| 4-G | Round trips and dispatch gaps | 0.079 | 103 | 0 |
+| 7-G | None | 0.149 | 222 | 0 |
+| 7-G | All owner queues | 0.147 | 220 | 0 |
+| 7-G | Target gaps during service | 0.148 | 216 | 0 |
+| 7-G | Client worker gaps | 0.146 | 197 | 0 |
+| 7-G | All server service | 0.079 | 139 | 0 |
+| 7-G | All round trips | 0.001 | 45 | 0 |
+| 7-G | Round trips and dispatch gaps | 0.001 | 24 | 0 |
+| 8-T | None | 0.422 | 604 | 0 |
+| 8-T | All owner queues | 0.410 | 592 | 0 |
+| 8-T | Target gaps during service | 0.385 | 580 | 0 |
+| 8-T | Client worker gaps | 0.389 | 582 | 0 |
+| 8-T | All server service | 0.230 | 408 | 0 |
+| 8-T | All round trips | 0.001 | 44 | 0 |
+| 8-T | Round trips and dispatch gaps | 0.001 | 8 | 0 |
+
+</details>
+
 ## Two rejected comparisons
 
 **Keep round robin as the default.** The [first eight runs](results/reclaim-reads/due-boundary) and [the full repeat](results/reclaim-reads/due-repeat) both failed the sampling checks. We cannot say which policy was faster. Each used [e034f34](https://github.com/nphase/towerdb/commit/e034f346f746d2ed4017bffcf751804150d06f31) and a fresh 16,000-key population. Each restored the same image within that series. T moved 58,740 commands across the two series. All 86,400 durable SETs succeeded. All 16 restarts agreed on 15,661 live records and 339 expected absences, for 256,000 ID checks. The client missed the GET target in all 256 seconds. Of 681,600 scheduled GETs, 371,792 took at least 250 µs.
@@ -35,7 +162,7 @@ After server and target exit, the [cold scan](results/reclaim-reads/due-timeout/
 
 **Why both series failed.** In both, the first and seventh trials were round robin. In the first series, the first controller measurement finished after the read-only phase, and a mixed reply in trial seven arrived after the first sample. In the second series, both trials still had mixed replies outstanding at the first observation. The first controller measurement also ran late. The tables report positive overruns relative to the first sample and the scheduled end of the read-only phase. No trial was dropped. All timings below are descriptive. The [normal verifier](../ci/read_interval.py) rejects both sets.
 
-The next comparison should reverse which policy runs first and seventh. Keep the original arrival schedule, fixed thresholds and the four untraced controls. Use an independent client and record time inside repeat socket attempts to distinguish worker delays from work in the TLS and TCP paths.
+The [reversed series](#reversing-all-eight-positions) kept the arrival schedule, fixed thresholds and four untraced controls. The next test on independent hosts should distinguish time off CPU from active TLS and TCP work during repeat socket attempts.
 
 ### First series
 
@@ -149,7 +276,7 @@ TMPDIR=/dev/shm python3 -B /src/ci/live_hosts.py loopback /out/due \
 python3 -B /src/ci/due_sends_report.py /out/due GTTGTGGT
 ```
 
-Use `--order TGGTGTTG` on both client and server for the opposite order. This swaps the policies in every position and keeps the same recording windows. For comparisons on [independent hosts](live-pair.md#run-the-diagnostic), both peers need the same order and capture options.
+Reproduce the checked-in reverse order with `python3 -B ci/due_sends_report.py docs/results/reclaim-reads/due-reverse TGGTGTTG`. Use `--order TGGTGTTG` on both client and server for the opposite order. This swaps the policies in every position and keeps the same recording windows. For comparisons on [independent hosts](live-pair.md#run-the-diagnostic), both peers need the same order and capture options.
 
 From the repository root, verify the completed pair and the separate recovery evidence.
 
@@ -159,9 +286,10 @@ python3 -B tests/due_sends_test.py
 python3 -B tests/interrupted_recovery.py
 ```
 
-These two commands reproduce the tables for the rejected series. Each checks the original stream, restart, matched requests and sampling errors. Each exits with status 1 after printing the observations. Without `--rejected`, the report stops at the first failed timing check.
+These commands reproduce the tables for the rejected series. The full recording uses `--window 1 16` in place of `--window 6 11`. Each checks the original stream, restart, matched requests and sampling errors. Each exits with status 1 after printing the observations. Without `--rejected`, the report stops at the first failed timing check.
 
 ```sh
 python3 -B ci/due_sends_report.py docs/results/reclaim-reads/due-boundary GTTGTGGT --rejected
 python3 -B ci/due_sends_report.py docs/results/reclaim-reads/due-repeat GTTGTGGT --rejected
+python3 -B ci/due_sends_report.py docs/results/reclaim-reads/due-full GTTGTGGT --rejected
 ```

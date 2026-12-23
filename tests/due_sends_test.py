@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"ci"))
-from due_sends_report import Progress, after_send, rejected, report, table
+from due_sends_report import SSD_FLOOR, Progress, after_send, rejected, report, table
 from live_capture import Row
 from stream_check import check_send_policy, fields, verify
 
@@ -91,7 +91,8 @@ later = after_send([(request, server(20000, 40000, 1550000)), (other, anchor)])
 assert later["get"] == dict(samples=1, ready=1, sent=0, gap=0, busy=0, first=0, retry=0)
 reject(after_send, [(request, server(20000, 1800000, 1800000)), (other, anchor)])
 
-def check_pilot(trials, order="GTTGTGGT"):
+
+def check_pilot(trials, order="GTTGTGGT", *, full=False):
     assert "\n".join(table(trials)) in doc
     assert [r["trial"] for r in trials] == [f"{i}-{mode}" for i, mode in enumerate(order, 1)]
     for r in trials:
@@ -100,11 +101,11 @@ def check_pilot(trials, order="GTTGTGGT"):
             moved = r["moved"]
             assert moved["gets"] + moved["sets"] == moved["turns"] + moved["doubles"] > 0
         assert r["sets"] == 5400 and r["keys"] == 16000
-        assert r["missed"] == 16
+        assert 0 <= r["missed"] <= 16
         assert ("after_send" in r) == ("progress" in r) == (r["trial"][0] in "3478")
         if "progress" not in r:
             continue
-        for op, expected in (("get", 17100), ("set", 900)):
+        for op, expected in (("get", 42600 if full else 17100), ("set", 5400 if full else 900)):
             counts = r["after_send"][op]
             p = r["progress"]
             assert expected == p[op+"s"] == counts["samples"]
@@ -121,6 +122,7 @@ reject(report, a, "GTTGTGGT")
 reject(report, b, "GTTGTGGT")
 reject(rejected, a, "GT")
 first, second = rejected(a, "GTTGTGGT"), rejected(b, "GTTGTGGT")
+assert all(r["missed"] == 16 for r in first+second)
 assert check_pilot(first) == {"1-G": (0, 264429005), "7-G": (6809750, 0)}
 assert check_pilot(second) == {"1-G": (409141375, 328907922), "7-G": (283696167, 0)}
 captured = [r for r in first+second if "progress" in r]
@@ -129,3 +131,44 @@ assert sum(r["moved"][k] for r in first+second if "moved" in r for k in ("gets",
 assert [sum(r["progress"][k] for r in captured) for k in ("long", "inherited", "reads")] == [10841, 10332, 56]
 assert [sum(r["after_send"]["get"][k] for r in captured)
         for k in ("sent", "gap", "busy", "first", "retry")] == [8291, 5390, 4285, 490, 3833]
+
+reverse = base/"due-reverse"
+opposite = report(reverse, "TGGTGTTG")
+assert not check_pilot(opposite, "TGGTGTTG")
+reject(rejected, reverse, "TGGTGTTG")
+for i in range(0, 8, 2):
+    g, t = sorted(opposite[i:i+2], key=lambda r: "moved" in r)
+    assert all(t[k] < g[k] for k in ("late", "p99_ms", "set_p99_ms"))
+for mode, late, missed in [("G", 7251, 26), ("T", 2295, 19)]:
+    group = [r for r in opposite if r["trial"].endswith(mode)]
+    assert sum(r["late"] for r in group) == late and sum(r["missed"] for r in group) == missed
+assert [sum(r["moved"][k] for r in opposite if "moved" in r) for k in ("gets", "sets")] == [325, 55]
+assert [r["trial"] for r in opposite if r["p99_ms"] < .25] == ["1-T"]
+longest = {}
+for r in opposite:
+    log = reverse/r["trial"]/"stream.txt"
+    windows = [fields(line.split()[1:]) for line in log.read_text().splitlines() if line.startswith("WINDOW ")]
+    if "progress" in r:
+        assert not r["progress"]["long"]
+    for w in windows:
+        if w["max_ns"] >= SSD_FLOOR:
+            longest.setdefault(r["trial"], []).append(w["second"])
+assert longest == {"3-G": [1], "5-G": [13, 14], "8-G": [5]}
+
+complete = base/"due-full"
+reject(report, complete, "GTTGTGGT")
+whole = rejected(complete, "GTTGTGGT")
+assert check_pilot(whole, full=True) == {"1-G": (15365584, 0)}
+recordings = [r for r in whole if "progress" in r]
+assert [r["queues"]["heads"] for r in recordings] == [40, 20, 0, 0]
+assert [sum(r["queues"][op] for r in recordings) for op in ("gets", "sets")] == [4169, 1140]
+assert [sum(r["progress"][k] for r in recordings)
+        for k in ("long", "inherited", "reads")] == [5309, 5251, 45]
+for r in recordings:
+    replay = r["replay"]
+    assert replay["actual"]["p99"]/1e6 == r["p99_ms"] and replay["actual"]["late"] == r["late"]
+    assert replay["actual"]["long"] == r["progress"]["long"]
+    assert all(0 <= c["long"] <= c["late"] <= r["late"] for c in replay.values())
+slowest = recordings[0]
+assert slowest["queues"]["peak"]["data"] == slowest["queues"]["peak"]["gaps"] == 114026833
+assert slowest["replay"]["dispatch"]["p99"] < 250000 < slowest["replay"]["rtt"]["p99"]

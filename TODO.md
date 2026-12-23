@@ -230,7 +230,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Separate client preparation and polling gaps](docs/client-cpu.md) and bound worker CPU time in selected live recordings.
 - [x] [Verify recovery after a five-second SET timeout](docs/due-sends.md#interrupted-comparison) with bounded sends. Keep the 11 unresolved SETs separate from acknowledged writes.
 - [x] [Measure dispatch and progress on pending replies](docs/due-sends.md#two-rejected-comparisons) at the same rate with and without bounded send priority. Count inherited waits and preserve both rejected comparisons.
-- [ ] Reverse the policy in all eight positions. Require the same phase checks, four untraced controls and a full restart scan per trial before comparing policies.
+- [x] [Reverse the policy in all eight positions](docs/due-sends.md#reversing-all-eight-positions). Verify both mixed phases, four untraced controls and all 128,000 restart checks.
+- [x] [Record every command through startup and resumption](docs/due-sends.md#recording-all-16-seconds). Reconcile queue origins, earlier replies and target polling gaps in all four complete traces. Keep the comparison rejected when the untraced control misses a boundary.
+- [ ] Repeat both eight-run orders on isolated hosts and require every scheduled second to meet the target before changing the default.
 - [ ] Separate time off CPU from active TLS work during repeat socket attempts. Compare with a client on independent hardware.
 - [ ] Interleave additional placement pairs and compare with a separate client host. Record worker CPU residency and the first slow socket exchange, with a matching run without tracing.
 - [ ] Repeat the [failed drain comparison](docs/read-duty.md#one-million-keys-at-16000-operations-per-second) with a client on independent cores and a longer pause. Preserve the 30-second deadline and distinguish eventual completion from on-time cleanup.

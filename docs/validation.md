@@ -14,6 +14,8 @@ Read the [project overview](status.md) for a short account of each phase and the
 
 **Scanning behind blocked reads.** In the [four-owner comparison](probe-scan.md#mixed-traffic-and-cleanup), the server accepted 108,000 durable writes and all 64,000 restart checks passed. No one-second window passed the latency target. The [grouped overwrite interruptions](probe-scan.md#process-loss-during-an-overwrite) preserved every acknowledged group, including after switching between native and Seastar. The test kept the SPDK RAM target powered.
 
+**Reversed order and full traces.** [Reversing the order](due-sends.md#reversing-all-eight-positions) passed the timing checks and reduced late GETs in all four pairs. Priority missed the p99 budget in 19 of 64 seconds. A [separate full-window series](due-sends.md#recording-all-16-seconds) failed the first control's timing check. All 86,400 durable writes and 256,000 restart checks across the two series passed. Both used shared Linux guests and software storage.
+
 **Client visit order.** [Two eight-run series](due-sends.md#two-rejected-comparisons) checked 256,000 IDs across 16 restarts. Every second missed the GET budget. The first and seventh trials in both series failed the sampling checks. Keep the timings for diagnosis and exclude both series from the policy decision.
 
 **An unacknowledged write after a timeout.** In [a stalled priority trial](due-sends.md#interrupted-comparison), the client verified 921 SET replies before it stopped. The cold scan checked every ID and found the attempted values of all 11 unresolved SETs. The performance run failed.
