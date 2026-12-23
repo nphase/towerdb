@@ -21,6 +21,30 @@ GAP_FIELDS = {"slow_rtt", "slow_tight", "slow_gap", "max_rtt_ns", "max_rtt_gap_n
               "head_get", "head_set", "head_gap", "head_dispatch", "head_tight"}
 
 
+def check_clients(rows, folder):
+    """Re-read the compact server evidence and compare each original client ledger."""
+    from cycle_ledger import replay
+    from fill_report import read
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for row in rows:
+            case = row["case"]
+            original = folder/case
+            check(json.loads((original/"verified").read_text()) == row, "different recovery report")
+            # Give the parser only the case name. Every other field it
+            # returns must come from the client, including all versions.
+            work = Path(tmp)/case
+            work.mkdir()
+            (work/"result").write_text(json.dumps(dict(case=case)))
+            (work/"client").write_bytes((original/"client").read_bytes())
+            client = read(work)
+            _, versions, digest = replay(client)
+            check(client.pop("VERSIONS") == {f"k{i}": v for i, v in enumerate(versions)}
+                  and digest == row["digest"], "client version ledger")
+            check(all(row[k] == v for k, v in client.items()), "client summary differs")
+
+
 def verify_gaps(row, late):
     totals = dict(slow_rtt=0, head_get=0, head_set=0)
     for w in row["windows"]:

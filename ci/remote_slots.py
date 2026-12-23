@@ -3,17 +3,15 @@
 import argparse
 import json
 from pathlib import Path
-import tempfile
 
 from pcie_routes import replay as replay_routes
 from admission_report import exact_deadlines
 from cycle_ledger import expires, replay, write_volume
 from cycle_report import space_arm, wire_order
 from durable_report import check
-from fill_report import read
 from pcie_wait import no_prior_wait
 from wire_hosts import same_pair
-from wire_report import verify
+from wire_report import check_clients, verify
 
 
 def pairs(rows):
@@ -45,27 +43,6 @@ def pairs(rows):
             base, slot = sorted(matched, key=lambda r: r["info"]["reply_slots"])
             result.append((base, slot))
     return result
-
-
-def check_clients(rows, folder):
-    """Re-read the compact server evidence and compare each original client ledger."""
-    pairs(rows)
-    with tempfile.TemporaryDirectory() as tmp:
-        for row in rows:
-            case = row["case"]
-            original = folder/case
-            check(json.loads((original/"verified").read_text()) == row, "different recovery report")
-            # Give the parser only the case name. Every other field it
-            # returns must come from the client, including all versions.
-            work = Path(tmp)/case
-            work.mkdir()
-            (work/"result").write_text(json.dumps(dict(case=case)))
-            (work/"client").write_bytes((original/"client").read_bytes())
-            client = read(work)
-            _, versions, digest = replay(client)
-            check(client.pop("VERSIONS") == {f"k{i}": v for i, v in enumerate(versions)}
-                  and digest == row["digest"], "client version ledger")
-            check(all(row[k] == v for k, v in client.items()), "client summary differs")
 
 
 ORIGINAL = 47_185_920
@@ -179,5 +156,6 @@ if __name__ == "__main__":
     args = cli.parse_args()
     rows = list(map(json.loads, args.results.read_text().splitlines()))
     if args.clients:
+        pairs(rows)
         check_clients(rows, args.clients)
     report(rows)

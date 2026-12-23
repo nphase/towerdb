@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import struct
 
+from cycle_ledger import SIZES, key_id, width
 from durable_report import check
 import request_delivery as delivery
 from endpoint_report import LOAD, SERVER
@@ -15,7 +16,7 @@ from exchange_bounds import read_samples
 from owner_watch import sealed_recording
 from pcie_trace import REQUEST, STAGES, durations
 from queue_origins import is_write
-from reply_gaps import Clocks
+from reply_gaps import Clocks, rate_ceil
 from slow_chain import FLOOR, PERIOD as STEP
 import request_gaps
 import request_tcp
@@ -87,7 +88,26 @@ def peak_get(ends):
     return first, target
 
 
-def report(path, client_tcp, client_gaps, *, short=False):
+OUTSIDE = ("rtt", "service", "server", "poll", "unchanged", "tight", "minus_gap")
+
+
+def outside_counts(counts, rtt, probe, service, server, poll, unchanged, gap):
+    """Nest conservative GET miss counts. Round the excluded time UP."""
+    check(0 <= service <= server <= poll and 0 <= probe < rtt and 0 < gap <= rtt, "bad GET intervals")
+    counts["rtt"] += 1
+    for key, ns in (("service", service), ("server", server), ("poll", poll)):
+        remaining = rtt-probe-rate_ceil(ns, 100+delivery.RATE_ERROR)
+        if remaining < request_tcp.BUDGET:
+            return
+        counts[key] += 1
+    if unchanged:
+        counts["unchanged"] += 1
+        if gap < request_gaps.TIGHT:
+            counts["tight"] += 1
+            counts["minus_gap"] += remaining-gap >= request_tcp.BUDGET
+
+
+def report(path, client_tcp, client_gaps, *, short=False, queue_phases=False):
     count, keys = (16000, 800) if short else (LOAD, 58000)
     client_hash, trace_hash, socket_hash, sockets = delivery.read_recording(path, count)
     tcp = read_recording(path, count)
@@ -112,6 +132,9 @@ def report(path, client_tcp, client_gaps, *, short=False):
                   client_during=verified["during"], client_between=verified["between"], change_slots=0,
                   before_send=0, through_next_read=0, open_ends=0,
                   read_probe_late=0, send_probe_late=0, rate_error_percent=delivery.RATE_ERROR)
+    outside = result["outside"] = {str(v): dict.fromkeys(OUTSIDE, 0) for _, v in SIZES}
+    tail = result["tail"] = dict(scheduled=0, prior=0, dominated=0, rtt=0, lanes=0)
+    affected = set()
     changes = result["first_changes"] = []
     for j, (s, p) in enumerate(zip(SERVER.iter_unpack(sockets), request_tcp.ROW.iter_unpack(peer), strict=True)):
         reply = window(j, tcp, s, admits[j], ready[j], sends[j])
@@ -129,8 +152,21 @@ def report(path, client_tcp, client_gaps, *, short=False):
         totals = result[kind]
         totals["total"] += 1
         totals["late"] += ends[j]-j*STEP >= request_tcp.BUDGET
+        if kind == "GET" and ends[j]-j*STEP >= FLOOR:
+            prior = max(0, ends[j-LANES]-j*STEP) if j >= LANES else 0
+            tail["scheduled"] += 1
+            tail["prior"] += prior >= FLOOR
+            tail["dominated"] += 5*prior >= 4*(ends[j]-j*STEP)
+            tail["rtt"] += r["rtt_ns"] >= FLOOR
+            affected.add(j%LANES)
         if r["rtt_ns"] >= request_tcp.BUDGET:
             totals["late_rtt"] += 1
+            if kind == "GET":
+                gap, _ = request_gaps.ROW.unpack_from(gaps, j*request_gaps.ROW.size)
+                size = SIZES[width(key_id(j, keys))][1]
+                unchanged = send == 0 and not (reply["before_send"] or r["during"])
+                outside_counts(outside[str(size)], r["rtt_ns"], r["first_probe_ns"],
+                               ready[j]-admits[j], sends[j]-admits[j], sends[j]-s[2], unchanged, gap)
             if send is None:
                 totals["open_ends"] += 1
             elif send or r["during"]:
@@ -150,6 +186,7 @@ def report(path, client_tcp, client_gaps, *, short=False):
                                     gap_ns=gap, gap_end_ns=stop-starts[j],
                                     prior_ns=max(0, ends[j-LANES]-j*STEP) if j >= LANES else 0,
                                     start_ns=starts[j], followers_at_floor=followers(j, ends[j], count))
+    tail["lanes"] = len(affected)
     # Rejoin selected rows by lane and sequence, never by completion order.
     digest = sha256()
     with (path/"requests.bin").open("rb") as f:
@@ -162,6 +199,9 @@ def report(path, client_tcp, client_gaps, *, short=False):
                         result[name].update(origin=q[3], owner=q[4],
                                             server_ns=dict(zip(STAGES, durations(q), strict=True)))
     check(digest.digest() == trace_hash, "changed storage trace")
+    if queue_phases and tail["scheduled"]:
+        import queue_floor
+        result["backlog"] = queue_floor.analyze(path, samples, clock, tcp, peer, gaps, result)
     return result
 
 
@@ -216,6 +256,21 @@ def verify(row, result):
                "read_probe_late", "send_probe_late")) and
           max(result["read_probe_late"], result["send_probe_late"]) <= n, "invalid counter")
     verify_changes(result, n)
+    outside = result["outside"]
+    check(set(outside) == {str(v) for _, v in SIZES} and
+          sum(x["rtt"] for x in outside.values()) == rtt and
+          sum(x["unchanged"] for x in outside.values()) <= result["GET"]["no_change"],
+          "wrong outside totals")
+    for size, x in outside.items():
+        values = [x[k] for k in OUTSIDE]
+        check(set(x) == set(OUTSIDE) and all(type(v) is int and v >= 0 for v in values)
+              and values == sorted(values, reverse=True), "invalid bounds")
+        if "windows" in row:
+            check(x["rtt"] <= row["GET_"+size]["samples"], "too many misses for GET width")
+    if "windows" in row:
+        check(sum(x["tight"] for x in outside.values()) <= sum(w["slow_tight"] for w in row["windows"])
+              and result["longest_rtt_get"]["rtt_ns"] == max(w["max_rtt_ns"] for w in row["windows"]),
+              "different poll windows")
     for kind in ("GET", "SET"):
         t = result[kind]
         check(t["total"] == row[kind]["samples"] == n*(17 if kind == "GET" else 3)//20 and
@@ -258,6 +313,16 @@ def verify(row, result):
             match = dict(slot=j+1, client=x["during"], **{k: x[k] for k in
                          ("rtt_ns", "before_send", "through_next_read", "read_probe_ns", "send_probe_ns")})
             check(match in changes or len(changes) == LANES and j+1 > changes[-1]["slot"], "missing sample")
+    tail = result["tail"]
+    excess = tail["scheduled"]
+    check(all(type(v) is int and 0 <= v <= excess for v in tail.values()) and
+          excess <= late and tail["lanes"] <= LANES and
+          bool(tail["lanes"]) == bool(excess) == (row["GET"]["max_ns"] >= FLOOR) and
+          bool(tail["rtt"]) == (result["longest_rtt_get"]["rtt_ns"] >= FLOOR) and
+          tail["prior"] >= max(x["followers_at_floor"] for x in seen.values()), "wrong tail counts")
+    if "backlog" in result:
+        import queue_floor
+        queue_floor.verify(result, result["backlog"])
     a, b = result["first"], result["slowest_get"]
     check(a["slot"] <= b["slot"] and a["lane"] == b["lane"] and a["origin"] == b["origin"] and
           a["prior_ns"] == 0 and (a["slot"] == b["slot"]) == (b["prior_ns"] == 0), "wrong queue head")

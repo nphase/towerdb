@@ -82,6 +82,15 @@ for field, value in (("slot", 21), ("through_next_read", 2), ("client", -1), ("r
 reject(rt.verify_changes, dict(summary, first_changes=[]), 40)
 reject(rt.verify_changes, dict(summary, change_slots=2, first_changes=[sample, sample]), 40)
 
+# With 5% clock allowance, 101 ns rounds up to 107 ns. A residual
+# exactly on the 250 us deadline still misses. The last sample is open.
+bounds_at_limit = dict.fromkeys(rt.OUTSIDE, 0)
+for ns, quiet, gap in ((250107, True, 1), (250108, True, 1),
+                       (250109, False, 1), (250109, True, 50000)):
+    rt.outside_counts(bounds_at_limit, ns, 1, 100, 101, 101, quiet, gap)
+assert [bounds_at_limit[k] for k in rt.OUTSIDE] == [4, 4, 3, 3, 2, 1, 0]
+reject(rt.outside_counts, bounds_at_limit, 250107, 1, 110, 100, 101, True, 1)
+
 archive = repo/"docs/results/docker-reply-tcp.jsonl"
 if archive.exists():
     versions = [0]*800
@@ -102,6 +111,10 @@ if archive.exists():
             bad = deepcopy(report)
             bad[section][field] = -1
             reject(rt.verify, row, bad)
+        bad = deepcopy(report)
+        bad["outside"]["8192"]["tight"] = bad["outside"]["8192"]["unchanged"]+1
+        reject(rt.verify, row, bad)
+        reject(rt.verify, row, dict(report, tail=dict(report["tail"], lanes=21)))
         reject(rt.verify, row, dict(report, first_changes=[sample]))
         reject(rt.verify, row, dict(report, open_ends=19))
         reject(rt.verify, row, dict(report, trace_sha256="bad"))
