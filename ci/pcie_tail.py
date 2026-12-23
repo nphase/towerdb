@@ -348,32 +348,53 @@ def retransmit_counts(row):
     return counts
 
 
-def retransmission_report(original, root):
-    """Compare counters for the original failure and the distinct guarded SSD restarts."""
+def guarded_runs(root):
+    """Include the four short traces, counting each stopped region just once."""
     import json
-    groups = [[],[]]
     trials = set()
-    for suite in ("cycle-pcie","cycle-pcie-space","cycle-pcie-sockets","cycle-pcie-minute",
-                  "pcie-maintenance","pcie-commands","rotation","cache","partial","paired-rotation"):
-        for record in map(json.loads,(root/f"gce-{suite}.jsonl").read_text().splitlines()):
-            r = record.get("row",record)
-            key = r["case"],r["elapsed_ns"],r["server_elapsed_ns"]
+    for suite in ("cycle-pcie", "cycle-pcie-space", "cycle-pcie-sockets", "cycle-pcie-minute",
+                  "pcie-maintenance", "pcie-commands", "rotation", "cache", "partial", "paired-rotation",
+                  "delivery-cache", "duty", "reclaim-probes", "source", "reply-slots"):
+        for record in map(json.loads, (root/f"gce-{suite}.jsonl").read_text().splitlines()):
+            r = record.get("row", record)
+            key = r["case"], r["elapsed_ns"], r["server_elapsed_ns"]
             check(r["checked"] == r["plan"]["keys"] == 58000 and key not in trials,
                   "missing recovery or duplicated SSD measurement")
             trials.add(key)
-            groups[any(retransmit_counts(r))].append(r)
-    check(len(trials) == 65 and all(groups) and "failure" in original and "checked" not in original,
+            yield r
+
+
+def retransmission_report(original, root):
+    """Compare counters for the original failure and the distinct guarded SSD restarts."""
+    from pcie_wait import misses
+    groups = [[], []]
+    guarded = list(guarded_runs(root))
+    for r in guarded:
+        groups[any(retransmit_counts(r))].append(r)
+    check(guarded and all(groups) and "failure" in original and "checked" not in original,
           "incomplete SSD coverage")
     floor = validate_windows(original)[0]
-    yield "| Runs | Count | Client Δ | Server Δ | Highest GET p99 ms | Longest GET ms | Runs reaching original bin |"
-    yield "|---|---:|---:|---:|---:|---:|---:|"
+    yield "| Runs | Count | Client Δ | Server Δ | Highest GET p99 ms | Longest GET ms | Max ≥ original floor | p99 ≥ original floor |"
+    yield "|---|---:|---:|---:|---:|---:|---:|---:|"
     for label,rows in zip(("Original","Guarded, both zero","Guarded, either positive"),
                           ([original],*groups),strict=True):
         client,server = map(sum,zip(*(retransmit_counts(r) for r in rows)))
         reads = [r["GET"] for r in rows]
         yield (f"| {label} | {len(rows)} | {client} | {server} | "
                f"{max(g['p99_ns'] for g in reads)/1e6:.3f} | {max(g['max_ns'] for g in reads)/1e6:.3f} | "
-               f"{sum(g['max_ns'] >= floor for g in reads)} |")
+               f"{sum(g['max_ns'] >= floor for g in reads)} | {sum(g['p99_ns'] >= floor for g in reads)} |")
+    yield ""
+    yield "| Cache MiB | Minutes | Scheduled p99 passed | RTT p99 passed | Fewest RTT misses | Best 1 KiB RTT p99 µs | Best 4 KiB | Best 8 KiB |"
+    yield "|---:|---:|---:|---:|---:|---:|---:|---:|"
+    all_minutes = [r for r in guarded if r["plan"]["seconds"] == 60]
+    check(all_minutes and all(r["GET"]["samples"] == 816000 for r in all_minutes), "wrong minute mix")
+    for cache in sorted({r["info"]["cache_mib"] for r in all_minutes}):
+        minutes = [r for r in all_minutes if r["info"]["cache_mib"] == cache]
+        rtt, scheduled = zip(*(misses(r) for r in minutes))
+        best = [min(r[f"GET_{size}"]["rtt_p99_ns"] for r in minutes) for size in (1024, 4096, 8192)]
+        yield (f"| {cache} | {len(minutes)} | {sum(n <= 8160 for n in scheduled)} | "
+               f"{sum(n <= 8160 for n in rtt)} | {min(rtt):,} | "
+               + " | ".join(f"{n/1000:,.1f}" for n in best) + " |")
 
 
 def controls(root):

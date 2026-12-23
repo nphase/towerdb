@@ -222,15 +222,26 @@ Run `python3 -B ci/pcie_tail.py docs/results/gce-pcie-failure.json --pauses` to 
 
 **Both hosts recorded zero retransmitted TCP segments across the original run.** The [client measurement](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/ci/cycle_wire.py#L63-L79) covered 79.479 seconds including preload and the entire 60-second schedule. The [server measurement](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/ci/cycle_wire.py#L200-L228) covered 80.525 seconds including the control exchange. Each took the difference in [Linux TCP RetransSegs](https://github.com/nphase/towerdb/blob/285ffdac296f2c5dae0accdbcbee21bfe7494749/ci/network_trial.py#L35-L38) on its own kernel. With continuous counters, a TCP retransmission cannot explain the original delay.
 
-The only guarded repeat with an individual GET reaching 47.185920 ms also recorded zero at both ends. That [worker trial](results/gce-cycle-pcie.jsonl) reached 69.059 ms on its longest GET and 7.913 ms at p99. The remaining 64 trials stayed below that threshold even at the maximum.
+Of the 105 guarded trials, ten had an individual GET at or above the original 47.185920 ms bin floor. One [worker trial](results/gce-cycle-pcie.jsonl) had zero retransmissions at both ends. Eight came from the same [queued SET comparison](reclaim-probes.md#how-the-backlog-grew), including all seven minutes with p99 that high. The [remaining cached minute](remote-reply-slots.md#checking-the-original-47-ms-tail) had one retransmission on the client. An earlier version of this comparison covered the first 65 guarded trials.
 
-| Runs | Count | Client Δ | Server Δ | Highest GET p99 ms | Longest GET ms | Runs reaching original bin |
-|---|---:|---:|---:|---:|---:|---:|
-| Original | 1 | 0 | 0 | 47.251 | 110.538 | 1 |
-| Guarded, both zero | 27 | 0 | 0 | 7.913 | 69.059 | 1 |
-| Guarded, either positive | 38 | 26 | 67 | 2.404 | 43.579 | 0 |
+| Runs | Count | Client Δ | Server Δ | Highest GET p99 ms | Longest GET ms | Max ≥ original floor | p99 ≥ original floor |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Original | 1 | 0 | 0 | 47.251 | 110.538 | 1 | 1 |
+| Guarded, both zero | 32 | 0 | 0 | 7.913 | 69.059 | 1 | 0 |
+| Guarded, either positive | 73 | 52 | 128 | 566.231 | 786.046 | 9 | 7 |
 
-The deltas sum each host's counter changes across the indicated runs. The counters cover all TCP traffic in the measured network namespace. An increase can include unrelated traffic or preload. A zero delta cannot exclude network queueing, delayed acknowledgments, socket scheduling or a guest pause. The 57 repeats vary in workload and storage layout. Their grouping checks the counters and makes no estimate of the latency cost of a retransmission.
+| Cache MiB | Minutes | Scheduled p99 passed | RTT p99 passed | Fewest RTT misses | Best 1 KiB RTT p99 µs | Best 4 KiB | Best 8 KiB |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 85 | 0 | 0 | 324,230 | 478.7 | 503.3 | 531.5 |
+| 256 | 2 | 0 | 0 | 410,690 | 415.7 | 478.7 | 517.6 |
+| 496 | 2 | 0 | 0 | 28,863 | 291.3 | 347.6 | 398.8 |
+| 512 | 12 | 4 | 4 | 1,058 | 195.6 | 212.0 | 233.0 |
+
+The first table includes four short traces. The deltas sum each host's counter changes across runs. They cover all TCP traffic in the measured network namespace. An increase can include unrelated traffic or preload. A zero delta cannot exclude network queueing, delayed acknowledgments, socket scheduling or a guest pause. The runs vary in workload, host pair and storage layout. A retransmission count alone cannot identify which connection stalled or whether that affected the tail.
+
+**The round trip alone missed in all 97 full minutes that failed the scheduled target.** The second table uses only the 101 complete minutes, each with 816,000 reads. The 250 µs deadline allows 8,160 late GETs. Even the closest miss had [11,046 late round trips](remote-reply-slots.md#client-latency). The fewest among uncached runs was 324,230, or 39.73%. The last three columns take the minimum reported RTT p99 for each size independently. They can come from different runs. In every uncached run, even the 1 KiB class missed 250 µs from dispatch through reply verification. This interval includes client processing, TCP, TLS, server work and storage.
+
+Earlier replies can make a slow request much worse. Holding each request's own round trip fixed and removing every pre-dispatch delay would still leave the same 97 minutes above target. Prioritize measuring the work after dispatch alongside the [first command in each queue](queue-origins.md). The [per-request TCP probe](request-delivery.md) can narrow retransmissions to a particular client socket on a traced repeat.
 
 Reproduce with `python3 -B ci/pcie_tail.py docs/results/gce-pcie-failure.json --tcp`. The [socket clocks](arrival-clocks.md) measured client and server progress on a later shared guest. They cannot reconstruct missing timestamps on this pair of hosts.
 

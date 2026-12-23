@@ -10,7 +10,7 @@ repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo/"ci"))
 from dispatch_report import percentile
 from pcie_staging import SOURCE
-from pcie_tail import retransmit_counts, retransmission_report
+from pcie_tail import guarded_runs, retransmit_counts, retransmission_report
 from pcie_wait import controls, dispatch_bound, dispatch_report, exceeding, interval, misses, report
 
 
@@ -82,6 +82,15 @@ assert retransmit_counts(original) == (0,0)
 for k in ("elapsed_ns","server_elapsed_ns","server_retransmits","client_retransmits"):
     reject(retransmit_counts,dict(original,**{k:-1}))
 reject(retransmit_counts,dict(original,kernels=dict.fromkeys(("server","client"),"a"*64)))
+runs = list(guarded_runs(SOURCE.parent))
+assert len(runs) == 105 and sum(r["checked"] for r in runs) == 6090000
+minutes = [r for r in runs if len(r["windows"]) == 60]
+assert len(minutes) == 101 and sum(r["info"]["cache_mib"] == 0 for r in minutes) == 85
+deadlines = [misses(r) for r in minutes]
+assert all((rtt > 8160) == (scheduled > 8160) for rtt, scheduled in deadlines)
+assert sum(rtt > 8160 for rtt, _ in deadlines) == 97
+assert min(rtt for rtt, scheduled in deadlines if scheduled > 8160) == 11046
+assert all("ahead" in r["case"] for r in minutes if r["GET"]["p99_ns"] >= 47_185_920)
 assert "\n".join(retransmission_report(original,SOURCE.parent)) in (repo/"docs/remote-ssd.md").read_text()
 assert dispatch_bound(original["GET"], original["windows"], 40_000_000) == (
     46465024, 8161, 794400598, 8039)
