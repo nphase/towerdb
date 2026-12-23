@@ -141,6 +141,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Match the client’s longest gap per request with server admission and descriptor completions](docs/paired-ssd.md) in two-host SSD rotation trials. Keep the untraced controls and reset before reopening.
 - [x] [Pair the client send and socket counters with server poll and TLS times](docs/request-delivery.md) and check all 960,000 exchanges against the request log. Validate both forced restarts locally.
 - [x] [Measure the client write, server poll, TLS read, readiness and reply](docs/delivery-cache.md) with per-connection TCP counters for eight matched cache and response-control trials. Trace the queue ahead of the worst scheduled GET.
+- [x] [Check for other readable sockets on the same server thread](docs/cleaner-duty.md#what-happened-on-the-slowest-sockets) during the longest GET round trips. Bound gaps in server time and count shared poll calls once.
 - [ ] Isolate kernel delivery from server poll scheduling for delays like [slot 712,232](docs/paired-ssd.md#the-largest-individual-delays). Repeat the 8 KiB response control on closer host placements.
 - [x] [Partition owner waits](docs/delivery-cache.md#which-work-overlapped-the-queue) by earlier and later requests, cleaning and expiry. Include the 17-exchange queue and both cached repeats.
 - [x] [Pace automatic cleaning by measured service time](docs/cleaner-duty.md). Check idle progress with native and Seastar, reserve pressure, expiry, explicit checkpoints and interruption during wrap.

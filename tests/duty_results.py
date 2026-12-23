@@ -9,6 +9,8 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
+import peer_polls
+from request_delivery import SERVER
 from duty_report import REQUEST, exposure, read, report, stats, validate, verify
 
 
@@ -140,3 +142,44 @@ for pct, late, residual, blocked, long_gets, early in (
     assert sum(t["trace"]["tail"] for t in subset if "trace" in t) == long_gets
     assert sum(o.get("ring_reclaim_pressure", 0) for r in rows for o in r["info"]["owners"]) == early
     assert all(o["ring_limit_hits"] == 0 for r in rows for o in r["info"]["owners"])
+
+
+# Bound activity on the network thread using only events inside a
+# conservative server-time suffix. A single poll can wake multiple FDs.
+captures = read(root / "docs/results/gce-duty-polls.jsonl")
+with redirect_stdout(StringIO()) as table:
+    peer_polls.report(items, captures)
+assert table.getvalue().strip() in (root / "docs/cleaner-duty.md").read_text()
+assert sum(c["timing"]["GET"]["long_rtt"]["service"] for c in captures) == 7939
+assert sum(sum(c["timing"]["GET"]["long_rtt"].values()) for c in captures) == 8106
+assert sum(c["timing"]["GET"]["long_with_change"] for c in captures) == 0
+for which in ("early", "wrong lane", "shared", "duplicated", "wrong thread"):
+    sample = deepcopy(captures[0])
+    peers = sample["peers"]
+    t = sample["timing"]["GET"]["longest"]
+    if which == "early":
+        peers[0][0] = peer_polls.window(t)+1
+    elif which == "wrong lane":
+        peers[0][2] = t["slot"]
+    elif which == "shared":
+        # One call wakes two distinct sockets. It counts once.
+        lane = (peers[0][2]-1) % 20
+        peers.insert(1, [*peers[0][:2], 1+next(i for i, origin in enumerate(sample["origins"])
+                      if origin == t["origin"] and i not in (lane, t["lane"]-1))])
+        assert peer_polls.verify(items[0], sample)[1] == 26
+        continue
+    elif which == "duplicated":
+        peers.insert(1, peers[0])
+    else:
+        sample["origins"][(peers[0][2]-1) % 20] = (t["origin"]+1) % 4
+    reject(peer_polls.verify, items[0], sample)
+
+# 106 client ns only warrant 100 server ns at the 5% rate allowance.
+# Exclude a straddling poll, a different thread, a synthetic TLS read,
+# the target's own return and a subsequent poll.
+target = dict(slot=1, origin=0, poll_ns=5, readable=1, write_to_poll_min_ns=106)
+intervals = [(195,200,1), (99,103,1), (100,110,1), (115,116,1), (118,120,0),
+             (195,200,1), (201,202,1), (121,125,1), (121,125,1)]
+rows = b"".join(SERVER.pack(i, *points, *([0]*14)) for i, points in enumerate(intervals,1))
+assert peer_polls.witnesses(target, [0,0,0,1]+[0]*16, rows) == [
+    [100,90,3], [79,75,9], [79,75,8]]

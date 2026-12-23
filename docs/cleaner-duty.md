@@ -69,6 +69,23 @@ Across four minutes per policy, early starts accounted for 13,630 of 408,271 pac
 
 Each minute included 9,000 timed SETs. In total 21 live GETs fell within the client's expiry uncertainty window. Those reads cannot settle a boundary-time decision. All cold checks required the expected final state, including every expired key.
 
+### What happened on the slowest sockets?
+
+**The server kept polling other sockets during three of the four longest GET round trips.** Each row selects the longest GET from send to reply in that traced minute. This can differ from the slowest scheduled GET, which includes prior-reply waits. The three rows with a positive bound all used network thread 3. Each includes polls for four other connections on that thread.
+
+| Run | GET slot | RTT µs | Write to poll minimum µs | Server window µs | Other lanes | Distinct polls | Largest gap µs |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 501,121 | 8,794.111 | 8,477.743 | 8,074.040 | 4 | 26 | 506.102 |
+| 2 | 15,561 | 6,674.411 | 5,795.126 | 5,519.167 | 4 | 18 | 510.520 |
+| 5 | 700,229 | 5,117.175 | 4,907.605 | 4,673.909 | 4 | 16 | 525.110 |
+| 6 | 172,970 | 4,502.936 | 0.000 | 0.000 | 0 | 0 | 0.000 |
+
+[The socket evidence](results/gce-duty-polls.jsonl) pairs the client write completion with the server poll that preceded its TLS read. The [clock bounds](request-delivery.md) give a minimum elapsed time D between them in client nanoseconds. The client clock can advance up to 1.05 ns per server ns under this assumption. Count only complete polls in the last ⌊100 D / 105⌋ server nanoseconds before the target return. Every included poll reported real readability on another connection attached to the same thread. Multiple sockets waking in one poll count once. The largest gap includes both window edges and uses return times.
+
+In the first three windows, no gap between observed returns exceeded 526 µs. A single uninterrupted scheduling pause on that thread therefore cannot account for the whole interval. We do not know when the target's bytes reached the kernel or whether the socket requested reads on every pass. Run 6 has no guaranteed window. Its server recorded 4,393 µs waiting for data. A zero lower bound says nothing about the number of intervening polls.
+
+Across all four traces, the interval from admission to reply readiness accounted for a strict majority of elapsed time for **7,939 of 8,106 GET round trips of at least 1 ms**, allowing 5% relative clock rate uncertainty. None of those 8,106 GETs saw a client retransmission counter increase during the request. The [owner timeline](delivery-cache.md#which-work-overlapped-the-queue) recorded 11,857 GET or SET waits of at least 1 ms. Later requests overlapped 11,710 of those waits. Maintenance overlapped 63.05% of cumulative wait time. These observations describe this comparison. They cannot identify the trigger for the [earlier 47 ms incident](remote-ssd.md).
+
 ## Two-host comparison
 
 The [schedule](../ci/cycle_report.py) uses `--pcie-duty` with the [two-host driver](../ci/cycle_wire.py) and [guarded reset procedure](resident-reads.md#reproduction). Reserve fresh scratch slots 90–97, each with 512 MiB for the four owners and a separate directory of 512 descriptor pages per owner. Use an empty disposable controller only. The scratch binary checks the serial, region and capacity. The normal server cannot open this experimental layout.
@@ -83,6 +100,8 @@ python3 -B ci/maintenance_report.py --duty "$SERVER" > intervals.jsonl
 python3 -B ci/duty_report.py intervals.jsonl --recordings "$SERVER" > queues.jsonl
 python3 -B ci/duty_report.py intervals.jsonl --details queues.jsonl
 python3 -B ci/duty_report.py docs/results/gce-duty.jsonl --details docs/results/gce-duty-queues.jsonl
+python3 -B ci/peer_polls.py intervals.jsonl --recordings "$SERVER" "$CLIENT_GAPS" > polls.jsonl
+python3 -B ci/peer_polls.py docs/results/gce-duty.jsonl --results docs/results/gce-duty-polls.jsonl
 ```
 
 [Result checks](../tests/duty_results.py) bind the queue data to the request and maintenance recordings, reproduce the tables and reject inconsistent timer counts, pressure, reserve or policy settings. [The complete recovery test](../tests/cycle_results.py) checks each run against its version ledger and keeps the original failure separate.
