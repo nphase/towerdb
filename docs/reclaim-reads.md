@@ -122,7 +122,7 @@ The million-key run had 1,004,384 pages per owner and a trigger at 753,283 pages
 | 2 | 249,970 | 6,791 | 434 | 9.427 s | 770,717 |
 | 3 | 251,030 | 6,805 | 455 | 0.523 s | 773,960 |
 
-At eight seconds, the combined run already had 545 outstanding requests and the separate run had 2,818. Only owner 3 could have crossed its trigger by then. A 78% trigger would prevent automatic cleaning through this particular schedule. This is a calculated control for a future million-key run.
+At eight seconds, the combined run already had 545 outstanding requests and the separate run had 2,818. Only owner 3 could have crossed its trigger by then. A 78% trigger was sufficient to prevent automatic cleaning through the same schedule in [two later controls](million-controls.md). The repeat used a different VM and fresh starting images.
 
 For a control, the runner finds the lowest whole percentage from 75 through 95 whose page threshold stays above that upper bound for **every** owner through the entire schedule. It refuses to allocate the controller files if the schedule has no distinct control. Only the automatic trigger changes relative to the separate-read case. The checker requires the measured setting, zero cleaner reads and publications, and the same original images, client schedule and recovered states. The calculated percentage applies only to that finite schedule. Continued writes eventually consume the spare space.
 

@@ -12,6 +12,8 @@ See the [project update](docs/status.md) for all eight phases, the 100B-key capa
 
 [The latest remote SSD comparison](docs/remote-tcp.md) reproduced the long tail. In the 76.7 ms p99 run, 11,757 scheduled GETs reached 47.186 ms. No GET round trip took that long. In the 3.48 s p99 cached run, all four storage owners had slow writes outstanding together for 4.35 seconds. Only two of eight minutes passed the 250 µs target. All eight restarts passed.
 
+[Six one-million-key trials](docs/million-controls.md) on one VM with RAM-backed SPDK storage passed six million restart checks. Five minutes met 250 µs GET p99. A control without cleaning missed at 255.0 µs. Active cleaning wrote 28.8–30.1 GB per minute for 221.4 MB of incoming SETs.
+
 [Combining queued SET writes](docs/set-runs.md) saved 2,561 data submissions in two local runs. GET p99 improved in one pair and regressed in the other. In the earlier remote slowdown all four owners first stalled on individual SET writes. The option stays off by default.
 
 [Reusing replies across storage owners](docs/remote-reply-slots.md) raised scheduled GET p99 in three of four matched pairs on separate VMs. The eight trials reached **270–279 µs cached and 679–697 µs uncached**. All 464,000 recovery checks passed. A [206.9 ms SET](docs/remote-reply-slots.md#checking-the-original-47-ms-tail) kept at least 108 later GETs waiting for 47 ms or more.

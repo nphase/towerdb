@@ -85,8 +85,14 @@ def verify_series(run, order, count, seconds, threshold):
         assert t["observations"]["scheduled"]["late"] == t["late"]
         assert t["late"] <= t["gets"] and t["scan_ns"] > 0 and t["reopen_ns"] > 0
         if count == 1000000:
-            assert t["expired"] == 1689
+            assert t["expired"] == 1689 and t["stride"] == 64 << 20
+            assert len(t["event_counts"]) == 4 and sum(t["largest"].values()) == t["late"]
             assert [o["sets"] for o in t["bounds"]["owners"]] == [6728, 6676, 6791, 6805]
+    if count == 1000000:
+        document = (root / "docs/million-controls.md").read_text()
+        for table in "\n".join(live_tail.tables(trials)).split("\n\n"):
+            assert table in document, "published table does not match benchmark results"
 
 
 verify_series("pilot", "CBA", 16000, 3, 81)
+verify_series("million", "CBAABC", 1000000, 60, 78)
