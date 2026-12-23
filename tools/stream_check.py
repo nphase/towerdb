@@ -65,6 +65,27 @@ class DeadlineCounts:
                     most_late_gets=self.worst_late, worst_second=self.worst_second)
 
 
+def check_phase(row, index, begin, end, counts, maximum, rate):
+    """Validate an aggregate histogram against all of its one-second windows."""
+    check(set(row) == {"index", "gets", "sets", "late", "p99_ns", "set_p99_ns",
+                       "rtt_p99_ns", "dispatch_p99_ns", "max_ns", "first_sent_ns",
+                       "last_set_ns", "last_reply_ns"} and row["index"] == index
+          and counts.seconds == end - begin and row["gets"] == counts.gets
+          and row["late"] == counts.late and row["max_ns"] == maximum
+          and row["sets"] == counts.seconds * rate - counts.gets
+          and max(row["rtt_p99_ns"], row["dispatch_p99_ns"]) <= row["p99_ns"]
+          and begin * 10**9 <= row["first_sent_ns"] < row["last_reply_ns"]
+          and row["last_reply_ns"] >= end * 10**9 - (10**9 + rate - 1)//rate,
+          "inconsistent phase totals")
+    if index == 2:
+        check(row["last_set_ns"] == row["sets"] == row["set_p99_ns"] == 0,
+              "write in read-only interval")
+    else:
+        check(row["first_sent_ns"] < row["last_set_ns"] <= row["last_reply_ns"]
+              and row["set_p99_ns"] > 0, "missing mixed writes")
+    return dict(row, deadlines=counts.summary(dict(row, samples=row["gets"])))
+
+
 def latest(keys, operations):
     # For refusal-free logs, the last scheduled SET wins on each key's
     # one connection. Walk backwards only until every key has a winner.
@@ -154,9 +175,21 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         rate, keys, duration = p["rate"], p["keys"], p["seconds"]
         live = "live_format" in p
         split = p["clients"] in (40, 60)
+        read_seconds = p.get("read_seconds", 0)
+        check(("read_seconds" in p) == (p.get("live_format") == 4) == bool(read_seconds),
+              "missing or unexpected read interval")
+        if read_seconds:
+            check(not (split or wait_bounds or "owner_sockets" in p) and
+                  read_seconds < duration and (duration - read_seconds) % 2 == 0,
+                  "invalid read interval")
+            half = (duration - read_seconds) // 2
+            boundaries = (0, half, half + read_seconds, duration)
+            phases = []
+            part = DeadlineCounts()
+            part_max = 0
         if live:
             check(client is None, "use live_churn.py verify with the capacity journal")
-            check((p["live_format"] == 3 if split else p["live_format"] in (1, 2))
+            check((p["live_format"] == 3 if split else p["live_format"] in (1, 2, 4))
                   and "mixed_records" not in p and not (split and "owner_sockets" in p)
                   and "watch_cpu" not in p and p.get("verify_preload") == 1
                   and 0 <= p["live_first"] <= 100_000_000_000 - keys, "invalid live plan")
@@ -171,6 +204,8 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
               and 1 <= duration <= 604800 and 20 <= rate <= 10000000 and rate % 20 == 0
               and 0 <= p["churn_ms"] <= 60000, "invalid streaming plan")
         offered = duration * rate
+        mixed = offered - read_seconds * rate
+        expected_gets = offered - mixed // 20 * 3
         check("prepare_only" not in p and
               ("verify_preload" not in p or (p["verify_preload"] == 1 and "preload_owners" in p)),
               "invalid preload mode")
@@ -188,20 +223,32 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
             check(line.endswith("\n"), "truncated record")
             name, *parts = line.split()
             if name == "SCHEDULE_NS":
-                check(not live and p.get("verify_preload") and not announced and not seconds and len(parts) == 1 and
+                check((not live or read_seconds) and p.get("verify_preload") and not announced and not seconds and len(parts) == 1 and
                       parts[0].isdecimal() and int(parts[0]) > 0, "invalid origin")
                 announced = True
+                start_ns = int(parts[0])
+                continue
+            if name == "PHASE":
+                check(read_seconds and len(phases) < 3 and seconds == boundaries[len(phases)+1],
+                      "misplaced phase result")
+                i = len(phases)
+                phases.append(check_phase(fields(parts), i+1, boundaries[i], boundaries[i+1],
+                                          part, part_max, rate))
+                part = DeadlineCounts()
+                part_max = 0
                 continue
             check(name != "REFUSED_SLOT", "storage refusal in qualification run")
             if name == "WINDOW":
                 w = fields(parts)
                 seconds += 1
+                reads_only = read_seconds and half < seconds <= half + read_seconds
+                sets = 0 if reads_only else rate * 3 // 20
                 check(seconds == w["second"] <= duration and
-                      w["gets"] == rate * 17 // 20 and w["sets"] == rate * 3 // 20 and
+                      w["gets"] == rate - sets and w["sets"] == sets and
                       not w["refused"] and
                       w["peak_kib"] >= max(1, rss) and w["backlog"] <= backlog + rate and
                       max(w["dispatch_p99_ns"], w["rtt_p99_ns"]) <= w["p99_ns"] and
-                      w["set_p99_ns"] > 0 and
+                      bool(w["set_p99_ns"]) == bool(sets) and
                       0 < w["p99_ns"] <= w["p999_ns"] <= w["max_ns"], "invalid window")
                 backlog, rss = w["backlog"], w["peak_kib"]
                 peak_backlog = max(peak_backlog, backlog)
@@ -211,6 +258,11 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
                         waiting, waiting_second = bound, seconds
                 maximum = max(maximum, w["max_ns"])
                 counts.add(w)
+                if read_seconds:
+                    check(announced and len(phases) < 3 and seconds <= boundaries[len(phases)+1],
+                          "missing start or phase result")
+                    part.add(dict(w, second=seconds - boundaries[len(phases)]))
+                    part_max = max(part_max, w["max_ns"])
                 if wait_bounds:
                     windows.append(w)
                 blocked += w["blocked_ns"]
@@ -235,21 +287,25 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
     if live:
         check("LIVE" in rows, "missing final live ledger")
         from live_schedule import Versions
-        schedule = Versions(keys, offered)
+        schedule = Versions(keys, mixed)
         ledger = rows.pop("LIVE")
         seed = [ledger.pop(f"seed{i}") for i in range(4)]
         if split:
             socket_prefixes = split_live(p, rows, ledger, schedule)
-        elif p["live_format"] == 2:
+        elif p["live_format"] in (2, 4):
             completed = [ledger.pop(f"c{i}") for i in range(20)]
             check(max(completed) <= offered // 20 and sum(completed) == rows["LOAD"]["in_window"],
                   "invalid live completion prefixes")
         check("VERSIONS" not in rows and all(0 <= v < 1 << 64 for v in seed)
               and ledger == ({} if split else {f"w{i}": n for i, n in enumerate(schedule.counts)})
-              and rows["GET_8192"]["samples"] == offered * 17 // 20, "invalid live totals")
+              and rows["GET_8192"]["samples"] == expected_gets, "invalid live totals")
         live_plan = dict(first=p["live_first"], count=keys, owners=p["preload_owners"],
-                         ttl_ms=p["churn_ms"], commands=offered, format=p["live_format"],
+                         ttl_ms=p["churn_ms"], commands=mixed, format=p["live_format"],
                          seed_sha256=b"".join(v.to_bytes(8, "little") for v in seed).hex())
+        if read_seconds:
+            check(announced and len(phases) == 3 and max(q["last_reply_ns"] for q in phases)
+                  <= duration * 10**9 + rows["LOAD"]["drain_ns"], "incomplete phase results")
+            live_plan.update(read_seconds=read_seconds, rate=rate)
         if split:
             live_plan["sockets"] = p["clients"]
         rows["VERSIONS"] = hashlib.sha256(json.dumps(live_plan, sort_keys=True).encode()).hexdigest()
@@ -275,7 +331,7 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
               totals["elapsed_ns"] <= g["samples"] * g["max_ns"] and
               g["p50_ns"] <= g["p99_ns"] <= g["p999_ns"] <= g["p9999_ns"] <= g["max_ns"] and
               max(g["dispatch_p99_ns"], g["rtt_p99_ns"]) <= g["p99_ns"], "invalid latency summary")
-    check_replies(rows, {}, rows["GET"]["samples"], offered * 17 // 20, offered)
+    check_replies(rows, {}, rows["GET"]["samples"], expected_gets, offered)
     check(not rows["REFUSED_SLOTS"] and not rows["CAPACITY"]["refused"] and
           1 <= rows["STREAM"]["peak_per_lane"] <= p["stream_slots"] and
           backlog + rows["LOAD"]["in_window"] == offered and
@@ -293,7 +349,7 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
                   "socket totals")
     check(set(counters) == expected, "unexpected socket counters")
     churn = rows["CHURN"]
-    check(churn["ttl_writes"] == (3 * ((offered // 20 + 15) // 16) if p["churn_ms"] else 0) and
+    check(churn["ttl_writes"] == (3 * ((mixed // 20 + 15) // 16) if p["churn_ms"] else 0) and
           rows["GET_MISS"]["samples"] <= churn["ttl_reads"] <= churn["updated_reads"] <= rows["GET"]["samples"]
           and churn["uncertain"] <= churn["ttl_reads"] and (p["churn_ms"] or not churn["ttl_reads"]),
           "timed write or read count")
@@ -311,6 +367,12 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         result["live"] = live_plan
         if split:
             result.update(socket_prefixes)
+        elif read_seconds:
+            # A prefix can end before, during, or after the read-only
+            # period. Only mixed rounds contribute to the version ledger.
+            first, pause = half * rate // 20, read_seconds * rate // 20
+            result["completed_per_lane"] = [n - min(pause, max(0, n-first)) for n in completed]
+            result.update(phases=phases, start_ns=start_ns)
         elif p["live_format"] == 2:
             # Timing varies between runs of the same schedule. Keep it
             # separate from the digest of the recovery plan.

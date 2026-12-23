@@ -229,6 +229,16 @@ int main(int argc, char** argv) try {
         argc -= 2;
         argv += 2;
     }
+    int read_seconds = 0;
+    if (argc > 2 && std::string_view(argv[1]) == "--read-seconds") {
+        std::string_view arg(argv[2]);
+        auto end = arg.data() + arg.size();
+        auto [p, ec] = std::from_chars(arg.data(), end, read_seconds);
+        if (!live_first || ec != std::errc{} || p != end || read_seconds < 1)
+            return 2;
+        argc -= 2;
+        argv += 2;
+    }
     int timing_fd = -1;
     bool cycle_timing = false;
 #ifdef TOWER_SCRATCH
@@ -370,7 +380,7 @@ int main(int argc, char** argv) try {
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
                "latency [--trace-capacity | --trace-requests | --trace-arrivals | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
-               "latency --churn-ms N --live-range FIRST [--live-timing-fd FD [--live-stages]] --verify-mget OWNERS --windows-stream "
+               "latency --churn-ms N --live-range FIRST [--read-seconds N] [--live-timing-fd FD [--live-stages]] --verify-mget OWNERS --windows-stream "
                "[--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N --tls HOST CA CERT KEY PORT 20|40|60 RATE SECONDS KEYS\n"
                "40 or 60 connections require --windows-stream without a clock observer\n";
         return 2;
@@ -422,6 +432,14 @@ int main(int argc, char** argv) try {
         return 2;
     std::optional<bench::live::Schedule> live;
     std::optional<bench::live::Values> values;
+    bench::live::ReadInterval interval;
+    if (read_seconds) {
+        if (seconds <= read_seconds || (seconds - read_seconds) % 2 || split || timing_fd >= 0 ||
+            queue_path || route_mode)
+            return 2;
+        interval.begin = uint64_t((seconds - read_seconds) / 2) * rate;
+        interval.end = interval.begin + uint64_t(read_seconds) * rate;
+    }
     if (live_first) {
         if (!verify || !tls || !streaming || watch_cpu >= 0 || announce || pause_us ||
             (split && (timing_fd >= 0 || queue_path)))
@@ -543,7 +561,7 @@ int main(int argc, char** argv) try {
               << " clients=" << clients
               << " rate=" << rate << " seconds=" << seconds;
     if (live)
-        std::cout << " capacity=1 live_format=" << (split ? 3 : 2)
+        std::cout << " capacity=1 live_format=" << (read_seconds ? 4 : split ? 3 : 2)
                   << " live_first=" << live->first
                   << " max_key_bytes=8 write_keys=" << keys << " churn_ms=" << ttl_ms;
     else if (churn)
@@ -553,6 +571,8 @@ int main(int argc, char** argv) try {
         std::cout << " capacity=1 mixed_records=1 max_key_bytes=256 write_keys=" << mix::mutable_keys;
     else if (capacity)
         std::cout << " capacity=1 key_bytes=256";
+    if (read_seconds)
+        std::cout << " read_seconds=" << read_seconds;
     if (split)
         std::cout << " key_lanes=" << mix::clients;
     if (route_mode)
@@ -672,7 +692,7 @@ int main(int argc, char** argv) try {
     std::string first_error;
     auto start = Clock::now() + milliseconds(300);
     // Allow a local companion to schedule an independent connection stream.
-    if (announce)
+    if (announce || read_seconds)
         std::cout << "SCHEDULE_NS " << ns(start.time_since_epoch()) << std::endl;
 #ifdef TOWER_SCRATCH
     std::cout << calibration;
@@ -721,9 +741,10 @@ int main(int argc, char** argv) try {
         if (keys > UINT32_MAX)
             k = (k << 32) | l.rng();
         if (churn) {
-            l.read = !mix::churn_write(j);
+            const auto logical = interval.mixed_slot(j);
+            l.read = interval.contains(j) || !mix::churn_write(logical);
             if (live) {
-                auto target = live->target(j);
+                auto target = interval.target(*live, j);
                 k = target.offset;
                 if (l.read)
                     l.state = &history[i].before(target.version, ttl_ms);
@@ -733,8 +754,8 @@ int main(int argc, char** argv) try {
                 l.state = &states[k];
                 l.width = mix::width(k);
             }
-            l.ttl = !l.read && mix::timed(j) ? ttl_ms : 0;
-            l.data = value(k, l.read ? l.state->version : j + 1);
+            l.ttl = !l.read && mix::timed(logical) ? ttl_ms : 0;
+            l.data = value(k, l.read ? l.state->version : logical + 1);
         } else if (mixed) {
             const int id = mix::write_key(j);
             l.read = id < 0;
@@ -786,14 +807,14 @@ int main(int argc, char** argv) try {
                 } catch (const std::runtime_error& e) {
                     const auto wall = wall_ms();
                     throw std::runtime_error(std::string(e.what()) + " key_id=" +
-                        std::to_string(live ? live->first + live->target(l.slot).offset : mix::churn_key(l.slot, keys)) +
+                        std::to_string(live ? live->first + interval.target(*live, l.slot).offset : mix::churn_key(l.slot, keys)) +
                         l.state->context(ttl_ms, sent, finish, wall) +
                         " client_end_ns=" + std::to_string(ns(finish.time_since_epoch())));
                 }
             } else if (accepted) {
                 s.expiring = l.ttl != 0;
                 if (live)
-                    history[i].acknowledge(l.slot + 1, l.ttl, sent, finish, l.wall_sent_ms);
+                    history[i].acknowledge(interval.mixed_slot(l.slot) + 1, l.ttl, sent, finish, l.wall_sent_ms);
                 else
                     l.state->acknowledge(l.slot + 1, l.ttl, sent, finish, l.wall_sent_ms);
             } else if (live) {
@@ -990,7 +1011,7 @@ int main(int argc, char** argv) try {
                                   (ping ? " PING " : lanes[i].read ? " GET " : " SET ") + e.what();
                     const auto& lane = lanes[i];
                     if (live && lane.pending) {
-                        auto id = live->first + live->target(lane.slot).offset;
+                        auto id = live->first + interval.target(*live, lane.slot).offset;
                         auto owner = tower::owner_for(bench::live::little(id), preload_owners);
                         first_error += " live_id=" + std::to_string(id) +
                                        " owner=" + std::to_string(owner) +
@@ -1009,7 +1030,18 @@ int main(int argc, char** argv) try {
         std::array<uint64_t, 3> sums{};
         std::vector<bench::PollHead> heads(poll_gaps ? clients : 0);
         uint64_t backlog = 0;
+        std::unique_ptr<Samples> phase;
+        std::unique_ptr<tower::Histogram> phase_sets;
+        uint64_t phase_late = 0;
+        int64_t last_set = 0, first_sent = 0, last_reply = 0;
+        int phase_id = 0;
         for (int i = 0; i < seconds; ++i) {
+            if (read_seconds && !phase) {
+                phase = std::make_unique<Samples>();
+                phase_sets = std::make_unique<tower::Histogram>();
+                phase_late = last_set = last_reply = 0;
+                first_sent = INT64_MAX;
+            }
             auto reads = std::make_unique<Samples>();
             auto writes = std::make_unique<tower::Histogram>();
             uint64_t late = 0, rejected = 0, blocked = 0, dispatch = 0;
@@ -1029,6 +1061,12 @@ int main(int argc, char** argv) try {
                 if (timing_fd >= 0)
                     timings[j] = {s.sent, s.finish, gaps[j].end, gaps[j].ns};
                 const auto elapsed = s.finish - s.scheduled;
+                if (phase) {
+                    first_sent = std::min(first_sent, s.sent);
+                    last_reply = std::max(last_reply, s.finish);
+                    if (!s.get)
+                        last_set = std::max(last_set, s.finish);
+                }
                 const auto bucket = std::max<int64_t>(i, (s.finish - 1) / 1000000000);
                 if (bucket < seconds) {
                     ++completions[bucket];
@@ -1091,6 +1129,13 @@ int main(int argc, char** argv) try {
                         std::cout << "REFUSED_SLOT slot=" << j << '\n';
                 }
             }
+            if (phase) {
+                phase->elapsed.merge(reads->elapsed);
+                phase->schedule.merge(reads->schedule);
+                phase->roundtrip.merge(reads->roundtrip);
+                phase_sets->merge(*writes);
+                phase_late += late;
+            }
             if (origins)
                 origins->report(i + 1);
             backlog += rate;
@@ -1126,6 +1171,19 @@ int main(int argc, char** argv) try {
                 std::cout << " peak_gap_ns=" << gap.ns << " peak_gap_end_ns=" << gap.end;
             }
             std::cout << '\n';
+            const auto boundary = uint64_t(i + 1) * rate;
+            if (phase && (boundary == interval.begin || boundary == interval.end || i + 1 == seconds)) {
+                std::cout << "PHASE index=" << ++phase_id << " gets=" << phase->elapsed.count
+                          << " sets=" << phase_sets->count << " late=" << phase_late
+                          << " p99_ns=" << phase->elapsed.percentile(9900)
+                          << " set_p99_ns=" << phase_sets->percentile(9900)
+                          << " rtt_p99_ns=" << phase->roundtrip.percentile(9900)
+                          << " dispatch_p99_ns=" << phase->schedule.percentile(9900)
+                          << " max_ns=" << phase->elapsed.maximum
+                          << " first_sent_ns=" << first_sent << " last_set_ns=" << last_set
+                          << " last_reply_ns=" << last_reply << '\n';
+                phase.reset();
+            }
             flush_stream();
         }
     };

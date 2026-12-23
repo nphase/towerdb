@@ -35,6 +35,7 @@ def inspect(path, state, owners):
 def run(args, state, owners):
     fds = () if args.live_timing_fd is None else (args.live_timing_fd,)
     cmd = [args.latency, "--churn-ms", str(args.ttl_ms), "--live-range", str(state.first),
+           *(["--read-seconds", str(args.read_seconds)] if args.read_seconds else []),
            *(["--live-timing-fd", str(fds[0])] if fds else []),
            *(["--live-stages"] if args.live_stages else []),
            "--verify-mget", str(owners), "--windows-stream",
@@ -48,6 +49,7 @@ def run(args, state, owners):
         os.fsync(log.fileno())
     result = inspect(args.log, state, owners)
     require(result["commands"] == args.rate * args.seconds and result["seconds"] == args.seconds
+            and result["live"].get("read_seconds") == args.read_seconds
             and result["live"]["ttl_ms"] == args.ttl_ms
             and result["live"].get("sockets", 20) == (args.sockets or 20), "unexpected schedule")
     require(result.get("routing", {}).get("mode") == args.owner_sockets, "unexpected owner socket mode")
@@ -142,6 +144,8 @@ def main():
     parser.add_argument("--live-timing-fd", type=int, help="sealed Linux recording for local diagnostics")
     parser.add_argument("--rate", type=int)
     parser.add_argument("--seconds", type=int)
+    parser.add_argument("--read-seconds", type=int,
+                        help="run only, read continuously between equal mixed halves, included in --seconds")
     parser.add_argument("--ttl-ms", type=int, help="0 disables expiry")
     parser.add_argument("--require-turnover", action="store_true",
                         help="verify only, require a full span of SET data acknowledged per owner by the deadline")
@@ -151,6 +155,10 @@ def main():
     mutate = args.action == "run"
     if any((v is not None) != mutate for v in (args.latency, args.rate, args.seconds, args.ttl_ms)):
         parser.error("--latency, --rate, --seconds and --ttl-ms are required only for run")
+    if args.read_seconds is not None and (not mutate or not 0 < args.read_seconds < args.seconds
+                                         or (args.seconds - args.read_seconds) % 2 or args.sockets
+                                         or args.owner_sockets or args.live_timing_fd is not None):
+        parser.error("--read-seconds needs equal mixed halves, 20 sockets and no live timing")
     if args.require_turnover and mutate:
         parser.error("--require-turnover requires verify")
     if args.expiry_wait_ms is not None and (mutate or args.expiry_wait_ms < 0):

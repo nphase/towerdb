@@ -51,14 +51,35 @@ struct Schedule {
         return slot % 20 + 20 * (position(slot) % groups);
     }
     Target target(uint64_t slot) const {
-        const auto lane = slot % 20, writes = prior(lane, slot / 20);
-        const auto ordinal = position(slot);
+        return lookup(slot % 20, slot / 20, position(slot));
+    }
+    Target lookup(uint64_t lane, uint64_t round, uint64_t ordinal) const {
+        const auto writes = prior(lane, round);
         const auto key = offset(lane, ordinal);
         if (ordinal >= writes)
             return {key, 0};
         // The internal version is slot + 1, with zero denoting the initial load.
         const auto last = writes - 1 - (writes - 1 - ordinal) % width;
         return {key, write_round(lane, last) * 20 + lane + 1};
+    }
+};
+
+// Pause the mixed schedule but keep the same connections busy reading.
+// All boundaries are whole rounds. The mixed version ledger, TTL decisions
+// and keys are identical to an uninterrupted run of the two mixed halves.
+struct ReadInterval {
+    uint64_t begin = 0, end = 0;
+    bool contains(uint64_t slot) const { return begin <= slot && slot < end; }
+    uint64_t mixed_slot(uint64_t slot) const {
+        return slot < end ? slot : slot - (end - begin);
+    }
+    Schedule::Target target(const Schedule& schedule, uint64_t slot) const {
+        if (!contains(slot))
+            return schedule.target(mixed_slot(slot));
+        // Draw from the slots beyond the two mixed halves. Every lookup
+        // in the interval sees exactly the first half of its lane's writes.
+        auto position = mixed::churn_key(slot + begin, schedule.width * 20) / 20;
+        return schedule.lookup(slot % 20, begin / 20, position);
     }
 };
 

@@ -135,6 +135,8 @@ Both E runs had 96,402 pages to release at the first observation after traffic. 
 
 Every midpoint sample arrived before the next reported window and after all owners had started cleaning. Counting from that sample through confirmed idle, E wrote 10.1% less than H in both pairs. The post-traffic cleanup is included in this comparison. The final 10.23 GB of writes for E still amounts to 23.1 controller bytes per incoming SET byte.
 
+[Continuous reads across a write pause](read-interval.md) test both triggers while cleanup runs and measure the next mixed minute separately.
+
 ## Decision
 
 Keep both settings optional. The combined configuration is a candidate for a longer test with a separate network client and physical storage. This trial lasted only two minutes per arm and used a single Linux guest. Recheck GET latency with reads continuing during the ten seconds of cleanup. Then resume writes on the settled image, measure admission through multiple full spans of new values and record controller counters separately from actual NAND wear.

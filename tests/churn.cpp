@@ -50,6 +50,24 @@ void live_schedule() {
         for (auto v : seen)
             require(v != 0);
     }
+    for (uint64_t size : {20, 140, 16000}) {
+        live::Schedule plan(live::limit - size, size);
+        live::ReadInterval interval{1580, 2540};
+        std::vector<uint64_t> actual(size);
+        for (uint64_t j = 0; j < 4120; ++j) {
+            const auto [id, version] = interval.target(plan, j);
+            require(id < size && id % 20 == j % 20 && actual[id] == version);
+            if (1580 <= j && j < 2540) {
+                require(interval.contains(j));
+                continue;
+            }
+            const auto logical = j < 1580 ? j : j - 960;
+            require(!interval.contains(j) && logical == interval.mixed_slot(j));
+            require(id == plan.target(logical).offset);
+            if (mixed::churn_write(logical))
+                actual[id] = logical + 1;
+        }
+    }
     live::Schedule full(0, live::limit);
     for (uint64_t slot : {4294967296ULL, 6912000000ULL, 6047999999999ULL}) {
         auto [id, version] = full.target(slot);

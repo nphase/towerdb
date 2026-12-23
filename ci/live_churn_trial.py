@@ -28,6 +28,7 @@ import set_layout_trial
 import capacity_journal
 import uncertain_set
 import settle_cleaning
+import read_interval
 import live_stalls
 import live_stages
 
@@ -54,7 +55,7 @@ def failure_snapshot(client, folder, phase, seconds):
 
 
 def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False, trace=False, stages=False,
-        post_cleanup=None, publications=False, join=False, sockets=None):
+        post_cleanup=None, publications=False, join=False, sockets=None, read_seconds=0):
     first = LIMIT - count
     routes = root/"routes.json"
     routes.write_bytes(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
@@ -112,7 +113,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         except subprocess.CalledProcessError as error:
             # The first target has exited. Use the same images and IDs
             # while the scratch directory and original witness still exist.
-            if uncertain_set.TIMEOUT.search(error.stderr or b""):
+            if not read_seconds and uncertain_set.TIMEOUT.search(error.stderr or b""):
                 receipt = folder/"unconfirmed.json"
                 try:
                     with capacity_journal.journal(witness, readonly=True) as db:
@@ -136,12 +137,16 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         def workload():
             return invoke(client, folder, tool, "run", witness, folder/"stream.txt", *host,
                           "--rate", str(rate), "--seconds", str(seconds), "--ttl-ms", "100",
+                          *(["--read-seconds", str(read_seconds)] if read_seconds else []),
                           "--latency", "./latency", *(["--sockets", str(sockets)] if sockets else []),
                           *(["--owner-sockets", socket_policy] if socket_policy else []), timing_fd=timing_fd)
 
         extra = {}
         try:
-            if comparison in ROOM_ORDERS:
+            if read_seconds:
+                result, extra["read_interval"] = read_interval.observe(
+                    workload, client, folder/"stream.txt", seconds, read_seconds, counters)
+            elif comparison in ROOM_ORDERS:
                 from cleanup_room import observe
                 result, extra["midpoint"] = observe(workload, client, folder/"stream.txt", seconds)
             else:
@@ -362,11 +367,14 @@ if __name__ == "__main__":
     cli.add_argument("--count", type=int, default=16000)
     cli.add_argument("--seconds", type=int, default=60)
     cli.add_argument("--rate", type=int, default=3000)
+    cli.add_argument("--read-seconds", type=int, default=0,
+                     help="keep reading between mixed halves, included in --seconds")
     cli.add_argument("--sockets", type=int, choices=(20, 40, 60),
                      help="partition the same live workload across this many persistent sockets")
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
     cli.add_argument("--compare-reads", "--compare-cleaning", "--compare-sockets", "--compare-layout",
-                     "--compare-reclaim-width", "--compare-reclaim-yield", choices=ORDERS,
+                     "--compare-reclaim-width", "--compare-reclaim-yield",
+                     choices=ORDERS,
                      help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages, "
                           "D paces by pages and drains after 100 ms of write inactivity, "
                           "H uses a 76 percent trigger, E adds page pacing and idle drain at that trigger, "
@@ -411,10 +419,17 @@ if __name__ == "__main__":
     if args.trace_stalls:
         check(args.compare_reads and args.rate == 3000 and 2 <= args.seconds <= 87 and args.reopen_pct == 95,
               "stall tracing requires a 2–87 second comparison at 3000/s and --reopen-pct 95")
-    if args.compare_reads in ROOM_ORDERS:
+    if args.read_seconds:
+        check(args.compare_reads in read_interval.ORDERS and args.settle_cleaning
+              and not args.trace_stalls and not args.post_cleanup
+              and (args.count, args.seconds, args.read_seconds) in read_interval.FIXTURES,
+              "read interval needs AD or HE controls, 16K/16s/4s or 1M/150s/30s and settlement")
+    elif args.compare_reads in ROOM_ORDERS:
         check(args.settle_cleaning and not args.trace_stalls and not args.post_cleanup
               and (args.count, args.seconds) in ((16000, 12), (1000000, 120)),
               "headroom needs 16K for 12 s or 1M for 120 s, --settle-cleaning and no tracing or checkpoint")
+    elif args.compare_reads in read_interval.ORDERS:
+        cli.error("this comparison needs --read-seconds")
     if args.compare_reads in DRAIN_ORDERS:
         check(args.settle_cleaning and not args.trace_stalls and not args.post_cleanup,
               "idle drain requires --settle-cleaning without tracing or a checkpoint")
@@ -429,4 +444,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
         run(Path(d), args.output, args.count, args.seconds, args.rate, args.reopen_pct,
             args.compare_reads, args.settle_cleaning, args.trace_stalls, args.trace_stages,
-            args.post_cleanup, args.record_publications, args.join_publications, args.sockets)
+            args.post_cleanup, args.record_publications, args.join_publications, args.sockets, args.read_seconds)

@@ -541,6 +541,35 @@ def live_churn(root, owners, latency):
                     assert client.set(key, data[:-1] + bytes([data[-1] ^ 1]))
                     break
         assert b"recovery mismatch" in execute("live_churn.py", "verify", journal, log, *args, fail=True)
+    # The read-only phase spans 158 rounds. Neither the SET rotation
+    # nor the TTL pattern aligns at resumption. Both mixed halves wrap.
+    journal, log = root/"pause.db", root/"pause.log"
+    with serve(root, owners, "--ring", "--durability", "durable", prefix="pause") as (port, server):
+        endpoint = [HOST, str(port), root]
+        execute("live_capacity.py", "load", journal, *endpoint, "--first", str(10**11-140),
+                "--count", "140", "--checkpoint-keys", "37", "--msetnx")
+        run = [*endpoint, "--latency", latency, "--rate", "1580", "--seconds", "4", "--ttl-ms", "100"]
+        for bad in ("0", "1", "4"):
+            assert b"--read-seconds" in execute("live_churn.py", "run", journal, log, *run,
+                                                "--read-seconds", bad, fail=True)
+        result = execute("live_churn.py", "run", journal, log, *run, "--read-seconds", "2")
+        assert result["commands"] == 6320 and result["live"]["commands"] == 3160
+        assert [q["sets"] for q in result["phases"]] == [237, 0, 237]
+        assert [q["gets"] for q in result["phases"]] == [1343, 3160, 1343]
+        server.kill()
+        assert server.wait(10) == -signal.SIGKILL
+    with serve(root, owners, "--ring", "--durability", "durable", prefix="pause") as (port, _):
+        endpoint = [HOST, str(port), root]
+        recovered = execute("live_churn.py", "verify", journal, log, *endpoint)
+        assert recovered["checked"] == 140 and recovered["digest"] == result["digest"]
+        assert sum(recovered["owner_counts"]["sets"]) == 474
+        for old, new in [("read_seconds=2", "read_seconds=3"), ("PHASE index=2", "PHASE index=1"),
+                         ("last_set_ns=0 ", "last_set_ns=1 "), ("gets=3160", "gets=3159")]:
+            assert old in log.read_text()
+            altered.write_text(log.read_text().replace(old, new, 1))
+            execute("live_churn.py", "verify", journal, altered, *endpoint, fail=True)
+        print("verified mixed writes across continuous reads", flush=True)
+
     # Seven positions in each original lane divide unevenly over both
     # socket counts. Each key is revisited on the same socket after wrap.
     count = 140

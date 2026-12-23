@@ -13,6 +13,7 @@ from capacity_plan import trigger
 from cycle_ledger import expires, key_id, shard
 from live_schedule import Versions
 from stream_check import TARGET_NS, fields, verify
+import read_interval
 from settle_cleaning import verify_pass, verify_settlement, verify_stop
 
 SOCKET_POLICIES = {"U": "mixed", "L": "local"}
@@ -26,7 +27,7 @@ IDLE_MODES = ("D", "E")
 PACED_MODES = ("P", *IDLE_MODES)
 ROOM_MODES = ("H", "E")
 ROOM_PCT = 76
-ORDERS = [*ROOM_ORDERS, *DRAIN_ORDERS, *LAYOUT_ORDERS, "UL", "LU", "ULLU", "LUUL", "AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
+ORDERS = [*ROOM_ORDERS, *(o for o in read_interval.ORDERS if o not in ROOM_ORDERS), *DRAIN_ORDERS, *LAYOUT_ORDERS, "UL", "LU", "ULLU", "LUUL", "AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
 
 
 def idle(path, *, paced=False, wide=False, paired_reads=False, idle_ms=0):
@@ -87,7 +88,8 @@ def turnover_timing(path, plan, pages, rate):
                 continue
             for _ in range(w["sets"]):
                 slot, owner = next(writes)
-                check(slot // rate + 1 == w["second"], "write schedule differs from stream")
+                pause = plan.get("read_seconds", 0) if slot >= plan["commands"] // 2 else 0
+                check(slot // rate + pause + 1 == w["second"], "write schedule differs from stream")
                 scheduled[owner] += 1
             # Charge every unfinished request to the least advanced owner,
             # even if it is a GET. Include only later complete windows.
@@ -140,7 +142,9 @@ def validate(row, stream, merged, *, control=False, paced=False, settled=False, 
           and row["combined"] is merged and row["reopen_pct"] == 95, "wrong comparison settings")
     check(all(recovery[k] == value for k, value in stream.items() if k != "checked"),
           "timing or digest mismatch")
-    coverage = Versions(count, stream["commands"]).coverage(plan["ttl_ms"])
+    coverage = Versions(count, plan["commands"]).coverage(plan["ttl_ms"])
+    coverage["gets"] += plan.get("read_seconds", 0) * 3000
+    check(coverage["gets"] + coverage["sets"] == stream["commands"], "wrong read interval length")
     check(all(coverage[k] == recovery[k] for k in ("persistent", "expired"))
           and recovery["checked"] == load["written"] == count and load["first"] == plan["first"]
           and load["payload_bytes"] == 8192 * count and recovery["recovery_scan_ns"] > 0
@@ -338,11 +342,22 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
             check(settled and "reclaim_idle_ms" in row, "idle drain needs full settlement")
         summary = validate(row, stream, mode == "B", control=mode == "C", paced=mode in PACED_MODES,
                            settled=settled, post_cleanup=post_cleanup, extra_room=mode in ROOM_MODES)
-        check(("midpoint" in row) == (order in ROOM_ORDERS), "unexpected or missing mid-run sample")
-        if order in ROOM_ORDERS:
+        interrupted = "read_seconds" in stream["live"]
+        check(("read_interval" in row) == interrupted and
+              ("midpoint" in row) == (order in ROOM_ORDERS and not interrupted),
+              "unexpected or missing mid-run sample")
+        if interrupted:
+            check(order in read_interval.ORDERS and settled and not post_cleanup, "unmatched read pause")
+            plan = stream["live"]
+            half = cleaning_plan(dict(plan, commands=plan["commands"]//2),
+                                 dict(row["load"]["routing"], ring_start_pct=row["trial_pct"]), 3000)
+            summary["read_interval"] = read_interval.verify(row, stream, summary, half)
+        elif order in ROOM_ORDERS:
             from cleanup_room import split
             check(settled and not post_cleanup, "need a settled run without a checkpoint")
             summary["halves"] = split(row, path/"stream.txt", stream, summary)
+        else:
+            check(order not in read_interval.ORDERS, "missing read pause")
         if mode in SOCKET_POLICIES:
             check(stream.get("routing") == route_totals(stream["live"], SOCKET_POLICIES[mode]),
                   "wrong full-value socket placement")
