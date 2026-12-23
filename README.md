@@ -78,6 +78,8 @@ In [16 isolated NVMe trials](docs/write-order.md), slow writes followed repeated
 
 [Reading past a blocked queue head](docs/independent-gets.md) let unrelated GETs finish during a stalled commit on native and Seastar. Four one-minute native TLS runs reached 62.0–81.5 µs GET p99 with zero refusals. Only 32 of 1,632,000 reads in the two enabled runs used this option. It remains off by default.
 
+[Reading beyond a blocked request during an overwrite check](docs/probe-scan.md) let 945 additional GETs start early in two one-minute runs. Scheduled GET p99 improved in both pairs, but the number of GETs missing 250 µs rose in both. All 64,000 restart checks and eight additional process-loss tests passed. The option stays off by default.
+
 [Parallel checks for grouped overwrites](docs/group-probes.md) reused 627 of 631 reads. GET p99 improved in one pair and regressed in another. An earlier incomplete run failed a client expiry check. The option remains off by default.
 
 [Comparing native and Seastar across the Docker Desktop network](docs/desktop-path.md) verified 32,800 key states after reopening with the opposite runtime. One of eight trials met the latency goal. The [exact deadline counts](docs/deadlines.md) also show how a five-minute pass can include several consecutive seconds of late reads.

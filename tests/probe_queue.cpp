@@ -429,9 +429,155 @@ void one_publish_per_batch() {
     r.shutdown();
     require(r.commits == 4 && r.overlap_readers == 2);
 }
+
+// A checked follower stays at queue[0]. Neither its detached mutation
+// nor the leader (already removed from the queue) may be crossed by a
+// GET of the same key. A later read of a third key has its own DMA slot.
+void scan_group(bool enabled, bool detach, bool oldest, int fault = -1) {
+    Media io;
+    Engine db(io, 32, true, ring);
+    db.batch({{key, old}, {"follower", "prior"}, {"other", fresh}});
+    db.commit();
+    auto epoch = db.epoch();
+    VirtualClock::State t;
+    Owner r(io, db, nullptr, "durable", 10, 4, true, true, {t}, true, 4, true,
+            false, true, false, true);
+    r.enable_resume_gets(enabled ? ResumeGets::probe_scan : ResumeGets::probes);
+    r.enable_group_probes();
+    ReplyTarget gate, leader, follower, same, also, read;
+    send(r, gate, {"GET", key});
+    send(r, leader, {"SET", key, "new"});
+    send(r, follower, {"SET", "follower", "next"});
+    send(r, same, {"GET", key});
+    send(r, also, {"GET", "follower"});
+    send(r, read, {"GET", "other"});
+    if (detach) {
+        r.disconnect(follower);
+        r.disconnect(leader);
+    }
+    r.advance();
+    r.advance();
+    require(gate.output == bulk(old) && r.group_probe_reads == 1);
+    require(io.order == (enabled ? std::vector<size_t>{3, 2, 0} : std::vector<size_t>{3, 2}));
+    require(r.probe_scan_checks == (enabled ? 3 : 0) && r.probe_scan_gets == enabled);
+    require(r.queued_probe_reads == enabled && r.queued_probe_gets == enabled);
+    if (detach)
+        r.disconnect(read);
+    io.fault = fault;
+    io.oldest_first = oldest;
+    try {
+        r.advance();
+        require(read.output == (enabled && !detach && !oldest ? bulk(fresh) : ""));
+        require(same.output.empty() && also.output.empty());
+        r.shutdown();
+        require(fault < 0);
+    } catch (const Fault&) {
+        require(fault >= 0 && db.epoch() == epoch && same.output.empty() && also.output.empty());
+        require(leader.output.empty() && follower.output.empty());
+        Media disk;
+        disk.bytes = io.bytes;
+        Engine cold(disk, 32, false, ring);
+        require(cold.get(key, 0)->value == (fault < 6 ? old : "new"));
+        require(cold.get("follower", 0)->value == (fault < 6 ? "prior" : "next"));
+        return;
+    }
+    require(read.output == (detach ? "" : bulk(fresh)));
+    require(same.output == bulk("new") && also.output == bulk("next"));
+    require(leader.output == (detach ? "" : "+OK\r\n") && follower.output == leader.output);
+    require(r.group_probe_joins == 1 && io.sequence == "DFWF" && io.order.empty());
+    Engine cold(io, 32, false, ring);
+    require(cold.get(key, 0)->value == "new" && cold.get("follower", 0)->value == "next");
+}
+
+void scan_barriers(bool query) {
+    Media io;
+    Engine db(io, 32, true, ring);
+    std::string alias;
+    for (int i = 0; i < 200000; ++i) {
+        alias = std::to_string(i);
+        if (hash_key(alias) % 4096 == hash_key("b") % 4096)
+            break;
+    }
+    require(hash_key(alias) % 4096 == hash_key("b") % 4096);
+    db.batch({{key, old}, {"b", "old"}, {alias, "different"}, {"ttl", fresh, 1005}});
+    db.commit();
+    VirtualClock::State t;
+    Owner r(io, db, nullptr, "durable", 10, 8, true, true, {t}, true, 1, true,
+            false, true, false, true);
+    r.enable_resume_gets(ResumeGets::probe_scan);
+    ReplyTarget gate, leader, queued, collision, stale, expired, fence, later;
+    send(r, gate, {"GET", key});
+    send(r, leader, {"SET", key, "new"});
+    send(r, queued, {"SET", "b", "next"});
+    send(r, collision, {"GET", alias});
+    send(r, stale, {"GET", "missing"});
+    send(r, expired, {"GET", "ttl"}, true);
+    if (query) {
+        Args command{"INFO"};
+        require(r.dispatch(fence, command, false, false, [] { return "+info\r\n"; }));
+    } else
+        send(r, fence, {"SET", "b", "ignored", "NX"});
+    send(r, later, {"GET", "later"});
+    r.disconnect(stale);
+    r.disconnect(queued);
+    t.wall = 1005;
+    r.advance();
+    r.advance();
+    r.advance();
+    require(expired.output == "_\r\n" && stale.output.empty() && collision.output.empty());
+    require(r.probe_scan_checks == 4 && r.probe_scan_gets == 1 && later.output.empty());
+    r.shutdown();
+    require(later.output == "$-1\r\n" && collision.output == bulk("different"));
+    require(fence.output == (query ? "+info\r\n" : "$-1\r\n"));
+    require(db.get("b", t.wall)->value == "next");
+}
+
+void scan_limit(bool depth, bool timer) {
+    Media io;
+    Engine db(io, 16, true, ring);
+    db.put({key, old});
+    db.commit();
+    VirtualClock::State t;
+    Owner r(io, db, nullptr, "durable", 10, 8, true, true, {t}, true, 1, true,
+            false, true, false, true);
+    r.enable_resume_gets(ResumeGets::probe_scan);
+    ReplyTarget gate, leader, blocked, group[18];
+    send(r, gate, {"GET", key});
+    send(r, leader, {"SET", key, "new"});
+    send(r, blocked, {"GET", key});
+    for (size_t i = 0; i < 18; ++i)
+        send(r, group[i], {"GET", depth || i >= 14 ? "miss" : key});
+    r.advance();
+    r.advance();
+    require(r.probe_scan_gets == (depth ? 4 : 1));
+    io.hold_slot = 7;
+    if (timer)
+        t.steady = 11;
+    for (int i = 0; i < 20; ++i)
+        r.advance();
+    auto expected = size_t(depth ? (timer ? 4 : 7) : 1);
+    require(r.probe_scan_gets == expected && r.probe_scan_checks == (depth ? expected : 15));
+    require(r.queued_probe_gets == expected && !r.queued_probe_reads);
+    require(leader.output.empty() && blocked.output.empty() && group[15].output.empty());
+    io.hold_slot = SIZE_MAX;
+    r.shutdown();
+    require(blocked.output == bulk("new") && leader.output == "+OK\r\n");
+    for (size_t i = 0; i < 18; ++i)
+        require(group[i].output == (depth || i >= 14 ? "$-1\r\n" : bulk("new")));
+}
 } // namespace
 
 int main() {
+    for (bool flag : {false, true}) {
+        scan_barriers(flag);
+        for (bool other : {false, true}) {
+            scan_limit(flag, other);
+            scan_group(false, flag, other);
+            scan_group(true, flag, other);
+        }
+        for (int fault = 0; fault < 8; ++fault)
+            scan_group(true, false, flag, fault);
+    }
     shared_conflict(false);
     shared_conflict(true);
     for (int fault = 0; fault < 8; ++fault)

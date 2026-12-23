@@ -19,6 +19,8 @@ import client_placement
 import read_interval
 from settle_cleaning import verify_pass, verify_settlement, verify_stop
 
+PROBE_MODES = {"Q": "probes", "S": "probe-scan"}
+PROBE_ORDERS = ("QS", "SQ", "QSSQ", "SQQS")
 SOCKET_POLICIES = {"U": "mixed", "L": "local"}
 WIDTH_ORDERS = ("NW", "WN", "NWWN", "WNNW")
 YIELD_ORDERS = ("NY", "YN", "NYYN", "YNNY")
@@ -30,7 +32,7 @@ IDLE_MODES = ("D", "E", "J", "K", "F", "G")
 PACED_MODES = ("P", *IDLE_MODES)
 ROOM_MODES = ("H", "E", "J", "K", "F", "G")
 ROOM_PCT = 76
-ORDERS = [*ROOM_ORDERS, *(o for o in read_interval.ORDERS if o not in ROOM_ORDERS), *DRAIN_ORDERS, *LAYOUT_ORDERS, "UL", "LU", "ULLU", "LUUL", "AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
+ORDERS = [*PROBE_ORDERS, *ROOM_ORDERS, *(o for o in read_interval.ORDERS if o not in ROOM_ORDERS), *DRAIN_ORDERS, *LAYOUT_ORDERS, "UL", "LU", "ULLU", "LUUL", "AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
 
 
 def idle(path, *, paced=False, wide=False, paired_reads=False, idle_ms=0):
@@ -316,6 +318,37 @@ def validate(row, stream, merged, *, control=False, paced=False, settled=False, 
                 write_bytes=written, controller_write_ratio=written / (writes * (8 + 8192)))
 
 
+def probe_counts(row, mode, summary):
+    record = row["probe"]
+    owners, depth = record["owners"], record["depth"]
+    check(record["policy"] == PROBE_MODES[mode] and len(owners) == 4 and type(depth) is int and depth == 8,
+          "unmatched overwrite policy or depth")
+    totals = dict(probes=0, front=0, scanned=0, checks=0, submitted=0)
+    for o, limit in zip(owners, summary["bounds"]["owners"], strict=True):
+        scan = mode == "S"
+        names = {"probe_reads", "gets_during_probe", "ring_queued_probe_gets", "ring_queued_probe_reads"}
+        if scan:
+            names.update(("ring_probe_scan_gets", "ring_probe_scan_checks"))
+        check(set(o) == names and all(type(n) is int and n >= 0 for n in o.values()),
+              "wrong probe counters")
+        checks = o.get("ring_probe_scan_checks", 0)
+        moved = o.get("ring_probe_scan_gets", 0)
+        reads = o["ring_queued_probe_reads"]
+        resumed = o["ring_queued_probe_gets"]
+        probes = o["probe_reads"]
+        check(probes <= limit["sets"] and reads <= o["gets_during_probe"] <= probes*(depth-1)
+              and reads <= resumed <= probes*(depth-1)
+              and moved <= resumed and moved <= checks <= 15*probes, "probe work bound exceeded")
+        totals["probes"] += probes
+        totals["front"] += resumed-moved
+        totals["scanned"] += moved
+        totals["checks"] += checks
+        totals["submitted"] += reads
+    check(totals["probes"] and totals["front"] + totals["scanned"] <= summary["gets"],
+          "missing probes or excess replies")
+    return totals
+
+
 def resumption(row, mode):
     resume = row["resume"]
     owners, depth = resume["owners"], resume["depth"]
@@ -449,6 +482,11 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
             check("routing" not in stream, "unexpected owner sockets")
         if waits:
             summary["no_prior_wait"] = waits
+        check(("probe" in row) == (mode in PROBE_MODES), "missing or unexpected probe comparison")
+        if mode in PROBE_MODES:
+            check(order in PROBE_ORDERS and settled and not post_cleanup and not interrupted,
+                  "invalid probe comparison")
+            summary["probe"] = probe_counts(row, mode, summary)
         check(("resume" in row) == (mode in "IM"), "missing or unexpected resumption data")
         if mode in "IM":
             summary["resume"] = resumption(row, mode)

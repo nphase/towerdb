@@ -37,9 +37,12 @@ struct ReactorClock {
     }
 };
 
-// Probes and independent both extend queued. Only maintenance includes
-// independent, and only probes changes admission during SET verification.
-enum class ResumeGets { off, clean, commit, queued, probes, independent, maintenance };
+// Both probe modes extend queued. Independent and maintenance instead
+// look past the head during publication, never during SET verification.
+enum class ResumeGets { off, clean, commit, queued, probes, probe_scan, independent, maintenance };
+constexpr bool resume_during_probe(ResumeGets policy) {
+    return policy == ResumeGets::probes || policy == ResumeGets::probe_scan;
+}
 
 struct SetGroup {
     size_t limit;
@@ -73,7 +76,7 @@ template <class Clock> class BasicReactor {
     ReadProfile* profile;
     AsyncReader* reader = nullptr;
     struct Search {
-        // A blocked head cannot move while its publication holds the writer.
+        // A blocked head cannot move while this probe or publication holds the writer.
         // Erasing a safe GET puts the next candidate at the same offset.
         uint8_t cursor = 1, inspected = 0;
     };
@@ -125,6 +128,7 @@ template <class Clock> class BasicReactor {
         size_t checks = 0;
         bool leader_ready = false, closed = false, drain_reads = false;
         size_t resumed_inline = 0;
+        Search search{};
     };
     std::optional<Overwrite> probing;
     // The target may be detached while the owner still owes DMA completions.
@@ -1267,6 +1271,7 @@ template <class Clock> class BasicReactor {
     }
     size_t before_clean_gets = 0, queued_commit_gets = 0;
     size_t queued_probe_gets = 0, queued_probe_reads = 0;
+    size_t probe_scan_gets = 0, probe_scan_checks = 0;
     size_t independent_gets = 0, independent_checks = 0;
     size_t maintenance_gets = 0, maintenance_checks = 0;
     size_t group_probe_reads = 0, group_probe_cached = 0, group_probe_joins = 0;
@@ -1336,7 +1341,7 @@ template <class Clock> class BasicReactor {
     void enable_resume_gets(ResumeGets policy) {
         if (reclamation == Phase::off || !work_budgets)
             throw std::invalid_argument("resuming queued GETs requires async reclamation and budgets");
-        if (policy == ResumeGets::probes && !async_probes)
+        if (resume_during_probe(policy) && !async_probes)
             throw std::invalid_argument("resuming during verification requires asynchronous probes");
         resume_gets = policy;
     }
@@ -1525,7 +1530,7 @@ template <class Clock> class BasicReactor {
     }
 
   private:
-    // While one publication or maintenance slice owns the writer, never
+    // While one probe, publication or maintenance slice owns the writer, never
     // move a mutation, cross a query or pass a complex command. The
     // pending group includes detached writers. The queue filter covers
     // even later mutations, so collisions can only postpone a read.
@@ -1547,7 +1552,10 @@ template <class Clock> class BasicReactor {
             }
             if (candidate.get && candidate.target) {
                 const auto& key = candidate.args[1];
-                if (!queued_keys[hash_key(key) % queued_keys.size()] && db.unchanged(key))
+                // The leader has left the queue but is not yet in the
+                // mutation filter. Checked followers remain in queued_keys.
+                if ((!probing || key != probing->args[1]) &&
+                    !queued_keys[hash_key(key) % queued_keys.size()] && db.unchanged(key))
                     return w.cursor;
             }
             ++w.cursor;
@@ -1555,7 +1563,7 @@ template <class Clock> class BasicReactor {
         return 0;
     }
     bool resume_probe() const {
-        return resume_gets == ResumeGets::probes && probing && !maintenance_due &&
+        return resume_during_probe(resume_gets) && probing && !maintenance_due &&
                !probing->leader_ready &&
                probing->reads + probing->checks + probing->resumed_inline < slots.size() - 1;
     }
@@ -1565,12 +1573,18 @@ template <class Clock> class BasicReactor {
             size_t offset = 0;
             if (publishing()) {
                 if (probing) {
-                    // Only the front GET may join the read-only window. Never
-                    // move a checked follower, cross a query or read the key
-                    // being overwritten. may_publish() governs staging.
-                    if (!resume_probe() || !queue.front().get ||
-                        queue.front().args[1] == probing->args[1])
+                    if (!resume_probe())
                         break;
+                    if (!queue.front().get || queue.front().args[1] == probing->args[1]) {
+                        if (resume_gets != ResumeGets::probe_scan || exhausted(true) ||
+                            wait_for_reads(true, false))
+                            break;
+                        // The checked prefix contains only SETs. Removing a
+                        // later GET preserves every follower's slot index.
+                        offset = independent_offset(probing->search, probe_scan_checks);
+                        if (!offset)
+                            break;
+                    }
                 } else if (writing && resume_gets >= ResumeGets::queued) {
                     if (writing->extra_reads >= slots.size())
                         break;
@@ -1616,7 +1630,9 @@ template <class Clock> class BasicReactor {
             auto command = std::move(next);
             if (offset) {
                 queue.erase(queue.begin() + offset);
-                if (writing)
+                if (probing)
+                    ++probe_scan_gets;
+                else if (writing)
                     ++independent_gets;
                 else {
                     ++background_reads;

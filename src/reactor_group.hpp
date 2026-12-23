@@ -111,6 +111,7 @@ struct Inbox {
     std::atomic<size_t> group_probe_reads = 0, group_probe_cached = 0, group_probe_joins = 0;
     std::atomic<size_t> overwrite_hits = 0;
     std::atomic<size_t> queued_probe_gets = 0, queued_probe_reads = 0;
+    std::atomic<size_t> probe_scan_gets = 0, probe_scan_checks = 0;
     std::atomic<size_t> overlap_publications = 0, overlap_readers = 0;
     std::atomic<size_t> reclaim_probe_reads = 0, reclaim_probe_ready = 0;
     std::atomic<size_t> early_probe_reads = 0, early_probe_cached = 0;

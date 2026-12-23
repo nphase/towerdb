@@ -1,0 +1,8 @@
+{"acked": 2, "checked": 3, "group": "new", "owners": 1, "read_ns": 240463208, "reopen_seastar": true, "seastar": false, "stable": true, "stop_ns": 961553625, "trial": 1, "unresolved": 0}
+{"acked": 0, "checked": 3, "group": "old", "owners": 1, "read_ns": 240755417, "reopen_seastar": false, "seastar": true, "stable": true, "stop_ns": 240769792, "trial": 2, "unresolved": 2}
+{"acked": 0, "checked": 3, "group": "old", "owners": 1, "read_ns": 240475250, "reopen_seastar": true, "seastar": false, "stable": true, "stop_ns": 240488083, "trial": 3, "unresolved": 2}
+{"acked": 2, "checked": 3, "group": "new", "owners": 1, "read_ns": 242551041, "reopen_seastar": false, "seastar": true, "stable": true, "stop_ns": 964904167, "trial": 4, "unresolved": 0}
+{"acked": 2, "checked": 3, "group": "new", "owners": 2, "read_ns": 242055083, "reopen_seastar": false, "seastar": false, "stable": true, "stop_ns": 967549209, "trial": 1, "unresolved": 0}
+{"acked": 0, "checked": 3, "group": "old", "owners": 2, "read_ns": 241821417, "reopen_seastar": false, "seastar": false, "stable": true, "stop_ns": 241834500, "trial": 2, "unresolved": 2}
+{"acked": 0, "checked": 3, "group": "old", "owners": 2, "read_ns": 242208750, "reopen_seastar": false, "seastar": false, "stable": true, "stop_ns": 242222834, "trial": 3, "unresolved": 2}
+{"acked": 2, "checked": 3, "group": "new", "owners": 2, "read_ns": 242675876, "reopen_seastar": false, "seastar": false, "stable": true, "stop_ns": 963845709, "trial": 4, "unresolved": 0}

@@ -11,7 +11,7 @@ if [[ ${TOWER_EXPIRY_WATCH:-} == 1 ]]; then
     cmake --build . -j4 --target towerd_expiry latency_scratch
 fi
 case "${1:-}" in
-    expiry-interrupt|group-probes|publish-gets*|early-*|independent-gets|overwrite-*|probe-queue*|runtime-probe-queue)
+    expiry-interrupt|group-probes|publish-gets*|early-*|independent-gets|overwrite-*|probe-queue*|runtime-probe-queue|runtime-probe-scan)
         cmake --build . -j3 --target towerctl ;;
 esac
 case "${1:-}" in
@@ -124,7 +124,7 @@ trial() (
         rpc.py bdev_delay_create -b scratch -d delayed -r 45000 -t 45000 -w 30000 -n 30000
         target=delayed
     fi
-    if [[ $label == owners-independent ]]; then
+    if [[ $label == owners-independent || $label == owners-scan-cut ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 120000 -t 120000 -w 200000 -n 200000
         target=delayed
     fi
@@ -265,6 +265,10 @@ trial() (
     fi
     if [[ $label == owners-probe-queue ]]; then
         python3 -B /src/tests/runtime_probe_queue.py "$@"
+        return
+    fi
+    if [[ $label == owners-scan-cut ]]; then
+        python3 -B /src/tests/runtime_probe_scan.py "$@"
         return
     fi
     if [[ $label == owners-independent ]]; then
@@ -1040,6 +1044,12 @@ case "${1:-sweep}" in
         for label in "${@:2}"; do
             trial "shared-$label" 16000 comparison
         done ;;
+    runtime-scan-cut)
+        trial owners-scan-cut 0 ordering 1
+        trial owners-scan-cut 0 ordering 2 ;;
+    runtime-probe-scan)
+        trial owners-probe-queue 0 ordering 1 --scan
+        trial owners-probe-queue 0 ordering 2 --scan ;;
     runtime-probe-queue)
         trial owners-probe-queue 0 ordering 1
         trial owners-probe-queue 0 ordering 2 ;;

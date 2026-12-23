@@ -21,7 +21,7 @@ Server = namedtuple("Server", "lane seq op origin owner admitted issued submitte
                               "ready sent probe_start probe_end posted dequeued released received")
 
 
-def owner_for(slot, schedule, plan, begin, end):
+def key_for(slot, schedule, plan, begin, end):
     lane = slot % 20
     mixed = slot if slot < end else slot - (end - begin)
     if is_get(slot, begin, end):
@@ -33,7 +33,11 @@ def owner_for(slot, schedule, plan, begin, end):
         ordinal = writes(lane, mixed // 20)
     position = (schedule.stride * ordinal + 31337 * lane) % schedule.width
     key = plan["first"] + position*20 + lane
-    return shard(key.to_bytes(8, "little"), plan["owners"])
+    return key.to_bytes(8, "little")
+
+
+def owner_for(slot, schedule, plan, begin, end):
+    return shard(key_for(slot, schedule, plan, begin, end), plan["owners"])
 
 
 def stages(s):

@@ -13,7 +13,7 @@ from spdk_group import connect, serve
 from group_probe_trial import capture_stopped
 
 
-def run(n):
+def run(n, scan=False):
     base = ["--cache-mib", "0", "--work-budgets", "--ring", "--async-reclaim", "--async-probes"]
     if n > 1:
         base += ["--rotate-accept", "--adaptive-wake"]
@@ -22,7 +22,7 @@ def run(n):
     prior, stable = b"a"*8192, bytes(range(256))*32
     for i, enabled in enumerate((False, True, True, False)):
         seastar = n == 1 and i >= 2
-        policy = "probes" if enabled else "queued"
+        policy = ("probe-scan" if enabled else "probes") if scan else ("probes" if enabled else "queued")
         setup = [] if i else ["--initialize"]
         with serve(n, *setup, *base, "--resume-gets", policy, seastar=seastar,
                    startup=40) as (proc, admin), ExitStack() as stack:
@@ -30,7 +30,8 @@ def run(n):
                 assert admin.mset({key: prior, other: stable})
             assert admin.mget([key, other]) == [prior, stable]
             meta = admin.info()
-            assert meta["queued_probe_gets"] == enabled and meta["queued_commit_gets"]
+            assert meta["queued_probe_gets"] == (enabled or scan) and meta["queued_commit_gets"]
+            assert meta["probe_scan"] == (enabled and scan)
             assert not meta["independent_gets"] and not meta["maintenance_gets"]
             prefix = "reactor_0_" if n > 1 else ""
             clients = [stack.enter_context(closing(connect())) for _ in range(4*n+1)]
@@ -45,9 +46,12 @@ def run(n):
             time.sleep(.020)
             writer.socket.sendall(encode("SET", key, value) + encode("GET", key))
             time.sleep(.015)
-            safe.socket.sendall(encode("GET", other))
+            pair = [(safe, other), (dependent, key)]
+            if scan:
+                pair.reverse()
+            pair[0][0].socket.sendall(encode("GET", pair[0][1]))
             time.sleep(.015)
-            dependent.socket.sendall(encode("GET", key))
+            pair[1][0].socket.sendall(encode("GET", pair[1][1]))
             assert not select.select([c.socket for c in (block, writer, safe, dependent)], [], [], 0)[0]
             assert reply(block.stream) == prior
             first = time.monotonic_ns()-start
@@ -59,14 +63,18 @@ def run(n):
             meta = admin.info()
             assert meta[prefix+"probe_reads"] == 1 and meta[prefix+"gets_during_probe"] == enabled
             for field in ("ring_queued_probe_gets", "ring_queued_probe_reads"):
-                assert (prefix+field in meta) == enabled and meta.get(prefix+field, 0) == enabled
+                assert (prefix+field in meta) == (enabled or scan) and meta.get(prefix+field, 0) == enabled
+            for field in ("ring_probe_scan_gets", "ring_probe_scan_checks"):
+                assert (prefix+field in meta) == (enabled and scan)
+                assert meta.get(prefix+field, 0) == (enabled and scan)
             if n > 1:
                 assert meta["reactor_forwarded"] >= 5
-            print("PROBE_QUEUE", n, "seastar" if seastar else "native", policy,
+            print("PROBE_SCAN" if scan else "PROBE_QUEUE", n, "seastar" if seastar else "native", policy,
                   first, independent, done, meta[prefix+"gets_during_probe"], flush=True)
             prior = value
             if i == 3:
-                path = Path("/out")/f"probe-queue-recovery-{n}"
+                name = "probe-scan" if scan else "probe-queue"
+                path = Path("/out")/f"{name}-recovery-{n}"
                 path.mkdir()
                 capture_stopped(path, proc, n)
             else:
@@ -78,4 +86,4 @@ def run(n):
     print("RECOVERED", n, 4, flush=True)
 
 
-run(int(sys.argv[1]))
+run(int(sys.argv[1]), sys.argv[2:] == ["--scan"])

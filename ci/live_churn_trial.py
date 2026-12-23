@@ -20,7 +20,7 @@ from durable_report import check
 from insert_report import churn_traffic
 from resume_capacity import HOST, LOADER, OWNERS, certificates, env, four_controllers, kill, serve, target
 from route_capacity import LIMIT, parse, plan
-from reclaim_reads_report import (DRAIN_MS, DRAIN_ORDERS, IDLE_MODES, LAYOUT_ORDERS, ORDERS,
+from reclaim_reads_report import (PROBE_ORDERS, PROBE_MODES, DRAIN_MS, DRAIN_ORDERS, IDLE_MODES, LAYOUT_ORDERS, ORDERS,
                                   PACED_MODES, ROOM_MODES, ROOM_ORDERS, ROOM_PCT,
                                   SOCKET_POLICIES, WIDTH_ORDERS, YIELD_ORDERS, control_trigger)
 import set_commands
@@ -65,7 +65,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     images = {root/f"disk{i}": uuid.uuid4() for i in range(OWNERS)}
     pages = layout["pages"] + 256
     layouts = comparison in LAYOUT_ORDERS
-    triggers = dict.fromkeys("ABPDIMULORorNWY", 75)
+    triggers = dict.fromkeys("ABPDIMULORorNWYQS", 75)
     vary_client = comparison in client_placement.ORDERS
     if vary_client:
         topology = client_placement.topology()
@@ -325,6 +325,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 options.append("--yield-reclaim")
             if mode == "W":
                 options.append("--wide-reclaim")
+            if mode in PROBE_MODES:
+                options[options.index("--resume-gets")+1] = PROBE_MODES[mode]
             if mode in "IM":
                 policy = "maintenance" if mode == "M" else "independent"
                 options[options.index("--resume-gets")+1] = policy
@@ -400,6 +402,15 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 check(info["wide_reclaim"] == wide and all((k in info) == wide for k in fields),
                       "unexpected cleanup width")
                 extra["width"] = dict(enabled=wide, commits=[info.get(k, 0) for k in fields])
+            if mode in PROBE_MODES:
+                check(info["queued_probe_gets"] and info["probe_scan"] == (mode == "S")
+                      and not info["independent_gets"] and not info["maintenance_gets"],
+                      "wrong probe mode")
+                fields = ["probe_reads", "gets_during_probe", "ring_queued_probe_gets", "ring_queued_probe_reads"]
+                if mode == "S":
+                    fields += ["ring_probe_scan_gets", "ring_probe_scan_checks"]
+                owners = [{name: info[f"reactor_{i}_{name}"] for name in fields} for i in range(OWNERS)]
+                extra["probe"] = dict(policy=PROBE_MODES[mode], depth=info["read_depth"], owners=owners)
             if mode in "IM":
                 check(info["independent_gets"] and info["maintenance_gets"] == (mode == "M"),
                       "unexpected read resumption policy")
@@ -441,12 +452,13 @@ if __name__ == "__main__":
                      help="partition the same live workload across this many persistent sockets")
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
     cli.add_argument("--compare-reads", "--compare-cleaning", "--compare-sockets", "--compare-layout",
-                     "--compare-reclaim-width", "--compare-reclaim-yield", choices=ORDERS,
+                     "--compare-reclaim-width", "--compare-reclaim-yield", "--compare-probes", choices=ORDERS,
                      help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages, "
                           "D paces by pages and drains after 100 ms of write inactivity, "
                           "H uses a 76 percent trigger, E adds page pacing and idle drain at that trigger, "
                           "J adds a 50 percent duty after overlapping GETs in E's idle drain, "
                           "K runs E with the client on separate guest cores, F pins the client and G adds prepared values, "
+                          "Q resumes the front GET during an overwrite check and S can scan past a blocked head, "
                           "I scans during foreground publication, M also scans during maintenance, "
                           "U uses mixed socket placement, L sends to the owning reactor, "
                           "O uses ordinary set pages, R rotates through 512 descriptor pages, "
@@ -511,6 +523,9 @@ if __name__ == "__main__":
               "headroom needs 16K for 12 s or 1M for 120 s, --settle-cleaning and no tracing or checkpoint")
     elif args.compare_reads in read_interval.ORDERS:
         cli.error("this comparison needs --read-seconds")
+    if args.compare_reads in PROBE_ORDERS:
+        check(args.settle_cleaning and not args.post_cleanup and not args.trace_stalls and args.rate == 3000,
+              "probe comparisons require settled mixed traffic at 3000/s without tracing")
     if args.compare_reads in DRAIN_ORDERS:
         check(args.settle_cleaning and not args.trace_stalls and not args.post_cleanup,
               "idle drain requires --settle-cleaning without tracing or a checkpoint")

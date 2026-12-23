@@ -1,5 +1,7 @@
 # Can an uncached GET start during a SET check?
 
+See [reading past a blocked request](probe-scan.md) for the separate bounded search during verification, its interruption tests and the deadline tradeoff.
+
 **A read at the front of the queue can use a spare slot while the owner verifies an overwrite.** The option stays experimental. An independent read may finish sooner, but a slow read can hold up the SET. The new policy never relaxes the durability barriers.
 
 The measurements here use the default rule that all GET storage reads finish before SET staging. A [separate experiment](publish-gets.md) relaxes this rule for verified ring overwrites of unrelated keys.

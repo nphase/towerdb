@@ -75,8 +75,9 @@ def exercise():
             failed = subprocess.run([*invalid, "1", *extra], capture_output=True, timeout=5)
             assert failed.returncode and b"--overwrite-cache-mib requires" in failed.stderr
         invalid[-1] = "--resume-gets"
-        failed = subprocess.run([*invalid, "probes"], capture_output=True, timeout=5)
-        assert failed.returncode and b"--resume-gets probes requires --async-probes" in failed.stderr
+        for policy in ("probes", "probe-scan"):
+            failed = subprocess.run([*invalid, policy], capture_output=True, timeout=5)
+            assert failed.returncode and f"--resume-gets {policy} requires --async-probes".encode() in failed.stderr
         invalid[-1] = "--publish-during-gets"
         for extra in ([], ["--ring", "--async-probes"], ["--ring", "--work-budgets"],
                       ["--async-probes", "--work-budgets"]):
