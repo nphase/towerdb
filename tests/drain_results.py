@@ -37,6 +37,31 @@ assert pilot[2]["settlement"]["confirmed_ms"] < pilot[1]["settlement"]["confirme
 assert all(t["expired"] == 87 and t["missed"] == 0 for t in pilot)
 
 
+million = checked("million", "APDDPA", 1000000, 60)
+assert all(t["expired"] == 1689 and t["missed"] == t["final_backlog"] == 0
+           and t["turnover"] is None and t["settlement"]["changed"] == 27000 for t in million)
+assert sum(t["late"] for t in million) == 161
+assert max(t["settlement"]["stale_pages"] for t in million) - min(
+    t["settlement"]["stale_pages"] for t in million) == 4
+for t in million:
+    owners = t["by_owner"]
+    assert [o["room"] for o in owners] == [4158, 5406, 3372, 192]
+    assert all(0 <= o["left"] <= 4 for o in owners)
+    assert sum(o["written"] for o in owners) == t["write_bytes"]
+    assert sum(o["copied"] for o in owners) == t["settlement"]["relocated"]
+    assert sum(o["released"] for o in owners) == t["settlement"]["retired"] - t["settlement"]["relocated"]
+for i in (0, 5):
+    automatic, paced, drain = million[i:i+3] if i == 0 else million[:2:-1]
+    assert .299 < drain["write_bytes"] / automatic["write_bytes"] < .303
+    assert .976 < drain["write_bytes"] / paced["write_bytes"] < .978
+    assert drain["settlement"]["confirmed_ms"] * 46 < paced["settlement"]["confirmed_ms"]
+    assert drain["settlement"]["later_fraction"] > .885
+    assert automatic["settlement"]["confirmed_ms"] < 1400
+for i, o in enumerate(million[0]["by_owner"]):
+    row = f'| {i} | {o["sets"]:,} | {o["room"]:,} | '
+    assert row + " | ".join(f'{t["by_owner"][i]["ratio"]:.2f}' for t in million) + " |" in report
+
+
 def reject(folder):
     try:
         load(folder, "APD")

@@ -12,7 +12,9 @@ See the [project update](docs/status.md) for all eight phases, the 100B-key capa
 
 [The latest remote SSD comparison](docs/remote-tcp.md) reproduced the long tail. In the 76.7 ms p99 run, 11,757 scheduled GETs reached 47.186 ms. No GET round trip took that long. In the 3.48 s p99 cached run, all four storage owners had slow writes outstanding together for 4.35 seconds. Only two of eight minutes passed the 250 µs target. All eight restarts passed.
 
-[Ten trials with one million keys each](docs/million-controls.md) on one VM with RAM-backed SPDK storage passed all ten million restart checks. Eight minutes and 500 of 600 seconds met 250 µs GET p99. Pacing reduced controller writes during traffic by about 94% but left more cleanup pending and worsened GET p99 in both pairs.
+[Six more million-key restarts](docs/idle-drain.md#one-million-keys) verified every value or expiry on a single VM with RAM-backed NVMe/TCP. All 360 one-second windows met 250 µs GET p99 at 3,000 operations/s. Idle drain cut writes by about 70% compared with ordinary cleanup. It still wrote 53.5 bytes per incoming SET byte through idle. Remote SSD latency and NAND wear remain open.
+
+[Ten earlier trials with one million keys each](docs/million-controls.md) on one VM with RAM-backed SPDK storage passed all ten million restart checks. Eight minutes and 500 of 600 seconds met 250 µs GET p99. Pacing reduced controller writes during traffic by about 94% but left more cleanup pending and worsened GET p99 in both pairs.
 
 [Combining queued SET writes](docs/set-runs.md) saved 2,561 data submissions in two local runs. GET p99 improved in one pair and regressed in the other. In the earlier remote slowdown all four owners first stalled on individual SET writes. The option stays off by default.
 

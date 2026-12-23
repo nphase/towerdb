@@ -6,6 +6,8 @@ In the first comparison, five of six minutes passed. The slowest minute had no c
 
 The first six runs cover 918,000 GETs, 162,000 durable SETs and six million checks after process loss. All 360 seconds completed and 338 met the one-second GET target. There was no physical power cut. The [pilot and interrupted comparison](owner-watch.md#larger-event-recordings) are reported separately. The repeat used a 64 MiB recorder per owner. The largest recorded count was 220,001 events, above the previous 87,380 limit.
 
+[A new six-minute comparison](idle-drain.md#one-million-keys) waited for confirmed idle before termination. Total writes fell 69–70% with pacing versus ordinary cleaning in that series. It used a different VM without per-request recording.
+
 ## What was held constant
 
 One 16-vCPU N2 VM ran Ubuntu 24.04, the two client workers on guest CPUs 10 and 11, native TowerDB owners on 2, 4, 6 and 8 and the SPDK v25.05 target on 1. The target exposed four file-backed AIO namespaces over NVMe/TCP. All four files lived on tmpfs and shared that poller. TowerDB had zero value cache. This measures software on one kernel with RAM backing. The VM remained powered throughout. The [remote virtual SSD trials](remote-ssd.md) remain a separate population.

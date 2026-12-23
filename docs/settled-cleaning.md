@@ -2,6 +2,8 @@
 
 The [initial pacing comparison](reclaim-pacing.md) measured writes through process termination soon after the load driver exited. A paced owner can still have a long pass ahead of it. Here the same client workload runs to completion and then the server stays up until automatic cleaning and expiry settle. Only then do we kill the database and storage target and check the recovered values.
 
+[At one million keys](idle-drain.md#one-million-keys), the comparison now includes a third policy which drains after 100 ms of inactivity on each owner.
+
 ## What counts as settled
 
 The [runner](../ci/live_churn_trial.py) restores identical copies of four controller images for each arm within a series. A uses the original schedule, P adds `--pace-reclaim`. The native server uses one owner per controller with a 75% trigger, durable replies and no value cache. The client schedules 2,550 GETs and 450 SETs per second over twenty persistent mutual TLS connections. Each record has an eight-byte ID and an 8 KiB value. Some SETs expire after 100 ms. The client, database and file-backed SPDK NVMe/TCP target share one Linux VM.
