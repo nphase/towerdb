@@ -10,6 +10,7 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"ci"))
 import client_placement
+import read_backlog_report
 from read_interval_report import compare, latency, missed_seconds, summarize, tables, tail_bounds
 from live_schedule import Versions
 from stream_check import check_waits, verify
@@ -225,6 +226,69 @@ reject(lambda: tail_bounds([burst], dict(credit, dispatch_only=2)))
 reject(lambda: tail_bounds([dict(burst, blocked_ns=19999999)], credit))
 assert sum(i["tail_bounds"]["rtt"] for i in intervals) == 7
 assert sum(i["tail_bounds"]["still_missed"] for i in intervals) == 8
+
+
+# The final restart scan can pass even when a mid-run comparison fails.
+# Keep the strict report closed to incomplete pairs. The diagnostic
+# may present phase latency but must never split their controller bytes.
+failed = duty_records/"fast"
+try:
+    compare(failed, "EJJE")
+except ValueError as error:
+    assert str(error) == "cleanup still pending before resumption"
+else:
+    raise AssertionError("unfinished cleanup admitted to comparison")
+
+trials = read_backlog_report.inspect(failed, "EJJE")
+for t in trials:
+    r = t["read_interval"]
+    assert t["keys"] == 1_000_000 and t["expired"] == 18_000 and t["seconds"] == 150
+    assert (t["gets"], t["sets"]) == (2_112_000, 288_000) and not t["turnover"]
+    assert [q["sets"] for q in r["phases"]] == [144000, 0, 144000]
+    assert [q["gets"] for q in r["phases"]] == [816000, 480000, 816000]
+    assert bool(r["pending"]) == (r["confirmed_ns"] is None)
+    assert "written" not in r and "resumed" not in r
+for table in "\n".join(read_backlog_report.tables(trials)).split("\n\n"):
+    assert table in duty_report
+assert sum(t["late"] for t in trials) == 423405 and sum(t["missed"] for t in trials) == 592
+assert sum(t["read_interval"]["tail_bounds"]["rtt"] for t in trials) == 466
+assert sum(t["read_interval"]["tail_bounds"]["still_missed"] for t in trials) == 563
+assert trials[0]["read_interval"]["tail_bounds"] == dict(rtt=96, dispatch=1, still_missed=134, waits=21)
+assert trials[1]["read_interval"]["pending"] == [0] and trials[1]["read_interval"]["release"] == 740
+assert trials[2]["read_interval"]["pending"] == [0] and trials[2]["read_interval"]["release"] == 4774
+for control, spaced in (trials[:2], trials[:1:-1]):
+    e, j = control["read_interval"], spaced["read_interval"]
+    assert not e["pending"] and not e["release"]
+    assert j["both"]["median_ns"] < e["both"]["median_ns"]
+    assert j["phases"][2]["p99_ns"] > e["phases"][2]["p99_ns"]
+    assert abs(spaced["write_bytes"]/control["write_bytes"] - 1) < .0001
+    assert not j["quiet_indices"] and j["duty"]["periods"][1]["count"] > 130000
+    assert 0 < e["both"]["windows"] == j["both"]["windows"]
+    assert 0 < e["extra"]["windows"] == j["extra"]["windows"]
+    assert e["extra"]["lower_bound"] == 0 and j["extra"]["lower_bound"] >= j["extra"]["windows"]
+reject(lambda: read_backlog_report.inspect(duty_records/"pilot", "EJ"))
+
+with tempfile.TemporaryDirectory() as tmp:
+    pair = Path(tmp)/"pending"
+    for name in ("1-E", "2-J"):
+        shutil.copytree(failed/name, pair/name)
+    path = pair/"2-J"/"verified.json"
+    saved = json.loads(path.read_text())
+    for mutation in ("controller", "pending", "recovery", "image", "time"):
+        row = deepcopy(saved)
+        sample = row["read_interval"]["samples"][-1]
+        if mutation == "controller":
+            row["read_interval"]["written"][0] = 0
+        elif mutation == "pending":
+            sample["owners"][0].update(publishing=0, ring_cleanup_pending=0)
+        elif mutation == "recovery":
+            row["recovered"]["checked"] -= 1
+        elif mutation == "image":
+            row["hashes"] = []
+        else:
+            sample["end_ns"] = row["read_interval"]["rpc_end_ns"]
+        path.write_text(json.dumps(row))
+        reject(lambda: read_backlog_report.inspect(pair, "EJ"))
 
 
 # Recompute the two masks from guest topology. Keep CPU 11 unchanged.

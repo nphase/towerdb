@@ -87,7 +87,8 @@ def read_windows(folder, trial):
     pause = windows[half:-half]
     check(sum(w["gets"] for w in pause) == reads["gets"] and not any(w["sets"] for w in pause),
           "wrong read-only windows")
-    confirmed = first["last_set_ns"] + trial["read_interval"]["confirmed_ns"]
+    elapsed = trial["read_interval"]["confirmed_ns"]
+    confirmed = None if elapsed is None else first["last_set_ns"] + elapsed
     last_sample = sample_rows[-1]["start_ns"]
     result = []
     for i, w in enumerate(pause):
@@ -100,7 +101,7 @@ def read_windows(folder, trial):
             commits = sum(b["ring_async_commits"] - a["ring_async_commits"]
                           for a, b in zip(within[0]["owners"], within[-1]["owners"], strict=True))
         result.append(dict(w, elapsed=i+1, commits=commits,
-                           quiet=confirmed <= begin and end <= last_sample))
+                           quiet=confirmed is not None and confirmed <= begin and end <= last_sample))
     return result, list(missed_seconds(windows, trial["read_interval"]["delay"]["blocked"]))
 
 
@@ -116,6 +117,21 @@ def summarize(windows):
 def compare(folder, order):
     check(order in ORDERS, "need matched runs at the same trigger")
     trials = load(folder, order)
+    match_windows(folder, trials, order)
+    for t in trials:
+        r = t["read_interval"]
+        # A SET carries an eight-byte key and a full value. Include
+        # the final drain and count only relocated data as copies.
+        logical = (8 + 8192) * r["phases"][2]["sets"]
+        r["resumed_ratio"] = r["resumed"] / logical
+        r["copy_ratio"] = r["resumed_copied"] * 4096 / logical
+        check(not r["quiet"]["lower_bound"] and 0 <= r["copy_ratio"] < r["resumed_ratio"],
+              "unbalanced quiet period or resumed traffic")
+    return trials
+
+
+def match_windows(folder, trials, order):
+    """Match observed work independently of whether the drain finished."""
     for i in range(0, len(trials), 2):
         pair = trials[i:i+2]
         check(all("read_interval" in t for t in pair) and pair[0]["trial_pct"] == pair[1]["trial_pct"],
@@ -152,14 +168,6 @@ def compare(folder, order):
                 for name, indices in (("both", both), ("extra", extra)):
                     r[name] = summarize([w for w in periods if w["elapsed"] in indices])
                     r[name]["indices"] = indices
-            # A SET carries an eight-byte key and a full value. Include
-            # the final drain and count only relocated data as copies.
-            logical = (8 + 8192) * r["phases"][2]["sets"]
-            r["resumed_ratio"] = r["resumed"] / logical
-            r["copy_ratio"] = r["resumed_copied"] * 4096 / logical
-            check(not r["quiet"]["lower_bound"] and 0 <= r["copy_ratio"] < r["resumed_ratio"],
-                  "unbalanced quiet period or resumed traffic")
-    return trials
 
 
 def latency(data):
@@ -168,7 +176,7 @@ def latency(data):
     return f'{data["median_ns"]/1000:,.1f} | {data["median_rtt_ns"]/1000:,.1f}'
 
 
-def tables(trials):
+def phase_table(trials):
     yield "| Run | First GET p99 µs | Read-only GET p99 µs | Resumed GET p99 µs | First SET p99 µs | Resumed SET p99 µs |"
     yield "|---|---:|---:|---:|---:|---:|"
     for t in trials:
@@ -176,6 +184,34 @@ def tables(trials):
         cols = [first["p99_ns"], reads["p99_ns"], resumed["p99_ns"],
                 first["set_p99_ns"], resumed["set_p99_ns"]]
         yield f'| {t["trial"]} | ' + " | ".join(f"{n/1000:,.1f}" for n in cols) + " |"
+
+
+def timing_table(trials):
+    yield "| Run | GETs ≥250 µs | RTT only | Dispatch only | Both | Sum only | Waited on GET | Waited on SET | Late with prior wait | Slowest GET µs |"
+    yield "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    for t in trials:
+        r = t["read_interval"]
+        d = r["delay"]
+        peak = max(p["max_ns"] for p in r["phases"])
+        yield (f'| {t["trial"]} | {t["late"]:,} | {d["rtt_only"]:,} | {d["dispatch_only"]:,} | '
+               f'{d["both"]:,} | {d["combined"]:,} | {d["after_get"]:,} | {d["after_set"]:,} | '
+               f'{d["blocked"]:,} | {peak/1000:,.1f} |')
+
+
+def duty_table(trials):
+    yield "| Run | Duty % | Pauses during reads | Requested s across owners | Later pauses | Both cleaning s | Both GET µs | Both RTT µs | Extra cleaning s | Extra GET µs | Extra RTT µs |"
+    yield "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    for t in trials:
+        r = t["read_interval"]
+        d, both, extra = r["duty"], r["both"], r["extra"]
+        _, during, later = d["periods"]
+        yield (f'| {t["trial"]} | {d["pct"] or "off"} | {during["count"]:,} | {during["ns"]/NS:.3f} | '
+               f'{later["count"]:,} | {both["windows"]} | {latency(both)} | '
+               f'{extra["windows"]} | {latency(extra)} |')
+
+
+def tables(trials):
+    yield from phase_table(trials)
     yield ""
     yield "| Run | First late | Read-only late | Resumed late | Failing seconds | Peak backlog | Matched seconds | Late in matched seconds | Worst matched p99 µs |"
     yield "|---|---:|---:|---:|---:|---:|---:|---:|---:|"
@@ -201,15 +237,7 @@ def tables(trials):
         yield (f'| {t["trial"]} | {latency(active)} | {quiet["windows"]} | {latency(quiet)} | '
                f'{quiet["late"]:,} | {quiet["missed"]} | {r["resumed_ratio"]:.2f} | {r["copy_ratio"]:.2f} |')
     yield ""
-    yield "| Run | GETs ≥250 µs | RTT only | Dispatch only | Both | Sum only | Waited on GET | Waited on SET | Late with prior wait | Slowest GET µs |"
-    yield "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
-    for t in trials:
-        r = t["read_interval"]
-        d = r["delay"]
-        peak = max(p["max_ns"] for p in r["phases"])
-        yield (f'| {t["trial"]} | {t["late"]:,} | {d["rtt_only"]:,} | {d["dispatch_only"]:,} | '
-               f'{d["both"]:,} | {d["combined"]:,} | {d["after_get"]:,} | {d["after_set"]:,} | '
-               f'{d["blocked"]:,} | {peak/1000:,.1f} |')
+    yield from timing_table(trials)
     if any(t["missed"] for t in trials):
         yield ""
         yield from tail_table(trials)
@@ -223,15 +251,7 @@ def tables(trials):
                        f'{w["dispatch_p99_ns"]/1000:,.1f} | {w["rtt_p99_ns"]/1000:,.1f} |')
     if "duty" in trials[0]["read_interval"]:
         yield ""
-        yield "| Run | Duty % | Pauses during reads | Requested s across owners | Later pauses | Both cleaning s | Both GET µs | Both RTT µs | Extra cleaning s | Extra GET µs | Extra RTT µs |"
-        yield "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
-        for t in trials:
-            r = t["read_interval"]
-            d, both, extra = r["duty"], r["both"], r["extra"]
-            _, during, later = d["periods"]
-            yield (f'| {t["trial"]} | {d["pct"] or "off"} | {during["count"]:,} | {during["ns"]/NS:.3f} | '
-                   f'{later["count"]:,} | {both["windows"]} | {latency(both)} | '
-                   f'{extra["windows"]} | {latency(extra)} |')
+        yield from duty_table(trials)
     if "client_cpus" in trials[0]:
         yield ""
         yield "| Run | Client CPUs | GET p99 µs | RTT p99 µs | SET p99 µs | Late GETs | Failed seconds | First span by s | Failures after span | Controller ratio |"

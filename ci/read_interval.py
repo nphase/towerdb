@@ -47,8 +47,9 @@ def check_pauses(row, mode):
         for owner, old, current in zip(owners, previous, snap["owners"], strict=True):
             check(len(current) == 2 and all(type(n) is int for n in current), "invalid pause counter")
             added, duration = current[0]-old[0], current[1]-old[1]
-            # Only the first snapshot can overlap a publication. INFO
-            # can see the count and requested time on different polls.
+            # The first INFO can catch the count and requested time on
+            # different polls. Require balanced counters thereafter even
+            # when diagnosing a drain that did not confirm idle.
             check(0 <= added and duration >= 0 and (enabled or current == [0, 0]),
                   "regressing or disabled pause counter")
             if j:
@@ -111,8 +112,8 @@ def immutable(owners):
     return [{k: v for k, v in o.items() if k != "inflight"} for o in owners]
 
 
-def verify(row, stream, summary, half_bounds):
-    """Require complete publication before attributing writes to the next minute."""
+def observed_pending(row, stream, half_bounds):
+    """Check the sampled prefix before deciding whether cleanup finished."""
     plan = stream["live"]
     read_seconds = plan["read_seconds"]
     check((plan["count"], stream["seconds"], read_seconds, plan["rate"]) in FIXTURES
@@ -124,7 +125,6 @@ def verify(row, stream, summary, half_bounds):
     check(evidence["start_ns"] == stream["start_ns"] and begin <= reads["first_sent_ns"] < end
           and resumed["first_sent_ns"] >= end, "incorrect phase origin")
     half = Versions(plan["count"], plan["commands"]//2).coverage(plan["ttl_ms"])
-    boundary = summary["bounds"]["trigger_pages"]
     expected = [o["sets"] for o in half_bounds["owners"]]
     samples = evidence["samples"]
     schedule = offsets(read_seconds)
@@ -148,16 +148,28 @@ def verify(row, stream, summary, half_bounds):
                   "impossible owner occupancy")
         last, prior = b, owners
 
-    # The same publication state must persist across two independent
-    # observations and through the last sample before writes resume.
     check(last <= evidence["rpc_start_ns"] < evidence["rpc_end_ns"] < end
           and first["last_reply_ns"] <= samples[0]["start_ns"]
           and reads["first_sent_ns"] < samples[0]["start_ns"] < first["last_set_ns"] + 100_000_000
           and reads["last_reply_ns"] > evidence["rpc_end_ns"], "reads do not bracket cleanup")
+    observed = samples[-1]["owners"]
+    check(sum(o["keys"] for o in observed) == half["persistent"], "missing first-half expiry")
+    return [i for i, o in enumerate(observed) if o["ring_cleanup_pending"] or o["publishing"]]
+
+
+def verify(row, stream, summary, half_bounds):
+    """Require complete publication before attributing writes to the next minute."""
+    check(not observed_pending(row, stream, half_bounds), "cleanup still pending before resumption")
+    first = stream["phases"][0]
+    plan = stream["live"]
+    evidence = row["read_interval"]
+    samples = evidence["samples"]
+    initial = row["settlement"]["initial"]
     stable = samples[-1]["owners"]
-    check(sum(o["keys"] for o in stable) == half["persistent"]
-          and not any(o["ring_cleanup_pending"] or o["publishing"] for o in stable),
-          "cleanup still pending before resumption")
+    boundary = summary["bounds"]["trigger_pages"]
+    expected = [o["sets"] for o in half_bounds["owners"]]
+    # The same publication state must persist across two independent
+    # observations and through the last sample before writes resume.
     check(evidence["written"] == [o["pages_written"]*4096 for o in stable],
           "controller and owner writes disagree before resumption")
     after_ttl = first["last_set_ns"] + plan["ttl_ms"] * 1_000_000

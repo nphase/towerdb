@@ -16,6 +16,8 @@ See the [project update](docs/status.md) for all eight phases, the 100B-key capa
 
 [At 16,000/s on the same VM](docs/read-interval.md#at-16000-operations-per-second), four more million-key runs passed 592 of 600 seconds and all four restarts. At 76%, pacing reduced resumed controller writes by 60.5% but more than doubled read-only GET p99. Each policy missed four seconds. The slowest GET was 1.31 ms on this RAM target.
 
+On [a different VM at 16,000/s](docs/read-duty.md#one-million-keys-at-16000-operations-per-second), only 8 of 600 seconds passed. All four million-key restarts matched. Spacing cleanup during reads lowered read-only p99 in both pairs, but neither spaced run confirmed idle before writes resumed. Keep this option off.
+
 [Fourteen million-key trials](docs/validation.md#project-status) on one VM with RAM-backed NVMe/TCP passed all 1,320 one-second GET p99 windows at 3,000 requests/s. All 594,000 durable SETs succeeded. Fourteen process restarts verified one million key states each. At a [76% cleanup trigger](docs/cleanup-room.md#adding-idle-drain-at-76), page pacing with idle drain reduced controller writes by 37.8% in both pairs and lowered GET p99 to 119–132 µs. It still wrote 23.1 bytes per incoming SET byte. Remote SSD latency and NAND wear remain open.
 
 [Ten earlier trials with one million keys each](docs/million-controls.md) on one VM with RAM-backed SPDK storage passed all ten million restart checks. Eight minutes and 500 of 600 seconds met 250 µs GET p99. Pacing reduced controller writes during traffic by about 94% but left more cleanup pending and worsened GET p99 in both pairs.

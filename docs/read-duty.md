@@ -67,6 +67,57 @@ The [16,000-key pilot](results/reclaim-reads/read-duty/pilot) used six seconds o
 
 To inspect [all failed seconds](results/reclaim-reads/read-duty/pilot), run the report below. The tables here omit individual failures when there are many of them.
 
+## One million keys at 16000 operations per second
+
+**The comparison failed the mid-run idle check.** In the [four client streams and restart receipts](results/reclaim-reads/read-duty/fast), E and J each ran twice from identical images in reverse pair order. Each run scheduled 60 seconds of 85/15 traffic, 30 seconds of GETs, then a second mixed minute. No per-request trace ran. Every SET used durable acknowledgment. Owner 0 was still publishing at the last INFO sample in both J runs. Its data pages exceeded the largest count below the trigger by 740 and 4,774 pages respectively. The observer cannot tell whether cleanup finished in the roughly half a second remaining before writes resumed.
+
+The [strict report](../ci/read_interval_report.py) rejects these inputs. A [separate diagnostic](../ci/read_backlog_report.py) keeps the actual failure and checks the final scan, final settlement, arrival windows and observed work. Each owner has its own log. Pages to release are summed across owners without applying another owner's spare space. The old name `settled_pauses` in the receipt identifies the final sample in the read interval. It does not prove settlement. Total bytes cover the entire workload and subsequent cleanup. Neither pair qualifies for separate write amplification before and after the pause.
+
+All 1,152,000 SETs succeeded. After final settlement the four process-loss scans each verified 982,000 current values and 18,000 expected absences, with no recovery writes. The same one million IDs were reused. Foreground SETs did not turn over each owner's log.
+
+| Run | Last sample s | Pending owners | Pages to release | Idle confirmed s | Final stale pages | Total controller bytes |
+|---|---:|---|---:|---:|---:|---:|
+| 1-E | 29.501 | none | 0 | 22.00 | 107,295 | 29,583,376,384 |
+| 2-J | 29.502 | 0 | 740 | unconfirmed | 107,295 | 29,583,814,656 |
+| 3-J | 29.501 | 0 | 4,774 | unconfirmed | 107,294 | 29,581,684,736 |
+| 4-E | 29.502 | none | 0 | 23.00 | 107,299 | 29,580,820,480 |
+
+| Run | First GET p99 µs | Read-only GET p99 µs | Resumed GET p99 µs | First SET p99 µs | Resumed SET p99 µs |
+|---|---:|---:|---:|---:|---:|
+| 1-E | 355.8 | 410.6 | 318.0 | 837.6 | 732.2 |
+| 2-J | 339.5 | 348.7 | 339.5 | 764.9 | 826.4 |
+| 3-J | 354.3 | 407.0 | 382.5 | 855.0 | 971.8 |
+| 4-E | 422.9 | 486.9 | 375.8 | 1,017.9 | 934.9 |
+
+**The time saved depended on the interval.** In the first 22 and 23 read-only seconds respectively, both policies were observed cleaning. J reduced the median one-second GET p99 by 73 and 91 µs. In the five or six additional seconds where J was still active and E was confirmed idle, the direction changed between pairs. Resumed GET and SET p99 were higher with J in both pairs. Total controller traffic differed by less than 0.01% within each pair. The controls differed by 76 µs in pooled read-only GET p99, so two pairs on this guest give little precision.
+
+| Run | Duty % | Pauses during reads | Requested s across owners | Later pauses | Both cleaning s | Both GET µs | Both RTT µs | Extra cleaning s | Extra GET µs | Extra RTT µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-E | off | 0 | 0.000 | 0 | 22 | 434.2 | 359.2 | 6 | 286.2 | 219.1 |
+| 2-J | 50 | 131,476 | 46.277 | 325 | 22 | 361.0 | 298.0 | 6 | 306.4 | 245.0 |
+| 3-J | 50 | 131,209 | 48.097 | 661 | 23 | 400.9 | 337.4 | 5 | 372.2 | 319.5 |
+| 4-E | off | 0 | 0.000 | 0 | 23 | 491.5 | 410.6 | 5 | 435.7 | 332.3 |
+
+### What delayed the GETs
+
+In [second 107 of 1-E](results/reclaim-reads/read-duty/fast/1-E/stream.txt), the scheduled GET p99 reached 15.60 ms. Dispatch p99 was 15.02 ms and round-trip p99 was 0.86 ms. The 13,600 scheduled GETs accumulated 5.953 seconds waiting for previous replies across the 20 connections. At least 21 individual waits reached 10 ms. A separate failure was already present in that second because round trips alone exceeded the target. The counters cannot identify the first delayed operation. This is a different test from the [47 ms remote PCIe observation](remote-ssd.md#what-caused-the-47-ms-tail).
+
+Across the four runs, **8 of 600 seconds passed**. The earlier guest passed [592 of 600](read-interval.md#at-16000-operations-per-second) under a different policy comparison. There were 423,405 late GETs in 8,448,000 on this guest. At least 466 seconds failed on round-trip time alone. After subtracting prior-reply waits, at least 563 seconds would still fail on these recorded times. Splitting connections alone cannot account for the observed delays. Leave read duty off by default.
+
+| Run | GETs ≥250 µs | RTT only | Dispatch only | Both | Sum only | Waited on GET | Waited on SET | Late with prior wait | Slowest GET µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-E | 85,297 | 38,207 | 1,318 | 1,370 | 44,402 | 683 | 401 | 1,055 | 22,337.0 |
+| 2-J | 73,067 | 30,386 | 1,266 | 554 | 40,861 | 124 | 285 | 366 | 3,344.4 |
+| 3-J | 104,058 | 49,250 | 1,748 | 868 | 52,192 | 43 | 605 | 567 | 1,874.3 |
+| 4-E | 160,983 | 76,891 | 2,433 | 1,421 | 80,238 | 24 | 785 | 709 | 1,664.5 |
+
+| Run | Failed s | RTT alone ≥ | Dispatch alone ≥ | After removing prior waits ≥ | GETs waiting ≥10 ms, at least | Peak second | GET p99 µs | Dispatch p99 µs | RTT p99 µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-E | 146 | 96 | 1 | 134 | 21 | 107 | 15,597.6 | 15,024.1 | 860.2 |
+| 2-J | 148 | 103 | 1 | 144 | 0 | 58 | 1,122.3 | 841.7 | 288.3 |
+| 3-J | 150 | 129 | 0 | 143 | 0 | 84 | 504.8 | 202.2 | 419.8 |
+| 4-E | 148 | 138 | 0 | 142 | 0 | 71 | 551.9 | 199.7 | 449.5 |
+
 ## Checking client CPU placement
 
 For these runs only, E selects CPUs 10 and 11 for the timed workload process and K keeps the same server settings but moves the client away from the core shared with an owner. The [driver](../ci/client_placement.py) requires one reported sibling of an owner in the original pair, selects a spare core and records the guest topology, the owners' actual CPUs and the affinity mask inherited by the latency process. There is no per-thread pinning inside that mask. The guest topology does not establish isolation on the underlying host. The observer, target, loading and post-restart scan retain their original settings.
@@ -87,3 +138,5 @@ python3 -B /src/ci/read_interval_report.py /out/span EKKE
 python3 -B /src/ci/read_interval_report.py /out/pilot EJ
 python3 -B /src/ci/read_interval_report.py /out/fast EJJE
 ```
+
+On the archived million-key inputs the last command must fail with `cleanup still pending before resumption`. For those runs, [the diagnostic](../ci/read_backlog_report.py) requires a pending owner, reconciles the complete workload, final controller writes and restart checks, and omits the contested byte split. Run it with `python3 -B ci/read_backlog_report.py docs/results/reclaim-reads/read-duty/fast EJJE` from the repository root.
