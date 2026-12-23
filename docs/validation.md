@@ -18,6 +18,8 @@ Read the [project overview](status.md) for a short account of each phase and the
 
 [Six 16,000-key cloud runs](idle-drain.md#foreground-turnover) passed 357 of 360 one-second windows, including all 54 after every owner acknowledged a ring span of new writes. They verified 96,000 key states after process loss. The [six local Docker runs](idle-drain.md#shared-local-guest) in the table below missed all 360 windows and first reached that volume after the client deadline.
 
+[Trigger comparison at one million keys](cleanup-room.md#two-minutes-at-one-million-keys) used two minutes per restored image. All 480 one-second GET p99s met 250 µs, with 266 late replies among 1,224,000 GETs. The server accepted all 216,000 durable SETs. Four full scans matched all four million expected key states. The 12-second pilot added 32,000 checks. This is the same RAM-backed VM as the confirmed idle series.
+
 [Clustering (M8)](cluster.md) remains a separate three-voter fault test. Each voter retains the full data set. It contributes no capacity to the single-node goal.
 
 [NVMe set rotation](rotated-set.md#validation) passed 140 simulated restore interruptions and 32 overwrite interruptions. The SPDK fixture covered conversion, process loss, 10,000 acknowledged SETs, cleaning and rollback to fresh ordinary media. It used temporary backing files with power maintained. [Independent ledgers](rotated-set.md#independent-acknowledgment-checks) also matched 8,160 recorded group successes and eight uncertain replies across descriptor wrap, plus a separate run of 8,192 SETs.

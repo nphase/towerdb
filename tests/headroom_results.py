@@ -104,3 +104,19 @@ assert a["missed"] == h["missed"] == 0
 assert h["settlement"]["stale_pages"] - a["settlement"]["stale_pages"] == 658
 assert .704 < h["write_bytes"]/a["write_bytes"] < .705
 assert .784 < h["halves"]["later"]/a["halves"]["later"] < .785
+
+
+# Compare within each restored-image pair, reversing order in the second.
+room = recorded("room", "AHHA", 1000000, 120, 3375)
+assert sum(t["late"] for t in room) == 266
+for a, h in (room[:2], room[:1:-1]):
+    assert a["missed"] == h["missed"] == 0 and a["p99_ms"] < h["p99_ms"] < .25
+    assert h["set_p99_ms"] < .265 < .45 < a["set_p99_ms"]
+    assert .223 < h["write_bytes"]/a["write_bytes"] < .225
+    assert .30 < h["halves"]["later"]/a["halves"]["later"] < .302
+    assert h["bounds"]["trigger_pages"] - a["bounds"]["trigger_pages"] == 10044
+    assert a["by_owner"][3]["room"] == 192 and h["by_owner"][3]["room"] == 10236
+    for trial, low, high in [(a, 106.8, 107.5), (h, 31.1, 31.2)]:
+        settled = trial["settlement"]
+        assert settled["new_pages"] == 165374 and settled["changed"] == 54000
+        assert low < settled["relocated"]/(settled["retired"] - settled["relocated"]) < high

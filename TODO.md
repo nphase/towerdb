@@ -211,6 +211,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Measure pacing at one million full values](docs/million-controls.md#pacing-cleanup) in both orders. Record the cleanup left at shutdown and verify all four restarts.
 - [x] [Repeat the million-key pacing comparison through confirmed idle](docs/idle-drain.md#one-million-keys) on the original 75% trigger. Reconcile post-traffic writes with controller counters and cold restart.
 - [x] [Compare all three policies after a full span of foreground SETs](docs/idle-drain.md#foreground-turnover) on every owner. Keep overloaded local controls separate.
+- [x] [Compare 75% and 76% on paired million-key images](docs/cleanup-room.md#two-minutes-at-one-million-keys). Count subsequent work once all owners have started cleaning. Separate net space released from pages copied.
 - [ ] Resume mixed traffic after confirmed idle on each matched million-key image at comparable occupancy. Measure the next minute separately and verify the combined version history after restart.
 - [x] [Repeat the million-key comparison in both orders](docs/million-controls.md) with the [calculated no-cleaning control](docs/reclaim-reads.md#predicting-when-cleaning-could-start). Keep the same files, arrivals and durability. Check storage latency independently from client scheduling.
 - [x] [Combine adjacent cleaner reads](docs/reclaim-reads.md), reuse reserved DMA slots and exercise physical wrap, cache holes, interruption and recovery on the native and Seastar paths.
