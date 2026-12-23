@@ -137,13 +137,14 @@ def validate(row, stream, merged, *, control=False, paced=False, settled=False, 
     plan = stream["live"]
     recovery, load, state = row["recovered"], row["load"], row["before"]
     count = plan["count"]
-    check(stream["commands"] == 3000 * stream["seconds"] and plan["owners"] == 4
+    rate = plan["rate"] if "read_seconds" in plan else 3000
+    check(stream["commands"] == rate * stream["seconds"] and plan["owners"] == 4
           and plan["first"] + count == 100_000_000_000 and plan["ttl_ms"] == 100
           and row["combined"] is merged and row["reopen_pct"] == 95, "wrong comparison settings")
     check(all(recovery[k] == value for k, value in stream.items() if k != "checked"),
           "timing or digest mismatch")
     coverage = Versions(count, plan["commands"]).coverage(plan["ttl_ms"])
-    coverage["gets"] += plan.get("read_seconds", 0) * 3000
+    coverage["gets"] += plan.get("read_seconds", 0) * rate
     check(coverage["gets"] + coverage["sets"] == stream["commands"], "wrong read interval length")
     check(all(coverage[k] == recovery[k] for k in ("persistent", "expired"))
           and recovery["checked"] == load["written"] == count and load["first"] == plan["first"]
@@ -179,12 +180,12 @@ def validate(row, stream, merged, *, control=False, paced=False, settled=False, 
     writes = coverage["sets"]
     written = sum(end["bytes_written"])
     check(written >= 3 * writes * 4096, "missing foreground write traffic")
-    bounds = cleaning_plan(plan, load["routing"], 3000)
+    bounds = cleaning_plan(plan, load["routing"], rate)
     if extra_room:
         check(settled and not (control or merged or post_cleanup) and row["trial_pct"] == ROOM_PCT,
               "wrong headroom comparison")
         pct = ROOM_PCT
-        bounds = cleaning_plan(plan, dict(load["routing"], ring_start_pct=pct), 3000)
+        bounds = cleaning_plan(plan, dict(load["routing"], ring_start_pct=pct), rate)
     elif control:
         pct = bounds["no_cleanup_pct"]
         check(not merged and pct is not None and pct > 75 and row["trial_pct"] == pct,
@@ -350,7 +351,7 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
             check(order in read_interval.ORDERS and settled and not post_cleanup, "unmatched read pause")
             plan = stream["live"]
             half = cleaning_plan(dict(plan, commands=plan["commands"]//2),
-                                 dict(row["load"]["routing"], ring_start_pct=row["trial_pct"]), 3000)
+                                 dict(row["load"]["routing"], ring_start_pct=row["trial_pct"]), plan["rate"])
             summary["read_interval"] = read_interval.verify(row, stream, summary, half)
         elif order in ROOM_ORDERS:
             from cleanup_room import split
@@ -371,7 +372,7 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
             summary["resume"] = resumption(row, mode)
         if settled:
             summary["turnover"] = turnover_timing(path/"stream.txt", stream["live"],
-                                                  row["pages_per_owner"], 3000)
+                                                  row["pages_per_owner"], stream["live"].get("rate", 3000))
         for key in ("mean_unfinished", "peak_unfinished_lower_bound",
                     "peak_waiting_gets_lower_bound", "waiting_arrival_second"):
             summary[key] = timing[key]

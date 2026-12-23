@@ -6,7 +6,6 @@ from pathlib import Path
 
 from durable_report import check
 from reclaim_reads_report import compare, DRAIN_MS, DRAIN_ORDERS, IDLE_MODES, PACED_MODES, ROOM_ORDERS
-
 import read_interval
 
 ORDERS = DRAIN_ORDERS + ROOM_ORDERS + tuple(o for o in read_interval.ORDERS if o not in ROOM_ORDERS)

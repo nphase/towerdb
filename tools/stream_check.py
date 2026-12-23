@@ -81,7 +81,9 @@ def check_phase(row, index, begin, end, counts, maximum, rate):
         check(row["last_set_ns"] == row["sets"] == row["set_p99_ns"] == 0,
               "write in read-only interval")
     else:
+        # The last block of twenty always contains three SETs.
         check(row["first_sent_ns"] < row["last_set_ns"] <= row["last_reply_ns"]
+              and row["last_set_ns"] >= end*10**9 - (20*10**9 + rate - 1)//rate
               and row["set_p99_ns"] > 0, "missing mixed writes")
     return dict(row, deadlines=counts.summary(dict(row, samples=row["gets"])))
 
@@ -303,8 +305,9 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
                          ttl_ms=p["churn_ms"], commands=mixed, format=p["live_format"],
                          seed_sha256=b"".join(v.to_bytes(8, "little") for v in seed).hex())
         if read_seconds:
-            check(announced and len(phases) == 3 and max(q["last_reply_ns"] for q in phases)
-                  <= duration * 10**9 + rows["LOAD"]["drain_ns"], "incomplete phase results")
+            check(announced and len(phases) == 3
+                  and max(0, max(q["last_reply_ns"] for q in phases) - duration*10**9)
+                  == rows["LOAD"]["drain_ns"], "incomplete phase results")
             live_plan.update(read_seconds=read_seconds, rate=rate)
         if split:
             live_plan["sockets"] = p["clients"]

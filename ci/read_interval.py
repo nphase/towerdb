@@ -9,7 +9,7 @@ from live_schedule import Versions
 
 NS = 1_000_000_000
 ORDERS = ("AD", "DA", "ADDA", "DAAD", "HE", "EH", "HEEH", "EHHE")
-FIXTURES = ((16000, 16, 4), (1000000, 150, 30))
+FIXTURES = ((16000, 16, 4, 3000), (1000000, 150, 30, 3000), (1000000, 150, 30, 16000))
 
 
 def offsets(seconds):
@@ -65,8 +65,8 @@ def verify(row, stream, summary, half_bounds):
     """Require complete publication before attributing writes to the next minute."""
     plan = stream["live"]
     read_seconds = plan["read_seconds"]
-    check((plan["count"], stream["seconds"], read_seconds) in FIXTURES
-          and plan["format"] == 4 and plan["rate"] == 3000, "wrong interruption schedule")
+    check((plan["count"], stream["seconds"], read_seconds, plan["rate"]) in FIXTURES
+          and plan["format"] == 4, "wrong interruption schedule")
     duration = (stream["seconds"] - read_seconds)//2
     begin, end = duration * NS, (duration + read_seconds)*NS
     first, reads, resumed = stream["phases"]
@@ -86,14 +86,15 @@ def verify(row, stream, summary, half_bounds):
         owners = sample_row["owners"]
         check_sample(owners)
         a, b = sample_row["start_ns"], sample_row["end_ns"]
-        check(last <= a < b and begin + offset*1_000_000 <= a < end
-              and sample_row["sets"] == expected, "wrong sample time or SET prefix")
+        check(type(a) is type(b) is int and last <= a < b and begin + offset*1_000_000 <= a < end
+              and all(type(n) is int for n in sample_row["sets"]) and sample_row["sets"] == expected, "wrong sample time or SET prefix")
         for i, owner in enumerate(owners):
             for k in ("pages_written", "commit_generations", "ring_async_commits",
                       "ring_retired_pages", "ring_relocated_pages", "ring_wraps"):
                 check(prior[i][k] <= owner[k] <= final[i][k], "regressing owner counter")
             check(initial[i]["keys"] - half_bounds["owners"][i]["ttls"] <= owner["keys"] <= initial[i]["keys"]
-                  and owner["ring_data_pages"] <= half_bounds["owners"][i]["max_pages"],
+                  and 3*(initial[i]["keys"] - half_bounds["owners"][i]["ttls"])
+                  <= owner["ring_data_pages"] <= half_bounds["owners"][i]["max_pages"],
                   "impossible owner occupancy")
         last, prior = b, owners
 
@@ -125,7 +126,7 @@ def verify(row, stream, summary, half_bounds):
         relocated = owner["ring_relocated_pages"]
         data = owner["pages_written"] - generations
         commits = owner["ring_async_commits"]
-        check(0 < commits <= generations and commits <= retired <= 12*commits and
+        check(0 < commits < generations and commits <= retired <= 12*commits and
               relocated % 3 == 0 and relocated <= retired
               and initial[i]["ring_data_pages"] + data - retired == owner["ring_data_pages"]
               and 3*owner["keys"] <= owner["ring_data_pages"] < boundary

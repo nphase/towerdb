@@ -373,8 +373,7 @@ if __name__ == "__main__":
                      help="partition the same live workload across this many persistent sockets")
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
     cli.add_argument("--compare-reads", "--compare-cleaning", "--compare-sockets", "--compare-layout",
-                     "--compare-reclaim-width", "--compare-reclaim-yield",
-                     choices=ORDERS,
+                     "--compare-reclaim-width", "--compare-reclaim-yield", choices=ORDERS,
                      help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages, "
                           "D paces by pages and drains after 100 ms of write inactivity, "
                           "H uses a 76 percent trigger, E adds page pacing and idle drain at that trigger, "
@@ -422,8 +421,8 @@ if __name__ == "__main__":
     if args.read_seconds:
         check(args.compare_reads in read_interval.ORDERS and args.settle_cleaning
               and not args.trace_stalls and not args.post_cleanup
-              and (args.count, args.seconds, args.read_seconds) in read_interval.FIXTURES,
-              "read interval needs AD or HE controls, 16K/16s/4s or 1M/150s/30s and settlement")
+              and (args.count, args.seconds, args.read_seconds, args.rate) in read_interval.FIXTURES,
+              "read interval needs AD or HE controls, 16K/16s/4s at 3000/s or 1M/150s/30s at 3000 or 16000/s and settlement")
     elif args.compare_reads in ROOM_ORDERS:
         check(args.settle_cleaning and not args.trace_stalls and not args.post_cleanup
               and (args.count, args.seconds) in ((16000, 12), (1000000, 120)),
@@ -434,8 +433,8 @@ if __name__ == "__main__":
         check(args.settle_cleaning and not args.trace_stalls and not args.post_cleanup,
               "idle drain requires --settle-cleaning without tracing or a checkpoint")
     if args.settle_cleaning:
-        check(args.compare_reads and args.rate == 3000 and args.reopen_pct == 95,
-              "settlement requires a comparison at 3000/s and --reopen-pct 95")
+        check(args.compare_reads and (args.rate == 3000 or args.read_seconds) and args.reopen_pct == 95,
+              "settlement requires a comparison at 3000/s or a read interval and --reopen-pct 95")
     check(20 <= args.count <= 1000000 and args.count % 20 == 0, "invalid fixture size")
     if args.compare_reads and "C" in args.compare_reads:
         check(20 <= args.rate <= 10000000 and args.rate % 20 == 0 and 1 <= args.seconds <= 604800,
