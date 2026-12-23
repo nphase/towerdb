@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Recompute raw nearest ranks and reconcile grouped SET storage timing."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import sys
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / "ci"))
+import live_tail
+import owner_watch as watch
+from stream_check import verify
+
+
+def reject(call):
+    try:
+        call()
+    except ValueError:
+        return
+    raise AssertionError("inconsistent latency accounting passed")
+
+
+# A lost event invalidates the trace in either recorder format.
+with tempfile.TemporaryFile() as f:
+    for lost in (0, 3):
+        for owner in range(2):
+            f.seek(owner * watch.STRIDE)
+            f.write(watch.HEADER.pack(3, owner, 1, 100, 0, lost*owner, 1, watch.LIMIT))
+        f.flush()
+        try:
+            rows = watch.snapshot(f.fileno(), 2, 10, 30, timing=True)
+        except ValueError as failure:
+            assert lost == 3 and "watch 1" in str(failure) and "lost=3" in str(failure)
+        else:
+            assert not lost and [r["owner"] for r in rows] == [0, 1]
+
+# Exactly one late sample among 100 is a pass. Two move the nearest
+# rank to the boundary itself, which misses the strict deadline.
+assert live_tail.stats([249999]*99 + [250000])["p99"] == 249999
+assert live_tail.stats([249999]*98 + [250000]*2)["p99"] == 250000
+assert live_tail.stats([47185919, 47185920])["long"] == 1
+reject(lambda: live_tail.stats([]))
+reject(lambda: live_tail.stats([-1, 0]))
+
+data = root / "docs/results/reclaim-reads"
+for name in ("1-P", "2-A"):
+    path = data / "stage-pilot" / name
+    phases = json.loads((path / "stages.json").read_text())
+    stream = verify(path / "stream.txt", deadlines=True, timing=True)
+    measured = live_tail.analyze(path, phases)
+    for metric, field in (("prior", "ns"), ("outside", "ns"), ("set_flush", "n"),
+                          ("read", "ns"), ("scheduled", "late"), ("scheduled", "p99")):
+        bad = deepcopy(measured)
+        bad["observations"][metric][field] += 100000
+        reject(lambda: live_tail.validate(stream, phases, bad))
+
+controls = data / "gce-controls"
+# The first B stream has no completed trace or recovery. It can
+# verify the attempted workload but cannot substitute for a completed run.
+incomplete = controls / "interrupted" / "2-B"
+first = list(live_tail.results(controls / "interrupted", "C"))
+assert first[0]["keys"] == 1000000 and first[0]["late"] == 152
+partial = verify(incomplete / "stream.txt", deadlines=True, timing=True)
+assert partial["commands"] == 180000 and partial["checked"] == 0
+assert not (incomplete / "verified.json").exists() and not (incomplete / "timing.json").exists()
+
+
+def verify_series(run, order, count, seconds, threshold):
+    folder = controls / run
+    trials = list(live_tail.results(folder, order))
+    assert [t["trial"] for t in trials] == [f"{i}-{m}" for i, m in enumerate(order, 1)]
+    for t, mode in zip(trials, order, strict=True):
+        assert t["keys"] == count and t["seconds"] == seconds
+        assert t["gets"] == 2550*seconds and t["sets"] == 450*seconds
+        assert t["trial_pct"] == (threshold if mode == "C" else 75)
+        assert (t["commits"] == 0) == (mode == "C")
+        assert (t["reads_saved"] > 0) == (mode == "B")
+        assert t["observations"]["scheduled"]["late"] == t["late"]
+        assert t["late"] <= t["gets"] and t["scan_ns"] > 0 and t["reopen_ns"] > 0
+        if count == 1000000:
+            assert t["expired"] == 1689
+            assert [o["sets"] for o in t["bounds"]["owners"]] == [6728, 6676, 6791, 6805]
+
+
+verify_series("pilot", "CBA", 16000, 3, 81)

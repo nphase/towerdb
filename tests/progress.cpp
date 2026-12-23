@@ -109,6 +109,16 @@ void request_recording() {
     }
     constexpr size_t normal = OwnerWatch::stride + sizeof(OwnerWatch::Timeline);
     constexpr size_t extended = normal + sizeof(OwnerWatch::PublicationLog);
+    // A large recorder must never silently reinterpret a standard recording,
+    // or vice versa, even if both include the same timeline.
+    constexpr size_t alternate = ((OwnerWatch::stride == (4 << 20) ? 64 : 4) << 20)
+                                 + sizeof(OwnerWatch::Timeline);
+    int mismatch = recording(alternate, true);
+    try {
+        WatchMapping invalid(mismatch, 1, true);
+        require(false);
+    } catch (const std::invalid_argument&) {}
+    require(!close(mismatch));
     for (auto bytes : {2*normal, 2*extended}) {
         int fd = recording(bytes, true);
         {

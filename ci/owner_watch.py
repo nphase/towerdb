@@ -10,7 +10,7 @@ import struct
 from durable_report import check
 from pulse_report import THRESHOLD as LIMIT
 
-STRIDE = 4 << 20
+STRIDE = (64 if os.environ.get("TOWER_LARGE_OWNER_WATCH") == "1" else 4) << 20
 HEADER = struct.Struct("=8Q")
 EVENT = struct.Struct("=6Q")
 SECOND = struct.Struct("=13Q4IQ")
@@ -108,7 +108,8 @@ def snapshot(fd, owners, origin, duration, *, timing=False, slices=None, writes=
             encoding = version
         check(version in versions and version == encoding and
               (owner, lost, threshold) == (i, 0, LIMIT) and first > 0 and
-              count * EVENT.size <= STRIDE - HEADER.size, "invalid or overflowed owner watch")
+              count * EVENT.size <= STRIDE - HEADER.size,
+              f"invalid or overflowed owner watch {i} version={version} count={count} lost={lost} stride={STRIDE}")
         raw = os.pread(fd, count * EVENT.size, offset + HEADER.size)
         check(len(raw) == count * EVENT.size, "truncated owner recording")
         phases, io, maintenance = [], [], []

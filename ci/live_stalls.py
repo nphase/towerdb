@@ -49,8 +49,11 @@ def capture(folder, watch, timing, result, before, *, publications=False):
     owners = result["live"]["owners"]
     records = owner_watch.snapshot(watch, owners, origin, duration, timing=True)
     series = owner_watch.read_timing(watch, owners, origin, duration, records, publications=publications)
+    header = owner_watch.HEADER
+    counts = [header.unpack(os.pread(watch, header.size, i*owner_watch.STRIDE))[4] for i in range(owners)]
     with gzip.open(folder/"owners.json.gz", "xt", encoding="ascii") as output:
-        json.dump(dict(records=records, series=series, origin=origin, digest=result["digest"]), output)
+        json.dump(dict(records=records, series=series, origin=origin, digest=result["digest"],
+                       event_counts=counts, stride=owner_watch.STRIDE), output)
     with gzip.open(folder/"client.bin.gz", "xb", compresslevel=1) as output:
         output.write(raw)
 

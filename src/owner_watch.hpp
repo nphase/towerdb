@@ -19,7 +19,12 @@ namespace tower {
 // writer per slice, one reader after waitpid (including after SIGKILL).
 class OwnerWatch {
   public:
-    static constexpr uint64_t threshold = 5'000'000, stride = 4 << 20;
+    static constexpr uint64_t threshold = 5'000'000;
+#ifdef TOWER_LARGE_OWNER_WATCH
+    static constexpr uint64_t stride = 64 << 20;
+#else
+    static constexpr uint64_t stride = 4 << 20;
+#endif
     // Phase intervals carry a CPU upper bound. R/W/F carry the number of
     // completion checks and the end and length of the longest gap.
     struct Event {
