@@ -8,7 +8,9 @@ from settle_cleaning import HOLD_NS, check_sample, sample
 from live_schedule import Versions
 
 NS = 1_000_000_000
-ORDERS = ("AD", "DA", "ADDA", "DAAD", "HE", "EH", "HEEH", "EHHE")
+READ_DUTY = 50
+DUTY_ORDERS = ("EJ", "JE", "EJJE", "JEEJ")
+ORDERS = ("AD", "DA", "ADDA", "DAAD", "HE", "EH", "HEEH", "EHHE", *DUTY_ORDERS)
 FIXTURES = ((16000, 16, 4, 3000), (1000000, 150, 30, 3000), (1000000, 150, 30, 16000))
 
 
@@ -17,7 +19,49 @@ def offsets(seconds):
     return [25, 180, *range(500, 1000 * seconds, 500)]
 
 
-def observe(workload, client, path, seconds, read_seconds, counters):
+def read_pauses(info):
+    """Snapshot each owner's requested pauses, including the configured policy."""
+    pct = info["reclaim_read_duty_pct"]
+    owners = []
+    for i in range(4):
+        prefix = f"reactor_{i}_ring_reclaim_read_"
+        names = (prefix + "pauses", prefix + "pause_ns")
+        check(all((k in info) == bool(pct) for k in names), "missing or unexpected read pause counters")
+        owners.append([info.get(k, 0) for k in names])
+    return dict(pct=pct, owners=owners)
+
+
+def check_pauses(row, mode):
+    """Count pauses within the read interval separately from both mixed periods."""
+    evidence = row["read_interval"]
+    initial, final = evidence["samples"][0]["owners"], evidence["samples"][-1]["owners"]
+    snapshots = [evidence["begin_pauses"], evidence["settled_pauses"], row["end_pauses"]]
+    enabled = mode == "J"
+    previous = [[0, 0] for _ in range(4)]
+    periods = []
+    for j, (snap, owners) in enumerate(zip(snapshots, (initial, final, row["settlement"]["verified"]), strict=True)):
+        check(snap["pct"] == (READ_DUTY if enabled else 0) and len(snap["owners"]) == 4,
+              "unexpected read duty setting")
+        count = ns = 0
+        for owner, old, current in zip(owners, previous, snap["owners"], strict=True):
+            check(len(current) == 2 and all(type(n) is int for n in current), "invalid pause counter")
+            added, duration = current[0]-old[0], current[1]-old[1]
+            # Only the first snapshot can overlap a publication. INFO
+            # can see the count and requested time on different polls.
+            check(0 <= added and duration >= 0 and (enabled or current == [0, 0]),
+                  "regressing or disabled pause counter")
+            if j:
+                check(current[0] <= owner["ring_async_commits"] and
+                      current[0] <= current[1] <= current[0]*10_000_000, "unbalanced settled pause counters")
+            count += added
+            ns += duration
+        periods.append(dict(count=count, ns=ns))
+        previous = snap["owners"]
+    check(not enabled or periods[1]["count"] > 0, "no read pauses during cleanup")
+    return dict(pct=snapshots[0]["pct"], periods=periods)
+
+
+def observe(workload, client, path, seconds, read_seconds, counters, duty=False):
     # The client and observer share Linux CLOCK_MONOTONIC on this guest.
     # Do not use the timestamps to align independent hosts.
     with ThreadPoolExecutor(max_workers=1) as worker:
@@ -37,6 +81,7 @@ def observe(workload, client, path, seconds, read_seconds, counters):
             raise ValueError("missing monotonic client origin")
         begin = origin + (seconds - read_seconds)//2 * NS
         samples = []
+        extra = {}
         for offset in offsets(read_seconds):
             time.sleep(max(0, (begin + offset*1_000_000 - time.monotonic_ns()) / NS))
             if job.done():
@@ -45,15 +90,19 @@ def observe(workload, client, path, seconds, read_seconds, counters):
             start = time.monotonic_ns()
             info = client.info()
             finish = time.monotonic_ns()
+            if duty and not samples:
+                extra["begin_pauses"] = read_pauses(info)
             owners = sample(info)
             sets = [info[f"reactor_{i}_async_commits"] + info[f"reactor_{i}_joined_sets"]
                     for i in range(4)]
             samples.append(dict(start_ns=start-origin, end_ns=finish-origin, owners=owners, sets=sets))
+        if duty:
+            extra["settled_pauses"] = read_pauses(info)
         before = time.monotonic_ns()
         written = counters()["bytes_written"]
         after = time.monotonic_ns()
         return job.result(), dict(start_ns=origin, samples=samples, rpc_start_ns=before-origin,
-                                  rpc_end_ns=after-origin, written=written)
+                                  rpc_end_ns=after-origin, written=written, **extra)
 
 
 def immutable(owners):

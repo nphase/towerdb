@@ -1323,7 +1323,7 @@ static void reclaim_probe_cuts(bool slow, bool coalesce) {
 // The first relocation leaves five pages at the end of the device.
 // Resume either on the idle timer after one SET or on growth from the
 // second SET. Both paths wrap and reuse space retired by the first flush.
-static void paced_cuts(bool timer, bool duty = false, size_t idle_ms = 0) {
+static void paced_cuts(bool timer, bool duty = false, size_t idle_ms = 0, bool read_duty = false) {
     CopyMedia base;
     Engine seed(base, 16, true, ring);
     const std::string old(8192, 'o'), next(8192, 'n');
@@ -1348,7 +1348,7 @@ static void paced_cuts(bool timer, bool duty = false, size_t idle_ms = 0) {
                 if (duty)
                     r.set_reclaim_duty(25);
                 else
-                    r.enable_page_pacing(idle_ms);
+                    r.enable_page_pacing(idle_ms, read_duty ? 50 : 0);
                 media.remaining = boundary;
                 media.tear = tear;
                 r.advance();
@@ -1368,10 +1368,29 @@ static void paced_cuts(bool timer, bool duty = false, size_t idle_ms = 0) {
                 }
                 if (timer)
                     time.steady = duty ? 4 : idle_ms ? idle_ms : 10;
+                ReplyTarget read;
+                if (read_duty) {
+                    r.advance();
+                    check_ring(r.reclaiming());
+                    testing::send(r, read, {"GET", "0"});
+                    time.steady += 2;
+                }
                 for (int i = 0; i < 64 && r.reclaim_commits < 2; ++i)
                     r.advance();
                 check_ring(r.reclaim_commits == 2 && db.ring_stats.wraps == 1);
                 check_ring(r.reclaim_timer_slices == timer && r.reclaim_growth_slices == !timer);
+                if (read_duty) {
+                    // The read overlaps relocation after an acknowledged SET.
+                    // Interrupt both that relocation and the one after its pause.
+                    check_ring(read.output == bulk(next) && r.reclaim_read_pauses == 1);
+                    ++time.steady;
+                    r.advance();
+                    check_ring(!r.reclaiming() && r.timeout_ms() == 1);
+                    ++time.steady;
+                    for (int i = 0; i < 64 && r.reclaim_commits < 3; ++i)
+                        r.advance();
+                    check_ring(r.reclaim_commits == 3 && r.reclaim_read_pause_ns == 2000000);
+                }
                 r.shutdown();
                 done = true;
             } catch (const Loss&) {
@@ -1395,6 +1414,8 @@ static void paced_cuts(bool timer, bool duty = false, size_t idle_ms = 0) {
         }
     }
     check_ring(acks > 0 && traces > acks);
+    if (read_duty)
+        std::cout << "read duty ";
     if (idle_ms)
         std::cout << "idle " << idle_ms << "ms ";
     std::cout << (duty ? "duty " : timer ? "timer " : "growth ") << traces << " paced cuts, " << acks
@@ -1621,6 +1642,7 @@ int main() {
     paced_cuts(true, true);
     paced_cuts(false, false, 100);
     paced_cuts(true, false, 100);
+    paced_cuts(true, false, 100, true);
     expiry_cuts(false);
     expiry_cuts(true);
     ring_cuts(false);

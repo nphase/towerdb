@@ -17,6 +17,26 @@ records = root / "docs/results/reclaim-reads/continuous"
 report = (root/"docs/read-interval.md").read_text()
 
 
+# Native and Seastar both leave an empty drain unthrottled. During
+# foreground reads, staged data can satisfy a GET without device I/O.
+idle = [json.loads(line) for line in (records.parent/"read-duty.jsonl").read_text().splitlines()]
+assert len(idle) == 8
+for i, result in enumerate(idle):
+    assert result["runtime"] == ("native" if i < 4 else "seastar")
+    assert result["combined"] == bool(i & 2)
+    assert result["read_duty_pct"] == 50 and result["idle_ms"] == 100
+    assert result["pages"] == 6542 and result["writes"] == 257 and result["verified"] == 1023
+    assert result["commits"] == 256 and result["timer"] == 255 and not result["growth"] + result["pressure"]
+    assert result["reads"] == (256 if i & 2 else 1023)
+    assert result["gets"] == result["inline"] + result["async_gets"]
+    assert result["target_reads"] == result["reads"] + result["async_gets"]
+    assert result["target_bytes"] == (1023 + result["async_gets"]) * 3 * 4096
+    assert bool(result["gets"]) == bool(result["pauses"]) == bool(i & 1)
+    assert result["pauses"] <= min(result["gets"], 255)
+    assert result["pauses"] <= result["pause_ns"] <= result["pauses"] * 10000000
+assert sum(t["gets"] for t in idle) == 10748 and sum(t["inline"] for t in idle) == 7
+
+
 def checked(series, order, n, rate):
     half, gap = (6, 4) if n == 16000 else (60, 30)
     rows = compare(records/series, order)

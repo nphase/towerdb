@@ -161,15 +161,16 @@ template <class Clock> class BasicReactor {
     unsigned extra_slices = 0;
     Time extra_begin{};
     std::chrono::microseconds reclaim_pause{};
-    size_t reclaim_duty = 0;
+    size_t reclaim_duty = 0, reclaim_read_duty = 0;
+    size_t reclaim_gets_before = 0;
     Time reclaim_begin{}, reclaim_after{};
     // Include source I/O, reader drain, relocation and both flushes. A
     // slow completion buys at most one tick. Even at 99%, a second of
     // measured time saturates that bound, so clamp before multiplying.
-    void pace_by_time(Time done) {
+    void pace_by_time(Time done, size_t pct) {
         using Duration = Time::duration;
         auto elapsed = std::min(done - reclaim_begin, Duration(Ms(1000)));
-        auto delay = elapsed * (100 - int(reclaim_duty)) / int(reclaim_duty);
+        auto delay = elapsed * (100 - int(pct)) / int(pct);
         reclaim_after = done + std::min(delay, Duration(Ms(10)));
     }
     // In a fresh automatic pass, retire roughly start pages for every
@@ -385,8 +386,10 @@ template <class Clock> class BasicReactor {
     // the cursor, after every slot is released and no command is publishing.
     OwnerWatch::Slice maintenance_slice;
     void start_reclaim() {
-        if (reclaim_duty)
+        if (reclaim_duty || reclaim_read_duty)
             reclaim_begin = clock.now();
+        if (reclaim_read_duty)
+            reclaim_gets_before = gets_during_reclaim;
         if (db.log.automatic && (reclaim_duty || (page_pace && db.log.remaining))) {
             if (page_pace && db.pages() - db.log.gap >= page_pace->next)
                 ++reclaim_growth_slices;
@@ -899,13 +902,25 @@ template <class Clock> class BasicReactor {
                 if (db.log.automatic && db.log.remaining) {
                     if (!reclaim_idle.count())
                         reclaim_after = clock.now() + Ms(10);
+                    else if (reclaim_read_duty && reclaim_begin >= reclaim_after &&
+                             gets_during_reclaim != reclaim_gets_before) {
+                        // Only the idle drain yields to overlapping GETs. Growth,
+                        // pressure and expiry still use the usual eligibility test.
+                        const auto done = clock.now();
+                        pace_by_time(done, reclaim_read_duty);
+                        if (reclaim_after > done) {
+                            ++reclaim_read_pauses;
+                            reclaim_read_pause_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                reclaim_after - done).count();
+                        }
+                    }
                     page_pace->charge(db.pages() - db.log.gap, retired, written, db.log.start,
                                       db.data_limit() - db.log.start);
                 } else {
                     *page_pace = {};
                 }
             } else if (reclaim_duty && db.log.automatic)
-                pace_by_time(clock.now());
+                pace_by_time(clock.now(), reclaim_duty);
             else if (reclaim_pause.count() && db.log.automatic && db.log.remaining)
                 reclaim_after = clock.now() + reclaim_pause;
             if (reclaim_trace) {
@@ -1243,6 +1258,8 @@ template <class Clock> class BasicReactor {
         wide_reclaim = true;
     }
     size_t reclaim_growth_slices = 0, reclaim_timer_slices = 0, reclaim_pressure_slices = 0;
+    size_t reclaim_read_pauses = 0;
+    uint64_t reclaim_read_pause_ns = 0;
     void enable_coalesced_reclaim_reads() {
         if (reclamation == Phase::off)
             throw std::invalid_argument("combined source reads require async reclamation");
@@ -1299,11 +1316,13 @@ template <class Clock> class BasicReactor {
             throw std::invalid_argument("cleaner duty requires idle async reclamation and 1 to 99 percent");
         reclaim_duty = pct;
     }
-    void enable_page_pacing(size_t idle_ms = 0) {
-        if (reclamation != Phase::idle || page_pace || reclaim_pause.count() || reclaim_duty || idle_ms > 1000)
+    void enable_page_pacing(size_t idle_ms = 0, size_t read_duty = 0) {
+        if (reclamation != Phase::idle || page_pace || reclaim_pause.count() || reclaim_duty ||
+            idle_ms > 1000 || read_duty > 99 || (read_duty && !idle_ms))
             throw std::invalid_argument("invalid async reclamation page pacing");
         page_pace.emplace();
         reclaim_idle = Ms(idle_ms);
+        reclaim_read_duty = read_duty;
         if (idle_ms) {
             paced_logical = db.logical_bytes;
             reclaim_after = clock.now() + reclaim_idle;

@@ -7,7 +7,7 @@ from statistics import median
 
 from drain_report import load
 from durable_report import check
-from read_interval import NS, ORDERS
+from read_interval import DUTY_ORDERS, NS, ORDERS
 from stream_check import fields, meets_deadline
 
 
@@ -61,19 +61,28 @@ def summarize(windows):
 
 
 def compare(folder, order):
-    check(order in ORDERS, "need ordinary cleanup and idle drain at the same trigger")
+    check(order in ORDERS, "need matched runs at the same trigger")
     trials = load(folder, order)
     for i in range(0, len(trials), 2):
         pair = trials[i:i+2]
         check(all("read_interval" in t for t in pair) and pair[0]["trial_pct"] == pair[1]["trial_pct"],
               "expected a fixed trigger and continuous reads in both runs")
-        ordinary, paced = sorted(pair, key=lambda t: "pacing" in t)
-        check("pacing" not in ordinary and "pacing" in paced, "expected one paced run")
+        if order in DUTY_ORDERS:
+            ordinary, paced = sorted(pair, key=lambda t: t["read_interval"]["duty"]["pct"])
+            check("pacing" in ordinary and "pacing" in paced, "need page pacing for both idle drains")
+        else:
+            ordinary, paced = sorted(pair, key=lambda t: "pacing" in t)
+            check("pacing" not in ordinary and "pacing" in paced, "expected one paced run")
         windows, paced_misses = read_windows(folder/paced["trial"], paced)
         control, ordinary_misses = read_windows(folder/ordinary["trial"], ordinary)
         matched = [w["elapsed"] for w in windows if w["commits"]]
         quiet = [w["elapsed"] for w, other in zip(windows, control, strict=True)
                  if w["quiet"] and other["quiet"]]
+        if order in DUTY_ORDERS:
+            # Distinguish changing the cadence from extending the drain.
+            # A second without sampled commits need not be quiet.
+            both = [w["elapsed"] for w in control if w["elapsed"] in matched and w["commits"]]
+            extra = [w["elapsed"] for w in control if w["elapsed"] in matched and w["quiet"]]
         for t, periods, failures in ((ordinary, control, ordinary_misses), (paced, windows, paced_misses)):
             check(len(failures) == t["missed"], "inconsistent failed windows")
             r = t["read_interval"]
@@ -82,6 +91,10 @@ def compare(folder, order):
             r["indices"] = matched
             r["quiet"] = summarize([w for w in periods if w["elapsed"] in quiet])
             r["quiet_indices"] = quiet
+            if order in DUTY_ORDERS:
+                for name, indices in (("both", both), ("extra", extra)):
+                    r[name] = summarize([w for w in periods if w["elapsed"] in indices])
+                    r[name]["indices"] = indices
             # A SET carries an eight-byte key and a full value. Include
             # the final drain and count only relocated data as copies.
             logical = (8 + 8192) * r["phases"][2]["sets"]
@@ -149,6 +162,17 @@ def tables(trials):
                 yield (f'| {t["trial"]} | {w["second"]} | {w["gets"]:,} | {w["late"]:,} | '
                        f'{w["allowance"]:,} | {w["no_wait"]:,} | {w["p99_ns"]/1000:,.1f} | '
                        f'{w["dispatch_p99_ns"]/1000:,.1f} | {w["rtt_p99_ns"]/1000:,.1f} |')
+    if "duty" in trials[0]["read_interval"]:
+        yield ""
+        yield "| Run | Duty % | Pauses during reads | Requested s across owners | Later pauses | Both cleaning s | Both GET µs | Both RTT µs | Extra cleaning s | Extra GET µs | Extra RTT µs |"
+        yield "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+        for t in trials:
+            r = t["read_interval"]
+            d, both, extra = r["duty"], r["both"], r["extra"]
+            _, during, later = d["periods"]
+            yield (f'| {t["trial"]} | {d["pct"] or "off"} | {during["count"]:,} | {during["ns"]/NS:.3f} | '
+                   f'{later["count"]:,} | {both["windows"]} | {latency(both)} | '
+                   f'{extra["windows"]} | {latency(extra)} |')
 
 
 if __name__ == "__main__":

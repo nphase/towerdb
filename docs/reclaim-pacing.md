@@ -32,6 +32,22 @@ With separate reads, the first controller sample covering the entire pass arrive
 
 The [settled comparisons](idle-drain.md) measure writes through confirmed idle and verify the entire population after process loss.
 
+## Spacing idle cleanup during reads
+
+When mixed traffic stopped, a [76% trigger with idle drain](read-interval.md#at-16000-operations-per-second) roughly doubled read-only GET p99 at 16,000/s. The following option tests whether the same work can be spread out when readers are present. It is off by default.
+
+Use `--pace-reclaim --reclaim-idle-ms 100 --reclaim-read-duty-pct 50`. This policy runs in the shared native and Seastar reactor. Each owner samples its existing count of issued GETs when an automatic cleanup slice starts. A slice must start after the write inactivity deadline, overlap at least one GET and leave work in the current automatic pass. An inline hit or miss counts. Queued requests count when issued. After the final barrier and retirement, the next slice waits for up to the elapsed time of the previous one at 50%. The general rule uses the [elapsed-time formula](cleaner-duty.md#scheduling) for 1–99%, capped at 10 ms. This is separate from `--reclaim-duty-pct`, which remains incompatible with page pacing.
+
+A GET in the pause does not extend it. A slice without concurrent GETs adds no pause. No additional clock read is needed per GET. A new append or expiry publication renews write inactivity. Page credit and reserve pressure can permit earlier progress. Explicit checkpoints retain their original scheduling. No writer or DMA reservation is held across a pause. The data format, flush sequence and acknowledgment policy are unchanged.
+
+INFO exposes `reclaim_read_duty_pct`. When enabled, `ring_reclaim_read_pauses` counts positive delays requested and `ring_reclaim_read_pause_ns` sums those delays. Each name takes the `reactor_I_` prefix for owner I in a group. These counters measure requested time. Earlier wakeups, pressure and scheduler delays affect actual elapsed time. Owners run concurrently.
+
+[Virtual-clock tests](../tests/reactor.cpp) cover overlapping hits and misses, GETs in the gap, the final barrier, timer expiry and renewed growth. The [interruption model](../tests/crash.cpp) forced 546 cuts through a wrap, a concurrent GET and the next publication after the pause. All passed, including 338 after an acknowledged SET.
+
+In [eight SPDK checks](results/reclaim-reads/read-duty.jsonl), four native and four Seastar runs each completed 256 cleanup publications and recovered 1,023 full values after process loss. With no readers all four requested zero pauses. The other four verified 10,748 concurrent GET replies and requested 141–165 pauses each. An initial test miscounted all GETs as controller reads. During publication a GET can read a staged extent inline. The [corrected test](../ci/cleaning_idle.py) reconciles the seven inline replies, the submitted GET count and the cleaner's separate or combined reads against controller operations and bytes. The shared Docker guest checks behavior only. Seastar used its fallback stall timer and lacked real-time scheduling privileges.
+
+From a Linux SPDK build with both runtimes, run `python3 -B /src/ci/cleaning_idle.py --pace-reclaim --reclaim-idle-ms 100 --read-duty --compare-reads`. For the [continuous read trial](read-interval.md), compare E (100 ms idle drain) with J (the same policy plus 50% read duty) using `--compare-cleaning EJJE`.
+
 ## Idle progress and recovery
 
 The [idle test](../ci/cleaning_idle.py) loads 1,023 full-size values on one file-backed SPDK NVMe/TCP namespace. The last SET crosses the trigger. With no further client commands, both [native and Seastar](results/reclaim-reads/page-idle.jsonl) completed 256 publications, including 255 timer starts, zero growth starts and zero pressure starts. The target received 1,023 source reads. Each run verified every value after killing and restarting the server and target. Verification wrote zero bytes.

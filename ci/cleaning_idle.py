@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BUSL-1.1
-"""Require the cleaner to finish a full lap without client wakeups on both Linux runtimes."""
+"""Verify a full cleanup lap with or without foreground reads on both Linux runtimes."""
 import argparse
 import json
 import os
@@ -27,7 +27,8 @@ def value(i):
     return key(i) + b"x" * (8192-8)
 
 
-def run(root, seastar, combine=False, paced=False, wide=False, priority=False, duty=False, idle_ms=0):
+def run(root, seastar, combine=False, paced=False, wide=False, priority=False, duty=False,
+        idle_ms=0, read_duty=0, reads=False):
     # 1,023 extents fit 146 full seven-extent slices and one tail.
     # Each full slice has two read runs. The relocation output wraps
     # after 341 extents, splitting one five-plus-two slice into three runs.
@@ -44,6 +45,8 @@ def run(root, seastar, combine=False, paced=False, wide=False, priority=False, d
              ["--pace-reclaim"] if paced else ["--reclaim-pause-us", "4000"])
     if idle_ms:
         opts.extend(["--reclaim-idle-ms", str(idle_ms)])
+    if read_duty:
+        opts.extend(["--reclaim-read-duty-pct", str(read_duty)])
     if wide:
         opts.append("--wide-reclaim")
     if priority:
@@ -56,7 +59,7 @@ def run(root, seastar, combine=False, paced=False, wide=False, priority=False, d
                 check(client.msetnx({key(k): value(k) for k in range(i, i+7)}), "failed initial group")
             before = client.info()
             check(before["pace_reclaim"] == paced and before["reclaim_pause_us"] == (0 if paced or duty else 4000)
-                  and before["reclaim_idle_ms"] == idle_ms
+                  and before["reclaim_idle_ms"] == idle_ms and before["reclaim_read_duty_pct"] == read_duty
                   and before["reclaim_duty_pct"] == (25 if duty else 0)
                   and not before["checkpoints"] and before["keys"] == KEYS-1
                   and before["checkpoint_active_pages"] == 3066,
@@ -64,27 +67,44 @@ def run(root, seastar, combine=False, paced=False, wide=False, priority=False, d
             initial = counters()
             issued = time.monotonic_ns()
             check(client.set(key(KEYS-1), value(KEYS-1)), "final SET")
-            # Do not call INFO, PING or any client command. Inspect SPDK
-            # over its separate management socket until all writes arrive.
+            # Only the read control sends commands during cleanup.
+            # Both modes inspect SPDK over its separate management socket.
+            gets = 0
             start = time.monotonic_ns()
             while True:
                 writes = counters()["bytes_written"]
                 if writes[0] >= pages * 4096:
                     break
                 check(proc.poll() is None and time.monotonic_ns()-start < 30*10**9, "no idle progress")
-                time.sleep(.2)
+                if reads:
+                    until = time.monotonic() + .2
+                    while time.monotonic() < until:
+                        i = gets % KEYS
+                        check(client.get(key(i)) == value(i), "GET during cleanup")
+                        gets += 1
+                else:
+                    time.sleep(.2)
             elapsed = time.monotonic_ns()-start
             check(writes == [pages*4096, 0, 0, 0], "unexpected physical writes")
             # A descriptor write can still be waiting on its final barrier.
             time.sleep(.25)
             end = client.info()
             final = counters()
-            commands = final["num_read_ops"][0] - initial["num_read_ops"][0]
+            # A GET of a staged relocation can be answered inline, even
+            # with no cache. Only submitted GETs consume controller reads.
+            async_gets = end["async_gets"] - before["async_gets"]
+            inline = end["ring_inline_gets"] - before["ring_inline_gets"]
+            check(0 <= inline <= gets and async_gets + inline == gets and not end["cache_mib"],
+                  "GET accounting during cleanup")
+            ops = final["num_read_ops"][0] - initial["num_read_ops"][0]
+            read_bytes = final["bytes_read"][0] - initial["bytes_read"][0]
+            commands = ops - async_gets
             check(commands == ((293 if wide else 256) if combine else KEYS) and
-                  final["bytes_read"][0] - initial["bytes_read"][0] == 3 * KEYS * 4096 and
+                  read_bytes == 3 * (KEYS + async_gets) * 4096 and
                   end["coalesce_reclaim_reads"] == int(combine) and
                   end["ring_async_reads"] == end["checkpoint_reads"] == commands and
-                  end["ring_async_reads_saved"] == KEYS - commands, "unexpected source reads")
+                  end["ring_async_reads_saved"] == KEYS - commands,
+                  f"unexpected source reads {commands=} {gets=} {read_bytes=} {async_gets=} {inline=}")
             check(end["ring_async_commits"] == end["checkpoints"] == commits and
                   end["commit_generations"] == generations and end["pages_written"] == pages and
                   end["keys"] == KEYS and not end["storage_refusals"], "incomplete idle lap")
@@ -96,6 +116,13 @@ def run(root, seastar, combine=False, paced=False, wide=False, priority=False, d
             check(end["ring_async_writes"] == (294 if wide else 257), "wrong wrapped output runs")
             if wide:
                 pacing.update(wide=end["ring_wide_commits"])
+            if read_duty:
+                pauses = end["ring_reclaim_read_pauses"]
+                ns = end["ring_reclaim_read_pause_ns"]
+                check(bool(gets) == bool(pauses) == reads and pauses <= min(gets, commits - 1)
+                      and pauses <= ns <= 10_000_000 * pauses, "invalid read pauses")
+                pacing.update(read_duty_pct=read_duty, gets=gets, pauses=pauses, pause_ns=ns,
+                              async_gets=async_gets, inline=inline, target_reads=ops, target_bytes=read_bytes)
             if paced or duty:
                 reasons = {k: end[f"ring_reclaim_{k}"] for k in ("growth", "timer", "pressure")}
                 check(reasons == dict(growth=0, timer=commits-1, pressure=0) and
@@ -128,11 +155,13 @@ if __name__ == "__main__":
     pace.add_argument("--pace-reclaim", action="store_true")
     pace.add_argument("--duty", action="store_true")
     cli.add_argument("--reclaim-idle-ms", type=int, default=0)
+    cli.add_argument("--read-duty", action="store_true", help="test a 50% duty after overlapping GETs")
     cli.add_argument("--wide-reclaim", action="store_true")
     cli.add_argument("--yield-reclaim", action="store_true")
     args = cli.parse_args()
     check(not args.reclaim_idle_ms or (args.pace_reclaim and 1 <= args.reclaim_idle_ms <= 1000),
           "idle drain requires page pacing and 1 to 1000 ms")
+    check(not args.read_duty or args.reclaim_idle_ms, "read duty needs an idle interval")
     os.sched_setaffinity(0, {9})
     refused(1, b"--reclaim-pause-us requires", "--reclaim-pause-us", "4000")
     for value_us in ("0", "10001"):
@@ -143,6 +172,7 @@ if __name__ == "__main__":
     refused(1, b"--yield-reclaim requires", "--ring", "--async-reclaim", "--yield-reclaim",
             "--group-sets", "2", "--work-budgets")
     refused(1, b"--wide-reclaim requires", "--wide-reclaim")
+    refused(1, b"--reclaim-read-duty-pct requires", "--reclaim-read-duty-pct", "50")
     refused(1, b"--reclaim-idle-ms requires", "--reclaim-idle-ms", "100")
     for invalid in ("0", "1001", "-1"):
         refused(1, b"invalid numeric option", "--reclaim-idle-ms", invalid)
@@ -151,12 +181,14 @@ if __name__ == "__main__":
             "--reclaim-pause-us", "1")
     for pct in ("0", "100", "-1", "50.0"):
         refused(1, b"invalid numeric option", "--reclaim-duty-pct", pct)
+        refused(1, b"invalid numeric option", "--reclaim-read-duty-pct", pct)
     refused(1, b"--reclaim-duty-pct requires", "--reclaim-duty-pct", "25")
     for other in (["--pace-reclaim"], ["--reclaim-pause-us", "1"]):
         refused(1, b"--reclaim-duty-pct requires", "--ring", "--async-reclaim",
                 "--reclaim-duty-pct", "25", *other)
     for runtime in (False, True):
         for combine in ((False, True) if args.compare_reads else (False,)):
-            with tempfile.TemporaryDirectory() as tmp:
-                run(Path(tmp), runtime, combine, args.pace_reclaim, args.wide_reclaim, args.yield_reclaim,
-                    args.duty, args.reclaim_idle_ms)
+            for reads in ((False, True) if args.read_duty else (False,)):
+                with tempfile.TemporaryDirectory() as tmp:
+                    run(Path(tmp), runtime, combine, args.pace_reclaim, args.wide_reclaim, args.yield_reclaim,
+                        args.duty, args.reclaim_idle_ms, 50 if args.read_duty else 0, reads)

@@ -64,7 +64,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     pages = layout["pages"] + 256
     layouts = comparison in LAYOUT_ORDERS
     triggers = dict.fromkeys("ABPDIMULORorNWY", 75)
-    if comparison in ROOM_ORDERS:
+    if comparison in ROOM_ORDERS or comparison in read_interval.DUTY_ORDERS:
         triggers.update(dict.fromkeys(ROOM_MODES, ROOM_PCT))
     if comparison and "C" in comparison:
         # Fail before allocating the images if this schedule cannot
@@ -145,7 +145,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         try:
             if read_seconds:
                 result, extra["read_interval"] = read_interval.observe(
-                    workload, client, folder/"stream.txt", seconds, read_seconds, counters)
+                    workload, client, folder/"stream.txt", seconds, read_seconds, counters,
+                    duty=comparison in read_interval.DUTY_ORDERS)
             elif comparison in ROOM_ORDERS:
                 from cleanup_room import observe
                 result, extra["midpoint"] = observe(workload, client, folder/"stream.txt", seconds)
@@ -280,6 +281,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 options.append("--pace-reclaim")
             if idle_ms:
                 options.extend(["--reclaim-idle-ms", str(idle_ms)])
+            if mode == "J":
+                options.extend(["--reclaim-read-duty-pct", str(read_interval.READ_DUTY)])
             if mode == "Y":
                 options.append("--yield-reclaim")
             if mode == "W":
@@ -318,6 +321,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                   "unexpected read policy or cleaning trigger")
             check(info["pace_reclaim"] == paced and info["reclaim_idle_ms"] == idle_ms,
                   "unexpected cleaner pacing")
+            if comparison in read_interval.DUTY_ORDERS:
+                extra["end_pauses"] = read_interval.read_pauses(info)
             if comparison in DRAIN_ORDERS or mode in IDLE_MODES:
                 extra["reclaim_idle_ms"] = info["reclaim_idle_ms"]
             pacing = [{k: info[f"reactor_{i}_ring_reclaim_{k}"] for k in ("growth", "timer", "pressure")}
@@ -377,6 +382,7 @@ if __name__ == "__main__":
                      help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages, "
                           "D paces by pages and drains after 100 ms of write inactivity, "
                           "H uses a 76 percent trigger, E adds page pacing and idle drain at that trigger, "
+                          "J adds a 50 percent duty after overlapping GETs in E's idle drain, "
                           "I scans during foreground publication, M also scans during maintenance, "
                           "U uses mixed socket placement, L sends to the owning reactor, "
                           "O uses ordinary set pages, R rotates through 512 descriptor pages, "
@@ -422,7 +428,7 @@ if __name__ == "__main__":
         check(args.compare_reads in read_interval.ORDERS and args.settle_cleaning
               and not args.trace_stalls and not args.post_cleanup
               and (args.count, args.seconds, args.read_seconds, args.rate) in read_interval.FIXTURES,
-              "read interval needs AD or HE controls, 16K/16s/4s at 3000/s or 1M/150s/30s at 3000 or 16000/s and settlement")
+              "read interval needs AD, HE or EJ controls, 16K/16s/4s at 3000/s or 1M/150s/30s at 3000 or 16000/s and settlement")
     elif args.compare_reads in ROOM_ORDERS:
         check(args.settle_cleaning and not args.trace_stalls and not args.post_cleanup
               and (args.count, args.seconds) in ((16000, 12), (1000000, 120)),

@@ -25,9 +25,9 @@ LAYOUT_ORDERS = (*YIELD_ORDERS, *WIDTH_ORDERS, "OR", "RO", "ORRO", "ROOR", "orRO
 DRAIN_ORDERS = ("APD", "DPA", "APDDPA", "DPAAPD", "PD", "DP", "PDDP", "DPPD")
 DRAIN_MS = 100
 ROOM_ORDERS = ("AH", "HA", "AHHA", "HAAH", "HE", "EH", "HEEH", "EHHE")
-IDLE_MODES = ("D", "E")
+IDLE_MODES = ("D", "E", "J")
 PACED_MODES = ("P", *IDLE_MODES)
-ROOM_MODES = ("H", "E")
+ROOM_MODES = ("H", "E", "J")
 ROOM_PCT = 76
 ORDERS = [*ROOM_ORDERS, *(o for o in read_interval.ORDERS if o not in ROOM_ORDERS), *DRAIN_ORDERS, *LAYOUT_ORDERS, "UL", "LU", "ULLU", "LUUL", "AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
 
@@ -354,6 +354,10 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
         summary = validate(row, stream, mode == "B", control=mode == "C", paced=mode in PACED_MODES,
                            settled=settled, post_cleanup=post_cleanup, extra_room=mode in ROOM_MODES)
         interrupted = "read_seconds" in stream["live"]
+        duty = order in read_interval.DUTY_ORDERS
+        check(("end_pauses" in row) == duty and
+              all((k in row.get("read_interval", {})) == duty for k in ("begin_pauses", "settled_pauses")),
+              "unexpected read duty evidence")
         check(("read_interval" in row) == interrupted and
               ("midpoint" in row) == (order in ROOM_ORDERS and not interrupted),
               "unexpected or missing mid-run sample")
@@ -363,6 +367,8 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
             half = cleaning_plan(dict(plan, commands=plan["commands"]//2),
                                  dict(row["load"]["routing"], ring_start_pct=row["trial_pct"]), plan["rate"])
             summary["read_interval"] = read_interval.verify(row, stream, summary, half)
+            if duty:
+                summary["read_interval"]["duty"] = read_interval.check_pauses(row, mode)
             summary["read_interval"]["delay"] = dict(timing["late_gets"], after_get=timing["after_get"],
                                                      after_set=timing["after_set"])
         elif order in ROOM_ORDERS:

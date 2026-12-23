@@ -1933,6 +1933,82 @@ void reclaim_duty_restart(bool manual) {
     r.shutdown();
 }
 
+void reclaim_read_duty(bool miss, bool append, bool expiry) {
+    Media io;
+    Engine db(io, 100, true, Engine::Format::ring);
+    db.enable_expiry_budget(8);
+    const std::string value(8192, 'v');
+    for (size_t i = 0; i < 68; ++i)
+        db.put({std::to_string(i), value, expiry && i == 60 ? 1001u : 0u});
+    db.commit();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, true, false, false, false, true, false, false, true);
+    for (auto [idle, duty] : {std::pair{0, 50}, std::pair{25, 100}}) {
+        try {
+            r.enable_page_pacing(idle, duty);
+            require(false);
+        } catch (const std::invalid_argument&) {
+        }
+    }
+    r.enable_page_pacing(25, 25);
+    auto advance = [&] {
+        for (int i = 0; i < 64; ++i)
+            r.advance();
+    };
+    // Before the write-idle interval even a contended first slice
+    // must leave the original page pacing deadline intact.
+    r.advance();
+    ReplyTarget early;
+    send(r, early, {"GET", "58"});
+    time.steady = 2;
+    advance();
+    require(early.output == bulk(value) && !r.reclaim_read_pauses && r.reclaim_commits == 1);
+    time.steady = 24;
+    advance();
+    require(r.reclaim_commits == 1 && r.timeout_ms() == 1);
+    time.steady = 25;
+    r.advance();
+    require(r.copy_inflight());
+    ReplyTarget read;
+    send(r, read, {"GET", miss ? "absent" : "59"});
+    time.steady = 26;
+    for (int i = 0; i < 64 && io.current_stage() != AsyncCommit::Stage::final_flush; ++i)
+        r.advance();
+    require(io.current_stage() == AsyncCommit::Stage::final_flush && !r.reclaim_read_pauses);
+    time.steady = 27;
+    advance();
+    require(read.output == (miss ? "$-1\r\n" : bulk(value)));
+    require(r.reclaim_commits == 2 && r.reclaim_read_pauses == 1 && r.reclaim_read_pause_ns == 6000000);
+    require(!r.publishing() && io.order.empty() && r.timeout_ms() == 6);
+    ReplyTarget set;
+    if (append)
+        send(r, set, {"SET", "48", "new"});
+    if (expiry)
+        ++time.wall;
+    ReplyTarget gap;
+    send(r, gap, {"GET", "48"});
+    advance();
+    require(gap.output == bulk(append ? "new" : value) && (!append || set.output == "+OK\r\n"));
+    require(r.expiry_commits == expiry && r.reclaim_read_pauses == 1);
+    // GETs in the gap cannot extend it. A foreground SET or expiry
+    // publication re-arms write inactivity instead.
+    auto due = (append || expiry) ? 52u : 33u;
+    time.steady = due - 1;
+    advance();
+    require(r.reclaim_commits == 2 && r.timeout_ms() == 1);
+    ++time.steady;
+    r.advance();
+    require(r.reclaiming());
+    time.steady += 2;
+    advance();
+    require(r.reclaim_commits > 3 && r.reclaim_read_pauses == 1);
+    r.shutdown();
+    Engine reopened(io, 100, false, Engine::Format::ring);
+    require(reopened.get("48", 0)->value == (append ? "new" : value));
+    require(bool(reopened.get("60", 0)) == !expiry);
+}
+
 void reclaim_after_idle() {
     Media io;
     Engine db(io, 100, true, Engine::Format::ring);
@@ -4261,6 +4337,10 @@ int main() {
     reclaim_duty(99, 1980, 10);
     reclaim_duty(50, 4, 0, false, true);
     reclaim_duty(25, 0, 0);
+    reclaim_read_duty(false, false, false);
+    reclaim_read_duty(true, false, false);
+    reclaim_read_duty(false, true, false);
+    reclaim_read_duty(false, false, true);
     reclaim_after_idle();
     reclaim_growth();
     reclaim_growth(100);

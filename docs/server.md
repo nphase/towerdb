@@ -218,7 +218,9 @@ The experimental `--reclaim-pause-us N` allows a pause between automatic cleanup
 
 [`--reclaim-duty-pct P`](cleaner-duty.md) uses the previous cleaner turn's elapsed time to set the next pause, up to 10 ms. It accepts 1 through 99, requires `--async-reclaim` and defaults off. Omit `--reclaim-pause-us` and `--pace-reclaim` when using it. Low space overrides the pause. Explicit checkpoints and due expiry retain their own scheduling.
 
-[`--reclaim-idle-ms N`](reclaim-pacing.md#draining-after-writes-stop) changes the page pacing timer to a write inactivity interval of 1–1,000 ms. Requires `--pace-reclaim`. Off by default. Read-only traffic does not postpone the drain.
+[`--reclaim-idle-ms N`](reclaim-pacing.md#draining-after-writes-stop) changes the page pacing timer to a write inactivity interval of 1–1,000 ms. Requires `--pace-reclaim`. Off by default. Read-only traffic does not restart the write inactivity timer.
+
+[`--reclaim-read-duty-pct P`](reclaim-pacing.md#spacing-idle-cleanup-during-reads) spaces automatic cleanup after a slice overlaps a GET during the idle drain. Requires `--pace-reclaim --reclaim-idle-ms N`. Accepts 1 through 99 and defaults off.
 
 [`--pace-reclaim`](reclaim-pacing.md) adjusts the interval between automatic cleanup slices to the number of new data pages each owner appends. It requires `--async-reclaim` and excludes `--reclaim-pause-us`. The default is off. At the 75% trigger a full twelve-page retirement normally waits for four new pages. The next slice becomes eligible after 10 ms even without traffic. Explicit passes and low-space work can run immediately. INFO reports `pace_reclaim` and, when enabled, `ring_reclaim_growth`, `ring_reclaim_timer` and `ring_reclaim_pressure`. Prefix the three counters with `reactor_I_` on multi-owner servers.
 
