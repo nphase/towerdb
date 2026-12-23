@@ -5,6 +5,7 @@
 #include "../tools/live_payloads.hpp"
 #include "../tools/live_capture.hpp"
 #include "../tools/due_sends.hpp"
+#include "../tools/owner_window.hpp"
 #include <thread>
 #include <vector>
 #include "../tools/poll_gaps.hpp"
@@ -18,13 +19,53 @@ void require(bool ok) {
         throw std::runtime_error("invalid churn measurement");
 }
 
+template<class Error = std::runtime_error>
 void reject(auto fn) {
     try {
         fn();
-    } catch (const std::runtime_error&) {
+    } catch (const Error&) {
         return;
     }
     require(false);
+}
+
+void owner_window() {
+    using bench::live::OwnerWindow;
+    OwnerWindow a, b;
+    OwnerWindow::Ticket first, second, third, fourth, fifth;
+    require(a.admit(first, 2, 0) && a.admit(second, 2, 1));
+    require(!a.admit(third, 2, 2) && !a.admit(fourth, 2, 3));
+    require(b.admit(fifth, 1, 4));
+    reject<std::logic_error>([&] { a.summary(); });
+    reject<std::logic_error>([&] { a.admit(first, 2, 5); });
+    reject<std::logic_error>([&] { a.complete(fourth, true); });
+    a.complete(second, true);
+    require(!a.admit(fourth, 2, 6) && a.admit(third, 2, 7));
+    a.complete(third, false);
+    require(a.admit(fourth, 2, 8));
+    a.complete(fourth, true);
+    a.complete(first, false);
+    reject<std::logic_error>([&] { a.complete(first, false); });
+    b.complete(fifth, false);
+    auto s = a.summary();
+    require(s.commands == 4 && s.peak == 2 && s.sets == 2 && s.deferred == 2 && s.wait_ns == 10);
+    require(b.summary().commands == 1 && !b.summary().deferred);
+
+    OwnerWindow shared;
+    std::vector<std::jthread> threads;
+    for (int i = 0; i < 6; ++i)
+        threads.emplace_back([&] {
+            OwnerWindow::Ticket t;
+            uint64_t now = 0;
+            for (int j = 0; j < 4000; ++j) {
+                while (!shared.admit(t, 3, now++))
+                    std::this_thread::yield();
+                shared.complete(t, j % 2);
+            }
+        });
+    threads.clear();
+    auto r = shared.summary();
+    require(r.commands == 24000 && r.sets == 12000 && r.peak >= 1 && r.peak <= 3);
 }
 
 void due_sends() {
@@ -126,10 +167,10 @@ void capture_window() {
 
 void live_schedule() {
     using namespace bench;
-    for (uint64_t count : {20, 40, 260, 7820}) {
+    for (uint64_t count : {20, 40, 260, 500, 520, 7820}) {
         live::Schedule plan(live::limit - count, count);
         std::vector<uint64_t> seen(count);
-        std::vector<uint64_t> socket(count, 60);
+        std::vector<uint64_t> socket(count, 60), wide(count, 500);
         uint64_t writes[20]{};
         for (uint64_t slot = 0; slot < count * 30; ++slot) {
             auto lane = slot % 20;
@@ -140,8 +181,13 @@ void live_schedule() {
             require(client < 60 && client % 20 == lane);
             require(socket[id] == 60 || socket[id] == client);
             socket[id] = client;
+            auto peer = plan.socket(slot, 25);
+            require(peer < 500 && peer % 20 == lane);
+            require(wide[id] == 500 || wide[id] == peer);
+            wide[id] = peer;
             if (mixed::churn_write(slot)) {
                 require(client == lane + 20 * (writes[lane] % (count / 20) % 3));
+                require(peer == lane + 20 * (writes[lane] % (count / 20) % 25));
                 if (writes[lane] < count / 20)
                     require(!version);
                 ++writes[lane];
@@ -177,7 +223,8 @@ void live_schedule() {
             require(version <= slot && mixed::churn_write(version - 1) &&
                     full.target(version - 1).offset == id &&
                     full.socket(version - 1, 2) == full.socket(slot, 2) &&
-                    full.socket(version - 1, 3) == full.socket(slot, 3));
+                    full.socket(version - 1, 3) == full.socket(slot, 3) &&
+                    full.socket(version - 1, 25) == full.socket(slot, 25));
     }
     live::Schedule factor(0, 1000003 * 20);
     require(factor.target(0).offset != factor.target(140).offset);
@@ -230,6 +277,7 @@ void prepared_values() {
 
 int main() {
     prepared_values();
+    owner_window();
     due_sends();
     capture_window();
     live_schedule();
@@ -288,6 +336,46 @@ int main() {
         e.advanced(start + 11s);
         reject([&] { e.check_timeout(start + 16s, start + 11s); });
         require(e.largest_poll_gap == 5s);
+    }
+
+    // Live rejections can stop the test with a verified prefix only
+    // when the complete response matches, including the final CRLF.
+    for (const auto& [code, wire] : std::vector<std::pair<unsigned, std::string_view>>{
+             {1, "-BUSY reactor inbox full\r\n"}, {2, "-BUSY shard queue full\r\n"},
+             {3, "-OOM storage capacity reached\r\n"}}) {
+        for (bool set : {false, true}) {
+            for (size_t at = 1; at <= wire.size(); ++at) {
+                bench::Connection::Exchange e{{}, set ? "+OK\r\n" : "$1\r\nx\r\n", set};
+                e.live_start = true;
+                size_t pos = 0;
+                try {
+                    while (pos < wire.size()) {
+                        auto part = wire.substr(pos, std::min(at, e.expected.size()));
+                        require(!part.empty());
+                        pos += part.size();
+                        e.consume(part);
+                    }
+                    require(false);
+                } catch (const bench::LiveRefusal& error) {
+                    require(pos == wire.size() && (set || code != 3) && error.code == code);
+                } catch (const std::runtime_error&) {
+                    require(!set && code == 3);
+                }
+            }
+        }
+    }
+    for (auto bad : {"-BUSY truncated\r\n", "-BUSY reactor inbox full\n", "-BUSY shard queue full\r\nx"}) {
+        bench::Connection::Exchange e{{}, "$1\r\nx\r\n", false};
+        e.live_start = true;
+        bool invalid = false;
+        try {
+            e.consume(bad);
+        } catch (const bench::LiveRefusal&) {
+            require(false);
+        } catch (const std::runtime_error&) {
+            invalid = true;
+        }
+        require(invalid);
     }
 
     // All byte boundaries, including after the common '$' prefix.

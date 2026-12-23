@@ -34,6 +34,14 @@ struct TlsExchangeFailure : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// TowerDB sends these replies only when it refuses the operation. A
+// complete reply leaves no uncertainty about the attempted SET.
+struct LiveRefusal : std::runtime_error {
+    unsigned code;
+    LiveRefusal(unsigned reason, std::string_view reply)
+        : std::runtime_error(std::string(reply.substr(1, reply.size() - 3))), code(reason) {}
+};
+
 struct Endpoint {
     sockaddr_in address{};
     std::string auth;
@@ -154,6 +162,28 @@ class Connection {
         bool poll_readiness = false;
 #endif
 
+        bool live_start = false;
+        std::string_view negative{};
+
+        // Decode only known, complete negative replies on live connections.
+        // The first byte may arrive on its own, and SET initially reads
+        // only five bytes for +OK. Never log arbitrary response bytes.
+        void consume_negative(std::string_view part) {
+            constexpr std::string_view replies[] = {
+                "-BUSY reactor inbox full\r\n", "-BUSY shard queue full\r\n", "-OOM storage capacity reached\r\n"};
+            for (unsigned i = 0; i < (count_full ? 3u : 2u); ++i) {
+                auto response = replies[i];
+                if (!response.starts_with(negative) || !response.substr(negative.size()).starts_with(part))
+                    continue;
+                negative = response.substr(0, negative.size() + part.size());
+                if (negative.size() == response.size())
+                    throw LiveRefusal(i+1, response);
+                expected = response.substr(negative.size());
+                return;
+            }
+            throw std::runtime_error("unexpected reply bytes");
+        }
+
         // Use the timestamps already taken by the polling worker. A
         // timeout can also mean the client stopped visiting this socket.
         void check_timeout(std::chrono::steady_clock::time_point now,
@@ -180,6 +210,9 @@ class Connection {
         void consume(std::string_view part) {
             if (part.empty())
                 throw std::runtime_error("connection closed before complete reply");
+            if (!negative.empty() || (live_start && part.front() == '-'))
+                return consume_negative(part);
+            live_start = false;
             // Only a version with a known TTL can return RESP2 null. A
             // fragmented reply may share just the leading '$' with a hit.
             if (may_miss) {

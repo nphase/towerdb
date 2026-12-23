@@ -13,6 +13,7 @@ from cycle_ledger import expires, key, key_id, value
 from durable_report import check
 from fill_report import check_replies
 from pulse_report import verify_watch
+from live_schedule import SOCKET_COUNTS
 
 
 TARGET_NS = 250_000
@@ -137,10 +138,33 @@ def fields(parts):
 
 
 def check_send_policy(p):
+    if "owner_window" in p:
+        check(p.get("live_format") in (2, 3) and 1 <= p["owner_window"] <= min(p["clients"], 256)
+              and "owner_sockets" not in p and "due_sends" not in p, "invalid owner window plan")
     if "due_sends" in p:
         check(p["due_sends"] == 2 and p["poll_workers"] == 2 and p["clients"] == 20
               and p.get("prepare_depth") == 16 and p.get("live_format") in (2, 4)
               and "owner_sockets" not in p, "invalid send priority plan")
+
+
+def owner_admission(plan, rows):
+    counters = rows.pop("OWNER_WINDOW")
+    limit = plan["owner_window"]
+    owners = []
+    fields = ("commands", "sets", "peak", "deferred", "wait_ns")
+    check(set(counters) == {f"{k}{i}" for i in range(plan["preload_owners"]) for k in fields},
+          "unexpected owner window counters")
+    for i in range(plan["preload_owners"]):
+        o = {k: counters[f"{k}{i}"] for k in fields}
+        check(max(o["sets"], o["deferred"], o["peak"]) <= o["commands"]
+              and bool(o["commands"]) == bool(o["peak"]) and o["peak"] <= limit
+              and (not o["wait_ns"] or o["deferred"]), "invalid owner admission")
+        owners.append(o)
+    check(sum(o["commands"] for o in owners) == rows["LOAD"]["completed"] and
+          sum(o["sets"] for o in owners) == rows["SET"]["samples"] and
+          sum(o["wait_ns"] for o in owners) <= rows["GET_SUM"]["dispatch_ns"] + rows["SET_SUM"]["dispatch_ns"],
+          "inconsistent owner admission totals")
+    return dict(limit=limit, owners=owners)
 
 
 def waiting_get_bound(window):
@@ -205,7 +229,7 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         p = fields(f.readline().split())
         rate, keys, duration = p["rate"], p["keys"], p["seconds"]
         live = "live_format" in p
-        split = p["clients"] in (40, 60)
+        split = p["clients"] > 20 and p["clients"] in (SOCKET_COUNTS if live else (40, 60))
         read_seconds = p.get("read_seconds", 0)
         check(("read_seconds" in p) == (p.get("live_format") == 4) == bool(read_seconds),
               "missing or unexpected read interval")
@@ -376,6 +400,9 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         capture_result, capture_timing = replay(path, p, rows.pop("CAPTURE"), windows, preparation,
                                                 TARGET_NS, rows["GET_LATE"])
     check_send_policy(p)
+    check(("owner_window" in p) == ("OWNER_WINDOW" in rows), "missing owner window evidence")
+    if "owner_window" in p:
+        admission = owner_admission(p, rows)
     check(("due_sends" in p) == ("DUE_SENDS" in rows), "missing or unexpected send priority")
     if "due_sends" in p:
         from live_schedule import writes
@@ -446,6 +473,8 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         result["capture"] = capture_result
         if "capture_stages" in p:
             result["capture_stages"] = True
+    if "owner_window" in p:
+        result["owner_window"] = admission
     if pinned:
         result["pinned_cpus"] = pinned
     if "due_sends" in p:

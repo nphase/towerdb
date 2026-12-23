@@ -2,7 +2,7 @@
 """Recover the verified prefix and at most one unresolved SET per live socket."""
 import hashlib
 
-from live_schedule import Versions, writes
+from live_schedule import SOCKET_COUNTS, Versions, writes
 from stream_check import check, check_send_policy, fields, key_id
 
 
@@ -27,15 +27,19 @@ def prefixes(plan, rows, windows):
     half = (rounds - gap) // 2
     schedule = Versions(plan["keys"], (rounds - gap) * 20)
     prefix, pending = [], {}
+    refused = []
+    reasons = {1: "inbox_full", 2: "shard_queue_full", 3: "storage_full"}
     replies = acked = unresolved = 0
     check(len(rows) == sockets, "incomplete interruption")
     for socket, row in enumerate(rows):
         group, lane = divmod(socket, 20)
         r, n, a = row["round"], row["replies"], row["sets"]
         busy = row["pending"]
-        check(row.keys() == {"lane", "round", "replies", "sets", "pending", "attempted"}
+        refusal = row.get("refusal")
+        check(row.keys() - {"refusal"} == {"lane", "round", "replies", "sets", "pending", "attempted"}
+              and ("refusal" not in row or (refusal in reasons and not busy))
               and row["lane"] == socket and busy in (0, 1)
-              and windows * rate // 20 <= r <= rounds - busy and a <= n <= r
+              and windows * rate // 20 <= r <= rounds - busy - int(bool(refusal)) and a <= n <= r
               and (sockets > 20 or n == r), "invalid interruption counters")
         # During a read-only interval, every socket's mixed schedule is frozen.
         logical = r - min(gap, max(r - half, 0))
@@ -48,6 +52,10 @@ def prefixes(plan, rows, windows):
         if sockets > 20 and r < rounds:
             next_key = ordinal if writing else key_id(20 * r + lane, plan["keys"]) // 20
             check(next_key % (sockets // 20) == group, "wrong socket at interruption")
+        if refusal:
+            check(writing or refusal != 3, "storage refusal on GET")
+            refused.append(dict(socket=socket, slot=r * 20 + lane, operation="SET" if writing else "GET",
+                                reason=reasons[refusal]))
         version = logical * 20 + lane + 1 if busy and writing else 0
         check(row["attempted"] == version, "invalid unresolved SET version")
         if version:
@@ -57,10 +65,11 @@ def prefixes(plan, rows, windows):
         unresolved += busy
         replies += n
         acked += a
-    check(unresolved and windows * rate <= replies < rate * seconds and acked,
+    check((unresolved or refused) and windows * rate <= replies < rate * seconds and acked,
           "no interrupted work or no acknowledged SETs")
     return dict(prefix=prefix, pending=pending, acknowledged_sets=acked, replies=replies,
-                unresolved_commands=unresolved, complete_seconds=windows)
+                unresolved_commands=unresolved, complete_seconds=windows,
+                **({"refusals": refused} if refused else {}))
 
 
 def inspect(log, state, owners, *, sealing=None):
@@ -80,7 +89,7 @@ def inspect(log, state, owners, *, sealing=None):
     check(p["keys"] == p["write_keys"] == state.count and p["live_first"] == state.first
           and p["preload_owners"] == owners and p["capacity"] == p["windows"] == p["verify_preload"] == 1
           and p["max_value_bytes"] == 8192 and p["max_key_bytes"] == 8 and p["stream_slots"] == 16384
-          and sockets in (20, 40, 60) and sockets <= state.count
+          and sockets in SOCKET_COUNTS and sockets <= state.count
           and (p.get("key_lanes") == 20 if sockets > 20 else "key_lanes" not in p)
           and p["live_format"] == (4 if gap else 3 if sockets > 20 else 2)
           and 20 <= rate <= 10_000_000 and rate % 20 == 0 and 1 <= seconds <= 604800
@@ -88,6 +97,7 @@ def inspect(log, state, owners, *, sealing=None):
           and ("read_seconds" not in p or (sockets == 20 and 0 < gap < seconds and (seconds-gap) % 2 == 0)),
           "invalid interrupted live plan")
     if sealing is not None:
+        check(p.get("owner_window") == getattr(sealing, "owner_window", None), "unexpected interrupted window")
         check(("due_sends" in p) == sealing.due_sends, "unexpected interrupted send priority")
         check((rate, seconds, p["churn_ms"], sockets, gap) ==
               (sealing.rate, sealing.seconds, sealing.ttl_ms, sealing.sockets or 20, sealing.read_seconds or 0),
@@ -134,4 +144,6 @@ def inspect(log, state, owners, *, sealing=None):
     plan = dict(first=state.first, count=state.count, owners=owners, ttl_ms=p["churn_ms"],
                 commands=rate*(seconds-gap), format=p["live_format"], sockets=sockets,
                 rate=rate, read_seconds=gap, seed_sha256=fingerprint.hex())
+    if "owner_window" in p:
+        plan["owner_window"] = p["owner_window"]
     return dict(live=plan, interrupted=cut, complete=False, witness_sha256=digest.hexdigest())

@@ -25,6 +25,7 @@ from reclaim_reads_report import (PROBE_ORDERS, PROBE_MODES, DRAIN_MS, DRAIN_ORD
                                   SOCKET_POLICIES, WIDTH_ORDERS, YIELD_ORDERS, control_trigger)
 import set_commands
 import set_layout_trial
+from live_schedule import SOCKET_COUNTS
 import capacity_journal
 import uncertain_set
 import settle_cleaning
@@ -57,7 +58,8 @@ def failure_snapshot(client, folder, phase, seconds):
 
 def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False, trace=False, stages=False,
         post_cleanup=None, publications=False, join=False, sockets=None, read_seconds=0, capture_window=None,
-        capture_even_pairs=False, capture_stages=False, peer=None, capture_target=False, capture_cpu=False):
+        capture_even_pairs=False, capture_stages=False, peer=None, capture_target=False, capture_cpu=False,
+        owner_window=None):
     first = LIMIT - count
     routes = root/"routes.json"
     routes.write_bytes(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
@@ -142,7 +144,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 try:
                     with capacity_journal.journal(witness, readonly=True) as db:
                         state = capacity_journal.read(db)
-                    request = uncertain_set.identify(error.stderr, state, OWNERS, seconds * rate)
+                    request = uncertain_set.identify(error.stderr, state, OWNERS, seconds * rate, sockets or 20)
                     receipt.write_text(json.dumps(request, sort_keys=True) + "\n")
                     with target(root, media, epoch + 1):
                         with serve(OWNERS, "--ring", "--ring-start-pct", "95", **opts) as (proc, client):
@@ -166,6 +168,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                           *(["--capture-cpu"] if record and capture_cpu else []),
                           *(["--live-stages"] if paired else []),
                           "--latency", "./latency", *(["--sockets", str(sockets)] if sockets else []),
+                          *(["--owner-window", str(owner_window)] if owner_window else []),
                           *(["--pin-workers"] if comparison in client_placement.PINNED else []),
                           *(["--prepare-values"] if comparison in client_placement.PINNED and mode in ("G", "T") else []),
                           *(["--due-sends"] if comparison in client_placement.PRIORITY and mode == "T" else []),
@@ -450,8 +453,9 @@ if __name__ == "__main__":
                      help="with --capture-stages, also record gaps on the local SPDK target")
     cli.add_argument("--capture-even-pairs", action="store_true",
                      help="in an eight-trial client comparison, capture only pairs 2 and 4")
-    cli.add_argument("--sockets", type=int, choices=(20, 40, 60),
-                     help="partition the same live workload across this many persistent sockets")
+    cli.add_argument("--owner-window", type=int, help="cap unverified requests per owner")
+    cli.add_argument("--sockets", type=int, choices=SOCKET_COUNTS, metavar="N",
+                     help="partition the same live workload over 20 to 500 sockets in multiples of 20")
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
     cli.add_argument("--compare-reads", "--compare-cleaning", "--compare-sockets", "--compare-layout",
                      "--compare-reclaim-width", "--compare-reclaim-yield", "--compare-probes", choices=ORDERS,
@@ -494,6 +498,9 @@ if __name__ == "__main__":
         first, last = args.capture_window
         check(args.read_seconds and 1 <= first <= last <= args.seconds and
               0 < (last-first+1)*args.rate <= live_capture.LIMIT, "invalid read-interval capture window")
+    if args.owner_window is not None:
+        check(not args.compare_reads and not args.read_seconds and 1 <= args.owner_window <= min(args.sockets or 20, 256),
+              "owner window requires a single mixed run and 1..min(sockets,256)")
     if args.sockets:
         check(not args.compare_reads and args.count >= args.sockets, "need one population with at least one key per socket")
     if args.join_publications:
@@ -547,4 +554,4 @@ if __name__ == "__main__":
             args.compare_reads, args.settle_cleaning, args.trace_stalls, args.trace_stages,
             args.post_cleanup, args.record_publications, args.join_publications, args.sockets, args.read_seconds,
             args.capture_window, args.capture_even_pairs, args.capture_stages, capture_target=args.capture_target,
-            capture_cpu=args.capture_cpu)
+            capture_cpu=args.capture_cpu, owner_window=args.owner_window)

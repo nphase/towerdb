@@ -363,6 +363,17 @@ with tempfile.TemporaryDirectory() as name:
     reject("timeout owner", uncertain_set.identify, err.replace(b"owner=0", b"owner=1"), *args)
     reject("timed mutation", uncertain_set.identify, err.replace(b"seq=14", b"seq=15"), *args)
     reject("polling timeout", uncertain_set.identify, err.replace(b"unsent_bytes=0", b"unsent_bytes=1"), *args)
+    # On a 26-position lane, the 51st SET returns to position 24.
+    # Socket 481 owns it even though the 25 groups divide the lane unevenly.
+    wide = progress.Progress(LIMIT - 520, 520, 520, b"t" * 32, 520)
+    seq = 16*20 + 14
+    key = wide.first + (24*1000003 % 26)*20
+    timed = err.replace(b"lane=1 seq=14", f"lane=481 seq={seq}".encode()).replace(b"99999999980", str(key).encode())
+    split = wide, 1, (seq+1)*20, 500
+    record = uncertain_set.identify(timed, *split)
+    assert record["slot"] == seq*20 and record["previous_version"] == 160*20+1
+    reject("timeout socket", uncertain_set.identify, timed.replace(b"lane=481", b"lane=1"), *split)
+    reject("timed mutation", uncertain_set.identify, timed.replace(b"lane=481", b"lane=501"), *split)
     expired = uncertain_set.identify(err.replace(b"seq=14", b"seq=0"), *args)
     path = name + "/timed"
     with serve(path, reactor=True, ring=True) as (port, server), redis.Redis(port=port) as client:

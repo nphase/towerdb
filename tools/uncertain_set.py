@@ -3,7 +3,7 @@
 import re
 
 from live_capacity import owner
-from live_schedule import Versions
+from live_schedule import SOCKET_COUNTS, Versions, writes
 from powercheck import require, value
 
 
@@ -16,19 +16,26 @@ TIMEOUT = re.compile(
     rb" owner=([0-9]+) dispatch_ns=([0-9]+)$", re.MULTILINE)
 
 
-def identify(stderr, state, owners, commands):
+def identify(stderr, state, owners, commands, sockets=20):
     match = TIMEOUT.search(stderr)
     if not match:
         return None
     lane, seq, direction, stalled, gap, unsent, expected, key, shard, dispatch = match.groups()
     lane, seq, key, shard = map(int, (lane, seq, key, shard))
-    slot = seq * 20 + lane - 1
-    require(state.done == state.count and 1 <= lane <= 20 and slot < commands
-            and (seq + lane - 1) % 20 in (0, 7, 14), "unexpected timed mutation")
+    # The client prints a one-based socket ID and the original round.
+    # Reconstruct the lane and verify this socket owns the SET even after
+    # wrapping a permutation that divides unevenly across socket groups.
+    group, original = divmod(lane-1, 20)
+    slot = seq * 20 + original
+    require(state.done == state.count and sockets in SOCKET_COUNTS and
+            1 <= lane <= sockets <= state.count and slot < commands
+            and (seq + original) % 20 in (0, 7, 14), "unexpected timed mutation")
+    position = writes(original, seq) % (state.count // 20)
+    require(group == position % (sockets // 20), "wrong timeout socket")
     require(state.first <= key < state.first + state.count
             and owner(key.to_bytes(8, "little"), owners) == shard, "unexpected timeout owner")
-    # Include the partial round through this lane. No other lane writes
-    # to this ID. All preceding writes on this lane received their replies.
+    # Every earlier SET on this key used this same serial connection.
+    # Other sockets may still have older operations outstanding.
     offset = key - state.first
     require(Versions(state.count, (seq + 1) * 20).version(offset) == slot + 1,
             "timeout ID does not match SET slot")

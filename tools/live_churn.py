@@ -17,7 +17,7 @@ import capacity_journal as progress
 from capacity_plan import match_counts
 from churn_plan import validate
 from live_capacity import batches, owner, preflight
-from live_schedule import Versions, sets_per_span, writes
+from live_schedule import SOCKET_COUNTS, Versions, sets_per_span, writes
 from powercheck import connect, require, value
 from recovery_reads import EXPIRY_WAIT_MS, check_population
 import stream_check
@@ -45,6 +45,7 @@ def run(args, state, owners):
            *(["--live-stages"] if args.live_stages else []),
            "--verify-mget", str(owners), "--windows-stream",
            *(["--owner-sockets", args.owner_sockets] if args.owner_sockets else []),
+           *(["--owner-window", str(args.owner_window)] if args.owner_window else []),
            *(["--prepare-values"] if args.prepare_values else []),
            *(["--due-sends"] if args.due_sends else []),
            "--poll-workers", str(args.workers), *(["--pin-workers"] if args.pin_workers else []),
@@ -78,6 +79,7 @@ def run(args, state, owners):
     require(("pinned_cpus" in result) == args.pin_workers, "unexpected CPU pinning")
     if args.pin_workers:
         require(result["pinned_cpus"] == sorted(os.sched_getaffinity(0)), "unexpected worker assignment")
+    require(result.get("owner_window", {}).get("limit") == args.owner_window, "unexpected owner window")
     require(("due_sends" in result) == args.due_sends, "unexpected send priority")
     require(("preparation" in result) == args.prepare_values, "unexpected value preparation")
     require(result.get("routing", {}).get("mode") == args.owner_sockets, "unexpected owner socket mode")
@@ -162,6 +164,9 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
         result = dict(result, **resolved)
     else:
         validate(counts, versions.coverage(plan["ttl_ms"]))
+        if "owner_window" in result:
+            require(counts["sets"] == [r["sets"] for r in result["owner_window"]["owners"]],
+                    "owner window counts disagree with recovered SET schedule")
     check_population(client, checked-expired, checked, expiry_wait_ms)
     info = client.info()
     counts["observed_keys"] = match_counts(counts["persistent"], info)
@@ -190,8 +195,10 @@ def main():
     parser.add_argument("certs", type=Path)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--latency", help="path to the OpenSSL-enabled latency client")
-    parser.add_argument("--sockets", type=int, choices=(20, 40, 60),
-                        help="run only, split the 20 original lanes by key over this many connections")
+    parser.add_argument("--sockets", type=int, choices=SOCKET_COUNTS, metavar="N",
+                        help="run only, split by key over 20 to 500 connections in multiples of 20")
+    parser.add_argument("--owner-window", type=int, metavar="N",
+                        help="limit unverified requests per storage owner to N (1 to 256)")
     parser.add_argument("--owner-sockets", choices=("single", "mixed", "local", "next"),
                         help="use rotating socket acceptance and verify cross-owner forwarding")
     parser.add_argument("--live-stages", action="store_true", help="pair server stages with full local timings or a bounded capture")
@@ -241,6 +248,10 @@ def main():
         parser.error("--require-turnover requires verify")
     if args.expiry_wait_ms is not None and (mutate or args.expiry_wait_ms < 0):
         parser.error("--expiry-wait-ms requires verify and a nonnegative delay")
+    if args.owner_window is not None and (not mutate or args.read_seconds or args.live_timing_fd is not None
+                                         or args.owner_sockets or args.due_sends
+                                         or not 1 <= args.owner_window <= min(args.sockets or 20, 256)):
+        parser.error("--owner-window needs a mixed run, 1..min(sockets,256), no owner routing, timing or send priority")
     if args.sockets and (not mutate or args.owner_sockets or args.live_timing_fd is not None):
         parser.error("--sockets requires run without --owner-sockets or --live-timing-fd")
     if args.owner_sockets and (not mutate or args.live_timing_fd is not None):
@@ -260,6 +271,7 @@ def main():
         owners = client.info()["shards"]
         require(type(owners) is int and 1 <= owners <= 64, "invalid owner count")
         if mutate:
+            require((args.sockets or 20) <= state.count, "need at least one key per socket")
             result = run(args, state, owners)
         else:
             if args.action == "verify-cut":

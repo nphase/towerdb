@@ -699,7 +699,8 @@ def live_churn(root, owners, latency):
     for prefix, flags in (("cut20", ["--read-seconds", "2", "--prepare-values"]),
                           ("timeout20", ["--read-seconds", "2", "--prepare-values", "--due-sends",
                                          "--capture-window", "1", "3"]),
-                          ("cut60", ["--sockets", "60"])):
+                          ("cut60", ["--sockets", "60"]),
+                          ("cut100", ["--sockets", "100", "--owner-window", "4"])):
         journal, log = root/f"{prefix}.db", root/f"{prefix}.log"
         start = 10**11 - 140
         with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, server):
@@ -743,6 +744,8 @@ def live_churn(root, owners, latency):
             recovered = execute("live_churn.py", "verify-cut", journal, log, *endpoint)
             cut = recovered["interrupted"]
             assert recovered["checked"] == 140 and recovered["complete"] is False
+            if prefix == "cut100":
+                assert recovered["live"]["owner_window"] == 4
             assert "turnover" not in recovered and "deadlines" not in recovered
             assert cut["complete_seconds"] >= 1 and cut["acknowledged_sets"] >= 240
             assert sum(recovered["owner_counts"]["sets"]) == cut["acknowledged_sets"]
@@ -758,22 +761,39 @@ def live_churn(root, owners, latency):
             assert b"recovery mismatch" in execute("live_churn.py", "verify-cut", journal, log, *endpoint, fail=True)
             print("verified interrupted recovery", prefix, cut["acknowledged_sets"], len(cut["pending"]), flush=True)
 
-    # Seven positions in each original lane divide unevenly over both
-    # socket counts. Each key is revisited on the same socket after wrap.
+    # Uneven partitions, including widths beyond the old fixed arrays.
+    # Each key is revisited on the same socket after wrap.
     count = 140
-    for sockets, flags in ((40, []), (60, []), (60, ["--prepare-values"])):
+    for sockets, flags in ((40, []), (60, []), (60, ["--prepare-values"]), (100, ["--prepare-values", "--owner-window", "3"])):
         prefix = f"split{sockets}" + ("-prepared" if flags else "")
         journal, log = root/f"{prefix}.db", root/f"{prefix}.log"
         with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, server):
             endpoint = [HOST, str(port), root]
             execute("live_capacity.py", "load", journal, *endpoint, "--first", str(10**11-count),
                     "--count", str(count), "--checkpoint-keys", "37", "--msetnx")
-            result = execute("live_churn.py", "run", journal, log, *endpoint, "--latency", latency,
-                             "--rate", "1600", "--seconds", "1", "--ttl-ms", "100",
-                             "--sockets", str(sockets), "--workers", "3", *flags)
+            run = [*endpoint, "--latency", latency, "--rate", "1600", "--seconds", "1", "--ttl-ms", "100"]
+            if sockets == 100:
+                for bad in ("81", "160", "520"):
+                    error = execute("live_churn.py", "run", journal, log, *run, "--sockets", bad, fail=True)
+                    assert (b"one key per socket" if bad == "160" else b"--sockets") in error
+                    assert not log.exists()
+                for bad in ("0", "101", "257"):
+                    error = execute("live_churn.py", "run", journal, log, *run, "--sockets", "100",
+                                    "--owner-window", bad, fail=True)
+                    assert b"--owner-window" in error
+                    assert not log.exists()
+            result = execute("live_churn.py", "run", journal, log, *run, "--sockets", str(sockets),
+                             "--workers", "3", *flags)
             assert ("preparation" in result) == bool(flags)
             assert result["live"]["sockets"] == sockets and result["live"]["format"] == 3
             assert len(result["completed_per_socket"]) == sockets
+            if sockets == 100:
+                gate = result["owner_window"]
+                assert gate["limit"] == 3 and len(gate["owners"]) == owners
+                assert sum(o["commands"] for o in gate["owners"]) == 1600
+                assert max(o["peak"] for o in gate["owners"]) <= 3
+            else:
+                assert "owner_window" not in result
             server.kill()
             assert server.wait(10) == -signal.SIGKILL
         with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, _):
@@ -793,6 +813,13 @@ def live_churn(root, owners, latency):
                         key = 10**11 - count + (31337*lane + 1000003*j) % 7 * 20 + lane
                         expected[shard(key.to_bytes(8, "little"), owners)] += 1
             assert expected == recovered["owner_counts"]["sets_in_window"]
+            if sockets == 100:
+                assert recovered["owner_window"] == gate
+                for old, new in (("owner_window=3", "owner_window=0"), ("OWNER_WINDOW ", "WRONG "),
+                                 (" peak0=", " peak0=4 old="), (" sets0=", " sets0=241 old=")):
+                    assert old in log.read_text()
+                    altered.write_text(log.read_text().replace(old, new, 1))
+                    execute("live_churn.py", "verify", journal, altered, *endpoint, fail=True)
             altered.write_text(log.read_text().replace(" a0=", " a0=9999 old="))
             assert b"invalid split live prefix" in execute(
                 "live_churn.py", "verify", journal, altered, *endpoint, fail=True)

@@ -252,6 +252,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [ ] Measure the cost of each work class and the gap between socket polls on dedicated hardware before testing a deficit scheduler.
 - [x] [Compare up-front checkpoint memory and incremental reset](docs/operations.md#reserving-checkpoint-memory) with allocation on demand.
 - [x] [Bound scheduled turnover for 100 billion keys](docs/live-churn.md#can-the-schedule-turn-over-every-log) from the routing histogram. Cross-check the smaller workloads against the exact per-owner schedule.
+- [x] [Run a live workload over up to 500 TLS sockets](docs/owner-window.md) and bound outstanding requests for each storage owner. Verify acknowledged writes after inbox refusal, time spent waiting for admission and recovery of all keys.
+- [ ] Test bounded per-owner admission with separate clients on physical storage. Measure scheduled latency, sustained SETs per owner and end-of-window backlog across the full load. Account for the sum of independent client windows.
 - [x] [Split the live range across 20, 40 or 60 sockets](docs/turnover.md#splitting-the-live-workload-across-connections) with the same per-key order and verify acknowledged writes per owner by the scheduled deadline after restart.
 - [ ] Run the same live schedule with a dedicated client and separate storage host. Measure client CPU per verified reply, unfinished commands and controller service at fixed load before increasing concurrency again.
 - [x] [Check scheduled and drained SETs against live owner counts](docs/turnover.md). Compare both sides of the predicted threshold and measure the controller bytes separately from initial loading.

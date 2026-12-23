@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Compare the inverse schedule with ordered SETs and check the saved client logs."""
+from contextlib import redirect_stdout
+import hashlib
+from io import StringIO
 import json
 from pathlib import Path
 import sys
@@ -8,11 +11,12 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"tools"))
 from live_cut import classify, prefixes
-from live_schedule import Versions, turnover, writes as lane_writes
+from live_schedule import SOCKET_COUNTS, Versions, turnover, writes as lane_writes
 from stream_check import fields, split_live, verify
 from cycle_ledger import expires, key_id, requests, shard
 sys.path.insert(0, str(root/"ci"))
 from insert_report import churn_traffic
+from owner_window_report import ORDER, load, report
 
 
 def compare(count, commands):
@@ -87,9 +91,14 @@ for sockets in (40, 60):
     for n in (60, 140, 320, 7820):
         split_prefix(n, sockets)
 
+for sockets in (80, 140, 260, 500):
+    split_prefix(sockets, sockets)
+    split_prefix(3*sockets+20, sockets)
+
+
 def interrupted(sockets, pause):
     """Forward ledger with uneven partitions, independent cuts and repeated wraps."""
-    keys, rate, seconds = 140, 1580, 6
+    keys, rate, seconds = max(140, sockets+20), 1580, 6
     plan = dict(keys=keys, clients=sockets, rate=rate, seconds=seconds, read_seconds=pause)
     rounds = rate * seconds // 20
     gap = rate * pause // 20
@@ -106,13 +115,13 @@ def interrupted(sockets, pause):
             slot = logical*20 + lane
             writing = not half <= r < half+gap and (logical + lane) % 20 in (0, 7, 14)
             if writing:
-                position = seen[lane] % 7
+                position = seen[lane] % (keys//20)
                 seen[lane] += 1
             else:
                 position = key_id(slot, keys) // 20
             socket = lane + 20 * (position % (sockets//20))
             row = rows[socket]
-            offset = (position * 1000003 + 31337 * lane) % 7 * 20 + lane
+            offset = (position * 1000003 + 31337 * lane) % (keys//20) * 20 + lane
             if r >= (socket+1) * rounds // sockets:
                 if row["round"] == rounds:
                     row.update(round=r, pending=int(socket % 4 != 1))
@@ -129,6 +138,23 @@ def interrupted(sockets, pause):
     assert pending and cut["pending"] == pending and sum(visits) == cut["acknowledged_sets"]
     for i in range(keys):
         assert schedule.history(i, cut["prefix"], interrupted=True) == (latest[i], visits[i], visits[i])
+    # A definite refusal is never an attempted mutation in the recovery
+    # ledger, even when every other connection has a confirmed reply.
+    failed = [dict(row, attempted=0, pending=0) for row in rows]
+    index = next(i for i, row in enumerate(rows) if row["attempted"])
+    failed[index]["refusal"] = 1
+    stopped = prefixes(plan, failed, 0)
+    assert not stopped["pending"] and not stopped["unresolved_commands"]
+    assert stopped["refusals"] == [dict(socket=index, slot=failed[index]["round"]*20+index%20,
+                                        operation="SET", reason="inbox_full")]
+    for change in (dict(refusal=4), dict(refusal=0), dict(pending=1), dict(attempted=1)):
+        broken = failed.copy()
+        broken[index] = dict(failed[index], **change)
+        try:
+            prefixes(plan, broken, 0)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted invalid refusal {change}")
     for field in ("attempted", "round", "sets", "pending", "lane"):
         bad = [dict(row) for row in rows]
         row = next(row for row in bad if row["attempted"])
@@ -148,15 +174,15 @@ assert classify(None, b"old", b"new") is None
 assert classify(None, None, None) == "indistinguishable"
 assert classify(b"old", None, None) is None
 
-for sockets, pause in ((20, 0), (20, 2), (40, 0), (60, 0)):
+for sockets, pause in ((20, 0), (20, 2), (40, 0), (60, 0), (80, 0), (500, 0)):
     interrupted(sockets, pause)
 
 limit = 100_000_000_000
-for commands in (16_000 * 72 * 3600, 10_000_000 * 604800):
+for commands in (16_000 * 72 * 3600, 3_429_800 * 72 * 3600, 10_000_000 * 604800):
     schedule = Versions(limit, commands)
     assert sum(schedule.counts) == 3 * commands // 20
     coverage = schedule.coverage(100)
-    for sockets in (40, 60):
+    for sockets in SOCKET_COUNTS:
         assert sum(schedule.socket_sets(i, sockets, schedule.counts[i%20])
                    for i in range(sockets)) == coverage["sets"]
     if commands < limit:
@@ -306,6 +332,10 @@ def saved(stem, rate=3000, seconds=60, sockets=20):
     assert row["before"]["checkpoints"] > 0 and row["before"]["storage_refusals"] == 0
     assert stream["commands"] == rate * seconds and stream["deadlines"]["gets"] == rate * seconds * 17 // 20
     assert plan.get("sockets", 20) == sockets
+    wide = stem.startswith("wide-live/")
+    if wide:
+        assert plan["format"] == (2 if sockets == 20 else 3) and count == 16000
+        owners(row, stream)
     if stem.startswith("split-"):
         assert plan["format"] == (2 if sockets == 20 else 3) and count == 800
         assert recovery["turnover"]["after_drain"] and not recovery["turnover"]["in_window"]
@@ -328,10 +358,14 @@ def saved(stem, rate=3000, seconds=60, sockets=20):
     updated = deadlines = 0
     completes = [0] * sockets
     acknowledgments = [0] * sockets
+    per_owner = [0]*4
     for slot, (key, write) in enumerate(requests(count, stream["commands"])):
         lane = slot % 20
+        ordinal = (next_write[lane] if write else key) // 20
+        if wide and "owner_window" in stream:
+            offset = (1000003*ordinal + 31337*lane) % (count // 20)*20 + lane
+            per_owner[shard((plan["first"]+offset).to_bytes(8, "little"), 4)] += 1
         if sockets > 20:
-            ordinal = (next_write[lane] if write else key) // 20
             sock = lane + 20 * (ordinal % (sockets // 20))
             if slot // 20 < stream["last_round_per_socket"][sock]:
                 completes[sock] += 1
@@ -342,6 +376,10 @@ def saved(stem, rate=3000, seconds=60, sockets=20):
         else:
             updated += key in last
             deadlines += expires(last.get(key, 0))
+    if wide and "owner_window" in stream:
+        gates = stream["owner_window"]["owners"]
+        assert per_owner == [g["commands"] for g in gates]
+        assert recovery["owner_counts"]["sets"] == [g["sets"] for g in gates]
     if sockets > 20:
         assert completes == stream["completed_per_socket"]
         assert acknowledgments == stream["sets_in_window_per_socket"]
@@ -387,3 +425,85 @@ for i, sockets in enumerate((20, 40, 60, 60, 40, 20), 1):
     assert line in article
 assert sum(sum(r["owner_counts"]["sets_in_window"]) for r in split_runs) == 6580
 assert sum(r["deadlines"]["gets"] - r["late_gets"] for r in split_runs) == 11
+
+# A complete server refusal preserves a cold-recovery witness. The earlier
+# unclassified byte mismatch cannot be used to claim a successful reopen.
+folder = root/"docs/results/wide-live"
+for label, rejections in (("unexpected", 2), ("busy", 1)):
+    failure = list(map(json.loads, (folder/f"{label}-failure.jsonl").read_text().splitlines()))
+    assert failure[1]["storage_refusals"] == 0 and failure[1]["rejected_commands"] == rejections
+    try:
+        verify(folder/f"{label}.txt", deadlines=True)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("interrupted workload qualified")
+
+raw = (folder/"busy.txt").read_bytes()
+body, end = raw.rsplit(b"CUT_SHA256 ", 1)
+witness = json.loads((folder/"busy.json").read_text())["recovered"]
+assert hashlib.sha256(body).hexdigest() == end.decode().strip() == witness["witness_sha256"]
+lines = body.decode().splitlines()
+plan = fields(lines[0].split())
+evidence = [fields(line.split()[1:]) for line in lines if line.startswith("INTERRUPTED ")]
+fingerprint = fields(lines[-1].split()[1:])
+assert b"".join(fingerprint[f"seed{i}"].to_bytes(8, "little") for i in range(4)).hex() == witness["live"]["seed_sha256"]
+assert (plan["clients"], plan["keys"], plan["live_first"]) == (500, 16000, limit - 16000)
+cut = prefixes(plan, evidence, sum(line.startswith("WINDOW ") for line in lines))
+assert cut["pending"] == {int(k): v for k, v in witness["interrupted"]["pending"].items()}
+cut["pending"] = {str(k): v for k, v in cut["pending"].items()}
+assert cut == witness["interrupted"] and not witness["complete"] and witness["checked"] == 16000
+assert cut["refusals"] == [dict(socket=225, slot=89225, operation="GET", reason="inbox_full")]
+assert cut["acknowledged_sets"] == 12115 and cut["replies"] == 81359 and cut["unresolved_commands"] == 499
+assert witness["pending_attempted"] == 30 and witness["pending_previous"] == 226 and len(cut["pending"]) == 256
+# Check every socket's verified prefix by forward enumeration, independent
+# of the inverse schedule and the reported GET and SET totals.
+visits = [0]*20
+replies, writes = [0]*500, [0]*500
+by_owner = [0]*4
+for slot, (key, writing) in enumerate(requests(16000, 160000)):
+    lane, sequence = slot%20, slot//20
+    ordinal = visits[lane]%800 if writing else key//20
+    sock = lane + 20*(ordinal%25)
+    visits[lane] += writing
+    if sequence > evidence[sock]["round"]:
+        continue
+    absolute = limit-16000 + ((1000003*ordinal + 31337*lane)%800)*20 + lane
+    owner = shard(absolute.to_bytes(8, "little"), 4)
+    if slot == 89225:
+        assert (absolute, owner, sock, writing) == (99999989365, 3, 225, False)
+    if sequence < evidence[sock]["round"]:
+        replies[sock] += 1
+        writes[sock] += writing
+        by_owner[owner] += writing
+assert replies == [r["replies"] for r in evidence] and writes == [r["sets"] for r in evidence]
+assert by_owner == witness["owner_counts"]["sets"]
+
+for pilot in (20, 60, 128):
+    row = load(folder, f"pilot-{pilot}", True)
+    assert row == saved(f"wide-live/pilot-{pilot}", 16000, 10, 500 if pilot == 128 else pilot)
+
+with redirect_stdout(StringIO()) as rendered:
+    rows = report(folder, archived=True)
+assert rendered.getvalue().strip() in (root/"docs/owner-window.md").read_text()
+for i, (arm, row) in enumerate(zip(ORDER, rows), 1):
+    assert row == saved(f"wide-live/{i}-{arm}", 16000, 10, arm if arm in (20, 60) else 500)
+    assert row["turnover"]["after_drain"] and not row["turnover"]["in_window"]
+    assert row["deadlines"]["missed_seconds"] == 10
+
+# Keep the client count valid for these corruptions so a forged window
+# cannot pass solely because the schedule itself replays.
+with tempfile.TemporaryDirectory() as scratch:
+    out = Path(scratch)/"changed.txt"
+    raw = (folder/"3-128.txt").read_text()
+    counters = next(line for line in raw.splitlines() if line.startswith("OWNER_WINDOW "))
+    record = fields(counters.split()[1:])
+    for field, value in (("peak3", 129), ("deferred2", 160001), ("commands0", 0),
+                         ("sets3", 100000), ("wait_ns2", 10**19)):
+        bad = dict(record, **{field: value})
+        out.write_text(raw.replace(counters, "OWNER_WINDOW " + " ".join(f"{k}={v}" for k, v in bad.items())))
+        try:
+            verify(out)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted forged owner window counter {field}")

@@ -2,6 +2,10 @@
 """Reconstruct the last accepted write to a live_capacity ID without a per-key ledger."""
 import math
 
+# Whole groups of 20 beneath the server's 512-client ceiling. Keep
+# connections available for control traffic during a timed run.
+SOCKET_COUNTS = range(20, 501, 20)
+
 
 def rotations(lane):
     return sorted((slot - lane) % 20 for slot in (0, 7, 14))
