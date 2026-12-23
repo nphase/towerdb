@@ -1,5 +1,7 @@
 # Comparing a Seastar shard with the native reactor
 
+[Four interrupted SPDK images](live-interruption.md#cross-runtime-spdk-recovery) reopened successfully with both runtimes. The checks cover interrupted 85/15 traffic, expiry and cleanup on a single owner. These recovery results leave the runtime latency decision open.
+
 The [expiry comparison](expiry.md#replacement-writes-scheduled-at-100-ms) checks how many replacement SETs each runtime can admit while serving scheduled 85/15 traffic at a full index.
 
 The [paired trials of asynchronous expiry](async-expiry.md#paired-trials) use the same storage reactor with both socket implementations, including a reverse-order repeat.

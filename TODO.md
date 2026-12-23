@@ -261,6 +261,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] Test [4 ms pauses between cleanup operations under traffic](docs/cleaning.md#testing-a-4-ms-pause) on identical images in both orders. Verify all key states after process loss.
 - [x] Compare the [million-key schedule](docs/cleaning.md#matched-trials) with and without cleaning. Keep the data and storage geometry fixed. Collect storage completion and socket polling intervals, dispatch time and end-to-end tails.
 - [x] [Check the routed population against live key and page limits](docs/live-capacity.md#checking-a-planned-population-against-the-live-server) before a load and compare owner counts after recovery.
+- [x] [Recover interrupted native and Seastar images](docs/live-interruption.md#cross-runtime-spdk-recovery) from both runtimes. Check every published value offline and account for every byte written during expiry.
 - [x] [Verify interrupted live traffic](docs/live-interruption.md) with a surviving client. Reconcile per-connection SET acknowledgments with every recovered ID and account separately for unresolved attempts.
 - [x] [Run timed traffic on the checkpointed capacity population](docs/live-churn.md) and verify every ID after process loss without keeping per-key client state. Check both 16,000 and one million full values.
 - [x] [Require the exact post-expiry population](docs/live-churn.md#run-on-a-dedicated-test-database) after a full recovery scan. Test a persistent key outside the range and a delayed expiry sweep.

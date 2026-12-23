@@ -1,0 +1,70 @@
+keys=1000 max_value_bytes=8192 clients=60 rate=1600 seconds=12 capacity=1 live_format=3 live_first=99999999000 max_key_bytes=8 write_keys=1000 churn_ms=0 pin_workers=1 prepare_depth=16 key_lanes=20 preload_owners=1 verify_preload=1 windows=1 stream_slots=16384 poll_workers=2
+PRELOAD groups=144 elapsed_ns=109208667
+WINDOW second=1 gets=1360 sets=240 refused=0 late=597 backlog=0 p99_ns=6422527 p999_ns=9584639 max_ns=10061667 dispatch_p99_ns=3087 rtt_p99_ns=6422527 set_p99_ns=11927551 blocked_ns=3151500 other_ns=635050 peak_kib=192160
+WINDOW second=2 gets=1360 sets=240 refused=0 late=836 backlog=2 p99_ns=17727487 p999_ns=20807679 max_ns=21292751 dispatch_p99_ns=4628479 rtt_p99_ns=17727487 set_p99_ns=22609919 blocked_ns=130651057 other_ns=3450288 peak_kib=192216
+WINDOW second=3 gets=1360 sets=240 refused=0 late=1054 backlog=1 p99_ns=151519231 p999_ns=171442175 max_ns=175268793 dispatch_p99_ns=135004159 rtt_p99_ns=108920831 set_p99_ns=164364287 blocked_ns=14763125870 other_ns=797533990 peak_kib=192344
+WINDOW second=4 gets=1360 sets=240 refused=0 late=791 backlog=0 p99_ns=4694015 p999_ns=12468223 max_ns=14457960 dispatch_p99_ns=32671 rtt_p99_ns=4530175 set_p99_ns=19955711 blocked_ns=12759881 other_ns=2325437 peak_kib=192344
+WINDOW second=5 gets=1360 sets=240 refused=0 late=705 backlog=0 p99_ns=1951743 p999_ns=4751359 max_ns=5335376 dispatch_p99_ns=12767 rtt_p99_ns=1949695 set_p99_ns=10436607 blocked_ns=0 other_ns=1578374 peak_kib=192344
+WINDOW second=6 gets=1360 sets=240 refused=0 late=739 backlog=0 p99_ns=22282239 p999_ns=25657343 max_ns=25755127 dispatch_p99_ns=4079615 rtt_p99_ns=21856255 set_p99_ns=27983871 blocked_ns=160567888 other_ns=3442982 peak_kib=192344
+INTERRUPTED lane=0 round=483 replies=167 sets=25 pending=0 attempted=0
+INTERRUPTED lane=1 round=482 replies=164 sets=25 pending=1 attempted=0
+INTERRUPTED lane=2 round=498 replies=154 sets=25 pending=0 attempted=0
+INTERRUPTED lane=3 round=488 replies=159 sets=25 pending=0 attempted=0
+INTERRUPTED lane=4 round=488 replies=161 sets=25 pending=0 attempted=0
+INTERRUPTED lane=5 round=481 replies=176 sets=25 pending=1 attempted=0
+INTERRUPTED lane=6 round=480 replies=159 sets=25 pending=1 attempted=0
+INTERRUPTED lane=7 round=481 replies=162 sets=25 pending=1 attempted=0
+INTERRUPTED lane=8 round=483 replies=152 sets=25 pending=0 attempted=0
+INTERRUPTED lane=9 round=483 replies=171 sets=25 pending=0 attempted=0
+INTERRUPTED lane=10 round=483 replies=154 sets=25 pending=0 attempted=0
+INTERRUPTED lane=11 round=481 replies=173 sets=25 pending=1 attempted=0
+INTERRUPTED lane=12 round=480 replies=161 sets=25 pending=1 attempted=0
+INTERRUPTED lane=13 round=480 replies=156 sets=25 pending=1 attempted=0
+INTERRUPTED lane=14 round=481 replies=154 sets=25 pending=1 attempted=0
+INTERRUPTED lane=15 round=480 replies=157 sets=25 pending=1 attempted=0
+INTERRUPTED lane=16 round=481 replies=166 sets=25 pending=1 attempted=0
+INTERRUPTED lane=17 round=482 replies=174 sets=25 pending=0 attempted=0
+INTERRUPTED lane=18 round=480 replies=165 sets=25 pending=1 attempted=0
+INTERRUPTED lane=19 round=480 replies=151 sets=25 pending=1 attempted=0
+INTERRUPTED lane=20 round=481 replies=174 sets=25 pending=1 attempted=0
+INTERRUPTED lane=21 round=481 replies=159 sets=24 pending=1 attempted=0
+INTERRUPTED lane=22 round=481 replies=172 sets=24 pending=1 attempted=0
+INTERRUPTED lane=23 round=481 replies=175 sets=24 pending=1 attempted=0
+INTERRUPTED lane=24 round=482 replies=160 sets=24 pending=1 attempted=0
+INTERRUPTED lane=25 round=482 replies=148 sets=24 pending=1 attempted=9646
+INTERRUPTED lane=26 round=481 replies=164 sets=24 pending=1 attempted=9627
+INTERRUPTED lane=27 round=480 replies=169 sets=24 pending=1 attempted=9608
+INTERRUPTED lane=28 round=480 replies=170 sets=24 pending=1 attempted=0
+INTERRUPTED lane=29 round=481 replies=162 sets=24 pending=1 attempted=0
+INTERRUPTED lane=30 round=484 replies=169 sets=24 pending=0 attempted=0
+INTERRUPTED lane=31 round=483 replies=143 sets=24 pending=0 attempted=0
+INTERRUPTED lane=32 round=481 replies=163 sets=24 pending=1 attempted=0
+INTERRUPTED lane=33 round=481 replies=172 sets=24 pending=1 attempted=9634
+INTERRUPTED lane=34 round=480 replies=159 sets=24 pending=1 attempted=9615
+INTERRUPTED lane=35 round=484 replies=157 sets=24 pending=0 attempted=0
+INTERRUPTED lane=36 round=484 replies=170 sets=24 pending=0 attempted=0
+INTERRUPTED lane=37 round=483 replies=154 sets=24 pending=0 attempted=0
+INTERRUPTED lane=38 round=482 replies=157 sets=24 pending=0 attempted=0
+INTERRUPTED lane=39 round=481 replies=151 sets=24 pending=1 attempted=9640
+INTERRUPTED lane=40 round=487 replies=140 sets=23 pending=0 attempted=0
+INTERRUPTED lane=41 round=489 replies=158 sets=23 pending=0 attempted=0
+INTERRUPTED lane=42 round=484 replies=155 sets=23 pending=0 attempted=0
+INTERRUPTED lane=43 round=482 replies=147 sets=23 pending=1 attempted=0
+INTERRUPTED lane=44 round=481 replies=160 sets=23 pending=1 attempted=0
+INTERRUPTED lane=45 round=485 replies=157 sets=23 pending=0 attempted=0
+INTERRUPTED lane=46 round=482 replies=157 sets=23 pending=1 attempted=0
+INTERRUPTED lane=47 round=487 replies=149 sets=23 pending=0 attempted=0
+INTERRUPTED lane=48 round=482 replies=158 sets=23 pending=1 attempted=0
+INTERRUPTED lane=49 round=480 replies=147 sets=23 pending=1 attempted=0
+INTERRUPTED lane=50 round=480 replies=157 sets=23 pending=1 attempted=0
+INTERRUPTED lane=51 round=480 replies=164 sets=23 pending=1 attempted=0
+INTERRUPTED lane=52 round=486 replies=156 sets=23 pending=0 attempted=0
+INTERRUPTED lane=53 round=484 replies=152 sets=23 pending=0 attempted=0
+INTERRUPTED lane=54 round=482 replies=167 sets=23 pending=0 attempted=0
+INTERRUPTED lane=55 round=486 replies=166 sets=23 pending=0 attempted=0
+INTERRUPTED lane=56 round=480 replies=144 sets=23 pending=1 attempted=0
+INTERRUPTED lane=57 round=480 replies=152 sets=23 pending=1 attempted=0
+INTERRUPTED lane=58 round=484 replies=158 sets=23 pending=0 attempted=0
+INTERRUPTED lane=59 round=482 replies=178 sets=23 pending=0 attempted=0
+INTERRUPTED_END seed0=3168881966241421119 seed1=6378230520110765058 seed2=6443992018371711785 seed3=10032509613595426282
+CUT_SHA256 4a2909271b86523294af18d79479b9adf2f9af8b54d23967b1778d334fd22244

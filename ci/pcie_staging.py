@@ -11,31 +11,13 @@ import struct
 from cycle_ledger import expires, key, key_id, value, shard
 from durable_report import check
 from pcie_tail import bound
+from storage_format import DESCRIPTOR, HEADER, PAGE, crc32c
 
-PAGE = 4096
 SLICE = 32768*PAGE
 RATE = 16000
 NS = 62500
 BEGIN, END = 57*RATE, 59*RATE
-HEADER = struct.Struct("<4sHHQ")
-DESCRIPTOR = struct.Struct("<8s8Q")
 SOURCE = Path(__file__).resolve().parents[1]/"docs/results/gce-pcie-failure.json"
-
-
-def entry(v):
-    for _ in range(8):
-        v = (v >> 1) ^ (0x82f63b78 if v & 1 else 0)
-    return v
-
-
-TABLE = tuple(map(entry, range(256)))
-
-
-def crc32c(raw):
-    c = 0xffffffff
-    for byte in raw:
-        c = TABLE[(c ^ byte) & 255] ^ (c >> 8)
-    return c ^ 0xffffffff
 
 
 def is_set(slot):

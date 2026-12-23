@@ -40,3 +40,41 @@ The [loopback test](../tests/native_tls.py) loads the last 140 IDs below 100 bil
 The [independent forward simulation](../tests/live_versions.py) checks the reconstructed prefixes, version histories, pending keys and expiry alternatives across 20, 40 and 60 sockets, uneven partitions, repeated visits and a read interval. The [publication tests](publication-cuts.md) separately exercise specific boundaries around the durable barriers.
 
 The client must outlive the server disconnect and finish writing its ledger. This test covers process loss. Physical power-loss guarantees require independent evidence of actual power interruption, controller cache configuration, the storage image and the fault boundary. A TLS failure alone cannot locate that boundary.
+
+## Cross-runtime SPDK recovery
+
+All four stopped images and eight full online scans passed. Across four interrupted schedules the client verified 5,765 SET replies and left nine attempted SETs unresolved. All nine keys contained their previous state. The two reopenings of each image agreed on every ID and finished with matching image hashes. The two readers of one image count as one interruption.
+
+| Writer and [evidence](results/live-interruption) | Connections | Kill after window | Acknowledged SETs | Pending SETs | Indexed offline | Persistent | Expired | Writes per reopen |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| [Native](results/live-interruption/native-6) | 60 | 6 | 1,441 | 1 | 1,000 | 1,000 | 0 | 0 |
+| [Seastar](results/live-interruption/seastar-6) | 60 | 6 | 1,441 | 6 | 1,000 | 1,000 | 0 | 0 |
+| [Native](results/live-interruption/native-8) | 20 | 8 | 1,441 | 0 | 940 | 939 | 61 | 8 KiB |
+| [Seastar](results/live-interruption/seastar-8) | 20 | 8 | 1,442 | 2 | 940 | 938 | 62 | 16 KiB |
+
+The [runner](../ci/live_interruption.py) loads 1,000 full 8 KiB records at the top of the ID range on a single 4,096-page file-backed SPDK NVMe/TCP namespace. It uses a 76% cleanup trigger, page pacing, idle drain and a durable 1,600/s schedule. Both writers use the same HAProxy mutual TLS listener and authenticated loopback backend in an isolated ARM64 Linux guest. The Seastar build has no native TLS listener. The two 60-connection cases disable TTL. The other two use a 100 ms TTL on selected writes, run five mixed seconds, read for two seconds and resume writes. Each case crosses one log span of acknowledged foreground data and more than 1,000 cleanup publications before SIGKILL.
+
+After the server is killed, the client finishes sealing its evidence. The runner stops the SPDK target and preserves a copy of the interrupted image. Each inspection and each subsequent server start uses a fresh copy with the original namespace identity. The stopped `towerctl verify-tcp` inspection validates the published records and descriptors without any controller writes. A [second reader](../ci/interrupted_image.py) walks only the published extents, skips the wrap gap and checks record boundaries, padding, checksums, versions and expiry state directly against the private fixture.
+
+**Why can recovery write data?** A pilot rejected an image after online verification changed the file. A diagnostic repeat showed two fewer keys, two new commit generations and 16 KiB written. The target also probed unused namespaces on startup. We kept a strict zero-write and unchanged-image check for the stopped inspection. The online check now distinguishes an expired value awaiting removal from an unexpected mutation.
+
+Both readers reopen at 95% with an expiry budget of one. Each remaining timed record permits exactly one 4 KiB tombstone and one 4 KiB descriptor update. The runner reconstructs the entire resulting image with just those changes, including both alternating descriptor slots. It compares every byte and reconciles the controller bytes, server pages, generations and surviving records. Any other write fails. In a preliminary four-image run, both TTL images needed three tombstones apiece. The table reports the fresh runs with full byte checks. The exact cut and remaining expiry work vary with timing.
+
+The [saved-result test](../tests/interrupted_recovery.py) checks the stream seals, per-connection histories, per-owner counts, stopped inspection, expiry IDs and both online receipts. It also exercises a synthetic wrapped log, an unpublished tail and corruption outside the permitted changes. The public results exclude credentials, client seeds and full device images. Repeating the byte comparison requires a fresh fixture.
+
+### Reproduce the interrupted runs
+
+Use the [allocator image](allocator.md#reproduce) and at least 13 guest CPUs. From the repository root with an empty scratch directory in `$out`, run
+
+```sh
+docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" -w /out/build \
+  towerdb-allocator bash -ec '
+    export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
+    export PATH=/opt/spdk/scripts:$PATH
+    cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DTOWER_SEASTAR=ON -DCMAKE_BUILD_TYPE=Release
+    cmake --build . -j3 --target towerd towerd_seastar towerctl latency
+    python3 -B /src/ci/live_interruption.py /out'
+python3 -B tests/interrupted_recovery.py
+```
+
+The last command checks the archived runs. This small, single-owner experiment tests storage compatibility during failure. It does not rank runtimes by latency, demonstrate physical power-loss survival or qualify multi-owner Seastar.
