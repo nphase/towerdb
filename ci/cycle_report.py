@@ -91,6 +91,11 @@ PROBE_ORDER = (0, 1, 1, 0, 1, 0, 0, 1)
 
 
 def wire_order(suite="wire"):
+    if suite == "pcie-slots":
+        # Each four-minute block contains all four settings. Reverse
+        # both paired comparisons over the second block.
+        return [f"cycle-nativeinlineslots{i%2}cache{size}-16000-mtls-58000-packed-{i//4+1}"
+                for i, size in enumerate(CACHES)]
     if suite == "pcie-partial":
         return [f"cycle-nativeinlinepartial{size}plain-16000-mtls-58000-packed-{i//2+1}"
                 for i, size in enumerate(PARTIAL)]
@@ -158,7 +163,7 @@ TARGET_WATCHED = ("targetwatch", "reportcpu")
 OWNER_WATCHED = ("ownerwatch", *TARGET_WATCHED)
 MULTI = ("multidrive", *OWNER_WATCHED)
 COMMANDS = ("pcie-commands", "pcie-rotation", "pcie-cache", "pcie-duty", "pcie-ahead", "pcie-source")
-MAINTENANCE = ("pcie-maintenance", *COMMANDS, "pcie-partial")
+MAINTENANCE = ("pcie-maintenance", *COMMANDS, "pcie-partial", "pcie-slots")
 SPACE = ("pcie-space", "pcie-sockets", "pcie-minute", *MAINTENANCE)
 PCIE = ("pcie", *SPACE)
 ADMISSIONS = ("admission", "turnover", "burst", "handoff", *PCIE)
@@ -176,6 +181,9 @@ def space_arm(case):
     if suite == "pcie-minute":
         return dict(region="minute-1", slot=25, pages=131072, trace=True, clients=20)
     index = wire_order(suite).index(case) + 1
+    if suite == "pcie-slots":
+        return dict(region=f"replies-{index}", slot=index+113, pages=131072, clients=20,
+                    trace=False, pace=False, rotation=512, cache=CACHES[index-1], reply_slots=(index-1)%2)
     if suite == "pcie-source":
         return dict(region=f"source-{index}", slot=index+105, pages=131072, clients=20,
                     trace="trace" in case, pace=False, rotation=512, duty=0, source=PROBE_ORDER[index-1])
@@ -409,7 +417,12 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
         expected.update(sector_gets=int(label == "cycle-sectors"), share_gets=0)
         check(row["reopened_sector_gets"] == 0, "sector reads enabled on recovery")
     scratch_fields = {"scratch_slot", "scratch_device_pages", "scratch_pcie"}
-    cache = suite in ("pcie-cache", "pcie-partial") or (local_maintenance and "cache_trial" in row)
+    slot_test = suite == "pcie-slots"
+    cache = slot_test or suite in ("pcie-cache", "pcie-partial") or (local_maintenance and "cache_trial" in row)
+    check(("reply_slots" in m) == ("reopened_reply_slots" in row) == slot_test, "reply mode identity")
+    if slot_test:
+        expected.update(reply_slots=control["reply_slots"], reuse_replies=0, early_replies=0)
+        check(row["reopened_reply_slots"] == 0 and not gaps, "wrong slot recovery or timing mode")
     check(("cache_trial" in row) == ("reopened_cache_mib" in row) == cache, "cache trial identity")
     ahead = suite == "pcie-ahead"
     source = suite == "pcie-source"
@@ -420,7 +433,7 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     if ahead:
         expected.update(reclaim_probes=control["ahead"])
     check(("reclaim_duty_pct" in m) == duty, "unexpected duty control")
-    check(("SIZ" in row) == cache and not (cache and "rotation_trial" in row) and
+    check(("SIZ" in row) == (cache and not slot_test) and not (cache and "rotation_trial" in row) and
           ("rotation_trial" in row or cache or duty) == ("scratch_descriptor_pages" in m), "missing control identity")
     if "publication_trace" in row:
         check(row["publication_trace"] == 1 and gaps and suite in SPACE, "invalid publication recording")
@@ -433,11 +446,12 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
           (not ring_cache or (local_maintenance and cache and not gaps and m["ring_cache"] == 1 and
                               row["cache_trial"] in range(9, 13))), "unexpected ring cache")
     if cache:
-        response_control(row["SIZ"])
+        if not slot_test:
+            response_control(row["SIZ"])
         trial = row["cache_trial"]
         check(type(trial) is int and trial in range(1, 13) and row["reopened_cache_mib"] == 0 and
               ((not gaps or trial in (2, 5) or trial > len(CACHES)) if local_maintenance
-               else control["slot"] == trial + 61),
+               else control["slot"] == trial + (113 if slot_test else 61)),
               "cache schedule")
         partial = trial > len(CACHES)
         expected.update(cache_mib=4*(CACHES+PARTIAL)[trial-1], scratch_descriptor_pages=512)
@@ -481,7 +495,8 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
             expected["pace_reclaim"] = int(control["pace"])
         regions = {"pcie": 9, "pcie-space": 48, "pcie-sockets": 80, "pcie-minute": 81,
                    "pcie-maintenance": 113, "pcie-commands": 129, "pcie-rotation": 226, "pcie-cache": 258,
-                   "pcie-partial": 274, "pcie-duty": 370, "pcie-ahead": 402, "pcie-source": 434}[suite]
+                   "pcie-partial": 274, "pcie-duty": 370, "pcie-ahead": 402, "pcie-source": 434,
+                   "pcie-slots": 466}[suite]
         check(m["scratch_device_pages"] >= regions*131072 and row.get("rebind_ns", 0) > 0
               and row["reopen_ns"] > 0
               and row["verified_by_owner"] == [layout(n).count(i) for i in range(4)],
@@ -533,6 +548,11 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     check(all(m[k] == v for k, v in expected.items()), "server settings")
     owners = m["owners"]
     check([o["cpu"] for o in owners] == [2, 4, 6, 8], "owner layout")
+    if slot_test:
+        # One authenticated preload connection and twenty timed connections.
+        check(sum(o["accepted"] for o in owners) == 21 and
+              all(o["reply_slots"] == o["accepted"]*m["reply_slots"] for o in owners),
+              "expected one slot per forwarding connection")
     check_replies(row, m, row["GET"]["samples"], rate * 17 // 20 * seconds, rate * seconds)
     windows(row)
     check(all(w["gets"] == rate * 17 // 20 for w in row["windows"]) and

@@ -26,14 +26,15 @@ inline Region select(std::string_view expected, std::string_view actual,
     const bool duty = index.starts_with("duty-");
     const bool ahead = index.starts_with("ahead-");
     const bool source = index.starts_with("source-");
-    if (source || ahead || duty || cache || index.starts_with("rotate-")) {
-        const size_t length = duty ? 6 : partial ? 9 : (ahead || cache) ? 7 : 8;
+    const bool replies = index.starts_with("replies-");
+    if (replies || source || ahead || duty || cache || index.starts_with("rotate-")) {
+        const size_t length = replies ? 9 : duty ? 6 : partial ? 9 : (ahead || cache) ? 7 : 8;
         if (expected.empty() || expected != actual || index.size() != length ||
             index.back() < '1' || index.back() > (partial ? '4' : '8'))
             throw std::invalid_argument("invalid rotation serial or trial");
         const auto trial = uint64_t(index.back() - '0');
-        const bool wide = source || ahead || duty || cache || trial == 2 || trial == 3 || trial == 5 || trial == 8;
-        const auto base = source ? 105 : ahead ? 97 : duty ? 89 : partial ? 69 : cache ? 61 : 53;
+        const bool wide = replies || source || ahead || duty || cache || trial == 2 || trial == 3 || trial == 5 || trial == 8;
+        const auto base = replies ? 113 : source ? 105 : ahead ? 97 : duty ? 89 : partial ? 69 : cache ? 61 : 53;
         Region r{base + trial, total, pages, wide ? 512ULL : 2ULL};
         // Both treatments reserve 512 additional pages per owner.
         if (r.base() + r.length + 4 * 512 > total)

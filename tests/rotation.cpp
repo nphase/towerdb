@@ -183,6 +183,20 @@ int main() {
     }
     for (auto slot : {"source-0", "source-9", "source-01", "source-", "source-x"})
         reject([&] { scratch::select("sn", "sn", slot, source_capacity); });
+    constexpr auto replies_capacity = 465 * scratch::pages + 4 * Rotation::slots;
+    for (unsigned i = 1; i <= 8; ++i) {
+        auto slot = "replies-" + std::to_string(i);
+        auto r = scratch::select("sn", "sn", slot, replies_capacity);
+        require(r.slot == 113+i && r.base() == (432+4*i)*scratch::pages &&
+                r.length == scratch::pages && r.rotation == 512);
+        auto end = r.base() + r.length + 4*Rotation::slots;
+        reject([&] { scratch::select("sn", "sn", slot, end-1); });
+        reject([&] { scratch::select("sn", "other", slot, end); });
+        reject([&] { scratch::select_phase("sn", "sn", slot, end); });
+        reject([&] { scratch::select_probe("sn", "sn", slot, end); });
+    }
+    for (auto slot : {"replies-0", "replies-9", "replies-01", "replies-", "replies-x"})
+        reject([&] { scratch::select("sn", "sn", slot, replies_capacity); });
     constexpr auto duty_capacity = 369 * scratch::pages + 4 * Rotation::slots;
     for (unsigned i = 1; i <= 8; ++i) {
         auto slot = "duty-" + std::to_string(i);

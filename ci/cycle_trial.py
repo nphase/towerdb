@@ -120,6 +120,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             options.extend(["--cache-mib", str(scratch["cache"])])
         if scratch.get("ring_cache"):
             options.append("--ring-cache")
+        if scratch.get("reply_slots"):
+            options.append("--reply-slots")
         if scratch.get("source"):
             options.append("--coalesce-reclaim-reads")
         if scratch.get("ahead"):
@@ -231,6 +233,10 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             info["pace_reclaim"] = m["pace_reclaim"]
         if scratch is not None:
             info.update({k: m[k] for k in ("scratch_slot", "scratch_device_pages", "scratch_pcie")})
+            if "reply_slots" in scratch:
+                for k in ("reply_slots", "reuse_replies", "early_replies"):
+                    info[k] = m[k]
+                check(info["reply_slots"] == scratch["reply_slots"], "unexpected reply slots")
             if "source" in scratch:
                 info["coalesce_reclaim_reads"] = m["coalesce_reclaim_reads"]
             if "ahead" in scratch or "source" in scratch:
@@ -286,6 +292,10 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
                 for k in ("early_local", "early_forwarded", "early_partial", "early_failed"):
                     check((prefix+k in m) == bool(m["early_replies"]), "missing reply counter")
                     o[k] = m.get(prefix+k, 0)
+            if scratch and "reply_slots" in scratch:
+                field = prefix+"reply_slots"
+                check((field in m) == bool(scratch["reply_slots"]), "missing slot counter")
+                o["reply_slots"] = m.get(field, 0)-base.get(field, 0)
             if scratch and "source" in scratch:
                 for k in ("ring_async_reads_saved", "ring_reclaim_read_pages", "ring_reclaim_reused_pages"):
                     o[k] = m[prefix+k]
@@ -425,7 +435,7 @@ def recover(path, fixture, count, multi, worker):
     time.sleep(.12)  # Every acknowledged PX 100 deadline has now elapsed.
     begin = time.monotonic_ns()
     if scratch is not None and "cache" in scratch:
-        row["cache_trial"] = scratch["slot"] - 61
+        row["cache_trial"] = scratch["slot"] - (113 if "reply_slots" in scratch else 61)
     elif scratch is not None and "rotation" in scratch and "duty" not in scratch:
         row["rotation_trial"] = scratch["slot"] - 53
     if scratch is not None and scratch["pci"] is None:
@@ -456,6 +466,9 @@ def recover(path, fixture, count, multi, worker):
                     check(after["cache_mib"] == after.get("ring_cache", 0) == 0,
                           "recovery requires cold storage reads")
                     row["reopened_cache_mib"] = after["cache_mib"]
+                if "reply_slots" in scratch:
+                    row["reopened_reply_slots"] = after["reply_slots"]
+                    check(not after["reply_slots"], "reopen requires ordinary replies")
                 if "source" in scratch:
                     check(not after["coalesce_reclaim_reads"], "reopen with separate source reads")
                 if "ahead" in scratch or "source" in scratch:
