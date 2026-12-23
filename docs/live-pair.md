@@ -122,6 +122,95 @@ python3 -B /src/ci/live_pair_report.py /out/watched GF
 
 For two hosts, supply `--capture-target` to both roles. Only the server runs the monitor. The local subprocess runner accepts the same flag with `--capture-stages`. It writes a capped `poller.bin.gz` recording and a hash of its uncompressed content. Replay checks the target core and clock coverage, monotonic times, loss count and hash. An overflow or missing observation invalidates the comparison.
 
+## How much can shorter queues recover?
+
+**Queue scheduling alone has limited room in these recordings.** In the slowest monitored capture, 4,337 GETs reached the [original SSD threshold](remote-ssd.md#what-caused-the-47-ms-tail). An optimistic replay that erased every GET and SET wait on the owning reactor still left 3,549 there. Removing the part of each server request overlapping long target polling gaps instead left 360. Removing only client worker gaps left 3,308. The same pause can affect all three, so these reductions cannot be added.
+
+Even making every round trip instantaneous left five of six captures above the 250 µs goal. The remaining delay came from client dispatch and the resulting backlog. Removing observed worker gaps from that dispatch cost too left three of six over budget. Separate the client and storage target before adjusting the server queue again. Repeat with uninstrumented controls and exclude shared CPU placement. These results apply to the shared Linux guest. The original PCIe incident lacks the timing needed for this test.
+
+### What the replay changes
+
+The [replay](../ci/live_queue_replay.py) keeps each request's original due time. A lane starts a command at the later of that time and the recomputed prior completion. It then pays the measured dispatch cost after the lane became free, plus the reduced round trip. The first command keeps the actual prior completion from outside the capture. All 120 lanes across these six captures started without a backlog. Every baseline completion must match the recording exactly. Both SETs and GETs contribute to the next command's wait.
+
+Each row starts over from the original recording. Times and counts cover 17,100 GETs per arm in seconds 6 through 11, with 900 SETs in the same interval. The 47.186 ms heading abbreviates 47,185,920 ns. The p99 uses the client's histogram rounding. Deadline counts use unrounded durations.
+
+- **Queue** runs from arrival at the owner through issue. It excludes time in the forwarding inbox. The probe case removes only the intersection with recorded overwrite checks on that owner. Overlapping checks count once. Even GETs that cannot safely move receive this reduction. Unrecorded work at the window edges gets no credit. The [live scheduling experiment](probe-scan.md) tests what the server can actually advance.
+- **Service** runs from admission through reply readiness. It includes the queue, storage and forwarding to the owner. It excludes the return trip to the socket, the socket send and client verification. The target case removes only intersections of service with recorded target gaps of at least 250 µs. A target gap can include useful work. This measures overlap, irrespective of which operation was waiting for storage.
+- **Client worker gaps** remove the recorded gaps of at least 250 µs on the responsible client poller, clipped to the command's dispatch and round trip. The client keeps only the longest gap per captured completion. The last row removes the entire round trip and clips worker gaps to dispatch alone.
+- **Clock bounds** use [the existing constraints](../ci/get_bounds.py) from every request. A send must precede admission, and readiness must precede client completion. The clocks may differ in rate by 5%. For a server interval of length D the replay deducts at most 1.05 × D rounded up. The remaining round trip also has to cover the minimum time outside service plus 95% of the retained service rounded down. These favorable per-request bounds need not be attainable together.
+
+A faster command can release every later command on its lane sooner. The model keeps the other observed costs fixed, including dispatch delays. A real change could alter batching, CPU scheduling, poll frequency and device contention. The numbers describe the sensitivity of these queues to the selected intervals.
+
+### Replay with the target monitor
+
+| Trial | Removed | GET p99 ms | ≥250 µs | ≥47.186 ms |
+|---|---|---:|---:|---:|
+| 1-G | None | 64.684 | 9,743 | 410 |
+| 1-G | GET queue during probes | 63.177 | 9,739 | 380 |
+| 1-G | All GET queues | 58.786 | 9,656 | 295 |
+| 1-G | All GET and SET queues | 53.084 | 9,620 | 225 |
+| 1-G | Target gaps during service | 14.729 | 9,329 | 0 |
+| 1-G | Client worker gaps | 17.826 | 9,302 | 0 |
+| 1-G | All service | 12.403 | 6,678 | 0 |
+| 1-G | All round trips | 6.234 | 1,567 | 0 |
+| 1-G | Round trips and dispatch gaps | 0.538 | 451 | 0 |
+| 2-F | None | 1283.457 | 13,581 | 4,337 |
+| 2-F | GET queue during probes | 1249.903 | 13,581 | 4,337 |
+| 2-F | All GET queues | 1205.862 | 13,385 | 3,780 |
+| 2-F | All GET and SET queues | 969.933 | 13,345 | 3,549 |
+| 2-F | Target gaps during service | 76.677 | 12,453 | 360 |
+| 2-F | Client worker gaps | 681.574 | 13,158 | 3,308 |
+| 2-F | All service | 60.359 | 8,915 | 227 |
+| 2-F | All round trips | 4.325 | 2,391 | 0 |
+| 2-F | Round trips and dispatch gaps | 0.803 | 1,213 | 0 |
+
+<details>
+<summary>Direct and loopback replays without the target monitor</summary>
+
+#### Direct
+
+| Trial | Removed | GET p99 ms | ≥250 µs | ≥47.186 ms |
+|---|---|---:|---:|---:|
+| 1-G | None | 5.825 | 2,433 | 0 |
+| 1-G | GET queue during probes | 5.825 | 2,433 | 0 |
+| 1-G | All GET queues | 5.612 | 2,401 | 0 |
+| 1-G | All GET and SET queues | 5.612 | 2,400 | 0 |
+| 1-G | Client worker gaps | 2.232 | 2,352 | 0 |
+| 1-G | All service | 3.031 | 983 | 0 |
+| 1-G | All round trips | 0.225 | 166 | 0 |
+| 1-G | Round trips and dispatch gaps | 0.069 | 50 | 0 |
+| 2-F | None | 47.972 | 8,604 | 194 |
+| 2-F | GET queue during probes | 47.972 | 8,600 | 194 |
+| 2-F | All GET queues | 46.662 | 8,524 | 162 |
+| 2-F | All GET and SET queues | 46.662 | 8,516 | 162 |
+| 2-F | Client worker gaps | 19.857 | 8,326 | 0 |
+| 2-F | All service | 23.265 | 5,579 | 13 |
+| 2-F | All round trips | 7.873 | 1,400 | 0 |
+| 2-F | Round trips and dispatch gaps | 0.480 | 689 | 0 |
+
+#### Loopback
+
+| Trial | Removed | GET p99 ms | ≥250 µs | ≥47.186 ms |
+|---|---|---:|---:|---:|
+| 1-G | None | 11.387 | 7,995 | 0 |
+| 1-G | GET queue during probes | 11.256 | 7,994 | 0 |
+| 1-G | All GET queues | 10.764 | 7,924 | 0 |
+| 1-G | All GET and SET queues | 10.650 | 7,922 | 0 |
+| 1-G | Client worker gaps | 5.489 | 7,698 | 0 |
+| 1-G | All service | 6.660 | 4,515 | 0 |
+| 1-G | All round trips | 2.417 | 682 | 0 |
+| 1-G | Round trips and dispatch gaps | 0.240 | 161 | 0 |
+| 2-F | None | 3.809 | 2,804 | 0 |
+| 2-F | GET queue during probes | 3.809 | 2,804 | 0 |
+| 2-F | All GET queues | 3.465 | 2,764 | 0 |
+| 2-F | All GET and SET queues | 3.465 | 2,763 | 0 |
+| 2-F | Client worker gaps | 2.335 | 2,761 | 0 |
+| 2-F | All service | 1.907 | 1,234 | 0 |
+| 2-F | All round trips | 0.276 | 184 | 0 |
+| 2-F | Round trips and dispatch gaps | 0.115 | 52 | 0 |
+
+</details>
+
 ## Replay the checked-in evidence
 
 Use Python 3.11 or later from the repository root.
@@ -131,6 +220,10 @@ python3 -B ci/live_pair_report.py docs/results/reclaim-reads/live-pair GF
 python3 -B ci/live_pair_report.py docs/results/reclaim-reads/live-pair-loopback GF
 python3 -B ci/live_pair.py docs/results/reclaim-reads/live-pair/2-F
 python3 -B tests/live_pair_test.py
+python3 -B ci/live_queue_replay.py docs/results/reclaim-reads/live-pair GF
+python3 -B ci/live_queue_replay.py docs/results/reclaim-reads/live-pair-loopback GF
+python3 -B ci/live_queue_replay.py docs/results/reclaim-reads/live-pair-target GF
+python3 -B tests/live_queue_replay_test.py
 ```
 
 The comparison report checks every arm, including unrecorded controls, with the [read interval verifier](../ci/read_interval.py). Add `--json` for the longest server operation on each peak path. The single-directory command checks just the joined capture and returns the first late GET in schedule order and the slowest late GET in each selected second. It cannot establish comparison eligibility.

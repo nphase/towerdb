@@ -63,6 +63,8 @@ Q uses `probes`. S uses `probe-scan`. Each pair has the opposite order from the 
 
 Both policies accepted 54,000 durable SETs across two trials each. Each cold scan checked 15,001 present and 999 absent records, including every expected value. No write was refused. The scans advanced 945 additional GETs among 306,000 scheduled GETs in S. That small fraction and the variation across controls make the p99 improvement hard to attribute. At the 250 µs deadline, Q missed 156,538 GETs and S missed 185,042. Keep the default unchanged and repeat on a separate client and dedicated NVMe before choosing a policy.
 
+In the [matched replay](live-pair.md#how-much-can-shorter-queues-recover) of the earlier captures, removing every recorded GET queue wait during a probe left all 4,337 reads above the SSD threshold in the worst capture. That replay includes earlier commands on each connection.
+
 ## Process loss during an overwrite
 
 The [fault tests](../tests/probe_queue.cpp) exercise both read completion orders, detached leaders and followers, the 15-entry limit, depth and maintenance limits, expired values, queued metadata queries, conditional writes and filter collisions. Sixteen fault cases interrupt a grouped write at eight submission or completion steps with both read orders. The test checks for a premature acknowledgement and reopens the simulated medium to verify both keys.
