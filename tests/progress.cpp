@@ -171,7 +171,36 @@ void request_recording() {
 #endif
 }
 
+void selected_rounds() {
+    using namespace tower;
+    std::array<RequestSample, 40> samples{};
+    constexpr size_t first = 65 * 16000 / 20;
+    RequestLog log(4, false, false, false, false, samples, first);
+    require(!log.claim(0) && !log.claim(21));
+    // Let each lane get ahead of the others, even past the recording.
+    // Admission order must not move either boundary.
+    auto stamp = RequestTrace::Time{} + std::chrono::seconds(1);
+    for (size_t i = 20; i; --i) {
+        require(log.claim(i) && !log.claim(i));
+        require(!log.start(i, first - 1, true, stamp));
+        for (auto j : {first, first + 1}) {
+            auto* row = log.start(i, j, true, stamp);
+            require(row && row->lane == i && row->sequence == j);
+            log.sent(*row, stamp + std::chrono::microseconds(10));
+        }
+        require(!log.start(i, first + 2, true, stamp));
+    }
+    require(samples.front().sequence == first && samples.back().sequence == first + 1);
+    for (auto n : {0, 19, 21}) {
+        try {
+            RequestLog invalid(4, false, false, false, false, std::span(samples).first(n), 0);
+            require(false);
+        } catch (const std::invalid_argument&) {}
+    }
+}
+
 int main() {
+    selected_rounds();
     write_delays();
     nested_reads();
     request_recording();

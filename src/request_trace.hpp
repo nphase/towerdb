@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstdint>
 #include <ostream>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -99,6 +100,10 @@ class RequestLog {
     const size_t owners;
     const bool cpu;
     std::span<RequestSample> recording;
+    // The bounded live client has 20 ordered lanes. Select by each
+    // connection's sequence, never by cross-owner admission order.
+    static constexpr size_t live_lanes = 20;
+    const std::optional<size_t> first_round;
     std::vector<RequestTrace> requests;
     struct Gap {
         Time start, end;
@@ -122,13 +127,16 @@ class RequestLog {
   public:
     explicit RequestLog(size_t shards = 1, bool measure_cpu = false, bool work = false,
                         bool capacity = false, bool trace_reclaim = false,
-                        std::span<RequestSample> samples = {})
-        : owners(shards), cpu(measure_cpu), recording(samples),
+                        std::span<RequestSample> samples = {}, std::optional<size_t> begin = {})
+        : owners(shards), cpu(measure_cpu), recording(samples), first_round(begin),
           requests(!samples.empty() ? samples.size() :
                    shards > 1 || capacity ? RequestTrace::group_limit : RequestTrace::limit),
           profiles(work ? shards : 0), details(work ? RequestTrace::limit : 0),
           slices(capacity ? 2 * RequestTrace::group_limit : RequestTrace::limit),
-          reclaims(trace_reclaim ? (capacity ? RequestTrace::group_limit : RequestTrace::limit) : 0) {}
+          reclaims(trace_reclaim ? (capacity ? RequestTrace::group_limit : RequestTrace::limit) : 0) {
+        if (first_round && (recording.empty() || recording.size() % live_lanes))
+            throw std::invalid_argument("request window requires complete 20-lane rounds");
+    }
     ReclaimTrace* reclaim(size_t owner, uint64_t generation, size_t extra) {
         if (reclaims.empty() || !count.load(std::memory_order_relaxed))
             return nullptr;
@@ -145,12 +153,15 @@ class RequestLog {
         return profiles.empty() ? nullptr : &profiles.at(owner);
     }
     bool claim(size_t lane) {
-        return lane && lane < assigned.size() && !assigned[lane].exchange(true);
+        return lane && lane < assigned.size() && (!first_round || lane <= live_lanes) &&
+               !assigned[lane].exchange(true);
     }
     // Reserve disjoint rows without reallocating. Inbox and promise handoffs
     // order writes within one row. Dump only after every producer has joined.
     RequestTrace* start(size_t lane, size_t sequence, bool get, Time now,
                         size_t origin = 0, size_t owner = 0) {
+        if (first_round && (sequence < *first_round || sequence - *first_round >= recording.size() / live_lanes))
+            return nullptr;
         auto slot = count.fetch_add(1, std::memory_order_relaxed);
         if (slot >= requests.size())
             return nullptr;

@@ -70,6 +70,8 @@ def run(args, state, owners):
     trace = result.get("capture")
     require(([trace["first"], trace["last"]] if trace else None) == args.capture_window,
             "unexpected capture range")
+    require(bool(result.get("capture_stages")) == bool(args.capture_window and args.live_stages),
+            "unexpected stage capture")
     require(("pinned_cpus" in result) == args.pin_workers, "unexpected CPU pinning")
     if args.pin_workers:
         require(result["pinned_cpus"] == sorted(os.sched_getaffinity(0)), "unexpected worker assignment")
@@ -188,7 +190,7 @@ def main():
                         help="run only, split the 20 original lanes by key over this many connections")
     parser.add_argument("--owner-sockets", choices=("single", "mixed", "local", "next"),
                         help="use rotating socket acceptance and verify cross-owner forwarding")
-    parser.add_argument("--live-stages", action="store_true", help="pair local request traces")
+    parser.add_argument("--live-stages", action="store_true", help="pair server stages with full local timings or a bounded capture")
     parser.add_argument("--live-timing-fd", type=int, help="sealed Linux recording for local diagnostics")
     parser.add_argument("--pin-workers", action="store_true",
                         help="Linux run only, pin each poller and reserve the last allowed CPU for other client work")
@@ -231,8 +233,8 @@ def main():
         parser.error("--sockets requires run without --owner-sockets or --live-timing-fd")
     if args.owner_sockets and (not mutate or args.live_timing_fd is not None):
         parser.error("--owner-sockets requires a run without live timing")
-    if args.live_stages and args.live_timing_fd is None:
-        parser.error("--live-stages requires --live-timing-fd")
+    if args.live_stages and args.live_timing_fd is None and not args.capture_window:
+        parser.error("--live-stages requires --live-timing-fd or --capture-window")
     if args.live_timing_fd is not None and (not mutate or args.live_timing_fd < 3 or args.host != "127.0.0.1"):
         parser.error("timing requires a local run and an inherited descriptor")
     if not 1 <= args.workers <= 20:

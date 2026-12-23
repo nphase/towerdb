@@ -265,7 +265,7 @@ int main(int argc, char** argv) try {
     }
     const bool live_stages = argc > 1 && std::string_view(argv[1]) == "--live-stages";
     if (live_stages) {
-        if (timing_fd < 0)
+        if (timing_fd < 0 && !capture_args)
             return 2;
         --argc;
         ++argv;
@@ -404,7 +404,7 @@ int main(int argc, char** argv) try {
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
                "latency [--trace-capacity | --trace-requests | --trace-arrivals | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
-               "latency --churn-ms N --live-range FIRST [--read-seconds N [--capture-window FIRST LAST FILE]] [--live-timing-fd FD [--live-stages]] --verify-mget OWNERS --windows-stream "
+               "latency --churn-ms N --live-range FIRST [--read-seconds N [--capture-window FIRST LAST FILE [--live-stages]]] [--live-timing-fd FD [--live-stages]] --verify-mget OWNERS --windows-stream "
                "[--owner-sockets single|mixed|local|next | --queue-origins FILE] [--prepare-values] --poll-workers N [--pin-workers] --tls HOST CA CERT KEY PORT 20|40|60 RATE SECONDS KEYS\n"
                "40 or 60 connections require --windows-stream without a clock observer\n";
         return 2;
@@ -601,6 +601,8 @@ int main(int argc, char** argv) try {
         std::cout << " capacity=1 key_bytes=256";
     if (read_seconds)
         std::cout << " read_seconds=" << read_seconds;
+    if (capture_args && live_stages)
+        std::cout << " capture_stages=1";
     if (capture_args)
         std::cout << " capture_first=" << capture.first << " capture_last=" << capture.last;
     if (pin_workers)

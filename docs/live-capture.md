@@ -2,6 +2,8 @@
 
 A 150-second trial at 16,000 requests/s has 2.4 million requests. The [whole-run timing buffer](live-stalls.md) fits 262,144. A test that stops there never reaches [the burst in second 67](live-payloads.md#the-burst-in-second-67). The [scheduled client](../tools/latency.cpp) can now keep the original workload and record only the selected seconds. This is an opt-in diagnostic. The default scheduling, write barriers, value checks and storage format stay the same.
 
+For storage and reply timing on each selected slot, see [matching client latency to server work](live-pair.md). The paired mode also supports a separate client host.
+
 ## Run a comparison
 
 Start from the [isolated SPDK fixture](idle-drain.md#reproduce) with the test PKI and a new output directory. This example uses the last 16,000 IDs below 100 billion. It keeps the arrival rate and phase lengths from the million-key trials, so the smaller log turns over more often. The client uses mutual TLS and 20 connections.

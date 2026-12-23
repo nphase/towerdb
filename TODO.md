@@ -222,6 +222,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Repeat at one million keys with pinned clients](docs/live-payloads.md#one-million-keys) and reconstruct bounds on delayed GETs from per-second and full-run wait counters.
 - [x] [Record a bounded window of live requests](docs/live-capture.md) with the original arrival schedule. Verify the preceding replies, poller gaps and per-second latency totals across a restart.
 - [x] [Replay the selected seconds under local load](docs/live-capture.md#local-replay-under-load). Keep the failed comparison visible. Quantify the effect of previous replies and overlapping poller gaps on the longest queue.
+- [x] [Pair live client and server records](docs/live-pair.md) by lane and sequence with independent clocks. Verify delayed GETs, both SET flushes and scan results on loopback.
 - [ ] Trace [the burst in second 67](docs/live-payloads.md#the-burst-in-second-67) of the million-key runs with an independent client and target. Reverse the middle arms. Include producer and poller progress, owner cleanup, first delayed replies and untraced controls.
 - [ ] Interleave additional placement pairs and compare with a separate client host. Record worker CPU residency and the first slow socket exchange, with a matching run without tracing.
 - [ ] Repeat the [failed drain comparison](docs/read-duty.md#one-million-keys-at-16000-operations-per-second) with a client on independent cores and a longer pause. Preserve the 30-second deadline and distinguish eventual completion from on-time cleanup.

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Validate guest CPU placement for the live TLS workload and preparation trials."""
 import os
+import re
 from pathlib import Path
 
 from durable_report import check
@@ -49,8 +50,40 @@ def masks(rows, *, prepare=False):
     return {"E": ORIGINAL.copy(), "K": sorted([*common, chosen])}
 
 
+def dedicated(rows):
+    """Choose distinct advertised cores on the other kernel."""
+    check(all(len(r) == 3 and all(type(x) is int and x >= 0 for x in r) for r in rows)
+          and len({r[0] for r in rows}) == len(rows), "invalid client topology")
+    cpus = {}
+    for cpu, package, core in sorted(rows):
+        cpus.setdefault((package, core), cpu)
+    check(len(cpus) >= 3, "need three client cores")
+    return list(cpus.values())[-3:]
+
+
 def verify(placement, mode):
     expected = masks(placement["topology"], prepare=mode in ("F", "G"))[mode]
+    if "client_topology" in placement:
+        check(mode in ("F", "G"), "remote placement requires pinned clients")
+        expected = dedicated(placement["client_topology"])
     check(placement["owners"] == OWNERS and placement["target"] == TARGET
           and placement["client"] == expected, "different client or storage affinity")
     return expected
+
+
+def verify_hosts(row, order):
+    """Distinguish the original runner, the loopback protocol test and separate hosts."""
+    from wire_hosts import same_pair
+
+    remote = "client_topology" in row.get("placement", {})
+    if "kernels" not in row:
+        check(not remote, "missing kernel evidence")
+        return
+    pair = row["kernels"]
+    check(order in PREPARATION and isinstance(pair, dict) and pair.keys() == {"server", "client"} and
+          remote == (pair["server"] != pair["client"]), "inconsistent live hosts")
+    if remote:
+        same_pair([row], required=True)
+    else:
+        check(isinstance(pair["server"], str) and re.fullmatch("[a-f0-9]{64}", pair["server"]),
+              "missing loopback identity")

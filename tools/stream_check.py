@@ -204,6 +204,8 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
               "missing or unexpected read interval")
         capture = "capture_first" in p
         check(capture == ("capture_last" in p), "incomplete capture plan")
+        check("capture_stages" not in p or (capture and p["capture_stages"] == 1),
+              "invalid stage capture")
         if capture:
             from live_capture import LIMIT, replay
             check(read_seconds and 1 <= p["capture_first"] <= p["capture_last"] <= duration
@@ -421,6 +423,8 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
                   checked=0)
     if capture:
         result["capture"] = capture_result
+        if "capture_stages" in p:
+            result["capture_stages"] = True
     if pinned:
         result["pinned_cpus"] = pinned
     if preparation:

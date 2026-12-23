@@ -29,6 +29,7 @@ jobs:
       - run: cmake --build build --target towerd_meter latency_steps --parallel 2
       - run: ctest --test-dir build --output-on-failure
       - run: /usr/bin/python3 -B ci/live_churn_trial.py --help
+      - run: /usr/bin/python3 -B tests/live_hosts_test.py
       - run: /usr/bin/python3 -B tests/redis_compat.py ./build/towerd
       - run: /usr/bin/python3 -B tests/redis_compat.py ./build/towerd --reactor-group
       - run: /usr/bin/python3 -B tests/redis_compat.py ./build/towerd --reactor-group --reply-slots

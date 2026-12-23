@@ -189,7 +189,7 @@ def validate(row, stream, merged, *, control=False, paced=False, settled=False, 
     check(stream["commands"] == rate * stream["seconds"] and plan["owners"] == 4
           and plan["first"] + count == 100_000_000_000 and plan["ttl_ms"] == 100
           and row["combined"] is merged and row["reopen_pct"] == 95, "wrong comparison settings")
-    check(all((k in recovery) == (k in stream) for k in ("preparation", "pinned_cpus", "capture"))
+    check(all((k in recovery) == (k in stream) for k in ("preparation", "pinned_cpus", "capture", "capture_stages"))
           and all(k in recovery and recovery[k] == value for k, value in stream.items() if k != "checked"),
           "timing or digest mismatch")
     coverage = Versions(count, plan["commands"]).coverage(plan["ttl_ms"])
@@ -398,12 +398,20 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
         placement = order in client_placement.ORDERS
         check(("placement" in row) == placement and (not placement or interrupted),
               "missing or unexpected client placement")
+        client_placement.verify_hosts(row, order)
+        if "kernels" in row:
+            summary["kernels"] = row["kernels"]
         if placement:
             summary["client_cpus"] = client_placement.verify(row["placement"], mode)
         pinned = order in client_placement.PREPARATION
         check(("pinned_cpus" in stream) == pinned
               and (not pinned or stream["pinned_cpus"] == summary["client_cpus"])
               and ("preparation" in stream) == (mode == "G"), "wrong live worker or payload policy")
+        check(("paired" in row) == ("capture_stages" in stream), "missing or unexpected owner stages")
+        if "paired" in row:
+            import live_pair
+            summary["paired"] = live_pair.inspect(path, stream)
+            check(summary["paired"] == row["paired"], "mismatched owner capture")
         if "capture" in stream:
             summary["capture"] = stream["capture"]
             for w, info in zip(summary["capture"]["windows"], timing["capture"], strict=True):
@@ -474,7 +482,8 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
             check("commands" not in row and "commands" not in row.get("pass", {}), "unexpected recording")
             source = row["initial"]
         inputs = (row["load"], row["hashes"], source, stream["digest"], stream["seconds"],
-                  row.get("resume", {}).get("depth"), "at_stop" in row, row.get("placement", {}).get("topology"))
+                  row.get("resume", {}).get("depth"), "at_stop" in row, row.get("placement", {}).get("topology"),
+                  row.get("kernels"), row.get("placement", {}).get("client_topology"))
         if baseline is None:
             baseline = inputs
         check(inputs == baseline, "different initial images or schedules")
@@ -484,7 +493,8 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
     if captured:
         check(len(captured) == len(results) or (order == "FGGFGFFG" and captured == [3, 4, 7, 8]),
               "missing or unmatched captured trials")
-        check(len({(t["capture"]["first"], t["capture"]["last"]) for t in results if "capture" in t}) == 1,
+        check(len({(t["capture"]["first"], t["capture"]["last"], "paired" in t)
+                   for t in results if "capture" in t}) == 1,
               "different capture windows across trials")
     return results
 

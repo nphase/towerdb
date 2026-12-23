@@ -254,6 +254,8 @@ The experimental `--yield-reads` option requires `--reactor --overlap-reads`. On
 
 ## Reactor stall timing
 
+For selected seconds in a long live run, [match the client and owner by request](live-pair.md). The Linux diagnostic option `--request-watch-first-round` selects complete rounds of 20 registered lanes in a sealed request recording. The first round is zero.
+
 For paired timestamps from both ends of a connection, use the [bounded request trace](stalls.md). It can run independently of GET profiling. The [live workload recorder](live-stages.md) combines `--trace-owners` and a separate Linux `--request-watch-fd` to preserve completed request stages through process loss.
 
 With `--reactor --profile-get`, INFO reports cumulative interval counts, maximum nanoseconds and counts at or above 25, 50, 100 and 250 µs. For example, `reactor_active_ge250us` counts long passes and `reactor_active_max_ns` records the longest. Wall time includes descheduling. The following intervals can overlap and should be interpreted separately.

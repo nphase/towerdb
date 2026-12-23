@@ -90,6 +90,7 @@ size_t number(View v, size_t maximum) {
 struct Config {
     std::string file, mode = "durable", tcp, pci, nvme_set, mtls_bind;
     int owner_watch_fd = 0, request_watch_fd = 0;
+    std::optional<size_t> request_first_round;
     size_t mtls_pending = 0;
     bool profile_handshakes = false;
     int handshake_cpu = -1;
@@ -365,6 +366,11 @@ Config options(int argc, char** argv) {
             c.owner_watch_fd = number(v, 0x7fffffff);
         else if (k == "--request-watch-fd")
             c.request_watch_fd = number(v, 0x7fffffff);
+        else if (k == "--request-watch-first-round") {
+            if (c.request_first_round)
+                throw std::invalid_argument("duplicate request window");
+            c.request_first_round = v == "0" ? 0 : number(v, 604800ULL * 10000000 / 20);
+        }
 #endif
         else if (k == "--port")
             c.port = number(v, 65535);
@@ -559,6 +565,12 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--trace-owners requires multiple reactors");
     if (c.owner_watch_fd && (!c.reactor || c.trace_progress))
         throw std::invalid_argument("--owner-watch-fd requires a native reactor without --trace-progress");
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK) || defined(TOWER_PUBLICATION_CUT)
+    if (c.request_first_round)
+        throw std::invalid_argument("this test server requires a complete request recording");
+#endif
+    if (c.request_first_round && !c.request_watch_fd)
+        throw std::invalid_argument("request window requires --request-watch-fd");
     if (c.request_watch_fd && (!c.trace_owners || c.request_watch_fd == c.owner_watch_fd ||
                                c.trace_work || c.trace_cpu || c.trace_reclaim_cpu || c.trace_capacity))
         throw std::invalid_argument("request recording requires --trace-owners and a separate descriptor");
@@ -2011,7 +2023,7 @@ struct Server {
         if (cfg.trace_requests || cfg.trace_owners)
             requests = std::make_shared<RequestLog>(cfg.shards, cfg.trace_cpu, cfg.trace_work,
                                                     cfg.trace_capacity, cfg.async_reclaim && !cfg.request_watch_fd,
-                                                    recording.samples());
+                                                    recording.samples(), cfg.request_first_round);
         if (cfg.profile_get)
             profile = std::make_unique<ReadProfile>();
         int wake[2] = {-1, -1};

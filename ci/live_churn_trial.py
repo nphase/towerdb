@@ -57,7 +57,7 @@ def failure_snapshot(client, folder, phase, seconds):
 
 def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False, trace=False, stages=False,
         post_cleanup=None, publications=False, join=False, sockets=None, read_seconds=0, capture_window=None,
-        capture_even_pairs=False):
+        capture_even_pairs=False, capture_stages=False, peer=None):
     first = LIMIT - count
     routes = root/"routes.json"
     routes.write_bytes(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
@@ -81,13 +81,15 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     for image in images:
         with image.open("xb") as f:
             os.posix_fallocate(f.fileno(), 0, pages * 4096)
-    certificates(root)
-    opts = dict(startup=300, limit=layout["peak"], nvme_set=four_controllers(root), mtls=(HOST, root))
+    if peer is None:
+        certificates(root)
+    endpoint = (HOST, root) if peer is None else (peer.host, peer.certs)
+    opts = dict(startup=300, limit=layout["peak"], nvme_set=four_controllers(root), mtls=endpoint)
     flags = list(OPTIONS)
     flags[flags.index("--ring-start-pct")+1] = "75"
     flags += ["--scale-reclaim", "--pack-reclaim"]
     witness = root/"fixture.db"
-    host = [HOST, "6502", root]
+    host = [endpoint[0], "6502", endpoint[1]]
     tool = LOADER.with_name("live_churn.py")
 
     def invoke(client, folder, *args, timing_fd=None):
@@ -157,11 +159,11 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         start = settle_cleaning.sample(client.info()) if settle else None
 
         def workload():
-            record = capture_window and (not capture_even_pairs or trial in (3, 4, 7, 8))
             return invoke(client, folder, tool, "run", witness, folder/"stream.txt", *host,
                           "--rate", str(rate), "--seconds", str(seconds), "--ttl-ms", "100",
                           *(["--read-seconds", str(read_seconds)] if read_seconds else []),
                           *(["--capture-window", *map(str, capture_window)] if record else []),
+                          *(["--live-stages"] if paired else []),
                           "--latency", "./latency", *(["--sockets", str(sockets)] if sockets else []),
                           *(["--pin-workers"] if comparison in client_placement.PREPARATION else []),
                           *(["--prepare-values"] if comparison in client_placement.PREPARATION and mode == "G" else []),
@@ -169,7 +171,16 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
 
         extra = {}
         try:
-            if read_seconds:
+            if peer is not None:
+                with capacity_journal.journal(witness) as db:
+                    state = capacity_journal.read(db)
+                    try:
+                        result, extra["read_interval"] = peer.issue(folder, state, counters, paired)
+                    except subprocess.CalledProcessError:
+                        failure_snapshot(client, folder, "run", time.monotonic() - peer.started)
+                        raise
+                extra["kernels"] = peer.kernels
+            elif read_seconds:
                 result, extra["read_interval"] = read_interval.observe(
                     workload, client, folder/"stream.txt", seconds, read_seconds, counters,
                     duty=comparison in read_interval.DUTY_ORDERS)
@@ -256,6 +267,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         print(json.dumps(row, sort_keys=True), flush=True)
         return recovered["digest"]
 
+    record = paired = False
     with trial_target(images, 0, output) as counters:
         with serve(OWNERS, "--initialize", *flags, **opts) as (proc, client):
             loaded = invoke(client, output, LOADER, "load", witness, *host, "--first", str(first),
@@ -318,10 +330,17 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 options[options.index("--resume-gets")+1] = policy
             pct = triggers[mode]
             options[options.index("--ring-start-pct")+1] = str(pct)
+            record = capture_window and (not capture_even_pairs or trial in (3, 4, 7, 8))
+            paired = bool(record and capture_stages)
+            rows = rate * seconds
+            if paired:
+                first_second, last_second = capture_window
+                rows = (last_second-first_second+1) * rate
+                options.extend(["--request-watch-first-round", str((first_second-1)*rate//20)])
             with live_stalls.recording(OWNERS, rate * seconds, trace or join,
                                        publications=join) as (watch, timing), \
-                    live_stages.recording(rate * seconds, stages or join,
-                                          requests_only=join) as (requests, poller), \
+                    live_stages.recording(rows, stages or join or paired,
+                                          requests_only=join or paired) as (requests, poller), \
                     set_layout_trial.recording(recorded and not join) as log:
                 owner_fd = log if log is not None else watch
                 with trial_target(copies, 2 * trial, folder, poller) as counters:
@@ -337,6 +356,9 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                     extra["layout"] = dict(placement, geometry=set_layout_trial.geometry(info))
                     if recorded:
                         extra["commands"] = set_commands.capture(owner_fd, folder=folder if join else None)
+                if paired:
+                    import live_pair
+                    extra["paired"] = live_pair.save(folder, requests, result)
                 if trace or join:
                     live_stalls.capture(folder, watch, timing, result, before, publications=join)
                 if join:
@@ -351,6 +373,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 extra["placement"] = dict(topology=topology, client=result["client_cpus"],
                                           target=client_placement.TARGET,
                                           owners=[info[f"reactor_{i}_cpu"] for i in range(OWNERS)])
+                if peer is not None and peer.kernels["server"] != peer.kernels["client"]:
+                    extra["placement"]["client_topology"] = peer.topology
                 client_placement.verify(extra["placement"], mode)
             if comparison in read_interval.DUTY_ORDERS:
                 extra["end_pauses"] = read_interval.read_pauses(info)
@@ -407,6 +431,8 @@ if __name__ == "__main__":
                      help="keep reading between mixed halves, included in --seconds")
     cli.add_argument("--capture-window", type=int, nargs=2, metavar=("FIRST", "LAST"),
                      help="record the same range of scheduled seconds on all read-interval arms")
+    cli.add_argument("--capture-stages", action="store_true",
+                     help="pair the bounded capture with owner stages on the same request slots")
     cli.add_argument("--capture-even-pairs", action="store_true",
                      help="with FGGFGFFG, capture pairs 2 and 4 and leave pairs 1 and 3 uninstrumented")
     cli.add_argument("--sockets", type=int, choices=(20, 40, 60),
@@ -437,6 +463,8 @@ if __name__ == "__main__":
     cli.add_argument("--post-cleanup", choices=("full", "cut"),
                      help="after settled recovery, finish or interrupt one explicit pass and verify again")
     args = cli.parse_args()
+    if args.capture_stages:
+        check(args.capture_window, "stage capture requires --capture-window")
     if args.capture_even_pairs:
         check(args.capture_window and args.compare_reads == "FGGFGFFG",
               "paired controls require --capture-window with FGGFGFFG")
@@ -494,4 +522,4 @@ if __name__ == "__main__":
         run(Path(d), args.output, args.count, args.seconds, args.rate, args.reopen_pct,
             args.compare_reads, args.settle_cleaning, args.trace_stalls, args.trace_stages,
             args.post_cleanup, args.record_publications, args.join_publications, args.sockets, args.read_seconds,
-            args.capture_window, args.capture_even_pairs)
+            args.capture_window, args.capture_even_pairs, args.capture_stages)
