@@ -11,6 +11,17 @@ from read_interval import NS, ORDERS
 from stream_check import fields, meets_deadline
 
 
+def missed_seconds(windows, blocked):
+    """Lower bound on late GETs without direct prior-reply waits in each failing second."""
+    for w in windows:
+        if meets_deadline(w["gets"], w["late"], w["p99_ns"], w["max_ns"]):
+            continue
+        # Give this second every late GET that waited in the entire run.
+        # Each counted wait also consumes at least one ns from this window.
+        waited = min(blocked, w["late"], w["blocked_ns"])
+        yield dict(w, allowance=w["gets"]//100, no_wait=w["late"] - waited)
+
+
 def read_windows(folder, trial):
     """Identify seconds with evidence of at least one new cleanup publication."""
     sample_rows = json.loads((folder/"verified.json").read_text())["read_interval"]["samples"]
@@ -37,7 +48,7 @@ def read_windows(folder, trial):
                           for a, b in zip(within[0]["owners"], within[-1]["owners"], strict=True))
         result.append(dict(w, elapsed=i+1, commits=commits,
                            quiet=confirmed <= begin and end <= last_sample))
-    return result
+    return result, list(missed_seconds(windows, trial["read_interval"]["delay"]["blocked"]))
 
 
 def summarize(windows):
@@ -58,13 +69,15 @@ def compare(folder, order):
               "expected a fixed trigger and continuous reads in both runs")
         ordinary, paced = sorted(pair, key=lambda t: "pacing" in t)
         check("pacing" not in ordinary and "pacing" in paced, "expected one paced run")
-        windows = read_windows(folder/paced["trial"], paced)
-        control = read_windows(folder/ordinary["trial"], ordinary)
+        windows, paced_misses = read_windows(folder/paced["trial"], paced)
+        control, ordinary_misses = read_windows(folder/ordinary["trial"], ordinary)
         matched = [w["elapsed"] for w in windows if w["commits"]]
         quiet = [w["elapsed"] for w, other in zip(windows, control, strict=True)
                  if w["quiet"] and other["quiet"]]
-        for t, periods in ((ordinary, control), (paced, windows)):
+        for t, periods, failures in ((ordinary, control, ordinary_misses), (paced, windows, paced_misses)):
+            check(len(failures) == t["missed"], "inconsistent failed windows")
             r = t["read_interval"]
+            r["failures"] = failures
             r["matched"] = summarize([w for w in periods if w["elapsed"] in matched])
             r["indices"] = matched
             r["quiet"] = summarize([w for w in periods if w["elapsed"] in quiet])
@@ -127,6 +140,15 @@ def tables(trials):
         yield (f'| {t["trial"]} | {t["late"]:,} | {d["rtt_only"]:,} | {d["dispatch_only"]:,} | '
                f'{d["both"]:,} | {d["combined"]:,} | {d["after_get"]:,} | {d["after_set"]:,} | '
                f'{d["blocked"]:,} | {peak/1000:,.1f} |')
+    if any(t["missed"] for t in trials):
+        yield ""
+        yield "| Run | Second | GETs | Late | Allowed | Late without prior wait, at least | GET p99 µs | Dispatch p99 µs | RTT p99 µs |"
+        yield "|---|---:|---:|---:|---:|---:|---:|---:|---:|"
+        for t in trials:
+            for w in t["read_interval"]["failures"]:
+                yield (f'| {t["trial"]} | {w["second"]} | {w["gets"]:,} | {w["late"]:,} | '
+                       f'{w["allowance"]:,} | {w["no_wait"]:,} | {w["p99_ns"]/1000:,.1f} | '
+                       f'{w["dispatch_p99_ns"]/1000:,.1f} | {w["rtt_p99_ns"]/1000:,.1f} |')
 
 
 if __name__ == "__main__":

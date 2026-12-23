@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Reconcile SPDK source read counts, the client stream, and post-restart verification."""
 import argparse
+from copy import deepcopy
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
@@ -101,14 +103,22 @@ def turnover_timing(path, plan, pages, rate):
 
 def cleaning_plan(plan, routes, rate):
     """Bound each owner's first possible cleanup using scheduled SETs only."""
-    pages = routes["pages_per_shard"]
-    threshold = trigger(pages, routes["ring_start_pct"])
-    limits = [dict(sets=0, ttls=0, max_pages=3*n, earliest_ns=None)
-              for n in routes["observed_keys"]]
+    # Paired runs replay the same scheduled SETs. Keep only the small
+    # per-owner bounds and never share a mutable result between trials.
+    return deepcopy(_bounds(plan["first"], plan["count"], plan["commands"], plan["ttl_ms"],
+                            routes["pages_per_shard"], routes["ring_start_pct"],
+                            tuple(routes["observed_keys"]), rate))
+
+
+@lru_cache(maxsize=16)
+def _bounds(first, count, commands, ttl_ms, pages, pct, observed, rate):
+    plan = dict(first=first, count=count, commands=commands)
+    threshold = trigger(pages, pct)
+    limits = [dict(sets=0, ttls=0, max_pages=3*n, earliest_ns=None) for n in observed]
     check(all(owner["max_pages"] < threshold for owner in limits), "cleanup during load")
     for slot, i in routed_writes(plan, len(limits)):
         owner = limits[i]
-        ttl = int(plan["ttl_ms"] > 0 and expires(slot + 1))
+        ttl = int(ttl_ms > 0 and expires(slot + 1))
         owner["sets"] += 1
         owner["ttls"] += ttl
         # A full SET occupies three pages. Give each TTL a separate
@@ -180,12 +190,12 @@ def validate(row, stream, merged, *, control=False, paced=False, settled=False, 
     writes = coverage["sets"]
     written = sum(end["bytes_written"])
     check(written >= 3 * writes * 4096, "missing foreground write traffic")
-    bounds = cleaning_plan(plan, load["routing"], rate)
+    routes = dict(load["routing"], ring_start_pct=ROOM_PCT) if extra_room else load["routing"]
+    bounds = cleaning_plan(plan, routes, rate)
     if extra_room:
         check(settled and not (control or merged or post_cleanup) and row["trial_pct"] == ROOM_PCT,
               "wrong headroom comparison")
         pct = ROOM_PCT
-        bounds = cleaning_plan(plan, dict(load["routing"], ring_start_pct=pct), rate)
     elif control:
         pct = bounds["no_cleanup_pct"]
         check(not merged and pct is not None and pct > 75 and row["trial_pct"] == pct,

@@ -2,6 +2,16 @@
 
 This experiment asks how much scheduled GET latency changes while [automatic cleanup drains](reclaim-pacing.md#draining-after-writes-stop) and when SETs resume. The normal mixed workload remains unchanged unless `--read-seconds` is set.
 
+**Keep pacing optional.** In all six matched pairs at one million keys, pacing helped GET p99 when reads and writes were mixed and raised it when writes stopped. All 12 full scans after process loss passed. These are same-VM results with RAM-backed SPDK storage. No trial proves survival of a physical power cut.
+
+| Trigger and offered rate | Fewer controller bytes after writes resumed | Increase in read-only GET p99 | Seconds below 250 µs GET p99 |
+|---|---:|---:|---:|
+| [75% at 3,000/s](#one-million-keys-at-75) | 66.9–67.0% | 16–27 µs | 599 / 600 |
+| [76% at 3,000/s](#one-million-keys-at-76) | 30.0% | 9–13 µs | 600 / 600 |
+| [76% at 16,000/s](#at-16000-operations-per-second) | 60.5% | 75–96 µs | 592 / 600 |
+
+Differences compare pacing plus a 100 ms idle drain with ordinary cleaning at the same trigger. Window counts include both settings. The [decision](#decision) describes the outstanding checks.
+
 ## Workload
 
 The [latency client](../tools/latency.cpp) uses 20 persistent mutual TLS connections throughout. The small fixture runs for 6, 4 and 6 seconds. The million-key fixture runs for 60, 30 and 60 seconds.
@@ -30,7 +40,9 @@ The table with cleaning and quiet columns shows **medians of one-second p99s**, 
 
 The resumed write ratio divides all controller bytes written after resumption through the final settlement by incoming SET bytes, using 8 bytes per key plus 8,192 per value. The last column is the relocated data portion of that same ratio. Descriptors, new data and expiry remain in the total.
 
-The last table splits late GETs into four disjoint groups across the entire run. RTT alone, dispatch alone, or each separately reached 250 µs, or only the sum reached 250 µs. Dispatch includes waiting for the prior reply on that connection. The two wait columns count **all** GETs that arrived while the previous GET or SET was unfinished. The late subset can overlap any of the four groups. Even a brief wait counts. This cannot tell us which replies would have met the deadline if issued on a different connection.
+The deadline breakdown splits late GETs into four disjoint groups across the entire run. RTT alone, dispatch alone, or each separately reached 250 µs, or only the sum reached 250 µs. Dispatch includes waiting for the prior reply on that connection. The two wait columns count **all** GETs that arrived while the previous GET or SET was unfinished. The late subset can overlap any of the four groups. Even a brief wait counts. This cannot tell us which replies would have met the deadline if issued on a different connection.
+
+For each failing second, the last table gives a conservative lower bound on late GETs that **did not wait for a prior reply**. Assign every late GET with a prior wait in the entire run to that second, limited by the late count and one nanosecond of recorded wait per such GET. Subtract that maximum from the second's late count. When the remainder exceeds the allowance, removing just the direct waits from this recorded schedule cannot bring p99 under the target. This calculation does not predict how the server would behave under different arrivals. The same run-wide bound is used independently per failing second.
 
 ## Short pilot
 
@@ -108,6 +120,10 @@ In [four runs](results/reclaim-reads/continuous/early) at 3,000/s, pacing and id
 | 3-D | 96 | 73 | 9 | 0 | 14 | 0 | 0 | 0 | 837.8 |
 | 4-A | 93 | 72 | 8 | 0 | 13 | 0 | 0 | 0 | 988.3 |
 
+| Run | Second | GETs | Late | Allowed | Late without prior wait, at least | GET p99 µs | Dispatch p99 µs | RTT p99 µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-A | 77 | 3,000 | 78 | 30 | 78 | 383.5 | 2.3 | 373.2 |
+
 The median one-second p99 during paced cleanup exceeded the ordinary run by 33.8 and 22.3 µs. The round-trip measurements moved in the same direction. During the 14 complete seconds after both arms had settled, the difference shrank to +7.4 and −3.6 µs. Separating storage time from the rest of the round trip would require per-request traces.
 
 After reintroducing writes, pacing saved 66.9–67.0% of controller bytes at nearly identical final occupancy. The comparison includes the final cleanup after the last SET. Across both mixed minutes and both cleanups the savings were 68.5–68.7%. Even the paced runs wrote 51.65 bytes per incoming SET byte after resumption. Copies of live data accounted for 45.65 of those bytes. It took about 14 seconds to confirm idle during continuous reads with pacing, compared with 1.5–2.0 seconds in the controls.
@@ -155,13 +171,75 @@ In [four runs at 3,000/s](results/reclaim-reads/continuous/later), both paced ru
 
 All 600 one-second GET p99s passed. There were 399 late GETs in 1,584,000, with 317 reaching 250 µs on the round trip alone. No GET waited for a previous reply. All 216,000 durable SETs succeeded and all four million key checks passed.
 
-The first six seconds had observed cleanup in both paced runs. The median one-second GET p99 was 23 and 30 µs higher than in the matched controls. The difference went away during seconds 8 through 29 when all runs were quiet. The paced runs still had 42 individual late replies in those quiet periods compared with 20 in the controls. A lower median does not rule out occasional long replies.
+The first six seconds had observed cleanup in both paced runs. The median one-second GET p99 was 23 and 30 µs higher than in the matched controls. During seconds 8 through 29 when all runs were quiet, the paced medians were 5.9 and 0.6 µs lower. The paced runs still had 42 individual late replies in those quiet periods compared with 20 in the controls. A lower median does not rule out occasional long replies.
 
 The [earlier uninterrupted experiment](cleanup-room.md#adding-idle-drain-at-76) found a 37.8% reduction over two mixed minutes. The current comparison allows deferred work to finish twice. The fixtures used different VMs, so the change in savings cannot be attributed solely to the pause.
 
+## At 16,000 operations per second
+
+The [four higher-rate runs](results/reclaim-reads/continuous/fast) used the 76% trigger on the same VM with the same binaries and the [updated trial driver](https://github.com/nphase/towerdb/commit/39fbce4e515cf41fda3984dfa92aa5a8afa0334f). Each run scheduled 2,112,000 GETs and 288,000 durable SETs. Each restart checked 982,000 live values and 18,000 expected absences, with zero recovery writes. The 288,000 foreground writes per run do not cover a full span of the four logs.
+
+**Pacing reduced resumed writes by 60.5% in both pairs.** Resumed GET p99 dropped by 22.7 and 28.4 µs. During the read-only interval, GET p99 rose by 74.8 and 96.0 µs. Both policies missed four one-second windows each. The 150-second GET p99s, in run order, were 155.4, 126.5, 143.1 and 148.0 µs. Each includes 30 seconds of read-only traffic.
+
+| Run | First GET p99 µs | Read-only GET p99 µs | Resumed GET p99 µs | First SET p99 µs | Resumed SET p99 µs |
+|---|---:|---:|---:|---:|---:|
+| 1-H | 164.6 | 68.1 | 152.8 | 652.3 | 560.1 |
+| 2-E | 115.2 | 142.8 | 130.2 | 210.4 | 236.5 |
+| 3-E | 141.6 | 164.9 | 117.0 | 234.8 | 219.6 |
+| 4-H | 153.6 | 68.9 | 145.4 | 648.2 | 541.7 |
+
+| Run | First late | Read-only late | Resumed late | Failing seconds | Peak backlog | Matched seconds | Late in matched seconds | Worst matched p99 µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-H | 624 | 241 | 889 | 1 | 3 | 12 | 216 | 239.4 |
+| 2-E | 363 | 33 | 546 | 2 | 1 | 12 | 27 | 154.6 |
+| 3-E | 152 | 212 | 862 | 2 | 2 | 12 | 207 | 191.5 |
+| 4-H | 500 | 693 | 603 | 3 | 2 | 12 | 75 | 83.1 |
+
+| Run | Cleaning commits during reads | Idle confirmed s | Stale at pause | First bytes | Resumed bytes | Final stale | Final idle s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1-H | 2,185 | 1.00 | 80,301 | 38,907,453,440 | 35,564,564,480 | 107,300 | 0.48 |
+| 2-E | 174,065 | 12.00 | 80,301 | 15,541,522,432 | 14,045,835,264 | 107,299 | 8.76 |
+| 3-E | 174,066 | 12.50 | 80,299 | 15,541,587,968 | 14,045,872,128 | 107,299 | 8.69 |
+| 4-H | 2,639 | 1.00 | 80,299 | 38,919,979,008 | 35,573,035,008 | 107,301 | 0.48 |
+
+| Run | Cleaning GET µs | Cleaning RTT µs | Quiet seconds | Quiet GET µs | Quiet RTT µs | Quiet late | Quiet failing seconds | Resumed write ratio | Of which copies |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-H | 65.0 | 61.0 | 16 | 65.4 | 61.1 | 23 | 0 | 30.12 | 25.78 |
+| 2-E | 150.8 | 129.1 | 16 | 58.9 | 58.6 | 5 | 0 | 11.90 | 8.96 |
+| 3-E | 188.4 | 176.3 | 16 | 60.0 | 59.4 | 5 | 0 | 11.90 | 8.96 |
+| 4-H | 64.8 | 64.5 | 16 | 65.5 | 64.9 | 604 | 1 | 30.13 | 25.79 |
+
+| Run | GETs ≥250 µs | RTT only | Dispatch only | Both | Sum only | Waited on GET | Waited on SET | Late with prior wait | Slowest GET µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-H | 1,754 | 985 | 185 | 41 | 543 | 1 | 32 | 24 | 1,307.1 |
+| 2-E | 942 | 408 | 162 | 59 | 313 | 1 | 2 | 3 | 1,264.2 |
+| 3-E | 1,226 | 876 | 27 | 0 | 323 | 1 | 8 | 1 | 1,253.1 |
+| 4-H | 1,796 | 1,135 | 176 | 68 | 417 | 0 | 15 | 10 | 1,153.3 |
+
+| Run | Second | GETs | Late | Allowed | Late without prior wait, at least | GET p99 µs | Dispatch p99 µs | RTT p99 µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-H | 122 | 13,600 | 401 | 136 | 377 | 388.6 | 62.4 | 374.3 |
+| 2-E | 53 | 13,600 | 142 | 136 | 142 | 257.3 | 100.9 | 144.1 |
+| 2-E | 137 | 13,600 | 276 | 136 | 276 | 571.4 | 210.2 | 270.8 |
+| 3-E | 122 | 13,600 | 461 | 136 | 460 | 441.3 | 46.3 | 439.3 |
+| 3-E | 123 | 13,600 | 149 | 136 | 148 | 269.8 | 45.9 | 262.7 |
+| 4-H | 22 | 13,600 | 235 | 136 | 225 | 364.5 | 50.2 | 345.1 |
+| 4-H | 88 | 16,000 | 520 | 160 | 520 | 596.0 | 277.5 | 310.8 |
+| 4-H | 109 | 13,600 | 348 | 136 | 348 | 332.3 | 49.9 | 329.7 |
+
+**While cleaning.** The first 12 seconds of each pause had evidence of paced cleanup. All 48 matched seconds passed. The median one-second GET p99 rose from 65.0 to 150.8 µs in the first pair and from 64.8 to 188.4 µs in the second. Round trips also took longer. In seconds 14 through 29, after all four runs had settled, the median one-second p99 for paced runs was about 6 µs below the corresponding control. The worst second in any run came during that quiet period in 4-H.
+
+**After resumption.** The two arms of each pair had the same stale page count at the pause. At the end they differed by at most two pages. Pacing reduced resumed controller bytes per SET byte from 30.12–30.13 to 11.90. Copying live records still accounted for 8.96 of those 11.90 bytes. Including both active minutes and both drains, the saving was 60.3%. The paced runs needed another 8.7–8.8 seconds to confirm idle after traffic stopped.
+
+**Where the misses occurred.** Of 8,448,000 GETs, 5,718 took at least 250 µs. All 1,152,000 durable SETs succeeded. The mixed intervals passed 473 of 480 seconds and the read-only intervals passed 119 of 120. The peaks at second 122 in runs 1-H and 3-E both had round-trip p99 above 370 µs. Second 53 in 2-E missed even though neither component's p99 alone reached 250 µs. Component percentiles cannot be added.
+
+Only 60 GETs waited for an earlier reply, of which 38 were late. In **every failing second** the lower bound on late GETs without a prior wait exceeded the allowance. The slowest individual GET took 1.31 ms. These runs did not reproduce the [remote SSD backlog](remote-tcp.md#the-storage-path-during-the-bursts). There is no synchronized per-request trace to distinguish time on the server, the target, the network stack and the client in those eight seconds.
+
 ## Decision
 
-Keep page pacing and the idle drain optional. The cost of copying live data still dominates resumed writes. Both triggers improved mixed GET p99 with pacing at 3,000/s, while read-only p99 increased. Repeat across full log turnover with independent client and storage hosts before changing defaults. Reconcile drive wear separately from controller traffic.
+Keep page pacing and the idle drain optional. In all six pairs the paced run improved mixed GET p99 and increased read-only p99. Fewer controller bytes did not translate into fewer failing seconds at 16,000/s. The cost of copying live data still dominates resumed writes.
+
+Repeat across full log turnover with a separate client and independent physical storage. Include a control without request tracing. For the first slow exchanges, measure the time from dispatch to the owner's receipt, controller completion and client verification, with each elapsed interval measured on a single clock. Record the amount of cleanup outstanding at the start of a write pause and reconcile physical drive wear separately from controller traffic.
 
 ## Reproduce
 

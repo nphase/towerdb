@@ -261,6 +261,15 @@ routes = base["load"]["routing"]
 projection = pilot[0]["bounds"]
 assert projection["no_cleanup_pct"] == 81 and projection == pilot[1]["bounds"]
 assert control_trigger(stream["live"], routes, 3000) == 81
+# Reusing the same schedule must not share trial edits or a different arrival rate.
+changed = cleaning_plan(stream["live"], routes, 3000)
+changed["owners"][0]["sets"] = -1
+assert cleaning_plan(stream["live"], routes, 3000) == projection
+slow = cleaning_plan(stream["live"], routes, 1500)
+assert any(o["earliest_ns"] for o in projection["owners"])
+for old, new in zip(projection["owners"], slow["owners"], strict=True):
+    if old["earliest_ns"] is not None:
+        assert 2*old["earliest_ns"] <= new["earliest_ns"] <= 2*old["earliest_ns"] + 1
 reject(lambda: control_trigger(dict(stream["live"], commands=20), routes, 20))
 reject(lambda: control_trigger(dict(stream["live"], commands=604800 * 10_000_000), routes, 10_000_000))
 writes = [[] for _ in range(4)]

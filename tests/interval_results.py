@@ -9,7 +9,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"ci"))
-from read_interval_report import compare, latency, summarize, tables
+from read_interval_report import compare, latency, missed_seconds, summarize, tables
 from live_schedule import Versions
 from stream_check import check_waits, verify
 
@@ -58,6 +58,12 @@ def checked(series, order, n, rate):
 
 
 assert latency(summarize([])) == "— | —"
+# At the pass boundary two late GETs out of 200 still meet p99.
+windows = [dict(gets=200, late=2, p99_ns=249999, max_ns=350000, blocked_ns=0),
+           dict(gets=200, late=4, p99_ns=260000, max_ns=350000, blocked_ns=0),
+           dict(gets=200, late=5, p99_ns=270000, max_ns=350000, blocked_ns=500000)]
+assert [w["no_wait"] for w in missed_seconds(windows, 2)] == [4, 3]
+assert [w["no_wait"] for w in missed_seconds(windows, 7)] == [4, 0]
 pilot = checked("pilot", "HE", 16000, 3000)
 assert all(t["read_interval"]["quiet_indices"] == [3] for t in pilot)
 assert [t["read_interval"]["read_commits"] for t in pilot] == [4, 1884]
@@ -79,6 +85,8 @@ def million(series, order, rate, late, missed):
 
 early = million("early", "ADDA", 3000, 448, [1, 0, 0, 0])
 assert early[0]["read_interval"]["phases"][1]["deadlines"]["worst_second"] == 17
+failure, = early[0]["read_interval"]["failures"]
+assert (failure["second"], failure["allowance"], failure["no_wait"]) == (77, 30, 78)
 for control, paced in (early[:2], early[:1:-1]):
     a, d = control["read_interval"], paced["read_interval"]
     assert d["indices"] == list(range(1, 15))
@@ -108,6 +116,30 @@ slow = early + later
 assert sum(t["gets"] for t in slow) == 3168000 and sum(t["sets"] for t in slow) == 432000
 assert sum(t["read_interval"]["delay"]["rtt_only"] for t in slow) == 378 + 317
 assert not any(t["peak_backlog"] for t in slow)
+
+
+fast = million("fast", "HEEH", 16000, 5718, [1, 2, 2, 3])
+assert sum(t["gets"] for t in fast) == 8448000 and sum(t["sets"] for t in fast) == 1152000
+assert all(t["expired"] == 18000 and not t["turnover"] for t in fast)
+assert [round(t["p99_ms"]*1000, 1) for t in fast] == [155.4, 126.5, 143.1, 148.0]
+for control, paced in (fast[:2], fast[:1:-1]):
+    h, e = control["read_interval"], paced["read_interval"]
+    assert e["indices"] == list(range(1, 13)) and e["quiet_indices"] == list(range(14, 30))
+    assert h["matched"]["missed"] == e["matched"]["missed"] == 0
+    assert h["stale"] == e["stale"]
+    assert abs(paced["settlement"]["stale_pages"] - control["settlement"]["stale_pages"]) <= 2
+    assert .3948 < e["resumed"]/h["resumed"] < .395
+    assert .397 < paced["write_bytes"]/control["write_bytes"] < .398
+    assert [v["p99_ns"] < w["p99_ns"] for v, w in zip(e["phases"], h["phases"], strict=True)] == [True, False, True]
+
+intervals = [t["read_interval"] for t in fast]
+assert sum(r["delay"]["after_get"] + r["delay"]["after_set"] for r in intervals) == 60
+assert sum(r["delay"]["blocked"] for r in intervals) == 38
+assert sum(r["phases"][1]["deadlines"]["missed_seconds"] for r in intervals) == 1
+assert [[w["second"] for w in r["failures"]] for r in intervals] == [[122], [53, 137], [122, 123], [22, 88, 109]]
+assert all(w["no_wait"] > w["allowance"] for r in intervals for w in r["failures"])
+assert intervals[0]["failures"][0]["no_wait"] == 377
+assert max(p["max_ns"] for r in intervals for p in r["phases"]) == 1307114
 
 
 def reject(run):
