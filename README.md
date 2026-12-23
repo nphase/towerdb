@@ -6,7 +6,7 @@ TowerDB is an experimental, [source-available](#license) key-value store for lat
 
 See the [project update](docs/status.md) for all eight phases, the 100B-key capacity gap and the remote latency results. The [validation register](docs/validation.md#project-status) links the tests behind each claim.
 
-**PCIe recovery warning.** After a [forced UIO restart](docs/remote-ssd.md#failed-recovery-on-direct-reattachment) on a virtual controller, [15 acknowledged values were absent from the captured region](docs/ssd-image.md). After process loss, fence the device and reset the dedicated controller before SPDK attachment. Disable unattended restarts on this path. [All 73 controlled restarts](docs/remote-ssd.md#recovery-coverage) passed on virtual NVMe. Physical power loss remains untested.
+**PCIe recovery warning.** After a [forced UIO restart](docs/remote-ssd.md#failed-recovery-on-direct-reattachment) on a virtual controller, [15 acknowledged values were absent from the captured region](docs/ssd-image.md). After process loss, fence the device and reset the dedicated controller before SPDK attachment. Disable unattended restarts on this path. [All 81 controlled restarts](docs/remote-ssd.md#recovery-coverage) passed on virtual NVMe. Physical power loss remains untested.
 
 [Interrupting writes on a powered local target](docs/publication-cuts.md) passed 928,000 key checks across 16 restarts. [Crashing during cleanup](docs/relocation-cuts.md) added 580,000 key checks across ten restarts. Physical power-loss testing remains open.
 
@@ -144,7 +144,7 @@ The opt-in [circular log](docs/ring.md) accepted all **231,024 scheduled writes*
 
 [Reclamation traces](docs/reclaim-traces.md) show that 76.9% of late GET queue time overlapped cleaning in four wall-clock runs. Relocation writes accounted for 51.7% of the overlap. Sampling owner CPU time at every phase increased late requests, so it remains optional.
 
-[Time-based cleanup pacing](docs/cleaner-duty.md) lets an owner pause between automatic cleaner turns. It defaults off.
+[Time-based cleanup pacing](docs/cleaner-duty.md#two-host-results) lowered SET p99 in four pairs. The fraction of GETs missing 250 µs rose from 45.01% to 47.85% across the runs. Pacing stays off by default.
 
 [Pacing cleanup by page count](docs/reclaim-pacing.md) remains experimental. [Measuring writes until the server settled](docs/settled-cleaning.md) showed 46–47% lower controller write volume with pacing in two pairs at 16,000 keys and only 2.3% lower write volume in one pair at 200,000 keys. GET p99 reached 8.88 seconds with pacing and 17.92 seconds by default in the larger pair. Both recovered all expected records and expiries.
 

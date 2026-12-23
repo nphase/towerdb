@@ -12,7 +12,7 @@ repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
 from control_report import report as control_report
 from cycle_ledger import _accepted, replay, socket_counts, write_volume
-from cycle_report import comparison, report, validate, verify_drives
+from cycle_report import comparison, report, validate, verify_drives, wire_order
 from cycle_trace import live_report, report as trace_report, verify
 import admission_report
 import wire_hosts
@@ -77,7 +77,7 @@ check_kernels()
 
 
 def check_space():
-    from cycle_report import space_arm, wire_order
+    from cycle_report import space_arm
     from itertools import accumulate
     arms = [space_arm(case) for case in wire_order("pcie-space")]
     assert [a["slot"] for a in arms] == list(range(9, 17))
@@ -759,6 +759,25 @@ assert sum(r["LOAD"]["completed"] for r in all_restarts) == 67264000
 assert sum(r["SET"]["samples"] for r in all_restarts) == 10089600
 assert sum(r["CAPACITY"]["refused"] for r in all_restarts) == 0
 assert sum(len(r["windows"]) for r in all_restarts) == 4204
+assert sum(len(r["windows"])-exact_deadlines(r)["missed_seconds"] for r in all_restarts) == 260
+assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 4
+
+
+# Keep all four control minutes, including both untraced schedules.
+duty_items = pcie_queue.read(repo/"docs/results/gce-duty.jsonl")
+duty_runs = [item["row"] for item in duty_items]
+assert [r["case"] for r in duty_runs] == wire_order("pcie-duty")
+assert not ({tuple(r["kernels"].values()) for r in all_restarts} &
+            {tuple(r["kernels"].values()) for r in duty_runs})
+for item in duty_items:
+    maintenance_report.verify(item)
+all_restarts += duty_runs
+assert len(all_restarts) == 81 and sum(r["checked"] for r in all_restarts) == 4698000
+assert sum(r["LOAD"]["completed"] for r in all_restarts) == 74944000
+assert sum(r["SET"]["samples"] for r in all_restarts) == 11241600
+assert sum(r["CAPACITY"]["refused"] for r in all_restarts) == 0
+assert sum(r["info"].get("scratch_descriptor_pages") == 512 for r in all_restarts) == 36
+assert sum(len(r["windows"]) for r in all_restarts) == 4684
 assert sum(len(r["windows"])-exact_deadlines(r)["missed_seconds"] for r in all_restarts) == 260
 assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 4
 
