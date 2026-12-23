@@ -131,11 +131,27 @@ def verify_series(run, order, count, seconds, threshold):
             assert [o["sets"] for o in t["bounds"]["owners"]] == [6728, 6676, 6791, 6805]
     if count == 1000000:
         document = (root / "docs/million-controls.md").read_text()
-        if run == "million":
-            assert "\n".join(live_alignment.table(folder / t["trial"] for t in trials)) in document
+        assert "\n".join(live_alignment.table(folder / t["trial"] for t in trials)) in document
+        if run == "pacing":
+            for t in trials:
+                stop = t["at_stop"]
+                assert stop["pending"] > 0 and 0 < stop["relocated"] < stop["retired"]
+                assert stop["excess_pages"] > 0 and t["reads_saved"] == 0
+            for a, p in ((trials[0], trials[1]), (trials[3], trials[2])):
+                assert p["write_bytes"] < a["write_bytes"] and p["pacing"]["pressure"] == 0
+                assert p["observations"]["scheduled"]["p99"] > a["observations"]["scheduled"]["p99"]
+                assert p["set_p99_ms"] < a["set_p99_ms"]
+                assert p["at_stop"]["excess_pages"] > a["at_stop"]["excess_pages"]
         for table in "\n".join(live_tail.tables(trials)).split("\n\n"):
             assert table in document, "published table does not match benchmark results"
+    return trials
 
 
 verify_series("pilot", "CBA", 16000, 3, 81)
-verify_series("million", "CBAABC", 1000000, 60, 78)
+million = verify_series("million", "CBAABC", 1000000, 60, 78)
+paced = verify_series("pacing", "APPA", 1000000, 60, 78)
+all_runs = million + paced
+assert sum(t["seconds"] - t["missed"] for t in all_runs) == 500
+assert sum(t["observations"]["scheduled"]["p99"] < 250000 for t in all_runs) == 8
+assert sum(t["gets"] for t in all_runs) == 1530000 and sum(t["sets"] for t in all_runs) == 270000
+assert sum(t["observations"]["prior"]["ns"] for t in all_runs) == 0

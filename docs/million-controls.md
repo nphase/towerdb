@@ -1,8 +1,10 @@
 # One million full values with and without cleanup
 
-**Five of six minutes met the 250 µs GET p99 goal on one VM. All six restarts passed.** The slowest minute had no cleanup at all. When cleanup ran, controller writes reached 28.8–30.1 GB for 221.4 MB of incoming SET data. Keep the current defaults pending a longer run at comparable occupancy and a separate physical client and SSD.
+**Eight of ten minutes and 500 of 600 seconds met the 250 µs GET p99 goal.** All ten restarts passed, with ten million key states verified in total. This was a single VM with a RAM-backed SPDK target and 3,000 requests per second.
 
-These results cover 918,000 GETs, 162,000 durable SETs and six million checks after process loss. All 360 seconds completed and 338 met the one-second GET target. There was no physical power cut. The [pilot and interrupted comparison](owner-watch.md#larger-event-recordings) are reported separately. The repeat used a 64 MiB recorder per owner. The largest recorded count was 220,001 events, above the previous 87,380 limit.
+In the first comparison, five of six minutes passed. The slowest minute had no cleanup at all. When cleanup ran, controller writes reached 28.8–30.1 GB for 221.4 MB of incoming SET data. A second [four-minute comparison](#pacing-cleanup) reduced controller writes during traffic with page-based pacing. The paced runs left more cleanup outstanding and had worse GET p99. Keep the current defaults pending a longer run at comparable occupancy and a separate physical client and SSD.
+
+The first six runs cover 918,000 GETs, 162,000 durable SETs and six million checks after process loss. All 360 seconds completed and 338 met the one-second GET target. There was no physical power cut. The [pilot and interrupted comparison](owner-watch.md#larger-event-recordings) are reported separately. The repeat used a 64 MiB recorder per owner. The largest recorded count was 220,001 events, above the previous 87,380 limit.
 
 ## What was held constant
 
@@ -91,6 +93,66 @@ For 6-C, reassigning admission time even within the same second gave 1,213.1 exp
 
 For a group of size *n*, each eligible donor has probability 1/*n* of supplying the chosen interval. Subtract the original interval from each GET and count donor durations that bring it back to at least 250 µs. Sum those counts and divide by *n*. This gives the exact expectation without sampling. The [tests](../tests/live_tail_results.py) compare it with all permutations of small groups. Each `alignment.json` retains the two raw trace digests and counts grouped by size, with the number of groups, number of observed misses and five ordered-pair counts in column order.
 
+## Pacing cleanup
+
+The next four minutes used a fresh million-key load on the same VM. All four restored that load and used separate source reads at 75%. Compare 1-A against 2-P and 4-A against 3-P **within this series**. P adds [page-based pacing](reclaim-pacing.md). It waits for new data to accumulate before issuing the next slice. A 10 ms timer and a low-space override also allow progress. The server binary, durable publication path, request rate and client schedule were unchanged. The driver retained the per-owner counters from the last INFO before killing the server. Both processes restarted after each arm and every scan verified all one million states.
+
+The table definitions above apply to this series as well.
+
+| Run | Trigger | GET p99 µs | RTT p99 µs | SET p99 µs | Late GETs | Failing seconds | Peak backlog |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1-A | 75% | 229.8 | 227.2 | 856.1 | 806 | 7 | 1 |
+| 2-P | 75% | 249.1 | 248.6 | 568.3 | 1,480 | 20 | 1 |
+| 3-P | 75% | 286.1 | 285.4 | 623.6 | 3,792 | 51 | 1 |
+| 4-A | 75% | 215.8 | 213.9 | 768.0 | 219 | 0 | 1 |
+
+**Keep pacing off by default.** In these two pairs pacing improved SET p99 and the observed read interval but worsened scheduled GET p99. The two paced runs missed 71 of 120 one-second windows. The unpaced controls missed seven. For each policy the sample includes just two minutes on a shared VM.
+
+| Run | Prior µs | Owner queue µs | Read µs | Outside µs | SET data µs | Descriptor µs | Target gaps |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1-A | 0.0 | 1.9 | 113.2 | 137.2 | 153.8 | 95.2 | 21 |
+| 2-P | 0.0 | 1.9 | 84.4 | 143.2 | 66.6 | 42.7 | 1 |
+| 3-P | 0.0 | 2.1 | 89.9 | 168.8 | 70.8 | 45.1 | 2 |
+| 4-A | 0.0 | 1.6 | 112.3 | 119.7 | 143.0 | 85.6 | 5 |
+
+| Run | Cleanups | Source reads | Reads saved | Bytes written | Write ratio | Open s | Scan s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1-A | 520,364 | 2,081,463 | 0 | 27,884,085,248 | 125.944 | 5.34 | 95.61 |
+| 2-P | 24,451 | 97,804 | 0 | 1,723,047,936 | 7.783 | 5.75 | 107.28 |
+| 3-P | 24,403 | 97,616 | 0 | 1,720,475,648 | 7.771 | 6.15 | 93.54 |
+| 4-A | 543,168 | 2,172,674 | 0 | 29,097,230,336 | 131.424 | 5.24 | 95.63 |
+
+### How much work was left?
+
+The [stop sample](reclaim-pacing.md#matched-trials) shows the last published occupancy as seen by INFO. Pages to release sums the net pages each owner would have to shed to get below 753,283 pages. Retired pages can include records the cleaner has to copy to the tail. Relocated pages measure that copying. The difference estimates net space recovered. Pending includes an active publication. Counters can advance during sampling. Growth, timer and pressure count reasons for subsequent paced slices.
+
+| Run | Pending owners | Data pages | Pages to release | Retired pages | Relocated pages | Growth | Timer | Pressure |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-A | 4 | 3,015,994 | 2,866 | 6,242,489 | 6,175,794 | — | — | — |
+| 2-P | 4 | 3,074,116 | 60,988 | 293,412 | 284,841 | 11,758 | 12,688 | 0 |
+| 3-P | 4 | 3,074,096 | 60,968 | 292,836 | 284,244 | 11,787 | 12,612 | 0 |
+| 4-A | 3 | 3,015,782 | 2,656 | 6,516,106 | 6,449,199 | — | — | — |
+
+Controller bytes through the kill fell by 93.8% and 94.1% in the paced arms. Yet each paced trial left about 61,000 pages to release, versus 2,656–2,866 pages without pacing. The unpaced trials copied back 98.9–99.0% of retired pages. Even the paced runs copied about 97% of retired pages. Pacing mainly reduced the amount of cleanup completed by the end of the run. We need a [comparison that includes later writes](settled-cleaning.md) on this population before estimating total savings.
+
+### The paced GET distribution
+
+In 2-P and 3-P the longest interval on 1,013 and 1,631 late GETs respectively was the observed read. Only one read in 2-P and two reads in 3-P consumed the entire budget on their own. Reassigning read durations within the same second, connection, owner and submission class gave 644.5 and 2,168.5 expected late GETs, compared with 1,480 and 3,792 measured. Reassigning delivery time had a similar effect. These separate calculations measure sensitivity to which intervals occur together. They do not isolate a hardware or scheduling cause.
+
+| Run | Prior reply | Other dispatch | Owner queue | Read | Other server | Admission | Release | Return | Send | Client | Tie |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-A | 0 | 27 | 1 | 387 | 51 | 276 | 4 | 10 | 20 | 30 | 0 |
+| 2-P | 0 | 9 | 0 | 1,013 | 69 | 346 | 1 | 30 | 4 | 8 | 0 |
+| 3-P | 0 | 11 | 0 | 1,631 | 310 | 1,317 | 0 | 487 | 23 | 13 | 0 |
+| 4-A | 0 | 13 | 0 | 143 | 17 | 38 | 0 | 3 | 1 | 4 | 0 |
+
+| Run | Actual late | Admission | Read | Other server | Delivery | All server |
+|---|---:|---:|---:|---:|---:|---:|
+| 1-A | 806 | 736.0 / 702.2 | 761.1 / 668.2 | 864.6 / 799.9 | 588.7 / 620.6 | 706.1 / 688.7 |
+| 2-P | 1,480 | 1,315.2 / 1,355.3 | 584.3 / 644.5 | 1,307.2 / 1,339.1 | 590.5 / 656.7 | 575.8 / 667.0 |
+| 3-P | 3,792 | 3,246.9 / 3,314.9 | 2,066.8 / 2,168.5 | 3,379.6 / 3,426.1 | 2,056.3 / 2,172.3 | 2,053.4 / 2,183.2 |
+| 4-A | 219 | 284.9 / 246.5 | 251.8 / 187.6 | 274.2 / 235.7 | 182.1 / 181.7 | 222.0 / 210.4 |
+
 ## Reproduce
 
 Use the [SPDK setup with the target recorder](live-stages.md#reproduce). Configure the Release build with `-DTOWER_SPDK=ON -DTOWER_LARGE_OWNER_WATCH=ON` and build `towerd`, `latency`, `route_counts` and `towerctl`. Keep temporary files on an empty RAM filesystem with room for two sets of images and working files. This run used a 42 GiB tmpfs. Run in the build directory with the temporary mount at `/out/ram`. Use fresh output paths each time.
@@ -113,5 +175,7 @@ python3 -B ci/live_tail.py --results docs/results/reclaim-reads/gce-controls/mil
 python3 -B ci/live_alignment.py --results docs/results/reclaim-reads/gce-controls/million/*
 python3 -B tests/live_tail_results.py
 ```
+
+For the [paced comparison](results/reclaim-reads/gce-controls/pacing), use `/out/pace` in place of `/out/large`, `APPA` in place of `CBAABC` and `[1-4]-?` for the loop. To check the saved results, run both `--results` commands with the `pacing` directory in place of `million` and `APPA` as the order for `live_tail.py`.
 
 Each folder contains the original client stream, load and recovery receipt, aggregate timings, raw client and request SHA-256 digests, and durations for every late GET. Full binary traces are excluded from Git. Recomputing the exact ranks from individual on-time requests requires those raw traces. The [tests](../tests/live_tail_results.py) replay smaller raw recordings, reconcile each saved rank with the client histograms where available and check the published tables against the saved evidence.

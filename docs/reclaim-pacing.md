@@ -71,6 +71,10 @@ The [client timing](live-churn.md#where-late-reads-spent-time) separates waiting
 
 Keep the option experimental. A [follow-up](settled-cleaning.md) measures cleanup after the last reply and sustained replacements longer than a full log turnover. These data come from one shared machine and two pairs, with no physical power interruption or SSD wear measurements.
 
+### One minute at one million keys
+
+In [two pairs on one VM](million-controls.md#pacing-cleanup) the paced runs had lower SET p99 and wrote about 1.72 GB each through shutdown, compared with 27.9–29.1 GB in the controls. Scheduled GET p99 rose in both pairs and the paced runs ended about 61,000 pages above the cleanup target. The four restarts passed all four million checks. Keep pacing optional.
+
 ## Reproduce
 
 Use the [allocator image](allocator.md#reproduce) with twelve guest CPUs. Allow about 7 GB of scratch space for the larger run. The server uses disposable controller files inside the container.
