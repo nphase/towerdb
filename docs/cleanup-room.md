@@ -90,6 +90,55 @@ Each run added 165,374 foreground and expiry pages. At 76% the cleaner released 
 
 INFO completed before the next reported window in all four runs. By then every owner had committed at least one cleanup slice. The later write totals fell by 69.8% and 70.0% in the two pairs. This effect persisted after cleaning began. The measurements include only about 4% of a ring span of new full values on the least advanced owner. They cannot establish long-term write amplification or flash wear.
 
+## Adding idle drain at 76%
+
+**Adding page pacing with a 100 ms idle drain cut total controller bytes by 37.8% at the same trigger and final stale space.** In the [four-run comparison](results/reclaim-reads/drain/room-drain), H used ordinary automatic cleanup at 76%. E enabled `--pace-reclaim --reclaim-idle-ms 100` at 76%. Both settings had the same publication barriers. Every arm started from identical files within this series. The series used a fresh load, so compare E with the two H controls below. The results above use different starting files.
+
+| Run | GET p99 µs | GET RTT p99 µs | SET p99 µs | Late GETs | Failing seconds | Peak backlog |
+|---|---:|---:|---:|---:|---:|---:|
+| 1-H | 145.4 | 144.9 | 264.7 | 68 | 0 | 0 |
+| 2-E | 132.1 | 131.8 | 218.6 | 47 | 0 | 0 |
+| 3-E | 119.0 | 118.8 | 209.2 | 65 | 0 | 0 |
+| 4-H | 124.3 | 123.8 | 241.9 | 64 | 0 | 0 |
+
+| Run | First ratio | Final ratio | Controller bytes | Written later | Pages to release | Idle confirmed s |
+|---|---:|---:|---:|---:|---:|---:|
+| 1-H | 37.126 | 37.126 | 16,439,418,880 | 0.0% | 0 | 0.49 |
+| 2-E | 5.472 | 23.101 | 10,229,170,176 | 76.3% | 96,402 | 10.20 |
+| 3-E | 5.472 | 23.101 | 10,229,170,176 | 76.3% | 96,402 | 10.03 |
+| 4-H | 37.126 | 37.126 | 16,439,418,880 | 0.0% | 0 | 0.48 |
+
+| Run | Retired pages | Copied pages | Stale pages | Cleanup commits | Timer | Growth | Pressure | Open s | Scan s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-H | 3,602,480 | 3,490,404 | 63,423 | 300,378 | — | — | — | 4.13 | 69.71 |
+| 2-E | 2,203,092 | 2,091,015 | 63,423 | 183,591 | 154,017 | 29,569 | 0 | 4.13 | 70.68 |
+| 3-E | 2,203,092 | 2,091,015 | 63,423 | 183,591 | 154,017 | 29,569 | 0 | 4.03 | 71.84 |
+| 4-H | 3,602,480 | 3,490,404 | 63,423 | 300,378 | — | — | — | 4.03 | 71.13 |
+
+Each run issued 306,000 GETs and 54,000 durable SETs. All writes succeeded and all 480 one-second GET windows passed. There were 244 late GETs. E lowered GET p99 by 13.3 µs in the first pair and 5.2 µs in the reverse pair. SET p99 also fell in both pairs. After process loss each run verified 996,625 live values and 3,375 absences. The target received zero writes during restart and verification.
+
+Both E runs had 96,402 pages to release at the first observation after traffic. **76.3% of their total written bytes came later.** Confirmed idle took 10.03–10.20 s, compared with 0.48–0.49 s for H. The four runs ended with exactly 63,423 stale pages. E copied 18.7 pages per net page released versus 31.1 for H. The total number of new data and expiry pages differed by one, with 165,375 for E and 165,374 for H.
+
+| Run | Trigger | First late | Second late | First failing s | Second failing s | Worst second-half p99 µs |
+|---|---:|---:|---:|---:|---:|---:|
+| 1-H | 76% | 33 | 35 | 0 | 0 | 225.0 |
+| 2-E | 76% | 24 | 23 | 0 | 0 | 152.6 |
+| 3-E | 76% | 35 | 30 | 0 | 0 | 148.5 |
+| 4-H | 76% | 44 | 20 | 0 | 0 | 159.2 |
+
+| Run | Sampled SETs | Owners cleaning so far | First bytes | Later bytes | First copies in pages | Later copies in pages |
+|---|---:|---:|---:|---:|---:|---:|
+| 1-H | 27,002 | 4 | 6,017,347,584 | 10,422,071,296 | 1,251,000 | 2,239,404 |
+| 2-E | 27,007 | 4 | 858,521,600 | 9,370,648,576 | 90,441 | 2,000,574 |
+| 3-E | 27,006 | 4 | 858,451,968 | 9,370,718,208 | 90,429 | 2,000,586 |
+| 4-H | 27,003 | 4 | 6,017,765,376 | 10,421,653,504 | 1,251,090 | 2,239,314 |
+
+Every midpoint sample arrived before the next reported window and after all owners had started cleaning. Counting from that sample through confirmed idle, E wrote 10.1% less than H in both pairs. The post-traffic cleanup is included in this comparison. The final 10.23 GB of writes for E still amounts to 23.1 controller bytes per incoming SET byte.
+
+## Decision
+
+Keep both settings optional. The combined configuration is a candidate for a longer test with a separate network client and physical storage. This trial lasted only two minutes per arm and used a single Linux guest. Recheck GET latency with reads continuing during the ten seconds of cleanup. Then resume writes on the settled image, measure admission through multiple full spans of new values and record controller counters separately from actual NAND wear.
+
 ## Reproduce
 
 Use a checkout containing the [updated trial driver](../ci/live_churn_trial.py) and the [SPDK build instructions](idle-drain.md#reproduce). Keep the sibling `ci`, `tests` and `tools` directories together. Use an empty output path and build directory containing the same four binaries. The short series is a functional check. The larger comparison reverses order for the second pair.

@@ -120,3 +120,28 @@ for a, h in (room[:2], room[:1:-1]):
         settled = trial["settlement"]
         assert settled["new_pages"] == 165374 and settled["changed"] == 54000
         assert low < settled["relocated"]/(settled["retired"] - settled["relocated"]) < high
+
+
+combined = recorded("room-drain", "HEEH", 1000000, 120, 3375)
+assert sum(t["late"] for t in combined) == 244
+assert {t["settlement"]["stale_pages"] for t in combined} == {63423}
+for control, paced in (combined[:2], combined[:1:-1]):
+    assert control["missed"] == paced["missed"] == 0
+    assert paced["p99_ms"] < control["p99_ms"] < .25
+    assert paced["set_p99_ms"] < control["set_p99_ms"]
+    assert control["write_bytes"] == 16439418880 and paced["write_bytes"] == 10229170176
+    assert .898 < paced["halves"]["later"] / control["halves"]["later"] < .900
+    assert control["settlement"]["new_pages"] == 165374
+    assert paced["settlement"]["new_pages"] == 165375
+    assert paced["excess"] == 96402 and control["excess"] == 0
+    assert .763 < paced["settlement"]["later_fraction"] < .764
+    assert 10000 < paced["settlement"]["confirmed_ms"] < 10210
+
+# Only aggregate same-guest million-key series. Exclude short pilots,
+# turnover, overloaded local runs and the earlier instrumented experiments.
+all_runs = load(records / "million", "APDDPA") + room + combined
+assert len(all_runs) == 14 and all(t["keys"] == 1000000 for t in all_runs)
+assert sum(t["seconds"] for t in all_runs) == 1320 and not any(t["missed"] for t in all_runs)
+assert sum(t["gets"] for t in all_runs) == 3366000
+assert sum(t["sets"] for t in all_runs) == 594000
+assert sum(t["late"] for t in all_runs) == 671
