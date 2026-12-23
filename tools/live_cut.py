@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Recover the verified prefix and at most one unresolved SET per live socket."""
+import hashlib
+
+from live_schedule import Versions, writes
+from stream_check import check, fields, key_id
+
+
+def classify(actual, previous, attempted):
+    """Classify only an unresolved SET, after its final possible TTL."""
+    if previous is None and attempted is None and actual is None:
+        return "indistinguishable"
+    if actual == previous:
+        return "previous"
+    if actual == attempted:
+        return "attempted"
+    return None
+
+
+def prefixes(plan, rows, windows):
+    """Reconcile the worker totals independently of the C++ value generator."""
+    sockets = plan["clients"]
+    rate, seconds = plan["rate"], plan["seconds"]
+    pause = plan.get("read_seconds", 0)
+    rounds = rate * seconds // 20
+    gap = rate * pause // 20
+    half = (rounds - gap) // 2
+    schedule = Versions(plan["keys"], (rounds - gap) * 20)
+    prefix, pending = [], {}
+    replies = acked = unresolved = 0
+    check(len(rows) == sockets, "incomplete interruption")
+    for socket, row in enumerate(rows):
+        group, lane = divmod(socket, 20)
+        r, n, a = row["round"], row["replies"], row["sets"]
+        busy = row["pending"]
+        check(row.keys() == {"lane", "round", "replies", "sets", "pending", "attempted"}
+              and row["lane"] == socket and busy in (0, 1)
+              and windows * rate // 20 <= r <= rounds - busy and a <= n <= r
+              and (sockets > 20 or n == r), "invalid interruption counters")
+        # During a read-only interval, every socket's mixed schedule is frozen.
+        logical = r - min(gap, max(r - half, 0))
+        position = writes(lane, logical)
+        check(schedule.socket_sets(socket, sockets, position) == a,
+              "interrupted SET count contradicts schedule")
+        prefix.append(position)
+        writing = not half <= r < half + gap and (logical + lane) % 20 in (0, 7, 14)
+        ordinal = position % schedule.width
+        if sockets > 20 and r < rounds:
+            next_key = ordinal if writing else key_id(20 * r + lane, plan["keys"]) // 20
+            check(next_key % (sockets // 20) == group, "wrong socket at interruption")
+        version = logical * 20 + lane + 1 if busy and writing else 0
+        check(row["attempted"] == version, "invalid unresolved SET version")
+        if version:
+            offset = (schedule.stride * ordinal + lane * 31337) % schedule.width * 20 + lane
+            check(offset not in pending, "duplicate unresolved SET")
+            pending[offset] = version
+        unresolved += busy
+        replies += n
+        acked += a
+    check(unresolved and windows * rate <= replies < rate * seconds and acked,
+          "no interrupted work or no acknowledged SETs")
+    return dict(prefix=prefix, pending=pending, acknowledged_sets=acked, replies=replies,
+                unresolved_commands=unresolved, complete_seconds=windows)
+
+
+def inspect(log, state, owners, *, sealing=None):
+    """Seal only after the live client's dedicated nonzero exit. Verify on every reopen."""
+    digest = hashlib.sha256()
+
+    def line():
+        data = log.readline(4096)
+        check(data.endswith(b"\n"), "missing or truncated interruption record")
+        digest.update(data)
+        return data.decode("ascii").split()
+
+    p = fields(line())
+    sockets, rate, seconds = p["clients"], p["rate"], p["seconds"]
+    gap = p.get("read_seconds", 0)
+    check(p["keys"] == p["write_keys"] == state.count and p["live_first"] == state.first
+          and p["preload_owners"] == owners and p["capacity"] == p["windows"] == p["verify_preload"] == 1
+          and p["max_value_bytes"] == 8192 and p["max_key_bytes"] == 8 and p["stream_slots"] == 16384
+          and sockets in (20, 40, 60) and sockets <= state.count
+          and (p.get("key_lanes") == 20 if sockets > 20 else "key_lanes" not in p)
+          and p["live_format"] == (4 if gap else 3 if sockets > 20 else 2)
+          and 20 <= rate <= 10_000_000 and rate % 20 == 0 and 1 <= seconds <= 604800
+          and 0 <= p["churn_ms"] <= 60000 and 1 <= p["poll_workers"] <= 20
+          and ("read_seconds" not in p or (sockets == 20 and 0 < gap < seconds and (seconds-gap) % 2 == 0)),
+          "invalid interrupted live plan")
+    if sealing is not None:
+        check((rate, seconds, p["churn_ms"], sockets, gap) ==
+              (sealing.rate, sealing.seconds, sealing.ttl_ms, sealing.sockets or 20, sealing.read_seconds or 0),
+              "unexpected interrupted schedule")
+    name, *parts = line()
+    preload = fields(parts)
+    check(name == "PRELOAD" and preload["elapsed_ns"] and
+          (state.count + 6)//7 <= preload["groups"] <= min(state.count, (state.count + 48*owners)//7),
+          "missing verified preload")
+    if gap:
+        name, start = line()
+        check(name == "SCHEDULE_NS" and start.isdecimal() and int(start) > 0, "missing start")
+    windows = 0
+    half = (seconds - gap) // 2
+    name, *parts = line()
+    while name == "WINDOW":
+        w = fields(parts)
+        windows += 1
+        sets = 0 if half < windows <= half + gap else rate * 3 // 20
+        check(w["second"] == windows < seconds and w["refused"] == 0 and w["sets"] == sets
+              and w["gets"] == rate - sets, "invalid window before interruption")
+        if gap and windows in (half, half + gap):
+            name, *parts = line()
+            check(name == "PHASE" and fields(parts)["index"] == (1 if windows == half else 2),
+                  "missing phase before interruption")
+        name, *parts = line()
+    rows = []
+    for _ in range(sockets):
+        check(name == "INTERRUPTED", "missing interruption record")
+        rows.append(fields(parts))
+        name, *parts = line()
+    fingerprint = hashlib.sha256(state.seed).digest()
+    check(name == "INTERRUPTED_END" and fields(parts) == {
+        f"seed{i}": int.from_bytes(fingerprint[i*8:i*8+8], "little") for i in range(4)
+    }, "interruption does not match this journal")
+    cut = prefixes(p, rows, windows)
+    seal = f"CUT_SHA256 {digest.hexdigest()}\n".encode("ascii")
+    if sealing is not None:
+        check(not log.read(1), "trailing interruption data")
+        log.seek(0, 2)
+        log.write(seal)
+    else:
+        check(log.read(len(seal)+1) == seal, "invalid interruption checksum")
+    plan = dict(first=state.first, count=state.count, owners=owners, ttl_ms=p["churn_ms"],
+                commands=rate*(seconds-gap), format=p["live_format"], sockets=sockets,
+                rate=rate, read_seconds=gap, seed_sha256=fingerprint.hex())
+    return dict(live=plan, interrupted=cut, complete=False, witness_sha256=digest.hexdigest())

@@ -26,6 +26,10 @@
 #endif
 
 namespace bench {
+struct TlsExchangeFailure : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 struct Endpoint {
     sockaddr_in address{};
     std::string auth;
@@ -328,7 +332,7 @@ class Connection {
 #endif
                     return false;
                 }
-                throw std::runtime_error(writing ? "TLS send failed" : "TLS receive failed");
+                throw TlsExchangeFailure(writing ? "TLS send failed" : "TLS receive failed");
             }
 #if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
             if (x.timing)

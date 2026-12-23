@@ -656,8 +656,8 @@ int main(int argc, char** argv) try {
         rate != 16000 || keys != 58000 || seconds != 60 || ttl_ms != 100 || live || split ||
         route_mode || preload_owners || endpoint.address.sin_addr.s_addr != htonl(INADDR_LOOPBACK))
         throw std::invalid_argument("publication witness requires the local mixed workload");
-    std::atomic<bool> unexpected_failure{false};
 #endif
+    std::atomic<bool> unexpected_failure{false};
     if ((loopback || local_windows) && endpoint.address.sin_addr.s_addr != htonl(INADDR_LOOPBACK))
         throw std::invalid_argument("local timing requires the 127.0.0.1 fixture");
     if (auth) {
@@ -792,6 +792,7 @@ int main(int argc, char** argv) try {
                 if (pin_workers)
                     bench::PollWatch::verify_cpu(cpus.back());
             } catch (const std::exception& e) {
+                unexpected_failure = true;
                 if (!failed.exchange(true))
                     first_error = std::string("preparing live values: ") + e.what();
             }
@@ -1087,11 +1088,8 @@ int main(int argc, char** argv) try {
                     bench::PollWatch::verify_cpu(cpus[w]);
                 }
             } catch (const std::exception& e) {
-#ifdef TOWER_PUBLICATION_CUT
-                const std::string_view reason(e.what());
-                if (reason != "TLS receive failed" && reason != "TLS send failed")
+                if (!dynamic_cast<const bench::TlsExchangeFailure*>(&e))
                     unexpected_failure = true;
-#endif
                 // One writer, read by main only after every jthread joins.
                 if (!failed.exchange(true)) {
                     first_error = "lane=" + std::to_string(i + 1) +
@@ -1300,6 +1298,31 @@ int main(int argc, char** argv) try {
         for (size_t j = 0; j < gaps.size(); ++j)
             worker_log->gap_end[j] = gaps[j].end;
 #endif
+    if (failed && live && !unexpected_failure) {
+        // After joining, only the current exchange can still have an
+        // unknown outcome. Prepared payloads have never been issued.
+        for (int i = 0; i < clients; ++i) {
+            const auto& l = lanes[i];
+            const auto& m = stats[i];
+            auto count = m.gets.elapsed.count + m.puts.elapsed.count;
+            auto round = uint64_t(l.slot / mix::clients);
+            if (refused[i].elapsed.count || m.puts.elapsed.count != history[i].writes ||
+                count > round || (!split && count != round))
+                throw std::runtime_error("inconsistent live interruption");
+            auto attempted = l.pending && !l.read ? interval.mixed_slot(l.slot) + 1 : 0;
+            std::cout << "INTERRUPTED lane=" << i << " round=" << round << " replies=" << count
+                      << " sets=" << history[i].writes << " pending=" << bool(l.pending)
+                      << " attempted=" << attempted << '\n';
+        }
+        std::cout << "INTERRUPTED_END";
+        for (size_t i = 0; i < values->fingerprint.size(); ++i)
+            std::cout << " seed" << i << '=' << values->fingerprint[i];
+        std::cout << std::endl;
+        if (!std::cout)
+            throw std::runtime_error("incomplete live interruption output");
+        std::cerr << "latency: benchmark request failed, incomplete results, " << first_error << '\n';
+        return 4;
+    }
 #ifdef TOWER_PUBLICATION_CUT
     if (failed && !unexpected_failure) {
         // Only a verified reply advances a lane. The next slot may

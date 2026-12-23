@@ -587,6 +587,57 @@ def live_churn(root, owners, latency):
                         "live_churn.py", "verify", journal, altered, *endpoint, fail=True)
             print("verified mixed writes across continuous reads", prefix, flush=True)
 
+    # Stop the durable process while the live client is still issuing work.
+    # Only its checked prefix and at most one attempted SET per socket survive.
+    for prefix, flags in (("cut20", ["--read-seconds", "2", "--prepare-values"]),
+                          ("cut60", ["--sockets", "60"])):
+        journal, log = root/f"{prefix}.db", root/f"{prefix}.log"
+        start = 10**11 - 140
+        with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, server):
+            endpoint = [HOST, str(port), root]
+            execute("live_capacity.py", "load", journal, *endpoint, "--first", str(start),
+                    "--count", "140", "--checkpoint-keys", "37", "--msetnx")
+            with connect(context(root), port) as (sock, stream):
+                sock.sendall(encode("AUTH", PASSWORD))
+                assert reply(stream) == b"+OK"
+                sock.sendall(encode("GET", start.to_bytes(8, "little")))
+                initial = reply(stream)
+                assert len(initial) == 8192
+            command = [sys.executable, "-B", tools/"live_churn.py", "run", journal, log, *endpoint,
+                       "--latency", latency, "--rate", "1600", "--seconds", "6", "--ttl-ms", "100", *flags]
+            with subprocess.Popen(command, env=environment(root), stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as client:
+                deadline = time.monotonic() + 20
+                while client.poll() is None and time.monotonic() < deadline:
+                    if log.exists() and b"WINDOW second=1 " in log.read_bytes():
+                        break
+                    time.sleep(.01)
+                server.kill()
+                assert server.wait(10) == -signal.SIGKILL
+                out, err = client.communicate(timeout=15)
+                assert client.returncode and not out and b"sealed for verify-cut" in err, err
+                assert PASSWORD.encode() not in err
+        with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, _):
+            endpoint = [HOST, str(port), root]
+            execute("live_churn.py", "verify", journal, log, *endpoint, fail=True)
+            recovered = execute("live_churn.py", "verify-cut", journal, log, *endpoint)
+            cut = recovered["interrupted"]
+            assert recovered["checked"] == 140 and recovered["complete"] is False
+            assert "turnover" not in recovered and "deadlines" not in recovered
+            assert cut["complete_seconds"] >= 1 and cut["acknowledged_sets"] >= 240
+            assert sum(recovered["owner_counts"]["sets"]) == cut["acknowledged_sets"]
+            assert sum(recovered["pending_" + outcome] for outcome in
+                       ("attempted", "previous", "indistinguishable")) == len(cut["pending"])
+            altered.write_bytes(log.read_bytes()[:-2] + b"x\n")
+            assert b"checksum" in execute("live_churn.py", "verify-cut", journal, altered, *endpoint, fail=True)
+            with redis.Redis(host=HOST, port=port, password=PASSWORD, ssl=True, ssl_check_hostname=True,
+                             ssl_ca_certs=str(root/"server-ca.crt"), ssl_certfile=str(root/"client.crt"),
+                             ssl_keyfile=str(root/"client.key"), socket_timeout=5) as connection:
+                # A newer version of this ID has already been acknowledged.
+                assert connection.set(start.to_bytes(8, "little"), initial)
+            assert b"recovery mismatch" in execute("live_churn.py", "verify-cut", journal, log, *endpoint, fail=True)
+            print("verified interrupted recovery", prefix, cut["acknowledged_sets"], len(cut["pending"]), flush=True)
+
     # Seven positions in each original lane divide unevenly over both
     # socket counts. Each key is revisited on the same socket after wrap.
     count = 140

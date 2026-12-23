@@ -320,6 +320,10 @@ With `--require-media`, missing or unchanged group counters fail the comparison 
 
 The [SPDK 25.05 fixture](../ci/health_probe.py) checked a single controller against the same member of a four-controller set, rejected a different serial and saw no change in namespace read or write counters. The file-backed target returned all-zero SMART pages. The comparison rejected them. [Synthetic tests](../tests/nvme_wear.py) cover nonzero counters across the 64-bit boundary and invalid samples. Physical SSD endurance remains unmeasured.
 
+## Server loss during live traffic
+
+Use the [interrupted capacity workload procedure](live-interruption.md) when the server stops during an active 85/15 schedule. Keep the client and its journal outside the fault domain. Check the original and the restored copy with the same sealed record. The interrupted schedule cannot qualify latency or endurance.
+
 ## Longer qualification runs
 
 The native load generator accepts durations up to seven days. For a 72-hour experiment on an isolated Linux test machine, use a monitored local durable test volume, an empty database and a configured write budget. A four-shard periodic example appears below. Estimate available SSD endurance, leave sufficient disk capacity and monitor INFO plus host write counters during the run.

@@ -7,9 +7,10 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"tools"))
+from live_cut import classify, prefixes
 from live_schedule import Versions, turnover, writes as lane_writes
 from stream_check import fields, split_live, verify
-from cycle_ledger import expires, requests, shard
+from cycle_ledger import expires, key_id, requests, shard
 sys.path.insert(0, str(root/"ci"))
 from insert_report import churn_traffic
 
@@ -85,6 +86,70 @@ def split_prefix(keys, sockets):
 for sockets in (40, 60):
     for n in (60, 140, 320, 7820):
         split_prefix(n, sockets)
+
+def interrupted(sockets, pause):
+    """Forward ledger with uneven partitions, independent cuts and repeated wraps."""
+    keys, rate, seconds = 140, 1580, 6
+    plan = dict(keys=keys, clients=sockets, rate=rate, seconds=seconds, read_seconds=pause)
+    rounds = rate * seconds // 20
+    gap = rate * pause // 20
+    half = (rounds - gap) // 2
+    rows = [dict(lane=i, round=rounds, replies=0, sets=0, pending=0, attempted=0)
+            for i in range(sockets)]
+    latest, visits = [0]*keys, [0]*keys
+    pending, seen = {}, [0]*20
+    # Each socket stops just before the first request it owns at or
+    # beyond its chosen round. Include one exhausted socket.
+    for r in range(rounds):
+        logical = r if r < half + gap else r - gap
+        for lane in range(20):
+            slot = logical*20 + lane
+            writing = not half <= r < half+gap and (logical + lane) % 20 in (0, 7, 14)
+            if writing:
+                position = seen[lane] % 7
+                seen[lane] += 1
+            else:
+                position = key_id(slot, keys) // 20
+            socket = lane + 20 * (position % (sockets//20))
+            row = rows[socket]
+            offset = (position * 1000003 + 31337 * lane) % 7 * 20 + lane
+            if r >= (socket+1) * rounds // sockets:
+                if row["round"] == rounds:
+                    row.update(round=r, pending=int(socket % 4 != 1))
+                    if row["pending"] and writing:
+                        row["attempted"] = pending[offset] = slot+1
+                continue
+            row["replies"] += 1
+            if writing:
+                latest[offset] = slot + 1
+                visits[offset] += 1
+                row["sets"] += 1
+    schedule = Versions(keys, (seconds-pause)*rate)
+    cut = prefixes(plan, rows, 0)
+    assert pending and cut["pending"] == pending and sum(visits) == cut["acknowledged_sets"]
+    for i in range(keys):
+        assert schedule.history(i, cut["prefix"], interrupted=True) == (latest[i], visits[i], visits[i])
+    for field in ("attempted", "round", "sets", "pending", "lane"):
+        bad = [dict(row) for row in rows]
+        row = next(row for row in bad if row["attempted"])
+        row[field] += 1
+        try:
+            prefixes(plan, bad, 0)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted corrupted interrupted {field}")
+
+
+for previous, attempted in ((b"old", b"new"), (None, b"new"), (b"old", None)):
+    assert classify(previous, previous, attempted) == "previous"
+    assert classify(attempted, previous, attempted) == "attempted"
+    assert classify(b"stale", previous, attempted) is None
+assert classify(None, b"old", b"new") is None
+assert classify(None, None, None) == "indistinguishable"
+assert classify(b"old", None, None) is None
+
+for sockets, pause in ((20, 0), (20, 2), (40, 0), (60, 0)):
+    interrupted(sockets, pause)
 
 limit = 100_000_000_000
 for commands in (16_000 * 72 * 3600, 10_000_000 * 604800):

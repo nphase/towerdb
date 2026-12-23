@@ -19,6 +19,7 @@ class Versions:
         stride = 1_000_003
         while math.gcd(stride, self.width) != 1:
             stride += 1
+        self.stride = stride
         self.inverse = pow(stride, -1, self.width)
         self.rounds = [rotations(i) for i in range(20)]
         self.counts = [writes(i, commands // 20) for i in range(20)]
@@ -34,21 +35,23 @@ class Versions:
         # the original permutation wraps, even for uneven partitions.
         return full * ((self.width + groups - 1 - group) // groups) + (tail + groups - 1 - group) // groups
 
-    def history(self, offset, prefix=None):
-        """Version, total writes and writes by the socket's original lane cutoff."""
+    def history(self, offset, prefix=None, *, interrupted=False):
+        """Final version, visits and visits by the socket's original lane cutoff.
+
+        For an interrupted stream the final verified visit is at that cutoff.
+        """
         position, lane = divmod(offset, 20)
         if not 0 <= position < self.width:
             raise ValueError("key outside live schedule")
         # Undo the C++ permutation, then count visits in this lane.
         ordinal = ((position - 31337 * lane) * self.inverse) % self.width
-        total = self.counts[lane]
+        if interrupted and prefix is None:
+            raise ValueError("missing interruption prefixes")
+        cutoff = 0 if prefix is None else prefix[lane + 20 * (ordinal % (len(prefix) // 20))]
+        total = cutoff if interrupted else self.counts[lane]
         if ordinal >= total:
             return 0, 0, 0
-        within = 0
-        if prefix is not None:
-            cutoff = prefix[lane + 20 * (ordinal % (len(prefix) // 20))]
-            if ordinal < cutoff:
-                within = 1 + (cutoff - 1 - ordinal) // self.width
+        within = 0 if ordinal >= cutoff else 1 + (cutoff - 1 - ordinal) // self.width
         repeats = (total - 1 - ordinal) // self.width
         last = ordinal + repeats * self.width
         cycle, rotation = divmod(last, 3)

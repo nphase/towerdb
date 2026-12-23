@@ -66,6 +66,8 @@ To measure [forwarding between reactors](owner-sockets.md), add `--owner-sockets
 
 To move the generation of expected reply bytes and SET payloads off the pollers, add [`--prepare-values`](live-payloads.md) to `live_churn.py run`. This works with 20, 40 and 60 connections. The normal verifier reads the settings from the log. On Linux, `--pin-workers` uses an inherited mask with exactly one more CPU than the number of pollers. Reserve the last CPU for reporting and any payload generation thread.
 
+If the server disconnects during timed work, preserve the failed run. A [sealed interruption record](live-interruption.md) allows a separate recovery check against the verified SET prefixes and the exact outstanding attempts. Use `verify-cut` only for that check.
+
 ## Reconstructing the final values
 
 Each group of 20 scheduled arrivals contains 17 GETs and three SETs. The writers rotate across 20 logical lanes. Each lane visits its keys once per write cycle in a fixed permutation. GETs sample that permutation with replacement. This gives predictable coverage of updates and differs from the [mixed-width workload](stream.md), where both operations sample with replacement. Every sixteenth group puts a deadline on its three writes when `--ttl-ms` is positive. Zero disables expiry.

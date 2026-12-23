@@ -21,6 +21,7 @@ from live_schedule import Versions, sets_per_span, writes
 from powercheck import connect, require, value
 from recovery_reads import EXPIRY_WAIT_MS, check_population
 import stream_check
+import live_cut
 
 
 def inspect(path, state, owners):
@@ -45,9 +46,16 @@ def run(args, state, owners):
            "--tls", args.host, args.certs / "server-ca.crt", args.certs / "client.crt",
            args.certs / "client.key", str(args.port), str(args.sockets or 20), str(args.rate), str(args.seconds),
            str(state.count)]
-    with args.log.open("xb") as log:
-        subprocess.run(cmd, check=True, stdout=log, pass_fds=fds, env=dict(os.environ, TOWER_CAPACITY_SEED=state.seed.hex()))
+    with args.log.open("x+b") as log:
+        process = subprocess.run(cmd, stdout=log, pass_fds=fds, env=dict(os.environ, TOWER_CAPACITY_SEED=state.seed.hex()))
+        if process.returncode == 4:
+            log.seek(0)
+            live_cut.inspect(log, state, owners, sealing=args)
+            log.flush()
         os.fsync(log.fileno())
+        if process.returncode == 4:
+            raise ValueError("interrupted stream sealed for verify-cut, performance run failed")
+        process.check_returncode()
     result = inspect(args.log, state, owners)
     if args.read_seconds and hasattr(os, "sched_getaffinity"):
         # The latency subprocess inherits this Linux affinity mask.
@@ -74,12 +82,23 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
     owners = plan["owners"]
     completed = result.get("completed_per_lane")
     prefix = None if completed is None else [writes(i, n) for i, n in enumerate(completed)]
-    if plan["format"] == 3:
+    cut = result.get("interrupted")
+    if cut:
+        prefix = cut["prefix"]
+    elif plan["format"] == 3:
         prefix = [writes(i % 20, n) for i, n in enumerate(result["last_round_per_socket"])]
+
+    def expected(i, v):
+        if plan["ttl_ms"] and v and (v - 1) // 20 % 16 == 0:
+            return None
+        return value(state.seed, i, v + 1)
 
     def scan(worker):
         counts = {k: [0] * owners for k in ("keys", "sets", "changed", "expired")}
-        if prefix is not None:
+        if cut:
+            for field in ("pending_previous", "pending_attempted", "pending_indistinguishable"):
+                counts[field] = [0] * owners
+        elif prefix is not None:
             counts["sets_in_window"] = [0] * owners
         try:
             with client.pipeline(transaction=False) as pipe:
@@ -92,15 +111,24 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
                     replies = pipe.execute()
                     require(len(replies) == len(ids) * 2, "short recovery pipeline")
                     for j, i in enumerate(ids):
-                        v, visits, within = versions.history(i - state.first, prefix)
-                        missing = bool(plan["ttl_ms"] and v and (v - 1) // 20 % 16 == 0)
-                        expected = None if missing else value(state.seed, i, v + 1)
-                        require(replies[2*j] == expected and replies[2*j+1] == (-2 if missing else -1),
-                                f"recovery mismatch at ID {i} version {v}")
+                        offset = i - state.first
+                        v, visits, within = versions.history(offset, prefix, interrupted=bool(cut))
                         shard = owner(i.to_bytes(8, "little"), owners)
+                        actual, ttl = replies[2*j], replies[2*j+1]
+                        missing = actual is None
+                        previous = expected(i, v)
+                        matches = actual == previous
+                        if cut and offset in cut["pending"]:
+                            attempted = expected(i, cut["pending"][offset])
+                            outcome = live_cut.classify(actual, previous, attempted)
+                            matches = outcome is not None
+                            if matches:
+                                counts["pending_" + outcome][shard] += 1
+                        require(matches and ttl == (-2 if missing else -1),
+                                f"recovery mismatch at ID {i} version {v}")
                         counts["keys"][shard] += 1
                         counts["sets"][shard] += visits
-                        if prefix is not None:
+                        if prefix is not None and not cut:
                             counts["sets_in_window"][shard] += within
                         counts["changed"][shard] += bool(visits)
                         counts["expired"][shard] += missing
@@ -114,14 +142,20 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
         totals = list(pool.map(scan, range(workers)))
     counts = {k: list(map(sum, zip(*(t[k] for t in totals)))) for k in totals[0]}
     counts["persistent"] = [k - e for k, e in zip(counts["keys"], counts["expired"])]
-    validate(counts, versions.coverage(plan["ttl_ms"]))
     checked, expired = sum(counts["keys"]), sum(counts["expired"])
+    if cut:
+        resolved = {k: sum(v) for k, v in counts.items() if k.startswith("pending_")}
+        require(checked == state.count and sum(counts["sets"]) == cut["acknowledged_sets"]
+                and sum(resolved.values()) == len(cut["pending"]), "invalid interrupted recovery counts")
+        result = dict(result, **resolved)
+    else:
+        validate(counts, versions.coverage(plan["ttl_ms"]))
     check_population(client, checked-expired, checked, expiry_wait_ms)
     info = client.info()
     counts["observed_keys"] = match_counts(counts["persistent"], info)
     result = dict(result, checked=checked, expired=expired, persistent=checked - expired,
                   owner_counts=counts, recovery_scan_ns=time.monotonic_ns() - start)
-    if prefix is not None:
+    if prefix is not None and not cut:
         acked = counts["sets_in_window"]
         expected = sum(result.get("sets_in_window_per_socket", prefix))
         require(sum(acked) == expected and all(a <= b for a, b in zip(acked, counts["sets"])),
@@ -136,7 +170,7 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["run", "verify"])
+    parser.add_argument("action", choices=["run", "verify", "verify-cut"])
     parser.add_argument("witness", type=Path)
     parser.add_argument("log", type=Path)
     parser.add_argument("host")
@@ -162,7 +196,7 @@ def main():
     parser.add_argument("--require-turnover", action="store_true",
                         help="verify only, require a full span of SET data acknowledged per owner by the deadline")
     parser.add_argument("--expiry-wait-ms", type=int,
-                        help="verify only, wait for the exact persistent count after scanning (default 5000)")
+                        help="verification only, wait for the exact persistent count after scanning (default 5000)")
     args = parser.parse_args()
     mutate = args.action == "run"
     if any((v is not None) != mutate for v in (args.latency, args.rate, args.seconds, args.ttl_ms)):
@@ -176,7 +210,7 @@ def main():
         parser.error("--pin-workers requires Linux run with one more allowed CPU than pollers")
     if args.prepare_values and not mutate:
         parser.error("--prepare-values requires run")
-    if args.require_turnover and mutate:
+    if args.require_turnover and args.action != "verify":
         parser.error("--require-turnover requires verify")
     if args.expiry_wait_ms is not None and (mutate or args.expiry_wait_ms < 0):
         parser.error("--expiry-wait-ms requires verify and a nonnegative delay")
@@ -201,7 +235,12 @@ def main():
         if mutate:
             result = run(args, state, owners)
         else:
-            result = recover(client, state, inspect(args.log, state, owners), args.workers,
+            if args.action == "verify-cut":
+                with args.log.open("rb") as log:
+                    receipt = live_cut.inspect(log, state, owners)
+            else:
+                receipt = inspect(args.log, state, owners)
+            result = recover(client, state, receipt, args.workers,
                              EXPIRY_WAIT_MS if args.expiry_wait_ms is None else args.expiry_wait_ms)
     print(json.dumps(result, sort_keys=True))
     if args.require_turnover:
