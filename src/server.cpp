@@ -700,7 +700,24 @@ struct Worker : JobQueue {
         ready.get_future().get();
     }
 };
+#ifdef TOWER_SCRATCH
+// Sample only the measured socket. The next positive TLS read bounds the
+// previous response, including retransmissions after SSL_write returned.
+uint32_t sample_replies(int fd, uint64_t& start, uint64_t& end) {
+    tcp_info info{};
+    socklen_t size = sizeof(info);
+    start = scratch::stamp();
+    if (getsockopt(fd, IPPROTO_TCP, TCP_INFO, &info, &size) ||
+        size < offsetof(tcp_info, tcpi_total_retrans) + sizeof(info.tcpi_total_retrans))
+        throw std::runtime_error("missing server TCP_INFO retransmission counter");
+    end = scratch::stamp();
+    return info.tcpi_total_retrans;
+}
+#endif
 struct Client : ReplyTarget {
+#ifdef TOWER_SCRATCH
+    scratch::ReplyTcp tcp;
+#endif
 #if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
     scratch::ServerSocket timing;
 #endif
@@ -757,6 +774,7 @@ struct Server {
     uint64_t previous_start = 0, previous_end = 0, wait_ms = 0;
 #endif
 #ifdef TOWER_SCRATCH
+    std::span<scratch::ReplyTcp> reply_tcp;
     std::span<OwnerWatch::PublicationLog> publications;
 #endif
     std::unique_ptr<Device> device;
@@ -1710,6 +1728,10 @@ struct Server {
 #ifdef TOWER_SERVER_TLS
             if (c.tls) {
 #if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
+#ifdef TOWER_SCRATCH
+                if (!reply_tcp.empty() && c.request && !c.timing.write.calls)
+                    c.tcp.at_send = sample_replies(fd, c.tcp.send_start, c.tcp.send_end);
+#endif
                 auto bytes = c.output.size();
                 auto at = timing ? scratch::stamp() : 0;
 #endif
@@ -1737,14 +1759,25 @@ struct Server {
                     const auto slot = (c.sequence - 1)*20 + c.lane - 1;
                     c.timing.slot = slot + 1;
                     sockets[slot] = c.timing;
+#ifdef TOWER_SCRATCH
+                    if (!reply_tcp.empty()) {
+                        c.tcp.slot = slot + 1;
+                        reply_tcp[slot] = c.tcp;
+                    }
+#endif
                 }
 #endif
                 c.request = nullptr;
             }
 #if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
             // Trace registration and SIZ probes must not enter the next GET.
-            if (timing && c.output.empty())
+            if (timing && c.output.empty()) {
                 c.timing = {};
+#ifdef TOWER_SCRATCH
+                if (!reply_tcp.empty())
+                    c.tcp = {};
+#endif
+            }
 #endif
         }
         return true;
@@ -1834,6 +1867,10 @@ struct Server {
 #if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
                 if (timing)
                     c.timing.read.record(at, step == NativeTls::Step::proceed && n > 0 ? n : 0);
+#ifdef TOWER_SCRATCH
+                if (!reply_tcp.empty() && timing && c.timing.read.positive && !c.tcp.read_end)
+                    c.tcp.at_read = sample_replies(fd, c.tcp.read_start, c.tcp.read_end);
+#endif
 #endif
                 if (step != NativeTls::Step::proceed)
                     return step == NativeTls::Step::yield;
@@ -1910,6 +1947,10 @@ struct Server {
 #ifdef TOWER_SCRATCH
         scratch::SocketTrace<scratch::ServerSocket> socket_trace;
         sockets = socket_trace.samples();
+        scratch::SocketTrace<scratch::ReplyTcp> tcp_trace("TOWER_SCRATCH_REPLY_TCP_FD");
+        reply_tcp = tcp_trace.samples();
+        if (!reply_tcp.empty() && sockets.empty())
+            throw std::invalid_argument("reply TCP tracing requires server socket tracing");
         scratch::SocketTrace<OwnerWatch::PublicationLog, 4> commands("TOWER_SCRATCH_PUBLICATION_FD");
         publications = commands.samples();
         if (!publications.empty() && (cfg.shards != publications.size() || !watch_timeline ||
@@ -2032,6 +2073,7 @@ struct Server {
                             shard.sockets = sockets;
 #endif
 #ifdef TOWER_SCRATCH
+                            shard.reply_tcp = reply_tcp;
                             shard.publications = publications;
 #endif
 #ifdef __linux__

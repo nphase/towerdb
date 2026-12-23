@@ -40,6 +40,15 @@ struct ServerSocket {
     uint64_t previous_start = 0, previous_end = 0, wait_ms = 0, parse_start = 0, parsed = 0;
 #endif
 };
+// One row per completed response. A separate descriptor preserves the
+// existing socket trace layout when TCP_INFO is disabled.
+struct ReplyTcp {
+    uint64_t slot = 0;
+    uint64_t read_start = 0, read_end = 0, send_start = 0, send_end = 0;
+    uint32_t at_read = 0, at_send = 0;
+};
+static_assert(sizeof(ReplyTcp) == 48);
+
 struct ClientSocket {
     uint64_t slot = 0, dispatch = 0, readable = 0, polling = 0, gap = 0;
     Transfer write, read;

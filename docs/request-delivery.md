@@ -62,6 +62,8 @@ python3 -B /src/ci/request_tcp.py "/out/client-only/$case_name/requests.tcp" "/o
 python3 -B /src/ci/request_delivery.py "/out/both/$case_name" "/out/both/$case_name/requests.tcp"
 ```
 
+To [sample the server's retransmission counter](reply-tcp.md) before a response and again on the next request, also enable `--reply-tcp` on traced server cases. The additional samples use a separate file.
+
 For [separate hosts](reply-gaps.md#reproduction), add `--request-tcp` alongside `--request-gaps "$CLIENT_GAPS"` on the client. Add `--request-sockets` on traced server cases. Keep the complete schedule and the guarded controller reset. Preserve the untraced comparisons. Use [the cache suite](resident-reads.md#response-control) to include a response-only control at the same offered rate. Transfer the recordings for offline processing after the run.
 
 ```sh

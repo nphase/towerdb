@@ -10,6 +10,8 @@ See the [project update](docs/status.md) for all eight phases, the 100B-key capa
 
 [Interrupting writes on a powered local target](docs/publication-cuts.md) passed 928,000 key checks across 16 restarts. [Crashing during cleanup](docs/relocation-cuts.md) added 580,000 key checks across ten restarts. Physical power-loss testing remains open.
 
+[Per-connection TCP measurements](docs/reply-tcp.md) now cover both ends of a request. Two Linux tests recovered all 1,600 key states after forced restarts. The [206.9 ms SET](docs/remote-reply-slots.md#checking-the-original-47-ms-tail) still lacks a socket trace.
+
 [Reusing replies across storage owners](docs/remote-reply-slots.md) raised scheduled GET p99 in three of four matched pairs on separate VMs. The eight trials reached **270–279 µs cached and 679–697 µs uncached**. All 464,000 recovery checks passed. A [206.9 ms SET](docs/remote-reply-slots.md#checking-the-original-47-ms-tail) kept at least 108 later GETs waiting for 47 ms or more.
 
 [Eight uncached SSD trials](docs/paired-ssd.md) measured 552–611 µs GET p99 with rotating commit metadata and 1.81–1.92 ms with two fixed pages. All eight missed the 250 µs target.

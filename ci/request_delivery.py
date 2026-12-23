@@ -33,13 +33,14 @@ def dominant(row, finish, latest_ready):
 
 
 @contextmanager
-def capture(path, scratch):
+def capture(path, scratch, *, count=LOAD):
+    check(0 < count <= LOAD, "invalid socket sample count")
     check(scratch and scratch["trace"] and "socket_fd" not in scratch, "expected traced server")
     with sealed_recording(SIZE) as fd:
         yield dict(scratch, socket_fd=fd)
         # Copy only after the killed process and the cold recovery check.
-        raw = os.pread(fd, SIZE, 0)
-        check(len(raw) == SIZE, "short server socket recording")
+        raw = os.pread(fd, count*SERVER.size, 0)
+        check(len(raw) == count*SERVER.size, "short server socket recording")
         with (path/"requests.sockets").open("xb") as f:
             f.write(MAGIC)
             for name in ("client", "requests.bin"):
@@ -68,12 +69,13 @@ def intervals(j, server, tcp, admit, ready, sent, earliest):
                 to_admission_ns=admit-rx[1], admitted_to_ready_ns=ready-admit)
 
 
-def read_recording(path):
+def read_recording(path, count=LOAD):
+    check(0 < count <= LOAD, "invalid socket sample count")
     with (path/"requests.sockets").open("rb") as f:
         check(f.read(8) == MAGIC, "unknown server recording")
         client_hash, trace_hash, digest = f.read(32), f.read(32), f.read(32)
-        server = f.read(SIZE+1)
-    check(len(server) == SIZE and sha256(server).digest() == digest, "damaged server recording")
+        server = f.read(count*SERVER.size+1)
+    check(len(server) == count*SERVER.size and sha256(server).digest() == digest, "damaged server recording")
     return client_hash, trace_hash, digest, server
 
 

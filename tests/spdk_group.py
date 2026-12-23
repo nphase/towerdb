@@ -124,10 +124,14 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
     socket_fd = scratch.get("socket_fd") if scratch and request_fd is not None else None
     if socket_fd is not None:
         server_env = dict(server_env, TOWER_SCRATCH_SOCKET_FD=str(socket_fd))
+    reply_tcp_fd = scratch.get("reply_tcp_fd") if scratch and request_fd is not None else None
+    if reply_tcp_fd is not None:
+        assert socket_fd is not None and socket_fd != reply_tcp_fd
+        server_env = dict(server_env, TOWER_SCRATCH_REPLY_TCP_FD=str(reply_tcp_fd))
     publication_fd = scratch.get("publication_fd") if scratch and request_fd is not None else None
     if publication_fd is not None:
         server_env = dict(server_env, TOWER_SCRATCH_PUBLICATION_FD=str(publication_fd))
-    descriptors = watch_fd, request_fd, socket_fd, publication_fd, pulse_fd, pulse_classes, poll_fd, arrival_fd
+    descriptors = watch_fd, request_fd, socket_fd, reply_tcp_fd, publication_fd, pulse_fd, pulse_classes, poll_fd, arrival_fd
     p = subprocess.Popen(cmd, env=server_env, stdout=stdout, stderr=errors,
                          pass_fds=tuple(fd for fd in descriptors if fd is not None))
     try:

@@ -242,6 +242,8 @@ Three [local polling gap controls](socket-returns.md#three-local-restart-control
 
 The [four paired client and server recordings](reply-gaps.md) added 3,840,000 commands, 576,000 accepted timed writes and 232,000 key checks after forced exits on memory-backed NVMe/TCP. The two clock treatments replay the same captures and contribute no additional restarts.
 
+The [paired socket counter test](reply-tcp.md) covered 32,000 local requests, 4,800 accepted durable writes and 1,600 post-restart key checks. The last response on each connection lacks a closing server counter. The report preserves all 40 such intervals across two trials.
+
 ## What would qualify a single node
 
 1. **Measure the requested service.** Run the same 85/15 client with production-sized requests from a separate machine. Report scheduled GET P99 against 250 µs, P99.9, SET P99, completed load, errors and queue growth. Exercise hot keys, uniform reads larger than cache, expiry and cleaning. Retain the slow passes.

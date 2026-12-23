@@ -286,6 +286,7 @@ if __name__ == "__main__":
     cli.add_argument("--queue-origins", type=Path, help="new client-side directory for per-connection queue evidence")
     cli.add_argument("--request-gaps", type=Path, help="new client-side directory for traced SSD polling gaps")
     cli.add_argument("--request-tcp", action="store_true", help="also bracket each traced request with TCP_INFO")
+    cli.add_argument("--reply-tcp", action="store_true", help="sample server TCP_INFO on a traced socket run")
     cli.add_argument("--request-sockets", action="store_true", help="capture server poll and TLS timings")
     cli.add_argument("--publications", action="store_true", help="record all writes and flushes on a traced SSD server")
     cli.add_argument("--scratch-pci", help="explicit BDF for disposable PCIe test slices")
@@ -300,6 +301,8 @@ if __name__ == "__main__":
         check(args.role == "client" and args.suite in MAINTENANCE and
               any(space_arm(case)["trace"] for case in wire_order(args.suite)),
               "request gaps need a traced SSD client suite")
+    if args.reply_tcp:
+        check(args.request_sockets, "--reply-tcp needs --request-sockets on the traced server")
     if args.publications or args.request_sockets:
         check(args.role == "server" and args.output and WIRE_SUITES[args.output.name] in MAINTENANCE
               and space_arm(args.output.name).get("trace"), "storage and socket recordings need a traced PCIe server")
@@ -337,7 +340,10 @@ if __name__ == "__main__":
             os.sched_setaffinity(0, {9})
             with ExitStack() as stack:
                 if args.request_sockets:
-                    from request_delivery import capture
+                    if args.reply_tcp:
+                        from reply_tcp import capture
+                    else:
+                        from request_delivery import capture
                     scratch = stack.enter_context(capture(path, scratch))
                 row = run(path, lambda path, db: measure(args, path, db), mtls=mtls,
                           capture=WIRE_SUITES[path.name] in OWNER_WATCHED, scratch=scratch)

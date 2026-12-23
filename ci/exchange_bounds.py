@@ -102,27 +102,33 @@ def recordings(sources=SOURCES):
 
 
 def load(folder, item, *, receive_times=None):
+    samples, client, origin, routes = read_samples(folder, item, LOAD, 58000, receive_times=receive_times)
+    return samples, groups(client, ()), origin, routes
+
+
+def read_samples(folder, item, count, keys, *, receive_times=None):
+    check(0 < count <= LOAD and count % 16000 == 0 and keys in (800, 58000), "invalid recording geometry")
     row, trace = item["row"], item["trace"]
     root = folder/row["case"]
     raw = (root/"requests.bin").read_bytes()
     client = (root/"client").read_bytes()
-    check(len(raw) == LOAD*REQUEST.size and sha256(raw).hexdigest() == trace["trace_sha256"]
+    check(len(raw) == count*REQUEST.size and sha256(raw).hexdigest() == trace["trace_sha256"]
           and sha256(client).hexdigest() == trace["client_sha256"], "recording mismatch")
-    offsets = array("i", [-1])*LOAD
+    offsets = array("i", [-1])*count
     for i, x in enumerate(REQUEST.iter_unpack(raw)):
         slot = 20*x[1]+x[0]-1
-        check(1 <= x[0] <= 20 and slot < LOAD and offsets[slot] < 0, "server order")
+        check(1 <= x[0] <= 20 and slot < count and offsets[slot] < 0, "server order")
         offsets[slot] = i*REQUEST.size
     front = None
     if "endpoints" in item:
         front = (root/"client-io.bin").read_bytes()
-        check(len(front) == LOAD*CLIENT.size and
+        check(len(front) == count*CLIENT.size and
               sha256(front).hexdigest() == item["endpoints"]["client_io_sha256"], "endpoint mismatch")
-    owners = layout(58000)
+    owners = layout(keys)
     starts, ends, admits, ready, sends = (array("q") for _ in range(5))
     origin, routes = None, [None]*20
     lines = (line.split() for line in client.splitlines() if line.startswith(b"CLIENT "))
-    for slot, ((key, write), parts) in enumerate(zip(requests(58000, LOAD), lines, strict=True)):
+    for slot, ((key, write), parts) in enumerate(zip(requests(keys, count), lines, strict=True)):
         _, lane, seq, kind, at, a, b = parts
         due, start, end = int(at), int(a), int(b)
         x = REQUEST.unpack_from(raw, offsets[slot])
@@ -148,7 +154,7 @@ def load(folder, item, *, receive_times=None):
             # Time at which the socket owner had the result. A local
             # operation needs no transfer after reply readiness.
             receive_times.append(x[18] or x[11])
-    return (starts, ends, admits, ready, sends), groups(client, ()), origin, routes
+    return (starts, ends, admits, ready, sends), client, origin, routes
 
 
 def peers(samples, routes, selected):
