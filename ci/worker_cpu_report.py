@@ -7,9 +7,10 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-import live_pair
+from live_pair import NS, ROW, Row, read_data, size
+from capture_paths import Gaps
 from durable_report import check
-from live_capture import CPU, NS, ROW, Row, read_data, size
+from live_capture import CPU
 from read_interval_report import compare
 from stream_check import TARGET_NS, fields, verify
 
@@ -48,7 +49,15 @@ def dispatch(rows, rate, cpu):
         if r.worker_end-r.worker_start >= TARGET_NS:
             groups[r.slot % 2].append((r.worker_start, r.worker_end, cpu[i] if cpu is not None else None))
     pollers = [Poller(group) for group in groups]
-    totals = Counter(gets=0, late=0, after=0, gap=0, wait=0, wall=0)
+    # Only the longest attempt of each captured command is known.
+    # Attempts on a single poller must be disjoint, even across sockets.
+    calls = []
+    for worker in range(2):
+        visits = [r for r in rows if r.slot%2 == worker and r.inside_end > r.inside_start]
+        Gaps((r.inside_start, r.inside_end) for r in visits)  # Also check across GET and SET.
+        calls.append([Gaps((r.inside_start, r.inside_end) for r in visits if r.get == kind)
+                      for kind in (0, 1)])
+    totals = Counter(gets=0, late=0, after=0, gap=0, wait=0, wall=0, other=0, get_ns=0, set_ns=0)
     if cpu is not None:
         totals.update(off=0, inactive=0)
     for r in rows:
@@ -63,6 +72,13 @@ def dispatch(rows, rate, cpu):
             continue
         totals["after"] += 1
         wall, off = pollers[r.slot % 2].inside(available, r.sent)
+        # This lane's previous reply is complete and its next send
+        # hasn't started, so any overlapping attempt is on another lane.
+        write, read = (group.elapsed(available, r.sent) for group in calls[r.slot % 2])
+        check(write+read <= r.sent-available, "double-counted worker attempts")
+        totals["other"] += write+read >= TARGET_NS
+        totals["get_ns"] += read
+        totals["set_ns"] += write
         totals["gap"] += wall >= TARGET_NS
         totals["wait"] += r.sent-available
         totals["wall"] += wall
@@ -105,7 +121,23 @@ def table(trials):
         off = f'{t["off"]/1e6:.3f}' if "off" in t else "—"
         lines.append(f'| {t["trial"]} | {t["gets"]:,} | {t["late"]:,} | {t["after"]:,} | {t["gap"]:,} | '
                      f'{missed} | {t["wait"]/1e6:.3f} | {t["wall"]/1e6:.3f} | {off} |')
+    lines.extend(["", "| Trial | Other socket ≥250 µs | GET attempts ms | SET attempts ms |",
+                  "|---|---:|---:|---:|"])
+    for t in trials:
+        lines.append(f'| {t["trial"]} | {t["other"]:,} | {t["get_ns"]/1e6:.3f} | {t["set_ns"]/1e6:.3f} |')
     return lines
+
+
+def trial_table(folder, order):
+    rows = ["| Trial | Recorded | Durable SETs | IDs checked | GET p99 ms | Late GETs | Missed seconds |",
+            "|---|---|---:|---:|---:|---:|---:|"]
+    for t in compare(folder, order):
+        name = t["trial"]
+        r = json.loads((folder/name/"verified.json").read_text())["recovered"]
+        recorded = "yes" if "worker_cpu" in t.get("capture", {}) else "no"
+        rows.append(f'| {name} | {recorded} | {t["sets"]:,} | {r["checked"]:,} | '
+                    f'{t["p99_ms"]:.3f} | {t["late"]:,} | {t["missed"]} |')
+    return rows
 
 
 if __name__ == "__main__":
@@ -115,4 +147,7 @@ if __name__ == "__main__":
     cli.add_argument("--json", action="store_true")
     args = cli.parse_args()
     trials = report(args.folder, args.order)
-    print(json.dumps(trials, indent=2) if args.json else "\n".join(table(trials)))
+    if args.json:
+        print(json.dumps(trials, indent=2))
+    else:
+        print("\n".join([*trial_table(args.folder, args.order), "", *table(trials)]))

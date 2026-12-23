@@ -73,6 +73,16 @@ The second command checks the archived evidence and requires the repository's re
 
 A [subsequent unplanned timeout](live-capture.md#lower-rate-timeout-with-automatic-recovery) exercised the same path during a 3,000/s benchmark. It preserved 1,491 acknowledged SETs and 10 unresolved SET attempts. All 16,000 IDs passed the restart scan, including the attempted version on the socket that timed out.
 
+### Recovery after a delayed shutdown
+
+After the [failed prepared-value control](client-cpu.md#failed-first-comparison), the harness keeps the client error while it waits for the server and software target to exit. If the first wait times out, a second wait on the same process must confirm SIGKILL. No new process may attach while termination is unconfirmed. A successful recovery still leaves the original performance test failed.
+
+[The repeat](results/live-interruption/late-exit) stopped a real four-owner server during a 16,000/s schedule. A GET on connection 4 timed out after five seconds without progress. The client had verified 16,163 replies. We injected a timeout on the first shutdown wait for each of the server and SPDK target, then required the actual exit status from both children. This checks error handling without claiming that either process really took 15 seconds to exit.
+
+The original sealed prefix described 2,424 acknowledged SETs and 20 unresolved commands. Of those, three were SETs. All three matched their attempted values after restart. The scan checked 15,847 present records and 153 absences. The four controllers reported zero bytes written during recovery. No completed performance or CPU trace was published. This validates the new recovery path on a disposable RAM-backed target. It cannot recover the lost control images or establish physical power-loss survival.
+
+Run `TMPDIR=/dev/shm python3 -B /src/ci/timeout_trial.py /out/late --late-exit` in the disposable SPDK build directory, then run `python3 -B tests/interrupted_recovery.py` from the repository root to verify the checked-in evidence.
+
 ## Cross-runtime SPDK recovery
 
 All four stopped images and eight full online scans passed. Across four interrupted schedules the client verified 5,765 SET replies and left nine attempted SETs unresolved. All nine keys contained their previous state. The two reopenings of each image agreed on every ID and finished with matching image hashes. The two readers of one image count as one interruption.

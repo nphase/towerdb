@@ -7,7 +7,8 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"ci"))
-from worker_cpu_report import Poller, Row, dispatch, fields, report, table, verify
+from worker_cpu_report import Poller, Row, dispatch, fields, report, table, trial_table, verify
+from live_pair_report import report as paired_report, SSD_FLOOR
 from live_cut import prefixes
 
 
@@ -31,7 +32,14 @@ rows = [Row(i, 1, 0, 0, 100000, 0, 590000, 590001, 900000+i, 2,
             0, 0, 0, 0, 0, 600000 if i == 2 else 0) for i in range(3)]
 result = dispatch(rows, 20000, [-1, -1, 100000])
 assert result == dict(gets=3, late=3, after=3, gap=2, wait=1470000, wall=980000,
-                      off=780000, inactive=2)
+                      off=780000, inactive=2, other=0, get_ns=0, set_ns=0)
+# Another connection on the same worker is inside a SET attempt.
+# The second worker's simultaneous attempt never counts on this lane.
+busy = [*rows, rows[1]._replace(slot=3, get=0, sent=160000, inside_start=160000, inside_end=500000),
+        rows[0]._replace(slot=4, get=0, sent=230000, inside_start=230000, inside_end=570000)]
+sample = dispatch(busy, 20000, None)
+assert sample["other"] == 3 and sample["set_ns"] == 1020000
+reject(dispatch, [*busy, busy[-1]._replace(slot=6)], 20000, None)
 reject(dispatch, rows, 20000, [0, 0])
 
 base = root/"docs/results/reclaim-reads"
@@ -60,3 +68,23 @@ cut = prefixes(plan, items, sum(l.startswith("WINDOW ") for l in lines))
 assert (cut["replies"], cut["acknowledged_sets"], cut["unresolved_commands"]) == (31372, 2905, 19)
 assert len(cut["pending"]) == 7 and cut["pending"][99999998508-plan["live_first"]] == 19189
 assert not any((second/name).exists() for name in ("verified.json", "interrupted.json"))
+
+repeat = base/"client-cpu"
+order = "FGGFGFFG"
+assert "\n".join(trial_table(repeat, order)) in doc
+recorded = report(repeat, order)
+assert "\n".join(table(recorded)) in doc
+assert [t["trial"] for t in recorded] == ["3-G", "4-F", "7-F", "8-G"]
+assert [sum(t[k] for t in recorded) for k in
+        ("gets", "late", "after", "gap", "other", "inactive")] == [68400, 2023, 1972, 1472, 993, 0]
+assert sum(t["worker_cpu"]["gaps"] for t in recorded) == 2307
+assert sum(t["worker_cpu"]["off_ns"] for t in recorded) == 0
+for i, mode in enumerate(order, 1):
+    r = json.loads((repeat/f"{i}-{mode}"/"verified.json").read_text())["recovered"]
+    assert (r["checked"], r["expired"], r["persistent"]) == (16000, 339, 15661)
+    assert r["over_budget_seconds"] == r["seconds"] == 16
+    assert sum(r["owner_counts"]["sets"]) == 5400
+counts = [t["counts"][SSD_FLOOR] for t in paired_report(repeat, order)]
+assert [t["late"] for t in counts] == [0, 0, 261, 417]
+assert counts[2]["clipped"] == 261 and counts[3]["get_head"] == 417
+assert sum(t["wait"] for t in counts) == 639 and not any(t["data"] for t in counts)

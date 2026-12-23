@@ -136,6 +136,26 @@ assert sum(row["recovery"]["bytes_written"]) == 40960
 assert "SET TCP receive timeout" in (timeout/"timeout.txt").read_text()
 assert b"CAPTURE " not in (timeout/"stream.txt").read_bytes()
 
+delayed = base/"late-exit"
+row = json.loads((delayed/"interrupted.json").read_text())
+receipt = row["recovered"]
+p, windows, cut = verify_prefix(delayed/"stream.txt", receipt)
+assert p["keys"] == receipt["checked"] == 16000 and p["live_first"] == 10**11-16000
+assert p["capture_cpu"] == 1 and (p["capture_first"], p["capture_last"]) == (1, 3)
+assert p["rate"] == 16000 and p["seconds"] == 70 and p["read_seconds"] == 10
+assert len(windows) == 1 and not windows[0]["refused"]
+assert cut["acknowledged_sets"] == sum(receipt["owner_counts"]["sets"]) == 2424
+assert cut["replies"] == 16163 and cut["unresolved_commands"] == 20
+assert len(cut["pending"]) == receipt["pending_attempted"] == 3
+assert receipt["pending_previous"] == receipt["pending_indistinguishable"] == 0
+assert receipt["persistent"] == 15847 and receipt["expired"] == 153
+assert row["recovery"]["bytes_written"] == [0]*4
+assert not (delayed/"verified.json").exists() and b"CAPTURE " not in (delayed/"stream.txt").read_bytes()
+log = (delayed/"timeout.txt").read_text().splitlines()
+assert len(log) == 5 and "GET TCP receive timeout" in log[0]
+assert log[1:3] == ["late shutdown confirmation, waiting for process exit"]*2
+assert log[3] == "confirmed server and target exits after simulated wait timeouts"
+
 rows = [inspect(base/f"{writer}-{window}", writer, window) for window in (6, 8) for writer in ("native", "seastar")]
 
 # Replacements are created with a fresh target, a distinct namespace and

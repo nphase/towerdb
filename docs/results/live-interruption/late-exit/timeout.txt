@@ -1,0 +1,5 @@
+latency: benchmark request failed, incomplete results, lane=4 seq=808 GET TCP receive timeout no_progress_ns=5000003377 max_poll_gap_ns=9835833 unsent_bytes=0 expected_bytes_left=8201 live_id=99999985103 owner=1 dispatch_ns=126
+late shutdown confirmation, waiting for process exit
+late shutdown confirmation, waiting for process exit
+confirmed server and target exits after simulated wait timeouts
+verified after timeout 16000 IDs, 2424 acknowledged SETs, 3 unresolved SETs
