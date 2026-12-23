@@ -35,7 +35,7 @@ def checked(series, order, n, rate):
         assert t["late"] == sum(s["late"] for s in r["phases"])
         delay = r["delay"]
         assert t["late"] == sum(delay[k] for k in ("rtt_only", "dispatch_only", "both", "combined"))
-        if rate == 3000 and series in ("pilot", "early"):
+        if rate == 3000:
             assert delay["after_get"] == delay["after_set"] == delay["blocked"] == 0
         assert t["missed"] == sum(s["deadlines"]["missed_seconds"] for s in r["phases"])
         assert r["written"] + r["resumed"] == t["write_bytes"]
@@ -90,6 +90,24 @@ for control, paced in (early[:2], early[:1:-1]):
     assert .330 <= d["resumed"]/a["resumed"] <= .331
     assert .312 <= paced["write_bytes"]/control["write_bytes"] <= .315
     assert [v["p99_ns"] < w["p99_ns"] for v, w in zip(d["phases"], a["phases"], strict=True)] == [True, False, True]
+
+
+later = million("later", "HEEH", 3000, 399, [0]*4)
+for control, paced in (later[:2], later[:1:-1]):
+    h, e = control["read_interval"], paced["read_interval"]
+    assert e["indices"] == list(range(1, 7)) and e["quiet_indices"] == list(range(8, 30))
+    assert h["stale"] == e["stale"] == 58368
+    assert abs(paced["settlement"]["stale_pages"] - control["settlement"]["stale_pages"]) == 3
+    assert .699 <= e["resumed"]/h["resumed"] <= .700
+    assert .744 <= paced["write_bytes"]/control["write_bytes"] <= .745
+    assert [v["p99_ns"] < w["p99_ns"] for v, w in zip(e["phases"], h["phases"], strict=True)] == [True, False, True]
+    assert 22000 < e["matched"]["median_ns"] - h["matched"]["median_ns"] < 31000
+    assert e["quiet"]["median_ns"] < h["quiet"]["median_ns"]
+
+slow = early + later
+assert sum(t["gets"] for t in slow) == 3168000 and sum(t["sets"] for t in slow) == 432000
+assert sum(t["read_interval"]["delay"]["rtt_only"] for t in slow) == 378 + 317
+assert not any(t["peak_backlog"] for t in slow)
 
 
 def reject(run):

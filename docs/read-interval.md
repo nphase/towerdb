@@ -114,6 +114,55 @@ After reintroducing writes, pacing saved 66.9–67.0% of controller bytes at nea
 
 Of 1,584,000 GETs, 448 took at least 250 µs. In 378 cases the round trip alone reached the deadline. No GET waited behind a previous reply. The one failing second out of 600 came in [run 1-A](results/reclaim-reads/continuous/early/1-A/stream.txt) at second 77, well after the ordinary cleaner was idle. There were 78 late GETs out of 3,000. Scheduled p99 reached 383.5 µs, dispatch delay p99 reached 2.3 µs and round-trip p99 reached 373.2 µs. There was no backlog at the second boundary. Those percentiles describe separate distributions. The stream cannot establish what delayed the replies. All 216,000 SETs succeeded and all four million key checks passed.
 
+## One million keys at 76%
+
+In [four runs at 3,000/s](results/reclaim-reads/continuous/later), both paced runs wrote **30.0% less after resumption** and 25.6% less across the whole test. All four runs had the same stale page count at the pause and differed by just three pages after final settlement. Each pair started at the same occupancy, so the resumed savings cannot be explained by leaving substantial cleanup unfinished. Resumed SET p99 fell 28–42 µs. Resumed GET p99 fell 3–12 µs. The read-only interval cost 9–13 µs more at GET p99.
+
+| Run | First GET p99 µs | Read-only GET p99 µs | Resumed GET p99 µs | First SET p99 µs | Resumed SET p99 µs |
+|---|---:|---:|---:|---:|---:|
+| 1-H | 116.9 | 110.1 | 118.0 | 235.5 | 238.1 |
+| 2-E | 108.4 | 119.4 | 106.1 | 201.2 | 196.6 |
+| 3-E | 105.7 | 116.5 | 108.0 | 197.6 | 198.7 |
+| 4-H | 111.2 | 103.0 | 111.1 | 227.8 | 226.3 |
+
+| Run | First late | Read-only late | Resumed late | Failing seconds | Peak backlog | Matched seconds | Late in matched seconds | Worst matched p99 µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-H | 34 | 22 | 38 | 0 | 0 | 6 | 11 | 116.0 |
+| 2-E | 36 | 35 | 31 | 0 | 0 | 6 | 2 | 138.2 |
+| 3-E | 32 | 26 | 36 | 0 | 0 | 6 | 3 | 135.4 |
+| 4-H | 42 | 14 | 53 | 0 | 0 | 6 | 2 | 102.4 |
+
+| Run | Cleaning commits during reads | Idle confirmed s | Stale at pause | First bytes | Resumed bytes | Final stale | Final idle s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1-H | 4 | 0.50 | 58,368 | 6,017,179,648 | 10,422,611,968 | 63,423 | 0.49 |
+| 2-E | 78,791 | 6.50 | 58,368 | 4,944,125,952 | 7,294,713,856 | 63,426 | 7.12 |
+| 3-E | 78,791 | 6.50 | 58,368 | 4,944,125,952 | 7,294,713,856 | 63,426 | 7.07 |
+| 4-H | 4 | 0.50 | 58,368 | 6,017,179,648 | 10,422,611,968 | 63,423 | 0.48 |
+
+| Run | Cleaning GET µs | Cleaning RTT µs | Quiet seconds | Quiet GET µs | Quiet RTT µs | Quiet late | Quiet failing seconds | Resumed write ratio | Of which copies |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-H | 108.9 | 107.6 | 22 | 109.7 | 108.7 | 10 | 0 | 47.08 | 41.43 |
+| 2-E | 131.7 | 130.3 | 22 | 103.8 | 103.5 | 26 | 0 | 32.95 | 28.39 |
+| 3-E | 130.0 | 130.0 | 22 | 102.1 | 101.9 | 16 | 0 | 32.95 | 28.39 |
+| 4-H | 99.7 | 99.5 | 22 | 102.7 | 102.4 | 10 | 0 | 47.08 | 41.43 |
+
+| Run | GETs ≥250 µs | RTT only | Dispatch only | Both | Sum only | Waited on GET | Waited on SET | Late with prior wait | Slowest GET µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-H | 94 | 66 | 6 | 0 | 22 | 0 | 0 | 0 | 981.8 |
+| 2-E | 102 | 86 | 9 | 0 | 7 | 0 | 0 | 0 | 1,527.2 |
+| 3-E | 94 | 83 | 6 | 0 | 5 | 0 | 0 | 0 | 1,398.2 |
+| 4-H | 109 | 82 | 15 | 0 | 12 | 0 | 0 | 0 | 1,211.1 |
+
+All 600 one-second GET p99s passed. There were 399 late GETs in 1,584,000, with 317 reaching 250 µs on the round trip alone. No GET waited for a previous reply. All 216,000 durable SETs succeeded and all four million key checks passed.
+
+The first six seconds had observed cleanup in both paced runs. The median one-second GET p99 was 23 and 30 µs higher than in the matched controls. The difference went away during seconds 8 through 29 when all runs were quiet. The paced runs still had 42 individual late replies in those quiet periods compared with 20 in the controls. A lower median does not rule out occasional long replies.
+
+The [earlier uninterrupted experiment](cleanup-room.md#adding-idle-drain-at-76) found a 37.8% reduction over two mixed minutes. The current comparison allows deferred work to finish twice. The fixtures used different VMs, so the change in savings cannot be attributed solely to the pause.
+
+## Decision
+
+Keep page pacing and the idle drain optional. The cost of copying live data still dominates resumed writes. Both triggers improved mixed GET p99 with pacing at 3,000/s, while read-only p99 increased. Repeat across full log turnover with independent client and storage hosts before changing defaults. Reconcile drive wear separately from controller traffic.
+
 ## Reproduce
 
 Use the [Linux SPDK fixture](idle-drain.md#reproduce) and a fresh output path per command. The scripts use four temporary files, separate source reads, durable publication and zero TowerDB value cache. Every arm of one series starts from identical sealed images. At 75% compare A with D. At 76% compare H with E. A and H use ordinary automatic cleanup. D and E add page pacing and a 100 ms idle drain.

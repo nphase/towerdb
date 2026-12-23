@@ -1,0 +1,180 @@
+keys=1000000 max_value_bytes=8192 clients=20 rate=3000 seconds=150 capacity=1 live_format=4 live_first=99999000000 max_key_bytes=8 write_keys=1000000 churn_ms=100 read_seconds=30 preload_owners=4 verify_preload=1 windows=1 stream_slots=16384 poll_workers=2
+PRELOAD groups=142871 elapsed_ns=25468359588
+SCHEDULE_NS 2084335145091
+WINDOW second=1 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=115711 p999_ns=205823 max_ns=428351 dispatch_p99_ns=283 rtt_p99_ns=114687 set_p99_ns=216319 blocked_ns=0 other_ns=663522 peak_kib=73356
+WINDOW second=2 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=147199 p999_ns=209663 max_ns=282592 dispatch_p99_ns=322 rtt_p99_ns=141311 set_p99_ns=232191 blocked_ns=0 other_ns=640839 peak_kib=73472
+WINDOW second=3 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=104447 p999_ns=134143 max_ns=155125 dispatch_p99_ns=243 rtt_p99_ns=104319 set_p99_ns=197631 blocked_ns=0 other_ns=305871 peak_kib=73472
+WINDOW second=4 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=108031 p999_ns=136703 max_ns=194311 dispatch_p99_ns=241 rtt_p99_ns=107903 set_p99_ns=202495 blocked_ns=0 other_ns=312248 peak_kib=73472
+WINDOW second=5 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=109055 p999_ns=149759 max_ns=194318 dispatch_p99_ns=261 rtt_p99_ns=109055 set_p99_ns=219647 blocked_ns=0 other_ns=304217 peak_kib=73472
+WINDOW second=6 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=106367 p999_ns=145151 max_ns=241439 dispatch_p99_ns=247 rtt_p99_ns=106111 set_p99_ns=199423 blocked_ns=0 other_ns=478902 peak_kib=73472
+WINDOW second=7 gets=2550 sets=450 refused=0 late=3 backlog=0 p99_ns=128127 p999_ns=350719 max_ns=421969 dispatch_p99_ns=253 rtt_p99_ns=127999 set_p99_ns=208639 blocked_ns=0 other_ns=302174 peak_kib=73472
+WINDOW second=8 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=111231 p999_ns=159487 max_ns=162393 dispatch_p99_ns=230 rtt_p99_ns=111103 set_p99_ns=212479 blocked_ns=0 other_ns=313240 peak_kib=73472
+WINDOW second=9 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=100863 p999_ns=116991 max_ns=233236 dispatch_p99_ns=263 rtt_p99_ns=99967 set_p99_ns=185087 blocked_ns=0 other_ns=309339 peak_kib=73472
+WINDOW second=10 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=102399 p999_ns=126335 max_ns=154846 dispatch_p99_ns=281 rtt_p99_ns=102271 set_p99_ns=178431 blocked_ns=0 other_ns=318819 peak_kib=73472
+WINDOW second=11 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=102015 p999_ns=126975 max_ns=142875 dispatch_p99_ns=318 rtt_p99_ns=101759 set_p99_ns=192511 blocked_ns=0 other_ns=333593 peak_kib=73472
+WINDOW second=12 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=117119 p999_ns=161279 max_ns=178207 dispatch_p99_ns=277 rtt_p99_ns=116991 set_p99_ns=194303 blocked_ns=0 other_ns=332219 peak_kib=73472
+WINDOW second=13 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=102527 p999_ns=118271 max_ns=127254 dispatch_p99_ns=230 rtt_p99_ns=102399 set_p99_ns=181247 blocked_ns=0 other_ns=285614 peak_kib=73472
+WINDOW second=14 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=103039 p999_ns=123775 max_ns=211078 dispatch_p99_ns=253 rtt_p99_ns=102783 set_p99_ns=183295 blocked_ns=0 other_ns=418335 peak_kib=73472
+WINDOW second=15 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=120575 p999_ns=148223 max_ns=570114 dispatch_p99_ns=240 rtt_p99_ns=120447 set_p99_ns=222463 blocked_ns=0 other_ns=296985 peak_kib=73472
+WINDOW second=16 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=107007 p999_ns=139263 max_ns=197693 dispatch_p99_ns=230 rtt_p99_ns=106879 set_p99_ns=199679 blocked_ns=0 other_ns=339604 peak_kib=73472
+WINDOW second=17 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=105343 p999_ns=148223 max_ns=175512 dispatch_p99_ns=300 rtt_p99_ns=105215 set_p99_ns=196607 blocked_ns=0 other_ns=352048 peak_kib=73472
+WINDOW second=18 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=107391 p999_ns=130943 max_ns=145347 dispatch_p99_ns=4039 rtt_p99_ns=104703 set_p99_ns=188415 blocked_ns=0 other_ns=1543836 peak_kib=73472
+WINDOW second=19 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=101759 p999_ns=119807 max_ns=260697 dispatch_p99_ns=284 rtt_p99_ns=101631 set_p99_ns=187135 blocked_ns=0 other_ns=484423 peak_kib=73472
+WINDOW second=20 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=111103 p999_ns=142847 max_ns=170381 dispatch_p99_ns=281 rtt_p99_ns=110975 set_p99_ns=220415 blocked_ns=0 other_ns=310364 peak_kib=73472
+WINDOW second=21 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=102655 p999_ns=151551 max_ns=220470 dispatch_p99_ns=252 rtt_p99_ns=102399 set_p99_ns=210431 blocked_ns=0 other_ns=300740 peak_kib=73472
+WINDOW second=22 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=103935 p999_ns=127359 max_ns=144532 dispatch_p99_ns=261 rtt_p99_ns=103679 set_p99_ns=196863 blocked_ns=0 other_ns=322681 peak_kib=73472
+WINDOW second=23 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=102655 p999_ns=111615 max_ns=129427 dispatch_p99_ns=272 rtt_p99_ns=102527 set_p99_ns=183039 blocked_ns=0 other_ns=315618 peak_kib=73472
+WINDOW second=24 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=111103 p999_ns=148479 max_ns=164229 dispatch_p99_ns=271 rtt_p99_ns=110975 set_p99_ns=192511 blocked_ns=0 other_ns=303643 peak_kib=73472
+WINDOW second=25 gets=2550 sets=450 refused=0 late=5 backlog=0 p99_ns=183807 p999_ns=277503 max_ns=294564 dispatch_p99_ns=9727 rtt_p99_ns=179711 set_p99_ns=260095 blocked_ns=0 other_ns=1155796 peak_kib=73472
+WINDOW second=26 gets=2550 sets=450 refused=0 late=12 backlog=0 p99_ns=204287 p999_ns=288255 max_ns=306102 dispatch_p99_ns=7527 rtt_p99_ns=196095 set_p99_ns=268287 blocked_ns=0 other_ns=758559 peak_kib=73472
+WINDOW second=27 gets=2550 sets=450 refused=0 late=5 backlog=0 p99_ns=106495 p999_ns=427007 max_ns=701187 dispatch_p99_ns=254 rtt_p99_ns=106367 set_p99_ns=186111 blocked_ns=0 other_ns=302778 peak_kib=73472
+WINDOW second=28 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=103039 p999_ns=153343 max_ns=203123 dispatch_p99_ns=236 rtt_p99_ns=103039 set_p99_ns=192511 blocked_ns=0 other_ns=351036 peak_kib=73472
+WINDOW second=29 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=101759 p999_ns=128127 max_ns=135618 dispatch_p99_ns=251 rtt_p99_ns=101759 set_p99_ns=210687 blocked_ns=0 other_ns=302384 peak_kib=73472
+WINDOW second=30 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=116607 p999_ns=159743 max_ns=165072 dispatch_p99_ns=258 rtt_p99_ns=116479 set_p99_ns=212479 blocked_ns=0 other_ns=309696 peak_kib=73472
+WINDOW second=31 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=117503 p999_ns=163071 max_ns=320010 dispatch_p99_ns=249 rtt_p99_ns=117375 set_p99_ns=208127 blocked_ns=0 other_ns=299615 peak_kib=73472
+WINDOW second=32 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=111103 p999_ns=146431 max_ns=156826 dispatch_p99_ns=264 rtt_p99_ns=111103 set_p99_ns=203775 blocked_ns=0 other_ns=301911 peak_kib=73472
+WINDOW second=33 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=100991 p999_ns=134399 max_ns=228530 dispatch_p99_ns=246 rtt_p99_ns=100607 set_p99_ns=191487 blocked_ns=0 other_ns=446618 peak_kib=73472
+WINDOW second=34 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=106623 p999_ns=136447 max_ns=162206 dispatch_p99_ns=299 rtt_p99_ns=106495 set_p99_ns=197887 blocked_ns=0 other_ns=317682 peak_kib=73472
+WINDOW second=35 gets=2550 sets=450 refused=0 late=3 backlog=0 p99_ns=104063 p999_ns=361471 max_ns=995646 dispatch_p99_ns=288 rtt_p99_ns=103935 set_p99_ns=187903 blocked_ns=0 other_ns=319473 peak_kib=73472
+WINDOW second=36 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=102271 p999_ns=129535 max_ns=154150 dispatch_p99_ns=294 rtt_p99_ns=102143 set_p99_ns=209663 blocked_ns=0 other_ns=315291 peak_kib=73472
+WINDOW second=37 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=107135 p999_ns=131327 max_ns=134417 dispatch_p99_ns=321 rtt_p99_ns=106239 set_p99_ns=186623 blocked_ns=0 other_ns=341563 peak_kib=73472
+WINDOW second=38 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=100479 p999_ns=121343 max_ns=146333 dispatch_p99_ns=228 rtt_p99_ns=100479 set_p99_ns=185343 blocked_ns=0 other_ns=286515 peak_kib=73472
+WINDOW second=39 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=102399 p999_ns=149759 max_ns=207172 dispatch_p99_ns=231 rtt_p99_ns=102271 set_p99_ns=182783 blocked_ns=0 other_ns=298136 peak_kib=73472
+WINDOW second=40 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=102271 p999_ns=120063 max_ns=125862 dispatch_p99_ns=227 rtt_p99_ns=102015 set_p99_ns=192767 blocked_ns=0 other_ns=297592 peak_kib=73472
+WINDOW second=41 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=101375 p999_ns=113407 max_ns=179997 dispatch_p99_ns=246 rtt_p99_ns=101119 set_p99_ns=187647 blocked_ns=0 other_ns=329873 peak_kib=73472
+WINDOW second=42 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=100735 p999_ns=120575 max_ns=139163 dispatch_p99_ns=270 rtt_p99_ns=100479 set_p99_ns=184319 blocked_ns=0 other_ns=343265 peak_kib=73472
+WINDOW second=43 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=101503 p999_ns=116351 max_ns=167499 dispatch_p99_ns=274 rtt_p99_ns=101375 set_p99_ns=186367 blocked_ns=0 other_ns=294148 peak_kib=73472
+WINDOW second=44 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=102271 p999_ns=124543 max_ns=133406 dispatch_p99_ns=229 rtt_p99_ns=102271 set_p99_ns=185087 blocked_ns=0 other_ns=286304 peak_kib=73472
+WINDOW second=45 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=104063 p999_ns=138751 max_ns=676132 dispatch_p99_ns=276 rtt_p99_ns=103295 set_p99_ns=213759 blocked_ns=0 other_ns=353344 peak_kib=73472
+WINDOW second=46 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=110079 p999_ns=165119 max_ns=189210 dispatch_p99_ns=259 rtt_p99_ns=109823 set_p99_ns=190975 blocked_ns=0 other_ns=300671 peak_kib=73472
+WINDOW second=47 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=104703 p999_ns=158975 max_ns=426049 dispatch_p99_ns=263 rtt_p99_ns=104703 set_p99_ns=203263 blocked_ns=0 other_ns=310856 peak_kib=73472
+WINDOW second=48 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=103935 p999_ns=125439 max_ns=163518 dispatch_p99_ns=289 rtt_p99_ns=103551 set_p99_ns=185087 blocked_ns=0 other_ns=322395 peak_kib=73472
+WINDOW second=49 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=104575 p999_ns=111359 max_ns=120361 dispatch_p99_ns=279 rtt_p99_ns=104447 set_p99_ns=190719 blocked_ns=0 other_ns=304100 peak_kib=73472
+WINDOW second=50 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=103679 p999_ns=118143 max_ns=170465 dispatch_p99_ns=254 rtt_p99_ns=103551 set_p99_ns=188927 blocked_ns=0 other_ns=301487 peak_kib=73472
+WINDOW second=51 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=102655 p999_ns=117247 max_ns=122681 dispatch_p99_ns=281 rtt_p99_ns=102527 set_p99_ns=187391 blocked_ns=0 other_ns=283379 peak_kib=73472
+WINDOW second=52 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=103295 p999_ns=116863 max_ns=249677 dispatch_p99_ns=244 rtt_p99_ns=103167 set_p99_ns=188415 blocked_ns=0 other_ns=306031 peak_kib=73472
+WINDOW second=53 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=106367 p999_ns=146687 max_ns=210704 dispatch_p99_ns=254 rtt_p99_ns=105983 set_p99_ns=196607 blocked_ns=0 other_ns=412742 peak_kib=73472
+WINDOW second=54 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=105855 p999_ns=128383 max_ns=137161 dispatch_p99_ns=269 rtt_p99_ns=105727 set_p99_ns=201215 blocked_ns=0 other_ns=308060 peak_kib=73472
+WINDOW second=55 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=107391 p999_ns=138239 max_ns=423485 dispatch_p99_ns=241 rtt_p99_ns=107263 set_p99_ns=199423 blocked_ns=0 other_ns=310390 peak_kib=73472
+WINDOW second=56 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=104703 p999_ns=128639 max_ns=167320 dispatch_p99_ns=274 rtt_p99_ns=104703 set_p99_ns=193535 blocked_ns=0 other_ns=303305 peak_kib=73472
+WINDOW second=57 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=105599 p999_ns=142079 max_ns=169761 dispatch_p99_ns=263 rtt_p99_ns=105343 set_p99_ns=188415 blocked_ns=0 other_ns=288985 peak_kib=73472
+WINDOW second=58 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=105215 p999_ns=125951 max_ns=195818 dispatch_p99_ns=262 rtt_p99_ns=105087 set_p99_ns=186367 blocked_ns=0 other_ns=297061 peak_kib=73472
+WINDOW second=59 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=105343 p999_ns=124287 max_ns=136487 dispatch_p99_ns=230 rtt_p99_ns=105215 set_p99_ns=189695 blocked_ns=0 other_ns=296557 peak_kib=73472
+WINDOW second=60 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=105471 p999_ns=146943 max_ns=148728 dispatch_p99_ns=298 rtt_p99_ns=105343 set_p99_ns=204031 blocked_ns=0 other_ns=330021 peak_kib=73472
+PHASE index=1 gets=153000 sets=27000 late=36 p99_ns=108415 set_p99_ns=201215 rtt_p99_ns=107903 dispatch_p99_ns=304 max_ns=995646 first_sent_ns=177 last_set_ns=59998482985 last_reply_ns=59999728417
+WINDOW second=61 gets=3000 sets=0 refused=0 late=2 backlog=0 p99_ns=138239 p999_ns=203519 max_ns=823382 dispatch_p99_ns=342 rtt_p99_ns=135935 set_p99_ns=0 blocked_ns=0 other_ns=1242778 peak_kib=73472
+WINDOW second=62 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=136703 p999_ns=186111 max_ns=213669 dispatch_p99_ns=349 rtt_p99_ns=136447 set_p99_ns=0 blocked_ns=0 other_ns=586197 peak_kib=73472
+WINDOW second=63 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=131839 p999_ns=158463 max_ns=218648 dispatch_p99_ns=517 rtt_p99_ns=131583 set_p99_ns=0 blocked_ns=0 other_ns=544936 peak_kib=73472
+WINDOW second=64 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=131583 p999_ns=154623 max_ns=182930 dispatch_p99_ns=4335 rtt_p99_ns=129023 set_p99_ns=0 blocked_ns=0 other_ns=2224094 peak_kib=73472
+WINDOW second=65 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=115455 p999_ns=140543 max_ns=192659 dispatch_p99_ns=3635 rtt_p99_ns=114687 set_p99_ns=0 blocked_ns=0 other_ns=1612061 peak_kib=73472
+WINDOW second=66 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=108671 p999_ns=133119 max_ns=168427 dispatch_p99_ns=3231 rtt_p99_ns=108031 set_p99_ns=0 blocked_ns=0 other_ns=1513173 peak_kib=73472
+WINDOW second=67 gets=3000 sets=0 refused=0 late=6 backlog=0 p99_ns=110463 p999_ns=410623 max_ns=936831 dispatch_p99_ns=3123 rtt_p99_ns=110335 set_p99_ns=0 blocked_ns=0 other_ns=1182842 peak_kib=73472
+WINDOW second=68 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=102271 p999_ns=113919 max_ns=141797 dispatch_p99_ns=2887 rtt_p99_ns=100863 set_p99_ns=0 blocked_ns=0 other_ns=1428624 peak_kib=73472
+WINDOW second=69 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=103935 p999_ns=151295 max_ns=191760 dispatch_p99_ns=2355 rtt_p99_ns=103807 set_p99_ns=0 blocked_ns=0 other_ns=578919 peak_kib=73472
+WINDOW second=70 gets=3000 sets=0 refused=0 late=3 backlog=0 p99_ns=123007 p999_ns=244735 max_ns=343171 dispatch_p99_ns=241 rtt_p99_ns=122751 set_p99_ns=0 blocked_ns=0 other_ns=363207 peak_kib=73472
+WINDOW second=71 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=113151 p999_ns=145151 max_ns=240189 dispatch_p99_ns=264 rtt_p99_ns=112895 set_p99_ns=0 blocked_ns=0 other_ns=506246 peak_kib=73472
+WINDOW second=72 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=119423 p999_ns=145151 max_ns=153047 dispatch_p99_ns=270 rtt_p99_ns=119167 set_p99_ns=0 blocked_ns=0 other_ns=345664 peak_kib=73472
+WINDOW second=73 gets=3000 sets=0 refused=0 late=6 backlog=0 p99_ns=126463 p999_ns=393215 max_ns=692522 dispatch_p99_ns=244 rtt_p99_ns=126463 set_p99_ns=0 blocked_ns=0 other_ns=344658 peak_kib=73472
+WINDOW second=74 gets=3000 sets=0 refused=0 late=5 backlog=0 p99_ns=110719 p999_ns=414719 max_ns=669607 dispatch_p99_ns=259 rtt_p99_ns=110463 set_p99_ns=0 blocked_ns=0 other_ns=371238 peak_kib=73472
+WINDOW second=75 gets=3000 sets=0 refused=0 late=2 backlog=0 p99_ns=108159 p999_ns=150015 max_ns=442229 dispatch_p99_ns=279 rtt_p99_ns=107391 set_p99_ns=0 blocked_ns=0 other_ns=380849 peak_kib=73472
+WINDOW second=76 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=103423 p999_ns=144639 max_ns=197351 dispatch_p99_ns=299 rtt_p99_ns=103423 set_p99_ns=0 blocked_ns=0 other_ns=409286 peak_kib=73472
+WINDOW second=77 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=100095 p999_ns=119935 max_ns=154504 dispatch_p99_ns=295 rtt_p99_ns=99967 set_p99_ns=0 blocked_ns=0 other_ns=403827 peak_kib=73472
+WINDOW second=78 gets=3000 sets=0 refused=0 late=4 backlog=0 p99_ns=100991 p999_ns=409599 max_ns=566130 dispatch_p99_ns=316 rtt_p99_ns=100351 set_p99_ns=0 blocked_ns=0 other_ns=2017151 peak_kib=73472
+WINDOW second=79 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=102143 p999_ns=136447 max_ns=205110 dispatch_p99_ns=301 rtt_p99_ns=102143 set_p99_ns=0 blocked_ns=0 other_ns=372394 peak_kib=73472
+WINDOW second=80 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=100863 p999_ns=140031 max_ns=199038 dispatch_p99_ns=274 rtt_p99_ns=100735 set_p99_ns=0 blocked_ns=0 other_ns=394103 peak_kib=73472
+WINDOW second=81 gets=3000 sets=0 refused=0 late=1 backlog=0 p99_ns=100735 p999_ns=126207 max_ns=416180 dispatch_p99_ns=242 rtt_p99_ns=100607 set_p99_ns=0 blocked_ns=0 other_ns=691691 peak_kib=73472
+WINDOW second=82 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=108415 p999_ns=163839 max_ns=184313 dispatch_p99_ns=257 rtt_p99_ns=108159 set_p99_ns=0 blocked_ns=0 other_ns=374933 peak_kib=73472
+WINDOW second=83 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=101759 p999_ns=128255 max_ns=155452 dispatch_p99_ns=262 rtt_p99_ns=101759 set_p99_ns=0 blocked_ns=0 other_ns=351786 peak_kib=73472
+WINDOW second=84 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=105215 p999_ns=143359 max_ns=156071 dispatch_p99_ns=239 rtt_p99_ns=105087 set_p99_ns=0 blocked_ns=0 other_ns=359734 peak_kib=73472
+WINDOW second=85 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=100991 p999_ns=133375 max_ns=170506 dispatch_p99_ns=251 rtt_p99_ns=100991 set_p99_ns=0 blocked_ns=0 other_ns=356552 peak_kib=73472
+WINDOW second=86 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=102271 p999_ns=120447 max_ns=130768 dispatch_p99_ns=232 rtt_p99_ns=102143 set_p99_ns=0 blocked_ns=0 other_ns=366783 peak_kib=73472
+WINDOW second=87 gets=3000 sets=0 refused=0 late=5 backlog=0 p99_ns=103679 p999_ns=342015 max_ns=783361 dispatch_p99_ns=267 rtt_p99_ns=103551 set_p99_ns=0 blocked_ns=0 other_ns=388611 peak_kib=73472
+WINDOW second=88 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=104447 p999_ns=142335 max_ns=168013 dispatch_p99_ns=248 rtt_p99_ns=104319 set_p99_ns=0 blocked_ns=0 other_ns=356857 peak_kib=73472
+WINDOW second=89 gets=3000 sets=0 refused=0 late=0 backlog=0 p99_ns=103935 p999_ns=140287 max_ns=177150 dispatch_p99_ns=284 rtt_p99_ns=103423 set_p99_ns=0 blocked_ns=0 other_ns=375590 peak_kib=73472
+WINDOW second=90 gets=3000 sets=0 refused=0 late=1 backlog=0 p99_ns=104959 p999_ns=143871 max_ns=297523 dispatch_p99_ns=285 rtt_p99_ns=104959 set_p99_ns=0 blocked_ns=0 other_ns=379527 peak_kib=73472
+PHASE index=2 gets=90000 sets=0 late=35 p99_ns=119423 set_p99_ns=0 rtt_p99_ns=118783 dispatch_p99_ns=2891 max_ns=936831 first_sent_ns=60000000048 last_set_ns=0 last_reply_ns=89999748373
+WINDOW second=91 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=104191 p999_ns=150783 max_ns=160367 dispatch_p99_ns=313 rtt_p99_ns=104063 set_p99_ns=194815 blocked_ns=0 other_ns=338812 peak_kib=73472
+WINDOW second=92 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=114303 p999_ns=187135 max_ns=265349 dispatch_p99_ns=341 rtt_p99_ns=111615 set_p99_ns=219391 blocked_ns=0 other_ns=532628 peak_kib=73472
+WINDOW second=93 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=106111 p999_ns=173055 max_ns=278594 dispatch_p99_ns=309 rtt_p99_ns=105599 set_p99_ns=190719 blocked_ns=0 other_ns=543120 peak_kib=73472
+WINDOW second=94 gets=2550 sets=450 refused=0 late=3 backlog=0 p99_ns=106111 p999_ns=384511 max_ns=1527192 dispatch_p99_ns=291 rtt_p99_ns=105983 set_p99_ns=190463 blocked_ns=0 other_ns=2606182 peak_kib=73472
+WINDOW second=95 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=103807 p999_ns=158719 max_ns=410545 dispatch_p99_ns=281 rtt_p99_ns=103679 set_p99_ns=204287 blocked_ns=0 other_ns=303278 peak_kib=73472
+WINDOW second=96 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=106367 p999_ns=157951 max_ns=164625 dispatch_p99_ns=300 rtt_p99_ns=106239 set_p99_ns=196351 blocked_ns=0 other_ns=313992 peak_kib=73472
+WINDOW second=97 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=103807 p999_ns=130047 max_ns=140784 dispatch_p99_ns=231 rtt_p99_ns=103679 set_p99_ns=193791 blocked_ns=0 other_ns=297635 peak_kib=73472
+WINDOW second=98 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=115583 p999_ns=142847 max_ns=162240 dispatch_p99_ns=260 rtt_p99_ns=114687 set_p99_ns=208127 blocked_ns=0 other_ns=338765 peak_kib=73472
+WINDOW second=99 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=110847 p999_ns=154623 max_ns=302482 dispatch_p99_ns=285 rtt_p99_ns=110719 set_p99_ns=192255 blocked_ns=0 other_ns=326580 peak_kib=73472
+WINDOW second=100 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=104959 p999_ns=127871 max_ns=162718 dispatch_p99_ns=300 rtt_p99_ns=104959 set_p99_ns=193535 blocked_ns=0 other_ns=326119 peak_kib=73472
+WINDOW second=101 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=105471 p999_ns=144895 max_ns=204829 dispatch_p99_ns=284 rtt_p99_ns=105343 set_p99_ns=198655 blocked_ns=0 other_ns=327628 peak_kib=73472
+WINDOW second=102 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=107135 p999_ns=160767 max_ns=167649 dispatch_p99_ns=291 rtt_p99_ns=107135 set_p99_ns=190975 blocked_ns=0 other_ns=309843 peak_kib=73472
+WINDOW second=103 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=104063 p999_ns=148991 max_ns=149449 dispatch_p99_ns=267 rtt_p99_ns=103935 set_p99_ns=198143 blocked_ns=0 other_ns=297168 peak_kib=73472
+WINDOW second=104 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=104191 p999_ns=130815 max_ns=176526 dispatch_p99_ns=289 rtt_p99_ns=104191 set_p99_ns=201727 blocked_ns=0 other_ns=305913 peak_kib=73472
+WINDOW second=105 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=107519 p999_ns=187647 max_ns=254848 dispatch_p99_ns=263 rtt_p99_ns=107519 set_p99_ns=197119 blocked_ns=0 other_ns=307262 peak_kib=73472
+WINDOW second=106 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=103551 p999_ns=141055 max_ns=154041 dispatch_p99_ns=285 rtt_p99_ns=103295 set_p99_ns=188671 blocked_ns=0 other_ns=361896 peak_kib=73472
+WINDOW second=107 gets=2550 sets=450 refused=0 late=3 backlog=0 p99_ns=105855 p999_ns=442879 max_ns=569785 dispatch_p99_ns=265 rtt_p99_ns=105727 set_p99_ns=203007 blocked_ns=0 other_ns=305541 peak_kib=73472
+WINDOW second=108 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=109311 p999_ns=201471 max_ns=218430 dispatch_p99_ns=267 rtt_p99_ns=109311 set_p99_ns=231167 blocked_ns=0 other_ns=297954 peak_kib=73472
+WINDOW second=109 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=106751 p999_ns=145919 max_ns=155999 dispatch_p99_ns=255 rtt_p99_ns=106751 set_p99_ns=199423 blocked_ns=0 other_ns=291707 peak_kib=73472
+WINDOW second=110 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=109439 p999_ns=138495 max_ns=172681 dispatch_p99_ns=264 rtt_p99_ns=109311 set_p99_ns=193535 blocked_ns=0 other_ns=298475 peak_kib=73472
+WINDOW second=111 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=112767 p999_ns=148223 max_ns=234509 dispatch_p99_ns=299 rtt_p99_ns=112511 set_p99_ns=196095 blocked_ns=0 other_ns=468714 peak_kib=73472
+WINDOW second=112 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=118143 p999_ns=147455 max_ns=153459 dispatch_p99_ns=261 rtt_p99_ns=118143 set_p99_ns=198143 blocked_ns=0 other_ns=292022 peak_kib=73472
+WINDOW second=113 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=111487 p999_ns=138751 max_ns=147902 dispatch_p99_ns=293 rtt_p99_ns=111359 set_p99_ns=197375 blocked_ns=0 other_ns=294816 peak_kib=73472
+WINDOW second=114 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=114175 p999_ns=151551 max_ns=158130 dispatch_p99_ns=286 rtt_p99_ns=113023 set_p99_ns=208639 blocked_ns=0 other_ns=305550 peak_kib=73472
+WINDOW second=115 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=113535 p999_ns=140287 max_ns=194222 dispatch_p99_ns=268 rtt_p99_ns=113535 set_p99_ns=197631 blocked_ns=0 other_ns=298250 peak_kib=73472
+WINDOW second=116 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=101247 p999_ns=131071 max_ns=138066 dispatch_p99_ns=267 rtt_p99_ns=101247 set_p99_ns=189439 blocked_ns=0 other_ns=290886 peak_kib=73472
+WINDOW second=117 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=102911 p999_ns=133887 max_ns=200576 dispatch_p99_ns=237 rtt_p99_ns=102783 set_p99_ns=188671 blocked_ns=0 other_ns=404480 peak_kib=73472
+WINDOW second=118 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=107519 p999_ns=138495 max_ns=154750 dispatch_p99_ns=253 rtt_p99_ns=107391 set_p99_ns=195839 blocked_ns=0 other_ns=296618 peak_kib=73472
+WINDOW second=119 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=100863 p999_ns=110975 max_ns=122385 dispatch_p99_ns=259 rtt_p99_ns=100735 set_p99_ns=189183 blocked_ns=0 other_ns=293918 peak_kib=73472
+WINDOW second=120 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=102655 p999_ns=122879 max_ns=131356 dispatch_p99_ns=261 rtt_p99_ns=102655 set_p99_ns=186367 blocked_ns=0 other_ns=294508 peak_kib=73472
+WINDOW second=121 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=121343 p999_ns=159231 max_ns=752426 dispatch_p99_ns=257 rtt_p99_ns=121343 set_p99_ns=203263 blocked_ns=0 other_ns=292163 peak_kib=73472
+WINDOW second=122 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=103167 p999_ns=130431 max_ns=265271 dispatch_p99_ns=264 rtt_p99_ns=103039 set_p99_ns=187647 blocked_ns=0 other_ns=460892 peak_kib=73472
+WINDOW second=123 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=103679 p999_ns=121215 max_ns=123377 dispatch_p99_ns=248 rtt_p99_ns=103551 set_p99_ns=197375 blocked_ns=0 other_ns=295183 peak_kib=73472
+WINDOW second=124 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=106367 p999_ns=143103 max_ns=255452 dispatch_p99_ns=255 rtt_p99_ns=106367 set_p99_ns=189439 blocked_ns=0 other_ns=298168 peak_kib=73472
+WINDOW second=125 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=111871 p999_ns=167679 max_ns=827412 dispatch_p99_ns=305 rtt_p99_ns=111871 set_p99_ns=201215 blocked_ns=0 other_ns=354244 peak_kib=73472
+WINDOW second=126 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=102911 p999_ns=145407 max_ns=189958 dispatch_p99_ns=301 rtt_p99_ns=102655 set_p99_ns=185855 blocked_ns=0 other_ns=321378 peak_kib=73472
+WINDOW second=127 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=109695 p999_ns=158463 max_ns=355230 dispatch_p99_ns=321 rtt_p99_ns=109567 set_p99_ns=205311 blocked_ns=0 other_ns=380862 peak_kib=73472
+WINDOW second=128 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=125311 p999_ns=150783 max_ns=166957 dispatch_p99_ns=625 rtt_p99_ns=125311 set_p99_ns=219903 blocked_ns=0 other_ns=383274 peak_kib=73472
+WINDOW second=129 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=106623 p999_ns=140031 max_ns=270079 dispatch_p99_ns=3287 rtt_p99_ns=106367 set_p99_ns=195839 blocked_ns=0 other_ns=462207 peak_kib=73472
+WINDOW second=130 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=108543 p999_ns=136447 max_ns=160637 dispatch_p99_ns=276 rtt_p99_ns=108287 set_p99_ns=189183 blocked_ns=0 other_ns=316624 peak_kib=73472
+WINDOW second=131 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=103167 p999_ns=136703 max_ns=412673 dispatch_p99_ns=308 rtt_p99_ns=103039 set_p99_ns=194303 blocked_ns=0 other_ns=335086 peak_kib=73472
+WINDOW second=132 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=104831 p999_ns=147711 max_ns=193626 dispatch_p99_ns=302 rtt_p99_ns=104575 set_p99_ns=196095 blocked_ns=0 other_ns=389260 peak_kib=73472
+WINDOW second=133 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=102783 p999_ns=134143 max_ns=259707 dispatch_p99_ns=293 rtt_p99_ns=102655 set_p99_ns=194303 blocked_ns=0 other_ns=361004 peak_kib=73472
+WINDOW second=134 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=104831 p999_ns=140031 max_ns=218678 dispatch_p99_ns=319 rtt_p99_ns=103935 set_p99_ns=185599 blocked_ns=0 other_ns=499209 peak_kib=73472
+WINDOW second=135 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=101759 p999_ns=147455 max_ns=639994 dispatch_p99_ns=701 rtt_p99_ns=101631 set_p99_ns=185087 blocked_ns=0 other_ns=431103 peak_kib=73472
+WINDOW second=136 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=101247 p999_ns=130559 max_ns=134314 dispatch_p99_ns=319 rtt_p99_ns=101119 set_p99_ns=187391 blocked_ns=0 other_ns=347104 peak_kib=73472
+WINDOW second=137 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=104063 p999_ns=136191 max_ns=142243 dispatch_p99_ns=310 rtt_p99_ns=103551 set_p99_ns=185855 blocked_ns=0 other_ns=400140 peak_kib=73472
+WINDOW second=138 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=100223 p999_ns=162303 max_ns=166818 dispatch_p99_ns=324 rtt_p99_ns=100095 set_p99_ns=182527 blocked_ns=0 other_ns=371234 peak_kib=73472
+WINDOW second=139 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=103167 p999_ns=138751 max_ns=168778 dispatch_p99_ns=321 rtt_p99_ns=103167 set_p99_ns=205311 blocked_ns=0 other_ns=362749 peak_kib=73472
+WINDOW second=140 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=102399 p999_ns=148479 max_ns=166303 dispatch_p99_ns=303 rtt_p99_ns=102271 set_p99_ns=200191 blocked_ns=0 other_ns=364240 peak_kib=73472
+WINDOW second=141 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=104575 p999_ns=137727 max_ns=139057 dispatch_p99_ns=294 rtt_p99_ns=104447 set_p99_ns=188415 blocked_ns=0 other_ns=367402 peak_kib=73472
+WINDOW second=142 gets=2550 sets=450 refused=0 late=1 backlog=0 p99_ns=104063 p999_ns=165375 max_ns=552992 dispatch_p99_ns=311 rtt_p99_ns=103935 set_p99_ns=190463 blocked_ns=0 other_ns=383135 peak_kib=73472
+WINDOW second=143 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=100991 p999_ns=134143 max_ns=243501 dispatch_p99_ns=330 rtt_p99_ns=100863 set_p99_ns=183295 blocked_ns=0 other_ns=414921 peak_kib=73472
+WINDOW second=144 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=99839 p999_ns=104063 max_ns=109252 dispatch_p99_ns=336 rtt_p99_ns=99839 set_p99_ns=188671 blocked_ns=0 other_ns=393942 peak_kib=73472
+WINDOW second=145 gets=2550 sets=450 refused=0 late=2 backlog=0 p99_ns=102911 p999_ns=216831 max_ns=883817 dispatch_p99_ns=323 rtt_p99_ns=102783 set_p99_ns=190207 blocked_ns=0 other_ns=363228 peak_kib=73472
+WINDOW second=146 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=104959 p999_ns=133631 max_ns=210953 dispatch_p99_ns=283 rtt_p99_ns=104703 set_p99_ns=185343 blocked_ns=0 other_ns=511147 peak_kib=73472
+WINDOW second=147 gets=2550 sets=450 refused=0 late=8 backlog=0 p99_ns=106879 p999_ns=542719 max_ns=736268 dispatch_p99_ns=264 rtt_p99_ns=105215 set_p99_ns=197887 blocked_ns=0 other_ns=485007 peak_kib=73472
+WINDOW second=148 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=102271 p999_ns=134143 max_ns=198371 dispatch_p99_ns=267 rtt_p99_ns=102015 set_p99_ns=182783 blocked_ns=0 other_ns=404977 peak_kib=73472
+WINDOW second=149 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=102527 p999_ns=129151 max_ns=141393 dispatch_p99_ns=263 rtt_p99_ns=102399 set_p99_ns=199935 blocked_ns=0 other_ns=306985 peak_kib=73472
+WINDOW second=150 gets=2550 sets=450 refused=0 late=0 backlog=0 p99_ns=100863 p999_ns=117247 max_ns=161085 dispatch_p99_ns=279 rtt_p99_ns=100863 set_p99_ns=186879 blocked_ns=0 other_ns=398539 peak_kib=73472
+PHASE index=3 gets=153000 sets=27000 late=31 p99_ns=106111 set_p99_ns=196607 rtt_p99_ns=105983 dispatch_p99_ns=290 max_ns=1527192 first_sent_ns=90000000120 last_set_ns=149998478887 last_reply_ns=149999741770
+STREAM peak_per_lane=1
+LOAD completed=450000 in_window=450000 drain_ns=0
+DISPATCH after_get=0 after_set=0 blocked_ns=0 other_ns=67126471
+GET samples=396000 dispatch_p99_ns=1879 rtt_p99_ns=110591 p50_ns=80255 p99_ns=110975 p999_ns=159999 p9999_ns=416255 max_ns=1527192
+GET_SUM dispatch_ns=67126471 rtt_ns=31568729396 elapsed_ns=31635855867
+SET samples=54000 dispatch_p99_ns=290 rtt_p99_ns=198655 p50_ns=151807 p99_ns=198911 p999_ns=262655 p9999_ns=456191 max_ns=841316
+SET_SUM dispatch_ns=7294143 rtt_ns=8224140347 elapsed_ns=8231434490
+CAPACITY offered=450000 refused=0 refused_in_window=0
+REFUSED samples=0 dispatch_p99_ns=0 rtt_p99_ns=0 p50_ns=0 p99_ns=0 p999_ns=0 p9999_ns=0 max_ns=0
+REFUSED_SUM dispatch_ns=0 rtt_ns=0 elapsed_ns=0
+GET_LATE dispatch_only=9 rtt_only=86 both=0 combined=7 dispatch_ns=6375452 rtt_ns=38724591 blocked=0 blocked_ns=0
+REFUSED_SLOTS
+LIVE w0=2700 w1=2700 w2=2700 w3=2700 w4=2700 w5=2700 w6=2700 w7=2700 w8=2700 w9=2700 w10=2700 w11=2700 w12=2700 w13=2700 w14=2700 w15=2700 w16=2700 w17=2700 w18=2700 w19=2700 c0=22500 c1=22500 c2=22500 c3=22500 c4=22500 c5=22500 c6=22500 c7=22500 c8=22500 c9=22500 c10=22500 c11=22500 c12=22500 c13=22500 c14=22500 c15=22500 c16=22500 c17=22500 c18=22500 c19=22500 seed0=14166814356802633565 seed1=12110944727798105207 seed2=6614833712406876903 seed3=5139112643192143764
+CHURN updated_reads=10647 ttl_writes=3375 ttl_reads=636 uncertain=0
+GET_HIT samples=395364 dispatch_p99_ns=1877 rtt_p99_ns=110591 p50_ns=80383 p99_ns=110975 p999_ns=159999 p9999_ns=416255 max_ns=1527192
+GET_HIT_SUM dispatch_ns=67025176 rtt_ns=31535483744 elapsed_ns=31602508920
+GET_MISS samples=636 dispatch_p99_ns=2059 rtt_p99_ns=71679 p50_ns=53823 p99_ns=71807 p999_ns=106531 p9999_ns=106531 max_ns=106531
+GET_MISS_SUM dispatch_ns=101295 rtt_ns=33245652 elapsed_ns=33346947
+GET_1024 samples=0 dispatch_p99_ns=0 rtt_p99_ns=0 p50_ns=0 p99_ns=0 p999_ns=0 p9999_ns=0 max_ns=0
+GET_1024_SUM dispatch_ns=0 rtt_ns=0 elapsed_ns=0
+GET_4096 samples=0 dispatch_p99_ns=0 rtt_p99_ns=0 p50_ns=0 p99_ns=0 p999_ns=0 p9999_ns=0 max_ns=0
+GET_4096_SUM dispatch_ns=0 rtt_ns=0 elapsed_ns=0
+GET_8192 samples=396000 dispatch_p99_ns=1879 rtt_p99_ns=110591 p50_ns=80255 p99_ns=110975 p999_ns=159999 p9999_ns=416255 max_ns=1527192
+GET_8192_SUM dispatch_ns=67126471 rtt_ns=31568729396 elapsed_ns=31635855867

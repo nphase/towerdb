@@ -12,6 +12,8 @@ See the [project update](docs/status.md) for all eight phases, the 100B-key capa
 
 [The latest remote SSD comparison](docs/remote-tcp.md) reproduced the long tail. In the 76.7 ms p99 run, 11,757 scheduled GETs reached 47.186 ms. No GET round trip took that long. In the 3.48 s p99 cached run, all four storage owners had slow writes outstanding together for 4.35 seconds. Only two of eight minutes passed the 250 µs target. All eight restarts passed.
 
+[Eight more million-key trials](docs/read-interval.md) kept reads flowing for 30 seconds between mixed minutes on a fresh VM. At 3,000/s, 1,199 of 1,200 seconds passed and all eight restarts matched. At a 76% trigger, pacing cut writes after resumption by 30% in both pairs. Read-only GET p99 rose 9–13 µs. Pacing stays optional.
+
 [Fourteen million-key trials](docs/validation.md#project-status) on one VM with RAM-backed NVMe/TCP passed all 1,320 one-second GET p99 windows at 3,000 requests/s. All 594,000 durable SETs succeeded. Fourteen process restarts verified one million key states each. At a [76% cleanup trigger](docs/cleanup-room.md#adding-idle-drain-at-76), page pacing with idle drain reduced controller writes by 37.8% in both pairs and lowered GET p99 to 119–132 µs. It still wrote 23.1 bytes per incoming SET byte. Remote SSD latency and NAND wear remain open.
 
 [Ten earlier trials with one million keys each](docs/million-controls.md) on one VM with RAM-backed SPDK storage passed all ten million restart checks. Eight minutes and 500 of 600 seconds met 250 µs GET p99. Pacing reduced controller writes during traffic by about 94% but left more cleanup pending and worsened GET p99 in both pairs.
