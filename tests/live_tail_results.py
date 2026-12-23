@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Recompute raw nearest ranks and reconcile grouped SET storage timing."""
 from copy import deepcopy
+from fractions import Fraction
+from itertools import permutations
 import json
 from pathlib import Path
 import sys
@@ -8,6 +10,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
+import live_alignment
 import live_tail
 import owner_watch as watch
 from stream_check import verify
@@ -43,12 +46,50 @@ assert live_tail.stats([47185919, 47185920])["long"] == 1
 reject(lambda: live_tail.stats([]))
 reject(lambda: live_tail.stats([-1, 0]))
 
+# Independently enumerate all permutations, including duplicates, ties
+# at 250 us, and singleton routes with no opportunity to change.
+groups = [
+    [(250000, 10000, 40000, 50000, 150000, 90000)],
+    [(249999, 20000, 30000, 70000, 129999, 100000),
+     (250000, 10000, 40000, 70000, 130000, 110000),
+     (270000, 20000, 30000, 70000, 150000, 100000)],
+    [(140000, 30000, 20000, 10000, 80000, 30000),
+     (130000, 30000, 10000, 10000, 80000, 20000),
+     (270000, 130000, 10000, 10000, 120000, 20000)],
+]
+sizes = live_alignment.pairs(groups)
+means = live_alignment.expectation(sizes, 7, 4)
+for i, actual in enumerate(means, 1):
+    exact = Fraction()
+    for group in groups:
+        cases = list(permutations(group))
+        total = sum(row[0] - row[i] + donor[i] >= 250000
+                    for case in cases for row, donor in zip(group, case))
+        exact += Fraction(total, len(cases))
+    assert exact == actual
+reject(lambda: live_alignment.expectation(sizes, 8, 4))
+reject(lambda: live_alignment.expectation(sizes, 7, 3))
+invalid = deepcopy(sizes)
+invalid["1"][2] = 0
+reject(lambda: live_alignment.expectation(invalid, 7, 4))
+
 data = root / "docs/results/reclaim-reads"
 for name in ("1-P", "2-A"):
     path = data / "stage-pilot" / name
     phases = json.loads((path / "stages.json").read_text())
     stream = verify(path / "stream.txt", deadlines=True, timing=True)
     measured = live_tail.analyze(path, phases, include_misses=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        archive = Path(tmp)
+        timing = dict(trial=name, stages=phases, tail=measured)
+        (archive/"timing.json").write_text(json.dumps(timing))
+        (archive/"stream.txt").write_bytes((path/"stream.txt").read_bytes())
+        record = live_alignment.record(path, archive)
+        for field in ("client_sha256", "requests_sha256", "trial"):
+            reject(lambda: live_alignment.validate(dict(record, **{field: "wrong"}), timing))
+        broken = deepcopy(record)
+        broken["totals"][2] += 1
+        reject(lambda: live_alignment.validate(broken, timing))
     assert sum(live_tail.verify_misses(path, stream, phases, measured).values()) == stream["late_gets"]
     for index, value in ((0, 0), (1, -1), (3, 10**12)):
         bad = deepcopy(measured)
@@ -90,6 +131,8 @@ def verify_series(run, order, count, seconds, threshold):
             assert [o["sets"] for o in t["bounds"]["owners"]] == [6728, 6676, 6791, 6805]
     if count == 1000000:
         document = (root / "docs/million-controls.md").read_text()
+        if run == "million":
+            assert "\n".join(live_alignment.table(folder / t["trial"] for t in trials)) in document
         for table in "\n".join(live_tail.tables(trials)).split("\n\n"):
             assert table in document, "published table does not match benchmark results"
 

@@ -72,6 +72,25 @@ During the combined runs 1,120,970 source submissions covered 4,483,855 logical 
 
 Owner 3 began with 753,090 data pages, just 193 pages short of the 75% trigger. About 65 full overwrites on this owner can start a scan. Even after the full minute only 27,000 of the original million values have been replaced. As the cleaner walks from the head of the log it has to write most records again to retire their old pages. The [engine](../src/engine.cpp) checks occupancy after each committed slice. A change during a pass can prompt another scan if occupancy is still high. This makes it possible to read more than two million sources in a minute while receiving just 27,000 SETs. Coalescing changes how the cleaner submits these reads. It cannot eliminate the relocation writes.
 
+### Did multiple delays affect the same GET?
+
+In run 6-C there were 1,704 late GETs. Only 20 spent the full 250 µs getting to admission, and just five spent that much time in the read itself. Several shorter intervals can exhaust the budget together.
+
+The [calculation](../ci/live_alignment.py) keeps every measured duration. Group GETs by connection, storage owner and whether the GET submitted a read. Reassign **one** interval uniformly within each group while keeping every other interval on its original request. Each cell gives the expected late count when the group covers **the minute / one scheduled second**. The second case sums over all seconds. This preserves each group’s total time and distribution for that interval. It changes which intervals occur together. Delivery runs from readiness through verification. All server includes both read and other server time. The columns are separate calculations.
+
+| Run | Actual late | Admission | Read | Other server | Delivery | All server |
+|---|---:|---:|---:|---:|---:|---:|
+| 1-C | 137 | 78.8 / 80.2 | 92.0 / 93.5 | 78.8 / 80.9 | 106.7 / 108.5 | 86.1 / 87.7 |
+| 2-B | 174 | 179.0 / 160.3 | 149.6 / 128.6 | 180.3 / 165.2 | 129.8 / 130.1 | 143.9 / 137.9 |
+| 3-A | 310 | 358.5 / 316.7 | 307.5 / 243.6 | 372.9 / 309.9 | 271.5 / 265.7 | 284.6 / 274.0 |
+| 4-A | 342 | 365.1 / 323.0 | 267.6 / 233.6 | 357.4 / 327.9 | 238.6 / 248.9 | 243.2 / 244.5 |
+| 5-B | 267 | 270.6 / 258.4 | 238.8 / 219.3 | 268.5 / 254.5 | 225.3 / 232.6 | 242.1 / 241.9 |
+| 6-C | 1,704 | 1,044.0 / 1,213.1 | 1,305.7 / 1,409.8 | 1,198.2 / 1,336.8 | 1,238.9 / 1,343.9 | 1,184.8 / 1,339.1 |
+
+For 6-C, reassigning admission time even within the same second gave 1,213.1 expected misses. Reassigning only read time gave 1,409.8. The observed clustering mattered. The other four runs with cleaning behaved differently. Reassigning admission across the full minute increased the expected count in each. These are comparisons of recorded intervals. They cannot predict how the queues would react to a code change or identify a common cause.
+
+For a group of size *n*, each eligible donor has probability 1/*n* of supplying the chosen interval. Subtract the original interval from each GET and count donor durations that bring it back to at least 250 µs. Sum those counts and divide by *n*. This gives the exact expectation without sampling. The [tests](../tests/live_tail_results.py) compare it with all permutations of small groups. Each `alignment.json` retains the two raw trace digests and counts grouped by size, with the number of groups, number of observed misses and five ordered-pair counts in column order.
+
 ## Reproduce
 
 Use the [SPDK setup with the target recorder](live-stages.md#reproduce). Configure the Release build with `-DTOWER_SPDK=ON -DTOWER_LARGE_OWNER_WATCH=ON` and build `towerd`, `latency`, `route_counts` and `towerctl`. Keep temporary files on an empty RAM filesystem with room for two sets of images and working files. This run used a 42 GiB tmpfs. Run in the build directory with the temporary mount at `/out/ram`. Use fresh output paths each time.
@@ -82,6 +101,7 @@ python3 -B /src/ci/live_churn_trial.py /out/large --count 1000000 --seconds 60 -
 python3 -B /src/ci/reclaim_reads_report.py /out/large CBAABC
 for arm in /out/large/[1-6]-?; do
     python3 -B /src/ci/live_tail.py --misses "$arm" > "$arm/timing.json"
+    python3 -B /src/ci/live_alignment.py "$arm" "$arm" > "$arm/alignment.json"
 done
 python3 -B /src/ci/live_tail.py --results /out/large CBAABC
 ```
@@ -90,6 +110,7 @@ From the repository root, rebuild the tables from the [retained records](results
 
 ```sh
 python3 -B ci/live_tail.py --results docs/results/reclaim-reads/gce-controls/million CBAABC
+python3 -B ci/live_alignment.py --results docs/results/reclaim-reads/gce-controls/million/*
 python3 -B tests/live_tail_results.py
 ```
 
