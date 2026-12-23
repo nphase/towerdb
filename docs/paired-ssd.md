@@ -73,7 +73,7 @@ The two GET starters in trials 5 and 6 show that neither entire polling thread w
 
 ## Decision and reproduction
 
-Keep rotation opt-in on the guarded layout. Test the uncached read path and the delay before admission independently. The next separate-host run needs per-connection send and receive timing at both ends, plus a response-only control on the same pair. Keep the current runtime and both durability barriers for those comparisons.
+Keep rotation opt-in on the guarded layout. Test the uncached read path and the delay before admission independently. The next separate-host run needs [per-connection send and receive timing at both ends](request-delivery.md), plus a response-only control on the same pair. Keep the current runtime and both durability barriers for those comparisons.
 
 Run the [two-host capture procedure](reply-gaps.md#reproduction) with the [rotation schedule](descriptor-rotation.md) and the reset hook. Retain `client` and `verified` for all eight trial directories, plus `requests.bin`, `observers.bin`, `publications.bin` and corresponding client gap files for trials 1, 2, 5 and 6. With those inputs, reproduce the reports from the repository root.
 

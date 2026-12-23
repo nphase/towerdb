@@ -519,6 +519,17 @@ int main(int argc, char** argv) try {
     if (!recorded_gaps.empty() && (!relative_trace || !tls || !poll_gaps || poll_workers != 2 ||
                                    clients != 20 || rate != 16000 || gaps.size() > recorded_gaps.size()))
         return 2;
+    // Each connection has one owner and at most one outstanding request.
+    // Keep the second TCP_INFO probe outside the verified reply time.
+    struct TcpSample {
+        int64_t dispatch, sampled, written, finish, checked;
+        uint32_t before, after;
+    };
+    static_assert(sizeof(TcpSample) == 48);
+    tower::scratch::SocketTrace<TcpSample> tcp_trace("TOWER_SCRATCH_TCP_FD");
+    const auto tcp = tcp_trace.samples();
+    if (!tcp.empty() && (recorded_gaps.empty() || !sockets.empty()))
+        return 2;
 #endif
     auto flush_stream = [&] {
         if (streaming && !std::cout.flush())
@@ -899,6 +910,14 @@ int main(int argc, char** argv) try {
                                 l.pending->poll_readiness = poll_readiness;
                             }
 #endif
+#ifdef TOWER_SCRATCH
+                            if (!tcp.empty()) {
+                                auto& sample = tcp[l.slot];
+                                sample.dispatch = ns(now - start);
+                                sample.before = l.socket->retransmissions();
+                                sample.sampled = ns(Clock::now() - start);
+                            }
+#endif
                             if (churn && l.read)
                                 l.pending->may_miss = l.state->expiring;
                             l.last_check = now;
@@ -908,9 +927,22 @@ int main(int argc, char** argv) try {
                             check_gap(l, now);
                         else
                             l.last_check = now;
-                        if (!l.socket->advance(*l.pending, now, previous))
+                        if (!l.socket->advance(*l.pending, now, previous)) {
+#ifdef TOWER_SCRATCH
+                            if (!tcp.empty() && !tcp[l.slot].written && l.pending->remaining.empty())
+                                tcp[l.slot].written = ns(Clock::now() - start);
+#endif
                             continue;
+                        }
                         auto finish = Clock::now();
+#ifdef TOWER_SCRATCH
+                        if (!tcp.empty()) {
+                            auto& sample = tcp[l.slot];
+                            sample.finish = ns(finish - start);
+                            sample.after = l.socket->retransmissions();
+                            sample.checked = ns(Clock::now() - start);
+                        }
+#endif
                         if (!gaps.empty())
                             check_gap(l, finish);
 #if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)

@@ -36,7 +36,7 @@ def settings(case):
     return rate, route, count
 
 
-def issue(args, case, *, gap_fd=None):
+def issue(args, case, *, gap_fd=None, tcp_fd=None):
     rate, route, count = settings(case)
     tls = route in ("tls", "peer", "mtls")
     host = args.host if route in ("peer", "mtls") else LOOPBACK
@@ -90,7 +90,7 @@ def issue(args, case, *, gap_fd=None):
         limit = 360
     if WIRE_SUITES[case] in ADMISSIONS:
         import admission_trial
-        result = admission_trial.run(cmd, limit, args, case, gap_fd=gap_fd)
+        result = admission_trial.run(cmd, limit, args, case, gap_fd=gap_fd, tcp_fd=tcp_fd)
     else:
         result = subprocess.run(cmd, stdout=subprocess.PIPE, timeout=limit)
     meta = dict(case=case, route=route, tls=tls, elapsed_ns=time.monotonic_ns() - start,
@@ -133,15 +133,20 @@ def client(args):
                     raise ValueError("plaintext database reachable on the network")
             except (ConnectionRefusedError, TimeoutError):
                 pass
-            gap_fd = None
+            gap_fd = tcp_fd = None
             if args.request_gaps and space_arm(case)["trace"]:
                 import request_gaps
                 gap_fd = stack.enter_context(request_gaps.record())
-            meta, data = issue(args, case, gap_fd=gap_fd)
+                if args.request_tcp:
+                    import request_tcp
+                    tcp_fd = stack.enter_context(request_tcp.record())
+            meta, data = issue(args, case, gap_fd=gap_fd, tcp_fd=tcp_fd)
             link.sendall(json.dumps(meta).encode() + b"\n" + data)
             check(stream.readline(16) == b"OK\n", "incomplete transfer")
             if gap_fd is not None:
                 request_gaps.save(args.request_gaps/(case+".bin"), gap_fd, data)
+            if tcp_fd is not None:
+                request_tcp.save(args.request_gaps/(case+".tcp"), tcp_fd, data)
             print("sent", case, flush=True)
 
 
@@ -280,6 +285,8 @@ if __name__ == "__main__":
     cli.add_argument("--separate-kernels", action="store_true")
     cli.add_argument("--queue-origins", type=Path, help="new client-side directory for per-connection queue evidence")
     cli.add_argument("--request-gaps", type=Path, help="new client-side directory for traced SSD polling gaps")
+    cli.add_argument("--request-tcp", action="store_true", help="also bracket each traced request with TCP_INFO")
+    cli.add_argument("--request-sockets", action="store_true", help="capture server poll and TLS timings")
     cli.add_argument("--publications", action="store_true", help="record all writes and flushes on a traced SSD server")
     cli.add_argument("--scratch-pci", help="explicit BDF for disposable PCIe test slices")
     cli.add_argument("--scratch-rebind", type=Path, help="local fixture hook to reclaim the test controller after SIGKILL")
@@ -287,13 +294,15 @@ if __name__ == "__main__":
     args = cli.parse_args()
     if args.queue_origins:
         check(args.role == "client", "queue origin recording is client-side")
+    if args.request_tcp:
+        check(args.request_gaps and args.suite in ADMISSIONS, "TCP recording needs --request-gaps on the client")
     if args.request_gaps:
         check(args.role == "client" and args.suite in MAINTENANCE and
               any(space_arm(case)["trace"] for case in wire_order(args.suite)),
               "request gaps need a traced SSD client suite")
-    if args.publications:
+    if args.publications or args.request_sockets:
         check(args.role == "server" and args.output and WIRE_SUITES[args.output.name] in MAINTENANCE
-              and space_arm(args.output.name).get("trace"), "publication recording needs a traced PCIe server")
+              and space_arm(args.output.name).get("trace"), "storage and socket recordings need a traced PCIe server")
     if args.role == "order":
         print(*wire_order(args.suite))
     else:
@@ -326,8 +335,12 @@ if __name__ == "__main__":
             path = args.output
             mtls = (args.host, args.certs) if settings(path.name)[1] == "mtls" else None
             os.sched_setaffinity(0, {9})
-            row = run(path, lambda path, db: measure(args, path, db), mtls=mtls,
-                      capture=WIRE_SUITES[path.name] in OWNER_WATCHED, scratch=scratch)
+            with ExitStack() as stack:
+                if args.request_sockets:
+                    from request_delivery import capture
+                    scratch = stack.enter_context(capture(path, scratch))
+                row = run(path, lambda path, db: measure(args, path, db), mtls=mtls,
+                          capture=WIRE_SUITES[path.name] in OWNER_WATCHED, scratch=scratch)
             validate(row)
             stage = "before-target-stop" if WIRE_SUITES[path.name] in TARGET_WATCHED else "verified"
             (path / stage).write_text(json.dumps(row, separators=(",", ":")) + "\n")

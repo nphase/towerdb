@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <cstddef>
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
@@ -270,6 +271,17 @@ class Connection {
         }
 #endif
     }
+
+#ifdef TOWER_SCRATCH
+    uint32_t retransmissions() const {
+        tcp_info info{};
+        socklen_t size = sizeof(info);
+        if (getsockopt(sock.fd, IPPROTO_TCP, TCP_INFO, &info, &size) ||
+            size < offsetof(tcp_info, tcpi_total_retrans) + sizeof(info.tcpi_total_retrans))
+            throw std::runtime_error("missing TCP_INFO retransmission counter");
+        return info.tcpi_total_retrans;
+    }
+#endif
 
     // One nonblocking transfer per visit. Never bypass SSL on a TLS socket.
     bool advance(Exchange& x, std::chrono::steady_clock::time_point now,
