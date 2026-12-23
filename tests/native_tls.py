@@ -612,6 +612,7 @@ def live_churn(root, owners, latency):
     # Stop the durable process while the live client is still issuing work.
     # Only its checked prefix and at most one attempted SET per socket survive.
     for prefix, flags in (("cut20", ["--read-seconds", "2", "--prepare-values"]),
+                          ("timeout20", ["--read-seconds", "2", "--prepare-values", "--capture-window", "1", "3"]),
                           ("cut60", ["--sockets", "60"])):
         journal, log = root/f"{prefix}.db", root/f"{prefix}.log"
         start = 10**11 - 140
@@ -634,9 +635,19 @@ def live_churn(root, owners, latency):
                     if log.exists() and b"WINDOW second=1 " in log.read_bytes():
                         break
                     time.sleep(.01)
-                server.kill()
+                if prefix == "timeout20":
+                    server.send_signal(signal.SIGSTOP)
+                    try:
+                        out, err = client.communicate(timeout=15)
+                        assert b"TCP receive timeout" in err and b"no_progress_ns=" in err, err
+                        assert log.with_name(log.name + ".capture").stat().st_size == 0
+                        assert b"CAPTURE " not in log.read_bytes()
+                    finally:
+                        server.kill()
+                else:
+                    server.kill()
+                    out, err = client.communicate(timeout=15)
                 assert server.wait(10) == -signal.SIGKILL
-                out, err = client.communicate(timeout=15)
                 assert client.returncode and not out and b"sealed for verify-cut" in err, err
                 assert PASSWORD.encode() not in err
         with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, _):

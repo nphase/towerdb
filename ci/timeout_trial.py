@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Stop a disposable four-owner SPDK server until the real TLS client times out."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+from threading import Event
+from unittest.mock import patch
+
+import live_churn_trial as trial
+from durable_report import check
+
+
+def run(root, folder):
+    original_serve = trial.serve
+    original_output = subprocess.check_output
+    server = None
+
+    @contextmanager
+    def tracked(*args, **kwargs):
+        nonlocal server
+        with original_serve(*args, **kwargs) as (proc, client):
+            server = proc
+            try:
+                yield proc, client
+            finally:
+                server = None
+
+    def intercept(cmd, *args, **kwargs):
+        if (len(cmd) < 12 or cmd[0] != "taskset" or Path(cmd[5]).name != "live_churn.py"
+                or cmd[6] != "run"):
+            return original_output(cmd, *args, **kwargs)
+        log = Path(cmd[8])
+        check(server is not None and cmd[9:11] == ["127.0.0.1", "6502"] and
+              log == folder/"1-G"/"stream.txt", "unexpected test server or client")
+        done = Event()
+
+        def stall():
+            while not done.wait(.01):
+                if log.exists() and b"WINDOW second=1 " in log.read_bytes():
+                    server.send_signal(signal.SIGSTOP)
+                    try:
+                        check(done.wait(20), "client did not time out")
+                    finally:
+                        server.send_signal(signal.SIGCONT)
+                    return
+            raise AssertionError("no complete first window before client exit")
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            worker = pool.submit(stall)
+            try:
+                return original_output(cmd, *args, **kwargs)
+            finally:
+                done.set()
+                worker.result()
+
+    with patch.dict(os.environ, TOWER_PASSWORD=trial.env["TOWER_PASSWORD"]), \
+            patch.object(trial, "serve", tracked), patch.object(subprocess, "check_output", intercept):
+        try:
+            trial.run(root, folder, 16000, 70, 16000, 95, "GF", settle=True, read_seconds=10,
+                      capture_window=(1, 3))
+        except subprocess.CalledProcessError as error:
+            check(b"TCP receive timeout" in (error.stderr or b"") and
+                  b"interrupted stream sealed for verify-cut" in error.stderr, "unexpected client failure")
+        else:
+            raise AssertionError("timed-out benchmark succeeded")
+    out = folder/"1-G"
+    report = json.loads((out/"interrupted.json").read_text())["recovered"]
+    cut = report["interrupted"]
+    check((out/"failure.jsonl").is_file() and not (out/"verified.json").exists()
+          and not (folder/"2-F").exists() and not (out/"stream.txt.capture").stat().st_size
+          and report["checked"] == 16000 and not report["complete"] and "deadlines" not in report
+          and report["live"]["first"] + report["checked"] == 10**11
+          and cut["acknowledged_sets"] >= 2400 and cut["complete_seconds"] >= 1
+          and cut["unresolved_commands"] > 0, "incomplete timeout evidence")
+    print("verified after timeout", report["checked"], "IDs,", cut["acknowledged_sets"],
+          "acknowledged SETs,", len(cut["pending"]), "unresolved SETs")
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("output", type=Path)
+    args = cli.parse_args()
+    args.output.mkdir()
+    with tempfile.TemporaryDirectory() as d:
+        run(Path(d), args.output)

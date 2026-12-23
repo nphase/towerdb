@@ -57,14 +57,7 @@ for pos in (PAGE+8, 5*PAGE+24, 7*PAGE, 31*PAGE):
     reject(check_expiry, image, bad, {1})
 
 
-def inspect(folder, writer, window):
-    path = folder/"stream.txt"
-    row = json.loads((folder/"verified.json").read_text())
-    assert row["writer"] == writer and row["after_window"] == window
-    before = row["before"]
-    assert before["storage_refusals"] == before["cache_mib"] == 0 and before["checkpoints"] > 0
-    assert row["written_bytes"] > 4096**2
-    receipt = row["recovered"]
+def verify_prefix(path, receipt):
     assert receipt["complete"] is False and "deadlines" not in receipt and "turnover" not in receipt
     reject(verify, path)
     body, seal = path.read_bytes().rsplit(b"CUT_SHA256 ", 1)
@@ -74,16 +67,28 @@ def inspect(folder, writer, window):
     fingerprint = fields(lines[-1].split()[1:])
     assert lines[-1].startswith("INTERRUPTED_END ")
     assert b"".join(fingerprint[f"seed{i}"].to_bytes(8, "little") for i in range(4)).hex() == receipt["live"]["seed_sha256"]
+    windows = [fields(s.split()[1:]) for s in lines if s.startswith("WINDOW ")]
+    assert [w["second"] for w in windows] == list(range(1, len(windows)+1))
+    lanes = [fields(s.split()[1:]) for s in lines if s.startswith("INTERRUPTED ")]
+    cut = prefixes(p, lanes, len(windows))
+    assert json.loads(json.dumps(cut)) == receipt["interrupted"]
+    return p, windows, cut
+
+
+def inspect(folder, writer, window):
+    path = folder/"stream.txt"
+    row = json.loads((folder/"verified.json").read_text())
+    assert row["writer"] == writer and row["after_window"] == window
+    before = row["before"]
+    assert before["storage_refusals"] == before["cache_mib"] == 0 and before["checkpoints"] > 0
+    assert row["written_bytes"] > 4096**2
+    receipt = row["recovered"]
+    p, windows, cut = verify_prefix(path, receipt)
     assert p["keys"] == receipt["checked"] == 1000 and p["live_first"] == 10**11-1000
     assert p["clients"] == (60 if window == 6 else 20) and p["rate"] == 1600
     assert p["churn_ms"] == (0 if window == 6 else 100) and p["seconds"] == 12
     assert p.get("read_seconds", 0) == (0 if window == 6 else 2)
-    windows = [fields(s.split()[1:]) for s in lines if s.startswith("WINDOW ")]
-    assert [w["second"] for w in windows] == list(range(1, len(windows)+1))
     assert len(windows) >= window and all(w["refused"] == 0 for w in windows)
-    lanes = [fields(s.split()[1:]) for s in lines if s.startswith("INTERRUPTED ")]
-    cut = prefixes(p, lanes, len(windows))
-    assert json.loads(json.dumps(cut)) == receipt["interrupted"]
     assert cut["acknowledged_sets"] >= 1440 and cut["unresolved_commands"] >= 1
     assert sum(receipt["pending_" + k] for k in ("previous", "attempted", "indistinguishable")) == len(cut["pending"])
     assert receipt["owner_counts"]["sets"] == [cut["acknowledged_sets"]]
@@ -113,6 +118,24 @@ def inspect(folder, writer, window):
 
 
 base = root/"docs/results/live-interruption"
+timeout = base/"timeout"
+assert not (timeout/"verified.json").exists()
+row = json.loads((timeout/"interrupted.json").read_text())
+receipt = row["recovered"]
+p, windows, cut = verify_prefix(timeout/"stream.txt", receipt)
+assert p["keys"] == receipt["checked"] == 16000 and p["live_first"] == 10**11-16000
+assert p["prepare_depth"] == 16 and p["capture_first"] == 1 and p["capture_last"] == 3
+assert p["rate"] == 16000 and p["seconds"] == 70 and p["read_seconds"] == 10
+assert len(windows) == 1 and not windows[0]["refused"]
+assert cut["acknowledged_sets"] == sum(receipt["owner_counts"]["sets"]) == 2595
+assert cut["replies"] == 17335 and cut["unresolved_commands"] == 20
+assert len(cut["pending"]) == receipt["pending_attempted"] == 12
+assert receipt["pending_previous"] == receipt["pending_indistinguishable"] == 0
+assert receipt["persistent"] == 15833 and receipt["expired"] == 167
+assert sum(row["recovery"]["bytes_written"]) == 40960
+assert "SET TCP receive timeout" in (timeout/"timeout.txt").read_text()
+assert b"CAPTURE " not in (timeout/"stream.txt").read_bytes()
+
 rows = [inspect(base/f"{writer}-{window}", writer, window) for window in (6, 8) for writer in ("native", "seastar")]
 
 # Replacements are created with a fresh target, a distinct namespace and

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Observe publication and cleanup while the live workload continues reading."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 import time
 
 import client_placement
@@ -86,7 +86,9 @@ def observe(workload, client, path, seconds, read_seconds, counters, duty=False)
         samples = []
         extra = {}
         for offset in offsets(read_seconds):
-            time.sleep(max(0, (begin + offset*1_000_000 - time.monotonic_ns()) / NS))
+            # A failed workload can finish long before the first probe.
+            # Quiesce and verify its outstanding writes immediately.
+            wait([job], timeout=max(0, (begin + offset*1_000_000 - time.monotonic_ns()) / NS))
             if job.done():
                 job.result()
                 raise ValueError("workload ended during observation")

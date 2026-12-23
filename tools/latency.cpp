@@ -1137,7 +1137,10 @@ int main(int argc, char** argv) try {
                     bench::PollWatch::verify_cpu(cpus[w]);
                 }
             } catch (const std::exception& e) {
-                if (!dynamic_cast<const bench::TlsExchangeFailure*>(&e))
+                // A timed-out exchange is still the sole outstanding
+                // command on this live socket. Never advance or retry it.
+                if (!dynamic_cast<const bench::TlsExchangeFailure*>(&e) &&
+                    !(live && dynamic_cast<const bench::ExchangeTimeout*>(&e)))
                     unexpected_failure = true;
                 // One writer, read by main only after every jthread joins.
                 if (!failed.exchange(true)) {

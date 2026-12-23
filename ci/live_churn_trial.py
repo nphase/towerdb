@@ -120,7 +120,22 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         except subprocess.CalledProcessError as error:
             # The first target has exited. Use the same images and IDs
             # while the scratch directory and original witness still exist.
-            if not read_seconds and uncertain_set.TIMEOUT.search(error.stderr or b""):
+            if b"interrupted stream sealed for verify-cut" in (error.stderr or b""):
+                try:
+                    with target(root, media, epoch + 1) as counters:
+                        with serve(OWNERS, "--ring", "--ring-start-pct", str(reopen_pct), **opts) as (proc, client):
+                            report = invoke(client, folder, tool, "verify-cut", witness, folder/"stream.txt",
+                                            *host, "--workers", "4")
+                            check(report["checked"] == count and not report["complete"],
+                                  "incomplete interruption scan")
+                            kill(proc)
+                            recovery = counters()
+                    with (folder/"interrupted.json").open("x") as out:
+                        json.dump(dict(recovered=report, recovery=recovery), out, sort_keys=True)
+                        out.write("\n")
+                except Exception as diagnostic:
+                    print("interrupted recovery failed", type(diagnostic).__name__, file=sys.stderr)
+            elif not read_seconds and uncertain_set.TIMEOUT.search(error.stderr or b""):
                 receipt = folder/"unconfirmed.json"
                 try:
                     with capacity_journal.journal(witness, readonly=True) as db:

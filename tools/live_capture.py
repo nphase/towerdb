@@ -41,6 +41,17 @@ def details(r, due, worker, root):
                 away=[r.away_start, r.away_end], inside=[r.inside_start, r.inside_end])
 
 
+def read_data(path, count):
+    check(0 < count <= LIMIT, "invalid capture length")
+    raw = sidecar(path)
+    archive = raw.with_suffix(".capture.gz")
+    check(raw.is_file() != archive.is_file(), "missing or ambiguous capture file")
+    with (raw.open("rb") if raw.is_file() else gzip.open(archive, "rb")) as f:
+        data = f.read(count * ROW.size + 1)
+    check(len(data) == count * ROW.size, "wrong capture size")
+    return data
+
+
 def replay(path, plan, receipt, windows, preparation, budget, late_totals):
     first, last = plan["capture_first"], plan["capture_last"]
     rate, pause = plan["rate"], plan["read_seconds"]
@@ -48,12 +59,7 @@ def replay(path, plan, receipt, windows, preparation, budget, late_totals):
     end = begin + pause * rate
     count = (last - first + 1) * rate
     check(0 < count <= LIMIT and len(windows) == last-first+1, "wrong capture bounds")
-    raw = sidecar(path)
-    archive = raw.with_suffix(".capture.gz")
-    check(raw.is_file() != archive.is_file(), "missing or ambiguous capture file")
-    with (raw.open("rb") if raw.is_file() else gzip.open(archive, "rb")) as f:
-        data = f.read(count * ROW.size + 1)
-    check(len(data) == count * ROW.size, "wrong capture size")
+    data = read_data(path, count)
     digest = hashlib.sha256(data).digest()
     expected = dict(format=1, rows=count)
     expected.update({f"sha{i}": v for i, v in enumerate(struct.unpack("<4Q", digest))})

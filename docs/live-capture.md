@@ -53,3 +53,76 @@ A worker gap measures elapsed time between observed lane visits or captured comp
 The file contains no payloads, keys or credentials. The stream binds the uncompressed bytes with four little-endian words of the digest. Keep either the original file or a gzip copy named `LOG.capture.gz`. Missing, duplicate, truncated or inconsistent evidence fails verification. This fingerprint detects mismatched artifacts. It does not authenticate their author. Timing stays outside the mutation digest so traced and untraced trials can share an identical version history.
 
 [Replay tests](../tests/capture_replay.py) cover waits across the left boundary, the exact cutoff, simultaneous workers, histogram rounding, gzip and recomputed digests over invalid rows. [Encrypted restart tests](../tests/native_tls.py) also check real inline and prepared workloads, malformed bounds and damaged files.
+
+## Local replay under load
+
+**This comparison failed.** The [first four trials](results/reclaim-reads/live-capture) completed all 9.6 million requests and verified all 16,000 IDs per restart. Trial 3's controller sample ended 671.45 ms after the scheduled resumption of writes, too late to split the controller bytes by phase. Trial 5 timed out before the selected seconds. Trials 6–8 never started. Keep the strict report rejection. Use the separate [diagnostic](../ci/capture_paths.py) to examine the completed client timings without a claim about which payload policy won or how much cleaning occurred during reads.
+
+The local Docker guest ran four native owners on CPUs 2, 4, 6 and 8, one SPDK NVMe/TCP target on CPU 1, two client pollers on CPUs 10 and 11, and the reporter on CPU 12. G shared CPU 12 with the producer. The backing files were on tmpfs. The machine was shared with other activity, including tests during the early trials. Host load was elevated when checked after the timeout. No host scheduler trace is available to locate a pause. Do not use these latency numbers to estimate dedicated-host performance.
+
+Each completed workload scheduled 16,000 operations/s. Two mixed minutes of 85% GET and 15% SET surrounded 30 seconds of GETs. The four runs accepted 1,152,000 durable SETs. Each restart found 15,001 persistent values and 999 expected absences and wrote no pages. Only 225 of 600 seconds met the GET deadline. The whole-run GET p99s in order were 192.4 ms, 392.7 ms, 9.83 s and 11.48 s. The largest one-second backlog reached 191,493 commands in run 4.
+
+### The selected seconds
+
+| Run | Capture | Second | GETs | Late | GET p99 µs | Dispatch p99 µs | RTT p99 µs | Longest GET µs |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 1-F | off | 66 | 16,000 | 28 | 108.4 | 6.5 | 103.7 | 907.5 |
+| 1-F | off | 67 | 16,000 | 1,721 | 31,260.7 | 30,441.5 | 1,329.2 | 38,506.3 |
+| 1-F | off | 68 | 16,000 | 18 | 52.7 | 0.2 | 52.4 | 492.7 |
+| 2-G | off | 66 | 16,000 | 567 | 5,701.6 | 4,489.2 | 1,550.3 | 10,817.0 |
+| 2-G | off | 67 | 16,000 | 1 | 55.4 | 0.3 | 55.2 | 313.8 |
+| 2-G | off | 68 | 16,000 | 58 | 99.6 | 0.3 | 97.9 | 1,606.4 |
+| 3-G | on | 66 | 16,000 | 250 | 572.4 | 57.2 | 291.8 | 5,942.8 |
+| 3-G | on | 67 | 16,000 | 317 | 355.3 | 27.7 | 329.7 | 2,022.1 |
+| 3-G | on | 68 | 16,000 | 280 | 325.6 | 32.6 | 312.3 | 1,049.4 |
+| 4-F | on | 66 | 16,000 | 9,081 | 34,734.1 | 33,685.5 | 4,825.1 | 39,546.2 |
+| 4-F | on | 67 | 16,000 | 14,554 | 3,300,917.2 | 3,300,917.2 | 74,842.1 | 3,326,441.8 |
+| 4-F | on | 68 | 16,000 | 16,000 | 3,300,917.2 | 3,300,917.2 | 4,292.6 | 3,324,018.2 |
+
+| Run | Second | Late | After GET | After SET | Still late without wait | Dispatch after wait ≥250 µs | RTT ≥250 µs | Worker gap ≥250 µs | Late with value generated after ready |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3-G | 66 | 250 | 81 | 0 | 206 | 43 | 180 | 75 | 0 |
+| 3-G | 67 | 317 | 9 | 0 | 312 | 10 | 286 | 24 | 0 |
+| 3-G | 68 | 280 | 0 | 0 | 280 | 8 | 248 | 16 | 0 |
+| 4-F | 66 | 9,081 | 6,360 | 0 | 8,152 | 1,536 | 6,011 | 2,039 | — |
+| 4-F | 67 | 14,554 | 13,883 | 0 | 13,341 | 3,380 | 10,901 | 5,805 | — |
+| 4-F | 68 | 16,000 | 16,000 | 0 | 15,166 | 2,811 | 7,056 | 1,009 | — |
+
+In 3-G, the first late GET scheduled in second 67 was slot 1,057,311. Its bytes were generated 21.150 ms before its due time. The previous reply finished 1.215 ms early. The client first attempted the request 29.655 µs after it was due and finished at 330.405 µs. Across 184 attempts the longest absence from that socket was 26.709 µs and the longest attempt was 19.292 µs. No single long polling pause explains this request. Its server and network time remain unseparated. The producer was observed empty at or after due time on 24,947 commands across the whole run. None of the late GETs in the selected seconds had bytes generated after the lane became ready.
+
+### How the queue grew
+
+The following calculations cover all 48,000 requests in each capture. The first column after the run is the measured histogram. The next column subtracts each GET's own prior wait. The two replays rebuild the connection queues, keeping original scheduled arrivals and any delay carried in from before second 66. One removes measured worker gaps of at least 250 µs where they overlap each available lane's dispatch or round trip. The other removes remaining dispatch time and keeps each observed round trip. Both assume the other measured durations stay fixed. A worker can serve ten sockets. Counting a gap on every affected socket deliberately gives it full credit, even where I/O could have continued independently.
+
+The last three columns use 47,185,920 ns, the lower edge of the [original virtual SSD p99 bin](remote-reply-slots.md#checking-the-original-47-ms-tail). A GET can exceed that duration in both parts. The local results demonstrate queue growth on another system. They cannot identify the initial cause of the historical SSD stalls.
+
+| Run | Observed p99 µs | Without prior wait µs | Replay without long poller gaps µs | Replay without dispatch work µs | GETs ≥47.186 ms | Prior wait alone | Current request alone |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 3-G | 368.6 | 341.0 | 325.1 | 327.2 | 0 | 0 | 0 |
+| 4-F | 3,296,722.9 | 34,209.8 | 1,180,696.6 | 3,032,481.8 | 27,967 | 27,922 | 313 |
+
+For the slowest GET, follow the lane backwards to the last request that did not wait or to the capture boundary. Add the carried delay, dispatch after the previous reply, and round-trip times. Subtract the time between the first and last scheduled arrivals. The reconstruction agrees exactly in nanoseconds before rounding.
+
+| Run | First slot | Slowest slot | GETs in chain | Carried in ms | Dispatch ms | RTT ms | Scheduled span ms | Peak ms | Longest single step ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3-G | 1,041,119 | 1,041,119 | 1 | 0.000 | 0.615 | 5.328 | 0.000 | 5.943 | 5.943 |
+| 4-F | 1,058,877 | 1,071,517 | 633 | 0.000 | 299.833 | 3,816.608 | 790.000 | 3,326.442 | 219.274 |
+
+| Run | Poller 0 gaps ms | Poller 1 gaps ms | Simultaneous ms | Longest gap on either ms | Gaps in peak chain ms |
+|---|---:|---:|---:|---:|---:|
+| 3-G | 9.165 | 7.571 | 2.931 | 1.602 | 1.873 |
+| 4-F | 2,307.633 | 2,404.726 | 1,482.759 | 136.976 | 2,194.374 |
+
+In 4-F the slowest GET waited at the end of a 633-request chain on one socket. Its 3.326 s elapsed time accumulated over an arrival span of only 790 ms. No individual step in that chain consumed more than 219.274 ms. Even crediting all recorded long poller gaps in the replay leaves p99 above one second. Both pollers had overlapping recorded gaps for a total of 1.483 s. The gap totals include drain time beyond the selected arrival seconds. Sampling retains only one maximum per completion, so smaller stalls can go uncounted.
+
+### The failed fifth run
+
+A [SET on lane 19](results/reclaim-reads/live-capture/5-G/timeout.txt) timed out with all request bytes written locally and all five reply bytes outstanding. No progress was observed for 5.033 s. The longest recorded gap between checks was 570.3 ms. The request was already 14.112 s late at dispatch. A [later INFO snapshot](results/reclaim-reads/live-capture/5-G/failure.jsonl) reported no storage refusals. It cannot establish the SET outcome. This client version did not seal an interruption on timeout. The disposable images are gone and the original write remains unresolved. A [subsequent recovery drill](live-interruption.md#socket-timeout-recovery) exercises that failure path separately.
+
+Reproduce the archived analysis from the repository root.
+
+```sh
+python3 -B ci/capture_paths.py docs/results/reclaim-reads/live-capture stopped
+```
+
+Repeat on separate client and storage hosts with synchronized request identities, independent instrumentation of the storage path and controls without tracing. Keep time differences local to each clock. The original million-key comparison and the historical SSD minute remain separate investigations.

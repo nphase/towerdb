@@ -6,7 +6,7 @@ The [capacity workload](live-churn.md#run-on-a-dedicated-test-database) can lose
 
 1. Use a disposable, dedicated durable database. Keep the authenticated load client, completed SQLite journal and output on a separately powered host. Protect the journal and log against replacement. The checksum detects accidental damage. It cannot establish who wrote the file.
 2. [Load the fixture and run the timed client](live-churn.md#run-on-a-dedicated-test-database) from a fresh output directory. For a planned process-loss drill, wait for at least one full mixed `WINDOW` line, then stop only the test server abruptly. Leave the client running. The procedure also works with split connections, a GET-only interval or [prepared values](live-payloads.md) in their supported combinations.
-3. Preserve the failed run. A TLS send or receive failure during timed traffic can produce `interrupted stream sealed for verify-cut` and a final `CUT_SHA256` line. Require both. A setup failure, timeout, refusal, bad reply, empty SET history, simultaneous client failure or truncated log cannot qualify. Never rerun against an already mutated fixture.
+3. Preserve the failed run. A TLS send or receive failure or a five-second exchange timeout during timed traffic can produce `interrupted stream sealed for verify-cut` and a final `CUT_SHA256` line. Require both. A setup failure, process deadline, refusal, bad reply, empty SET history, simultaneous client failure or truncated log cannot qualify. Never rerun against an already mutated fixture.
 4. Fence writers. Follow the [device recovery procedure](operations.md) before reattaching SPDK storage. Reopen the same database without initialization, with the original owner mapping, clock settings and durable mode. Keep other traffic off the database. With the same client environment as the load, run
 
 ```sh
@@ -40,6 +40,36 @@ The [loopback test](../tests/native_tls.py) loads the last 140 IDs below 100 bil
 The [independent forward simulation](../tests/live_versions.py) checks the reconstructed prefixes, version histories, pending keys and expiry alternatives across 20, 40 and 60 sockets, uneven partitions, repeated visits and a read interval. The [publication tests](publication-cuts.md) separately exercise specific boundaries around the durable barriers.
 
 The client must outlive the server disconnect and finish writing its ledger. This test covers process loss. Physical power-loss guarantees require independent evidence of actual power interruption, controller cache configuration, the storage image and the fault boundary. A TLS failure alone cannot locate that boundary.
+
+## Socket timeout recovery
+
+**A timeout does not decide whether a SET reached storage.** The client now treats a timed socket exchange with five seconds of no progress as unresolved. The [original timeout](live-capture.md#the-failed-fifth-run) went through the general error handler and lost its final prefixes. The new path joins all workers, records each verified prefix and outstanding exchange, flushes the ledger and returns status 4. The wrapper validates and seals that ledger, and still exits with failure. It never retries a SET. A connection setup timeout, invalid value, storage refusal or error outside a timed exchange remains ineligible. No client evidence can be recovered if the client itself dies before writing it.
+
+In the [disposable four-owner harness](../ci/live_churn_trial.py), the observer wakes when the workload stops. If the wrapper reports a sealed interruption, the harness stops the server and target, reopens the same media without initialization and runs `verify-cut` before the temporary images are removed. A successful scan produces `interrupted.json`. The trial still fails, produces no qualifying `verified.json` and does not advance to another arm. This automatic recovery applies to the isolated test harness only. Follow the writer fencing and device steps above for external hardware.
+
+The [SPDK timeout test](../ci/timeout_trial.py) loaded the last 16,000 IDs below 100 billion on four local RAM-backed NVMe/TCP controllers. It used prepared values, a read interval, 16,000 requests/s, 20 sockets, 8 KiB values and durable mode. The test suspended the disposable server after a complete first window. The [client timed out on a SET](results/live-interruption/timeout/timeout.txt) after 5.0003 s with five reply bytes outstanding. It wrote a [sealed log](results/live-interruption/timeout/stream.txt) and exited. The harness resumed the server to collect the [failure snapshot](results/live-interruption/timeout/failure.jsonl), then killed it and restarted both processes.
+
+| [Recovery receipt](results/live-interruption/timeout/interrupted.json) | Count |
+|---|---:|
+| Verified replies before interruption | 17,335 |
+| Acknowledged SETs | 2,595 |
+| Unresolved requests | 20 |
+| Unresolved SETs | 12 |
+| Pending writes matching attempted values | 12 |
+| Persistent values | 15,833 |
+| Expected absences | 167 |
+| IDs checked | 16,000 |
+
+All 12 unresolved SETs matched the attempted version after restart. They remain outside the acknowledgment count. The storage targets recorded 40,960 bytes written during reopening and verification. Because the test resumed the server before killing it, these results locate the versions after restart and cannot date their publication relative to the timeout. The [separate file-backed test](../tests/native_tls.py) leaves the server stopped until it is killed and repeats the scan on 140 IDs. Neither test cuts physical power.
+
+Run from the isolated [SPDK build environment](idle-drain.md#reproduce) with a new output directory.
+
+```sh
+python3 -B /src/ci/timeout_trial.py /out/timeout
+python3 -B /src/tests/interrupted_recovery.py
+```
+
+The second command checks the archived evidence and requires the repository's results directory.
 
 ## Cross-runtime SPDK recovery
 

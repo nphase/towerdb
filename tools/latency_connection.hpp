@@ -26,6 +26,10 @@
 #endif
 
 namespace bench {
+struct ExchangeTimeout : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 struct TlsExchangeFailure : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
@@ -160,7 +164,7 @@ class Connection {
                 return;
             auto ns = [](auto d) { return std::to_string(duration_cast<nanoseconds>(d).count()); };
             std::string reason = remaining.empty() ? "TCP receive timeout" : "TCP send timeout";
-            throw std::runtime_error(reason + " no_progress_ns=" + ns(now - progress) +
+            throw ExchangeTimeout(reason + " no_progress_ns=" + ns(now - progress) +
                                      " max_poll_gap_ns=" + ns(largest_poll_gap) +
                                      " unsent_bytes=" + std::to_string(remaining.size()) +
                                      " expected_bytes_left=" + std::to_string(expected.size()));
