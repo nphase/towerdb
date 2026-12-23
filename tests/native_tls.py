@@ -543,7 +543,7 @@ def live_churn(root, owners, latency):
         assert b"recovery mismatch" in execute("live_churn.py", "verify", journal, log, *args, fail=True)
     # The read-only phase spans 158 rounds. Neither the SET rotation
     # nor the TTL pattern aligns at resumption. Both mixed halves wrap.
-    for prefix, flags in (("pause", []), ("prepared", ["--prepare-values"])):
+    for prefix, flags in (("pause", []), ("captured", []), ("prepared", ["--prepare-values"])):
         journal, log = root/f"{prefix}.db", root/f"{prefix}.log"
         with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, server):
             endpoint = [HOST, str(port), root]
@@ -553,7 +553,20 @@ def live_churn(root, owners, latency):
             for bad in ("0", "1", "4"):
                 assert b"--read-seconds" in execute("live_churn.py", "run", journal, log, *run,
                                                     "--read-seconds", bad, fail=True)
-            result = execute("live_churn.py", "run", journal, log, *run, "--read-seconds", "2", *flags)
+            start_at = 2 if flags else 1
+            capture = [] if prefix == "pause" else ["--capture-window", str(start_at), "4"]
+            if capture:
+                assert b"--capture-window" in execute("live_churn.py", "run", journal, log, *run,
+                    "--read-seconds", "2", "--rate", "70000", "--capture-window", "1", "4", fail=True)
+                for a, b in (("0", "1"), ("2", "1"), ("4", "5")):
+                    assert b"--capture-window" in execute("live_churn.py", "run", journal, log, *run,
+                        "--read-seconds", "2", "--capture-window", a, b, fail=True)
+            result = execute("live_churn.py", "run", journal, log, *run, "--read-seconds", "2", *flags, *capture)
+            assert ("capture" in result) == bool(capture)
+            if capture:
+                trace = result["capture"]
+                assert trace["rows"] == (5-start_at)*1580
+                assert [w["second"] for w in trace["windows"]] == list(range(start_at, 5))
             assert ("preparation" in result) == bool(flags)
             if flags:
                 prep = result["preparation"]
@@ -571,6 +584,15 @@ def live_churn(root, owners, latency):
             recovered = execute("live_churn.py", "verify", journal, log, *endpoint)
             assert recovered["checked"] == 140 and recovered["digest"] == result["digest"]
             assert sum(recovered["owner_counts"]["sets"]) == 474
+            if capture:
+                assert recovered["capture"] == trace
+                raw = log.with_name(log.name + ".capture")
+                data = raw.read_bytes()
+                for bad, reason in ((data[:-1], b"capture size"), (data+b"x", b"capture size"),
+                                    (data[:-1]+bytes([data[-1] ^ 1]), b"capture digest")):
+                    raw.write_bytes(bad)
+                    assert reason in execute("live_churn.py", "verify", journal, log, *endpoint, fail=True)
+                raw.write_bytes(data)
             for old, new in [("read_seconds=2", "read_seconds=3"), ("PHASE index=2", "PHASE index=1"),
                              ("last_set_ns=0 ", "last_set_ns=1 "), ("gets=3160", "gets=3159")]:
                 assert old in log.read_text()

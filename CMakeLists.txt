@@ -517,6 +517,7 @@ if(Python3_Interpreter_FOUND)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/docs/results/live-interruption/seastar-8/verified.json")
         add_test(NAME interrupted_recovery COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/interrupted_recovery.py)
     endif()
+    add_test(NAME capture_replay COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/capture_replay.py)
     add_test(NAME live_versions COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/live_versions.py)
     add_test(NAME route_capacity COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/route_capacity.py
              $<TARGET_FILE:towerd> $<TARGET_FILE:route_counts>)

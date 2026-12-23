@@ -202,6 +202,13 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         read_seconds = p.get("read_seconds", 0)
         check(("read_seconds" in p) == (p.get("live_format") == 4) == bool(read_seconds),
               "missing or unexpected read interval")
+        capture = "capture_first" in p
+        check(capture == ("capture_last" in p), "incomplete capture plan")
+        if capture:
+            from live_capture import LIMIT, replay
+            check(read_seconds and 1 <= p["capture_first"] <= p["capture_last"] <= duration
+                  and (p["capture_last"] - p["capture_first"] + 1) * rate <= LIMIT,
+                  "invalid capture window")
         if read_seconds:
             check(not (split or wait_bounds or "owner_sockets" in p) and
                   read_seconds < duration and (duration - read_seconds) % 2 == 0,
@@ -287,7 +294,7 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
                           "missing start or phase result")
                     part.add(dict(w, second=seconds - boundaries[len(phases)]))
                     part_max = max(part_max, w["max_ns"])
-                if wait_bounds:
+                if wait_bounds or (capture and p["capture_first"] <= seconds <= p["capture_last"]):
                     windows.append(w)
                 blocked += w["blocked_ns"]
                 other += w["other_ns"]
@@ -354,6 +361,10 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
               and stats["total"] == offered and 0 <= stats["overdue"] <= stats["deferred"] <= offered,
               "invalid value preparation totals")
         preparation = dict(depth=p["prepare_depth"], **stats)
+    check(capture == ("CAPTURE" in rows), "missing or unexpected capture")
+    if capture:
+        capture_result, capture_timing = replay(path, p, rows.pop("CAPTURE"), windows, preparation,
+                                                TARGET_NS, rows["GET_LATE"])
     pinned = None
     check(("pin_workers" in p) == ("PINNED" in rows), "missing worker CPU evidence")
     if "pin_workers" in p:
@@ -408,6 +419,8 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
                   peak_backlog=peak_backlog, client_peak_kib=rss, digest=rows["VERSIONS"],
                   get_p99_ns=rows["GET"]["p99_ns"], get_p999_ns=rows["GET"]["p999_ns"],
                   checked=0)
+    if capture:
+        result["capture"] = capture_result
     if pinned:
         result["pinned_cpus"] = pinned
     if preparation:
@@ -453,6 +466,8 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
                                 **rows["DISPATCH"])
         if read_seconds:
             result["timing"]["late_gets"] = rows["GET_LATE"]
+        if capture:
+            result["timing"]["capture"] = capture_timing
     if client is not None:
         check(client.info().get("durability") == "durable", "expected durable acknowledgments")
         # No writes may race the check. Wait out even the last timed SET.

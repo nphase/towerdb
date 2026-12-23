@@ -189,7 +189,7 @@ def validate(row, stream, merged, *, control=False, paced=False, settled=False, 
     check(stream["commands"] == rate * stream["seconds"] and plan["owners"] == 4
           and plan["first"] + count == 100_000_000_000 and plan["ttl_ms"] == 100
           and row["combined"] is merged and row["reopen_pct"] == 95, "wrong comparison settings")
-    check(all((k in recovery) == (k in stream) for k in ("preparation", "pinned_cpus"))
+    check(all((k in recovery) == (k in stream) for k in ("preparation", "pinned_cpus", "capture"))
           and all(k in recovery and recovery[k] == value for k, value in stream.items() if k != "checked"),
           "timing or digest mismatch")
     coverage = Versions(count, plan["commands"]).coverage(plan["ttl_ms"])
@@ -404,6 +404,10 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
         check(("pinned_cpus" in stream) == pinned
               and (not pinned or stream["pinned_cpus"] == summary["client_cpus"])
               and ("preparation" in stream) == (mode == "G"), "wrong live worker or payload policy")
+        if "capture" in stream:
+            summary["capture"] = stream["capture"]
+            for w, info in zip(summary["capture"]["windows"], timing["capture"], strict=True):
+                w.update(info)
         if mode == "G":
             summary["preparation"] = stream["preparation"]
         duty = order in read_interval.DUTY_ORDERS
@@ -476,6 +480,12 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
         check(inputs == baseline, "different initial images or schedules")
         results.append(dict(trial=path.name, keys=stream["live"]["count"],
                             seconds=stream["seconds"], **summary))
+    captured = [i for i, t in enumerate(results, 1) if "capture" in t]
+    if captured:
+        check(len(captured) == len(results) or (order == "FGGFGFFG" and captured == [3, 4, 7, 8]),
+              "missing or unmatched captured trials")
+        check(len({(t["capture"]["first"], t["capture"]["last"]) for t in results if "capture" in t}) == 1,
+              "different capture windows across trials")
     return results
 
 

@@ -100,7 +100,7 @@ def prior_wait_ranges(windows, delay):
     return [(lo, min(hi, count - required + lo)) for lo, hi in ranges]
 
 
-def read_windows(folder, trial):
+def read_windows(folder, trial, capture=None):
     """Identify seconds with evidence of at least one new cleanup publication."""
     sample_rows = json.loads((folder/"verified.json").read_text())["read_interval"]["samples"]
     with (folder/"stream.txt").open(encoding="ascii") as log:
@@ -110,6 +110,16 @@ def read_windows(folder, trial):
     half = (first["gets"] + first["sets"])//rate
     check(first["sets"] == resumed["sets"] == 3*rate*half//20, "unequal mixed halves")
     bounds = prior_wait_ranges(windows, trial["read_interval"]["delay"])
+    if capture:
+        selected = windows[capture["first"]-1:capture["last"]]
+        trial["selected"] = selected
+        if "capture" in trial:
+            for detail, w in zip(trial["capture"]["windows"], selected, strict=True):
+                low, high = bounds[w["second"]-1]
+                check(low <= detail["after_get"] + detail["after_set"] <= high,
+                      "recorded waits outside full-run bounds")
+                check(detail["late_without_wait"] >= w["late"] - high,
+                      "too many recovered deadlines")
     pause = windows[half:-half]
     check(sum(w["gets"] for w in pause) == reads["gets"] and not any(w["sets"] for w in pause),
           "wrong read-only windows")
@@ -159,6 +169,7 @@ def compare(folder, order):
 def match_windows(folder, trials, order):
     """Match observed work independently of whether the drain finished."""
     pauses = {}
+    capture = next((t["capture"] for t in trials if "capture" in t), None)
     for i in range(0, len(trials), 2):
         pair = trials[i:i+2]
         check(all("read_interval" in t for t in pair) and pair[0]["trial_pct"] == pair[1]["trial_pct"],
@@ -177,8 +188,8 @@ def match_windows(folder, trials, order):
         else:
             ordinary, paced = sorted(pair, key=lambda t: "pacing" in t)
             check("pacing" not in ordinary and "pacing" in paced, "expected one paced run")
-        windows, paced_misses = read_windows(folder/paced["trial"], paced)
-        control, ordinary_misses = read_windows(folder/ordinary["trial"], ordinary)
+        windows, paced_misses = read_windows(folder/paced["trial"], paced, capture)
+        control, ordinary_misses = read_windows(folder/ordinary["trial"], ordinary, capture)
         matched = [w["elapsed"] for w in windows if w["commits"]]
         quiet = [w["elapsed"] for w, other in zip(windows, control, strict=True)
                  if w["quiet"] and other["quiet"]]
@@ -251,7 +262,31 @@ def duty_table(trials):
                f'{extra["windows"]} | {latency(extra)} |')
 
 
+def capture_tables(trials):
+    """Report the preselected seconds even if another second had more misses."""
+    yield "| Run | Capture | Second | GETs | Late | GET p99 µs | Dispatch p99 µs | RTT p99 µs | Longest GET µs |"
+    yield "|---|---|---:|---:|---:|---:|---:|---:|---:|"
+    for t in trials:
+        for w in t["selected"]:
+            mode = "on" if "capture" in t else "off"
+            yield (f'| {t["trial"]} | {mode} | {w["second"]} | {w["gets"]:,} | {w["late"]:,} | '
+                   f'{w["p99_ns"]/1000:,.1f} | {w["dispatch_p99_ns"]/1000:,.1f} | '
+                   f'{w["rtt_p99_ns"]/1000:,.1f} | {w["max_ns"]/1000:,.1f} |')
+    yield ""
+    yield "| Run | Second | Late | After GET | After SET | Still late without wait | Dispatch after wait ≥250 µs | RTT ≥250 µs | Worker gap ≥250 µs | Late with value generated after ready |"
+    yield "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    for t in trials:
+        for w in t.get("capture", {}).get("windows", []):
+            generated = f'{w["generated_after_ready"]:,}' if "preparation" in t else "—"
+            yield (f'| {t["trial"]} | {w["second"]} | {w["late"]:,} | {w["after_get"]:,} | '
+                   f'{w["after_set"]:,} | {w["late_without_wait"]:,} | {w["long_dispatch_after_wait"]:,} | '
+                   f'{w["long_rtt"]:,} | {w["progress_gap"]:,} | {generated} |')
+
+
 def tables(trials):
+    if "selected" in trials[0]:
+        yield from capture_tables(trials)
+        yield ""
     yield from phase_table(trials)
     yield ""
     yield "| Run | First late | Read-only late | Resumed late | Failing seconds | Peak backlog | Matched seconds | Late in matched seconds | Worst matched p99 µs |"

@@ -58,7 +58,9 @@ def check(root, port, password, host="127.0.0.1"):
                 with context.wrap_socket(raw, server_hostname=host) as conn:
                     conn.sendall(b"*1\r\n$4\r\nPING\r\n")
                     assert not conn.recv(64), "unauthorized TLS connection received a reply"
-            except (ssl.SSLError, ConnectionResetError):
+            except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
+                # The peer can close after rejecting the certificate
+                # before the first application write reaches the socket.
                 pass
     options = dict(host=host, port=port, ssl=True, ssl_check_hostname=True,
                    ssl_ca_certs=str(root / "server-ca.crt"), ssl_certfile=str(root / "client.crt"),

@@ -3,6 +3,7 @@
 #include "mixed_records.hpp"
 #include "live_schedule.hpp"
 #include "live_payloads.hpp"
+#include "live_capture.hpp"
 #include "store.hpp"
 #include "request_trace.hpp"
 #if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
@@ -240,6 +241,14 @@ int main(int argc, char** argv) try {
         argc -= 2;
         argv += 2;
     }
+    char** capture_args = nullptr;
+    if (argc > 4 && std::string_view(argv[1]) == "--capture-window") {
+        if (!read_seconds)
+            return 2;
+        capture_args = argv + 2;
+        argc -= 4;
+        argv += 4;
+    }
     int timing_fd = -1;
     bool cycle_timing = false;
 #ifdef TOWER_SCRATCH
@@ -395,7 +404,7 @@ int main(int argc, char** argv) try {
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
                "latency [--trace-capacity | --trace-requests | --trace-arrivals | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
-               "latency --churn-ms N --live-range FIRST [--read-seconds N] [--live-timing-fd FD [--live-stages]] --verify-mget OWNERS --windows-stream "
+               "latency --churn-ms N --live-range FIRST [--read-seconds N [--capture-window FIRST LAST FILE]] [--live-timing-fd FD [--live-stages]] --verify-mget OWNERS --windows-stream "
                "[--owner-sockets single|mixed|local|next | --queue-origins FILE] [--prepare-values] --poll-workers N [--pin-workers] --tls HOST CA CERT KEY PORT 20|40|60 RATE SECONDS KEYS\n"
                "40 or 60 connections require --windows-stream without a clock observer\n";
         return 2;
@@ -566,6 +575,9 @@ int main(int argc, char** argv) try {
     if (!tcp.empty() && (recorded_gaps.empty() || !sockets.empty()))
         return 2;
 #endif
+    bench::live::Capture capture;
+    if (capture_args)
+        capture.open(capture_args, rate, seconds);
     auto flush_stream = [&] {
         if (streaming && !std::cout.flush())
             throw std::runtime_error("incomplete streaming output");
@@ -589,6 +601,8 @@ int main(int argc, char** argv) try {
         std::cout << " capacity=1 key_bytes=256";
     if (read_seconds)
         std::cout << " read_seconds=" << read_seconds;
+    if (capture_args)
+        std::cout << " capture_first=" << capture.first << " capture_last=" << capture.last;
     if (pin_workers)
         std::cout << " pin_workers=1";
     if (prepare_values)
@@ -723,6 +737,7 @@ int main(int argc, char** argv) try {
     struct Lane {
         int64_t slot;
         bench::Connection* socket = nullptr;
+        bench::live::CaptureRow* record = nullptr;
         std::mt19937 rng, cohort;
         bool read = false, popular = false, previous_read = false;
         bool waiting_value = false, due_without_value = false;
@@ -779,7 +794,12 @@ int main(int argc, char** argv) try {
                                 auto target = interval.target(*live, slot);
                                 auto logical = interval.mixed_slot(slot);
                                 auto read = interval.contains(slot) || !mix::churn_write(logical);
-                                return value(target.offset, read ? target.version : logical + 1);
+                                auto data = value(target.offset, read ? target.version : logical + 1);
+                                // Publish this timestamp through the same release/acquire as the bytes.
+                                if (capture_args)
+                                    if (auto* row = capture.at(slot))
+                                        row->generated = ns(Clock::now() - start);
+                                return data;
                             })) {
                             slot = split ? seek(i, slot + mix::clients) : slot + clients;
                             --remaining;
@@ -800,6 +820,8 @@ int main(int argc, char** argv) try {
     }
     auto prepare = [&](int i, Lane& l) {
         auto j = l.slot;
+        if (capture_args)
+            l.record = capture.at(j);
         l.target = start + nanoseconds((j / rate) * 1000000000LL + (j % rate) * 1000000000LL / rate);
         if (payloads) {
             if (!payloads[i].take(j, l.data)) {
@@ -812,6 +834,8 @@ int main(int argc, char** argv) try {
                 }
                 return;
             }
+            if (l.record)
+                l.record->empty = l.due_without_value ? 2 : int(l.waiting_value);
             l.waiting_value = l.due_without_value = false;
         }
         uint64_t k = l.rng();
@@ -861,6 +885,8 @@ int main(int argc, char** argv) try {
             l.command[1] = '5';
             l.command += px;
         }
+        if (l.record)
+            l.record->prepared = ns(Clock::now() - start);
         if (dispatch_trace)
             pacing[j].prepared = ns(Clock::now() - start);
     };
@@ -904,6 +930,11 @@ int main(int argc, char** argv) try {
             queues[i].push(current);
         // Only the previous verified reply can occupy this part of dispatch.
         auto& m = stats[i];
+        if (auto* row = l.record) {
+            row->slot = l.slot;
+            row->get = l.read;
+            row->previous = l.slot < clients ? 0 : ns(m.last - start);
+        }
         if (l.read) {
             auto ready = std::max(target, m.last);
             if (ready > target)
@@ -977,6 +1008,11 @@ int main(int argc, char** argv) try {
                 }
                 if (pin_workers)
                     bench::PollWatch::pin_thread(cpus[w]);
+                bench::live::WorkerVisits visits;
+                // Whole rounds only. Keep observing until the last recorded
+                // reply, even when it drains after the selected seconds.
+                int64_t remaining = capture_args ? int64_t(capture.last - capture.first + 1)
+                    * rate / clients * ((clients - 1 - w) / workers + 1) : 0;
                 auto* progress = watch ? &watch->workers[w] : nullptr;
 #if defined(TOWER_SCRATCH) || defined(TOWER_POLL_STEPS)
                 tower::scratch::WorkerProgress steps(worker_log ? &worker_log->threads[w] : nullptr);
@@ -997,8 +1033,11 @@ int main(int argc, char** argv) try {
                             continue;
                         if (l.waiting_value) {
                             prepare(i, l);
-                            if (l.waiting_value)
+                            if (l.waiting_value) {
+                                if (remaining && (visits.last || l.record))
+                                    visits.mark(ns(Clock::now() - start));
                                 continue;
+                            }
                         }
                         const auto now = Clock::now();
 #if defined(TOWER_SCRATCH) || defined(TOWER_POLL_STEPS)
@@ -1006,6 +1045,8 @@ int main(int argc, char** argv) try {
                             steps.mark(ns(now.time_since_epoch()), l.slot, !l.pending ?
                                 (now < l.target ? 'I' : 'W') : l.pending->remaining.empty() ? 'R' : 'W');
 #endif
+                        if (remaining && (visits.last || l.record))
+                            visits.mark(ns(now - start));
                         if (progress)
                             progress->sample(now);
                         if (!l.pending) {
@@ -1044,6 +1085,9 @@ int main(int argc, char** argv) try {
                         else
                             l.last_check = now;
                         if (!l.socket->advance(*l.pending, now, previous)) {
+                            if (l.record)
+                                l.record->visit(ns(now - start), ns(Clock::now() - start),
+                                                l.pending->remaining.empty());
 #ifdef TOWER_SCRATCH
                             if (!tcp.empty() && !tcp[l.slot].written && l.pending->remaining.empty())
                                 tcp[l.slot].written = ns(Clock::now() - start);
@@ -1051,6 +1095,11 @@ int main(int argc, char** argv) try {
                             continue;
                         }
                         auto finish = Clock::now();
+                        if (l.record) {
+                            l.record->visit(ns(now - start), ns(finish - start), l.pending->remaining.empty());
+                            visits.complete(*l.record);
+                            --remaining;
+                        }
 #ifdef TOWER_SCRATCH
                         if (!tcp.empty()) {
                             auto& sample = tcp[l.slot];
@@ -1400,6 +1449,8 @@ int main(int argc, char** argv) try {
             throw std::runtime_error("incomplete live timing recording");
     }
 #endif
+    if (capture_args)
+        capture.publish(std::cout);
     if (origins)
         origins->close();
     if (route_mode)

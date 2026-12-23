@@ -56,7 +56,8 @@ def failure_snapshot(client, folder, phase, seconds):
 
 
 def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False, trace=False, stages=False,
-        post_cleanup=None, publications=False, join=False, sockets=None, read_seconds=0):
+        post_cleanup=None, publications=False, join=False, sockets=None, read_seconds=0, capture_window=None,
+        capture_even_pairs=False):
     first = LIMIT - count
     routes = root/"routes.json"
     routes.write_bytes(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
@@ -141,9 +142,11 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         start = settle_cleaning.sample(client.info()) if settle else None
 
         def workload():
+            record = capture_window and (not capture_even_pairs or trial in (3, 4, 7, 8))
             return invoke(client, folder, tool, "run", witness, folder/"stream.txt", *host,
                           "--rate", str(rate), "--seconds", str(seconds), "--ttl-ms", "100",
                           *(["--read-seconds", str(read_seconds)] if read_seconds else []),
+                          *(["--capture-window", *map(str, capture_window)] if record else []),
                           "--latency", "./latency", *(["--sockets", str(sockets)] if sockets else []),
                           *(["--pin-workers"] if comparison in client_placement.PREPARATION else []),
                           *(["--prepare-values"] if comparison in client_placement.PREPARATION and mode == "G" else []),
@@ -387,6 +390,10 @@ if __name__ == "__main__":
     cli.add_argument("--rate", type=int, default=3000)
     cli.add_argument("--read-seconds", type=int, default=0,
                      help="keep reading between mixed halves, included in --seconds")
+    cli.add_argument("--capture-window", type=int, nargs=2, metavar=("FIRST", "LAST"),
+                     help="record the same range of scheduled seconds on all read-interval arms")
+    cli.add_argument("--capture-even-pairs", action="store_true",
+                     help="with FGGFGFFG, capture pairs 2 and 4 and leave pairs 1 and 3 uninstrumented")
     cli.add_argument("--sockets", type=int, choices=(20, 40, 60),
                      help="partition the same live workload across this many persistent sockets")
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
@@ -415,6 +422,14 @@ if __name__ == "__main__":
     cli.add_argument("--post-cleanup", choices=("full", "cut"),
                      help="after settled recovery, finish or interrupt one explicit pass and verify again")
     args = cli.parse_args()
+    if args.capture_even_pairs:
+        check(args.capture_window and args.compare_reads == "FGGFGFFG",
+              "paired controls require --capture-window with FGGFGFFG")
+    if args.capture_window:
+        import live_capture
+        first, last = args.capture_window
+        check(args.read_seconds and 1 <= first <= last <= args.seconds and
+              0 < (last-first+1)*args.rate <= live_capture.LIMIT, "invalid read-interval capture window")
     if args.sockets:
         check(not args.compare_reads and args.count >= args.sockets, "need one population with at least one key per socket")
     if args.join_publications:
@@ -463,4 +478,5 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
         run(Path(d), args.output, args.count, args.seconds, args.rate, args.reopen_pct,
             args.compare_reads, args.settle_cleaning, args.trace_stalls, args.trace_stages,
-            args.post_cleanup, args.record_publications, args.join_publications, args.sockets, args.read_seconds)
+            args.post_cleanup, args.record_publications, args.join_publications, args.sockets, args.read_seconds,
+            args.capture_window, args.capture_even_pairs)

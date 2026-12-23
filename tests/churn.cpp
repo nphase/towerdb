@@ -3,6 +3,7 @@
 #include "../tools/mixed_records.hpp"
 #include "../tools/live_schedule.hpp"
 #include "../tools/live_payloads.hpp"
+#include "../tools/live_capture.hpp"
 #include <thread>
 #include <vector>
 #include "../tools/poll_gaps.hpp"
@@ -23,6 +24,30 @@ void reject(auto fn) {
         return;
     }
     require(false);
+}
+
+void capture_window() {
+    using namespace bench::live;
+    CaptureRow a, b;
+    WorkerVisits worker;
+    worker.mark(-20);
+    worker.mark(10);
+    a.visit(10, 30, false);
+    worker.mark(60);
+    b.visit(60, 70, true);
+    worker.mark(72);
+    a.visit(72, 77, true);
+    worker.mark(80);
+    b.visit(80, 90, true);
+    worker.complete(b);
+    worker.mark(100);
+    a.visit(100, 112, true);
+    worker.complete(a);
+    require(a.calls == 3 && a.sent == 10 && a.written == 77 && a.finish == 112);
+    require(a.away.begin == 30 && a.away.end == 72 && a.inside.begin == 10 && a.inside.end == 30);
+    require(b.worker.begin == 10 && b.worker.end == 60);
+    require(a.worker.begin == 100 && a.worker.end == 112);
+    require(b.written == 70 && b.away.begin == 70 && b.away.end == 80 && b.calls == 2);
 }
 
 void live_schedule() {
@@ -131,6 +156,7 @@ void prepared_values() {
 
 int main() {
     prepared_values();
+    capture_window();
     live_schedule();
     // Overflow must preserve the unread entries. Exercise repeated reuse.
     bench::SampleQueue<int, 3> queue;

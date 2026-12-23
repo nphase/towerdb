@@ -21,6 +21,7 @@ from live_schedule import Versions, sets_per_span, writes
 from powercheck import connect, require, value
 from recovery_reads import EXPIRY_WAIT_MS, check_population
 import stream_check
+import live_capture
 import live_cut
 
 
@@ -37,6 +38,8 @@ def run(args, state, owners):
     fds = () if args.live_timing_fd is None else (args.live_timing_fd,)
     cmd = [args.latency, "--churn-ms", str(args.ttl_ms), "--live-range", str(state.first),
            *(["--read-seconds", str(args.read_seconds)] if args.read_seconds else []),
+           *(["--capture-window", *map(str, args.capture_window), live_capture.sidecar(args.log)]
+             if args.capture_window else []),
            *(["--live-timing-fd", str(fds[0])] if fds else []),
            *(["--live-stages"] if args.live_stages else []),
            "--verify-mget", str(owners), "--windows-stream",
@@ -64,6 +67,9 @@ def run(args, state, owners):
             and result["live"].get("read_seconds") == args.read_seconds
             and result["live"]["ttl_ms"] == args.ttl_ms
             and result["live"].get("sockets", 20) == (args.sockets or 20), "unexpected schedule")
+    trace = result.get("capture")
+    require(([trace["first"], trace["last"]] if trace else None) == args.capture_window,
+            "unexpected capture range")
     require(("pinned_cpus" in result) == args.pin_workers, "unexpected CPU pinning")
     if args.pin_workers:
         require(result["pinned_cpus"] == sorted(os.sched_getaffinity(0)), "unexpected worker assignment")
@@ -192,6 +198,8 @@ def main():
     parser.add_argument("--seconds", type=int)
     parser.add_argument("--read-seconds", type=int,
                         help="run only, read continuously between equal mixed halves, included in --seconds")
+    parser.add_argument("--capture-window", type=int, nargs=2, metavar=("FIRST", "LAST"),
+                        help="run only, record inclusive scheduled seconds to LOG.capture during a read-interval trial")
     parser.add_argument("--ttl-ms", type=int, help="0 disables expiry")
     parser.add_argument("--require-turnover", action="store_true",
                         help="verify only, require a full span of SET data acknowledged per owner by the deadline")
@@ -205,6 +213,11 @@ def main():
                                          or (args.seconds - args.read_seconds) % 2 or args.sockets
                                          or args.owner_sockets or args.live_timing_fd is not None):
         parser.error("--read-seconds needs equal mixed halves, 20 sockets and no live timing")
+    if args.capture_window:
+        first, last = args.capture_window
+        if not args.read_seconds or not 1 <= first <= last <= args.seconds or not (
+                0 < (last - first + 1) * args.rate <= live_capture.LIMIT):
+            parser.error("--capture-window needs --read-seconds and 1 to 262144 commands within the run")
     if args.pin_workers and (not mutate or not hasattr(os, "sched_getaffinity")
                              or len(os.sched_getaffinity(0)) != args.workers + 1):
         parser.error("--pin-workers requires Linux run with one more allowed CPU than pollers")

@@ -12,7 +12,8 @@ NS = 1_000_000_000
 READ_DUTY = 50
 DUTY_ORDERS = ("EJ", "JE", "EJJE", "JEEJ")
 ORDERS = ("AD", "DA", "ADDA", "DAAD", "HE", "EH", "HEEH", "EHHE", *DUTY_ORDERS, *client_placement.ORDERS)
-FIXTURES = ((16000, 16, 4, 3000), (16000, 70, 10, 16000), (1000000, 150, 30, 3000), (1000000, 150, 30, 16000))
+FIXTURES = ((16000, 16, 4, 3000), (16000, 70, 10, 16000), (16000, 150, 30, 16000),
+            (1000000, 150, 30, 3000), (1000000, 150, 30, 16000))
 
 
 def offsets(seconds):
