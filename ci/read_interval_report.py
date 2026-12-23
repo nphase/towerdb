@@ -75,6 +75,31 @@ def tail_table(trials):
                f'{bounds["still_missed"]} | {bounds["waits"]:,} | {times} |')
 
 
+def prior_wait_ranges(windows, delay):
+    """Bound the late GETs that waited on a previous reply in each scheduled second."""
+    # An overlapping GET waits at least one ns. Only late GETs from a
+    # second with some such wait can consume the run-wide late count.
+    caps = [min(w["late"], w["blocked_ns"]) for w in windows]
+    capacity = sum(caps)
+    total_ns = sum(w["blocked_ns"] for w in windows)
+    count, ns = delay["blocked"], delay["blocked_ns"]
+    check(0 <= count <= capacity and count <= ns <= total_ns and bool(count) == bool(ns),
+          "impossible late wait totals")
+    ranges = []
+    for w, cap in zip(windows, caps, strict=True):
+        # Even assigning all the other seconds' waits to late GETs
+        # can leave some time here. No wait exceeds that GET's latency.
+        remaining = max(0, ns - (total_ns - w["blocked_ns"]))
+        maximum = w["max_ns"]
+        low = max(count - (capacity - cap), (remaining + maximum-1)//maximum)
+        high = min(count, cap)
+        check(low <= high, "impossible late waits in one second")
+        ranges.append((low, high))
+    required = sum(lo for lo, _ in ranges)
+    check(required <= count, "inconsistent late wait bounds")
+    return [(lo, min(hi, count - required + lo)) for lo, hi in ranges]
+
+
 def read_windows(folder, trial):
     """Identify seconds with evidence of at least one new cleanup publication."""
     sample_rows = json.loads((folder/"verified.json").read_text())["read_interval"]["samples"]
@@ -84,6 +109,7 @@ def read_windows(folder, trial):
     rate = windows[0]["gets"] + windows[0]["sets"]
     half = (first["gets"] + first["sets"])//rate
     check(first["sets"] == resumed["sets"] == 3*rate*half//20, "unequal mixed halves")
+    bounds = prior_wait_ranges(windows, trial["read_interval"]["delay"])
     pause = windows[half:-half]
     check(sum(w["gets"] for w in pause) == reads["gets"] and not any(w["sets"] for w in pause),
           "wrong read-only windows")
@@ -100,7 +126,7 @@ def read_windows(folder, trial):
         if len(within) >= 2:
             commits = sum(b["ring_async_commits"] - a["ring_async_commits"]
                           for a, b in zip(within[0]["owners"], within[-1]["owners"], strict=True))
-        result.append(dict(w, elapsed=i+1, commits=commits,
+        result.append(dict(w, elapsed=i+1, commits=commits, prior_waits=bounds[half+i],
                            quiet=confirmed is not None and confirmed <= begin and end <= last_sample))
     return result, list(missed_seconds(windows, trial["read_interval"]["delay"]["blocked"]))
 
@@ -132,6 +158,7 @@ def compare(folder, order):
 
 def match_windows(folder, trials, order):
     """Match observed work independently of whether the drain finished."""
+    pauses = {}
     for i in range(0, len(trials), 2):
         pair = trials[i:i+2]
         check(all("read_interval" in t for t in pair) and pair[0]["trial_pct"] == pair[1]["trial_pct"],
@@ -163,6 +190,8 @@ def match_windows(folder, trials, order):
         for t, periods, failures in ((ordinary, control, ordinary_misses), (paced, windows, paced_misses)):
             check(len(failures) == t["missed"], "inconsistent failed windows")
             r = t["read_interval"]
+            if order in client_placement.PREPARATION:
+                pauses[t["trial"]] = periods
             r["failures"] = failures
             r["tail_bounds"] = tail_bounds(failures, r["delay"])
             r["matched"] = summarize([w for w in periods if w["elapsed"] in matched])
@@ -173,6 +202,13 @@ def match_windows(folder, trials, order):
                 for name, indices in (("both", both), ("extra", extra)):
                     r[name] = summarize([w for w in periods if w["elapsed"] in indices])
                     r[name]["indices"] = indices
+    if pauses:
+        # Post hoc, use the same elapsed second across *all* controls
+        # and prepared runs. A tie selects the earliest such second.
+        peak = max(zip(*(pauses[t["trial"]] for t in trials), strict=True),
+                   key=lambda group: sum(w["late"] for w in group))
+        for trial, window in zip(trials, peak, strict=True):
+            trial["read_interval"]["pause_peak"] = window
 
 
 def latency(data):
@@ -277,6 +313,14 @@ def tables(trials):
                 stats = f'{p["total"]:,} | {p["deferred"]:,} | {p["overdue"]:,}' if p else "— | — | —"
                 yield (f'| {t["trial"]} | {stats} | {t["dispatch_p99_ms"]*1000:,.1f} | '
                        f'{t["set_p99_ms"]*1000:,.1f} | {t["read_interval"]["delay"]["blocked"]:,} |')
+            yield ""
+            yield "| Run | Peak read-only second of run | Late GETs | Prior waits among late GETs, lower bound | Upper bound | GET p99 µs | Slowest GET µs | Observed cleanup commits, at least |"
+            yield "|---|---:|---:|---:|---:|---:|---:|---:|"
+            for t in trials:
+                peak = t["read_interval"]["pause_peak"]
+                low, high = peak["prior_waits"]
+                yield (f'| {t["trial"]} | {peak["second"]} | {peak["late"]:,} | {low:,} | {high:,} | '
+                       f'{peak["p99_ns"]/1000:,.1f} | {peak["max_ns"]/1000:,.1f} | {peak["commits"]:,} |')
         if any(t["turnover"] for t in trials):
             yield ""
             yield "| Run | Minimum SETs by deadline | Full spans per owner, at least | GETs after first span | Late after first span | Worst GET p99 after first span µs |"

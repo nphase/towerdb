@@ -11,7 +11,7 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"ci"))
 import client_placement
 import read_backlog_report
-from read_interval_report import compare, latency, missed_seconds, summarize, tables, tail_bounds
+from read_interval_report import compare, latency, missed_seconds, prior_wait_ranges, summarize, tables, tail_bounds
 from live_schedule import Versions
 from stream_check import check_waits, verify
 
@@ -407,6 +407,18 @@ with tempfile.TemporaryDirectory() as tmp:
         reject(lambda: verify(log))
 
 
+# Only one second can account for a positive wait in the first case.
+# In the next, the time that must fit in the second window requires at
+# least three requests, even though both windows can hold all four by count.
+bursts = [dict(late=9, blocked_ns=0, max_ns=320000), dict(late=7, blocked_ns=900000, max_ns=300000)]
+assert prior_wait_ranges(bursts, dict(blocked=4, blocked_ns=900000)) == [(0, 0), (4, 4)]
+bursts[0]["blocked_ns"] = 100000
+assert prior_wait_ranges(bursts, dict(blocked=4, blocked_ns=900000)) == [(0, 1), (3, 4)]
+assert prior_wait_ranges(bursts, dict(blocked=0, blocked_ns=0)) == [(0, 0), (0, 0)]
+reject(lambda: prior_wait_ranges(bursts, dict(blocked=2, blocked_ns=900000)))
+reject(lambda: prior_wait_ranges(bursts, dict(blocked=17, blocked_ns=900000)))
+reject(lambda: prior_wait_ranges(bursts, dict(blocked=6, blocked_ns=1000001)))
+
 payload_records = records.parent/"live-payloads"
 payload_report = (root/"docs/live-payloads.md").read_text()
 
@@ -443,6 +455,25 @@ for i in range(0, 8, 2):
     assert 87.5 <= round(100*(1 - g["dispatch_p99_ms"]/f["dispatch_p99_ms"]), 1) <= 90.6
     assert abs(g["p99_ms"] - f["p99_ms"]) < .0009 and g["rtt_p99_ms"] > f["rtt_p99_ms"]
 
+
+fast_payload = payload_runs("fast", "FGGF", 1_000_000, 2_112_000, 288000, 18000)
+for table in "\n".join(tables(fast_payload)).split("\n\n"):
+    if any(k in table for k in ("Peak read-only second", "Cleaning GET", "First GET p99", "GETs ≥250")):
+        assert table in payload_report
+for t in fast_payload:
+    r = t["read_interval"]
+    assert t["seconds"] == 150 and not t["missed"] and not t["turnover"]
+    assert t["settlement"]["changed"] == 288000 and not t["settlement"]["repeated"]
+    assert r["indices"] == list(range(1, 19)) and r["quiet_indices"] == list(range(20, 30))
+    assert r["pause_peak"]["second"] == 67 and r["pause_peak"]["commits"] > 0
+    assert t.get("preparation", {}).get("deferred", 0) == 0
+assert [t["late"] for t in fast_payload] == [72, 171, 160, 85]
+peak = [t["read_interval"]["pause_peak"] for t in fast_payload]
+assert [w["late"] for w in peak] == [2, 97, 70, 2]
+assert [w["prior_waits"] for w in peak] == [(0, 0), (62, 62), (29, 41), (0, 0)]
+for f, g in (fast_payload[:2], fast_payload[:1:-1]):
+    assert g["p99_ms"] < f["p99_ms"] and g["late"] > f["late"]
+    assert g["dispatch_p99_ms"] < .11*f["dispatch_p99_ms"]
 
 # Changing the worker assignment or moving counters between modes invalidates the pair.
 with tempfile.TemporaryDirectory() as tmp:
