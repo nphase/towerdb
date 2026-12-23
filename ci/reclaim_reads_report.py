@@ -493,7 +493,8 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
     if captured:
         check(len(captured) == len(results) or (order == "FGGFGFFG" and captured == [3, 4, 7, 8]),
               "missing or unmatched captured trials")
-        check(len({(t["capture"]["first"], t["capture"]["last"], "paired" in t)
+        check(len({(t["capture"]["first"], t["capture"]["last"], "paired" in t,
+                    "poller" in t.get("paired", {}))
                    for t in results if "capture" in t}) == 1,
               "different capture windows across trials")
     return results

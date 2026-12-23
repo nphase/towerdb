@@ -63,7 +63,64 @@ The relative order of the prepared and inline clients reversed in this capture. 
 
 ### Rejected comparisons
 
-Two additional protocol tests completed their restart scans but failed the timing checks. The first used the same GF window. At 6.030 s in F the observer counted only 1,062 of the 2,700 expected first-half SETs. The final first-half reply arrived at 9.541 s. A subsequent FG trial recorded all 16 seconds. Its F controller sample ended at 10.096 s, after both the 10 s cutoff and the final read-only reply. G had 2,311 SETs at its first sample. Neither pair qualifies. Only the two eligible comparisons have archived request files.
+Two additional protocol tests completed their restart scans but failed the timing checks. The first used the same GF window. At 6.030 s in F the observer counted only 1,062 of the 2,700 expected first-half SETs. The final first-half reply arrived at 9.541 s. A subsequent FG trial recorded all 16 seconds. Its F controller sample ended at 10.096 s, after both the 10 s cutoff and the final read-only reply. G had 2,311 SETs at its first sample. Neither pair qualifies. Only eligible comparisons have archived request files.
+
+### Recording target polling gaps
+
+A [third pair](results/reclaim-reads/live-pair-target) used the loopback coordinator with a [single-core target monitor](../ci/target_watch.c) on CPU 1. These are separate runs from the two comparisons above. Both passed storage accounting and all 32,000 restart checks. All 32 seconds missed the GET p99 goal. Scheduled GET p99 for the full runs was 71.959 ms in G and 1,249.903 ms in F.
+
+The target and server share a Linux monotonic clock. We can intersect intervals on that clock even when the client runs elsewhere. The monitor records gaps of at least 250 µs between its poll callbacks. A gap can include other work on the target core. It gives no direct measure of device service time. Thread CPU samples bracket each full gap. Subtract that upper bound from the overlap with a request, clamp each result at zero and sum. The result is a conservative lower bound on time off CPU as accounted by this guest. A zero bound is inconclusive.
+
+The fourth table counts GET data stages lasting at least 250 µs. The next columns count how many overlapped at least 250 µs of target gaps or demonstrable time off CPU. The last four columns describe the longest such read per trial. The fifth table follows the longest server operation on the client queue ending at the peak scheduled GET. Queue time is the interval from local admission or inbox removal until the owner started the command. Active SET time counts the union of captured SET intervals on that owner from issue to result readiness. A grouped publication is counted once. These intervals can overlap target gaps.
+
+| Trial | Threshold | Late GETs | Prior wait | Own time | Server | Data | SET head | GET head | Clipped |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-G | 250 µs | 9,743 | 2,129 | 9,358 | 6,271 | 3,073 | 315 | 9,428 | 0 |
+| 1-G | 47.186 ms | 410 | 326 | 6 | 2 | 1 | 78 | 332 | 0 |
+| 2-F | 250 µs | 13,581 | 5,405 | 12,746 | 8,528 | 4,765 | 21 | 13,560 | 0 |
+| 2-F | 47.186 ms | 4,337 | 4,291 | 154 | 116 | 65 | 0 | 4,337 | 0 |
+
+| Trial | Peak slot | Commands | SETs | Carry | Dispatch | Round trips | Span | Peak GET | Server | Data |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-G | 32111 | 10 | 2 | 0.000 | 33.939 | 122.966 | 60.000 | 96.905 | 114.928 | 77.768 |
+| 2-F | 30287 | 19 | 3 | 0.000 | 5.959 | 1461.908 | 120.000 | 1347.867 | 1416.091 | 168.718 |
+
+| Trial | Queues with a long GET | All 20 reads in flight (ms) | Reads per owner | Long at overlap | Long behind |
+|---|---:|---:|---|---:|---:|
+| 1-G | 38 | 0.117 | 7, 7, 4, 2 | 0 | 35 |
+| 2-F | 40 | 2.771 | 4, 7, 3, 6 | 0 | 0 |
+
+| Trial | Slow reads | Target gaps | Target off CPU | Peak slot | Data ms | Gaps ms | Off CPU ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1-G | 3,073 | 1,941 | 1 | 31940 | 63.359 | 62.890 | 0.000 |
+| 2-F | 4,765 | 3,280 | 9 | 30170 | 418.946 | 418.896 | 158.915 |
+
+| Trial | Request on peak path | Owner | Queue ms | Overlapping SETs | Active SET ms | Gaps ms | Off CPU ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1-G | GET 32011 | 2 | 0.002 | 1 | 0.002 | 0.002 | 0.000 |
+| 2-F | GET 30087 | 1 | 963.056 | 2 | 636.288 | 948.447 | 158.955 |
+
+In F, **4,291 of 4,337** long GETs had already waited at least 47.186 ms for the previous reply. The longest read, slot 30,170, took 418.946 ms from submission through callback. It overlapped 418.896 ms of target polling gaps, including a single overlap of 351.063 ms. At least 158.915 ms of the overlap accrued outside the target thread's recorded CPU time.
+
+The peak scheduled GET was a different request, slot 30,287. Earlier on that connection, GET 30,087 waited **963.056 ms** for owner 1 to start it. Two SETs, 30,102 and 30,096, were active on that owner for a combined 636.288 ms of the wait. Target gaps overlapped 948.447 ms of the wait. This shows how the client queue grew during a server delay. It does not establish which work blocked the GET or explain the original PCIe run. The target here runs in software.
+
+An earlier direct FG comparison with the monitor failed. F showed 1,364 of the required 2,700 SETs at the first sample. Both scans passed. The largest measured F read took 94.432 ms including 93.423 ms overlapping target gaps. Keep that observation outside the qualified pair. Only the qualified pair has archived polling data.
+
+To replay the qualified pair use `python3 -B ci/live_pair_report.py docs/results/reclaim-reads/live-pair-target GF`. Use `--json` to see the individual slots. To run it in the isolated SPDK container, build the test target as in [the existing harness](../ci/stall.sh). Run from the TowerDB build directory with its own disposable scratch storage.
+
+```sh
+build_dir=$PWD
+(
+  cd /opt/spdk/app/nvmf_tgt &&
+  cp /src/ci/target_watch.c . &&
+  make APP=tower_target C_SRCS=target_watch.c -j2 &&
+  cp tower_target "$build_dir/"
+)
+python3 -B /src/ci/live_hosts.py loopback /out/watched --order GF --window 6 11 --capture-target
+python3 -B /src/ci/live_pair_report.py /out/watched GF
+```
+
+For two hosts, supply `--capture-target` to both roles. Only the server runs the monitor. The local subprocess runner accepts the same flag with `--capture-stages`. It writes a capped `poller.bin.gz` recording and a hash of its uncompressed content. Replay checks the target core and clock coverage, monotonic times, loss count and hash. An overflow or missing observation invalidates the comparison.
 
 ## Replay the checked-in evidence
 

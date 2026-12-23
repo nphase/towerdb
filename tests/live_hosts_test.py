@@ -40,7 +40,7 @@ reject(hosts.address, "127.0.0.1", False)
 reject(hosts.address, "192.0.2.1", False)
 hosts.address("10.0.0.2", False)
 args = SimpleNamespace(fixture="pilot", window=[6, 11], order="GF", loopback=False,
-                       host="10.0.0.2", certs=Path("test"), even_pairs=False)
+                       host="10.0.0.2", certs=Path("test"), even_pairs=False, capture_target=False)
 plan = hosts.schedule(args)
 reject(hosts.schedule, SimpleNamespace(**dict(vars(args), window=[11, 6])))
 reject(hosts.schedule, SimpleNamespace(**dict(vars(args), even_pairs=True)))

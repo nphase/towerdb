@@ -71,7 +71,8 @@ def schedule(args):
           "invalid capture interval")
     check(not args.even_pairs or args.order == "FGGFGFFG", "even pairs require FGGFGFFG")
     return dict(count=count, seconds=seconds, read_seconds=pause, rate=rate, order=args.order,
-                window=args.window, even_pairs=args.even_pairs, loopback=args.loopback)
+                window=args.window, even_pairs=args.even_pairs, loopback=args.loopback,
+                capture_target=args.capture_target)
 
 
 def session(args, stack):
@@ -217,7 +218,8 @@ def server(args):
         plan = schedule(args)
         trial.run(Path(d), args.output, plan["count"], plan["seconds"], plan["rate"], 95,
                   plan["order"], settle=True, read_seconds=plan["read_seconds"],
-                  capture_window=args.window, capture_even_pairs=args.even_pairs, capture_stages=True, peer=peer)
+                  capture_window=args.window, capture_even_pairs=args.even_pairs, capture_stages=True,
+                  peer=peer, capture_target=args.capture_target)
         send(peer.link, "recovered")
 
 
@@ -231,6 +233,7 @@ def main():
     parser.add_argument("--order", choices=client_placement.PREPARATION, default="GF")
     parser.add_argument("--window", type=int, nargs=2, default=[6, 11])
     parser.add_argument("--even-pairs", action="store_true")
+    parser.add_argument("--capture-target", action="store_true", help="include the server-local SPDK target poller")
     args = parser.parse_args()
     args.port = 6502
     args.loopback = args.role == "loopback"

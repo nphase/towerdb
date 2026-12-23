@@ -4,12 +4,15 @@ import gzip
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"ci"))
 import client_placement
 from live_pair import REQUEST, Server, join, read_data, stages, verify
-from live_pair_report import SSD_FLOOR, TARGET_NS, report, tables
+from live_pair_report import SSD_FLOOR, TARGET_NS, Paths, active_writes, report, tables
+from live_pair import target_trace
+import target_watch
 
 
 def reject(fn, *args):
@@ -80,3 +83,39 @@ for row in (dict(placement=remote), dict(placement=remote, kernels=same),
             dict(placement=placement, kernels=other),
             dict(placement=placement, kernels=dict(server="z"*64, client="z"*64))):
     reject(client_placement.verify_hosts, row, "GF")
+
+
+# Grouped writes can share a publication. Count overlapping time once,
+# even for nested intervals and work crossing a queue boundary.
+assert active_writes([(1, 12, 5), (4, 8, 6), (10, 14, 7), (18, 24, 8), (20, 21, 9)],
+                     5, 20) == ([5, 6, 7, 8], 11)
+assert active_writes([(1, 10, 5)], 4, 4) == ([], 0)
+synthetic = Paths(3000)
+synthetic.reads[0] = [(1_100_000, 1_900_000, 0, 0, 0, 1_000_000)]
+synthetic.target(1_000_000, dict(gaps=[[-100_000, 400_000, 10_000], [500_000, 1_100_000, 500_000]]))
+# The first overlap is 300 us and the second 400 us. Charge both CPU
+# bounds in full and clamp each individual lower bound at zero.
+assert synthetic.poller["peak"]["gaps"] == 700000
+assert synthetic.poller["peak"]["inactive"] == 290000
+
+target = folder.with_name("live-pair-target")
+watched = report(target, "GF")
+assert "\n".join(tables(watched)) in doc
+assert all(t["poller"] is None for t in direct+loopback)
+poll = watched[1]["poller"]
+assert (poll["slow"], poll["covered"], poll["inactive"]) == (4765, 3280, 9)
+assert poll["peak"]["data"] == 418946084 and poll["peak"]["longest"] == 351063208
+assert poll["peak"]["inactive"] == 158914583
+q = poll["queue"]
+assert (q["ns"], q["active"], q["gaps"], q["inactive"]) == (963055834, 636288334, 948446839, 158955125)
+assert q["sets"] == [30102, 30096] and q["slot"] == 30087
+with TemporaryDirectory() as d:
+    path = target/"2-F"
+    data = gzip.decompress((path/"poller.bin.gz").read_bytes())
+    requests = gzip.decompress((path/"requests.bin.gz").read_bytes())
+    header = target_watch.HEADER
+    for index, value in ((6, 1), (7, 0), (3, 1), (5, target_watch.MAX_EVENTS + 1)):
+        words = list(header.unpack_from(data))
+        words[index] = value
+        (Path(d)/"poller.bin.gz").write_bytes(gzip.compress(header.pack(*words) + data[header.size:]))
+        reject(target_trace, Path(d), requests)

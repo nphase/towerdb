@@ -57,7 +57,7 @@ def failure_snapshot(client, folder, phase, seconds):
 
 def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False, trace=False, stages=False,
         post_cleanup=None, publications=False, join=False, sockets=None, read_seconds=0, capture_window=None,
-        capture_even_pairs=False, capture_stages=False, peer=None):
+        capture_even_pairs=False, capture_stages=False, peer=None, capture_target=False):
     first = LIMIT - count
     routes = root/"routes.json"
     routes.write_bytes(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
@@ -340,7 +340,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             with live_stalls.recording(OWNERS, rate * seconds, trace or join,
                                        publications=join) as (watch, timing), \
                     live_stages.recording(rows, stages or join or paired,
-                                          requests_only=join or paired) as (requests, poller), \
+                                          requests_only=join or (paired and not capture_target)) as (requests, poller), \
                     set_layout_trial.recording(recorded and not join) as log:
                 owner_fd = log if log is not None else watch
                 with trial_target(copies, 2 * trial, folder, poller) as counters:
@@ -358,7 +358,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                         extra["commands"] = set_commands.capture(owner_fd, folder=folder if join else None)
                 if paired:
                     import live_pair
-                    extra["paired"] = live_pair.save(folder, requests, result)
+                    extra["paired"] = live_pair.save(folder, requests, result, poller)
                 if trace or join:
                     live_stalls.capture(folder, watch, timing, result, before, publications=join)
                 if join:
@@ -433,6 +433,8 @@ if __name__ == "__main__":
                      help="record the same range of scheduled seconds on all read-interval arms")
     cli.add_argument("--capture-stages", action="store_true",
                      help="pair the bounded capture with owner stages on the same request slots")
+    cli.add_argument("--capture-target", action="store_true",
+                     help="with --capture-stages, also record gaps on the local SPDK target")
     cli.add_argument("--capture-even-pairs", action="store_true",
                      help="with FGGFGFFG, capture pairs 2 and 4 and leave pairs 1 and 3 uninstrumented")
     cli.add_argument("--sockets", type=int, choices=(20, 40, 60),
@@ -463,6 +465,8 @@ if __name__ == "__main__":
     cli.add_argument("--post-cleanup", choices=("full", "cut"),
                      help="after settled recovery, finish or interrupt one explicit pass and verify again")
     args = cli.parse_args()
+    if args.capture_target:
+        check(args.capture_stages, "target capture requires --capture-stages")
     if args.capture_stages:
         check(args.capture_window, "stage capture requires --capture-window")
     if args.capture_even_pairs:
@@ -522,4 +526,4 @@ if __name__ == "__main__":
         run(Path(d), args.output, args.count, args.seconds, args.rate, args.reopen_pct,
             args.compare_reads, args.settle_cleaning, args.trace_stalls, args.trace_stages,
             args.post_cleanup, args.record_publications, args.join_publications, args.sockets, args.read_seconds,
-            args.capture_window, args.capture_even_pairs, args.capture_stages)
+            args.capture_window, args.capture_even_pairs, args.capture_stages, capture_target=args.capture_target)

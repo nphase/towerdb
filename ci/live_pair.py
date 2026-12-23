@@ -5,7 +5,9 @@ from collections import namedtuple
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
+import sys
 
 import live_stages
 from cycle_ledger import key_id, shard
@@ -146,16 +148,44 @@ def join(client, server, stream, observe=None):
                 digest=stream["digest"], rows=trace["rows"], windows=result)
 
 
-def inspect(folder, stream, observe=None):
+def target_trace(folder, raw):
+    """Only the target and server share a clock. Cover the entire captured server interval."""
+    import target_watch as watch
+    check(sys.byteorder == "little", "need a little-endian Linux target")
+    limit = watch.HEADER.size + watch.MAX_EVENTS*watch.GAP.size
+    with gzip.open(folder/"poller.bin.gz", "rb") as f:
+        data = f.read(limit+1)
+    check(len(data) <= limit, "oversized target capture")
+    first = min(row[5] for row in REQUEST.iter_unpack(raw))
+    last = max(row[12] for row in REQUEST.iter_unpack(raw))
+    trace = watch.decode(data, first, last-first)
+    return first, trace, dict(sha256=hashlib.sha256(data).hexdigest(), gaps=len(trace["gaps"]),
+                              visits=trace["visits"], duration_ns=last-first)
+
+
+def inspect(folder, stream, observe=None, *, target=None):
     n = stream["capture"]["rows"]
     client = read_data(folder/"stream.txt", n)
     with gzip.open(folder/"requests.bin.gz", "rb") as f:
         raw = f.read(n * REQUEST.size + 1)
-    return join(client, raw, stream, observe)
+    result = join(client, raw, stream, observe)
+    if (folder/"poller.bin.gz").exists():
+        first, trace, result["poller"] = target_trace(folder, raw)
+        if target:
+            target(first, trace)
+    return result
 
 
-def save(folder, fd, stream):
+def save(folder, fd, stream, poller=None):
     live_stages.save_requests(folder, fd, dict(commands=stream["capture"]["rows"]))
+    if poller is not None:
+        import target_watch as watch
+        header = os.pread(poller, watch.HEADER.size, 0)
+        count = watch.HEADER.unpack(header)[5]
+        check(count <= watch.MAX_EVENTS, "overflowed target recording")
+        with gzip.open(folder/"poller.bin.gz", "xb", compresslevel=1) as f:
+            f.write(header)
+            f.write(os.pread(poller, count*watch.GAP.size, len(header)))
     return inspect(folder, stream)
 
 

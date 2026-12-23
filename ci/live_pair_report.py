@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Replay the queues leading to late GETs without aligning two hosts' clocks."""
 import argparse
+from bisect import bisect_right
 from copy import deepcopy
 import heapq
 import json
@@ -14,12 +15,28 @@ from read_interval_report import compare
 from stream_check import TARGET_NS, verify
 
 
+def active_writes(intervals, begin, end):
+    slots = []
+    cursor = begin
+    duration = 0
+    for a, b, slot in sorted(intervals):
+        left, right = max(begin, a), min(end, b)
+        if left < right:
+            slots.append(slot)
+            duration += max(0, right-max(cursor, left))
+            cursor = max(cursor, right)
+    check(0 <= duration <= end-begin, "unbalanced active SET intervals")
+    return slots, duration
+
+
 class Paths:
     def __init__(self, rate):
         self.rate = rate
         self.lanes = [None] * 20
         self.peak = None
         self.reads = [[] for _ in range(20)]
+        self.poller = None
+        self.writes = [[] for _ in range(4)]
         self.heads = set()
         self.counts = {threshold: dict.fromkeys(("late", "wait", "own", "server", "data", "set_head",
                                                  "get_head", "clipped"), 0)
@@ -48,10 +65,11 @@ class Paths:
         path["data"] += parts["data"]
         if not path["largest"] or server > path["largest"]["ns"]:
             path["largest"] = dict(slot=r.slot, op="GET" if r.get else "SET", owner=s.owner,
-                                   ns=server, stages=parts)
+                                   ns=server, stages=parts, queue_start=s.dequeued or s.admitted)
         check(path["carry"] + path["dispatch"] + path["rtt"] - path["span"] == path["elapsed"],
               "unbalanced client queue")
         if not r.get:
+            self.writes[s.owner].append((s.issued, s.ready, r.slot))
             return
         if path["elapsed"] >= SSD_FLOOR:
             self.heads.add(path["first"])
@@ -67,6 +85,55 @@ class Paths:
             totals["server"] += server >= threshold
             totals["data"] += parts["data"] >= threshold
             totals[path["head"]] += 1
+
+    def target(self, origin, trace):
+        # CLOCK_MONOTONIC is shared by the target and server processes.
+        # Each gap's CPU sample brackets the entire gap. Charge all of
+        # that upper bound even if this read overlaps just part of it.
+        gaps = [(a+origin, b+origin, cpu) for a, b, cpu in trace["gaps"]]
+        ends = [g[1] for g in gaps]
+        def coverage(begin, end):
+            at = bisect_right(ends, begin)
+            total = off = longest = 0
+            while at < len(gaps) and gaps[at][0] < end:
+                a, b, cpu = gaps[at]
+                overlap = min(b, end) - max(a, begin)
+                total += overlap
+                longest = max(overlap, longest)
+                off += max(0, overlap-cpu)
+                at += 1
+            check(0 <= off <= total <= end-begin, "target gap accounting")
+            return dict(gaps=total, longest=longest, inactive=off)
+
+        slow = covered = inactive = 0
+        peak = None
+        for lane in self.reads:
+            for begin, end, slot, owner, _, elapsed in lane:
+                if end-begin < TARGET_NS:
+                    continue
+                slow += 1
+                measurement = coverage(begin, end)
+                covered += measurement["gaps"] >= TARGET_NS
+                inactive += measurement["inactive"] >= TARGET_NS
+                if not peak or end-begin > peak["data"]:
+                    peak = dict(slot=slot, owner=owner, data=end-begin, elapsed=elapsed, **measurement)
+        common = self.simultaneous()
+        if common:
+            common.update(coverage(common["begin"], common["begin"]+common["ns"]))
+        # The largest server interval on the path to the peak scheduled
+        # GET may be a predecessor. Check concurrent SET service without
+        # adding the same publication twice for members of one group.
+        queue = None
+        if self.peak:
+            request = self.peak["largest"]
+            begin = request["queue_start"]
+            length = request["stages"]["queue"]
+            end = begin + length
+            intervals = self.writes[request["owner"]]
+            slots, occupied = active_writes(intervals, begin, end)
+            queue = dict(slot=request["slot"], op=request["op"], owner=request["owner"],
+                         ns=length, sets=slots, active=occupied, **coverage(begin, end))
+        self.poller = dict(slow=slow, covered=covered, inactive=inactive, peak=peak, common=common, queue=queue)
 
     def simultaneous(self):
         """Find the longest common submit-to-callback interval on all 20 sockets."""
@@ -107,7 +174,7 @@ def report(folder, order):
         path = folder/trial["trial"]
         stream = verify(path/"stream.txt")
         replay = Paths(stream["live"]["rate"])
-        pair = live_pair.inspect(path, stream, replay.observe)
+        pair = live_pair.inspect(path, stream, replay.observe, target=replay.target)
         check(pair == trial["paired"] and replay.counts[TARGET_NS]["late"] ==
               sum(w["late"] for w in pair["windows"]), "different owner or client evidence")
         peak = replay.peak
@@ -117,7 +184,7 @@ def report(folder, order):
             check(peak["last"] == w["slot"] and w["root_slot"] ==
                   (None if peak["carry"] else peak["first"]), "wrong queue head")
         results.append(dict(trial=trial["trial"], peak=peak, counts=replay.counts,
-                            long_queues=len(replay.heads), overlap=replay.simultaneous()))
+                            long_queues=len(replay.heads), overlap=replay.simultaneous(), poller=replay.poller))
     check(results, "need paired captures")
     return results
 
@@ -143,6 +210,21 @@ def tables(results):
         detail = (f'{g["ns"]/1e6:.3f} | {", ".join(map(str, g["owners"]))} | {g["direct"]} | {g["later"]}'
                   if g else "0 | — | — | —")
         rows.append(f'| {t["trial"]} | {t["long_queues"]} | {detail} |')
+    if results[0].get("poller"):
+        rows.extend(["", "| Trial | Slow reads | Target gaps | Target off CPU | Peak slot | Data ms | Gaps ms | Off CPU ms |",
+                     "|---|---:|---:|---:|---:|---:|---:|---:|"])
+        for t in results:
+            p = t["poller"]
+            w = p["peak"]
+            detail = (f'{w["slot"]} | {w["data"]/1e6:.3f} | {w["gaps"]/1e6:.3f} | {w["inactive"]/1e6:.3f}'
+                      if w else "— | — | — | —")
+            rows.append(f'| {t["trial"]} | {p["slow"]:,} | {p["covered"]:,} | {p["inactive"]:,} | {detail} |')
+        rows.extend(["", "| Trial | Request on peak path | Owner | Queue ms | Overlapping SETs | Active SET ms | Gaps ms | Off CPU ms |",
+                     "|---|---|---:|---:|---:|---:|---:|---:|"])
+        for t in results:
+            q = t["poller"]["queue"]
+            rows.append(f'| {t["trial"]} | {q["op"]} {q["slot"]} | {q["owner"]} | {q["ns"]/1e6:.3f} | '
+                        f'{len(q["sets"])} | {q["active"]/1e6:.3f} | {q["gaps"]/1e6:.3f} | {q["inactive"]/1e6:.3f} |')
     return rows
 
 
