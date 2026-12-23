@@ -70,7 +70,11 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         post_cleanup=None, publications=False, join=False, sockets=None, read_seconds=0, capture_window=None,
         capture_even_pairs=False, capture_stages=False, peer=None, capture_target=False, capture_cpu=False,
         owner_window=None, trace_sockets=False, roomy_log=False, coalesce_sets=False, sweep=None,
-        audit_recovery=False):
+        audit_recovery=False, compare_verifiers=False, paired_verifier=False):
+    check(not paired_verifier or sweep, "paired preflight and recovery require a fixed-work sweep")
+    verifier = ["--native-verifier", "./live_verify", "--paired-pttl"] if paired_verifier else []
+    check(not compare_verifiers or not (comparison or sweep or peer or post_cleanup),
+          "verifier comparison needs a single local trial")
     check(not audit_recovery or (sweep and reopen_pct == 95), "offline audit requires a sweep and 95% reopen")
     if sweep is not None:
         check(sweep and not any((comparison, settle, trace, stages, post_cleanup, publications, join,
@@ -158,7 +162,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                     with target(root, media, epoch + 1) as counters:
                         with serve(OWNERS, "--ring", "--ring-start-pct", str(reopen_pct), **opts) as (proc, client):
                             report = invoke(client, folder, tool, "verify-cut", witness, folder/"stream.txt",
-                                            *host, "--workers", "4")
+                                            *host, "--workers", "4", *verifier)
                             check(report["checked"] == count and not report["complete"],
                                   "incomplete interruption scan")
                             kill(proc)
@@ -192,6 +196,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         def workload():
             return invoke(client, folder, tool, "run", witness, folder/"stream.txt", *host,
                           "--rate", str(rate), "--seconds", str(seconds), "--ttl-ms", "100",
+                          *(["--paired-pttl"] if paired_verifier else []),
                           *(["--read-seconds", str(read_seconds)] if read_seconds else []),
                           *(["--capture-window", *map(str, capture_window)] if record else []),
                           *(["--capture-cpu"] if record and capture_cpu else []),
@@ -241,6 +246,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     def recover(folder, media, result, info, written, epoch=1, **extra):
         print("reopening", folder.name, flush=True)
         common = ["--ring", "--ring-start-pct", str(reopen_pct)]
+        if compare_verifiers:
+            common.extend(["--cache-mib", "0"])
         if post_cleanup:
             common.extend(["--cache-mib", "0", "--async-reclaim", "--work-budgets",
                            "--pack-reclaim", "--coalesce-reclaim"])
@@ -257,7 +264,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                     check(set_layout_trial.geometry(client.info()) == extra["layout"]["geometry"],
                           "changed layout on restart")
                 recovered = invoke(client, folder, tool, "verify", witness, folder/"stream.txt",
-                                   *host, "--workers", "4")
+                                   *host, "--workers", "4", *verifier)
                 check(recovered["checked"] == count and recovered["digest"] == result["digest"]
                       and recovered["commands"] == seconds * rate, "incomplete recovery")
                 check(recovered["owner_counts"]["keys"] == loaded["routing"]["observed_keys"],
@@ -266,6 +273,30 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                     audit["state"] = recovery_audit.snapshot(client.info())
                 first = counters()
                 recovery_writes = first["bytes_written"]
+                if compare_verifiers:
+                    # The ordinary cold scan has already run. Alternate order
+                    # on an idle, recovered database, excluding target RPCs.
+                    check(client.info()["cache_mib"] == 0, "unexpected recovery cache")
+                    extra["scans"] = []
+                    for engine in ("python", "native", "paired", "paired", "native", "python"):
+                        print("checking recovery", engine, flush=True)
+                        opts_scan = ["--native-verifier", "./live_verify"] if engine != "python" else []
+                        if engine == "paired":
+                            opts_scan.append("--paired-pttl")
+                        start_ns = time.monotonic_ns()
+                        report = invoke(client, folder, tool, "verify", witness, folder/"stream.txt",
+                                        *host, "--workers", "4", *opts_scan)
+                        elapsed_ns = time.monotonic_ns() - start_ns
+                        check(report == dict(recovered, recovery_scan_ns=report["recovery_scan_ns"]),
+                              "different recovery decisions")
+                        after = counters()
+                        check(after["bytes_written"] == recovery_writes, "writes during verifier comparison")
+                        reads = [b-a for a, b in zip(first["bytes_read"], after["bytes_read"])]
+                        check(all(b >= 8192*n for b, n in zip(reads, recovered["owner_counts"]["persistent"])),
+                              "missing payload reads during verifier comparison")
+                        extra["scans"].append(dict(engine=engine, elapsed_ns=elapsed_ns,
+                                                  scan_ns=report["recovery_scan_ns"], read_bytes=reads))
+                        first = after
                 if post_cleanup:
                     print("checkpoint", folder.name, post_cleanup, flush=True)
                     lap = settle_cleaning.explicit_pass(client, first, post_cleanup)
@@ -517,6 +548,8 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("output", type=Path)
     cli.add_argument("--count", type=int, default=16000)
+    cli.add_argument("--compare-verifiers", action="store_true",
+                     help="compare Python, native and paired value/TTL scans in both orders after cold verification")
     cli.add_argument("--seconds", type=int, default=60)
     cli.add_argument("--rate", type=int, default=3000)
     cli.add_argument("--read-seconds", type=int, default=0,
@@ -642,4 +675,4 @@ if __name__ == "__main__":
             args.post_cleanup, args.record_publications, args.join_publications, args.sockets, args.read_seconds,
             args.capture_window, args.capture_even_pairs, args.capture_stages, capture_target=args.capture_target,
             capture_cpu=args.capture_cpu, owner_window=args.owner_window, trace_sockets=args.trace_sockets,
-            roomy_log=args.roomy_log, coalesce_sets=args.coalesce_sets)
+            roomy_log=args.roomy_log, coalesce_sets=args.coalesce_sets, compare_verifiers=args.compare_verifiers)

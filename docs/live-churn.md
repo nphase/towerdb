@@ -54,6 +54,8 @@ python3 -B tools/live_churn.py verify "$run/ids.db" "$run/stream.txt" \
   "$host" "$port" "$certs" --workers 4
 ```
 
+For an optional [native recovery scan](verification.md), append `--native-verifier ./build/live_verify` to `verify` or `verify-cut`. On a server that supports `TOWER.MGETPTTL`, add `--paired-pttl` to check the value and lifetime in one lookup. Leave both flags off for the Python reference check.
+
 The [checker](../tools/live_churn.py) matches the saved seed fingerprint, range and owner count, waits out the final TTL and scans every ID with GET and PTTL. It requires the exact 8 KiB payload and no deadline for persistent values, or absence and PTTL -2 for expired writes. It reports both counts. It also requires DBSIZE to equal the number of surviving values and [checks each owner's count](#checking-each-owner) against INFO. Server-side cleanup may still write storage during this check.
 
 The checker allows up to five seconds after the last read for the expiry sweeper to clear stale index entries. Set `--expiry-wait-ms` on `verify` to change this interval. Zero requires an exact count on the first poll. A count below the expected survivors or above the original load fails immediately. The scan timer includes any extra wait. Keep other clients from writing throughout verification.

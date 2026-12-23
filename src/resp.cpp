@@ -152,15 +152,33 @@ std::string execute(Engine& db, const Args& a, uint64_t now, bool resp3) {
         db.batch(std::move(changes));
         return nx ? integer(1) : "+OK\r\n";
     }
-    if (op == "MGET" || op == "EXISTS" || op == "DEL" || op == "UNLINK") {
+    auto lifetime = [&](const std::optional<Record>& r, bool seconds) {
+        if (!r)
+            return integer(-2);
+        if (!r->expires)
+            return integer(-1);
+        auto ms = r->expires - now;
+        if (seconds)
+            return integer(ms / 1000 + (ms % 1000 >= 500));
+        return ms <= INT64_MAX ? integer(int64_t(ms)) : range;
+    };
+    if (op == "MGET" || op == mget_pttl || op == "EXISTS" || op == "DEL" || op == "UNLINK") {
         for (size_t i = 1; i < n; ++i)
             if (a[i].size() > 256)
                 return syntax;
-        std::string reply = "*" + std::to_string(n - 1) + "\r\n";
-        if (op == "MGET") {
+        if (op == "MGET" || op == mget_pttl) {
+            // Bound synchronous verification to seven full values. Both fields
+            // come from the same record and the same expiry snapshot.
+            const bool paired = op == mget_pttl;
+            if (paired && n > 8)
+                return syntax;
+            std::string reply = "*" + std::to_string((n - 1) * (paired ? 2 : 1)) + "\r\n";
             std::vector<View> keys(a.begin() + 1, a.end());
-            for (auto& r : db.multi_get(keys, now))
+            for (auto& r : db.multi_get(keys, now)) {
                 reply += r ? bulk(r->value) : nil;
+                if (paired)
+                    reply += lifetime(r, false);
+            }
             return reply;
         }
         size_t count = 0;
@@ -209,16 +227,8 @@ std::string execute(Engine& db, const Args& a, uint64_t now, bool resp3) {
             db.put({key, "", 0, true});
         return bulk(r->value);
     }
-    if ((op == "TTL" || op == "PTTL") && n == 2) {
-        if (!r)
-            return integer(-2);
-        if (!r->expires)
-            return integer(-1);
-        auto ms = r->expires - now;
-        if (op == "TTL")
-            return integer(ms / 1000 + (ms % 1000 >= 500));
-        return ms <= INT64_MAX ? integer(int64_t(ms)) : range;
-    }
+    if ((op == "TTL" || op == "PTTL") && n == 2)
+        return lifetime(r, op == "TTL");
     if (op == "PERSIST" && n == 2) {
         if (!r || !r->expires)
             return integer(0);

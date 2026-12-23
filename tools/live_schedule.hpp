@@ -4,6 +4,7 @@
 #include <charconv>
 #include <memory>
 #include <numeric>
+#include <span>
 #include <string_view>
 #ifdef TOWER_CLIENT_TLS
 #include <openssl/evp.h>
@@ -61,6 +62,24 @@ struct Schedule {
         // The internal version is slot + 1, with zero denoting the initial load.
         const auto last = writes - 1 - (writes - 1 - ordinal) % width;
         return {key, write_round(lane, last) * 20 + lane + 1};
+    }
+    struct Recovered {
+        uint64_t offset, version, visits, within;
+    };
+    Recovered recovered(uint64_t n, uint64_t commands, std::span<const uint64_t> prefix, bool cut) const {
+        // Walk the permutation forward once. A position stays on the
+        // same socket across wraps, even when width % groups != 0.
+        const auto ordinal = n / 20, lane = n % 20;
+        const auto cutoff = prefix.empty() ? 0 : prefix[lane + 20 * (ordinal % (prefix.size() / 20))];
+        const auto total = cut ? cutoff : Schedule::prior(lane, commands / 20);
+        auto visits = [&](uint64_t end) {
+            return end <= ordinal ? 0 : 1 + (end - 1 - ordinal) / width;
+        };
+        const auto sets = visits(total);
+        uint64_t version = 0;
+        if (sets)
+            version = 1 + lane + 20 * Schedule::write_round(lane, ordinal + (sets - 1) * width);
+        return {offset(lane, ordinal), version, sets, visits(cutoff)};
     }
 };
 

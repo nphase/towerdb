@@ -450,6 +450,8 @@ def live_churn(root, owners, latency):
     import sqlite3
     tools = Path(__file__).resolve().parents[1] / "tools"
     journal, log = root/"live.db", root/"timing"
+    native = ["--native-verifier", Path(latency).resolve().with_name("live_verify")]
+    paired = [*native, "--paired-pttl"]
     first, count = 100_000_000_000 - 120, 120
 
     def execute(tool, *args, fail=False):
@@ -461,6 +463,14 @@ def live_churn(root, owners, latency):
             return result.stderr
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
+
+    def compare(action, *args):
+        report = execute("live_churn.py", action, *args)
+        for flags in (native, paired):
+            fast = execute("live_churn.py", action, *args, *flags)
+            assert fast["recovery_scan_ns"] > 0
+            assert fast == dict(report, recovery_scan_ns=fast["recovery_scan_ns"])
+        return report
 
     def pause_workers(log, cmd):
         """Only this test client and its latency child run in this process group."""
@@ -537,10 +547,33 @@ def live_churn(root, owners, latency):
             last = (first+count-1).to_bytes(8, "little")
             original = client.get(last)
             assert client.set(last, original, px=60000)
+            for flags in (native, paired):
+                assert b"recovery check failed" in execute(
+                    "live_capacity.py", "verify", journal, *endpoint, *flags, fail=True)
             execute("live_churn.py", "run", journal, root/"bad", *cmd, fail=True)
             assert "WINDOW" not in (root/"bad").read_text()
+            assert b"recovery check failed" in execute(
+                "live_churn.py", "run", journal, root/"bad-paired", *cmd, "--paired-pttl", fail=True)
+            assert "WINDOW" not in (root/"bad-paired").read_text()
             assert client.set(last, original)
             execute("live_capacity.py", "verify", journal, *endpoint)
+            assert execute("live_capacity.py", "verify", journal, *endpoint, *native)["count"] == count
+            # Reopen with a committed 111-key prefix and a partially present tail.
+            sys.path.insert(0, str(tools))
+            import capacity_journal
+            from dataclasses import replace
+            with capacity_journal.journal(journal) as db:
+                state = capacity_journal.read(db)
+                capacity_journal.save(db, replace(state, done=111))
+            assert client.delete(last) == 1
+            head = first.to_bytes(8, "little")
+            saved = client.get(head)
+            assert client.set(head, saved, px=60000)
+            assert b"recovery check failed" in execute(
+                "live_capacity.py", "resume", journal, *endpoint, *native, fail=True)
+            assert client.get(last) is None and client.set(head, saved)
+            resumed = execute("live_capacity.py", "resume", journal, *endpoint, *paired)
+            assert resumed["checkpointed_before"] == 111 and resumed["written"] == 1 and resumed["reused"] == 8
         report = execute("live_churn.py", "run", journal, log, *cmd)
         assert report["commands"] == 1600 and report["deadlines"]["gets"] == 1360
         with closing(sqlite3.connect(journal)) as db:
@@ -560,7 +593,7 @@ def live_churn(root, owners, latency):
 
     with serve(root, owners, "--ring", "--durability", "durable", prefix="live") as (port, _):
         args = [HOST, str(port), root]
-        verified = execute("live_churn.py", "verify", journal, log, *args)
+        verified = compare("verify", journal, log, *args)
         assert verified["checked"] == count and verified["digest"] == report["digest"]
         assert verified["persistent"] + verified["expired"] == count and verified["expired"] > 0
         counts = verified["owner_counts"]
@@ -610,6 +643,9 @@ def live_churn(root, owners, latency):
                     assert client.set(key, data[:-1] + bytes([data[-1] ^ 1]))
                     break
         assert b"recovery mismatch" in execute("live_churn.py", "verify", journal, log, *args, fail=True)
+        for flags in (native, paired):
+            assert b"recovery check failed" in execute(
+                "live_churn.py", "verify", journal, log, *args, *flags, fail=True)
     # The read-only phase spans 158 rounds. Neither the SET rotation
     # nor the TTL pattern aligns at resumption. Both mixed halves wrap.
     for prefix, flags in (("pause", []), ("captured", []), ("prepared", ["--prepare-values", "--due-sends", "--capture-cpu"])):
@@ -664,7 +700,7 @@ def live_churn(root, owners, latency):
             assert server.wait(10) == -signal.SIGKILL
         with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, _):
             endpoint = [HOST, str(port), root]
-            recovered = execute("live_churn.py", "verify", journal, log, *endpoint)
+            recovered = compare("verify", journal, log, *endpoint)
             assert recovered["checked"] == 140 and recovered["digest"] == result["digest"]
             assert sum(recovered["owner_counts"]["sets"]) == 474
             if capture:
@@ -700,7 +736,7 @@ def live_churn(root, owners, latency):
                           ("timeout20", ["--read-seconds", "2", "--prepare-values", "--due-sends",
                                          "--capture-window", "1", "3"]),
                           ("cut60", ["--sockets", "60"]),
-                          ("cut100", ["--sockets", "100", "--owner-window", "4"])):
+                          ("cut100", ["--sockets", "100", "--owner-window", "4", "--paired-pttl"])):
         journal, log = root/f"{prefix}.db", root/f"{prefix}.log"
         start = 10**11 - 140
         with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, server):
@@ -741,8 +777,9 @@ def live_churn(root, owners, latency):
         with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, _):
             endpoint = [HOST, str(port), root]
             execute("live_churn.py", "verify", journal, log, *endpoint, fail=True)
-            recovered = execute("live_churn.py", "verify-cut", journal, log, *endpoint)
+            recovered = compare("verify-cut", journal, log, *endpoint)
             cut = recovered["interrupted"]
+            assert recovered["live"].get("paired_pttl", False) == (prefix == "cut100")
             assert recovered["checked"] == 140 and recovered["complete"] is False
             stopped = cut["by_owner"]
             assert len(stopped) == owners and all(not o["refusals"] for o in stopped)
@@ -766,12 +803,15 @@ def live_churn(root, owners, latency):
                 # A newer version of this ID has already been acknowledged.
                 assert connection.set(start.to_bytes(8, "little"), initial)
             assert b"recovery mismatch" in execute("live_churn.py", "verify-cut", journal, log, *endpoint, fail=True)
+            for flags in (native, paired):
+                execute("live_churn.py", "verify-cut", journal, log, *endpoint, *flags, fail=True)
             print("verified interrupted recovery", prefix, cut["acknowledged_sets"], len(cut["pending"]), flush=True)
 
     # Uneven partitions, including widths beyond the old fixed arrays.
     # Each key is revisited on the same socket after wrap.
     count = 140
-    for sockets, flags in ((40, []), (60, []), (60, ["--prepare-values"]), (100, ["--prepare-values", "--owner-window", "3"])):
+    for sockets, flags in ((40, []), (60, []), (60, ["--prepare-values"]),
+                           (100, ["--prepare-values", "--owner-window", "3", "--paired-pttl"])):
         prefix = f"split{sockets}" + ("-prepared" if flags else "")
         journal, log = root/f"{prefix}.db", root/f"{prefix}.log"
         with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, server):
@@ -792,6 +832,7 @@ def live_churn(root, owners, latency):
             result = execute("live_churn.py", "run", journal, log, *run, "--sockets", str(sockets),
                              "--workers", "3", *flags)
             assert ("preparation" in result) == bool(flags)
+            assert result["live"].get("paired_pttl", False) == (sockets == 100)
             assert result["live"]["sockets"] == sockets and result["live"]["format"] == 3
             assert len(result["completed_per_socket"]) == sockets
             if sockets == 100:
@@ -805,7 +846,7 @@ def live_churn(root, owners, latency):
             assert server.wait(10) == -signal.SIGKILL
         with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, _):
             endpoint = [HOST, str(port), root]
-            recovered = execute("live_churn.py", "verify", journal, log, *endpoint)
+            recovered = compare("verify", journal, log, *endpoint)
             assert recovered["checked"] == count and recovered["digest"] == result["digest"]
             assert sum(recovered["owner_counts"]["sets"]) == 240
             expected = [0] * owners

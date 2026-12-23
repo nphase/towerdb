@@ -16,13 +16,14 @@ import redis
 import capacity_journal as progress
 from capacity_plan import match_counts
 from churn_plan import validate
-from live_capacity import batches, owner, preflight
+from live_capacity import BATCH, batches, owner, preflight
 from live_schedule import SOCKET_COUNTS, Versions, sets_per_span, writes
 from powercheck import connect, require, value
 from recovery_reads import EXPIRY_WAIT_MS, check_population
 import stream_check
 import live_capture
 import live_cut
+import native_scan
 
 
 def inspect(path, state, owners):
@@ -43,7 +44,7 @@ def run(args, state, owners):
            *(["--capture-cpu"] if args.capture_cpu else []),
            *(["--live-timing-fd", str(fds[0])] if fds else []),
            *(["--live-stages"] if args.live_stages else []),
-           "--verify-mget", str(owners), "--windows-stream",
+           "--verify-paired" if args.paired_pttl else "--verify-mget", str(owners), "--windows-stream",
            *(["--owner-sockets", args.owner_sockets] if args.owner_sockets else []),
            *(["--owner-window", str(args.owner_window)] if args.owner_window else []),
            *(["--prepare-values"] if args.prepare_values else []),
@@ -81,12 +82,13 @@ def run(args, state, owners):
         require(result["pinned_cpus"] == sorted(os.sched_getaffinity(0)), "unexpected worker assignment")
     require(result.get("owner_window", {}).get("limit") == args.owner_window, "unexpected owner window")
     require(("due_sends" in result) == args.due_sends, "unexpected send priority")
+    require(("paired_pttl" in result["live"]) == args.paired_pttl, "unexpected preflight mode")
     require(("preparation" in result) == args.prepare_values, "unexpected value preparation")
     require(result.get("routing", {}).get("mode") == args.owner_sockets, "unexpected owner socket mode")
     return result
 
 
-def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
+def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS, *, native=None):
     plan = result["live"]
     versions = Versions(state.count, plan["commands"])
     if plan["ttl_ms"]:
@@ -107,7 +109,7 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
             return None
         return value(state.seed, i, v + 1)
 
-    def scan(worker):
+    def scan(groups):
         counts = {k: [0] * owners for k in ("keys", "sets", "changed", "expired")}
         if cut:
             for field in ("pending_previous", "pending_attempted", "pending_indistinguishable"):
@@ -116,7 +118,7 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
             counts["sets_in_window"] = [0] * owners
         try:
             with client.pipeline(transaction=False) as pipe:
-                for ids in batches(state.first, state.count, workers, worker):
+                for ids in groups:
                     if stop.is_set():
                         break
                     for i in ids:
@@ -152,9 +154,22 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
             raise
 
     start = time.monotonic_ns()
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        totals = list(pool.map(scan, range(workers)))
-    counts = {k: list(map(sum, zip(*(t[k] for t in totals)))) for k in totals[0]}
+    if native:
+        counts = native_scan.scan(native, state.first, state.count, state.seed, owners, workers,
+                                  commands=plan["commands"], ttl_ms=plan["ttl_ms"], prefix=prefix, cut=cut)
+        skipped = counts.pop("skipped")
+        if cut:
+            # Only the bounded unresolved set needs two possible values.
+            ids = [state.first + offset for offset in sorted(cut["pending"])]
+            pending = scan(ids[j:j+BATCH] for j in range(0, len(ids), BATCH))
+            require(pending["keys"] == skipped, "native skip counts disagree with pending owners")
+            for field, part in pending.items():
+                counts[field] = [a+b for a, b in zip(counts.get(field, [0]*owners), part)]
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            groups = (batches(state.first, state.count, workers, w) for w in range(workers))
+            totals = list(pool.map(scan, groups))
+        counts = {k: list(map(sum, zip(*(t[k] for t in totals)))) for k in totals[0]}
     counts["persistent"] = [k - e for k, e in zip(counts["keys"], counts["expired"])]
     checked, expired = sum(counts["keys"]), sum(counts["expired"])
     if cut:
@@ -196,6 +211,9 @@ def main():
     parser.add_argument("port", type=int)
     parser.add_argument("certs", type=Path)
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--native-verifier", help="path to the OpenSSL live_verify binary for verify or verify-cut")
+    parser.add_argument("--paired-pttl", action="store_true",
+                        help="use TOWER.MGETPTTL for run preflight or with --native-verifier")
     parser.add_argument("--latency", help="path to the OpenSSL-enabled latency client")
     parser.add_argument("--sockets", type=int, choices=SOCKET_COUNTS, metavar="N",
                         help="run only, split by key over 20 to 500 connections in multiples of 20")
@@ -225,6 +243,10 @@ def main():
                         help="verification only, wait for the exact persistent count after scanning (default 5000)")
     args = parser.parse_args()
     mutate = args.action == "run"
+    if args.paired_pttl and not mutate and args.native_verifier is None:
+        parser.error("--paired-pttl requires --native-verifier")
+    if mutate and args.native_verifier is not None:
+        parser.error("--native-verifier requires verify or verify-cut")
     if any((v is not None) != mutate for v in (args.latency, args.rate, args.seconds, args.ttl_ms)):
         parser.error("--latency, --rate, --seconds and --ttl-ms are required only for run")
     if args.read_seconds is not None and (not mutate or not 0 < args.read_seconds < args.seconds
@@ -264,8 +286,8 @@ def main():
         parser.error("--live-stages requires --live-timing-fd or --capture-window")
     if args.live_timing_fd is not None and (not mutate or args.live_timing_fd < 3 or args.host != "127.0.0.1"):
         parser.error("timing requires a local run and an inherited descriptor")
-    if not 1 <= args.workers <= 20:
-        parser.error("expected 1 to 20 workers")
+    if not 1 <= args.workers <= (20 if mutate else 64):
+        parser.error("expected 1 to 20 run workers or 1 to 64 verification workers")
     # Keep an exclusive lock on the original journal throughout mutation.
     with progress.journal(args.witness, readonly=not mutate) as db, connect(args) as client:
         state = progress.read(db)
@@ -284,7 +306,8 @@ def main():
             else:
                 receipt = inspect(args.log, state, owners)
             result = recover(client, state, receipt, args.workers,
-                             EXPIRY_WAIT_MS if args.expiry_wait_ms is None else args.expiry_wait_ms)
+                             EXPIRY_WAIT_MS if args.expiry_wait_ms is None else args.expiry_wait_ms,
+                             native=args if args.native_verifier is not None else None)
     print(json.dumps(result, sort_keys=True))
     if args.require_turnover:
         require("turnover" in result, "need a circular log and live format 2 or 3 for turnover")

@@ -63,6 +63,7 @@ def exercise(path, adaptive=False, slots=False):
             assert c("SET", key, value) == b"+OK"
         assert c("DBSIZE") == b":2"
         assert c("MGET", *keys).startswith(b"-CROSSSLOT")
+        assert c("TOWER.MGETPTTL", *keys).startswith(b"-CROSSSLOT")
         c.socket.sendall(b"".join(encode("GET", k) for _ in range(40) for k in keys))
         for _ in range(40):
             assert [reply(c.stream), reply(c.stream)] == values

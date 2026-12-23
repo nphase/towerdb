@@ -1742,7 +1742,7 @@ struct Server {
             }
             return;
         }
-        const bool maintenance = cfg.shards > 1 && op.starts_with("TOWER.");
+        const bool maintenance = cfg.shards > 1 && op.starts_with("TOWER.") && op != mget_pttl;
         if (maintenance) {
             if (!cfg.allow_shard_checkpoints || op != "TOWER.CHECKPOINT" || a.size() != 2) {
                 out += "-ERR maintenance commands require one shard\r\n";

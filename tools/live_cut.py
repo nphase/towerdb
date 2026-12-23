@@ -106,6 +106,7 @@ def inspect(log, state, owners, *, sealing=None):
     gap = p.get("read_seconds", 0)
     check(p["keys"] == p["write_keys"] == state.count and p["live_first"] == state.first
           and p["preload_owners"] == owners and p["capacity"] == p["windows"] == p["verify_preload"] == 1
+          and p.get("paired_pttl", 1) == 1
           and p["max_value_bytes"] == 8192 and p["max_key_bytes"] == 8 and p["stream_slots"] == 16384
           and sockets in SOCKET_COUNTS and sockets <= state.count
           and (p.get("key_lanes") == 20 if sockets > 20 else "key_lanes" not in p)
@@ -115,6 +116,7 @@ def inspect(log, state, owners, *, sealing=None):
           and ("read_seconds" not in p or (sockets == 20 and 0 < gap < seconds and (seconds-gap) % 2 == 0)),
           "invalid interrupted live plan")
     if sealing is not None:
+        check(("paired_pttl" in p) == getattr(sealing, "paired_pttl", False), "unexpected interrupted preflight")
         check(p.get("owner_window") == getattr(sealing, "owner_window", None), "unexpected interrupted window")
         check(("due_sends" in p) == sealing.due_sends, "unexpected interrupted send priority")
         check((rate, seconds, p["churn_ms"], sockets, gap) ==
@@ -164,4 +166,6 @@ def inspect(log, state, owners, *, sealing=None):
                 rate=rate, read_seconds=gap, seed_sha256=fingerprint.hex())
     if "owner_window" in p:
         plan["owner_window"] = p["owner_window"]
+    if "paired_pttl" in p:
+        plan["paired_pttl"] = True
     return dict(live=plan, interrupted=cut, complete=False, witness_sha256=digest.hexdigest())

@@ -6,6 +6,7 @@
 #include <vector>
 namespace tower {
 inline constexpr size_t max_arguments = 128;
+inline constexpr View mget_pttl = "TOWER.MGETPTTL";
 using Args = std::vector<std::string>;
 struct ProtocolError : std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -16,7 +17,7 @@ std::string upper(View v);
 inline size_t multi_key_stride(View op) {
     if (op == "MSET" || op == "MSETNX")
         return 2;
-    if (op == "MGET" || op == "DEL" || op == "UNLINK" || op == "EXISTS")
+    if (op == "MGET" || op == mget_pttl || op == "DEL" || op == "UNLINK" || op == "EXISTS")
         return 1;
     return 0;
 }

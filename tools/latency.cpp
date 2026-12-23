@@ -17,6 +17,7 @@
 #include "worker_progress.hpp"
 #endif
 #include "latency_connection.hpp"
+#include "value_batch.hpp"
 #include "owner_sockets.hpp"
 #include "owner_window.hpp"
 #include "poll_gaps.hpp"
@@ -98,7 +99,7 @@ static auto ns(Clock::duration d) {
 // Group only the untimed load or verification. Each worker buffers one partial command
 // per owner. All connections finish before the first scheduled operation.
 static uint64_t grouped_preload(const bench::Endpoint& endpoint, bench::Connection& control,
-                                size_t owners, uint64_t keys, auto raw_key, auto value, bool verify) {
+                                size_t owners, uint64_t keys, auto raw_key, auto value, bool verify, bool paired) {
     auto config = [&](const std::string& field, const std::string& expected) {
         control.request("*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n" + bulk(field),
                         "*2\r\n" + bulk(field) + bulk(expected));
@@ -114,27 +115,30 @@ static uint64_t grouped_preload(const bench::Endpoint& endpoint, bench::Connecti
         jobs.push_back(std::async(std::launch::async, [&, worker]() -> uint64_t {
             try {
                 bench::Connection socket(endpoint);
+                uint64_t commands = 0;
+                if (verify) {
+                    std::vector<bench::ValueBatch> batches(owners, bench::ValueBatch(paired));
+                    for (uint64_t id = worker; id < keys && !stop.load(); id += workers) {
+                        auto key = raw_key(id);
+                        auto& b = batches[tower::owner_for(key, owners)];
+                        if (b.add(id, key, value(id)))
+                            commands += b.flush(socket);
+                    }
+                    for (auto& b : batches)
+                        if (!stop.load())
+                            commands += b.flush(socket);
+                    return commands;
+                }
                 struct Batch {
                     size_t count = 0;
-                    std::string pairs, deadlines, values;
+                    std::string pairs;
                 };
                 std::vector<Batch> batches(owners);
-                uint64_t commands = 0;
                 auto flush = [&](Batch& b) {
                     if (!b.count || stop.load())
                         return;
-                    if (verify) {
-                        auto request = "*" + std::to_string(b.count + 1) + "\r\n$4\r\nMGET\r\n";
-                        auto reply = "*" + std::to_string(b.count) + "\r\n" + b.values;
-                        for (size_t j = 0; j < b.count; ++j)
-                            reply += ":-1\r\n";
-                        socket.request(request + b.pairs + b.deadlines, reply);
-                        b.deadlines.clear();
-                        b.values.clear();
-                    } else {
-                        auto request = "*" + std::to_string(2 * b.count + 1) + "\r\n$6\r\nMSETNX\r\n";
-                        socket.request(request + b.pairs, ":1\r\n");
-                    }
+                    auto request = "*" + std::to_string(2 * b.count + 1) + "\r\n$6\r\nMSETNX\r\n";
+                    socket.request(request + b.pairs, ":1\r\n");
                     b.count = 0;
                     b.pairs.clear();
                     ++commands;
@@ -143,13 +147,8 @@ static uint64_t grouped_preload(const bench::Endpoint& endpoint, bench::Connecti
                     auto key = raw_key(id);
                     auto& b = batches[tower::owner_for(key, owners)];
                     b.pairs += bulk(key);
-                    if (verify) {
-                        b.values += value(id);
-                        b.deadlines += "*2\r\n$4\r\nPTTL\r\n" + bulk(key);
-                    } else {
-                        b.pairs += value(id);
-                    }
-                    if (++b.count == 7) // Seven maximum-width pairs fit one 64 KiB frame.
+                    b.pairs += value(id);
+                    if (++b.count == 7)
                         flush(b);
                 }
                 for (auto& b : batches)
@@ -284,7 +283,10 @@ int main(int argc, char** argv) try {
     }
     int preload_owners = 0;
     const bool prepare_only = argc > 2 && std::string_view(argv[1]) == "--prepare-msetnx";
-    const bool verify = argc > 2 && std::string_view(argv[1]) == "--verify-mget";
+    const bool paired = argc > 2 && std::string_view(argv[1]) == "--verify-paired";
+    if (paired && !live_first)
+        return 2;
+    const bool verify = paired || (argc > 2 && std::string_view(argv[1]) == "--verify-mget");
     if (prepare_only || verify || (argc > 2 && std::string_view(argv[1]) == "--preload-msetnx")) {
         size_t used = 0;
         preload_owners = std::stoi(argv[2], &used);
@@ -432,7 +434,7 @@ int main(int argc, char** argv) try {
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
                "latency [--trace-capacity | --trace-requests | --trace-arrivals | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
-               "latency --churn-ms N --live-range FIRST [--read-seconds N [--capture-window FIRST LAST FILE [--capture-cpu] [--live-stages]]] [--live-timing-fd FD [--live-stages]] --verify-mget OWNERS --windows-stream "
+               "latency --churn-ms N --live-range FIRST [--read-seconds N [--capture-window FIRST LAST FILE [--capture-cpu] [--live-stages]]] [--live-timing-fd FD [--live-stages]] {--verify-mget | --verify-paired} OWNERS --windows-stream "
                "[--owner-sockets single|mixed|local|next | --queue-origins FILE | --owner-window N] [--prepare-values [--due-sends]] --poll-workers N [--pin-workers] --tls HOST CA CERT KEY PORT SOCKETS RATE SECONDS KEYS\n"
                "live SOCKETS must be a multiple of 20 from 20 to 500\n"
                "additional connections require --windows-stream without a clock observer\n";
@@ -675,6 +677,8 @@ int main(int argc, char** argv) try {
         std::cout << " prepare_only=1";
     if (verify)
         std::cout << " verify_preload=1";
+    if (paired)
+        std::cout << " paired_pttl=1";
     if (dispatch_trace)
         std::cout << " trace_dispatch=1";
     if (windows)
@@ -746,7 +750,7 @@ int main(int argc, char** argv) try {
         routes.socket_owner(preload); // Reject incompatible servers before the first MSETNX.
     if (preload_owners) {
         auto begin = Clock::now();
-        auto groups = grouped_preload(endpoint, preload, preload_owners, keys, raw_key, value, verify);
+        auto groups = grouped_preload(endpoint, preload, preload_owners, keys, raw_key, value, verify, paired);
         std::cout << "PRELOAD groups=" << groups << " elapsed_ns=" << ns(Clock::now() - begin)
                   << std::endl;
         if (prepare_only)

@@ -16,6 +16,7 @@ import time
 import redis
 import capacity_journal as progress
 import capacity_plan
+import native_scan
 from powercheck import connect, require, value
 from recovery_reads import read_batch
 
@@ -180,11 +181,23 @@ def transfer(client, first, count, seed, workers, load, present=None):
         return sum(pool.map(run, range(workers)))
 
 
-def scan(client, first, count, seed, workers, load, routes=None):
+def verify_loaded(client, first, count, seed, workers, native, *, complete):
+    if native is None:
+        return transfer(client, first, count, seed, workers, False)
+    owners = client.info().get("shards")
+    require(type(owners) is int and 1 <= owners <= 64, "invalid owner count")
+    counts = native_scan.scan(native, first, count, seed, owners, workers)
+    if complete:
+        capacity_plan.match_counts(counts["keys"], client.info())
+    return sum(counts["keys"])
+
+
+def scan(client, first, count, seed, workers, load, routes=None, native=None):
     sizing = preflight(client, first, count, workers, routes)
     require(client.dbsize() == (0 if load else count), "unexpected initial key count")
     start = time.monotonic_ns()
-    completed = transfer(client, first, count, seed, workers, load)
+    completed = (transfer(client, first, count, seed, workers, True) if load else
+                 verify_loaded(client, first, count, seed, workers, native, complete=True))
     elapsed = time.monotonic_ns() - start
     require(completed == count and client.dbsize() == count, "unexpected final key count")
     return dict(first=first, count=completed, payload_bytes=count * 8192,
@@ -205,7 +218,7 @@ def load_range(client, path, first, count, workers, *, routes=None):
     return report
 
 
-def populate(client, path, workers, new=None, *, report_progress=False, msetnx=False, routes=None):
+def populate(client, path, workers, new=None, *, report_progress=False, msetnx=False, routes=None, native=None):
     """Checkpoint only complete chunks. Never write into a completed range."""
     start = time.monotonic_ns()
     if new is not None:
@@ -228,7 +241,8 @@ def populate(client, path, workers, new=None, *, report_progress=False, msetnx=F
             initial = client.dbsize()
             require(state.done <= initial <= state.done + tail, "unexpected key count on resume")
             if state.done:
-                checked = transfer(client, state.first, state.done, state.seed, workers, False)
+                checked = verify_loaded(client, state.first, state.done, state.seed, workers, native,
+                                        complete=False)
                 require(checked == state.done, "incomplete checkpoint verification")
             if initial > state.done:
                 present = bytearray(tail)
@@ -267,14 +281,14 @@ def populate(client, path, workers, new=None, *, report_progress=False, msetnx=F
                 **({"msetnx_by_owner": publications} if msetnx else {}))
 
 
-def verify_range(client, path, workers, *, routes=None):
+def verify_range(client, path, workers, *, routes=None, native=None):
     with path.open("rb") as f:
         data = f.read(513)
     if data.startswith(progress.MAGIC):
         with progress.journal(path, readonly=True) as db:
             state = progress.read(db)
         require(state.done == state.count, "incomplete capacity witness")
-        return scan(client, state.first, state.count, state.seed, workers, False, routes)
+        return scan(client, state.first, state.count, state.seed, workers, False, routes, native)
     require(0 < len(data) <= 512, "empty or oversize capacity witness")
     row = json.loads(data)
     require(isinstance(row, dict) and set(row) == {"format", "first", "count", "seed"} and
@@ -282,7 +296,7 @@ def verify_range(client, path, workers, *, routes=None):
             isinstance(row["seed"], str) and len(row["seed"]) == 64, "invalid capacity witness")
     seed = bytes.fromhex(row["seed"])
     require(len(seed) == 32, "invalid seed")
-    return scan(client, row["first"], row["count"], seed, workers, False, routes)
+    return scan(client, row["first"], row["count"], seed, workers, False, routes, native)
 
 
 def main():
@@ -295,6 +309,9 @@ def main():
     parser.add_argument("--routes", type=Path,
                         help="check the routing histogram against ring limits and final owner counts")
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--native-verifier",
+                        help="path to live_verify for verify or the committed prefix on resume (5 s I/O timeout)")
+    parser.add_argument("--paired-pttl", action="store_true", help="use TOWER.MGETPTTL with --native-verifier")
     parser.add_argument("--first", type=int)
     parser.add_argument("--count", type=int)
     parser.add_argument("--checkpoint-keys", type=int,
@@ -305,6 +322,11 @@ def main():
                         help="insert up to seven full values per owner per command in a journaled load")
     parser.add_argument("--progress", action="store_true", help="print durable cursor advances to stderr")
     args = parser.parse_args()
+    native = args if args.native_verifier is not None else None
+    if args.paired_pttl and not native:
+        parser.error("--paired-pttl requires --native-verifier")
+    if native and args.action == "load":
+        parser.error("--native-verifier requires verify or resume")
     if (args.progress or args.msetnx) and (args.action == "verify" or
                                           (args.action == "load" and args.checkpoint_keys is None)):
         parser.error("--progress and --msetnx require a checkpointed load or resume")
@@ -327,9 +349,9 @@ def main():
                 parser.error("resume and verify read the entire range from the witness")
             if args.action == "resume":
                 report = populate(client, args.witness, args.workers, report_progress=args.progress,
-                                  msetnx=args.msetnx, routes=routes)
+                                  msetnx=args.msetnx, routes=routes, native=native)
             else:
-                report = verify_range(client, args.witness, args.workers, routes=routes)
+                report = verify_range(client, args.witness, args.workers, routes=routes, native=native)
     print(json.dumps(report, sort_keys=True))
 
 

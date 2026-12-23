@@ -271,6 +271,7 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         offered = duration * rate
         mixed = offered - read_seconds * rate
         expected_gets = offered - mixed // 20 * 3
+        check("paired_pttl" not in p or (live and p["paired_pttl"] == 1), "invalid paired preload")
         check("prepare_only" not in p and
               ("verify_preload" not in p or (p["verify_preload"] == 1 and "preload_owners" in p)),
               "invalid preload mode")
@@ -367,6 +368,8 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         live_plan = dict(first=p["live_first"], count=keys, owners=p["preload_owners"],
                          ttl_ms=p["churn_ms"], commands=mixed, format=p["live_format"],
                          seed_sha256=b"".join(v.to_bytes(8, "little") for v in seed).hex())
+        if "paired_pttl" in p:
+            live_plan["paired_pttl"] = True
         if read_seconds:
             check(announced and len(phases) == 3
                   and max(0, max(q["last_reply_ns"] for q in phases) - duration*10**9)

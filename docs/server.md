@@ -308,6 +308,12 @@ The load generator prints GET_SUM and SET_SUM in nanoseconds. For each operation
 
 PING, HELLO 2/3, AUTH, SELECT 0, QUIT, INFO, DBSIZE, CONFIG GET, GET, GETDEL, SET with EX/PX and NX/XX, MGET, MSET, MSETNX, EXISTS, DEL, UNLINK, TTL, PTTL, EXPIRE, PEXPIRE, PERSIST, INCR, INCRBY, DECR and DECRBY. HELLO switches reply encoding. This is a partial Redis interface. There is no transaction, scripting, data structure, RESP3 push or Redis Cluster support. Multi-key operations require one owner or return CROSSSLOT. Conservative space reservation can reject a batch near capacity. UNLINK uses the same logical tombstone as DEL. The absolute expiry clock is Unix milliseconds.
 
+### Reading a value and its remaining lifetime
+
+`TOWER.MGETPTTL key [key ...]` is a TowerDB extension for [recovery scans](verification.md). It accepts one through seven binary keys on a single owner. The flat array contains the value followed by the PTTL integer for each input in order, including duplicates. A persistent value has PTTL `-1`. Missing and expired keys return a null and `-2`. Other lifetimes are in milliseconds. All pairs use the same time and owner snapshot.
+
+This read-only command uses the synchronous multi-key read path, including with `--async-mget`. Use it on an idle single-node service. The experimental cluster rejects it. Keys on different owners return `CROSSSLOT`. The seven-key limit keeps even a full-width response below 64 KiB. The standard Redis `MGET` and `PTTL` commands keep their existing behavior.
+
 ### Atomic conditional inserts
 
 [Redis MSETNX](https://redis.io/docs/latest/commands/msetnx/) accepts one or more key/value pairs. TowerDB returns integer 1 when it inserts all of them. If any key still exists, it returns integer 0 and changes nothing. The owner checks every key at the same command time. An expired key counts as absent. For a repeated absent key the last value wins. Successful writes clear any earlier expiration. All keys must route to the same owner. Both the 128-argument limit and the 64 KiB encoded frame limit apply.

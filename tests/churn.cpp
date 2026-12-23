@@ -170,6 +170,9 @@ void live_schedule() {
     for (uint64_t count : {20, 40, 260, 500, 520, 7820}) {
         live::Schedule plan(live::limit - count, count);
         std::vector<uint64_t> seen(count);
+        std::vector<uint64_t> visits(count), within(count), previous(count), prefix(500);
+        for (size_t i = 0; i < prefix.size(); ++i)
+            prefix[i] = live::Schedule::prior(i % 20, (i * 31) % (count * 30 / 20));
         std::vector<uint64_t> socket(count, 60), wide(count, 500);
         uint64_t writes[20]{};
         for (uint64_t slot = 0; slot < count * 30; ++slot) {
@@ -190,12 +193,25 @@ void live_schedule() {
                 require(peer == lane + 20 * (writes[lane] % (count / 20) % 25));
                 if (writes[lane] < count / 20)
                     require(!version);
+                if (writes[lane] < prefix[peer]) {
+                    ++within[id];
+                    previous[id] = slot + 1;
+                }
+                ++visits[id];
                 ++writes[lane];
                 seen[id] = slot + 1;
             }
         }
-        for (auto v : seen)
-            require(v != 0);
+        std::vector<bool> scanned(count);
+        for (uint64_t n = 0; n < count; ++n) {
+            auto r = plan.recovered(n, count * 30, prefix, false);
+            auto id = r.offset;
+            require(id < count && !scanned[id] && seen[id] && r.version == seen[id]);
+            scanned[id] = true;
+            require(r.visits == visits[id] && r.within == within[id]);
+            auto cut = plan.recovered(n, count * 30, prefix, true);
+            require(cut.offset == id && cut.version == previous[id] && cut.visits == within[id]);
+        }
     }
     for (uint64_t size : {20, 140, 16000}) {
         live::Schedule plan(live::limit - size, size);
@@ -216,6 +232,15 @@ void live_schedule() {
         }
     }
     live::Schedule full(0, live::limit);
+    constexpr uint64_t commands = 604800ULL * 10000000;
+    for (uint64_t n : {0ULL, 4294967296ULL, 99999999999ULL}) {
+        const auto r = full.recovered(n, commands, {}, false);
+        require(r.offset < live::limit && r.version > (1ULL << 32) && r.version <= commands);
+        require(full.target(r.version - 1).offset == r.offset && mixed::churn_write(r.version - 1));
+        const auto last = live::Schedule::prior(n % 20, (r.version - 1) / 20);
+        require(last == n / 20 + (r.visits - 1) * full.width);
+        require(last + full.width >= live::Schedule::prior(n % 20, commands / 20));
+    }
     for (uint64_t slot : {4294967296ULL, 6912000000ULL, 6047999999999ULL}) {
         auto [id, version] = full.target(slot);
         require(id < live::limit && id % 20 == slot % 20);

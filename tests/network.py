@@ -154,6 +154,9 @@ def main():
             half.close()
             assert c("MSET","a","v","b","w","a","x") == b"+OK"
             assert c("MGET","a","b") == [b"x",b"w"]
+            assert c("tower.mgetpttl", "a", "absent", "a") == [b"x", b":-1", None, b":-2", b"x", b":-1"]
+            for bad in ([], ["a", "x"*257], ["a"]*8):
+                assert c("TOWER.MGETPTTL", *bad).startswith(b"-ERR")
             assert c("MSETNX", "absent", "new", "b", "replace") == b":0"
             assert c("MGET", "absent", "b") == [None, b"w"]
             assert c("MSETNX", "a", "new", "k" * 257, "x").startswith(b"-ERR")
@@ -172,6 +175,8 @@ def main():
             assert c("SET", "t", "1", "PX", 10000) == b"+OK"
             assert c("INCR", "t") == b":2"
             assert int(c("PTTL", "t")[1:]) > 0
+            a, ms, b, again = c("TOWER.MGETPTTL", "t", "t")
+            assert a == b == b"2" and ms == again and 0 < int(ms[1:]) <= 10000
             assert c("PERSIST", "t") == b":1"
             assert c("MGET", "t", "absent") == [b"2", None]
             assert c("PEXPIRE", "t", "1") == b":1"
@@ -181,6 +186,7 @@ def main():
             assert c("INCR", "n").startswith(b"-ERR")
             assert c("GETDEL", "n") == str(2**63-1).encode()
             assert c("HELLO", 3)[b"proto"] == b":3"
+            assert c("TOWER.MGETPTTL", "t", key) == [b"_", b":-2", value, b":-1"]
             assert c("GET", "t") == b"_"
             assert c("TOWER.CHECKPOINT") == b"+QUEUED"
             assert c("SET", "after", "checkpoint") == b"+OK"

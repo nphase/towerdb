@@ -311,6 +311,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 
 ## Backup and recovery
 
+- [x] [Read the value and PTTL from one record](docs/verification.md) during preflight, checkpoint verification and recovery. Match the independent Python reports after a restart and interrupted writes.
+- [ ] Size the [full-value scan](docs/verification.md#coverage-and-limits) on a separate verifier host with physical NVMe. Measure read bandwidth, worker CPU, memory and owner queues through a population larger than the caches.
+
 - [x] [Reject unexpected expiry on byte-identical recovered values](docs/operations.md#independent-acknowledgment-ledger). Check unresolved writes, grouped updates, streaming runs, capacity reconciliation and fresh four-owner recovery scans.
 
 - [x] [Interrupt cleanup while moving an acknowledged record](docs/relocation-cuts.md) from the failed image's retired-only list. Check the source and destination against the on-disk descriptor before restart, then verify the full ledger.
