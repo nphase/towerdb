@@ -204,6 +204,7 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
               "missing or unexpected read interval")
         capture = "capture_first" in p
         check(capture == ("capture_last" in p), "incomplete capture plan")
+        check("capture_cpu" not in p or (capture and p["capture_cpu"] == 1), "invalid CPU capture")
         check("capture_stages" not in p or (capture and p["capture_stages"] == 1),
               "invalid stage capture")
         if capture:

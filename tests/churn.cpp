@@ -48,6 +48,34 @@ void capture_window() {
     require(b.worker.begin == 10 && b.worker.end == 60);
     require(a.worker.begin == 100 && a.worker.end == 112);
     require(b.written == 70 && b.away.begin == 70 && b.away.end == 80 && b.calls == 2);
+
+    // The reading taken after mark 60,000 cannot be the lower bound
+    // for the gap beginning at that mark. Use the earlier 10,000.
+    static int64_t ticks;
+    WorkerVisits measured([] { return ticks; });
+    int64_t bound = -2;
+    ticks = 10'000;
+    measured.mark(1);
+    ticks = 22'000;
+    measured.mark(60'000);
+    ticks = 28'000;
+    measured.mark(310'000);
+    ticks = 30'000;
+    a.finish = 330'000;
+    measured.complete(a, &bound);
+    require(bound == 18'000 && a.worker.begin == 60'000 && a.worker.end == 310'000);
+    ticks = 32'000;
+    b.finish = 579'999;
+    measured.complete(b, &bound);
+    require(bound == -1);
+    ticks = 41'000;
+    measured.mark(850'000);
+    ticks = 45'000;
+    a.finish = 1'250'000;
+    measured.complete(a, &bound);
+    require(bound == 13'000 && a.worker.begin == 850'000 && a.worker.end == a.finish);
+    ticks = 44'000;
+    reject([&] { measured.mark(1'550'000); });
 }
 
 void live_schedule() {

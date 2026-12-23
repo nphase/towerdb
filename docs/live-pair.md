@@ -211,6 +211,8 @@ A faster command can release every later command on its lane sooner. The model k
 
 </details>
 
+The [dispatch report](client-cpu.md) separates a lane waiting for preparation from one waiting to send a ready command. New recordings can also bound client worker CPU time.
+
 ## Replay the checked-in evidence
 
 Use Python 3.11 or later from the repository root.

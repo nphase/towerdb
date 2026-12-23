@@ -435,6 +435,48 @@ def live_churn(root, owners, latency):
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
+    def pause_workers(log, cmd):
+        """Only this test client and its latency child run in this process group."""
+        with subprocess.Popen(cmd, env=environment(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              start_new_session=True) as group:
+            deadline = time.monotonic()+15
+            while group.poll() is None and time.monotonic() < deadline:
+                if log.exists() and b"WINDOW second=1 " in log.read_bytes():
+                    break
+                time.sleep(.005)
+            assert group.poll() is None and time.monotonic() < deadline
+            # The first mixed second has completed. Pause inside the
+            # two read-only seconds, with the server still running.
+            time.sleep(.35)
+            os.killpg(group.pid, signal.SIGSTOP)
+            try:
+                start = time.monotonic_ns()
+                time.sleep(.1)
+                end = time.monotonic_ns()
+            finally:
+                os.killpg(group.pid, signal.SIGCONT)
+            out, err = group.communicate(timeout=20)
+            assert PASSWORD.encode() not in out+err and group.returncode == 0, err
+        result = json.loads(out)
+        # Only on Linux, where both clocks use CLOCK_MONOTONIC. Require
+        # an independently timed overlap on each of the two pollers.
+        import struct
+        trace = result["capture"]
+        start -= result["start_ns"]
+        end -= result["start_ns"]
+        raw = log.with_name(log.name + ".capture").read_bytes()
+        scores = [0, 0]
+        for i in range(trace["rows"]):
+            slot, = struct.unpack_from("<q", raw, i*128)
+            a, b = struct.unpack_from("<2q", raw, i*128+112)
+            cpu, = struct.unpack_from("<q", raw, trace["rows"]*128+i*8)
+            if cpu >= 0:
+                covered = min(b, end) - max(a, start)
+                scores[slot%2] = max(scores[slot%2], covered-cpu)
+        assert min(scores) >= 50_000_000, scores
+        print("paused polling threads, minimum off-CPU ns", *scores, flush=True)
+        return result
+
     # Reserve a separate database for a streaming wear trial. The
     # ordinary verifier can also check a subset on shared test fixtures.
     with serve(root, owners, "--durability", "durable", prefix="stream") as (port, _):
@@ -543,7 +585,7 @@ def live_churn(root, owners, latency):
         assert b"recovery mismatch" in execute("live_churn.py", "verify", journal, log, *args, fail=True)
     # The read-only phase spans 158 rounds. Neither the SET rotation
     # nor the TTL pattern aligns at resumption. Both mixed halves wrap.
-    for prefix, flags in (("pause", []), ("captured", []), ("prepared", ["--prepare-values"])):
+    for prefix, flags in (("pause", []), ("captured", []), ("prepared", ["--prepare-values", "--capture-cpu"])):
         journal, log = root/f"{prefix}.db", root/f"{prefix}.log"
         with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, server):
             endpoint = [HOST, str(port), root]
@@ -553,6 +595,9 @@ def live_churn(root, owners, latency):
             for bad in ("0", "1", "4"):
                 assert b"--read-seconds" in execute("live_churn.py", "run", journal, log, *run,
                                                     "--read-seconds", bad, fail=True)
+            if flags:
+                assert b"--capture-cpu" in execute("live_churn.py", "run", journal, log, *run,
+                                                   "--read-seconds", "2", "--capture-cpu", fail=True)
             start_at = 2 if flags else 1
             capture = [] if prefix == "pause" else ["--capture-window", str(start_at), "4"]
             if capture:
@@ -561,10 +606,15 @@ def live_churn(root, owners, latency):
                 for a, b in (("0", "1"), ("2", "1"), ("4", "5")):
                     assert b"--capture-window" in execute("live_churn.py", "run", journal, log, *run,
                         "--read-seconds", "2", "--capture-window", a, b, fail=True)
-            result = execute("live_churn.py", "run", journal, log, *run, "--read-seconds", "2", *flags, *capture)
+            invocation = ["run", journal, log, *run, "--read-seconds", "2", *flags, *capture]
+            if flags and sys.platform == "linux":
+                result = pause_workers(log, [sys.executable, "-B", tools/"live_churn.py", *invocation])
+            else:
+                result = execute("live_churn.py", *invocation)
             assert ("capture" in result) == bool(capture)
             if capture:
                 trace = result["capture"]
+                assert ("worker_cpu" in trace) == bool(flags)
                 assert trace["rows"] == (5-start_at)*1580
                 assert [w["second"] for w in trace["windows"]] == list(range(start_at, 5))
             assert ("preparation" in result) == bool(flags)
@@ -588,6 +638,7 @@ def live_churn(root, owners, latency):
                 assert recovered["capture"] == trace
                 raw = log.with_name(log.name + ".capture")
                 data = raw.read_bytes()
+                assert len(data) == trace["rows"] * (136 if flags else 128)
                 for bad, reason in ((data[:-1], b"capture size"), (data+b"x", b"capture size"),
                                     (data[:-1]+bytes([data[-1] ^ 1]), b"capture digest")):
                     raw.write_bytes(bad)

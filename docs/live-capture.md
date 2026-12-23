@@ -39,6 +39,8 @@ Subtracting prior wait holds all the other observed times fixed. It cannot predi
 
 A worker gap measures elapsed time between observed lane visits or captured completions on one poller. The client retains the longest interval since the previous captured completion, across all lanes that poller serves. Replay orders these intervals by worker, including intervals attached to a different socket or second. It counts a GET only if one recorded gap overlaps at least 250 µs of the time from `ready` to `finish`. This lower bound excludes waits inherited from earlier replies. A gap can include TLS, other client work or time off CPU. It cannot identify which one ran. G records when the payload bytes were generated. Generation can finish before the producer publishes the queue entry, so a value ready early cannot rule out a delayed handoff.
 
+The optional [worker CPU recording](client-cpu.md#collecting-cpu-evidence) retains an upper bound on thread CPU time during long gaps. Use `--capture-cpu` with a selected window.
+
 ## File format
 
 [Format 1](../tools/live_capture.hpp) stores 16 signed little-endian 64-bit integers per row. Times use nanoseconds relative to the client's schedule origin. Payload construction may start before time zero. Fields are in this order.

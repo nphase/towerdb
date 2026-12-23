@@ -18,7 +18,7 @@ from allocator_trial import OPTIONS
 from cleaning_seed import checksum
 from durable_report import check
 from insert_report import churn_traffic
-from resume_capacity import HOST, LOADER, OWNERS, certificates, env, four_controllers, kill, serve, target
+from resume_capacity import HOST, LOADER, OWNERS, certificates, env, four_controllers, kill, serve, stop_after_failure, target
 from route_capacity import LIMIT, parse, plan
 from reclaim_reads_report import (PROBE_ORDERS, PROBE_MODES, DRAIN_MS, DRAIN_ORDERS, IDLE_MODES, LAYOUT_ORDERS, ORDERS,
                                   PACED_MODES, ROOM_MODES, ROOM_ORDERS, ROOM_PCT,
@@ -57,7 +57,7 @@ def failure_snapshot(client, folder, phase, seconds):
 
 def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False, trace=False, stages=False,
         post_cleanup=None, publications=False, join=False, sockets=None, read_seconds=0, capture_window=None,
-        capture_even_pairs=False, capture_stages=False, peer=None, capture_target=False):
+        capture_even_pairs=False, capture_stages=False, peer=None, capture_target=False, capture_cpu=False):
     first = LIMIT - count
     routes = root/"routes.json"
     routes.write_bytes(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
@@ -163,6 +163,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                           "--rate", str(rate), "--seconds", str(seconds), "--ttl-ms", "100",
                           *(["--read-seconds", str(read_seconds)] if read_seconds else []),
                           *(["--capture-window", *map(str, capture_window)] if record else []),
+                          *(["--capture-cpu"] if record and capture_cpu else []),
                           *(["--live-stages"] if paired else []),
                           "--latency", "./latency", *(["--sockets", str(sockets)] if sockets else []),
                           *(["--pin-workers"] if comparison in client_placement.PREPARATION else []),
@@ -189,9 +190,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 result, extra["midpoint"] = observe(workload, client, folder/"stream.txt", seconds)
             else:
                 result = workload()
-        except subprocess.CalledProcessError:
-            if proc.poll() is None:
-                kill(proc)
+        except subprocess.CalledProcessError as error:
+            stop_after_failure(proc, error)
             raise
         exited = time.monotonic_ns()
         info = client.info()
@@ -444,6 +444,7 @@ if __name__ == "__main__":
                      help="record the same range of scheduled seconds on all read-interval arms")
     cli.add_argument("--capture-stages", action="store_true",
                      help="pair the bounded capture with owner stages on the same request slots")
+    cli.add_argument("--capture-cpu", action="store_true", help="record client poller CPU bounds")
     cli.add_argument("--capture-target", action="store_true",
                      help="with --capture-stages, also record gaps on the local SPDK target")
     cli.add_argument("--capture-even-pairs", action="store_true",
@@ -477,6 +478,8 @@ if __name__ == "__main__":
     cli.add_argument("--post-cleanup", choices=("full", "cut"),
                      help="after settled recovery, finish or interrupt one explicit pass and verify again")
     args = cli.parse_args()
+    if args.capture_cpu:
+        check(args.capture_window, "CPU capture requires --capture-window")
     if args.capture_target:
         check(args.capture_stages, "target capture requires --capture-stages")
     if args.capture_stages:
@@ -541,4 +544,5 @@ if __name__ == "__main__":
         run(Path(d), args.output, args.count, args.seconds, args.rate, args.reopen_pct,
             args.compare_reads, args.settle_cleaning, args.trace_stalls, args.trace_stages,
             args.post_cleanup, args.record_publications, args.join_publications, args.sockets, args.read_seconds,
-            args.capture_window, args.capture_even_pairs, args.capture_stages, capture_target=args.capture_target)
+            args.capture_window, args.capture_even_pairs, args.capture_stages, capture_target=args.capture_target,
+            capture_cpu=args.capture_cpu)

@@ -10,6 +10,7 @@ from durable_report import check
 LIMIT = 262144
 NS = 1_000_000_000
 ROW = struct.Struct("<16q")
+CPU = struct.Struct("<q")
 Row = namedtuple("Row", "slot get previous generated prepared empty sent written finish calls "
                         "away_start away_end inside_start inside_end worker_start worker_end")
 
@@ -41,14 +42,18 @@ def details(r, due, worker, root):
                 away=[r.away_start, r.away_end], inside=[r.inside_start, r.inside_end])
 
 
-def read_data(path, count):
+def size(count, cpu=False):
+    return count * (ROW.size + (CPU.size if cpu else 0))
+
+
+def read_data(path, count, cpu=False):
     check(0 < count <= LIMIT, "invalid capture length")
     raw = sidecar(path)
     archive = raw.with_suffix(".capture.gz")
     check(raw.is_file() != archive.is_file(), "missing or ambiguous capture file")
     with (raw.open("rb") if raw.is_file() else gzip.open(archive, "rb")) as f:
-        data = f.read(count * ROW.size + 1)
-    check(len(data) == count * ROW.size, "wrong capture size")
+        data = f.read(size(count, cpu) + 1)
+    check(len(data) == size(count, cpu), "wrong capture size")
     return data
 
 
@@ -59,11 +64,15 @@ def replay(path, plan, receipt, windows, preparation, budget, late_totals):
     end = begin + pause * rate
     count = (last - first + 1) * rate
     check(0 < count <= LIMIT and len(windows) == last-first+1, "wrong capture bounds")
-    data = read_data(path, count)
+    cpu = "capture_cpu" in plan
+    data = read_data(path, count, cpu)
     digest = hashlib.sha256(data).digest()
-    expected = dict(format=1, rows=count)
+    expected = dict(format=2 if cpu else 1, rows=count)
     expected.update({f"sha{i}": v for i, v in enumerate(struct.unpack("<4Q", digest))})
     check(receipt == expected, "capture digest or format mismatch")
+    cpu_totals = dict(gaps=0, wall_ns=0, off_ns=0)
+    tail = memoryview(data)[size(count):]
+    data = memoryview(data)[:size(count)]
     records = ROW.iter_unpack(data)
     prior = [None] * 20
     roots = [None] * 20
@@ -109,7 +118,15 @@ def replay(path, plan, receipt, windows, preparation, budget, late_totals):
                   and (r.worker_start == r.worker_end == 0 or 0 <= r.worker_start < r.worker_end <= r.finish),
                   "invalid capture poll intervals")
             completions[worker].append((r.finish, r.worker_start, r.worker_end))
-            if r.worker_end - r.worker_start >= budget:
+            gap = r.worker_end - r.worker_start
+            if cpu:
+                bound, = CPU.unpack_from(tail, (slot-(first-1)*rate)*CPU.size)
+                check(bound >= 0 if gap >= budget else bound == -1, "invalid worker CPU bound")
+                if gap >= budget:
+                    cpu_totals["gaps"] += 1
+                    cpu_totals["wall_ns"] += gap
+                    cpu_totals["off_ns"] += max(0, gap-bound)
+            if gap >= budget:
                 pauses[worker].append((r.worker_start, r.worker_end))
             peak = progress[worker]
             if r.worker_end - r.worker_start > peak[1] - peak[0]:
@@ -180,7 +197,10 @@ def replay(path, plan, receipt, windows, preparation, budget, late_totals):
               count - deferred <= preparation["total"] - preparation["deferred"],
               "capture differs from preparation totals")
     count_paused(data, extra, pauses, rate, first, budget)
-    return dict(first=first, last=last, rows=count, sha256=digest.hex(), windows=output), extra
+    result = dict(first=first, last=last, rows=count, sha256=digest.hex(), windows=output)
+    if cpu:
+        result["worker_cpu"] = cpu_totals
+    return result, extra
 
 
 def count_paused(data, output, pauses, rate, first, budget):

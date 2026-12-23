@@ -249,6 +249,13 @@ int main(int argc, char** argv) try {
         argc -= 4;
         argv += 4;
     }
+    const bool capture_cpu = argc > 1 && std::string_view(argv[1]) == "--capture-cpu";
+    if (capture_cpu) {
+        if (!capture_args)
+            return 2;
+        --argc;
+        ++argv;
+    }
     int timing_fd = -1;
     bool cycle_timing = false;
 #ifdef TOWER_SCRATCH
@@ -404,7 +411,7 @@ int main(int argc, char** argv) try {
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
                "latency [--trace-capacity | --trace-requests | --trace-arrivals | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
-               "latency --churn-ms N --live-range FIRST [--read-seconds N [--capture-window FIRST LAST FILE [--live-stages]]] [--live-timing-fd FD [--live-stages]] --verify-mget OWNERS --windows-stream "
+               "latency --churn-ms N --live-range FIRST [--read-seconds N [--capture-window FIRST LAST FILE [--capture-cpu] [--live-stages]]] [--live-timing-fd FD [--live-stages]] --verify-mget OWNERS --windows-stream "
                "[--owner-sockets single|mixed|local|next | --queue-origins FILE] [--prepare-values] --poll-workers N [--pin-workers] --tls HOST CA CERT KEY PORT 20|40|60 RATE SECONDS KEYS\n"
                "40 or 60 connections require --windows-stream without a clock observer\n";
         return 2;
@@ -577,7 +584,7 @@ int main(int argc, char** argv) try {
 #endif
     bench::live::Capture capture;
     if (capture_args)
-        capture.open(capture_args, rate, seconds);
+        capture.open(capture_args, rate, seconds, capture_cpu);
     auto flush_stream = [&] {
         if (streaming && !std::cout.flush())
             throw std::runtime_error("incomplete streaming output");
@@ -601,6 +608,8 @@ int main(int argc, char** argv) try {
         std::cout << " capacity=1 key_bytes=256";
     if (read_seconds)
         std::cout << " read_seconds=" << read_seconds;
+    if (capture_cpu)
+        std::cout << " capture_cpu=1";
     if (capture_args && live_stages)
         std::cout << " capture_stages=1";
     if (capture_args)
@@ -1010,7 +1019,7 @@ int main(int argc, char** argv) try {
                 }
                 if (pin_workers)
                     bench::PollWatch::pin_thread(cpus[w]);
-                bench::live::WorkerVisits visits;
+                bench::live::WorkerVisits visits(capture_cpu ? bench::live::WorkerVisits::thread_ns : nullptr);
                 // Whole rounds only. Keep observing until the last recorded
                 // reply, even when it drains after the selected seconds.
                 int64_t remaining = capture_args ? int64_t(capture.last - capture.first + 1)
@@ -1099,7 +1108,7 @@ int main(int argc, char** argv) try {
                         auto finish = Clock::now();
                         if (l.record) {
                             l.record->visit(ns(now - start), ns(finish - start), l.pending->remaining.empty());
-                            visits.complete(*l.record);
+                            visits.complete(*l.record, capture.bound(l.slot));
                             --remaining;
                         }
 #ifdef TOWER_SCRATCH

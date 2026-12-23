@@ -104,9 +104,9 @@ def inspect(log):
     stream = verify(log, timing=True)
     trace = stream["capture"]
     check(all(len(w["worker_gaps"]) == 2 for w in trace["windows"]), "need two pollers")
-    data = read_data(log, trace["rows"])
+    data = read_data(log, trace["rows"], "worker_cpu" in trace)
     check(sha256(data).hexdigest() == trace["sha256"], "capture changed after verification")
-    rows = [Row(*r) for r in ROW.iter_unpack(data)]
+    rows = [Row(*r) for r in ROW.iter_unpack(memoryview(data)[:trace["rows"]*ROW.size])]
     result = replay(rows, stream["live"]["rate"])
     check(result["actual"]["late"] == sum(w["late"] for w in trace["windows"])
           and result["without_wait"]["late"] == sum(w["late_without_wait"] for w in trace["windows"]),

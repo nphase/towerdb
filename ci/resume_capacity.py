@@ -34,6 +34,21 @@ def kill(proc):
     check(proc.wait(15) == -signal.SIGKILL, "expected SIGKILL")
 
 
+def stop_after_failure(proc, error):
+    """Keep a failed workload eligible for recovery only after a confirmed exit."""
+    if proc.poll() is not None:
+        return
+    try:
+        kill(proc)
+    except subprocess.TimeoutExpired:
+        # SIGKILL was already sent. A late wait must not overwrite the
+        # client failure that carries the sealed prefix into verify-cut.
+        # Never reopen after another timeout or an unexpected exit code.
+        print("late shutdown confirmation, waiting for process exit", file=sys.stderr, flush=True)
+        check(proc.wait(120) == -signal.SIGKILL, "unexpected exit during recovery")
+        error.add_note("Confirmed SIGKILL after the first 15-second wait expired")
+
+
 @contextmanager
 def target(root, images, epoch, *, pollers=None, watch_fd=None):
     """The socket and image paths always belong to this isolated process."""
@@ -91,7 +106,11 @@ def target(root, images, epoch, *, pollers=None, watch_fd=None):
             measuring = False
             check(counters()["bytes_written"] == [0] * OWNERS, "fresh controller counters")
             measuring = True
-            yield counters
+            try:
+                yield counters
+            except subprocess.CalledProcessError as error:
+                stop_after_failure(proc, error)
+                raise
         finally:
             if proc.poll() is None:
                 kill(proc)

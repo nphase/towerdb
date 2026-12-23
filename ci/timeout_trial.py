@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import tempfile
 from threading import Event
 from unittest.mock import patch
@@ -16,10 +17,22 @@ import live_churn_trial as trial
 from durable_report import check
 
 
-def run(root, folder):
+def run(root, folder, late_exit=False):
     original_serve = trial.serve
     original_output = subprocess.check_output
     server = None
+    delayed = []
+    wait = subprocess.Popen.wait
+
+    def wait_after_kill(proc, timeout=None):
+        # Model a late confirmation on the real dying server and target
+        # only. The follow-up wait must actually reap each of them.
+        error = sys.exception()
+        if (late_exit and len(delayed) < 2 and timeout == 15 and isinstance(error, subprocess.CalledProcessError)
+                and b"interrupted stream sealed for verify-cut" in (error.stderr or b"")):
+            delayed.append(proc)
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        return wait(proc, timeout)
 
     @contextmanager
     def tracked(*args, **kwargs):
@@ -60,11 +73,17 @@ def run(root, folder):
                 worker.result()
 
     with patch.dict(os.environ, TOWER_PASSWORD=trial.env["TOWER_PASSWORD"]), \
-            patch.object(trial, "serve", tracked), patch.object(subprocess, "check_output", intercept):
+            patch.object(trial, "serve", tracked), patch.object(subprocess, "check_output", intercept), \
+            patch.object(subprocess.Popen, "wait", wait_after_kill):
         try:
             trial.run(root, folder, 16000, 70, 16000, 95, "GF", settle=True, read_seconds=10,
-                      capture_window=(1, 3))
+                      capture_window=(1, 3), capture_cpu=late_exit)
         except subprocess.CalledProcessError as error:
+            if late_exit:
+                check(len(delayed) == 2 and len(set(delayed)) == 2 and
+                      all(p.returncode == -signal.SIGKILL for p in delayed) and
+                      len(getattr(error, "__notes__", ())) == 2, "missing late exit confirmation")
+                print("confirmed server and target exits after simulated wait timeouts")
             check(b"TCP receive timeout" in (error.stderr or b"") and
                   b"interrupted stream sealed for verify-cut" in error.stderr, "unexpected client failure")
         else:
@@ -85,7 +104,8 @@ def run(root, folder):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("output", type=Path)
+    cli.add_argument("--late-exit", action="store_true", help="simulate both first shutdown waits timing out")
     args = cli.parse_args()
     args.output.mkdir()
     with tempfile.TemporaryDirectory() as d:
-        run(Path(d), args.output)
+        run(Path(d), args.output, args.late_exit)

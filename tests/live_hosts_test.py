@@ -2,14 +2,16 @@
 """Validate the peer exchange without requiring an SPDK target or host sockets."""
 from io import BytesIO
 from pathlib import Path
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"ci"))
 import live_hosts as hosts
+from resume_capacity import kill, stop_after_failure
 
 
 def reject(fn, *args):
@@ -40,7 +42,7 @@ reject(hosts.address, "127.0.0.1", False)
 reject(hosts.address, "192.0.2.1", False)
 hosts.address("10.0.0.2", False)
 args = SimpleNamespace(fixture="pilot", window=[6, 11], order="GF", loopback=False,
-                       host="10.0.0.2", certs=Path("test"), even_pairs=False, capture_target=False)
+                       host="10.0.0.2", certs=Path("test"), even_pairs=False, capture_target=False, capture_cpu=False)
 plan = hosts.schedule(args)
 reject(hosts.schedule, SimpleNamespace(**dict(vars(args), window=[11, 6])))
 reject(hosts.schedule, SimpleNamespace(**dict(vars(args), even_pairs=True)))
@@ -55,6 +57,7 @@ def handshake(greeting, *messages):
 
 reject(handshake, dict(hello, client="b"*64))
 reject(handshake, dict(hello, plan=dict(plan, order="FG")))
+reject(handshake, dict(hello, plan=dict(plan, capture_cpu=True)))
 reject(handshake, dict(hello, salt=""))
 assert handshake(hello).cpus == [2, 4, 6]
 state = SimpleNamespace(done=16000, count=16000, seed=bytes(32), step=3)
@@ -93,3 +96,31 @@ with TemporaryDirectory() as tmp:
         assert err.returncode == 1 and (failed/"stream.txt").read_bytes() == b"cut"
     else:
         raise AssertionError("peer failure was not propagated")
+
+# A late SIGKILL confirmation can coincide with a sealed client failure.
+# Reap only that process. A second timeout or unexpected status must
+# prevent reattachment, and an ordinary timeout must still fail.
+
+failed = subprocess.CalledProcessError(1, "live_churn.py", stderr=b"interrupted stream sealed for verify-cut")
+expired = subprocess.TimeoutExpired("test target", 15)
+
+
+def process(*results):
+    p = Mock()
+    p.poll.return_value = None
+    p.wait.side_effect = results
+    return p
+
+
+p = process(expired, -signal.SIGKILL)
+stop_after_failure(p, failed)
+assert p.kill.call_count == 1 and [c.args for c in p.wait.call_args_list] == [(15,), (120,)]
+assert len(failed.__notes__) == 1
+reject(stop_after_failure, process(expired, 0), failed)
+for fn, args in ((kill, (process(expired),)), (stop_after_failure, (process(expired, expired), failed))):
+    try:
+        fn(*args)
+    except subprocess.TimeoutExpired:
+        pass
+    else:
+        raise AssertionError("ignored unconfirmed shutdown")

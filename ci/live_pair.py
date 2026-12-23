@@ -12,7 +12,7 @@ import sys
 import live_stages
 from cycle_ledger import key_id, shard
 from durable_report import check
-from live_capture import NS, ROW, Row, is_get, percentile, read_data
+from live_capture import NS, ROW, Row, is_get, percentile, read_data, size
 from live_schedule import Versions, writes
 from stream_check import TARGET_NS, verify
 
@@ -99,7 +99,7 @@ def ordered(raw, trace, plan, duration):
 def join(client, server, stream, observe=None):
     """Client elapsed and server intervals may be compared but never subtracted."""
     trace, plan = stream["capture"], stream["live"]
-    check(stream.get("capture_stages") and len(client) == trace["rows"] * ROW.size
+    check(stream.get("capture_stages") and len(client) == size(trace["rows"], "worker_cpu" in trace)
           and hashlib.sha256(client).hexdigest() == trace["sha256"], "wrong client recording")
     samples = ordered(server, trace, plan, stream["seconds"])
     rate = plan["rate"]
@@ -169,7 +169,7 @@ def target_trace(folder, raw):
 
 def inspect(folder, stream, observe=None, *, target=None):
     n = stream["capture"]["rows"]
-    client = read_data(folder/"stream.txt", n)
+    client = read_data(folder/"stream.txt", n, "worker_cpu" in stream["capture"])
     with gzip.open(folder/"requests.bin.gz", "rb") as f:
         raw = f.read(n * REQUEST.size + 1)
     result = join(client, raw, stream, observe)

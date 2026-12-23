@@ -72,7 +72,7 @@ def schedule(args):
     check(not args.even_pairs or args.order == "FGGFGFFG", "even pairs require FGGFGFFG")
     return dict(count=count, seconds=seconds, read_seconds=pause, rate=rate, order=args.order,
                 window=args.window, even_pairs=args.even_pairs, loopback=args.loopback,
-                capture_target=args.capture_target)
+                capture_target=args.capture_target, capture_cpu=args.capture_cpu)
 
 
 def session(args, stack):
@@ -128,9 +128,10 @@ class Peer:
         check(message["recorded"] is paired, "different peer recording policy")
         if paired:
             with live_capture.sidecar(log).open("xb") as f:
-                f.write(receive(self.stream, live_capture.LIMIT * live_capture.ROW.size))
+                f.write(receive(self.stream, live_capture.size(live_capture.LIMIT, self.plan["capture_cpu"])))
         result = live_churn.inspect(log, state, trial.OWNERS)
         check(result["pinned_cpus"] == self.cpus and result["digest"] == message["digest"]
+              and ("worker_cpu" in result.get("capture", {})) == (paired and self.plan["capture_cpu"])
               and paired == bool(result.get("capture_stages"))
               and ("preparation" in result) == folder.name.endswith("-G")
               and message["observation"]["start_ns"] == result["start_ns"], "peer result mismatch")
@@ -182,6 +183,8 @@ def client(args):
                    "--ttl-ms", "100", "--pin-workers"]
             if record:
                 cmd.extend(["--capture-window", *map(str, args.window), "--live-stages"])
+                if args.capture_cpu:
+                    cmd.append("--capture-cpu")
             if mode == "G":
                 cmd.append("--prepare-values")
 
@@ -208,7 +211,7 @@ def client(args):
                             observation=observations))
             send(link, log.read_bytes(), STREAM_LIMIT)
             if record:
-                send(link, live_capture.sidecar(log).read_bytes(), live_capture.LIMIT * live_capture.ROW.size)
+                send(link, live_capture.sidecar(log).read_bytes(), live_capture.size(live_capture.LIMIT, args.capture_cpu))
         check(receive(stream) == "recovered", "server did not confirm all restarts")
 
 
@@ -219,7 +222,7 @@ def server(args):
         trial.run(Path(d), args.output, plan["count"], plan["seconds"], plan["rate"], 95,
                   plan["order"], settle=True, read_seconds=plan["read_seconds"],
                   capture_window=args.window, capture_even_pairs=args.even_pairs, capture_stages=True,
-                  peer=peer, capture_target=args.capture_target)
+                  peer=peer, capture_target=args.capture_target, capture_cpu=args.capture_cpu)
         send(peer.link, "recovered")
 
 
@@ -233,6 +236,7 @@ def main():
     parser.add_argument("--order", choices=client_placement.PREPARATION, default="GF")
     parser.add_argument("--window", type=int, nargs=2, default=[6, 11])
     parser.add_argument("--even-pairs", action="store_true")
+    parser.add_argument("--capture-cpu", action="store_true", help="bound CPU time inside client polling gaps")
     parser.add_argument("--capture-target", action="store_true", help="include the server-local SPDK target poller")
     args = parser.parse_args()
     args.port = 6502

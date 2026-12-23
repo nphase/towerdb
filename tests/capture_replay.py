@@ -47,11 +47,13 @@ late = dict(dispatch_only=2, combined=1, rtt_only=2, both=0, dispatch_ns=780000,
             rtt_ns=970000, blocked=2, blocked_ns=530000)
 
 
-def store(records):
+def store(records, bounds=None):
     data = b"".join(ROW.pack(*r) for r in records)
+    if bounds is not None:
+        data += struct.pack(f"<{len(bounds)}q", *bounds)
     raw.write_bytes(data)
     digest = struct.unpack("<4Q", hashlib.sha256(data).digest())
-    return dict(format=1, rows=len(records), **{f"sha{i}": v for i, v in enumerate(digest)})
+    return dict(format=2 if bounds is not None else 1, rows=len(records), **{f"sha{i}": v for i, v in enumerate(digest)})
 
 
 with tempfile.TemporaryDirectory() as d:
@@ -85,6 +87,20 @@ with tempfile.TemporaryDirectory() as d:
                            (dict(away_end=rows[0].finish), "poll intervals"),
                            (dict(worker_end=rows[0].finish+1), "poll intervals")):
         fails(lambda: read(store([rows[0]._replace(**change), *rows[1:]])), reason)
+
+    def timed(bounds):
+        receipt = store(rows, bounds)
+        return replay(log, dict(plan, capture_cpu=1), receipt, [window], None, TARGET_NS, late)[0]
+
+    # An external bracket can exceed the whole gap. Never infer
+    # negative off-CPU time. Short intervals must have no samples.
+    bounds = [-1]*20
+    bounds[2:5] = [260000, 75000, 0]
+    assert timed(bounds)["worker_cpu"] == dict(gaps=3, wall_ns=1000000, off_ns=675000)
+    fails(lambda: timed(bounds[:-1]), "capture size")
+    for i, cpu in [(0, 0), (3, -1), (4, -2)]:
+        fails(lambda: timed(bounds[:i]+[cpu]+bounds[i+1:]), "worker CPU bound")
+    fails(lambda: read(store(rows, bounds)), "capture size")
 
 # A pause on a different poller or behind an earlier reply must not count.
 # A single qualifying interval can end at the exact budget boundary.
