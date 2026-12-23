@@ -4,18 +4,55 @@ import argparse
 import json
 from pathlib import Path
 
-from capture_paths import SSD_FLOOR
-from client_placement import PRIORITY
+from capture_paths import Gaps, SSD_FLOOR
+from client_placement import PRIORITY, PRIORITY_PILOTS
 from durable_report import check
 import live_pair
 from live_capture import NS, percentile
 from read_interval_report import compare
+from reply_gaps import Clocks
+from request_delivery import RATE_ERROR
 from stream_check import TARGET_NS, verify
+
+
+def after_send(rows):
+    """Lower bounds after the server's send returned, in client time."""
+    # Only readiness precedes client completion unconditionally. A send
+    # may return after the client saw the bytes. Never constrain it with
+    # this command's completion when constructing the clock map.
+    clock = Clocks(([r.sent for r, s in rows], [r.finish for r, s in rows],
+                    [s.admitted for r, s in rows], [s.ready for r, s in rows], None), RATE_ERROR)
+    attempts = []
+    for worker in (0, 1):
+        # Only the longest socket attempt per request is retained. When
+        # it starts at dispatch, we know it was the first attempt.
+        group = [r for r, s in rows if r.slot % 2 == worker and r.inside_start < r.inside_end]
+        attempts.append((Gaps((r.inside_start, r.inside_end) for r in group),
+                         Gaps((r.sent, r.inside_end) for r in group if r.sent == r.inside_start)))
+    result = {op: dict(samples=0, ready=0, sent=0, gap=0, busy=0, first=0, retry=0) for op in ("get", "set")}
+    for r, s in rows:
+        item = result["get" if r.get else "set"]
+        ready, sent = clock.latest(s.ready), clock.latest(s.sent)
+        check(r.sent <= ready <= r.finish and ready <= sent, "inconsistent reply bounds")
+        item["samples"] += 1
+        item["ready"] += r.finish-ready >= TARGET_NS
+        item["sent"] += r.finish-sent >= TARGET_NS
+        start, end = max(r.written, r.away_start, sent), r.away_end
+        if end-start < TARGET_NS:
+            continue
+        busy, first = [a.elapsed(start, end) for a in attempts[r.slot % 2]]
+        check(0 <= first <= busy <= end-start, "invalid reply gap overlap")
+        item["gap"] += 1
+        item["busy"] += busy >= TARGET_NS
+        item["first"] += first >= TARGET_NS
+        item["retry"] += busy-first >= TARGET_NS
+    return result
 
 
 class Progress:
     def __init__(self, rate):
         self.rate = rate
+        self.rows = []
         self.ready = []
         self.replies = [[], []]
         self.gaps = [0, 0]
@@ -27,6 +64,7 @@ class Progress:
         check(r.sent <= r.written <= r.finish and
               (r.away_end <= r.written or r.away_start >= r.written),
               "visit gap straddles request completion")
+        self.rows.append((r, server))
         self.replies[r.get].append(r.finish-r.written)
         self.gaps[r.get] += r.away_start >= r.written and r.away_end-r.away_start >= TARGET_NS
         if r.get:
@@ -37,7 +75,7 @@ class Progress:
             self.blocked += r.previous-due >= TARGET_NS
             self.long += r.finish-due >= SSD_FLOOR
             self.inherited += r.previous-due >= SSD_FLOOR
-            self.reads += parts["data"] >= SSD_FLOOR
+            self.reads += r.finish-due >= SSD_FLOOR and parts["data"] >= SSD_FLOOR
 
     def totals(self):
         sets, gets = self.replies
@@ -50,6 +88,73 @@ class Progress:
                     long=self.long, inherited=self.inherited, reads=self.reads)
 
 
+def rejected(folder, order):
+    """Recheck every restart in a failed pilot. Never return a comparison."""
+    from client_placement import verify as placement, verify_hosts
+    from drain_report import reconcile
+    from reclaim_reads_report import cleaning_plan, read_interval, validate
+
+    check(order in PRIORITY_PILOTS, "expected eight trials for a rejected pilot")
+    baseline = None
+    results = []
+    for i, mode in enumerate(order, 1):
+        name = f"{i}-{mode}"
+        path = folder/name
+        row = json.loads((path/"verified.json").read_text())
+        stream = verify(path/"stream.txt", deadlines=True, timing=True)
+        timing = stream.pop("timing")
+        plan = stream["live"]
+        verify_hosts(row, order)
+        recorded = i in (3, 4, 7, 8)
+        check((plan["count"], plan["rate"], plan["read_seconds"], stream["seconds"]) == (16000, 3000, 4, 16)
+              and stream["pinned_cpus"] == placement(row["placement"], mode)
+              and "preparation" in stream and ("due_sends" in stream) == (mode == "T")
+              and ("capture" in stream) == ("paired" in row) == recorded, "different pilot plan")
+        identity = (row["load"], row["hashes"], row["initial"], row["placement"], row["kernels"], stream["digest"])
+        if baseline is None:
+            baseline = identity
+        check(identity == baseline, "different images, hosts or schedule")
+        check(row["read_interval"]["start_ns"] == stream["start_ns"], "wrong observation origin")
+        summary = validate(row, stream, False, paced=True, settled=True, extra_room=True)
+        reconcile(dict(summary, trial=name, keys=plan["count"], seconds=stream["seconds"]), row)
+        item = dict(trial=name, keys=plan["count"], sets=summary["sets"], late=summary["late"],
+                    missed=summary["missed"], p99_ms=summary["p99_ms"], set_p99_ms=summary["set_p99_ms"],
+                    dispatch_p99_ms=timing["dispatch_p99_ns"]/1e6, rtt_p99_ms=timing["rtt_p99_ns"]/1e6)
+        half = cleaning_plan(dict(plan, commands=plan["commands"]//2),
+                             dict(row["load"]["routing"], ring_start_pct=row["trial_pct"]), plan["rate"])
+        try:
+            read_interval.verify(row, stream, summary, half)
+        except ValueError as error:
+            # Only attribute a failure to a missed sampling boundary if
+            # independently visible in the raw client and observer times.
+            sample = row["read_interval"]
+            early = stream["phases"][0]["last_reply_ns"] - sample["samples"][0]["start_ns"]
+            late = sample["rpc_end_ns"] - 10*NS
+            if str(error) not in ("reads do not bracket cleanup", "wrong sample time or SET prefix") or max(early, late) <= 0:
+                raise
+            item["rejection"] = dict(reason=str(error), reply_ns=max(0, early), rpc_ns=max(0, late))
+        if recorded:
+            capture = stream["capture"]
+            check((capture["first"], capture["last"]) == (6, 11) and "worker_cpu" in capture
+                  and "poller" in row["paired"], "unexpected diagnostic capture")
+        measurements(item, path, stream, row)
+        results.append(item)
+    check(any("rejection" in r for r in results), "expected failed phase sampling")
+    return results
+
+
+def measurements(item, path, stream, evidence):
+    if "due_sends" in stream:
+        counts = stream["due_sends"]
+        item["moved"] = {k: counts[k+"0"] + counts[k+"1"] for k in ("turns", "doubles", "gets", "sets")}
+    if "capture" in stream:
+        check("paired" in evidence, "need paired request traces")
+        progress = Progress(stream["live"]["rate"])
+        check(live_pair.inspect(path, stream, progress.observe) == evidence["paired"], "changed paired trace")
+        item["progress"] = progress.totals()
+        item["after_send"] = after_send(progress.rows)
+
+
 def report(folder, order):
     check(order in PRIORITY, "expected round robin and priority sends")
     results = []
@@ -57,16 +162,11 @@ def report(folder, order):
         name = t["trial"]
         item = {key: t[key] for key in ("trial", "keys", "sets", "late", "missed", "p99_ms",
                                         "set_p99_ms", "dispatch_p99_ms", "rtt_p99_ms")}
-        if "due_sends" in t:
-            counts = t["due_sends"]
-            item["moved"] = {k: counts[k+"0"] + counts[k+"1"] for k in ("turns", "doubles", "gets", "sets")}
-        if "capture" in t:
-            check("paired" in t, "need paired request traces")
-            path = folder/name
-            stream = verify(path/"stream.txt")
-            progress = Progress(stream["live"]["rate"])
-            check(live_pair.inspect(path, stream, progress.observe) == t["paired"], "changed paired trace")
-            item["progress"] = progress.totals()
+        path = folder/name
+        stream = verify(path/"stream.txt")
+        check(stream["digest"] == t["paired"]["digest"] if "paired" in t else "capture" not in stream,
+              "missing or changed matched requests")
+        measurements(item, path, stream, t)
         results.append(item)
     return results
 
@@ -90,6 +190,18 @@ def table(results):
             lines.append(f'| {r["trial"]} | {p["blocked"]:,} | {p["ready"]:,} | {p["ready_ns"]/1000:,.1f} | '
                          f'{p["get_ns"]/1000:,.1f} | {p["set_ns"]/1000:,.1f} | {p["get_gaps"]:,} | '
                          f'{p["set_gaps"]:,} | {p["long"]:,} | {p["inherited"]:,} | {p["reads"]:,} |')
+        lines.extend(["", "| Trial | Command | Samples | After ready | After send | Between visits | Other attempts | First attempts | Later attempts |",
+                      "|---|---|---:|---:|---:|---:|---:|---:|---:|"])
+        for r in results:
+            for op, counts in r.get("after_send", {}).items():
+                values = " | ".join(f"{counts[k]:,}" for k in ("samples", "ready", "sent", "gap", "busy", "first", "retry"))
+                lines.append(f'| {r["trial"]} | {op.upper()} | {values} |')
+    if any("rejection" in r for r in results):
+        lines[:0] = ["**Rejected comparison.** These are individual observations only.", "",
+                     "| Trial | Failed check | Reply overrun ms | Controller overrun ms |",
+                     "|---|---|---:|---:|",
+                     *(f'| {r["trial"]} | {f["reason"]} | {f["reply_ns"]/1e6:.3f} | {f["rpc_ns"]/1e6:.3f} |'
+                       for r in results if (f := r.get("rejection"))), ""]
     return lines
 
 
@@ -98,6 +210,11 @@ if __name__ == "__main__":
     cli.add_argument("folder", type=Path)
     cli.add_argument("order", choices=PRIORITY)
     cli.add_argument("--json", action="store_true")
+    cli.add_argument("--rejected", action="store_true", help="audit a failed eight-run pilot, still exit nonzero")
     args = cli.parse_args()
-    results = report(args.folder, args.order)
+    if args.rejected and args.order not in PRIORITY_PILOTS:
+        cli.error("--rejected requires GTTGTGGT or TGGTGTTG")
+    results = rejected(args.folder, args.order) if args.rejected else report(args.folder, args.order)
     print(json.dumps(results, indent=2) if args.json else "\n".join(table(results)))
+    if args.rejected:
+        raise SystemExit(1)

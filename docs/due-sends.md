@@ -2,6 +2,8 @@
 
 TowerDB's [load generator](../tools/latency.cpp) can test whether sending ready requests earlier helps scheduled GET latency. The default is still round robin. In [earlier measurements](client-cpu.md#seconds-6-through-11), workers spent at least 250 µs on other connections while 993 prepared GETs waited to send.
 
+**Decision.** Keep the default. [Two full series](#two-rejected-comparisons) passed 256,000 restart checks and failed the timing comparison. Among the captured GETs that reached 47.186 ms, 95.3% had waited at least that long for the previous reply.
+
 ## What changes
 
 Both policies use 20 persistent TLS connections, one outstanding request per connection and two pinned workers. G prepares the values on a third CPU shared with the reporter. T uses the same producer and [plans the socket order](../tools/due_sends.hpp) once at the start of each worker sweep. T moves at most two already due and prepared commands ahead of the first pending exchange. Earlier sockets stay in place. All retries stay in their original relative order, including partial writes. Every active socket still gets a visit in every full sweep. The bound is on visits. It puts no wall time limit on a TLS call or a host pause.
@@ -23,6 +25,120 @@ Both completed runs accepted all 5,400 durable SETs and checked all 16,000 IDs a
 
 After server and target exit, the [cold scan](results/reclaim-reads/due-timeout/3-T/interrupted.json) checked all 16,000 IDs. It found 15,941 live values and 59 expected absences. **All 11 unresolved SETs, including the timed-out one, had the attempted value.** Their outcomes remain separate from the acknowledged count. The four namespaces recorded no recovery writes. This exercises process restart on the same software target. Physical power loss remains untested.
 
+## Two rejected comparisons
+
+**Keep round robin as the default.** The [first eight runs](results/reclaim-reads/due-boundary) and [the full repeat](results/reclaim-reads/due-repeat) both failed the sampling checks. We cannot say which policy was faster. Each used [e034f34](https://github.com/nphase/towerdb/commit/e034f346f746d2ed4017bffcf751804150d06f31) and a fresh 16,000-key population. Each restored the same image within that series. T moved 58,740 commands across the two series. All 86,400 durable SETs succeeded. All 16 restarts agreed on 15,661 live records and 339 expected absences, for 256,000 ID checks. The client missed the GET target in all 256 seconds. Of 681,600 scheduled GETs, 371,792 took at least 250 µs.
+
+**What caused the long GETs here?** The eight traces matched 144,000 requests, including 136,800 GETs. Of the 10,841 GETs reaching the original SSD threshold, **10,332 (95.3%)** had already waited that long for the previous reply on the same socket. Only 56 had an individual storage read that long. A slow exchange can delay many subsequent requests. These timings show how the queue spread across later arrivals on a shared software target. They cannot identify the initiating stall on the original SSD.
+
+**Which client work coincided with the delays?** We found 8,291 GETs with at least 250 µs between the server returning from send and the client finishing the reply, even allowing for clock differences. For 5,390 of those, a single gap between client visits contained that much time after the send. In 4,285 cases we could account for at least 250 µs of that gap with recorded attempts on other sockets on the same worker. Later attempts met that threshold for 3,833 GETs and initial attempts for 490. The categories can overlap. Changing the order of new sends alone leaves repeat visits on other sockets in the same order.
+
+**Why both series failed.** In both, the first and seventh trials were round robin. In the first series, the first controller measurement finished after the read-only phase, and a mixed reply in trial seven arrived after the first sample. In the second series, both trials still had mixed replies outstanding at the first observation. The first controller measurement also ran late. The tables report positive overruns relative to the first sample and the scheduled end of the read-only phase. No trial was dropped. All timings below are descriptive. The [normal verifier](../ci/read_interval.py) rejects both sets.
+
+The next comparison should reverse which policy runs first and seventh. Keep the original arrival schedule, fixed thresholds and the four untraced controls. Use an independent client and record time inside repeat socket attempts to distinguish worker delays from work in the TLS and TCP paths.
+
+### First series
+
+<details>
+<summary>All eight trials and four selected windows</summary>
+
+**Rejected comparison.** These are individual observations only.
+
+| Trial | Failed check | Reply overrun ms | Controller overrun ms |
+|---|---|---:|---:|
+| 1-G | reads do not bracket cleanup | 0.000 | 264.429 |
+| 7-G | wrong sample time or SET prefix | 6.810 | 0.000 |
+
+| Trial | Traced | GETs moved | SETs moved | GET p99 ms | Dispatch ms | Round trip ms | SET p99 ms | Late GETs | Missed seconds |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-G | no | — | — | 927.990 | 923.795 | 30.245 | 951.058 | 24,193 | 16 |
+| 2-T | no | 6,437 | 1,020 | 635.437 | 631.243 | 14.402 | 661.651 | 21,497 | 16 |
+| 3-T | yes | 3,725 | 407 | 67.240 | 61.080 | 13.238 | 80.609 | 18,472 | 16 |
+| 4-G | yes | — | — | 20.742 | 14.926 | 5.906 | 28.574 | 12,482 | 16 |
+| 5-T | no | 2,671 | 364 | 67.240 | 61.014 | 9.863 | 77.070 | 15,232 | 16 |
+| 6-G | no | — | — | 355.467 | 351.273 | 14.303 | 379.585 | 17,730 | 16 |
+| 7-G | yes | — | — | 347.603 | 340.787 | 11.944 | 378.536 | 18,599 | 16 |
+| 8-T | yes | 4,606 | 435 | 159.646 | 153.092 | 15.434 | 86.114 | 18,946 | 16 |
+
+| Trial | Prior reply | Ready GETs delayed | Ready p99 µs | GET reply p99 µs | SET reply p99 µs | GET gaps | SET gaps | Long GETs | Inherited | Storage |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3-T | 1,958 | 1,406 | 3,502.1 | 18,251.8 | 29,884.4 | 2,332 | 173 | 406 | 309 | 4 |
+| 4-G | 176 | 516 | 1,204.2 | 3,690.5 | 8,175.6 | 636 | 58 | 0 | 0 | 0 |
+| 7-G | 3,398 | 1,155 | 2,895.9 | 17,399.8 | 35,389.4 | 2,610 | 373 | 1,984 | 1,915 | 22 |
+| 8-T | 2,341 | 1,267 | 3,551.2 | 18,055.2 | 5,685.2 | 2,389 | 53 | 1,034 | 979 | 17 |
+
+| Trial | Command | Samples | After ready | After send | Between visits | Other attempts | First attempts | Later attempts |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 3-T | GET | 17,100 | 1,918 | 641 | 384 | 293 | 44 | 251 |
+| 3-T | SET | 900 | 126 | 50 | 29 | 22 | 2 | 19 |
+| 4-G | GET | 17,100 | 654 | 146 | 86 | 55 | 13 | 40 |
+| 4-G | SET | 900 | 46 | 9 | 7 | 4 | 2 | 2 |
+| 7-G | GET | 17,100 | 2,322 | 949 | 627 | 509 | 61 | 454 |
+| 7-G | SET | 900 | 278 | 102 | 67 | 51 | 3 | 48 |
+| 8-T | GET | 17,100 | 1,964 | 765 | 439 | 363 | 29 | 330 |
+| 8-T | SET | 900 | 35 | 7 | 5 | 5 | 2 | 4 |
+
+</details>
+
+### Repeat
+
+<details>
+<summary>All eight trials and four selected windows</summary>
+
+**Rejected comparison.** These are individual observations only.
+
+| Trial | Failed check | Reply overrun ms | Controller overrun ms |
+|---|---|---:|---:|
+| 1-G | wrong sample time or SET prefix | 409.141 | 328.908 |
+| 7-G | wrong sample time or SET prefix | 283.696 | 0.000 |
+
+| Trial | Traced | GETs moved | SETs moved | GET p99 ms | Dispatch ms | Round trip ms | SET p99 ms | Late GETs | Missed seconds |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-G | no | — | — | 887.095 | 881.852 | 44.302 | 927.990 | 39,552 | 16 |
+| 2-T | no | 2,782 | 153 | 178.520 | 171.704 | 9.716 | 10.945 | 16,532 | 16 |
+| 3-T | yes | 7,975 | 1,096 | 457.179 | 451.412 | 20.808 | 470.286 | 25,395 | 16 |
+| 4-G | yes | — | — | 232.260 | 225.706 | 14.909 | 36.831 | 20,414 | 16 |
+| 5-T | no | 13,421 | 1,947 | 833.618 | 829.424 | 38.994 | 858.784 | 31,494 | 16 |
+| 6-G | no | — | — | 223.347 | 217.580 | 21.758 | 233.308 | 25,409 | 16 |
+| 7-G | yes | — | — | 1432.355 | 1428.161 | 39.059 | 1468.006 | 35,568 | 16 |
+| 8-T | yes | 10,613 | 1,088 | 383.779 | 376.963 | 23.101 | 98.042 | 30,277 | 16 |
+
+| Trial | Prior reply | Ready GETs delayed | Ready p99 µs | GET reply p99 µs | SET reply p99 µs | GET gaps | SET gaps | Long GETs | Inherited | Storage |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3-T | 1,874 | 1,809 | 3,321.9 | 14,581.8 | 14,417.9 | 3,413 | 210 | 136 | 79 | 0 |
+| 4-G | 3,307 | 1,829 | 3,547.1 | 21,233.7 | 9,044.0 | 4,363 | 82 | 1,186 | 1,147 | 4 |
+| 7-G | 6,381 | 1,710 | 2,969.6 | 23,265.3 | 42,860.5 | 4,834 | 609 | 3,936 | 3,839 | 0 |
+| 8-T | 5,698 | 2,092 | 4,833.3 | 21,528.6 | 22,380.5 | 5,493 | 291 | 2,159 | 2,064 | 9 |
+
+| Trial | Command | Samples | After ready | After send | Between visits | Other attempts | First attempts | Later attempts |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 3-T | GET | 17,100 | 3,061 | 1,072 | 684 | 540 | 69 | 475 |
+| 3-T | SET | 900 | 180 | 54 | 33 | 28 | 4 | 27 |
+| 4-G | GET | 17,100 | 3,953 | 1,525 | 1,009 | 816 | 90 | 739 |
+| 4-G | SET | 900 | 77 | 16 | 11 | 6 | 1 | 5 |
+| 7-G | GET | 17,100 | 3,700 | 1,392 | 960 | 758 | 80 | 681 |
+| 7-G | SET | 900 | 364 | 136 | 86 | 71 | 7 | 64 |
+| 8-T | GET | 17,100 | 4,793 | 1,801 | 1,201 | 951 | 104 | 863 |
+| 8-T | SET | 900 | 267 | 71 | 48 | 36 | 2 | 33 |
+
+</details>
+
+## Reading the measurements
+
+The first table covers every scheduled command, including requests delayed past the end of their second. Dispatch runs from scheduled arrival to the first socket attempt. Round trip runs from that attempt through the checked reply. Both columns show GET p99. The two percentiles can describe different requests.
+
+The next two tables cover only the selected seconds, including any backlog inherited from earlier seconds. Each recording contains 17,100 GETs and 900 SETs. The [report](../ci/due_sends_report.py) uses the following measures.
+
+* **Prior reply** counts GETs waiting at least 250 µs from scheduled arrival for the preceding reply. **Ready GETs delayed** counts GETs that waited at least another 250 µs from the latest of scheduled arrival, completion of the preceding reply and command preparation. A request can meet both thresholds.
+* **Reply p99** starts at the end of the call that finished writing the request and ends at reply verification. **Gaps** count commands whose longest interval between socket attempts lasted at least 250 µs and fell after that write. A longer gap during a partial write could hide a shorter one later.
+* **Long GETs** reached 47.18592 ms from scheduled arrival, the lower edge of the [virtual PCIe p99 bin](remote-ssd.md). Of these, **Inherited** counts GETs whose prior reply consumed that much time and **Storage** counts GETs whose own read took at least that long from submission to callback. These conditions can overlap.
+
+### When the client returned to the socket
+
+The last table gives lower bounds. Each count requires at least 250 µs. The [clock calculation](../ci/reply_gaps.py) permits a 5% difference in rate and unrelated clock origins. For every captured GET and SET, the client's first attempt preceded server admission and server readiness preceded client completion. These constraints give the latest possible client time of each server event. The send call may return **after** the client receives the reply. We never require it to return first.
+
+**After ready** and **After send** count commands with at least that much time left before client completion after the server had prepared the reply or returned from sending it, respectively. **Between visits** restricts the latter interval to the longest recorded gap between socket attempts after the request was written. **Other attempts** requires at least 250 µs of that overlap inside recorded attempts on other sockets on the same worker. **First attempts** counts overlaps starting at dispatch. **Later attempts** counts overlaps with calls starting strictly after dispatch. We retain only the longest attempt per command. A call can include time off CPU, and the server returning from send does not prove that bytes were available at the client.
+
 ## Reproduction
 
 Use a fresh output directory in the isolated [live fixture](live-pair.md). For a single client, add `--prepare-values --due-sends` to a two-worker [live run](../tools/live_churn.py) with 20 ordinary sockets. For a matched comparison, use the commands below. Trials 3, 4, 7 and 8 record seconds 6 through 11 on both sides of the connection and on the software target. The other four omit request tracing.
@@ -33,10 +149,19 @@ TMPDIR=/dev/shm python3 -B /src/ci/live_hosts.py loopback /out/due \
 python3 -B /src/ci/due_sends_report.py /out/due GTTGTGGT
 ```
 
+Use `--order TGGTGTTG` on both client and server for the opposite order. This swaps the policies in every position and keeps the same recording windows. For comparisons on [independent hosts](live-pair.md#run-the-diagnostic), both peers need the same order and capture options.
+
 From the repository root, verify the completed pair and the separate recovery evidence.
 
 ```sh
 python3 -B ci/due_sends_report.py docs/results/reclaim-reads/due-timeout GT
 python3 -B tests/due_sends_test.py
 python3 -B tests/interrupted_recovery.py
+```
+
+These two commands reproduce the tables for the rejected series. Each checks the original stream, restart, matched requests and sampling errors. Each exits with status 1 after printing the observations. Without `--rejected`, the report stops at the first failed timing check.
+
+```sh
+python3 -B ci/due_sends_report.py docs/results/reclaim-reads/due-boundary GTTGTGGT --rejected
+python3 -B ci/due_sends_report.py docs/results/reclaim-reads/due-repeat GTTGTGGT --rejected
 ```

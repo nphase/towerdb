@@ -44,7 +44,8 @@ hosts.address("10.0.0.2", False)
 args = SimpleNamespace(fixture="pilot", window=[6, 11], order="GF", loopback=False,
                        host="10.0.0.2", certs=Path("test"), even_pairs=False, capture_target=False, capture_cpu=False)
 plan = hosts.schedule(args)
-assert hosts.schedule(SimpleNamespace(**dict(vars(args), order="GTTGTGGT", even_pairs=True)))["even_pairs"]
+for order in ("GTTGTGGT", "TGGTGTTG"):
+    assert hosts.schedule(SimpleNamespace(**dict(vars(args), order=order, even_pairs=True)))["even_pairs"]
 reject(hosts.schedule, SimpleNamespace(**dict(vars(args), order="GTTG", even_pairs=True)))
 reject(hosts.schedule, SimpleNamespace(**dict(vars(args), window=[11, 6])))
 reject(hosts.schedule, SimpleNamespace(**dict(vars(args), even_pairs=True)))

@@ -229,7 +229,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [ ] Trace [the burst in second 67](docs/live-payloads.md#the-burst-in-second-67) of the million-key runs with an independent client and target. Reverse the middle arms. Include producer and poller progress, owner cleanup, first delayed replies and untraced controls.
 - [x] [Separate client preparation and polling gaps](docs/client-cpu.md) and bound worker CPU time in selected live recordings.
 - [x] [Verify recovery after a five-second SET timeout](docs/due-sends.md#interrupted-comparison) with bounded sends. Keep the 11 unresolved SETs separate from acknowledged writes.
-- [ ] Compare bounded due sends against round-robin polling at the same rate. Measure post-preparation delays, progress on pending replies and all scheduled latency, including queues inherited across a [capture boundary](docs/client-cpu.md#seconds-6-through-11).
+- [x] [Measure dispatch and progress on pending replies](docs/due-sends.md#two-rejected-comparisons) at the same rate with and without bounded send priority. Count inherited waits and preserve both rejected comparisons.
+- [ ] Reverse the policy in all eight positions. Require the same phase checks, four untraced controls and a full restart scan per trial before comparing policies.
+- [ ] Separate time off CPU from active TLS work during repeat socket attempts. Compare with a client on independent hardware.
 - [ ] Interleave additional placement pairs and compare with a separate client host. Record worker CPU residency and the first slow socket exchange, with a matching run without tracing.
 - [ ] Repeat the [failed drain comparison](docs/read-duty.md#one-million-keys-at-16000-operations-per-second) with a client on independent cores and a longer pause. Preserve the 30-second deadline and distinguish eventual completion from on-time cleanup.
 - [ ] Trace the first slow dispatch and reply if [second 122 or another burst recurs](docs/read-interval.md#at-16000-operations-per-second). Separate owner and target service from delays in checking for replies and include untraced controls.

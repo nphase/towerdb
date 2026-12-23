@@ -449,7 +449,7 @@ if __name__ == "__main__":
     cli.add_argument("--capture-target", action="store_true",
                      help="with --capture-stages, also record gaps on the local SPDK target")
     cli.add_argument("--capture-even-pairs", action="store_true",
-                     help="with FGGFGFFG or GTTGTGGT, capture pairs 2 and 4 and leave pairs 1 and 3 uninstrumented")
+                     help="in an eight-trial client comparison, capture only pairs 2 and 4")
     cli.add_argument("--sockets", type=int, choices=(20, 40, 60),
                      help="partition the same live workload across this many persistent sockets")
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
@@ -488,7 +488,7 @@ if __name__ == "__main__":
         check(args.capture_window, "stage capture requires --capture-window")
     if args.capture_even_pairs:
         check(args.capture_window and args.compare_reads in client_placement.EVEN_PAIRS,
-              "paired controls require --capture-window with FGGFGFFG or GTTGTGGT")
+              "paired controls require --capture-window and an eight-trial client comparison")
     if args.capture_window:
         import live_capture
         first, last = args.capture_window
