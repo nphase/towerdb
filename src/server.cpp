@@ -97,7 +97,7 @@ struct Config {
     size_t overwrite_cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1, checkpoint_step_pct = 50;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
-    bool adaptive_wake = false, rotate_accept = false, reuse_replies = false;
+    bool adaptive_wake = false, rotate_accept = false, reuse_replies = false, early_replies = false;
     bool trace_cpu = false, trace_work = false, trace_capacity = false, trace_progress = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_ttl_sets = false, ttl_probes = false, ttl_reclaim = false;
@@ -246,6 +246,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--adaptive-wake") {
             c.adaptive_wake = true;
+            continue;
+        }
+        if (k == "--early-replies") {
+            c.early_replies = true;
             continue;
         }
         if (k == "--reuse-replies") {
@@ -512,6 +516,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--yield-reads and --work-budgets require --reactor and --overlap-reads");
     if (c.adaptive_wake && (!c.reactor || c.shards < 2))
         throw std::invalid_argument("--adaptive-wake requires multiple reactors");
+    if (c.early_replies && (!c.reactor || c.shards < 2))
+        throw std::invalid_argument("--early-replies requires multiple reactors");
     if (c.reuse_replies && (!c.reactor || !c.file.empty() || c.shards < 2))
         throw std::invalid_argument("--reuse-replies requires multiple SPDK reactors");
     if (c.rotate_accept && (!c.reactor || c.shards < 2))
@@ -692,6 +698,7 @@ struct Client : ReplyTarget {
     scratch::ServerSocket timing;
 #endif
     size_t lane = 0, sequence = 0;
+    bool early_candidate = false;
     bool busy() const { return awaiting_reply || pending.valid(); }
     std::string input;
     bool resp3 = false, auth = false, quit = false, eof = false, needs_parse = false;
@@ -1042,6 +1049,7 @@ struct Server {
             field("adaptive_wake", cfg.adaptive_wake);
             field("rotate_accept", cfg.rotate_accept);
             field("reuse_replies", cfg.reuse_replies);
+            field("early_replies", cfg.early_replies);
             field("reactor_owner", owner);
             field("reactor_forwarded", routed);
             field("reactor_inbox_depth", depth);
@@ -1178,6 +1186,12 @@ struct Server {
                 field(prefix + "publishing", peer.publishing);
                 field(prefix + "inflight", peer.inflight);
                 field(prefix + "forwarded", sample.forwarded);
+                if (cfg.early_replies) {
+                    field(prefix + "early_local", peer.early_local);
+                    field(prefix + "early_forwarded", peer.early_forwarded);
+                    field(prefix + "early_partial", peer.early_partial);
+                    field(prefix + "early_failed", peer.early_failed);
+                }
                 if (cfg.reuse_replies)
                     field(prefix + "reply_loans", peer.loans);
             }
@@ -1620,6 +1634,114 @@ struct Server {
             out += "-BUSY shard queue full\r\n";
         }
     }
+    void collect_reply(Client& c) {
+        if (c.pending.valid() && c.pending.wait_for(seconds(0)) == std::future_status::ready) {
+            auto reply = c.pending.get();
+            if (c.request)
+                c.request->received = steady_clock::now();
+            if (c.trace) {
+                profile->record(*c.trace, steady_clock::now());
+                c.trace.reset();
+            }
+            c.append(std::move(reply));
+        }
+    }
+    bool send_reply(int fd, Client& c) {
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
+        const bool timing = !sockets.empty() && c.lane;
+#endif
+        if (!c.output.empty()) {
+#ifdef TOWER_SERVER_TLS
+            if (c.tls) {
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
+                auto bytes = c.output.size();
+                auto at = timing ? scratch::stamp() : 0;
+#endif
+                if (!c.tls->send(c.output))
+                    return false;
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
+                if (timing)
+                    c.timing.write.record(at, bytes - c.output.size());
+#endif
+            } else
+#endif
+            {
+                auto n = send(fd, c.output.data(), c.output.size(), 0);
+                if (n < 0 && errno != EAGAIN && errno != EINTR)
+                    return false;
+                if (n > 0)
+                    c.output.erase(0, n);
+            }
+            if (c.request && c.output.empty()) {
+                requests->sent(*c.request, steady_clock::now());
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
+                if (timing) {
+                    if (c.lane > 20 || !c.sequence || c.sequence > sockets.size()/20)
+                        throw std::runtime_error("invalid socket recording slot");
+                    const auto slot = (c.sequence - 1)*20 + c.lane - 1;
+                    c.timing.slot = slot + 1;
+                    sockets[slot] = c.timing;
+                }
+#endif
+                c.request = nullptr;
+            }
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
+            // Trace registration and SIZ probes must not enter the next GET.
+            if (timing && c.output.empty())
+                c.timing = {};
+#endif
+        }
+        return true;
+    }
+    void drop_client(int fd) {
+        if (reactor)
+            reactor->disconnect(clients.at(fd));
+        close(fd);
+        clients.erase(fd);
+        if (group)
+            --group->connected;
+    }
+    // Spend at most four extra nonblocking writes on sixteen sockets.
+    // Keep a descriptor, never a client pointer, across turns. Normal
+    // socket service still runs for every connection after poll().
+    int early_cursor = -1;
+    void send_ready_replies() {
+        auto next = clients.upper_bound(early_cursor);
+        size_t visits = std::min<size_t>(16, clients.size()), attempts = 0;
+        for (size_t i = 0; i < visits && attempts < 4; ++i) {
+            if (next == clients.end())
+                next = clients.begin();
+            auto& [fd, c] = *next++;
+            early_cursor = fd;
+            if (!c.early_candidate || c.awaiting_reply)
+                continue;
+#ifdef TOWER_SERVER_TLS
+            if (c.tls && (!c.auth || !c.tls->can_start_write()))
+                continue;
+#endif
+            const bool forwarded = c.pending.valid();
+            if (forwarded)
+                collect_reply(c);
+            if (c.pending.valid())
+                continue;
+            c.early_candidate = false;
+            // An 8 KiB bulk value plus RESP framing fits. Large arrays
+            // go through normal service to bound extra TLS work.
+            if (c.output.empty() || c.output.size() > 8192 + 16)
+                continue;
+            ++attempts;
+            if (!send_reply(fd, c)) {
+                ++inbox->early_failed;
+                drop_client(fd);
+            } else if (!c.output.empty()) {
+                ++inbox->early_partial;
+            } else if (forwarded) {
+                ++inbox->early_forwarded;
+            } else {
+                ++inbox->early_local;
+            }
+        }
+    }
     bool service(int fd, Client& c, short events) {
 #if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
         const bool timing = !sockets.empty() && c.lane;
@@ -1673,16 +1795,7 @@ struct Server {
                 c.needs_parse = true;
             }
         }
-        if (c.pending.valid() && c.pending.wait_for(seconds(0)) == std::future_status::ready) {
-            auto reply = c.pending.get();
-            if (c.request)
-                c.request->received = steady_clock::now();
-            if (c.trace) {
-                profile->record(*c.trace, steady_clock::now());
-                c.trace.reset();
-            }
-            c.append(std::move(reply));
-        }
+        collect_reply(c);
         if (c.parse_ready()) {
             try {
                 Args a;
@@ -1706,47 +1819,12 @@ struct Server {
                 c.quit = true;
             }
         }
-        if (!c.output.empty()) {
-#ifdef TOWER_SERVER_TLS
-            if (c.tls) {
-#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
-                auto bytes = c.output.size();
-                auto at = timing ? scratch::stamp() : 0;
-#endif
-                if (!c.tls->send(c.output))
-                    return false;
-#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
-                if (timing)
-                    c.timing.write.record(at, bytes - c.output.size());
-#endif
-            } else
-#endif
-            {
-                auto n = send(fd, c.output.data(), c.output.size(), 0);
-                if (n < 0 && errno != EAGAIN && errno != EINTR)
-                    return false;
-                if (n > 0)
-                    c.output.erase(0, n);
-            }
-            if (c.request && c.output.empty()) {
-                requests->sent(*c.request, steady_clock::now());
-#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
-                if (timing) {
-                    if (c.lane > 20 || !c.sequence || c.sequence > sockets.size()/20)
-                        throw std::runtime_error("invalid socket recording slot");
-                    const auto slot = (c.sequence - 1)*20 + c.lane - 1;
-                    c.timing.slot = slot + 1;
-                    sockets[slot] = c.timing;
-                }
-#endif
-                c.request = nullptr;
-            }
-#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
-            // Trace registration and SIZ probes must not enter the next GET.
-            if (timing && c.output.empty())
-                c.timing = {};
-#endif
-        }
+        if (!send_reply(fd, c))
+            return false;
+        // Arm only an outstanding operation with no older queued bytes.
+        // A partial write or a TLS retry stays on the ordinary poll path.
+        if (cfg.early_replies)
+            c.early_candidate = !c.quit && !c.eof && c.output.empty() && c.busy();
         if (c.eof && !c.busy() && !c.needs_parse)
             c.quit = true;
 #ifdef TOWER_SERVER_TLS
@@ -2154,6 +2232,8 @@ struct Server {
                 WorkProfile::Scope servicing(work, WorkProfile::inbox);
                 snapshot();
                 receive(16);
+                if (cfg.early_replies)
+                    send_ready_replies();
             }
             bool buffered = inbox && inbox->depth;
             for (auto& [fd, c] : clients) {
@@ -2258,14 +2338,8 @@ struct Server {
             }
             for (size_t i = first_client; i < fds.size(); ++i) {
                 auto fd = fds[i].fd;
-                if (!service(fd, clients.at(fd), fds[i].revents)) {
-                    if (reactor)
-                        reactor->disconnect(clients.at(fd));
-                    close(fd);
-                    clients.erase(fd);
-                    if (group)
-                        --group->connected;
-                }
+                if (!service(fd, clients.at(fd), fds[i].revents))
+                    drop_client(fd);
             }
             if (time_pass)
                 reactor->timing.active.add((before_poll - started) +

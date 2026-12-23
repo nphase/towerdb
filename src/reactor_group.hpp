@@ -33,6 +33,7 @@ struct Inbox {
     std::deque<Forwarded> jobs;
     std::atomic<size_t> depth = 0, forwarded = 0, accepted = 0;
     std::atomic<size_t> loans = 0;
+    std::atomic<size_t> early_local = 0, early_forwarded = 0, early_partial = 0, early_failed = 0;
     std::atomic<size_t> keys = 0, reads = 0, writes = 0, epoch = 0, cleaned = 0;
     std::atomic<size_t> logical = 0, hits = 0, misses = 0, commands = 0, rejected = 0;
     std::atomic<size_t> get_sector_bytes = 0, trimmed_gets = 0, get_bytes_saved = 0;

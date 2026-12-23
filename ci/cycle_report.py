@@ -74,6 +74,11 @@ def sector_order():
             (("pages", 1), ("sectors", 1), ("sectors", 2), ("pages", 2))]
 
 
+def reply_order(light=False):
+    prefix = "cycle-light" if light else "cycle-send"
+    return [f"{prefix}{enabled}-7820-packed-{rep}" for rep, enabled in ((1, 0), (1, 1), (2, 1), (2, 0))]
+
+
 def live_order():
     return [f"cycle-live-7820-{arm}" for arm in ("single-1", "packed-1", "packed-2", "single-2")]
 
@@ -340,8 +345,10 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     minute = sector or suite in ("minute", "gaps", "proxy", "group-probes", "independent", *ADMISSIONS)
     wire = suite is not None
     pulse = row["case"] in pulse_cases()
-    live = sector or pulse or row["case"] in live_order() or wire
-    rate = int(row["case"].split("-")[2]) if wire else 16000
+    light = row["case"] in reply_order(True)
+    replies = light or row["case"] in reply_order()
+    live = sector or pulse or replies or row["case"] in live_order() or wire
+    rate = int(row["case"].split("-")[2]) if wire else 4000 if light else 16000
     check(traced or live or row["case"] in order(timed), "unknown trial")
     seconds = 300 if suite in STREAMING else 60 if minute else 6 if traced or (live and not pulse) else 12
     control = space_arm(row["case"]) if suite in SPACE else None
@@ -383,6 +390,9 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
                     pack_reclaim=int(pack), group_sets=8, pace_groups=1, queued_commit_gets=1,
                     work_budgets=1, adaptive_wake=1, poll_us=250, rotate_accept=1, expiry_budget=8,
                     async_expiry=1, ring_start_pct=93, rejected_commands=0)
+    if replies:
+        expected.update(early_replies=int(label.endswith("1")))
+        check(row["reopened_early_replies"] == 0, "early sends enabled during recovery")
     if pulse:
         reuse = row["case"] in reuse_order()
         if reuse:
@@ -648,6 +658,15 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     def total(k):
         return sum(o[k] for o in owners)
 
+    if replies:
+        fields = ("early_local", "early_forwarded", "early_partial", "early_failed")
+        for o in owners:
+            check(all(type(o[k]) is int and o[k] >= 0 for k in fields), "invalid early send counts")
+        attempts = sum(total(k) for k in fields)
+        check(total("early_failed") == 0 and attempts <= n+row["CAPACITY"]["offered"] and
+              total("early_forwarded") <= total("forwarded") and
+              (min(total("early_local"), total("early_forwarded")) > 0 if m["early_replies"]
+               else attempts == 0), "wrong early reply activity")
     connections = 22 if suite == "arrays" else clients + 1
     if suite in ADMISSIONS:
         from admission_report import connections as extra_sessions

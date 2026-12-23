@@ -144,6 +144,9 @@ class NativeTls {
         admission.authenticated.fetch_add(1, std::memory_order_relaxed);
         admission.pending.fetch_sub(1, std::memory_order_relaxed);
     }
+    // A pre-poll send must never take the place of an SSL retry.
+    bool can_start_write() const { return op == Op::ready; }
+
     short events(short mask, bool& buffered) const {
         if (op != Op::ready)
             return wait;

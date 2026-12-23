@@ -2,6 +2,7 @@
 """Real sockets and 50 ms delayed SPDK reads on the disposable owners-loans target."""
 import socket
 import struct
+import sys
 import time
 
 from network import encode, reply
@@ -23,7 +24,11 @@ def wait_for(client, field, pred):
 
 
 refused(1, b"requires multiple SPDK reactors", "--reuse-replies")
-with serve(2, "--initialize", "--reuse-replies", "--rotate-accept", "--adaptive-wake") as (_, client):
+assert sys.argv[1:] in ([], ["--early-replies"])
+early = bool(sys.argv[1:])
+with serve(2, "--initialize", "--reuse-replies", "--rotate-accept", "--adaptive-wake",
+           *sys.argv[1:]) as (_, client):
+    assert client.info()["early_replies"] == early
     for group, pair in zip(keys, values):
         for k, v in zip(group, pair):
             assert client.set(k, v)
@@ -48,17 +53,23 @@ with serve(2, "--initialize", "--reuse-replies", "--rotate-accept", "--adaptive-
     before = client.info()[prefix+"reply_loans"]
     c.socket.sendall(encode("GET", b))
     wait_for(client, prefix+"reply_loans", lambda n: n == before + 1)
-    assert client.info()[prefix+"inflight"] > 0
+    # A loan is counted when posted. The destination increments inflight
+    # only when it takes the request. Require both before disconnecting.
+    wait_for(client, prefix+"inflight", lambda n: n > 0)
     c.socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     c.close()
     fresh = connect()
     assert fresh("PING") == b"+PONG"
     wait_for(client, prefix+"inflight", lambda n: n == 0)
     assert fresh("GET", a) == va and fresh("GET", missing) is None
+    if early:
+        local = info(fresh)[b"reactor_owner"]
+        assert fresh("GET", keys[local][0]) == values[local][0]
+        assert client.info()[f"reactor_{local}_early_local"] > 0
     fresh.close()
 
 with serve(2) as (_, client):
-    assert not client.info()["reuse_replies"]
+    assert not client.info()["reuse_replies"] and not client.info()["early_replies"]
     for group, pair in zip(keys, values):
         assert client.mget(group) == [*pair, None]
 print("verified forwarded GET buffer ownership, pipeline, disconnect and restart")

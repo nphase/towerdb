@@ -31,7 +31,8 @@ def environment(root):
 
 def invalid(root):
     bind = ["--mtls-bind", HOST]
-    for options in (["--mtls-pending", "1"], ["--profile-handshakes"],
+    for options in (["--early-replies"], ["--reactor", "--early-replies"],
+                    ["--mtls-pending", "1"], ["--profile-handshakes"],
                     [*bind, "--mtls-pending", "0"], [*bind, "--mtls-pending", "513"],
                     [*bind, "--mtls-pending", "1", "--mtls-pending", "2"]):
         result = subprocess.run([sys.argv[1], "--file", root/"invalid", *options],
@@ -272,6 +273,58 @@ def exercise(root, owners, *options):
     print("verified native TLS admission, pipelining, slow reader and recovery", owners, flush=True)
 
 
+def early_delivery(root):
+    ctx = context(root)
+    with serve(root, 2, "--early-replies", "--durability", "durable",
+               prefix="ready") as (port, proc):
+        pipeline(ctx, port)
+        backpressure(ctx, port)
+        # Queue enough single-value replies to exceed a slow reader's
+        # receive buffer. Each individual reply fits the early send cap.
+        with connect(ctx, port, small=True) as (slow, reader):
+            authenticate(slow, reader)
+            slow.sendall(encode("INFO"))
+            stats = dict(line.split(b":", 1) for line in reply(reader).splitlines() if b":" in line)
+            remote = 1-int(stats[b"reactor_owner"])
+            k = next(bytes([j]) for j in range(256) if shard(bytes([j])) == remote)
+            slow.sendall(encode("SET", k, VALUES[remote]))
+            assert reply(reader) == b"+OK"
+            slow.sendall(encode("GET", k)*768+encode("PING"))
+            time.sleep(.1)
+            for _ in range(768):
+                assert reply(reader) == VALUES[remote]
+            assert reply(reader) == b"+PONG"
+        # More than sixteen connections per owner, interleaving a local
+        # lookup, a remote lookup, a protocol command and a large array.
+        with ExitStack() as stack:
+            clients = [stack.enter_context(connect(ctx, port)) for _ in range(36)]
+            for sock, reader in clients:
+                authenticate(sock, reader)
+            packet = (encode("GET", KEYS[0])+encode("GET", KEYS[1])+encode("PING")+
+                      encode("MGET", KEYS[1], KEYS[1]))
+            for _ in range(3):
+                for sock, _ in clients:
+                    sock.sendall(packet*8)
+                for _, reader in reversed(clients):
+                    for _ in range(8):
+                        assert [reply(reader) for _ in range(4)] == [*VALUES, b"+PONG", [VALUES[1]]*2]
+            sock, reader = clients[0]
+            sock.sendall(encode("INFO"))
+            stats = dict(line.split(b":", 1) for line in reply(reader).splitlines() if b":" in line)
+            assert stats[b"early_replies"] == b"1"
+            for i in range(2):
+                assert int(stats[f"reactor_{i}_early_failed".encode()]) == 0
+            sent = sum(int(stats[f"reactor_{i}_early_forwarded".encode()]) for i in range(2))
+        proc.kill()
+        assert proc.wait(10) == -signal.SIGKILL
+    with serve(root, 2, "--durability", "durable", prefix="ready") as (port, _), connect(ctx, port) as (s, f):
+        authenticate(s, f)
+        s.sendall(encode("INFO")+b"".join(encode("GET", k) for k in KEYS))
+        assert b"early_replies:0" in reply(f).splitlines()
+        assert [reply(f) for _ in KEYS] == VALUES
+    print("verified TLS pre-poll reply order and cold restart, early forwarded", sent, flush=True)
+
+
 def handshakes(root):
     cpus = sorted(os.sched_getaffinity(0))
     cpu = str(cpus[0])
@@ -496,6 +549,8 @@ with tempfile.TemporaryDirectory() as tmp:
         live_churn(root, 2 if multiple else 1, sys.argv[2])
     else:
         invalid(root)
+        if multiple:
+            early_delivery(root)
         for owners in ([0, 1, 2] if multiple else [0, 1]):
             exercise(root, owners)
             admission(root, owners)

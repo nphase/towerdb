@@ -13,7 +13,7 @@ from allocator_trial import OPTIONS
 from cycle_ledger import expires, key, layout, replay, value
 from cycle_report import (SPACE, WIRE_SUITES, class_order, early_probe_order, group_probe_order,
                           independent_order, matched_mget_order, overwrite_order, probe_queue_order,
-                          publish_order, pulse_cases, reuse_order, sector_order, timeline_order, width_order)
+                          publish_order, pulse_cases, reply_order, reuse_order, sector_order, timeline_order, width_order)
 from durable_report import check
 from fill_report import read
 from route_trial import measure, serve
@@ -40,7 +40,9 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     reuse = path.name in reuse_order()
     roles = path.name in class_order() + timeline_order()
     width = roles or reuse or path.name in width_order()
-    live = sector or pulse or label == "cycle-live" or driver is not None
+    light = path.name in reply_order(True)
+    replies = light or path.name in reply_order()
+    live = sector or pulse or replies or label == "cycle-live" or driver is not None
     switches = {"base": [], "probe": ["--ttl-probes"], "space": ["--ttl-reclaim"],
                 "both": ["--async-ttl-sets"]}
     mode = label.removeprefix("cycle-trace-") if traced else "both"
@@ -50,6 +52,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     check(policy in ("single", "packed") and
           (rep in ("1", "2") or (capture and rep in ("3", "4"))), "workload")
     options = list(OPTIONS)
+    if replies and label.endswith("1"):
+        options.append("--early-replies")
     solo = pulse and label == "cycle-dpulsesolo"
     if solo:
         options[options.index("--group-sets")+1] = "1"
@@ -104,7 +108,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
         options.append("--pack-reclaim")
     trace = ["--trace-capacity"] if traced else []
     cmd = ["taskset", "-c", "10,11", "./latency", *trace, "--churn-ms", "100", "--windows-local",
-           "--poll-workers", "2", "--auth", "6380", "20", "16000", "60" if sector else "6" if traced or (live and not pulse) else "12", count]
+           "--poll-workers", "2", "--auth", "6380", "20", "4000" if light else "16000",
+           "60" if sector else "6" if traced or (live and not pulse) else "12", count]
     count = int(count)
     server = (path/"server").open("x") if traced else nullcontext(subprocess.DEVNULL)
     fixture = dict(limit=2048, mtls=mtls)
@@ -211,6 +216,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             time.sleep(.005)
             m = client.info()
         info = {k: m[k] for k in FIELDS}
+        if replies:
+            info["early_replies"] = m["early_replies"]
         if reuse:
             info["reuse_reclaim_reads"] = m["reuse_reclaim_reads"]
         if width:
@@ -275,6 +282,10 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
         for i in range(4):
             prefix = f"reactor_{i}_"
             o = {k: m[prefix+k] for k in PER_OWNER if not (solo and k == "ring_paced_groups")}
+            if replies:
+                for k in ("early_local", "early_forwarded", "early_partial", "early_failed"):
+                    check((prefix+k in m) == bool(m["early_replies"]), "missing reply counter")
+                    o[k] = m.get(prefix+k, 0)
             if scratch and "source" in scratch:
                 for k in ("ring_async_reads_saved", "ring_reclaim_read_pages", "ring_reclaim_reused_pages"):
                     o[k] = m[prefix+k]
@@ -428,6 +439,8 @@ def recover(path, fixture, count, multi, worker):
     reopen_options = ["--handshake-cpu", "5"] if worker else []
     with serve(4, "--ring", *reopen_options, **fixture) as (_, client):
         after = client.info()
+        if path.name in reply_order()+reply_order(True):
+            row["reopened_early_replies"] = after["early_replies"]
         if path.name in sector_order():
             row["reopened_sector_gets"] = after["sector_gets"]
             check(not after["sector_gets"] and not after["cache_mib"], "recovery requires cold page reads")

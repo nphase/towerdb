@@ -97,7 +97,7 @@ trial() (
         rpc.py bdev_delay_create -b scratch -d delayed -r 100000 -t 100000 -w 0 -n 0
         target=delayed
     fi
-    if [[ $label == expirehold-* || $label == owners-loans || $label == owners-mget || $label == poll-alloc ]]; then
+    if [[ $label == expirehold-* || $label == owners-loans || $label == owners-loans-early || $label == owners-mget || $label == poll-alloc ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 50000 -t 50000 -w 0 -n 0
         target=delayed
     fi
@@ -274,8 +274,8 @@ trial() (
         python3 -B /src/tests/owner_mget.py
         return
     fi
-    if [[ $label == owners-loans ]]; then
-        python3 -B /src/tests/reply_loans.py
+    if [[ $label == owners-loans || $label == owners-loans-early ]]; then
+        python3 -B /src/tests/reply_loans.py "$@"
         return
     fi
     if [[ $label == owners-* ]]; then
@@ -756,6 +756,14 @@ case "${1:-sweep}" in
         for label in $labels; do
             trial "$label" 16000 churn
         done ;;
+    socket-light)
+        for arm in 0-1 1-1 1-2 0-2; do
+            trial "cycle-light${arm%-*}-7820-packed-${arm#*-}" 4000 churn
+        done ;;
+    socket-replies)
+        for arm in 0-1 1-1 1-2 0-2; do
+            trial "cycle-send${arm%-*}-7820-packed-${arm#*-}" 16000 churn
+        done ;;
     cycle-live)
         for arm in single-1 packed-1 packed-2 single-2; do
             trial "cycle-live-7820-$arm" 16000 churn
@@ -943,7 +951,8 @@ case "${1:-sweep}" in
         cmake --build . -j4 --target towerd_meter
         trial poll-alloc 0 delayed ;;
     reply-loans)
-        trial owners-loans 0 recovery ;;
+        trial owners-loans 0 recovery
+        trial owners-loans-early 0 recovery --early-replies ;;
     owners-ttl)
         trial owners-ttl 0 recovery ;;
     owners-test)

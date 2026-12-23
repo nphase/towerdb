@@ -89,7 +89,7 @@ In the [separate and combined read comparison](reclaim-reads.md#paired-results),
 
 Of 2,450,104 forwarded GETs, the outside count fell from 41,378 at readiness to 17,624 at receipt by the socket owner. For 813,896 local GETs the count stayed at 9,329 until the send was included. After send the shares were close at 0.63% forwarded and 0.64% local. The assignment of keys to sockets was fixed. These groups can differ in demand and contention. The change in bounds does not predict a speedup from routing.
 
-The [owner](../src/reactor.hpp) marks a GET ready after encoding its response. The [network loop](../src/server.cpp) publishes forwarded replies to a future and checks that future on the socket owner. For a local reply the same reactor still has to return to socket service. Test a bounded opportunity to publish and send ready replies earlier. Measure both routes, check foreground and cleaner progress, and keep ordered responses, private TLS and durable write barriers unchanged.
+The [owner](../src/reactor.hpp) marks a GET ready after encoding its response. The [network loop](../src/server.cpp) publishes forwarded replies to a future and checks that future on the socket owner. For a local reply the same reactor still has to return to socket service. The [next local comparison](socket-replies.md) gave each socket owner a bounded opportunity to send ready replies before polling. The timing test used loopback. A separate encrypted test checked ordered replies with slow clients.
 
 ## Reproduction
 

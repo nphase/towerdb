@@ -63,6 +63,10 @@ This path supports file storage, optional direct I/O, cache, periodic, durable a
 
 The [socket tests](../tests/reactor_group.py) cover binary maximum-size records, pipeline order, changes of scheduler on restart, contention, expiry, socket reuse and recovery after killing the process. The [Redis differential suite](../tests/redis_compat.py) and [mutual TLS test](../tests/tls.py) also accept `--reactor-group` after the binary arguments. The Linux tests were exercised on logical CPUs 2 and 5. CI skips the multicore runs on a runner limited to a single logical CPU.
 
+### Sending ready replies before poll
+
+The optional [`--early-replies` experiment](socket-replies.md) requires multiple native reactors. It lets a socket owner inspect up to 16 connections and attempt up to four small replies before polling. The early pass never starts work on a new request. INFO exposes `early_replies` and, when enabled, per-owner counts of complete local and forwarded sends, partial sends and failures. The ordinary poll order remains the default.
+
 ### Empty index positions during checkpoints
 
 The optional [`--skip-empty` experiment](sparse.md) requires `--async-checkpoint`. It lets an owner advance past at most 64 consecutive vacant or deleted positions before planning one asynchronous read window. This can move the copy cursor ahead of more updates and increase destination traffic. INFO includes `skip_empty` and, on one reactor, the cumulative `checkpoint_skipped_slots`. It stays off by default.
