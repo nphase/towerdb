@@ -17,6 +17,7 @@ import redis
 import capacity_journal as progress
 import capacity_plan
 from powercheck import connect, require, value
+from recovery_reads import read_batch
 
 LIMIT = capacity_plan.LIMIT
 BATCH = 16
@@ -152,13 +153,13 @@ def transfer(client, first, count, seed, workers, load, present=None):
                         ids = [i for i in ids if not present[i - first]]
                         if not ids:
                             continue
-                    for i in ids:
-                        k = i.to_bytes(8, "little")
-                        if load:
-                            pipe.set(k, value(seed, i, 1), nx=True)
-                        else:
-                            pipe.get(k)
-                    replies = pipe.execute()
+                    if load:
+                        for i in ids:
+                            pipe.set(i.to_bytes(8, "little"), value(seed, i, 1), nx=True)
+                        replies = pipe.execute()
+                    else:
+                        replies = read_batch(pipe, (i.to_bytes(8, "little") for i in ids),
+                                             context=f"capacity scan starting at ID {ids[0]}")
                     require(len(replies) == len(ids), "incomplete pipeline")
                     for i, reply in zip(ids, replies):
                         if load:

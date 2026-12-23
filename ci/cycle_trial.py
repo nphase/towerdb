@@ -373,6 +373,25 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     return recover(path, fixture, count, multi, worker)
 
 
+def verify_versions(client, versions, timed):
+    """Check every expected record and its final expiry status on a quiescent store."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    from recovery_reads import read_batch
+    counts = []
+    owners = layout(len(versions))
+    with client.pipeline(transaction=False) as pipe:
+        for owner in range(4):
+            ids = [i for i, s in enumerate(owners) if s == owner]
+            for start in range(0, len(ids), 32):
+                part = ids[start:start+32]
+                got = read_batch(pipe, (key(i) for i in part), grouped=True,
+                                 context=f"owner {owner} offset {start}")
+                expected = [None if timed and expires(versions[i]) else value(i, versions[i]) for i in part]
+                check(got == expected, "recovery value or expiry mismatch")
+            counts.append(len(ids))
+    return counts
+
+
 def recover(path, fixture, count, multi, worker):
     """Check a stopped trial using the saved client ledger. Never initialize on reopen."""
     row = read(path)
@@ -422,18 +441,12 @@ def recover(path, fixture, count, multi, worker):
                 if "rotation" in scratch:
                     check(after["scratch_descriptor_pages"] == info["scratch_descriptor_pages"],
                           "changed descriptor layout")
-            row["verified_by_owner"] = []
         check(not after["pack_reclaim"] and after["commit_generations"] >= info["commit_generations"],
               "reopen settings")
-        for owner in range(4):
-            ids = [i for i, s in enumerate(layout(count)) if s == owner]
-            for start in range(0, len(ids), 32):
-                part = ids[start:start+32]
-                got = client.mget([key(i) for i in part])
-                expected = [None if expires(versions[i]) else value(i, versions[i]) for i in part]
-                check(got == expected, "recovery value or expiry mismatch")
-            if multi or scratch is not None:
-                row["verified_by_owner"].append(len(ids))
+        check(len(versions) == count, "recovery key count")
+        counts = verify_versions(client, versions, bool(row["plan"]["churn_ms"]))
+        if multi or scratch is not None:
+            row["verified_by_owner"] = counts
         row.update(checked=count, reopened=after["commit_generations"])
     return row
 

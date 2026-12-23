@@ -191,7 +191,27 @@ def benchmark(binary, root, port, password, host):
         report = subprocess.check_output([sys.executable, "-B", witness, "verify-stream", log, host,
                                           str(port), root], env=env, timeout=15, text=True)
         assert json.loads(report)["checked"] == 40 and password not in report + log.read_text()
-        print("verified streaming ledger over mutual TLS")
+        # A persistent value with a spurious future deadline has the
+        # expected bytes today and would disappear after verification.
+        import redis
+        sys.path.insert(0, str(witness.parents[1] / "ci"))
+        from cycle_ledger import key as stream_key
+        with redis.Redis(host=host, port=port, password=password, ssl=True, ssl_check_hostname=True,
+                         ssl_ca_certs=str(root/"server-ca.crt"), ssl_certfile=str(root/"client.crt"),
+                         ssl_keyfile=str(root/"client.key"), socket_timeout=5) as client:
+            for i in range(40):
+                k = stream_key(i)
+                data = client.get(k)
+                if data is not None:
+                    assert client.set(k, data, px=60000)
+                    break
+            else:
+                raise AssertionError("missing persistent stream key")
+            bad = subprocess.run([sys.executable, "-B", witness, "verify-stream", log, host,
+                                  str(port), root], env=env, timeout=15, text=True, capture_output=True)
+            assert bad.returncode and "unexpected expiry" in bad.stderr
+            assert client.set(k, data)
+        print("verified streaming ledger and rejected unexpected expiry over mutual TLS")
     print("verified blocking and polling TLS clients, timed writes, identity and credential failures")
 
 

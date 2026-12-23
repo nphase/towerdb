@@ -98,6 +98,9 @@ with tempfile.TemporaryDirectory() as name:
         key = (LIMIT - 1).to_bytes(8, "little")
         value = hashlib.shake_256(seed + b"value" + key + (1).to_bytes(8, "little")).digest(8192)
         assert client.get(key) == value
+        assert client.set(key, value, px=60000)
+        reject("unexpected expiry", verify_range, client, witness, 4)
+        assert client.set(key, value)
         damaged = Path(name) / "damaged"
         saved = json.loads(witness.read_text())
         damaged.write_text(json.dumps(dict(saved, first=first + 1)))
@@ -180,6 +183,9 @@ with tempfile.TemporaryDirectory() as name:
         for i in (0, 64, 65, 96):
             original = client.get(key(i))
             assert original == payload(state.seed, first + i, 1)
+            assert client.set(key(i), original, px=60000)
+            reject("unexpected expiry", populate, client, witness, 3)
+            assert client.dbsize() == 97 and client.get(key(i)) == original
             assert client.set(key(i), original[:-1] + bytes([original[-1] ^ 1]))
             reject("value mismatch", populate, client, witness, 3)
             assert client.dbsize() == 97 and client.get(key(i)) != original
@@ -386,3 +392,18 @@ with tempfile.TemporaryDirectory() as name:
         with serve(path, **opts) as (port, _), redis.Redis(port=port) as client:
             assert verify_range(client, witness, 2, routes=routes)["routing"] == result["routing"]
     print("verified exact circular geometry and rejected wrong range, mean limit and short slice")
+
+    # Mixed-size trial recovery uses MGET followed by one PTTL per key.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+    from cycle_trial import verify_versions
+    from cycle_ledger import key as mixed_key, value as mixed_value, expires
+    versions = list(range(1, 401))
+    with serve(name + "/mixed", shards=4, reactor=True, ring=True) as (port, _), redis.Redis(port=port) as client:
+        for i, v in enumerate(versions):
+            if not expires(v):
+                assert client.set(mixed_key(i), mixed_value(i, v))
+        assert sum(verify_versions(client, versions, True)) == len(versions)
+        reject("recovery value", verify_versions, client, versions, False)
+        assert client.set(mixed_key(399), mixed_value(399, 400), px=60000)
+        reject("unexpected expiry", verify_versions, client, versions, True)
+    print("verified four-owner mixed data and rejected live TTL on persistent bytes")

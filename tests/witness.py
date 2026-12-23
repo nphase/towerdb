@@ -51,6 +51,13 @@ with tempfile.TemporaryDirectory() as name:
         with sqlite3.connect(witness) as db:
             seed, = db.execute("SELECT seed FROM run").fetchone()
             assert db.execute("SELECT SUM(ack),COUNT(*) FROM events").fetchone() == (63, 64)
+            # Correct bytes with an unexpected deadline must fail recovery,
+            # including either permitted value for the last open intent.
+            for slot, seq in ((6, 63), (7, 64), (7, 56)):
+                k, data = key(seed, slot), value(seed, slot, seq)
+                assert client.set(k, data, px=60000) and client.get(k) == data
+                rejects("unexpected expiry", verify, client, witness)
+                assert client.set(k, data)
             # Both outcomes are allowed only for the in-flight write.
             client.set(key(seed, 7), value(seed, 7, 56))
             verify(client, witness)

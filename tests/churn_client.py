@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 
-from network import Client, serve
+from network import Client, Reopened, serve
 from reactor_group import shard
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
@@ -16,14 +16,6 @@ from fill_report import read
 from stall_report import client_records
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from stream_check import latest, verify
-
-
-class Reopened(Client):
-    def info(self):
-        return dict(line.split(":", 1) for line in self("INFO").decode().splitlines() if ":" in line)
-
-    def get(self, k):
-        return self("GET", k)
 
 
 # Exercise a seven-day schedule crossing the 32-bit slot boundary.

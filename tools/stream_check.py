@@ -290,9 +290,11 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         # No writes may race the check. Wait out even the last timed SET.
         if p["churn_ms"]:
             time.sleep(p["churn_ms"] / 1000 + .01)
-        for i, v in enumerate(versions):
+        from recovery_reads import scan
+        for i, got in enumerate(scan(client, (key(i) for i in range(keys)))):
+            v = versions[i]
             expected = None if p["churn_ms"] and expires(v) else value(i, v)
-            check(client.get(key(i)) == expected, f"recovery mismatch key={i} version={v}")
+            check(got == expected, f"recovery mismatch key={i} version={v}")
             result["checked"] += 1
     return result
 

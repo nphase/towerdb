@@ -251,6 +251,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 
 ## Backup and recovery
 
+- [x] [Reject unexpected expiry on byte-identical recovered values](docs/operations.md#independent-acknowledgment-ledger). Check unresolved writes, grouped updates, streaming runs, capacity reconciliation and fresh four-owner recovery scans.
+
 - [x] [Interrupt cleanup while moving an acknowledged record](docs/relocation-cuts.md) from the failed image's retired-only list. Check the source and destination against the on-disk descriptor before restart, then verify the full ledger.
 - [x] [Interrupt live SETs at five publication boundaries](docs/publication-cuts.md) on both scratch layouts, reconstruct the partial client ledger and verify all 58,000 keys on each reopen.
 

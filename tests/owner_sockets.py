@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-from network import Client, serve
+from network import Client, Reopened, serve
 from reactor_group import shard
 
 repo = Path(__file__).resolve().parents[1]
@@ -14,14 +14,6 @@ sys.path[:0] = [str(repo/"tools"), str(repo/"ci")]
 from cycle_ledger import key, requests
 from socket_routing import MODES
 from stream_check import verify
-
-
-class Reopened(Client):
-    def info(self):
-        return dict(line.split(":", 1) for line in self("INFO").decode().splitlines() if ":" in line)
-
-    def get(self, k):
-        return self("GET", k)
 
 
 def run(port, mode, *, clients=20, owners=2, password="guard", ok=True):

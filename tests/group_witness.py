@@ -58,6 +58,12 @@ def cut(path, db, verb, last):
         assert result["prior"] == result["applied"] == 1 and result["prior_owners"] == [1]
         assert result["recorded"] == 2*(last-1) and result["checked"] == 28
         buckets = roster(seed, 2, 2)
+        for k, _ in (buckets[0][0], members(buckets[1], 1)[0]):
+            data = client.get(k)
+            if data is not None:
+                assert client.set(k, data, px=60000)
+                reject("unexpected expiry", verify, client, db)
+                assert client.set(k, data)
         # Replacing just one member by its other legal value is still a tear.
         k, index = members(buckets[0], 0)[0]
         if verb == "msetnx":

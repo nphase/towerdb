@@ -2,6 +2,8 @@
 
 To apply 85/15 traffic to a completed checkpointed population and verify the resulting values and expiries after restart, use the [live workload procedure](live-churn.md).
 
+Current verification and interrupted-load reconciliation check PTTL alongside GET. All populated IDs must be persistent. A correct 8 KiB payload with a future expiry fails the check before it can count toward a resumed chunk. The [regression tests](../tests/live_range.py) cover a checkpointed prefix, the uncertain suffix and ID 99,999,999,999. Earlier throughput and restart numbers below used the original byte checks.
+
 The [interrupted million-key load](#one-million-full-values) reopened four file-backed NVMe/TCP targets twice and verified every value.
 
 The [four-controller follow-up](nvme-set.md#live-capacity) repeated the same check at eight times the storage capacity. It verified 522,404 values across two separate loads.

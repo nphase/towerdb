@@ -12,6 +12,8 @@ import redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 
+from recovery_reads import scan
+
 
 def key(seed, slot):
     return hashlib.shake_256(seed + b"key" + slot.to_bytes(8, "little")).digest(256)
@@ -80,9 +82,9 @@ def verify(client, path):
         require(acked > 0, "no recorded acknowledgments")
         # Only the last issued write can have an unknown outcome. Recompute
         # exact expected bytes for each slot without storing the payloads.
-        for slot in range(min(issued, slots)):
+        keys = (key(seed, slot) for slot in range(min(issued, slots)))
+        for slot, got in enumerate(scan(client, keys)):
             seq = issued - (issued - 1 - slot) % slots
-            got = client.get(key(seed, slot))
             if got == value(seed, slot, seq):
                 continue
             if seq > acked:

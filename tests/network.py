@@ -47,6 +47,37 @@ class Client:
         self.socket.close()
 
 
+class Reopened(Client):
+    """Small socket adapter for recovery tests without redis-py."""
+    def info(self):
+        return dict(line.split(":", 1) for line in self("INFO").decode().splitlines() if ":" in line)
+
+    @contextlib.contextmanager
+    def pipeline(self, *, transaction):
+        assert not transaction
+        self.commands = []
+        yield self
+        assert not self.commands
+
+    def get(self, key):
+        self.commands.append(("GET", key))
+
+    def pttl(self, key):
+        self.commands.append(("PTTL", key))
+
+    def execute(self):
+        commands, self.commands = self.commands, []
+        self.socket.sendall(b"".join(encode(*args) for args in commands))
+        values = []
+        for verb, _ in commands:
+            data = reply(self.stream)
+            if verb == "PTTL":
+                assert data.startswith(b":")
+                data = int(data[1:])
+            values.append(data)
+        return values
+
+
 def free_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))

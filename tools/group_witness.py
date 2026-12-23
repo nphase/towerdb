@@ -13,6 +13,7 @@ import redis
 
 from live_capacity import GROUP, owner
 from powercheck import connect, key, ledger, require, value
+from recovery_reads import read_batch
 
 
 def geometry(shards, groups, rounds):
@@ -140,11 +141,15 @@ def verify(client, path):
     live = 0
     for lane, bucket in enumerate(roster(seed, shards, groups)):
         k, index = bucket[0]
-        require(client.get(k) == value(seed, index, 0), f"missing run key on owner {lane}")
+        with client.pipeline(transaction=False) as pipe:
+            anchor, = read_batch(pipe, [k], context=f"owner {lane} run key")
+        require(anchor == value(seed, index, 0), f"missing run key on owner {lane}")
         for group in range(groups):
             batch = members(bucket, group)
             step = last - (last-1-group) % groups
-            got = client.mget([k for k, _ in batch])
+            with client.pipeline(transaction=False) as pipe:
+                got = read_batch(pipe, (k for k, _ in batch), grouped=True,
+                                 context=f"owner {lane} group {group}")
             if got != expected(seed, batch, step, groups):
                 # Ambiguity is per command, never per key. A mixture of
                 # complete old and new values is a torn publication.
