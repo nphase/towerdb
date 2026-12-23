@@ -115,20 +115,25 @@ def inspect(log):
 
 
 def stopped(folder):
-    """Check the four completed restarts without inferring a mid-run write boundary."""
+    """Check completed restarts without inferring a mid-run write boundary."""
     from client_placement import verify as placement
     from drain_report import reconcile
     from reclaim_reads_report import DRAIN_MS, validate
-    failed = folder/"5-G"
+    short = (folder/"7-F").is_dir()
+    order = "FGGFGF" if short else "FGGF"
+    fixture = (16000, 3000, 16, 4) if short else (16000, 16000, 150, 30)
+    first, last = (7, 10) if short else (66, 68)
+    failed = folder/("7-F" if short else "5-G")
     failure = [json.loads(line) for line in (failed/"failure.jsonl").read_text().splitlines()]
     check(failure[0]["phase"] == "run" and not (failed/"verified.json").exists() and
           "SET TCP receive timeout" in (failed/"timeout.txt").read_text() and
-          not any(line.startswith(("CAPTURE ", "LOAD ", "CUT_SHA256 "))
-                  for line in (failed/"stream.txt").read_text().splitlines()),
-          "missing interrupted fifth trial")
+          not any(line.startswith(("CAPTURE ", "LOAD ")) for line in (failed/"stream.txt").read_text().splitlines()),
+          "missing interrupted trial")
+    check((failed/"interrupted.json").exists() == short and
+          (b"CUT_SHA256 " in (failed/"stream.txt").read_bytes()) == short, "wrong interruption evidence")
     trials = []
     baseline = None
-    for i, mode in enumerate("FGGF", 1):
+    for i, mode in enumerate(order, 1):
         path = folder/f"{i}-{mode}"
         row = json.loads((path/"verified.json").read_text())
         log = path/"stream.txt"
@@ -136,9 +141,9 @@ def stopped(folder):
         timing = stream.pop("timing")
         plan = stream["live"]
         check((plan["count"], plan["rate"], stream["seconds"], plan["read_seconds"]) ==
-              (16000, 16000, 150, 30) and row["reclaim_idle_ms"] == DRAIN_MS and
+              fixture and row["reclaim_idle_ms"] == DRAIN_MS and
               stream["pinned_cpus"] == placement(row["placement"], mode) and
-              ("preparation" in stream) == (mode == "G") and ("capture" in stream) == (i > 2),
+              ("preparation" in stream) == (mode == "G") and ("capture" in stream) == (i in (3, 4)),
               "different workload or placement")
         identity = (row["load"], row["hashes"], row["initial"], row["placement"]["topology"], stream["digest"])
         if baseline is None:
@@ -149,19 +154,26 @@ def stopped(folder):
         with log.open(encoding="ascii") as f:
             windows = [fields(l.split()[1:]) for l in f if l.startswith("WINDOW ")]
         bounds = prior_wait_ranges(windows, timing["late_gets"])
-        t["selected"] = windows[65:68]
+        t["selected"] = windows[first-1:last]
         if "preparation" in stream:
             t["preparation"] = stream["preparation"]
         if "capture" in stream:
             c = t["capture"] = stream["capture"]
-            check((c["first"], c["last"]) == (66, 68), "wrong observation interval")
+            check((c["first"], c["last"]) == (first, last), "wrong observation interval")
             for w, extra in zip(c["windows"], timing["capture"], strict=True):
                 low, high = bounds[w["second"]-1]
                 check(low <= w["after_get"] + w["after_set"] <= high, "inconsistent prior waits")
                 w.update(extra)
+        t["overrun_ns"] = stream["phases"][0]["last_reply_ns"] - row["read_interval"]["samples"][0]["start_ns"]
         t["rpc_end_ns"] = row["read_interval"]["rpc_end_ns"]
         trials.append(t)
-    check(trials[2]["rpc_end_ns"] >= 90 * NS, "expected a late controller snapshot")
+    if short:
+        check(trials[0]["overrun_ns"] > 0, "expected replies after the first observation")
+        cut = json.loads((failed/"interrupted.json").read_text())["recovered"]
+        check(cut["checked"] == plan["count"] and not cut["complete"] and
+              all(cut["live"][k] == v for k, v in plan.items()), "different interrupted workload")
+    else:
+        check(trials[2]["rpc_end_ns"] >= 90 * NS, "expected a late controller snapshot")
     return trials
 
 
@@ -193,7 +205,7 @@ if __name__ == "__main__":
     args = cli.parse_args()
     if args.order == "stopped":
         trials = stopped(args.folder)
-        print("Incomplete comparison. Only four arms recovered. No mid-run controller attribution.")
+        print(f"Incomplete comparison. {len(trials)} complete arms. No mid-run controller attribution.")
         print()
         print("\n".join(capture_tables(trials)))
         print()

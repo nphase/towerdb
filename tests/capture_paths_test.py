@@ -51,3 +51,13 @@ doc = (root/"docs/live-capture.md").read_text()
 for lines in (capture_tables(trials), tables(results)):
     for table in "\n".join(lines).split("\n\n"):
         assert table in doc
+
+short = folder.with_name("live-capture-short")
+reject(compare, short, "FGGFGFFG")
+trials = stopped(short)
+assert len(trials) == 6 and all(t["missed"] == 16 for t in trials)
+assert sum(t["overrun_ns"] > 0 for t in trials) == 5
+assert sum(t["late"] for t in trials) == 210106
+short_results = [inspect(short/t["trial"]/"stream.txt") for t in trials if "capture" in t]
+assert short_results[1]["peak"]["carry"] > 0
+assert "\n".join(tables(short_results)) in doc

@@ -71,6 +71,8 @@ python3 -B /src/tests/interrupted_recovery.py
 
 The second command checks the archived evidence and requires the repository's results directory.
 
+A [subsequent unplanned timeout](live-capture.md#lower-rate-timeout-with-automatic-recovery) exercised the same path during a 3,000/s benchmark. It preserved 1,491 acknowledged SETs and 10 unresolved SET attempts. All 16,000 IDs passed the restart scan, including the attempted version on the socket that timed out.
+
 ## Cross-runtime SPDK recovery
 
 All four stopped images and eight full online scans passed. Across four interrupted schedules the client verified 5,765 SET replies and left nine attempted SETs unresolved. All nine keys contained their previous state. The two reopenings of each image agreed on every ID and finished with matching image hashes. The two readers of one image count as one interruption.

@@ -160,6 +160,29 @@ assert len({r["recovered"]["witness_sha256"] for r in rows+restored}) == 8
 
 # Keep the diagnostic failure apart from the passing comparison. Its
 # values matched, but the server reclaimed data at the reopen threshold.
+# The archived short comparison timed out without a deliberate stall.
+# Tie the timed-out SET back to its own pending version and key.
+actual = base.parent/"reclaim-reads"/"live-capture-short"/"7-F"
+row = json.loads((actual/"interrupted.json").read_text())
+receipt = row["recovered"]
+p, windows, cut = verify_prefix(actual/"stream.txt", receipt)
+assert p["rate"] == 3000 and p["seconds"] == 16 and p["read_seconds"] == 4
+assert p["capture_first"] == 7 and p["capture_last"] == 10 and len(windows) == 3
+assert not (actual/"verified.json").exists() and not (actual.parent/"8-G").exists()
+assert receipt["checked"] == p["keys"] == 16000 and p["live_first"] == 10**11-16000
+assert cut["replies"] == 9963 and cut["unresolved_commands"] == 18
+assert cut["acknowledged_sets"] == sum(receipt["owner_counts"]["sets"]) == 1491
+assert receipt["persistent"] == 15904 and receipt["expired"] == 96
+assert not any(row["recovery"]["bytes_written"])
+assert receipt["pending_previous"] == receipt["pending_indistinguishable"] == 0
+assert len(cut["pending"]) == receipt["pending_attempted"] == 10
+line = (actual/"timeout.txt").read_text().split()
+timeout = fields([s for s in line if "=" in s])
+slot = (timeout["lane"]-1) + timeout["seq"]*20
+assert timeout["no_progress_ns"] >= 5_000_000_000 and timeout["unsent_bytes"] == 0
+assert timeout["live_id"] == 99999994814 and slot == 9874
+assert cut["pending"][timeout["live_id"] - p["live_first"]] == slot+1
+
 pilot = base/"diagnostic"
 inspect(pilot/"first-native", "native", 6)
 assert not (pilot/"first-seastar"/"verified.json").exists()

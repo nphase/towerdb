@@ -126,3 +126,42 @@ python3 -B ci/capture_paths.py docs/results/reclaim-reads/live-capture stopped
 ```
 
 Repeat on separate client and storage hosts with synchronized request identities, independent instrumentation of the storage path and controls without tracing. Keep time differences local to each clock. The original million-key comparison and the historical SSD minute remain separate investigations.
+
+## Lower-rate timeout with automatic recovery
+
+**The fixed client preserved the unresolved SETs when an unplanned timeout recurred.** The [shorter run](results/reclaim-reads/live-capture-short) used the same local Docker setup at 3,000 requests/s. There were six seconds of mixed traffic on either side of four seconds of scheduled GETs. The first six arms finished and scanned all 16,000 IDs each. Every scan found 15,661 values and 339 expected absences without any recovery writes. Each completed run accepted 5,400 durable SETs.
+
+The timeout happened on [arm 7-F](results/reclaim-reads/live-capture-short/7-F/timeout.txt) without deliberately stopping the server. The request had all bytes written locally. It waited 5.006 s without a reply after a dispatch delay of 10.530 s. Other client checks occurred in that interval. The largest recorded gap on this connection was 343.363 ms.
+
+The [sealed receipt](results/reclaim-reads/live-capture-short/7-F/stream.txt) contains 9,963 verified replies, including 1,491 acknowledged SETs, and 18 unresolved commands. Ten of those commands were SETs. The harness failed the trial, stopped both processes and reopened the original images. The [recovery scan](results/reclaim-reads/live-capture-short/7-F/interrupted.json) verified all 16,000 IDs, including 96 absences, with no writes during recovery. All ten unresolved SETs matched the attempted versions. The [test](../tests/interrupted_recovery.py) maps the timed-out SET on connection 15, round 493 to zero-based slot 9,874 and ID 99,999,994,814. Its attempted version was 9,875. The server had time to act before it stopped. These findings cannot determine whether the SET was durable at the instant of timeout. The eighth arm never started.
+
+### Why this run also failed the timing check
+
+All 96 completed one-second windows missed the 250 µs target. There were 210,106 late GETs out of 255,600. In five of the six arms, a mixed-phase reply finished after the first read-only observation. In arm 1 the overrun was 324 ms. The evidence cannot separate cleaning during the read-only phase from writes draining after the mixed phase. The same strict comparison check rejects the run.
+
+The tables cover the 12,000 scheduled GETs per trace in seconds 7–10. In 4-F the recorded part of the peak chain begins with 1.535 s of prior work still outstanding. The first slot shown for that chain is the first one visible on that connection. The largest overlap across pollers far exceeds the four scheduled seconds because many replies arrived after the nominal end. This shared host was under heavy load. These numbers describe the failure and cannot establish an isolated throughput limit or rank the two policies.
+
+| Run | Observed p99 µs | Without prior wait µs | Replay without long poller gaps µs | Replay without dispatch work µs | GETs ≥47.186 ms | Prior wait alone | Current request alone |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 3-G | 499,122.2 | 30,670.8 | 191,365.1 | 468,189.2 | 1,170 | 1,119 | 68 |
+| 4-F | 41,741,713.4 | 851,443.7 | 16,223,567.9 | 40,063,991.8 | 12,000 | 12,000 | 3,454 |
+
+| Run | First slot | Slowest slot | GETs in chain | Carried in ms | Dispatch ms | RTT ms | Scheduled span ms | Peak ms | Longest single step ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3-G | 29,073 | 29,173 | 6 | 0.000 | 46.226 | 534.781 | 33.333 | 547.674 | 397.178 |
+| 4-F | 18,016 | 29,956 | 598 | 1,534.803 | 1,703.164 | 46,635.798 | 3,980.000 | 45,893.765 | 1,860.685 |
+
+| Run | Poller 0 gaps ms | Poller 1 gaps ms | Simultaneous ms | Longest gap on either ms | Gaps in peak chain ms |
+|---|---:|---:|---:|---:|---:|
+| 3-G | 792.854 | 790.163 | 380.790 | 106.549 | 342.998 |
+| 4-F | 27,450.551 | 27,010.180 | 17,991.319 | 766.844 | 27,440.583 |
+
+Reproduce with a fresh directory in the isolated SPDK environment. The last command reads the saved results from the repository root.
+
+```sh
+python3 -B /src/ci/live_churn_trial.py /out/short --count 16000 \
+  --seconds 16 --read-seconds 4 --rate 3000 --reopen-pct 95 \
+  --compare-cleaning FGGFGFFG --settle-cleaning \
+  --capture-window 7 10 --capture-even-pairs
+python3 -B ci/capture_paths.py docs/results/reclaim-reads/live-capture-short stopped
+```
