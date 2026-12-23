@@ -300,6 +300,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 
 - [x] [Restore verified backups onto blank replacement SPDK namespaces](docs/replacement.md). Test one, two and four owners, interrupted publication, repeated installation, wrong serials, wrapped data and durable updates after restart.
 - [x] [Restore eight stopped PCIe databases on a separate guest](docs/remote-ssd.md#cold-restore-on-a-separate-kernel). Validate every version and expiry, mutate the file copies and verify all keys again after process loss.
+- [x] [Restore interrupted 85/15 traffic on another virtual namespace](docs/live-interruption.md#restoring-an-interrupted-image-onto-a-blank-namespace). Verify the backup, replacement bytes, re-export and full scans on native and Seastar. Keep the high-fill cleanup failure separate.
 - [ ] Repeat on an independently powered replacement SSD. Verify exports and acknowledged writes across physical power interruptions with the client and ledger outside the fault domain. Measure restore duration and device writes at scale.
 
 ## Measurement protocol

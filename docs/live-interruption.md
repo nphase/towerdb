@@ -67,7 +67,7 @@ The [saved-result test](../tests/interrupted_recovery.py) checks the stream seal
 Use the [allocator image](allocator.md#reproduce) and at least 13 guest CPUs. From the repository root with an empty scratch directory in `$out`, run
 
 ```sh
-docker run --rm --network none -v "$PWD:/src:ro" -v "$out:/out" -w /out/build \
+docker run --rm --network none --shm-size=256m -v "$PWD:/src:ro" -v "$out:/out" -w /out/build \
   towerdb-allocator bash -ec '
     export LD_LIBRARY_PATH=/opt/spdk/dpdk/build/lib
     export PATH=/opt/spdk/scripts:$PATH
@@ -78,3 +78,26 @@ python3 -B tests/interrupted_recovery.py
 ```
 
 The last command checks the archived runs. This small, single-owner experiment tests storage compatibility during failure. It does not rank runtimes by latency, demonstrate physical power-loss survival or qualify multi-owner Seastar.
+
+## Restoring an interrupted image onto a blank namespace
+
+**Preserve the stopped image before opening the database.** An online GET and PTTL scan can coincide with automatic cleanup, even at a 95% start threshold. A successful application scan does not imply an unchanged device.
+
+The [first installation](results/live-interruption/diagnostic/first-native) passed. The next [interrupted Seastar stream](results/live-interruption/diagnostic/first-seastar) passed the first application scan but failed the check for unexpected image changes. That attempt lacks post-scan counters. It cannot establish why the bytes changed.
+
+The [diagnostic repeat](results/live-interruption/diagnostic/repeat-native/failure.json) caught a concrete cause on a different run with native TowerDB. A restored image with 3,953 occupied pages crossed the 3,885-page trigger. This fixture reserves two descriptor pages, two wrap pages and three relocation pages from 4,096, then rounds 95% of the remaining 4,089 pages up. All 1,000 values matched and no key had a deadline. Automatic cleanup had already completed 11 publications by the first INFO sample and 19 by the last. The controller recorded **729,088 bytes** written, exactly the 178 pages reported by the server. We retained the failure and excluded it from the expiry-only results.
+
+For the following four fresh runs the client continued issuing live traffic after the selected window until an INFO sample showed at most 3,686 occupied pages (90% of the namespace). The runner also checked the stopped occupancy plus every possible remaining expiry page against the 95% threshold. This deliberately selects cuts with room for expiry. It cannot measure how often cleanup starts when an operator reopens an arbitrary image.
+
+The [four replacement runs](results/live-interruption/replacement) recorded **5,771 acknowledged SETs and eight unresolved attempts**. All eight showed the previous version. The installer copied the published data, excluding a two-page wrap gap on each image. For this layout the install also writes a one-page marker and one descriptor page. The measured times include starting the snapshot command and checking the backup and destination.
+
+| Writer and stopped image | Connections | Acknowledged SETs | Pending SETs | Pages occupied | Bytes installed | Install ms | Persistent on both readers |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| [Native](results/live-interruption/replacement/native-6) | 60 | 1,443 | 0 | 3,656 | 14,974,976 | 237.5 | 1,000 |
+| [Seastar](results/live-interruption/replacement/seastar-6) | 60 | 1,445 | 6 | 3,686 | 15,097,856 | 241.6 | 1,000 |
+| [Native](results/live-interruption/replacement/native-8) | 20 | 1,442 | 0 | 3,110 | 12,738,560 | 515.1 | 938 |
+| [Seastar](results/live-interruption/replacement/seastar-8) | 20 | 1,441 | 2 | 3,110 | 12,738,560 | 226.8 | 939 |
+
+The [snapshot tool](../tools/snapshot.py) exported the stopped source on the first controller. The runner shut down the target and started a new one with the source file omitted. It required a wrong serial to fail without writes, installed on the blank second namespace, required a repeat install to fail without writes and re-exported. The manifests matched. The entire restored namespace matched the exported data file. The original active records and restored active records agreed, even though unused space differed. Both runtimes then verified every ID using the original witness and passed the same byte checks as the direct reopens.
+
+Use `--replacement` with the [runner above](#reproduce-the-interrupted-runs) and an empty output directory. One initial Seastar case stopped during target startup when Docker ran out of shared memory for the SPDK trace. We repeated that case from a new load with `--case seastar-8` and 256 MiB of shared memory. Keep the original interrupted image and restore on physically independent storage for hardware qualification. These virtual namespaces share a host.

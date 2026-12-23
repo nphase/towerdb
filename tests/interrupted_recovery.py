@@ -114,3 +114,37 @@ def inspect(folder, writer, window):
 
 base = root/"docs/results/live-interruption"
 rows = [inspect(base/f"{writer}-{window}", writer, window) for window in (6, 8) for writer in ("native", "seastar")]
+
+# Replacements are created with a fresh target, a distinct namespace and
+# the original deliberately absent. Both readers start at the same restore.
+restored = []
+for window in (6, 8):
+    for writer in ("native", "seastar"):
+        row = inspect(base/"replacement"/f"{writer}-{window}", writer, window)
+        before = row["before"]
+        assert before["headroom"] and before["samples"] >= 1
+        assert before["checkpoint_active_pages"] <= 4096*90//100
+        assert row["offline"]["pages"] + row["offline"]["indexed"] - row["recovered"]["persistent"] < 3885
+        replacement = row["replacement"]
+        assert replacement["restore_ns"] > 0 and 0 <= replacement["gap_pages"] <= 2
+        assert replacement["installed_bytes"] == (row["offline"]["pages"]-replacement["gap_pages"]+2)*4096
+        assert replacement["manifest_sha256"] == replacement["reexport_sha256"]
+        assert replacement["source_sha256"] != row["image_sha256"] == replacement["replacement_sha256"]
+        for key in ("source_sha256", "replacement_sha256", "manifest_sha256"):
+            assert len(bytes.fromhex(replacement[key])) == 32
+        restored.append(row)
+assert len({r["recovered"]["witness_sha256"] for r in rows+restored}) == 8
+
+# Keep the diagnostic failure apart from the passing comparison. Its
+# values matched, but the server reclaimed data at the reopen threshold.
+pilot = base/"diagnostic"
+inspect(pilot/"first-native", "native", 6)
+assert not (pilot/"first-seastar"/"verified.json").exists()
+reject(verify, pilot/"first-seastar"/"stream.txt")
+failure = json.loads((pilot/"repeat-native"/"failure.json").read_text())
+assert not (pilot/"repeat-native"/"verified.json").exists()
+assert failure["checked"] == failure["offline"]["indexed"] == 1000 and failure["timed"] == 0
+assert failure["offline"]["pages"] - failure["replacement"]["gap_pages"] >= 3885
+assert failure["after"]["commit_generations"] - failure["offline"]["generation"] == failure["after"]["checkpoints"] == 19
+assert failure["after"]["pages_written"] == 178 and failure["counters"]["bytes_written"] == [0, 178*4096, 0, 0]
+assert failure["after"]["reactor_expired"] == 0 and failure["image_sha256"] != failure["observed_sha256"]

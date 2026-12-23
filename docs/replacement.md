@@ -4,6 +4,8 @@ For multiple controllers use the [replacement set procedure](nvme-set.md#backup-
 
 **Experimental, offline only.** [Six replacement drills](results/docker-replacement.txt) on Linux ARM64 recovered all versions, deletes and live TTLs on a different RAM-backed NVMe/TCP namespace. Four additional process kills left the incomplete group closed to both startup and initialization. These are small tests on one machine. Physical PCIe, power interruption, controller caching and independently powered hosts still need qualification.
 
+[Four interrupted 85/15 workloads](live-interruption.md#restoring-an-interrupted-image-onto-a-blank-namespace) passed backup, restore to a different file-backed SPDK namespace, re-export and full scans on native and Seastar. Inspect and export before starting the server. In a separate diagnostic, opening a high-occupancy image at 95% caused automatic cleanup to write 178 pages during an otherwise read-only scan.
+
 ## Operator procedure
 
 1. Keep a trusted, complete [snapshot](operations.md#offline-shard-set-backup-and-restore) with its version 1 manifest, original owner count and per-owner key limit. Protect it from changes through the entire restore. A malicious writer able to replace the manifest and files can forge a set. Use the same build and hashing rules as the original server.
