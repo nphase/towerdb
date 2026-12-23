@@ -101,7 +101,7 @@ def recordings(sources=SOURCES):
                 yield item
 
 
-def load(folder, item):
+def load(folder, item, *, receive_times=None):
     row, trace = item["row"], item["trace"]
     root = folder/row["case"]
     raw = (root/"requests.bin").read_bytes()
@@ -144,6 +144,10 @@ def load(folder, item):
         admits.append(x[5])
         ready.append(x[11])
         sends.append(x[12])
+        if receive_times is not None:
+            # Time at which the socket owner had the result. A local
+            # operation needs no transfer after reply readiness.
+            receive_times.append(x[18] or x[11])
     return (starts, ends, admits, ready, sends), groups(client, ()), origin, routes
 
 

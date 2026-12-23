@@ -145,7 +145,7 @@ The [owner records](results/gce-reclaim-probes-slow-reads.jsonl) identify **291 
 
 The [read analysis](../ci/slow_read_windows.py) checks the independent per-second counts and matches each read to candidate time intervals on the same owner. For a GET the command must start between issue and the post-submission timestamp and finish by data completion. Other candidates are an old-value probe, SET preparation after any probe, cleaner planning through source completion and expiry source reads. “Only” means a single matching class. Three commands fit both a GET and a cleaner window. These intervals lack an explicit command-to-request identifier.
 
-The next comparison should change just [combining adjacent cleaner source reads](reclaim-reads.md), leaving the commit layout, packing and durability barriers fixed. Retain both traced and plain runs. Compare source bytes, command counts, drain time, GET and SET latency, acceptance and cold recovery. Shorter queues can still leave the read service time above the client budget.
+A [follow-up on another host pair](reclaim-reads.md#paired-results) changed only the policy for combining adjacent cleaner source reads. It kept the commit layout, packing and durability barriers fixed within each pair.
 
 ## Second recovery scan
 

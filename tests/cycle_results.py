@@ -818,6 +818,25 @@ assert sum(len(r["windows"])-exact_deadlines(r)["missed_seconds"] for r in all_r
 assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 4
 
 
+source_items = pcie_queue.read(repo/"docs/results/gce-source.jsonl")
+source_runs = [item["row"] for item in source_items]
+assert [r["case"] for r in source_runs] == wire_order("pcie-source")
+assert not ({tuple(r["kernels"].values()) for r in all_restarts} &
+            {tuple(r["kernels"].values()) for r in source_runs})
+for item in source_items:
+    maintenance_report.verify(item)
+all_restarts += source_runs
+assert len(all_restarts) == 97 and sum(r["checked"] for r in all_restarts) == 5626000
+assert sum(r["LOAD"]["completed"] for r in all_restarts) == 90304000
+assert sum(r["SET"]["samples"] for r in all_restarts) == 13545600
+assert sum(r["CAPACITY"]["refused"] for r in all_restarts) == 0
+assert sum(r["info"].get("scratch_descriptor_pages") == 512 for r in all_restarts) == 52
+assert sum(len(r["windows"]) for r in all_restarts) == 5644
+assert sum(len(r["windows"])-exact_deadlines(r)["missed_seconds"] for r in all_restarts) == 260
+assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 4
+assert sum(len(r["windows"]) == 60 for r in all_restarts) == 93
+
+
 def check_maintenance():
     import tempfile
     from owner_watch import EVENT, HEADER, LIMIT

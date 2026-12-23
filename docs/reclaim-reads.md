@@ -1,6 +1,6 @@
 # Combining circular log reads
 
-**Keep this option off by default.** Combining source reads reduces the number of submitted commands. The first tests did not establish a repeatable improvement in GET p99. The [write policy](coalesce.md) and [page-based scheduling](reclaim-pacing.md) are independent.
+**Keep this option off by default.** Combining source reads reduces the number of submitted commands. The [remote comparison](#paired-results) improved GET p99 in three of four pairs and increased the overall fraction missing 250 µs. The [write policy](coalesce.md) and [page-based scheduling](reclaim-pacing.md) are independent.
 
 ## What changes
 
@@ -160,3 +160,121 @@ The [report checker](../ci/reclaim_reads_report.py) matches the initial images, 
 The [wire driver](../ci/cycle_wire.py) accepts `--pcie-source` for a controlled comparison of separate and combined cleaner source reads. Run `python3 -B ci/cycle_wire.py order --pcie-source` in the Linux fixture. Use the same [guarded PCIe procedure](remote-ssd.md) with a disposable controller. The test-only server reserves distinct slots 106–113. Each slot uses a 512 MiB log and 512 descriptor pages per owner. The driver resets the controller before verification and reopens with separate reads. Recovery checks values and PTTL against the client ledger.
 
 Only the second, third, fifth and eighth runs enable `--coalesce-reclaim-reads`. Both policies keep write packing and combined relocation writes, with no cache, cleaner pacing or probe overlap during cleaner publication. Runs 1, 2, 5 and 6 capture request and publication timings. Compare GET and SET latency, deadline misses, admission, free space, source commands and pages, time spent reading sources and draining GETs. Use `python3 -B ci/maintenance_report.py --source "$raw"` to read a full recording. Compare the counters with [the preceding queue measurements](reclaim-probes.md#what-occupied-the-storage-owners) separately from the matched pairs.
+
+### Paired results
+
+**Keep separate reads as the default.** Combining adjacent source reads cut submissions by about 75% and shortened the source phase in both traced pairs. Scheduled GET p99 rose 16.0% in pair one, then fell 23.7%, 0.5% and 8.0% in the remaining pairs. Across the four minutes per setting the share of GETs missing 250 µs rose from 90.18% to 90.52%. No run or one-second window passed. The best minute still took 736 µs at p99.
+
+On December 23, 2026, [e123c11](https://github.com/nphase/towerdb/commit/e123c116d48813fece6caa4a54764b4bb9fdb08e) ran on a new pair of N2 VMs in us-central1-a. Four native owners on a 16-vCPU server accessed virtual PCIe Local SSD via SPDK. An eight-vCPU client scheduled 16,000 operations/s on 20 private mutual TLS connections. Each adjacent pair used the same instrumentation. Both orders were tested with and without tracing.
+
+The [eight one-minute runs](results/gce-source.jsonl) completed 6,528,000 GETs and 1,152,000 acknowledged durable SETs, including 72,000 timed writes. There were no refusals. After draining replies, each run killed the server with SIGKILL, reset the controller and reopened without initialization. On every first reopen the four owners returned 54,714 persistent values and 3,286 expected absences. All 464,000 key checks included PTTL. This checks the same 58,000 keys repeatedly with storage still powered. It excludes the later [population check](operations.md#independent-acknowledgment-ledger) for unrelated keys.
+
+Latency below starts at scheduled arrival except for client round-trip time (RTT). A late GET took at least 250 µs. Free pages are the lowest reported owner minimum. Across four minutes per policy, time spent waiting for earlier replies on the same connection fell from 25.237 to 21.082 cumulative seconds.
+
+The second table uses the counters sampled after the last reply. Reads can include a turn still in flight at that point. A saved command counts an additional logical source covered by the same submission. In the combined runs, 411,066 submissions covered 1,643,885 logical reads. The separate controls made 1,641,028 submissions. Bytes read rose by 0.17% across the combined runs. Each command refers to an SPDK submission and can be split by the storage stack.
+
+The [stage timings](results/gce-source-timing.jsonl) in the third table use only complete cleaner turns within the observed request interval. Source includes planning and reading the relocation data. Drain waits for earlier foreground reads. Staging and publication follow. Percentiles use exact nearest ranks per turn. Total source time summed over four owners and two minutes per setting fell from 66.426 to 59.011 seconds. Drain time increased from 12.808 to 13.274 seconds. The whole-turn p99 moved in opposite directions across the two pairs.
+
+| Run | Combined | Trace | GET p99 ms | GET RTT p99 ms | SET p99 ms | Late GETs | Min free pages |
+|---:|---|---|---:|---:|---:|---:|---:|
+| 1 | no | yes | 0.782 | 0.670 | 1.894 | 735,928 | 2,257 |
+| 2 | yes | yes | 0.907 | 0.723 | 2.021 | 749,890 | 2,264 |
+| 3 | yes | no | 0.736 | 0.657 | 1.802 | 726,718 | 2,262 |
+| 4 | no | no | 0.965 | 0.739 | 2.105 | 739,967 | 2,251 |
+| 5 | yes | yes | 0.829 | 0.691 | 1.915 | 734,253 | 2,257 |
+| 6 | no | yes | 0.834 | 0.690 | 1.942 | 727,140 | 2,253 |
+| 7 | no | no | 0.913 | 0.722 | 2.034 | 740,298 | 2,260 |
+| 8 | yes | no | 0.841 | 0.697 | 1.927 | 743,848 | 2,260 |
+
+| Run | Turns committed | Source commands | Commands saved | Source MiB | KiB per command | Relocation writes | Pages retired |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 102,662 | 410,670 | 0 | 4,812.3 | 12.00 | 102,071 | 896,050 |
+| 2 | 102,634 | 102,664 | 307,894 | 4,811.0 | 47.99 | 102,073 | 895,909 |
+| 3 | 102,936 | 102,963 | 308,800 | 4,825.1 | 47.99 | 102,351 | 898,041 |
+| 4 | 102,378 | 409,531 | 0 | 4,799.0 | 12.00 | 101,807 | 893,968 |
+| 5 | 102,757 | 102,786 | 308,262 | 4,816.7 | 47.99 | 102,215 | 896,786 |
+| 6 | 102,678 | 410,731 | 0 | 4,813.0 | 12.00 | 102,112 | 896,213 |
+| 7 | 102,519 | 410,096 | 0 | 4,805.6 | 12.00 | 101,976 | 894,974 |
+| 8 | 102,623 | 102,653 | 307,863 | 4,810.5 | 47.99 | 102,058 | 895,772 |
+
+| Run | Complete turns | Source p50 µs | Source p99 µs | Source ≥1 ms | Drain p99 µs | Publication p99 µs | Turn p99 µs | Source s | Drain s |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 102,657 | 299.3 | 644.4 | 23 | 450.7 | 273.8 | 1,069.0 | 33.132 | 6.340 |
+| 2 | 102,627 | 268.8 | 579.1 | 11 | 486.6 | 291.8 | 1,074.4 | 29.562 | 6.801 |
+| 5 | 102,749 | 268.1 | 584.4 | 17 | 450.2 | 301.6 | 1,052.6 | 29.449 | 6.473 |
+| 6 | 102,672 | 300.6 | 646.3 | 23 | 455.2 | 287.4 | 1,089.0 | 33.294 | 6.468 |
+
+### Did the 47 ms tail recur?
+
+No. Across all 6,528,000 GETs the highest scheduled latency was 9.958 ms. In the [four traced runs](results/gce-source-backlog.jsonl) the longest prior-reply wait came from at most two earlier exchanges. Each connection gets a new request every 1.25 ms. The GET and SET excess columns show the net time those commands used beyond their scheduled spacing in the peak queue. In [the previous recording](reclaim-probes.md#how-the-backlog-grew), one such queue spanned 3,142 earlier commands.
+
+The second table uses the lower edge of the [original 47 ms histogram bin](remote-ssd.md#what-caused-the-47-ms-tail). Subtracting every GET's wait for its previous reply still leaves 2,943,504 of the 3,264,000 traced GETs (90.18%) at or above 250 µs. This retains the time to dispatch once the connection becomes free.
+
+| Run | GET p99 ms | Without prior waits ms | Longest GET wait ms | Earlier commands | Slowest service ms | GET excess ms | SET excess ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0.782 | 0.671 | 4.164 | 1 | 5.414 | +0.000 | +4.164 |
+| 2 | 0.907 | 0.725 | 6.488 | 1 | 7.738 | +6.488 | +0.000 |
+| 5 | 0.829 | 0.693 | 9.655 | 2 | 6.293 | +4.612 | +5.043 |
+| 6 | 0.834 | 0.692 | 6.808 | 1 | 8.058 | +0.000 | +6.808 |
+
+| Run | GETs ≥47.186 ms | Prior wait ≥47.186 ms | Remaining ≥47.186 ms | Both | Only the sum | GETs still late at 250 µs after removing prior waits |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0 | 0 | 0 | 0 | 0 | 735,005 |
+| 2 | 0 | 0 | 0 | 0 | 0 | 749,086 |
+| 5 | 0 | 0 | 0 | 0 | 0 | 733,352 |
+| 6 | 0 | 0 | 0 | 0 | 0 | 726,061 |
+
+### Where the owners spent time
+
+The [owner timelines](results/gce-source-exposure.jsonl) partition each pending command's wait by concurrent activity. Mixed intervals have more than one class of work. Simultaneous waits on the same owner count separately. A later read reached the owner after the waiting operation. The [method](reclaim-probes.md#what-occupied-the-storage-owners) counts the union of overlapping work only once per waiting command.
+
+The second table reports scheduled GET p99 in milliseconds after removing the indicated overlaps from each owner wait and recomputing subsequent waits on the same client socket. The third shows cumulative seconds overlapping a phase and the replay p99 in milliseconds after removing just that overlap. These calculations hold all other costs fixed. A live scheduler change could affect batching, device service and subsequent arrivals.
+
+Across the two traced runs per setting, combining reads reduced source overlap from 18.949 to 16.571 cumulative seconds. Total owner waiting changed much less, from 85.720 to 85.085 seconds. Even removing every owner wait from every GET and SET in replay left scheduled GET p99 at 534–565 µs. The [round-trip bounds](get-bounds.md#traces-with-shorter-queues) measure how much time elapsed outside admission through reply readiness.
+
+| Run | Waiting | Total s | Later GETs alone s | Other GETs alone s | SETs alone s | Maintenance alone s | Mixed s | Uncovered s |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | GET | 10.411 | 0.138 | 1.828 | 4.251 | 1.183 | 2.792 | 0.219 |
+| 1 | SET | 31.840 | 2.578 | 2.974 | 2.621 | 12.522 | 10.786 | 0.359 |
+| 2 | GET | 11.691 | 0.196 | 2.020 | 4.708 | 1.364 | 3.169 | 0.233 |
+| 2 | SET | 31.645 | 2.650 | 3.187 | 2.732 | 11.874 | 10.829 | 0.372 |
+| 5 | GET | 10.839 | 0.162 | 1.937 | 4.390 | 1.198 | 2.908 | 0.243 |
+| 5 | SET | 30.910 | 2.572 | 3.064 | 2.621 | 11.784 | 10.482 | 0.386 |
+| 6 | GET | 10.894 | 0.159 | 1.854 | 4.413 | 1.307 | 2.933 | 0.228 |
+| 6 | SET | 32.575 | 2.595 | 2.987 | 2.715 | 12.741 | 11.164 | 0.373 |
+
+| Run | Observed | Later GETs alone | GETs alone | SETs alone | Maintenance alone | Any GET | Any SET | Any maintenance | All owner waits removed |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0.782 | 0.752 | 0.718 | 0.698 | 0.683 | 0.624 | 0.662 | 0.650 | 0.534 |
+| 2 | 0.907 | 0.859 | 0.819 | 0.788 | 0.753 | 0.675 | 0.732 | 0.695 | 0.565 |
+| 5 | 0.829 | 0.795 | 0.757 | 0.737 | 0.714 | 0.647 | 0.690 | 0.672 | 0.549 |
+| 6 | 0.834 | 0.797 | 0.764 | 0.743 | 0.708 | 0.649 | 0.696 | 0.665 | 0.551 |
+
+| Run | Source reads | Read drain | Staging | Publication | All expiry |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 9.342 / 0.692 | 2.698 / 0.743 | 1.169 / 0.770 | 9.332 / 0.714 | 0.880 / 0.773 |
+| 2 | 8.444 / 0.776 | 2.931 / 0.851 | 1.159 / 0.890 | 9.395 / 0.801 | 0.984 / 0.895 |
+| 5 | 8.127 / 0.732 | 2.651 / 0.790 | 1.191 / 0.814 | 9.361 / 0.749 | 0.936 / 0.817 |
+| 6 | 9.607 / 0.723 | 2.770 / 0.790 | 1.232 / 0.818 | 9.603 / 0.750 | 0.926 / 0.822 |
+
+The [slow read analysis](results/gce-source-slow-reads.jsonl) looks only at reads completing in whole server seconds. In four traces there were four reads lasting at least 5 ms, all consistent with GET submission windows in run 5. The 83 ms of overlapping owner waiting accounts for about 0.05% of all owner waiting. The [earlier pair](reclaim-probes.md#could-the-slowest-reads-explain-the-queues) saw 291 such reads. The software and hosts changed between experiments. The difference between host pairs cannot be credited to the read policy.
+
+| Run | ≥5 ms reads | GET only | Probe only | SET staging only | Cleaner only | Expiry only | Multiple | Max poll gap µs | Owner wait during slow reads s | All owner wait s |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.0 | 0.000 | 42.251 |
+| 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.0 | 0.000 | 43.336 |
+| 5 | 4 | 4 | 0 | 0 | 0 | 0 | 0 | 126.1 | 0.083 | 41.749 |
+| 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.0 | 0.000 | 43.469 |
+
+### Checking the tables
+
+```sh
+base=docs/results/gce-source
+python3 -B ci/source_report.py "$base.jsonl" --timings "$base-timing.jsonl"
+python3 -B ci/serial_backlog.py "$base.jsonl" --chains "$base-backlog.jsonl"
+python3 -B ci/queue_exposure.py "$base.jsonl" --exposure "$base-exposure.jsonl"
+python3 -B ci/slow_read_windows.py "$base.jsonl" --windows "$base-slow-reads.jsonl"
+python3 -B tests/source_results.py
+```
+
+To regenerate any summary from the raw timestamp files, replace its final option and path with `--recordings "$raw"`. For the connection replay first build `queue_replay` in `build`. The [result checks](../tests/source_results.py) verify the schedule, trace identities, bounds, counts, phase sums and published tables.
