@@ -30,7 +30,7 @@ trial() (
     local label=$1 rate=$2 dist=$3
     shift 3
     local output="/out/$label"
-    if [[ $label != runtime-reclaim && $label != owners-* && $label != export-* && $label != runtime-overwrite && $label != runtime-signals && $label != runtime-order && $label != runtime-copy && $label != runtime-probe && $label != runtime-mget ]]; then
+    if [[ $label != runtime-sets && $label != runtime-reclaim && $label != owners-* && $label != export-* && $label != runtime-overwrite && $label != runtime-signals && $label != runtime-order && $label != runtime-copy && $label != runtime-probe && $label != runtime-mget ]]; then
         mkdir "$output"
     fi
     echo "RUN $label $rate $dist"
@@ -128,7 +128,7 @@ trial() (
         rpc.py bdev_delay_create -b scratch -d delayed -r 120000 -t 120000 -w 200000 -n 200000
         target=delayed
     fi
-    if [[ $label == nested-* ]]; then
+    if [[ $label == nested-* || $label == runtime-sets ]]; then
         rpc.py bdev_delay_create -b scratch -d delayed -r 0 -t 0 -w 100000 -n 100000
         target=delayed
     fi
@@ -149,6 +149,7 @@ trial() (
     case "$label" in
         nested-*) python3 -B /src/tests/descriptor_reads_trial.py "$output"; return ;;
         writes-*) python3 -B /src/tests/write_progress_trial.py "$output"; return ;;
+        runtime-sets) timeout 60 python3 -B /src/tests/runtime_sets.py; return ;;
         runtime-reclaim) python3 -B /src/tests/runtime_reclaim.py "$@"; return ;;
         runtime-sectors) python3 -B /src/tests/runtime_shared.py --sector-gets; return ;;
         runtime-shared) python3 -B /src/tests/runtime_shared.py; return ;;
@@ -987,6 +988,7 @@ case "${1:-sweep}" in
         trial owners-relaxed 0 idle
         trial owners-mixed 0 recovery 2
         trial owners-mixed 0 recovery 4 ;;
+    runtime-sets) trial runtime-sets 0 ordering ;;
     runtime-test)
         timeout 40 python3 -B /src/tests/runtime_files.py ./towerd_seastar
         timeout 40 python3 -B /src/tests/runtime_ring_cache.py ./towerd ./towerd_seastar
@@ -994,7 +996,8 @@ case "${1:-sweep}" in
         timeout 60 python3 -B /src/tests/tls.py ./towerd_seastar ./latency --reactor
         timeout 40 python3 -B /src/tests/request_trace.py ./towerd_seastar ./latency
         trial runtime-signals 0 shutdown
-        trial runtime-order 0 ordering ;;
+        trial runtime-order 0 ordering
+        trial runtime-sets 0 ordering ;;
     runtime-appends)
         trial runtime-copy 0 recovery --defer-mirrors --async-probes --async-appends
         trial owners-appends 32000 uniform 2

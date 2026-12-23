@@ -19,6 +19,7 @@ with tempfile.TemporaryDirectory() as d:
                   ["--reactor", "--ring", "--ring-cache", "--cache-mib", "0"],
                   ["--ring", "--reactor", "--async-checkpoint"],
                   ["--reactor", "--async-reclaim"],
+                  ["--reactor", "--coalesce-sets"],
                   ["--ring", "--reactor", "--coalesce-reclaim"],
                   ["--reactor", "--trace-reclaim-cpu", "--trace-requests"],
                   ["--ring", "--reactor", "--async-reclaim"],

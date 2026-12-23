@@ -130,6 +130,12 @@ if(Python3_Interpreter_FOUND)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/docs/results/gce-reply-tcp.jsonl")
         add_test(NAME remote_tcp COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/remote_tcp_results.py)
     endif()
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/docs/results/docker-set-runs.jsonl" AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/docs/results/gce-set-opportunity.jsonl" AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/docs/results/gce-reply-tcp.jsonl" AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/docs/results/docker-set-interruptions.jsonl")
+        add_test(NAME set_runs COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/set_runs_results.py)
+    endif()
     add_test(NAME queue_floor COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/queue_floor_results.py)
     add_test(NAME reply_tcp COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/reply_tcp_results.py)
     add_test(NAME request_tcp COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/request_tcp_results.py)

@@ -290,13 +290,13 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         // Copy straight into the one publication DMA buffer. A run can
         // never include either descriptor or cross a namespace slice.
         if (!commit_dma || run.size() < 2 || run.size() > run_extents || current_stage() != Stage::data)
-            throw std::logic_error("unexpected NVMe relocation run");
+            throw std::logic_error("unexpected NVMe data run");
         const auto block = run.front().block;
         size_t used = 0;
         for (const auto& e : run) {
             if (block < 2 || e.block != block + used / page ||
                 e.data.size() > commit_pages * page - used)
-                throw std::logic_error("invalid NVMe relocation run");
+                throw std::logic_error("invalid NVMe data run");
             std::memcpy(commit_dma + used, e.data.data(), e.data.size());
             used += e.data.size();
         }
@@ -306,7 +306,7 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         int rc = spdk_nvme_ns_cmd_write(ns, queue, commit_dma, sector, count * factor,
                                         callback, &publication, 0);
         if (publication.submit_failed(rc))
-            throw std::runtime_error("NVMe relocation submission failed");
+            throw std::runtime_error("NVMe data run submission failed");
     }
 #ifdef TOWER_DESCRIPTOR_PULSE
     scratch::DescriptorPulse pulse;

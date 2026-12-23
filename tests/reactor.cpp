@@ -1039,14 +1039,17 @@ void wide_bounds() {
         normal.enable_wide_reclaim();
         require(false);
     } catch (const std::invalid_argument&) {}
-    // Neither an eighth extent nor a second discontinuity is a legal
-    // relocation. Reject both before submitting the first data command.
-    for (auto size : {7, 8}) {
+    // SET groups allow one more extent than a wide relocation. Reject
+    // overflow and a second discontinuity before submitting any data.
+    using Packing = AsyncCommit::Packing;
+    for (auto [size, packing] : {std::pair{7, Packing::reclaim}, {8, Packing::reclaim},
+                                 {8, Packing::sets}, {9, Packing::sets}}) {
+        const bool fragmented = size == (packing == Packing::sets ? 8 : 7);
         std::vector<DataWrite> parts;
         for (int i = 0; i < size; ++i)
-            parts.push_back({2 + size_t(i) * (size == 7 ? 2 : 1), std::string(page, 'v')});
+            parts.push_back({2 + size_t(i) * (fragmented ? 2 : 1), std::string(page, 'v')});
         try {
-            io.start(0, std::string(page, 0), parts, true);
+            io.start(0, std::string(page, 0), parts, packing);
             require(false);
         } catch (const std::logic_error&) {}
         require(io.sequence.empty() && io.current_stage() == AsyncCommit::Stage::idle);
@@ -3886,10 +3889,10 @@ void group_probe_fallback(bool collision, bool warm) {
     require(after.get(collision ? "88274" : "45500", 0)->value == (collision ? "first" : "second"));
 }
 
-void grouped_sets() {
+void grouped_sets(bool combine) {
     Media io;
     Engine db(io, 32, true);
-    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, false, 3);
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, false, {3, combine});
     ReplyTarget first, gone, second, third, fourth, check, conditional, after, detached;
     RequestTrace trace{2, 0, false};
     second.request = &trace;
@@ -3925,12 +3928,15 @@ void grouped_sets() {
     require(conditional.output == "$-1\r\n" && third.output == bulk(std::string(8192, 'b')));
     require(after.output == "+OK\r\n" && detached.output.empty());
     require(r.commits == 4 && r.shared_commits == 2 && r.largest_group == 3 && r.joined_sets == 3);
+    // The first two records share an extent and both short trailing
+    // records already fit together. Combining saves just one submission.
+    require(r.group_extents == 3 && r.group_commands == (combine ? 2u : 3u));
     Engine reopened(io, 32);
     require(reopened.get("a", 0)->value == "3" && reopened.get("lost", 0)->value == "accepted");
 
     Media full;
     Engine small(full, 2, true);
-    Reactor limited(full, small, nullptr, "durable", 10, 2, true, true, {}, false, 8);
+    Reactor limited(full, small, nullptr, "durable", 10, 2, true, true, {}, false, {8, combine});
     ReplyTarget a, b, rejected, last;
     send(limited, a, {"SET", "a", "0"});
     send(limited, b, {"SET", "b", "1"});
@@ -3942,6 +3948,76 @@ void grouped_sets() {
     // A follower that cannot join is retried at the head. Count only the
     // final refusal, never the speculative attempt to join a group.
     require(limited.storage_refusals == 1 && limited.key_limit_refusals == 1);
+}
+
+void full_set_group(bool combine, bool wrap, bool mirror) {
+    Media io;
+    const auto format = mirror ? Engine::Format::banks : Engine::Format::ring;
+    { Engine seed(io, 32, true, format); }
+    if (wrap) {
+        // One short leader, three full records, two padding pages, then
+        // five full records at the low end. A run must end before padding.
+        auto desc = io.read(1);
+        auto put = [&](size_t at, uint64_t n, size_t bytes) {
+            for (size_t i = 0; i < bytes; ++i)
+                desc[at + i] = char(n >> (8 * i));
+        };
+        put(16, io.blocks - 2 - 12, 8);
+        put(page - 4, crc32c::compute(View(desc).substr(0, page - 4)), 4);
+        io.write(1, desc);
+    }
+    Engine db(io, 32, false, format);
+    io.configure_cache(mirror ? 0 : 64);
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, false, {8, combine}, false, mirror);
+    if (mirror) {
+        std::string seed = "seed";
+        while (hash_key(seed) % 40 >= 8)
+            seed += "x";
+        db.put({seed, "old"});
+        db.commit();
+        db.checkpoint();
+        io.hold_copy = true;
+        r.advance();
+        require(r.copy_inflight() == 1);
+    }
+    ReplyTarget first, read;
+    std::array<ReplyTarget, 8> group;
+    auto key = [](size_t i) { return std::string(256, char('a' + i)); };
+    auto value = [](size_t i) { return std::string(8192, char('A' + i)); };
+    send(r, first, {"SET", "prior", "v"});
+    for (size_t i = 0; i < group.size(); ++i)
+        send(r, group[i], {"SET", key(i), value(i)});
+    send(r, read, {"GET", key(7)});
+    while (first.awaiting_reply)
+        r.advance();
+    require(first.output == "+OK\r\n");
+    io.observe = &group.back();
+    while (group.back().awaiting_reply) {
+        require(read.output.empty());
+        for (const auto& target : group)
+            require(target.output.empty());
+        r.advance();
+    }
+    io.observe = nullptr;
+    for (const auto& target : group)
+        require(target.output == "+OK\r\n");
+    require(r.shared_commits == 1 && r.joined_sets == 7);
+    if (mirror) {
+        require(db.checkpoints.mirrored == 9 && r.group_extents > 8);
+        require(r.group_commands == r.group_extents);
+    } else {
+        const size_t commands = combine ? (wrap ? 3 : 2) : 8;
+        require(r.group_extents == 8 && r.group_commands == commands);
+        require(io.sequence == "DFWF" + std::string(commands, 'D') + "FWF");
+        require(r.data_pages == 25 && db.gap_pages() == (wrap ? 2u : 0u));
+    }
+    io.hold_copy = false;
+    r.shutdown();
+    require(read.output == bulk(value(7)));
+    io.configure_cache(0);
+    Engine reopened(io, 32, false, format);
+    for (size_t i = 0; i < group.size(); ++i)
+        require(reopened.get(key(i), 0)->value == value(i));
 }
 
 void saturation() {
@@ -4211,7 +4287,12 @@ int main() {
         group_probe_failure(fault);
     for (unsigned bits = 0; bits < 4; ++bits)
         group_probe_fallback(bits & 1, bits & 2);
-    grouped_sets();
+    for (bool combine : {false, true}) {
+        grouped_sets(combine);
+        full_set_group(combine, false, false);
+        full_set_group(combine, true, false);
+    }
+    full_set_group(true, false, true);
     for (bool oldest : {false, true}) {
         for (bool detach : {false, true})
             for (bool timed : {false, true})

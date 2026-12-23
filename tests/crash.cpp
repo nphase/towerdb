@@ -578,12 +578,12 @@ static void step_cuts() {
     std::cout << cuts << " high-fill reuse cuts and " << completed << " completions passed\n";
 }
 
-static void grouped_cuts(bool probes = false, bool warm_keys = false) {
+static void grouped_cuts(bool combine, bool probes = false, bool warm_keys = false) {
     size_t traces = 0;
     const auto format = warm_keys ? Engine::Format::ring : Engine::Format::banks;
-    const int acknowledged = probes && !warm_keys ? 7 : 5;
+    const int acknowledged = (probes && !warm_keys ? 7 : 5) - combine;
     const int complete = acknowledged + (probes ? 2 : 0);
-    for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288}) {
+    for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288, 12289, 24575, 24576}) {
         // An exact key hit drops the probe and keeps both cold GET boundaries.
         for (int boundary = 0; boundary <= complete; ++boundary) {
             CopyMedia media;
@@ -598,7 +598,7 @@ static void grouped_cuts(bool probes = false, bool warm_keys = false) {
                 db.batch({{"a", "1"}, {"b", "2"}});
                 db.commit();
                 Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, false,
-                          8, false, false, probes);
+                          {8, combine}, false, false, probes);
                 Args start{"SET", "prior", "yes"}, left{"SET", "a", x}, right{"SET", "b", y};
                 Args get{"GET", "b"};
                 r.dispatch(first, start, false, false);
@@ -634,7 +634,57 @@ static void grouped_cuts(bool probes = false, bool warm_keys = false) {
         }
     }
     std::cout << traces << (warm_keys ? " cached-key" : probes ? " overwrite" : "")
-              << " shared SET publication fault traces passed" << std::endl;
+              << (combine ? " combined" : "") << " shared SET publication fault traces passed" << std::endl;
+}
+
+static void full_set_cuts() {
+    // Two 48 KiB runs, data flush, descriptor, final flush. Tear both
+    // runs inside every record and immediately around each extent end.
+    size_t traces = 0;
+    const auto format = Engine::Format::ring;
+    auto value = [](size_t i) { return std::string(8192, char('a' + i)); };
+    for (size_t tear : {0, 1, 512, 4092, 4095, 4096, 12287, 12288, 12289, 24575, 24576,
+                        24577, 36863, 36864, 36865, 49151, 49152}) {
+        for (int cut = 0; cut <= 5; ++cut) {
+            ReactorMedia media;
+            ReplyTarget prior;
+            std::array<ReplyTarget, 8> set;
+            {
+                Engine db(media, 32, true, format);
+                for (size_t i = 0; i < set.size(); ++i)
+                    db.put({std::to_string(i), "old"});
+                db.commit();
+                Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, false, {8, true});
+                testing::send(r, prior, {"SET", "prior", "safe"});
+                for (size_t i = 0; i < set.size(); ++i)
+                    testing::send(r, set[i], {"SET", std::to_string(i), value(i)});
+                while (prior.awaiting_reply)
+                    r.advance();
+                testing::require(prior.output == "+OK\r\n" && r.waiting() == 8);
+                media.remaining = cut;
+                media.tear = tear;
+                try {
+                    r.shutdown();
+                    testing::require(cut == 5 && r.group_extents == 8 && r.group_commands == 2);
+                } catch (const Loss&) {
+                    testing::require(cut < 5);
+                }
+            }
+            media.remaining = -1;
+            media.cache = media.stable;
+            Engine recovered(media, 32, false, format);
+            testing::require(recovered.size() == 9 && recovered.get("prior", 0)->value == "safe");
+            const bool old = recovered.get("0", 0).value().value == "old";
+            testing::require(!old || cut < 5);
+            for (size_t i = 0; i < set.size(); ++i) {
+                testing::require(set[i].output == (cut == 5 ? "+OK\r\n" : ""));
+                testing::require(recovered.get(std::to_string(i), 0).value().value ==
+                                 (old ? "old" : value(i)));
+            }
+            ++traces;
+        }
+    }
+    std::cout << traces << " maximum SET group fault traces passed" << std::endl;
 }
 
 constexpr auto ring = Engine::Format::ring;
@@ -1592,9 +1642,12 @@ int main() {
     reuse_cuts(false, true, true);
     reuse_cuts(true, true, true);
     step_cuts();
-    grouped_cuts();
-    grouped_cuts(true);
-    grouped_cuts(true, true);
+    for (bool combine : {false, true}) {
+        grouped_cuts(combine);
+        grouped_cuts(combine, true);
+        grouped_cuts(combine, true, true);
+    }
+    full_set_cuts();
     copy_cuts(true, false, false, true);
     for (bool repeat : {false, true}) {
         reuse_cuts(false, repeat);

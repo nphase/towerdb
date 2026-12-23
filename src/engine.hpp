@@ -133,7 +133,8 @@ class Engine {
     std::vector<DataWrite> staged;
     View staged_at(uint64_t block) const;
     void begin_command(bool stage_data);
-    bool begin_publication(AsyncCommit& writer, bool coalesce = false);
+    bool begin_publication(AsyncCommit& writer,
+                           AsyncCommit::Packing packing = AsyncCommit::Packing::separate);
     bool poll_publication(AsyncCommit& writer);
     void finish_extents();
     // Planning doesn't move the copy cursor. Collect a small window of sealed

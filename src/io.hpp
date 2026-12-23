@@ -72,6 +72,8 @@ class AsyncCommit {
     static constexpr size_t max_reclaim_pages = 3 * run_extents;
     static constexpr size_t wide_extents = AsyncReader::copy_slots - 1;
     static_assert(wide_extents == 7);
+    static constexpr size_t set_extents = 8;
+    enum class Packing { separate, reclaim, sets };
     enum class Stage { idle, shadow, data, data_flush, descriptor, final_flush };
     Stage current_stage() const { return stage; }
     size_t unissued_extents() const { return unissued.size(); }
@@ -152,26 +154,27 @@ class AsyncCommit {
     }
     bool writing_data() const { return stage == Stage::data; }
     void start(uint64_t block, std::string data, std::span<const DataWrite> extents,
-               bool coalesce = false) {
+               Packing packing = Packing::separate) {
         if (stage != Stage::idle || block > 1 || data.size() != page)
             throw std::logic_error("invalid async commit");
-        if (coalesce) {
-            if (extents.size() > wide_extents)
-                throw std::logic_error("oversized reclamation slice");
+        if (packing != Packing::separate) {
+            const auto limit = packing == Packing::sets ? set_extents : wide_extents;
+            if (extents.size() > limit)
+                throw std::logic_error("oversized data batch");
             for (const auto& e : extents)
                 if (e.block < 2 || e.block > UINT64_MAX - 3 || e.data.empty() ||
                     e.data.size() > 3 * page || e.data.size() % page)
-                    throw std::logic_error("invalid reclamation extent");
-            if (extents.size() > run_extents) {
+                    throw std::logic_error("invalid data extent");
+            if (packing == Packing::sets || extents.size() > run_extents) {
                 unsigned breaks = 0;
                 for (size_t i = 1; i < extents.size(); ++i) {
                     const auto& prior = extents[i - 1];
                     if (extents[i].block != prior.block + prior.data.size() / page && ++breaks > 1)
-                        throw std::logic_error("fragmented reclamation slice");
+                        throw std::logic_error("fragmented data batch");
                 }
             }
         }
-        combine = coalesce;
+        combine = packing != Packing::separate;
         commands = 0;
         bytes = std::move(data);
         slot = block;

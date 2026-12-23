@@ -66,7 +66,7 @@ The [SPDK reactor](server.md#overlapping-durable-spdk-commits) uses the same bit
 
 The [publication state machine](../src/io.hpp) proceeds in order.
 
-1. Submit each data extent in append order. Wait for completion before reusing the 12 KiB write DMA buffer. The optional [combined relocation path](coalesce.md) reserves 48 KiB instead and can submit up to four adjacent extents together during circular reclamation. The socket thread can serve unrelated GETs during these waits.
+1. Submit each data extent in append order. Wait for completion before reusing the 12 KiB write DMA buffer. The optional [combined relocation path](coalesce.md) and [combined SET writes](set-runs.md) each enable a shared 48 KiB buffer per owner. A data command can contain up to four physically contiguous extents. Runs stop at a ring wrap. The socket thread can serve unrelated GETs during these waits.
 2. Flush the data. Wait for success before writing the commit record.
 3. Write the checksummed descriptor to the alternating generation slot using the same DMA buffer. Wait for successful completion.
 4. Flush again. Only after success does the engine install the staged pages in the cache, advance its generation, clear the mutation bitmap and release all pending replies in the publication.

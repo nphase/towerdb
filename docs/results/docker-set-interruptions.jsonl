@@ -1,0 +1,10 @@
+{"runtime": "native", "group_writes": 9, "pages": 25, "cut": 0, "drain_ns": 903615083, "reopened": "seastar", "checked": 9}
+{"runtime": "native", "group_writes": 3, "pages": 25, "cut": 0, "drain_ns": 300668167, "reopened": "seastar", "checked": 9}
+{"runtime": "seastar", "group_writes": 3, "pages": 25, "cut": 0, "drain_ns": 302314541, "reopened": "native", "checked": 9}
+{"runtime": "seastar", "group_writes": 9, "pages": 25, "cut": 0, "drain_ns": 903416417, "reopened": "native", "checked": 9}
+{"runtime": "native", "group_writes": 1, "pages": 12, "cut": 1, "drain_ns": null, "reopened": "seastar", "checked": 9}
+{"runtime": "native", "group_writes": 2, "pages": 24, "cut": 2, "drain_ns": null, "reopened": "seastar", "checked": 9}
+{"runtime": "native", "group_writes": 3, "pages": 25, "cut": 3, "drain_ns": null, "reopened": "seastar", "checked": 9}
+{"runtime": "seastar", "group_writes": 1, "pages": 12, "cut": 1, "drain_ns": null, "reopened": "native", "checked": 9}
+{"runtime": "seastar", "group_writes": 2, "pages": 24, "cut": 2, "drain_ns": null, "reopened": "native", "checked": 9}
+{"runtime": "seastar", "group_writes": 3, "pages": 25, "cut": 3, "drain_ns": null, "reopened": "native", "checked": 9}

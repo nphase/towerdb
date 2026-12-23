@@ -58,6 +58,8 @@ The queue head is the first request after an idle point in the same stream as th
 | 5 | 690 | 291 | 2.599 | 0 | 0 | 0.000 |
 | 6 | 143 | 58 | 1.965 | 0 | 0 | 0.000 |
 
+[Matching completions to their publications](set-runs.md) showed the first slow write on each owner belonged to an individual SET. The four commands overlapped for 9.782 ms. Cleanup accounted for 791 of the 1,503 slow writes over the whole burst.
+
 **Run 2 had a common slowdown across the four owners.** The first long write started 12.632 seconds after the first server admission and the last completed at 17.367 seconds. The 1,503 writes taking at least 5 ms included 847 data writes and 656 descriptor writes. Counts per owner were 376, 376, 376 and 375.
 
 The [recorded intervals](results/gce-reply-tcp.jsonl) put a slow write in flight on all four owners for **4.352 of 4.734 seconds**, or 91.9% of that span. Even after keeping only commands whose maximum gap between completion checks was under 50 µs, the four owners overlapped for 2.681 seconds. During those intervals, a single long pause in an owner's completion loop cannot explain the write latency. The measurements include virtualized I/O and guest software. They cannot distinguish a controller limit, hypervisor scheduling or backend storage behavior.

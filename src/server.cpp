@@ -114,6 +114,7 @@ struct Config {
     bool yield_reclaim = false, reuse_reclaim_reads = false;
     bool allow_shard_checkpoints = false;
     bool coalesce_reclaim = false, pace_groups = false, scale_reclaim = false;
+    bool coalesce_sets = false;
     ResumeGets resume_gets = ResumeGets::off;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
@@ -167,6 +168,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--coalesce-reclaim-reads") {
             c.coalesce_reclaim_reads = true;
+            continue;
+        }
+        if (k == "--coalesce-sets") {
+            c.coalesce_sets = true;
             continue;
         }
         if (k == "--coalesce-reclaim") {
@@ -509,6 +514,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--defer-mirrors requires --async-checkpoint");
     if (c.async_checkpoint && !c.async_writes)
         throw std::invalid_argument("--async-checkpoint requires --async-writes");
+    if (c.coalesce_sets && c.group_sets < 2)
+        throw std::invalid_argument("--coalesce-sets requires --group-sets above 1");
     if (c.group_sets > 1 && !c.async_writes)
         throw std::invalid_argument("--group-sets requires --async-writes");
     if (c.async_writes && (!c.overlap || !c.file.empty()))
@@ -827,7 +834,11 @@ struct Server {
             inbox->unplanned_gets = reactor->unplanned_gets;
             inbox->cached_expiry_sources = reactor->cached_expiry_sources;
         }
-        inbox->joined_sets = reactor->joined_sets;
+        if (inbox->joined_sets.load(std::memory_order_relaxed) != reactor->joined_sets) {
+            inbox->group_extents = reactor->group_extents;
+            inbox->group_commands = reactor->group_commands;
+            inbox->joined_sets = reactor->joined_sets;
+        }
         if (cfg.async_appends) {
             inbox->append_extents = reactor->append_extents;
             inbox->gets_during_append = reactor->gets_during_append;
@@ -1207,6 +1218,10 @@ struct Server {
                     field(prefix + "cached_expiry_sources", peer.cached_expiry_sources);
                 }
                 field(prefix + "joined_sets", sample.joined_sets);
+                if (cfg.group_sets > 1) {
+                    field(prefix + "group_extents", peer.group_extents);
+                    field(prefix + "group_commands", peer.group_commands);
+                }
                 if (cfg.async_mget) {
                     field(prefix + "mgets", peer.mgets);
                     field(prefix + "mget_reads", peer.mget_reads);
@@ -1404,6 +1419,9 @@ struct Server {
         field("reactor_read_yields", reactor ? reactor->read_yields : 0);
         field("reactor_maintenance_yields", reactor ? reactor->maintenance_yields : 0);
         field("group_sets", cfg.group_sets);
+        field("coalesce_sets", cfg.coalesce_sets);
+        field("group_extents", reactor ? reactor->group_extents : 0);
+        field("group_commands", reactor ? reactor->group_commands : 0);
         field("shared_commits", reactor ? reactor->shared_commits : 0);
         field("joined_sets", reactor ? reactor->joined_sets : 0);
         field("largest_shared_commit", reactor ? reactor->largest_group : 0);
@@ -2170,7 +2188,8 @@ struct Server {
                                             cfg.flush_ms, cfg.read_depth, cfg.overlap,
                                             cfg.async_writes, ReactorClock{cfg.trace_reclaim_cpu},
                                             cfg.yield_reads,
-                                            cfg.group_sets, cfg.work_budgets, cfg.async_checkpoint,
+                                            SetGroup{cfg.group_sets, cfg.coalesce_sets},
+                                            cfg.work_budgets, cfg.async_checkpoint,
                                             cfg.async_probes, cfg.async_appends, cfg.async_reclaim,
                                             cfg.coalesce_reclaim, cfg.pace_groups, cfg.async_expiry);
         if (cfg.sector_gets)

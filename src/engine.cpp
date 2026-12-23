@@ -393,13 +393,13 @@ void Engine::begin_command(bool stage_data) {
     prior_logical = logical_bytes;
     collecting = stage_data;
 }
-bool Engine::begin_publication(AsyncCommit& writer, bool coalesce) {
+bool Engine::begin_publication(AsyncCommit& writer, AsyncCommit::Packing packing) {
     if (dirty)
         drain(active);
     collecting = false;
     if (!dirty)
         return false;
-    writer.start((generation + 1) % 2, descriptor(active), staged, coalesce);
+    writer.start((generation + 1) % 2, descriptor(active), staged, packing);
     return true;
 }
 bool Engine::poll_publication(AsyncCommit& writer) {
@@ -999,7 +999,8 @@ void Engine::stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, 
         batch.ahead->head = log.head;
         batch.ahead->completed = cleaned + 1;
     }
-    if (!begin_publication(writer, coalesce))
+    const auto packing = coalesce ? AsyncCommit::Packing::reclaim : AsyncCommit::Packing::separate;
+    if (!begin_publication(writer, packing))
         throw std::logic_error("missing reclamation descriptor");
     batch.count = 0;
 }

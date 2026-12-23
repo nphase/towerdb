@@ -41,6 +41,12 @@ struct ReactorClock {
 // independent, and only probes changes admission during SET verification.
 enum class ResumeGets { off, clean, commit, queued, probes, independent, maintenance };
 
+struct SetGroup {
+    size_t limit;
+    bool coalesce;
+    constexpr SetGroup(size_t n = 1, bool combine = false) : limit(n), coalesce(combine) {}
+};
+
 // Test clocks can advance maintenance deadlines independently of absolute
 // key expiry. Production clocks need no runtime indirection.
 template <class Clock> class BasicReactor {
@@ -77,6 +83,7 @@ template <class Clock> class BasicReactor {
         ReplyTarget* target;
         std::string reply;
         bool blocked = false, traced = false;
+        size_t extents = 0;
         size_t extra_reads = 0;
         Search search{};
     };
@@ -201,7 +208,8 @@ template <class Clock> class BasicReactor {
             --(read ? left.reads : left.groups);
     }
     size_t read_batch = 0;
-    static constexpr size_t max_sets = 8;
+    static constexpr size_t max_sets = AsyncCommit::set_extents;
+    bool coalesce_sets;
     size_t group_limit, members = 0;
     std::array<ReplyTarget*, max_sets - 1> followers{};
 
@@ -965,6 +973,8 @@ template <class Clock> class BasicReactor {
             if (members) {
                 ++shared_commits;
                 joined_sets += members;
+                group_extents += writing->extents;
+                group_commands += writer->data_commands();
                 largest_group = std::max(largest_group, members + 1);
             }
             members = 0;
@@ -1314,6 +1324,7 @@ template <class Clock> class BasicReactor {
     size_t read_yields = 0, maintenance_yields = 0;
     size_t read_budget_stops = 0, group_budget_stops = 0;
     size_t shared_commits = 0, joined_sets = 0, largest_group = 0;
+    size_t group_extents = 0, group_commands = 0;
     size_t waiting() const { return queue.size(); }
     bool publishing() const { return writing || probing || mget || appending || reclaiming() || expiring(); }
     // A SET's final flush can immediately start cleaner reads. Another
@@ -1326,15 +1337,18 @@ template <class Clock> class BasicReactor {
     }
     BasicReactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
                  size_t depth, bool overlap = false, bool async_writes = false, Clock source = {},
-                 bool yield = false, size_t group_sets = 1, bool budgets = false,
+                 bool yield = false, SetGroup group = {}, bool budgets = false,
                  bool async_checkpoint = false, bool probes = false, bool appends = false,
                  bool async_reclaim = false, bool coalesce = false, bool pace = false,
                  bool async_expiry = false)
         : clock(source), device(io), db(engine), profile(timing), durable(mode == "durable"),
           async_data(async_writes), yield_reads(yield || budgets), work_budgets(budgets),
-          async_probes(probes), async_appends(appends), group_limit(group_sets), interval(flush_ms),
+          async_probes(probes), async_appends(appends), coalesce_sets(group.coalesce),
+          group_limit(group.limit), interval(flush_ms),
           flush(mode == "periodic" ? clock.now() + interval : Time::max()) {
-        if (!group_sets || group_sets > max_sets || (group_sets > 1 && !async_data))
+        if (coalesce_sets && group_limit < 2)
+            throw std::invalid_argument("coalescing requires SET groups");
+        if (!group_limit || group_limit > max_sets || (group_limit > 1 && !async_data))
             throw std::invalid_argument("SET grouping requires async writes and a bound of 1 to 8");
         if (yield_reads && !overlap)
             throw std::invalid_argument("yielding reads requires read overlap");
@@ -1376,7 +1390,7 @@ template <class Clock> class BasicReactor {
             slots.resize(depth);
         }
         if (overlap) {
-            if (!durable || !reader || !(writer = io.async_commit(coalesce)))
+            if (!durable || !reader || !(writer = io.async_commit(coalesce || coalesce_sets)))
                 throw std::invalid_argument("async publication unavailable");
             db.track_mutations();
         }
@@ -1759,6 +1773,9 @@ template <class Clock> class BasicReactor {
         Time started;
         if (profile && !get)
             started = clock.now();
+        // A checkpoint can interleave writes to the other bank and even
+        // abort mid-group. Check before staging the first record.
+        const bool combine = coalesce_sets && !db.shadow;
         auto before = db.read_ns();
         std::string reply;
         try {
@@ -1805,9 +1822,12 @@ template <class Clock> class BasicReactor {
         if (durable && !get) {
             if (group_limit > 1 && !queue.empty() && reply == "+OK\r\n" && simple_set(args))
                 join_waiting_sets(checked);
-            if (writer && db.begin_publication(*writer)) {
+            const auto packing = combine && members ? AsyncCommit::Packing::sets
+                                                    : AsyncCommit::Packing::separate;
+            if (writer && db.begin_publication(*writer, packing)) {
                 target.awaiting_reply = true;
                 writing.emplace(&target, std::move(reply));
+                writing->extents = db.staged.size();
                 each_writer([&](ReplyTarget& w) {
                     if (w.request) {
                         writing->traced = true;
