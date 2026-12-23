@@ -62,6 +62,35 @@ for i, o in enumerate(million[0]["by_owner"]):
     assert row + " | ".join(f'{t["by_owner"][i]["ratio"]:.2f}' for t in million) + " |" in report
 
 
+local = checked("turnover", "APDDPA", 16000, 60)
+assert sum(t["late"] for t in local) == 917993
+for t in local:
+    assert t["expired"] == 999 and t["missed"] == 60 and t["turnover"] is None
+    assert 346 < t["effective_rate"] < 475 and t["final_backlog"] > 140000
+    assert 319 < t["drain_ms"]/1000 < 460
+    receipt = json.loads((records / "turnover" / t["trial"] / "verified.json").read_text())
+    status = receipt["recovered"]["turnover"]
+    assert status["after_drain"] and not status["in_window"]
+    assert status["sets_required_per_owner"] == 5505
+    assert t["settlement"]["repeated"] == 11000 and 1.194 < t["settlement"]["min_foreground_turns"] < 1.195
+
+
+cloud = checked("cloud-turnover", "APDDPA", 16000, 60)
+assert [t["missed"] for t in cloud] == [0, 1, 1, 1, 0, 0]
+assert sum(t["turnover"]["late"] for t in cloud) == 39
+for t in cloud:
+    turn = t["turnover"]
+    assert t["expired"] == 999 and t["p99_ms"] < .25 and t["final_backlog"] == 0
+    assert turn["by_second"] == 51 and turn["backlog"] == turn["missed"] == 0
+    assert turn["scheduled"] == [5742, 5606, 5757, 5845]
+    assert turn["seconds"] == 9 and turn["gets"] == 22950
+    assert f'| {t["trial"]} | {turn["late"]} | {turn["worst_p99_ns"]/1000:.1f} |' in report
+for automatic, paced, drain in (cloud[:3], cloud[:2:-1]):
+    assert .36 < drain["write_bytes"]/automatic["write_bytes"] < .361
+    assert .784 < drain["write_bytes"]/paced["write_bytes"] < .786
+    assert drain["p99_ms"] > automatic["p99_ms"]
+
+
 def reject(folder):
     try:
         load(folder, "APD")

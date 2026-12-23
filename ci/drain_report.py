@@ -58,11 +58,16 @@ def load(folder, order):
 
 
 def tables(trials):
-    yield "| Run | GET p99 µs | GET RTT p99 µs | SET p99 µs | Late GETs | Failing seconds | Peak backlog |"
+    overloaded = all(t["p99_ms"] >= 1000 for t in trials)
+    if overloaded:
+        yield "| Run | GET p99 s | GET RTT p99 ms | SET p99 s | Late GETs | Failing seconds | Peak backlog |"
+    else:
+        yield "| Run | GET p99 µs | GET RTT p99 µs | SET p99 µs | Late GETs | Failing seconds | Peak backlog |"
     yield "|---|---:|---:|---:|---:|---:|---:|"
     for t in trials:
-        yield (f'| {t["trial"]} | {t["p99_ms"]*1000:,.1f} | {t["rtt_p99_ms"]*1000:,.1f} | '
-               f'{t["set_p99_ms"]*1000:,.1f} | {t["late"]:,} | {t["missed"]} | {t["peak_backlog"]:,} |')
+        scale, rtt_scale = (.001, 1) if overloaded else (1000, 1000)
+        yield (f'| {t["trial"]} | {t["p99_ms"]*scale:,.1f} | {t["rtt_p99_ms"]*rtt_scale:,.1f} | '
+               f'{t["set_p99_ms"]*scale:,.1f} | {t["late"]:,} | {t["missed"]} | {t["peak_backlog"]:,} |')
     yield ""
     yield "| Run | First ratio | Final ratio | Controller bytes | Written later | Pages to release | Idle confirmed s |"
     yield "|---|---:|---:|---:|---:|---:|---:|"

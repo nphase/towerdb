@@ -94,6 +94,85 @@ Owner 3 began with 251,030 three-page records. Its 192 pages of room fit just 64
 
 One minute replaced only 2.7% of the population. Foreground SETs wrote just under 2% of a ring span on the least advanced owner. A cleaner can wrap by copying live records. Repeated wrap therefore does not establish sustainable performance as new data turns over. The one-million-key fixture covers 0.001% of the live capacity target. These are process restarts on a RAM target with no intervening traffic between confirmed idle and termination.
 
+## Foreground turnover
+
+These [six one-minute runs](results/reclaim-reads/drain/cloud-turnover) used the same cloud VM, workload settings and 75% trigger as the million-key comparison. Reducing the population to 16,000 keys and the ring to 16,514 data pages per owner let the workload replace every key and then revisit 11,000. Each restart verified 15,001 live values and 999 absences.
+
+**D wrote 63.9–64.0% less than A and 21.5% less than P.** D also had higher GET p99 than A in both pairs, unlike the million-key comparison. Keep the policy optional. All six minutes passed overall, but three of 360 individual seconds failed, one in P and two in D.
+
+| Run | GET p99 µs | GET RTT p99 µs | SET p99 µs | Late GETs | Failing seconds | Peak backlog |
+|---|---:|---:|---:|---:|---:|---:|
+| 1-A | 119.6 | 119.2 | 206.8 | 30 | 0 | 0 |
+| 2-P | 147.5 | 147.2 | 312.8 | 42 | 1 | 1 |
+| 3-D | 131.3 | 130.9 | 219.9 | 70 | 1 | 0 |
+| 4-D | 152.3 | 151.8 | 246.3 | 100 | 1 | 0 |
+| 5-P | 165.1 | 164.4 | 346.1 | 63 | 0 | 0 |
+| 6-A | 116.1 | 115.5 | 206.8 | 49 | 0 | 0 |
+
+| Run | First ratio | Final ratio | Controller bytes | Written later | Pages to release | Idle confirmed s |
+|---|---:|---:|---:|---:|---:|---:|
+| 1-A | 15.471 | 15.472 | 3,425,558,528 | 0.0% | 0 | 0.48 |
+| 2-P | 7.098 | 7.106 | 1,573,371,904 | 0.1% | 109 | 0.64 |
+| 3-D | 5.489 | 5.579 | 1,235,120,128 | 1.6% | 2,416 | 0.48 |
+| 4-D | 5.490 | 5.579 | 1,235,132,416 | 1.6% | 2,416 | 0.49 |
+| 5-P | 7.095 | 7.104 | 1,572,864,000 | 0.1% | 106 | 0.64 |
+| 6-A | 15.473 | 15.475 | 3,426,226,176 | 0.0% | 0 | 0.48 |
+
+| Run | Retired pages | Copied pages | Stale pages | Cleanup commits | Timer | Growth | Pressure | Open s | Scan s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-A | 743,878 | 662,721 | 4,514 | 62,249 | — | — | — | 0.32 | 1.12 |
+| 2-P | 326,470 | 245,301 | 4,515 | 27,449 | 12,849 | 11,142 | 0 | 0.32 | 1.12 |
+| 3-D | 250,251 | 169,074 | 4,509 | 21,091 | 565 | 20,503 | 0 | 0.32 | 1.13 |
+| 4-D | 250,254 | 169,077 | 4,509 | 21,091 | 565 | 20,503 | 0 | 0.32 | 1.15 |
+| 5-P | 326,354 | 245,184 | 4,515 | 27,440 | 12,896 | 11,245 | 0 | 0.32 | 1.14 |
+| 6-A | 744,028 | 662,865 | 4,511 | 62,262 | — | — | — | 0.32 | 1.12 |
+
+By second 51 the client had no backlog in any trial and had acknowledged 5,742, 5,606, 5,757 and 5,845 SETs by owner. Each exceeded the 5,505 SETs needed to write a full ring span excluding relocation and expiry writes. This [conservative check](../ci/reclaim_reads_report.py) charges all unfinished requests to the least advanced owner. In the remaining nine seconds per run, **all 54 one-second windows passed**, with 39 late GETs out of 137,700. The short interval cannot establish long-term admission or wear.
+
+| Run | Late GETs in seconds 52–60 | Worst one-second GET p99 in that interval, µs |
+|---|---:|---:|
+| 1-A | 9 | 122.4 |
+| 2-P | 2 | 154.6 |
+| 3-D | 16 | 160.0 |
+| 4-D | 1 | 152.8 |
+| 5-P | 9 | 180.0 |
+| 6-A | 2 | 120.7 |
+
+## Shared local guest
+
+The [local run](results/reclaim-reads/drain/turnover) used a Linux Docker guest and file-backed SPDK namespaces. It ran the same 16,000-key, 60-second schedule as the cloud turnover comparison. Each run replaced every key and made another 11,000 replacements. Each restart checked 15,001 full values and 999 absences.
+
+**The client fell far behind the schedule.** The main latency columns here are in seconds. Time from dispatch to reply is in milliseconds. The 60-second deadline left 141,662–157,036 commands unfinished. They took another 320–459 seconds to complete. Effective throughput including that time was 347–474 operations/s. All 360 windows failed. The counters cannot identify which component first caused the backlog.
+
+| Run | GET p99 s | GET RTT p99 ms | SET p99 s | Late GETs | Failing seconds | Peak backlog |
+|---|---:|---:|---:|---:|---:|---:|
+| 1-A | 420.4 | 357.0 | 420.4 | 153,000 | 60 | 153,156 |
+| 2-P | 321.0 | 296.2 | 321.0 | 153,000 | 60 | 149,235 |
+| 3-D | 388.7 | 332.9 | 388.7 | 152,993 | 60 | 155,093 |
+| 4-D | 316.2 | 286.8 | 316.2 | 153,000 | 60 | 141,662 |
+| 5-P | 449.4 | 372.2 | 449.4 | 153,000 | 60 | 150,750 |
+| 6-A | 436.5 | 369.6 | 436.5 | 153,000 | 60 | 157,036 |
+
+| Run | First ratio | Final ratio | Controller bytes | Written later | Pages to release | Idle confirmed s |
+|---|---:|---:|---:|---:|---:|---:|
+| 1-A | 4.650 | 4.926 | 1,090,621,440 | 5.6% | 6,517 | 13.82 |
+| 2-P | 3.925 | 3.994 | 884,256,768 | 1.7% | 3,314 | 9.75 |
+| 3-D | 3.857 | 3.988 | 883,044,352 | 3.3% | 5,891 | 8.13 |
+| 4-D | 3.815 | 3.943 | 872,882,176 | 3.2% | 5,866 | 8.06 |
+| 5-P | 4.129 | 4.288 | 949,334,016 | 3.7% | 2,978 | 13.08 |
+| 6-A | 4.723 | 4.983 | 1,103,171,584 | 5.2% | 5,760 | 11.91 |
+
+| Run | Retired pages | Copied pages | Stale pages | Cleanup commits | Timer | Growth | Pressure | Open s | Scan s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-A | 228,584 | 147,414 | 4,508 | 19,286 | — | — | — | 1.80 | 20.85 |
+| 2-P | 182,261 | 101,094 | 4,509 | 15,390 | 3,149 | 12,079 | 7 | 1.27 | 23.96 |
+| 3-D | 181,720 | 100,563 | 4,516 | 15,353 | 1,974 | 13,359 | 3 | 1.48 | 20.70 |
+| 4-D | 179,559 | 98,388 | 4,509 | 15,171 | 1,881 | 13,266 | 6 | 2.01 | 19.18 |
+| 5-P | 196,787 | 115,623 | 4,520 | 16,621 | 4,531 | 12,073 | 0 | 0.55 | 16.20 |
+| 6-A | 231,305 | 150,141 | 4,516 | 19,511 | — | — | — | 1.37 | 24.06 |
+
+Each owner needed 5,505 confirmed writes for one ring span of new values. All six runs reached that mark only after draining the backlog. At that point the least advanced owner had written 1.194 spans of new values. There is no later scheduled window here from which to infer latency after turnover. The cleanup times start after the client finished its backlog.
+
 A separate [75% and 76% comparison](cleanup-room.md) samples the running owners halfway through the schedule.
 
 ## Reproduce
@@ -107,6 +186,8 @@ cmake --build . --target towerd latency towerctl route_counts
 python3 -B /src/ci/live_churn_trial.py /out/pilot --count 16000 --seconds 3 --rate 3000 --compare-cleaning APD --settle-cleaning --reopen-pct 95
 python3 -B /src/ci/reclaim_reads_report.py /out/pilot APD --settled
 python3 -B /src/ci/live_churn_trial.py /out/million --count 1000000 --seconds 60 --rate 3000 --compare-cleaning APDDPA --settle-cleaning --reopen-pct 95
+python3 -B /src/ci/live_churn_trial.py /out/cloud-turnover --count 16000 --seconds 60 --rate 3000 --compare-cleaning APDDPA --settle-cleaning --reopen-pct 95
+python3 -B /src/ci/live_churn_trial.py /out/turnover --count 16000 --seconds 60 --rate 3000 --compare-cleaning APDDPA --settle-cleaning --reopen-pct 95
 ```
 
 From the repository root run [the report](../ci/drain_report.py) and its [verification tests](../tests/drain_results.py) against the saved client streams and receipts.
@@ -114,5 +195,7 @@ From the repository root run [the report](../ci/drain_report.py) and its [verifi
 ```sh
 python3 -B ci/drain_report.py docs/results/reclaim-reads/drain/pilot APD
 python3 -B ci/drain_report.py docs/results/reclaim-reads/drain/million APDDPA
+python3 -B ci/drain_report.py docs/results/reclaim-reads/drain/cloud-turnover APDDPA
+python3 -B ci/drain_report.py docs/results/reclaim-reads/drain/turnover APDDPA
 python3 -B tests/drain_results.py
 ```

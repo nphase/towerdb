@@ -16,6 +16,8 @@ Read the [project overview](status.md) for a short account of each phase and the
 
 [Six more one-minute runs through confirmed idle](idle-drain.md#one-million-keys) accepted all 162,000 SETs. Of 918,000 scheduled GETs, 161 took at least 250 µs. All 360 one-second p99s passed. Each run checked 998,311 live values and 1,689 absences after killing both server and target. The [short pilot](idle-drain.md#three-second-pilot) added 48,000 checks. The client and RAM target shared a new VM. These numbers are separate from both the local Docker table and remote trials.
 
+[Six 16,000-key cloud runs](idle-drain.md#foreground-turnover) passed 357 of 360 one-second windows, including all 54 after every owner acknowledged a ring span of new writes. They verified 96,000 key states after process loss. The [six local Docker runs](idle-drain.md#shared-local-guest) in the table below missed all 360 windows and first reached that volume after the client deadline.
+
 [Clustering (M8)](cluster.md) remains a separate three-voter fault test. Each voter retains the full data set. It contributes no capacity to the single-node goal.
 
 [NVMe set rotation](rotated-set.md#validation) passed 140 simulated restore interruptions and 32 overwrite interruptions. The SPDK fixture covered conversion, process loss, 10,000 acknowledged SETs, cleaning and rollback to fresh ordinary media. It used temporary backing files with power maintained. [Independent ledgers](rotated-set.md#independent-acknowledgment-checks) also matched 8,160 recorded group successes and eight uncertain replies across descriptor wrap, plus a separate run of 8,192 SETs.
@@ -44,7 +46,7 @@ The [original MGET series](async-mget.md#concurrent-encrypted-traffic) and [matc
 
 [Grouped SET data writes](set-runs.md) passed 354 modeled fault cases, 90 cross-runtime checks after ten process exits and 18,400 key checks after four mixed runs. The two enabled arms used 2,993 data commands for 5,554 shared extents. The GET p99 comparisons split. The feature remains experimental.
 
-**129 of 997 runs** accepted every scheduled operation and had scheduled-arrival GET p99 under 250 µs. The first 49 passes used four owners and loopback. Eight used [4,096 maximum-size records at low occupancy](wide.md). With 4,608 records at 84.4% live occupancy, 19 passed in [64 write and pacing trials](write-delays.md) and 22 passed in [52 further trials](client-pacing.md). All eight one-minute runs at 32,000/s missed the target.
+**129 of 1003 runs** accepted every scheduled operation and had scheduled-arrival GET p99 under 250 µs. The first 49 passes used four owners and loopback. Eight used [4,096 maximum-size records at low occupancy](wide.md). With 4,608 records at 84.4% live occupancy, 19 passed in [64 write and pacing trials](write-delays.md) and 22 passed in [52 further trials](client-pacing.md). All eight one-minute runs at 32,000/s missed the target.
 
 At 16,000/s, 5 of [12 one-minute runs with 16,384 resident keys](progress.md) passed, including Seastar without cleaning and four native owners with cleaning. One of [32 allocator and reply reuse trials](allocator.md) met both conditions. All [eight runs with retained poll storage](allocator.md#mixed-traffic-after-the-poll-change) exceeded 250 µs. The [eight runs testing earlier cleanup](prefix.md#mixed-traffic) also exceeded 250 µs. With separate reader and writer sockets and [mixed record sizes](independent.md), 22 of 24 one-owner runs met both conditions. All eight [packing comparisons](packing.md) also passed. Five of eight [four-owner runs with updates and expiry](cycle.md) passed. The [repeat with asynchronous TTL probes](cycle.md#expiring-writes-under-pressure) missed the target in all eight runs. Both revisions missed the target in all eight [alternating trials](cycle.md#alternating-revisions). Five of the [20 backlog trials](backlog.md) passed, all with packing enabled.
 
@@ -60,7 +62,7 @@ All twelve [queued read comparisons](probe-queue.md) completed recovery and miss
 
 [Overlapping a verified SET with unrelated GETs](publish-gets.md) passed 99 simulated publication histories and eight mixed workload restarts. The 250 µs GET target was missed in all eight minutes. The shared VM also paused before some requests could be sent.
 
-The 138 local SPDK comparisons below exclude the separate cached and periodic benchmarks. The [12 expiry churn trials](expiry.md#churn-under-load) add a second client issuing PEXPIRE, GET and replacement SET commands alongside the timed stream. A [second 12-run series](expiry.md#replacement-writes-scheduled-at-100-ms) schedules the first replacement attempts independently of the sweep. A further [16 paired trials](async-expiry.md#paired-trials) compare waiting for expiry with serving GETs while it runs. The three expiry series are reported separately.
+The 139 local SPDK comparisons below exclude the separate cached and periodic benchmarks. The [12 expiry churn trials](expiry.md#churn-under-load) add a second client issuing PEXPIRE, GET and replacement SET commands alongside the timed stream. A [second 12-run series](expiry.md#replacement-writes-scheduled-at-100-ms) schedules the first replacement attempts independently of the sweep. A further [16 paired trials](async-expiry.md#paired-trials) compare waiting for expiry with serving GETs while it runs. The three expiry series are reported separately.
 
 | Comparison | Runs | Scheduled | Successful | Storage refusals | Values checked after restart |
 |---|---:|---:|---:|---:|---:|
@@ -167,6 +169,7 @@ The 138 local SPDK comparisons below exclude the separate cached and periodic be
 | [Page pacing at 200,000 keys](reclaim-pacing.md#one-minute-at-200000-keys) | 4 | 720,000 | 720,000 | 0 | 800,000 |
 | [Short cleanup check at 16,000 keys](settled-cleaning.md#three-seconds-at-16000-keys) | 2 | 18,000 | 18,000 | 0 | 32,000 |
 | [Full turnover at 16,000 keys](settled-cleaning.md#one-minute-at-16000-keys) | 4 | 720,000 | 720,000 | 0 | 64,000 |
+| [Idle drain with a client backlog](idle-drain.md#shared-local-guest) | 6 | 1,080,000 | 1,080,000 | 0 | 96,000 |
 | [Cleanup check at 200,000 keys](settled-cleaning.md#one-minute-at-200000-keys) | 2 | 360,000 | 360,000 | 0 | 400,000 |
 | [Reply queues at 16,000 keys](live-stalls.md#measurements) | 2 | 18,000 | 18,000 | 0 | 32,000 |
 | [Reply queues at 200,000 keys](live-stalls.md#measurements) | 2 | 360,000 | 360,000 | 0 | 400,000 |
@@ -202,7 +205,7 @@ The 138 local SPDK comparisons below exclude the separate cached and periodic be
 | [Cleanup source reuse](cleanup-pulses.md#source-reads) | 16 | 3,072,000 | 3,072,000 | 0 | 125,120 |
 | [Descriptor delays by writer](publication-classes.md) | 16 | 3,072,000 | 3,072,000 | 0 | 125,120 |
 | [Original descriptor spacing](descriptor-timeline.md) | 14 | 2,688,000 | 2,688,000 | 0 | 109,480 |
-| Total | 997 | 327,028,000 | 326,466,343 | 561,657 | 40,075,880 |
+| Total | 1003 | 328,108,000 | 327,546,343 | 561,657 | 40,171,880 |
 
 The [idle reuse comparison](cleanup-pulses.md#checking-the-target) adds 24,536 checks after restart across eight native and Seastar cases. These and the [interrupted comparison](cleanup-pulses.md#interrupted-comparison) are separate from the table.
 

@@ -368,7 +368,7 @@ if __name__ == "__main__":
                      "--compare-reclaim-width", "--compare-reclaim-yield", choices=ORDERS,
                      help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages, "
                           "D paces by pages and drains after 100 ms of write inactivity, "
-                          "H uses a 76% trigger and samples traffic at the midpoint, "
+                          "H uses a 76 percent trigger and samples traffic at the midpoint, "
                           "I scans during foreground publication, M also scans during maintenance, "
                           "U uses mixed socket placement, L sends to the owning reactor, "
                           "O uses ordinary set pages, R rotates through 512 descriptor pages, "

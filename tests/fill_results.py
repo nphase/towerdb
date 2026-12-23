@@ -267,6 +267,7 @@ if all(path.exists() for path in sources):
     for scale, order in (("pilot", "BA"), ("million", "BA"), ("control", "ABCCBA"),
                          ("minute", "CBAABC"), ("page-pilot", "APPA"), ("page-minute", "PAAP"),
                          ("quiet-pilot", "PA"), ("quiet-turnover", "APPA"), ("quiet-minute", "PA"),
+                         ("drain/turnover", "APDDPA"),
                          ("stall-pilot", "PA"), ("stall-minute", "PA"),
                          ("stage-pilot", "PA"), ("stage-minute", "PA"), ("maint-pilot", "MI"),
                          ("maint-minute", "IMMI"), ("lap-cut", "PA"), ("lap-turnover", "APPA"),
@@ -298,7 +299,7 @@ if all(path.exists() for path in sources):
         assert counts in register, (group[0]["case"] if group is not trials else "Total", counts)
     fast = [r for r in trials if r["GET"]["p99_ns"] < 250000]
     qualified = [r for r in fast if r["LOAD"]["completed"] == r["plan"]["rate"] * r["plan"]["seconds"]]
-    assert len(trials) == 997 and len(fast) == 140 and len(qualified) == 129
+    assert len(trials) == 1003 and len(fast) == 140 and len(qualified) == 129
     assert {r["case"].split("-")[0] for r in qualified} == {
         "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp", "progress", "alloc", "prefix", "cycle", "set"}
     assert all(r["CAPACITY"]["refused"] == 0 for r in qualified)
