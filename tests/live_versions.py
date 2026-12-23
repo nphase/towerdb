@@ -99,7 +99,10 @@ for sockets in (80, 140, 260, 500):
 def interrupted(sockets, pause):
     """Forward ledger with uneven partitions, independent cuts and repeated wraps."""
     keys, rate, seconds = max(140, sockets+20), 1580, 6
-    plan = dict(keys=keys, clients=sockets, rate=rate, seconds=seconds, read_seconds=pause)
+    first = 100_000_000_000 - keys
+    plan = dict(keys=keys, clients=sockets, rate=rate, seconds=seconds, read_seconds=pause,
+                live_first=first, preload_owners=4)
+    outstanding = [dict(pending_gets=0, pending_sets=0, refusals=0) for _ in range(4)]
     rounds = rate * seconds // 20
     gap = rate * pause // 20
     half = (rounds - gap) // 2
@@ -118,13 +121,17 @@ def interrupted(sockets, pause):
                 position = seen[lane] % (keys//20)
                 seen[lane] += 1
             else:
-                position = key_id(slot, keys) // 20
+                draw = slot + half*20 if half <= r < half+gap else slot
+                position = key_id(draw, keys) // 20
             socket = lane + 20 * (position % (sockets//20))
             row = rows[socket]
             offset = (position * 1000003 + 31337 * lane) % (keys//20) * 20 + lane
             if r >= (socket+1) * rounds // sockets:
                 if row["round"] == rounds:
                     row.update(round=r, pending=int(socket % 4 != 1))
+                    if row["pending"]:
+                        owner = shard((first + offset).to_bytes(8, "little"), 4)
+                        outstanding[owner]["pending_sets" if writing else "pending_gets"] += 1
                     if row["pending"] and writing:
                         row["attempted"] = pending[offset] = slot+1
                 continue
@@ -135,6 +142,16 @@ def interrupted(sockets, pause):
                 row["sets"] += 1
     schedule = Versions(keys, (seconds-pause)*rate)
     cut = prefixes(plan, rows, 0)
+    assert cut["by_owner"] == outstanding
+    if not pause:
+        peak = max(sum(o.values()) for o in outstanding)
+        assert 1 < peak <= 256 and prefixes(dict(plan, owner_window=peak), rows, 0) == cut
+        try:
+            prefixes(dict(plan, owner_window=peak-1), rows, 0)
+        except ValueError as error:
+            assert "exceeds owner window" in str(error)
+        else:
+            raise AssertionError("accepted too many outstanding commands on one owner")
     assert pending and cut["pending"] == pending and sum(visits) == cut["acknowledged_sets"]
     for i in range(keys):
         assert schedule.history(i, cut["prefix"], interrupted=True) == (latest[i], visits[i], visits[i])
@@ -145,6 +162,8 @@ def interrupted(sockets, pause):
     failed[index]["refusal"] = 1
     stopped = prefixes(plan, failed, 0)
     assert not stopped["pending"] and not stopped["unresolved_commands"]
+    assert sum(o["refusals"] for o in stopped["by_owner"]) == 1
+    assert all(not o["pending_sets"] for o in stopped["by_owner"])
     assert stopped["refusals"] == [dict(socket=index, slot=failed[index]["round"]*20+index%20,
                                         operation="SET", reason="inbox_full")]
     for change in (dict(refusal=4), dict(refusal=0), dict(pending=1), dict(attempted=1)):
@@ -450,6 +469,12 @@ fingerprint = fields(lines[-1].split()[1:])
 assert b"".join(fingerprint[f"seed{i}"].to_bytes(8, "little") for i in range(4)).hex() == witness["live"]["seed_sha256"]
 assert (plan["clients"], plan["keys"], plan["live_first"]) == (500, 16000, limit - 16000)
 cut = prefixes(plan, evidence, sum(line.startswith("WINDOW ") for line in lines))
+outstanding = cut.pop("by_owner")  # The archived receipt predates owner attribution.
+assert outstanding == [dict(pending_gets=g, pending_sets=s, refusals=f)
+                       for g, s, f in ((2, 2, 0), (3, 0, 0), (76, 73, 0), (162, 181, 1))]
+for i, row in enumerate(outstanding):
+    assert row["pending_sets"] == sum(witness["owner_counts"]["pending_" + k][i]
+                                      for k in ("previous", "attempted", "indistinguishable"))
 assert cut["pending"] == {int(k): v for k, v in witness["interrupted"]["pending"].items()}
 cut["pending"] = {str(k): v for k, v in cut["pending"].items()}
 assert cut == witness["interrupted"] and not witness["complete"] and witness["checked"] == 16000
@@ -461,6 +486,8 @@ assert witness["pending_attempted"] == 30 and witness["pending_previous"] == 226
 visits = [0]*20
 replies, writes = [0]*500, [0]*500
 by_owner = [0]*4
+expected_stop = [dict(pending_gets=0, pending_sets=0, refusals=0) for _ in by_owner]
+waiting_set = {}
 for slot, (key, writing) in enumerate(requests(16000, 160000)):
     lane, sequence = slot%20, slot//20
     ordinal = visits[lane]%800 if writing else key//20
@@ -476,8 +503,28 @@ for slot, (key, writing) in enumerate(requests(16000, 160000)):
         replies[sock] += 1
         writes[sock] += writing
         by_owner[owner] += writing
+    elif slot == 89225:
+        expected_stop[owner]["refusals"] += 1
+    else:
+        expected_stop[owner]["pending_sets" if writing else "pending_gets"] += 1
+        if writing:
+            waiting_set[owner] = sock
+assert expected_stop == outstanding
 assert replies == [r["replies"] for r in evidence] and writes == [r["sets"] for r in evidence]
 assert by_owner == witness["owner_counts"]["sets"]
+
+# A refusal still occupies a permit at shutdown. Two tickets can fit
+# under a limit of one per owner only when the destinations differ.
+for owner in (2, 3):
+    reduced = [dict(row, pending=0, attempted=0) for row in evidence]
+    reduced[waiting_set[owner]] = evidence[waiting_set[owner]]
+    try:
+        checked = prefixes(dict(plan, owner_window=1), reduced, 0)
+    except ValueError as error:
+        assert owner == 3 and "exceeds owner window" in str(error)
+    else:
+        assert owner == 2 and len(checked["pending"]) == 1
+        assert checked["by_owner"][2]["pending_sets"] == checked["by_owner"][3]["refusals"] == 1
 
 for pilot in (20, 60, 128):
     row = load(folder, f"pilot-{pilot}", True)

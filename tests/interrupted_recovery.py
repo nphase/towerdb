@@ -71,6 +71,13 @@ def verify_prefix(path, receipt):
     assert [w["second"] for w in windows] == list(range(1, len(windows)+1))
     lanes = [fields(s.split()[1:]) for s in lines if s.startswith("INTERRUPTED ")]
     cut = prefixes(p, lanes, len(windows))
+    # Older receipts expose the SET outcomes, but no per-owner GET counts.
+    routed = cut.pop("by_owner")
+    assert len(routed) == p["preload_owners"] and all(not o["refusals"] for o in routed)
+    assert sum(o["pending_sets"] + o["pending_gets"] for o in routed) == cut["unresolved_commands"]
+    for i, o in enumerate(routed):
+        assert o["pending_sets"] == sum(receipt["owner_counts"]["pending_" + k][i]
+                                        for k in ("previous", "attempted", "indistinguishable"))
     assert json.loads(json.dumps(cut)) == receipt["interrupted"]
     return p, windows, cut
 

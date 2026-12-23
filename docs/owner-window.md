@@ -18,6 +18,22 @@ After process loss, the [cold check](results/wide-live/busy.json) matched all 16
 
 The [live client](../tools/latency_connection.hpp) stops on a complete `-BUSY reactor inbox full`, `-BUSY shard queue full` or SET `-OOM storage capacity reached` reply. The interrupted record marks those refusals as 1, 2 or 3 respectively. It never treats a refused SET as a possible new value. It seals the log only when it can reconstruct a verified prefix. Unknown bytes fail the run. No request is retried. See [verify-cut](live-interruption.md) for the procedure. The [tests](../tests/live_versions.py) replay all 500 connection histories from the recorded schedule and cross-check the client, owner and recovery counts.
 
+### Which owner had the outstanding work?
+
+**Owner 3 accounted for 343 of the 499 unresolved requests (68.7%).** It held 4,063 of 16,000 initial keys (25.4%). The distribution of outstanding work at shutdown was much less even than the distribution of stored keys. The rejected GET also targeted owner 3.
+
+| Storage owner | Unresolved GETs | Unresolved SETs | Refusals | SETs matching prior state | SETs matching attempt |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 2 | 2 | 0 | 0 | 2 |
+| 1 | 3 | 0 | 0 | 0 | 0 |
+| 2 | 76 | 73 | 0 | 58 | 15 |
+| 3 | 162 | 181 | 1 | 168 | 13 |
+| Total | 243 | 256 | 1 | 226 | 30 |
+
+We reconstructed the first three columns from the [socket records](results/wide-live/busy.txt) and checked the SETs against the [recovery scan](results/wide-live/busy.json). The [forward replay](../tests/live_versions.py) walks the original 160,000 slots and checks all 500 stopping points. New [interruption reports](live-interruption.md#what-the-check-proves) include the split directly.
+
+Each socket records where its worker stopped. A request can still be in the client, on the wire, in local or forwarded service, or waiting for reply verification. These counts therefore measure unverified work across the entire path. The server's 256-entry limit applies only to its forwarding inbox. The later INFO sample saw 235 requests in flight on owner 3. The records do not show which operation first slowed that owner.
+
 ## Limiting outstanding work
 
 Add `--owner-window N` to the [mixed live run](live-churn.md#run-on-a-dedicated-test-database) to limit unverified requests per storage owner in one client process. Choose 1 through the smaller of 256 and the socket count. Keep the original verification command. The default leaves admission to the server. The option is independent of server configuration and does not change the server's queue sizes or durability. Combining multiple clients adds their limits together.

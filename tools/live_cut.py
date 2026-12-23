@@ -4,6 +4,7 @@ import hashlib
 
 from live_schedule import SOCKET_COUNTS, Versions, writes
 from stream_check import check, check_send_policy, fields, key_id
+from cycle_ledger import shard
 
 
 def classify(actual, previous, attempted):
@@ -27,6 +28,7 @@ def prefixes(plan, rows, windows):
     half = (rounds - gap) // 2
     schedule = Versions(plan["keys"], (rounds - gap) * 20)
     prefix, pending = [], {}
+    by_owner = [dict(pending_gets=0, pending_sets=0, refusals=0) for _ in range(plan["preload_owners"])]
     refused = []
     reasons = {1: "inbox_full", 2: "shard_queue_full", 3: "storage_full"}
     replies = acked = unresolved = 0
@@ -42,32 +44,48 @@ def prefixes(plan, rows, windows):
               and windows * rate // 20 <= r <= rounds - busy - int(bool(refusal)) and a <= n <= r
               and (sockets > 20 or n == r), "invalid interruption counters")
         # During a read-only interval, every socket's mixed schedule is frozen.
+        reading = half <= r < half + gap
         logical = r - min(gap, max(r - half, 0))
         position = writes(lane, logical)
         check(schedule.socket_sets(socket, sockets, position) == a,
               "interrupted SET count contradicts schedule")
         prefix.append(position)
-        writing = not half <= r < half + gap and (logical + lane) % 20 in (0, 7, 14)
-        ordinal = position % schedule.width
-        if sockets > 20 and r < rounds:
-            next_key = ordinal if writing else key_id(20 * r + lane, plan["keys"]) // 20
-            check(next_key % (sockets // 20) == group, "wrong socket at interruption")
+        writing = not reading and (logical + lane) % 20 in (0, 7, 14)
+        version = logical * 20 + lane + 1 if busy and writing else 0
+        check(row["attempted"] == version, "invalid unresolved SET version")
+        if r < rounds:
+            # ReadInterval draws from beyond the mixed schedule during
+            # the pause, then resumes at the original mixed slot.
+            draw = r + half if reading else logical
+            ordinal = position % schedule.width if writing else key_id(20 * draw + lane, plan["keys"]) // 20
+            check(ordinal % (sockets // 20) == group, "wrong socket at interruption")
+            if busy or refusal:
+                offset = (schedule.stride * ordinal + lane * 31337) % schedule.width * 20 + lane
+                key = (plan["live_first"] + offset).to_bytes(8, "little")
+                owner = by_owner[shard(key, len(by_owner))]
+                if refusal:
+                    owner["refusals"] += 1
+                elif version:
+                    owner["pending_sets"] += 1
+                    check(offset not in pending, "duplicate unresolved SET")
+                    pending[offset] = version
+                else:
+                    owner["pending_gets"] += 1
         if refusal:
             check(writing or refusal != 3, "storage refusal on GET")
             refused.append(dict(socket=socket, slot=r * 20 + lane, operation="SET" if writing else "GET",
                                 reason=reasons[refusal]))
-        version = logical * 20 + lane + 1 if busy and writing else 0
-        check(row["attempted"] == version, "invalid unresolved SET version")
-        if version:
-            offset = (schedule.stride * ordinal + lane * 31337) % schedule.width * 20 + lane
-            check(offset not in pending, "duplicate unresolved SET")
-            pending[offset] = version
         unresolved += busy
         replies += n
         acked += a
     check((unresolved or refused) and windows * rate <= replies < rate * seconds and acked,
           "no interrupted work or no acknowledged SETs")
-    return dict(prefix=prefix, pending=pending, acknowledged_sets=acked, replies=replies,
+    # Only a verified success releases a ticket. A refusal stops this
+    # worker with its ticket held but has no uncertain write outcome.
+    if "owner_window" in plan:
+        check(all(sum(row.values()) <= plan["owner_window"] for row in by_owner),
+              "interruption exceeds owner window")
+    return dict(prefix=prefix, pending=pending, by_owner=by_owner, acknowledged_sets=acked, replies=replies,
                 unresolved_commands=unresolved, complete_seconds=windows,
                 **({"refusals": refused} if refused else {}))
 

@@ -27,12 +27,15 @@ The verifier waits through the configured TTL, then checks each GET and PTTL. Pe
 | JSON field | Meaning |
 |---|---|
 | `interrupted.acknowledged_sets` | SET replies verified before the client stopped. Per-owner totals appear in `owner_counts.sets`. |
+| `interrupted.by_owner` | One entry per storage owner, starting at zero. Each reports `pending_gets`, `pending_sets` and `refusals` reconstructed from the original slots. |
 | `interrupted.refusals` | Present only for complete, recognized refusals. Records the zero-based socket, original slot, GET or SET and the refusal reason. A rejected SET leaves the previous version as the only allowed outcome. |
 | `pending_previous` | Only the previous state matched. |
 | `pending_attempted` | Only the attempted state matched. Its reply remains unconfirmed. |
 | `pending_indistinguishable` | Both candidates expired. Absence cannot tell which version survived. |
 
-The three pending counts must add up to the number of unresolved SETs. The verifier reconciles surviving values with DBSIZE and each owner's INFO count. Only the last surviving state per key is observable. Later overwrites, expiry and an accepted unresolved SET can hide the earlier write. Record the number of unresolved SETs separately from acknowledged writes.
+The three pending counts must add up to the number of unresolved SETs, both overall and on each storage owner. The verifier reconciles surviving values with DBSIZE and each owner's INFO count. Only the last surviving state per key is observable. Later overwrites, expiry and an accepted unresolved SET can hide the earlier write. Record the number of unresolved SETs separately from acknowledged writes.
+
+With `--owner-window N`, the verifier requires pending GETs, pending SETs and refusals together to fit within N on each owner. A complete refusal stops the worker before it returns a permit. The refused operation holds that permit at shutdown but cannot change a value. A socket waiting for permission has no issued exchange and contributes nothing. The verifier checks the limit both before sealing and on reopening. See the [500-connection breakdown](owner-window.md#which-owner-had-the-outstanding-work).
 
 ## Evidence and limits
 

@@ -744,8 +744,15 @@ def live_churn(root, owners, latency):
             recovered = execute("live_churn.py", "verify-cut", journal, log, *endpoint)
             cut = recovered["interrupted"]
             assert recovered["checked"] == 140 and recovered["complete"] is False
+            stopped = cut["by_owner"]
+            assert len(stopped) == owners and all(not o["refusals"] for o in stopped)
+            assert sum(o["pending_gets"] + o["pending_sets"] for o in stopped) == cut["unresolved_commands"]
+            for i, o in enumerate(stopped):
+                assert o["pending_sets"] == sum(recovered["owner_counts"]["pending_" + k][i]
+                                                for k in ("previous", "attempted", "indistinguishable"))
             if prefix == "cut100":
                 assert recovered["live"]["owner_window"] == 4
+                assert all(sum(o.values()) <= 4 for o in stopped)
             assert "turnover" not in recovered and "deadlines" not in recovered
             assert cut["complete_seconds"] >= 1 and cut["acknowledged_sets"] >= 240
             assert sum(recovered["owner_counts"]["sets"]) == cut["acknowledged_sets"]

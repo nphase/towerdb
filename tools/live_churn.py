@@ -160,7 +160,9 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
     if cut:
         resolved = {k: sum(v) for k, v in counts.items() if k.startswith("pending_")}
         require(checked == state.count and sum(counts["sets"]) == cut["acknowledged_sets"]
-                and sum(resolved.values()) == len(cut["pending"]), "invalid interrupted recovery counts")
+                and sum(resolved.values()) == len(cut["pending"])
+                and all(sum(counts[k][i] for k in resolved) == row["pending_sets"]
+                        for i, row in enumerate(cut["by_owner"])), "invalid interrupted recovery counts")
         result = dict(result, **resolved)
     else:
         validate(counts, versions.coverage(plan["ttl_ms"]))
