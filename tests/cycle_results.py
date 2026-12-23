@@ -790,6 +790,25 @@ assert sum(len(r["windows"])-exact_deadlines(r)["missed_seconds"] for r in all_r
 assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 4
 
 
+# A second cold scan of the same slots does not count as another interruption.
+ahead_items = pcie_queue.read(repo/"docs/results/gce-reclaim-probes.jsonl")
+ahead_runs = [item["row"] for item in ahead_items]
+assert [r["case"] for r in ahead_runs] == wire_order("pcie-ahead")
+assert not ({tuple(r["kernels"].values()) for r in all_restarts} &
+            {tuple(r["kernels"].values()) for r in ahead_runs})
+for item in ahead_items:
+    maintenance_report.verify(item)
+all_restarts += ahead_runs
+assert len(all_restarts) == 89 and sum(r["checked"] for r in all_restarts) == 5162000
+assert sum(r["LOAD"]["completed"] for r in all_restarts) == 82624000
+assert sum(r["SET"]["samples"] for r in all_restarts) == 12393600
+assert sum(r["CAPACITY"]["refused"] for r in all_restarts) == 0
+assert sum(r["info"].get("scratch_descriptor_pages") == 512 for r in all_restarts) == 44
+assert sum(len(r["windows"]) for r in all_restarts) == 5164
+assert sum(len(r["windows"])-exact_deadlines(r)["missed_seconds"] for r in all_restarts) == 260
+assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 4
+
+
 def check_maintenance():
     import tempfile
     from owner_watch import EVENT, HEADER, LIMIT

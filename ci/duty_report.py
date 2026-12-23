@@ -63,7 +63,7 @@ def exposure(raw, slices, start, stop):
     return result
 
 
-def collect(folder, item):
+def capture(folder, item):
     case = item["row"]["case"]
     path = folder/case
     raw = (path/"requests.bin").read_bytes()
@@ -76,8 +76,13 @@ def collect(folder, item):
         digest = sha256(f.read()).hexdigest()
         check(digest == item["observer_sha256"], "different maintenance capture")
         snapshot(f.fileno(), 4, start, stop-start, timing=True, slices=slices)
-    result = exposure(raw, slices, start, stop)
-    return dict(case=case, trace_sha256=trace, observer_sha256=digest, **result)
+    return raw, slices, start, stop
+
+
+def collect(folder, item):
+    result = exposure(*capture(folder, item))
+    return dict(case=item["row"]["case"], trace_sha256=item["trace"]["trace_sha256"],
+                observer_sha256=item["observer_sha256"], **result)
 
 
 def validate(item, data):

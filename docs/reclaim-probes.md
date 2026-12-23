@@ -28,6 +28,83 @@ The [socket test](../tests/runtime_reclaim.py) uses a new SPDK NVMe/TCP RAM targ
 
 The [eight observations](results/docker-reclaim-probes.txt) give runtime, flag, nanoseconds to acknowledgment and nanoseconds through the following GET. Each overlap run completed exactly one verification read before the cleaner returned. These injected delays establish the ordering effect. Two samples per configuration cannot estimate p99.
 
+## Two-host results
+
+**Keep overlap off by default.** Scheduled GET p99 fell by 71%, 65% and 62% in the first three pairs, then rose from 33.686 to 253.755 ms. The fourth pair had a lower round-trip p99 with overlap enabled even as the scheduled tail grew. None of the 480 one-second windows met the 250 µs target. The share of late GETs fell only from 98.74% to 98.39% across the four pairs.
+
+On December 23, 2026, [59acc32](https://github.com/nphase/towerdb/commit/59acc327c0eadc6aae08519d079f72172586abb6) ran on a new pair of N2 machines in us-central1-a. Four native owners on the 16-vCPU server used SPDK on a virtual PCIe Local SSD. An eight-vCPU client connected over private TCP with mutual TLS. Each minute used the same 58,000 mixed records with the cache off, 20 ordered connections and 16,000 scheduled operations/s. Each pair compares adjacent runs with equal instrumentation and opposite settings. The [eight ledgers](results/gce-reclaim-probes.jsonl) cover 6,528,000 GETs and 1,152,000 acknowledged durable SETs with zero refusals. Every run passed the initial cold open after draining replies, SIGKILL and a controlled reset.
+
+The first table measures scheduled latency and round-trip time (RTT) at the client. A late GET took at least 250 µs from scheduled arrival through verification. The second table sums the [time per SET](results/gce-reclaim-probes-timing.jsonl) on each storage owner. Queue time starts at local admission or remote dequeue and ends when the owner starts work. Preparation continues through data submission. These sums can exceed elapsed wall time because multiple requests wait together.
+
+| Run | Overlap | Trace | GET p99 ms | GET RTT p99 ms | SET p99 ms | Late GETs | Checks started early | Ready before flush | Min free pages |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | no | yes | 411.566 | 4.850 | 412.615 | 804,701 | 0 | 0 | 1,779 |
+| 2 | yes | yes | 119.538 | 4.391 | 120.717 | 802,894 | 53,685 | 16,619 | 1,930 |
+| 3 | yes | no | 198.181 | 4.174 | 198.967 | 802,344 | 54,113 | 12,734 | 1,509 |
+| 4 | no | no | 566.231 | 5.595 | 567.280 | 810,014 | 0 | 0 | 1,657 |
+| 5 | yes | yes | 200.278 | 4.760 | 201.589 | 805,108 | 55,651 | 26,473 | 934 |
+| 6 | no | yes | 520.618 | 4.719 | 521.667 | 804,255 | 0 | 0 | 2,008 |
+| 7 | no | no | 33.686 | 4.489 | 34.734 | 803,988 | 0 | 0 | 1,856 |
+| 8 | yes | no | 253.755 | 4.211 | 254.804 | 800,977 | 55,150 | 16,106 | 1,972 |
+
+| Run | SET queue s | Preparation s | Through submission s | Through submission p99 µs | At least 1 ms | Overlapping verification s |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 198.160 | 52.295 | 250.455 | 8,196.9 | 79,545 | 0.000 |
+| 2 | 160.643 | 55.233 | 215.875 | 7,494.1 | 67,371 | 9.243 |
+| 5 | 199.538 | 63.988 | 263.526 | 8,306.9 | 82,290 | 11.129 |
+| 6 | 190.892 | 51.189 | 242.081 | 7,798.9 | 77,464 | 0.000 |
+
+The owner counters show 218,599 checks started early, of which 71,932 (32.9%) completed before the final cleaner flush returned. Intersecting the independent probe and cleaner timestamps reproduced every traced owner's counts. The first traced pair saved 34.580 cumulative seconds through data submission. The other traced pair spent **21.445 seconds more** despite sharing 11.129 seconds of read time with the cleaner. Starting the read earlier changes which phase accounts for a wait. It does not guarantee a faster write.
+
+## How the backlog grew
+
+In the [four full traces](results/gce-reclaim-probes-backlog.jsonl), **394,680 of 397,719 GETs (99.24%)** at or above the original 47.186 ms threshold had already waited that long for the previous reply. No GET took that long after removing its prior wait. The remaining 3,039 crossed the threshold only when both parts were combined. The exact lower edge of the [original histogram bin](remote-ssd.md#what-caused-the-47-ms-tail) is 47,185,920 ns.
+
+The [connection replay](../ci/serial_backlog.py) matches all 960,000 commands per trace by socket and sequence. Each socket has a 1.25 ms interval between scheduled arrivals. For the GET with the longest wait, walk back to the last exchange that started without waiting for a prior reply. Charge each preceding command from the later of its due time and the previous reply through verification. Subtract 1.25 ms for each command. The signed GET and SET totals sum to the observed wait, to the nanosecond. A negative value means that class of commands helped the socket catch up.
+
+| Run | GET p99 ms | Without prior waits ms | Longest GET wait ms | Earlier commands | Slowest service ms | GET excess ms | SET excess ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 411.566 | 4.866 | 532.610 | 1,574 | 18.298 | -29.094 | +561.704 |
+| 2 | 119.538 | 4.399 | 258.700 | 2,334 | 15.492 | -465.982 | +724.682 |
+| 5 | 200.278 | 4.776 | 333.441 | 2,795 | 19.769 | -671.083 | +1004.524 |
+| 6 | 520.618 | 4.735 | 642.467 | 3,142 | 18.198 | -385.173 | +1027.640 |
+
+| Run | GETs ≥47.186 ms | Prior wait ≥47.186 ms | Remaining ≥47.186 ms | Both | Only the sum | GETs still late at 250 µs after removing prior waits |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 143,273 | 142,305 | 0 | 0 | 968 | 793,097 |
+| 2 | 32,709 | 32,264 | 0 | 0 | 445 | 792,529 |
+| 5 | 95,473 | 94,320 | 0 | 0 | 1,153 | 792,487 |
+| 6 | 126,264 | 125,791 | 0 | 0 | 473 | 792,550 |
+
+In run 6 the socket completed 472 SETs at an average cost of 3.427 ms each. Waiting on the storage owner accounted for 2.459 ms per SET. The 2,670 earlier GETs averaged 1.106 ms each. The largest single exchange in that sequence was 18.198 ms. The resulting 642.467 ms wait accumulated across the entire sequence. In all four traces, deleting only the first exchange of each busy period in replay left GET p99 at 408.945, 116.392, 198.705 and 518.521 ms respectively. Even removing every prior wait left 3,170,663 of 3,264,000 GETs (97.14%) missing 250 µs. The remaining time includes dispatch once the socket becomes available.
+
+### Which delays mattered
+
+The [stage replay](../ci/backlog_budget.py) starts with the exact arrivals and service times. It caps one measured interval per command at 250 µs unless labeled otherwise and recomputes each subsequent wait on that socket. It keeps dispatch after the previous reply and all unrelated costs. “Outside” includes transport, client work and delays before server admission. The final column removes the owner waits of both GETs and SETs plus GET data I/O entirely. All entries are scheduled GET p99 in milliseconds.
+
+| Run | Observed | Descriptor | GET I/O | Outside | SET queue | GET queue | Both queues at 1.25 ms | Both queues | Both queues and GET I/O | Remove both queues and GET I/O |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 411.566 | 411.566 | 272.630 | 392.692 | 20.120 | 10.633 | 3.826 | 2.515 | 1.786 | 1.290 |
+| 2 | 119.538 | 119.276 | 50.266 | 103.416 | 11.420 | 8.978 | 3.875 | 2.757 | 2.005 | 1.499 |
+| 5 | 200.278 | 191.889 | 77.726 | 167.772 | 11.862 | 10.306 | 4.022 | 2.716 | 2.163 | 1.640 |
+| 6 | 520.618 | 520.618 | 329.777 | 487.588 | 15.745 | 8.880 | 3.723 | 2.564 | 1.827 | 1.329 |
+
+Capping **only the owner queue**, even at the much looser per-socket spacing of 1.25 ms, brought all four replays below 4.1 ms. Capping descriptor writes alone left p99 above 119 ms. Shortening only the time outside the server left it above 103 ms. The [replay records](results/gce-reclaim-probes-budgets.jsonl) include the observed baseline, late counts and total wait for every case. This isolates sensitivity to each stage. A real scheduler change would also change how requests collide, group and share the drive.
+
+### Why compare host pairs
+
+The unpaced traced controls here and in the [previous experiment](results/gce-duty.jsonl) used the same schedule. For each pair, runs 1 and 6 supply 59 complete seconds each. Of 2,600,888 NVMe reads on the new pair, 791,913 (30.45%) took at least 250 µs through callback, up from 339,401 of 2,647,729 (12.82%). Only 19 of those delayed reads on the new pair included a poll gap of at least 250 µs. There were 161 reads lasting at least 5 ms compared with zero previously. These counts include foreground, verification and maintenance reads.
+
+The measured GET owner queue p99 rose from 266–287 µs to 4.19–4.31 ms across those controls. Their GET data p99 rose from 293–307 µs to 1.57–1.61 ms. A callback includes the guest and virtual storage path. The hosts and software revision changed together. The [first 47 ms run](remote-ssd.md#what-caused-the-47-ms-tail) has no per-command recording, so the initiating event in that run remains unknown.
+
+## Second recovery scan
+
+The initial post-kill scan verified bytes and expected absences after the controller reset. A value can still match its expected bytes while carrying an unexpected expiration time. A local negative control reproduced that blind spot with a 60-second TTL.
+
+After all eight trials, the [updated verifier](https://github.com/nphase/towerdb/commit/edd06839dda392eb16caca7715ecbcdf6bbd0e7c) replayed each recorded client ledger. The operator reset the disposable controller before each attachment. The same benchmark binary reopened each slot with no initialization, cache or overlap and no new client writes. The server could still run its ordinary maintenance. The [scan](../ci/recheck_recovery.py) used owner-local MGET batches of up to 32 and a PTTL for every key. All **437,712** surviving values matched and had PTTL `-1`. All **26,288** expected absences had PTTL `-2`. The [results](results/gce-reclaim-probes-recheck.jsonl) retain the slot, ledger digest, generation, counts by owner and scan times.
+
+This second check covers the same 464,000 key states after another cold open. It does not establish their exact expiration times during the first restart. Count the eight SIGKILL trials once in the [recovery totals](remote-ssd.md#recovery-coverage). Neither scan tests sudden physical power loss.
+
 ## Reproduction
 
 From the [isolated SPDK and Seastar setup](allocator.md#reproduce), use a new writable build directory, private loopback and no host devices.
@@ -38,3 +115,27 @@ grep '^RECLAIM_PROBE ' /out/reclaim.log
 ```
 
 For a separate-host comparison the [wire driver](../ci/cycle_wire.py) accepts `--pcie-ahead`. Run the eight cases in its printed order on a disposable controller using the [guarded restart procedure](remote-ssd.md). The test binary reserves distinct slots 98–105 and 512 descriptor pages per owner. Keep the client schedule fixed at 16,000 requests/s, 20 connections, 58,000 keys, a 93% trigger and no cache or cleaner pacing. Record requests, socket polls and publications only on the four traced cases. Compare scheduled GET latency, deadline misses and SET latency together. Moving issue time earlier can make a queue counter look better even if the client sees no gain.
+
+From the repository root, reproduce the tables and recovery checks from the compact records.
+
+```sh
+base=docs/results/gce-reclaim-probes
+python3 -B ci/reclaim_probe_report.py "$base.jsonl" --details "$base-timing.jsonl"
+python3 -B ci/serial_backlog.py "$base.jsonl" --chains "$base-backlog.jsonl"
+python3 -B ci/backlog_budget.py "$base.jsonl" --budgets "$base-budgets.jsonl"
+python3 -B -c 'import json,sys
+for line in sys.stdin:
+    print(json.dumps(json.loads(line)["row"]))' < "$base.jsonl" > schedule.jsonl
+python3 -B ci/recheck_recovery.py schedule.jsonl --results "$base-recheck.jsonl"
+```
+
+With the original or a fresh recording directory in `$raw`, use the commands below to rebuild the summaries. Keep the raw timestamps from each host separate. The per-request recordings are local artifacts. The repository includes the checksums, version digests and aggregate measurements.
+
+```sh
+cmake -S . -B build
+cmake --build build --target queue_replay
+python3 -B ci/maintenance_report.py --ahead "$raw" > intervals.jsonl
+python3 -B ci/reclaim_probe_report.py intervals.jsonl --recordings "$raw" > timing.jsonl
+python3 -B ci/serial_backlog.py intervals.jsonl --recordings "$raw" > backlog.jsonl
+python3 -B ci/backlog_budget.py intervals.jsonl --recordings "$raw" > budgets.jsonl
+```
