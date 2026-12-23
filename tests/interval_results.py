@@ -407,6 +407,69 @@ with tempfile.TemporaryDirectory() as tmp:
         reject(lambda: verify(log))
 
 
+payload_records = records.parent/"live-payloads"
+payload_report = (root/"docs/live-payloads.md").read_text()
+
+
+def payload_runs(series, order, keys, gets, sets, expired):
+    rows = compare(payload_records/series, order)
+    for t, mode in zip(rows, order, strict=True):
+        assert t["client_cpus"] == [11, 13, 15]
+        assert (t["keys"], t["gets"], t["sets"], t["expired"]) == (keys, gets, sets, expired)
+        assert t["trial_pct"] == 76 and "pacing" in t and "duty" not in t["read_interval"]
+        assert ("preparation" in t) == (mode == "G")
+        if mode == "G":
+            prep = t["preparation"]
+            assert prep["depth"] == 16 and prep["total"] == gets + sets
+            assert 0 <= prep["overdue"] <= prep["deferred"] <= prep["total"]
+    for table in "\n".join(tables(rows)).split("\n\n"):
+        if any(field in table for field in ("Client CPUs", "Values generated", "Minimum SETs by deadline")):
+            assert table in payload_report
+    return rows
+
+
+span_payload = payload_runs("span", "FGGFGFFG", 16000, 976000, 144000, 999)
+assert all(t["prefix"]["full_spans"] == 6 and t["turnover"]["by_second"] == 10
+           and t["turnover"]["gets"] == 840000 and t["missed"] == 0
+           and t["settlement"]["changed"] == 16000 and t["settlement"]["repeated"] == 128000
+           and not t["read_interval"]["delay"]["blocked"] for t in span_payload)
+for mode, late, rtt in (("F", 105, 75), ("G", 67, 53)):
+    group = [t for t in span_payload if t["trial"].endswith(mode)]
+    assert sum(t["late"] for t in group) == late
+    assert sum(t["read_interval"]["delay"]["rtt_only"] for t in group) == rtt
+    assert all(not t.get("preparation", {}).get("deferred") for t in group)
+for i in range(0, 8, 2):
+    f, g = sorted(span_payload[i:i+2], key=lambda t: t["trial"][-1])
+    assert 87.5 <= round(100*(1 - g["dispatch_p99_ms"]/f["dispatch_p99_ms"]), 1) <= 90.6
+    assert abs(g["p99_ms"] - f["p99_ms"]) < .0009 and g["rtt_p99_ms"] > f["rtt_p99_ms"]
+
+
+# Changing the worker assignment or moving counters between modes invalidates the pair.
+with tempfile.TemporaryDirectory() as tmp:
+    pair = Path(tmp)/"payload"
+    for name in ("1-F", "2-G"):
+        shutil.copytree(payload_records/"span"/name, pair/name)
+    compare(pair, "FG")
+    path = pair/"2-G"/"verified.json"
+    saved = json.loads(path.read_text())
+    for change in ("cpu", "counters", "missing"):
+        row = deepcopy(saved)
+        if change == "cpu":
+            row["placement"]["client"] = [11, 13]
+        elif change == "counters":
+            row["recovered"]["preparation"]["deferred"] += 1
+        else:
+            del row["recovered"]["preparation"]
+        path.write_text(json.dumps(row))
+        reject(lambda: compare(pair, "FG"))
+    path.write_text(json.dumps(saved))
+    path = pair/"1-F"/"verified.json"
+    row = json.loads(path.read_text())
+    row["recovered"]["preparation"] = saved["recovered"]["preparation"]
+    path.write_text(json.dumps(row))
+    reject(lambda: compare(pair, "FG"))
+
+
 # One late GET waited behind a SET. One on-time GET waited behind a GET.
 waits = dict(GET=dict(samples=2), SET=dict(samples=1),
              GET_SUM=dict(dispatch_ns=120000, rtt_ns=290000, elapsed_ns=410000),

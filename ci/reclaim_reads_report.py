@@ -189,7 +189,8 @@ def validate(row, stream, merged, *, control=False, paced=False, settled=False, 
     check(stream["commands"] == rate * stream["seconds"] and plan["owners"] == 4
           and plan["first"] + count == 100_000_000_000 and plan["ttl_ms"] == 100
           and row["combined"] is merged and row["reopen_pct"] == 95, "wrong comparison settings")
-    check(all(recovery[k] == value for k, value in stream.items() if k != "checked"),
+    check(all((k in recovery) == (k in stream) for k in ("preparation", "pinned_cpus"))
+          and all(k in recovery and recovery[k] == value for k, value in stream.items() if k != "checked"),
           "timing or digest mismatch")
     coverage = Versions(count, plan["commands"]).coverage(plan["ttl_ms"])
     coverage["gets"] += plan.get("read_seconds", 0) * rate

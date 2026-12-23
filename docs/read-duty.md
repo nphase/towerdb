@@ -186,6 +186,8 @@ At least 217 seconds failed on round-trip time alone. Removing direct prior-repl
 
 ## Decision
 
+A [follow-up on a new guest](live-payloads.md#through-six-log-spans-per-owner) held the poller CPUs fixed and compared inline and queued value generation. All 560 seconds passed. The change helped dispatch in all four pairs. GET p99 moved by less than 1 µs in each pair. Different guest placement prevents a direct attribution of the earlier misses.
+
 Use separate guest cores as a control in the next high-rate test. Keep the existing client mask available to repeat these runs. The first and last controls were much slower than the middle trials. This order does not rule out changing host load. Interleave more pairs, record CPU residency and repeat with a client on a separate host. Keep the arrival schedule, full-size replies and durable write barriers fixed.
 
 Leave the cleanup pause disabled. Repeat at one million keys with separate client cores and continue sampling beyond 30 seconds while retaining the original deadline. The smaller CPU test used E's cleanup policy in every run and cannot answer whether moving the client would let J finish on time.
