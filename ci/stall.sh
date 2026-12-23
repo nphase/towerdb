@@ -72,7 +72,7 @@ trial() (
         export-replace-ring-*) size=$((9 * $1)) ;;
         export-replace-banks-*) size=$((16 * $1)) ;;
         prefix-burst-*|prefix-width-*|prefix-reads-*) size=16 ;;
-        alloc-*|footprint-*|prefix-*|cycle-*) size=64 ;;
+        alloc-*|footprint-*|prefix-*|cycle-*|owners-slots) size=64 ;;
         progress-cal-*|poll-alloc) size=32 ;;
         progress-*-tight-*) size=224 ;;
         progress-*-room-*) size=2304 ;;
@@ -275,7 +275,13 @@ trial() (
         return
     fi
     if [[ $label == owners-loans || $label == owners-loans-early ]]; then
-        python3 -B /src/tests/reply_loans.py "$@"
+        # Ensure cleanup even if the disconnection test exits while the target is stopped.
+        trap 'kill -CONT "$pid" 2>/dev/null || true; kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
+        python3 -B /src/tests/reply_loans.py "$pid" "$@"
+        return
+    fi
+    if [[ $label == owners-slots ]]; then
+        python3 -B /src/ci/slot_trial.py "$@"
         return
     fi
     if [[ $label == owners-* ]]; then
@@ -950,9 +956,28 @@ case "${1:-sweep}" in
     poll-alloc)
         cmake --build . -j4 --target towerd_meter
         trial poll-alloc 0 delayed ;;
+    reply-slots)
+        cmake --build . -j3 --target towerd_meter
+        mkdir /out/reply-slots
+        n=0
+        for phase in meter timed; do
+            for arm in promise slot slot promise; do
+                n=$((n+1))
+                trial owners-slots 0 recovery "/out/reply-slots/$n" "$phase" "$arm"
+            done
+        done ;;
+    reply-slots-next)
+        mkdir /out/reply-slots-next
+        n=0
+        for arm in promise slot slot promise; do
+            n=$((n+1))
+            trial owners-slots 0 recovery "/out/reply-slots-next/$n" next "$arm"
+        done ;;
     reply-loans)
         trial owners-loans 0 recovery
-        trial owners-loans-early 0 recovery --early-replies ;;
+        trial owners-loans-early 0 recovery --early-replies
+        trial owners-loans 0 recovery --reply-slots
+        trial owners-loans-early 0 recovery --early-replies --reply-slots ;;
     owners-ttl)
         trial owners-ttl 0 recovery ;;
     owners-test)

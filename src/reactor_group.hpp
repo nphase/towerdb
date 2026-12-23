@@ -1,27 +1,74 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
-#include "resp.hpp"
+#include "reply_target.hpp"
 #include "request_trace.hpp"
+#include "resp.hpp"
 #include <atomic>
 #include <barrier>
 #include <cerrno>
+#include <chrono>
 #include <deque>
-#include <optional>
-#include <vector>
 #include <fcntl.h>
 #include <future>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <stdexcept>
 #include <unistd.h>
+#include <variant>
+#include <vector>
 
 namespace tower {
-// Forward owned arguments, a promise and an optional stable trace row.
-// Socket and parser stay with the origin. A remote GET can take
-// ownership of empty string storage until its reply is delivered.
+// One outstanding command per connection. The origin retains the slot
+// between transfers. An admitted job holds its own reference through
+// publication, even after disconnect and reuse of the descriptor.
+class ReplySlot {
+    enum class State { idle, pending, ready };
+    std::atomic<State> state = State::idle;
+
+  public:
+    const size_t origin;
+    ReplyTarget target;
+    explicit ReplySlot(size_t owner) : origin(owner) {}
+
+    // Origin only. Posting transfers exclusive access to target under
+    // the destination's inbox lock, including a change of destination.
+    bool busy() const { return state.load(std::memory_order_relaxed) != State::idle; }
+    void begin() {
+        if (busy())
+            throw std::logic_error("overlapping forwarded requests");
+        state.store(State::pending, std::memory_order_relaxed);
+    }
+    // Destination only. No access to target after the release, even if
+    // this owner still holds a reference when the next command is posted.
+    void publish() {
+        if (state.load(std::memory_order_relaxed) != State::pending || target.awaiting_reply)
+            throw std::logic_error("invalid forwarded completion");
+        state.store(State::ready, std::memory_order_release);
+    }
+    bool collect(ReplyTarget& client) {
+        if (state.load(std::memory_order_acquire) != State::ready)
+            return false;
+        if (client.request)
+            client.request->received = std::chrono::steady_clock::now();
+        client.append(std::move(target.output));
+        target.output.clear();
+        target.request = nullptr;
+        state.store(State::idle, std::memory_order_relaxed);
+        return true;
+    }
+};
+
+// Socket and parser stay with the origin. The normal return channel is
+// a promise. Selecting a slot never constructs a promise's shared state.
+using ReplyPromise = std::promise<std::string>;
+using SharedReplySlot = std::shared_ptr<ReplySlot>;
+using ReturnPath = std::variant<ReplyPromise, SharedReplySlot>;
 struct Forwarded {
     size_t origin;
     Args args;
     bool resp3, get;
-    std::promise<std::string> reply;
+    ReturnPath reply;
     RequestTrace* request;
     std::string spare;
 };
@@ -32,7 +79,7 @@ struct Inbox {
     std::mutex mutex;
     std::deque<Forwarded> jobs;
     std::atomic<size_t> depth = 0, forwarded = 0, accepted = 0;
-    std::atomic<size_t> loans = 0;
+    std::atomic<size_t> loans = 0, reply_slots = 0;
     std::atomic<size_t> early_local = 0, early_forwarded = 0, early_partial = 0, early_failed = 0;
     std::atomic<size_t> keys = 0, reads = 0, writes = 0, epoch = 0, cleaned = 0;
     std::atomic<size_t> logical = 0, hits = 0, misses = 0, commands = 0, rejected = 0;
@@ -114,11 +161,24 @@ struct Inbox {
     std::future<std::string> post(size_t origin, Args args, bool resp3, bool get,
                                   RequestTrace* request = nullptr, std::string* output = nullptr) {
         std::future<std::string> result;
+        enqueue(origin, std::move(args), resp3, get, request, output, {}, &result);
+        return result;
+    }
+    bool post_slot(const SharedReplySlot& slot, Args args, bool resp3, bool get,
+                   RequestTrace* request = nullptr, std::string* output = nullptr) {
+        return enqueue(slot->origin, std::move(args), resp3, get, request, output, slot, nullptr);
+    }
+
+  private:
+    bool enqueue(size_t origin, Args args, bool resp3, bool get, RequestTrace* request,
+                 std::string* output, const SharedReplySlot& slot, std::future<std::string>* future) {
         {
             std::lock_guard lock(mutex);
             if (jobs.size() + inflight >= limit)
-                return {};
-            jobs.push_back({origin, std::move(args), resp3, get, {}, request, {}});
+                return false;
+            if (slot)
+                slot->begin();
+            jobs.push_back({origin, std::move(args), resp3, get, slot ? ReturnPath(slot) : ReturnPath{}, request, {}});
             // Transfer exclusive ownership only after admission. The socket
             // may still have unsent pipeline output. Never borrow those bytes
             // or retain a large MGET allocation for single-key replies.
@@ -127,15 +187,18 @@ struct Inbox {
                 jobs.back().spare.swap(*output);
                 loans.fetch_add(1, std::memory_order_relaxed);
             }
-            result = jobs.back().reply.get_future();
+            if (future)
+                *future = std::get<ReplyPromise>(jobs.back().reply).get_future();
             if (request)
                 request->posted = std::chrono::steady_clock::now();
             depth = jobs.size();
             ++forwarded;
         }
         wake();
-        return result;
+        return true;
     }
+
+  public:
     std::optional<Forwarded> pop() {
         if (!depth)
             return {};

@@ -30,6 +30,7 @@ jobs:
       - run: ctest --test-dir build --output-on-failure
       - run: /usr/bin/python3 -B tests/redis_compat.py ./build/towerd
       - run: /usr/bin/python3 -B tests/redis_compat.py ./build/towerd --reactor-group
+      - run: /usr/bin/python3 -B tests/redis_compat.py ./build/towerd --reactor-group --reply-slots
       - run: /usr/bin/python3 -B tests/witness.py ./build/towerd
       - run: /usr/bin/python3 -B tests/group_witness.py ./build/towerd
       - run: /usr/bin/python3 -B tests/native_tls.py ./build/towerd --group-witness

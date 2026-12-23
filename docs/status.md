@@ -17,6 +17,8 @@
 
 **Full-scale write schedule.** [Replaying the 100 billion IDs](live-churn.md#checking-each-owner) puts the minimum server-wide rate at 3,429,800 commands/s for one span of foreground writes on each of 64 owners in 72 hours. The timed client now accounts for acknowledgments per owner by the scheduled end. A 16,000/s soak exercises only a small fraction of this workload. [Five small restart tests](turnover.md) passed all 64,800 checks. The 800-key control met the turnover deadline. All 300 one-second windows missed the latency goal on the overloaded VM.
 
+**Reusing forwarded replies.** [One reply slot per connection](reply-slots.md) saved about three C++ allocations per forwarded GET. Scheduled GET p99 fell in all four local pairs, by 22–69%. The fastest run reached 151.5 ms on a shared VM. All 48 seconds missed the target. All 62,560 key checks passed after process loss. Keep the option off by default until separate hosts reproduce the gain under sustained load.
+
 **Sending completed replies earlier.** In [four local comparisons at two rates](socket-replies.md), a pre-poll send pass raised scheduled GET p99 in three pairs and reduced it in one. Both policies recovered after process loss and made progress on expiry and cleaning. Leave the option off. These local trials used a RAM-backed target in a shared VM.
 
 **Before admission and after reply readiness.** Even with a 5% allowance for clock rates, [both host pairs](get-bounds.md) exhausted the 250 µs budget outside those endpoints for more than 1% of GETs in every trace. The lower bound was 11.42% on the pair with long queues and 1.55% on the faster pair. On the faster pair, forwarding and local socket service both warrant a closer look.

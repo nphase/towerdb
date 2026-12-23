@@ -88,5 +88,6 @@ if __name__ == "__main__":
         print("two allowed CPUs required for group comparison")
         sys.exit(0)
     with tempfile.TemporaryDirectory() as d, serve(d+"/db", mode="periodic", shards=2 if group else 1,
-                                                 reactor=group or "--reactor" in sys.argv) as (port, _):
+                                                 reactor=group or "--reactor" in sys.argv,
+                                                 reply_slots="--reply-slots" in sys.argv) as (port, _):
         compare(d, port, 2 if group else 1)

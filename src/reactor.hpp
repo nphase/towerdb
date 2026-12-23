@@ -8,6 +8,7 @@
 #include "read_profile.hpp"
 #include "record_location.hpp"
 #include "request_trace.hpp"
+#include "reply_target.hpp"
 #ifdef TOWER_PUBLICATION_CUT
 #include "publication_cut.hpp"
 #endif
@@ -20,20 +21,6 @@
 #include <utility>
 
 namespace tower {
-// Stable until the connection is removed. A disconnect detaches the reply
-// destination, but never returns an in-flight DMA buffer to the free list.
-struct ReplyTarget {
-    std::string output;
-    bool awaiting_reply = false;
-    RequestTrace* request = nullptr;
-    void append(std::string reply) {
-        if (output.empty())
-            output = std::move(reply);
-        else
-            output += reply;
-    }
-};
-
 struct ReactorClock {
     static uint64_t thread_cpu_ns() {
         timespec stamp{};

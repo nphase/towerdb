@@ -67,6 +67,8 @@ The [queue progress experiment](progress.md) puts a limit on what a work budget 
 
 The [allocator experiment](allocator.md) separates reply ownership from allocator choice. Both allocators saw far fewer large cross-thread frees when socket buffers were reused. The 250 µs target remained inconsistent. Keep the native runtime and platform allocator as defaults, and compare the same ownership policy when evaluating another runtime.
 
+The [reply slot comparison](reply-slots.md) tests a second part of the transfer between cores. The socket owner can reuse a completion object on successive requests to different storage owners. We counted allocations on one build and timed scheduled arrivals on another so the instrumentation would leave the timing comparison unaffected.
+
 ### What changed after the replay
 
 The [paired two-host experiment](network.md#two-host-replay-with-paired-traces) separated two problems. At 3,000/s no connection had to wait for a late predecessor, but even the hot run missed 250 µs. At 4,500/s the longest short backlog on each of four traced passes began with a queued SET and a slow descriptor write. The [response controls](network.md#ping-and-cached-get-controls) found PING P99 above 340 µs even when there were no storage operations. Repeat that control with each runtime before attributing an end-to-end gain to storage scheduling. Record the first blocking operation, key distribution and actual in-window completion count alongside each latency histogram.

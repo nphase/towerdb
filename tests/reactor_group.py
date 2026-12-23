@@ -29,17 +29,26 @@ def info(c):
             for k, v in [line.split(b":", 1)] if v.isdigit()}
 
 
-def exercise(path, adaptive=False):
+def exercise(path, adaptive=False, slots=False):
     keys = [next(bytes([i]) * 256 for i in range(256) if shard(bytes([i]) * 256) == s)
             for s in range(2)]
     values = [b"a\x00" * 4096, b"\x00b" * 4096]
-    with serve(path, shards=2, reactor=True, password="guard", cache_mib=1, adaptive=adaptive) as (port, p):
+    with serve(path, shards=2, reactor=True, password="guard", cache_mib=1,
+               adaptive=adaptive, reply_slots=slots) as (port, p):
         c = Client(port)
         assert c("GET", keys[0]).startswith(b"-NOAUTH")
+        assert c("PING").startswith(b"-NOAUTH")
         assert c("AUTH", "guard") == b"+OK"
         meta = info(c)
         assert meta[b"reactor"] == 1 and meta[b"shards"] == 2
-        assert meta[b"adaptive_wake"] == adaptive
+        # Even an echo payload hashing to the other owner stays local.
+        message = keys[1 - meta[b"reactor_owner"]]
+        assert c("PING") == b"+PONG" and c("pInG", message) == message
+        after = info(c)
+        assert after[b"reactor_forwarded"] == meta[b"reactor_forwarded"] == 0
+        if slots:
+            assert after[b"reactor_0_reply_slots"] == after[b"reactor_1_reply_slots"] == 0
+        assert meta[b"adaptive_wake"] == adaptive and meta[b"reply_slots"] == slots
         assert (b"reactor_0_pipe_signals" in meta) == adaptive
         if sys.platform == "linux":
             assert meta[b"reactor_0_cpu"] != meta[b"reactor_1_cpu"]
@@ -59,6 +68,8 @@ def exercise(path, adaptive=False):
             assert [reply(c.stream), reply(c.stream)] == values
         meta = info(c)
         assert meta[b"reactor_forwarded"] >= 41 and not meta[b"reactor_inbox_depth"]
+        if slots:
+            assert meta[b"reactor_0_reply_slots"] + meta[b"reactor_1_reply_slots"] == 1
         assert meta[b"reactor_0_keys"] == meta[b"reactor_1_keys"] == 1
         assert c("HELLO", 3)[b"proto"] == b":3"
         assert c("GET", b"missing") == b"_"
@@ -72,7 +83,7 @@ def exercise(path, adaptive=False):
         c.close()
 
     with serve(path, shards=2, reactor=True, mode="periodic", flush_ms=5,
-               adaptive=adaptive, rotate=adaptive, poll_us=250 if adaptive else 0) as (port, _):
+               adaptive=adaptive, rotate=adaptive, poll_us=250 if adaptive else 0, reply_slots=slots) as (port, _):
         def pipeline(i):
             client = Client(port)
             client.socket.sendall((encode("INCR", "ctr") + encode("GET", keys[i % 2])) * 100)
@@ -203,3 +214,5 @@ if __name__ == "__main__":
         routed_checkpoint(root + "/ring")
         exercise(root + "/group")
         exercise(root + "/adaptive", adaptive=True)
+        exercise(root + "/slots", slots=True)
+        exercise(root + "/adaptive-slots", adaptive=True, slots=True)

@@ -97,6 +97,7 @@ struct Config {
     size_t overwrite_cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1, checkpoint_step_pct = 50;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
+    bool reply_slots = false;
     bool adaptive_wake = false, rotate_accept = false, reuse_replies = false, early_replies = false;
     bool trace_cpu = false, trace_work = false, trace_capacity = false, trace_progress = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
@@ -246,6 +247,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--adaptive-wake") {
             c.adaptive_wake = true;
+            continue;
+        }
+        if (k == "--reply-slots") {
+            c.reply_slots = true;
             continue;
         }
         if (k == "--early-replies") {
@@ -516,6 +521,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--yield-reads and --work-budgets require --reactor and --overlap-reads");
     if (c.adaptive_wake && (!c.reactor || c.shards < 2))
         throw std::invalid_argument("--adaptive-wake requires multiple reactors");
+    if (c.reply_slots && (!c.reactor || c.shards < 2))
+        throw std::invalid_argument("--reply-slots requires multiple reactors");
     if (c.early_replies && (!c.reactor || c.shards < 2))
         throw std::invalid_argument("--early-replies requires multiple reactors");
     if (c.reuse_replies && (!c.reactor || !c.file.empty() || c.shards < 2))
@@ -699,7 +706,9 @@ struct Client : ReplyTarget {
 #endif
     size_t lane = 0, sequence = 0;
     bool early_candidate = false;
-    bool busy() const { return awaiting_reply || pending.valid(); }
+    SharedReplySlot slot;
+    bool remote_pending() const { return slot ? slot->busy() : pending.valid(); }
+    bool busy() const { return awaiting_reply || remote_pending(); }
     std::string input;
     bool resp3 = false, auth = false, quit = false, eof = false, needs_parse = false;
     std::future<std::string> pending;
@@ -756,10 +765,13 @@ struct Server {
     // Stable across asynchronous reads, publication and origin disconnects.
     struct Delivery {
         size_t origin;
-        std::promise<std::string> reply;
+        ReplyPromise reply;
         ReplyTarget target;
     };
     std::list<Delivery> deliveries;
+    // Only owning pointers move on compaction. The reactor holds stable
+    // target addresses through DMA, deferred work and durable publication.
+    std::vector<SharedReplySlot> slot_deliveries;
     size_t commands = 0, rejected = 0;
     size_t shard(View key) const { return owner_for(key, cfg.shards); }
     void snapshot() {
@@ -909,6 +921,20 @@ struct Server {
         inbox->misses = device->cache_misses;
     }
     void deliver() {
+        if (cfg.reply_slots) {
+            std::erase_if(slot_deliveries, [&](const auto& slot) {
+                if (slot->target.awaiting_reply)
+                    return false;
+                --inbox->inflight;
+                if (slot->target.request)
+                    slot->target.request->released = steady_clock::now();
+                auto& origin = group->inboxes[slot->origin];
+                slot->publish();
+                origin.wake();
+                return true;
+            });
+            return;
+        }
         for (auto it = deliveries.begin(); it != deliveries.end();) {
             if (it->target.awaiting_reply) {
                 ++it;
@@ -927,8 +953,9 @@ struct Server {
             auto job = inbox->pop();
             if (!job)
                 break;
-            auto& target = deliveries.emplace_back(job->origin, std::move(job->reply),
-                                                    ReplyTarget{}).target;
+            auto& target = cfg.reply_slots
+                ? slot_deliveries.emplace_back(std::get<SharedReplySlot>(std::move(job->reply)))->target
+                : deliveries.emplace_back(job->origin, std::get<ReplyPromise>(std::move(job->reply)), ReplyTarget{}).target;
             if (cfg.reuse_replies)
                 target.output.swap(job->spare);
             target.request = job->request;
@@ -1056,6 +1083,7 @@ struct Server {
             field("rotate_accept", cfg.rotate_accept);
             field("reuse_replies", cfg.reuse_replies);
             field("early_replies", cfg.early_replies);
+            field("reply_slots", cfg.reply_slots);
             field("reactor_owner", owner);
             field("reactor_forwarded", routed);
             field("reactor_inbox_depth", depth);
@@ -1068,6 +1096,8 @@ struct Server {
                 if (cfg.adaptive_wake)
                     field(prefix + "pipe_signals", peer.pipe_signals);
                 field(prefix + "accepted", peer.accepted);
+                if (cfg.reply_slots)
+                    field(prefix + "reply_slots", peer.reply_slots);
                 field(prefix + "keys", sample.keys);
                 if (cfg.expiry_budget)
                     field(prefix + "expiry_interleaves", peer.expiry_interleaves);
@@ -1567,6 +1597,12 @@ struct Server {
                    bulk("standalone");
             return;
         }
+        // PING tests this authenticated connection. It has no storage
+        // key, even when the caller supplied a binary message to echo.
+        if (group && op == "PING" && a.size() <= 2) {
+            out += a.size() == 2 ? bulk(a[1]) : "+PONG\r\n";
+            return;
+        }
         if (op == "QUIT") {
             out += "+OK\r\n";
             client.quit = true;
@@ -1614,12 +1650,22 @@ struct Server {
             client.request = requests->start(client.lane, client.sequence++, get,
                                              steady_clock::now(), owner, id);
         if (group && id != owner) {
-            client.pending = group->inboxes[id].post(owner, std::move(a), client.resp3, get,
-                                                     client.request, cfg.reuse_replies ? &out : nullptr);
-            if (!client.pending.valid()) {
-                inbox->rejected = ++rejected;
-                out += "-BUSY reactor inbox full\r\n";
+            auto& destination = group->inboxes[id];
+            auto* spare = cfg.reuse_replies ? &out : nullptr;
+            if (cfg.reply_slots) {
+                if (!client.slot) {
+                    client.slot = std::make_shared<ReplySlot>(owner);
+                    inbox->reply_slots.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (destination.post_slot(client.slot, std::move(a), client.resp3, get, client.request, spare))
+                    return;
+            } else {
+                client.pending = destination.post(owner, std::move(a), client.resp3, get, client.request, spare);
+                if (client.pending.valid())
+                    return;
             }
+            inbox->rejected = ++rejected;
+            out += "-BUSY reactor inbox full\r\n";
             return;
         }
         if (reactor) {
@@ -1643,7 +1689,9 @@ struct Server {
         }
     }
     void collect_reply(Client& c) {
-        if (c.pending.valid() && c.pending.wait_for(seconds(0)) == std::future_status::ready) {
+        if (c.slot) {
+            c.slot->collect(c);
+        } else if (c.pending.valid() && c.pending.wait_for(seconds(0)) == std::future_status::ready) {
             auto reply = c.pending.get();
             if (c.request)
                 c.request->received = steady_clock::now();
@@ -1727,10 +1775,10 @@ struct Server {
             if (c.tls && (!c.auth || !c.tls->can_start_write()))
                 continue;
 #endif
-            const bool forwarded = c.pending.valid();
+            const bool forwarded = c.remote_pending();
             if (forwarded)
                 collect_reply(c);
-            if (c.pending.valid())
+            if (c.remote_pending())
                 continue;
             c.early_candidate = false;
             // An 8 KiB bulk value plus RESP framing fits. Large arrays
@@ -2162,6 +2210,8 @@ struct Server {
                 workers.emplace_back(std::make_unique<Worker>(cfg, i, wake[1]));
         }
         if (group) {
+            if (cfg.reply_slots)
+                slot_deliveries.reserve(Inbox::limit);
 #ifdef __linux__
             inbox->cpu = sched_getcpu();
             if (inbox->cpu < 0)
@@ -2367,7 +2417,7 @@ struct Server {
         if (group) {
             snapshot();
             deliver();
-            if (inbox->depth || inbox->inflight || !deliveries.empty())
+            if (inbox->depth || inbox->inflight || !deliveries.empty() || !slot_deliveries.empty())
                 throw std::logic_error("incomplete reactor drain");
         }
         if (watch && device->progress_trace)

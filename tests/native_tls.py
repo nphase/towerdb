@@ -31,7 +31,8 @@ def environment(root):
 
 def invalid(root):
     bind = ["--mtls-bind", HOST]
-    for options in (["--early-replies"], ["--reactor", "--early-replies"],
+    for options in (["--reply-slots"], ["--reactor", "--reply-slots"],
+                    ["--early-replies"], ["--reactor", "--early-replies"],
                     ["--mtls-pending", "1"], ["--profile-handshakes"],
                     [*bind, "--mtls-pending", "0"], [*bind, "--mtls-pending", "513"],
                     [*bind, "--mtls-pending", "1", "--mtls-pending", "2"]):
@@ -273,10 +274,11 @@ def exercise(root, owners, *options):
     print("verified native TLS admission, pipelining, slow reader and recovery", owners, flush=True)
 
 
-def early_delivery(root):
+def early_delivery(root, slots=False):
     ctx = context(root)
+    prefix = "ready-slot" if slots else "ready"
     with serve(root, 2, "--early-replies", "--durability", "durable",
-               prefix="ready") as (port, proc):
+               *(["--reply-slots"] if slots else []), prefix=prefix) as (port, proc):
         pipeline(ctx, port)
         backpressure(ctx, port)
         # Queue enough single-value replies to exceed a slow reader's
@@ -312,15 +314,19 @@ def early_delivery(root):
             sock.sendall(encode("INFO"))
             stats = dict(line.split(b":", 1) for line in reply(reader).splitlines() if b":" in line)
             assert stats[b"early_replies"] == b"1"
+            assert int(stats[b"reply_slots"]) == slots
+            if slots:
+                assert sum(int(stats[f"reactor_{i}_reply_slots".encode()]) for i in range(2)) >= 37
             for i in range(2):
                 assert int(stats[f"reactor_{i}_early_failed".encode()]) == 0
             sent = sum(int(stats[f"reactor_{i}_early_forwarded".encode()]) for i in range(2))
         proc.kill()
         assert proc.wait(10) == -signal.SIGKILL
-    with serve(root, 2, "--durability", "durable", prefix="ready") as (port, _), connect(ctx, port) as (s, f):
+    with serve(root, 2, "--durability", "durable", prefix=prefix) as (port, _), connect(ctx, port) as (s, f):
         authenticate(s, f)
         s.sendall(encode("INFO")+b"".join(encode("GET", k) for k in KEYS))
-        assert b"early_replies:0" in reply(f).splitlines()
+        status = reply(f).splitlines()
+        assert b"early_replies:0" in status and b"reply_slots:0" in status
         assert [reply(f) for _ in KEYS] == VALUES
     print("verified TLS pre-poll reply order and cold restart, early forwarded", sent, flush=True)
 
@@ -573,6 +579,7 @@ with tempfile.TemporaryDirectory() as tmp:
         invalid(root)
         if multiple:
             early_delivery(root)
+            early_delivery(root, slots=True)
         for owners in ([0, 1, 2] if multiple else [0, 1]):
             exercise(root, owners)
             admission(root, owners)

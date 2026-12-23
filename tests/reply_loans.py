@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Real sockets and 50 ms delayed SPDK reads on the disposable owners-loans target."""
+import os
+from pathlib import Path
+import signal
 import socket
 import struct
 import sys
@@ -24,16 +27,29 @@ def wait_for(client, field, pred):
 
 
 refused(1, b"requires multiple SPDK reactors", "--reuse-replies")
-assert sys.argv[1:] in ([], ["--early-replies"])
-early = bool(sys.argv[1:])
+pid, options = int(sys.argv[1]), sys.argv[2:]
+assert pid > 1 and Path(f"/proc/{pid}/exe").resolve().name == "nvmf_tgt"
+status = Path(f"/proc/{pid}/status")
+assert f"PPid:\t{os.getppid()}" in status.read_text().splitlines()
+assert set(options) <= {"--early-replies", "--reply-slots"}
+early = "--early-replies" in options
 with serve(2, "--initialize", "--reuse-replies", "--rotate-accept", "--adaptive-wake",
-           *sys.argv[1:]) as (_, client):
+           *options) as (_, client):
     assert client.info()["early_replies"] == early
+    assert client.info()["reply_slots"] == ("--reply-slots" in options)
     for group, pair in zip(keys, values):
         for k, v in zip(group, pair):
             assert client.set(k, v)
+    # Observe on the socket owner. Maintenance on the storage owner can
+    # synchronously drain pending reads and stall its own INFO commands.
+    origin = client.info()["reactor_owner"]
     c = connect()
-    remote = 1 - info(c)[b"reactor_owner"]
+    if info(c)[b"reactor_owner"] != origin:
+        c.close()
+        c = connect()
+    assert info(c)[b"reactor_owner"] == origin
+    wait_for(client, "connected_clients", lambda n: n == 2)
+    remote = 1 - origin
     a, b, missing = keys[remote]
     va, vb = values[remote]
     prefix = f"reactor_{remote}_"
@@ -51,13 +67,24 @@ with serve(2, "--initialize", "--reuse-replies", "--rotate-accept", "--adaptive-
     assert [reply(c.stream) for _ in range(5)] == [va, b"+PONG", vb, [va, vb, va], va]
     # Close after admission while the target is holding a delayed read.
     before = client.info()[prefix+"reply_loans"]
-    c.socket.sendall(encode("GET", b))
-    wait_for(client, prefix+"reply_loans", lambda n: n == before + 1)
-    # A loan is counted when posted. The destination increments inflight
-    # only when it takes the request. Require both before disconnecting.
-    wait_for(client, prefix+"inflight", lambda n: n > 0)
-    c.socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-    c.close()
+    # The 50 ms delay alone can elapse between two INFO observations.
+    # Hold this fixture's target until the old socket has been dropped
+    # and the socket owner can still respond without storage.
+    try:
+        os.kill(pid, signal.SIGSTOP)
+        deadline = time.monotonic() + 2
+        while "T (stopped)" not in status.read_text():
+            assert time.monotonic() < deadline
+            time.sleep(.001)
+        c.socket.sendall(encode("GET", b))
+        wait_for(client, prefix+"reply_loans", lambda n: n == before + 1)
+        wait_for(client, prefix+"inflight", lambda n: n == 1)
+        c.socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        c.close()
+        wait_for(client, "connected_clients", lambda n: n == 1)
+        assert client.ping() and client.info()[prefix+"inflight"] == 1
+    finally:
+        os.kill(pid, signal.SIGCONT)
     fresh = connect()
     assert fresh("PING") == b"+PONG"
     wait_for(client, prefix+"inflight", lambda n: n == 0)
@@ -69,7 +96,8 @@ with serve(2, "--initialize", "--reuse-replies", "--rotate-accept", "--adaptive-
     fresh.close()
 
 with serve(2) as (_, client):
-    assert not client.info()["reuse_replies"] and not client.info()["early_replies"]
+    meta = client.info()
+    assert not meta["reuse_replies"] and not meta["early_replies"] and not meta["reply_slots"]
     for group, pair in zip(keys, values):
         assert client.mget(group) == [*pair, None]
 print("verified forwarded GET buffer ownership, pipeline, disconnect and restart")

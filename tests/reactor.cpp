@@ -62,7 +62,7 @@ void adaptive_notifications() {
     // notification before poll returns must share the same byte.
     auto& origin = peers.inboxes[0];
     require(origin.arm());
-    job->reply.set_value("value");
+    std::get<ReplyPromise>(job->reply).set_value("value");
     origin.wake();
     origin.wake();
     require(read(origin.event[0], bytes, sizeof(bytes)) == 1 && origin.pipe_signals == 1);
@@ -107,7 +107,7 @@ void admission_limits() {
         if (!i)
             require(!owner.post(0, {"SET", "blocked", "write"}, false, false).valid());
         --owner.inflight;
-        job->reply.set_value(std::move(job->args[1]));
+        std::get<ReplyPromise>(job->reply).set_value(std::move(job->args[1]));
         require(replies[i].get() == std::to_string(i));
     }
     require(!owner.pop() && !owner.depth && !owner.inflight);
@@ -126,7 +126,7 @@ void reply_loans() {
         auto job = owner.pop();
         require(future.valid() && job && !owner.loans && job->spare.empty());
         require(out == bytes && out.data() == data);
-        job->reply.set_value("ok");
+        std::get<ReplyPromise>(job->reply).set_value("ok");
         --owner.inflight;
         require(future.get() == "ok");
     };
@@ -149,7 +149,7 @@ void reply_loans() {
     std::array<View, 1> pieces{value};
     append_bulk(target.output, pieces);
     require(target.output.data() == buffer);
-    job->reply.set_value(std::move(target.output));
+    std::get<ReplyPromise>(job->reply).set_value(std::move(target.output));
     --owner.inflight;
     out = future.get();
     require(out.data() == buffer && out == bulk(value));
@@ -162,7 +162,7 @@ void reply_loans() {
     auto dropped = owner.pop();
     require(dropped && dropped->spare.data() == buffer && owner.loans == 2);
     append_bulk(dropped->spare, pieces);
-    dropped->reply.set_value(std::move(dropped->spare));
+    std::get<ReplyPromise>(dropped->reply).set_value(std::move(dropped->spare));
     --owner.inflight;
     require(out == "+OK\r\n" && !owner.depth && !owner.inflight);
 }
