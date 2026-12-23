@@ -144,6 +144,8 @@ The opt-in [circular log](docs/ring.md) accepted all **231,024 scheduled writes*
 
 [Reclamation traces](docs/reclaim-traces.md) show that 76.9% of late GET queue time overlapped cleaning in four wall-clock runs. Relocation writes accounted for 51.7% of the overlap. Sampling owner CPU time at every phase increased late requests, so it remains optional.
 
+[Time-based cleanup pacing](docs/cleaner-duty.md) lets an owner pause between automatic cleaner turns. It defaults off.
+
 [Pacing cleanup by page count](docs/reclaim-pacing.md) remains experimental. [Measuring writes until the server settled](docs/settled-cleaning.md) showed 46–47% lower controller write volume with pacing in two pairs at 16,000 keys and only 2.3% lower write volume in one pair at 200,000 keys. GET p99 reached 8.88 seconds with pacing and 17.92 seconds by default in the larger pair. Both recovered all expected records and expiries.
 
 [Full checkpoints after cleanup](docs/quiet-pass.md) wrote 10.9 bytes per byte freed at 16,000 keys and 75.2 at 200,000 keys. All 16 cold verification scans passed, including restarts during a checkpoint. [Per-shard checkpoint requests](docs/server.md#checkpoint-commands) are off by default.

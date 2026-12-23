@@ -81,14 +81,17 @@ def live_order():
 PARTIAL = (64, 124, 124, 64)
 CACHES = (0, 128, 128, 0, 128, 0, 0, 128)
 ROTATIONS = (2, 512, 512, 2, 512, 2, 2, 512)
+DUTIES = (0, 33, 33, 0, 33, 0, 0, 33)
 
 
 def wire_order(suite="wire"):
     if suite == "pcie-partial":
         return [f"cycle-nativeinlinepartial{size}plain-16000-mtls-58000-packed-{i//2+1}"
                 for i, size in enumerate(PARTIAL)]
-    if suite in ("pcie-rotation", "pcie-cache"):
-        kind, sizes = ("cache", CACHES) if suite == "pcie-cache" else ("rotate", ROTATIONS)
+    paired = {"pcie-rotation": ("rotate", ROTATIONS), "pcie-cache": ("cache", CACHES),
+              "pcie-duty": ("duty", DUTIES)}
+    if suite in paired:
+        kind, sizes = paired[suite]
         return [f"cycle-nativeinline{kind}{size}{mode}-16000-mtls-58000-packed-{i//4+1}"
                 for i, size in enumerate(sizes)
                 for mode in ["trace" if i % 4 < 2 else "plain"]]
@@ -147,7 +150,7 @@ def wire_order(suite="wire"):
 TARGET_WATCHED = ("targetwatch", "reportcpu")
 OWNER_WATCHED = ("ownerwatch", *TARGET_WATCHED)
 MULTI = ("multidrive", *OWNER_WATCHED)
-COMMANDS = ("pcie-commands", "pcie-rotation", "pcie-cache")
+COMMANDS = ("pcie-commands", "pcie-rotation", "pcie-cache", "pcie-duty")
 MAINTENANCE = ("pcie-maintenance", *COMMANDS, "pcie-partial")
 SPACE = ("pcie-space", "pcie-sockets", "pcie-minute", *MAINTENANCE)
 PCIE = ("pcie", *SPACE)
@@ -166,6 +169,9 @@ def space_arm(case):
     if suite == "pcie-minute":
         return dict(region="minute-1", slot=25, pages=131072, trace=True, clients=20)
     index = wire_order(suite).index(case) + 1
+    if suite == "pcie-duty":
+        return dict(region=f"duty-{index}", slot=index+89, pages=131072, clients=20,
+                    trace="trace" in case, pace=False, rotation=512, duty=DUTIES[index-1])
     if suite == "pcie-partial":
         return dict(region=f"partial-{index}", slot=index+69, pages=131072, clients=20,
                     trace=False, pace=False, rotation=512, cache=PARTIAL[index-1])
@@ -387,8 +393,10 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     scratch_fields = {"scratch_slot", "scratch_device_pages", "scratch_pcie"}
     cache = suite in ("pcie-cache", "pcie-partial") or (local_maintenance and "cache_trial" in row)
     check(("cache_trial" in row) == ("reopened_cache_mib" in row) == cache, "cache trial identity")
+    duty = suite == "pcie-duty"
+    check(("reclaim_duty_pct" in m) == duty, "unexpected duty control")
     check(("SIZ" in row) == cache and not (cache and "rotation_trial" in row) and
-          ("rotation_trial" in row or cache) == ("scratch_descriptor_pages" in m), "missing control identity")
+          ("rotation_trial" in row or cache or duty) == ("scratch_descriptor_pages" in m), "missing control identity")
     if "publication_trace" in row:
         check(row["publication_trace"] == 1 and gaps and suite in SPACE, "invalid publication recording")
     if "worker_gaps" in row:
@@ -417,6 +425,10 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
             check(hits >= row["GET_HIT"]["samples"] and misses == reads == 0, "resident cache evidence")
         else:
             check(hits == misses == 0 and reads >= row["GET_HIT"]["samples"], "uncached evidence")
+    if duty:
+        expected.update(reclaim_duty_pct=control["duty"], reclaim_pause_us=0, scratch_descriptor_pages=512)
+        check(row.get("cold_reopen") == 1 and bool(row.get("publication_trace")) == gaps,
+              "missing duty comparison evidence")
     if suite == "pcie-rotation":
         check(row.get("rotation_trial") == control["slot"]-53, "missing rotation schedule")
         expected["scratch_descriptor_pages"] = control["rotation"]
@@ -444,7 +456,7 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
             expected["pace_reclaim"] = int(control["pace"])
         regions = {"pcie": 9, "pcie-space": 48, "pcie-sockets": 80, "pcie-minute": 81,
                    "pcie-maintenance": 113, "pcie-commands": 129, "pcie-rotation": 226, "pcie-cache": 258,
-                   "pcie-partial": 274}[suite]
+                   "pcie-partial": 274, "pcie-duty": 370}[suite]
         check(m["scratch_device_pages"] >= regions*131072 and row.get("rebind_ns", 0) > 0
               and row["reopen_ns"] > 0
               and row["verified_by_owner"] == [layout(n).count(i) for i in range(4)],
@@ -545,6 +557,18 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
             check(type(hits) is int and 0 <= hits <= e["writes"]
                   and (hits > 0) == enabled and hits + o["probe_reads"] <= e["writes"] + e["errors"],
                   "inconsistent overwrite counts")
+        if duty:
+            check(3 <= o["ring_min_free_pages"] < 32768 and o["ring_retired_pages"] > 0 and
+                  o["ring_relocated_pages"] <= o["ring_retired_pages"], "cleaner reserve or progress")
+            fields = ("ring_reclaim_growth", "ring_reclaim_timer", "ring_reclaim_pressure")
+            check(all((k in o) == bool(control["duty"]) for k in fields), "cleaner timer coverage")
+            if control["duty"]:
+                growth, timer, pressure = (o[k] for k in fields)
+                # The first automatic slice starts without a predecessor.
+                # A start can race the final INFO sample before process loss.
+                check(growth == 0 and timer >= 0 and pressure >= 0 and
+                      timer + pressure in (o["ring_async_commits"]-1, o["ring_async_commits"]),
+                      "cleaner timer accounting")
         check(("ttl_probe_reads" in o) == (timed or traced or live), "wrong probe coverage")
         if live:
             runs, peak = o["ring_extra_runs"], o["ring_extra_max_ns"]

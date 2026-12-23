@@ -106,7 +106,7 @@ struct Config {
     bool group_probes = false, early_probes = false, async_mget = false, share_gets = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
-    size_t ring_start_pct = 0, expiry_budget = 0, reclaim_pause_us = 0;
+    size_t ring_start_pct = 0, expiry_budget = 0, reclaim_pause_us = 0, reclaim_duty_pct = 0;
     bool async_appends = false, async_reclaim = false, async_expiry = false;
     bool trace_reclaim_cpu = false, pack_reclaim = false, ring_cache = false;
     bool coalesce_reclaim_reads = false, pace_reclaim = false, wide_reclaim = false;
@@ -378,6 +378,8 @@ Config options(int argc, char** argv) {
                 throw std::invalid_argument("--resume-gets expects clean, commit, queued, probes, independent or maintenance");
         } else if (k == "--ring-start-pct")
             c.ring_start_pct = number(v, 95);
+        else if (k == "--reclaim-duty-pct")
+            c.reclaim_duty_pct = number(v, 99);
         else if (k == "--reclaim-pause-us")
             c.reclaim_pause_us = number(v, 10000);
         else if (k == "--checkpoint-step-pct")
@@ -436,6 +438,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--ring-cache requires --ring and a positive --cache-mib");
     if (c.pack_reclaim && c.format != Engine::Format::ring)
         throw std::invalid_argument("--pack-reclaim requires --ring");
+    if (c.reclaim_duty_pct && (!c.async_reclaim || c.pace_reclaim || c.reclaim_pause_us))
+        throw std::invalid_argument("--reclaim-duty-pct requires --async-reclaim without --pace-reclaim or --reclaim-pause-us");
     if (c.pace_reclaim && (!c.async_reclaim || c.reclaim_pause_us))
         throw std::invalid_argument("--pace-reclaim requires --async-reclaim without --reclaim-pause-us");
     if (c.reclaim_pause_us && !c.async_reclaim)
@@ -796,6 +800,7 @@ struct Server {
                 inbox->ring_data_pages.store(engine->pages() - engine->gap_pages(), std::memory_order_relaxed);
                 inbox->ring_wraps.store(engine->ring_stats.wraps, std::memory_order_relaxed);
                 inbox->retired_pages.store(engine->checkpoints.retired_pages, std::memory_order_relaxed);
+                inbox->min_free_pages.store(engine->checkpoints.min_free_pages, std::memory_order_relaxed);
                 inbox->relocated_pages.store(engine->ring_stats.relocated, std::memory_order_relaxed);
             }
             inbox->ring_cleanup_pending.store(busy || engine->copying() || engine->needs_cleaning(),
@@ -822,7 +827,7 @@ struct Server {
             inbox->reclaim_read_pages = reactor->reclaim_read_pages;
             inbox->reclaim_reused_pages = reactor->reclaim_reused_pages;
             inbox->reclaim_reads_saved = reactor->reclaim_reads_saved;
-            if (cfg.pace_reclaim) {
+            if (cfg.pace_reclaim || cfg.reclaim_duty_pct) {
                 inbox->reclaim_growth = reactor->reclaim_growth_slices;
                 inbox->reclaim_timer = reactor->reclaim_timer_slices;
                 inbox->reclaim_pressure = reactor->reclaim_pressure_slices;
@@ -1060,6 +1065,7 @@ struct Server {
                     field(prefix + "ring_cleanup_pending", peer.ring_cleanup_pending);
                     field(prefix + "ring_data_pages", peer.ring_data_pages);
                     field(prefix + "ring_retired_pages", peer.retired_pages);
+                    field(prefix + "ring_min_free_pages", peer.min_free_pages);
                     field(prefix + "ring_relocated_pages", peer.relocated_pages);
                     field(prefix + "ring_wraps", peer.ring_wraps);
                     field(prefix + "commit_generations", sample.epoch);
@@ -1085,7 +1091,7 @@ struct Server {
                     field(prefix + "ring_reclaim_reused_pages", peer.reclaim_reused_pages);
                     field(prefix + "ring_async_reads_saved", peer.reclaim_reads_saved);
                     field(prefix + "ring_async_writes", peer.reclaim_writes);
-                    if (cfg.pace_reclaim) {
+                    if (cfg.pace_reclaim || cfg.reclaim_duty_pct) {
                         field(prefix + "ring_reclaim_growth", peer.reclaim_growth);
                         field(prefix + "ring_reclaim_timer", peer.reclaim_timer);
                         field(prefix + "ring_reclaim_pressure", peer.reclaim_pressure);
@@ -1281,6 +1287,7 @@ struct Server {
             field("ring_resumed_gets", reactor->resumed_gets);
         field("scale_reclaim", cfg.scale_reclaim);
         field("reclaim_pause_us", cfg.reclaim_pause_us);
+        field("reclaim_duty_pct", cfg.reclaim_duty_pct);
         field("allow_shard_checkpoints", cfg.allow_shard_checkpoints);
         field("pace_reclaim", cfg.pace_reclaim);
         field("wide_reclaim", cfg.wide_reclaim);
@@ -1376,7 +1383,7 @@ struct Server {
                 field("ring_reclaim_reused_pages", reactor->reclaim_reused_pages);
                 field("ring_async_reads_saved", reactor->reclaim_reads_saved);
                 field("ring_async_writes", reactor->reclaim_writes);
-                if (cfg.pace_reclaim) {
+                if (cfg.pace_reclaim || cfg.reclaim_duty_pct) {
                     field("ring_reclaim_growth", reactor->reclaim_growth_slices);
                     field("ring_reclaim_timer", reactor->reclaim_timer_slices);
                     field("ring_reclaim_pressure", reactor->reclaim_pressure_slices);
@@ -1997,6 +2004,8 @@ struct Server {
             reactor->enable_scaled_reclaim();
         if (cfg.pace_reclaim)
             reactor->enable_page_pacing();
+        if (cfg.reclaim_duty_pct)
+            reactor->set_reclaim_duty(cfg.reclaim_duty_pct);
         if (cfg.reclaim_pause_us)
             reactor->set_reclaim_pause(cfg.reclaim_pause_us);
         if (cfg.resume_gets != ResumeGets::off)

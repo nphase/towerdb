@@ -27,7 +27,7 @@ def value(i):
     return key(i) + b"x" * (8192-8)
 
 
-def run(root, seastar, combine=False, paced=False, wide=False, priority=False):
+def run(root, seastar, combine=False, paced=False, wide=False, priority=False, duty=False):
     # 1,023 extents fit 146 full seven-extent slices and one tail.
     # Each full slice has two read runs. The relocation output wraps
     # after 341 extents, splitting one five-plus-two slice into three runs.
@@ -39,7 +39,9 @@ def run(root, seastar, combine=False, paced=False, wide=False, priority=False):
         with image.open("xb") as file:
             os.posix_fallocate(file.fileno(), 0, 4096 * 4096)
     opts = flags(75)
-    opts = opts[opts.index("--ring"):] + (["--pace-reclaim"] if paced else ["--reclaim-pause-us", "4000"])
+    opts = opts[opts.index("--ring"):]
+    opts += (["--reclaim-duty-pct", "25"] if duty else
+             ["--pace-reclaim"] if paced else ["--reclaim-pause-us", "4000"])
     if wide:
         opts.append("--wide-reclaim")
     if priority:
@@ -51,7 +53,8 @@ def run(root, seastar, combine=False, paced=False, wide=False, priority=False):
             for i in range(0, KEYS-1, 7):
                 check(client.msetnx({key(k): value(k) for k in range(i, i+7)}), "failed initial group")
             before = client.info()
-            check(before["pace_reclaim"] == paced and before["reclaim_pause_us"] == (0 if paced else 4000)
+            check(before["pace_reclaim"] == paced and before["reclaim_pause_us"] == (0 if paced or duty else 4000)
+                  and before["reclaim_duty_pct"] == (25 if duty else 0)
                   and not before["checkpoints"] and before["keys"] == KEYS-1
                   and before["checkpoint_active_pages"] == 3066,
                   "started cleaning too soon")
@@ -89,11 +92,13 @@ def run(root, seastar, combine=False, paced=False, wide=False, priority=False):
             check(end["ring_async_writes"] == (294 if wide else 257), "wrong wrapped output runs")
             if wide:
                 pacing.update(wide=end["ring_wide_commits"])
-            if paced:
+            if paced or duty:
                 reasons = {k: end[f"ring_reclaim_{k}"] for k in ("growth", "timer", "pressure")}
                 check(reasons == dict(growth=0, timer=commits-1, pressure=0) and
-                      elapsed >= (1 if wide else 2)*10**9, "idle relocation did not wait for the timer")
+                      (duty or elapsed >= (1 if wide else 2)*10**9), "idle relocation did not wait for the timer")
                 pacing.update(reasons)
+                if duty:
+                    pacing.update(duty_pct=end["reclaim_duty_pct"])
             kill(proc)
     with target(root, images, 1) as counters:
         with serve(1, "--ring", "--ring-start-pct", "95", limit=2048) as (proc, client):
@@ -112,7 +117,9 @@ def run(root, seastar, combine=False, paced=False, wide=False, priority=False):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--compare-reads", action="store_true")
-    cli.add_argument("--pace-reclaim", action="store_true")
+    pace = cli.add_mutually_exclusive_group()
+    pace.add_argument("--pace-reclaim", action="store_true")
+    pace.add_argument("--duty", action="store_true")
     cli.add_argument("--wide-reclaim", action="store_true")
     cli.add_argument("--yield-reclaim", action="store_true")
     args = cli.parse_args()
@@ -129,7 +136,13 @@ if __name__ == "__main__":
     refused(1, b"--pace-reclaim requires", "--pace-reclaim")
     refused(1, b"--pace-reclaim requires", "--ring", "--async-reclaim", "--pace-reclaim",
             "--reclaim-pause-us", "1")
+    for pct in ("0", "100", "-1", "50.0"):
+        refused(1, b"invalid numeric option", "--reclaim-duty-pct", pct)
+    refused(1, b"--reclaim-duty-pct requires", "--reclaim-duty-pct", "25")
+    for other in (["--pace-reclaim"], ["--reclaim-pause-us", "1"]):
+        refused(1, b"--reclaim-duty-pct requires", "--ring", "--async-reclaim",
+                "--reclaim-duty-pct", "25", *other)
     for runtime in (False, True):
         for combine in ((False, True) if args.compare_reads else (False,)):
             with tempfile.TemporaryDirectory() as tmp:
-                run(Path(tmp), runtime, combine, args.pace_reclaim, args.wide_reclaim, args.yield_reclaim)
+                run(Path(tmp), runtime, combine, args.pace_reclaim, args.wide_reclaim, args.yield_reclaim, args.duty)

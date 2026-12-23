@@ -1203,7 +1203,7 @@ static void wide_reclaim_cuts(bool merged, bool reuse = false) {
 // The first relocation leaves five pages at the end of the device.
 // Resume either on the idle timer after one SET or on growth from the
 // second SET. Both paths wrap and reuse space retired by the first flush.
-static void paced_cuts(bool timer) {
+static void paced_cuts(bool timer, bool duty = false) {
     CopyMedia base;
     Engine seed(base, 16, true, ring);
     const std::string old(8192, 'o'), next(8192, 'n');
@@ -1225,12 +1225,18 @@ static void paced_cuts(bool timer) {
                 BasicReactor<testing::VirtualClock> r(media, db, nullptr, "durable", 10, 2, true,
                                                        true, {time}, true, 1, true, false, false,
                                                        false, true, true);
-                r.enable_page_pacing();
+                if (duty)
+                    r.set_reclaim_duty(25);
+                else
+                    r.enable_page_pacing();
                 media.remaining = boundary;
                 media.tear = tear;
+                r.advance();
+                if (duty)
+                    time.steady = 1;
                 for (int i = 0; i < 64; ++i)
                     r.advance();
-                check_ring(r.reclaim_commits == 1 && r.timeout_ms() == 10);
+                check_ring(r.reclaim_commits == 1 && r.timeout_ms() == (duty ? 3 : 10));
                 for (int i = 0; i < (timer ? 1 : 2); ++i) {
                     Args set{"SET", std::to_string(i), next};
                     check_ring(r.dispatch(replies[i], set, false, false));
@@ -1241,7 +1247,7 @@ static void paced_cuts(bool timer) {
                         check_ring(r.reclaim_commits == 1 && !r.reclaiming());
                 }
                 if (timer)
-                    time.steady = 10;
+                    time.steady = duty ? 4 : 10;
                 for (int i = 0; i < 64 && r.reclaim_commits < 2; ++i)
                     r.advance();
                 check_ring(r.reclaim_commits == 2 && db.ring_stats.wraps == 1);
@@ -1269,7 +1275,7 @@ static void paced_cuts(bool timer) {
         }
     }
     check_ring(acks > 0 && traces > acks);
-    std::cout << (timer ? "timer " : "growth ") << traces << " paced cuts, " << acks
+    std::cout << (duty ? "duty " : timer ? "timer " : "growth ") << traces << " paced cuts, " << acks
               << " after first ACK passed\n";
 }
 
@@ -1487,6 +1493,7 @@ int main() {
     wide_reclaim_cuts(true, true);
     paced_cuts(false);
     paced_cuts(true);
+    paced_cuts(true, true);
     expiry_cuts(false);
     expiry_cuts(true);
     ring_cuts(false);

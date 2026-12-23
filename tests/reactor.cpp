@@ -1693,6 +1693,104 @@ void reclaim_pause(bool explicit_pass, bool expiry, bool paced = false) {
     require(bool(reopened.get("60", 0)) == !expiry);
 }
 
+void reclaim_duty(size_t pct, int cost, int delay, bool expiry = false, bool explicit_pass = false) {
+    Media io;
+    Engine db(io, 100, true, Engine::Format::ring);
+    db.enable_expiry_budget(8);
+    const std::string value(8192, 'v');
+    for (size_t i = 0; i < 68; ++i)
+        db.put({std::to_string(i), value, expiry && i == 60 ? 1001u : 0u});
+    db.commit();
+    if (explicit_pass)
+        db.checkpoint();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, true, false, false, false, true, false, false, true);
+    auto rejects = [](auto fn) {
+        try {
+            fn();
+            require(false);
+        } catch (const std::invalid_argument&) {
+        }
+    };
+    rejects([&] { r.set_reclaim_duty(0); });
+    rejects([&] { r.set_reclaim_duty(100); });
+    r.set_reclaim_duty(pct);
+    rejects([&] { r.set_reclaim_pause(10); });
+    rejects([&] { r.enable_page_pacing(); });
+    r.advance();
+    require(r.copy_inflight());
+    time.steady = cost / 2;
+    while (io.current_stage() != AsyncCommit::Stage::final_flush)
+        r.advance();
+    time.steady = cost;
+    for (int i = 0; !r.reclaim_commits && i < 16; ++i)
+        r.advance();
+    require(r.reclaim_commits == 1 && db.copying() && !r.publishing() && io.order.empty());
+    if (expiry) {
+        ++time.wall;
+        require(!r.timeout_ms());
+        for (int i = 0; i < 64; ++i)
+            r.advance();
+        require(r.expiry_commits == 1 && r.reclaim_commits == 1 && !r.publishing());
+    }
+    if (delay) {
+        ReplyTarget set, get;
+        send(r, set, {"SET", "48", "new"});
+        send(r, get, {"GET", "48"});
+        for (int i = 0; i < 64; ++i)
+            r.advance();
+        require(set.output == "+OK\r\n" && get.output == bulk("new"));
+        // A maintenance tick or foreground flush can wake the owner
+        // earlier. Neither should erase the cleaner's existing deadline.
+        time.steady = cost + delay - 1;
+        r.advance();
+        require(r.reclaim_commits == 1 && !r.publishing() && r.timeout_ms() == 1);
+    }
+    time.steady = cost + delay;
+    require(!r.timeout_ms());
+    r.advance();
+    require(r.reclaiming() && r.reclaim_timer_slices == !explicit_pass && !r.reclaim_pressure_slices);
+    r.shutdown();
+    Engine reopened(io, 100, false, Engine::Format::ring);
+    require(reopened.get("48", 0)->value == (delay ? "new" : value));
+    require(bool(reopened.get("60", 0)) == !expiry);
+}
+
+void reclaim_duty_restart(bool manual) {
+    Media io;
+    Engine db(io, 100, true, Engine::Format::ring);
+    const std::string value(8192, 'v');
+    // Extent zero is obsolete. Retiring it takes occupancy from 189 to
+    // 186 pages, below the automatic trigger. One more SET crosses it.
+    for (int i = 0; i < 63; ++i)
+        db.put({std::to_string(i == 62 ? 0 : i), value});
+    db.commit();
+    require(db.needs_cleaning());
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, true, false, false, false, true);
+    r.set_reclaim_duty(25);
+    r.advance();
+    time.steady = 2;
+    for (int i = 0; i < 64; ++i)
+        r.advance();
+    require(!db.copying() && !db.needs_cleaning() && r.reclaim_commits == 1);
+    ReplyTarget set;
+    send(r, set, {"SET", "2", value});
+    for (int i = 0; i < 64; ++i)
+        r.advance();
+    require(set.output == "+OK\r\n" && db.needs_cleaning() && r.timeout_ms() == 6);
+    if (manual)
+        db.checkpoint();
+    else
+        time.steady = 8;
+    require(!r.timeout_ms());
+    r.advance();
+    require(r.reclaiming() && r.reclaim_timer_slices == !manual);
+    r.shutdown();
+}
+
 void reclaim_growth() {
     Media io;
     Engine db(io, 100, true, Engine::Format::ring);
@@ -1738,7 +1836,7 @@ void reclaim_growth() {
 }
 
 void reclaim_pressure(bool space, bool scale = false, bool timed = false, bool pause = false,
-                      bool paced = false) {
+                      bool paced = false, bool duty = false) {
     Media io;
     Engine db(io, 100, true, Engine::Format::ring);
     const std::string old(8192, 'o'), next(8192, 'n');
@@ -1757,6 +1855,8 @@ void reclaim_pressure(bool space, bool scale = false, bool timed = false, bool p
         r.enable_page_pacing();
     if (pause)
         r.set_reclaim_pause(10000); // Frozen clock. Pressure must override the timer.
+    if (duty)
+        r.set_reclaim_duty(25);
     if (timed)
         r.enable_async_ttl_sets(false, true);
     ReplyTarget set, after, unrelated;
@@ -1766,6 +1866,8 @@ void reclaim_pressure(bool space, bool scale = false, bool timed = false, bool p
     r.advance();
     while (io.current_stage() != AsyncCommit::Stage::final_flush)
         r.advance();
+    if (duty)
+        time.steady = 1;
     // Carry a read into the next window and complete it after the new
     // sources. A read of the queued key still cannot pass the SET.
     r.advance();
@@ -1788,6 +1890,8 @@ void reclaim_pressure(bool space, bool scale = false, bool timed = false, bool p
         require(r.reclaim_pressure_slices >= r.reclaim_extra_slices && !r.reclaim_timer_slices);
         require(r.reclaim_growth_slices == size_t(space));
     }
+    if (duty)
+        require(r.reclaim_pressure_slices >= 1 && !r.reclaim_growth_slices);
     require(!r.reclaim_early_slices && r.reclaim_limit_hits == !space);
     r.shutdown();
     require(unrelated.output == bulk(old) && after.output == bulk(space ? next : old));
@@ -3861,7 +3965,17 @@ int main() {
     reclaim_pause(false, false, true);
     reclaim_pause(false, true, true);
     reclaim_pause(true, false, true);
+    reclaim_duty_restart(false);
+    reclaim_duty_restart(true);
+    reclaim_duty(25, 2, 6);
+    reclaim_duty(50, 4, 4, true);
+    reclaim_duty(1, 2, 10);
+    reclaim_duty(99, 1980, 10);
+    reclaim_duty(50, 4, 0, false, true);
+    reclaim_duty(25, 0, 0);
     reclaim_growth();
+    reclaim_pressure(true, true, false, false, false, true);
+    reclaim_pressure(false, true, false, false, false, true);
     reclaim_pressure(true, true, false, false, true);
     reclaim_pressure(false, true, false, false, true);
     reclaim_pressure(true, true, false, true);
