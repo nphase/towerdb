@@ -30,6 +30,8 @@ The [reactor tests](../tests/reactor.cpp) cover a blocked publication, an expiry
 
 With separate reads, the first controller sample covering the entire pass arrived 3.22 s after the last SET on native and 3.00 s on Seastar. [Earlier pacing behavior](results/reclaim-reads/idle-drain-control.jsonl) in the same container took 7.85 s and 8.76 s respectively. These are single observations in a shared VM, including polling overhead. Both controls recovered all values.
 
+The [settled comparisons](idle-drain.md) measure writes through confirmed idle and verify the entire population after process loss.
+
 ## Idle progress and recovery
 
 The [idle test](../ci/cleaning_idle.py) loads 1,023 full-size values on one file-backed SPDK NVMe/TCP namespace. The last SET crosses the trigger. With no further client commands, both [native and Seastar](results/reclaim-reads/page-idle.jsonl) completed 256 publications, including 255 timer starts, zero growth starts and zero pressure starts. The target received 1,023 source reads. Each run verified every value after killing and restarting the server and target. Verification wrote zero bytes.
