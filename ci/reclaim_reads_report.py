@@ -353,6 +353,8 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
             half = cleaning_plan(dict(plan, commands=plan["commands"]//2),
                                  dict(row["load"]["routing"], ring_start_pct=row["trial_pct"]), plan["rate"])
             summary["read_interval"] = read_interval.verify(row, stream, summary, half)
+            summary["read_interval"]["delay"] = dict(timing["late_gets"], after_get=timing["after_get"],
+                                                     after_set=timing["after_set"])
         elif order in ROOM_ORDERS:
             from cleanup_room import split
             check(settled and not post_cleanup, "need a settled run without a checkpoint")

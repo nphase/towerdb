@@ -26,6 +26,12 @@ Matched seconds are the read-only seconds during which two INFO observations ent
 
 Cleaning commits during reads span the first INFO sample through the final stable observation. Idle confirmed measures from the last SET acknowledgment until the second unchanged observation, including the sampling delay. Stale space counts data pages beyond the three pages per surviving full value. First bytes include writes through the settled read-only period. Resumed bytes include all writes after that until the final settlement. Times in the final idle column start when the driver exits.
 
+The table with cleaning and quiet columns shows **medians of one-second p99s**, so each complete second counts once. These differ from the pooled phase p99s above them. The cleaning columns compare the matched seconds defined above. The quiet columns include only seconds that began after both runs confirmed idle and ended by the start of both final observations. Transition seconds and the end of the interval can fall into neither group. The full phase and the deadline counts still include them. RTT is the time from dispatch through reply verification.
+
+The resumed write ratio divides all controller bytes written after resumption through the final settlement by incoming SET bytes, using 8 bytes per key plus 8,192 per value. The last column is the relocated data portion of that same ratio. Descriptors, new data and expiry remain in the total.
+
+The last table splits late GETs into four disjoint groups across the entire run. RTT alone, dispatch alone, or each separately reached 250 µs, or only the sum reached 250 µs. Dispatch includes waiting for the prior reply on that connection. The two wait columns count **all** GETs that arrived while the previous GET or SET was unfinished. The late subset can overlap any of the four groups. Even a brief wait counts. This cannot tell us which replies would have met the deadline if issued on a different connection.
+
 ## Short pilot
 
 The [two pilot runs](results/reclaim-reads/continuous/pilot) started from the same four images. Each verified 15,661 surviving values and 339 absences after a forced restart. The client received every reply on schedule by each second boundary. There were still 54 individual GETs taking at least 250 µs. The read-only GET p99 was 114.7 µs for both arms.
@@ -44,6 +50,16 @@ The [two pilot runs](results/reclaim-reads/continuous/pilot) started from the sa
 |---|---:|---:|---:|---:|---:|---:|---:|
 | 1-H | 4 | 0.50 | 2,689 | 372,002,816 | 374,312,960 | 3,195 | 0.48 |
 | 2-E | 1,884 | 1.00 | 2,690 | 206,483,456 | 221,478,912 | 3,201 | 0.48 |
+
+| Run | Cleaning GET µs | Cleaning RTT µs | Quiet seconds | Quiet GET µs | Quiet RTT µs | Quiet late | Quiet failing seconds | Resumed write ratio | Of which copies |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-H | 108.4 | 107.4 | 1 | 119.2 | 119.2 | 2 | 0 | 16.91 | 13.58 |
+| 2-E | 111.7 | 110.8 | 1 | 124.8 | 124.8 | 7 | 0 | 10.00 | 7.21 |
+
+| Run | GETs ≥250 µs | RTT only | Dispatch only | Both | Sum only | Waited on GET | Waited on SET | Late with prior wait | Slowest GET µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-H | 31 | 24 | 5 | 0 | 2 | 0 | 0 | 0 | 828.2 |
+| 2-E | 23 | 18 | 1 | 0 | 4 | 0 | 0 | 0 | 1,030.0 |
 
 ## Million-key setup
 
@@ -78,9 +94,25 @@ In [four runs](results/reclaim-reads/continuous/early) at 3,000/s, pacing and id
 | 3-D | 201,904 | 14.00 | 18,190 | 11,846,492,160 | 11,435,384,832 | 23,250 | 12.56 |
 | 4-A | 7,077 | 1.50 | 18,191 | 39,389,147,136 | 34,581,315,584 | 23,249 | 0.49 |
 
-After reintroducing writes, pacing saved 66.9–67.0% of controller bytes at nearly identical final occupancy. The comparison includes the final cleanup after the last SET. Across both mixed minutes and both cleanups the savings were 68.5–68.7%. It took about 14 seconds to confirm idle during continuous reads with pacing, compared with 1.5–2.0 seconds in the controls.
+| Run | Cleaning GET µs | Cleaning RTT µs | Quiet seconds | Quiet GET µs | Quiet RTT µs | Quiet late | Quiet failing seconds | Resumed write ratio | Of which copies |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-A | 106.6 | 103.7 | 14 | 100.9 | 100.7 | 103 | 1 | 156.30 | 142.26 |
+| 2-D | 140.4 | 140.2 | 14 | 108.2 | 107.8 | 10 | 0 | 51.65 | 45.65 |
+| 3-D | 132.1 | 131.5 | 14 | 106.8 | 106.4 | 9 | 0 | 51.65 | 45.65 |
+| 4-A | 109.8 | 109.6 | 14 | 110.4 | 110.2 | 2 | 0 | 156.19 | 142.16 |
 
-Of 1,584,000 GETs, 448 took at least 250 µs. The one failing second out of 600 came in [run 1-A](results/reclaim-reads/continuous/early/1-A/stream.txt) at second 77, well after the ordinary cleaner was idle. There were 78 late GETs out of 3,000. Scheduled p99 reached 383.5 µs, dispatch delay p99 reached 2.3 µs and round-trip p99 reached 373.2 µs. There was no backlog at the second boundary. Those percentiles describe separate distributions. The stream cannot establish what delayed the replies. All 216,000 SETs succeeded and all four million key checks passed.
+| Run | GETs ≥250 µs | RTT only | Dispatch only | Both | Sum only | Waited on GET | Waited on SET | Late with prior wait | Slowest GET µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-A | 167 | 155 | 7 | 0 | 5 | 0 | 0 | 0 | 1,064.0 |
+| 2-D | 92 | 78 | 4 | 0 | 10 | 0 | 0 | 0 | 1,153.5 |
+| 3-D | 96 | 73 | 9 | 0 | 14 | 0 | 0 | 0 | 837.8 |
+| 4-A | 93 | 72 | 8 | 0 | 13 | 0 | 0 | 0 | 988.3 |
+
+The median one-second p99 during paced cleanup exceeded the ordinary run by 33.8 and 22.3 µs. The round-trip measurements moved in the same direction. During the 14 complete seconds after both arms had settled, the difference shrank to +7.4 and −3.6 µs. Separating storage time from the rest of the round trip would require per-request traces.
+
+After reintroducing writes, pacing saved 66.9–67.0% of controller bytes at nearly identical final occupancy. The comparison includes the final cleanup after the last SET. Across both mixed minutes and both cleanups the savings were 68.5–68.7%. Even the paced runs wrote 51.65 bytes per incoming SET byte after resumption. Copies of live data accounted for 45.65 of those bytes. It took about 14 seconds to confirm idle during continuous reads with pacing, compared with 1.5–2.0 seconds in the controls.
+
+Of 1,584,000 GETs, 448 took at least 250 µs. In 378 cases the round trip alone reached the deadline. No GET waited behind a previous reply. The one failing second out of 600 came in [run 1-A](results/reclaim-reads/continuous/early/1-A/stream.txt) at second 77, well after the ordinary cleaner was idle. There were 78 late GETs out of 3,000. Scheduled p99 reached 383.5 µs, dispatch delay p99 reached 2.3 µs and round-trip p99 reached 373.2 µs. There was no backlog at the second boundary. Those percentiles describe separate distributions. The stream cannot establish what delayed the replies. All 216,000 SETs succeeded and all four million key checks passed.
 
 ## Reproduce
 

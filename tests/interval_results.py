@@ -9,9 +9,9 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"ci"))
-from read_interval_report import compare, tables
+from read_interval_report import compare, latency, summarize, tables
 from live_schedule import Versions
-from stream_check import verify
+from stream_check import check_waits, verify
 
 records = root / "docs/results/reclaim-reads/continuous"
 report = (root/"docs/read-interval.md").read_text()
@@ -33,10 +33,20 @@ def checked(series, order, n, rate):
         assert t["gets"] == sum(s["gets"] for s in r["phases"])
         assert t["sets"] == sum(s["sets"] for s in r["phases"])
         assert t["late"] == sum(s["late"] for s in r["phases"])
+        delay = r["delay"]
+        assert t["late"] == sum(delay[k] for k in ("rtt_only", "dispatch_only", "both", "combined"))
+        if rate == 3000 and series in ("pilot", "early"):
+            assert delay["after_get"] == delay["after_set"] == delay["blocked"] == 0
         assert t["missed"] == sum(s["deadlines"]["missed_seconds"] for s in r["phases"])
         assert r["written"] + r["resumed"] == t["write_bytes"]
         assert r["matched"]["gets"] == len(r["indices"])*rate
         assert r["read_commits"] >= r["matched"]["lower_bound"]
+        assert r["quiet"]["gets"] == len(r["quiet_indices"])*rate
+        assert not set(r["quiet_indices"]).intersection(r["indices"])
+        assert r["matched"]["late"] + r["quiet"]["late"] <= reads["late"]
+        assert r["quiet"]["lower_bound"] == 0
+        assert r["resumed_ratio"] == (t["write_bytes"] - r["written"])/(8200 * resumed["sets"])
+        assert r["copy_ratio"] == (t["settlement"]["relocated"] - r["copied"])*4096/(8200 * resumed["sets"])
         assert 0 < r["first_stable_ns"] < r["confirmed_ns"] < gap*10**9
         live = receipt["recovered"]["live"]
         assert live["commands"] == 2*half*rate and live["rate"] == rate and live["read_seconds"] == gap
@@ -47,7 +57,9 @@ def checked(series, order, n, rate):
     return rows
 
 
+assert latency(summarize([])) == "— | —"
 pilot = checked("pilot", "HE", 16000, 3000)
+assert all(t["read_interval"]["quiet_indices"] == [3] for t in pilot)
 assert [t["read_interval"]["read_commits"] for t in pilot] == [4, 1884]
 assert all(t["missed"] == 0 and t["read_interval"]["indices"] == [1] for t in pilot)
 
@@ -61,6 +73,7 @@ def million(series, order, rate, late, missed):
         control, experiment = ordinary["read_interval"], paced["read_interval"]
         assert control["indices"] == experiment["indices"] and experiment["indices"]
         assert experiment["read_commits"] > control["read_commits"]
+        assert experiment["quiet_indices"] == control["quiet_indices"]
     return rows
 
 
@@ -69,6 +82,9 @@ assert early[0]["read_interval"]["phases"][1]["deadlines"]["worst_second"] == 17
 for control, paced in (early[:2], early[:1:-1]):
     a, d = control["read_interval"], paced["read_interval"]
     assert d["indices"] == list(range(1, 15))
+    assert d["quiet_indices"] == list(range(16, 30))
+    assert d["matched"]["median_ns"] - a["matched"]["median_ns"] > 22000
+    assert abs(d["quiet"]["median_ns"] - a["quiet"]["median_ns"]) < 8000
     assert a["matched"]["missed"] == d["matched"]["missed"] == 0
     assert abs(d["stale"] - a["stale"]) <= 3
     assert .330 <= d["resumed"]/a["resumed"] <= .331
@@ -84,12 +100,27 @@ def reject(run):
     raise AssertionError("inconsistent read interval accepted")
 
 
+# One late GET waited behind a SET. One on-time GET waited behind a GET.
+waits = dict(GET=dict(samples=2), SET=dict(samples=1),
+             GET_SUM=dict(dispatch_ns=120000, rtt_ns=290000, elapsed_ns=410000),
+             DISPATCH=dict(after_get=1, after_set=1, blocked_ns=70000, other_ns=50000),
+             GET_LATE=dict(rtt_only=0, dispatch_only=0, both=0, combined=1,
+                           dispatch_ns=110000, rtt_ns=200000, blocked=1, blocked_ns=61000))
+check_waits(waits, 1)
+for field, value in (("blocked", 2), ("blocked_ns", 0), ("blocked_ns", 70001), ("blocked_ns", 59999)):
+    invalid = deepcopy(waits)
+    invalid["GET_LATE"][field] = value
+    reject(lambda: check_waits(invalid, 1))
+
+
 with tempfile.TemporaryDirectory() as tmp:
     folder = Path(tmp)/"pilot"
     shutil.copytree(records/"pilot", folder)
     log = folder/"2-E"/"stream.txt"
     valid = log.read_text()
     for old, new in [
+        ("after_get=0", "after_get=1"),
+        (" blocked=0 ", " blocked=1 "),
         ("read_seconds=4", "read_seconds=3"),
         ("live_format=4", "live_format=2"),
         ("PHASE index=2", "PHASE index=3"),

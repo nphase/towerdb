@@ -65,6 +65,28 @@ class DeadlineCounts:
                     most_late_gets=self.worst_late, worst_second=self.worst_second)
 
 
+def check_waits(rows, late_count):
+    """Reconcile waits on prior replies with the late GET subset."""
+    from reactor_report import LATE, validate_dispatch, validate_late
+    wait, late = rows["DISPATCH"], rows["GET_LATE"]
+    check(wait.keys() == {"after_get", "after_set", "blocked_ns", "other_ns"}
+          and late.keys() == LATE | {"blocked", "blocked_ns"}, "wrong GET timing fields")
+    gets = rows["GET"]["samples"]
+    validate_dispatch(rows)
+    validate_late(rows, gets)
+    waited = wait["after_get"] + wait["after_set"]
+    # Each counted wait consumes at least one nanosecond. On-time
+    # replies have a strictly smaller total budget than the deadline.
+    timely = waited - late["blocked"]
+    timely_ns = wait["blocked_ns"] - late["blocked_ns"]
+    check(late["blocked"] <= late_count and 0 <= timely <= gets - late_count
+          and late["blocked"] <= late["blocked_ns"] <= late["dispatch_ns"]
+          and bool(late["blocked_ns"]) == bool(late["blocked"])
+          and timely <= timely_ns <= (TARGET_NS - 1)*timely
+          and timely_ns <= rows["GET_SUM"]["dispatch_ns"] - late["dispatch_ns"],
+          "invalid prior waits for late GETs")
+
+
 def check_phase(row, index, begin, end, counts, maximum, rate):
     """Validate an aggregate histogram against all of its one-second windows."""
     check(set(row) == {"index", "gets", "sets", "late", "p99_ns", "set_p99_ns",
@@ -375,6 +397,7 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
             # period. Only mixed rounds contribute to the version ledger.
             first, pause = half * rate // 20, read_seconds * rate // 20
             result["completed_per_lane"] = [n - min(pause, max(0, n-first)) for n in completed]
+            check_waits(rows, counts.late)
             result.update(phases=phases, start_ns=start_ns)
         elif p["live_format"] == 2:
             # Timing varies between runs of the same schedule. Keep it
@@ -402,6 +425,8 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
                                 rtt_p99_ns=rows["GET"]["rtt_p99_ns"],
                                 dispatch_ns=rows["GET_SUM"]["dispatch_ns"],
                                 **rows["DISPATCH"])
+        if read_seconds:
+            result["timing"]["late_gets"] = rows["GET_LATE"]
     if client is not None:
         check(client.info().get("durability") == "durable", "expected durable acknowledgments")
         # No writes may race the check. Wait out even the last timed SET.

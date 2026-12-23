@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+from statistics import median
 
 from drain_report import load
 from durable_report import check
@@ -22,6 +23,8 @@ def read_windows(folder, trial):
     pause = windows[half:-half]
     check(sum(w["gets"] for w in pause) == reads["gets"] and not any(w["sets"] for w in pause),
           "wrong read-only windows")
+    confirmed = first["last_set_ns"] + trial["read_interval"]["confirmed_ns"]
+    last_sample = sample_rows[-1]["start_ns"]
     result = []
     for i, w in enumerate(pause):
         # Both INFO requests must start and finish during this same
@@ -32,12 +35,15 @@ def read_windows(folder, trial):
         if len(within) >= 2:
             commits = sum(b["ring_async_commits"] - a["ring_async_commits"]
                           for a, b in zip(within[0]["owners"], within[-1]["owners"], strict=True))
-        result.append(dict(w, elapsed=i+1, commits=commits))
+        result.append(dict(w, elapsed=i+1, commits=commits,
+                           quiet=confirmed <= begin and end <= last_sample))
     return result
 
 
 def summarize(windows):
-    return dict(windows=len(windows), lower_bound=sum(w["commits"] for w in windows),
+    return dict(median_ns=median(w["p99_ns"] for w in windows) if windows else None,
+                median_rtt_ns=median(w["rtt_p99_ns"] for w in windows) if windows else None,
+                windows=len(windows), lower_bound=sum(w["commits"] for w in windows),
                 gets=sum(w["gets"] for w in windows), late=sum(w["late"] for w in windows),
                 missed=sum(not meets_deadline(w["gets"], w["late"], w["p99_ns"], w["max_ns"])
                            for w in windows), worst=max((w["p99_ns"] for w in windows), default=None))
@@ -53,12 +59,30 @@ def compare(folder, order):
         ordinary, paced = sorted(pair, key=lambda t: "pacing" in t)
         check("pacing" not in ordinary and "pacing" in paced, "expected one paced run")
         windows = read_windows(folder/paced["trial"], paced)
+        control = read_windows(folder/ordinary["trial"], ordinary)
         matched = [w["elapsed"] for w in windows if w["commits"]]
-        for t in pair:
-            periods = windows if t is paced else read_windows(folder/t["trial"], t)
-            t["read_interval"]["matched"] = summarize([w for w in periods if w["elapsed"] in matched])
-            t["read_interval"]["indices"] = matched
+        quiet = [w["elapsed"] for w, other in zip(windows, control, strict=True)
+                 if w["quiet"] and other["quiet"]]
+        for t, periods in ((ordinary, control), (paced, windows)):
+            r = t["read_interval"]
+            r["matched"] = summarize([w for w in periods if w["elapsed"] in matched])
+            r["indices"] = matched
+            r["quiet"] = summarize([w for w in periods if w["elapsed"] in quiet])
+            r["quiet_indices"] = quiet
+            # A SET carries an eight-byte key and a full value. Include
+            # the final drain and count only relocated data as copies.
+            logical = (8 + 8192) * r["phases"][2]["sets"]
+            r["resumed_ratio"] = r["resumed"] / logical
+            r["copy_ratio"] = r["resumed_copied"] * 4096 / logical
+            check(not r["quiet"]["lower_bound"] and 0 <= r["copy_ratio"] < r["resumed_ratio"],
+                  "unbalanced quiet period or resumed traffic")
     return trials
+
+
+def latency(data):
+    if not data["windows"]:
+        return "— | —"
+    return f'{data["median_ns"]/1000:,.1f} | {data["median_rtt_ns"]/1000:,.1f}'
 
 
 def tables(trials):
@@ -85,6 +109,24 @@ def tables(trials):
         r, s = t["read_interval"], t["settlement"]
         yield (f'| {t["trial"]} | {r["read_commits"]:,} | {r["confirmed_ns"]/NS:.2f} | {r["stale"]:,} | '
                f'{r["written"]:,} | {r["resumed"]:,} | {s["stale_pages"]:,} | {s["confirmed_ms"]/1000:.2f} |')
+    yield ""
+    yield "| Run | Cleaning GET µs | Cleaning RTT µs | Quiet seconds | Quiet GET µs | Quiet RTT µs | Quiet late | Quiet failing seconds | Resumed write ratio | Of which copies |"
+    yield "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    for t in trials:
+        r = t["read_interval"]
+        active, quiet = r["matched"], r["quiet"]
+        yield (f'| {t["trial"]} | {latency(active)} | {quiet["windows"]} | {latency(quiet)} | '
+               f'{quiet["late"]:,} | {quiet["missed"]} | {r["resumed_ratio"]:.2f} | {r["copy_ratio"]:.2f} |')
+    yield ""
+    yield "| Run | GETs ≥250 µs | RTT only | Dispatch only | Both | Sum only | Waited on GET | Waited on SET | Late with prior wait | Slowest GET µs |"
+    yield "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    for t in trials:
+        r = t["read_interval"]
+        d = r["delay"]
+        peak = max(p["max_ns"] for p in r["phases"])
+        yield (f'| {t["trial"]} | {t["late"]:,} | {d["rtt_only"]:,} | {d["dispatch_only"]:,} | '
+               f'{d["both"]:,} | {d["combined"]:,} | {d["after_get"]:,} | {d["after_set"]:,} | '
+               f'{d["blocked"]:,} | {peak/1000:,.1f} |')
 
 
 if __name__ == "__main__":
