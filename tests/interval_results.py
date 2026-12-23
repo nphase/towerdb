@@ -248,6 +248,7 @@ for t in trials:
     assert [q["gets"] for q in r["phases"]] == [816000, 480000, 816000]
     assert bool(r["pending"]) == (r["confirmed_ns"] is None)
     assert "written" not in r and "resumed" not in r
+    assert t["prefix"]["full_spans"] == 0
 for table in "\n".join(read_backlog_report.tables(trials)).split("\n\n"):
     assert table in duty_report
 assert sum(t["late"] for t in trials) == 423405 and sum(t["missed"] for t in trials) == 592
@@ -318,6 +319,68 @@ with tempfile.TemporaryDirectory() as tmp:
             end["owners"] = [[0, 0]]*4
         path.write_text(json.dumps(row))
         reject(lambda: compare(folder, "EJ"))
+
+
+def placement_runs(series, long):
+    rows = compare(duty_records/series, "EKKE")
+    for t, name in zip(rows, "EKKE", strict=True):
+        assert t["client_cpus"] == ([10, 11] if name == "E" else [11, 13])
+        assert t["seconds"] == (70 if long else 16) and t["keys"] == 16000
+        assert (t["gets"], t["sets"], t["expired"]) == ((976000, 144000, 999) if long else (42600, 5400, 339))
+        assert t["trial_pct"] == 76 and "pacing" in t and "duty" not in t["read_interval"]
+        assert t["prefix"]["full_spans"] == (6 if long else 0)
+        assert t["prefix"]["minimum_acked"] == (35199 if long else 1330)
+        turn = t["turnover"]
+        if long:
+            assert 3*(min(turn["scheduled"]) - turn["backlog"]) >= 16514
+            assert turn["by_second"] == 10 and turn["gets"] == 840000
+            assert turn["scheduled"] == [6016, 5845, 6022, 6117]
+            assert turn["by_second"] + turn["seconds"] == t["seconds"]
+            assert t["settlement"]["changed"] == 16000 and t["settlement"]["repeated"] == 128000
+        else:
+            assert not turn and t["write_bytes"] == 427696128
+            assert t["read_interval"]["tail_bounds"]["rtt"] == 16
+            assert t["read_interval"]["delay"]["after_set"] == t["read_interval"]["delay"]["after_get"] == 0
+    for table in "\n".join(tables(rows)).split("\n\n"):
+        if any(k in table for k in ["Client CPUs", "RTT alone", "Minimum SETs by deadline"]):
+            assert table in duty_report
+    return rows
+
+
+short_runs = placement_runs("mask", False)
+assert sum(t["late"] for t in short_runs) == 16146
+span_runs = placement_runs("span", True)
+assert sum(t["late"] for t in span_runs) == 176130
+assert [t["missed"] for t in span_runs] == [70, 49, 64, 70]
+assert [t["turnover"]["missed"] for t in span_runs] == [60, 40, 54, 60]
+assert sum(t["read_interval"]["tail_bounds"]["rtt"] for t in span_runs) == 217
+assert sum(t["read_interval"]["tail_bounds"]["still_missed"] for t in span_runs) == 247
+for shared, separate in (span_runs[:2], span_runs[:1:-1]):
+    assert shared["p99_ms"] > separate["p99_ms"] > separate["rtt_p99_ms"] > .25
+    assert all(a["p99_ns"] > b["p99_ns"] for a, b in zip(shared["read_interval"]["phases"],
+                                                        separate["read_interval"]["phases"], strict=True))
+
+# Keep the global totals unchanged while corrupting individual owners.
+with tempfile.TemporaryDirectory() as tmp:
+    pair = Path(tmp)/"cpu"
+    for name in ("1-E", "2-K"):
+        shutil.copytree(duty_records/"span"/name, pair/name)
+    path = pair/"1-E"/"verified.json"
+    saved = json.loads(path.read_text())
+    for mutation in ("client", "core", "turnover", "sets_in_window", "expired", "changed"):
+        row = deepcopy(saved)
+        if mutation == "client":
+            row["placement"]["client"] = [11, 13]
+        elif mutation == "core":
+            row["placement"]["topology"][10][2] = 7
+        elif mutation == "turnover":
+            row["recovered"]["turnover"]["in_window"] = False
+        else:
+            values = row["recovered"]["owner_counts"][mutation]
+            values[0] += 1
+            values[1] -= 1
+        path.write_text(json.dumps(row))
+        reject(lambda: compare(pair, "EK"))
 
 
 # One late GET waited behind a SET. One on-time GET waited behind a GET.

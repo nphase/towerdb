@@ -71,7 +71,7 @@ To inspect [all failed seconds](results/reclaim-reads/read-duty/pilot), run the 
 
 **The comparison failed the mid-run idle check.** In the [four client streams and restart receipts](results/reclaim-reads/read-duty/fast), E and J each ran twice from identical images in reverse pair order. Each run scheduled 60 seconds of 85/15 traffic, 30 seconds of GETs, then a second mixed minute. No per-request trace ran. Every SET used durable acknowledgment. Owner 0 was still publishing at the last INFO sample in both J runs. Its data pages exceeded the largest count below the trigger by 740 and 4,774 pages respectively. The observer cannot tell whether cleanup finished in the roughly half a second remaining before writes resumed.
 
-The [strict report](../ci/read_interval_report.py) rejects these inputs. A [separate diagnostic](../ci/read_backlog_report.py) keeps the actual failure and checks the final scan, final settlement, arrival windows and observed work. Each owner has its own log. Pages to release are summed across owners without applying another owner's spare space. The old name `settled_pauses` in the receipt identifies the final sample in the read interval. It does not prove settlement. Total bytes cover the entire workload and subsequent cleanup. Neither pair qualifies for separate write amplification before and after the pause.
+The [strict report](../ci/read_interval_report.py) rejects these inputs. A [separate diagnostic](../ci/read_backlog_report.py) keeps the actual failure and checks the final scan, final settlement, arrival windows and observed work. Each owner has its own log. Pages to release are summed across owners without applying another owner's spare space. The receipt field `settled_pauses` identifies the final sample in the read interval. It does not prove settlement. Total bytes cover the entire workload and subsequent cleanup. Neither pair qualifies for separate write amplification before and after the pause.
 
 All 1,152,000 SETs succeeded. After final settlement the four process-loss scans each verified 982,000 current values and 18,000 expected absences, with no recovery writes. The same one million IDs were reused. Foreground SETs did not turn over each owner's log.
 
@@ -102,7 +102,7 @@ All 1,152,000 SETs succeeded. After final settlement the four process-loss scans
 
 In [second 107 of 1-E](results/reclaim-reads/read-duty/fast/1-E/stream.txt), the scheduled GET p99 reached 15.60 ms. Dispatch p99 was 15.02 ms and round-trip p99 was 0.86 ms. The 13,600 scheduled GETs accumulated 5.953 seconds waiting for previous replies across the 20 connections. At least 21 individual waits reached 10 ms. A separate failure was already present in that second because round trips alone exceeded the target. The counters cannot identify the first delayed operation. This is a different test from the [47 ms remote PCIe observation](remote-ssd.md#what-caused-the-47-ms-tail).
 
-Across the four runs, **8 of 600 seconds passed**. The earlier guest passed [592 of 600](read-interval.md#at-16000-operations-per-second) under a different policy comparison. There were 423,405 late GETs in 8,448,000 on this guest. At least 466 seconds failed on round-trip time alone. After subtracting prior-reply waits, at least 563 seconds would still fail on these recorded times. Splitting connections alone cannot account for the observed delays. Leave read duty off by default.
+Across the four runs, **8 of 600 seconds passed**. The earlier guest passed [592 of 600](read-interval.md#at-16000-operations-per-second) under a different policy comparison. There were 423,405 late GETs in 8,448,000 on this guest. At least 466 seconds failed on round-trip time alone. After subtracting prior-reply waits, at least 563 seconds would still fail on these recorded times. The recorded queueing accounts for only part of the delay. Leave read duty off by default.
 
 | Run | GETs ≥250 µs | RTT only | Dispatch only | Both | Sum only | Waited on GET | Waited on SET | Late with prior wait | Slowest GET µs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -123,6 +123,72 @@ Across the four runs, **8 of 600 seconds passed**. The earlier guest passed [592
 For these runs only, E selects CPUs 10 and 11 for the timed workload process and K keeps the same server settings but moves the client away from the core shared with an owner. The [driver](../ci/client_placement.py) requires one reported sibling of an owner in the original pair, selects a spare core and records the guest topology, the owners' actual CPUs and the affinity mask inherited by the latency process. There is no per-thread pinning inside that mask. The guest topology does not establish isolation on the underlying host. The observer, target, loading and post-restart scan retain their original settings.
 
 The short run uses the same schedule as the 16,000-key pilot. The second comparison uses 30 seconds of mixed 85/15 traffic, 10 seconds of reads and another 30 mixed seconds, all at 16,000/s. Each of the four runs starts with the same 16,000 keys. The previous reply still has to finish before the next request on the same socket. The [turnover calculation](idle-drain.md#foreground-turnover) charges the full outstanding backlog against every owner. Later window counts begin with the first complete second after every owner's acknowledged SET data has spanned its own log. The client p99 still includes all earlier requests.
+
+### At 3000 operations per second
+
+The [four 16-second runs](results/reclaim-reads/read-duty/mask) used the [placement driver](https://github.com/nphase/towerdb/commit/f5bbde5adbd000989eb0aea730243104c6dd177e) and the same server and client binaries as the preceding million-key test. All four started from one sealed image. Controller bytes were identical at 427,696,128 per run. All 64,000 post-restart checks passed. Each scan found 15,661 values and 339 absences.
+
+Moving from CPUs 10 and 11 to 11 and 13 lowered pooled GET p99 by 7.7 µs in one pair and raised it by 4.1 µs in the other. **All 64 seconds failed on round trips alone.** No GET waited behind an earlier reply. Of 170,400 GETs, 16,146 were late. The controller ratio is total controller bytes through final idle divided by the incoming key and value bytes for SETs.
+
+| Run | Client CPUs | GET p99 µs | RTT p99 µs | SET p99 µs | Late GETs | Failed seconds | First span by s | Failures after span | Controller ratio |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-E | 10, 11 | 331.3 | 328.7 | 601.1 | 3,325 | 16 | — | — | 9.66 |
+| 2-K | 11, 13 | 323.6 | 321.5 | 577.5 | 2,955 | 16 | — | — | 9.66 |
+| 3-K | 11, 13 | 350.7 | 348.2 | 650.2 | 5,796 | 16 | — | — | 9.66 |
+| 4-E | 10, 11 | 346.6 | 340.0 | 634.9 | 4,070 | 16 | — | — | 9.66 |
+
+| Run | Failed s | RTT alone ≥ | Dispatch alone ≥ | After removing prior waits ≥ | GETs waiting ≥10 ms, at least | Peak second | GET p99 µs | Dispatch p99 µs | RTT p99 µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-E | 16 | 16 | 0 | 16 | 0 | 3 | 368.1 | 13.4 | 367.1 |
+| 2-K | 16 | 16 | 0 | 16 | 0 | 6 | 393.7 | 8.4 | 387.6 |
+| 3-K | 16 | 16 | 0 | 16 | 0 | 2 | 864.3 | 8.3 | 864.3 |
+| 4-E | 16 | 16 | 0 | 16 | 0 | 13 | 391.7 | 14.1 | 389.6 |
+
+### Through repeated log turnover
+
+The [70-second runs](results/reclaim-reads/read-duty/span) used the same CPU masks at 16,000 operations/s. The minimum SET count is the lowest number of verified acknowledgments on any single owner by the end of the schedule. An [independent replay](../ci/reclaim_reads_report.py) visits SETs in scheduled order and checks each socket's completion count against every owner's counts from the [key-by-key restart scan](../tools/live_churn.py). It subtracts the GET-only interval from the completed rounds, counts a key as changed on its first visit and checks expiry on the last visit. This uses a fixed number of counters per lane and owner.
+
+Each log has 16,514 data pages. The foreground data from 5,505 full SETs fills one span. The count of whole spans uses the actual three pages per acknowledged SET without charging expiry, descriptors or copies. The timing of the first span uses the more conservative second-boundary calculation above. The later windows include the read-only interval. Covering a log with foreground writes does not establish steady-state wear.
+
+Each run changed every key and made 128,000 repeat SETs. The four restarts checked 15,001 current values and 999 absences apiece with zero recovery writes. Each owner acknowledged at least 35,199 SETs by the deadline. The first complete span was established by the end of second 10, leaving 60 complete seconds per run for the later comparison.
+
+**The client on separate guest cores was faster in both pairs.** Moving to CPUs 11 and 13 reduced pooled GET p99 from 373.8 to 278.0 µs and from 458.2 to 314.9 µs. Both mixed intervals and the read-only interval improved in both pairs. All 576,000 durable SETs eventually succeeded. The 27 passing seconds of 280 all used the separate mask. After the first span, that mask passed 26 of 120 seconds. The original passed zero of 120.
+
+| Run | Client CPUs | GET p99 µs | RTT p99 µs | SET p99 µs | Late GETs | Failed seconds | First span by s | Failures after span | Controller ratio |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-E | 10, 11 | 373.8 | 298.5 | 872.4 | 45,775 | 70 | 10 | 60/60 | 5.29 |
+| 2-K | 11, 13 | 278.0 | 253.7 | 797.7 | 14,880 | 49 | 10 | 40/60 | 5.29 |
+| 3-K | 11, 13 | 314.9 | 288.3 | 916.5 | 26,040 | 64 | 10 | 54/60 | 5.29 |
+| 4-E | 10, 11 | 458.2 | 352.8 | 1,069.1 | 89,435 | 70 | 10 | 60/60 | 5.29 |
+
+| Run | Minimum SETs by deadline | Full spans per owner, at least | GETs after first span | Late after first span | Worst GET p99 after first span µs |
+|---|---:|---:|---:|---:|---:|
+| 1-E | 35,199 | 6 | 840,000 | 38,331 | 475.6 |
+| 2-K | 35,199 | 6 | 840,000 | 12,640 | 335.4 |
+| 3-K | 35,199 | 6 | 840,000 | 22,023 | 366.6 |
+| 4-E | 35,199 | 6 | 840,000 | 77,957 | 544.8 |
+
+| Run | First GET p99 µs | Read-only GET p99 µs | Resumed GET p99 µs | First SET p99 µs | Resumed SET p99 µs |
+|---|---:|---:|---:|---:|---:|
+| 1-E | 392.2 | 356.4 | 361.5 | 919.6 | 825.3 |
+| 2-K | 273.9 | 213.2 | 294.4 | 748.5 | 826.4 |
+| 3-K | 315.4 | 255.7 | 328.2 | 899.1 | 933.9 |
+| 4-E | 444.9 | 461.3 | 469.5 | 984.1 | 1,130.5 |
+
+| Run | Failed s | RTT alone ≥ | Dispatch alone ≥ | After removing prior waits ≥ | GETs waiting ≥10 ms, at least | Peak second | GET p99 µs | Dispatch p99 µs | RTT p99 µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1-E | 70 | 55 | 0 | 69 | 0 | 16 | 475.6 | 201.2 | 369.2 |
+| 2-K | 49 | 35 | 0 | 47 | 0 | 62 | 335.4 | 95.5 | 306.7 |
+| 3-K | 64 | 57 | 0 | 61 | 0 | 47 | 366.6 | 101.2 | 337.4 |
+| 4-E | 70 | 70 | 0 | 70 | 0 | 52 | 544.8 | 220.9 | 413.2 |
+
+At least 217 seconds failed on round-trip time alone. Removing direct prior-reply waits from this recording leaves at least 247 failures. Even the better mask had round-trip p99 over 250 µs in both pooled runs.
+
+## Decision
+
+Use separate guest cores as a control in the next high-rate test. Keep the existing client mask available to repeat these runs. The first and last controls were much slower than the middle trials. This order does not rule out changing host load. Interleave more pairs, record CPU residency and repeat with a client on a separate host. Keep the arrival schedule, full-size replies and durable write barriers fixed.
+
+Leave the cleanup pause disabled. Repeat at one million keys with separate client cores and continue sampling beyond 30 seconds while retaining the original deadline. The smaller CPU test used E's cleanup policy in every run and cannot answer whether moving the client would let J finish on time.
 
 ## Reproduce
 

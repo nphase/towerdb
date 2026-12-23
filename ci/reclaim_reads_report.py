@@ -13,7 +13,7 @@ from insert_report import load_bounds
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
 from capacity_plan import trigger
 from cycle_ledger import expires, key_id, shard
-from live_schedule import Versions
+from live_schedule import Versions, sets_per_span
 from stream_check import fields, verify
 import client_placement
 import read_interval
@@ -66,6 +66,43 @@ def routed_writes(plan, owners):
             issued[lane] += 1
             yield slot, shard(key.to_bytes(8, "little"), owners)
     check(issued == schedule.counts, "wrong write rotation")
+
+
+@lru_cache(maxsize=32)
+def _owner_prefix(first, count, commands, ttl_ms, keys, completed):
+    """Replay SETs in arrival order, separately from the key-order recovery scan."""
+    plan = dict(first=first, count=count, commands=commands)
+    schedule = Versions(count, commands)
+    seen = [0]*20
+    changed, expired, sets, acked = ([0]*len(keys) for _ in range(4))
+    for slot, owner in routed_writes(plan, len(keys)):
+        block, lane = divmod(slot, 20)
+        sets[owner] += 1
+        acked[owner] += block < completed[lane]
+        # A lane visits every key once before repeating. Only the
+        # last visit to each key can contribute a surviving expiry.
+        changed[owner] += seen[lane] < schedule.width
+        if schedule.counts[lane] - seen[lane] <= schedule.width:
+            expired[owner] += bool(ttl_ms and expires(slot+1))
+        seen[lane] += 1
+    remaining = [n-e for n, e in zip(keys, expired, strict=True)]
+    return dict(keys=list(keys), changed=changed, expired=expired, sets=sets, sets_in_window=acked,
+                persistent=remaining, observed_keys=remaining)
+
+
+def check_owner_prefix(row, stream):
+    plan = stream["live"]
+    counts = _owner_prefix(plan["first"], plan["count"], plan["commands"], plan["ttl_ms"],
+                           tuple(row["load"]["routing"]["observed_keys"]), tuple(stream["completed_per_lane"]))
+    recovered = row["recovered"]
+    check(recovered["owner_counts"] == counts, "owner recovery or acknowledgment mismatch")
+    pages = row["pages_per_owner"]
+    required = sets_per_span(pages)
+    minimum = min(counts["sets_in_window"])
+    check(recovered["turnover"] == dict(pages_per_owner=pages, sets_required_per_owner=required,
+                                        in_window=minimum >= required, after_drain=min(counts["sets"]) >= required),
+          "incorrect foreground turnover")
+    return dict(minimum_acked=minimum, full_spans=3*minimum//(pages-2))
 
 
 def turnover_timing(path, plan, pages, rate):
@@ -245,6 +282,8 @@ def validate(row, stream, merged, *, control=False, paced=False, settled=False, 
     totals = {k: sum(owner[k] for owner in row["cleaner"]) for k in ("reads", "reads_saved", "commits")}
     check(totals["commits"] == state["checkpoints"] and bool(totals["reads_saved"]) == merged,
           "inconsistent publications")
+    if "read_seconds" in plan:
+        totals["prefix"] = check_owner_prefix(row, stream)
     if control:
         check(not any(totals.values()), "cleanup in control")
     else:

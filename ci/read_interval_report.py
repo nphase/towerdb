@@ -263,6 +263,17 @@ def tables(trials):
             yield (f'| {t["trial"]} | {cpus} | {t["p99_ms"]*1000:,.1f} | {t["rtt_p99_ms"]*1000:,.1f} | '
                    f'{t["set_p99_ms"]*1000:,.1f} | {t["late"]:,} | {t["missed"]} | {coverage} | '
                    f'{t["controller_write_ratio"]:.2f} |')
+        if any(t["turnover"] for t in trials):
+            yield ""
+            yield "| Run | Minimum SETs by deadline | Full spans per owner, at least | GETs after first span | Late after first span | Worst GET p99 after first span µs |"
+            yield "|---|---:|---:|---:|---:|---:|"
+            for t in trials:
+                span, prefix = t["turnover"], t["prefix"]
+                tail = "— | — | —"
+                if span and span["seconds"]:
+                    check(prefix["full_spans"] >= 1, "span timing contradicts acknowledged SETs")
+                    tail = f'{span["gets"]:,} | {span["late"]:,} | {span["worst_p99_ns"]/1000:,.1f}'
+                yield f'| {t["trial"]} | {prefix["minimum_acked"]:,} | {prefix["full_spans"]} | {tail} |'
 
 
 if __name__ == "__main__":
