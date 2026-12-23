@@ -10,6 +10,8 @@ sys.path.insert(0, str(root/"tools"))
 from live_schedule import Versions, turnover
 from stream_check import fields, verify
 from cycle_ledger import expires, requests, shard
+sys.path.insert(0, str(root/"ci"))
+from insert_report import churn_traffic
 
 
 def compare(count, commands):
@@ -107,7 +109,61 @@ for seconds, expected in ((3, "impossible"), (60, "requires_routing_replay"), (1
 assert Versions(20 * 1000003, 160).version(20) == 141
 
 
-def saved(stem):
+def owners(row, stream):
+    # Enumerate by scheduled request rather than inverting the permutation.
+    plan, recovered = stream["live"], row["recovered"]
+    count = plan["count"]
+    width = count // 20
+    positions = [31337 * i % width for i in range(20)]
+    written, on_time = [0]*4, [0]*4
+    deadlines = set()
+    completed = stream.get("completed_per_lane")
+    for r in range(stream["commands"] // 20):
+        for j in (0, 7, 14):
+            lane = (j-r) % 20
+            key = plan["first"] + positions[lane] * 20 + lane
+            positions[lane] = (positions[lane] + 1000003) % width
+            owner = shard(key.to_bytes(8, "little"), 4)
+            written[owner] += 1
+            if completed and r < completed[lane]:
+                on_time[owner] += 1
+            if r % 16:
+                deadlines.discard(key)
+            else:
+                deadlines.add(key)
+    expired = [0]*4
+    for key in deadlines:
+        expired[shard(key.to_bytes(8, "little"), 4)] += 1
+    counts = recovered["owner_counts"]
+    keys = row["load"]["routing"]["observed_keys"]
+    assert counts["keys"] == counts["changed"] == keys
+    assert counts["sets"] == written and counts["expired"] == expired
+    assert counts["observed_keys"] == counts["persistent"] == [k-e for k, e in zip(keys, expired)]
+    if completed is None:
+        assert plan["format"] == 1 and "turnover" not in recovered and "sets_in_window" not in counts
+        return
+    assert counts["sets_in_window"] == on_time
+    pages = row["pages_per_owner"]
+    assert recovered["turnover"] == dict(pages_per_owner=pages, sets_required_per_owner=pages//3,
+                                         in_window=3*min(on_time) >= pages-2,
+                                         after_drain=3*min(written) >= pages-2)
+    initial = row["traffic"]["load_bytes"]
+    assert row["traffic"] == churn_traffic(row["load"], recovered, initial, row["controller_bytes"])
+    # Keep the total fixed while moving a page to the wrong controller.
+    minimum = [a+b for a, b in zip(initial, row["traffic"]["set_data_bytes"])]
+    for phase in ("load", "run"):
+        before, after = list(initial), list(minimum)
+        damaged = before if phase == "load" else after
+        damaged[1] -= 4096
+        damaged[2] += 4096
+        try:
+            churn_traffic(row["load"], recovered, before, after)
+        except ValueError:
+            continue
+        raise AssertionError("accepted a missing controller page")
+
+
+def saved(stem, rate=3000):
     folder = root/"docs/results"
     path = folder/(stem + ".txt")
     row = json.loads((folder/(stem + ".json")).read_text())
@@ -132,7 +188,11 @@ def saved(stem):
     for i, size in enumerate(row["controller_bytes"]):
         assert size >= 4096 * (1 + 3 * population[i] + row["load"]["msetnx_by_owner"][i])
     assert row["before"]["checkpoints"] > 0 and row["before"]["storage_refusals"] == 0
-    assert stream["commands"] == 180000 and stream["deadlines"]["gets"] == 153000
+    assert stream["commands"] == rate * 60 and stream["deadlines"]["gets"] == rate * 51
+    if stem.startswith("turnover-"):
+        assert plan["format"] == (2 if stem.startswith("turnover-prefix-") else 1)
+        assert count == (800 if rate == 200 else 16000)
+        owners(row, stream)
     versions = Versions(count, stream["commands"])
     expired = sum(bool(v and (v-1)//20 % 16 == 0) for v in map(versions.version, range(count)))
     assert expired == recovery["expired"] and count - expired == recovery["persistent"]
@@ -156,7 +216,7 @@ def saved(stem):
     assert sum(map(expires, last.values())) == expired
     with tempfile.TemporaryDirectory() as d:
         bad = Path(d)/"changed.txt"
-        for before, after in (("live_format=1", "live_format=2"), (" w0=", " missing="),
+        for before, after in ((f"live_format={plan['format']}", "live_format=3"), (" w0=", " missing="),
                               ("LIVE ", "VERSIONS "), ("max_key_bytes=8", "max_key_bytes=256"),
                               ("verify_preload=1", "verify_preload=0"), ("live_first=", "live_first=1")):
             assert before in text
@@ -170,3 +230,8 @@ def saved(stem):
 
 saved("docker-live-churn")
 saved("docker-live-million")
+saved("turnover-baseline-2500", 2500)
+saved("turnover-baseline-2520", 2520)
+saved("turnover-prefix-200", 200)
+saved("turnover-prefix-2520", 2520)
+saved("turnover-prefix-2500", 2500)

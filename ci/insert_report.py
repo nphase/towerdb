@@ -27,6 +27,28 @@ def load_bounds(keys, owners, workers, step):
     return low, high, written(low), written(high), written(keys)
 
 
+def churn_traffic(load, recovery, initial, final):
+    """One four-controller load and timed run, with no intervening target restart."""
+    counts = load["routing"]["observed_keys"]
+    groups = load["msetnx_by_owner"]
+    recovered = recovery["owner_counts"]
+    sets = recovered["sets"]
+    check(all(len(row) == 4 and all(type(n) is int and n >= 0 for n in row)
+              for row in (initial, final, counts, groups, sets)), "invalid owner counters")
+    check(counts == recovered["keys"] and sum(counts) == load["written"] == recovery["checked"]
+          and sum(sets) * 20 == recovery["commands"] * 3
+          and all(g <= n <= 7 * g for g, n in zip(groups, counts)), "inconsistent workload")
+    # Each fresh namespace starts with one descriptor. Only MSETNX
+    # publications follow until the first timed SET on these images.
+    expected = [4096 * (1 + 3*n + g) for n, g in zip(counts, groups)]
+    check(initial == expected, "unexpected controller writes during load")
+    timed = [b-a for a, b in zip(initial, final)]
+    data = [3 * n * 4096 for n in sets]
+    check(all(n >= floor and n % 4096 == 0 for n, floor in zip(timed, data)),
+          "missing controller writes for foreground SETs")
+    return dict(load_bytes=initial, after_load_bytes=timed, set_data_bytes=data)
+
+
 def validate(rows):
     check([r["mode"] for r in rows] == list(ORDER), "incomplete insert comparison")
     check(len({r["images"] for r in rows}) == len(rows) and

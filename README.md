@@ -62,6 +62,8 @@ In [16 isolated NVMe trials](docs/write-order.md), slow writes followed repeated
 
 [One million mixed-size keys](docs/file-cycle.md) sustained 180,000 scheduled operations over one minute with 27,000 durable writes and no refusals. After killing TowerDB and its file-backed NVMe/TCP target, the checker verified 998,331 live values and 1,669 expiries. **GET p99 reached 32.93 ms** at 3,000 operations/s. All 60 seconds exceeded the 250 µs goal. The client, server and target shared one VM.
 
+[Replaying all 100 billion IDs](docs/live-churn.md#checking-each-owner) puts the 72-hour minimum for writing one full log per owner at **3,429,800 commands/s** with 64 owners, 8 KiB values and the 85/15 mix. This is a scheduling calculation. The [live deadline test](docs/turnover.md) checks actual acknowledgments on a much smaller population.
+
 [Timed updates on a completed capacity load](docs/live-churn.md) now use bounded client memory and verify every ID after restart. At one million full 8 KiB values, all 27,000 durable writes succeeded. After killing and restarting both the database and storage target, the checker verified 998,311 persistent records and 1,689 expected expiries. Scheduled GET p99 was 109.58 ms on four file-backed controllers. All 60 windows missed the goal.
 
 [Conditional inserts](docs/live-capacity.md#measuring-conditional-inserts) loaded 16,384 full values 2.7–2.9× faster with 21.3% fewer controller bytes in two local comparisons. Use `--msetnx` with the checkpointed loader to group up to seven full-size values per owner. The default remains SET NX.

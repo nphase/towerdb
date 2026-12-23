@@ -17,6 +17,7 @@ import redis
 from allocator_trial import OPTIONS
 from cleaning_seed import checksum
 from durable_report import check
+from insert_report import churn_traffic
 from resume_capacity import HOST, LOADER, OWNERS, certificates, env, four_controllers, kill, serve, target
 from route_capacity import LIMIT, parse, plan
 from reclaim_reads_report import LAYOUT_ORDERS, ORDERS, SOCKET_POLICIES, WIDTH_ORDERS, YIELD_ORDERS, control_trigger
@@ -197,6 +198,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 lap["recovery"] = counters()
                 check(not any(lap["recovery"]["bytes_written"]), "unexpected recovery writes")
             extra["pass"] = lap
+        if not comparison:
+            extra["traffic"] = churn_traffic(loaded, recovered, load_bytes, written)
         row = dict(load=loaded, recovered=recovered, reopen_ns=reopen, controller_bytes=written,
                    recovery_bytes=recovery_writes, pages_per_owner=pages, reopen_pct=reopen_pct,
                    before={k: info[k] for k in ("commit_generations", "keys", "checkpoints", "pages_written",
@@ -217,6 +220,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             if comparison:
                 kill(proc)
             else:
+                load_bytes = counters()["bytes_written"]
                 result, info, _ = issue(proc, client, output)
         written = counters()["bytes_written"]
     if not comparison:

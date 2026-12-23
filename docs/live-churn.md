@@ -149,6 +149,8 @@ The [live checker](../tools/live_churn.py) uses the inverse permutation in Pytho
 
 ### Checking the deadline
 
+In [five four-controller tests](turnover.md) all 64,800 final key checks passed. At 2,520 commands/s the repeat covered every span after draining. Only 3,501 of 22,680 SET replies arrived in the scheduled minute. The 800-key control crossed the threshold on all owners within 60 seconds. Every run missed the latency goal.
+
 A run can cover a full span only while draining late replies. The timed client now writes `live_format=2` and includes the number of replies verified by the scheduled end for each of the 20 lanes. A lane has one request outstanding at most, so this count identifies an exact prefix of the lane's request stream. The [stream checker](../tools/stream_check.py) requires their sum to match the in-window completion count and final backlog. The verifier uses the write rotation and each ID's first visit to compute `owner_counts.sets_in_window`. Its `turnover` report separates coverage by the deadline from coverage after draining on a circular log.
 
 Append `--require-turnover` to the verify command to require coverage on every owner by the scheduled end. A valid recovery still prints its JSON before a failed turnover check exits nonzero. Older format 1 streams retain their final-state checks and cannot qualify for deadline coverage. Protect the original log. Counts alone cannot authenticate a recording. The timing condition covers only the volume of accepted SETs. Check GET p99, late reads, drain time and device counters separately.
