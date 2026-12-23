@@ -138,6 +138,10 @@ def fields(parts):
 
 
 def check_send_policy(p):
+    # Preparation is a prerequisite for due sends. Report malformed
+    # preparation even when both policies appear in the same header.
+    if "prepare_depth" in p:
+        check(p["prepare_depth"] == 16 and p.get("live_format", 0) >= 2, "invalid value preparation plan")
     check(("owner_lanes" in p) == (p.get("live_format") == 5), "missing or unexpected owner lanes")
     if "owner_lanes" in p:
         check(p["owner_lanes"] == 1 and "owner_window" in p and 2 <= p["preload_owners"] <= 25
@@ -147,7 +151,7 @@ def check_send_policy(p):
               and "owner_sockets" not in p and "due_sends" not in p, "invalid owner window plan")
     if "due_sends" in p:
         check(p["due_sends"] == 2 and p["poll_workers"] == 2 and p["clients"] == 20
-              and p.get("prepare_depth") == 16 and p.get("live_format") in (2, 4)
+              and "prepare_depth" in p and p.get("live_format") in (2, 4)
               and "owner_sockets" not in p, "invalid send priority plan")
 
 
@@ -405,8 +409,7 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
     check(("prepare_depth" in p) == ("PREPARED" in rows), "missing value preparation evidence")
     if "prepare_depth" in p:
         stats = rows.pop("PREPARED")
-        check(live and p["live_format"] >= 2 and p["prepare_depth"] == 16
-              and set(stats) == {"total", "deferred", "overdue"}
+        check(set(stats) == {"total", "deferred", "overdue"}
               and stats["total"] == offered and 0 <= stats["overdue"] <= stats["deferred"] <= offered,
               "invalid value preparation totals")
         preparation = dict(depth=p["prepare_depth"], **stats)

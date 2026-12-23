@@ -37,6 +37,13 @@ for change in (dict(poll_workers=1), dict(clients=40), dict(prepare_depth=15),
 line, = [s for s in source.splitlines() if s.startswith("DUE_SENDS ")]
 with TemporaryDirectory() as tmp:
     log = Path(tmp)/"stream.txt"
+    log.write_text(source.replace("prepare_depth=16", "prepare_depth=15", 1))
+    try:
+        verify(log)
+    except ValueError as exc:
+        assert "invalid value preparation" in str(exc), exc
+    else:
+        raise AssertionError("accepted malformed preparation with send priority")
     for old, new in [(" due_sends=2", ""), (line+"\n", ""), (line, line+"\n"+line),
                      ("gets0=1123", "gets0=1122"), ("turns1=1060", "turns1=1060 turns1=1060"),
                      ("sets1=158", "sets2=158"), ("doubles0=234", "doubles0=-1"),
