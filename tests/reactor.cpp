@@ -1933,7 +1933,74 @@ void reclaim_duty_restart(bool manual) {
     r.shutdown();
 }
 
-void reclaim_growth() {
+void reclaim_after_idle() {
+    Media io;
+    Engine db(io, 100, true, Engine::Format::ring);
+    db.enable_expiry_budget(8);
+    const std::string value(8192, 'v');
+    for (size_t i = 0; i < 68; ++i)
+        db.put({std::to_string(i), value, i == 60 ? 1001u : 0u});
+    db.commit();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, true, false, false, false, true, false, false, true);
+    try {
+        r.enable_page_pacing(1001);
+        require(false);
+    } catch (const std::invalid_argument&) {
+    }
+    r.enable_page_pacing(25);
+    auto advance = [&](size_t n = 64) {
+        for (size_t i = 0; i < n; ++i)
+            r.advance();
+    };
+    advance();
+    require(r.reclaim_commits == 1 && db.copying());
+    time.steady = 22;
+    advance();
+    require(r.reclaim_commits == 1 && !r.publishing());
+    ReplyTarget first;
+    send(r, first, {"SET", "48", "new"});
+    require(r.publishing());
+    // A slow final barrier must not count as quiet time.
+    time.steady = 50;
+    advance();
+    require(first.output == "+OK\r\n" && r.reclaim_commits == 1);
+    time.steady = 70;
+    ++time.wall;
+    advance();
+    require(r.expiry_commits == 1 && r.reclaim_commits == 1);
+    // Expiry appended a tombstone. GETs leave the new deadline alone.
+    time.steady = 94;
+    ReplyTarget read;
+    send(r, read, {"GET", "48"});
+    advance();
+    require(read.output == bulk("new") && r.reclaim_commits == 1 && r.timeout_ms() == 1);
+    ++time.steady;
+    for (int i = 0; i < 100 && r.reclaim_commits < 3; ++i)
+        r.advance();
+    require(r.reclaim_commits == 3 && r.reclaim_timer_slices == 2 && !r.timeout_ms());
+    // A new append interrupts the full-speed drain.
+    ReplyTarget again;
+    send(r, again, {"SET", "49", "again"});
+    advance();
+    require(again.output == "+OK\r\n" && !r.publishing() && r.reclaim_commits == 3);
+    time.steady += 24;
+    advance();
+    require(r.reclaim_commits == 3 && r.timeout_ms() == 1);
+    ++time.steady;
+    advance(2000);
+    require(!r.publishing() && !db.copying() && !db.needs_cleaning());
+    // Changes in the first pass require one more lap. Neither first
+    // slice is paced, and the second lap inherits the quiet deadline.
+    require(r.reclaim_timer_slices + 2 == r.reclaim_commits && !r.reclaim_pressure_slices);
+    r.shutdown();
+    Engine reopened(io, 100, false, Engine::Format::ring);
+    require(reopened.size() == 67 && !reopened.get("60", 0));
+    require(reopened.get("48", 0)->value == "new" && reopened.get("49", 0)->value == "again");
+}
+
+void reclaim_growth(size_t idle_ms = 0) {
     Media io;
     Engine db(io, 100, true, Engine::Format::ring);
     const std::string value(8192, 'v');
@@ -1943,7 +2010,7 @@ void reclaim_growth() {
     VirtualClock::State time;
     BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
                                  true, 1, true, false, false, false, true);
-    r.enable_page_pacing();
+    r.enable_page_pacing(idle_ms);
     auto settle = [&](size_t expected) {
         for (int i = 0; i < 64; ++i)
             r.advance();
@@ -1978,7 +2045,7 @@ void reclaim_growth() {
 }
 
 void reclaim_pressure(bool space, bool scale = false, bool timed = false, bool pause = false,
-                      bool paced = false, bool duty = false) {
+                      bool paced = false, bool duty = false, size_t idle_ms = 0) {
     Media io;
     Engine db(io, 100, true, Engine::Format::ring);
     const std::string old(8192, 'o'), next(8192, 'n');
@@ -1994,7 +2061,7 @@ void reclaim_pressure(bool space, bool scale = false, bool timed = false, bool p
     if (scale)
         r.enable_scaled_reclaim();
     if (paced)
-        r.enable_page_pacing();
+        r.enable_page_pacing(idle_ms);
     if (pause)
         r.set_reclaim_pause(10000); // Frozen clock. Pressure must override the timer.
     if (duty)
@@ -4194,7 +4261,11 @@ int main() {
     reclaim_duty(99, 1980, 10);
     reclaim_duty(50, 4, 0, false, true);
     reclaim_duty(25, 0, 0);
+    reclaim_after_idle();
     reclaim_growth();
+    reclaim_growth(100);
+    reclaim_pressure(true, true, false, false, true, false, 100);
+    reclaim_pressure(false, true, false, false, true, false, 100);
     reclaim_pressure(true, true, false, false, false, true);
     reclaim_pressure(false, true, false, false, false, true);
     reclaim_pressure(true, true, false, false, true);

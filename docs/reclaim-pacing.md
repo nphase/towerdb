@@ -20,6 +20,16 @@ INFO reports `pace_reclaim`. The optional counters classify every subsequent sta
 
 Use the `reactor_I_` prefix for owner I on a multi-owner server. First slices and explicit passes are excluded. INFO can include a start whose final flush has yet to complete.
 
+## Draining after writes stop
+
+With `--pace-reclaim --reclaim-idle-ms 100`, the owner credits page growth as before. The timer instead expires 100 ms after startup or the last observed publication that advanced logical bytes. Durable mutations and expiry tombstones restart it. Reads and relocation writes do not. Space pressure can still require an earlier turn. INFO exposes `reclaim_idle_ms`, zero by default. With the option on, `ring_reclaim_timer` counts eligible starts after the idle deadline when page credit did not cover the work.
+
+Once quiet, the owner can issue consecutive bounded slices until its normal stop condition. A second pass inherits the expired deadline. A new append re-arms it after publication. Active readers can experience more interference during this drain. The first automatic slice, explicit checkpoints, expiry clock, publication barriers, and on-disk format are unchanged. The option accepts 1 through 1,000 ms.
+
+The [reactor tests](../tests/reactor.cpp) cover a blocked publication, an expiry, the instant before and after the deadline, a SET interrupting a drain, a second lap, growth credit and reserve pressure. The [crash model](../tests/crash.cpp) added 780 simulated interruptions through wrap and reuse with 364 after an acknowledged SET. All passed. [Four SPDK cases](results/reclaim-reads/idle-drain.jsonl) with separate and combined source reads on native and Seastar each completed 256 cleanup publications without further client commands and recovered all 1,023 values. Repeat in the Linux fixture with `python3 -B /src/ci/cleaning_idle.py --pace-reclaim --reclaim-idle-ms 100 --compare-reads`.
+
+With separate reads, the first controller sample covering the entire pass arrived 3.22 s after the last SET on native and 3.00 s on Seastar. [Earlier pacing behavior](results/reclaim-reads/idle-drain-control.jsonl) in the same container took 7.85 s and 8.76 s respectively. These are single observations in a shared VM, including polling overhead. Both controls recovered all values.
+
 ## Idle progress and recovery
 
 The [idle test](../ci/cleaning_idle.py) loads 1,023 full-size values on one file-backed SPDK NVMe/TCP namespace. The last SET crosses the trigger. With no further client commands, both [native and Seastar](results/reclaim-reads/page-idle.jsonl) completed 256 publications, including 255 timer starts, zero growth starts and zero pressure starts. The target received 1,023 source reads. Each run verified every value after killing and restarting the server and target. Verification wrote zero bytes.

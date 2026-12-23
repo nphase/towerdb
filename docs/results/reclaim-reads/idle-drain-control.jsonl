@@ -1,0 +1,2 @@
+{"runtime": "native", "verified": 1023, "combined": false, "reads": 1023, "pages": 6542, "commits": 256, "observed_ns": 7848157379, "writes": 257, "growth": 0, "timer": 255, "pressure": 0}
+{"runtime": "seastar", "verified": 1023, "combined": false, "reads": 1023, "pages": 6542, "commits": 256, "observed_ns": 8759245837, "writes": 257, "growth": 0, "timer": 255, "pressure": 0}

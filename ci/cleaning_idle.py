@@ -27,7 +27,7 @@ def value(i):
     return key(i) + b"x" * (8192-8)
 
 
-def run(root, seastar, combine=False, paced=False, wide=False, priority=False, duty=False):
+def run(root, seastar, combine=False, paced=False, wide=False, priority=False, duty=False, idle_ms=0):
     # 1,023 extents fit 146 full seven-extent slices and one tail.
     # Each full slice has two read runs. The relocation output wraps
     # after 341 extents, splitting one five-plus-two slice into three runs.
@@ -42,6 +42,8 @@ def run(root, seastar, combine=False, paced=False, wide=False, priority=False, d
     opts = opts[opts.index("--ring"):]
     opts += (["--reclaim-duty-pct", "25"] if duty else
              ["--pace-reclaim"] if paced else ["--reclaim-pause-us", "4000"])
+    if idle_ms:
+        opts.extend(["--reclaim-idle-ms", str(idle_ms)])
     if wide:
         opts.append("--wide-reclaim")
     if priority:
@@ -54,11 +56,13 @@ def run(root, seastar, combine=False, paced=False, wide=False, priority=False, d
                 check(client.msetnx({key(k): value(k) for k in range(i, i+7)}), "failed initial group")
             before = client.info()
             check(before["pace_reclaim"] == paced and before["reclaim_pause_us"] == (0 if paced or duty else 4000)
+                  and before["reclaim_idle_ms"] == idle_ms
                   and before["reclaim_duty_pct"] == (25 if duty else 0)
                   and not before["checkpoints"] and before["keys"] == KEYS-1
                   and before["checkpoint_active_pages"] == 3066,
                   "started cleaning too soon")
             initial = counters()
+            issued = time.monotonic_ns()
             check(client.set(key(KEYS-1), value(KEYS-1)), "final SET")
             # Do not call INFO, PING or any client command. Inspect SPDK
             # over its separate management socket until all writes arrive.
@@ -95,7 +99,10 @@ def run(root, seastar, combine=False, paced=False, wide=False, priority=False, d
             if paced or duty:
                 reasons = {k: end[f"ring_reclaim_{k}"] for k in ("growth", "timer", "pressure")}
                 check(reasons == dict(growth=0, timer=commits-1, pressure=0) and
-                      (duty or elapsed >= (1 if wide else 2)*10**9), "idle relocation did not wait for the timer")
+                      (duty or idle_ms or elapsed >= (1 if wide else 2)*10**9), "idle relocation did not wait for the timer")
+                if idle_ms:
+                    check(start + elapsed - issued >= idle_ms*10**6, "early idle drain")
+                    pacing.update(idle_ms=idle_ms)
                 pacing.update(reasons)
                 if duty:
                     pacing.update(duty_pct=end["reclaim_duty_pct"])
@@ -120,9 +127,12 @@ if __name__ == "__main__":
     pace = cli.add_mutually_exclusive_group()
     pace.add_argument("--pace-reclaim", action="store_true")
     pace.add_argument("--duty", action="store_true")
+    cli.add_argument("--reclaim-idle-ms", type=int, default=0)
     cli.add_argument("--wide-reclaim", action="store_true")
     cli.add_argument("--yield-reclaim", action="store_true")
     args = cli.parse_args()
+    check(not args.reclaim_idle_ms or (args.pace_reclaim and 1 <= args.reclaim_idle_ms <= 1000),
+          "idle drain requires page pacing and 1 to 1000 ms")
     os.sched_setaffinity(0, {9})
     refused(1, b"--reclaim-pause-us requires", "--reclaim-pause-us", "4000")
     for value_us in ("0", "10001"):
@@ -133,6 +143,9 @@ if __name__ == "__main__":
     refused(1, b"--yield-reclaim requires", "--ring", "--async-reclaim", "--yield-reclaim",
             "--group-sets", "2", "--work-budgets")
     refused(1, b"--wide-reclaim requires", "--wide-reclaim")
+    refused(1, b"--reclaim-idle-ms requires", "--reclaim-idle-ms", "100")
+    for invalid in ("0", "1001", "-1"):
+        refused(1, b"invalid numeric option", "--reclaim-idle-ms", invalid)
     refused(1, b"--pace-reclaim requires", "--pace-reclaim")
     refused(1, b"--pace-reclaim requires", "--ring", "--async-reclaim", "--pace-reclaim",
             "--reclaim-pause-us", "1")
@@ -145,4 +158,5 @@ if __name__ == "__main__":
     for runtime in (False, True):
         for combine in ((False, True) if args.compare_reads else (False,)):
             with tempfile.TemporaryDirectory() as tmp:
-                run(Path(tmp), runtime, combine, args.pace_reclaim, args.wide_reclaim, args.yield_reclaim, args.duty)
+                run(Path(tmp), runtime, combine, args.pace_reclaim, args.wide_reclaim, args.yield_reclaim,
+                    args.duty, args.reclaim_idle_ms)

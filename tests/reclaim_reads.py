@@ -19,6 +19,8 @@ import quiet_pass_report
 
 data = root/"docs/results/reclaim-reads"
 idle(data/"idle.jsonl")
+idle(data/"idle-drain.jsonl", paced=True, paired_reads=True, idle_ms=100)
+idle(data/"idle-drain-control.jsonl", paced=True)
 pilot = compare(data/"pilot", "BA")
 assert all(row["keys"] == 16000 and row["seconds"] == 3 and row["sets"] == 1350
            and row["gets"] == 7650 and row["expired"] == 87 for row in pilot)
@@ -148,6 +150,15 @@ with patch.object(settle_cleaning, "time") as clock:
     clock.monotonic_ns.side_effect = [1, 2, 600 * 10**9]
     reject(lambda: settle_cleaning.settle(client, lambda: {"bytes_written": q["stop_bytes"]},
                                            stream, q["initial"], fake_info(q["stop"]), 0))
+
+    # The old deadline can expire during a single 250,000-key owner lap.
+    million = dict(stream, live=dict(stream["live"], count=1000000))
+    clock.monotonic_ns.side_effect = [1, 2, 601 * 10**9, 1800 * 10**9]
+    client.info.reset_mock()
+    client.info.side_effect = [dict(ready, reactor_0_ring_cleanup_pending=1)]
+    reject(lambda: settle_cleaning.settle(client, lambda: {"bytes_written": q["stop_bytes"]},
+                                           million, q["initial"], fake_info(q["stop"]), 0))
+    client.info.assert_called_once_with()
 
 turns = compare(data/"quiet-turnover", "APPA", settled=True)
 assert all(r["seconds"] == r["missed"] == 60 and r["keys"] == 16000 and r["expired"] == 999

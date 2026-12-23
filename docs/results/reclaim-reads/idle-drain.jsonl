@@ -1,0 +1,4 @@
+{"runtime": "native", "verified": 1023, "combined": false, "reads": 1023, "pages": 6542, "commits": 256, "observed_ns": 3216077960, "writes": 257, "idle_ms": 100, "growth": 0, "timer": 255, "pressure": 0}
+{"runtime": "native", "verified": 1023, "combined": true, "reads": 256, "pages": 6542, "commits": 256, "observed_ns": 2429864626, "writes": 257, "idle_ms": 100, "growth": 0, "timer": 255, "pressure": 0}
+{"runtime": "seastar", "verified": 1023, "combined": false, "reads": 1023, "pages": 6542, "commits": 256, "observed_ns": 3004192168, "writes": 257, "idle_ms": 100, "growth": 0, "timer": 255, "pressure": 0}
+{"runtime": "seastar", "verified": 1023, "combined": true, "reads": 256, "pages": 6542, "commits": 256, "observed_ns": 3441594001, "writes": 257, "idle_ms": 100, "growth": 0, "timer": 255, "pressure": 0}

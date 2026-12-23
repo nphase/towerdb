@@ -193,6 +193,11 @@ template <class Clock> class BasicReactor {
         }
     };
     std::optional<PagePace> page_pace;
+    // Optional page pacing until foreground writes and expiry tombstones
+    // stop. Relocation does not change logical_bytes, so after the quiet
+    // deadline the next bounded slices can drain without repeated waits.
+    Ms reclaim_idle{};
+    uint64_t paced_logical = 0;
     ReclaimTrace* reclaim_trace = nullptr;
     // A pass covers both resuming queued commands and fresh socket dispatch.
     // Charge hits and misses alike, even when no DMA slot is needed.
@@ -892,9 +897,10 @@ template <class Clock> class BasicReactor {
             db.finish_reclaim();
             if (page_pace) {
                 if (db.log.automatic && db.log.remaining) {
+                    if (!reclaim_idle.count())
+                        reclaim_after = clock.now() + Ms(10);
                     page_pace->charge(db.pages() - db.log.gap, retired, written, db.log.start,
                                       db.data_limit() - db.log.start);
-                    reclaim_after = clock.now() + Ms(10);
                 } else {
                     *page_pace = {};
                 }
@@ -1293,10 +1299,15 @@ template <class Clock> class BasicReactor {
             throw std::invalid_argument("cleaner duty requires idle async reclamation and 1 to 99 percent");
         reclaim_duty = pct;
     }
-    void enable_page_pacing() {
-        if (reclamation == Phase::off || reclaim_pause.count() || reclaim_duty)
-            throw std::invalid_argument("page pacing requires async reclamation without time pacing");
+    void enable_page_pacing(size_t idle_ms = 0) {
+        if (reclamation != Phase::idle || page_pace || reclaim_pause.count() || reclaim_duty || idle_ms > 1000)
+            throw std::invalid_argument("invalid async reclamation page pacing");
         page_pace.emplace();
+        reclaim_idle = Ms(idle_ms);
+        if (idle_ms) {
+            paced_logical = db.logical_bytes;
+            reclaim_after = clock.now() + reclaim_idle;
+        }
     }
     void set_reclaim_pause(size_t us) {
         if (reclamation == Phase::off || page_pace || reclaim_duty || !us || us > 10000)
@@ -1875,6 +1886,13 @@ template <class Clock> class BasicReactor {
             progress();
         }
         auto now = clock.now();
+        // Re-arm only after publication. A SET may have spent longer
+        // than the quiet interval in the shared writer. Check again before
+        // starting any automatic slice, including after an idle drain.
+        if (reclaim_idle.count() && paced_logical != db.logical_bytes && !publishing()) {
+            paced_logical = db.logical_bytes;
+            reclaim_after = now + reclaim_idle;
+        }
 #ifdef TOWER_TURN_CLOCK
         if (!queue.empty())
             turns.mark(now, waiting_on(Turns::other));

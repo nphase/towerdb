@@ -107,6 +107,7 @@ struct Config {
     bool group_probes = false, early_probes = false, async_mget = false, share_gets = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
+    size_t reclaim_idle_ms = 0;
     size_t ring_start_pct = 0, expiry_budget = 0, reclaim_pause_us = 0, reclaim_duty_pct = 0;
     bool async_appends = false, async_reclaim = false, async_expiry = false;
     bool trace_reclaim_cpu = false, pack_reclaim = false, ring_cache = false;
@@ -396,6 +397,8 @@ Config options(int argc, char** argv) {
                 throw std::invalid_argument("--resume-gets expects clean, commit, queued, probes, independent or maintenance");
         } else if (k == "--ring-start-pct")
             c.ring_start_pct = number(v, 95);
+        else if (k == "--reclaim-idle-ms")
+            c.reclaim_idle_ms = number(v, 1000);
         else if (k == "--reclaim-duty-pct")
             c.reclaim_duty_pct = number(v, 99);
         else if (k == "--reclaim-pause-us")
@@ -458,6 +461,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--pack-reclaim requires --ring");
     if (c.reclaim_duty_pct && (!c.async_reclaim || c.pace_reclaim || c.reclaim_pause_us))
         throw std::invalid_argument("--reclaim-duty-pct requires --async-reclaim without --pace-reclaim or --reclaim-pause-us");
+    if (c.reclaim_idle_ms && !c.pace_reclaim)
+        throw std::invalid_argument("--reclaim-idle-ms requires --pace-reclaim");
     if (c.pace_reclaim && (!c.async_reclaim || c.reclaim_pause_us))
         throw std::invalid_argument("--pace-reclaim requires --async-reclaim without --reclaim-pause-us");
     if (c.reclaim_pause_us && !c.async_reclaim)
@@ -1391,6 +1396,7 @@ struct Server {
             field("ring_resumed_gets", reactor->resumed_gets);
         field("scale_reclaim", cfg.scale_reclaim);
         field("reclaim_pause_us", cfg.reclaim_pause_us);
+        field("reclaim_idle_ms", cfg.reclaim_idle_ms);
         field("reclaim_duty_pct", cfg.reclaim_duty_pct);
         field("allow_shard_checkpoints", cfg.allow_shard_checkpoints);
         field("pace_reclaim", cfg.pace_reclaim);
@@ -2219,7 +2225,7 @@ struct Server {
         if (cfg.scale_reclaim)
             reactor->enable_scaled_reclaim();
         if (cfg.pace_reclaim)
-            reactor->enable_page_pacing();
+            reactor->enable_page_pacing(cfg.reclaim_idle_ms);
         if (cfg.reclaim_duty_pct)
             reactor->set_reclaim_duty(cfg.reclaim_duty_pct);
         if (cfg.reclaim_pause_us)

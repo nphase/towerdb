@@ -32,11 +32,23 @@ def settle(client, counters, result, initial, stop_info, start_ns):
     persistent = Versions(plan["count"], plan["commands"]).coverage(plan["ttl_ms"])["persistent"]
     # Wait longer than the last possible TTL, then check twice. A quiet
     # timer interval between two automatic slices is not a completed pass.
+    # A quarter-million three-page values per owner can need over
+    # 62,500 slices per lap. At 10 ms per slice even one can take more
+    # than ten minutes. Budget two laps plus I/O for the million-key run.
+    timeout = 1800 if plan["count"] == 1000000 else 600
+    report["timeout_s"] = timeout
     time.sleep((plan["ttl_ms"] + 10) / 1000)
+    next_log = 30
     while True:
-        check(time.monotonic_ns() - start_ns < 600 * 10**9, "cleanup failed to settle within ten minutes")
+        elapsed = (time.monotonic_ns() - start_ns) / 10**9
+        check(elapsed < timeout, f"cleanup failed to settle within {timeout} seconds")
         info = client.info()
         owners = sample(info)
+        if elapsed >= next_log:
+            print("settling", int(elapsed), "s, pending", sum(o["ring_cleanup_pending"] for o in owners),
+                  "data", [o["ring_data_pages"] for o in owners],
+                  "commits", [o["ring_async_commits"] for o in owners], flush=True)
+            next_log += 30
         if idle(owners, persistent):
             report["quiet_ns"] = time.monotonic_ns() - start_ns
             report["quiet"] = owners
@@ -99,6 +111,9 @@ def verify_settlement(row, coverage, bounds):
     check(all(type(n) is int for n in stamps) and 0 < stamps[0] < stamps[1] < stamps[2]
           and stamps[2] - stamps[1] >= 100_000_000 and stamps[3] - stamps[2] >= HOLD_NS,
           "incomplete post-traffic observation")
+    if "timeout_s" in q:
+        check(q["timeout_s"] == (1800 if coverage["keys"] == 1000000 else 600)
+              and q["quiet_ns"] < q["timeout_s"] * 10**9, "invalid settlement deadline")
     initial, stop, end = q["initial"], q["stop"], q["quiet"]
     for phase in (initial, stop, end, q["verified"]):
         check_sample(phase)

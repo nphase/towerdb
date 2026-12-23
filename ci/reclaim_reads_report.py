@@ -19,19 +19,22 @@ SOCKET_POLICIES = {"U": "mixed", "L": "local"}
 WIDTH_ORDERS = ("NW", "WN", "NWWN", "WNNW")
 YIELD_ORDERS = ("NY", "YN", "NYYN", "YNNY")
 LAYOUT_ORDERS = (*YIELD_ORDERS, *WIDTH_ORDERS, "OR", "RO", "ORRO", "ROOR", "orRO", "roOR", "orROORro", "roORROor")
-ORDERS = [*LAYOUT_ORDERS, "UL", "LU", "ULLU", "LUUL", "AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
+DRAIN_ORDERS = ("APD", "DPA", "APDDPA", "DPAAPD", "PD", "DP", "PDDP", "DPPD")
+DRAIN_MS = 100
+ORDERS = [*DRAIN_ORDERS, *LAYOUT_ORDERS, "UL", "LU", "ULLU", "LUUL", "AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
 
 
-def idle(path, *, paced=False, wide=False, paired_reads=False):
+def idle(path, *, paced=False, wide=False, paired_reads=False, idle_ms=0):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     modes = [False] if paced and not paired_reads else [False, True]
     commits, combined_reads = (147, 293) if wide else (256, 256)
     check(len(rows) == 2 * len(modes), "incomplete idle comparison")
     cases = [(runtime, merged) for runtime in ("native", "seastar") for merged in modes]
     for row, (runtime, merged) in zip(rows, cases):
+        check(row.get("idle_ms", 0) == idle_ms and (not idle_ms or paced), "wrong quiet interval")
         if paced:
             check(row["timer"] == commits - 1 and row["growth"] == row["pressure"] == 0
-                  and row["observed_ns"] >= (1 if wide else 2) * 10**9, "invalid idle pacing")
+                  and (idle_ms or row["observed_ns"] >= (1 if wide else 2) * 10**9), "invalid idle pacing")
         check(("wide" in row) == wide and (not wide or row["wide"] == 146 and row["writes"] == 294),
               "wrong number of wide relocations")
         if paired_reads:
@@ -319,7 +322,10 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
         stream = verify(path/"stream.txt", deadlines=True, timing=True, wait_bounds=bool(post_cleanup) or mode in SOCKET_POLICIES)
         timing = stream.pop("timing")
         waits = stream.pop("no_prior_wait", None)
-        summary = validate(row, stream, mode == "B", control=mode == "C", paced=mode == "P",
+        check(row.get("reclaim_idle_ms", 0) == (DRAIN_MS if mode == "D" else 0), "wrong idle timer")
+        if order in DRAIN_ORDERS:
+            check(settled and "reclaim_idle_ms" in row, "idle drain needs full settlement")
+        summary = validate(row, stream, mode == "B", control=mode == "C", paced=mode in ("P", "D"),
                            settled=settled, post_cleanup=post_cleanup)
         if mode in SOCKET_POLICIES:
             check(stream.get("routing") == route_totals(stream["live"], SOCKET_POLICIES[mode]),

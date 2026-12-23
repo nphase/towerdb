@@ -20,7 +20,8 @@ from durable_report import check
 from insert_report import churn_traffic
 from resume_capacity import HOST, LOADER, OWNERS, certificates, env, four_controllers, kill, serve, target
 from route_capacity import LIMIT, parse, plan
-from reclaim_reads_report import LAYOUT_ORDERS, ORDERS, SOCKET_POLICIES, WIDTH_ORDERS, YIELD_ORDERS, control_trigger
+from reclaim_reads_report import (DRAIN_MS, DRAIN_ORDERS, LAYOUT_ORDERS, ORDERS, SOCKET_POLICIES,
+                                  WIDTH_ORDERS, YIELD_ORDERS, control_trigger)
 import set_commands
 import set_layout_trial
 import capacity_journal
@@ -60,7 +61,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     images = {root/f"disk{i}": uuid.uuid4() for i in range(OWNERS)}
     pages = layout["pages"] + 256
     layouts = comparison in LAYOUT_ORDERS
-    triggers = dict.fromkeys("ABPIMULORorNWY", 75)
+    triggers = dict.fromkeys("ABPDIMULORorNWY", 75)
     if comparison and "C" in comparison:
         # Fail before allocating the images if this schedule cannot
         # separate foreground work from automatic reclamation.
@@ -240,7 +241,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         # Lowercase runs restore the same source with recording disabled.
         recorded = publications and mode.isupper()
         combined = mode == "B"
-        paced = mode == "P"
+        paced = mode in ("P", "D")
+        idle_ms = DRAIN_MS if mode == "D" else 0
         folder = output/f"{trial}-{mode}"
         folder.mkdir()
         print("restoring", folder.name, count, flush=True)
@@ -260,6 +262,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             options = flags + (["--coalesce-reclaim-reads"] if combined else [])
             if paced:
                 options.append("--pace-reclaim")
+            if idle_ms:
+                options.extend(["--reclaim-idle-ms", str(idle_ms)])
             if mode == "Y":
                 options.append("--yield-reclaim")
             if mode == "W":
@@ -296,7 +300,10 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                     live_stages.capture(folder, requests, poller, timing, result)
             check(info["coalesce_reclaim_reads"] == combined and info["ring_start_pct"] == pct,
                   "unexpected read policy or cleaning trigger")
-            check(info["pace_reclaim"] == paced, "unexpected cleaner pacing")
+            check(info["pace_reclaim"] == paced and info["reclaim_idle_ms"] == idle_ms,
+                  "unexpected cleaner pacing")
+            if comparison in DRAIN_ORDERS:
+                extra["reclaim_idle_ms"] = info["reclaim_idle_ms"]
             pacing = [{k: info[f"reactor_{i}_ring_reclaim_{k}"] for k in ("growth", "timer", "pressure")}
                       for i in range(OWNERS)] if paced else []
             cleaner = [{key: info[f"reactor_{i}_ring_async_{key}"]
@@ -350,6 +357,7 @@ if __name__ == "__main__":
     cli.add_argument("--compare-reads", "--compare-cleaning", "--compare-sockets", "--compare-layout",
                      "--compare-reclaim-width", "--compare-reclaim-yield", choices=ORDERS,
                      help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages, "
+                          "D paces by pages and drains after 100 ms of write inactivity, "
                           "I scans during foreground publication, M also scans during maintenance, "
                           "U uses mixed socket placement, L sends to the owning reactor, "
                           "O uses ordinary set pages, R rotates through 512 descriptor pages, "
@@ -391,6 +399,9 @@ if __name__ == "__main__":
     if args.trace_stalls:
         check(args.compare_reads and args.rate == 3000 and 2 <= args.seconds <= 87 and args.reopen_pct == 95,
               "stall tracing requires a 2–87 second comparison at 3000/s and --reopen-pct 95")
+    if args.compare_reads in DRAIN_ORDERS:
+        check(args.settle_cleaning and not args.trace_stalls and not args.post_cleanup,
+              "idle drain requires --settle-cleaning without tracing or a checkpoint")
     if args.settle_cleaning:
         check(args.compare_reads and args.rate == 3000 and args.reopen_pct == 95,
               "settlement requires a comparison at 3000/s and --reopen-pct 95")
