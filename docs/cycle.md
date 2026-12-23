@@ -28,6 +28,14 @@ The [independent socket test](independent.md) reads keys that stay unchanged. He
 - A GET must return the entire expected payload or a valid expiry miss. The server samples millisecond time between send and receipt of the SET reply. On this shared host, the client allows one millisecond of clock granularity at each end. It rejects early disappearance, late hits and reappearance after a miss. Only one GET overlapped the resulting uncertainty interval across all eight runs. Either result was possible for that GET.
 - The [independent replay](../ci/cycle_ledger.py) checks every final version against the client ledger using the refusal positions, then records a SHA-256 digest of the ordered little-endian 64-bit versions. The [trial](../ci/cycle_trial.py) kills the server after replies and foreground publication, waits for all deadlines, reopens without packing and verifies every key by MGET. The [report](../ci/cycle_report.py) checks each owner's reads, writes, refusals and publications against the scheduled work. The NVMe/TCP target remains alive throughout.
 
+### Replaying repeated arrival schedules
+
+[The verifier](../ci/cycle_ledger.py) retains the expected state for up to four all-accepted plans of at most 65,536 keys and 300 seconds. It keys this state by key count, rate, duration and whether expiry is enabled. The version model needs the identity of expiring writes. The client's per-reply deadline checks still use the actual TTL. Each caller receives a separate copy of the owner counts and final versions.
+
+Every replay checks the individual run's refused slots, per-second errors, updated reads, expiring reads and writes, and counts by value width. A refusal changes the order of accepted versions, so a run with even one refusal follows its own schedule. Larger trials bypass this cache. Cold reopens still check every key on the server.
+
+For a local check, run the old and new replay functions over the [eight delivery rows](results/gce-delivery-cache.jsonl) in order, once with each implementation first. Clear the schedule caches before each comparison. Compare every returned owner count, version and digest. All matched. The old replay used 7.59 and 6.51 CPU seconds and the new one used 2.65 and 1.63, with seven hits per set of eight. This measures the offline Python verifier only. [Tests](../tests/cycle_results.py) deliberately change returned state and repeat the same schedule with inconsistent counters to ensure the cache cannot hide them.
+
 ## Expiring writes under pressure
 
 The [baseline revision](https://github.com/nphase/towerdb/commit/637a7a84d208b0aa1ab6e2eb2374c3c91a6dcd48) applied bounded cleaning and asynchronous overwrite reads only to plain SET. In each unpacked high-fill run, the cleaner reached its limit 62 times. The 124 limit hits match the number of refused plain SETs. The 30 remaining refusals were SET PX commands.

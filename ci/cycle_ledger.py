@@ -111,11 +111,7 @@ def write_volume(row):
     return payload, data_pages
 
 
-def replay(row):
-    p = row["plan"]
-    count = p["keys"]
-    slots = dict(row["REFUSED_SLOTS"])
-    check(len(slots) == row["CAPACITY"]["refused"], "refusal ledger")
+def _simulate(count, rate, seconds, ttl, slots, schedule):
     owners = layout(count)
     events = [dict(initial=0, pages=0, writes=0, errors=0, reads=0, expired=0, ttl=0)
               for _ in range(4)]
@@ -125,33 +121,59 @@ def replay(row):
     for i, owner in enumerate(owners):
         events[owner]["initial"] += 1
         events[owner]["pages"] += width(i)+1
-    errors = [0] * p["seconds"]
+    errors = [0] * seconds
     # Traces need indexed access. A long verification pass must not build
     # or cache one Python tuple per request.
-    schedule = requests if p.get("stream_slots") else stream
-    for slot, (i, write) in enumerate(schedule(count, p["rate"] * p["seconds"])):
+    for slot, (i, write) in enumerate(schedule(count, rate * seconds)):
         e = events[owners[i]]
         if write:
             if f"s{slot}" in slots:
                 check(slots.pop(f"s{slot}") == 1, "refusal tag")
                 e["errors"] += 1
-                errors[slot // p["rate"]] += 1
+                errors[slot // rate] += 1
                 continue
             e["writes"] += 1
             versions[i] = slot + 1
-            e["ttl"] += bool(p["churn_ms"]) and expires(slot+1)
+            e["ttl"] += ttl and expires(slot+1)
         else:
             e["reads"] += 1
             sizes[width(i)] += 1
             updated += versions[i] > 0
-            ttl_reads += bool(p["churn_ms"]) and expires(versions[i])
-    check(not slots and errors == [w["refused"] for w in row["windows"]], "refused GET or wrong second")
+            ttl_reads += ttl and expires(versions[i])
+    check(not slots, "refused GET or unknown slot")
     for i, v in enumerate(versions):
-        if p["churn_ms"] and expires(v):
+        if ttl and expires(v):
             events[owners[i]]["expired"] += 1
+    digest = hashlib.sha256(b"".join(v.to_bytes(8, "little") for v in versions)).hexdigest()
+    return events, versions, digest, errors, updated, ttl_reads, sizes
+
+
+@lru_cache(maxsize=4)
+def _accepted(count, rate, seconds, ttl):
+    # All-success comparisons repeat the same arrival plan on different
+    # hosts. Retain only its expected state. No measured counters, commands
+    # or mutable client results belong in this cache.
+    return _simulate(count, rate, seconds, ttl, {}, requests)
+
+
+def replay(row):
+    p = row["plan"]
+    count, rate, seconds, ttl = p["keys"], p["rate"], p["seconds"], bool(p["churn_ms"])
+    slots = dict(row["REFUSED_SLOTS"])
+    check(len(slots) == row["CAPACITY"]["refused"], "refusal ledger")
+    if not slots and count <= 65536 and seconds <= 300:
+        events, versions, digest, errors, updated, ttl_reads, sizes = _accepted(count, rate, seconds, ttl)
+        events = [e.copy() for e in events]
+        versions = versions.copy()
+    else:
+        # An individual refusal changes all later versions of its key.
+        # Large populations keep only the state required by this pass.
+        schedule = requests if p.get("stream_slots") else stream
+        events, versions, digest, errors, updated, ttl_reads, sizes = _simulate(
+            count, rate, seconds, ttl, slots, schedule)
+    check(errors == [w["refused"] for w in row["windows"]], "wrong refusal second")
     c = row["CHURN"]
     check(updated == c["updated_reads"] and ttl_reads == c["ttl_reads"] and
           c["ttl_writes"] == sum(e["ttl"] for e in events), "version or expiry counts")
     check(sizes == [row[f"GET_{v}"]["samples"] for _, v in SIZES], "width counts")
-    digest = hashlib.sha256(b"".join(v.to_bytes(8, "little") for v in versions)).hexdigest()
     return events, versions, digest

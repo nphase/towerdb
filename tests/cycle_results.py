@@ -11,7 +11,7 @@ from types import SimpleNamespace
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "ci"))
 from control_report import report as control_report
-from cycle_ledger import replay, socket_counts, write_volume
+from cycle_ledger import _accepted, replay, socket_counts, write_volume
 from cycle_report import comparison, report, validate, verify_drives
 from cycle_trace import live_report, report as trace_report, verify
 import admission_report
@@ -206,6 +206,10 @@ for suite, fn in (("trace", trace_report), ("compare", lambda rows: trace_report
 refused = series("cycle-live")[0]
 assert refused["CAPACITY"]["refused"] == 924
 assert write_volume(refused) == (95551248, 42243)
+# A failed attempt changes the version history. Never populate the
+# all-accepted plan from this run, even with identical arrival settings.
+before = _accepted.cache_info()
+assert replay(refused)[2] == refused["digest"] and _accepted.cache_info() == before
 for field in ("logical_bytes", "pages_written"):
     reject(write_volume, dict(refused, info=dict(refused["info"], **{field: 1})))
 reject(write_volume, dict(refused, REFUSED_SLOTS={}))
@@ -366,6 +370,22 @@ assert [len(t["duplicates"]) for t in failed["failure"]["owners"]] == [0, 7, 13,
 assert all(2 <= page < 32768 for t in failed["failure"]["owners"] for page in t["duplicates"])
 assert write_volume(failed) == (918923480, 404110)
 assert replay(failed)[2] == failed["digest"]
+# Each stored result must be checked, including on a repeated schedule.
+# Expose fresh copies of the owner and version ledgers to the caller.
+events, versions, digest = replay(failed)
+first = versions[0]
+events[0]["writes"] = -1
+versions[0] = -1
+before = _accepted.cache_info()
+fresh, live, again = replay(failed)
+assert fresh == failed["model"] and live[0] == first and again == digest
+assert _accepted.cache_info().hits == before.hits + 1
+for name in ("ttl_writes", "ttl_reads", "updated_reads"):
+    reject(replay, dict(failed, CHURN=dict(failed["CHURN"], **{name: -1})))
+reject(replay, dict(failed, GET_1024=dict(failed["GET_1024"], samples=-1)))
+reject(replay, dict(failed, windows=[dict(w, refused=1) for w in failed["windows"]]))
+reject(replay, dict(failed, plan=dict(failed["plan"], churn_ms=0)))
+reject(replay, dict(failed, REFUSED_SLOTS={"s0": 1}))
 
 with redirect_stdout(StringIO()) as table:
     pcie_tail.report(failed)
