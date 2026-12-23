@@ -69,7 +69,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     vary_client = comparison in client_placement.ORDERS
     if vary_client:
         topology = client_placement.topology()
-        masks = client_placement.masks(topology, prepare=comparison in client_placement.PREPARATION)
+        masks = client_placement.masks(topology, prepare=comparison in client_placement.PINNED)
     if comparison in ROOM_ORDERS or comparison in read_interval.DUTY_ORDERS or vary_client:
         triggers.update(dict.fromkeys(ROOM_MODES, ROOM_PCT))
     if comparison and "C" in comparison:
@@ -99,7 +99,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             if stages or join:
                 args += ("--live-stages",)
         started = time.monotonic()
-        cpus = masks[mode] if vary_client and args[1] == "run" else client_placement.ORIGINAL
+        cpus = masks["G" if mode == "T" else mode] if vary_client and args[1] == "run" else client_placement.ORIGINAL
         try:
             return json.loads(subprocess.check_output(
                 ["taskset", "-c", ",".join(map(str, cpus)), sys.executable, "-B", *args], env=env, timeout=1800, pass_fds=fds,
@@ -166,8 +166,9 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                           *(["--capture-cpu"] if record and capture_cpu else []),
                           *(["--live-stages"] if paired else []),
                           "--latency", "./latency", *(["--sockets", str(sockets)] if sockets else []),
-                          *(["--pin-workers"] if comparison in client_placement.PREPARATION else []),
-                          *(["--prepare-values"] if comparison in client_placement.PREPARATION and mode == "G" else []),
+                          *(["--pin-workers"] if comparison in client_placement.PINNED else []),
+                          *(["--prepare-values"] if comparison in client_placement.PINNED and mode in ("G", "T") else []),
+                          *(["--due-sends"] if comparison in client_placement.PRIORITY and mode == "T" else []),
                           *(["--owner-sockets", socket_policy] if socket_policy else []), timing_fd=timing_fd)
 
         extra = {}
@@ -448,7 +449,7 @@ if __name__ == "__main__":
     cli.add_argument("--capture-target", action="store_true",
                      help="with --capture-stages, also record gaps on the local SPDK target")
     cli.add_argument("--capture-even-pairs", action="store_true",
-                     help="with FGGFGFFG, capture pairs 2 and 4 and leave pairs 1 and 3 uninstrumented")
+                     help="with FGGFGFFG or GTTGTGGT, capture pairs 2 and 4 and leave pairs 1 and 3 uninstrumented")
     cli.add_argument("--sockets", type=int, choices=(20, 40, 60),
                      help="partition the same live workload across this many persistent sockets")
     cli.add_argument("--reopen-pct", type=int, choices=[75, 95], default=75)
@@ -459,6 +460,7 @@ if __name__ == "__main__":
                           "H uses a 76 percent trigger, E adds page pacing and idle drain at that trigger, "
                           "J adds a 50 percent duty after overlapping GETs in E's idle drain, "
                           "K runs E with the client on separate guest cores, F pins the client and G adds prepared values, "
+                          "T advances up to two ready sends per worker sweep in G, "
                           "Q resumes the front GET during an overwrite check and S can scan past a blocked head, "
                           "I scans during foreground publication, M also scans during maintenance, "
                           "U uses mixed socket placement, L sends to the owning reactor, "
@@ -485,8 +487,8 @@ if __name__ == "__main__":
     if args.capture_stages:
         check(args.capture_window, "stage capture requires --capture-window")
     if args.capture_even_pairs:
-        check(args.capture_window and args.compare_reads == "FGGFGFFG",
-              "paired controls require --capture-window with FGGFGFFG")
+        check(args.capture_window and args.compare_reads in client_placement.EVEN_PAIRS,
+              "paired controls require --capture-window with FGGFGFFG or GTTGTGGT")
     if args.capture_window:
         import live_capture
         first, last = args.capture_window

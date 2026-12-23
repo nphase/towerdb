@@ -174,7 +174,12 @@ def match_windows(folder, trials, order):
         pair = trials[i:i+2]
         check(all("read_interval" in t for t in pair) and pair[0]["trial_pct"] == pair[1]["trial_pct"],
               "expected a fixed trigger and continuous reads in both runs")
-        if order in client_placement.PREPARATION:
+        if order in client_placement.PRIORITY:
+            ordinary, paced = sorted(pair, key=lambda t: "due_sends" in t)
+            check(ordinary["client_cpus"] == paced["client_cpus"] and
+                  "due_sends" not in ordinary and "due_sends" in paced and
+                  all("pacing" in t and "preparation" in t for t in pair), "unmatched send priority")
+        elif order in client_placement.PREPARATION:
             ordinary, paced = sorted(pair, key=lambda t: "preparation" in t)
             check(ordinary["client_cpus"] == paced["client_cpus"] and
                   "preparation" not in ordinary and "preparation" in paced and
@@ -201,7 +206,7 @@ def match_windows(folder, trials, order):
         for t, periods, failures in ((ordinary, control, ordinary_misses), (paced, windows, paced_misses)):
             check(len(failures) == t["missed"], "inconsistent failed windows")
             r = t["read_interval"]
-            if order in client_placement.PREPARATION:
+            if order in client_placement.PINNED:
                 pauses[t["trial"]] = periods
             r["failures"] = failures
             r["tail_bounds"] = tail_bounds(failures, r["delay"])

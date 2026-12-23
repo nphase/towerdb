@@ -69,7 +69,7 @@ def schedule(args):
     first, last = args.window
     check(1 <= first <= last <= seconds and (last-first+1)*rate <= live_capture.LIMIT,
           "invalid capture interval")
-    check(not args.even_pairs or args.order == "FGGFGFFG", "even pairs require FGGFGFFG")
+    check(not args.even_pairs or args.order in client_placement.EVEN_PAIRS, "even pairs require eight trials")
     return dict(count=count, seconds=seconds, read_seconds=pause, rate=rate, order=args.order,
                 window=args.window, even_pairs=args.even_pairs, loopback=args.loopback,
                 capture_target=args.capture_target, capture_cpu=args.capture_cpu)
@@ -133,7 +133,8 @@ class Peer:
         check(result["pinned_cpus"] == self.cpus and result["digest"] == message["digest"]
               and ("worker_cpu" in result.get("capture", {})) == (paired and self.plan["capture_cpu"])
               and paired == bool(result.get("capture_stages"))
-              and ("preparation" in result) == folder.name.endswith("-G")
+              and ("preparation" in result) == folder.name.endswith(("-G", "-T"))
+              and ("due_sends" in result) == folder.name.endswith("-T")
               and message["observation"]["start_ns"] == result["start_ns"], "peer result mismatch")
         plan = result["live"]
         check((plan["rate"], plan["read_seconds"], result["seconds"]) ==
@@ -185,8 +186,10 @@ def client(args):
                 cmd.extend(["--capture-window", *map(str, args.window), "--live-stages"])
                 if args.capture_cpu:
                     cmd.append("--capture-cpu")
-            if mode == "G":
+            if mode in ("G", "T"):
                 cmd.append("--prepare-values")
+            if mode == "T":
+                cmd.append("--due-sends")
 
             def workload():
                 return json.loads(subprocess.check_output(cmd, stderr=subprocess.PIPE, timeout=1800))
@@ -233,7 +236,7 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--certs", type=Path)
     parser.add_argument("--fixture", choices=FIXTURES, default="pilot")
-    parser.add_argument("--order", choices=client_placement.PREPARATION, default="GF")
+    parser.add_argument("--order", choices=client_placement.PINNED, default="GF")
     parser.add_argument("--window", type=int, nargs=2, default=[6, 11])
     parser.add_argument("--even-pairs", action="store_true")
     parser.add_argument("--capture-cpu", action="store_true", help="bound CPU time inside client polling gaps")

@@ -14,6 +14,8 @@ Read the [project overview](status.md) for a short account of each phase and the
 
 **Scanning behind blocked reads.** In the [four-owner comparison](probe-scan.md#mixed-traffic-and-cleanup), the server accepted 108,000 durable writes and all 64,000 restart checks passed. No one-second window passed the latency target. The [grouped overwrite interruptions](probe-scan.md#process-loss-during-an-overwrite) preserved every acknowledged group, including after switching between native and Seastar. The test kept the SPDK RAM target powered.
 
+**An unacknowledged write after a timeout.** In [a stalled priority trial](due-sends.md#interrupted-comparison), the client verified 921 SET replies before it stopped. The cold scan checked every ID and found the attempted values of all 11 unresolved SETs. The performance run failed.
+
 **Client polling and recovery.** The [dispatch report](client-cpu.md) found 3,900 ready GETs delayed by at least 250 µs during measured polling gaps. A new comparison stopped during control 2-G before CPU sampling. A shutdown timeout prevented recovery verification of 2,905 acknowledged and seven unresolved SETs. A [controlled recovery drill](live-interruption.md#recovery-after-a-delayed-shutdown) after the fix verified all 16,000 IDs. [Eight new runs](client-cpu.md#eight-runs-with-alternating-controls) passed 128,000 restart checks. All 128 seconds missed the GET budget.
 
 **Client and server timing.** In [six eligible trials](live-pair.md), all 32,400 durable SETs succeeded and scans checked 96,000 final key states. The client and owner captures matched on 108,000 requests. None of the 96 one-second GET p99 windows passed. Three other comparisons failed the read-only timing checks. All ran on one shared Linux kernel.

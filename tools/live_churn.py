@@ -46,6 +46,7 @@ def run(args, state, owners):
            "--verify-mget", str(owners), "--windows-stream",
            *(["--owner-sockets", args.owner_sockets] if args.owner_sockets else []),
            *(["--prepare-values"] if args.prepare_values else []),
+           *(["--due-sends"] if args.due_sends else []),
            "--poll-workers", str(args.workers), *(["--pin-workers"] if args.pin_workers else []),
            "--tls", args.host, args.certs / "server-ca.crt", args.certs / "client.crt",
            args.certs / "client.key", str(args.port), str(args.sockets or 20), str(args.rate), str(args.seconds),
@@ -77,6 +78,7 @@ def run(args, state, owners):
     require(("pinned_cpus" in result) == args.pin_workers, "unexpected CPU pinning")
     if args.pin_workers:
         require(result["pinned_cpus"] == sorted(os.sched_getaffinity(0)), "unexpected worker assignment")
+    require(("due_sends" in result) == args.due_sends, "unexpected send priority")
     require(("preparation" in result) == args.prepare_values, "unexpected value preparation")
     require(result.get("routing", {}).get("mode") == args.owner_sockets, "unexpected owner socket mode")
     return result
@@ -196,6 +198,8 @@ def main():
     parser.add_argument("--live-timing-fd", type=int, help="sealed Linux recording for local diagnostics")
     parser.add_argument("--pin-workers", action="store_true",
                         help="Linux run only, pin each poller and reserve the last allowed CPU for other client work")
+    parser.add_argument("--due-sends", action="store_true",
+                        help="advance up to two ready sends ahead of pending I/O per worker sweep")
     parser.add_argument("--prepare-values", action="store_true",
                         help="run only, generate up to 16 live payloads per socket on one additional worker")
     parser.add_argument("--rate", type=int)
@@ -228,6 +232,9 @@ def main():
     if args.pin_workers and (not mutate or not hasattr(os, "sched_getaffinity")
                              or len(os.sched_getaffinity(0)) != args.workers + 1):
         parser.error("--pin-workers requires Linux run with one more allowed CPU than pollers")
+    if args.due_sends and (not mutate or not args.prepare_values or args.workers != 2
+                           or args.sockets not in (None, 20) or args.owner_sockets):
+        parser.error("--due-sends requires run with --prepare-values, two workers and 20 ordinary sockets")
     if args.prepare_values and not mutate:
         parser.error("--prepare-values requires run")
     if args.require_turnover and args.action != "verify":

@@ -136,6 +136,13 @@ def fields(parts):
     return row
 
 
+def check_send_policy(p):
+    if "due_sends" in p:
+        check(p["due_sends"] == 2 and p["poll_workers"] == 2 and p["clients"] == 20
+              and p.get("prepare_depth") == 16 and p.get("live_format") in (2, 4)
+              and "owner_sockets" not in p, "invalid send priority plan")
+
+
 def waiting_get_bound(window):
     """Minimum simultaneous unsent GETs implied by this arrival cohort."""
     delay = window["blocked_ns"] + window["other_ns"]
@@ -368,6 +375,19 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
     if capture:
         capture_result, capture_timing = replay(path, p, rows.pop("CAPTURE"), windows, preparation,
                                                 TARGET_NS, rows["GET_LATE"])
+    check_send_policy(p)
+    check(("due_sends" in p) == ("DUE_SENDS" in rows), "missing or unexpected send priority")
+    if "due_sends" in p:
+        from live_schedule import writes
+        priority = rows.pop("DUE_SENDS")
+        names = ("turns", "doubles", "gets", "sets")
+        check(set(priority) == {f"{name}{i}" for name in names for i in range(2)},
+              "invalid send priority fields")
+        for i in range(2):
+            turns, doubles, gets, sets = (priority[f"{name}{i}"] for name in names)
+            possible = sum(writes(lane, mixed // 20) for lane in range(i, 20, 2))
+            check(0 <= doubles <= turns and 0 <= sets <= possible and 0 <= gets <= offered // 2 - possible
+                  and turns + doubles == gets + sets, "invalid send priority counts")
     pinned = None
     check(("pin_workers" in p) == ("PINNED" in rows), "missing worker CPU evidence")
     if "pin_workers" in p:
@@ -428,6 +448,8 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
             result["capture_stages"] = True
     if pinned:
         result["pinned_cpus"] = pinned
+    if "due_sends" in p:
+        result["due_sends"] = priority
     if preparation:
         result["preparation"] = preparation
     if route:

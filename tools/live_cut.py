@@ -3,7 +3,7 @@
 import hashlib
 
 from live_schedule import Versions, writes
-from stream_check import check, fields, key_id
+from stream_check import check, check_send_policy, fields, key_id
 
 
 def classify(actual, previous, attempted):
@@ -74,6 +74,7 @@ def inspect(log, state, owners, *, sealing=None):
         return data.decode("ascii").split()
 
     p = fields(line())
+    check_send_policy(p)
     sockets, rate, seconds = p["clients"], p["rate"], p["seconds"]
     gap = p.get("read_seconds", 0)
     check(p["keys"] == p["write_keys"] == state.count and p["live_first"] == state.first
@@ -87,6 +88,7 @@ def inspect(log, state, owners, *, sealing=None):
           and ("read_seconds" not in p or (sockets == 20 and 0 < gap < seconds and (seconds-gap) % 2 == 0)),
           "invalid interrupted live plan")
     if sealing is not None:
+        check(("due_sends" in p) == sealing.due_sends, "unexpected interrupted send priority")
         check((rate, seconds, p["churn_ms"], sockets, gap) ==
               (sealing.rate, sealing.seconds, sealing.ttl_ms, sealing.sockets or 20, sealing.read_seconds or 0),
               "unexpected interrupted schedule")

@@ -44,6 +44,8 @@ hosts.address("10.0.0.2", False)
 args = SimpleNamespace(fixture="pilot", window=[6, 11], order="GF", loopback=False,
                        host="10.0.0.2", certs=Path("test"), even_pairs=False, capture_target=False, capture_cpu=False)
 plan = hosts.schedule(args)
+assert hosts.schedule(SimpleNamespace(**dict(vars(args), order="GTTGTGGT", even_pairs=True)))["even_pairs"]
+reject(hosts.schedule, SimpleNamespace(**dict(vars(args), order="GTTG", even_pairs=True)))
 reject(hosts.schedule, SimpleNamespace(**dict(vars(args), window=[11, 6])))
 reject(hosts.schedule, SimpleNamespace(**dict(vars(args), even_pairs=True)))
 hello = dict(plan=plan, client="a"*64, salt="1"*64, topology=[[i, 0, i//2] for i in range(8)])
@@ -74,8 +76,8 @@ def issue(folder, *messages):
 
 
 with TemporaryDirectory() as tmp:
-    def fresh():
-        path = Path(tmp)/str(len(list(Path(tmp).iterdir())))/"1-G"
+    def fresh(name="1-G"):
+        path = Path(tmp)/str(len(list(Path(tmp).iterdir())))/name
         path.mkdir(parents=True)
         return path
 
@@ -83,6 +85,11 @@ with TemporaryDirectory() as tmp:
     got, sample = issue(via, "counters", message, b"log", b"trace")
     assert got["client_cpus"] == [2, 4, 6] and sample["written"] == written
     assert (via/"stream.txt.capture").read_bytes() == b"trace"
+    priority = dict(message, trial="1-T")
+    reject(issue, fresh("1-T"), "counters", priority, b"log", b"trace")
+    with patch.dict(result, due_sends={}):
+        reject(issue, fresh(), "counters", message, b"log", b"trace")
+        issue(fresh("1-T"), "counters", priority, b"log", b"trace")
     reject(issue, fresh(), message, b"log", b"trace")
     reject(issue, fresh(), "counters", dict(message, observation=dict(written=[7]*4)), b"log", b"trace")
     reject(issue, fresh(), "counters", dict(message, recorded=False), b"log")

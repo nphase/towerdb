@@ -203,6 +203,26 @@ assert timeout["no_progress_ns"] >= 5_000_000_000 and timeout["unsent_bytes"] ==
 assert timeout["live_id"] == 99999994814 and slot == 9874
 assert cut["pending"][timeout["live_id"] - p["live_first"]] == slot+1
 
+# A real stalled request after bounded send prioritization. Stop the
+# comparison and reconcile the exact SET with its interrupted lane.
+due = base.parent/"reclaim-reads"/"due-timeout"/"3-T"
+row = json.loads((due/"interrupted.json").read_text())
+receipt = row["recovered"]
+p, windows, cut = verify_prefix(due/"stream.txt", receipt)
+assert not (due/"verified.json").exists() and not (due.parent/"4-G").exists()
+assert p["due_sends"] == p["poll_workers"] == 2 and p["prepare_depth"] == 16
+assert len(windows) == 1 and p["capture_first"] == 6 and p["capture_last"] == 11
+assert receipt["checked"] == p["keys"] == 16000 and (receipt["persistent"], receipt["expired"]) == (15941, 59)
+assert cut["replies"] == 6177 and cut["unresolved_commands"] == 19
+assert cut["acknowledged_sets"] == sum(receipt["owner_counts"]["sets"]) == 921
+assert len(cut["pending"]) == receipt["pending_attempted"] == sum(receipt["owner_counts"]["pending_attempted"]) == 11
+assert receipt["pending_previous"] == receipt["pending_indistinguishable"] == 0
+assert row["recovery"]["bytes_written"] == [0]*4 and min(row["recovery"]["bytes_read"]) > 0
+timeout = fields([s for s in (due/"timeout.txt").read_text().split() if "=" in s])
+assert timeout["no_progress_ns"] >= 5_000_000_000 and timeout["unsent_bytes"] == 0
+assert timeout["expected_bytes_left"] == 5 and timeout["live_id"] == 99999998436
+assert cut["pending"][timeout["live_id"]-p["live_first"]] == timeout["lane"] + timeout["seq"]*20 == 5837
+
 pilot = base/"diagnostic"
 inspect(pilot/"first-native", "native", 6)
 assert not (pilot/"first-seastar"/"verified.json").exists()

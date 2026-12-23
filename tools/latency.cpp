@@ -3,6 +3,7 @@
 #include "mixed_records.hpp"
 #include "live_schedule.hpp"
 #include "live_payloads.hpp"
+#include "due_sends.hpp"
 #include "live_capture.hpp"
 #include "store.hpp"
 #include "request_trace.hpp"
@@ -330,6 +331,11 @@ int main(int argc, char** argv) try {
         --argc;
         ++argv;
     }
+    const bool due_sends = argc > 1 && std::string_view(argv[1]) == "--due-sends";
+    if (due_sends) {
+        --argc;
+        ++argv;
+    }
     int poll_workers = 0;
     if (argc > 2 && std::string_view(argv[1]) == "--poll-workers") {
         size_t used = 0;
@@ -412,7 +418,7 @@ int main(int argc, char** argv) try {
                "latency [--trace-capacity | --trace-requests | --trace-arrivals | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
                "latency --churn-ms N --live-range FIRST [--read-seconds N [--capture-window FIRST LAST FILE [--capture-cpu] [--live-stages]]] [--live-timing-fd FD [--live-stages]] --verify-mget OWNERS --windows-stream "
-               "[--owner-sockets single|mixed|local|next | --queue-origins FILE] [--prepare-values] --poll-workers N [--pin-workers] --tls HOST CA CERT KEY PORT 20|40|60 RATE SECONDS KEYS\n"
+               "[--owner-sockets single|mixed|local|next | --queue-origins FILE] [--prepare-values [--due-sends]] --poll-workers N [--pin-workers] --tls HOST CA CERT KEY PORT 20|40|60 RATE SECONDS KEYS\n"
                "40 or 60 connections require --windows-stream without a clock observer\n";
         return 2;
     }
@@ -422,6 +428,10 @@ int main(int argc, char** argv) try {
     // Keep the 20-lane arrival stream fixed. Additional sockets split each
     // lane by key, never by request, so independent workers cannot race a key.
     const bool split = streaming && (clients == 40 || clients == 60);
+    using bench::live::DueSends;
+    if (due_sends && (!prepare_values || route_mode || clients != DueSends::workers * DueSends::width ||
+                      poll_workers != DueSends::workers))
+        return 2;
     if (route_mode && (!streaming || prepare_only || preload_owners < 2 || clients != mix::clients ||
                        trace || timing_fd >= 0 || watch_cpu >= 0 || queue_path || !auth))
         return 2;
@@ -616,6 +626,8 @@ int main(int argc, char** argv) try {
         std::cout << " capture_first=" << capture.first << " capture_last=" << capture.last;
     if (pin_workers)
         std::cout << " pin_workers=1";
+    if (due_sends)
+        std::cout << " due_sends=" << DueSends::limit;
     if (prepare_values)
         std::cout << " prepare_depth=" << bench::live::PayloadQueue::depth;
     if (split)
@@ -987,6 +999,7 @@ int main(int argc, char** argv) try {
     LateGets late_gets;
     uint64_t late_blocked = 0, prior_ns = 0;
     std::array<int64_t, mix::mutable_keys> latest{};
+    std::array<DueSends, DueSends::workers> priorities{};
     const int workers = poll_workers ? poll_workers : clients;
     std::unique_ptr<bench::PollWatch> watch;
     if (watch_cpu >= 0)
@@ -1038,7 +1051,10 @@ int main(int argc, char** argv) try {
                 i = w;
                 std::this_thread::sleep_until(start - milliseconds(1));
                 while (active && !failed) {
-                    for (i = w; i < clients; i += workers) {
+                    if (due_sends)
+                        priorities[w].plan(w, lanes, operations, Clock::now());
+                    for (int lane = w; lane < clients; lane += workers) {
+                        i = due_sends ? priorities[w].order[lane / DueSends::workers] : lane;
                         auto& l = lanes[i];
                         if (l.slot >= operations)
                             continue;
@@ -1475,6 +1491,15 @@ int main(int argc, char** argv) try {
             std::cout << " poll" << w << '=' << cpus[w];
         if (payloads)
             std::cout << " producer=" << cpus.back();
+        std::cout << '\n';
+    }
+    if (due_sends) {
+        std::cout << "DUE_SENDS";
+        for (int w = 0; w < DueSends::workers; ++w) {
+            const auto& p = priorities[w];
+            std::cout << " turns" << w << '=' << p.turns << " doubles" << w << '=' << p.doubles
+                      << " gets" << w << '=' << p.gets << " sets" << w << '=' << p.sets;
+        }
         std::cout << '\n';
     }
     if (payloads) {

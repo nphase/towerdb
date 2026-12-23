@@ -7,7 +7,10 @@ from pathlib import Path
 from durable_report import check
 
 PREPARATION = ("FG", "GF", "FGGF", "GFFG", "FGGFGFFG")
-ORDERS = ("EK", "KE", "EKKE", "KEEK", *PREPARATION)
+PRIORITY = ("GT", "TG", "GTTG", "TGGT", "GTTGTGGT")
+PINNED = (*PREPARATION, *PRIORITY)
+EVEN_PAIRS = ("FGGFGFFG", "GTTGTGGT")
+ORDERS = ("EK", "KE", "EKKE", "KEEK", *PINNED)
 ORIGINAL = [10, 11]
 OWNERS = [2, 4, 6, 8]
 TARGET = 1
@@ -62,6 +65,8 @@ def dedicated(rows):
 
 
 def verify(placement, mode):
+    if mode == "T":
+        mode = "G"
     expected = masks(placement["topology"], prepare=mode in ("F", "G"))[mode]
     if "client_topology" in placement:
         check(mode in ("F", "G"), "remote placement requires pinned clients")
@@ -80,7 +85,7 @@ def verify_hosts(row, order):
         check(not remote, "missing kernel evidence")
         return
     pair = row["kernels"]
-    check(order in PREPARATION and isinstance(pair, dict) and pair.keys() == {"server", "client"} and
+    check(order in PINNED and isinstance(pair, dict) and pair.keys() == {"server", "client"} and
           remote == (pair["server"] != pair["client"]), "inconsistent live hosts")
     if remote:
         same_pair([row], required=True)

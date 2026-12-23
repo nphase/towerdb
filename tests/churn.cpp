@@ -4,6 +4,7 @@
 #include "../tools/live_schedule.hpp"
 #include "../tools/live_payloads.hpp"
 #include "../tools/live_capture.hpp"
+#include "../tools/due_sends.hpp"
 #include <thread>
 #include <vector>
 #include "../tools/poll_gaps.hpp"
@@ -24,6 +25,51 @@ void reject(auto fn) {
         return;
     }
     require(false);
+}
+
+void due_sends() {
+    using bench::live::DueSends;
+    struct Lane {
+        int slot;
+        bool pending, waiting_value, read;
+        int target;
+    };
+    std::array<Lane, 20> lanes{};
+    for (int worker : {0, 1}) {
+        DueSends plan;
+        uint64_t turns = 0, doubles = 0, gets = 0, sets = 0;
+        // Every arrangement of pending I/O, due sends and ineligible
+        // sockets. Rotate the reason for ineligibility and the opcode.
+        for (int code = 0; code < 59049; ++code) {
+            std::vector<int> prefix, early, rest;
+            int digits = code;
+            bool retry = false;
+            for (int i = worker; i < 20; i += 2, digits /= 3) {
+                const int kind = digits % 3, skip = (code / 7 + i) % 3;
+                const bool read = (code + i / 2) % 2;
+                lanes[i] = {kind == 2 && skip == 0 ? 20 : i,
+                            kind == 0 || (kind == 2 && skip == 0),
+                            kind == 2 && skip == 1, read,
+                            kind == 2 && skip == 2 ? 11 : 10};
+                retry |= kind == 0;
+                if (!retry)
+                    prefix.push_back(i);
+                else if (kind == 1 && early.size() < 2) {
+                    early.push_back(i);
+                    ++(read ? gets : sets);
+                } else
+                    rest.push_back(i);
+            }
+            turns += !early.empty();
+            doubles += early.size() == 2;
+            prefix.insert(prefix.end(), early.begin(), early.end());
+            prefix.insert(prefix.end(), rest.begin(), rest.end());
+            plan.plan(worker, lanes, 20, 10);
+            require(std::equal(prefix.begin(), prefix.end(), plan.order.begin(), plan.order.end()));
+            require(plan.gets == gets && plan.sets == sets &&
+                    plan.turns == turns && plan.doubles == doubles);
+        }
+    }
 }
 
 void capture_window() {
@@ -184,6 +230,7 @@ void prepared_values() {
 
 int main() {
     prepared_values();
+    due_sends();
     capture_window();
     live_schedule();
     // Overflow must preserve the unread entries. Exercise repeated reuse.

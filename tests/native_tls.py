@@ -585,7 +585,7 @@ def live_churn(root, owners, latency):
         assert b"recovery mismatch" in execute("live_churn.py", "verify", journal, log, *args, fail=True)
     # The read-only phase spans 158 rounds. Neither the SET rotation
     # nor the TTL pattern aligns at resumption. Both mixed halves wrap.
-    for prefix, flags in (("pause", []), ("captured", []), ("prepared", ["--prepare-values", "--capture-cpu"])):
+    for prefix, flags in (("pause", []), ("captured", []), ("prepared", ["--prepare-values", "--due-sends", "--capture-cpu"])):
         journal, log = root/f"{prefix}.db", root/f"{prefix}.log"
         with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, server):
             endpoint = [HOST, str(port), root]
@@ -596,6 +596,11 @@ def live_churn(root, owners, latency):
                 assert b"--read-seconds" in execute("live_churn.py", "run", journal, log, *run,
                                                     "--read-seconds", bad, fail=True)
             if flags:
+                for bad in ([], ["--prepare-values", "--workers", "1"],
+                            ["--prepare-values", "--sockets", "40"],
+                            ["--prepare-values", "--owner-sockets", "local"]):
+                    assert b"--due-sends" in execute("live_churn.py", "run", journal, log, *run,
+                                                     "--due-sends", *bad, fail=True)
                 assert b"--capture-cpu" in execute("live_churn.py", "run", journal, log, *run,
                                                    "--read-seconds", "2", "--capture-cpu", fail=True)
             start_at = 2 if flags else 1
@@ -617,6 +622,7 @@ def live_churn(root, owners, latency):
                 assert ("worker_cpu" in trace) == bool(flags)
                 assert trace["rows"] == (5-start_at)*1580
                 assert [w["second"] for w in trace["windows"]] == list(range(start_at, 5))
+            assert ("due_sends" in result) == bool(flags)
             assert ("preparation" in result) == bool(flags)
             if flags:
                 prep = result["preparation"]
@@ -650,6 +656,7 @@ def live_churn(root, owners, latency):
                 altered.write_text(log.read_text().replace(old, new, 1))
                 execute("live_churn.py", "verify", journal, altered, *endpoint, fail=True)
             if flags:
+                assert recovered["due_sends"] == result["due_sends"]
                 assert recovered["preparation"] == result["preparation"]
                 for old, new in [("prepare_depth=16", "prepare_depth=15"),
                                  ("PREPARED total=6320", "PREPARED total=6319"),
@@ -663,7 +670,8 @@ def live_churn(root, owners, latency):
     # Stop the durable process while the live client is still issuing work.
     # Only its checked prefix and at most one attempted SET per socket survive.
     for prefix, flags in (("cut20", ["--read-seconds", "2", "--prepare-values"]),
-                          ("timeout20", ["--read-seconds", "2", "--prepare-values", "--capture-window", "1", "3"]),
+                          ("timeout20", ["--read-seconds", "2", "--prepare-values", "--due-sends",
+                                         "--capture-window", "1", "3"]),
                           ("cut60", ["--sockets", "60"])):
         journal, log = root/f"{prefix}.db", root/f"{prefix}.log"
         start = 10**11 - 140
@@ -693,6 +701,7 @@ def live_churn(root, owners, latency):
                         assert b"TCP receive timeout" in err and b"no_progress_ns=" in err, err
                         assert log.with_name(log.name + ".capture").stat().st_size == 0
                         assert b"CAPTURE " not in log.read_bytes()
+                        assert b"due_sends=2" in log.read_bytes() and b"DUE_SENDS " not in log.read_bytes()
                     finally:
                         server.kill()
                 else:

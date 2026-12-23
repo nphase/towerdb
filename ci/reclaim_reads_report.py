@@ -28,9 +28,9 @@ LAYOUT_ORDERS = (*YIELD_ORDERS, *WIDTH_ORDERS, "OR", "RO", "ORRO", "ROOR", "orRO
 DRAIN_ORDERS = ("APD", "DPA", "APDDPA", "DPAAPD", "PD", "DP", "PDDP", "DPPD")
 DRAIN_MS = 100
 ROOM_ORDERS = ("AH", "HA", "AHHA", "HAAH", "HE", "EH", "HEEH", "EHHE")
-IDLE_MODES = ("D", "E", "J", "K", "F", "G")
+IDLE_MODES = ("D", "E", "J", "K", "F", "G", "T")
 PACED_MODES = ("P", *IDLE_MODES)
-ROOM_MODES = ("H", "E", "J", "K", "F", "G")
+ROOM_MODES = ("H", "E", "J", "K", "F", "G", "T")
 ROOM_PCT = 76
 ORDERS = [*PROBE_ORDERS, *ROOM_ORDERS, *(o for o in read_interval.ORDERS if o not in ROOM_ORDERS), *DRAIN_ORDERS, *LAYOUT_ORDERS, "UL", "LU", "ULLU", "LUUL", "AB", "BA", "ABBA", "BAAB", "ABC", "CBA", "ABCCBA", "CBAABC", "AP", "PA", "APPA", "PAAP", "IM", "MI", "IMMI", "MIIM"]
 
@@ -191,7 +191,7 @@ def validate(row, stream, merged, *, control=False, paced=False, settled=False, 
     check(stream["commands"] == rate * stream["seconds"] and plan["owners"] == 4
           and plan["first"] + count == 100_000_000_000 and plan["ttl_ms"] == 100
           and row["combined"] is merged and row["reopen_pct"] == 95, "wrong comparison settings")
-    check(all((k in recovery) == (k in stream) for k in ("preparation", "pinned_cpus", "capture", "capture_stages"))
+    check(all((k in recovery) == (k in stream) for k in ("preparation", "due_sends", "pinned_cpus", "capture", "capture_stages"))
           and all(k in recovery and recovery[k] == value for k, value in stream.items() if k != "checked"),
           "timing or digest mismatch")
     coverage = Versions(count, plan["commands"]).coverage(plan["ttl_ms"])
@@ -436,10 +436,11 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
             summary["kernels"] = row["kernels"]
         if placement:
             summary["client_cpus"] = client_placement.verify(row["placement"], mode)
-        pinned = order in client_placement.PREPARATION
+        pinned = order in client_placement.PINNED
         check(("pinned_cpus" in stream) == pinned
               and (not pinned or stream["pinned_cpus"] == summary["client_cpus"])
-              and ("preparation" in stream) == (mode == "G"), "wrong live worker or payload policy")
+              and ("preparation" in stream) == (mode in ("G", "T"))
+              and ("due_sends" in stream) == (mode == "T"), "wrong live worker or payload policy")
         check(("paired" in row) == ("capture_stages" in stream), "missing or unexpected owner stages")
         if "paired" in row:
             import live_pair
@@ -449,7 +450,9 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
             summary["capture"] = stream["capture"]
             for w, info in zip(summary["capture"]["windows"], timing["capture"], strict=True):
                 w.update(info)
-        if mode == "G":
+        if mode == "T":
+            summary["due_sends"] = stream["due_sends"]
+        if mode in ("G", "T"):
             summary["preparation"] = stream["preparation"]
         duty = order in read_interval.DUTY_ORDERS
         check(("end_pauses" in row) == duty and
@@ -529,7 +532,7 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
                             seconds=stream["seconds"], **summary))
     captured = [i for i, t in enumerate(results, 1) if "capture" in t]
     if captured:
-        check(len(captured) == len(results) or (order == "FGGFGFFG" and captured == [3, 4, 7, 8]),
+        check(len(captured) == len(results) or (order in client_placement.EVEN_PAIRS and captured == [3, 4, 7, 8]),
               "missing or unmatched captured trials")
         check(len({(t["capture"]["first"], t["capture"]["last"], "paired" in t,
                     "poller" in t.get("paired", {}), "worker_cpu" in t["capture"])

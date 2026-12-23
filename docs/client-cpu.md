@@ -83,7 +83,7 @@ The four instrumented runs matched 72,000 requests across the client and server.
 
 In the same selected seconds, 678 GETs reached the 47.186 ms threshold. For 639 of them the preceding reply was still outstanding 47.186 ms after the scheduled GET. All 261 in 7-F came from queues active before capture began. The 417 in 8-G belonged to queues starting with a GET. No GET's own storage read reached 47.186 ms. Run the [paired report](live-pair.md) with `FGGFGFFG` to check those counts. These are software-target observations. The earlier PCIe run lacks these timings.
 
-The next client experiment should compare a bounded pass over due sends with the ordinary round-robin loop. Keep one outstanding request per connection, charge all backlog to the original schedule, and check reply progress as well as dispatch. Use independent hardware to separate host scheduling delays from worker activity before making a deployment recommendation.
+The [bounded send experiment](due-sends.md) compares up to two ready sends per sweep against ordinary round robin. Keep one outstanding request per connection, charge all backlog to the original schedule, and check reply progress as well as dispatch. Use independent hardware to separate host scheduling delays from worker activity before making a deployment recommendation.
 
 ## Collecting CPU evidence
 
