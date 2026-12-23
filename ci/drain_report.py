@@ -5,7 +5,9 @@ import json
 from pathlib import Path
 
 from durable_report import check
-from reclaim_reads_report import compare, DRAIN_MS, DRAIN_ORDERS
+from reclaim_reads_report import compare, DRAIN_MS, DRAIN_ORDERS, ROOM_ORDERS
+
+ORDERS = DRAIN_ORDERS + ROOM_ORDERS
 
 
 def reconcile(t, row):
@@ -15,7 +17,7 @@ def reconcile(t, row):
     mode = t["trial"].split("-")[1]
     check(n in (16000, 1000000) and sample["timeout_s"] == (600 if n == 16000 else 1800),
           "wrong fixture or settlement timeout")
-    check(row["reclaim_idle_ms"] == (DRAIN_MS if mode == "D" else 0)
+    check(row.get("reclaim_idle_ms", 0) == (DRAIN_MS if mode == "D" else 0)
           and row["paced"] == (mode in ("P", "D")), "unexpected drain policy")
     if row["paced"]:
         for cleaner, reasons in zip(row["cleaner"], row["pacing"], strict=True):
@@ -38,12 +40,19 @@ def reconcile(t, row):
           and (settled["retired"] - settled["relocated"]
                == settled["new_pages"] + 3*t["expired"] - settled["stale_pages"]),
           "unbalanced retirement or late writes")
-    return dict(t, excess=excess, pending=sum(o["ring_cleanup_pending"] for o in active),
+    by_owner = []
+    for limit, start, end in zip(t["bounds"]["owners"], sample["initial"], quiet, strict=True):
+        copied, retired = end["ring_relocated_pages"], end["ring_retired_pages"]
+        by_owner.append(dict(sets=limit["sets"], room=threshold - 1 - start["ring_data_pages"],
+                             left=threshold - 1 - end["ring_data_pages"], copied=copied,
+                             released=retired - copied, written=end["pages_written"] * 4096,
+                             ratio=end["pages_written"] * 4096 / (8200 * limit["sets"])))
+    return dict(t, by_owner=by_owner, excess=excess, pending=sum(o["ring_cleanup_pending"] for o in active),
                 recovery_ns=row["recovered"]["recovery_scan_ns"], reopen_ns=row["reopen_ns"])
 
 
 def load(folder, order):
-    check(order in DRAIN_ORDERS, "need a matched drain comparison")
+    check(order in ORDERS, "need a matched cleanup comparison")
     trials = compare(folder, order, settled=True)
     return [reconcile(t, json.loads((folder/t["trial"]/"verified.json").read_text())) for t in trials]
 
@@ -73,9 +82,26 @@ def tables(trials):
                f'{t["commits"]:,} | {counts} | {t["reopen_ns"]/1e9:.2f} | {t["recovery_ns"]/1e9:.2f} |')
 
 
+    if "halves" in trials[0]:
+        yield ""
+        yield "| Run | Trigger | First late | Second late | First failing s | Second failing s | Worst second-half p99 µs |"
+        yield "|---|---:|---:|---:|---:|---:|---:|"
+        for t in trials:
+            a, b = t["halves"]["first"], t["halves"]["second"]
+            yield (f'| {t["trial"]} | {t["trial_pct"]}% | {a["late"]:,} | {b["late"]:,} | '
+                   f'{a["missed"]} | {b["missed"]} | {b["worst_ns"]/1000:,.1f} |')
+        yield ""
+        yield "| Run | Sampled SETs | Owners cleaning so far | First bytes | Later bytes | First copies in pages | Later copies in pages |"
+        yield "|---|---:|---:|---:|---:|---:|---:|"
+        for t in trials:
+            h = t["halves"]
+            yield (f'| {t["trial"]} | {h["observed_sets"]:,} | {h["cleaning_owners"]} | '
+                   f'{h["written"]:,} | {h["later"]:,} | {h["copied"]:,} | {h["later_copied"]:,} |')
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("folder", type=Path)
-    cli.add_argument("order", choices=DRAIN_ORDERS)
+    cli.add_argument("order", choices=ORDERS)
     args = cli.parse_args()
     print("\n".join(tables(load(args.folder, args.order))))

@@ -20,8 +20,8 @@ from durable_report import check
 from insert_report import churn_traffic
 from resume_capacity import HOST, LOADER, OWNERS, certificates, env, four_controllers, kill, serve, target
 from route_capacity import LIMIT, parse, plan
-from reclaim_reads_report import (DRAIN_MS, DRAIN_ORDERS, LAYOUT_ORDERS, ORDERS, SOCKET_POLICIES,
-                                  WIDTH_ORDERS, YIELD_ORDERS, control_trigger)
+from reclaim_reads_report import (DRAIN_MS, DRAIN_ORDERS, LAYOUT_ORDERS, ORDERS, ROOM_ORDERS, ROOM_PCT,
+                                  SOCKET_POLICIES, WIDTH_ORDERS, YIELD_ORDERS, control_trigger)
 import set_commands
 import set_layout_trial
 import capacity_journal
@@ -62,6 +62,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     pages = layout["pages"] + 256
     layouts = comparison in LAYOUT_ORDERS
     triggers = dict.fromkeys("ABPDIMULORorNWY", 75)
+    if comparison in ROOM_ORDERS:
+        triggers["H"] = ROOM_PCT
     if comparison and "C" in comparison:
         # Fail before allocating the images if this schedule cannot
         # separate foreground work from automatic reclamation.
@@ -129,18 +131,26 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
 
     def issue(proc, client, folder, counters=None, timing_fd=None, socket_policy=None):
         start = settle_cleaning.sample(client.info()) if settle else None
+
+        def workload():
+            return invoke(client, folder, tool, "run", witness, folder/"stream.txt", *host,
+                          "--rate", str(rate), "--seconds", str(seconds), "--ttl-ms", "100",
+                          "--latency", "./latency", *(["--sockets", str(sockets)] if sockets else []),
+                          *(["--owner-sockets", socket_policy] if socket_policy else []), timing_fd=timing_fd)
+
+        extra = {}
         try:
-            result = invoke(client, folder, tool, "run", witness, folder/"stream.txt", *host,
-                            "--rate", str(rate), "--seconds", str(seconds), "--ttl-ms", "100",
-                            "--latency", "./latency", *(["--sockets", str(sockets)] if sockets else []),
-                            *(["--owner-sockets", socket_policy] if socket_policy else []), timing_fd=timing_fd)
+            if comparison in ROOM_ORDERS:
+                from cleanup_room import observe
+                result, extra["midpoint"] = observe(workload, client, folder/"stream.txt", seconds)
+            else:
+                result = workload()
         except subprocess.CalledProcessError:
             if proc.poll() is None:
                 kill(proc)
             raise
         exited = time.monotonic_ns()
         info = client.info()
-        extra = {}
         if settle:
             info, extra["settlement"] = settle_cleaning.settle(client, counters, result, start, info, exited)
         elif stages:
@@ -358,6 +368,7 @@ if __name__ == "__main__":
                      "--compare-reclaim-width", "--compare-reclaim-yield", choices=ORDERS,
                      help="restore before each trial, A reads separately, B joins reads, C avoids cleaning, P paces by pages, "
                           "D paces by pages and drains after 100 ms of write inactivity, "
+                          "H uses a 76% trigger and samples traffic at the midpoint, "
                           "I scans during foreground publication, M also scans during maintenance, "
                           "U uses mixed socket placement, L sends to the owning reactor, "
                           "O uses ordinary set pages, R rotates through 512 descriptor pages, "
@@ -399,6 +410,10 @@ if __name__ == "__main__":
     if args.trace_stalls:
         check(args.compare_reads and args.rate == 3000 and 2 <= args.seconds <= 87 and args.reopen_pct == 95,
               "stall tracing requires a 2–87 second comparison at 3000/s and --reopen-pct 95")
+    if args.compare_reads in ROOM_ORDERS:
+        check(args.settle_cleaning and not args.trace_stalls and not args.post_cleanup
+              and (args.count, args.seconds) in ((16000, 12), (1000000, 120)),
+              "headroom needs 16K for 12 s or 1M for 120 s, --settle-cleaning and no tracing or checkpoint")
     if args.compare_reads in DRAIN_ORDERS:
         check(args.settle_cleaning and not args.trace_stalls and not args.post_cleanup,
               "idle drain requires --settle-cleaning without tracing or a checkpoint")

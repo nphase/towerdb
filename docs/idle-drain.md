@@ -42,6 +42,8 @@ The [pilot](results/reclaim-reads/drain/pilot) used 16,000 records on a single 1
 
 All three ended with 1,782 stale pages. D reached confirmed idle in 0.54 s versus 6.77 s for P. The first D sample represented only 36.4% of its final write traffic. A full minute with the same population can behave differently because the writer rotates through every key.
 
+A separate [75% and 76% comparison](cleanup-room.md) samples the running owners halfway through the schedule.
+
 ## Reproduce
 
 Use [the isolated Linux SPDK fixture](reclaim-pacing.md#reproduce) with 12 or more guest CPUs. The server and load generator build from [2f6d25f](https://github.com/nphase/towerdb/commit/2f6d25f97a860e52095329860ffeab914dd030d3). In the build directory, use a new output path for each series.
