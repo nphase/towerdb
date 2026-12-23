@@ -87,11 +87,29 @@ In [01-3IS](results/trigger/advance/01-3IS/), slot 1,301 was due 162.625 ms into
 
 This timing rules out cleaning as the initiator of this particular delay. It also illustrates why following the first owner and checking the order of events answer different questions. The [test](../tests/trigger_occupancy.py) reconstructs this boundary, checks each interval against the client counters and compares the weighted calculation with a tick-by-tick reference.
 
+### What ran before the threshold
+
+Between scheduled arrival and the 47.186 ms boundary, **four foreground write groups were active on owner 3 for 41.081 ms**. Expiry occupied another 5.825 ms. GETs alone occupied 0.194 ms and 0.086 ms fell outside the measured intervals. Reads were active for 27.870 ms overall, including 22.207 ms concurrent with writes and 5.469 ms concurrent with expiry. These intervals describe work on the destination. The measured GET was still at the client, so these numbers overlap its wait for replies and a permit.
+
+| Foreground group stage | Overlap in ms |
+|---|---:|
+| First member issued through last submission | 16.035 |
+| Last submission through data completion | 12.020 |
+| First flush | 5.987 |
+| Descriptor write | 2.136 |
+| Final flush | 4.902 |
+
+The [replay](../ci/trigger_report.py) merges overlapping work of the same kind, splits the timeline wherever a kind starts or stops, and counts each publication once using the four completion timestamps shared by its members. It clips every stage to this GET's first 47,185,920 ns. The first stage includes preparing and probing the group. Elapsed time also includes any scheduling gaps. These traces cannot distinguish delay inside the controller from delay in polling for a completion.
+
+```sh
+python3 -B ci/trigger_report.py docs/results/trigger/advance --advance --crossing 01-3IS
+```
+
 ## Recovery and decisions
 
 Across both series the clients verified all 144,000 durable SETs, including 137,589 within the three-second schedules. Of 816,000 GETs, 761,789 took at least 250 µs. All 120 scheduled seconds missed the p99 target. Each trial killed the server and target, restarted both with the regular server at a 95% trigger, and verified 15,775 surviving values and 225 absences. All 640,000 checks passed. The [offline audit](rate-sweep.md#accounting-for-cold-writes) accounted for 1,007,616 recovery bytes from 123 expiry deletions. These were process restarts on a powered VM.
 
-Keep the current defaults. For the next trace, separate time waiting for earlier foreground work from time waiting for a client permit **before the first cleaning operation**. Match the first long command to controller progress and CPU scheduling on separate hosts. An end-of-run count of cleaning commits cannot identify the first stall.
+Keep the current defaults. The next trace should match the first long command to controller progress and CPU scheduling on separate hosts. In particular, separate time spent preparing a group from time waiting for reads and time off CPU. An end-of-run count of cleaning commits cannot identify the first stall.
 
 ## Reproduction
 

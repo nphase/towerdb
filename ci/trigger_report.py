@@ -121,6 +121,72 @@ def series(root, advance=False, **options):
     return results
 
 
+def crossing(path):
+    """What worked on the GET's destination between arrival and a 47 ms wait?"""
+    from hashlib import sha256
+    from itertools import pairwise
+    from live_stages import REQUEST
+    from owner_lanes_report import FLOOR, replay
+    from pcie_queue import union
+
+    profile = replay(path, occupancy=True)
+    first = profile["first"]
+    check(first is not None, "no GET reached the comparison threshold")
+    trial = json.loads((path/"verified.json").read_bytes())
+    row = trial["recovered"]
+    validate(profile, row, trial["thresholds"])
+    raw = gzip.decompress((path/"requests.bin.gz").read_bytes())
+    records = gzip.decompress((path/"maintenance.json.gz").read_bytes())
+    check(sha256(raw).hexdigest() == profile["server_sha256"] and
+          sha256(records).hexdigest() == profile["maintenance"]["sha256"], "recording changed")
+    data = json.loads(records)
+    owner = first["owner"]
+    rate = row["commands"] // row["seconds"]
+    start = data["origin"] + first["slot"] * 10**9 // rate
+    end = start + FLOOR
+    groups = {}
+    spans = {k: [] for k in ("get", "set", "expiry", "clean")}
+    for r in REQUEST.iter_unpack(raw):
+        # Issue through ready. A group's followers can have different
+        # issue and submission times but share all four completions.
+        if r[4] == owner and r[6] < end and r[11] > start:
+            a, b = max(r[6], start), min(r[11], end)
+            spans["get" if r[2] == 1 else "set"].append((a, b))
+            if r[2] == 2:
+                times = r[8:12]
+                earliest, latest = groups.get(times, (r[6], r[7]))
+                groups[times] = min(earliest, r[6]), max(latest, r[7])
+    for k, times in data["jobs"][owner]:
+        if times[0] < end and times[-1] > start:
+            spans["clean" if k == "C" else "expiry"].append((max(start, times[0]), min(end, times[-1])))
+    merged = {k: union(v) for k, v in spans.items()}
+    # There are at most 24,000 commands. Sweep the merged intervals
+    # once so simultaneous reads never double-count a group or a sweep.
+    events = [(t, k, delta) for k, ranges in merged.items() for a, b in ranges
+              for t, delta in ((a, 1), (b, -1)) if a < b]
+    events.extend([(start, "", 0), (end, "", 0)])
+    active, partition = set(), Counter()
+    for (a, k, delta), (b, _, _) in pairwise(sorted(events)):
+        if delta > 0:
+            active.add(k)
+        elif delta < 0:
+            active.remove(k)
+        if b > a:
+            partition["+".join(sorted(active)) or "other"] += b-a
+    check(sum(partition.values()) == FLOOR, "unaccounted crossing interval")
+    grouped = Counter()
+    for stamps, begin in groups.items():
+        for k, (a, b) in zip(("prepare", "data", "flush", "descriptor", "final_flush"),
+                             pairwise(begin + stamps), strict=True):
+            check(a <= b, "invalid publication stage")
+            grouped[k] += max(0, min(b, end) - max(start, a))
+    durations = {k: sum(b-a for a, b in v) for k, v in merged.items()}
+    check(sum(grouped.values()) == durations["set"], "overlapping foreground publications")
+    return dict(owner=owner, slot=first["slot"], due_ns=start-data["origin"], threshold_ns=FLOOR,
+                overlapping_groups=len(groups), partition_ns=dict(partition),
+                union_ns=durations, publication_ns=dict(grouped))
+
+
 def rotation_table(rows):
     yield "| Trial | GET p99 ms | SET p99 ms | Timely SETs | Backlog | Commits | First cleaning ms | First long GET due ms | Queue head owner | Most full-window wait |"
     yield "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
@@ -160,6 +226,11 @@ if __name__ == "__main__":
     action = cli.add_mutually_exclusive_group()
     action.add_argument("--save", action="store_true")
     action.add_argument("--replay", action="store_true")
+    action.add_argument("--crossing", metavar="TRIAL", help="show owner activity for the first long GET")
     args = cli.parse_args()
+    if args.crossing:
+        check(args.crossing in {c.name for c in cases(args.advance)}, "unknown trial")
+        print(json.dumps(crossing(args.root/args.crossing), sort_keys=True))
+        raise SystemExit
     for item in series(args.root, args.advance, save=args.save, raw=args.replay):
         print(json.dumps(item, sort_keys=True))

@@ -260,7 +260,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Replay fixed workloads in both orders](docs/rate-sweep.md) over 500 sockets. Separate late GETs from unsent commands and reconcile controller writes with offline inspection on the cleaning controls.
 - [x] [Compare mixed and owner-specific connections](docs/owner-lanes.md) with the same client window. Measure earlier requests’ contributions to GET waiting, match the leading queues to maintenance and recover after a forced timeout.
 - [x] [Move the first cleaning threshold across all four owners](docs/trigger.md) with fixed images, schedule and CPU placement. Reverse the order and repeat without tracing. Measure independent GETs during maintenance.
-- [ ] [Reconstruct delays before the first cleaning operation](docs/trigger.md#one-long-get-crossed-the-threshold-before-cleaning-started). Match client window occupancy to concurrent foreground work, expiry and device progress. Separate time off CPU from storage latency on independent hosts.
+- [x] [Reconstruct delays before the first cleaning operation](docs/trigger.md#what-ran-before-the-threshold). Match client window occupancy to concurrent work on the destination and account for each foreground publication once.
+- [ ] Record the first long GET on independent hosts with controller progress and CPU scheduling. Separate group preparation from outstanding reads, completion polling and time off CPU.
 - [x] [Match read commands across four controllers](docs/controller-reads.md), time blocking file syncs and test one target thread per controller in both orders with production binaries.
 
 - [ ] Repeat 4,000 and 8,000 commands/s on independent hosts with per-controller read submission, completion and polling intervals. Keep the same bounded client, include untraced controls and run long enough to measure sustained cleaning.

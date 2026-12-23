@@ -10,7 +10,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"ci"))
 from owner_lanes_report import FLOOR, replay
 from inbox_report import analyze
-from trigger_report import ARCHIVE, advance_table, integrate, rotation_table, series, validate
+from trigger_report import ARCHIVE, advance_table, crossing, integrate, rotation_table, series, validate
 from trigger_trial import cases, thresholds
 
 
@@ -101,6 +101,14 @@ def before_cleaning(path, profile):
 
 
 before_cleaning(root/reports[0]["name"], reports[0]["profile"])
+evidence = crossing(root/reports[0]["name"])
+assert evidence["slot"] == 1301 and evidence["owner"] == 3 and evidence["overlapping_groups"] == 4
+assert evidence["partition_ns"] == {"set": 18873835, "get+set": 22207085, "get": 193625,
+                                    "expiry": 355709, "expiry+get": 5469333, "other": 86333}
+assert evidence["publication_ns"] == dict(prepare=16035166, data=12020334, flush=5987458,
+                                          descriptor=2135708, final_flush=4902254)
+assert evidence["union_ns"] == dict(clean=0, get=27870043, set=41080920, expiry=5825042)
+reject(crossing, ARCHIVE/"rotation/05-NS")
 trial = json.loads((root/reports[0]["name"]/"verified.json").read_bytes())
 for field in ("stages", "maintenance", "full_ns", "wait_ns"):
     p = deepcopy(reports[0]["profile"])
