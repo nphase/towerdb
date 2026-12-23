@@ -203,9 +203,11 @@ def main():
                 s.close()
             with concurrent.futures.ThreadPoolExecutor(6) as pool:
                 list(pool.map(increment, range(6)))
-            c = Client(port)
+            c = Reopened(port)
             assert c("GET", "counter") == b"600"
-            assert b"shards:2" in c("INFO")
+            info = c.info()
+            assert info["shards"] == "2"
+            assert sum(int(info[f"worker_{i}_keys"]) for i in range(2)) == int(info["keys"]) == 7
             c.close()
         with serve(d+"/periodic", mode="periodic", flush_ms=25) as (port, p):
             c = Client(port)

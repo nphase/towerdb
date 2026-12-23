@@ -24,6 +24,10 @@ class Versions:
         self.counts = [writes(i, commands // 20) for i in range(20)]
 
     def version(self, offset):
+        return self.history(offset)[0]
+
+    def history(self, offset, prefix=None):
+        """Final version, total writes and writes within a lane prefix of SETs."""
         position, lane = divmod(offset, 20)
         if not 0 <= position < self.width:
             raise ValueError("key outside live schedule")
@@ -31,10 +35,14 @@ class Versions:
         ordinal = ((position - 31337 * lane) * self.inverse) % self.width
         total = self.counts[lane]
         if ordinal >= total:
-            return 0
-        last = ordinal + (total - 1 - ordinal) // self.width * self.width
+            return 0, 0, 0
+        within = 0
+        if prefix is not None and ordinal < prefix[lane]:
+            within = 1 + (prefix[lane] - 1 - ordinal) // self.width
+        repeats = (total - 1 - ordinal) // self.width
+        last = ordinal + repeats * self.width
         cycle, rotation = divmod(last, 3)
-        return (20 * cycle + self.rounds[lane][rotation]) * 20 + lane + 1
+        return (20 * cycle + self.rounds[lane][rotation]) * 20 + lane + 1, repeats + 1, within
 
     def coverage(self, ttl_ms):
         """Count distinct mutations and surviving expiries, without enumerating the keys."""
@@ -62,6 +70,15 @@ class Versions:
                     expired=expired, persistent=keys - expired)
 
 
+def sets_per_span(pages):
+    # Two descriptor pages are outside the log. Each full-value SET
+    # takes three data pages. Exclude expiry, metadata and relocation.
+    if type(pages) is not int or not 32 <= pages <= (1 << 39) + 1:
+        raise ValueError("invalid owner size")
+    span = pages - 2
+    return (span + 2) // 3
+
+
 def turnover(count, rate, seconds, routes, owners, *, percent=75, pages=None):
     """Bound foreground turnover using the routing histogram and per-lane visit counts."""
     from capacity_plan import check, parse, plan
@@ -81,10 +98,7 @@ def turnover(count, rate, seconds, routes, owners, *, percent=75, pages=None):
     # Also bound what could have gone to the other owners together.
     low = [max(fewest * n, total - most * (count - n)) for n in sizing["counts"]]
     high = [min(most * n, total - fewest * (count - n)) for n in sizing["counts"]]
-    # Two descriptor pages are outside the log. Each SET takes three
-    # data pages. Exclude TTL, metadata and copies of live records.
-    span = pages - 2
-    needed = (span + 2) // 3
+    needed = sets_per_span(pages)
     minimum = owners * needed
     if total < minimum or min(high) < needed:
         status = "impossible"

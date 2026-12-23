@@ -14,8 +14,10 @@ import time
 
 import redis
 import capacity_journal as progress
-from live_capacity import batches, preflight
-from live_schedule import Versions
+from capacity_plan import match_counts
+from churn_plan import validate
+from live_capacity import batches, owner, preflight
+from live_schedule import Versions, sets_per_span, writes
 from powercheck import connect, require, value
 from recovery_reads import EXPIRY_WAIT_MS, check_population
 import stream_check
@@ -58,8 +60,14 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
         time.sleep(plan["ttl_ms"] / 1000 + .01)
     stop = threading.Event()
 
+    owners = plan["owners"]
+    completed = result.get("completed_per_lane")
+    prefix = None if completed is None else [writes(i, n) for i, n in enumerate(completed)]
+
     def scan(worker):
-        checked = expired = 0
+        counts = {k: [0] * owners for k in ("keys", "sets", "changed", "expired")}
+        if prefix is not None:
+            counts["sets_in_window"] = [0] * owners
         try:
             with client.pipeline(transaction=False) as pipe:
                 for ids in batches(state.first, state.count, workers, worker):
@@ -71,14 +79,19 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
                     replies = pipe.execute()
                     require(len(replies) == len(ids) * 2, "short recovery pipeline")
                     for j, i in enumerate(ids):
-                        v = versions.version(i - state.first)
+                        v, visits, within = versions.history(i - state.first, prefix)
                         missing = bool(plan["ttl_ms"] and v and (v - 1) // 20 % 16 == 0)
                         expected = None if missing else value(state.seed, i, v + 1)
                         require(replies[2*j] == expected and replies[2*j+1] == (-2 if missing else -1),
                                 f"recovery mismatch at ID {i} version {v}")
-                        expired += missing
-                        checked += 1
-            return checked, expired
+                        shard = owner(i.to_bytes(8, "little"), owners)
+                        counts["keys"][shard] += 1
+                        counts["sets"][shard] += visits
+                        if prefix is not None:
+                            counts["sets_in_window"][shard] += within
+                        counts["changed"][shard] += bool(visits)
+                        counts["expired"][shard] += missing
+            return counts
         except BaseException:
             stop.set()
             raise
@@ -86,12 +99,25 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS):
     start = time.monotonic_ns()
     with ThreadPoolExecutor(max_workers=workers) as pool:
         totals = list(pool.map(scan, range(workers)))
-    checked, expired = map(sum, zip(*totals))
-    require(expired == versions.coverage(plan["ttl_ms"])["expired"], "unexpected expiry count")
-    require(checked == state.count, "incomplete recovery scan")
+    counts = {k: list(map(sum, zip(*(t[k] for t in totals)))) for k in totals[0]}
+    counts["persistent"] = [k - e for k, e in zip(counts["keys"], counts["expired"])]
+    validate(counts, versions.coverage(plan["ttl_ms"]))
+    checked, expired = sum(counts["keys"]), sum(counts["expired"])
     check_population(client, checked-expired, checked, expiry_wait_ms)
-    return dict(result, checked=checked, expired=expired, persistent=checked - expired,
-                recovery_scan_ns=time.monotonic_ns() - start)
+    info = client.info()
+    counts["observed_keys"] = match_counts(counts["persistent"], info)
+    result = dict(result, checked=checked, expired=expired, persistent=checked - expired,
+                  owner_counts=counts, recovery_scan_ns=time.monotonic_ns() - start)
+    if prefix is not None:
+        acked = counts["sets_in_window"]
+        require(sum(acked) == sum(prefix) and all(a <= b for a, b in zip(acked, counts["sets"])),
+                "inconsistent in-window SET totals")
+        if info.get("ring") == 1:
+            pages = info.get("pages_per_shard")
+            needed = sets_per_span(pages)
+            result["turnover"] = dict(pages_per_owner=pages, sets_required_per_owner=needed,
+                                      in_window=min(acked) >= needed, after_drain=min(counts["sets"]) >= needed)
+    return result
 
 
 def main():
@@ -111,12 +137,16 @@ def main():
     parser.add_argument("--rate", type=int)
     parser.add_argument("--seconds", type=int)
     parser.add_argument("--ttl-ms", type=int, help="0 disables expiry")
+    parser.add_argument("--require-turnover", action="store_true",
+                        help="verify only, require a full span of SET data acknowledged per owner by the deadline")
     parser.add_argument("--expiry-wait-ms", type=int,
                         help="verify only, wait for the exact persistent count after scanning (default 5000)")
     args = parser.parse_args()
     mutate = args.action == "run"
     if any((v is not None) != mutate for v in (args.latency, args.rate, args.seconds, args.ttl_ms)):
         parser.error("--latency, --rate, --seconds and --ttl-ms are required only for run")
+    if args.require_turnover and mutate:
+        parser.error("--require-turnover requires verify")
     if args.expiry_wait_ms is not None and (mutate or args.expiry_wait_ms < 0):
         parser.error("--expiry-wait-ms requires verify and a nonnegative delay")
     if args.owner_sockets and (not mutate or args.live_timing_fd is not None):
@@ -141,6 +171,9 @@ def main():
             result = recover(client, state, inspect(args.log, state, owners), args.workers,
                              EXPIRY_WAIT_MS if args.expiry_wait_ms is None else args.expiry_wait_ms)
     print(json.dumps(result, sort_keys=True))
+    if args.require_turnover:
+        require("turnover" in result, "need a circular log and live format 2 for turnover")
+        require(result["turnover"]["in_window"], "incomplete turnover at the scheduled deadline")
 
 
 if __name__ == "__main__":

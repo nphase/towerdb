@@ -124,11 +124,16 @@ def layout(routes, first, count, info):
     return result
 
 
-def match(sizing, info):
-    counts = sizing["expected_keys"]
-    check(live_set(info) == sizing.get("nvme_set"), "NVMe set geometry changed during load")
+def match_counts(counts, info):
+    prefix = "worker" if info.get("reactor") == 0 else "reactor"
     actual = ([info.get("keys")] if len(counts) == 1 else
-              [info.get(f"reactor_{i}_keys") for i in range(len(counts))])
-    check(info.get("shards") == len(counts) and actual == counts and
-          info.get("keys") == sum(counts), "live key distribution differs from routing scan")
-    return dict(**sizing, observed_keys=actual)
+              [info.get(f"{prefix}_{i}_keys") for i in range(len(counts))])
+    check(info.get("shards") == len(counts) and all(type(n) is int for n in actual)
+          and actual == counts and info.get("keys") == sum(counts),
+          f"live key distribution differs from routing scan, expected {counts}, observed {actual}")
+    return actual
+
+
+def match(sizing, info):
+    check(live_set(info) == sizing.get("nvme_set"), "NVMe set geometry changed during load")
+    return dict(**sizing, observed_keys=match_counts(sizing["expected_keys"], info))

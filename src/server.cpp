@@ -948,8 +948,14 @@ struct Server {
         size_t keys = 0, r = 0, w = 0, c = 0, g = 0, l = 0;
         size_t hits = 0, misses = 0, overlapped = 0, deferred = 0;
         size_t storage_refusals = 0, key_limit_refusals = 0;
+        std::vector<size_t> worker_keys;
+        if (!size_only && workers.size() > 1)
+            worker_keys.reserve(workers.size());
         for (auto& worker : workers) {
-            keys += worker->count;
+            const size_t count = worker->count;
+            keys += count;
+            if (!size_only && workers.size() > 1)
+                worker_keys.push_back(count);
             r += worker->reads;
             w += worker->writes;
             c += worker->commits;
@@ -1196,6 +1202,8 @@ struct Server {
                     field(prefix + "reply_loans", peer.loans);
             }
         }
+        for (size_t n = 0; n < worker_keys.size(); ++n)
+            field("worker_" + std::to_string(n) + "_keys", worker_keys[n]);
         field("keys", keys);
         field("shards", cfg.shards);
         field("key_limit_per_shard", cfg.keys);

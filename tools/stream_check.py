@@ -121,7 +121,7 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         split = p["clients"] in (40, 60)
         if live:
             check(client is None, "use live_churn.py verify with the capacity journal")
-            check(p["live_format"] == 1 and "mixed_records" not in p and not split
+            check(p["live_format"] in (1, 2) and "mixed_records" not in p and not split
                   and "watch_cpu" not in p and p.get("verify_preload") == 1
                   and 0 <= p["live_first"] <= 100_000_000_000 - keys, "invalid live plan")
         else:
@@ -202,6 +202,10 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         schedule = Versions(keys, offered)
         ledger = rows.pop("LIVE")
         seed = [ledger.pop(f"seed{i}") for i in range(4)]
+        if p["live_format"] == 2:
+            completed = [ledger.pop(f"c{i}") for i in range(20)]
+            check(max(completed) <= offered // 20 and sum(completed) == rows["LOAD"]["in_window"],
+                  "invalid live completion prefixes")
         check("VERSIONS" not in rows and all(0 <= v < 1 << 64 for v in seed)
               and ledger == {f"w{i}": n for i, n in enumerate(schedule.counts)}
               and rows["GET_8192"]["samples"] == offered * 17 // 20, "invalid live totals")
@@ -265,6 +269,10 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         result["routing"] = route
     if live:
         result["live"] = live_plan
+        if p["live_format"] == 2:
+            # Timing varies between runs of the same schedule. Keep it
+            # separate from the digest of the recovery plan.
+            result["completed_per_lane"] = completed
     exact = counts.summary(rows["GET"])
     if deadlines:
         result["deadlines"] = dict(**exact, set_p99_ns=rows["SET"]["p99_ns"],

@@ -449,7 +449,7 @@ def live_churn(root, owners, latency):
         assert b"unexpected final key count" in execute(
             "powercheck.py", *args, "--exact-population", "--expiry-wait-ms", "0", fail=True)
 
-    with serve(root, owners, "--durability", "durable", prefix="live") as (port, server):
+    with serve(root, owners, "--ring", "--durability", "durable", prefix="live") as (port, server):
         endpoint = [HOST, str(port), root]
         good = execute("live_capacity.py", "load", journal, *endpoint, "--first", str(first),
                        "--count", str(count), "--checkpoint-keys", "37", "--msetnx")
@@ -483,13 +483,35 @@ def live_churn(root, owners, latency):
         server.kill()
         assert server.wait(10) == -signal.SIGKILL
 
-    with serve(root, owners, "--durability", "durable", prefix="live") as (port, _):
+    with serve(root, owners, "--ring", "--durability", "durable", prefix="live") as (port, _):
         args = [HOST, str(port), root]
         verified = execute("live_churn.py", "verify", journal, log, *args)
         assert verified["checked"] == count and verified["digest"] == report["digest"]
         assert verified["persistent"] + verified["expired"] == count and verified["expired"] > 0
+        counts = verified["owner_counts"]
+        assert len(counts["keys"]) == owners and sum(counts["keys"]) == count
+        assert counts["observed_keys"] == counts["persistent"]
+        assert sum(counts["sets"]) == 240 and counts["changed"] == counts["keys"]
+        expected = [0] * owners
+        for i in range(first, first + count):
+            expected[shard(i.to_bytes(8, "little"), owners)] += 1
+        assert counts["keys"] == expected
+        assert counts["persistent"] == [n - e for n, e in zip(expected, counts["expired"])]
+        done = verified["completed_per_lane"]
+        assert sum(done) == 1600 - verified["deadlines"]["final_backlog"]
+        assert sum(counts["sets_in_window"]) == sum(
+            (r + lane) % 20 in (0, 7, 14) for lane, n in enumerate(done) for r in range(n))
+        assert verified["turnover"] == dict(in_window=False, after_drain=False,
+                                            sets_required_per_owner=1365, pages_per_owner=4096)
+        gated = subprocess.run([sys.executable, "-B", tools/"live_churn.py", "verify", journal, log,
+                                *args, "--require-turnover"], env=environment(root), capture_output=True,
+                               timeout=30)
+        assert gated.returncode and b"incomplete turnover" in gated.stderr
+        assert json.loads(gated.stdout)["owner_counts"] == counts
         altered = root/"wrong"
         data = log.read_text()
+        altered.write_text(data.replace(" c0=", " c0=81 old="))
+        assert b"invalid live completion" in execute("live_churn.py", "verify", journal, altered, *args, fail=True)
         fingerprint = data.split("seed0=", 1)[1].split()[0]
         altered.write_text(data.replace(f"seed0={fingerprint}", f"seed0={int(fingerprint) ^ 1}", 1))
         assert b"does not match" in execute("live_churn.py", "verify", journal, altered, *args, fail=True)

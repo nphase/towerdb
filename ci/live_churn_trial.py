@@ -164,6 +164,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                                    *host, "--workers", "4")
                 check(recovered["checked"] == count and recovered["digest"] == result["digest"]
                       and recovered["commands"] == seconds * rate, "incomplete recovery")
+                check(recovered["owner_counts"]["keys"] == loaded["routing"]["observed_keys"],
+                      "recovery routing disagrees with the initial load")
                 first = counters()
                 recovery_writes = first["bytes_written"]
                 if post_cleanup:

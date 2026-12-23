@@ -542,7 +542,7 @@ int main(int argc, char** argv) try {
               << " clients=" << clients
               << " rate=" << rate << " seconds=" << seconds;
     if (live)
-        std::cout << " capacity=1 live_format=1 live_first=" << live->first
+        std::cout << " capacity=1 live_format=2 live_first=" << live->first
                   << " max_key_bytes=8 write_keys=" << keys << " churn_ms=" << ttl_ms;
     else if (churn)
         std::cout << " capacity=1 mixed_records=1 max_key_bytes=256 write_keys=" << keys
@@ -1300,6 +1300,10 @@ int main(int argc, char** argv) try {
             std::cout << "\nLIVE";
             for (size_t i = 0; i < history.size(); ++i)
                 std::cout << " w" << i << '=' << history[i].writes;
+            // Each live lane verifies replies in order. The same per-lane
+            // counters behind LOAD identify its prefix at the deadline.
+            for (size_t i = 0; i < stats.size(); ++i)
+                std::cout << " c" << i << '=' << stats[i].in_window;
             for (size_t i = 0; i < values->fingerprint.size(); ++i)
                 std::cout << " seed" << i << '=' << values->fingerprint[i];
         } else {

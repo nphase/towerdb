@@ -54,7 +54,7 @@ python3 -B tools/live_churn.py verify "$run/ids.db" "$run/stream.txt" \
   "$host" "$port" "$certs" --workers 4
 ```
 
-The [checker](../tools/live_churn.py) matches the saved seed fingerprint, range and owner count, waits out the final TTL and scans every ID with GET and PTTL. It requires the exact 8 KiB payload and no deadline for persistent values, or absence and PTTL -2 for expired writes. It reports both counts. It also requires DBSIZE to equal the number of surviving values. Server-side cleanup may still write storage during this check.
+The [checker](../tools/live_churn.py) matches the saved seed fingerprint, range and owner count, waits out the final TTL and scans every ID with GET and PTTL. It requires the exact 8 KiB payload and no deadline for persistent values, or absence and PTTL -2 for expired writes. It reports both counts. It also requires DBSIZE to equal the number of surviving values and [checks each owner's count](#checking-each-owner) against INFO. Server-side cleanup may still write storage during this check.
 
 The checker allows up to five seconds after the last read for the expiry sweeper to clear stale index entries. Set `--expiry-wait-ms` on `verify` to change this interval. Zero requires an exact count on the first poll. A count below the expected survivors or above the original load fails immediately. The scan timer includes any extra wait. Keep other clients from writing throughout verification.
 
@@ -114,9 +114,44 @@ The [planner](../tools/live_schedule.py) uses the permutation within each of the
 
 - `impossible` means either too few total SETs or an owner whose upper bound cannot cover its span.
 - `guaranteed_if_accepted` means even the least favorable assignment covers every span if all scheduled writes succeed.
-- `requires_routing_replay` means the bounds overlap the threshold. Compute exact per-owner arrivals and verify completion before making a claim.
+- `requires_routing_replay` means the bounds overlap the threshold. [Compute the exact per-owner schedule](#checking-each-owner) and verify completion before making a claim.
 
 For example, the [16,000-key test](settled-cleaning.md#latency-after-a-full-log-of-foreground-writes) at 3,000 commands/s and 16,516 pages per owner requires replay at 60 seconds. The client stream proves all four owners had crossed by second 51. A short capacity load, a long soak and a sustained overwrite test answer different questions.
+
+## Checking each owner
+
+**At 100 billion keys and 64 owners, the first schedule covering all 64 logs in 72 hours requires 3,429,800 commands/s.** At the aggregate floor of 3,429,600 commands/s, owner 38 is still short by 118,251 SETs. The [full-range replay](results/turnover-100b.json) counts scheduled writes. It allocated no live database and measured no storage performance.
+
+| Owners | SETs required per owner | Fewest SETs at 16,000/s | Aggregate floor, commands/s | First covering rate, commands/s | Margin on the last owner, SETs |
+|---:|---:|---:|---:|---:|---:|
+| 4 | 33,333,444,045 | 155,487,131 | 3,429,380 | 3,429,380 | 118,026 |
+| 64 | 2,083,479,053 | 9,712,785 | 3,429,600 | 3,429,800 | 3,432 |
+
+The full pass hashed all 100 billion IDs in write order within each lane. It counted 64 destinations at 3,429,380/s and combined them modulo four for the four-owner result. Each higher rate adds a suffix. At 3,429,780/s owner 38 still needs 8,674 SETs. At 3,429,800/s it receives 2,083,482,485. With 100 ms TTLs, the latter schedule leaves 93,750,000,001 persistent values after deadlines pass. The [regression test](../tests/churn_routes.py) checks the totals, the initial histogram and the exact differences between rates. It also compares small cases with independent forward enumeration.
+
+Sustaining that rate with the present 20 lanes and one outstanding command per lane would leave **5.83 µs per request on average** including client work, given even utilization. A GET hit and a SET each carry 8 KiB of value data in opposite directions. At 100% hits that would mean 28.10 GB/s of payload across the two directions before protocol overhead. Keep the 72-hour soak, the smaller high-occupancy turnover test and the full population test separate.
+
+The [offline planner](../tools/churn_plan.py) checks a specific rate or finds the smallest multiple of 20 commands/s that can write one data span on every owner. Use the actual page count for an existing system. Omitting it sizes the smallest equal slices for the initial load. Use the same trigger as on the server.
+
+```sh
+cmake --build build --target churn_routes route_counts
+./build/route_counts 99999984000 16000 4 > "$run/routes.json"
+python3 -B tools/churn_plan.py --routes "$run/routes.json" --owners 4 \
+  --seconds 60 --ttl-ms 100 --pages-per-owner 16516 \
+  --replay ./build/churn_routes --minimum-rate
+```
+
+For the complete ID range, use `--routes docs/results/routes-100b.json --owners 64 --seconds 259200` and omit `--pages-per-owner`. Replace `--minimum-rate` with `--rate 16000` for the proposed soak. Set `--workers` to choose the number of local replay threads, from 1 to 128. Each thread holds a few counters per owner. A full replay can keep cores busy for minutes. Run it away from the timing measurements.
+
+The [replay](../tools/churn_routes.cpp) visits each written ID at most once per interval. It uses the timed client's forward permutation and the production routing function. For each lane, another visit to the same ID occurs exactly one lane width later in write order. That gives both the number of SETs and the final deadline state. When extending a schedule the previous deadline can disappear, so changes in expiry counts are signed. The search starts at the aggregate rate floor, brackets a passing rate and narrows the gap to one legal increment. All rates for a given duration use prefixes of the same stream. Only the SET counts need to be monotonic.
+
+The [live checker](../tools/live_churn.py) uses the inverse permutation in Python. It independently hashes each ID during the byte and PTTL scan. Its `owner_counts` arrays give the initial keys, scheduled SETs, distinct IDs changed, final expiries and surviving records in owner order. Compare those five arrays to the offline schedule for the same inputs. The `observed_keys` array comes from the reopened server. An exact aggregate count with the wrong per-owner distribution fails verification. Earlier multi-worker file servers need the new `worker_N_keys` INFO fields for this check. The controller counters and physical wear measurements remain separate.
+
+### Checking the deadline
+
+A run can cover a full span only while draining late replies. The timed client now writes `live_format=2` and includes the number of replies verified by the scheduled end for each of the 20 lanes. A lane has one request outstanding at most, so this count identifies an exact prefix of the lane's request stream. The [stream checker](../tools/stream_check.py) requires their sum to match the in-window completion count and final backlog. The verifier uses the write rotation and each ID's first visit to compute `owner_counts.sets_in_window`. Its `turnover` report separates coverage by the deadline from coverage after draining on a circular log.
+
+Append `--require-turnover` to the verify command to require coverage on every owner by the scheduled end. A valid recovery still prints its JSON before a failed turnover check exits nonzero. Older format 1 streams retain their final-state checks and cannot qualify for deadline coverage. Protect the original log. Counts alone cannot authenticate a recording. The timing condition covers only the volume of accepted SETs. Check GET p99, late reads, drain time and device counters separately.
 
 ## Reproduce the file test
 

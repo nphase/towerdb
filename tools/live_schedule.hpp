@@ -29,6 +29,15 @@ struct Schedule {
     static uint64_t prior(uint64_t lane, uint64_t round) {
         return prefix(lane + round) - prefix(lane);
     }
+    uint64_t offset(uint64_t lane, uint64_t ordinal) const {
+        return ((stride * ordinal + lane * 31337) % width) * 20 + lane;
+    }
+    // Zero-based round of a lane's zero-based write. Invert the rotated
+    // 0,7,14 pattern, including visits after the first full permutation.
+    static uint64_t write_round(uint64_t lane, uint64_t ordinal) {
+        const auto index = ordinal + prefix(lane);
+        return index / 3 * 20 + index % 3 * 7 - lane;
+    }
     struct Target {
         uint64_t offset, version;
     };
@@ -36,15 +45,12 @@ struct Schedule {
         const auto lane = slot % 20, writes = prior(lane, slot / 20);
         const auto ordinal = mixed::churn_write(slot) ? writes % width
                                                      : mixed::churn_key(slot, width * 20) / 20;
-        const auto offset = ((stride * ordinal + lane * 31337) % width) * 20 + lane;
+        const auto key = offset(lane, ordinal);
         if (ordinal >= writes)
-            return {offset, 0};
-        // Undo the lane rotation and the 0,7,14 write pattern. The
-        // internal version is slot + 1, with zero denoting the initial load.
+            return {key, 0};
+        // The internal version is slot + 1, with zero denoting the initial load.
         const auto last = writes - 1 - (writes - 1 - ordinal) % width;
-        const auto index = last + prefix(lane);
-        const auto round = index / 3 * 20 + index % 3 * 7 - lane;
-        return {offset, round * 20 + lane + 1};
+        return {key, write_round(lane, last) * 20 + lane + 1};
     }
 };
 
