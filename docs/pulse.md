@@ -76,7 +76,7 @@ The observer measures its own progress on a separate guest CPU. All three thread
 
 On Linux the optional [watch](../tools/poll_watch.hpp) requires a spare CPU in the inherited affinity mask. Use `--churn-ms 100 --windows-stream --poll-workers 2 --watch-cpu 7` with the usual TLS and workload options. The client removes the observer CPU from its own mask before launching the workers. Each progress trace and the slow-exchange list have a limit of 16,384 entries each. Overflow fails the measurement. The [report](../ci/pulse_report.py) checks clock coverage, worker ownership, overlap and the upper bounds on follower waits. No absolute host timestamps are compared across machines.
 
-The [Linux control](../tests/watch_client.py) stops only the client for 150 ms, then stops only the server for 150 ms in a different second. It checks affinity, both clocks and responses. The [report tests](../tests/cycle_results.py) check the threshold exactly, reject impossible intervals and reconcile both final ledgers against the earlier schedule.
+The [Linux control](../tests/watch_client.py) stops only the client for 150 ms, then stops only the server in a different second. A test relay confirms a request has gone to the stopped server before starting the 150 ms hold. The control checks affinity, both clocks and responses. The [report tests](../tests/cycle_results.py) check the threshold exactly, reject impossible intervals and reconcile both final ledgers against the earlier schedule.
 
 Run the [allocator image](allocator.md#reproduce) with at least twelve allowed CPUs. No physical device or published port is required.
 
