@@ -168,6 +168,19 @@ class Replay(unittest.TestCase):
         self.assertEqual(isolated.scheduler({"1":[1,2,1],"3":[100,0,0]},
                                             {"1":[8,6,4],"4":[5,0,0]}),[7,4,3])
 
+    def test_segment_plan(self):
+        self.assertEqual(isolated.MSS,(1420,8856,8856,1420,1420,8856,8856,1420))
+        all_names = set()
+        for i,((arm,wait),mss) in enumerate(zip(isolated.SEGMENTS,isolated.MSS,strict=True)):
+            self.assertIs(isolated.schedule(arm[0]),isolated.SEGMENTS)
+            self.assertEqual(arm[1:],(8000,i in (0,1,6,7),0,0))
+            self.assertEqual(wait,0)
+            self.assertEqual(pair.limit(arm[0]),144 << 20)
+            self.assertEqual(pair.limit(isolated.ARMS[i][0][0]),pair.LIMIT)
+            all_names.add(arm[0])
+        self.assertEqual(len(all_names),8)
+        self.assertFalse(all_names.intersection(arm[0] for arm,_ in isolated.ARMS))
+
     def test_reservation_clock(self):
         # The first slice took a free slot and has no reservation trace.
         spans = [([(1,9),(12,18),(250050,250080),(250090,250095)],[])]

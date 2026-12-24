@@ -64,6 +64,8 @@ def read(path):
             continue
         if key == "CLIENT" and watched:
             continue
+        if key in ("SEGMENT","RECEIVE") and path.name.startswith("cycle-nativeinlinepipe-segments-"):
+            continue
         if key == "CLIENT" and path.name.startswith(("cycle-trace-", "cycle-clock", "cycle-pipeline-", "cycle-nativeinlinepipe-", "cycle-replytcp-", "cycle-nativeinlineneartrace-",
                                                     "cycle-nativeinlinewidetrace-", "cycle-nativeinlineminute-",
                                                     "cycle-nativeinlinewritetrace-",

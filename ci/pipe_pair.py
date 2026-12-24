@@ -81,13 +81,15 @@ def digest(path):
     return sha256(Path(path).read_bytes()).hexdigest()
 
 
-def client(args, *, sequence=None, salt=None, control_arrivals=False):
+def client(args, *, sequence=None, salt=None, control_arrivals=False, segment_sizes=None):
     from peer_trial import channel
     from network_trial import retransmits
     if salt is None:
         salt = secrets.token_bytes(32)
-    binary = digest("latency_scratch")
-    for case in (schedule(args) if sequence is None else sequence):
+    executable = "latency_segments" if segment_sizes else "latency_scratch"
+    binary = digest(executable)
+    trials = schedule(args) if sequence is None else sequence
+    for index,case in enumerate(trials):
         name = case[0]
         with ExitStack() as stack:
             link = channel(args,stack,0)
@@ -98,17 +100,28 @@ def client(args, *, sequence=None, salt=None, control_arrivals=False):
             begin = retransmits()
             start = time.monotonic_ns()
             cmd = command(args.host,args.certs,case,control_arrivals=control_arrivals)
-            result = subprocess.run(cmd,stdout=subprocess.PIPE,timeout=360)
+            settings = None
+            if segment_sizes:
+                from isolated_hosts import MSS, SEGMENTS
+                check(segment_sizes == MSS and control_arrivals and case == SEGMENTS[index][0],
+                      "wrong segment trial")
+                settings = dict(os.environ,TOWER_TEST_MSS=str(segment_sizes[index]))
+                cmd[3] = "./"+executable
+            result = subprocess.run(cmd,stdout=subprocess.PIPE,timeout=360,env=settings)
             data = result.stdout
             meta = dict(case=name,status=result.returncode,size=len(data),client_binary=binary,
                         client_retransmits=retransmits()-begin,elapsed_ns=time.monotonic_ns()-start,
                         log=sha256(data).hexdigest())
             if control_arrivals and not case[2]:
                 meta["control_arrivals"] = 1
-            check(result.returncode in (0,3) and 0 < len(data) <= LIMIT, "client failed")
+            check(result.returncode in (0,3) and 0 < len(data) <= limit(name), "client failed")
             link.sendall(json.dumps(meta).encode()+b"\n"+data)
             check(stream.readline(16) == b"OK\n", "incomplete transfer")
             print("sent",name,flush=True)
+
+
+def limit(name):
+    return 144 << 20 if name.startswith("cycle-nativeinlinepipe-segments-") else LIMIT
 
 
 def measure(args,path,db):
@@ -123,7 +136,7 @@ def measure(args,path,db):
         before,cpu = retransmits(),ticks(db)
         start = time.monotonic_ns()
         row = json.loads(stream.readline(1024))
-        check(row["case"] == path.name and 0 < row["size"] <= LIMIT and row["status"] in (0,3),
+        check(row["case"] == path.name and 0 < row["size"] <= limit(path.name) and row["status"] in (0,3),
               "unexpected client result")
         data = stream.read(row["size"])
         check(len(data) == row["size"] and sha256(data).hexdigest() == row["log"], "short client recording")

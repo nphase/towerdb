@@ -8,7 +8,7 @@
 #include <span>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#ifdef TOWER_RX_CLOCK
+#if defined(TOWER_RX_CLOCK) || defined(TOWER_SEGMENTS)
 #include <sys/socket.h>
 #include <cstring>
 #endif
@@ -36,8 +36,8 @@ struct Transfer {
         bytes += count;
     }
 };
-#ifdef TOWER_RX_CLOCK
-// Linux-only loopback experiment, one request in flight per TLS socket.
+#if defined(TOWER_RX_CLOCK) || defined(TOWER_SEGMENTS)
+// Linux diagnostic builds only, one request in flight per TLS socket.
 // Retain no contents. A missing stamp or partial record is not a zero delay.
 struct ReceiveClock {
     uint64_t begin = 0, before = 0, realtime = 0, after = 0;

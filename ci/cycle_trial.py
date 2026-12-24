@@ -106,11 +106,12 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
         check(122 <= scratch["slot"] < 122+len(PROBE_CASES) and
               scratch["region"] == f"pipe-{scratch['slot']-121:02}", "different probe region")
         if "isolated" in scratch:
-            from isolated_hosts import ARMS, target_route
+            from isolated_hosts import schedule, target_route
+            arms = schedule(path.name)
             i = scratch["slot"]-122
-            check(i < len(ARMS) and read_polls and scratch["pci"] is None and
-                  scratch["cleaner_delay_us"] == ARMS[i][1],"wrong isolated cleaner trial")
-            arm,expected = ARMS[i][0],"early"
+            check(i < len(arms) and read_polls and scratch["pci"] is None and
+                  scratch["cleaner_delay_us"] == arms[i][1],"wrong isolated cleaner trial")
+            arm,expected = arms[i][0],"early"
         else:
             arm = list(PROBE_CASES)[scratch["slot"]-122]
             expected = PROBE_CASES[arm]

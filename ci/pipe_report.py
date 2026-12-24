@@ -85,9 +85,10 @@ def verify_trace(row):
 
 def verify_row(row,position,sustain=False,*,probe_policies=False,isolated=False):
     if isolated:
-        from isolated_hosts import ARMS
-        check(1 <= position <= len(ARMS) and not sustain and not probe_policies,"wrong isolated trial")
-        name,rate,record,cache,depth = ARMS[position-1][0]
+        from isolated_hosts import schedule
+        arms = schedule(row["case"])
+        check(1 <= position <= len(arms) and not sustain and not probe_policies,"wrong isolated trial")
+        name,rate,record,cache,depth = arms[position-1][0]
     else:
         name,rate,record,cache,depth = list(cases(sustain,probe_policies))[position-1]
     m,owners = row["info"],row["info"]["owners"]

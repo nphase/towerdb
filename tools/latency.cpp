@@ -18,6 +18,9 @@
 #include "worker_progress.hpp"
 #endif
 #include "latency_connection.hpp"
+#ifdef TOWER_SEGMENTS
+#include "segment_trace.hpp"
+#endif
 #include "request_pipeline.hpp"
 #include "value_batch.hpp"
 #include "owner_sockets.hpp"
@@ -880,6 +883,14 @@ int main(int argc, char** argv) try {
     std::vector<Samples> hot(hot_keys ? workers : 0), cold(hot_keys ? workers : 0);
     // Finish handshakes and AUTH before starting the arrival schedule.
     std::vector<std::unique_ptr<bench::Connection>> connections;
+#ifdef TOWER_SEGMENTS
+    if (!tls || !arrival_depth || !(arrivals || relative_trace) || !churn || pipeline_depth ||
+        clients != 20 || poll_workers != 2 || policy || due_sends || route_mode || live_first)
+        throw std::invalid_argument("segment test requires serial mixed TLS connections");
+    endpoint.segment_size = bench::segments::requested();
+    std::vector<bench::segments::Visit> receives(relative_trace ? operations : 0);
+    std::vector<tcp_info> initial_segments;
+#endif
     for (int i = 0; i < clients; ++i) {
         const size_t count = route_mode ? routes.width() : 1;
         for (size_t j = 0; j < count; ++j) {
@@ -890,6 +901,11 @@ int main(int argc, char** argv) try {
                 socket.request("*2\r\n" + bulk("TOWER.TRACE") + bulk(std::to_string(i + 1)), ok);
             if (poll_workers)
                 socket.enable_polling();
+#ifdef TOWER_SEGMENTS
+            if (relative_trace)
+                socket.receive_stamps();
+            initial_segments.push_back(socket.segment_info());
+#endif
         }
     }
     if (route_mode)
@@ -1349,6 +1365,14 @@ int main(int argc, char** argv) try {
                             l.last_check = now;
                         bool done;
                         Clock::time_point finish;
+#ifdef TOWER_SEGMENTS
+                        if (!receives.empty()) {
+                            auto& visit = receives[l.slot];
+                            visit.gap = std::max(visit.gap, uint64_t(ns(now-previous)));
+                            if (l.pending->remaining.empty())
+                                visit.attempt(*l.socket, tower::scratch::stamp(now));
+                        }
+#endif
                         if (capture_attempts && l.record) {
                             bool moved;
                             const bool writing = !l.pending->remaining.empty();
@@ -1385,6 +1409,13 @@ int main(int argc, char** argv) try {
                             visits.complete(*l.record, capture.bound(l.slot));
                             --remaining;
                         }
+#ifdef TOWER_SEGMENTS
+                        if (!receives.empty()) {
+                            auto& visit = receives[l.slot];
+                            visit.gap = std::max(visit.gap, uint64_t(ns(finish-now)));
+                            visit.finish(*l.socket);
+                        }
+#endif
 #ifdef TOWER_SCRATCH
                         if (!tcp.empty()) {
                             auto& sample = tcp[l.slot];
@@ -1731,6 +1762,14 @@ int main(int argc, char** argv) try {
 #endif
     if (failed)
         throw std::runtime_error("benchmark request failed, incomplete results, " + first_error);
+#ifdef TOWER_SEGMENTS
+    for (size_t i = 0; i < connections.size(); ++i)
+        bench::segments::counters(std::cout, i+1, endpoint.segment_size, initial_segments[i],
+                                  connections[i]->segment_info());
+    for (size_t j = 0; j < receives.size(); ++j)
+        if (samples[j].finish-samples[j].sent >= 250000)
+            receives[j].report(std::cout, j, tower::scratch::stamp(start));
+#endif
 #ifdef TOWER_POLL_STEPS
     // Write only after both workers have finished. Times on this clock
     // may only be compared with the same client's schedule.

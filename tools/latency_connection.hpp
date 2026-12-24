@@ -11,7 +11,11 @@
 #include <chrono>
 #include <cstddef>
 #include <netdb.h>
+#ifdef TOWER_SEGMENTS
+#include <linux/tcp.h>
+#else
 #include <netinet/tcp.h>
+#endif
 #include <sys/socket.h>
 #include <unistd.h>
 #include <memory>
@@ -45,6 +49,9 @@ struct LiveRefusal : std::runtime_error {
 struct Endpoint {
     sockaddr_in address{};
     std::string auth;
+#ifdef TOWER_SEGMENTS
+    int segment_size = 0;
+#endif
 #ifdef TOWER_CLIENT_TLS
     std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> context{nullptr, SSL_CTX_free};
     std::string host;
@@ -125,6 +132,11 @@ class Connection {
     explicit Connection(const Endpoint& endpoint) {
         int fd = sock.fd, one = 1;
         timeval limit{5, 0};
+#ifdef TOWER_SEGMENTS
+        if (endpoint.segment_size && setsockopt(fd, IPPROTO_TCP, TCP_MAXSEG,
+              &endpoint.segment_size, sizeof(endpoint.segment_size)))
+            throw std::runtime_error("cannot set test TCP_MAXSEG");
+#endif
         if (fd < 0 || setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) ||
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit)) ||
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit)) ||
@@ -322,6 +334,24 @@ class Connection {
             throw std::runtime_error("missing TCP_INFO retransmission counter");
         return info.tcpi_total_retrans;
     }
+#endif
+
+#ifdef TOWER_SEGMENTS
+    tcp_info segment_info() const {
+        tcp_info info{};
+        socklen_t size = sizeof(info);
+        if (getsockopt(sock.fd, IPPROTO_TCP, TCP_INFO, &info, &size) ||
+            size < offsetof(tcp_info, tcpi_data_segs_out) + sizeof(info.tcpi_data_segs_out))
+            throw std::runtime_error("missing TCP_INFO segment counters");
+        return info;
+    }
+    void receive_stamps() {
+        int one = 1;
+        if (setsockopt(sock.fd, SOL_SOCKET, SO_TIMESTAMPNS, &one, sizeof(one)))
+            throw std::runtime_error("cannot enable reply timestamps");
+    }
+    void peek_reply(tower::scratch::ReceiveClock& sample) const { sample.peek(sock.fd); }
+    uint64_t encrypted_bytes() const { return BIO_number_read(SSL_get_rbio(session.get())); }
 #endif
 
     // One nonblocking transfer per visit. Never bypass SSL on a TLS socket.

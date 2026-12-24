@@ -27,7 +27,7 @@ jobs:
           sudo apt-get "${opts[@]}" install -y libraft-dev libuv1-dev redis-server python3-redis haproxy openssl libssl-dev
       - run: cmake -S . -B build -DTOWER_RAFT=ON -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --parallel 4
-      - run: cmake --build build --target towerd_meter latency_steps --parallel 2
+      - run: cmake --build build --target towerd_meter latency_steps latency_segments --parallel 2
       - run: ctest --test-dir build --output-on-failure
       - run: /usr/bin/python3 -B ci/live_churn_trial.py --help
       - run: /usr/bin/python3 -B tests/live_hosts_test.py

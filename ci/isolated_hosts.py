@@ -24,6 +24,15 @@ TARGET = "10.77.0.4"
 ARMS = tuple(((f"cycle-nativeinlinepipe-isolated-{i}-58000-packed-{1+i//4}",8000,record,0,0),delay)
              for i,(record,delay) in enumerate(((True,0),(True,250),(False,250),(False,0),
                                                  (False,0),(False,250),(True,250),(True,0))))
+MSS = (1420,8856,8856,1420,1420,8856,8856,1420)
+SEGMENTS = tuple(((f"cycle-nativeinlinepipe-segments-{i}-58000-packed-{1+i//4}",*arm[1:]),0)
+                 for i,(arm,_) in enumerate(ARMS))
+
+
+def schedule(name):
+    return SEGMENTS if name.startswith("cycle-nativeinlinepipe-segments-") else ARMS
+
+
 SIZE = 280 << 30
 NQN = "nqn.2025-01.io.towerdb:disposable-"
 
@@ -102,9 +111,9 @@ def control(role,certs,stack):
     return sock,stack.enter_context(sock.makefile("rb"))
 
 
-def target(certs,serial,salt):
+def target(certs,serial,salt,arms=ARMS):
     with tempfile.TemporaryDirectory(dir="/dev/shm") as d, storage(Path(d),serial,TARGET) as sample:
-        for arm,_ in ARMS:
+        for arm,_ in arms:
             with ExitStack() as stack:
                 sock,stream = control("server",certs,stack)
                 wire_hosts.announce(sock,stream,salt)
@@ -128,8 +137,9 @@ def server(args,serial,salt):
     from spdk_group import env
     env["TOWER_PASSWORD"] = os.environ["TOWER_PASSWORD"]
     os.sched_setaffinity(0,{9})
-    case,delay = next(pair for pair in ARMS if pair[0][0] == args.output.name)
-    i = [c for c,_ in ARMS].index(case)+1
+    arms = SEGMENTS if args.segments else ARMS
+    case,delay = next(pair for pair in arms if pair[0][0] == args.output.name)
+    i = [c for c,_ in arms].index(case)+1
     args.output.mkdir(mode=0o700)
     scratch = dict(pci=None,serial=serial,trace=case[2],pipe_rate=case[1],
                    slot=121+i,region=f"pipe-{i:02}",rotation=512,read_polls=True,
@@ -164,13 +174,15 @@ def main():
     cli.add_argument("role",choices=("order","target","client","server"))
     cli.add_argument("certs",type=Path,nargs="?")
     cli.add_argument("output",type=Path,nargs="?")
+    cli.add_argument("--segments",action="store_true",help="compare two client TCP MSS values")
     cli.add_argument("--control-arrivals",action="store_true",
                      help="also export client samples after untraced trials")
     args = cli.parse_args()
     if args.control_arrivals and args.role != "client":
         cli.error("--control-arrivals is a client option")
+    arms = SEGMENTS if args.segments else ARMS
     if args.role == "order":
-        print(*(c[0] for c,_ in ARMS))
+        print(*(c[0] for c,_ in arms))
         return
     args.host,args.read_polls = DB,True
     check(args.certs and (args.role == "server") == bool(args.output),"missing schedule settings")
@@ -178,10 +190,11 @@ def main():
     check(len(salt) == 32,"expected a fresh challenge")
     serial = "TWR"+salt[:8].hex()
     if args.role == "target":
-        target(args.certs,serial,salt)
+        target(args.certs,serial,salt,arms)
     elif args.role == "client":
-        pipe_pair.client(args,sequence=[c for c,_ in ARMS],salt=salt,
-                         control_arrivals=args.control_arrivals)
+        pipe_pair.client(args,sequence=[c for c,_ in arms],salt=salt,
+                         control_arrivals=args.control_arrivals or args.segments,
+                         segment_sizes=MSS if args.segments else None)
     else:
         server(args,serial,salt)
 
