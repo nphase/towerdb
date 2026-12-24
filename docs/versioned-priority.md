@@ -83,6 +83,8 @@ In run 5, removing waits for later cleaner slices brought late GETs from 15,678 
 
 The next useful distinction is how much time a GET spends waiting behind another command versus how long it takes after that socket becomes available. The [streaming workload](versioned-stream.md) keeps both counts across longer runs without recording every event.
 
+The [paired SET analysis](versioned-writers.md) follows continuous queues in the same recordings. It separates server work that delayed the head SET from the subsequent waits experienced by GETs.
+
 ## Reproduce
 
 Use the [Linux allocator image](allocator.md#reproduce) with 12 guest CPUs, a private output directory and about 1.2 GiB free for the raw traces plus space for the build. The target runs on temporary RAM files inside a container with only loopback enabled. No host device is opened. Run these commands from the repository root.

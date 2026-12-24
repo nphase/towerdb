@@ -15,18 +15,22 @@ from stream_check import fields,verify
 ARCHIVE = ROOT/"docs/results/versioned-soak/protect-stream-1"
 
 
-def validate(row, path):
-    check(row["case"]=="protect-stream-1" and row["status"]==0 and row["checked"]==8192 and
+def validate(row, path, *, watched=False, seconds=270):
+    case = "protect-pulse-1" if watched else "protect-stream-1"
+    check(row["case"]==case and row["status"]==0 and row["checked"]==8192 and
           row["recovery_bytes"]==[0]*4 and row["client_sha256"]==digest(path), "wrong stream or restart")
     resources(row,False,False)
+    plan = dict(keys=8192,value_bytes=8192,capacity=1,key_bytes=256,
+                rate=16000,seconds=seconds,clients=16,poll_workers=2,versioned=1,stream_slots=16384,
+                windows=1,hot_keys=512,hot_percent=90)
+    if watched:
+        plan["watch_cpu"] = 7
     with path.open() as f:
-        check(fields(f.readline().split())==dict(keys=8192,value_bytes=8192,capacity=1,key_bytes=256,
-              rate=16000,seconds=270,clients=16,poll_workers=2,versioned=1,stream_slots=16384,
-              windows=1,hot_keys=512,hot_percent=90),"wrong versioned stream")
+        check(fields(f.readline().split())==plan,"wrong versioned stream")
     data = verify(path,deadlines=True,timing=True,wait_bounds=True)
     check(row["stream"] == dict(data,checked=8192,persistent=8192,expired=0) and
-          row["elapsed_ns"]>=270*10**9+data["deadlines"]["drain_ns"],"inconsistent cold scan")
-    parts,_,history = schedule(16000,270)
+          row["elapsed_ns"]>=seconds*10**9+data["deadlines"]["drain_ns"],"inconsistent cold scan")
+    parts,_,history = schedule(16000,seconds)
     check(data["history"]==history and len(row["owners"])==4 and row["verified"]==[p[0] for p in parts],
           "different version history")
     info,device = row["info"],row["device"]

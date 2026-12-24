@@ -30,8 +30,13 @@ def rejects(path, client=None, **kwargs):
     raise AssertionError("accepted corrupted stream or database")
 
 
-for bad in ([], ["--trace-dispatch",*poll], [*poll,"--watch-cpu","0"]):
+# A watched version stream needs complete rounds and a phase-only clock.
+for bad in ([], ["--trace-dispatch",*poll], [*poll,"--watch-cpu","0"],
+            [*poll,"--watch-cpu","0","--watch-origin"]):
     assert subprocess.run(prefix+bad+["1","16","300","1","320","8192"],
+                          timeout=5,capture_output=True).returncode == 2
+for opt in (["--watch-origin"],["--report-cpu","1"]):
+    assert subprocess.run(prefix+poll+["--watch-cpu","0",*opt,"1","16","320","1","320","8192"],
                           timeout=5,capture_output=True).returncode == 2
 
 

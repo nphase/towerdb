@@ -52,11 +52,16 @@ class Queue:
     requests: int = -1
     priority: bool | None = None
     stream: bool = False
+    pulse: bool = False
 
     def configure(self, options, cmd, opts):
         if self.stream:
             check(not self.watched, "stream cannot retain a full trace")
             cmd[cmd.index("--windows")] = "--windows-stream"
+            if self.pulse:
+                cmd[cmd.index("10,11")] = "7,10,11"
+                tls = cmd.index("--tls")
+                cmd[tls:tls] = ["--watch-cpu","7"]
         if self.priority:
             options.append("--yield-reclaim")
         if self.advance:
@@ -91,7 +96,7 @@ class Queue:
                 result["owners"][i].update(counts(self.owner,i))
 
 
-def launch(out, pilot, priority=False, stream=False):
+def launch(out, pilot, priority=False, stream=False, pulse=False):
     sys.path[1:1] = [str(ROOT/"tests"), str(ROOT/"tools")]
     os.environ["PATH"] = "/opt/spdk/scripts:"+os.environ["PATH"]
     from protect_group import run
@@ -101,15 +106,16 @@ def launch(out, pilot, priority=False, stream=False):
           "use the isolated Linux container with no network")
     os.sched_setaffinity(0,{9})
     out.mkdir(mode=0o700)
+    stream = stream or pulse
     seconds = 5 if pilot else 270 if stream else 60
-    name = "stream" if stream else "priority" if priority else "queue"
+    name = "pulse" if pulse else "stream" if stream else "priority" if priority else "queue"
     order = ORDER[:1] if stream else ORDER[2:3] if pilot else ORDER
     for i, (enabled, watched) in enumerate(order,1):
         folder = out/f"protect-{name}-{i}"
         with ExitStack() as stack:
             root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/dev/shm")))
             if stream or priority:
-                profile = Queue(True,watched,priority=enabled,stream=stream)
+                profile = Queue(True,watched,priority=enabled,stream=stream,pulse=pulse)
             else:
                 profile = Queue(enabled,watched)
             if watched:
@@ -127,5 +133,7 @@ if __name__ == "__main__":
                       help="keep independent reads enabled and vary --yield-reclaim")
     mode.add_argument("--stream",action="store_true",
                       help="check a 270-second version stream against a cold reopen")
+    mode.add_argument("--pulse",action="store_true",
+                      help="repeat the full-width stream with an independent clock observer")
     args = parser.parse_args()
-    launch(args.out,args.pilot,args.priority,args.stream)
+    launch(args.out,args.pilot,args.priority,args.stream,args.pulse)

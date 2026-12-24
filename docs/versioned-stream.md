@@ -50,6 +50,8 @@ At least 3,316 GETs spent 47.186 ms waiting for the preceding reply before they 
 
 Earlier [clock-only controls](phase-controls.md) also measured recurring pauses on this VM. This log records time relative to the start of the workload. It cannot identify a shared wall-clock phase or prove that a VM pause caused any particular delay. Start a repeat at a different wall-clock offset and sample an independent CPU alongside the workers. The [original SSD minute](ssd-staging.md) had seven bursts inside one minute and needs separate evidence.
 
+**Follow-up.** A [shifted start with an independent CPU](versioned-pulse.md) caught simultaneous gaps in all five predicted wall-clock intervals. The five original workload seconds all stayed below 47.186 ms. The repeat still had substantial delays outside the predictions.
+
 ## Space and restart
 
 | Client peak KiB | Peak records per socket | Changed keys | GETs after update | Target MiB written | Cleaner commits | Relocated pages | Flushes | Cold checks |

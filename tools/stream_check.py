@@ -269,6 +269,9 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
     pct = p.get("hot_percent",0)
     plan = dict(keys=keys,clients=sockets,rate=rate,seconds=duration,poll_workers=p["poll_workers"],
                 value_bytes=8192,key_bytes=256,versioned=1,stream_slots=16384,capacity=1,windows=1)
+    if "watch_cpu" in p:
+        check(sockets > 0 and rate%sockets == 0, "watch requires complete rounds")
+        plan["watch_cpu"] = p["watch_cpu"]
     if popular:
         plan.update(hot_keys=popular,hot_percent=pct)
     check(p == plan and 1 <= p["poll_workers"] <= sockets <= min(64,keys) and keys <= 4194304 and
@@ -328,6 +331,10 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
         rows[tag] = fields(parts)
         return rows[tag]
     unblocked = take("UNBLOCKED")
+    if "watch_cpu" in p:
+        marker,_,raw = f.readline().partition(" ")
+        check(marker == "WATCH","missing versioned progress log")
+        watch = json.loads(raw)
     stream = take("STREAM")
     load = take("LOAD")
     dispatch = take("DISPATCH")
@@ -380,6 +387,9 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
                   peak_backlog=peak,client_peak_kib=rss,digest=digest.hexdigest(),checked=0,
                   get_p99_ns=reads["p99_ns"],get_p999_ns=reads["p999_ns"],history=history,
                   peak_per_lane=stream["peak_per_lane"])
+    if "watch_cpu" in p:
+        from version_watch import verify_chains
+        result["watch"] = verify_chains(p,watch,rows,counts.late)
     if deadlines:
         result["deadlines"] = dict(**exact,set_p99_ns=sets["p99_ns"],final_backlog=backlog,drain_ns=load["drain_ns"])
     if timing:

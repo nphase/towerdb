@@ -73,6 +73,19 @@ def run(root, n, r):
                 put(c, i, v, *opts)
             c.close()
 
+    def expire_offline(v):
+        # The reader must see a physical record which expired *after*
+        # shutdown. If the live sweeper removes it, this tests absence
+        # instead. Check the ordering, including time spent in shutdown.
+        ttl = 1000
+        with serve(db, **options) as (port, _):
+            c = Client(port)
+            start = time.monotonic_ns()
+            put(c, 0, v, "PX", ttl)
+            c.close()
+        assert time.monotonic_ns()-start < ttl*1_000_000, "writer ran past the offline expiry"
+        time.sleep(ttl/1000+.05)
+
     def check(physical=None, logical=None, *, error=None):
         source = root/"db.1.0"
         original = sha256(source.read_bytes()).digest()
@@ -85,8 +98,9 @@ def run(root, n, r):
         assert result.returncode == 0, result.stderr
         report = json.loads(result.stdout)
         assert report["complete"] is False and report["sets"] == [sum(cut["prefix"])]
-        assert report["pending"] == ([] if not physical else [
-            dict(offset=0, previous=confirmed[0], attempted=attempted, physical=physical, outcome=logical)])
+        expected = [] if not physical else [
+            dict(offset=0, previous=confirmed[0], attempted=attempted, physical=physical, outcome=logical)]
+        assert report["pending"] == expected, (n,r,report["pending"],expected)
 
     with serve(db, **options) as (port, _):
         c = Client(port)
@@ -134,13 +148,11 @@ def run(root, n, r):
         check("absent", outcome)
         edit(0, attempted, "PX", 60000)
         check(error="unexpected or unelapsed expiry")
-        edit(0, attempted, "PX", 100)
-        time.sleep(.15)
+        expire_offline(attempted)
         check("attempted", outcome)
         if n == 240:
             assert confirmed[0] == 1
-            edit(0, 1, "PX", 100)
-            time.sleep(.15)
+            expire_offline(1)
             check("previous", outcome)
 
 

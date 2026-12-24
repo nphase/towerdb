@@ -532,7 +532,7 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency [--trace-arrivals] --versioned-capacity --windows --poll-workers N [--watch-cpu N] "
                "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
-               "latency --versioned-capacity --windows-stream --poll-workers N "
+               "latency --versioned-capacity --windows-stream --poll-workers N [--watch-cpu N] "
                "[--auth | --tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
                "latency --trace-requests --versioned-capacity --windows-gaps --poll-workers N "
                "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
@@ -615,7 +615,8 @@ int main(int argc, char** argv) try {
     // bounded and use only a single outstanding request on each socket.
     if (versioned && (keys > 4194304 || keys % clients || hot_keys % clients ||
                       !windows || pipeline_depth || trace_capacity ||
-                      (version_stream && (!poll_workers || trace || dispatch_trace || watch_cpu >= 0)) ||
+                      (version_stream && (!poll_workers || trace || dispatch_trace || watch_origin ||
+                                          report_cpu >= 0 || (watch_cpu >= 0 && rate % clients))) ||
                       (relative_trace && (!transfers || !poll_workers))))
         return 2;
     std::vector<uint64_t> acknowledged(versioned ? keys : 0);

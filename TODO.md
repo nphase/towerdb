@@ -94,7 +94,10 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Separate owner queue time during cleaning, foreground publication and probes](docs/versioned-queue.md) on the versioned schedule. Test bounded service of independent GETs with both durability barriers and untraced controls.
 - [x] [Test a queued SET before another cleaner slice](docs/versioned-priority.md) with equal read admission and free-space reserves. Check subsequent GETs, refusals, cleaning and every final version.
 - [x] [Stream full-width versioned traffic](docs/versioned-stream.md) past the in-memory trace limit. Replay every arrival, measure GETs still late without the previous reply wait and check the cold population.
-- [ ] Repeat the [270-second stream](docs/versioned-stream.md#a-burst-every-60-seconds) at a different start phase. Compare worker, independent CPU and exchange gaps against all five prior bursts. Keep per-second deadline counts and every recovered key.
+- [x] [Shift the start of the 270-second stream](docs/versioned-pulse.md) and check five predicted wall-clock intervals with a separate CPU. Keep every missed deadline and cold recovery check.
+- [x] [Identify slow GETs and SETs without a matching polling gap](docs/versioned-pulse.md#what-took-time-without-a-matching-polling-gap) and separate time before sending from time through the verified reply.
+- [x] [Match slow SETs to both endpoints in the recorded priority trials](docs/versioned-writers.md). Separate queueing, data, each durability barrier and client response timing. Count subsequent late GETs.
+- [ ] On a shifted full-width run, match SET delays to the time each data or flush completion becomes available and the next owner poll. Keep continuous socket histories and separate client and server clocks.
 - [ ] Separate time spent preparing and sending each new GET from time to its verified reply on the long full-width schedule. Count exactly which delays remain over 250 µs when prior waits are removed.
 - [ ] Match sub-5 ms reply delays for this schedule to owner readiness, socket writes and client checks across independent hosts. Keep clocks local to each endpoint.
 - [ ] Repeat the versioned four-owner comparison on independent hosts with real PCIe storage. Track the slowest arrival seconds, occupancy, cold reads and the cost of a shifting hot set.

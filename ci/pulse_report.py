@@ -10,14 +10,14 @@ LIMIT = 16_384
 THRESHOLD = 5_000_000
 
 
-def verify_watch(p, trace, rows):
+def verify_progress(p, trace):
     count, lanes, rate = p["poll_workers"], p["clients"], p["rate"]
     n = rate * p["seconds"]
-    finish = p["seconds"] * SECOND + rows["LOAD"]["drain_ns"]
     check(set(trace) == {"observer", "workers", "threshold_ns", "phase_ns", "exchanges"} and
-          trace["threshold_ns"] == THRESHOLD and 0 <= trace["phase_ns"] < MINUTE and
+          trace["threshold_ns"] == THRESHOLD and type(trace["phase_ns"]) is int and
+          0 <= trace["phase_ns"] < MINUTE and
           p["watch_cpu"] >= 0 and len(trace["workers"]) == count and
-          len(trace["exchanges"]) <= LIMIT and 1 <= count <= lanes == 20, "watch configuration")
+          len(trace["exchanges"]) <= LIMIT and 1 <= count <= lanes and n%lanes==0, "watch configuration")
     if "report_cpu" in p:
         check(p["report_cpu"] >= 0 and p["report_cpu"] != p["watch_cpu"], "invalid reporter CPU")
     observer = trace["observer"]
@@ -25,10 +25,12 @@ def verify_watch(p, trace, rows):
         gaps = progress["gaps"]
         prior = progress["first"]
         check(set(progress) == {"first", "last", "visits", "gaps"} and
+              all(type(progress[k]) is int for k in ("first","last","visits")) and
               len(gaps) <= LIMIT and progress["visits"] > len(gaps) and
               -SECOND <= prior <= progress["last"] <= observer["last"], "clock coverage")
         for a, b in gaps:
-            check(prior <= a < b <= progress["last"] and b - a >= THRESHOLD, "invalid sample gap")
+            check(type(a) is int and type(b) is int and prior <= a < b <= progress["last"] and
+                  b - a >= THRESHOLD, "invalid sample gap")
             prior = b
     check(observer["first"] <= 0, "observer missed schedule start")
     for worker, rec in enumerate(trace["workers"]):
@@ -36,6 +38,14 @@ def verify_watch(p, trace, rows):
         final_slot = n - lanes + worker + count * (assigned - 1)
         check(rec["visits"] >= 2 * assigned * (n // lanes) and
               rec["last"] >= final_slot * SECOND // rate, "short worker coverage")
+
+
+def verify_watch(p, trace, rows):
+    count, lanes, rate = p["poll_workers"], p["clients"], p["rate"]
+    check(lanes==20,"mixed watch needs twenty sockets")
+    verify_progress(p, trace)
+    n = rate * p["seconds"]
+    finish = p["seconds"] * SECOND + rows["LOAD"]["drain_ns"]
     previous, late, blocked = -1, 0, 0
     horizons = [-1] * lanes
     last_reply = [0] * lanes
@@ -90,7 +100,12 @@ def overlaps(starts, gaps, start, end, minimum=THRESHOLD):
 def analyze(row):
     trace = row["WATCH"]
     verify_watch(row["plan"], trace, row)
-    stop = row["plan"]["seconds"] * SECOND
+    return classify(row["plan"], trace)
+
+
+def classify(plan, trace):
+    """Group slow exchanges from a verified trace by worker and observer overlap."""
+    stop = plan["seconds"] * SECOND
     scheduled = [(0, stop)]
     observer = intersect(scheduled, trace["observer"]["gaps"])
     workers = [intersect(scheduled, w["gaps"]) for w in trace["workers"]]
@@ -101,7 +116,7 @@ def analyze(row):
     # Charge each slow exchange and its subsequent waiting to one class.
     classes = [dict(heads=0, reads=0, wait=0) for _ in range(3)]
     for slot, ready, sent, end, followers, reads, wait in trace["exchanges"]:
-        idx = slot % 20 % len(workers)
+        idx = slot % plan["clients"] % len(workers)
         if overlaps(starts[0], joint, ready, end):
             group = classes[0]
         elif overlaps(starts[idx + 1], workers[idx], ready, end):
