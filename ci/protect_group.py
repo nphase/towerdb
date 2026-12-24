@@ -31,7 +31,7 @@ def owners(info):
     return [{k: info[f"reactor_{i}_{k}"] for k in OWNER_FIELDS} for i in range(4)]
 
 
-def run(root, folder, protect, seconds, *, arrivals=False, watch=False):
+def run(root, folder, protect, seconds, *, arrivals=False, watch=False, paired=None):
     folder.mkdir()
     certificates(root)
     images = {root/f"disk{i}": uuid.uuid4() for i in range(4)}
@@ -50,15 +50,22 @@ def run(root, folder, protect, seconds, *, arrivals=False, watch=False):
            "2", *(["--watch-cpu", "7"] if watch else []), "--tls", HOST,
            root/"server-ca.crt", root/"client.crt", root/"client.key", "6502",
            str(CLIENTS), str(RATE), str(seconds), str(COUNT), "8192", str(HOT), "90"]
+    live = opts
+    if paired:
+        check(not arrivals and not watch, "paired driver owns client recording")
+        live = dict(opts, mtls=("tower-test", root), expiry_watch=True, request_fd=paired.fd)
     with target(root, images, "start") as stats:
-        with serve(4, "--initialize", *options, **opts) as (proc, client):
+        with serve(4, "--initialize", *options, **live) as (proc, client):
             base = client.info()
             before = owners(base)
             check(base["keys"] == 0 and base.get("protect_cache", 0) == protect, "unexpected cache policy")
             initial = stats()
             # Keep per-slot output on tmpfs until the owner and target
             # counters are final. Only the short summary goes to the report.
-            result = measure(root if arrivals else folder, cmd, proc, capacity=True, timeout=seconds+90)
+            if paired:
+                result = paired.measure(proc)
+            else:
+                result = measure(root if arrivals else folder, cmd, proc, capacity=True, timeout=seconds+90)
             check(not result["status"], "unable to verify every version after refusal")
             until = time.monotonic()+30
             while True:
@@ -78,7 +85,7 @@ def run(root, folder, protect, seconds, *, arrivals=False, watch=False):
         final = stats()
         result["device"] = {k: [b-a for a, b in zip(initial[k], final[k], strict=True)] for k in initial}
 
-    versions = history(COUNT, CLIENTS, RATE*seconds, HOT, 90)[0]
+    versions = history(COUNT, CLIENTS, (paired.rate if paired else RATE)*seconds, HOT, 90)[0]
     with target(root, images, "cold") as stats:
         with serve(4, "--ring", "--ring-start-pct", "95", **opts) as (proc, client):
             cold = client.info()
@@ -99,7 +106,8 @@ def run(root, folder, protect, seconds, *, arrivals=False, watch=False):
             for line in src:
                 (slots if line.startswith(b"CLIENT ") else summary).write(line)
     (folder/"result").write_text(json.dumps(result, sort_keys=True)+"\n")
-    print(folder.name, sum(s["async_gets"] for s in sample), sum(result["device"]["num_read_ops"]), flush=True)
+    if not paired:
+        print(folder.name, sum(s["async_gets"] for s in sample), sum(result["device"]["num_read_ops"]), flush=True)
 
 
 if __name__ == "__main__":

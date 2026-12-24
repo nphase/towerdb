@@ -110,6 +110,8 @@ Match by exact arrival slot across runs. That fixes the socket, key, operation, 
 
 No queue start or first crossing repeated at exactly the same slot. A shared workload phase can still matter even when its first affected request changes. The next test should place the driver on another host, preserve the client schedule and measure when a reply became ready, when the socket accepted it and when the client checked it. Include the sub-5 ms exchanges. Keep the native multicore baseline for this measurement. The [single-owner Seastar experiment](protect-cache.md) used a different topology.
 
+[The follow-up](versioned-pair.md) matched request and reply markers on two kernels sharing a computer. In both high-rate Linux client runs, owner queue time had more effect on the replay than the GET storage read. The Docker port path accumulated a large backlog, so a separate physical client remains necessary.
+
 ## Reproduce and check
 
 The [client](../tools/latency.cpp) accepts `--trace-arrivals --versioned-capacity --windows --poll-workers 2` with optional `--watch-cpu 7` on Linux. The observer needs another allowed CPU. The non-streaming client saves the existing bounded window samples after all workers finish. It records relative times, operation and socket position. No values or credentials appear in the trace.

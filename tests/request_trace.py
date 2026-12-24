@@ -144,6 +144,40 @@ def traced_churn(root, tower, latency, *, relative=False):
     assert stats["plan"]["churn_ms"] == 100 and stats["CAPACITY"]["refused"] == 0
 
 
+def traced_versions(root, tower, latency):
+    port = str(free_port())
+    env = dict(os.environ, TOWER_PASSWORD="versions-trace")
+    cmd = [tower, "--file", root+"/versioned", "--pages", "4096", "--keys", "1024",
+           "--reactor", "--port", port, "--trace-capacity", "--durability", "durable"]
+    prefix = [latency, "--trace-requests", "--versioned-capacity"]
+    flags = ["--windows-gaps", "--poll-workers", "2"]
+    args = ["--auth", port, "16", "400", "1", "64", "8192", "16", "90"]
+    for bad in (["--windows"], ["--windows-gaps"], ["--windows-stream", "--poll-workers", "2"]):
+        assert subprocess.run(prefix+bad+args, env=env, capture_output=True, timeout=5).returncode == 2
+    limit = subprocess.run(prefix+flags+args[:3]+["960001"]+args[4:], env=env, capture_output=True, timeout=5)
+    assert limit.returncode and b"960000" in limit.stderr
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, env=env) as server:
+        try:
+            assert any("TowerDB ready " in line for line in server.stdout)
+            text = subprocess.check_output(prefix+flags+args, env=env, text=True, timeout=15)
+        finally:
+            server.terminate()
+            log, _ = server.communicate(timeout=10)
+        assert not server.returncode
+    assert "LOOPBACK_START" not in text and " transfers=1" in text and "TRACE_END 400 " in log
+    assert env["TOWER_PASSWORD"] not in text+log
+    clients = [line.split() for line in text.splitlines() if line.startswith("CLIENT ")]
+    seen = [line.split()[1:4] for line in log.splitlines() if line.startswith("SERVER ")]
+    assert len(clients) == 400 and sorted(seen) == sorted(x[1:4] for x in clients)
+    previous = [0]*16
+    for j, fields in enumerate(clients):
+        due, sent, finish, stop, gap, written, first, count = map(int,fields[4:])
+        assert (int(fields[1]), int(fields[2])) == (j%16+1, j//16)
+        assert due == j*10**9//400 and max(previous[j%16],due) <= sent <= written <= first <= finish
+        assert sent <= stop-gap <= stop <= finish and count > 0
+        previous[j%16] = finish
+
+
 def traced_full(root, tower, latency):
     # Four three-page records leave three free pages. We must preserve
     # one tombstone page, so even a complete copy cannot fit an overwrite.
@@ -231,6 +265,7 @@ def main():
     env = dict(os.environ, TOWER_PASSWORD="test-trace-secret")
     with tempfile.TemporaryDirectory() as d:
         traced_full(d, server, latency)
+        traced_versions(d, server, latency)
         traced_churn(d, server, latency)
         traced_churn(d, server, latency, relative=True)
         port = free_port()

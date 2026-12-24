@@ -269,7 +269,8 @@ int main(int argc, char** argv) try {
     const bool versioned = argc > 1 && std::string_view(argv[1]) == "--versioned-capacity";
     if (mixed || versioned || (argc > 1 && std::string_view(argv[1]) == "--capacity")) {
         capacity = true;
-        if ((trace && !((trace_capacity || relative_trace || client_only) && churn)) || probe)
+        if ((trace && !(versioned && relative_trace) &&
+             !((trace_capacity || relative_trace || client_only) && churn)) || probe)
             return 2;
         --argc;
         ++argv;
@@ -355,7 +356,8 @@ int main(int argc, char** argv) try {
     bool local_windows = argc > 1 && std::string_view(argv[1]) == "--windows-local";
     const bool poll_gaps = argc > 1 && std::string_view(argv[1]) == "--windows-gaps";
     const bool streaming = argc > 1 && std::string_view(argv[1]) == "--windows-stream";
-    if ((poll_gaps || streaming) && (!churn || (trace && !(poll_gaps && relative_trace))))
+    const bool transfers = versioned && relative_trace && poll_gaps;
+    if ((poll_gaps || streaming) && !transfers && (!churn || (trace && !(poll_gaps && relative_trace))))
         return 2;
     bool windows = local_windows || poll_gaps || streaming || (argc > 1 && std::string_view(argv[1]) == "--windows");
     if (windows) {
@@ -528,6 +530,8 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency [--trace-arrivals] --versioned-capacity --windows --poll-workers N [--watch-cpu N] "
                "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
+               "latency --trace-requests --versioned-capacity --windows-gaps --poll-workers N "
+               "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
                "latency [--trace-arrivals] --churn-ms N --windows [--arrival-depth] [--pipeline-depth 1..16] --poll-workers N "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
@@ -606,7 +610,8 @@ int main(int argc, char** argv) try {
     // A single socket owns every version of its keys. Keep the history
     // bounded and use only a single outstanding request on each socket.
     if (versioned && (keys > 4194304 || keys % clients || hot_keys % clients ||
-                      !windows || pipeline_depth || streaming || trace_capacity))
+                      !windows || pipeline_depth || streaming || trace_capacity ||
+                      (relative_trace && (!transfers || !poll_workers))))
         return 2;
     std::vector<uint64_t> acknowledged(versioned ? keys : 0);
     std::vector<uint64_t> updated_reads(versioned ? clients : 0);
@@ -685,6 +690,9 @@ int main(int argc, char** argv) try {
     auto limit = owners || client_only || trace_capacity || dispatch_trace || (relative_trace && churn)
                      ? tower::RequestTrace::group_limit
                      : tower::RequestTrace::limit;
+    // Matches the full-minute Linux request recorder in towerd_expiry.
+    if (transfers)
+        limit = 60 * 16000;
 #ifdef TOWER_SCRATCH
     if (relative_trace && churn)
         limit = tower::scratch::trace_limit;
@@ -719,6 +727,10 @@ int main(int argc, char** argv) try {
         int64_t ns = 0, end = 0;
     };
     std::vector<CheckGap> gaps((local_windows || poll_gaps || timing_fd >= 0) && poll_workers ? operations : 0);
+    struct Transfer {
+        int64_t written = 0, first = 0, checks = 0;
+    };
+    std::vector<Transfer> wire(transfers ? operations : 0);
 #ifdef TOWER_SCRATCH
     // Reuse the measurements already needed for --windows-gaps. The
     // optional client-only copy is made after both workers have stopped.
@@ -814,6 +826,8 @@ int main(int argc, char** argv) try {
         std::cout << " report_cpu=" << report_cpu;
     if (poll_gaps)
         std::cout << " poll_gaps=1";
+    if (transfers)
+        std::cout << " transfers=1";
     if (poll_workers)
         std::cout << " poll_workers=" << poll_workers;
     if (spin_us != 60)
@@ -1409,7 +1423,23 @@ int main(int argc, char** argv) try {
                                 visit.attempt(*l.socket, tower::scratch::stamp(now));
                         }
 #endif
-                        if (capture_attempts && l.record) {
+                        if (transfers) {
+                            // Mark the completion of the last write and of the
+                            // first successful read. A check may return WANT.
+                            auto& x = wire[l.slot];
+                            const bool writing = !l.pending->remaining.empty();
+                            if (!writing && !x.first)
+                                ++x.checks;
+                            bool moved;
+                            done = l.socket->advance(*l.pending, now, previous, &moved);
+                            if (done || moved) {
+                                finish = Clock::now();
+                                if (writing && l.pending->remaining.empty())
+                                    x.written = ns(finish-start);
+                                if (!writing && !x.first)
+                                    x.first = ns(finish-start);
+                            }
+                        } else if (capture_attempts && l.record) {
                             bool moved;
                             const bool writing = !l.pending->remaining.empty();
                             const auto outer = Clock::now();
@@ -1846,8 +1876,10 @@ int main(int argc, char** argv) try {
         if (dispatch_trace)
             std::cout << ' ' << pacing[j].prepared << ' ' << pacing[j].awake;
         std::cout << ' ' << s.sent << ' ' << s.finish;
-        if (log_gap)
+        if (log_gap || transfers)
             std::cout << ' ' << gaps[j].end << ' ' << gaps[j].ns;
+        if (transfers)
+            std::cout << ' ' << wire[j].written << ' ' << wire[j].first << ' ' << wire[j].checks;
         std::cout << '\n';
     }
     if (windows && !streaming)

@@ -78,7 +78,7 @@ def receive(proc, name, event):
 
 
 @contextmanager
-def bridge(build, out, script, argument):
+def bridge(build, out, script, argument, *, large_tmpfs=False):
     """Expose just an ephemeral TLS port on host loopback for one guest fixture."""
     with tempfile.TemporaryDirectory(dir=out) as name:
         private = Path(name)
@@ -88,6 +88,7 @@ def bridge(build, out, script, argument):
         # Only the test TLS endpoint is published. RPC, plaintext and NVMe/TCP
         # stay on the guest loopback. Keep the CA signing keys in the guest.
         cmd = ["docker", "run", "--rm", "--init", "-i", "--network", "bridge",
+               *(["--shm-size=2g"] if large_tmpfs else []),
                "--hostname", "tower-test", "--cidfile", cidfile,
                "--publish", "127.0.0.1::6502", "-v", f"{ROOT}:/src:ro", "-v", f"{build}:/bin-test:ro",
                "-v", f"{exchange}:/exchange", "-w", "/bin-test",

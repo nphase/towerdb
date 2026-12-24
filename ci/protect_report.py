@@ -16,9 +16,9 @@ ORDER = (0, 1, 1, 0)
 FLOOR = 47_185_920
 
 
-@lru_cache(maxsize=1)
-def schedule():
-    versions, reads, writes, hot, changed = history(8192, 16, 960000, 512, 90)
+@lru_cache(maxsize=3)
+def schedule(rate=16000):
+    versions, reads, writes, hot, changed = history(8192, 16, rate*60, 512, 90)
     parts = [[0, 0, 0] for _ in range(4)]
     for k, version in enumerate(versions):
         check(not version or (version-1) % 16 == k % 16, "wrong final writer")
@@ -99,11 +99,12 @@ def counters(s, gets, puts, reads, written, read_bytes, group):
           "target read totals")
 
 
-def validate(r, group, policy, hot, runtime=0):
+def validate(r, group, policy, hot, runtime=0, *, rate=16000):
     m, io = r["info"], r["device"]
     owners = 4 if group else 1
     keys = 2048*owners
-    seconds, gets = (60,815808) if group else (4,54418)
+    check(rate == 16000 or (group and rate == 4000), "unexpected rate")
+    seconds, gets = (60,sum(p[1] for p in schedule(rate)[0])) if group else (4,54418)
     settings = dict(ring=1, cache_mib=4*owners, ring_cache=1, protect_cache=policy, keys=keys,
                     ring_start_pct=93, async_reclaim=1, async_probes=1, read_depth=8, group_sets=8,
                     work_budgets=1, storage_refusals=0, rejected_commands=0, durability="durable")
@@ -111,18 +112,18 @@ def validate(r, group, policy, hot, runtime=0):
     plan = r["plan"].copy()
     check(plan.pop("versioned", 0) == group, "wrong version mode")
     sets, refused = check_capacity(dict(r, plan=plan), keys, "hot" if hot else "uniform", False, gets,
-                                   poll_workers=2, schedule=(16000,seconds,gets), hot_keys=hot)
+                                   poll_workers=2, schedule=(rate,seconds,gets), hot_keys=hot)
     windows(r)
     check(not refused and r["elapsed_ns"] >= seconds*10**9 + r["LOAD"]["drain_ns"],
           "refused writes or incomplete traffic")
     if hot:
-        check(r["GET_HOT"]["samples"] == (schedule()[1] if group else 49042) and
+        check(r["GET_HOT"]["samples"] == (schedule(rate)[1] if group else 49042) and
               all(r["GET_SUM"][k] == r["GET_HOT_SUM"][k]+r["GET_COLD_SUM"][k] for k in r["GET_SUM"]),
               "hot and cold stream mismatch")
     else:
         check("GET_HOT" not in r and "GET_COLD" not in r, "unexpected split")
     if group:
-        parts, _, expected = schedule()
+        parts, _, expected = schedule(rate)
         check(m["native_mtls"] == 1 and m["shards"] == 4 and r["HISTORY"] == expected and
               r["verified"] == [p[0] for p in parts] and r["recovery_bytes"] == [0]*4,
               "wrong history or restart")
