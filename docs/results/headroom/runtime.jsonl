@@ -1,0 +1,4 @@
+{"below": 429, "checked": 120, "cleanups": 690, "cold_threshold": 480, "deletes": 60, "dense": false, "high": 455, "inserts": 60, "low": 379, "overwrites": 1224, "pages": 360, "seastar": false, "threshold": 432, "wraps": 16}
+{"below": 429, "checked": 120, "cleanups": 691, "cold_threshold": 480, "deletes": 60, "dense": true, "high": 455, "inserts": 60, "low": 379, "overwrites": 1224, "pages": 360, "seastar": false, "threshold": 432, "wraps": 16}
+{"below": 429, "checked": 120, "cleanups": 679, "cold_threshold": 480, "deletes": 60, "dense": false, "high": 455, "inserts": 60, "low": 379, "overwrites": 1224, "pages": 360, "seastar": true, "threshold": 432, "wraps": 16}
+{"below": 429, "checked": 120, "cleanups": 681, "cold_threshold": 480, "deletes": 60, "dense": true, "high": 455, "inserts": 60, "low": 379, "overwrites": 1224, "pages": 360, "seastar": true, "threshold": 432, "wraps": 16}

@@ -19,6 +19,8 @@ The workload used the same 2,304 live keys, 256-byte binary keys, 8 KiB values a
 
 The new owner processed 374,004 extents and moved 471,879 data pages over 68 wraps. Each group of four extents required a synchronous durable publication. Hot traffic left more unchanged records in the oldest extents. At 16,000/s, moving those records required about 86,460 pages per hot run versus 31,572 per uniform run. This gives us a reason to measure the cost of the maintenance reads and flushes before changing runtimes. The measurements alone cannot assign every delayed GET to storage.
 
+The optional [adaptive cleanup threshold](headroom.md) estimates the pages still referenced by the index. It adjusts the start of automatic cleaning independently on each owner. Explicit checkpoints, admission reserves and the on-disk format stay the same.
+
 ## Disk layout
 
 Start a fresh local experiment with `./build/towerd --file /tmp/new-tower-ring --pages 16384 --keys 8192 --reactor --durability durable --ring`. Use a unique prefix and keep the same settings on reopen. Files and SPDK both support this opt-in format. The normal bank options for shadow reservation, asynchronous checkpointing, deferred mirroring and scanning are incompatible. Foreground asynchronous SPDK writes, reads and probes still work. The optional [asynchronous cleaner](async-reclaim.md) uses the same disk format and barriers. Old servers cannot open the new layout. No automatic migration or downgrade is provided.

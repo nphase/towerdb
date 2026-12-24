@@ -122,6 +122,8 @@ Of 2,361 reads taking at least 5 ms at the initiator, 2,268 included a gap of at
 
 Every owner accepted enough writes for a full foreground log span before cutoff. In 5-B three GETs finished during the 0.749 ms drain. Every other trial finished by cutoff. After each minute the harness killed the server and stopped the target. The [pre-start verifier](offline-live.md) checked all 16,000 keys without a target write. After reopening at a 95% cleaning threshold, a second scan over TLS matched all 15,001 persistent values and 999 expected expirations. The [report](../ci/poll_report.py) reconciles each owner's offline reads and online expiry work with independent target counters. The eight restarts cover 128,000 key checks on the same population. Physical power loss and the full 100-billion-key population remain untested here.
 
+The [cleanup threshold comparison](headroom.md) kept round-robin polling and the separate producer fixed while varying when the server starts relocating records. Fewer controller writes helped in both runs against the default, but scheduled GET p99 remained above the target.
+
 ## Reproduce
 
 The [archive](results/poll-policy) includes every stream, stopped inspection and cold verification receipt. Replay and check the tables locally.

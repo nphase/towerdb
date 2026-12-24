@@ -84,6 +84,8 @@ The [recorded runs](results/docker-set-preflight.jsonl) cover both layouts. With
 
 The [file tests](../tests/live_range.py) cover the wrong range, mean-sized key limit, a slice one page short and a successful interrupted resume. The [full-scale arithmetic test](../tests/route_capacity.py) also moves one count between owners while preserving the total and checks that validation fails. This protects the population test against inconsistent reports. A valid plan alone cannot establish live capacity.
 
+When the server enables [`--reclaim-headroom`](headroom.md), the routed load also predicts `expected_trigger_pages` for each owner. The final check requires the same setting, three indexed pages per key and a matching automatic threshold. The accepted minimum slice size still comes from the configured fixed percentage.
+
 ## Resumable initial loads
 
 Use the same isolated durable fixture as above. Keep the journal on the independent client and let only one loader access the test database. Set `--checkpoint-keys` from 1 through 1,048,576 to choose how much progress to record per commit. Use `--progress` on a checkpointed load or resume to log each committed cursor to standard error. The filename extension has no effect. This example uses the last million IDs in the 100B range. Size storage and the per-owner key limit for the entire range before starting.

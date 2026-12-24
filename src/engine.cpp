@@ -177,12 +177,15 @@ void Engine::preflight_slice(Device& device, bool initialize, Format format) {
 }
 
 Engine::Engine(Device& device, size_t max_keys, bool initialize, Format format,
-               std::optional<ReplayOwner> owner, RingIndex index)
+               std::optional<ReplayOwner> owner, RingIndex index, bool reclaim_headroom)
     : io(device), capacity(max_keys), span((io.blocks - 2) / (format == Format::ring ? 1 : 2)),
       active(max_keys, 0, format != Format::ring ? Layout::linear :
              index == RingIndex::compact ? Layout::compact_linear :
              index == RingIndex::dense ? Layout::dense_linear : Layout::counted_linear, span),
       ring(format == Format::ring) {
+    if (reclaim_headroom && !ring)
+        throw std::invalid_argument("reclaim headroom requires a circular log");
+    log.headroom = reclaim_headroom;
     if (!ring && index != RingIndex::standard)
         throw std::invalid_argument(index == RingIndex::dense ? "dense index requires circular log" :
                                     "compact index requires circular log");
@@ -340,11 +343,11 @@ void Engine::replay(std::optional<ReplayOwner> owner) {
         if (r.deleted) {
             if (p.found)
                 --active.count;
-            active.index.erase(p);
+            erase_active(p);
         } else {
             if (!p.found && ++active.count > capacity)
                 throw Full("increase recovery capacity", Full::Limit::keys);
-            active.index.set(p, address);
+            set_active(p, address);
             active.note(p.pos, r.expires);
         }
     });
@@ -529,7 +532,26 @@ bool Engine::known_key(Index::Probe p, View key) const {
     return entry.slot == p.pos && key == View(entry.bytes, entry.length);
 }
 
+// Each record starts on its extent's first page. Only a record
+// starting at byte zero pays for that page. Only the last record
+// can cross its end, so continuation pages are never counted twice.
+// A superseded prefix can leave the shared page uncounted.
+static size_t indexed_charge(uint64_t address) {
+    return extent(address) - (position(address) % page != 0);
+}
+
+void Engine::set_active(Index::Probe p, uint64_t address) {
+    if (log.headroom) {
+        if (p.found)
+            log.indexed -= indexed_charge(active.index.address(p));
+        log.indexed += indexed_charge(address);
+    }
+    active.index.set(p, address);
+}
+
 void Engine::erase_active(Index::Probe p) {
+    if (log.headroom && p.found)
+        log.indexed -= indexed_charge(active.index.address(p));
     if (overwrite_keys && p.found) {
         auto& entry = overwrite_keys[p.pos % overwrite_slots];
         if (entry.slot == p.pos)
@@ -567,7 +589,10 @@ void Engine::append(Bank& b, const Record& r, Index::Probe p) {
         else
             b.index.erase(p);
     } else {
-        b.index.set(p, addr);
+        if (&b == &active)
+            set_active(p, addr);
+        else
+            b.index.set(p, addr);
         if (overwrite_keys && &b == &active) {
             auto& entry = overwrite_keys[p.pos % overwrite_slots];
             entry.slot = p.pos;
@@ -1083,7 +1108,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
         wrap((out.bytes.size() + page - 1) / page);
         for (auto& m : out.moves)
             // Relocation preserves the index slot and full key. Only the address changes.
-            active.index.set(m.probe, location(active.used * page + m.pos, m.bytes, m.expires));
+            set_active(m.probe, location(active.used * page + m.pos, m.bytes, m.expires));
         active.pending.swap(out.bytes);
         drain(active);
         checkpoints.copied += out.moves.size();
@@ -1186,13 +1211,14 @@ void Engine::finish_reclaim() {
         checkpoints.min_free_pages = span - before;
     ++cleaned;
     const auto data = log.occupied - log.gap;
-    if (log.automatic && data < log.start)
+    const auto trigger = cleaning_trigger();
+    if (log.automatic && data < trigger)
         log.remaining = log.remaining_extents = 0;
     // A concurrent overwrite can invalidate a copy behind the head. It
     // may also have consumed the last foreground pages. Never depend on a
     // subsequent write to wake reclamation until a quiet lap has finished.
     if (!log.remaining)
-        retry_after = !log.changed && data >= log.start ? data + 1 : 0;
+        retry_after = !log.changed && data >= trigger ? data + 1 : 0;
 }
 
 void Engine::maintain(uint64_t now, size_t budget, const std::atomic<bool>* waiting) {

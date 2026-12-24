@@ -66,6 +66,7 @@ class Engine {
     std::unique_ptr<OverwriteKey[]> overwrite_keys;
     size_t overwrite_slots = 0;
     bool known_key(Index::Probe candidate, View key) const;
+    void set_active(Index::Probe p, uint64_t address);
     void erase_active(Index::Probe p);
     // In the circular layout used is the physical append position. Occupied
     // includes at most two skipped pages when an extent cannot fit at the end.
@@ -76,6 +77,9 @@ class Engine {
         // span several pages. Wrap padding never contributes an extent.
         size_t extents = 0, remaining_extents = 0;
         bool automatic = false, changed = false, pack = false;
+        // Optional estimate rebuilt during replay. No per-key state.
+        bool headroom = false;
+        size_t indexed = 0, ceiling = 0;
     } log;
     static constexpr size_t relocation_reserve = 3, wrap_reserve = 2, slice_extents = 4;
     size_t put_reserve() const {
@@ -86,6 +90,10 @@ class Engine {
     }
     size_t data_limit() const {
         return ring ? span - wrap_reserve - relocation_reserve : span;
+    }
+    size_t trigger_pages(size_t percent) const {
+        return std::min((data_limit() * percent + 99) / 100,
+                        data_limit() - put_reserve() - (relocation_reserve - 1));
     }
     bool contains(const Bank& b, size_t block, size_t count) const;
     void wrap(size_t pages);
@@ -209,7 +217,8 @@ class Engine {
     // Convert only a validated committed layout, without replay or initialization.
     static FileImage file_image(Device& device);
     Engine(Device& device, size_t max_keys, bool initialize = false, Format format = Format::banks,
-           std::optional<ReplayOwner> owner = {}, RingIndex index = RingIndex::standard);
+           std::optional<ReplayOwner> owner = {}, RingIndex index = RingIndex::standard,
+           bool reclaim_headroom = false);
     size_t index_bytes() const { return active.index.bytes(); }
     unsigned index_tag_bits() const { return active.index.tag_bits(); }
     std::optional<Record> get(View key, uint64_t now);
@@ -277,9 +286,18 @@ class Engine {
             throw std::invalid_argument("invalid ring cleaning trigger");
         // On tiny devices even the largest foreground extent must fit
         // immediately below the trigger, with all reserves intact.
-        log.start = std::min((data_limit() * percent + 99) / 100,
-                             data_limit() - put_reserve() - (relocation_reserve - 1));
+        log.start = trigger_pages(percent);
+        log.ceiling = trigger_pages(90);
         retry_after = 0;
+    }
+    size_t indexed_pages() const { return log.indexed; }
+    size_t cleaning_trigger() const {
+        if (!log.headroom)
+            return log.start;
+        // Spend at most half the distance between the indexed page
+        // estimate and the data limit before commencing another pass.
+        // Never lower an explicit threshold or raise it past 90%.
+        return std::max(log.start, std::min(log.ceiling, (data_limit() + log.indexed) / 2));
     }
     void configure_ring_cache(size_t pages) {
         if (!ring || !pages || copying() || retirement.retired)
@@ -311,7 +329,7 @@ class Engine {
     bool needs_cleaning() const {
         if (ring)
             return !copying() && pages() - log.gap >= retry_after &&
-                   pages() - log.gap >= log.start;
+                   pages() - log.gap >= cleaning_trigger();
         return !copying() && pages() >= retry_after &&
                (pages() * 4 >= span * 3 || active.index.deleted() * 8 > active.index.slots());
     }

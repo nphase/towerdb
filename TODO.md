@@ -263,6 +263,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Repeat the million-key comparison in both orders](docs/million-controls.md) with the [calculated no-cleaning control](docs/reclaim-reads.md#predicting-when-cleaning-could-start). Keep the same files, arrivals and durability. Check storage latency independently from client scheduling.
 - [x] [Combine adjacent cleaner reads](docs/reclaim-reads.md), reuse reserved DMA slots and exercise physical wrap, cache holes, interruption and recovery on the native and Seastar paths.
 - [x] [Compare adjacent relocation writes in one transfer with separate submissions](docs/coalesce.md). Retain the same recovery protocol and measure scheduled GET P99, errors and write cost.
+- [x] [Adjust automatic cleaning using indexed pages](docs/headroom.md). Compare two fixed thresholds, include the final full pass and verify recovery with the native and Seastar reactors.
+- [x] [Compare the indexed-page trigger with fixed 85% and 90% thresholds](docs/headroom.md#changing-population-and-record-sizes) during repeated changes in population and record sizes.
+- [ ] Repeat on physical NVMe. Measure controller writes and NAND wear separately, worst owner admission, scheduled GET p99 and the first request delayed during cleanup.
 - [x] [Check the circular cleaner across eight physical fill levels](docs/ring.md#physical-occupancy). Restore progress after a mutation behind the scan cursor and reserve space for a full relocation pass.
 - [x] [Measure admission and index probes through repeated delete and expiry cycles](docs/ring-churn.md) at a fixed population. Verify the same keys after restart.
 - [x] [Check admission during network deletes and expiry](docs/route-capacity.md#expired-keys-and-replacement-writes) with automatic cleaning and replacement keys on the same owners. Count refusals by cause and verify recovery.

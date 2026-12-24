@@ -104,7 +104,7 @@ def verify_stop(row, bounds):
                 relocated=sum(o["ring_relocated_pages"] for o in owners))
 
 
-def verify_settlement(row, coverage, bounds):
+def verify_settlement(row, coverage, bounds, *, thresholds=None):
     """Reconcile the client's load, the ring and the independent controller at rest."""
     q = row["settlement"]
     stamps = [q[k] for k in ("stop_ns", "sample_ns", "quiet_ns", "verified_ns")]
@@ -128,6 +128,11 @@ def verify_settlement(row, coverage, bounds):
     check(row["recovery_bytes"] == [0] * 4, "unexpected writes on settled recovery")
     span = row["pages_per_owner"] - 2
     threshold = trigger(row["pages_per_owner"], row["trial_pct"])
+    if thresholds is None:
+        thresholds = [threshold]*4
+    else:
+        check(len(thresholds) == 4 and all(threshold <= t <= trigger(span+2, 90) for t in thresholds),
+              "invalid adaptive trigger")
     cumulative = ("pages_written", "commit_generations", "ring_async_commits", "ring_retired_pages",
                   "ring_relocated_pages", "ring_wraps")
     new_pages = relocated = retired = descriptors = stale = 0
@@ -161,7 +166,7 @@ def verify_settlement(row, coverage, bounds):
         added = data - last["ring_relocated_pages"]
         check(3 * limit["sets"] <= added <= 3 * limit["sets"] + limit["ttls"]
               and n - limit["ttls"] <= last["keys"] <= n
-              and 3 * last["keys"] <= last["ring_data_pages"] < threshold,
+              and 3 * last["keys"] <= last["ring_data_pages"] < thresholds[i],
               "invalid append or occupancy count")
         new_pages += added
         relocated += last["ring_relocated_pages"]

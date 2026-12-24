@@ -46,6 +46,20 @@ def prior_floor(get, windows, late):
     return minimum
 
 
+def reply_bounds(path, r, get):
+    lines = path.read_text().splitlines()
+    late, = [fields(s.split()[1:]) for s in lines if s.startswith("GET_LATE ")]
+    windows = [fields(s.split()[1:]) for s in lines if s.startswith("WINDOW ")]
+    d = r["deadlines"]
+    check(sum(w["late"] for w in windows) == d["late"] and
+          sum(w["gets"] for w in windows) == d["gets"] == 153000 and
+          sum(r["owner_counts"]["sets"]) == 27000 and
+          r["preparation"]["total"] == r["commands"] == 180000, "wrong mix")
+    failures = list(missed_seconds(windows, late["blocked"]))
+    check(len(failures) == d["missed_seconds"], "wrong missed seconds")
+    return dict(late=late, prior=prior_floor(get, windows, late), bounds=tail_bounds(failures, late))
+
+
 def runs(folder):
     expected = {f"{i}-{mode}" for i, mode in enumerate(ORDER, 1)}
     check({p.name for p in folder.iterdir() if p.is_dir()} == expected, "wrong set of trials")
@@ -70,18 +84,8 @@ def runs(folder):
         check(p["retries"] and (name[-1] == "S" or p["waits"] > 0)
               and (name[-1] != "B" or (p["idle_waits"] and p["reply_waits"])),
               "missing worker activity")
-        lines = (arm/"stream.txt").read_text().splitlines()
-        late, = [fields(s.split()[1:]) for s in lines if s.startswith("GET_LATE ")]
-        windows = [fields(s.split()[1:]) for s in lines if s.startswith("WINDOW ")]
-        d = r["deadlines"]
-        check(sum(w["late"] for w in windows) == d["late"] and
-              sum(w["gets"] for w in windows) == d["gets"] == 153000 and
-              sum(r["owner_counts"]["sets"]) == 27000 and
-              r["preparation"]["total"] == r["commands"] == 180000, "wrong mix")
-        failures = list(missed_seconds(windows, late["blocked"]))
-        check(len(failures) == d["missed_seconds"], "wrong missed seconds")
-        data.append(dict(name=name, r=r, p=p, d=d, get=get, peak=peak, late=late,
-                         prior=prior_floor(get, windows, late), bounds=tail_bounds(failures, late),
+        data.append(dict(name=name, r=r, p=p, d=r["deadlines"], get=get, peak=peak,
+                         **reply_bounds(arm/"stream.txt", r, get),
                          activity=activity(row), share=dispatch_share(arm/"stream.txt"),
                          sets=sum(r["owner_counts"]["sets_in_window"])))
     return data

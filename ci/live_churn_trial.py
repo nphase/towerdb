@@ -101,16 +101,21 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         owner_window=None, trace_sockets=False, roomy_log=False, coalesce_sets=False, sweep=None,
         audit_recovery=False, compare_verifiers=False, paired_verifier=False, coalesce_mset=False,
         restore_sets=False, flush_order=None, compact_order=None, nvme_stats=False, cleanup_order=None,
-        poll_order=None):
-    order = compact_order or flush_order or cleanup_order or poll_order
+        poll_order=None, headroom_order=None):
+    orders = [s for s in (compact_order, flush_order, cleanup_order, poll_order, headroom_order) if s]
+    order = orders[0] if orders else None
+    pin_prepared = bool(poll_order or headroom_order)
     if order:
         choices = "SRIB" if poll_order else "SJ" if cleanup_order else "SCD" if compact_order else "IiAaPp"
-        check(not (comparison or sweep or peer or trace or stages or sockets or post_cleanup or
-                   trace_sockets or compare_verifiers or read_seconds) and (not settle or cleanup_order)
-              and sum(map(bool, (compact_order, flush_order, cleanup_order, poll_order))) == 1
+        if headroom_order:
+            choices = "SHF"
+            check(settle and post_cleanup == "full", "headroom comparison requires a full closing pass")
+        check(not (comparison or sweep or peer or trace or stages or sockets or
+                   trace_sockets or compare_verifiers or read_seconds) and (not settle or cleanup_order or headroom_order)
+              and (not post_cleanup or headroom_order) and len(orders) == 1
               and reopen_pct == 95 and all(a in choices for a in order),
               "invalid target, index or client comparison")
-        # Keep the server on the baseline 75% policy in every trial.
+        # Restore the same baseline loaded with the 75% policy.
         comparison = "A" * len(order)
     check(not coalesce_mset or order or not (comparison or sweep), "MSET load requires a plain server")
     check(not paired_verifier or sweep, "paired preflight and recovery require a fixed-work sweep")
@@ -146,7 +151,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     layouts = comparison in LAYOUT_ORDERS
     triggers = dict.fromkeys("ABPDIMULORorNWYQS", 75)
     vary_client = comparison in client_placement.ORDERS
-    if poll_order:
+    if pin_prepared:
         poll_topology = client_placement.topology()
         poll_cpus = client_placement.masks(poll_topology, prepare=True)["G"]
     if vary_client:
@@ -189,7 +194,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 args += ("--live-stages",)
         started = time.monotonic()
         cpus = masks["G" if mode == "T" else mode] if vary_client and args[1] == "run" else client_placement.ORIGINAL
-        if poll_order and args[1] == "run":
+        if pin_prepared and args[1] == "run":
             cpus = poll_cpus
         try:
             return json.loads(subprocess.check_output(
@@ -266,8 +271,15 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             # Even an exact match cannot supply the lost acknowledgment.
             raise
 
+    def headroom(info):
+        if not info["reclaim_headroom"]:
+            return None
+        return [{k: info[f"reactor_{i}_ring_{k}"] for k in ("indexed_pages", "trigger_pages")}
+                for i in range(OWNERS)]
+
     def issue(proc, client, folder, counters=None, timing_fd=None, socket_policy=None, owner_lanes=False):
-        start = settle_cleaning.sample(client.info()) if settle else None
+        initial_info = client.info() if settle else None
+        start = settle_cleaning.sample(initial_info) if settle else None
 
         def workload():
             return invoke(client, folder, tool, "run", witness, folder/"stream.txt", *host,
@@ -281,8 +293,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                           "--latency", "./latency", *(["--sockets", str(sockets)] if sockets else []),
                           *(["--owner-window", str(owner_window)] if owner_window else []),
                           *(["--owner-lanes"] if owner_lanes else []),
-                          *(["--pin-workers"] if poll_order or comparison in client_placement.PINNED else []),
-                          *(["--prepare-values"] if poll_order or
+                          *(["--pin-workers"] if pin_prepared or comparison in client_placement.PINNED else []),
+                          *(["--prepare-values"] if pin_prepared or
                             (comparison in client_placement.PINNED and mode in ("G", "T")) else []),
                           *(["--poll-policy", poll_name] if poll_order else []),
                           *(["--due-sends"] if comparison in client_placement.PRIORITY and mode == "T" else []),
@@ -319,9 +331,11 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             info, extra["settlement"] = settle_cleaning.settle(client, counters, result, start, info, exited)
             if sweep:
                 extra["idle_pacing"] = pacing_snapshot(info)
-            if sweep or cleanup_order:
+            if sweep or cleanup_order or headroom_order:
                 extra["cleaner"] = [dict(commits=o["ring_async_commits"]) for o in extra["settlement"]["verified"]]
-            if cleanup_order:
+            if headroom_order:
+                extra["headroom"] = dict(initial=headroom(initial_info), settled=headroom(info))
+            if cleanup_order or headroom_order:
                 extra["trial_pct"] = info["ring_start_pct"]
         elif stages:
             # Preserve the same INFO used for the aggregate counters.
@@ -387,7 +401,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                         extra["scans"].append(dict(engine=engine, elapsed_ns=elapsed_ns,
                                                   scan_ns=report["recovery_scan_ns"], read_bytes=reads))
                         first = after
-                if post_cleanup:
+                if post_cleanup and not audit_recovery:
                     print("checkpoint", folder.name, post_cleanup, flush=True)
                     lap = settle_cleaning.explicit_pass(client, first, post_cleanup)
                 kill(proc)
@@ -398,6 +412,13 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                                       joining=bool(info.get("join_reclaim_set")), owners=owner_progress(info),
                                       before=recovery_audit.snapshot(info))
                 extra["audit"] = audit
+                if post_cleanup:
+                    # Keep the first offline/online audit free of explicit
+                    # checkpoint writes. Start a new service after fencing.
+                    print("checkpoint", folder.name, post_cleanup, flush=True)
+                    with serve(OWNERS, *common, *maintenance, **opts) as (proc, client):
+                        lap = settle_cleaning.explicit_pass(client, counters(), post_cleanup)
+                        kill(proc)
             if post_cleanup:
                 lap["final"] = counters()
                 if recording:
@@ -515,7 +536,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                         os.fsync(out.fileno())
                     copies[dest] = ident
                 check([checksum(path) for path in copies] == baseline, "image copy mismatch")
-            if compact_order or cleanup_order or poll_order:
+            if compact_order or cleanup_order or poll_order or headroom_order:
                 if poll_order:
                     poll_name = POLL_POLICIES["SRIB".index(order[trial-1])]
                 compact = order[trial-1] == "C"
@@ -524,13 +545,20 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 extra = ["--compact-index"] if compact else ["--dense-index"] if dense else []
                 if joining:
                     extra.append("--join-reclaim-set")
+                selected = flags.copy()
+                pct = 85 if headroom_order and order[trial-1] == "F" else 75
+                selected[selected.index("--ring-start-pct")+1] = str(pct)
+                adaptive = bool(headroom_order and order[trial-1] == "H")
+                if adaptive:
+                    extra.append("--reclaim-headroom")
                 try:
                     with trial_target(copies, 2 * trial, folder, pollers=1) as counters:
-                        with serve(OWNERS, *flags, *extra, **opts) as (proc, client):
+                        with serve(OWNERS, *selected, *extra, **opts) as (proc, client):
                             initial = counters()
                             result, info, measured = issue(proc, client, folder, counters)
                             if poll_order:
                                 check(result["poll_policy"]["mode"] == poll_name, "wrong poll policy")
+                            if pin_prepared:
                                 measured.update(poll_cpus=poll_cpus, poll_topology=poll_topology)
                         final = counters()
                 except subprocess.CalledProcessError as error:
@@ -541,7 +569,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                         hashes=baseline, load=loaded, compact=compact, dense=dense, joining=joining))+"\n")
                     interrupted.append(folder.name)
                     continue
-                check(info["ring_start_pct"] == 75 and info["coalesce_mset"] == coalesce_mset and
+                check(info["ring_start_pct"] == pct and info.get("reclaim_headroom", 0) == adaptive and
+                      info["coalesce_mset"] == coalesce_mset and
                       info.get("join_reclaim_set", 0) == joining and
                       info["compact_index"] == compact and info.get("dense_index", 0) == dense,
                       "changed server options")

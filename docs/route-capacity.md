@@ -12,6 +12,8 @@ The [report](../ci/route_capacity.py) checks the total and the closed-form sum o
 
 The [optional loader check](live-capacity.md#checking-a-planned-population-against-the-live-server) compares these limits against the running server before sending records, then checks the key count of each owner.
 
+The [adaptive cleanup projection](headroom.md#capacity-projection) uses the same histogram to calculate how many additional full-size overwrites the busiest owner can accept before first cleanup. Keep the fixed threshold for sizing the initial population.
+
 ## Initial load sizing
 
 The [foreground turnover calculation](live-churn.md#can-the-schedule-turn-over-every-log) uses the measured routing histogram to check whether a proposed 85/15 schedule can write a full log of 8 KiB values on every owner.

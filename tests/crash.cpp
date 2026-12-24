@@ -1811,7 +1811,75 @@ static void ring_cuts(bool async, bool coalesce = false, bool pack = false,
               << " ring cuts, " << acks << " after ACK passed\n";
 }
 
+// The original trigger would already start at 43 pages. With 39
+// indexed pages the adjusted one is 48. Cross it with one durable SET,
+// then interrupt the reader, relocation, wrap and publication paths.
+static void headroom_cuts(bool fua) {
+    CopyMedia base;
+    const std::string old(8192, 'o'), next(8192, 'n');
+    Engine seed(base, 32, true, ring);
+    for (int i = 0; i < 13; ++i)
+        seed.put({std::to_string(i), old});
+    seed.put({"12", old});
+    seed.put({"12", old});
+    seed.commit();
+    check_ring(seed.needs_cleaning() && seed.pages() == 45);
+    size_t cuts = 0, acknowledged = 0;
+    for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12287, 12288, 24576, 36864, 49151, 49152}) {
+        for (int boundary = 0;; ++boundary) {
+            check_ring(boundary < 192);
+            CopyMedia media;
+            media.cache = media.stable = base.stable;
+            media.paused = false;
+            media.force_descriptor = fua;
+            ReplyTarget reply;
+            bool done = false;
+            try {
+                Engine db(media, 32, false, ring, {}, Engine::RingIndex::dense, true);
+                check_ring(!db.needs_cleaning() && db.indexed_pages() == 39 && db.cleaning_trigger() == 48);
+                testing::VirtualClock::State time;
+                BasicReactor<testing::VirtualClock> r(media, db, nullptr, "durable", 10, 2, true,
+                                                      true, {time}, true, 1, true, false, false,
+                                                      false, true, true);
+                r.enable_coalesced_reclaim_reads();
+                media.tear = tear;
+                media.remaining = boundary;
+                testing::send(r, reply, {"SET", "12", next});
+                for (int i = 0; i < 256 && r.reclaim_commits < 4; ++i)
+                    r.advance();
+                check_ring(r.reclaim_commits == 4 && db.ring_stats.wraps == 1 &&
+                           db.indexed_pages() == 39 && db.pages()-db.gap_pages() == 39 &&
+                           !db.copying() && !db.needs_cleaning() && reply.output == "+OK\r\n");
+                r.shutdown();
+                done = true;
+            } catch (const Loss&) {
+                check_ring(reply.output.empty() || reply.output == "+OK\r\n");
+            }
+            const bool ack = !reply.output.empty();
+            Media cold;
+            cold.cache = cold.stable = media.stable;
+            Engine reader(cold, 32, false, ring, {}, Engine::RingIndex::compact, true);
+            check_ring(reader.indexed_pages() == 39 && reader.cleaning_trigger() == 48 && reader.size() == 13);
+            check_ring(reader.epoch() >= seed.epoch() && reader.epoch() <= seed.epoch()+5);
+            const bool published = reader.epoch() != seed.epoch();
+            check_ring(!ack || published);
+            for (int i = 0; i < 13; ++i) {
+                auto value = reader.get(std::to_string(i), 0);
+                check_ring(value && value->value == (i == 12 && published ? next : old));
+            }
+            if (done)
+                break;
+            ++cuts;
+            acknowledged += ack;
+        }
+    }
+    check_ring(acknowledged && acknowledged < cuts);
+    std::cout << cuts << " headroom cuts, " << acknowledged << " after ACK passed fua=" << fua << std::endl;
+}
+
 int main() {
+    headroom_cuts(false);
+    headroom_cuts(true);
     for (bool inside : {false, true})
         for (bool fua : {false, true})
             for (int shift : {0, 2, 5, 18})

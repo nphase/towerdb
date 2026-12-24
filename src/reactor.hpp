@@ -1045,11 +1045,12 @@ template <class Clock> class BasicReactor {
                         }
                     }
                     const auto used = db.pages() - db.log.gap;
-                    const auto room = db.data_limit() - db.log.start;
+                    const auto start = db.cleaning_trigger();
+                    const auto room = db.data_limit() - start;
                     const auto weight = feedback ? feedback->weight(retired, written, db.log.remaining,
                                                                     db.data_limit() - used, room)
                                                  : 2 * retired;
-                    page_pace->charge(used, retired, written, db.log.start, room, weight);
+                    page_pace->charge(used, retired, written, start, room, weight);
                 } else {
                     *page_pace = {};
                     if (feedback)

@@ -66,12 +66,14 @@ def check_counts():
     return plan(row["bins"], 2)
 
 
-def exercise(path, r, limit, pages, dense=False, reopen_dense=False):
+def exercise(path, r, limit, pages, dense=False, reopen_dense=False, headroom=False):
     accepted = [0, 0]
     values = {}
-    params = dict(shards=2, reactor=True, ring=True, pages=pages, keys=limit)
+    params = dict(shards=2, reactor=True, ring=True, pages=pages, keys=limit, headroom=headroom)
     with serve(path, **params, dense=dense) as (port, p), closing(Client(port)) as c:
         meta = info(c)
+        if headroom:
+            sizing = capacity_plan.layout(count(0, 257, 2), 0, 257, {k.decode(): v for k, v in meta.items()})
         assert meta[b"dense_index"] == int(dense) and not meta[b"compact_index"]
         assert meta[b"index_tag_bits"] == (16 if dense else 32)
         assert meta[b"index_bytes_per_shard"] == capacity_plan.slot_bytes(limit, dense=dense)
@@ -97,16 +99,21 @@ def exercise(path, r, limit, pages, dense=False, reopen_dense=False):
                 break
             assert time.monotonic() < deadline, meta
             time.sleep(0.01)
+        if headroom:
+            assert capacity_plan.match(sizing, {k.decode(): v for k, v in meta.items()})["observed_keys"] == accepted
         p.kill()
         p.wait()
     with serve(path, **params, dense=reopen_dense) as (port, _), closing(Client(port)) as c:
-        assert info(c)[b"dense_index"] == int(reopen_dense)
+        restored = info(c)
+        assert restored[b"dense_index"] == int(reopen_dense)
+        if headroom:
+            assert capacity_plan.match(sizing, {k.decode(): v for k, v in restored.items()})["observed_keys"] == accepted
         for key, value in values.items():
             assert c("GET", key) == value
 
 
 def replacement_at_limit(path):
-    for args in (["--reuse-replies"], ["--shards", "2", "--reuse-replies"], ["--trace-progress"],
+    for args in (["--reclaim-headroom"], ["--reuse-replies"], ["--shards", "2", "--reuse-replies"], ["--trace-progress"],
                  ["--ring", "--async-expiry", "--expiry-budget", "8"],
                  ["--ring", "--async-expiry", "--async-reclaim"],
                  ["--ring", "--async-expiry", "--async-reclaim", "--expiry-budget", "9"],
@@ -175,6 +182,22 @@ def check_full(path):
     actual = {f"reactor_{i}_keys": c for i, c in enumerate(bound["expected_keys"])}
     actual.update(shards=4, keys=LIMIT)
     assert capacity_plan.match(bound, actual)["observed_keys"] == bound["expected_keys"]
+    adaptive = capacity_plan.layout(row, 0, LIMIT, dict(server, reclaim_headroom=1))
+    assert adaptive["expected_trigger_pages"][0] == 87_500_290_612
+    assert adaptive["required_pages"] == bound["required_pages"]
+    observations = dict(actual, reclaim_headroom=1)
+    for i, n in enumerate(bound["expected_keys"]):
+        observations[f"reactor_{i}_ring_indexed_pages"] = 3*n
+        observations[f"reactor_{i}_ring_trigger_pages"] = (server["pages_per_shard"]-7+3*n)//2
+    assert capacity_plan.match(adaptive, observations)["observed_keys"] == bound["expected_keys"]
+    rejects(capacity_plan.match, adaptive, actual)
+    rejects(capacity_plan.match, bound, observations)
+    for name in ("indexed_pages", "trigger_pages"):
+        rejects(capacity_plan.match, adaptive, {**observations, "reactor_3_ring_"+name: 42})
+    assert capacity_plan.headroom_trigger(107, 75, 40) == 75
+    assert capacity_plan.headroom_trigger(107, 75, 99) == 90
+    assert capacity_plan.headroom_trigger(107, 95, 99) == 95
+    rejects(capacity_plan.headroom_trigger, 107, 75, 101)
     for members in (2, 4):
         for reserved in (0, 512):
             pages = server["pages_per_shard"]
@@ -436,6 +459,7 @@ with tempfile.TemporaryDirectory() as d:
     replacement_at_limit(d + "/reuse")
     exercise(d + "/mean", r, r["mean_limit"], r["pages"])
     exercise(d + "/peak", r, r["peak"], r["pages"])
+    exercise(d + "/headroom", r, r["peak"], r["pages"], dense=True, headroom=True)
     exercise(d + "/less", r, r["peak"], r["pages"] - 1)
     exercise(d + "/dense-reopen", r, r["peak"], r["pages"], reopen_dense=True)
     exercise(d + "/dense-mean", r, r["mean_limit"], r["pages"], dense=True)

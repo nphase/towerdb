@@ -415,7 +415,73 @@ static void offline_export(const std::string& prefix) {
         CHECK(unlink(name(i).c_str()) == 0);
 }
 
+static void headroom(Engine::RingIndex index) {
+    constexpr auto ring = Engine::Format::ring;
+    Disk disk;
+    disk.blocks = 107; // 100 data pages, two descriptors and five reserves.
+    Engine db(disk, 64, true, ring, {}, index, true);
+    db.enable_reclaim_packing();
+    db.configure_overwrite_cache(4096);
+    CHECK(db.cleaning_trigger() == 75 && db.indexed_pages() == 0);
+    const std::string key(256, '\0'), full(8192, 'x');
+    auto verify = [&](size_t expected) {
+        db.commit();
+        CHECK(db.indexed_pages() == expected && expected <= db.pages() - db.gap_pages());
+        Engine replay(disk, 64, false, ring, {}, Engine::RingIndex::standard, true);
+        CHECK(replay.indexed_pages() == expected && replay.cleaning_trigger() == db.cleaning_trigger());
+        CHECK(replay.size() == db.size());
+    };
+    // Only one record pays for the first page. Supersede the prefix,
+    // then repack during a forced pass and expire the trailing value.
+    db.batch({{"prefix", "v"}, {"middle", "value"}, {key, full, 100}});
+    verify(3);
+    db.put({"prefix", "", 0, true});
+    verify(2);
+    db.put({"middle", "new"});
+    verify(3);
+    db.checkpoint();
+    while (db.copying())
+        db.maintain(0, 4);
+    verify(4);
+    db.checkpoint();
+    while (db.copying())
+        db.maintain(100, 4);
+    verify(1);
+    CHECK(!db.get(key, 100) && db.get("middle", 100)->value == "new");
+    db.put({"middle", "", 0, true});
+    verify(0);
+    for (size_t i = 0; i < 26; ++i)
+        db.put({std::to_string(i), full});
+    verify(78);
+    CHECK(db.cleaning_trigger() == 89 && !db.needs_cleaning());
+    db.put({"26", full});
+    verify(81);
+    CHECK(db.cleaning_trigger() == 90);
+    db.ring_start(95);
+    CHECK(db.cleaning_trigger() == 95);
+    db.ring_start(75);
+    db.put({"1", full});
+    db.put({"2", full});
+    verify(81);
+    CHECK(db.pages()-db.gap_pages() == 89 && !db.needs_cleaning());
+    db.put({"0", "x"});
+    verify(79);
+    CHECK(db.cleaning_trigger() == 89 && db.needs_cleaning());
+    while (db.copying() || db.needs_cleaning())
+        db.maintain(0, 4);
+    verify(79);
+    CHECK(db.pages()-db.gap_pages() < db.cleaning_trigger());
+}
+
 int main(int argc, char**) {
+    for (auto layout : {Engine::RingIndex::standard, Engine::RingIndex::compact, Engine::RingIndex::dense})
+        headroom(layout);
+    try {
+        Disk disk;
+        Engine invalid(disk, 8, true, Engine::Format::banks, {}, Engine::RingIndex::standard, true);
+        CHECK(false);
+    } catch (const std::invalid_argument&) {
+    }
     conditional_batch(Engine::Format::banks);
     conditional_batch(Engine::Format::ring);
     replay_windows(Engine::Format::banks);

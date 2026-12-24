@@ -82,13 +82,13 @@ def bursts(results):
                r["shared"], r["probes"], r["groups"], r["followers"], r["cleanups"], r["wraps"])
 
 
-def settled(row):
+def settled(row, *, trial_pct=75, thresholds=None):
     live = row["recovered"]["live"]
     routes = row["load"]["routing"]
-    check(row["trial_pct"] == routes["ring_start_pct"] == 75 and
+    check(row["trial_pct"] == trial_pct and routes["ring_start_pct"] == 75 and
           row["pages_per_owner"] == routes["pages_per_shard"] == PAGES, "unexpected cleanup policy")
     coverage = Versions(live["count"], live["commands"]).coverage(live["ttl_ms"])
-    result = verify_settlement(row, coverage, cleaning_plan(live, routes, 3000))
+    result = verify_settlement(row, coverage, cleaning_plan(live, routes, 3000), thresholds=thresholds)
     check(len(row["owners"]) == len(row["audit"]["start"]) == len(row["nvme"]) == 4,
           "missing idle owner")
     for i, sample in enumerate(row["settlement"]["verified"]):

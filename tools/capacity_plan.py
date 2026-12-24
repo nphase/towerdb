@@ -39,6 +39,14 @@ def trigger(pages, percent):
     return min((limit * percent + 99) // 100, limit - reserve - 2)
 
 
+def headroom_trigger(pages, percent, indexed):
+    """Match Engine::cleaning_trigger, with no credit for skipped wrap pages."""
+    check(type(pages) is int and 32 <= pages <= (1 << 39) + 1 and
+          type(percent) is int and 75 <= percent <= 95 and
+          type(indexed) is int and 0 <= indexed <= pages-7, "invalid headroom inputs")
+    return max(trigger(pages, percent), min(trigger(pages, 90), (pages-7+indexed)//2))
+
+
 def slice_pages(keys, percent):
     check(1 <= keys <= LIMIT and 75 <= percent <= 95, "invalid ring plan")
     lo, hi = 32, (1 << 39) + 1
@@ -141,6 +149,10 @@ def layout(routes, first, count, info):
           f"owner {busiest} needs {sizing['pages']} pages to avoid cleaning, configured {pages}")
     result = dict(expected_keys=sizing["counts"], key_limit_per_shard=limit,
                   pages_per_shard=pages, required_pages=sizing["pages"], ring_start_pct=pct)
+    if info.get("reclaim_headroom"):
+        # Retain the fixed-trigger provisioning requirement. On the
+        # eight-byte ID workload each 8 KiB value has a private extent.
+        result["expected_trigger_pages"] = [headroom_trigger(pages, pct, 3*n) for n in sizing["counts"]]
     physical = live_set(info)
     if physical:
         result["nvme_set"] = physical
@@ -159,4 +171,13 @@ def match_counts(counts, info):
 
 def match(sizing, info):
     check(live_set(info) == sizing.get("nvme_set"), "NVMe set geometry changed during load")
+    check(info.get("reclaim_headroom", 0) == ("expected_trigger_pages" in sizing),
+          "reclaim headroom setting changed during load")
+    if "expected_trigger_pages" in sizing:
+        counts = sizing["expected_keys"]
+        for i, n in enumerate(counts):
+            prefix = "" if len(counts) == 1 else f"reactor_{i}_"
+            check(info.get(prefix+"ring_indexed_pages") == 3*n and
+                  info.get(prefix+"ring_trigger_pages") == sizing["expected_trigger_pages"][i],
+                  f"wrong indexed pages or trigger on owner {i}")
     return dict(**sizing, observed_keys=match_counts(sizing["expected_keys"], info))
