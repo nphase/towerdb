@@ -180,10 +180,12 @@ Engine::Engine(Device& device, size_t max_keys, bool initialize, Format format,
                std::optional<ReplayOwner> owner, RingIndex index)
     : io(device), capacity(max_keys), span((io.blocks - 2) / (format == Format::ring ? 1 : 2)),
       active(max_keys, 0, format != Format::ring ? Layout::linear :
-             index == RingIndex::compact ? Layout::compact_linear : Layout::counted_linear),
+             index == RingIndex::compact ? Layout::compact_linear :
+             index == RingIndex::dense ? Layout::dense_linear : Layout::counted_linear, span),
       ring(format == Format::ring) {
     if (!ring && index != RingIndex::standard)
-        throw std::invalid_argument("compact index requires circular log");
+        throw std::invalid_argument(index == RingIndex::dense ? "dense index requires circular log" :
+                                    "compact index requires circular log");
     static_assert(Index::location_mask == ((has_ttl << 1) - 1));
     if (owner && (initialize || owner->count > 64 || owner->id >= owner->count))
         throw std::invalid_argument("invalid replay owner");
@@ -248,14 +250,15 @@ Record Engine::load(const Bank& b, size_t addr, View first) {
 Index::Probe Engine::probe(const Bank& b, View key, Record* out) {
     WorkProfile::Scope timing(work, &b == &active ? WorkProfile::source_probe
                                                  : WorkProfile::shadow_probe);
-    return b.index.find(hash_key(key), [&](uint64_t addr) {
+    auto matches = [&](uint64_t addr) {
         auto r = load(b, addr);
         if (r.key != key)
             return false;
         if (out)
             *out = std::move(r);
         return true;
-    });
+    };
+    return out ? b.index.lookup(hash_key(key), matches) : b.index.find(hash_key(key), matches);
 }
 
 // Replay and reclamation must agree about exactly which bytes make up a
@@ -622,14 +625,14 @@ std::optional<Record> Engine::get(View key, uint64_t now) {
 }
 
 std::optional<Engine::ReadPlan> Engine::plan_overwrite(View key) const {
-    auto p = active.index.find(hash_key(key), [](uint64_t) { return true; });
+    auto p = active.index.lookup(hash_key(key), [](uint64_t) { return true; });
     if (known_key(p, key))
         return {};
     return plan_candidate(p);
 }
 
 std::optional<Engine::ReadPlan> Engine::plan_get(View key) const {
-    return plan_candidate(active.index.find(hash_key(key), [](uint64_t) { return true; }));
+    return plan_candidate(active.index.lookup(hash_key(key), [](uint64_t) { return true; }));
 }
 
 std::optional<Engine::ReadPlan> Engine::plan_after(View key, uint64_t previous) const {
@@ -640,7 +643,7 @@ Index::Probe Engine::candidate_after(View key, uint64_t previous) const {
     // Collision only. Locate the verified non-match before considering
     // the next fingerprint, without loading that extent a second time.
     bool seen = false;
-    auto p = active.index.find(hash_key(key), [&](uint64_t address) {
+    auto p = active.index.lookup(hash_key(key), [&](uint64_t address) {
         if (seen)
             return true;
         seen = address == previous;
@@ -1312,7 +1315,7 @@ std::vector<std::optional<tower::Record>> tower::Engine::multi_get(const std::ve
     std::vector<size_t> addresses(keys.size(), 0);
     std::vector<uint64_t> blocks;
     for (size_t i = 0; i < keys.size(); ++i) {
-        auto p = active.index.find(hash_key(keys[i]), [](uint64_t) { return true; });
+        auto p = active.index.lookup(hash_key(keys[i]), [](uint64_t) { return true; });
         if (!p.found)
             continue;
         addresses[i] = active.index.address(p);

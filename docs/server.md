@@ -278,6 +278,12 @@ Add `--compact-index` to a `--ring` launch to use ten bytes per slot in place of
 
 For a circular log, the `compact_index` field in `INFO` is 0 or 1. `index_bytes_per_shard` reports the slot allocation for one owner. Multiply by `shards` for the total. Add expiry metadata, caches, network buffers, DMA and process overhead separately. A shorter fingerprint can require extra storage reads. See the [measurements and cold restart tests](compact-index.md) before enabling this option.
 
+## Dense circular index
+
+For a higher load factor, use `--ring --dense-index`. Choose at most one of `--compact-index` and `--dense-index`. The dense option allocates nine bytes per slot and reserves one extra slot for every six keys, rounding up. The server still enforces the configured per-owner key limit. A restart can select any of the three layouts.
+
+In `INFO`, `dense_index` is 1 only for the nine-byte layout. `index_tag_bits` gives the actual fingerprint width, 32 for the standard layout, 16 for compact, and 8 to 16 for dense depending on the size of one owner's logical log. Check [miss probes and cold reads](dense-index.md) before trading RAM for a higher occupancy. For all three layouts, a read-only lookup can stop after checking a slot with no continuing probe paths. Inserts still require a vacant slot.
+
 ## Live NVMe latency counters
 
 Add `--nvme-stats` to a durable SPDK reactor to see slow commands in Redis `INFO` while the server is running. This works on a single native or Seastar shard and on native reactor groups. It is off by default. The mode reuses the progress recorder's command slots and cannot share them with `--trace-progress` or `--owner-watch-fd`. It samples a monotonic clock during polling, so keep a separate run with the option off when comparing latency.

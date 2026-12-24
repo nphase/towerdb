@@ -34,8 +34,8 @@ def run(root, width, ring):
             epoch = client.info()["commit_generations"]
             kill(proc)
 
-    def verify(limit, failure=None, compact=False):
-        mode = ["--compact-index"] if compact else []
+    def verify(limit, failure=None, compact=False, dense=False):
+        mode = ["--dense-index"] if dense else ["--compact-index"] if compact else []
         cmd = ["taskset", "-c", "2", "./towerctl", *mode, "verify-set" if layout else "verify-tcp",
                layout or TRANSPORT, str(width), str(limit)]
         p = subprocess.run(cmd, capture_output=True, timeout=30)
@@ -57,8 +57,11 @@ def run(root, width, ring):
         if ring:
             check(verify(128, compact=True) == summary, "index width changed the recovered commit")
             verify(2, b"capacity", compact=True)
+            check(verify(128, dense=True) == summary, "dense index changed the recovered commit")
+            verify(2, b"capacity", dense=True)
         else:
             verify(128, b"compact index requires circular log", compact=True)
+            verify(128, b"dense index requires circular log", dense=True)
         verify(2, b"capacity")
         check(not any(counters()["bytes_written"]), "verification wrote to a namespace")
     # Change one byte of an actual value in the last disposable member while
@@ -73,6 +76,7 @@ def run(root, width, ring):
         verify(128, b"CRC32C")
         if ring:
             verify(128, b"CRC32C", compact=True)
+            verify(128, b"CRC32C", dense=True)
         check(not any(counters()["bytes_written"]), "rejected scan changed the source")
     return dict(owners=width, ring=ring, indexed=indexed, generations=epoch)
 

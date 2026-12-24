@@ -104,6 +104,10 @@ The [original MGET series](async-mget.md#concurrent-encrypted-traffic) and [matc
 
 ## Recent latency and capacity checks
 
+[Large-address recovery](dense-index.md#recovery-at-the-end-of-a-large-namespace) passed eight native and Seastar restarts at 8, 10, 12 and 14 tag bits. Both offline index widths and the server rejected all eight deliberately damaged images. The devices were sparse and contained three live records each.
+
+[Dense circular slots](dense-index.md) passed a 250-million-entry resident test, two 262,144-key full-value loads followed by opposite-width restarts, 524,288 absent GETs, four native and Seastar collision fixtures and 4,320 additional simulated MSET or MSETNX traces. A complete scan of the 100 billion IDs measured probe paths for the busiest owner. The 1.054 TB memory projection excludes other host memory and requires a live hardware test.
+
 [Compact circular slots](compact-index.md) passed 250 million locator checks per full lookup pass, 1,872 modeled MSET and MSETNX fault traces across both widths, and two opposite-width restarts with 262,144 values each. Forced aliases covered native and Seastar recovery after expiry and wrap. The four mixed minutes are a separate fixed-work comparison.
 
 [Grouped SET data writes](set-runs.md) passed 354 modeled fault cases, 90 cross-runtime checks after ten process exits and 18,400 key checks after four mixed runs. The two enabled arms used 2,993 data commands for 5,554 shared extents. The GET p99 comparisons split. The feature remains experimental.

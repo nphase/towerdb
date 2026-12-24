@@ -77,7 +77,8 @@ void exercise(Layout layout) {
 
 static void counted_paths(Layout choice) {
     Index index(514, choice);
-    CHECK(index.bytes() == index.slots() * (choice == Layout::compact_linear ? 10 : 12));
+    CHECK(index.bytes() == index.slots() * (choice == Layout::dense_linear ? 9 :
+                                           choice == Layout::compact_linear ? 10 : 12));
     const auto home = index.slots() - 2;
     auto find = [&](uint64_t id) {
         return index.find(home, [=](uint64_t a) { return a == id; });
@@ -111,11 +112,28 @@ static void counted_paths(Layout choice) {
     for (size_t id = 2; id < 515; ++id) {
         index.erase(find(id));
         CHECK(find(515).found);
+        CHECK(index.lookup(home, [](auto addr) { return addr == 515; }).found);
     }
     index.erase(find(515));
     CHECK(index.deleted() == 3 && find(515).probes == 4);
     index.clear();
     CHECK(!index.deleted() && find(515).probes == 1);
+    // Consecutive occupied homes with identical tags. A reader can
+    // stop at its own slot. A writer still needs the first free one.
+    for (size_t i = 0; i < 10; ++i) {
+        auto h = (home+i) % index.slots();
+        index.set(index.find(h, [](auto) { return false; }), i+2);
+    }
+    auto miss = index.lookup(home, [](auto) { return false; });
+    CHECK(!miss.found && miss.pos == index.slots() && miss.probes == 1);
+    auto write = find(123);
+    CHECK(!write.found && write.probes == 11);
+    index.set(write, 123);
+    CHECK(index.lookup(home, [](auto id) { return id == 123; }).probes == 11);
+    index.erase(find(2));
+    CHECK(index.lookup(home, [](auto id) { return id == 123; }).found);
+    index.erase(find(123));
+    CHECK(index.lookup(home, [](auto) { return false; }).probes == 1);
     for (auto layout : {Layout::linear, Layout::bucket4}) {
         Index other(1, layout);
         auto missing = other.find(0, [](auto) { return false; });
@@ -124,10 +142,89 @@ static void counted_paths(Layout choice) {
     }
 }
 
+static void dense_geometry() {
+    for (unsigned bits = 43; bits <= 51; ++bits) {
+        const auto span = (1ULL << (bits - 12)) - 1;
+        Index db(34, Layout::dense_linear, span);
+        CHECK(db.slots() == 40 && db.bytes() == 360 && db.tag_bits() == 59 - bits);
+        // A full fingerprint in the unused offset bits must survive
+        // path updates, tombstones and reuse across slot zero.
+        constexpr uint64_t hash = (0xffffULL << 32) + 39;
+        auto home = hash - (hash % 40);
+        const auto h = home + 39;
+        CHECK((h >> 32) == 65535);
+        for (unsigned i = 0; i < read_ends.size(); ++i) {
+            for (uint64_t expires : {0, 1}) {
+                const auto address = location((span - 3)*page, read_ends[i], expires);
+                auto p = db.find(h, [](auto) { return false; });
+                CHECK(p.tag == (1u << db.tag_bits()) - 1 && p.home == 39);
+                db.set(p, address);
+                CHECK(db.at(p.pos) == address);
+            }
+        }
+        for (unsigned i = 0; i < read_ends.size(); ++i) {
+            auto addr = location((span - 3)*page, read_ends[i], 0);
+            auto p = db.find(h, [=](auto a) { return a == addr; });
+            CHECK(p.found);
+            db.erase(p);
+            auto next = db.find(h, [=](auto a) { return a == (addr | has_ttl); });
+            CHECK(next.found);
+        }
+        auto last = location(span*page-20, 20, 1);
+        auto vacant = db.find(h, [](auto) { return false; });
+        CHECK(vacant.pos == 39);
+        db.set(vacant, last);
+        CHECK(db.at(39) == last);
+        if (bits < 51) {
+            bool rejected = false;
+            try {
+                db.set(db.find(h, [](auto) { return false; }), (1ULL << bits) | 2);
+            } catch (const std::invalid_argument&) {
+                rejected = true;
+            }
+            CHECK(rejected && db.deleted() == 7);
+            Index next(34, Layout::dense_linear, span + 1);
+            CHECK(next.tag_bits() + 1 == db.tag_bits());
+        }
+    }
+}
+
+static void lookup_churn(Layout layout) {
+    // Replace one in a full set of 1,024 live keys at a time. This
+    // changes the homes, tags and lengths of probe paths under churn.
+    Index index(1024, layout, 6'250'437'158);
+    std::mt19937_64 rng(1919);
+    std::array<uint64_t, 1024> keys{};
+    const auto match = [](uint64_t id) { return [=](uint64_t addr) { return addr == id+2; }; };
+    for (size_t i = 0; i < keys.size(); ++i) {
+        keys[i] = rng();
+        index.set(index.find(keys[i], match(i)), i+2);
+    }
+    for (unsigned step = 0; step < 100'000; ++step) {
+        auto i = rng() % keys.size();
+        auto old = index.lookup(keys[i], match(i));
+        CHECK(old.found && index.address(old) == i+2);
+        index.erase(old);
+        CHECK(!index.lookup(keys[i], match(i)).found);
+        keys[i] = rng();
+        auto read = index.lookup(keys[i], match(i));
+        auto write = index.find(keys[i], match(i));
+        CHECK(!read.found && !write.found && read.probes <= write.probes);
+        index.set(write, i+2);
+    }
+    for (size_t i = 0; i < keys.size(); ++i)
+        CHECK(index.lookup(keys[i], match(i)).found);
+}
+
 int main() {
+    dense_geometry();
+    for (auto layout : {Layout::counted_linear, Layout::compact_linear, Layout::dense_linear})
+        lookup_churn(layout);
     counted_paths(Layout::counted_linear);
     counted_paths(Layout::compact_linear);
-    for (auto layout : {Layout::linear, Layout::bucket4, Layout::counted_linear, Layout::compact_linear}) {
+    counted_paths(Layout::dense_linear);
+    for (auto layout : {Layout::linear, Layout::bucket4, Layout::counted_linear, Layout::compact_linear,
+                        Layout::dense_linear}) {
         exercise(layout);
         Store collisions(100, [](View) -> uint64_t { return 0x300000001ULL; }, layout);
         for (int i = 0; i < 100; ++i)

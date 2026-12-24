@@ -8,21 +8,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from capacity_plan import LIMIT, MASK, OWNERS, parent_bytes, parse, plan, set_geometry, slice_pages, trigger
 
 
-def expiry_report(row, owners, compact=False):
+def expiry_report(row, owners, compact=False, dense=False):
     print("| Owners | Region bytes | Extra bytes with expiry budget | Slots and all deadlines, bytes |")
     print("|---:|---:|---:|---:|")
     for n in owners:
-        r = plan(row["bins"], n, compact=compact)
+        r = plan(row["bins"], n, compact=compact, dense=dense)
         total = r["slot_bytes"] + r["expiry_bytes"] + r["parent_bytes"]
         print(f"| {n} | {r['expiry_bytes']:,} | {r['parent_bytes']:,} | {total:,} |")
 
 
-def report(row, owners, percent, compact=False):
+def report(row, owners, percent, compact=False, dense=False):
     print("| Owners | Smallest | Largest | Over mean limit | Spare keys | Index + expiry bytes | "
           "Pages per owner | Namespace TB |")
     print("|---:|---:|---:|---:|---:|---:|---:|---:|")
     for n in owners:
-        r = plan(row["bins"], n, percent, compact=compact)
+        r = plan(row["bins"], n, percent, compact=compact, dense=dense)
         print(f"| {n} | {min(r['counts']):,} | {r['peak']:,} | {r['overflow']:,} | "
               f"{r['spare']:,} | {r['slot_bytes'] + r['expiry_bytes']:,} | {r['pages']:,} | "
               f"{r['namespace_bytes'] / 10**12:,.6f} |")
@@ -50,7 +50,9 @@ if __name__ == "__main__":
                         help="physical pages for each controller count, default 64 owners")
     parser.add_argument("--ring-start-pct", type=int, default=75)
     parser.add_argument("--expiry-index", action="store_true", help="include optional TTL hierarchy")
-    parser.add_argument("--compact-index", action="store_true", help="size ten-byte circular-log slots")
+    widths = parser.add_mutually_exclusive_group()
+    widths.add_argument("--compact-index", action="store_true", help="size ten-byte circular-log slots")
+    widths.add_argument("--dense-index", action="store_true", help="size nine-byte circular-log slots")
     args = parser.parse_args()
     row = parse(args.counts.read_text())
     owners = args.owners or ([64] if args.set_members else OWNERS)
@@ -60,7 +62,7 @@ if __name__ == "__main__":
         except ValueError as exc:
             parser.error(str(exc))
     else:
-        report(row, owners, args.ring_start_pct, args.compact_index)
+        report(row, owners, args.ring_start_pct, args.compact_index, args.dense_index)
     if args.expiry_index:
         print()
-        expiry_report(row, owners, args.compact_index)
+        expiry_report(row, owners, args.compact_index, args.dense_index)

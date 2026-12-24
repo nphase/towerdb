@@ -356,10 +356,11 @@ void shared_packed(bool collision, bool sectors = false) {
     require(!a.awaiting_reply && a.output == bulk("first") && r.cached_gets == 1);
 }
 
-void compact_chain(bool oldest, bool sectors, bool detach) {
+void compact_chain(bool oldest, bool sectors, bool detach, bool dense) {
     Media io;
     io.oldest_first = oldest;
-    Engine db(io, 32, true, Engine::Format::ring, {}, Engine::RingIndex::compact);
+    Engine db(io, dense ? 34 : 32, true, Engine::Format::ring, {},
+              dense ? Engine::RingIndex::dense : Engine::RingIndex::compact);
     // Same home (39 of 40) and compact tag, all four full hashes distinct.
     std::string keys[4];
     size_t n = 0;
@@ -4467,7 +4468,8 @@ int main() {
     for (bool oldest : {false, true})
         for (bool sectors : {false, true})
             for (bool detach : {false, true})
-                compact_chain(oldest, sectors, detach);
+                for (bool dense : {false, true})
+                    compact_chain(oldest, sectors, detach, dense);
     sector_slices(Engine::Format::ring);
     sector_slices(Engine::Format::banks);
     shared_sparse();

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
-// Measure both production circular indexes with the real partition rule.
+// Measure production circular indexes with the real partition rule.
 // Locations encode synthetic record positions. No value store is allocated.
 #include "record_location.hpp"
 #include "store.hpp"
@@ -13,11 +13,11 @@ using namespace tower;
 
 namespace {
 constexpr uint64_t limit = 100'000'000'000;
-uint64_t number(View text) {
+uint64_t number(View text, uint64_t maximum = limit) {
     uint64_t v = 0;
     auto end = text.data() + text.size();
     auto result = std::from_chars(text.data(), end, v);
-    if (result.ec != std::errc{} || result.ptr != end || v > limit)
+    if (result.ec != std::errc{} || result.ptr != end || v > maximum)
         throw std::invalid_argument("invalid index geometry");
     return v;
 }
@@ -37,13 +37,14 @@ uint64_t kib(View name) {
 }
 struct Sample {
     uint64_t searches = 0, hits = 0, probes = 0, extra = 0, maximum = 0;
-    Index::Probe find(Index& index, uint64_t hash, uint64_t addr, bool present) {
-        auto p = index.find(hash, [&](uint64_t candidate) {
+    Index::Probe find(Index& index, uint64_t hash, uint64_t addr, bool present, bool read_only = false) {
+        auto matches = [&](uint64_t candidate) {
             if (candidate == addr)
                 return true;
             ++extra;
             return false;
-        });
+        };
+        auto p = read_only ? index.lookup(hash, matches) : index.find(hash, matches);
         if (p.found != present || (present && index.address(p) != addr))
             throw std::runtime_error("wrong location or membership");
         ++searches;
@@ -56,12 +57,16 @@ struct Sample {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 6 || (View(argv[1]) != "compact" && View(argv[1]) != "standard"))
-        throw std::invalid_argument("index_capacity standard|compact FIRST COUNT OWNERS WORKERS");
-    const auto layout = View(argv[1]) == "compact" ? Layout::compact_linear : Layout::counted_linear;
+    const bool dense = argc > 1 && View(argv[1]) == "dense";
+    if (argc != (dense ? 7 : 6) || (!dense && View(argv[1]) != "compact" && View(argv[1]) != "standard"))
+        throw std::invalid_argument("index_capacity standard|compact|dense FIRST COUNT OWNERS WORKERS [SPAN_PAGES]");
+    const auto layout = dense ? Layout::dense_linear :
+                        View(argv[1]) == "compact" ? Layout::compact_linear : Layout::counted_linear;
     const auto first = number(argv[2]), count = number(argv[3]);
     const auto owners = number(argv[4]), workers = number(argv[5]);
-    if (!count || first + count > limit || !owners || owners > 64 || !workers || workers > owners)
+    const auto span = dense ? number(argv[6], max_bank_bytes / page) : max_bank_bytes / page;
+    if (!count || first + count > limit || !owners || owners > 64 || !workers || workers > owners ||
+        span < count*3)
         throw std::invalid_argument("invalid index geometry");
     std::vector<uint64_t> counts(owners);
     uint64_t hash_sum = 0;
@@ -75,7 +80,7 @@ int main(int argc, char** argv) try {
     indexes.reserve(owners);
     uint64_t bytes = 0;
     for (size_t i = 0; i < owners; ++i) {
-        indexes.emplace_back(peak, layout);
+        indexes.emplace_back(peak, layout, span);
         bytes += indexes.back().bytes();
     }
     std::cout << "{\"index\":\"" << argv[1] << "\",\"first\":" << first << ",\"count\":" << count
@@ -83,7 +88,10 @@ int main(int argc, char** argv) try {
               << ",\"counts\":[";
     for (size_t i = 0; i < counts.size(); ++i)
         std::cout << (i ? "," : "") << counts[i];
-    std::cout << "]" << std::flush;
+    std::cout << "]";
+    if (dense)
+        std::cout << ",\"span\":" << span << ",\"tag_bits\":" << indexes[0].tag_bits();
+    std::cout << std::flush;
 
     // One worker owns each index. Recompute the routing on every worker
     // rather than allocate a second, per-ID map alongside the measured slots.
@@ -128,18 +136,22 @@ int main(int argc, char** argv) try {
                   << ",\"deleted\":" << deleted << ",\"anon_kib\":" << kib("RssAnon:")
                   << ",\"swap_kib\":" << kib("VmSwap:") << "}" << std::flush;
     };
-    auto address = [](uint64_t id, bool changed = false) {
-        return location(id * 3 * page, changed ? 1500 : 8220, (id & 1) ^ changed);
+    auto address = [=](uint64_t id, bool changed = false) {
+        const auto block = dense ? span - 3*(first + count - id) : id*3;
+        return location(block * page, changed ? 1500 : 8220, (id & 1) ^ changed);
     };
     phase("insert", false, false, [&](Sample& s, Index& index, auto hash, auto id, bool) {
         auto addr = address(id);
         index.set(s.find(index, hash, addr, false), addr);
     });
     phase("lookup", false, false, [&](Sample& s, Index& index, auto hash, auto id, bool) {
-        s.find(index, hash, address(id), true);
+        s.find(index, hash, address(id), true, true);
     });
     phase("miss", true, false, [](Sample& s, Index& index, auto hash, auto, bool) {
         s.find(index, hash, 0, false);
+    });
+    phase("bounded", true, false, [](Sample& s, Index& index, auto hash, auto, bool) {
+        s.find(index, hash, 0, false, true);
     });
     phase("erase", false, true, [&](Sample& s, Index& index, auto hash, auto id, bool) {
         index.erase(s.find(index, hash, address(id), true));
@@ -148,7 +160,7 @@ int main(int argc, char** argv) try {
         index.set(s.find(index, hash, address(id), false), address(id, true));
     });
     phase("verify", false, false, [&](Sample& s, Index& index, auto hash, auto id, bool changed) {
-        s.find(index, hash, address(id, changed), true);
+        s.find(index, hash, address(id, changed), true, true);
     });
     std::cout << "}\n";
 } catch (const std::exception& e) {

@@ -21,12 +21,12 @@ static size_t positive(View text, size_t limit, const char* error) {
 
 int main(int argc, char** argv) try {
     auto index = Engine::RingIndex::standard;
-    if (argc > 1 && View(argv[1]) == "--compact-index") {
+    if (argc > 1 && (View(argv[1]) == "--compact-index" || View(argv[1]) == "--dense-index")) {
         const View command = argc > 2 ? argv[2] : "";
         if (command != "verify" && command != "copy" && command != "verify-tcp" &&
             command != "verify-pcie" && command != "verify-set")
-            throw std::invalid_argument("--compact-index requires verify or copy of a circular log");
-        index = Engine::RingIndex::compact;
+            throw std::invalid_argument(std::string(argv[1]) + " requires verify or copy of a circular log");
+        index = View(argv[1]) == "--compact-index" ? Engine::RingIndex::compact : Engine::RingIndex::dense;
         --argc;
         ++argv;
     }
@@ -124,8 +124,8 @@ int main(int argc, char** argv) try {
     if (argc < 4 ||
         !((View(argv[1]) == "verify" && argc == 4) || (View(argv[1]) == "copy" && argc == 5)))
         throw std::invalid_argument(
-            "towerctl [--compact-index] verify FILE MAX_KEYS | towerctl [--compact-index] copy FILE MAX_KEYS NEW_FILE | "
-            "towerctl [--compact-index] verify-tcp|verify-pcie|verify-set TRANSPORT_OR_MAP SHARDS MAX_KEYS | "
+            "towerctl [--compact-index|--dense-index] verify FILE MAX_KEYS | towerctl [--compact-index|--dense-index] copy FILE MAX_KEYS NEW_FILE | "
+            "towerctl [--compact-index|--dense-index] verify-tcp|verify-pcie|verify-set TRANSPORT_OR_MAP SHARDS MAX_KEYS | "
             "towerctl export-tcp|export-pcie|export-set TRANSPORT_OR_MAP SHARDS NEW_PREFIX | "
             "towerctl health-set MAP SHARDS | towerctl health-tcp|health-pcie TRANSPORT SERIAL");
     View arg = argv[3];

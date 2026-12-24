@@ -79,7 +79,8 @@ def failure_snapshot(client, folder, phase, seconds):
         try:
             info = client.info()
             fields = ["keys", "pages_written", "commit_generations", "storage_refusals",
-                      "rejected_commands", "reactor_inbox_depth"]
+                      "rejected_commands", "reactor_inbox_depth", "compact_index", "dense_index",
+                      "index_bytes_per_shard", "index_tag_bits"]
             fields.extend(f"reactor_{i}_{key}" for i in range(OWNERS)
                           for key in ("keys", "inflight", "publishing", "async_commits",
                                       "ring_async_commits", "storage_refusals"))
@@ -103,7 +104,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     if order:
         check(not (comparison or sweep or peer or trace or stages or settle or sockets or post_cleanup or
                    trace_sockets or compare_verifiers or read_seconds or (compact_order and flush_order))
-              and reopen_pct == 95 and all(a in ("SC" if compact_order else "IiAaPp") for a in order),
+              and reopen_pct == 95 and all(a in ("SCD" if compact_order else "IiAaPp") for a in order),
               "invalid target or index comparison")
         # Keep the server on the baseline 75% policy in every trial.
         comparison = "A" * len(order)
@@ -488,17 +489,28 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 check([checksum(path) for path in copies] == baseline, "image copy mismatch")
             if compact_order:
                 compact = compact_order[trial-1] == "C"
-                extra = ["--compact-index"] if compact else []
-                with trial_target(copies, 2 * trial, folder, pollers=1) as counters:
-                    with serve(OWNERS, *flags, *extra, **opts) as (proc, client):
-                        initial = counters()
-                        result, info, _ = issue(proc, client, folder)
-                    final = counters()
+                dense = compact_order[trial-1] == "D"
+                extra = ["--compact-index"] if compact else ["--dense-index"] if dense else []
+                try:
+                    with trial_target(copies, 2 * trial, folder, pollers=1) as counters:
+                        with serve(OWNERS, *flags, *extra, **opts) as (proc, client):
+                            initial = counters()
+                            result, info, _ = issue(proc, client, folder)
+                        final = counters()
+                except subprocess.CalledProcessError as error:
+                    if not (folder/"interrupted.json").is_file():
+                        raise
+                    (folder/"failure.txt").write_bytes(error.stderr)
+                    (folder/"source.json").write_text(json.dumps(dict(
+                        hashes=baseline, load=loaded, compact=compact, dense=dense))+"\n")
+                    interrupted.append(folder.name)
+                    continue
                 check(info["ring_start_pct"] == 75 and info["coalesce_mset"] == coalesce_mset and
-                      info["compact_index"] == compact, "changed server options")
+                      info["compact_index"] == compact and info.get("dense_index", 0) == dense,
+                      "changed server options")
                 digests.add(recover(folder, copies, result, info, final["bytes_written"],
                                     epoch=2*trial+1, initial=initial, final=final, hashes=baseline,
-                                    owners=owner_progress(info), compact=compact,
+                                    owners=owner_progress(info), compact=compact, dense=dense,
                                     index_bytes=info["index_bytes_per_shard"]))
                 check(len(digests) == 1, "changed workload in index comparison")
                 continue

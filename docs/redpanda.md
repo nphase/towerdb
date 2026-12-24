@@ -121,6 +121,8 @@ The [descriptor experiment](descriptor-fua.md) counts flushes at the target and 
 
 ### Bounding work on a fingerprint collision
 
+The [dense index test](dense-index.md) measures memory, probe distance and extra NVMe reads separately. Keeping fewer free slots saved memory while increasing the length of unsuccessful searches. A read can use the existing per-slot count to rule out any later match. A writer must still find space. During a replay or a live update the owner maintains that count without coordinating with other owners.
+
 A [shorter in-memory fingerprint](compact-index.md) makes the cost of false matches measurable. Following a cold mismatch with a synchronous lookup used to fetch the same extent twice. An owner can now submit the next sealed candidate after releasing its current read buffer, leaving the reactor free to service sockets between completions. Both the native reactor and Seastar passed the same forced collision, expiry, overwrite and restart sequence. The mixed runs use the native server. They do not compare runtime throughput.
 
 ## Seastar comparison

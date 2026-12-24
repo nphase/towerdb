@@ -56,19 +56,27 @@ def counts():
     return totals
 
 
-def live(runs):
+def live(runs, dense=False):
     keys = counts()
     validate_loads(runs, ["MSETNX"]*2, POP, 4096, 8, 4*max(keys)+8)
     for mode, run in enumerate(runs):
         for reopen, stage in enumerate((run["load"], run["verify"])):
             compact = bool(mode ^ reopen)
-            check(stage["compact"] is compact and stage["slot_bytes"] == slot_bytes(max(keys), compact)
+            short = dense and not compact
+            check(stage["compact"] is compact and stage.get("dense", False) is short
+                  and stage["slot_bytes"] == slot_bytes(max(keys), compact, short)
                   and stage["combine"] is (not reopen) and stage["target_cpus"] == [1] and
                   stage["snapshot"]["keys"] == keys, "layout mismatch")
             check(all(len(stage[k]) == 4 and all(type(v) is int and v >= 0 for v in stage[k])
                       for k in ("nvme_reads", "opening_reads", "closing_reads", "mset_commands",
                                 "mset_extents", "mset_commits", "controller_writes")), "controller totals")
             diff = [b-a for a, b in zip(stage["opening_reads"], stage["closing_reads"])]
+            if dense:
+                check(stage["tag_bits"] == 16, "unexpected short fixture tag")
+                if reopen:
+                    check(stage["misses"] == POP and len(stage["hit_reads"]) == 4 and
+                          all(n*2 <= hits <= total for hits, n, total in zip(stage["hit_reads"], keys, diff)),
+                          "cold hit and miss counts")
             check(diff == stage["nvme_reads"] and
                   all(actual >= 2*reopen*n for actual, n in zip(diff, keys)), "missing reads")
             groups = [0]*4 if reopen else stage["client"]["msetnx_by_owner"]
@@ -81,25 +89,26 @@ def live(runs):
     return runs
 
 
-def aliases(runs):
-    check([(s["seastar"], s["compact"]) for s in runs] ==
+def aliases(runs, field="compact"):
+    check([(s["seastar"], s[field]) for s in runs] ==
           [(a, b) for a in (False, True) for b in (False, True)], "missing runtime or layout")
     for run in runs:
-        check(run["reads"] == ([1, 2, 3, 3] if run["compact"] else [1, 1, 1, 0])
+        check(run["reads"] == ([1, 2, 3, 3] if run[field] else [1, 1, 1, 0])
               and run["checked"] == 4 and run["expiries"] == 1 and run["overwrites"] == 400
               and run["wraps"] >= 2 and min(run["relocated"], run["cleanings"]) > 0, "collision coverage")
 
 
-def mixed(folder):
+def mixed(folder, order="SCCS"):
     baseline = None
-    for i, mode in enumerate("SCCS", 1):
+    for i, mode in enumerate(order, 1):
         name = f"{i}-{mode}"
         arm = folder/name
         row = read(arm/"verified.json")
         path = arm/"stream.txt"
         r = complete(row, path, 60)
         load = row["load"]
-        check(row["compact"] is (mode == "C") and row["index_bytes"] == slot_bytes(max(KEYS), mode == "C")
+        check(row["compact"] is (mode == "C") and row.get("dense", False) is (mode == "D")
+              and row["index_bytes"] == slot_bytes(max(KEYS), mode == "C", mode == "D")
               and load["routing"]["observed_keys"] == KEYS and load["routing"]["ring_start_pct"] == 75
               and load["first"] == LIMIT-sum(KEYS) and load["written"] == sum(KEYS)
               and load["payload_bytes"] == sum(KEYS)*8192 and
@@ -133,10 +142,7 @@ def capacity():
         yield owners, s["slot_bytes"]+deadlines, c["slot_bytes"]+deadlines, s["slot_bytes"]-c["slot_bytes"]
 
 
-def report(folder):
-    a, b = indexes(parse((folder/"routes.json").read_text()),
-                   [read(folder/f"{kind}.json") for kind in ("standard", "compact")])
-    aliases(rows(folder/"collisions.jsonl"))
+def inspection(folder):
     expected = []
     for n in (1, 4):
         keys = [0]*n
@@ -145,6 +151,13 @@ def report(folder):
         for ring in (False, True):
             expected.append(dict(owners=n, ring=ring, indexed=keys, generations=96+n))
     check(rows(folder/"inspection.jsonl") == expected, "incomplete offline verification")
+
+
+def report(folder):
+    a, b = indexes(parse((folder/"routes.json").read_text()),
+                   [read(folder/f"{kind}.json") for kind in ("standard", "compact")])
+    aliases(rows(folder/"collisions.jsonl"))
+    inspection(folder)
     trials = live(rows(folder/"live.jsonl"))
     table(["Index", "Slot bytes", "Anonymous KiB after fill", "Swap KiB after fill"],
           ((s["index"], s["bytes"], s["insert"]["anon_kib"], s["insert"]["swap_kib"]) for s in (a, b)))

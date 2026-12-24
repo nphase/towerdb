@@ -20,7 +20,8 @@ from route_capacity import LIMIT, parse, plan
 import capacity_journal as progress
 
 
-def run(root, mode, state, counts, *, combine=None, pages=32768, pollers=None, indexes=None):
+def run(root, mode, state, counts, *, combine=None, pages=32768, pollers=None, indexes=None,
+        check_misses=False):
     geometry = Geometry(pages, OWNERS)
     check(max(counts) <= geometry.keys, "load will exceed the clean range")
     if combine is not None:
@@ -42,7 +43,10 @@ def run(root, mode, state, counts, *, combine=None, pages=32768, pollers=None, i
         args = ["--initialize"] if not epoch else []
         if indexes is not None:
             args.extend(["--nvme-stats", "--cache-mib", "0"])
-            if indexes[epoch]:
+            dense = indexes[epoch] == "dense"
+            if dense:
+                args.append("--dense-index")
+            elif indexes[epoch]:
                 args.append("--compact-index")
         if combine and not epoch:
             args.append("--coalesce-mset")
@@ -64,10 +68,26 @@ def run(root, mode, state, counts, *, combine=None, pages=32768, pollers=None, i
                 stage["snapshot"] = snapshot(client, counts, 0, geometry)
                 if indexes is not None:
                     info = client.info()
-                    check(info["compact_index"] == indexes[epoch] and info["cache_mib"] == 0,
+                    check(info["compact_index"] == (indexes[epoch] is True) and
+                          info.get("dense_index", 0) == dense and info["cache_mib"] == 0,
                           "wrong index or enabled cache")
                     stage.update(compact=bool(info["compact_index"]), slot_bytes=info["index_bytes_per_shard"],
                                  nvme_reads=[info[f"reactor_{i}_nvme_read_commands"] for i in range(OWNERS)])
+                    if check_misses:
+                        stage.update(dense=dense, tag_bits=info["index_tag_bits"])
+                        if epoch:
+                            stage["hit_reads"] = stage["nvme_reads"]
+                            # All live IDs are below LIMIT. Use the same
+                            # disjoint IDs as the in-memory probe driver.
+                            with client.pipeline(transaction=False) as pipe:
+                                for first in range(state.first, state.first+state.count, 32):
+                                    n = min(32, state.first+state.count-first)
+                                    for i in range(first, first+n):
+                                        pipe.get((LIMIT+i).to_bytes(8, "little"))
+                                    check(pipe.execute() == [None]*n, "unexpected hit on absent key")
+                            info = client.info()
+                            stage["misses"] = state.count
+                            stage["nvme_reads"] = [info[f"reactor_{i}_nvme_read_commands"] for i in range(OWNERS)]
                 if combine is not None:
                     mset_counters(stage, client)
                     check(stage["combine"] == (combine and not epoch), "incorrect write policy")

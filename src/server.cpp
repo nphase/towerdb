@@ -144,8 +144,10 @@ Config options(int argc, char** argv) {
             c.reactor = true;
             continue;
         }
-        if (k == "--compact-index") {
-            c.ring_index = Engine::RingIndex::compact;
+        if (k == "--compact-index" || k == "--dense-index") {
+            if (c.ring_index != Engine::RingIndex::standard)
+                throw std::invalid_argument("select one index layout");
+            c.ring_index = k == "--dense-index" ? Engine::RingIndex::dense : Engine::RingIndex::compact;
             continue;
         }
         if (k == "--ring") {
@@ -508,6 +510,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--async-expiry requires --async-reclaim and --expiry-budget 1 to 8");
     if (c.ring_index == Engine::RingIndex::compact && c.format != Engine::Format::ring)
         throw std::invalid_argument("--compact-index requires --ring");
+    if (c.ring_index == Engine::RingIndex::dense && c.format != Engine::Format::ring)
+        throw std::invalid_argument("--dense-index requires --ring");
     if (c.expiry_budget && c.format != Engine::Format::ring)
         throw std::invalid_argument("--expiry-budget requires --ring");
     if (c.ring_start_pct && (c.ring_start_pct < 75 || c.format != Engine::Format::ring))
@@ -1605,6 +1609,8 @@ struct Server {
         field("ring", cfg.format == Engine::Format::ring);
         if (cfg.format == Engine::Format::ring) {
             field("compact_index", cfg.ring_index == Engine::RingIndex::compact);
+            field("dense_index", cfg.ring_index == Engine::RingIndex::dense);
+            field("index_tag_bits", engine->index_tag_bits());
             field("index_bytes_per_shard", engine->index_bytes());
         }
         if (cfg.format == Engine::Format::ring)

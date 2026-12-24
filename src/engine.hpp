@@ -27,7 +27,7 @@ struct Full : std::runtime_error {
 class Engine {
   public:
     enum class Format { banks, ring };
-    enum class RingIndex { standard, compact };
+    enum class RingIndex { standard, compact, dense };
     // A standalone backup has no embedded slice identity. Validate routing
     // during offline replay, before any replacement writes.
     struct ReplayOwner {
@@ -37,8 +37,8 @@ class Engine {
   private:
     struct Bank {
         static constexpr size_t region = 256;
-        Bank(size_t capacity, unsigned id, Layout layout = Layout::linear)
-            : index(capacity, layout), id(id), earliest((index.slots() + region - 1) / region) {}
+        Bank(size_t capacity, unsigned id, Layout layout = Layout::linear, size_t span = 0)
+            : index(capacity, layout, span), id(id), earliest((index.slots() + region - 1) / region) {}
         // A stale lower bound may prompt an early scan. Insertions must
         // lower it even if the sweep has already passed this slot.
         void note(size_t slot, uint64_t expires) {
@@ -204,6 +204,7 @@ class Engine {
     Engine(Device& device, size_t max_keys, bool initialize = false, Format format = Format::banks,
            std::optional<ReplayOwner> owner = {}, RingIndex index = RingIndex::standard);
     size_t index_bytes() const { return active.index.bytes(); }
+    unsigned index_tag_bits() const { return active.index.tag_bits(); }
     std::optional<Record> get(View key, uint64_t now);
     // Valid only until the next mutation, maintenance pass or bank switch.
     struct ReadPlan {

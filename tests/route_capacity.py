@@ -66,11 +66,15 @@ def check_counts():
     return plan(row["bins"], 2)
 
 
-def exercise(path, r, limit, pages):
+def exercise(path, r, limit, pages, dense=False, reopen_dense=False):
     accepted = [0, 0]
     values = {}
     params = dict(shards=2, reactor=True, ring=True, pages=pages, keys=limit)
-    with serve(path, **params) as (port, p), closing(Client(port)) as c:
+    with serve(path, **params, dense=dense) as (port, p), closing(Client(port)) as c:
+        meta = info(c)
+        assert meta[b"dense_index"] == int(dense) and not meta[b"compact_index"]
+        assert meta[b"index_tag_bits"] == (16 if dense else 32)
+        assert meta[b"index_bytes_per_shard"] == capacity_plan.slot_bytes(limit, dense=dense)
         for i in range(257):
             key = i.to_bytes(8, "little")
             value = key * 1024
@@ -95,7 +99,8 @@ def exercise(path, r, limit, pages):
             time.sleep(0.01)
         p.kill()
         p.wait()
-    with serve(path, **params) as (port, _), closing(Client(port)) as c:
+    with serve(path, **params, dense=reopen_dense) as (port, _), closing(Client(port)) as c:
+        assert info(c)[b"dense_index"] == int(reopen_dense)
         for key, value in values.items():
             assert c("GET", key) == value
 
@@ -154,6 +159,14 @@ def check_full(path):
         assert capacity_plan.layout(row, 0, LIMIT, current) == bound
         rejects(capacity_plan.layout, row, 0, LIMIT, dict(current, compact_index=1-mode))
         rejects(capacity_plan.layout, row, 0, LIMIT, dict(current, index_bytes_per_shard=None))
+    sizing = plan(bins, 4, dense=True)
+    assert sum(sizing[k] for k in ("slot_bytes", "expiry_bytes", "parent_bytes")) == 1_053_707_203_464
+    current = dict(server, compact_index=0, dense_index=1, index_tag_bits=10,
+                   index_bytes_per_shard=sizing["slot_bytes"]//4)
+    assert capacity_plan.layout(row, 0, LIMIT, current) == bound
+    for field, value in (("dense_index", 0), ("compact_index", 1), ("index_tag_bits", 11),
+                         ("index_bytes_per_shard", current["index_bytes_per_shard"]-9)):
+        rejects(capacity_plan.layout, row, 0, LIMIT, {**current, field: value})
     for field, value in [("key_limit_per_shard", 25_000_000_000),
                          ("pages_per_shard", 100_000_332_135),
                          ("pages_per_shard", None), ("reactor", 0), ("ring", 0), ("shards", 65)]:
@@ -424,3 +437,6 @@ with tempfile.TemporaryDirectory() as d:
     exercise(d + "/mean", r, r["mean_limit"], r["pages"])
     exercise(d + "/peak", r, r["peak"], r["pages"])
     exercise(d + "/less", r, r["peak"], r["pages"] - 1)
+    exercise(d + "/dense-reopen", r, r["peak"], r["pages"], reopen_dense=True)
+    exercise(d + "/dense-mean", r, r["mean_limit"], r["pages"], dense=True)
+    exercise(d + "/dense-less", r, r["peak"], r["pages"] - 1, dense=True)

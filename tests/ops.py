@@ -54,6 +54,9 @@ with tempfile.TemporaryDirectory() as d:
     copied = Path(d)/"repacked.1.0"
     run("--compact-index", "verify", ring, "1024")
     run("--compact-index", "copy", ring, "1024", copied)
+    run("--dense-index", "verify", ring, "1024")
+    run("--dense-index", "copy", ring, "1024", Path(d)/"dense.1.0")
+    run("--compact-index", "verify", Path(d)/"dense.1.0", "1024")
     run("verify", copied, "1024")
     assert ring.read_bytes() == original
     with serve(d+"/repacked", reactor=True, ring=True) as (port, _):
@@ -72,6 +75,8 @@ with tempfile.TemporaryDirectory() as d:
     initial=src.read_bytes()
     run("--compact-index", "verify", src, "1024", ok=False)
     run("--compact-index", "copy", src, "1024", dst, ok=False)
+    run("--dense-index", "verify", src, "1024", ok=False)
+    run("--dense-index", "copy", src, "1024", dst, ok=False)
     assert not dst.exists()
     run("verify",src,"1024")
     run("copy",src,"1024",dst)
