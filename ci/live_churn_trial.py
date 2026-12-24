@@ -108,7 +108,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     if order:
         choices = "SRIB" if poll_order else "SJ" if cleanup_order else "SCDW" if compact_order else "IiAaPp"
         if headroom_order:
-            choices = "SHF"
+            choices = "SHFT"
             check(settle and post_cleanup == "full", "headroom comparison requires a full closing pass")
         check(not (comparison or sweep or peer or trace or stages or sockets or
                    trace_sockets or compare_verifiers or read_seconds) and (not settle or cleanup_order or headroom_order)
@@ -335,6 +335,10 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 extra["cleaner"] = [dict(commits=o["ring_async_commits"]) for o in extra["settlement"]["verified"]]
             if headroom_order:
                 extra["headroom"] = dict(initial=headroom(initial_info), settled=headroom(info))
+                if info.get("trim_prefix"):
+                    extra["trim"] = dict(bytes=info["prefix_bytes_per_shard"], owners=[
+                        {key: info[f"reactor_{i}_ring_trim_{key}"] for key in ("pages", "commits", "extents")}
+                        for i in range(OWNERS)])
             if cleanup_order or headroom_order:
                 extra["trial_pct"] = info["ring_start_pct"]
         elif stages:
@@ -551,7 +555,10 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 selected = flags.copy()
                 pct = 85 if headroom_order and order[trial-1] == "F" else 75
                 selected[selected.index("--ring-start-pct")+1] = str(pct)
-                adaptive = bool(headroom_order and order[trial-1] == "H")
+                adaptive = bool(headroom_order and order[trial-1] in "HT")
+                trim = bool(headroom_order and order[trial-1] == "T")
+                if trim:
+                    extra.append("--trim-prefix")
                 if adaptive:
                     extra.append("--reclaim-headroom")
                 try:
@@ -573,6 +580,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                     interrupted.append(folder.name)
                     continue
                 check(info["ring_start_pct"] == pct and info.get("reclaim_headroom", 0) == adaptive and
+                      info.get("trim_prefix", 0) == trim and
                       info["coalesce_mset"] == coalesce_mset and
                       info.get("join_reclaim_set", 0) == joining and
                       info["compact_index"] == compact and info.get("dense_index", 0) == dense

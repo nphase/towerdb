@@ -21,22 +21,22 @@ def thresholds(row, mode):
     check(set(stages) == {"initial", "settled"}, "missing headroom observations")
     for name, key in (("initial", "initial"), ("settled", "verified")):
         current = stages[name]
-        if mode != "H":
+        if mode not in ("H", "T"):
             check(current is None, "adaptive policy in control")
             continue
         expected = [dict(indexed_pages=3*o["keys"], trigger_pages=headroom_trigger(pages, 75, 3*o["keys"]))
                     for o in row["settlement"][key]]
         check(current == expected, "incorrect indexed pages or cleaning trigger")
-    if mode == "H":
+    if mode in ("H", "T"):
         return [o["trigger_pages"] for o in stages["settled"]]
 
 
-def runs(folder):
-    expected = {f"{i}-{mode}" for i, mode in enumerate(ORDER, 1)}
+def runs(folder, order=ORDER):
+    expected = {f"{i}-{mode}" for i, mode in enumerate(order, 1)}
     check({p.name for p in folder.iterdir() if p.is_dir()} == expected, "wrong trial set")
     topology = None
     data = []
-    for name, r, get, peak in mixed(folder, ORDER):
+    for name, r, get, peak in mixed(folder, order):
         arm = folder/name
         row = read(arm/"verified.json")
         prestart(arm, row, r)
@@ -46,6 +46,7 @@ def runs(folder):
         check(topology is None or topology == row["poll_topology"], "changed topology")
         topology = row["poll_topology"]
         mode = name[-1]
+        check(("trim" in row) == (mode == "T"), "wrong prefix policy")
         pct = 85 if mode == "F" else 75
         limits = thresholds(row, mode)
         idle = settled(row, trial_pct=pct, thresholds=limits)

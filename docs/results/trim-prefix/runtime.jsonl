@@ -1,0 +1,4 @@
+{"checked": 120, "cleanings": 299, "commits": 499, "pages": 372, "reads": 2703, "seastar": false, "trim": false, "trimmed": [0, 0, 0], "wraps": 7, "written": 16789504}
+{"checked": 120, "cleanings": 0, "commits": 200, "pages": 360, "reads": 2400, "seastar": false, "trim": true, "trimmed": [200, 1200, 3600], "wraps": 7, "written": 15564800}
+{"checked": 120, "cleanings": 0, "commits": 200, "pages": 360, "reads": 2400, "seastar": true, "trim": true, "trimmed": [200, 1200, 3600], "wraps": 7, "written": 15564800}
+{"checked": 120, "cleanings": 299, "commits": 499, "pages": 372, "reads": 2703, "seastar": true, "trim": false, "trimmed": [0, 0, 0], "wraps": 7, "written": 16789504}

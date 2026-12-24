@@ -132,7 +132,7 @@ struct Config {
     bool async_appends = false, async_reclaim = false, async_expiry = false;
     bool trace_reclaim_cpu = false, pack_reclaim = false, ring_cache = false;
     bool coalesce_reclaim_reads = false, pace_reclaim = false, wide_reclaim = false;
-    bool reclaim_feedback = false, reclaim_headroom = false;
+    bool reclaim_feedback = false, reclaim_headroom = false, trim_prefix = false;
     bool yield_reclaim = false, reuse_reclaim_reads = false;
     bool allow_shard_checkpoints = false;
     bool coalesce_reclaim = false, pace_groups = false, scale_reclaim = false;
@@ -177,6 +177,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--reclaim-headroom") {
             c.reclaim_headroom = true;
+            continue;
+        }
+        if (k == "--trim-prefix") {
+            c.trim_prefix = true;
             continue;
         }
         if (k == "--yield-reclaim") {
@@ -561,6 +565,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--pack-reclaim requires --ring");
     if (c.reclaim_headroom && c.format != Engine::Format::ring)
         throw std::invalid_argument("--reclaim-headroom requires --ring");
+    if (c.trim_prefix && (c.format != Engine::Format::ring || c.mode != "durable"))
+        throw std::invalid_argument("--trim-prefix requires a durable circular log");
     if (c.reclaim_duty_pct && (!c.async_reclaim || c.pace_reclaim || c.reclaim_pause_us))
         throw std::invalid_argument("--reclaim-duty-pct requires --async-reclaim without --pace-reclaim or --reclaim-pause-us");
     if (c.reclaim_read_duty_pct && !c.reclaim_idle_ms)
@@ -1002,12 +1008,17 @@ struct Server {
         if (cfg.pack_reclaim)
             inbox->packed_pages_saved.store(engine->ring_stats.packed_pages_saved,
                                             std::memory_order_relaxed);
-        if (cfg.async_reclaim || cfg.allow_shard_checkpoints || cfg.reclaim_headroom) {
+        if (cfg.async_reclaim || cfg.allow_shard_checkpoints || cfg.reclaim_headroom || cfg.trim_prefix) {
             // Sample ring occupancy only between publications. While a
             // descriptor is staged its new head cannot be used for sizing.
             const bool busy = reactor->publishing();
             if (!busy) {
                 inbox->ring_data_pages.store(engine->pages() - engine->gap_pages(), std::memory_order_relaxed);
+                if (cfg.trim_prefix) {
+                    inbox->trim_commits.store(engine->ring_stats.trim_commits, std::memory_order_relaxed);
+                    inbox->trim_extents.store(engine->ring_stats.trim_extents, std::memory_order_relaxed);
+                    inbox->trim_pages.store(engine->ring_stats.trim_pages, std::memory_order_relaxed);
+                }
                 if (cfg.reclaim_headroom) {
                     inbox->ring_trigger_pages.store(engine->cleaning_trigger(), std::memory_order_relaxed);
                     inbox->ring_indexed_pages.store(engine->indexed_pages(), std::memory_order_relaxed);
@@ -1350,7 +1361,12 @@ struct Server {
                     field(prefix + "ring_trigger_pages", peer.ring_trigger_pages);
                     field(prefix + "ring_indexed_pages", peer.ring_indexed_pages);
                 }
-                if (cfg.async_reclaim || cfg.allow_shard_checkpoints) {
+                if (cfg.trim_prefix) {
+                    field(prefix + "ring_trim_commits", peer.trim_commits);
+                    field(prefix + "ring_trim_extents", peer.trim_extents);
+                    field(prefix + "ring_trim_pages", peer.trim_pages);
+                }
+                if (cfg.async_reclaim || cfg.allow_shard_checkpoints || cfg.trim_prefix) {
                     field(prefix + "ring_cleanup_pending", peer.ring_cleanup_pending);
                     field(prefix + "ring_data_pages", peer.ring_data_pages);
                     field(prefix + "ring_retired_pages", peer.retired_pages);
@@ -1688,6 +1704,15 @@ struct Server {
         field("pace_reclaim", cfg.pace_reclaim);
         field("reclaim_feedback", cfg.reclaim_feedback);
         field("reclaim_headroom", cfg.reclaim_headroom);
+        if (cfg.trim_prefix) {
+            field("trim_prefix", 1);
+            field("prefix_bytes_per_shard", engine->prefix_bytes());
+            if (!group) {
+                field("ring_trim_commits", engine->ring_stats.trim_commits);
+                field("ring_trim_extents", engine->ring_stats.trim_extents);
+                field("ring_trim_pages", engine->ring_stats.trim_pages);
+            }
+        }
         if (cfg.reclaim_headroom && !group) {
             field("ring_trigger_pages", engine->cleaning_trigger());
             field("ring_indexed_pages", engine->indexed_pages());
@@ -2538,7 +2563,7 @@ struct Server {
             cfg.format, device->set_identity.empty()
                             ? std::nullopt
                             : std::optional{Engine::ReplayOwner{owner, cfg.shards}}, cfg.ring_index,
-            cfg.reclaim_headroom);
+            cfg.reclaim_headroom, cfg.trim_prefix);
         engine->checkpoint_step(cfg.checkpoint_step_pct);
         if (cfg.expiry_budget)
             engine->enable_expiry_budget(cfg.expiry_budget);

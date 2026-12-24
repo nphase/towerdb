@@ -2128,7 +2128,7 @@ template <class Clock> class BasicReactor {
                 packing = AsyncCommit::Packing::multi_set;
             else if (combine && members)
                 packing = AsyncCommit::Packing::sets;
-            if (writer && db.begin_publication(*writer, packing)) {
+            if (writer && db.begin_publication(*writer, packing, !pending)) {
                 target.awaiting_reply = true;
                 writing.emplace(&target, std::move(reply));
                 writing->multi_set = multi;

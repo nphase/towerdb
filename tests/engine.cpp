@@ -473,7 +473,149 @@ static void headroom(Engine::RingIndex index) {
     CHECK(db.pages()-db.gap_pages() < db.cleaning_trigger());
 }
 
+static void trim_churn() {
+    constexpr auto ring = Engine::Format::ring;
+    using Layout = Engine::RingIndex;
+    constexpr Layout layouts[]{Layout::standard, Layout::compact, Layout::dense, Layout::word};
+    Disk disk;
+    disk.blocks = 193;
+    disk.stable.resize(disk.blocks * page);
+    disk.cache = disk.stable;
+    std::mt19937 rng(19031);
+    std::map<std::string, Record> expected;
+    uint64_t now = 0, trimmed = 0, wraps = 0, copied = 0;
+    auto verify = [&](Engine& db) {
+        for (int i = 0; i < 24; ++i) {
+            auto key = std::to_string(i);
+            auto got = db.get(key, now);
+            auto it = expected.find(key);
+            if (it == expected.end() || (it->second.expires && it->second.expires <= now)) {
+                CHECK(!got);
+            } else {
+                CHECK(got && got->value == it->second.value && got->expires == it->second.expires);
+            }
+        }
+    };
+    // Alternate replay layouts, mix shared pages with singleton extents,
+    // and reuse old physical head and continuation pages many times.
+    for (int lap = 0; lap < 16; ++lap) {
+        Engine db(disk, 32, lap == 0, ring, {}, layouts[lap%4], lap%2, true);
+        db.enable_reclaim_packing();
+        db.configure_ring_cache(24);
+        verify(db);
+        for (int group = 0; group < 100; ++group) {
+            ++now;
+            const int width = 1 + rng()%5;
+            for (int j = 0; j < width; ++j) {
+                auto key = std::to_string(rng()%24);
+                if (rng()%9 == 0) {
+                    db.put({key, "", 0, true});
+                    expected.erase(key);
+                } else {
+                    constexpr size_t sizes[]{0, 18, 500, 4064, 4080, 4096, 8010, 8192};
+                    auto data = std::string(sizes[rng()%8], char(rng()));
+                    Record entry{key, data, rng()%7 ? 0 : now+3};
+                    db.put(entry);
+                    expected[key] = entry;
+                }
+            }
+            db.commit();
+            if (group == 42)
+                db.checkpoint();
+            while (db.copying() || db.needs_cleaning())
+                db.maintain(now, 4);
+            if (group%10 == 9)
+                verify(db);
+        }
+        trimmed += db.ring_stats.trim_pages;
+        wraps += db.ring_stats.wraps;
+        copied += db.ring_stats.relocated;
+    }
+    Engine final(disk, 32, false, ring);
+    verify(final);
+    CHECK(trimmed > 500 && wraps > 20 && copied > 100);
+}
+
+static void trim_tests() {
+    constexpr auto ring = Engine::Format::ring;
+    using Layout = Engine::RingIndex;
+    const std::string key(256, '\0'), full(8192, 'x');
+    {
+        Disk disk;
+        Engine db(disk, 64, true, ring, {}, Layout::word, true, true);
+        CHECK(db.prefix_bytes() == 256);
+        // The oldest key pins eleven obsolete extents. Replay must
+        // reconstruct their widths without trusting new RAM metadata.
+        for (int i = 0; i < 12; ++i) {
+            db.put({std::to_string(i), std::string(i%3*page, 'x')});
+            db.commit();
+        }
+        for (int i = 1; i < 12; ++i) {
+            db.put({std::to_string(i), "new"});
+            db.commit();
+        }
+        CHECK(db.pages() == 35 && db.ring_stats.trim_commits == 0);
+        Engine reopened(disk, 64, false, ring, {}, Layout::dense, false, true);
+        reopened.configure_ring_cache(64);
+        reopened.put({"0", "new"});
+        reopened.commit();
+        CHECK(reopened.ring_stats.trim_extents == 8 && reopened.ring_stats.trim_pages == 15 &&
+              reopened.ring_extents() == 16 && reopened.pages() == 21);
+        reopened.put({"more", "end"});
+        reopened.commit();
+        CHECK(reopened.ring_stats.trim_extents == 12 && reopened.pages() == 13);
+        Engine cold(disk, 64, false, ring);
+        CHECK(cold.pages() == 13 && cold.size() == 13 && !cold.prefix_bytes());
+        for (int i = 0; i < 12; ++i)
+            CHECK(cold.get(std::to_string(i), 0)->value == "new");
+    }
+    {
+        Disk disk;
+        Engine db(disk, 32, true, ring, {}, Layout::compact, true, true);
+        db.batch({{"first", "a"}, {"second", "b"}, {key, full, 200}});
+        db.commit();
+        db.put({"first", "c"});
+        db.commit();
+        CHECK(!db.ring_stats.trim_pages && db.pages() == 4);
+        Engine again(disk, 32, false, ring, {}, Layout::word, false, true);
+        again.put({"second", "", 0, true});
+        again.commit();
+        CHECK(!again.ring_stats.trim_pages && again.get(key, 199)->value == full);
+        again.checkpoint();
+        again.put({"first", "d"});
+        again.commit();
+        CHECK(!again.ring_stats.trim_pages);
+        while (again.copying())
+            again.maintain(200, 1);
+        CHECK(again.size() == 1 && !again.get(key, 0) && !again.ring_stats.trim_commits);
+        Engine cold(disk, 32, false, ring);
+        CHECK(cold.get("first", 0)->value == "d" && !cold.get("second", 0) && !cold.get(key, 0));
+    }
+    for (size_t gap = 0; gap <= 2; ++gap) {
+        Disk disk;
+        disk.blocks = 32 + gap;
+        Engine db(disk, 8, true, ring, {}, Layout::word, true, true);
+        db.configure_ring_cache(16);
+        for (int i = 0; i < 121; ++i) {
+            std::string data(8192, char(i));
+            db.put({key, data});
+            db.commit();
+            CHECK(db.pages() == 3 && !db.gap_pages() && db.ring_extents() == 1 &&
+                  db.get(key, 0)->value == data && db.indexed_pages() == 3);
+        }
+        CHECK(db.ring_stats.trim_pages == 360 && db.ring_stats.trim_commits == 120 &&
+              db.ring_stats.released_padding == 12*gap && db.ring_stats.wraps == 12);
+        db.put({key, "", 0, true});
+        db.commit();
+        CHECK(db.size() == 0 && !db.pages() && !db.ring_extents());
+        Engine cold(disk, 8, false, ring);
+        CHECK(cold.size() == 0 && !cold.pages());
+    }
+}
+
 int main(int argc, char**) {
+    trim_tests();
+    trim_churn();
     for (auto layout : {Engine::RingIndex::standard, Engine::RingIndex::compact, Engine::RingIndex::dense,
                         Engine::RingIndex::word})
         headroom(layout);

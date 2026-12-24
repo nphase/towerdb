@@ -173,7 +173,7 @@ struct HeldGetMedia final : ReactorMedia {
     void release(size_t i) noexcept override { reads[i].clear(); }
 };
 
-static void publish_during_gets_cuts(bool shared, bool sectors, bool fua) {
+static void publish_during_gets_cuts(bool shared, bool sectors, bool fua, bool trim = false) {
     using testing::require;
     constexpr auto ring = Engine::Format::ring;
     const std::string first(8192, 'n'), second(8192, 's'), key(256, '\0');
@@ -188,8 +188,15 @@ static void publish_during_gets_cuts(bool shared, bool sectors, bool fua) {
                 ReplyTarget reader, joined, leader, follower;
                 bool ack = boundary == steps;
                 {
-                    Engine db(media, 16, true, ring);
-                    db.batch({{key, "old"}, {"b", "old"}, {"other", "safe"}});
+                    Engine db(media, 16, true, ring, {}, Engine::RingIndex::standard, false, trim);
+                    if (trim) {
+                        // The head would become eligible during the outstanding read.
+                        db.put({key, "old"});
+                        db.commit();
+                        db.batch({{"b", "old"}, {"other", "safe"}});
+                    } else {
+                        db.batch({{key, "old"}, {"b", "old"}, {"other", "safe"}});
+                    }
                     db.commit();
                     testing::VirtualClock::State time;
                     BasicReactor<testing::VirtualClock> r(media, db, nullptr, "durable", 10, 4,
@@ -222,6 +229,7 @@ static void publish_during_gets_cuts(bool shared, bool sectors, bool fua) {
                     require(media.reads[0].size() == (sectors ? 512 : page) && reader.output.empty());
                     require(r.trimmed_gets == size_t(sectors));
                     require(r.overlap_publications == 1 && r.overlap_readers == (shared ? 2u : 1u));
+                    require(!db.ring_stats.trim_pages);
                     require(joined.output.empty() && joined.awaiting_reply == shared);
                     require(leader.output == (ack ? "+OK\r\n" : ""));
                     require(follower.output == (ack && grouped ? "+OK\r\n" : ""));
@@ -240,8 +248,78 @@ static void publish_during_gets_cuts(bool shared, bool sectors, bool fua) {
             }
         }
     }
-    std::cout << traces << (shared ? " shared" : "") << (sectors ? " sector" : "")
+    std::cout << traces << (trim ? " prefix" : "") << (shared ? " shared" : "") << (sectors ? " sector" : "")
               << " publication traces with an outstanding GET passed fua=" << fua << std::endl;
+}
+
+static void prefix_cuts() {
+    using testing::require;
+    constexpr auto ring = Engine::Format::ring;
+    const std::string key(256, 'a'), old(8192, 'o'), next(8192, 'n');
+    size_t cases = 0;
+    for (size_t gap : {0, 1, 2}) {
+        Media seed;
+        seed.blocks = 62 + gap;
+        {
+            Engine db(seed, 16, true, ring, {}, Engine::RingIndex::compact, true, true);
+            for (int i = 0; i < 20; ++i) {
+                db.put({i%2 ? "b" : key, old});
+                db.commit();
+            }
+            require(db.pages() == 6 && db.ring_stats.trim_pages == 54 && db.epoch() == 21);
+        }
+        for (bool fua : {false, true}) {
+            for (const auto& args : {Args{"SET", key, next}, Args{"DEL", key},
+                                     Args{"MSET", key, next, "b", next}}) {
+                const bool del = args[0] == "DEL", both = args[0] == "MSET";
+                // Separate data writes, one data flush, one descriptor and
+                // either its final flush or the descriptor's own FUA.
+                const int commands = 4 + both - fua;
+                for (size_t tear : {0, 1, 16, 64, 512, 4092, 4095, 4096, 8192, 12287, 12288}) {
+                    for (int cut = 0; cut <= commands; ++cut) {
+                        ReactorMedia disk;
+                        disk.blocks = seed.blocks;
+                        disk.force_descriptor = fua;
+                        disk.stable = disk.cache = seed.stable;
+                        const bool ack = cut == commands;
+                        ReplyTarget reply;
+                        {
+                            Engine db(disk, 16, false, ring, {}, Engine::RingIndex::word, false, true);
+                            db.configure_ring_cache(16);
+                            Reactor r(disk, db, nullptr, "durable", 10, 2, true, true);
+                            disk.tear = tear;
+                            disk.remaining = cut;
+                            try {
+                                auto command = args;
+                                r.dispatch(reply, command, false, false);
+                                require(reply.output.empty() && db.ring_stats.trim_pages == 0 &&
+                                        db.pages() >= 7);
+                                r.shutdown();
+                                require(ack && disk.remaining == 0 && db.ring_stats.trim_commits == 1 &&
+                                        db.ring_stats.trim_pages == (both ? 6u : 3u));
+                            } catch (const Loss&) {
+                                require(!ack && !db.ring_stats.trim_pages && db.pages() >= 7);
+                            }
+                        }
+                        require(reply.output == (ack ? (del ? ":1\r\n" : "+OK\r\n") : ""));
+                        Media cold;
+                        cold.blocks = disk.blocks;
+                        cold.stable = cold.cache = disk.stable;
+                        Engine opened(cold, 16, false, ring);
+                        const bool committed = opened.epoch() == 22;
+                        require((committed || opened.epoch() == 21) && (!ack || committed));
+                        auto a = opened.get(key, 0), b = opened.get("b", 0);
+                        require(b && b->value == (committed && both ? next : old));
+                        require(del && committed ? !a : a && a->value == (committed ? next : old));
+                        require(opened.ring_extents() == 2 && opened.gap_pages() == (committed && !del && !both ? gap : 0));
+                        require(opened.pages() - opened.gap_pages() == (committed && del ? 4u : 6u));
+                        ++cases;
+                    }
+                }
+            }
+        }
+    }
+    std::cout << cases << " prefix retirement crash traces passed" << std::endl;
 }
 
 // Pause the first barrier after the owner has sealed the data extent.
@@ -1880,6 +1958,9 @@ static void headroom_cuts(bool fua) {
 }
 
 int main() {
+    prefix_cuts();
+    for (bool fua : {false, true})
+        publish_during_gets_cuts(true, true, fua, true);
     headroom_cuts(false);
     headroom_cuts(true);
     for (bool inside : {false, true})

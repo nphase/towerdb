@@ -158,6 +158,11 @@ def layout(routes, first, count, info):
           f"owner {busiest} needs {sizing['pages']} pages to avoid cleaning, configured {pages}")
     result = dict(expected_keys=sizing["counts"], key_limit_per_shard=limit,
                   pages_per_shard=pages, required_pages=sizing["pages"], ring_start_pct=pct)
+    if "trim_prefix" in info or "prefix_bytes_per_shard" in info:
+        per_owner = info.get("prefix_bytes_per_shard")
+        check(info.get("trim_prefix") == 1 and type(per_owner) is int and
+              per_owner == (pages-2+3)//4, "inconsistent prefix map size")
+        result["prefix_bytes"] = owners * per_owner
     if info.get("reclaim_headroom"):
         # Retain the fixed-trigger provisioning requirement. On the
         # eight-byte ID workload each 8 KiB value has a private extent.
@@ -180,6 +185,9 @@ def match_counts(counts, info):
 
 def match(sizing, info):
     check(live_set(info) == sizing.get("nvme_set"), "NVMe set geometry changed during load")
+    check(info.get("trim_prefix", 0) == ("prefix_bytes" in sizing) and
+          ("prefix_bytes" not in sizing or info.get("prefix_bytes_per_shard") ==
+           sizing["prefix_bytes"] // len(sizing["expected_keys"])), "prefix map changed during load")
     check(info.get("reclaim_headroom", 0) == ("expected_trigger_pages" in sizing),
           "reclaim headroom setting changed during load")
     if "expected_trigger_pages" in sizing:

@@ -67,14 +67,16 @@ def check_counts():
 
 
 def exercise(path, r, limit, pages, dense=False, reopen_dense=False, headroom=False,
-             word=False, reopen_word=False):
+             word=False, reopen_word=False, trim=False):
     accepted = [0, 0]
     values = {}
-    params = dict(shards=2, reactor=True, ring=True, pages=pages, keys=limit, headroom=headroom)
+    params = dict(shards=2, reactor=True, ring=True, pages=pages, keys=limit, headroom=headroom, trim_prefix=trim)
     with serve(path, **params, dense=dense, word=word) as (port, p), closing(Client(port)) as c:
         meta = info(c)
-        if headroom:
+        if headroom or trim:
             sizing = capacity_plan.layout(count(0, 257, 2), 0, 257, {k.decode(): v for k, v in meta.items()})
+        if trim:
+            assert sizing["prefix_bytes"] == 2*((pages+1)//4) and meta[b"trim_prefix"] == 1
         assert meta[b"dense_index"] == int(dense) and not meta[b"compact_index"]
         assert meta.get(b"word_index", 0) == int(word)
         assert meta[b"index_tag_bits"] == (16 if dense or word else 32)
@@ -116,7 +118,9 @@ def exercise(path, r, limit, pages, dense=False, reopen_dense=False, headroom=Fa
 
 
 def replacement_at_limit(path):
-    for args in (["--reclaim-headroom"], ["--reuse-replies"], ["--shards", "2", "--reuse-replies"], ["--trace-progress"],
+    for args in (["--trim-prefix"], ["--ring", "--trim-prefix", "--durability", "buffered"],
+                 ["--ring", "--trim-prefix", "--durability", "periodic"],
+                 ["--reclaim-headroom"], ["--reuse-replies"], ["--shards", "2", "--reuse-replies"], ["--trace-progress"],
                  ["--ring", "--async-expiry", "--expiry-budget", "8"],
                  ["--ring", "--async-expiry", "--async-reclaim"],
                  ["--ring", "--async-expiry", "--async-reclaim", "--expiry-budget", "9"],
@@ -177,6 +181,10 @@ def check_full(path):
                 index_aligned_tag_bits=16, index_tag_bits=8, key_limit_per_shard=word["peak"],
                 pages_per_shard=word["pages"], index_bytes_per_shard=word["slot_bytes"]//64)
     assert capacity_plan.layout(row, 0, LIMIT, info)["expected_keys"] == word["counts"]
+    trim = dict(info, trim_prefix=1, prefix_bytes_per_shard=1_562_609_290)
+    assert capacity_plan.layout(row, 0, LIMIT, trim)["prefix_bytes"] == 100_006_994_560
+    rejects(capacity_plan.layout, row, 0, LIMIT, dict(trim, prefix_bytes_per_shard=1_562_609_289))
+    rejects(capacity_plan.layout, row, 0, LIMIT, dict(trim, trim_prefix=0))
     for key, bad in (("word_index",0),("dense_index",1),("index_aligned_tag_bits",8),
                      ("index_tag_bits",16),("pages_per_shard",(1<<33)+2)):
         rejects(capacity_plan.layout, row, 0, LIMIT, dict(info, **{key:bad}))
@@ -477,6 +485,6 @@ with tempfile.TemporaryDirectory() as d:
     exercise(d + "/dense-reopen", r, r["peak"], r["pages"], reopen_dense=True)
     exercise(d + "/dense-mean", r, r["mean_limit"], r["pages"], dense=True)
     exercise(d + "/dense-less", r, r["peak"], r["pages"] - 1, dense=True)
-    exercise(d + "/word", r, r["peak"], r["pages"], word=True, reopen_dense=True, headroom=True)
+    exercise(d + "/word", r, r["peak"], r["pages"], word=True, reopen_dense=True, headroom=True, trim=True)
     exercise(d + "/word-reopen", r, r["peak"], r["pages"], dense=True, reopen_word=True)
     exercise(d + "/word-mean", r, r["mean_limit"], r["pages"], word=True)

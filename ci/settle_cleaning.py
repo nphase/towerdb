@@ -136,6 +136,10 @@ def verify_settlement(row, coverage, bounds, *, thresholds=None):
     cumulative = ("pages_written", "commit_generations", "ring_async_commits", "ring_retired_pages",
                   "ring_relocated_pages", "ring_wraps")
     new_pages = relocated = retired = descriptors = stale = 0
+    trim = row.get("trim")
+    if "trim" in row:
+        check(isinstance(trim, dict) and trim["bytes"] == (span+3)//4 and len(trim["owners"]) == 4,
+              "invalid prefix map")
     for i, (start, mid, last) in enumerate(zip(initial, stop, end)):
         limit = bounds["owners"][i]
         n = row["load"]["routing"]["observed_keys"][i]
@@ -160,7 +164,16 @@ def verify_settlement(row, coverage, bounds, *, thresholds=None):
         # written page advances the data cursor. Padding is never written.
         data = last["pages_written"] - generations
         walked = start["ring_data_pages"] + data
-        check(walked - last["ring_retired_pages"] == last["ring_data_pages"]
+        trimmed = 0
+        if trim:
+            prefix = trim["owners"][i]
+            trimmed = prefix["pages"]
+            count = prefix["commits"]
+            check(set(prefix) == {"pages", "commits", "extents"} and
+                  all(type(v) is int and v >= 0 for v in prefix.values()) and
+                  count <= generations - commits and count <= prefix["extents"] <= count * 8
+                  and prefix["extents"] <= trimmed <= 3*prefix["extents"], "invalid prefix accounting")
+        check(walked - last["ring_retired_pages"] - trimmed == last["ring_data_pages"]
               and walked // span <= last["ring_wraps"] <= walked // (span - 2),
               "lost pages or invalid wrap count")
         added = data - last["ring_relocated_pages"]
@@ -170,7 +183,7 @@ def verify_settlement(row, coverage, bounds, *, thresholds=None):
               "invalid append or occupancy count")
         new_pages += added
         relocated += last["ring_relocated_pages"]
-        retired += last["ring_retired_pages"]
+        retired += last["ring_retired_pages"] + trimmed
         descriptors += generations
         stale += last["ring_data_pages"] - 3 * last["keys"]
 

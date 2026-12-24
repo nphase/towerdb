@@ -177,7 +177,7 @@ void Engine::preflight_slice(Device& device, bool initialize, Format format) {
 }
 
 Engine::Engine(Device& device, size_t max_keys, bool initialize, Format format,
-               std::optional<ReplayOwner> owner, RingIndex index, bool reclaim_headroom)
+               std::optional<ReplayOwner> owner, RingIndex index, bool reclaim_headroom, bool trim_prefix)
     : io(device), capacity(max_keys), span((io.blocks - 2) / (format == Format::ring ? 1 : 2)),
       active(max_keys, 0, format != Format::ring ? Layout::linear :
              index == RingIndex::compact ? Layout::compact_linear :
@@ -197,6 +197,11 @@ Engine::Engine(Device& device, size_t max_keys, bool initialize, Format format,
     // A previous owner may have attached a cache at a different head.
     io.reset_ring_cache();
     auto s = read_descriptor(device, initialize, ring);
+    if (trim_prefix) {
+        if (!ring)
+            throw std::invalid_argument("prefix trimming requires a circular log");
+        prefix = std::make_unique<PrefixMap>(span);
+    }
     if (ring)
         ring_start(75);
     if (s.empty()) {
@@ -301,7 +306,7 @@ static size_t walk_extent(Device& io, size_t first, size_t limit, Visitor visit,
     return data.size() / page;
 }
 
-template <class Visitor> size_t Engine::walk_committed(Visitor visitor) {
+template <class Visitor> size_t Engine::walk_committed(Visitor visitor, PrefixMap* rebuilding) {
     size_t extents = 0;
     size_t block = log.head, left = ring ? log.occupied : active.used;
     std::unique_ptr<Device::ReplayBuffer> buffer;
@@ -320,10 +325,15 @@ template <class Visitor> size_t Engine::walk_committed(Visitor visitor) {
             io.read_replay(offset(active) + block + carry, *buffer, carry, count);
             window = View(buffer->data, (carry + count) * page);
         }
+        bool packed = false, tombstone = false;
         const auto pages = walk_extent(io, offset(active) + block, limit,
                                        [&](const Record& r, size_t pos, View bytes) {
+            packed = pos != 0;
+            tombstone = r.deleted;
             visitor(r, location(block * page + pos, bytes.size(), r.expires));
         }, window);
+        if (rebuilding)
+            rebuilding->seal(block, pages, packed, tombstone);
         if (buffer)
             window.remove_prefix(pages * page);
         ++extents;
@@ -352,7 +362,7 @@ void Engine::replay(std::optional<ReplayOwner> owner) {
             set_active(p, address);
             active.note(p.pos, r.expires);
         }
-    });
+    }, prefix.get());
     if (ring)
         log.extents = extents;
 }
@@ -380,6 +390,8 @@ void Engine::drain(Bank& b) {
     if (b.pending.empty())
         return;
     size_t n = (b.pending.size() + page - 1) / page;
+    if (prefix)
+        prefix->seal(b.used, n, length(b.pending) != b.pending.size(), number(b.pending, 6, 2) == 65535);
     b.pending.resize(n * page, 0);
     if (collecting)
         staged.push_back({offset(b) + b.used, std::move(b.pending)});
@@ -399,11 +411,38 @@ void Engine::drain(Bank& b) {
         checkpoints.shadow_pages += n;
 }
 
+void Engine::plan_trim() {
+    // An active pass owns its entire prefix. Never interfere with its
+    // pinned input, read-ahead or progress accounting. A foreground
+    // commit can instead carry a new head in its existing descriptor.
+    if (log.remaining || retirement.retired)
+        return;
+    trim = prefix->plan(span, log.head, log.occupied, log.gap);
+    if (trim.extents > log.extents)
+        throw std::logic_error("invalid prefix retirement");
+}
+
+void Engine::finish_trim() {
+    // No credit for space or cache eviction until the final barrier.
+    log.head = (log.head + trim.advance()) % span;
+    log.occupied -= trim.advance();
+    log.gap -= trim.padding;
+    log.extents -= trim.extents;
+    io.retire_cache(trim.advance(), log.head);
+    ring_stats.released_padding += trim.padding;
+    ring_stats.trim_pages += trim.pages;
+    ring_stats.trim_extents += trim.extents;
+    ++ring_stats.trim_commits;
+    retry_after = 0;
+    trim = {};
+}
+
 std::string Engine::descriptor(const Bank& b) const {
     std::string s = magic(io, ring);
     add(s, generation + 1, 8);
-    add(s, ring ? log.head : b.id, 8);
-    add(s, ring ? log.occupied : b.used, 8);
+    const auto head = trim.pages ? (log.head + trim.advance()) % span : log.head;
+    add(s, ring ? head : b.id, 8);
+    add(s, ring ? log.occupied - trim.advance() : b.used, 8);
     add(s, io.blocks, 8);
     if (io.slice) {
         add(s, io.slice->pages, 8);
@@ -412,7 +451,7 @@ std::string Engine::descriptor(const Bank& b) const {
     }
     if (ring) {
         s.resize(64, 0);
-        add(s, log.gap, 8);
+        add(s, log.gap - trim.padding, 8);
     }
     seal(s, io);
     return s;
@@ -432,12 +471,14 @@ void Engine::begin_command(bool stage_data) {
     prior_logical = logical_bytes;
     collecting = stage_data;
 }
-bool Engine::begin_publication(AsyncCommit& writer, AsyncCommit::Packing packing) {
+bool Engine::begin_publication(AsyncCommit& writer, AsyncCommit::Packing packing, bool readers_idle) {
     if (dirty)
         drain(active);
     collecting = false;
     if (!dirty)
         return false;
+    if (prefix && readers_idle)
+        plan_trim();
     writer.start((generation + 1) % 2, descriptor(active), staged, packing);
     return true;
 }
@@ -445,6 +486,8 @@ bool Engine::poll_publication(AsyncCommit& writer) {
     if (!writer.poll_commit())
         return false;
     finish_extents();
+    if (trim.pages)
+        finish_trim();
     ++generation;
     ++io.writes;
     io.barriers += writer.descriptor_fua() ? 1 : 2;
@@ -486,6 +529,8 @@ void Engine::publish(Bank& b, CommitPublisher* helper) {
     WorkProfile::Scope timing(&b == &active ? nullptr : work, WorkProfile::shadow_publish);
     finish_commit();
     drain(b);
+    if (prefix)
+        plan_trim();
     auto slot = (generation + 1) % 2;
     if (helper) {
         helper->publish(slot, descriptor(b));
@@ -494,6 +539,8 @@ void Engine::publish(Bank& b, CommitPublisher* helper) {
     } else {
         io.publish(slot, descriptor(b));
     }
+    if (trim.pages)
+        finish_trim();
     if (pending_keys)
         pending_keys->reset();
     ++generation;
@@ -543,6 +590,8 @@ static size_t indexed_charge(uint64_t address) {
 }
 
 void Engine::set_active(Index::Probe p, uint64_t address) {
+    if (prefix && p.found)
+        prefix->supersede(active.index.address(p));
     if (log.headroom) {
         if (p.found)
             log.indexed -= indexed_charge(active.index.address(p));
@@ -552,6 +601,8 @@ void Engine::set_active(Index::Probe p, uint64_t address) {
 }
 
 void Engine::erase_active(Index::Probe p) {
+    if (prefix && p.found)
+        prefix->supersede(active.index.address(p));
     if (log.headroom && p.found)
         log.indexed -= indexed_charge(active.index.address(p));
     if (overwrite_keys && p.found) {
@@ -1013,7 +1064,7 @@ void Engine::plan_reclaim(CopyBatch& batch, bool wide) {
         // Foreground appends and TTL sweeps cannot modify a sealed source.
         // Another retirement, even a full lap back to this same physical
         // address, invalidates the suffix. A narrower turn may use less.
-        if (saved.head != block || saved.completed != cleaned)
+        if (saved.head != block || saved.completed != cleaned + ring_stats.trim_commits)
             saved.bytes.clear();
         const auto carry = std::min(left, saved.bytes.size() / page);
         saved.bytes.resize(carry * page);
@@ -1065,7 +1116,7 @@ void Engine::stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, 
         // wrap gap. finish_reclaim advances cleaned after the final flush.
         window.erase(0, retirement.retired * page);
         batch.ahead->head = log.head;
-        batch.ahead->completed = cleaned + 1;
+        batch.ahead->completed = cleaned + 1 + ring_stats.trim_commits;
     }
     const auto packing = coalesce ? AsyncCommit::Packing::reclaim : AsyncCommit::Packing::separate;
     if (!begin_publication(writer, packing))

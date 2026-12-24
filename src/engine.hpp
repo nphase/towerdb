@@ -2,6 +2,7 @@
 #pragma once
 #include "io.hpp"
 #include "expiry.hpp"
+#include "prefix_map.hpp"
 #include "work_profile.hpp"
 #include "store.hpp"
 #include <memory>
@@ -81,6 +82,10 @@ class Engine {
         bool headroom = false;
         size_t indexed = 0, ceiling = 0;
     } log;
+    std::unique_ptr<PrefixMap> prefix;
+    PrefixMap::Plan trim;
+    void plan_trim();
+    void finish_trim();
     static constexpr size_t relocation_reserve = 3, wrap_reserve = 2, slice_extents = 4;
     size_t put_reserve() const {
         // Leave one deletion page. At high fill, keep enough additional
@@ -148,7 +153,8 @@ class Engine {
     View staged_at(uint64_t block) const;
     void begin_command(bool stage_data);
     bool begin_publication(AsyncCommit& writer,
-                           AsyncCommit::Packing packing = AsyncCommit::Packing::separate);
+                           AsyncCommit::Packing packing = AsyncCommit::Packing::separate,
+                           bool readers_idle = true);
     bool poll_publication(AsyncCommit& writer);
     void finish_extents();
     // Planning doesn't move the copy cursor. Collect a small window of sealed
@@ -191,7 +197,7 @@ class Engine {
     bool apply_copy(uint64_t now, CopyBatch& batch, AsyncCommit* writer);
     void maintenance(uint64_t now, size_t budget, const std::atomic<bool>* waiting, CopyBatch* batch);
     void replay(std::optional<ReplayOwner> owner);
-    template <class Visitor> size_t walk_committed(Visitor visitor);
+    template <class Visitor> size_t walk_committed(Visitor visitor, PrefixMap* rebuilding = nullptr);
     Record load(const Bank& b, size_t addr, View first = {});
     Index::Probe probe(const Bank& b, View key, Record* out = nullptr);
     void append(Bank& b, const Record& r, Index::Probe p);
@@ -218,7 +224,8 @@ class Engine {
     static FileImage file_image(Device& device);
     Engine(Device& device, size_t max_keys, bool initialize = false, Format format = Format::banks,
            std::optional<ReplayOwner> owner = {}, RingIndex index = RingIndex::standard,
-           bool reclaim_headroom = false);
+           bool reclaim_headroom = false, bool trim_prefix = false);
+    size_t prefix_bytes() const { return prefix ? prefix->bytes() : 0; }
     size_t index_bytes() const { return active.index.bytes(); }
     unsigned index_tag_bits() const { return active.index.tag_bits(); }
     std::optional<Record> get(View key, uint64_t now);
@@ -349,6 +356,7 @@ class Engine {
     struct RingStats {
         uint64_t scanned = 0, relocated = 0, wraps = 0, skipped_pages = 0, released_padding = 0;
         uint64_t packed_pages_saved = 0;
+        uint64_t trim_commits = 0, trim_pages = 0, trim_extents = 0;
     } ring_stats;
     size_t bank_pages() const { return span; }
     size_t ring_extents() const { return log.extents; }
