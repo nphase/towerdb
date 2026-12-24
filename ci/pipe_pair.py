@@ -61,6 +61,12 @@ def cases(sustain=False,probe_policies=False):
                 yield label,rate,record,cache,depth
 
 
+def schedule(args):
+    if args.read_polls:
+        return (case for case,policy in PROBE_CASES.items() if policy in ("queued","early"))
+    return cases(args.sustain,args.probe_policies)
+
+
 def command(host,certs,case):
     _,rate,record,_,depth = case
     seconds = SUSTAIN_SECONDS if case in cases(True) else SECONDS
@@ -80,7 +86,7 @@ def client(args):
     from network_trial import retransmits
     salt = secrets.token_bytes(32)
     binary = digest("latency_scratch")
-    for case in cases(args.sustain,args.probe_policies):
+    for case in schedule(args):
         name = case[0]
         with ExitStack() as stack:
             link = channel(args,stack,0)
@@ -119,7 +125,8 @@ def measure(args,path,db):
         check(len(data) == row["size"] and sha256(data).hexdigest() == row["log"], "short client recording")
         row.update(kernels=kernels,server_elapsed_ns=time.monotonic_ns()-start,
                    ticks=ticks(db)-cpu,hz=os.sysconf("SC_CLK_TCK"),server_retransmits=retransmits()-before,
-                   server_binary=digest("towerd_scratch"),route="mtls",tls=True)
+                   server_binary=digest("towerd_polls" if args.read_polls else "towerd_scratch"),
+                   route="mtls",tls=True)
         (path/"client").write_bytes(data)
         link.sendall(b"OK\n")
         return row
@@ -135,7 +142,7 @@ def fixture(case,args):
     region = f"cache-{i}" if sustain else f"pipe-{i:02}"
     return dict(pci=args.scratch_pci,serial=os.environ["TOWER_SCRATCH_SERIAL"],rebind=args.scratch_rebind,
                 trace=record,pipe_rate=rate,slot=(61 if sustain else 121)+i,region=region,rotation=512,
-                sustain=sustain,
+                sustain=sustain,read_polls=getattr(args,"read_polls",False),
                 **({"probe_policy":PROBE_CASES[case]} if case in PROBE_CASES else {}),
                 **({"cache":cache} if cache else {}))
 
@@ -147,7 +154,7 @@ def server(args):
           and args.scratch_rebind and args.scratch_rebind.is_absolute() and args.scratch_rebind.is_file()
           and os.access(args.scratch_rebind,os.X_OK) and os.environ.get("TOWER_SCRATCH_SERIAL")
           and args.output, "dedicated scratch PCIe controller and rebind hook required")
-    case, = [c for c in cases(args.sustain,args.probe_policies) if c[0] == args.output.name]
+    case, = [c for c in schedule(args) if c[0] == args.output.name]
     args.output.mkdir(mode=0o700)
     os.sched_setaffinity(0,{9})
     env["TOWER_PASSWORD"] = os.environ["TOWER_PASSWORD"]
@@ -167,14 +174,16 @@ if __name__ == "__main__":
     cli.add_argument("output",type=Path,nargs="?")
     cli.add_argument("--scratch-pci")
     cli.add_argument("--scratch-rebind",type=Path)
-    schedule = cli.add_mutually_exclusive_group()
-    schedule.add_argument("--sustain",action="store_true",
+    modes = cli.add_mutually_exclusive_group()
+    modes.add_argument("--sustain",action="store_true",
                           help="four 240 s controls on unused cache-1 through cache-4 regions")
-    schedule.add_argument("--probe-policies",action="store_true",
+    modes.add_argument("--probe-policies",action="store_true",
                           help="compare five read/write policies on unused pipe-01 through pipe-20 regions")
+    modes.add_argument("--read-polls",action="store_true",
+                       help="use towerd_polls in eight queued and early trials on unused pipe regions")
     args = cli.parse_args()
     if args.role == "order":
-        print(*(case[0] for case in cases(args.sustain,args.probe_policies)))
+        print(*(case[0] for case in schedule(args)))
     else:
         check(args.host and args.certs and os.environ.get("TOWER_PASSWORD"), "missing test configuration")
         wire_hosts.private_endpoint(args.host,"pcie-pipeline")

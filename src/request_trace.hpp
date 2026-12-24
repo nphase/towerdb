@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "work_profile.hpp"
+#ifdef TOWER_QPAIR_CLOCK
+#include "qpair_clock.hpp"
+#endif
 #ifdef TOWER_TURN_CLOCK
 #include "turn_clock.hpp"
 #endif
@@ -38,6 +41,9 @@ struct RequestTrace {
     Time posted{}, dequeued{}, released{}, received{};
     size_t free_pages = 0;
     bool refused = false, copying = false;
+#ifdef TOWER_QPAIR_CLOCK
+    testing::ReadPoll polls{};
+#endif
 #ifdef TOWER_READ_CLOCK
     testing::ReadClock read{};
 #endif
@@ -74,6 +80,9 @@ struct RequestSample {
     uint64_t lane, sequence, op, origin, owner;
     uint64_t admitted, issued, submitted, data_done, flush_done, descriptor_done;
     uint64_t ready, sent, probe_start, probe_done, posted, dequeued, released, received;
+#ifdef TOWER_QPAIR_CLOCK
+    testing::ReadPoll polls{};
+#endif
 #ifdef TOWER_EXPIRY_WATCH
     testing::ExpiryDecision expiry{};
     uint64_t complete = 0;
@@ -85,7 +94,9 @@ struct RequestSample {
 #endif
 #endif
 };
-#ifdef TOWER_READ_CLOCK
+#ifdef TOWER_QPAIR_CLOCK
+static_assert(sizeof(RequestSample) == 27 * sizeof(uint64_t));
+#elif defined(TOWER_READ_CLOCK)
 static_assert(sizeof(RequestSample) == 33 * sizeof(uint64_t));
 #elif defined(TOWER_TURN_CLOCK)
 static_assert(sizeof(RequestSample) == 43 * sizeof(uint64_t));
@@ -195,6 +206,9 @@ class RequestLog {
             ns(r.admitted), ns(r.issued), ns(r.submitted), ns(r.data_done), ns(r.flush_done),
             ns(r.descriptor_done), ns(r.ready), ns(r.sent), ns(r.probe_start), ns(r.probe_done),
             ns(r.posted), ns(r.dequeued), ns(r.released), ns(r.received)};
+#ifdef TOWER_QPAIR_CLOCK
+        sample.polls = r.polls;
+#endif
 #ifdef TOWER_EXPIRY_WATCH
         sample.expiry = r.expiry;
 #ifdef TOWER_TURN_CLOCK

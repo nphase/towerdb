@@ -10,6 +10,9 @@
 #include "descriptor_pulse.hpp"
 #endif
 #include "nvme_reads.hpp"
+#ifdef TOWER_QPAIR_CLOCK
+#include "qpair_clock.hpp"
+#endif
 #ifdef TOWER_READ_CLOCK
 #include "read_clock.hpp"
 #endif
@@ -135,10 +138,16 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
     uint64_t base = 0;
     spdk_nvme_ns* ns = nullptr;
     spdk_nvme_qpair* queue = nullptr;
+#ifdef TOWER_QPAIR_CLOCK
+    testing::QueueClock polls;
+#endif
     struct Completion {
         bool done = false, error = false;
         uint32_t bytes = 0;
         ProgressTrace::Watch* watch = nullptr;
+#ifdef TOWER_QPAIR_CLOCK
+        testing::PendingPoll observation;
+#endif
 #ifdef TOWER_READ_CLOCK
         testing::ReadClock* read = nullptr;
 #endif
@@ -164,9 +173,17 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         testing::poll_start(start);
 #endif
         trace->poll_begin(start);
+#ifdef TOWER_QPAIR_CLOCK
+        polls.begin(start);
+#endif
         auto rc = spdk_nvme_qpair_process_completions(queue, maximum);
-        if (!trace->stats)
-            trace->poll_end(start, ProgressTrace::now());
+        if (!trace->stats) {
+            const auto end = ProgressTrace::now();
+#ifdef TOWER_QPAIR_CLOCK
+            polls.end(rc, end);
+#endif
+            trace->poll_end(start, end);
+        }
         return rc;
     }
     static void callback(void* arg, const spdk_nvme_cpl* result) {
@@ -174,6 +191,9 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         c.error = spdk_nvme_cpl_is_error(result);
         if (c.watch) {
             const auto at = ProgressTrace::now();
+#ifdef TOWER_QPAIR_CLOCK
+            c.observation.finish(at, c.watch->checks, c.watch->gap);
+#endif
 #ifdef TOWER_READ_CLOCK
             if (auto* r = c.read) {
                 r->cid = result->cid;
@@ -382,6 +402,14 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
     void post_read(size_t slot, uint64_t sector, size_t bytes) {
         arm(pending[slot], 'R');
         pending[slot].bytes = bytes;
+#ifdef TOWER_QPAIR_CLOCK
+        if (testing::posting_poll) {
+            auto* w = pending[slot].watch;
+            if (!w || !progress_trace->owner_watch)
+                throw std::logic_error("poll windows require owner recording");
+            pending[slot].observation.issue(polls, w->start);
+        }
+#endif
 #ifdef TOWER_READ_CLOCK
         if (auto* r = testing::posting) {
             auto* trace = pending[slot].watch;

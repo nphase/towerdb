@@ -51,7 +51,7 @@ def command(n, *extra, mode="durable", allowed=cpus, seastar=False, limit=None, 
     target = ["--nvme-set", nvme_set] if nvme_set else ["--nvme-tcp", transport]
     if scratch is not None:
         assert n == 4 and not (meter or seastar or nvme_set)
-        binary = "./towerd_scratch"
+        binary = "./towerd_polls" if scratch.get("read_polls") else "./towerd_scratch"
         if scratch["pci"]:
             target = ["--nvme-pcie", "trtype:PCIe traddr:" + scratch["pci"]]
     return ["taskset", "-c", ",".join(map(str, allowed)), binary, "--reactor",

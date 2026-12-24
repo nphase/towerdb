@@ -21,6 +21,7 @@ import pipe_timing as timing
 import pipe_controls as controls
 import pipe_overlap as overlap
 import probe_hosts as probes
+import qpair_clock as clock
 from pipe_stall import analyze
 
 
@@ -86,6 +87,33 @@ class Replay(unittest.TestCase):
             self.assertEqual(cmd[-4:],["20","16000","60","58000"])
         with self.assertRaises(ValueError):
             list(pair.cases(True,True))
+        args.read_polls = True
+        polls = list(pair.schedule(args))
+        self.assertEqual([cases.index(c)+1 for c in polls],[1,5,6,10,11,15,16,20])
+        for case in polls:
+            config = pair.fixture(case,args)
+            self.assertTrue(config["read_polls"])
+            self.assertEqual(config["slot"],122+cases.index(case))
+            self.assertEqual(config["probe_policy"],case[0].split("-")[3])
+
+    def test_poll_clock(self):
+        read = timing.REQUEST.pack(1,0,1,0,0,1,2,5,40,0,0,40,45,0,0,0,0,0,0)
+        no_read = timing.REQUEST.pack(2,0,1,0,0,1,2,0,0,0,0,40,45,0,0,0,0,0,0)
+        measured = clock.POLL.pack(3,18,21,30,34,3,1,15)
+        none = bytes(clock.POLL.size)
+        raw = read+measured+no_read+none
+        self.assertEqual(clock.split(raw),(read+no_read,measured+none))
+        with self.assertRaises(ValueError):
+            clock.split(raw[:-1])
+        s,p = timing.REQUEST.unpack(read),clock.POLL.unpack(measured)
+        self.assertEqual(clock.timing(s,p),(13,3,9,4,6))
+        self.assertEqual(clock.timing(s,(3,0,0,30,34,1,0,27)),(0,0,25,4,6))
+        self.assertIsNone(clock.timing(timing.REQUEST.unpack(no_read),clock.POLL.unpack(none)))
+        with self.assertRaises(ValueError):
+            clock.timing(timing.REQUEST.unpack(no_read),p)
+        for i,value in enumerate([6,4,31,35,41,1,0,8]):
+            with self.assertRaises(ValueError):
+                clock.timing(s,(*p[:i],value,*p[i+1:]))
 
     def test_probe_intervals(self):
         # SET on owner 0. Its check ends at 10, data starts at 20.

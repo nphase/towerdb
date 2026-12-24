@@ -98,6 +98,9 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     handoff = worker or label.startswith(("cycle-nativeinlinehold-", "cycle-nativeinlinejoin-"))
     pipeline = bool(scratch and "pipe_rate" in scratch)
     policy_run = pipeline and "probe_policy" in scratch
+    read_polls = bool(scratch and scratch.get("read_polls"))
+    check(not read_polls or (policy_run and scratch["probe_policy"] in ("queued","early")),
+          "unexpected completion polling schedule")
     if policy_run:
         from pipe_pair import POLICIES, PROBE_CASES
         check(122 <= scratch["slot"] < 122+len(PROBE_CASES) and
@@ -199,6 +202,9 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
                 fixture["scratch"] = dict(scratch, publication_fd=publication_fd)
             seconds = 16 if WIRE_SUITES.get(path.name) == "pcie-space" else 60
             size = seconds * scratch.get("pipe_rate",16000) * 19 * 8
+            if read_polls:
+                from qpair_clock import POLL
+                size += seconds * scratch["pipe_rate"] * POLL.size
             requests = stack.enter_context(sealed_recording(size))
         if expiry_fd is not None:
             check((queued_probe or path.name in group_probe_order()) and driver and not scratch and not capture,
@@ -421,6 +427,10 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
         if requests is not None:
             data = os.pread(requests, size, 0)
             check(len(data) == size, "short SSD recording")
+            if read_polls:
+                from qpair_clock import split
+                data,windows = split(data)
+                (path/"polls.bin").write_bytes(windows)
             (path/"requests.bin").write_bytes(data)
             (path/"observers.bin").write_bytes(os.pread(fd, os.fstat(fd).st_size, 0))
             if publication_fd is not None:
@@ -480,6 +490,8 @@ def recover(path, fixture, count, multi, worker):
     begin = time.monotonic_ns()
     if scratch is not None and "pipe_rate" in scratch:
         row["pipeline_trial"] = scratch["slot"] - (61 if scratch.get("sustain") else 121)
+        if scratch.get("read_polls"):
+            row["read_polls"] = 1
     elif scratch is not None and "cache" in scratch:
         row["cache_trial"] = scratch["slot"] - (113 if "reply_slots" in scratch else 61)
     elif scratch is not None and "rotation" in scratch and "duty" not in scratch:

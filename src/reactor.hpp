@@ -1214,6 +1214,10 @@ template <class Clock> class BasicReactor {
         return false;
     }
     void submit_get(size_t i) {
+#ifdef TOWER_QPAIR_CLOCK
+        auto* target = slots[i].target;
+        testing::AttachPoll attach(target && target->request ? &target->request->polls : nullptr);
+#endif
         const auto& plan = slots[i].plan;
         const auto range = get_range(plan);
         if (range.bytes == plan.pages * page) {

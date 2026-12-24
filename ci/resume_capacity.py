@@ -51,9 +51,12 @@ def stop_after_failure(proc, error):
 
 @contextmanager
 def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, delay=False, sync_fd=None,
-           flush=None):
+           flush=None, read_delay_us=0):
     """The socket and image paths always belong to this isolated process."""
     check(pollers in (None, 1, 4), "target CPU count")
+    check(read_delay_us in (0,400) and
+          (not read_delay_us or not any((pollers,watch_fd,read_fd,delay,sync_fd,flush))),
+          "read calibration requires an isolated target")
     mask = "0xaa" if pollers == 4 else "0x2"  # CPUs 1, 3, 5 and 7 sit between owners.
     socket = str(root / f"rpc-{epoch}.sock")
 
@@ -120,6 +123,10 @@ def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, de
                 name = f"disk{i}"
                 nqn = NQN if i == 1 else f"{NQN}.{i}"
                 rpc("bdev_aio_create", image, name, "4096")
+                if i == 1 and read_delay_us:
+                    rpc("bdev_delay_create","-b",name,"-d","delayed","-r",str(read_delay_us),
+                        "-t",str(read_delay_us),"-w","0","-n","0")
+                    name = "delayed"
                 rpc("nvmf_create_subsystem", nqn, "-a", "-s", f"TOWER{i:04}")
                 # A new target otherwise assigns fresh namespace identities
                 # even though we are reopening the same four backing files.
