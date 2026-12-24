@@ -92,11 +92,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: |
           jar="$RUNNER_TEMP/tla2tools.jar"
-          # Pin the individual TLA+ asset as well as the bytes. The named
-          # v1.8.0 download has served different builds over time.
-          curl -fsSL --proto '=https' --retry 3 --max-time 60 -H 'Accept: application/octet-stream' \
-            https://api.github.com/repos/tlaplus/tlaplus/releases/assets/931496851 -o "$jar"
-          echo "146093074e502bcb04763af8c32bb70d29f7ce7bc1a0f1107b139725385dcf89  $jar" | sha256sum --check
+          # Upstream replaced the v1.8.0 release assets twice. Pin the
+          # TLA+ project's checked-in TLC jar and verify its bytes.
+          curl -fsSL --proto '=https' --retry 3 --max-time 60 \
+            https://raw.githubusercontent.com/tlaplus/vscode-tlaplus/459623528acb7434ba22a38b56bbcd3cefc22af8/tools/tla2tools.jar -o "$jar"
+          echo "c953c663948041f6b198935952233aacc09bef81784c929acb26eae07bedc72c  $jar" | sha256sum --check
           bash ci/publication-model.sh "$jar"
   sanitizers:
     runs-on: ubuntu-24.04
