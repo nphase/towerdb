@@ -92,10 +92,11 @@ def index_sets(raw, expected_ops):
     return by_owner
 
 
-def account(raw, requests, ids, control, selected):
+def account(raw, requests, ids, control, selected, transfers=None):
     state,n,qid,cid,sector,blocks,delayed,reserved = RECORD.unpack_from(raw)
     check(not state and 0<n<=LIMIT and len(raw)==(n+1)*RECORD.size and qid and
-          not (reserved or sector or blocks) and delayed==(n//1024 if control else 0),
+          (not reserved or transfers is not None) and not (sector or blocks) and
+          delayed==(n//1024 if control else 0),
           "open, missing or damaged controller history")
     # Ordered SET markers avoid retaining a Python object per I/O.
     pos = groups = matched = last = previous = 0
@@ -118,6 +119,8 @@ def account(raw, requests, ids, control, selected):
         order = stages(commands)
         for index,v in zip(order,commands,strict=True):
             at = stamp(v)
+            if transfers is not None and index==0:
+                transfers.append(at[1]-at[0])
             ns = v[5]-v[1]
             s = stats[index]
             s[0] += 1
@@ -150,7 +153,10 @@ def account(raw, requests, ids, control, selected):
         matched += bool(members)
         commands = []
     check(not commands and pos==len(ids),"incomplete command chain")
-    return dict(commands=n,groups=groups,matched=matched,sets=pos,delayed=delayed,stats=stats),samples
+    counts = dict(commands=n,groups=groups,matched=matched,sets=pos,delayed=delayed,stats=stats)
+    if transfers is not None:
+        counts.update(inline_data=reserved & 0xffffffff,three_pages=reserved >> 32)
+    return counts,samples
 
 
 def balanced(counts,owner,observed,control):
@@ -195,15 +201,22 @@ def pack(folder,dest,seconds,control):
     row,data,plan,_,trace = load(src,seconds)
     selected = select(plan,trace)
     owners,samples = [],[]
+    transfers = array("Q") if "transport" in row else None
     with opened(folder,meta,"sets") as requests:
         ids = index_sets(requests,expected(plan))
         for i in range(4):
             with opened(folder,meta,f"owner{i}") as raw:
-                parts,heads = account(raw,requests,ids[i],control,selected)
+                parts,heads = account(raw,requests,ids[i],control,selected,transfers)
             balanced(parts,row["owners"][i],row["writes"][i],control)
             owners.append(parts)
             samples.extend(heads)
     check(sorted(s[0] for s in samples)==sorted(selected),"missing or repeated slow SET")
+    if transfers is not None:
+        ns = sorted(transfers)
+        check(ns and sum(ns)==sum(c["stats"][0][7] for c in owners),"submission timing mismatch")
+        meta.update(capsule=row["transport"]["in_capsule_data_size"],
+                    transfer=dict(p50=ns[(len(ns)-1)//2],p99=ns[(len(ns)*99-1)//100],
+                                  peak=ns[-1],late=sum(v>=TARGET for v in ns)))
     dest.mkdir()
     for name in ("result","client"):
         shutil.copyfile(src/name,dest/name)

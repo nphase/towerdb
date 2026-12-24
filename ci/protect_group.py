@@ -33,7 +33,7 @@ def owners(info, watched=False):
 
 
 def run(root, folder, protect, seconds, *, arrivals=False, watch=False, paired=None, queue=None,
-        write_clock=None):
+        write_clock=None, capsule=None):
     folder.mkdir()
     certificates(root)
     images = {root/f"disk{i}": uuid.uuid4() for i in range(4)}
@@ -60,7 +60,7 @@ def run(root, folder, protect, seconds, *, arrivals=False, watch=False, paired=N
     if queue is not None:
         check(protect and not (arrivals or watch or paired), "invalid queue comparison")
         live = queue.configure(options, cmd, opts)
-    with target(root, images, "start",write_clock=write_clock) as stats:
+    with target(root, images, "start",write_clock=write_clock,capsule=capsule) as stats:
         with serve(4, "--initialize", *options, **live) as (proc, client):
             base = client.info()
             before = owners(base, watched)
@@ -93,6 +93,9 @@ def run(root, folder, protect, seconds, *, arrivals=False, watch=False, paired=N
         if queue is not None:
             queue.finish(info, result, root, folder)
         final = stats()
+        if capsule is not None:
+            result["transport"] = stats.transport
+            result["target_binary"] = digest_target(write_clock)
         result["device"] = {k: [b-a for a, b in zip(initial[k], final[k], strict=True)] for k in initial}
 
     versions = history(COUNT, CLIENTS, (paired.rate if paired else RATE)*seconds, HOT, 90)[0]
@@ -122,6 +125,11 @@ def run(root, folder, protect, seconds, *, arrivals=False, watch=False, paired=N
     (folder/"result").write_text(json.dumps(result, sort_keys=True)+"\n")
     if not paired:
         print(folder.name, sum(s["async_gets"] for s in sample), sum(result["device"]["num_read_ops"]), flush=True)
+
+
+def digest_target(write_clock):
+    from desktop_path import digest
+    return digest(Path("./tower_writes" if write_clock else "/opt/spdk/build/bin/nvmf_tgt"))
 
 
 if __name__ == "__main__":

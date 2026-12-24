@@ -51,7 +51,7 @@ def stop_after_failure(proc, error):
 
 @contextmanager
 def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, delay=False, sync_fd=None,
-           flush=None, read_delay_us=0, write_clock=None):
+           flush=None, read_delay_us=0, write_clock=None, capsule=None):
     """The socket and image paths always belong to this isolated process."""
     check(pollers in (None, 1, 4), "target CPU count")
     check(read_delay_us in (0,100,400) and
@@ -111,12 +111,19 @@ def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, de
         if fault:
             target_env["TOWER_FLUSH_FAULT"] = fault
     write_fd = None
+    if capsule is not None:
+        check(capsule in (4096,16384) and len(images)==4 and epoch=="start" and not read_delay_us
+              and all(x is None for x in (pollers,watch_fd,read_fd,sync_fd,flush)),
+              "capsule comparison requires the dedicated loopback target")
     if write_clock is not None:
         write_fd,control = write_clock
         check(len(images)==4 and epoch=="start" and not read_delay_us and
               all(x is None for x in (pollers,watch_fd,read_fd,sync_fd,flush)) and
               type(control) is bool,"write timing requires one dedicated target")
         cmd = ["./tower_writes",socket,str(write_fd),"control" if control else "measure"]
+        if capsule is not None:
+            check(not control,"delay injection would bias the capsule test")
+            cmd[-1] = f"inline{capsule//1024}"
     fds = (watch_fd, read_fd, sync_fd, flush_fd, write_fd)
     with subprocess.Popen(cmd, stdout=sys.stderr, env=target_env,
                           pass_fds=tuple(fd for fd in fds if fd is not None)) as proc:
@@ -125,7 +132,14 @@ def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, de
             while not Path(socket).is_socket():
                 check(proc.poll() is None and time.monotonic() < end, "target failed to start")
                 time.sleep(.05)
-            rpc("nvmf_create_transport", "-t", "TCP")
+            if capsule is None:
+                rpc("nvmf_create_transport", "-t", "TCP")
+            else:
+                rpc("nvmf_create_transport","-t","TCP","-c",str(capsule))
+                transport, = json.loads(rpc("nvmf_get_transports"))
+                check(transport["in_capsule_data_size"]==capsule,"wrong inline data limit")
+                counters.transport = {k:transport[k] for k in
+                                      ("in_capsule_data_size","max_io_size","io_unit_size","max_queue_depth")}
             for i, (image, identity) in enumerate(images.items(), start=1):
                 name = f"disk{i}"
                 nqn = NQN if i == 1 else f"{NQN}.{i}"

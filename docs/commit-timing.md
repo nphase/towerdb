@@ -110,6 +110,8 @@ For 738 of 1,288 slow SETs without a matching gap on the client worker, the serv
 
 Instrument the path **before target execution** next. Check when the initiator hands off each submission, when data reaches the target socket and when the target drains it. Keep the baseline and measure sub-5 ms GET replies separately on independent hosts. These results give no reason to weaken either durability barrier or change runtime defaults. The experiment used native multicore reactors. The [Seastar comparison](runtime.md) remains single-shard. The first slow exchange in the [original 47 ms virtual SSD run](remote-ssd.md#what-caused-the-47-ms-tail) remains unresolved.
 
+In a [follow-up transfer test](capsule-timing.md), the target accepted more data in the initial command. Both timed comparisons reduced submission latency. The two ordinary pairs disagreed on the effect on scheduled GET p99.
+
 ## Reproduce
 
 The [archive](results/commit-timing) includes the streams, per-controller summaries, identity hashes, restart counts and every slow SET with its server record and overlapping writes and flushes. Rebuild the eight tables or run their regression test from the repository root.

@@ -99,6 +99,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Match slow SETs to both endpoints in the recorded priority trials](docs/versioned-writers.md). Separate queueing, data, each durability barrier and client response timing. Count subsequent late GETs.
 - [x] [Match every SET to target completion and initiator polls](docs/commit-timing.md) on a shifted full-width stream. Keep continuous socket histories and separate client and server clocks.
 - [x] [Count GETs still late before dispatch, during the reply or across both intervals](docs/commit-timing.md#which-gets-still-missed) after removing only the prior reply wait. Repeat with the ordinary binaries.
+- [x] [Compare 4 KiB and 16 KiB inline NVMe/TCP transfers](docs/capsule-timing.md). Check actual payload placement, submission latency and scheduled deadlines in both orders with regular and timed binaries.
+- [ ] Repeat the inline data comparison on independent hosts. Measure buffer memory per queue and client and target progress during the first backlog increase. Keep ordinary controls in both orders.
 - [ ] Split time from write submission to target execution across the initiator, TCP receive path and target scheduling. Check when the completion first becomes available to the initiator. Compare against ordinary binaries and retain the separate client clock.
 - [ ] Match sub-5 ms reply delays for this schedule to owner readiness, socket writes and client checks across independent hosts. Keep clocks local to each endpoint.
 - [ ] Repeat the versioned four-owner comparison on independent hosts with real PCIe storage. Track the slowest arrival seconds, occupancy, cold reads and the cost of a shifting hot set.

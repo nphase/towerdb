@@ -621,6 +621,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME versioned_pulse COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/versioned_pulse.py)
     add_test(NAME versioned_writers COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/versioned_writers.py)
     add_test(NAME commit_timing COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/commit_timing.py)
+    add_test(NAME capsule_timing COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/capsule_timing.py)
     add_test(NAME trim_prefix COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/trim_prefix.py
              $<TARGET_FILE:towerd>)
     set_tests_properties(trim_prefix PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)

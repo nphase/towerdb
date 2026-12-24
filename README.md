@@ -182,7 +182,9 @@ The opt-in [circular log](docs/ring.md) accepted all **231,024 scheduled writes*
 
 [Shifting the start time](docs/versioned-pulse.md) moved the largest GET delays to the predicted wall-clock intervals. In all five intervals both client workers paused at the same time as a clock-only observer. Other delays persisted. This narrows the explanation on the local VM. The original 47 ms cloud SSD result remains open.
 
-A [four-owner write timing experiment](docs/commit-timing.md) matched 647,740 durable SETs to their publications. GET p99 was 61.1 ms with timing and 53.3 ms on the ordinary binaries. Removing prior reply waits left 286–287 µs. Both runs verified all 8,192 keys on cold restart. The next measurement will separate submission, TCP delivery and target scheduling.
+A [four-owner write timing experiment](docs/commit-timing.md) matched 647,740 durable SETs to their publications. GET p99 was 61.1 ms with timing and 53.3 ms on the ordinary binaries. Removing prior reply waits left 286–287 µs. Both runs verified all 8,192 keys on cold restart. Separating submission, TCP delivery and target scheduling remains open.
+
+[Larger NVMe/TCP capsules](docs/capsule-timing.md) carried 12 KiB data writes in the initial command and shortened mean data write time to the initiator callback by 22–26% on loopback. GET p99 still missed the target in all eight one-minute runs. The ordinary client results varied enough to leave the default unchanged.
 
 [Optional prefix retirement](docs/trim-prefix.md) avoided all cleanup commits during paced, ordered overwrites on native and Seastar. In mixed 85/15 traffic it saved 2.5% of target reads and about 0.6% of bytes written through full cleanup. All four minutes missed 250 µs GET p99. The map would add 93.14 GiB to the 100 billion key plan.
 

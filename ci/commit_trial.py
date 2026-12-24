@@ -49,7 +49,7 @@ def save(fd, offset, length, path):
     return h.hexdigest()
 
 
-def launch(folder, seconds, control):
+def launch(folder, seconds, control, *, capsule=None, timed=True):
     sys.path[1:1] = [str(ROOT/"tests"),str(ROOT/"tools")]
     os.environ["PATH"] = "/opt/spdk/scripts:"+os.environ["PATH"]
     from protect_group import run
@@ -59,14 +59,20 @@ def launch(folder, seconds, control):
           "expected the isolated Linux allocator container")
     os.sched_setaffinity(0,{9})
     folder.mkdir(mode=0o700)
+    target = folder/"protect-pulse-1"
+    if not timed:
+        check(capsule is not None and not control,"plain run requires capsule settings")
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as tmp:
+            profile = Queue(True,False,priority=False,stream=True,pulse=True)
+            run(Path(tmp),target,True,seconds,queue=profile,capsule=capsule)
+        return
     # Size the request file for SETs only. Lane sequence numbers
     # include the intervening GETs, even when they missed a deadline.
     n = sum(history(8192,16,seconds*16000,512,90)[2].values())
-    target = folder/"protect-pulse-1"
     with sealed_recording(n*REQUEST.size) as req, sealed_recording(4*STRIDE) as clock:
         with tempfile.TemporaryDirectory(dir="/dev/shm") as tmp:
             profile = Timed(True,False,owner=clock,requests=req,priority=False,stream=True,pulse=True)
-            run(Path(tmp),target,True,seconds,queue=profile,write_clock=(clock,control))
+            run(Path(tmp),target,True,seconds,queue=profile,write_clock=(clock,control),capsule=capsule)
         # Process exit, read-only reopen and verification all precede export.
         raw = folder/"raw"
         raw.mkdir()
