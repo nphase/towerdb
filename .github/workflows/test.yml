@@ -10,7 +10,8 @@ jobs:
       digest: ${{ steps.backup.outputs.digest }}
       ring_digest: ${{ steps.backup.outputs.ring_digest }}
       bundle: ${{ steps.backup.outputs.bundle }}
-    timeout-minutes: 15
+    # Leave time after the serial suite for upgrade and both restore fixtures.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -96,8 +97,8 @@ jobs:
           bash ci/publication-model.sh "$jar"
   sanitizers:
     runs-on: ubuntu-24.04
-    # The serial recovery suite can take 14 minutes before the fuzz build.
-    timeout-minutes: 20
+    # Keep the full serial recovery suite and fuzzing in the same job.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
