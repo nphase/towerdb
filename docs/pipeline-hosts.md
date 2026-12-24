@@ -36,3 +36,42 @@ done
 # Client, once for the complete sequence
 python3 -B /src/ci/pipe_pair.py client "$HOST" "$CERTS"
 ```
+
+## Joining two clocks
+
+The [collector](../ci/pipe_report.py) pairs a verified client reply and the [server record](../ci/pipe_timing.py) by connection and sequence. It checks command type and owning shard against the independent workload, replays the per-connection send credit, and checks reply order, histograms, overlap, outstanding commands at each second boundary and the final drain. The only timestamps subtracted from each other come from the same host.
+
+- **Scheduled time** runs from planned arrival through client verification. Dispatch ends when the client starts the exchange. Round trip covers the rest.
+- **Server time** covers admission through sending the reply. It includes the read between submission and observed completion, the two inter-owner message waits, queueing before execution, and all other work in that interval.
+- **Outside time** is round trip minus server time for the same command. It includes client work, both network directions, and server time before admission. A pipelined command can also wait for an earlier reply there. Keep negative observations so that measurement error remains visible.
+- A **free GET** had no earlier unverified command on its connection when due. This is independent of when the client actually sent it. Classify free round trips reaching 250 µs by which interval alone reached 250 µs. When both intervals were shorter, their sum crossed the threshold.
+- Subtracting a read or the full server interval from scheduled time holds every other observed interval fixed. This accounts for observed time. A faster path could also change subsequent queueing.
+
+A stage summary stores total nanoseconds, the exact nearest-rank p99 in nanoseconds and the count at or above 250 µs. Client p99 uses the existing bounded histogram. The width breakdown uses the scheduled value size, including reads of expired records. Pool sums and counts to compute means. Percentiles are never added.
+
+Keep each server directory with its client log and optional binary trace until collection finishes. The archive contains digests and aggregated measurements. Replay the recording on the analysis host as follows.
+
+```sh
+set -eu
+for trial in $(python3 -B ci/pipe_pair.py order); do
+    python3 -B ci/pipe_report.py --collect "$OUT/$trial"
+done > "$OUT/comparison.jsonl"
+python3 -B ci/pipe_report.py --results "$OUT/comparison.jsonl"
+```
+
+## Controls without mixed SSD traffic
+
+After the last SSD check, [compare](../ci/pipe_ping.py) an identical client workload on the server machine and the other machine. The endpoint is the server's private IPv4 address in both cases. Use the same private certificates and password. The local client also needs the test client certificate and key. Build the ordinary `towerd` and `latency_scratch` targets on the server, and `latency_scratch` on the peer. The server uses a temporary file and a 16 MiB cache per owner. No PCIe controller is accessed during this comparison.
+
+Run the following commands in their respective build directories, starting the server first.
+
+```sh
+# Server
+python3 -B /src/ci/pipe_ping.py server "$HOST" "$CERTS" > "$OUT/controls.jsonl"
+# Peer
+python3 -B /src/ci/pipe_ping.py client "$HOST" "$CERTS"
+# Analysis host
+python3 -B ci/pipe_controls.py "$OUT/controls.jsonl"
+```
+
+Each trial uses 20 persistent connections and two polling workers for five seconds. PING skips key lookup and storage. GET uses 128 preloaded keys with a fixed value size. Each placement and workload runs twice, reversing order in the second half. These controls exercise authentication and TCP with different client CPUs and kernel paths. They cannot isolate the network link or establish performance on the mixed workload.

@@ -596,6 +596,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME get_poll COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/get_poll.py)
     add_test(NAME pipeline_report COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/pipeline_report.py)
     add_test(NAME arrival_depth COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/arrival_depth.py)
+    add_test(NAME pipe_replay COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/pipe_replay.py)
     add_test(NAME offline_results COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/offline_results.py)
     add_test(NAME offline_cut_results COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/offline_cut_results.py)
     add_test(NAME mset_runs COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/mset_runs.py
