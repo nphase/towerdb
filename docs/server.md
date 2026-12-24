@@ -294,9 +294,15 @@ For a circular log, the `compact_index` field in `INFO` is 0 or 1. `index_bytes_
 
 ## Dense circular index
 
-For a higher load factor, use `--ring --dense-index`. Choose at most one of `--compact-index` and `--dense-index`. The dense option allocates nine bytes per slot and reserves one extra slot for every six keys, rounding up. The server still enforces the configured per-owner key limit. A restart can select any of the three layouts.
+For a higher load factor, use `--ring --dense-index`. The dense option allocates nine bytes per slot and reserves one extra slot for every six keys, rounding up. The server still enforces the configured per-owner key limit.
 
-In `INFO`, `dense_index` is 1 only for the nine-byte layout. `index_tag_bits` gives the actual fingerprint width, 32 for the standard layout, 16 for compact, and 8 to 16 for dense depending on the size of one owner's logical log. Check [miss probes and cold reads](dense-index.md) before trading RAM for a higher occupancy. For all three layouts, a read-only lookup can stop after checking a slot with no continuing probe paths. Inserts still require a vacant slot.
+In `INFO`, `dense_index` is 1 only for the nine-byte layout. `index_tag_bits` gives the minimum fingerprint width, 32 for the standard layout, 16 for compact, and 8 to 16 for dense depending on the size of one owner's logical log. Check [miss probes and cold reads](dense-index.md) before trading RAM for a higher occupancy. For all four layouts, a read-only lookup can stop after checking a slot with no continuing probe paths. Inserts still require a vacant slot.
+
+## Eight-byte circular index
+
+`--ring --word-index` allocates eight bytes per slot and one extra slot per eight keys, rounding up. Each owner must have fewer than 2³³ data pages after subtracting the two descriptor pages. Choose at most one of `--compact-index`, `--dense-index` and `--word-index`. A restart rebuilds the chosen index from the existing log. Reserve enough memory for the larger layout before rolling back.
+
+When enabled, `INFO` includes `word_index 1` and `index_aligned_tag_bits 16`. Records starting inside a page use `index_tag_bits`, which can fall to eight for large owners. A short tag can force an extra storage read even for a missing key. Review the [capacity and candidate counts](word-index.md) before trying this experimental layout on a latency-sensitive workload.
 
 ## Live NVMe latency counters
 

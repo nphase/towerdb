@@ -44,18 +44,22 @@ def distances(hist, slots):
     return (f"{probes/total:.3f}", *ranks, len(counts))
 
 
-def profile(row, full):
+def profile(row, full, modes=("compact", "dense")):
     r = plan(full["bins"], 64, dense=True)
     n = r["peak"]
     check(all(row[k] == full[k] for k in ("first", "count", "hash_sum", "id_sum"))
           and full["count"] == LIMIT and row["owners"] == 64
           and row["owner"] == r["counts"].index(n) and row["keys"] == row["routed"] == n
           and 0 < row["workers"] <= 128, "wrong profile owner or population")
-    for mode in ("compact", "dense"):
+    for mode in modes:
         result = row[mode]
-        slots = slot_count(n, mode == "dense")
+        slots = slot_count(n, mode == "dense", mode == "word")
         paths = result["max_crossing"]
-        check(result["slots"] == slots and 0 < paths < 511 and result["saturated"] == 0
+        limit = 63 if mode == "word" else 511
+        saturated = result["saturated"]
+        check(result["slots"] == slots and 0 < paths <= n and (mode == "word" or paths < limit)
+              and (0 < saturated <= slots if paths >= limit else saturated == 0)
+              and saturated*limit <= result["probes"]-n
               and n+paths <= result["probes"] <= n+slots*paths, "invalid crossing counts")
         full_runs = result["until_empty"]
         short_runs = result["until_no_crossing"]

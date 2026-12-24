@@ -56,6 +56,9 @@ def exercise():
         invalid[-1] = "--dense-index"
         failed = subprocess.run(invalid, capture_output=True, timeout=5)
         assert failed.returncode and b"--dense-index requires --ring" in failed.stderr
+        invalid[-1] = "--word-index"
+        failed = subprocess.run(invalid, capture_output=True, timeout=5)
+        assert failed.returncode and b"--word-index requires --ring" in failed.stderr
         failed = subprocess.run([*invalid, "--compact-index", "--ring"], capture_output=True, timeout=5)
         assert failed.returncode and b"select one index layout" in failed.stderr
         invalid[-1] = "--descriptor-fua"

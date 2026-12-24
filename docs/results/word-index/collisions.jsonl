@@ -1,0 +1,4 @@
+{"checked": 4, "cleanings": 73, "expiries": 1, "overwrites": 400, "reads": [1, 1, 1, 0], "relocated": 27, "seastar": false, "word": false, "wraps": 2}
+{"checked": 4, "cleanings": 73, "expiries": 1, "overwrites": 400, "reads": [1, 2, 3, 3], "relocated": 27, "seastar": false, "word": true, "wraps": 2}
+{"checked": 4, "cleanings": 73, "expiries": 1, "overwrites": 400, "reads": [1, 1, 1, 0], "relocated": 27, "seastar": true, "word": false, "wraps": 2}
+{"checked": 4, "cleanings": 73, "expiries": 1, "overwrites": 400, "reads": [1, 2, 3, 3], "relocated": 27, "seastar": true, "word": true, "wraps": 2}

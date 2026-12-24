@@ -106,7 +106,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     order = orders[0] if orders else None
     pin_prepared = bool(poll_order or headroom_order)
     if order:
-        choices = "SRIB" if poll_order else "SJ" if cleanup_order else "SCD" if compact_order else "IiAaPp"
+        choices = "SRIB" if poll_order else "SJ" if cleanup_order else "SCDW" if compact_order else "IiAaPp"
         if headroom_order:
             choices = "SHF"
             check(settle and post_cleanup == "full", "headroom comparison requires a full closing pass")
@@ -541,8 +541,11 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                     poll_name = POLL_POLICIES["SRIB".index(order[trial-1])]
                 compact = order[trial-1] == "C"
                 dense = order[trial-1] == "D"
+                word = order[trial-1] == "W"
                 joining = order[trial-1] == "J"
                 extra = ["--compact-index"] if compact else ["--dense-index"] if dense else []
+                if word:
+                    extra.append("--word-index")
                 if joining:
                     extra.append("--join-reclaim-set")
                 selected = flags.copy()
@@ -566,18 +569,19 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                         raise
                     (folder/"failure.txt").write_bytes(error.stderr)
                     (folder/"source.json").write_text(json.dumps(dict(
-                        hashes=baseline, load=loaded, compact=compact, dense=dense, joining=joining))+"\n")
+                        hashes=baseline, load=loaded, compact=compact, dense=dense, word=word, joining=joining))+"\n")
                     interrupted.append(folder.name)
                     continue
                 check(info["ring_start_pct"] == pct and info.get("reclaim_headroom", 0) == adaptive and
                       info["coalesce_mset"] == coalesce_mset and
                       info.get("join_reclaim_set", 0) == joining and
-                      info["compact_index"] == compact and info.get("dense_index", 0) == dense,
+                      info["compact_index"] == compact and info.get("dense_index", 0) == dense
+                      and info.get("word_index", 0) == word,
                       "changed server options")
                 try:
                     digest = recover(folder, copies, result, info, final["bytes_written"],
                                      epoch=2*trial+1, initial=initial, final=final, hashes=baseline,
-                                     owners=owner_progress(info), compact=compact, dense=dense, joining=joining,
+                                     owners=owner_progress(info), compact=compact, dense=dense, word=word, joining=joining,
                                      index_bytes=info["index_bytes_per_shard"], **measured)
                 except ValueError:
                     if not cleanup_order or not (folder/"audit-failure.json").is_file():

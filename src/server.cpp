@@ -148,10 +148,11 @@ Config options(int argc, char** argv) {
             c.reactor = true;
             continue;
         }
-        if (k == "--compact-index" || k == "--dense-index") {
+        if (k == "--compact-index" || k == "--dense-index" || k == "--word-index") {
             if (c.ring_index != Engine::RingIndex::standard)
                 throw std::invalid_argument("select one index layout");
-            c.ring_index = k == "--dense-index" ? Engine::RingIndex::dense : Engine::RingIndex::compact;
+            c.ring_index = k == "--word-index" ? Engine::RingIndex::word :
+                           k == "--dense-index" ? Engine::RingIndex::dense : Engine::RingIndex::compact;
             continue;
         }
         if (k == "--ring") {
@@ -532,6 +533,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--compact-index requires --ring");
     if (c.ring_index == Engine::RingIndex::dense && c.format != Engine::Format::ring)
         throw std::invalid_argument("--dense-index requires --ring");
+    if (c.ring_index == Engine::RingIndex::word && c.format != Engine::Format::ring)
+        throw std::invalid_argument("--word-index requires --ring");
     if (c.expiry_budget && c.format != Engine::Format::ring)
         throw std::invalid_argument("--expiry-budget requires --ring");
     if (c.ring_start_pct && (c.ring_start_pct < 75 || c.format != Engine::Format::ring))
@@ -1701,6 +1704,10 @@ struct Server {
         if (cfg.format == Engine::Format::ring) {
             field("compact_index", cfg.ring_index == Engine::RingIndex::compact);
             field("dense_index", cfg.ring_index == Engine::RingIndex::dense);
+            if (cfg.ring_index == Engine::RingIndex::word) {
+                field("word_index", 1);
+                field("index_aligned_tag_bits", 16);
+            }
             field("index_tag_bits", engine->index_tag_bits());
             field("index_bytes_per_shard", engine->index_bytes());
         }

@@ -474,7 +474,8 @@ static void headroom(Engine::RingIndex index) {
 }
 
 int main(int argc, char**) {
-    for (auto layout : {Engine::RingIndex::standard, Engine::RingIndex::compact, Engine::RingIndex::dense})
+    for (auto layout : {Engine::RingIndex::standard, Engine::RingIndex::compact, Engine::RingIndex::dense,
+                        Engine::RingIndex::word})
         headroom(layout);
     try {
         Disk disk;

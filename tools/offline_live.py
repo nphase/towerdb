@@ -195,7 +195,7 @@ def main():
     p.add_argument("--towerctl", default="./towerctl")
     p.add_argument("--keys", type=int, required=True, help="replay capacity per owner")
     p.add_argument("--shards", type=int, required=True)
-    p.add_argument("--index", choices=("standard", "compact", "dense"), default="standard")
+    p.add_argument("--index", choices=("standard", "compact", "dense", "word"), default="standard")
     try:
         report = scan(**vars(p.parse_args()))
     except (OSError, sqlite3.Error, subprocess.SubprocessError, KeyError, ValueError) as error:

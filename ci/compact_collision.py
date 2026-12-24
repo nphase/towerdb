@@ -18,7 +18,11 @@ OPTIONS = ["--ring", "--nvme-stats", "--cache-mib", "0", "--work-budgets", "--as
            "--async-expiry", "--coalesce-mset", "--group-sets", "8"]
 
 
-def trial(root, seastar, compact, *, dense=False):
+def trial(root, seastar, compact, *, dense=False, word=False):
+    check(not (dense and word), "conflicting layouts")
+    flag = "--word-index" if word else "--dense-index" if dense else "--compact-index"
+    limit = 35 if word else 34 if dense else 32
+    info_key = "word_index" if word else "dense_index" if dense else "compact_index"
     images = {root/f"disk{i}": uuid.uuid4() for i in range(4)}
     for path in images:
         with path.open("xb") as f:
@@ -29,10 +33,10 @@ def trial(root, seastar, compact, *, dense=False):
     check(len({h >> 32 for h in hashes}) == 4 and
           all(h % 40 == 39 and ((h >> 32) ^ (h >> 56)) & 65535 == 2245 for h in hashes), "collision keys")
     with target(root, images, "live"):
-        extra = (["--dense-index"] if dense else ["--compact-index"]) if compact else []
+        extra = [flag] if compact else []
         with serve(1, *OPTIONS, "--initialize", *extra, seastar=seastar,
-                   limit=34 if dense and compact else 32) as (proc, client):
-            check(client.info().get("dense_index", 0) == (compact and dense), "warm index")
+                   limit=limit if compact else 32) as (proc, client):
+            check(client.info().get(info_key, 0) == int(compact), "warm index")
             check(client.msetnx(dict(zip(KEYS, initial))), "conditional batch")
             check(not client.msetnx({d: b"partial", c: b"oops"}), "alias conflict")
             reads = []
@@ -58,11 +62,10 @@ def trial(root, seastar, compact, *, dense=False):
                   info["reactor_expiry_commits"] and not info["storage_refusals"], "insufficient churn")
             kill(proc)
     with target(root, images, "reopen"):
-        extra = [] if compact else ["--dense-index" if dense else "--compact-index"]
+        extra = [] if compact else [flag]
         with serve(1, "--ring", *extra, seastar=not seastar,
-                   limit=34 if dense and not compact else 32) as (proc, client):
-            info_key = "dense_index" if dense else "compact_index"
-            check(client.info()[info_key] == int(not compact) and client.dbsize() == 3, "cold index")
+                   limit=limit if not compact else 32) as (proc, client):
+            check(client.info().get(info_key, 0) == int(not compact) and client.dbsize() == 3, "cold index")
             for key, expected in zip(KEYS, [None, initial[2], value, initial[1]]):
                 check(client.get(key) == expected and client.pttl(key) == (-2 if expected is None else -1),
                       "cold value or TTL")

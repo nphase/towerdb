@@ -1,0 +1,8 @@
+{"bits": 8, "cold": [1, 1, 1, 1], "cold_bytes": 0, "fault": 25601790603535, "gap": 0, "moved": [1, 1, 1, 1], "packed": [1, 1, 2, 2], "pages": 6250437160, "rejected": 3, "seastar": false, "warm_bytes": 49152}
+{"bits": 10, "cold": [1, 1, 1, 1], "cold_bytes": 0, "fault": 8796093018383, "gap": 1, "moved": [1, 1, 1, 1], "packed": [1, 1, 2, 2], "pages": 2147483649, "rejected": 3, "seastar": false, "warm_bytes": 49152}
+{"bits": 12, "cold": [1, 1, 1, 1], "cold_bytes": 0, "fault": 2199023247631, "gap": 2, "moved": [1, 1, 1, 1], "packed": [1, 1, 2, 2], "pages": 536870913, "rejected": 3, "seastar": false, "warm_bytes": 49152}
+{"bits": 14, "cold": [1, 1, 1, 1], "cold_bytes": 0, "fault": 549755814159, "gap": 0, "moved": [1, 1, 1, 1], "packed": [1, 1, 2, 2], "pages": 134217729, "rejected": 3, "seastar": false, "warm_bytes": 49152}
+{"bits": 8, "cold": [1, 1, 1, 1], "cold_bytes": 0, "fault": 25601790599439, "gap": 1, "moved": [1, 1, 1, 1], "packed": [1, 1, 2, 2], "pages": 6250437160, "rejected": 3, "seastar": true, "warm_bytes": 49152}
+{"bits": 10, "cold": [1, 1, 1, 1], "cold_bytes": 0, "fault": 8796093014287, "gap": 2, "moved": [1, 1, 1, 1], "packed": [1, 1, 2, 2], "pages": 2147483649, "rejected": 3, "seastar": true, "warm_bytes": 49152}
+{"bits": 12, "cold": [1, 1, 1, 1], "cold_bytes": 0, "fault": 2199023255823, "gap": 0, "moved": [1, 1, 1, 1], "packed": [1, 1, 2, 2], "pages": 536870913, "rejected": 3, "seastar": true, "warm_bytes": 49152}
+{"bits": 14, "cold": [1, 1, 1, 1], "cold_bytes": 0, "fault": 549755810063, "gap": 1, "moved": [1, 1, 1, 1], "packed": [1, 1, 2, 2], "pages": 134217729, "rejected": 3, "seastar": true, "warm_bytes": 49152}

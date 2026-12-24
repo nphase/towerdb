@@ -28,7 +28,7 @@ struct Full : std::runtime_error {
 class Engine {
   public:
     enum class Format { banks, ring };
-    enum class RingIndex { standard, compact, dense };
+    enum class RingIndex { standard, compact, dense, word };
     // A standalone backup has no embedded slice identity. Validate routing
     // during offline replay, before any replacement writes.
     struct ReplayOwner {

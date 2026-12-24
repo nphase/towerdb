@@ -56,22 +56,26 @@ def counts():
     return totals
 
 
-def live(runs, dense=False):
+def live(runs, dense=False, word=False):
     keys = counts()
     validate_loads(runs, ["MSETNX"]*2, POP, 4096, 8, 4*max(keys)+8)
     for mode, run in enumerate(runs):
         for reopen, stage in enumerate((run["load"], run["verify"])):
-            compact = bool(mode ^ reopen)
-            short = dense and not compact
+            alternate = bool(mode ^ reopen)
+            compact = alternate and not word
+            short = alternate if word else dense and not alternate
+            single = word and not alternate
             check(stage["compact"] is compact and stage.get("dense", False) is short
-                  and stage["slot_bytes"] == slot_bytes(max(keys), compact, short)
+                  and stage.get("word", False) is single
+                  and (not single or stage["aligned_bits"] == 16)
+                  and stage["slot_bytes"] == slot_bytes(max(keys), compact, short, single)
                   and stage["combine"] is (not reopen) and stage["target_cpus"] == [1] and
                   stage["snapshot"]["keys"] == keys, "layout mismatch")
             check(all(len(stage[k]) == 4 and all(type(v) is int and v >= 0 for v in stage[k])
                       for k in ("nvme_reads", "opening_reads", "closing_reads", "mset_commands",
                                 "mset_extents", "mset_commits", "controller_writes")), "controller totals")
             diff = [b-a for a, b in zip(stage["opening_reads"], stage["closing_reads"])]
-            if dense:
+            if dense or word:
                 check(stage["tag_bits"] == 16, "unexpected short fixture tag")
                 if reopen:
                     check(stage["misses"] == POP and len(stage["hit_reads"]) == 4 and
@@ -108,7 +112,8 @@ def mixed(folder, order="SCCS"):
         r = complete(row, path, 60)
         load = row["load"]
         check(row["compact"] is (mode == "C") and row.get("dense", False) is (mode == "D")
-              and row["index_bytes"] == slot_bytes(max(KEYS), mode == "C", mode == "D")
+              and row.get("word", False) is (mode == "W")
+              and row["index_bytes"] == slot_bytes(max(KEYS), mode == "C", mode == "D", mode == "W")
               and load["routing"]["observed_keys"] == KEYS and load["routing"]["ring_start_pct"] == 75
               and load["first"] == LIMIT-sum(KEYS) and load["written"] == sum(KEYS)
               and load["payload_bytes"] == sum(KEYS)*8192 and

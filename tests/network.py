@@ -88,7 +88,8 @@ def free_port():
 def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=False, cache_mib=None, overlap=False, prefill=False,
           profile=False, poll_us=None, reactor=False, reserve=False, rotate=False, keys=1024, step=None,
           ring=False, pages=4096, adaptive=False, expiry_budget=None, pack=False, watch_fd=None,
-          ring_cache=False, executable=None, shard_checkpoints=False, reply_slots=False, dense=False, headroom=False):
+          ring_cache=False, executable=None, shard_checkpoints=False, reply_slots=False, dense=False, headroom=False,
+          word=False):
     port = free_port()
     extra = [] if flush_ms is None else ["--flush-ms", str(flush_ms)]
     if cache_mib is not None:
@@ -99,6 +100,8 @@ def serve(path, shards=1, mode="durable", password="", flush_ms=None, direct=Fal
         extra.append("--ring")
     if dense:
         extra.append("--dense-index")
+    if word:
+        extra.append("--word-index")
     if headroom:
         extra.append("--reclaim-headroom")
     if shard_checkpoints:

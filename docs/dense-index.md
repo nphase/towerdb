@@ -4,6 +4,8 @@
 
 [Use the nine-byte option](server.md#dense-circular-index) only when its memory savings justify the lookup cost. The ten-byte option has shorter probe paths and a wider fingerprint on the projected large devices. The default remains twelve bytes. All three use the same durable format.
 
+The [eight-byte layout](word-index.md) reduces this estimate by another 150.14 GB. Its packed-record fingerprint can be shorter. Compare the cost of cold misses before changing the server flags.
+
 ## Scope
 
 - The [placement scan](../tools/index_profile.cpp) hashed all **100 billion** eight-byte IDs and counted the home slots of the most populated of 64 owners. It allocated a byte per possible home for each of two layouts. It did not store payloads.

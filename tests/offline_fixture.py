@@ -101,7 +101,7 @@ def run(root, shards, count, ring):
         c.close()
     assert expired and live
     changed = hashes()
-    for mode in ((), ("--dense-index",), ("--compact-index",)):
+    for mode in ((), ("--dense-index",), ("--compact-index",), ("--word-index",)):
         check(commands, 100, mode=mode)
     check(commands, 0, fail="missing offline value")
     assert hashes() == changed

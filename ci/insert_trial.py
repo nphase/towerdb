@@ -44,7 +44,10 @@ def run(root, mode, state, counts, *, combine=None, pages=32768, pollers=None, i
         if indexes is not None:
             args.extend(["--nvme-stats", "--cache-mib", "0"])
             dense = indexes[epoch] == "dense"
-            if dense:
+            word = indexes[epoch] == "word"
+            if word:
+                args.append("--word-index")
+            elif dense:
                 args.append("--dense-index")
             elif indexes[epoch]:
                 args.append("--compact-index")
@@ -69,12 +72,15 @@ def run(root, mode, state, counts, *, combine=None, pages=32768, pollers=None, i
                 if indexes is not None:
                     info = client.info()
                     check(info["compact_index"] == (indexes[epoch] is True) and
+                          info.get("word_index", 0) == word and
                           info.get("dense_index", 0) == dense and info["cache_mib"] == 0,
                           "wrong index or enabled cache")
                     stage.update(compact=bool(info["compact_index"]), slot_bytes=info["index_bytes_per_shard"],
                                  nvme_reads=[info[f"reactor_{i}_nvme_read_commands"] for i in range(OWNERS)])
                     if check_misses:
                         stage.update(dense=dense, tag_bits=info["index_tag_bits"])
+                        if word:
+                            stage.update(word=True, aligned_bits=info["index_aligned_tag_bits"])
                         if epoch:
                             stage["hit_reads"] = stage["nvme_reads"]
                             # All live IDs are below LIMIT. Use the same

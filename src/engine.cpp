@@ -181,13 +181,15 @@ Engine::Engine(Device& device, size_t max_keys, bool initialize, Format format,
     : io(device), capacity(max_keys), span((io.blocks - 2) / (format == Format::ring ? 1 : 2)),
       active(max_keys, 0, format != Format::ring ? Layout::linear :
              index == RingIndex::compact ? Layout::compact_linear :
+             index == RingIndex::word ? Layout::word_linear :
              index == RingIndex::dense ? Layout::dense_linear : Layout::counted_linear, span),
       ring(format == Format::ring) {
     if (reclaim_headroom && !ring)
         throw std::invalid_argument("reclaim headroom requires a circular log");
     log.headroom = reclaim_headroom;
     if (!ring && index != RingIndex::standard)
-        throw std::invalid_argument(index == RingIndex::dense ? "dense index requires circular log" :
+        throw std::invalid_argument(index == RingIndex::word ? "word index requires circular log" :
+                                    index == RingIndex::dense ? "dense index requires circular log" :
                                     "compact index requires circular log");
     static_assert(Index::location_mask == ((has_ttl << 1) - 1));
     if (owner && (initialize || owner->count > 64 || owner->id >= owner->count))

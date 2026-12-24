@@ -40,6 +40,10 @@ Only the ID distribution was measured at full scale. The table models an initial
 
 At four owners the modeled circular layout requires about 1.504 TB for slots and expiry metadata and 1.6384 PB of storage. The [multi-controller layout](nvme-set.md) distributes equal owner slices across devices. A four-controller configuration would require about 409.6 TB per device at this width. With 64 owners and 64 controllers the requirement is about 25.60 TB per device. The scan held counters only. It did not allocate the indexes, write the values, serve requests or recover at 100 billion keys. Neither the 75% trigger nor the higher [experimental triggers](queue-recovery.md#earlier-cleaning-and-write-cost) establish sustainable admission or device endurance.
 
+### Eight-byte slots
+
+Use `python3 -B ci/route_capacity.py docs/results/routes-100b.json --word-index --expiry-index` to size the [eight-byte option](word-index.md). The 64-owner plan allocates 903,634,629,632 bytes with all expiry levels. For the same data, 32 owners would each need more than the supported 2³³ − 1 data pages. The key limit remains independent of how many slots back it.
+
 ### Dense slots
 
 The [nine-byte index](dense-index.md) changes the number of slots and the size of the expiry hierarchy. The fingerprint depends on the logical size of one owner slice. The placement scan measures the busiest owner in the 64-owner plan over all 100 billion IDs.

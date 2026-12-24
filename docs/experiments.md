@@ -64,6 +64,8 @@ Linear probing won each P99 measurement on this VM, including misses. Bucket4 st
 
 ## Concurrent 100-billion-entry index check
 
+A later [single-host trial](word-index.md) held the entire routed index and expiry bounds on one machine and looked up all 100 billion record positions. The two-host result below used a different layout and split the IDs by range.
+
 **100 billion index entries fit concurrently in 1.50 TB of slot storage across two VMs.** This exercises the active index in isolation. The two processes used disjoint numeric key ranges, with all partitions allocated through verification. Guest wall clocks indicate 530.070 seconds with both ranges fully populated. Every lookup succeeded and each partition returned a miss for one extra ID. The [first half](results/resident-100b-0.txt) and [second half](results/resident-100b-1.txt) record four phase boundaries each. Each populated, verified and release sample showed at least 750 GB of anonymous resident memory per process and zero swap. These are point samples.
 
 | First ID | Entries | Slots | Bytes per live entry | Lookups checked | Misses checked | Fill seconds | Verify seconds |

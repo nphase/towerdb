@@ -703,7 +703,8 @@ static void multi_set_cuts(Engine::RingIndex width, Engine::RingIndex reopen, bo
                     ReplyTarget writer;
                     const bool ack = cut == commands;
                     {
-                        Engine db(media, width == Width::dense ? 34 : 32, false, format, {}, width);
+                        Engine db(media, width == Width::dense ? 34 : width == Width::word ? 35 : 32,
+                                  false, format, {}, width);
                         Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, false,
                                   {1, false, true});
                         media.remaining = cut;
@@ -719,7 +720,8 @@ static void multi_set_cuts(Engine::RingIndex width, Engine::RingIndex reopen, bo
                     require(writer.output == (ack ? nx ? ":1\r\n" : "+OK\r\n" : ""));
                     media.cache = media.stable;
                     media.remaining = -1;
-                    Engine cold(media, reopen == Width::dense ? 34 : 32, false, format, {}, reopen);
+                    Engine cold(media, reopen == Width::dense ? 34 : reopen == Width::word ? 35 : 32,
+                                false, format, {}, reopen);
                     require(cold.get("prior", 0)->value == "durable");
                     const bool applied = cold.epoch() == 3;
                     require((applied || cold.epoch() == 2) && (!ack || applied));
@@ -1947,8 +1949,8 @@ int main() {
     full_set_cuts(false);
     full_set_cuts(true);
     using Width = Engine::RingIndex;
-    for (auto width : {Width::standard, Width::compact, Width::dense})
-        for (auto reopen : {Width::standard, Width::compact, Width::dense})
+    for (auto width : {Width::standard, Width::compact, Width::dense, Width::word})
+        for (auto reopen : {Width::standard, Width::compact, Width::dense, Width::word})
             for (bool fua : {false, true})
                 multi_set_cuts(width, reopen, fua);
     copy_cuts(true, false, false, true);

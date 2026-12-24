@@ -36,9 +36,9 @@ def count(first, n, workers):
     return row
 
 
-def rejects(fn, *args):
+def rejects(fn, *args, **kwargs):
     try:
-        fn(*args)
+        fn(*args, **kwargs)
     except ValueError:
         return
     raise AssertionError("invalid capacity input accepted")
@@ -66,17 +66,19 @@ def check_counts():
     return plan(row["bins"], 2)
 
 
-def exercise(path, r, limit, pages, dense=False, reopen_dense=False, headroom=False):
+def exercise(path, r, limit, pages, dense=False, reopen_dense=False, headroom=False,
+             word=False, reopen_word=False):
     accepted = [0, 0]
     values = {}
     params = dict(shards=2, reactor=True, ring=True, pages=pages, keys=limit, headroom=headroom)
-    with serve(path, **params, dense=dense) as (port, p), closing(Client(port)) as c:
+    with serve(path, **params, dense=dense, word=word) as (port, p), closing(Client(port)) as c:
         meta = info(c)
         if headroom:
             sizing = capacity_plan.layout(count(0, 257, 2), 0, 257, {k.decode(): v for k, v in meta.items()})
         assert meta[b"dense_index"] == int(dense) and not meta[b"compact_index"]
-        assert meta[b"index_tag_bits"] == (16 if dense else 32)
-        assert meta[b"index_bytes_per_shard"] == capacity_plan.slot_bytes(limit, dense=dense)
+        assert meta.get(b"word_index", 0) == int(word)
+        assert meta[b"index_tag_bits"] == (16 if dense or word else 32)
+        assert meta[b"index_bytes_per_shard"] == capacity_plan.slot_bytes(limit, dense=dense, word=word)
         for i in range(257):
             key = i.to_bytes(8, "little")
             value = key * 1024
@@ -103,9 +105,10 @@ def exercise(path, r, limit, pages, dense=False, reopen_dense=False, headroom=Fa
             assert capacity_plan.match(sizing, {k.decode(): v for k, v in meta.items()})["observed_keys"] == accepted
         p.kill()
         p.wait()
-    with serve(path, **params, dense=reopen_dense) as (port, _), closing(Client(port)) as c:
+    with serve(path, **params, dense=reopen_dense, word=reopen_word) as (port, _), closing(Client(port)) as c:
         restored = info(c)
         assert restored[b"dense_index"] == int(reopen_dense)
+        assert restored.get(b"word_index", 0) == int(reopen_word)
         if headroom:
             assert capacity_plan.match(sizing, {k.decode(): v for k, v in restored.items()})["observed_keys"] == accepted
         for key, value in values.items():
@@ -167,6 +170,16 @@ def check_full(path):
         rejects(capacity_plan.layout, row, 0, LIMIT, dict(current, compact_index=1-mode))
         rejects(capacity_plan.layout, row, 0, LIMIT, dict(current, index_bytes_per_shard=None))
     sizing = plan(bins, 4, dense=True)
+    rejects(plan, bins, 32, word=True)
+    word = plan(bins, 64, word=True)
+    assert sum(word[k] for k in ("slot_bytes","expiry_bytes","parent_bytes")) == 903_634_629_632
+    info = dict(server, shards=64, compact_index=0, dense_index=0, word_index=1,
+                index_aligned_tag_bits=16, index_tag_bits=8, key_limit_per_shard=word["peak"],
+                pages_per_shard=word["pages"], index_bytes_per_shard=word["slot_bytes"]//64)
+    assert capacity_plan.layout(row, 0, LIMIT, info)["expected_keys"] == word["counts"]
+    for key, bad in (("word_index",0),("dense_index",1),("index_aligned_tag_bits",8),
+                     ("index_tag_bits",16),("pages_per_shard",(1<<33)+2)):
+        rejects(capacity_plan.layout, row, 0, LIMIT, dict(info, **{key:bad}))
     assert sum(sizing[k] for k in ("slot_bytes", "expiry_bytes", "parent_bytes")) == 1_053_707_203_464
     current = dict(server, compact_index=0, dense_index=1, index_tag_bits=10,
                    index_bytes_per_shard=sizing["slot_bytes"]//4)
@@ -464,3 +477,6 @@ with tempfile.TemporaryDirectory() as d:
     exercise(d + "/dense-reopen", r, r["peak"], r["pages"], reopen_dense=True)
     exercise(d + "/dense-mean", r, r["mean_limit"], r["pages"], dense=True)
     exercise(d + "/dense-less", r, r["peak"], r["pages"] - 1, dense=True)
+    exercise(d + "/word", r, r["peak"], r["pages"], word=True, reopen_dense=True, headroom=True)
+    exercise(d + "/word-reopen", r, r["peak"], r["pages"], dense=True, reopen_word=True)
+    exercise(d + "/word-mean", r, r["mean_limit"], r["pages"], word=True)

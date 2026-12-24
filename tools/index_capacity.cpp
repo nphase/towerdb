@@ -36,7 +36,7 @@ uint64_t kib(View name) {
     return 0;
 }
 struct Sample {
-    uint64_t searches = 0, hits = 0, probes = 0, extra = 0, maximum = 0;
+    uint64_t searches = 0, hits = 0, probes = 0, extra = 0, aliased = 0, maximum = 0;
     Index::Probe find(Index& index, uint64_t hash, uint64_t addr, bool present, bool read_only = false) {
         auto matches = [&](uint64_t candidate) {
             if (candidate == addr)
@@ -44,7 +44,9 @@ struct Sample {
             ++extra;
             return false;
         };
+        auto before = extra;
         auto p = read_only ? index.lookup(hash, matches) : index.find(hash, matches);
+        aliased += extra != before;
         if (p.found != present || (present && index.address(p) != addr))
             throw std::runtime_error("wrong location or membership");
         ++searches;
@@ -57,14 +59,16 @@ struct Sample {
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool dense = argc > 1 && View(argv[1]) == "dense";
-    if (argc != (dense ? 7 : 6) || (!dense && View(argv[1]) != "compact" && View(argv[1]) != "standard"))
-        throw std::invalid_argument("index_capacity standard|compact|dense FIRST COUNT OWNERS WORKERS [SPAN_PAGES]");
-    const auto layout = dense ? Layout::dense_linear :
-                        View(argv[1]) == "compact" ? Layout::compact_linear : Layout::counted_linear;
+    const View mode = argc > 1 ? argv[1] : "";
+    const bool packed = mode == "word-shared", word = packed || mode == "word";
+    const bool sized = mode == "dense" || word;
+    if (argc != (sized ? 7 : 6) || (!sized && mode != "compact" && mode != "standard"))
+        throw std::invalid_argument("index_capacity standard|compact|dense|word|word-shared FIRST COUNT OWNERS WORKERS [SPAN_PAGES]");
+    const auto layout = word ? Layout::word_linear : mode == "dense" ? Layout::dense_linear :
+                        mode == "compact" ? Layout::compact_linear : Layout::counted_linear;
     const auto first = number(argv[2]), count = number(argv[3]);
     const auto owners = number(argv[4]), workers = number(argv[5]);
-    const auto span = dense ? number(argv[6], max_bank_bytes / page) : max_bank_bytes / page;
+    const auto span = sized ? number(argv[6], max_bank_bytes / page) : max_bank_bytes / page;
     if (!count || first + count > limit || !owners || owners > 64 || !workers || workers > owners ||
         span < count*3)
         throw std::invalid_argument("invalid index geometry");
@@ -89,8 +93,8 @@ int main(int argc, char** argv) try {
     for (size_t i = 0; i < counts.size(); ++i)
         std::cout << (i ? "," : "") << counts[i];
     std::cout << "]";
-    if (dense)
-        std::cout << ",\"span\":" << span << ",\"tag_bits\":" << indexes[0].tag_bits();
+    if (sized)
+        std::cout << ",\"span\":" << span << ",\"tag_bits\":" << (mode == "word" ? 16 : indexes[0].tag_bits());
     std::cout << std::flush;
 
     // One worker owns each index. Recompute the routing on every worker
@@ -126,6 +130,7 @@ int main(int argc, char** argv) try {
             s.hits += worker.hits;
             s.probes += worker.probes;
             s.extra += worker.extra;
+            s.aliased += worker.aliased;
             s.maximum = std::max(s.maximum, worker.maximum);
         }
         uint64_t deleted = 0;
@@ -134,11 +139,14 @@ int main(int argc, char** argv) try {
         std::cout << ",\"" << name << "\":{\"searches\":" << s.searches << ",\"hits\":" << s.hits
                   << ",\"extra\":" << s.extra << ",\"probes\":" << s.probes << ",\"maximum\":" << s.maximum
                   << ",\"deleted\":" << deleted << ",\"anon_kib\":" << kib("RssAnon:")
-                  << ",\"swap_kib\":" << kib("VmSwap:") << "}" << std::flush;
+                  << ",\"swap_kib\":" << kib("VmSwap:");
+        if (word)
+            std::cout << ",\"aliased\":" << s.aliased;
+        std::cout << "}" << std::flush;
     };
     auto address = [=](uint64_t id, bool changed = false) {
-        const auto block = dense ? span - 3*(first + count - id) : id*3;
-        return location(block * page, changed ? 1500 : 8220, (id & 1) ^ changed);
+        const auto block = sized ? span - 3*(first + count - id) : id*3;
+        return location(block * page + (packed ? 64 : 0), changed ? 1500 : 8220, (id & 1) ^ changed);
     };
     phase("insert", false, false, [&](Sample& s, Index& index, auto hash, auto id, bool) {
         auto addr = address(id);

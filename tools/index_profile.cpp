@@ -6,6 +6,7 @@
 #include <atomic>
 #include <charconv>
 #include <iostream>
+#include <optional>
 #include <thread>
 
 using namespace tower;
@@ -71,7 +72,7 @@ struct Profile {
             1, std::memory_order_relaxed) != UINT8_MAX;
     }
     void verify(Range r, uint64_t expected, const Segments& occupied, const Segments& crossed) const {
-        Index index(r.keys, layout);
+        Index index(r.keys, layout, (1ULL << 33) - 1);
         uint64_t probes = 0;
         for (auto id = r.first; id < r.first + r.count; ++id) {
             auto h = hash_id(id);
@@ -124,7 +125,7 @@ struct Profile {
                 --active;
             crossed.visit(!active);
             total += active;
-            saturated += active >= 511;
+            saturated += active >= (layout == Layout::word_linear ? 63u : 511u);
             maximum = std::max(maximum, active);
         }
         if (active || empty + expected != bins.size())
@@ -147,14 +148,18 @@ struct Counts {
 }
 
 int main(int argc, char** argv) try {
-    if (argc != 7)
-        throw std::invalid_argument("index_profile FIRST COUNT OWNERS OWNER KEYS WORKERS");
+    const bool word = argc == 8 && View(argv[7]) == "word";
+    if (argc != 7 && !word)
+        throw std::invalid_argument("index_profile FIRST COUNT OWNERS OWNER KEYS WORKERS [word]");
     const auto first = number(argv[1]), count = number(argv[2]), owners = number(argv[3]),
                owner = number(argv[4]), keys = number(argv[5]), workers = number(argv[6]);
     if (!count || first + count > limit || !owners || owners > 64 || owner >= owners ||
         !keys || keys > count || !workers || workers > 128 || workers > count)
         throw std::invalid_argument("invalid profile range");
-    Profile compact(keys, Layout::compact_linear), dense(keys, Layout::dense_linear);
+    Profile primary(keys, word ? Layout::word_linear : Layout::compact_linear);
+    std::optional<Profile> dense;
+    if (!word)
+        dense.emplace(keys, Layout::dense_linear);
     std::vector<Counts> sums(workers);
     std::vector<std::jthread> pool;
     for (size_t w = 0; w < workers; ++w) {
@@ -166,7 +171,7 @@ int main(int argc, char** argv) try {
                 sum.ids += id;
                 if ((h >> 48) % owners == owner) {
                     ++sum.n;
-                    if (!compact.add(h) || !dense.add(h))
+                    if (!primary.add(h) || (dense && !dense->add(h)))
                         sum.overflow = true;
                 }
             }
@@ -187,11 +192,13 @@ int main(int argc, char** argv) try {
     std::cout << "{\"first\":" << first << ",\"count\":" << count << ",\"workers\":" << workers
               << ",\"owner\":" << owner << ",\"owners\":" << owners << ",\"keys\":" << keys
               << ",\"routed\":" << all.n << ",\"id_sum\":" << all.ids << ",\"hash_sum\":" << all.hash
-              << ",\"compact\":";
+              << (word ? ",\"word\":" : ",\"compact\":");
     const Range range{first, count, owners, owner, keys};
-    compact.print(all.n, range);
-    std::cout << ",\"dense\":";
-    dense.print(all.n, range);
+    primary.print(all.n, range);
+    if (dense) {
+        std::cout << ",\"dense\":";
+        dense->print(all.n, range);
+    }
     std::cout << "}\n";
     return std::cout ? 0 : 1;
 } catch (const std::exception& e) {

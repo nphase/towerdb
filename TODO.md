@@ -309,6 +309,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [ ] Run the same live schedule with a dedicated client and separate storage host. Measure client CPU per verified reply, unfinished commands and controller service at fixed load before increasing concurrency again.
 - [x] [Check scheduled and drained SETs against live owner counts](docs/turnover.md). Compare both sides of the predicted threshold and measure the controller bytes separately from initial loading.
 - [x] [Replay the exact 100 billion ID schedule](docs/live-churn.md#checking-each-owner) for four and 64 owners. Reconcile owner populations after restart and separate acknowledged writes at the deadline from final totals after draining.
+- [x] [Fit and look up all 100 billion entries on one host](docs/word-index.md) with production routing and expiry bounds. Check high-address packed records on native C++ and Seastar and cold recovery across layouts.
+- [ ] Measure eight-byte slots on separate client and physical storage hosts. Include the packed fraction by key and value size, controller reads on misses, saturation after churn, scheduled GET p99 and memory during recovery.
+
 - [x] [Measure the densest owner's probe paths](docs/dense-index.md) across all 100 billion IDs. Try nine-byte slots, stop read-only misses at a zero crossing count and compare candidate reads, cold reopens and fault behavior.
 - [ ] Test the dense index with full-size owner slices on independent hosts. Include tag widths at 10, 12 and 14 bits, a production mix of misses and hits, the busiest owner's memory and the peak during restart. Verify every record under the alternate layout.
 

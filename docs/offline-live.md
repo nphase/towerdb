@@ -23,7 +23,7 @@ python3 -B tools/offline_live.py set "$run/test.set" "$run/ids.db" \
   --index dense --stream "$run/stream.txt"
 ```
 
-Use `tcp` or `pcie` and one transport string for a single namespace. Standard slots are the default. Use `compact` or `dense` only for circular logs. An index choice here is independent of the writer. Size memory for the largest owner and the coverage bitmap. The seed goes to the subprocess on standard input. Treat both the journal and the stream as private benchmark records.
+Use `tcp` or `pcie` and one transport string for a single namespace. Standard slots are the default. Use `compact`, `dense` or [the eight-byte `word` layout](word-index.md) only for circular logs. An index choice here is independent of the writer. Size memory for the largest owner and the coverage bitmap. The seed goes to the subprocess on standard input. Treat both the journal and the stream as private benchmark records.
 
 Keep the successful JSON output with the test results, then start the server and repeat the [online verification](verification.md#using-the-checker). The online check exercises routing, RESP, visibility and expiry on the real service. A successful offline check proves the expected final state at inspection time. It cannot certify physical power loss, earlier superseded acknowledgments, exact historical expiry times, or arbitrary application data.
 
