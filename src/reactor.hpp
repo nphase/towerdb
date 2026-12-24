@@ -825,15 +825,24 @@ template <class Clock> class BasicReactor {
                 return s.active && s.key == key;
             });
         };
-        if (reading(p.args[1]))
+        if (reading(p.args[1])) {
+            ++overlap_conflicts;
             return false;
+        }
         if (simple_set(p.args)) {
             for (size_t i = 0; i + 1 < group_limit && i < queue.size(); ++i) {
                 const auto& w = queue[i];
                 if (w.query || w.get || !simple_set(w.args))
                     break;
-                if (i >= p.checks || !checks[i].address || reading(w.args[1]))
+                if (i >= p.checks || !checks[i].address) {
+                    ++overlap_unchecked;
+                    overlap_checked_prefix += i != 0;
                     return false;
+                }
+                if (reading(w.args[1])) {
+                    ++overlap_conflicts;
+                    return false;
+                }
             }
         }
         return true;
@@ -1253,6 +1262,9 @@ template <class Clock> class BasicReactor {
     size_t early_probe_reads = 0, early_probe_cached = 0;
     size_t reclaim_probe_reads = 0, reclaim_probe_ready = 0;
     size_t overlap_publications = 0, overlap_readers = 0;
+    // One reason per rejected scan. A prefix includes at least one
+    // verified follower before the first unchecked follower.
+    size_t overlap_unchecked = 0, overlap_checked_prefix = 0, overlap_conflicts = 0;
     size_t copy_reads = 0, copy_peak = 0, copy_changed = 0, copy_yields = 0;
     size_t append_batches = 0, append_extents = 0, append_peak = 0, gets_during_append = 0;
     size_t expiry_interleaves = 0, expiry_reads = 0, expiry_commits = 0;

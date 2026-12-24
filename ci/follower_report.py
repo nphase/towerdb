@@ -18,6 +18,7 @@ ARCHIVE = Path(__file__).resolve().parents[1]/"docs/results/followers"
 
 def validate(trial, mode, depth=8):
     f = trial["followers"]
+    deferred = mode in ("D", "O")
     check(f["depth"] == depth and f["policy"] == mode and [o["cpu"] for o in f["owners"]] == [2, 4, 6, 8]
           and all([g["cpu"] for g in trial[k]["groups"]] == [1] for k in ("opening", "closed"))
           and not any(trial["opening"]["bytes_written"])
@@ -31,14 +32,24 @@ def validate(trial, mode, depth=8):
         check(commits + joined == counts["sets"][i] and commits == p["probe_reads"]+counts["expired"][i]
               and 0 <= joined <= 7*commits, "incorrect publication count")
         check(("group_probe_reads" in p) == ("group_probe_joins" in p) == ("group_probe_cached" in p)
-              == (mode != "S") and ("deferred_follower_probes" in p) == (mode == "D") and
+              == (mode != "S") and ("deferred_follower_probes" in p) == deferred and
               all(type(n) is int and n >= 0 for n in p.values()) and not p.get("group_probe_cached", 0),
               "inconsistent probe counters")
         check(p.get("group_probe_joins", 0) <= min(joined, p.get("group_probe_reads", 0))
               and p.get("group_probe_reads", 0) <= (depth-2)*p["probe_reads"] and
-              (mode != "D" or (joined == p["group_probe_joins"] and
-                               p["deferred_follower_probes"] <= p["probe_reads"])),
+              (not deferred or (joined == p["group_probe_joins"] and
+                                p["deferred_follower_probes"] <= p["probe_reads"])),
               "unexpected unchecked follower or excess checks")
+        extra = {"overlap_publications", "overlap_readers", "overlap_unchecked",
+                 "overlap_checked_prefix", "overlap_conflicts"}
+        check({k for k in p if k.startswith("overlap_")} == (extra if mode == "O" else set()),
+              "incorrect overlap policy")
+        if mode == "O":
+            started = p["overlap_publications"]
+            check(started <= p["overlap_readers"] <= started * (depth-1)
+                  and p["overlap_checked_prefix"] <= min(p["overlap_unchecked"], p["group_probe_reads"])
+                  and started + p["overlap_unchecked"] + p["overlap_conflicts"] <= p["probe_reads"],
+                  "inconsistent overlap decisions")
 
 
 def replay(path, profile, trial):
@@ -100,7 +111,7 @@ def result(root, case, save=False, raw=False):
         else:
             prep = json.loads(dest.read_bytes())
         check(prep["digest"] == data["profile"]["server_sha256"] and
-              2 <= prep["largest"] <= (case.follower_depth-1 if case.followers == "D" else 8) and
+              2 <= prep["largest"] <= (case.follower_depth-1 if case.followers in ("D", "O") else 8) and
               prep["groups"] <= joined <= prep["groups"]*(prep["largest"]-1) and
               0 <= prep["probe_ns"] <= prep["ns"] and 0 < prep["p99_ns"] <= prep["max_ns"] <= prep["ns"],
               "unexpected group timing")

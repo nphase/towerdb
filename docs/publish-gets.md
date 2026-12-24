@@ -10,6 +10,8 @@ In [four later virtual SSD traces](overwrite-cache.md#evidence-from-the-virtual-
 
 [Starting queued GETs earlier](probe-queue.md) can make a SET wait longer. The experiment keeps that read policy fixed and changes when a verified SET can begin publication.
 
+A [four-owner follow-up](publication-gate.md) measures this policy with parallel checks for queued SETs. It counts why an owner waited and verifies outstanding reads against individual storage callbacks.
+
 ## Safety and ordering
 
 Use [the server settings](server.md#optional-listener-rotation) for durable SPDK ring writes with asynchronous probes and work budgets. Add `--publish-during-gets` to opt in. Native and Seastar share the [reactor](../src/reactor.hpp).

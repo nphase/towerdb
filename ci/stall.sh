@@ -260,6 +260,11 @@ trial() (
         return
     fi
     if [[ $label == owners-publish ]]; then
+        if [[ $1 == gate ]]; then
+            shift
+            python3 -B /src/tests/runtime_gate.py "$@"
+            return
+        fi
         python3 -B /src/tests/runtime_publish.py "$@"
         return
     fi
@@ -1029,6 +1034,8 @@ case "${1:-sweep}" in
         for label in $labels; do
             trial "$label" 16000 uniform
         done ;;
+    runtime-publish-gate)
+        trial owners-publish 0 ordering gate "${@:2}" ;;
     runtime-publish)
         trial owners-publish 0 ordering 1
         trial owners-publish 0 ordering 2 ;;

@@ -1004,6 +1004,9 @@ struct Server {
         if (cfg.publish_during_gets) {
             inbox->overlap_publications = reactor->overlap_publications;
             inbox->overlap_readers = reactor->overlap_readers;
+            inbox->overlap_unchecked = reactor->overlap_unchecked;
+            inbox->overlap_checked_prefix = reactor->overlap_checked_prefix;
+            inbox->overlap_conflicts = reactor->overlap_conflicts;
         }
         if (cfg.reclaim_probes) {
             inbox->reclaim_probe_reads = reactor->reclaim_probe_reads;
@@ -1340,6 +1343,9 @@ struct Server {
                 if (cfg.publish_during_gets) {
                     field(prefix + "overlap_publications", peer.overlap_publications);
                     field(prefix + "overlap_readers", peer.overlap_readers);
+                    field(prefix + "overlap_unchecked", peer.overlap_unchecked);
+                    field(prefix + "overlap_checked_prefix", peer.overlap_checked_prefix);
+                    field(prefix + "overlap_conflicts", peer.overlap_conflicts);
                 }
                 if (cfg.reclaim_probes) {
                     field(prefix + "reclaim_probe_reads", peer.reclaim_probe_reads);
@@ -1451,6 +1457,9 @@ struct Server {
         if (cfg.publish_during_gets && !group) {
             field("overlap_publications", reactor->overlap_publications);
             field("overlap_readers", reactor->overlap_readers);
+            field("overlap_unchecked", reactor->overlap_unchecked);
+            field("overlap_checked_prefix", reactor->overlap_checked_prefix);
+            field("overlap_conflicts", reactor->overlap_conflicts);
         }
         field("reclaim_probes", cfg.reclaim_probes);
         if (cfg.reclaim_probes && !group) {

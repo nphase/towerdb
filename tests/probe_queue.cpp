@@ -269,12 +269,14 @@ void publish(bool enabled, bool detach, int fault = -1) {
 
 // Depth three permits one checked follower. A second one must keep
 // its queue position and lead the next group without a blocking read.
-void deferred_followers(bool detach, bool oldest, int fault = -1) {
+void deferred_followers(bool detach, bool oldest, int fault = -1, int held = 0) {
     Media io;
     Engine db(io, 16, true, ring);
     const std::array<std::string, 4> keys{"one", "two", key, "four"};
     for (auto& k : keys)
         db.put({k, old});
+    if (held)
+        db.put({"other", old});
     db.commit();
     auto epoch = db.epoch();
     VirtualClock::State t;
@@ -284,12 +286,31 @@ void deferred_followers(bool detach, bool oldest, int fault = -1) {
     io.oldest_first = oldest;
     io.forbid_sync = true;
     io.fault = fault;
-    ReplyTarget writers[4], dependent;
+    ReplyTarget writers[4], dependent, prior;
+    if (held) {
+        r.enable_early_probes();
+        r.enable_publish_during_gets();
+        io.hold_slot = 0;
+        send(r, prior, {"GET", held == 1 ? "other" : held == 2 ? "two" : key});
+    }
     for (size_t i = 0; i < keys.size(); ++i)
         send(r, writers[i], {"SET", keys[i], fresh});
     send(r, dependent, {"GET", key});
     if (detach)
         r.disconnect(writers[2]);
+    if (held) {
+        if (detach)
+            r.disconnect(prior);
+        // Finish both probes and revisit the gate repeatedly. Count only
+        // the first blocker. A conflict on an unchecked key is unknown.
+        for (int i = 0; i < 12; ++i)
+            r.advance();
+        require(r.probe_reads == 1 && r.group_probe_reads == 1 && io.order == std::vector<size_t>({0}));
+        require(io.sequence.empty() && !r.overlap_publications && !r.deferred_follower_probes);
+        require(r.overlap_conflicts == (held == 2) && r.overlap_unchecked == (held != 2));
+        require(r.overlap_checked_prefix == r.overlap_unchecked && prior.output.empty());
+        io.hold_slot = SIZE_MAX;
+    }
     try {
         while (writers[0].awaiting_reply)
             r.advance();
@@ -304,6 +325,8 @@ void deferred_followers(bool detach, bool oldest, int fault = -1) {
     } catch (const Fault&) {
         require(fault >= 0 && dependent.output.empty());
     }
+    if (held)
+        require(prior.output == (detach ? "" : bulk(old)));
     io.forbid_sync = false;
     Engine cold(io, 16, false, ring);
     for (size_t i = 0; i < keys.size(); ++i) {
@@ -387,6 +410,8 @@ void grouped_publish(int conflict, bool check, bool detach) {
         r.advance();
     bool can = !conflict && check;
     require(r.overlap_publications == can && r.overlap_readers == can);
+    require(r.overlap_conflicts == (conflict == 1 || (conflict == 2 && check)));
+    require(r.overlap_unchecked == (!check && conflict != 1) && !r.overlap_checked_prefix);
     require(io.sequence == (can ? "D" : "") && io.order == std::vector<size_t>({0}));
     require(leader.output.empty() && follower.output.empty() && later.output.empty());
     io.hold_slot = SIZE_MAX;
@@ -667,6 +692,10 @@ int main() {
         for (bool oldest : {false, true})
             for (int fault = -1; fault < 20; ++fault)
                 deferred_followers(detach, oldest, fault);
+    for (bool detach : {false, true})
+        for (int held = 1; held <= 3; ++held)
+            for (int fault = -1; fault < 20; ++fault)
+                deferred_followers(detach, false, fault, held);
     for (bool flag : {false, true}) {
         scan_barriers(flag);
         for (bool other : {false, true}) {

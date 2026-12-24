@@ -1,0 +1,16 @@
+posix_sock_read
+/opt/spdk/module/sock/posix/posix.c:1415
+posix_sock_recv
+/opt/spdk/module/sock/posix/posix.c:1507
+nvme_tcp_read_data
+/opt/spdk/include/spdk_internal/nvme_tcp.h:408
+nvme_tcp_read_pdu
+/opt/spdk/lib/nvme/nvme_tcp.c:1965
+spdk_nvme_qpair_process_completions
+/opt/spdk/lib/nvme/nvme_qpair.c:809
+tower::(anonymous namespace)::Nvme::gather_uncached(std::vector<unsigned long, std::allocator<unsigned long> > const&)
+nvme.cpp:?
+tower::Device::gather[abi:cxx11](std::vector<unsigned long, std::allocator<unsigned long> > const&)
+??:?
+tower::Engine::multi_get(std::vector<std::basic_string_view<char, std::char_traits<char> >, std::allocator<std::basic_string_view<char, std::char_traits<char> > > > const&, unsigned long)
+??:?

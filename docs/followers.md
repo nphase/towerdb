@@ -82,7 +82,7 @@ A separate series keeps all owners cleaning at 75% and the group limit at eight.
 
 In P, joins without a reused check fell from 69 of 6,369 to 15 of 6,656. In D, deferrals fell from 76 to 10. Depth nine improved GET p99 and the number of timely SETs in five of eight pairs. It reduced preparation p99 in two of four recorded pairs. In 03-9DU, just two deferrals accompanied 2.36 seconds GET p99. A shortage of probe slots cannot account for all the delay.
 
-Keep both options experimental and the existing read depth. The next comparison should time the first slow groups on independent hardware, including waits for active readers, both flushes and the time to resume processing GETs. Check whether verified members can safely publish while an unrelated GET is still in progress and an unchecked SET is queued behind them.
+Keep both options experimental and the existing read depth. A [follow-up test](publication-gate.md) counts how often active GETs delay an otherwise verified group with an unchecked SET behind it. The remaining hardware comparison should time the first slow groups on independent storage, including both flushes and the time to resume processing GETs.
 
 ## What finished by the deadline
 
