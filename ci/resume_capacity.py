@@ -54,7 +54,7 @@ def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, de
            flush=None, read_delay_us=0):
     """The socket and image paths always belong to this isolated process."""
     check(pollers in (None, 1, 4), "target CPU count")
-    check(read_delay_us in (0,400) and
+    check(read_delay_us in (0,100,400) and
           (not read_delay_us or not any((pollers,watch_fd,read_fd,delay,sync_fd,flush))),
           "read calibration requires an isolated target")
     mask = "0xaa" if pollers == 4 else "0x2"  # CPUs 1, 3, 5 and 7 sit between owners.

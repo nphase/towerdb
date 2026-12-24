@@ -88,6 +88,9 @@ size_t number(View v, size_t maximum) {
     return i;
 }
 struct Config {
+#ifdef TOWER_CLEANER_SLOTS
+    std::shared_ptr<testing::CleanerGroup> cleaner_group;
+#endif
     std::string file, mode = "durable", tcp, pci, nvme_set, mtls_bind;
     int owner_watch_fd = 0, request_watch_fd = 0;
     std::optional<size_t> request_first_round;
@@ -481,6 +484,10 @@ Config options(int argc, char** argv) {
             c.reclaim_read_duty_pct = number(v, 99);
         else if (k == "--reclaim-duty-pct")
             c.reclaim_duty_pct = number(v, 99);
+#ifdef TOWER_CLEANER_SLOTS
+        else if (k == "--scratch-cleaner-delay-us")
+            c.cleaner_group = std::make_shared<testing::CleanerGroup>(microseconds(number(v, 10000)));
+#endif
         else if (k == "--reclaim-pause-us")
             c.reclaim_pause_us = number(v, 10000);
         else if (k == "--checkpoint-step-pct")
@@ -697,6 +704,10 @@ Config options(int argc, char** argv) {
     if (!c.file.empty() || !c.nvme_set.empty() || c.shards != 4 || !c.reactor ||
         c.mode != "durable" || c.format != Engine::Format::ring)
         throw std::invalid_argument("scratch requires four durable ring reactors on one NVMe controller");
+#ifdef TOWER_CLEANER_SLOTS
+    if (c.cleaner_group && (!c.async_reclaim || c.pace_reclaim || c.reclaim_duty_pct || c.reclaim_pause_us))
+        throw std::invalid_argument("cleaner slots require unpaced async reclamation");
+#endif
 #endif
 #ifdef TOWER_PUBLICATION_CUT
     if (!c.initialize || !c.async_writes || !c.request_watch_fd || c.mtls_bind != "127.0.0.1" ||
@@ -1031,6 +1042,13 @@ struct Server {
             inbox->reclaim_read_pages = reactor->reclaim_read_pages;
             inbox->reclaim_reused_pages = reactor->reclaim_reused_pages;
             inbox->reclaim_reads_saved = reactor->reclaim_reads_saved;
+#ifdef TOWER_CLEANER_SLOTS
+            if (cfg.cleaner_group) {
+                inbox->cleaner_deferred = reactor->cleaner_slot.deferred;
+                inbox->cleaner_elapsed = reactor->cleaner_slot.elapsed;
+                inbox->cleaner_urgent = reactor->cleaner_slot.urgent;
+            }
+#endif
             if (cfg.pace_reclaim || cfg.reclaim_duty_pct) {
                 inbox->reclaim_growth = reactor->reclaim_growth_slices;
                 inbox->reclaim_timer = reactor->reclaim_timer_slices;
@@ -1363,6 +1381,13 @@ struct Server {
                     field(prefix + "ring_reclaim_reused_pages", peer.reclaim_reused_pages);
                     field(prefix + "ring_async_reads_saved", peer.reclaim_reads_saved);
                     field(prefix + "ring_async_writes", peer.reclaim_writes);
+#ifdef TOWER_CLEANER_SLOTS
+                    if (cfg.cleaner_group) {
+                        field(prefix + "cleaner_deferred", peer.cleaner_deferred);
+                        field(prefix + "cleaner_elapsed", peer.cleaner_elapsed);
+                        field(prefix + "cleaner_urgent", peer.cleaner_urgent);
+                    }
+#endif
                     if (cfg.pace_reclaim || cfg.reclaim_duty_pct) {
                         field(prefix + "ring_reclaim_growth", peer.reclaim_growth);
                         field(prefix + "ring_reclaim_timer", peer.reclaim_timer);
@@ -1652,6 +1677,10 @@ struct Server {
         field("reclaim_idle_ms", cfg.reclaim_idle_ms);
         field("reclaim_read_duty_pct", cfg.reclaim_read_duty_pct);
         field("reclaim_duty_pct", cfg.reclaim_duty_pct);
+#ifdef TOWER_CLEANER_SLOTS
+        if (cfg.cleaner_group)
+            field("scratch_cleaner_delay_us", cfg.cleaner_group->delay.count());
+#endif
         field("allow_shard_checkpoints", cfg.allow_shard_checkpoints);
         field("pace_reclaim", cfg.pace_reclaim);
         field("reclaim_feedback", cfg.reclaim_feedback);
@@ -2578,6 +2607,10 @@ struct Server {
             reactor->enable_page_pacing(cfg.reclaim_idle_ms, cfg.reclaim_read_duty_pct, cfg.reclaim_feedback);
         if (cfg.reclaim_duty_pct)
             reactor->set_reclaim_duty(cfg.reclaim_duty_pct);
+#ifdef TOWER_CLEANER_SLOTS
+        if (cfg.cleaner_group)
+            reactor->cleaner_slot.enable(cfg.cleaner_group);
+#endif
         if (cfg.reclaim_pause_us)
             reactor->set_reclaim_pause(cfg.reclaim_pause_us);
         if (cfg.resume_gets != ResumeGets::off)

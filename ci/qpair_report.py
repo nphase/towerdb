@@ -24,6 +24,7 @@ ORDER = list(schedule(SimpleNamespace(read_polls=True)))
 TRIALS = [list(PROBE_CASES).index(c)+1 for c in ORDER]
 ARCHIVE = pipe_report.ARCHIVE.with_name("polls.jsonl")
 LOCAL = ARCHIVE.with_name("polls-local.jsonl")
+CLEANERS = ARCHIVE.with_name("polls-cleaners.jsonl")
 STAGES = ("before_empty","empty_call","until_poll","in_poll","after_callback")
 FIELDS = (*STAGES,"read","max_gap","checks","zeros")
 BUCKETS = ("long","free_late","no_set","no_cleaning","no_maintenance")
@@ -279,11 +280,35 @@ def verify_local(row):
     trial,m = row["pipeline_trial"],row["info"]
     model,_,digest = replay(row)
     p = row["plan"]
+    if "cleaner_trial" in row:
+        i = row["cleaner_trial"]
+        delay = 250 if i%4 in (2,3) else 0
+        rate,seconds,added = 8000,12,100 if i >= 5 else 0
+        check(i in range(1,9) and trial == (5 if (i-1)%4 < 2 else 16) and
+              row["clock"]["times"]["read"][0] >= added*1000 and
+              m["scratch_cleaner_delay_us"] == delay,"wrong cleaner policy")
+        check(not delay or not any(row["clock"]["wall"]["elapsed"][3:]) or
+              probes.total(row,"cleaner_elapsed")+probes.total(row,"cleaner_urgent") > 0,
+              "unexplained cleaner concurrency")
+        for o in m["owners"]:
+            n = o["ring_async_commits"]
+            check(3 <= o["ring_min_free_pages"] < 32768 and n > 0 and
+                  0 <= o["cleaner_elapsed"] <= o["cleaner_deferred"] <= n+1 and
+                  0 <= o["cleaner_urgent"] <= n+1-o["cleaner_elapsed"] and
+                  (delay or not (o["cleaner_deferred"] or o["cleaner_urgent"])),
+                  "invalid cleaner counts")
+    else:
+        rate,seconds,added = 4000,3,400 if trial in (5,20) else 0
+        check("scratch_cleaner_delay_us" not in m,"unexpected cleaner comparison")
+    n = rate*seconds
+    check(len(row["windows"]) == seconds and
+          all((w["second"],w["gets"],w["sets"],w["refused"]) == (i+1,17*rate//20,3*rate//20,0)
+              for i,w in enumerate(row["windows"])),"invalid local schedule")
     check(trial in (1,5,16,20) and row["case"] == probes.ORDER[trial-1][0] and
-          row["read_delay_us"] == (400 if trial in (5,20) else 0) and
-          (p["keys"],p["rate"],p["seconds"],p["clients"]) == (58000,4000,3,20) and
-          row["LOAD"]["completed"] == 12000 and row["GET"]["samples"] == 10200 and
-          row["SET"]["samples"] == 1800 and not row["status"] and not row["CAPACITY"]["refused"] and
+          row["read_delay_us"] == added and
+          (p["keys"],p["rate"],p["seconds"],p["clients"]) == (58000,rate,seconds,20) and
+          row["LOAD"]["completed"] == n and row["GET"]["samples"] == 17*n//20 and
+          row["SET"]["samples"] == 3*n//20 and not row["status"] and not row["CAPACITY"]["refused"] and
           m["scratch_pcie"] == m["cache_mib"] == m["storage_refusals"] == 0 and
           m["scratch_slot"] == 121+trial and m["native_mtls"] and m["durability"] == "durable" and
           m["queued_probe_gets"] == m["early_probes"] == m["publish_during_gets"] == (trial in (5,16))
@@ -300,7 +325,8 @@ def verify_row(row,local):
     if local:
         verify_local(row)
     else:
-        check("read_delay_us" not in row,"simulated delay in SSD run")
+        check("read_delay_us" not in row and "cleaner_trial" not in row and
+              "scratch_cleaner_delay_us" not in row["info"],"local policy in SSD run")
         pipe_report.verify_row(row,trial,probe_policies=True)
         probes.check_extra(row)
     if "clock" in row:
@@ -326,15 +352,20 @@ def collect(folder,local):
     return row
 
 
-def verify(rows,local=False):
+def verify(rows,local=False,cleaners=False):
     trials = [1,5,16,20] if local else TRIALS
+    if cleaners:
+        check(local and [r["cleaner_trial"] for r in rows] == list(range(1,9)),"wrong cleaner schedule")
+        trials = [5,5,16,16]*2
+    else:
+        check(all("cleaner_trial" not in r for r in rows),"unexpected cleaner trial")
     check([r["pipeline_trial"] for r in rows] == trials and
           len({r["log"] for r in rows}) == len(rows) and len({r["digest"] for r in rows}) == 1,
           "wrong order or versions")
     traced = [r for r in rows if "clock" in r]
     check(len(traced) == len({r["clock"]["polls"] for r in traced}) ==
           len({r["joined"]["trace"] for r in traced}) ==
-          len({r["clock"]["observers"] for r in traced}) == 4,"duplicate or missing clocks")
+          len({r["clock"]["observers"] for r in traced}) == (8 if cleaners else 4),"duplicate or missing clocks")
     if not local:
         same_pair(rows,required=True)
         check(len({(r["server_binary"],r["client_binary"],r["info"]["scratch_device_pages"])
@@ -432,24 +463,56 @@ def residuals(rows):
 TABLES = (latency,intervals,counts,load_table,concurrency,residuals)
 
 
+def cleaner_table(rows):
+    print("| Trial | Read delay µs | Wait µs | Slices | Deferred | Timed out | Urgent | Min free pages | "
+          "3+ owners ms | Read p99 µs | GET p99 µs | Late GETs | SET p99 µs |")
+    print("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for r in rows:
+        x,m = r["clock"],r["info"]
+        counts = [sum(x["cleaning"])]
+        counts.extend(probes.total(r,"cleaner_"+k) for k in ("deferred","elapsed","urgent"))
+        counts.append(min(o["ring_min_free_pages"] for o in m["owners"]))
+        totals = " | ".join(f"{v:,}" for v in counts)
+        print(f"| {r['cleaner_trial']} | {r['read_delay_us']} | {m['scratch_cleaner_delay_us']} | {totals} | "
+              f"{sum(x['wall']['elapsed'][3:])/1e6:.2f} | {x['times']['read'][2]/1e3:,.1f} | "
+              f"{r['GET']['p99_ns']/1e3:,.1f} | {probes.misses(r):,} | {r['SET']['p99_ns']/1e3:,.1f} |")
+    print()
+    print("| Trial | Peak backlog | Dispatch p99 µs | RTT p99 µs | Max poll gap µs | "
+          "Worst GET second µs | Seconds passing |")
+    print("|---:|---:|---:|---:|---:|---:|---:|")
+    for r in rows:
+        g,w = r["GET"],r["windows"]
+        passed = sum(v["late"] <= v["gets"]//100 for v in w)
+        print(f"| {r['cleaner_trial']} | {max(v['backlog'] for v in w):,} | "
+              f"{g['dispatch_p99_ns']/1e3:,.1f} | {g['rtt_p99_ns']/1e3:,.1f} | "
+              f"{r['clock']['times']['max_gap'][3]/1e3:,.1f} | "
+              f"{max(v['p99_ns'] for v in w)/1e3:,.1f} | {passed} |")
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--collect",type=Path)
-    cli.add_argument("--local",action="store_true")
+    fixture = cli.add_mutually_exclusive_group()
+    fixture.add_argument("--local",action="store_true")
+    fixture.add_argument("--cleaners",action="store_true")
     cli.add_argument("--results",type=Path)
     cli.add_argument("--controls",type=Path)
     args = cli.parse_args()
+    local = args.local or args.cleaners
     if args.collect:
-        print(json.dumps(collect(args.collect,args.local),separators=(",",":"),sort_keys=True))
+        row = collect(args.collect,local)
+        check(("cleaner_trial" in row) == args.cleaners,"wrong local fixture")
+        print(json.dumps(row,separators=(",",":"),sort_keys=True))
     else:
-        source = args.results or (LOCAL if args.local else ARCHIVE)
+        source = args.results or (CLEANERS if args.cleaners else LOCAL if args.local else ARCHIVE)
         rows = list(map(json.loads,source.read_text().splitlines()))
-        verify(rows,args.local)
-        for report in (calibration,) if args.local else TABLES:
+        verify(rows,local,args.cleaners)
+        reports = (cleaner_table,) if args.cleaners else (calibration,) if args.local else TABLES
+        for report in reports:
             report(rows)
             print()
         if args.controls:
-            check(not args.local,"controls require an SSD run")
+            check(not local,"controls require an SSD run")
             controls = list(map(json.loads,args.controls.read_text().splitlines()))
             probes.verify_controls(rows,controls)
             pipe_controls.table(controls)

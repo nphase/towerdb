@@ -103,6 +103,9 @@ struct Inbox {
     std::atomic<size_t> ring_indexed_pages = 0, ring_trigger_pages = 0;
     std::atomic<size_t> retired_pages = 0, relocated_pages = 0, min_free_pages = 0;
     std::atomic<size_t> reclaim_growth = 0, reclaim_timer = 0, reclaim_pressure = 0;
+#ifdef TOWER_CLEANER_SLOTS
+    std::atomic<size_t> cleaner_deferred = 0, cleaner_elapsed = 0, cleaner_urgent = 0;
+#endif
     std::atomic<size_t> reclaim_extended = 0, reclaim_shortened = 0;
     std::atomic<size_t> reclaim_read_pauses = 0;
     std::atomic<uint64_t> reclaim_read_pause_ns = 0;

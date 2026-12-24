@@ -158,6 +158,12 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             options.extend(["--reclaim-duty-pct", str(scratch["duty"])])
         if scratch.get("pace"):
             options.append("--pace-reclaim")
+        if "cleaner_delay_us" in scratch:
+            delay = scratch["cleaner_delay_us"]
+            check(read_polls and not scratch.get("pci") and delay in (0,250),
+                  "cleaner slots require the local poll fixture")
+            if delay:
+                options.extend(["--scratch-cleaner-delay-us",str(delay)])
     if worker:
         options.extend(["--handshake-cpu", "5"])
         fixture["allowed"] = (2, 4, 5, 6, 8)
@@ -279,6 +285,10 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
                 info["reclaim_probes"] = m["reclaim_probes"]
             if "duty" in scratch:
                 info.update(reclaim_duty_pct=m["reclaim_duty_pct"], reclaim_pause_us=m["reclaim_pause_us"])
+            if "cleaner_delay_us" in scratch:
+                info["scratch_cleaner_delay_us"] = m.get("scratch_cleaner_delay_us",0)
+                check(info["scratch_cleaner_delay_us"] == scratch["cleaner_delay_us"],
+                      "wrong cleaner slot delay")
             if "cache" in scratch:
                 check(m["cache_mib"] == base["cache_mib"] == 4*scratch["cache"], "cache size")
                 ring_cache = int(scratch.get("ring_cache", False))
@@ -352,6 +362,11 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             if scratch and scratch.get("ahead"):
                 for k in ("reclaim_probe_reads", "reclaim_probe_ready"):
                     o[k] = m[prefix+k]
+            if scratch and "cleaner_delay_us" in scratch:
+                o["ring_min_free_pages"] = m[prefix+"ring_min_free_pages"]
+                for k in ("cleaner_deferred","cleaner_elapsed","cleaner_urgent"):
+                    check((prefix+k in m) == bool(scratch["cleaner_delay_us"]),"cleaner counters")
+                    o[k] = m.get(prefix+k,0)
             if scratch and "duty" in scratch:
                 o["ring_min_free_pages"] = m[prefix+"ring_min_free_pages"]
                 if scratch["duty"]:
@@ -540,6 +555,9 @@ def recover(path, fixture, count, multi, worker):
                     check(after["cache_mib"] == after["reclaim_duty_pct"] == after["reclaim_pause_us"] == 0,
                           "cold recovery settings")
                     row["cold_reopen"] = 1
+                if "cleaner_delay_us" in scratch:
+                    check("scratch_cleaner_delay_us" not in after and not after["cache_mib"],
+                          "cold recovery without cleaner slots")
                 if "rotation" in scratch:
                     check(after["scratch_descriptor_pages"] == info["scratch_descriptor_pages"],
                           "changed descriptor layout")

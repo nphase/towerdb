@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "async_mget.hpp"
+#ifdef TOWER_CLEANER_SLOTS
+#include "cleaner_slots.hpp"
+#endif
 #ifdef TOWER_DESCRIPTOR_PULSE
 #include "descriptor_pulse.hpp"
 #endif
@@ -469,6 +472,18 @@ template <class Clock> class BasicReactor {
         ++reclaim_sets;
     }
     void start_reclaim() {
+#ifdef TOWER_CLEANER_SLOTS
+        if (cleaner_slot.enabled()) {
+            // Decide before reserving DMA or staging any mutations. Never
+            // defer a pressure continuation or an explicit checkpoint.
+            constexpr auto coverage = Engine::slice_extents * (1 + early_limit);
+            bool urgent = extra_slices || (db.copying() && !db.log.automatic) ||
+                          db.needs_set_space(256, 8192, true, coverage) ||
+                          db.expiry_pending(clock.wall_ms());
+            if (!cleaner_slot.start(clock.now(), urgent))
+                return;
+        }
+#endif
         if (reclaim_duty || reclaim_read_duty)
             reclaim_begin = clock.now();
         if (reclaim_read_duty)
@@ -1066,6 +1081,9 @@ template <class Clock> class BasicReactor {
             }
             if (slice_watch)
                 maintenance_slice.finish();
+#ifdef TOWER_CLEANER_SLOTS
+            cleaner_slot.finish();
+#endif
             reclamation = Phase::idle;
             ++reclaim_commits;
             reclaim_owed = false;
@@ -1476,6 +1494,9 @@ template <class Clock> class BasicReactor {
         wide_reclaim = true;
     }
     size_t reclaim_growth_slices = 0, reclaim_timer_slices = 0, reclaim_pressure_slices = 0;
+#ifdef TOWER_CLEANER_SLOTS
+    testing::CleanerSlot cleaner_slot;
+#endif
     std::optional<ReclaimFeedback> feedback;
     size_t reclaim_read_pauses = 0;
     uint64_t reclaim_read_pause_ns = 0;
@@ -2220,6 +2241,10 @@ template <class Clock> class BasicReactor {
 #endif
     }
     int timeout_ms() const {
+#ifdef TOWER_CLEANER_SLOTS
+        if (cleaner_slot.waiting() && (db.copying() || db.needs_cleaning()))
+            return 0;
+#endif
         if (pending || publishing() || !queue.empty() || maintenance_due || (copy && copy->count))
             return 0;
         auto deadline = std::min(tick, flush);

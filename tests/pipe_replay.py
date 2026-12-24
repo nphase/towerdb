@@ -146,6 +146,36 @@ class Replay(unittest.TestCase):
         with self.assertRaises(ValueError):
             polls.verify(rows,False)
 
+    def test_cleaner_comparison(self):
+        rows = list(map(json.loads,polls.CLEANERS.read_text().splitlines()))
+        polls.verify(rows,local=True,cleaners=True)
+        with redirect_stdout(StringIO()) as out:
+            polls.cleaner_table(rows)
+        self.assertIn(out.getvalue().strip(),(ROOT/"docs/cleaner-slots.md").read_text())
+        self.assertEqual(sum(r["checked"] for r in rows),464000)
+        self.assertEqual(sum(r["SET"]["samples"] for r in rows),115200)
+        for bad in (rows[:4], rows[::-1], rows[:4]+rows[:4]):
+            with self.assertRaises(ValueError):
+                polls.verify(bad,local=True,cleaners=True)
+        with self.assertRaises(ValueError):
+            polls.verify(rows,local=True)
+        for i,path in (
+            (0,("info","owners",0,"cleaner_deferred")),
+            (1,("info","owners",0,"cleaner_elapsed")),
+            (2,("info","scratch_cleaner_delay_us")),
+            (3,("read_delay_us",)),
+            (5,("info","owners",0,"ring_min_free_pages")),
+            (6,("windows",0,"gets")),
+            (7,("checked",)),
+        ):
+            bad = deepcopy(rows[i])
+            parent = bad
+            for k in path[:-1]:
+                parent = parent[k]
+            parent[path[-1]] += 1000000
+            with self.assertRaises(ValueError):
+                polls.verify_row(bad,True)
+
     def test_cleaning_occupancy(self):
         # Clip outer edges. Owner 1 ends at the same time that owner 2 starts.
         cleaning = [([(2,12),(18,24)], [12,24]), ([(11,15)],[15]),

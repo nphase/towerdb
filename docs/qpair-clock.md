@@ -91,7 +91,7 @@ Each column counts late GETs after changing only the named intervals in the reco
 
 The limit is 8,160 late GETs. Removing read time alone still leaves 12,204–30,524. Removing queue time as well gets only trial 7 under the limit. A real improvement could also relieve backlog and change which requests overlap. The table measures how much of the current delay sits outside each stage. It does not predict performance after an intervention.
 
-**Next experiment.** Test a soft limit of two automatic cleaners per shared controller. We saw 411,991 cleaning intervals across these traces, consuming 58.46–60.37 owner seconds per minute. With unchanged durations a single cleaner would have little or no spare time. Bound deferral, bypass it for space pressure, track progress and refusals per owner and keep both durable flushes. Compare the same workload in both orders and repeat on physical NVMe before changing defaults.
+**Follow-up.** The [local scheduling comparison](cleaner-slots.md) tested a soft limit of two automatic cleaners per shared controller. We saw 411,991 cleaning intervals across these traces, consuming 58.46–60.37 owner seconds per minute. With unchanged durations a single cleaner would have little or no spare time. A 250 µs deferral with a space pressure bypass gave inconsistent results on the shared host. Keep both durable flushes and repeat on physical NVMe before changing defaults.
 
 ### Controls
 
