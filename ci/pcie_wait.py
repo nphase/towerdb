@@ -3,12 +3,7 @@
 import json
 
 from durable_report import check
-from pcie_tail import validate_windows
-
-
-def bin_floor(ns):
-    shift = max(0, ns.bit_length()-10)
-    return ns >> shift << shift
+from pcie_tail import bin_floor, validate_windows
 
 
 def exceeding(window, threshold, removed):

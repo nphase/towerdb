@@ -26,7 +26,7 @@ from reclaim_reads_report import (PROBE_ORDERS, PROBE_MODES, DRAIN_MS, DRAIN_ORD
                                   SOCKET_POLICIES, WIDTH_ORDERS, YIELD_ORDERS, control_trigger)
 import set_commands
 import set_layout_trial
-from live_schedule import SOCKET_COUNTS
+from live_schedule import POLL_POLICIES, SOCKET_COUNTS
 import capacity_journal
 import uncertain_set
 import settle_cleaning
@@ -100,15 +100,16 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         capture_even_pairs=False, capture_stages=False, peer=None, capture_target=False, capture_cpu=False,
         owner_window=None, trace_sockets=False, roomy_log=False, coalesce_sets=False, sweep=None,
         audit_recovery=False, compare_verifiers=False, paired_verifier=False, coalesce_mset=False,
-        restore_sets=False, flush_order=None, compact_order=None, nvme_stats=False, cleanup_order=None):
-    order = compact_order or flush_order or cleanup_order
+        restore_sets=False, flush_order=None, compact_order=None, nvme_stats=False, cleanup_order=None,
+        poll_order=None):
+    order = compact_order or flush_order or cleanup_order or poll_order
     if order:
-        choices = "SJ" if cleanup_order else "SCD" if compact_order else "IiAaPp"
+        choices = "SRIB" if poll_order else "SJ" if cleanup_order else "SCD" if compact_order else "IiAaPp"
         check(not (comparison or sweep or peer or trace or stages or sockets or post_cleanup or
                    trace_sockets or compare_verifiers or read_seconds) and (not settle or cleanup_order)
-              and sum(map(bool, (compact_order, flush_order, cleanup_order))) == 1
+              and sum(map(bool, (compact_order, flush_order, cleanup_order, poll_order))) == 1
               and reopen_pct == 95 and all(a in choices for a in order),
-              "invalid target or index comparison")
+              "invalid target, index or client comparison")
         # Keep the server on the baseline 75% policy in every trial.
         comparison = "A" * len(order)
     check(not coalesce_mset or order or not (comparison or sweep), "MSET load requires a plain server")
@@ -145,6 +146,9 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     layouts = comparison in LAYOUT_ORDERS
     triggers = dict.fromkeys("ABPDIMULORorNWYQS", 75)
     vary_client = comparison in client_placement.ORDERS
+    if poll_order:
+        poll_topology = client_placement.topology()
+        poll_cpus = client_placement.masks(poll_topology, prepare=True)["G"]
     if vary_client:
         topology = client_placement.topology()
         masks = client_placement.masks(topology, prepare=comparison in client_placement.PINNED)
@@ -185,6 +189,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 args += ("--live-stages",)
         started = time.monotonic()
         cpus = masks["G" if mode == "T" else mode] if vary_client and args[1] == "run" else client_placement.ORIGINAL
+        if poll_order and args[1] == "run":
+            cpus = poll_cpus
         try:
             return json.loads(subprocess.check_output(
                 ["taskset", "-c", ",".join(map(str, cpus)), sys.executable, "-B", *args], env=env, timeout=1800, pass_fds=fds,
@@ -275,8 +281,10 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                           "--latency", "./latency", *(["--sockets", str(sockets)] if sockets else []),
                           *(["--owner-window", str(owner_window)] if owner_window else []),
                           *(["--owner-lanes"] if owner_lanes else []),
-                          *(["--pin-workers"] if comparison in client_placement.PINNED else []),
-                          *(["--prepare-values"] if comparison in client_placement.PINNED and mode in ("G", "T") else []),
+                          *(["--pin-workers"] if poll_order or comparison in client_placement.PINNED else []),
+                          *(["--prepare-values"] if poll_order or
+                            (comparison in client_placement.PINNED and mode in ("G", "T")) else []),
+                          *(["--poll-policy", poll_name] if poll_order else []),
                           *(["--due-sends"] if comparison in client_placement.PRIORITY and mode == "T" else []),
                           *(["--owner-sockets", socket_policy] if socket_policy else []), timing_fd=timing_fd)
 
@@ -507,7 +515,9 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                         os.fsync(out.fileno())
                     copies[dest] = ident
                 check([checksum(path) for path in copies] == baseline, "image copy mismatch")
-            if compact_order or cleanup_order:
+            if compact_order or cleanup_order or poll_order:
+                if poll_order:
+                    poll_name = POLL_POLICIES["SRIB".index(order[trial-1])]
                 compact = order[trial-1] == "C"
                 dense = order[trial-1] == "D"
                 joining = order[trial-1] == "J"
@@ -519,6 +529,9 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                         with serve(OWNERS, *flags, *extra, **opts) as (proc, client):
                             initial = counters()
                             result, info, measured = issue(proc, client, folder, counters)
+                            if poll_order:
+                                check(result["poll_policy"]["mode"] == poll_name, "wrong poll policy")
+                                measured.update(poll_cpus=poll_cpus, poll_topology=poll_topology)
                         final = counters()
                 except subprocess.CalledProcessError as error:
                     if not (folder/"interrupted.json").is_file():

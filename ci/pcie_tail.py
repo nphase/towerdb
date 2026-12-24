@@ -3,13 +3,17 @@
 from durable_report import check
 
 
+def bin_floor(ns):
+    shift = max(0, ns.bit_length()-10)
+    return ns >> shift << shift
+
+
 def validate_windows(row):
     windows, get, dispatch = row["windows"], row["GET"], row["DISPATCH"]
     p99 = get["p99_ns"]
     # Histogram returns the bin ceiling capped at the maximum. All values
     # at or above the p99 rank must reach at least the bottom of that bin.
-    shift = max(0, p99.bit_length() - 10)
-    floor = p99 >> shift << shift
+    floor = bin_floor(p99)
     size = get["samples"] // 100
     check(windows and 0 < floor <= p99 <= get["max_ns"] and
           sum(w["gets"] for w in windows) == get["samples"] and
@@ -116,6 +120,15 @@ def one_pause(longest, floor, slots):
     return best_time, best_count
 
 
+def contiguous(windows):
+    groups = []
+    for w in windows:
+        if not groups or groups[-1][-1]["second"] + 1 != w["second"]:
+            groups.append([])
+        groups[-1].append(w)
+    return groups
+
+
 def pause_limits(row):
     floor, _, _, windows = bound(row)
     p = row["plan"]
@@ -123,13 +136,8 @@ def pause_limits(row):
           p["churn_ms"] == 100 and p["mixed_records"] == 1 and
           all(w["gets"] == 13600 and w["sets"] == 2400 for w in windows),
           "requires original serial client schedule")
-    groups = []
-    for w in windows:
-        if not groups or groups[-1][-1]["second"]+1 != w["second"]:
-            groups.append([])
-        groups[-1].append(w)
     result = []
-    for group in groups:
+    for group in contiguous(windows):
         longest = max(w["max_ns"] for w in group)
         total, count = one_pause(longest, floor, len(group)*800)
         wait = sum(w["blocked_ns"] for w in group)
@@ -138,18 +146,64 @@ def pause_limits(row):
     return result
 
 
-def pending_limits(row):
-    """Minimum count of tail GETs due while k earlier tail GETs were unfinished."""
-    floor, n, _, _ = bound(row)
+def serial_tail(row):
+    floor, n, _, windows = bound(row)
     p, load = row["plan"], row["LOAD"]
-    tick = 1_250_000
-    wait = row["DISPATCH"]["blocked_ns"]
     check(p["clients"] == 20 and "key_lanes" not in p and p["rate"] == 16000
           and p["churn_ms"] == 100 and p.get("mixed_records") == 1
           and all(w["gets"] == 13600 and w["sets"] == 2400 and not w["refused"]
                   for w in row["windows"])
           and load["completed"] == 16000*p["seconds"] and load["drain_ns"] >= 0,
           "requires complete serial 85/15 schedule")
+    return floor, n, windows
+
+
+def successor_waits(row):
+    """Count later GETs forced to wait at least the scheduled p99 bin floor."""
+    floor, _, windows = serial_tail(row)
+    check(row["LOAD"]["drain_ns"] < floor, "drain could hide a missing successor")
+    results = []
+    for group in contiguous(windows):
+        marked = extra = 0
+        for w in group:
+            # Mark the largest rank set guaranteeing at least one later
+            # GET. The first such follower is distinct for every mark.
+            check(w["p99_ns"] <= w["p999_ns"], "inconsistent ranks")
+            for duration, count in ((bin_floor(w["p99_ns"]), w["gets"]//100+1),
+                                    (bin_floor(w["p999_ns"]), w["gets"]//1000+1), (w["max_ns"], 1)):
+                slots = (duration - floor) // 1_250_000
+                if slots < 2:
+                    continue
+                marked += count
+                # The last mark in the last marked second guarantees
+                # additional followers. No other mark can claim them.
+                rounds, rest = divmod(slots, 20)
+                extra = 17*rounds + min(sum((phase+i) % 20 not in (0, 7, 14) for i in range(1, rest+1))
+                                       for phase in range(20) if phase not in (0, 7, 14)) - 1
+                break
+        # A guaranteed follower has latency >= floor, so cannot fall in
+        # an intervening below-floor second. The drain excludes a missing
+        # successor after the last scheduled slot.
+        check((marked+extra)*floor <= sum(w["blocked_ns"] for w in group),
+              "successors contradict recorded wait")
+        results.append((group[0]["second"], group[-1]["second"], marked, extra))
+    return results
+
+
+def successor_report(row):
+    print("| Scheduled seconds | Distinct next GETs | Additional GETs | Minimum total |")
+    print("|---|---:|---:|---:|")
+    for first, last, marked, extra in successor_waits(row):
+        label = str(first) if first == last else f"{first}–{last}"
+        print(f"| {label} | {marked} | {extra} | {marked+extra} |")
+
+
+def pending_limits(row):
+    """Minimum count of tail GETs due while k earlier tail GETs were unfinished."""
+    floor, n, _ = serial_tail(row)
+    load = row["LOAD"]
+    tick = 1_250_000
+    wait = row["DISPATCH"]["blocked_ns"]
     result = []
     for distance in (9, 20, 37):
         remaining = floor-distance*tick
@@ -418,6 +472,7 @@ if __name__ == "__main__":
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument("--tcp", action="store_true", help="compare TCP retransmit counters in SSD runs")
     mode.add_argument("--pending", action="store_true", help="bound earlier slow GETs pending at arrival")
+    mode.add_argument("--successors", action="store_true", help="bound following GETs delayed by the full p99 floor")
     mode.add_argument("--sets", action="store_true", help="bound waits before earlier SETs were sent and acknowledged")
     mode.add_argument("--pauses", action="store_true", help="bound one interruption per lane per burst")
     cli.add_argument("--compare", type=Path, help="paired maintenance JSONL")
@@ -427,6 +482,8 @@ if __name__ == "__main__":
         print("\n".join(retransmission_report(original,args.result.parent)))
     elif args.pending:
         pending_report(original)
+    elif args.successors:
+        successor_report(original)
     elif args.sets:
         set_report(original)
     elif args.pauses:

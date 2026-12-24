@@ -3,8 +3,8 @@
 #include <algorithm>
 #if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
 #include "socket_trace.hpp"
-#include <poll.h>
 #endif
+#include <poll.h>
 #include <arpa/inet.h>
 #include <cerrno>
 #include <charconv>
@@ -326,7 +326,8 @@ class Connection {
 
     // One nonblocking transfer per visit. Never bypass SSL on a TLS socket.
     bool advance(Exchange& x, std::chrono::steady_clock::time_point now,
-                 std::chrono::steady_clock::time_point previous, bool* transferred = nullptr) {
+                 std::chrono::steady_clock::time_point previous, bool* transferred = nullptr,
+                 [[maybe_unused]] pollfd* hint = nullptr) {
         if (transferred)
             *transferred = false;
         char plain[max_reply];
@@ -365,6 +366,9 @@ class Connection {
             if (rc <= 0) {
                 const int error = SSL_get_error(session.get(), rc);
                 if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE) {
+                    if (hint)
+                        *hint = {SSL_pending(session.get()) ? -1 : sock.fd,
+                                 short(error == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT), 0};
 #if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
                     if (x.timing)
                         (writing ? x.timing->write : x.timing->read).record(at, 0);

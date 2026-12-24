@@ -4,6 +4,8 @@
 
 Six of 16 runs met the 250 µs GET p99 target overall. Every run missed at least one second. Across both orders, 96 of 256 seconds missed the target. The client verified all 86,400 SETs. After stopping both server and target, the restart checks matched all 256,000 key states across runs.
 
+A [continuous 85/15 follow-up](poll-policy.md) measured aggregate worker CPU and tried bounded waits during TLS retries and idle periods. It includes the original schedule, cutoff backlog and recovery evidence for each run.
+
 ## A long queue while writes were quiet
 
 All 109 **traced** GETs reaching the [original SSD threshold](remote-ssd.md#what-caused-the-47-ms-tail) occurred in [4-G of the first order](results/attempt-cpu/GTTGTGGT/4-G). They were due between 9.366 and 9.409 seconds, within the GET-only interval. By the time the preceding reply arrived, 76 had already waited at least 47,185,920 ns. The slowest GET, slot 28,119, took **78.081 ms** from its scheduled arrival. It waited 63.054 ms for its predecessor, then spent 14.970 ms from dispatch to verified reply.

@@ -5,6 +5,7 @@ import math
 # Whole groups of 20 beneath the server's 512-client ceiling. Keep
 # connections available for control traffic during a timed run.
 SOCKET_COUNTS = range(20, 501, 20)
+POLL_POLICIES = ("spin", "replies", "idle", "both")
 
 
 def rotations(lane):

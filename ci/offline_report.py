@@ -49,18 +49,23 @@ def match(receipt, online, index):
     return owners
 
 
+def prestart(arm, row, r):
+    scan = read(arm/"offline.json")
+    check(scan == row["audit"]["offline"] and scan["target_writes"] == [0]*4
+          and scan["elapsed_ns"] > 0, "missing pre-start receipt")
+    owners = match(scan, r, "standard")
+    # inspect_images reads both descriptors three times outside the
+    # replay view. No other attachment I/O on this four-device layout.
+    check(scan["read_bytes"] == [(o["replay_reads"]+o["scan_reads"]+6)*4096 for o in owners]
+          and len(scan["read_ops"]) == 4 and all(0 < ops <= size//4096
+              for ops, size in zip(scan["read_ops"], scan["read_bytes"])), "target read mismatch")
+    return scan, owners
+
+
 def multi(folder):
     for name, r, _, _ in mixed(folder, "SD"):
         row = read(folder/name/"verified.json")
-        scan = read(folder/name/"offline.json")
-        check(scan == row["audit"]["offline"] and scan["target_writes"] == [0]*4
-              and scan["elapsed_ns"] > 0, "missing pre-start receipt")
-        owners = match(scan, r, "standard")
-        # inspect_images reads both descriptors three times outside the
-        # replay view. No other attachment I/O on this four-device layout.
-        check(scan["read_bytes"] == [(o["replay_reads"]+o["scan_reads"]+6)*4096 for o in owners]
-              and len(scan["read_ops"]) == 4 and all(0 < ops <= size//4096
-                  for ops, size in zip(scan["read_ops"], scan["read_bytes"])), "target read mismatch")
+        scan, owners = prestart(folder/name, row, r)
         yield ("dense" if row["dense"] else "standard", r["persistent"],
                sum(o["retained"] for o in owners), sum(o["absent"] for o in owners),
                sum(o["replay_reads"] for o in owners), sum(o["scan_reads"] for o in owners),

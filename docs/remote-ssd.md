@@ -62,6 +62,8 @@ On slot 8 a further 4,096 overwrites changed every value before SIGKILL. The pat
 
 ## What caused the 47 ms tail
 
+In a [continuous mixed comparison](poll-policy.md#how-much-of-the-tail-came-before-send), at least 5,551 GETs waited for earlier replies for the full 47.186 ms threshold before send. The two spinning controls account for at least 404. RTT alone forced at least 370 one-second misses of the 250 µs target. These are lower bounds from a separate local workload. They cannot identify the cause of the original PCIe incident.
+
 A [later local reproduction](attempt-cpu.md#a-long-queue-while-writes-were-quiet) recorded 109 GETs reaching the original bin floor in a read-only interval with unchanged publication counters. All 109 overlapped simultaneous gaps in both client workers and the separate storage poller. This is another way to reach the threshold. The original two-host run lacked this evidence.
 
 [Subtracting the time spent waiting for previous replies](ssd-waits.md) from every GET puts the original p99 between 0.935 and 4.673 ms with all other measured intervals fixed. At least 754,936 of the 816,000 GETs would still miss 250 µs. The initiating event remains unknown.
@@ -143,6 +145,28 @@ In [15 matching repeat minutes](maintenance-queue.md#ssd-comparison), no GET rea
 The [timing comparison across all 14 remote traces](exchange-bounds.md) separates earlier SET work from the current GET. A repeated delay near 5.008 seconds cannot have overlapped all seven original bursts, even allowing skipped cycles.
 
 [Before sending a GET](ssd-waits.md#before-the-client-sent-the-get), p99 delay reached at least 46.465 ms. Among the 8,161 GETs at or above the dispatch p99 rank, at least 8,039 spent 40 ms or longer waiting for an earlier reply. All three size classes and misses had a dispatch p99 above 45 ms. These ranks use the client clock alone.
+
+### Which GETs waited the entire 47 ms before send?
+
+**At least 1,060 GETs in the original SSD minute spent 47,185,920 ns or more behind earlier replies before their own send.** This lower bound uses only the [original counters](results/gce-pcie-failure.json) and the fixed serial schedule. It counts distinct following GETs. Their own RTT adds more latency. The result establishes propagation on the client connection. It does not identify which earlier operation first slowed down.
+
+| Scheduled seconds | Distinct next GETs | Additional GETs | Minimum total |
+|---|---:|---:|---:|
+| 2 | 137 | 18 | 155 |
+| 11 | 137 | 14 | 151 |
+| 21 | 137 | 12 | 149 |
+| 30–31 | 151 | 2 | 153 |
+| 40 | 137 | 5 | 142 |
+| 49 | 137 | 31 | 168 |
+| 58–59 | 137 | 5 | 142 |
+
+Each connection had an arrival every 1.25 ms. No two consecutive commands on the same connection were SETs. A GET lasting at least 49,685,920 ns therefore forced the next GET on that connection to wait at least the full 47,185,920 ns, even with an intervening SET. Two different GETs cannot have the same immediate GET successor.
+
+For each second of 13,600 GETs, take the first applicable guarantee. If the p99 bin floor reached 49,685,920 ns, mark at least 137 reads including the nearest rank. Otherwise try the p99.9 floor for 14 reads, then the maximum for one. Seconds 30 and 31 contribute 137 and 14 respectively. A guaranteed successor must exist because the final drain took only 262,185 ns. If the schedule had ended before its arrival, the earlier GET would still have needed at least 47,185,920 ns after the cutoff.
+
+To count additional GETs, take the last marked GET in the last marked second of a burst. For example, in second 49 the p99 floor guarantees at least 38 following arrivals before the remaining wait drops below the threshold. Across all possible starting positions in the 20-command rotation there are at least 32 GETs among them. Only the first could already be counted as an immediate successor. This gives 31 additional reads. Every counted GET had an elapsed time at least as large as its prior wait, so none could cross a separating second whose maximum GET latency was below the threshold. Grouping consecutive qualifying seconds prevents double counting.
+
+Run `python3 -B ci/pcie_tail.py docs/results/gce-pcie-failure.json --successors` to reproduce the table. The [tests](../tests/cache_paths_results.py) check the guarantee against individual exchanges and reject an excessive drain.
 
 ### How many slow GETs were already ahead?
 

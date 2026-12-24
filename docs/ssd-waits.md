@@ -47,6 +47,8 @@ There are 8,161 GETs from the nearest-rank dispatch p99 through the end, includi
 
 The [sector read trials](sector-gets.md) target uncached service time. For the original tail, the more important question is which *preceding* exchanges delayed the next send. The [later captures](queue-origins.md) contain those exchanges. The original minute lacks a complete sequence of sends, replies and storage callbacks.
 
+The [successor count](remote-ssd.md#which-gets-waited-the-entire-47-ms-before-send) answers a different question. It uses service order and each second's latency ranks to count at least 1,060 GETs whose prior wait alone reached the full 47.186 ms threshold. These can overlap the GETs counted above.
+
 ## Why the upper bound holds
 
 The [saved counters](results/gce-pcie-failure.json) give the sums of both dispatch components and several ranks for each second of scheduled arrivals. For complete subtraction, a GET has only other dispatch and round trip left. Test a candidate upper bound of **4,672,712 ns**.

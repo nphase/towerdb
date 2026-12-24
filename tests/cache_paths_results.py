@@ -208,7 +208,15 @@ assert table.getvalue().strip() in (repo/"docs/remote-ssd.md").read_text()
 
 
 # Count earlier tail reads due and unverified at the arrival of another.
-from pcie_tail import pending_limits, pending_report
+from pcie_tail import pending_limits, pending_report, successor_waits, successor_report
+
+successors = successor_waits(incident)
+assert sum(m+k for _, _, m, k in successors) == 1060
+assert successors[3] == (30, 31, 151, 2)
+reject(successor_waits, dict(incident, LOAD=dict(incident["LOAD"], drain_ns=slow_chain.FLOOR)))
+with redirect_stdout(StringIO()) as table:
+    successor_report(incident)
+assert table.getvalue().strip() in (repo/"docs/remote-ssd.md").read_text()
 
 depth = pending_limits(incident)
 assert [r["minimum"] for r in depth] == [
@@ -228,6 +236,15 @@ assert table.getvalue().strip() in (repo/"docs/remote-ssd.md").read_text()
 
 
 def count_pending(row, exchanges):
+    floor = bound(row)[0]
+    if row["LOAD"]["drain_ns"] < floor:
+        for first, last, marked, extra in successor_waits(row):
+            actual = sum(not write and exchanges[i-20][3] - due >= floor
+                         for i, (write, due, _, _) in enumerate(exchanges)
+                         if i >= 20 and first <= due//10**9 + 1 <= last)
+            assert marked + extra <= actual
+    else:
+        reject(successor_waits, row)
     # Reconstruct the slowest 1% independently, then count *all* earlier
     # tail replies actually outstanding. Include ties and schedule gaps.
     order = sorted((i for i, x in enumerate(exchanges) if not x[0]),

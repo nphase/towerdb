@@ -16,7 +16,7 @@ import capacity_journal as progress
 from capacity_plan import match_counts
 from churn_plan import validate
 from live_capacity import BATCH, batches, owner, preflight
-from live_schedule import SOCKET_COUNTS, Versions, sets_per_span, writes
+from live_schedule import POLL_POLICIES, SOCKET_COUNTS, Versions, sets_per_span, writes
 from powercheck import connect, require, value
 from recovery_reads import EXPIRY_WAIT_MS, check_population
 from offline_live import inspect
@@ -40,6 +40,7 @@ def run(args, state, owners):
            *(["--owner-lanes"] if args.owner_lanes else []),
            *(["--prepare-values"] if args.prepare_values else []),
            *(["--due-sends"] if args.due_sends else []),
+           *(["--poll-policy", args.poll_policy] if args.poll_policy else []),
            "--poll-workers", str(args.workers), *(["--pin-workers"] if args.pin_workers else []),
            "--tls", args.host, args.certs / "server-ca.crt", args.certs / "client.crt",
            args.certs / "client.key", str(args.port), str(args.sockets or 20), str(args.rate), str(args.seconds),
@@ -74,6 +75,7 @@ def run(args, state, owners):
     require(result.get("owner_window", {}).get("limit") == args.owner_window, "unexpected owner window")
     require((result["live"]["format"] == 5) == args.owner_lanes, "unexpected owner lanes")
     require(("due_sends" in result) == args.due_sends, "unexpected send priority")
+    require(result.get("poll_policy", {}).get("mode") == args.poll_policy, "unexpected poll policy")
     require(("paired_pttl" in result["live"]) == args.paired_pttl, "unexpected preflight mode")
     require(("preparation" in result) == args.prepare_values, "unexpected value preparation")
     require(result.get("routing", {}).get("mode") == args.owner_sockets, "unexpected owner socket mode")
@@ -235,6 +237,8 @@ def main():
                         help="advance up to two ready sends ahead of pending I/O per worker sweep")
     parser.add_argument("--prepare-values", action="store_true",
                         help="run only, generate up to 16 live payloads per socket on one additional worker")
+    parser.add_argument("--poll-policy", choices=POLL_POLICIES,
+                        help="Linux client only, measure spinning or bounded waits between sweeps")
     parser.add_argument("--rate", type=int)
     parser.add_argument("--seconds", type=int)
     parser.add_argument("--read-seconds", type=int,
@@ -275,6 +279,11 @@ def main():
     if args.due_sends and (not mutate or not args.prepare_values or args.workers != 2
                            or args.sockets not in (None, 20) or args.owner_sockets):
         parser.error("--due-sends requires run with --prepare-values, two workers and 20 ordinary sockets")
+    if args.poll_policy and (not mutate or sys.platform != "linux" or not args.prepare_values
+                             or args.workers != 2 or args.sockets not in (None, 20)
+                             or args.owner_sockets or args.owner_window or args.due_sends or args.capture_window):
+        parser.error("--poll-policy needs a Linux run with prepared values, two workers, 20 ordinary sockets "
+                     "and no send priority or capture")
     if args.prepare_values and not mutate:
         parser.error("--prepare-values requires run")
     if args.require_turnover and args.action != "verify":

@@ -5,6 +5,7 @@
 #include "../tools/live_payloads.hpp"
 #include "../tools/live_capture.hpp"
 #include "../tools/due_sends.hpp"
+#include "../tools/reply_poll.hpp"
 #include "../tools/owner_window.hpp"
 #include <thread>
 #include <vector>
@@ -66,6 +67,45 @@ void owner_window() {
     threads.clear();
     auto r = shared.summary();
     require(r.commands == 24000 && r.sets == 12000 && r.peak >= 1 && r.peak <= 3);
+}
+
+void reply_poll() {
+    using P = bench::live::ReplyPoll;
+    P p;
+    const P::Time t{};
+    p.sweep();
+    p.arrival(t + 1ms);
+    require(p.budget(P::spin, t) == 0ns && p.budget(P::replies, t) == 0ns);
+    require(p.budget(P::idle, t) == 250us && p.budget(P::both, t) == 250us);
+    p.arrival(t + 100us);
+    p.arrival(t + 500us);
+    require(p.budget(P::both, t) == 25us && p.budget(P::idle, t + 25us) == 0ns);
+    p.visit({3, POLLIN, 0});
+    p.visit({4, POLLOUT, 0});
+    require(p.budget(P::idle, t) == 0ns && p.budget(P::replies, t) == 25us);
+    require(p.budget(P::both, t) == 25us && p.budget(P::both, t + 101us) == 0ns);
+    require(p.used == 2 && p.fds[0].events == POLLIN && p.fds[1].events == POLLOUT);
+    p.visit({});
+    require(p.budget(P::both, t) == 0ns);
+    p.sweep();
+    p.visit({-1, POLLIN, 0});
+    require(!p.used && p.budget(P::both, t) == 0ns);
+    require(p.attempts == 4 && p.want_read == 2 && p.want_write == 1);
+#ifdef __linux__
+    int pair[2];
+    require(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    p.sweep();
+    p.visit({pair[0], POLLIN, 0});
+    require(p.budget(P::replies, t) == 250us);
+    require(write(pair[1], "a", 1) == 1);
+    p.wait(P::replies);
+    require(p.ready == 1 && p.reply_waits == 1);
+    p.sweep();
+    p.wait(P::idle);
+    require(p.idle_waits == 1 && p.timeouts + p.interrupts == 1);
+    close(pair[0]);
+    close(pair[1]);
+#endif
 }
 
 void due_sends() {
@@ -376,6 +416,7 @@ void prepared_values() {
 int main() {
     prepared_values();
     owner_window();
+    reply_poll();
     due_sends();
     calibrate_attempts();
     capture_window();

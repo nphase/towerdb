@@ -2,7 +2,7 @@
 """Recover the verified prefix and at most one unresolved SET per live socket."""
 import hashlib
 
-from live_schedule import SOCKET_COUNTS, Versions, writes
+from live_schedule import POLL_POLICIES, SOCKET_COUNTS, Versions, writes
 from stream_check import check, check_send_policy, fields, key_id
 from cycle_ledger import shard
 
@@ -131,6 +131,9 @@ def _inspect(log, first, count, owners, fingerprint, sealing):
         check(("owner_lanes" in p) == getattr(sealing, "owner_lanes", False), "wrong interrupted owner lanes")
         check(p.get("owner_window") == getattr(sealing, "owner_window", None), "unexpected interrupted window")
         check(("due_sends" in p) == sealing.due_sends, "unexpected interrupted send priority")
+        policy = getattr(sealing, "poll_policy", None)
+        check(p.get("poll_policy") == (POLL_POLICIES.index(policy) + 1 if policy else None),
+              "unexpected interrupted poll policy")
         check((rate, seconds, p["churn_ms"], sockets, gap) ==
               (sealing.rate, sealing.seconds, sealing.ttl_ms, sealing.sockets or 20, sealing.read_seconds or 0),
               "unexpected interrupted schedule")
@@ -177,6 +180,8 @@ def _inspect(log, first, count, owners, fingerprint, sealing):
                 rate=rate, read_seconds=gap, seed_sha256=fingerprint.hex())
     if "owner_window" in p:
         plan["owner_window"] = p["owner_window"]
+    if "poll_policy" in p:
+        plan["poll_policy"] = p["poll_policy"]
     if "paired_pttl" in p:
         plan["paired_pttl"] = True
     return dict(live=plan, interrupted=cut, complete=False, witness_sha256=digest.hexdigest())

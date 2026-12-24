@@ -648,7 +648,8 @@ def live_churn(root, owners, latency):
                 "live_churn.py", "verify", journal, log, *args, *flags, fail=True)
     # The read-only phase spans 158 rounds. Neither the SET rotation
     # nor the TTL pattern aligns at resumption. Both mixed halves wrap.
-    for prefix, flags in (("pause", []), ("captured", []),
+    waits = [("wait", ["--prepare-values", "--poll-policy", "both"])] if sys.platform == "linux" else []
+    for prefix, flags in (("pause", []), ("captured", []), *waits,
                           ("prepared", ["--prepare-values", "--due-sends", "--capture-cpu"]),
                           ("attempts", ["--prepare-values", "--due-sends", "--capture-attempts"])):
         journal, log = root/f"{prefix}.db", root/f"{prefix}.log"
@@ -672,7 +673,12 @@ def live_churn(root, owners, latency):
                     "--capture-window", "2", "4", "--read-seconds", "2",
                     "--capture-cpu", "--capture-attempts", fail=True)
             start_at = 2 if flags else 1
-            capture = [] if prefix == "pause" else ["--capture-window", str(start_at), "4"]
+            if prefix == "wait":
+                for bad in ([], ["--prepare-values", "--due-sends"], ["--prepare-values", "--workers", "1"],
+                            ["--prepare-values", "--read-seconds", "2", "--capture-window", "1", "2"]):
+                    assert b"--poll-policy" in execute("live_churn.py", "run", journal, log, *run,
+                                                       "--poll-policy", "both", *bad, fail=True)
+            capture = [] if prefix in ("pause", "wait") else ["--capture-window", str(start_at), "4"]
             if capture:
                 assert b"--capture-window" in execute("live_churn.py", "run", journal, log, *run,
                     "--read-seconds", "2", "--rate", "70000", "--capture-window", "1", "4", fail=True)
@@ -680,7 +686,7 @@ def live_churn(root, owners, latency):
                     assert b"--capture-window" in execute("live_churn.py", "run", journal, log, *run,
                         "--read-seconds", "2", "--capture-window", a, b, fail=True)
             invocation = ["run", journal, log, *run, "--read-seconds", "2", *flags, *capture]
-            if flags and sys.platform == "linux":
+            if capture and flags and sys.platform == "linux":
                 result = pause_workers(log, [sys.executable, "-B", tools/"live_churn.py", *invocation])
             else:
                 result = execute("live_churn.py", *invocation)
@@ -695,7 +701,11 @@ def live_churn(root, owners, latency):
                     assert groups["read_retry"]["calls"] > 0
                 assert trace["rows"] == (5-start_at)*1580
                 assert [w["second"] for w in trace["windows"]] == list(range(start_at, 5))
-            assert ("due_sends" in result) == bool(flags)
+            assert ("due_sends" in result) == ("--due-sends" in flags)
+            assert ("poll_policy" in result) == (prefix == "wait")
+            if prefix == "wait":
+                assert result["poll_policy"]["mode"] == "both"
+                assert sum(w["reply_waits"] for w in result["poll_policy"]["workers"]) > 0
             assert ("preparation" in result) == bool(flags)
             if flags:
                 prep = result["preparation"]
@@ -729,7 +739,8 @@ def live_churn(root, owners, latency):
                 altered.write_text(log.read_text().replace(old, new, 1))
                 execute("live_churn.py", "verify", journal, altered, *endpoint, fail=True)
             if flags:
-                assert recovered["due_sends"] == result["due_sends"]
+                assert recovered.get("due_sends") == result.get("due_sends")
+                assert recovered.get("poll_policy") == result.get("poll_policy")
                 assert recovered["preparation"] == result["preparation"]
                 for old, new in [("prepare_depth=16", "prepare_depth=15"),
                                  ("PREPARED total=6320", "PREPARED total=6319"),
@@ -742,7 +753,8 @@ def live_churn(root, owners, latency):
 
     # Stop the durable process while the live client is still issuing work.
     # Only its checked prefix and at most one attempted SET per socket survive.
-    for prefix, flags in (("cut20", ["--read-seconds", "2", "--prepare-values"]),
+    cut_policy = ["--poll-policy", "both"] if sys.platform == "linux" else []
+    for prefix, flags in (("cut20", ["--read-seconds", "2", "--prepare-values", *cut_policy]),
                           ("timeout20", ["--read-seconds", "2", "--prepare-values", "--due-sends",
                                          "--capture-window", "1", "3"]),
                           ("cut60", ["--sockets", "60"]),
@@ -789,6 +801,8 @@ def live_churn(root, owners, latency):
             execute("live_churn.py", "verify", journal, log, *endpoint, fail=True)
             recovered = compare("verify-cut", journal, log, *endpoint)
             cut = recovered["interrupted"]
+            if prefix == "cut20" and cut_policy:
+                assert recovered["live"]["poll_policy"] == 4 and b"POLL_POLICY " not in log.read_bytes()
             assert recovered["live"].get("paired_pttl", False) == (prefix == "cut100")
             assert recovered["checked"] == 140 and recovered["complete"] is False
             stopped = cut["by_owner"]

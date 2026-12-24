@@ -13,7 +13,7 @@ from cycle_ledger import expires, key, key_id, value
 from durable_report import check
 from fill_report import check_replies
 from pulse_report import verify_watch
-from live_schedule import SOCKET_COUNTS
+from live_schedule import POLL_POLICIES, SOCKET_COUNTS
 
 
 TARGET_NS = 250_000
@@ -153,6 +153,35 @@ def check_send_policy(p):
         check(p["due_sends"] == 2 and p["poll_workers"] == 2 and p["clients"] == 20
               and "prepare_depth" in p and p.get("live_format") in (2, 4)
               and "owner_sockets" not in p, "invalid send priority plan")
+    if "poll_policy" in p:
+        check(1 <= p["poll_policy"] <= len(POLL_POLICIES) and p["poll_workers"] == 2
+              and p["clients"] == 20 and "prepare_depth" in p and p.get("live_format") in (2, 4)
+              and not {"owner_sockets", "owner_window", "due_sends", "capture_first"}.intersection(p),
+              "invalid poll policy plan")
+
+
+def poll_summary(policy, counters, offered):
+    mode = POLL_POLICIES[policy - 1]
+    names = ("cpu_ns", "wall_ns", "attempts", "want_read", "want_write", "idle_waits", "reply_waits",
+             "ready", "timeouts", "interrupts", "wait_ns", "max_wait_ns", "late_wakes", "max_late_ns")
+    check(set(counters) == {f"{name}{i}" for name in names for i in range(2)}, "invalid poll policy fields")
+    workers = []
+    for i in range(2):
+        w = {name: counters[f"{name}{i}"] for name in names}
+        retries = w["want_read"] + w["want_write"]
+        waits = w["idle_waits"] + w["reply_waits"]
+        # Both workers own half the commands, with at least one transfer per direction.
+        check(w["cpu_ns"] and w["wall_ns"] and w["attempts"] >= offered + retries
+              and w["ready"] <= w["reply_waits"] <= retries
+              and waits == w["ready"] + w["timeouts"] + w["interrupts"]
+              and (not w["idle_waits"] or mode in ("idle", "both"))
+              and (not w["reply_waits"] or mode in ("replies", "both"))
+              and w["wall_ns"] >= w["wait_ns"] >= w["max_wait_ns"] >= w["max_late_ns"]
+              and bool(waits) == bool(w["wait_ns"]) and w["wait_ns"] <= waits * w["max_wait_ns"]
+              and w["late_wakes"] <= waits
+              and bool(w["late_wakes"]) == bool(w["max_late_ns"]), "invalid poll policy counters")
+        workers.append(w)
+    return dict(mode=mode, workers=workers)
 
 
 def owner_admission(plan, rows):
@@ -421,6 +450,9 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
     if "owner_window" in p:
         admission = owner_admission(p, rows)
     check(("due_sends" in p) == ("DUE_SENDS" in rows), "missing or unexpected send priority")
+    check(("poll_policy" in p) == ("POLL_POLICY" in rows), "missing or unexpected poll policy")
+    if "poll_policy" in p:
+        polling = poll_summary(p["poll_policy"], rows.pop("POLL_POLICY"), offered)
     if "due_sends" in p:
         from live_schedule import writes
         priority = rows.pop("DUE_SENDS")
@@ -496,6 +528,10 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
         result["pinned_cpus"] = pinned
     if "due_sends" in p:
         result["due_sends"] = priority
+    if "poll_policy" in p:
+        result["poll_policy"] = polling
+        if not read_seconds:
+            check_waits(rows, counts.late)
     if preparation:
         result["preparation"] = preparation
     if route:

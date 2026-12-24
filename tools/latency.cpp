@@ -5,6 +5,7 @@
 #include "live_payloads.hpp"
 #include "due_sends.hpp"
 #include "live_capture.hpp"
+#include "reply_poll.hpp"
 #include "store.hpp"
 #include "request_trace.hpp"
 #if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
@@ -359,6 +360,27 @@ int main(int argc, char** argv) try {
         --argc;
         ++argv;
     }
+    using bench::live::ReplyPoll;
+    auto policy = ReplyPoll::disabled;
+    if (argc > 2 && std::string_view(argv[1]) == "--poll-policy") {
+#ifdef __linux__
+        const std::string_view name(argv[2]);
+        if (name == "spin")
+            policy = ReplyPoll::spin;
+        else if (name == "replies")
+            policy = ReplyPoll::replies;
+        else if (name == "idle")
+            policy = ReplyPoll::idle;
+        else if (name == "both")
+            policy = ReplyPoll::both;
+        else
+            return 2;
+        argc -= 2;
+        argv += 2;
+#else
+        return 2;
+#endif
+    }
     int poll_workers = 0;
     if (argc > 2 && std::string_view(argv[1]) == "--poll-workers") {
         size_t used = 0;
@@ -441,7 +463,7 @@ int main(int argc, char** argv) try {
                "latency [--trace-capacity | --trace-requests | --trace-arrivals | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
                "latency --churn-ms N --live-range FIRST [--read-seconds N [--capture-window FIRST LAST FILE [--capture-cpu | --capture-attempts] [--live-stages]]] [--live-timing-fd FD [--live-stages]] {--verify-mget | --verify-paired} OWNERS --windows-stream "
-               "[--owner-sockets single|mixed|local|next | --queue-origins FILE | --owner-window N [--owner-lanes]] [--prepare-values [--due-sends]] --poll-workers N [--pin-workers] --tls HOST CA CERT KEY PORT SOCKETS RATE SECONDS KEYS\n"
+               "[--owner-sockets single|mixed|local|next | --queue-origins FILE | --owner-window N [--owner-lanes]] [--prepare-values [--due-sends | --poll-policy spin|replies|idle|both]] --poll-workers N [--pin-workers] --tls HOST CA CERT KEY PORT SOCKETS RATE SECONDS KEYS\n"
                "live SOCKETS must be a multiple of 20 from 20 to 500\n"
                "additional connections require --windows-stream without a clock observer\n";
         return 2;
@@ -459,6 +481,9 @@ int main(int argc, char** argv) try {
     if (timing_fd >= 0 && (owner_window || split) && !inbox_trace)
         return 2;
     using bench::live::DueSends;
+    if (policy && (!live_first || !tls || !prepare_values || clients != 20 || poll_workers != 2 ||
+                   route_mode || owner_window || due_sends || capture_args || watch_cpu >= 0))
+        return 2;
     if (owner_window && (due_sends || owner_window > unsigned(clients)))
         return 2;
     if (owner_lanes && (!owner_window || !split || preload_owners < 2 ||
@@ -676,6 +701,8 @@ int main(int argc, char** argv) try {
         std::cout << " pin_workers=1";
     if (due_sends)
         std::cout << " due_sends=" << DueSends::limit;
+    if (policy)
+        std::cout << " poll_policy=" << policy;
     if (prepare_values)
         std::cout << " prepare_depth=" << bench::live::PayloadQueue::depth;
     if (split)
@@ -1084,6 +1111,7 @@ int main(int argc, char** argv) try {
     uint64_t late_blocked = 0, prior_ns = 0;
     std::array<int64_t, mix::mutable_keys> latest{};
     std::array<DueSends, DueSends::workers> priorities{};
+    std::array<ReplyPoll, 2> pollers{};
     std::unique_ptr<bench::PollWatch> watch;
     if (watch_cpu >= 0)
         watch = std::make_unique<bench::PollWatch>(workers, watch_cpu, start, report_cpu);
@@ -1133,7 +1161,12 @@ int main(int argc, char** argv) try {
                 }
                 i = w;
                 std::this_thread::sleep_until(start - milliseconds(1));
+                auto* poller = policy ? &pollers[w] : nullptr;
+                if (poller)
+                    poller->begin();
                 while (active && !failed) {
+                    if (poller)
+                        poller->sweep();
                     if (due_sends)
                         priorities[w].plan(w, lanes, operations, Clock::now());
                     for (int lane = w; lane < clients; lane += workers) {
@@ -1144,6 +1177,8 @@ int main(int argc, char** argv) try {
                         if (l.waiting_value) {
                             prepare(i, l);
                             if (l.waiting_value) {
+                                if (poller)
+                                    poller->arrival(l.target);
                                 if (remaining && (visits.last || l.record))
                                     visits.mark(ns(Clock::now() - start));
                                 continue;
@@ -1160,8 +1195,11 @@ int main(int argc, char** argv) try {
                         if (progress)
                             progress->sample(now);
                         if (!l.pending) {
-                            if (now < l.target)
+                            if (now < l.target) {
+                                if (poller)
+                                    poller->arrival(l.target);
                                 continue;
+                            }
                             // The original arrival remains l.target, so any
                             // wait for capacity is charged to dispatch.
                             if (gates && !gates[l.destination].admit(l.ticket, owner_window, ns(now - start)))
@@ -1219,6 +1257,12 @@ int main(int argc, char** argv) try {
                             const auto stop = Clock::now();
                             capture.attempt(l.slot).observe(writing, moved, ns(outer-start), ns(begin-start),
                                                             ns(finish-start), ns(stop-start), before, after);
+                        } else if (poller) {
+                            pollfd hint{};
+                            done = l.socket->advance(*l.pending, now, previous, nullptr, &hint);
+                            if (done)
+                                finish = Clock::now();
+                            poller->visit(hint);
                         } else {
                             done = l.socket->advance(*l.pending, now, previous);
                             if (done || l.record)
@@ -1264,7 +1308,11 @@ int main(int argc, char** argv) try {
                         else
                             --active;
                     }
+                    if (poller && active && !failed)
+                        poller->wait(policy);
                 }
+                if (poller)
+                    poller->finish();
 #if defined(TOWER_SCRATCH) || defined(TOWER_POLL_STEPS)
                 if (worker_log)
                     steps.mark(ns(Clock::now().time_since_epoch()), 0, 0);
@@ -1637,6 +1685,12 @@ int main(int argc, char** argv) try {
                       << " peak" << i << '=' << s.peak << " deferred" << i << '=' << s.deferred
                       << " wait_ns" << i << '=' << s.wait_ns;
         }
+        std::cout << '\n';
+    }
+    if (policy) {
+        std::cout << "POLL_POLICY";
+        for (int w = 0; w < 2; ++w)
+            pollers[w].publish(std::cout, w);
         std::cout << '\n';
     }
     if (due_sends) {

@@ -70,6 +70,8 @@ To measure [forwarding between reactors](owner-sockets.md), add `--owner-sockets
 
 To move the generation of expected reply bytes and SET payloads off the pollers, add [`--prepare-values`](live-payloads.md) to `live_churn.py run`. This works with 20, 40 and 60 connections. The normal verifier reads the settings from the log. On Linux, `--pin-workers` uses an inherited mask with exactly one more CPU than the number of pollers. Reserve the last CPU for reporting and any payload generation thread.
 
+To [measure worker CPU and readiness waits](poll-policy.md), run on Linux with two workers and 20 connections. Use `--prepare-values --poll-policy spin` for the measured control. The other options are `replies`, `idle` and `both`. Each retains the original arrival schedule. Omit send priority, owner routing, owner windows and per-command capture during this comparison.
+
 If the server disconnects during timed work, preserve the failed run. A [sealed interruption record](live-interruption.md) allows a separate recovery check against the verified SET prefixes and the exact outstanding attempts. Use `verify-cut` only for that check.
 
 ## Reconstructing the final values

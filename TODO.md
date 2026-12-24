@@ -250,6 +250,11 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Record every command through startup and resumption](docs/due-sends.md#recording-all-16-seconds). Reconcile queue origins, earlier replies and target polling gaps in all four complete traces. Keep the comparison rejected when the untraced control misses a boundary.
 - [ ] Repeat both eight-run orders on isolated hosts and require every scheduled second to meet the target before changing the default.
 - [x] [Bound charged CPU and off-CPU time for each TLS attempt](docs/attempt-cpu.md). Distinguish retries from successful transfers, match overlapping delays across client workers and the target, and compare against unrecorded controls.
+- [x] [Count following GETs delayed by the entire original 47 ms](docs/remote-ssd.md#which-gets-waited-the-entire-47-ms-before-send) from scheduled ranks, the one-command window and final drain. Check that each follower is counted once.
+
+- [x] [Measure client CPU with bounded readiness waits](docs/poll-policy.md) during continuous 85/15 traffic. Track retries, late wakes, scheduled p99, delayed sends and restart checks across reversed orders.
+- [ ] Repeat the readiness comparison with the client on a dedicated host. Align host scheduler measurements with the first late return and the first delayed command on each socket. Keep the full arrival schedule and recheck every write.
+
 - [ ] Repeat [both TLS attempt orders](docs/attempt-cpu.md#reproduce) on independent client and storage hosts. Measure host scheduling separately from guest thread CPU and keep both controls. Require a repeatable p99 win before changing the client default.
 - [ ] Interleave additional placement pairs and compare with a separate client host. Record worker CPU residency and the first slow socket exchange, with a matching run without tracing.
 - [ ] Repeat the [failed drain comparison](docs/read-duty.md#one-million-keys-at-16000-operations-per-second) with a client on independent cores and a longer pause. Preserve the 30-second deadline and distinguish eventual completion from on-time cleanup.
