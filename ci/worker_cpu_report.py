@@ -10,7 +10,7 @@ from pathlib import Path
 from live_pair import NS, ROW, Row, read_data, size
 from capture_paths import Gaps
 from durable_report import check
-from live_capture import CPU
+from live_capture import CPU, cpu_mode
 from read_interval_report import compare
 from stream_check import TARGET_NS, fields, verify
 
@@ -98,12 +98,12 @@ def report(folder, order):
             check(fields(next(f).split())["poll_workers"] == 2, "expected two client workers")
         stream = verify(log)
         trace = stream["capture"]
-        n, cpu = trace["rows"], "worker_cpu" in trace
+        n, cpu = trace["rows"], cpu_mode(trace)
         data = read_data(log, n, cpu)
         check(sha256(data).hexdigest() == trace["sha256"] == trial["paired"]["client_sha256"],
               "changed client stream")
         rows = [Row(*r) for r in ROW.iter_unpack(memoryview(data)[:size(n)])]
-        bounds = [v for v, in CPU.iter_unpack(memoryview(data)[size(n):])] if cpu else None
+        bounds = [v for v, in CPU.iter_unpack(memoryview(data)[size(n):size(n, 1)])] if cpu else None
         detail = dispatch(rows, stream["live"]["rate"], bounds)
         check(detail["late"] <= sum(w["late"] for w in trace["windows"]), "excess dispatch delay")
         if cpu:

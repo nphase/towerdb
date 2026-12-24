@@ -62,6 +62,8 @@ On slot 8 a further 4,096 overwrites changed every value before SIGKILL. The pat
 
 ## What caused the 47 ms tail
 
+A [later local reproduction](attempt-cpu.md#a-long-queue-while-writes-were-quiet) recorded 109 GETs reaching the original bin floor in a read-only interval with unchanged publication counters. All 109 overlapped simultaneous gaps in both client workers and the separate storage poller. This is another way to reach the threshold. The original two-host run lacked this evidence.
+
 [Subtracting the time spent waiting for previous replies](ssd-waits.md) from every GET puts the original p99 between 0.935 and 4.673 ms with all other measured intervals fixed. At least 754,936 of the 816,000 GETs would still miss 250 µs. The initiating event remains unknown.
 
 In [one later cached minute](remote-reply-slots.md#checking-the-original-47-ms-tail) the slowest SET took 206.936 ms from scheduled arrival. At least 108 following GETs had waited through the original 47.186 ms bin floor before its acknowledgment. The GETs behind that SET accounted for at least 85.82% of all prior-reply wait. That minute still had a much lower GET p99 of 278.5 µs. The data do not identify what first delayed that SET.

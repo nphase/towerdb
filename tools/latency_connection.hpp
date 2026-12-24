@@ -326,7 +326,9 @@ class Connection {
 
     // One nonblocking transfer per visit. Never bypass SSL on a TLS socket.
     bool advance(Exchange& x, std::chrono::steady_clock::time_point now,
-                 std::chrono::steady_clock::time_point previous) {
+                 std::chrono::steady_clock::time_point previous, bool* transferred = nullptr) {
+        if (transferred)
+            *transferred = false;
         char plain[max_reply];
         char* buf = plain;
         if (x.expected.empty() || x.expected.size() > max_reply)
@@ -395,6 +397,8 @@ class Connection {
             x.consume({buf, size_t(n)});
         }
         x.advanced(now);
+        if (transferred)
+            *transferred = true;
         return x.expected.empty();
     }
 };

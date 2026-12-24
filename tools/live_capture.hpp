@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <memory>
+#include <array>
 #include <ostream>
 #include <stdexcept>
 #include <string_view>
@@ -101,9 +102,48 @@ struct WorkerVisits {
     }
 };
 
+// One nonblocking transfer attempt can include a successful partial
+// transfer or a WANT in either direction. Record time inside advance(),
+// excluding the CPU clock reads themselves. The reads bracket that call.
+struct AttemptCPU {
+    struct Times {
+        int64_t calls = 0, wall = 0, active = 0, off = 0;
+    };
+    std::array<Times, 4> buckets{}; // write, read, write WANT, read WANT
+    int64_t start = 0, stop = 0, active = 0, off = 0, kind = 0, uncertain = 0;
+
+    void observe(bool writing, bool moved, int64_t outer, int64_t begin, int64_t end,
+                 int64_t after, int64_t cpu_before, int64_t cpu_after) {
+        if (outer > begin || begin > end || end > after || cpu_after < cpu_before)
+            throw std::runtime_error("attempt clock regressed");
+        const auto wall = end-begin, elapsed = after-outer, cpu = cpu_after-cpu_before;
+        // Charge both margins in full against the lower CPU bound.
+        // Inconsistent clock accounting cannot classify any of this call.
+        const bool skew = cpu > elapsed;
+        const auto on = skew ? 0 : std::max<int64_t>(0, cpu - (elapsed-wall));
+        const auto away = std::max<int64_t>(0, wall-cpu);
+        uncertain += skew;
+        const auto i = (moved ? 0 : 2) + int(!writing);
+        auto& b = buckets[i];
+        ++b.calls;
+        b.wall += wall;
+        b.active += on;
+        b.off += away;
+        if (wall > stop-start || !start) {
+            start = begin;
+            stop = end;
+            active = on;
+            off = away;
+            kind = i;
+        }
+    }
+};
+static_assert(sizeof(AttemptCPU) == 22*sizeof(int64_t));
+
 class Capture {
     std::vector<CaptureRow> rows;
     std::vector<int64_t> cpu;
+    std::vector<AttemptCPU> attempts;
     struct Close {
         void operator()(FILE* stream) const { std::fclose(stream); }
     };
@@ -121,7 +161,7 @@ class Capture {
 
   public:
     int first = 0, last = 0;
-    void open(char** args, int rate, int seconds, bool measure_cpu = false) {
+    void open(char** args, int rate, int seconds, bool measure_cpu = false, bool transfers = false) {
         first = second(args[0]);
         last = second(args[1]);
         offset = int64_t(first - 1) * rate;
@@ -129,10 +169,12 @@ class Capture {
         if (last > seconds || count <= 0 || count > 262144 || std::endian::native != std::endian::little)
             throw std::invalid_argument("invalid capture window");
         rows.resize(count);
-        if (measure_cpu) {
+        if (measure_cpu || transfers) {
             WorkerVisits::thread_ns();
             cpu.resize(count, -1);
         }
+        if (transfers)
+            attempts.resize(count);
         file.reset(std::fopen(args[2], "wbx"));
         if (!file)
             throw std::runtime_error("cannot create new capture");
@@ -144,6 +186,7 @@ class Capture {
     int64_t* bound(int64_t slot) {
         return cpu.empty() ? nullptr : &cpu.at(slot - offset);
     }
+    AttemptCPU& attempt(int64_t slot) { return attempts.at(slot - offset); }
     // No file or digest work during measurement. Bind the complete
     // recording to this stream without changing the mutation digest.
     void publish(std::ostream& out) {
@@ -153,12 +196,14 @@ class Capture {
         if (!ctx || !EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr) ||
             !EVP_DigestUpdate(ctx.get(), rows.data(), rows.size() * sizeof(CaptureRow)) ||
             (!cpu.empty() && !EVP_DigestUpdate(ctx.get(), cpu.data(), cpu.size() * sizeof(int64_t))) ||
+            (!attempts.empty() && !EVP_DigestUpdate(ctx.get(), attempts.data(), attempts.size()*sizeof(AttemptCPU))) ||
             !EVP_DigestFinal_ex(ctx.get(), reinterpret_cast<unsigned char*>(digest), nullptr) ||
             std::fwrite(rows.data(), sizeof(CaptureRow), rows.size(), file.get()) != rows.size() ||
             (!cpu.empty() && std::fwrite(cpu.data(), sizeof(int64_t), cpu.size(), file.get()) != cpu.size()) ||
+            (!attempts.empty() && std::fwrite(attempts.data(), sizeof(AttemptCPU), attempts.size(), file.get()) != attempts.size()) ||
             std::fclose(file.release()))
             throw std::runtime_error("cannot publish completed capture");
-        out << "CAPTURE format=" << (cpu.empty() ? 1 : 2) << " rows=" << rows.size();
+        out << "CAPTURE format=" << (!attempts.empty() ? 3 : cpu.empty() ? 1 : 2) << " rows=" << rows.size();
         for (int i = 0; i < 4; ++i)
             out << " sha" << i << '=' << digest[i];
         out << '\n';

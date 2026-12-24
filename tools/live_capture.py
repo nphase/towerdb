@@ -11,6 +11,10 @@ LIMIT = 262144
 NS = 1_000_000_000
 ROW = struct.Struct("<16q")
 CPU = struct.Struct("<q")
+ATTEMPT = struct.Struct("<22q")
+KINDS = ("write", "read", "write_retry", "read_retry")
+Bucket = namedtuple("Bucket", "calls wall active off")
+Peak = namedtuple("Peak", "start stop active off kind uncertain")
 Row = namedtuple("Row", "slot get previous generated prepared empty sent written finish calls "
                         "away_start away_end inside_start inside_end worker_start worker_end")
 
@@ -42,8 +46,37 @@ def details(r, due, worker, root):
                 away=[r.away_start, r.away_end], inside=[r.inside_start, r.inside_end])
 
 
+def cpu_mode(trace):
+    return 2 if "attempt_cpu" in trace else int("worker_cpu" in trace)
+
+
 def size(count, cpu=False):
-    return count * (ROW.size + (CPU.size if cpu else 0))
+    return count * (ROW.size + (CPU.size if cpu else 0) + (ATTEMPT.size if cpu == 2 else 0))
+
+
+def attempt(data, index, row):
+    raw = ATTEMPT.unpack_from(data, index*ATTEMPT.size)
+    groups = [Bucket(*raw[i:i+4]) for i in range(0, 16, 4)]
+    peak = Peak(*raw[16:])
+    duration = peak.stop - peak.start
+    check(min(raw) >= 0 and peak.kind < len(groups) and peak.uncertain <= row.calls
+          and row.sent <= peak.start <= peak.stop <= row.finish
+          and peak.active + peak.off <= duration <= row.inside_end-row.inside_start
+          and (peak.stop <= row.away_start or peak.start >= row.away_end)
+          and (peak.stop <= row.written if peak.kind % 2 == 0 else peak.start >= row.written),
+          "invalid attempt interval")
+    check(groups[0].calls and groups[1].calls and sum(b.calls for b in groups) == row.calls
+          and all(b.active+b.off <= b.wall <= duration*b.calls for b in groups)
+          and groups[0].wall+groups[2].wall <= row.written-row.sent
+          and groups[1].wall+groups[3].wall <= row.finish-row.written
+          and sum(b.wall for b in groups) <= row.finish-row.sent-(row.away_end-row.away_start),
+          "invalid attempt totals")
+    group = groups[peak.kind]
+    check(group.calls and group.wall >= duration and group.active >= peak.active and group.off >= peak.off
+          and (group.calls > 1 or group.wall == duration)
+          and group.active+group.off-peak.active-peak.off <= group.wall-duration,
+          "largest attempt outside totals")
+    return groups, peak
 
 
 def read_data(path, count, cpu=False):
@@ -64,13 +97,19 @@ def replay(path, plan, receipt, windows, preparation, budget, late_totals):
     end = begin + pause * rate
     count = (last - first + 1) * rate
     check(0 < count <= LIMIT and len(windows) == last-first+1, "wrong capture bounds")
-    cpu = "capture_cpu" in plan
+    cpu = plan.get("capture_cpu", 0)
+    check(cpu in (0, 1, 2), "invalid CPU capture")
     data = read_data(path, count, cpu)
     digest = hashlib.sha256(data).digest()
-    expected = dict(format=2 if cpu else 1, rows=count)
+    expected = dict(format=1+cpu, rows=count)
     expected.update({f"sha{i}": v for i, v in enumerate(struct.unpack("<4Q", digest))})
     check(receipt == expected, "capture digest or format mismatch")
     cpu_totals = dict(gaps=0, wall_ns=0, off_ns=0)
+    if cpu == 2:
+        attempts = memoryview(data)[size(count, 1):]
+        by_kind = {k: dict(calls=0, wall=0, active=0, off=0) for k in KINDS}
+        uncertain = 0
+        intervals = [[] for _ in range(plan["poll_workers"])]
     tail = memoryview(data)[size(count):]
     data = memoryview(data)[:size(count)]
     records = ROW.iter_unpack(data)
@@ -126,6 +165,13 @@ def replay(path, plan, receipt, windows, preparation, budget, late_totals):
                     cpu_totals["gaps"] += 1
                     cpu_totals["wall_ns"] += gap
                     cpu_totals["off_ns"] += max(0, gap-bound)
+            if cpu == 2:
+                groups, peak = attempt(attempts, slot-(first-1)*rate, r)
+                for name, group in zip(KINDS, groups):
+                    for k, v in zip(Bucket._fields, group):
+                        by_kind[name][k] += v
+                uncertain += peak.uncertain
+                intervals[worker].append((peak.start, peak.stop))
             if gap >= budget:
                 pauses[worker].append((r.worker_start, r.worker_end))
             peak = progress[worker]
@@ -200,6 +246,13 @@ def replay(path, plan, receipt, windows, preparation, budget, late_totals):
     result = dict(first=first, last=last, rows=count, sha256=digest.hex(), windows=output)
     if cpu:
         result["worker_cpu"] = cpu_totals
+    if cpu == 2:
+        for samples in intervals:
+            previous = 0
+            for begin, end in sorted(samples):
+                check(previous <= begin, "overlapping attempts on one worker")
+                previous = end
+        result["attempt_cpu"] = dict(groups=by_kind, uncertain=uncertain)
     return result, extra
 
 

@@ -54,6 +54,12 @@ The optional [worker CPU recording](client-cpu.md#collecting-cpu-evidence) retai
 | inside start and end | Longest interval from the start of an attempt through its return, including first-attempt setup |
 | worker start and end | Longest observed poller interval assigned to this completion |
 
+Format 2 appends one signed little-endian 64-bit worker CPU bound per command in slot order. Format 3 (`--capture-attempts`, header `capture_cpu=2`) includes that array, then appends 22 more signed little-endian 64-bit fields per command. Choose either `--capture-attempts` or `--capture-cpu`. The former adds CPU clock reads around every recorded socket transfer. Use it for diagnosis and keep controls without recording.
+
+- Four groups in order describe a write moving bytes, a read moving bytes, a write returning without progress and a read returning without progress. Each contains the call count, total wall ns, lower bound on charged CPU ns and lower bound on off-CPU ns.
+- The next five fields describe the longest transfer attempt. They give the start and end relative to the schedule origin, both lower bounds and the zero-based group index. This narrower interval excludes first-attempt setup and both CPU clock reads. The original inside interval retains its existing meaning.
+- The final field counts clock conflicts for the command. The [attempt report](attempt-cpu.md#how-to-read-the-clocks) describes the bounds and their limitations. Format 3 uses 312 bytes per command including the original row and worker bound. The 262,144-command limit therefore requires at most 78 MiB for all three arrays.
+
 The file contains no payloads, keys or credentials. The stream binds the uncompressed bytes with four little-endian words of the digest. Keep either the original file or a gzip copy named `LOG.capture.gz`. Missing, duplicate, truncated or inconsistent evidence fails verification. This fingerprint detects mismatched artifacts. It does not authenticate their author. Timing stays outside the mutation digest so traced and untraced trials can share an identical version history.
 
 [Replay tests](../tests/capture_replay.py) cover waits across the left boundary, the exact cutoff, simultaneous workers, histogram rounding, gzip and recomputed digests over invalid rows. [Encrypted restart tests](../tests/native_tls.py) also check real inline and prepared workloads, malformed bounds and damaged files.

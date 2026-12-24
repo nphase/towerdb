@@ -269,7 +269,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                           *(["--paired-pttl"] if paired_verifier else []),
                           *(["--read-seconds", str(read_seconds)] if read_seconds else []),
                           *(["--capture-window", *map(str, capture_window)] if record else []),
-                          *(["--capture-cpu"] if record and capture_cpu else []),
+                          *(["--capture-attempts" if capture_cpu == 2 else "--capture-cpu"]
+                            if record and capture_cpu else []),
                           *(["--live-stages"] if paired else []),
                           "--latency", "./latency", *(["--sockets", str(sockets)] if sockets else []),
                           *(["--owner-window", str(owner_window)] if owner_window else []),
@@ -771,7 +772,10 @@ if __name__ == "__main__":
                      help="record the same range of scheduled seconds on all read-interval arms")
     cli.add_argument("--capture-stages", action="store_true",
                      help="pair the bounded capture with owner stages on the same request slots")
-    cli.add_argument("--capture-cpu", action="store_true", help="record client poller CPU bounds")
+    cpu = cli.add_mutually_exclusive_group()
+    cpu.add_argument("--capture-cpu", action="store_true", help="record client poller CPU bounds")
+    cpu.add_argument("--capture-attempts", action="store_const", dest="capture_cpu", const=2,
+                     help="also measure CPU bounds around TLS transfer attempts")
     cli.add_argument("--capture-target", action="store_true",
                      help="with --capture-stages, also record gaps on the local SPDK target")
     cli.add_argument("--capture-even-pairs", action="store_true",

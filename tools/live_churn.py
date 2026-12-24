@@ -31,7 +31,7 @@ def run(args, state, owners):
            *(["--read-seconds", str(args.read_seconds)] if args.read_seconds else []),
            *(["--capture-window", *map(str, args.capture_window), live_capture.sidecar(args.log)]
              if args.capture_window else []),
-           *(["--capture-cpu"] if args.capture_cpu else []),
+           *(["--capture-attempts" if args.capture_cpu == 2 else "--capture-cpu"] if args.capture_cpu else []),
            *(["--live-timing-fd", str(fds[0])] if fds else []),
            *(["--live-stages"] if args.live_stages else []),
            "--verify-paired" if args.paired_pttl else "--verify-mget", str(owners), "--windows-stream",
@@ -65,7 +65,7 @@ def run(args, state, owners):
     trace = result.get("capture")
     require(([trace["first"], trace["last"]] if trace else None) == args.capture_window,
             "unexpected capture range")
-    require(bool(trace and "worker_cpu" in trace) == args.capture_cpu, "unexpected CPU capture")
+    require(live_capture.cpu_mode(trace or {}) == args.capture_cpu, "unexpected CPU capture")
     require(bool(result.get("capture_stages")) == bool(args.capture_window and args.live_stages),
             "unexpected stage capture")
     require(("pinned_cpus" in result) == args.pin_workers, "unexpected CPU pinning")
@@ -239,7 +239,10 @@ def main():
     parser.add_argument("--seconds", type=int)
     parser.add_argument("--read-seconds", type=int,
                         help="run only, read continuously between equal mixed halves, included in --seconds")
-    parser.add_argument("--capture-cpu", action="store_true", help="bound worker CPU time during recorded polling gaps")
+    cpu = parser.add_mutually_exclusive_group()
+    cpu.add_argument("--capture-cpu", action="store_true", help="bound worker CPU time during recorded polling gaps")
+    cpu.add_argument("--capture-attempts", action="store_const", dest="capture_cpu", const=2,
+                     help="record CPU bounds for each TLS transfer attempt as well as polling gaps")
     parser.add_argument("--capture-window", type=int, nargs=2, metavar=("FIRST", "LAST"),
                         help="run only, record inclusive scheduled seconds to LOG.capture during a read-interval trial")
     parser.add_argument("--ttl-ms", type=int, help="0 disables expiry")
@@ -260,7 +263,7 @@ def main():
                                          or args.owner_sockets or args.live_timing_fd is not None):
         parser.error("--read-seconds needs equal mixed halves, 20 sockets and no live timing")
     if args.capture_cpu and not (mutate and args.capture_window):
-        parser.error("--capture-cpu requires run and --capture-window")
+        parser.error("--capture-cpu and --capture-attempts require run and --capture-window")
     if args.capture_window:
         first, last = args.capture_window
         if not args.read_seconds or not 1 <= first <= last <= args.seconds or not (

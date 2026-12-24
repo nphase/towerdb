@@ -253,7 +253,8 @@ int main(int argc, char** argv) try {
         argc -= 4;
         argv += 4;
     }
-    const bool capture_cpu = argc > 1 && std::string_view(argv[1]) == "--capture-cpu";
+    const bool capture_attempts = argc > 1 && std::string_view(argv[1]) == "--capture-attempts";
+    const bool capture_cpu = capture_attempts || (argc > 1 && std::string_view(argv[1]) == "--capture-cpu");
     if (capture_cpu) {
         if (!capture_args)
             return 2;
@@ -439,7 +440,7 @@ int main(int argc, char** argv) try {
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
                "latency [--trace-capacity | --trace-requests | --trace-arrivals | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20|40|60 RATE SECONDS KEYS\n"
-               "latency --churn-ms N --live-range FIRST [--read-seconds N [--capture-window FIRST LAST FILE [--capture-cpu] [--live-stages]]] [--live-timing-fd FD [--live-stages]] {--verify-mget | --verify-paired} OWNERS --windows-stream "
+               "latency --churn-ms N --live-range FIRST [--read-seconds N [--capture-window FIRST LAST FILE [--capture-cpu | --capture-attempts] [--live-stages]]] [--live-timing-fd FD [--live-stages]] {--verify-mget | --verify-paired} OWNERS --windows-stream "
                "[--owner-sockets single|mixed|local|next | --queue-origins FILE | --owner-window N [--owner-lanes]] [--prepare-values [--due-sends]] --poll-workers N [--pin-workers] --tls HOST CA CERT KEY PORT SOCKETS RATE SECONDS KEYS\n"
                "live SOCKETS must be a multiple of 20 from 20 to 500\n"
                "additional connections require --windows-stream without a clock observer\n";
@@ -637,7 +638,7 @@ int main(int argc, char** argv) try {
 #endif
     bench::live::Capture capture;
     if (capture_args)
-        capture.open(capture_args, rate, seconds, capture_cpu);
+        capture.open(capture_args, rate, seconds, capture_cpu, capture_attempts);
     auto flush_stream = [&] {
         if (streaming && !std::cout.flush())
             throw std::runtime_error("incomplete streaming output");
@@ -662,7 +663,7 @@ int main(int argc, char** argv) try {
     if (read_seconds)
         std::cout << " read_seconds=" << read_seconds;
     if (capture_cpu)
-        std::cout << " capture_cpu=1";
+        std::cout << " capture_cpu=" << (capture_attempts ? 2 : 1);
     if (capture_args && live_stages)
         std::cout << " capture_stages=1";
     if (capture_args)
@@ -1204,19 +1205,35 @@ int main(int argc, char** argv) try {
                             check_gap(l, now);
                         else
                             l.last_check = now;
-                        if (!l.socket->advance(*l.pending, now, previous)) {
-                            if (l.record)
-                                l.record->visit(ns(now - start), ns(Clock::now() - start),
-                                                l.pending->remaining.empty());
+                        bool done;
+                        Clock::time_point finish;
+                        if (capture_attempts && l.record) {
+                            bool moved;
+                            const bool writing = !l.pending->remaining.empty();
+                            const auto outer = Clock::now();
+                            const auto before = bench::live::WorkerVisits::thread_ns();
+                            const auto begin = Clock::now();
+                            done = l.socket->advance(*l.pending, now, previous, &moved);
+                            finish = Clock::now();
+                            const auto after = bench::live::WorkerVisits::thread_ns();
+                            const auto stop = Clock::now();
+                            capture.attempt(l.slot).observe(writing, moved, ns(outer-start), ns(begin-start),
+                                                            ns(finish-start), ns(stop-start), before, after);
+                        } else {
+                            done = l.socket->advance(*l.pending, now, previous);
+                            if (done || l.record)
+                                finish = Clock::now();
+                        }
+                        if (l.record)
+                            l.record->visit(ns(now - start), ns(finish - start), l.pending->remaining.empty());
+                        if (!done) {
 #ifdef TOWER_SCRATCH
                             if (!tcp.empty() && !tcp[l.slot].written && l.pending->remaining.empty())
                                 tcp[l.slot].written = ns(Clock::now() - start);
 #endif
                             continue;
                         }
-                        auto finish = Clock::now();
                         if (l.record) {
-                            l.record->visit(ns(now - start), ns(finish - start), l.pending->remaining.empty());
                             visits.complete(*l.record, capture.bound(l.slot));
                             --remaining;
                         }

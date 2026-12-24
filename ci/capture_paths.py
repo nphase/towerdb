@@ -9,7 +9,7 @@ from pathlib import Path
 from durable_report import check
 from read_interval_report import capture_tables, compare, prior_wait_ranges
 from stream_check import TARGET_NS, fields, verify
-from live_capture import NS, ROW, Row, percentile, read_data
+from live_capture import NS, ROW, Row, cpu_mode, percentile, read_data
 
 SSD_FLOOR = 47_185_920  # Lower edge of the original virtual SSD minute's GET p99 bin.
 
@@ -104,7 +104,7 @@ def inspect(log):
     stream = verify(log, timing=True)
     trace = stream["capture"]
     check(all(len(w["worker_gaps"]) == 2 for w in trace["windows"]), "need two pollers")
-    data = read_data(log, trace["rows"], "worker_cpu" in trace)
+    data = read_data(log, trace["rows"], cpu_mode(trace))
     check(sha256(data).hexdigest() == trace["sha256"], "capture changed after verification")
     rows = [Row(*r) for r in ROW.iter_unpack(memoryview(data)[:trace["rows"]*ROW.size])]
     result = replay(rows, stream["live"]["rate"])

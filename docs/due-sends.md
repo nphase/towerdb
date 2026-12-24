@@ -4,6 +4,8 @@ TowerDB's [load generator](../tools/latency.cpp) can test whether sending ready 
 
 **Keep round robin as the default.** Priority reduced late GETs by 68.3% in [one valid comparison](#reversing-all-eight-positions), but missed 19 of 64 one-second targets. The other three series missed sampling boundaries. In the [complete traces](#recording-all-16-seconds), 98.9% of GETs reaching 47.186 ms had already waited that long for the previous reply. Repeat on independent hosts before changing client defaults.
 
+In a [later paired comparison](attempt-cpu.md) with a clock sample around each transfer attempt, prioritizing due sends improved scheduled GET p99 in every traced pair. It improved p99 in only one of four untraced pairs. Neither policy met the target every second.
+
 ## What changes
 
 Both policies use 20 persistent TLS connections, one outstanding request per connection and two pinned workers. G prepares the values on a third CPU shared with the reporter. T uses the same producer and [plans the socket order](../tools/due_sends.hpp) once at the start of each worker sweep. T moves at most two already due and prepared commands ahead of the first pending exchange. Earlier sockets stay in place. All retries stay in their original relative order, including partial writes. Every active socket still gets a visit in every full sweep. The bound is on visits. It puts no wall time limit on a TLS call or a host pause.

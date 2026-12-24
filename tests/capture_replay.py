@@ -9,7 +9,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
 from stream_check import TARGET_NS
-from live_capture import NS, ROW, Row, count_paused, is_get, percentile, replay, sidecar
+from live_capture import ATTEMPT, NS, ROW, Row, count_paused, is_get, percentile, replay, sidecar
 
 
 def fails(fn, reason):
@@ -47,13 +47,16 @@ late = dict(dispatch_only=2, combined=1, rtt_only=2, both=0, dispatch_ns=780000,
             rtt_ns=970000, blocked=2, blocked_ns=530000)
 
 
-def store(records, bounds=None):
+def store(records, bounds=None, samples=None):
     data = b"".join(ROW.pack(*r) for r in records)
     if bounds is not None:
         data += struct.pack(f"<{len(bounds)}q", *bounds)
+    if samples is not None:
+        data += b"".join(ATTEMPT.pack(*s) for s in samples)
     raw.write_bytes(data)
     digest = struct.unpack("<4Q", hashlib.sha256(data).digest())
-    return dict(format=2 if bounds is not None else 1, rows=len(records), **{f"sha{i}": v for i, v in enumerate(digest)})
+    return dict(format=3 if samples is not None else 2 if bounds is not None else 1,
+                rows=len(records), **{f"sha{i}": v for i, v in enumerate(digest)})
 
 
 with tempfile.TemporaryDirectory() as d:
@@ -101,6 +104,29 @@ with tempfile.TemporaryDirectory() as d:
     for i, cpu in [(0, 0), (3, -1), (4, -2)]:
         fails(lambda: timed(bounds[:i]+[cpu]+bounds[i+1:]), "worker CPU bound")
     fails(lambda: read(store(rows, bounds)), "capture size")
+
+    # Transfer brackets sit inside visits. Recompute the digest before
+    # structural tests so a bad CPU classification cannot hide behind it.
+    samples = [[1, 8, 7, 1, 1, 18, 10, 6, *([0]*8), r.finish-19, r.finish-1, 10, 6, 1, 0] for r in rows]
+
+    def attempts(i=None, value=None):
+        changed = [r.copy() for r in samples]
+        if i is not None:
+            changed[0][i] = value
+        receipt = store(rows, bounds, changed)
+        return replay(log, dict(plan, capture_cpu=2), receipt, [window], None, TARGET_NS, late)[0]
+
+    detail = attempts()["attempt_cpu"]
+    assert detail["groups"]["write"] == dict(calls=20, wall=160, active=140, off=20)
+    assert detail["groups"]["read"] == dict(calls=20, wall=360, active=200, off=120)
+    assert not detail["uncertain"] and not detail["groups"]["read_retry"]["calls"]
+    for i, v in ((0, 2), (1, 11), (3, 3), (5, 17), (8, 1), (16, rows[0].sent),
+                 (17, rows[0].finish+1), (18, -1), (18, 11), (19, 5), (20, 0), (20, 4), (21, 3)):
+        fails(lambda: attempts(i, v), "attempt")
+    receipt = store(rows, bounds, samples)
+    raw.write_bytes(raw.read_bytes()[:-1]+b"1")
+    fails(lambda: replay(log, dict(plan, capture_cpu=2), receipt, [window], None, TARGET_NS, late), "digest")
+    fails(lambda: replay(log, dict(plan, capture_cpu=1), receipt, [window], None, TARGET_NS, late), "size")
 
 # A pause on a different poller or behind an earlier reply must not count.
 # A single qualifying interval can end at the exact budget boundary.

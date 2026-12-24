@@ -648,7 +648,9 @@ def live_churn(root, owners, latency):
                 "live_churn.py", "verify", journal, log, *args, *flags, fail=True)
     # The read-only phase spans 158 rounds. Neither the SET rotation
     # nor the TTL pattern aligns at resumption. Both mixed halves wrap.
-    for prefix, flags in (("pause", []), ("captured", []), ("prepared", ["--prepare-values", "--due-sends", "--capture-cpu"])):
+    for prefix, flags in (("pause", []), ("captured", []),
+                          ("prepared", ["--prepare-values", "--due-sends", "--capture-cpu"]),
+                          ("attempts", ["--prepare-values", "--due-sends", "--capture-attempts"])):
         journal, log = root/f"{prefix}.db", root/f"{prefix}.log"
         with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, server):
             endpoint = [HOST, str(port), root]
@@ -666,6 +668,9 @@ def live_churn(root, owners, latency):
                                                      "--due-sends", *bad, fail=True)
                 assert b"--capture-cpu" in execute("live_churn.py", "run", journal, log, *run,
                                                    "--read-seconds", "2", "--capture-cpu", fail=True)
+                assert b"--capture-attempts" in execute("live_churn.py", "run", journal, log, *run,
+                    "--capture-window", "2", "4", "--read-seconds", "2",
+                    "--capture-cpu", "--capture-attempts", fail=True)
             start_at = 2 if flags else 1
             capture = [] if prefix == "pause" else ["--capture-window", str(start_at), "4"]
             if capture:
@@ -683,6 +688,11 @@ def live_churn(root, owners, latency):
             if capture:
                 trace = result["capture"]
                 assert ("worker_cpu" in trace) == bool(flags)
+                assert ("attempt_cpu" in trace) == (prefix == "attempts")
+                if "attempt_cpu" in trace:
+                    groups = trace["attempt_cpu"]["groups"]
+                    assert groups["write"]["calls"] >= trace["rows"] and groups["read"]["calls"] >= trace["rows"]
+                    assert groups["read_retry"]["calls"] > 0
                 assert trace["rows"] == (5-start_at)*1580
                 assert [w["second"] for w in trace["windows"]] == list(range(start_at, 5))
             assert ("due_sends" in result) == bool(flags)
@@ -707,7 +717,7 @@ def live_churn(root, owners, latency):
                 assert recovered["capture"] == trace
                 raw = log.with_name(log.name + ".capture")
                 data = raw.read_bytes()
-                assert len(data) == trace["rows"] * (136 if flags else 128)
+                assert len(data) == trace["rows"] * (312 if prefix == "attempts" else 136 if flags else 128)
                 for bad, reason in ((data[:-1], b"capture size"), (data+b"x", b"capture size"),
                                     (data[:-1]+bytes([data[-1] ^ 1]), b"capture digest")):
                     raw.write_bytes(bad)

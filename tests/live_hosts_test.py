@@ -61,6 +61,7 @@ def handshake(greeting, *messages):
 reject(handshake, dict(hello, client="b"*64))
 reject(handshake, dict(hello, plan=dict(plan, order="FG")))
 reject(handshake, dict(hello, plan=dict(plan, capture_cpu=True)))
+reject(handshake, dict(hello, plan=dict(plan, capture_cpu=2)))
 reject(handshake, dict(hello, salt=""))
 assert handshake(hello).cpus == [2, 4, 6]
 state = SimpleNamespace(done=16000, count=16000, seed=bytes(32), step=3)
@@ -86,6 +87,11 @@ with TemporaryDirectory() as tmp:
     got, sample = issue(via, "counters", message, b"log", b"trace")
     assert got["client_cpus"] == [2, 4, 6] and sample["written"] == written
     assert (via/"stream.txt.capture").read_bytes() == b"trace"
+    with patch.object(args, "capture_cpu", 2), patch.dict(plan, capture_cpu=2):
+        with patch.dict(result["capture"], worker_cpu={}):
+            reject(issue, fresh(), "counters", message, b"log", b"trace")
+            with patch.dict(result["capture"], attempt_cpu={}):
+                issue(fresh(), "counters", message, b"log", b"trace")
     priority = dict(message, trial="1-T")
     reject(issue, fresh("1-T"), "counters", priority, b"log", b"trace")
     with patch.dict(result, due_sends={}):

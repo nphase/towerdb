@@ -131,7 +131,7 @@ class Peer:
                 f.write(receive(self.stream, live_capture.size(live_capture.LIMIT, self.plan["capture_cpu"])))
         result = live_churn.inspect(log, state, trial.OWNERS)
         check(result["pinned_cpus"] == self.cpus and result["digest"] == message["digest"]
-              and ("worker_cpu" in result.get("capture", {})) == (paired and self.plan["capture_cpu"])
+              and live_capture.cpu_mode(result.get("capture", {})) == (paired and self.plan["capture_cpu"])
               and paired == bool(result.get("capture_stages"))
               and ("preparation" in result) == folder.name.endswith(("-G", "-T"))
               and ("due_sends" in result) == folder.name.endswith("-T")
@@ -185,7 +185,7 @@ def client(args):
             if record:
                 cmd.extend(["--capture-window", *map(str, args.window), "--live-stages"])
                 if args.capture_cpu:
-                    cmd.append("--capture-cpu")
+                    cmd.append("--capture-attempts" if args.capture_cpu == 2 else "--capture-cpu")
             if mode in ("G", "T"):
                 cmd.append("--prepare-values")
             if mode == "T":
@@ -239,7 +239,10 @@ def main():
     parser.add_argument("--order", choices=client_placement.PINNED, default="GF")
     parser.add_argument("--window", type=int, nargs=2, default=[6, 11])
     parser.add_argument("--even-pairs", action="store_true")
-    parser.add_argument("--capture-cpu", action="store_true", help="bound CPU time inside client polling gaps")
+    cpu = parser.add_mutually_exclusive_group()
+    cpu.add_argument("--capture-cpu", action="store_true", help="bound CPU time inside client polling gaps")
+    cpu.add_argument("--capture-attempts", action="store_const", dest="capture_cpu", const=2,
+                     help="also measure CPU bounds around TLS transfer attempts")
     parser.add_argument("--capture-target", action="store_true", help="include the server-local SPDK target poller")
     args = parser.parse_args()
     args.port = 6502

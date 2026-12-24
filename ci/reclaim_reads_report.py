@@ -535,7 +535,8 @@ def compare(folder, order, *, settled=False, post_cleanup=None):
         check(len(captured) == len(results) or (order in client_placement.EVEN_PAIRS and captured == [3, 4, 7, 8]),
               "missing or unmatched captured trials")
         check(len({(t["capture"]["first"], t["capture"]["last"], "paired" in t,
-                    "poller" in t.get("paired", {}), "worker_cpu" in t["capture"])
+                    "poller" in t.get("paired", {}), "worker_cpu" in t["capture"],
+                    "attempt_cpu" in t["capture"])
                    for t in results if "capture" in t}) == 1,
               "different capture windows across trials")
     return results

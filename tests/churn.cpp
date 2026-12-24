@@ -113,9 +113,51 @@ void due_sends() {
     }
 }
 
+void calibrate_attempts() {
+#if defined(__linux__) && defined(CLOCK_THREAD_CPUTIME_ID)
+    using namespace bench::live;
+    auto wall = [] {
+        using namespace std::chrono;
+        return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+    };
+    auto measure = [&](bool sleep) {
+        AttemptCPU sample;
+        const auto outer = wall();
+        const auto before = WorkerVisits::thread_ns();
+        const auto begin = wall();
+        if (sleep)
+            std::this_thread::sleep_for(25ms);
+        else {
+            const auto stop = WorkerVisits::thread_ns()+5'000'000;
+            while (WorkerVisits::thread_ns() < stop) {}
+        }
+        const auto end = wall();
+        const auto after = WorkerVisits::thread_ns();
+        sample.observe(false, false, outer, begin, end, wall(), before, after);
+        return sleep ? sample.off : sample.active;
+    };
+    // Leave room for preemption during the clock reads themselves.
+    for (int i = 0; i < 3; ++i)
+        if (measure(true) >= 10'000'000 && measure(false) >= 2'000'000)
+            return;
+    require(false);
+#endif
+}
+
 void capture_window() {
     using namespace bench::live;
     CaptureRow a, b;
+    AttemptCPU sample;
+    sample.observe(true, true, 0, 10, 110, 120, 100, 190);
+    require(sample.buckets[0].wall == 100 && sample.active == 70 && sample.off == 10);
+    sample.observe(false, false, 150, 170, 270, 280, 191, 194);
+    require(sample.kind == 0 && sample.buckets[3].off == 97 && !sample.buckets[3].active);
+    sample.observe(true, false, 300, 330, 530, 540, 194, 435);
+    require(sample.uncertain == 1 && !sample.active && !sample.off && sample.kind == 2);
+    sample.observe(false, true, 600, 610, 1000, 1010, 440, 460);
+    require(sample.start == 610 && sample.stop == 1000 && !sample.active && sample.off == 370);
+    reject([&] { sample.observe(false, true, 2, 3, 1, 4, 0, 1); });
+    reject([&] { sample.observe(false, true, 1, 2, 3, 4, 10, 9); });
     WorkerVisits worker;
     worker.mark(-20);
     worker.mark(10);
@@ -335,6 +377,7 @@ int main() {
     prepared_values();
     owner_window();
     due_sends();
+    calibrate_attempts();
     capture_window();
     live_schedule();
     // Overflow must preserve the unread entries. Exercise repeated reuse.

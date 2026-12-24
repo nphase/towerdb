@@ -2,6 +2,8 @@
 
 **In the [eight-run comparison](#eight-runs-with-alternating-controls), the client was handling another connection during at least 250 µs of the delay for 993 ready GETs.** In six [matched local recordings](live-pair.md), 5,972 GETs spent at least 250 µs between the lane becoming free and the first send attempt. Of these, 5,626 still spent that long waiting **after** command preparation. For 3,900 of them at least 250 µs of that wait coincided with recorded polling gaps. Earlier recordings lack thread CPU samples. A gap can contain other work, time asleep or a delay in scheduling.
 
+The [transfer attempt comparison](attempt-cpu.md) adds separate clock bounds for retries and calls moving bytes. Across sixteen runs, scheduling due sends first won four of four traced pairs and one of four controls. Keep the clock probes off during ordinary timing.
+
 ## How much time remains after preparation?
 
 [The report](../ci/worker_cpu_report.py) starts the dispatch clock at the later of the scheduled arrival and completion of the preceding exchange on that lane. After preparation also excludes the time until the current command is ready. Gap and off-CPU counts use only this last interval. The last three columns sum milliseconds across requests whose post-preparation wait reached 250 µs. Many GETs can wait through one pause. Do not interpret these sums as elapsed time on the host.
