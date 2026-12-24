@@ -639,10 +639,14 @@ static void grouped_cuts(bool combine, bool probes = false, bool warm_keys = fal
 
 // One seven-record command, including a run that must stop before
 // the two-page gap at the end of the ring. Only stable bytes survive.
-static void multi_set_cuts() {
+static void multi_set_cuts(bool compact, bool compact_reopen) {
     using testing::require;
     constexpr auto format = Engine::Format::ring;
     size_t traces = 0;
+    const auto width = compact ? Engine::RingIndex::compact : Engine::RingIndex::standard;
+    const auto reopen = compact_reopen ? Engine::RingIndex::compact : Engine::RingIndex::standard;
+    // All four compact fingerprints collide at home slot 39 of 40.
+    constexpr uint64_t ids[] = {98378, 183250, 216948, 248846};
     for (bool wrap : {false, true}) {
         const int runs = wrap ? 3 : 2;
         for (bool nx : {false, true}) {
@@ -666,6 +670,14 @@ static void multi_set_cuts() {
                 db.put({"prior", "durable"});
                 for (size_t i = 0; i < 7; ++i) {
                     args.emplace_back(256, char(i));
+                    if ((compact || compact_reopen) && i < 4) {
+                        auto& key = args.back();
+                        key.assign(256, '\0');
+                        for (size_t j = 0; j < 8; ++j)
+                            key[248+j] = char(ids[i] >> (8*j));
+                        const auto hash = hash_key(key);
+                        require(hash % 40 == 39 && uint16_t((hash >> 32) ^ (hash >> 56)) == 2245);
+                    }
                     if (!nx)
                         db.put({args.back(), "old"});
                     args.emplace_back(8192, char(i+1));
@@ -680,7 +692,7 @@ static void multi_set_cuts() {
                     ReplyTarget writer;
                     const bool ack = cut == runs+3;
                     {
-                        Engine db(media, 32, false, format);
+                        Engine db(media, 32, false, format, {}, width);
                         Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, false,
                                   {1, false, true});
                         media.remaining = cut;
@@ -696,7 +708,7 @@ static void multi_set_cuts() {
                     require(writer.output == (ack ? nx ? ":1\r\n" : "+OK\r\n" : ""));
                     media.cache = media.stable;
                     media.remaining = -1;
-                    Engine cold(media, 32, false, format);
+                    Engine cold(media, 32, false, format, {}, reopen);
                     require(cold.get("prior", 0)->value == "durable");
                     const bool applied = cold.epoch() == 3;
                     require((applied || cold.epoch() == 2) && (!ack || applied));
@@ -713,7 +725,9 @@ static void multi_set_cuts() {
             }
         }
     }
-    std::cout << traces << " coalesced MSET and MSETNX fault traces passed" << std::endl;
+    require(traces == 468);
+    std::cout << traces << " coalesced MSET and MSETNX fault traces passed, compact=" << compact
+              << " compact_reopen=" << compact_reopen << std::endl;
 }
 
 static void full_set_cuts() {
@@ -1763,7 +1777,9 @@ int main() {
         grouped_cuts(combine, true, true);
     }
     full_set_cuts();
-    multi_set_cuts();
+    for (bool compact : {false, true})
+        for (bool reopen : {false, true})
+            multi_set_cuts(compact, reopen);
     copy_cuts(true, false, false, true);
     for (bool repeat : {false, true}) {
         reuse_cuts(false, repeat);

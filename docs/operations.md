@@ -12,6 +12,10 @@ Stop the single-node server first. Keep an independent backup of each shard file
 
 The tool acquires an exclusive lock on the read-only source, validates the selected commit and replays its records. Copy creates a new file exclusively, streams latest indexed versions, preserves expiry, commits and replays to compare every value. It refuses to overwrite a destination. Failed copies must not be used. Start with --file build/demo/repacked to check the copy. A successful verify does not certify the other bank, hardware integrity or the freshness of the selected commit. Investigate any unexpected rollback in generation. Never edit the original during recovery.
 
+For circular logs, `towerctl --compact-index verify FILE MAX_KEYS` and `towerctl --compact-index copy FILE MAX_KEYS NEW_FILE` use [ten-byte slots](compact-index.md) during offline replay. The same leading flag works with `verify-tcp`, `verify-pcie` and `verify-set`. Use the original per-owner key limit. The option changes only the in-memory index. Both widths validate the committed bytes and the full keys. Bank images require the default mode.
+
+A copy keeps the source index and one destination index live. It releases the writer's index before it independently reopens the copy and compares values and expiry deadlines. Allow for two sets of slots and metadata. Direct multi-owner verification checks one owner at a time. The snapshot installer retains its standard index.
+
 [Upgrade test](../ci/upgrade.sh) builds the first disk-backed network version bd71503 from Git history, opens its data with the current binary, checkpoints and verifies an older binary can read the new state. Requires a non-shallow clone. Changes that invalidate this test require a new version and explicit migration plan. The initial volatile Store experiment did not have this disk format.
 
 ## Offline shard-set backup and restore

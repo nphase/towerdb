@@ -177,10 +177,13 @@ void Engine::preflight_slice(Device& device, bool initialize, Format format) {
 }
 
 Engine::Engine(Device& device, size_t max_keys, bool initialize, Format format,
-               std::optional<ReplayOwner> owner)
+               std::optional<ReplayOwner> owner, RingIndex index)
     : io(device), capacity(max_keys), span((io.blocks - 2) / (format == Format::ring ? 1 : 2)),
-      active(max_keys, 0, format == Format::ring ? Layout::counted_linear : Layout::linear),
+      active(max_keys, 0, format != Format::ring ? Layout::linear :
+             index == RingIndex::compact ? Layout::compact_linear : Layout::counted_linear),
       ring(format == Format::ring) {
+    if (!ring && index != RingIndex::standard)
+        throw std::invalid_argument("compact index requires circular log");
     static_assert(Index::location_mask == ((has_ttl << 1) - 1));
     if (owner && (initialize || owner->count > 64 || owner->id >= owner->count))
         throw std::invalid_argument("invalid replay owner");
@@ -630,6 +633,10 @@ std::optional<Engine::ReadPlan> Engine::plan_get(View key) const {
 }
 
 std::optional<Engine::ReadPlan> Engine::plan_after(View key, uint64_t previous) const {
+    return plan_candidate(candidate_after(key, previous));
+}
+
+Index::Probe Engine::candidate_after(View key, uint64_t previous) const {
     // Collision only. Locate the verified non-match before considering
     // the next fingerprint, without loading that extent a second time.
     bool seen = false;
@@ -641,7 +648,7 @@ std::optional<Engine::ReadPlan> Engine::plan_after(View key, uint64_t previous) 
     });
     if (!seen)
         throw std::logic_error("stale read candidate");
-    return plan_candidate(p);
+    return p;
 }
 
 std::optional<Engine::ReadPlan> Engine::plan_candidate(Index::Probe p) const {

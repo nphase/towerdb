@@ -356,6 +356,65 @@ void shared_packed(bool collision, bool sectors = false) {
     require(!a.awaiting_reply && a.output == bulk("first") && r.cached_gets == 1);
 }
 
+void compact_chain(bool oldest, bool sectors, bool detach) {
+    Media io;
+    io.oldest_first = oldest;
+    Engine db(io, 32, true, Engine::Format::ring, {}, Engine::RingIndex::compact);
+    // Same home (39 of 40) and compact tag, all four full hashes distinct.
+    std::string keys[4];
+    size_t n = 0;
+    for (uint64_t id : {98378, 183250, 216948, 248846}) {
+        auto& key = keys[n++];
+        key.resize(256);
+        for (int j = 0; j < 8; ++j)
+            key[248 + j] = char(id >> (8 * j));
+        if (n < 4) {
+            db.put({key, std::string(8192, char(n)), n == 2 ? 1001u : 0u});
+            db.commit();
+        }
+    }
+    VirtualClock::State clock;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 4, false, false, {clock});
+    r.enable_shared_gets();
+    if (sectors) {
+        io.sector = 512;
+        r.enable_sector_gets();
+    }
+    io.forbid_sync = true;
+    ReplyTarget a, b, c, d;
+    send(r, a, {"GET", keys[0]});
+    send(r, b, {"GET", keys[1]});
+    send(r, c, {"GET", keys[2]});
+    send(r, d, {"GET", keys[3]}, true);
+    require(r.submitted == 1 && r.shared_gets == 3);
+    if (detach)
+        r.disconnect(c);
+    clock.wall = 1002; // TTL decisions must survive follow-up reads.
+    r.shutdown();
+    io.forbid_sync = false;
+    require(a.output == bulk(std::string(8192, 1)) && b.output == bulk(std::string(8192, 2)));
+    require(c.output == (detach ? "" : bulk(std::string(8192, 3))) && d.output == "_\r\n");
+    require(r.submitted == (detach ? 4u : 6u) && io.released == r.submitted && io.order.empty());
+    // The same DMA slot now changes from the alias to the requested key.
+    // A short second transfer must fail without a partial reply or a miss.
+    if (!detach) {
+        ReplyTarget retry;
+        io.forbid_sync = true;
+        send(r, retry, {"GET", keys[2]});
+        r.advance();
+        require(r.submitted == 8 && io.released == 7 && io.order.size() == 1);
+        io.truncate_slot = io.order.front();
+        try {
+            r.advance();
+            require(false);
+        } catch (const std::runtime_error& e) {
+            require(View(e.what()) == "invalid DMA read size");
+        }
+        require(retry.output.empty() && io.released == 8 && io.order.empty());
+        io.forbid_sync = false;
+    }
+}
+
 void sector_slices(Engine::Format format) {
     Media io;
     io.sector = 512;
@@ -2449,7 +2508,9 @@ void staged_collision(bool cache) {
     auto issued = r.submitted;
     send(r, probe, {"GET", other});
     r.shutdown();
-    require(probe.output == bulk("safe") && r.submitted == issued + !cache);
+    // The next cold candidate uses a second asynchronous submission.
+    // A warm chain must complete without issuing either command.
+    require(probe.output == bulk("safe") && r.submitted == issued + (cache ? 0 : 2));
     io.configure_cache(0);
     Engine recovered(io, 4);
     require(recovered.size() == 2 && recovered.get(first, 0)->value == v);
@@ -4403,6 +4464,10 @@ int main() {
         shared_packed(option, true);
         shared_bad_read(option, true);
     }
+    for (bool oldest : {false, true})
+        for (bool sectors : {false, true})
+            for (bool detach : {false, true})
+                compact_chain(oldest, sectors, detach);
     sector_slices(Engine::Format::ring);
     sector_slices(Engine::Format::banks);
     shared_sparse();

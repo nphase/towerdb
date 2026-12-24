@@ -91,22 +91,24 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         capture_even_pairs=False, capture_stages=False, peer=None, capture_target=False, capture_cpu=False,
         owner_window=None, trace_sockets=False, roomy_log=False, coalesce_sets=False, sweep=None,
         audit_recovery=False, compare_verifiers=False, paired_verifier=False, coalesce_mset=False,
-        restore_sets=False, flush_order=None):
-    if flush_order:
+        restore_sets=False, flush_order=None, compact_order=None):
+    order = compact_order or flush_order
+    if order:
         check(not (comparison or sweep or peer or trace or stages or settle or sockets or post_cleanup or
-                   trace_sockets or compare_verifiers or read_seconds) and reopen_pct == 95 and
-              all(a in "IiAa" for a in flush_order), "invalid AIO target comparison")
-        # Keep the server on the baseline 75% policy in every target trial.
-        comparison = "A" * len(flush_order)
-    check(not coalesce_mset or flush_order or not (comparison or sweep), "MSET load requires a plain server")
+                   trace_sockets or compare_verifiers or read_seconds or (compact_order and flush_order))
+              and reopen_pct == 95 and all(a in ("SC" if compact_order else "IiAa") for a in order),
+              "invalid target or index comparison")
+        # Keep the server on the baseline 75% policy in every trial.
+        comparison = "A" * len(order)
+    check(not coalesce_mset or order or not (comparison or sweep), "MSET load requires a plain server")
     check(not paired_verifier or sweep, "paired preflight and recovery require a fixed-work sweep")
     verifier = ["--native-verifier", "./live_verify", "--paired-pttl"] if paired_verifier else []
     check(not compare_verifiers or not (comparison or sweep or peer or post_cleanup),
           "verifier comparison needs a single local trial")
     check(not restore_sets or not (comparison or sweep or peer or post_cleanup or compare_verifiers),
           "backup and restore require a single local trial")
-    audit_recovery = bool(audit_recovery or restore_sets or flush_order)
-    check(not audit_recovery or ((sweep or restore_sets or flush_order) and reopen_pct == 95),
+    audit_recovery = bool(audit_recovery or restore_sets or order)
+    check(not audit_recovery or ((sweep or restore_sets or order) and reopen_pct == 95),
           "offline audit requires a sweep or restored sets and 95% reopen")
     if sweep is not None:
         check(sweep and not any((comparison, trace, stages, post_cleanup, publications, join,
@@ -456,7 +458,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     interrupted = []
     for trial, arm in enumerate(sweep or comparison, 1):
         mode = None if sweep else arm
-        folder = output/(arm.name if sweep else f"{trial}-{flush_order[trial-1] if flush_order else mode}")
+        folder = output/(arm.name if sweep else f"{trial}-{order[trial-1] if order else mode}")
         folder.mkdir()
         print("restoring", folder.name, count, flush=True)
         with tempfile.TemporaryDirectory(dir=root) as tmp:
@@ -472,6 +474,22 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                         os.fsync(out.fileno())
                     copies[dest] = ident
                 check([checksum(path) for path in copies] == baseline, "image copy mismatch")
+            if compact_order:
+                compact = compact_order[trial-1] == "C"
+                extra = ["--compact-index"] if compact else []
+                with trial_target(copies, 2 * trial, folder, pollers=1) as counters:
+                    with serve(OWNERS, *flags, *extra, **opts) as (proc, client):
+                        initial = counters()
+                        result, info, _ = issue(proc, client, folder)
+                    final = counters()
+                check(info["ring_start_pct"] == 75 and info["coalesce_mset"] == coalesce_mset and
+                      info["compact_index"] == compact, "changed server options")
+                digests.add(recover(folder, copies, result, info, final["bytes_written"],
+                                    epoch=2*trial+1, initial=initial, final=final, hashes=baseline,
+                                    owners=owner_progress(info), compact=compact,
+                                    index_bytes=info["index_bytes_per_shard"]))
+                check(len(digests) == 1, "changed workload in index comparison")
+                continue
             if flush_order:
                 from flush_trial import recording
                 with recording(folder, flush_order[trial-1], seconds*rate) as (flush, clock):

@@ -102,6 +102,8 @@ The [original MGET series](async-mget.md#concurrent-encrypted-traffic) and [matc
 
 ## Recent latency and capacity checks
 
+[Compact circular slots](compact-index.md) passed 250 million locator checks per full lookup pass, 1,872 modeled MSET and MSETNX fault traces across both widths, and two opposite-width restarts with 262,144 values each. Forced aliases covered native and Seastar recovery after expiry and wrap. The four mixed minutes are a separate fixed-work comparison.
+
 [Grouped SET data writes](set-runs.md) passed 354 modeled fault cases, 90 cross-runtime checks after ten process exits and 18,400 key checks after four mixed runs. The two enabled arms used 2,993 data commands for 5,554 shared extents. The GET p99 comparisons split. The feature remains experimental.
 
 **129 of 1003 runs** accepted every scheduled operation and had scheduled-arrival GET p99 under 250 µs. The first 49 passes used four owners and loopback. Eight used [4,096 maximum-size records at low occupancy](wide.md). With 4,608 records at 84.4% live occupancy, 19 passed in [64 write and pacing trials](write-delays.md) and 22 passed in [52 further trials](client-pacing.md). All eight one-minute runs at 32,000/s missed the target.

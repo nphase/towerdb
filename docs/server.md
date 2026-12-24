@@ -264,6 +264,12 @@ The experimental `--yield-reads` option requires `--reactor --overlap-reads`. On
 
 `--work-budgets` enables `--yield-reads` and applies [fixed limits per pass](scheduling.md) to new and queued work together. INFO exposes `work_budgets`, `reactor_read_budget_stops` and `reactor_group_budget_stops`. A stop counts a deferral at admission or an attempt to resume a queue head after its allowance ran out. Other dependencies can also block the same command. These counters can overlap with read yields. On a single reactor, `reactor_expired` counts expiry events during maintenance, including checkpoint copying.
 
+## Compact circular index
+
+Add `--compact-index` to a `--ring` launch to use ten bytes per slot in place of the default twelve. The option is per process and applies to every owner. Restarting with the option removed rebuilds the standard index from the same records. Allow enough RAM for the larger allocation on rollback. No device initialization or data conversion is needed.
+
+For a circular log, the `compact_index` field in `INFO` is 0 or 1. `index_bytes_per_shard` reports the slot allocation for one owner. Multiply by `shards` for the total. Add expiry metadata, caches, network buffers, DMA and process overhead separately. A shorter fingerprint can require extra storage reads. See the [measurements and cold restart tests](compact-index.md) before enabling this option.
+
 ## Live NVMe latency counters
 
 Add `--nvme-stats` to a durable SPDK reactor to see slow commands in Redis `INFO` while the server is running. This works on a single native or Seastar shard and on native reactor groups. It is off by default. The mode reuses the progress recorder's command slots and cannot share them with `--trace-progress` or `--owner-watch-fd`. It samples a monotonic clock during polling, so keep a separate run with the option off when comparing latency.

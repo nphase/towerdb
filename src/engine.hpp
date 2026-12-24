@@ -27,6 +27,7 @@ struct Full : std::runtime_error {
 class Engine {
   public:
     enum class Format { banks, ring };
+    enum class RingIndex { standard, compact };
     // A standalone backup has no embedded slice identity. Validate routing
     // during offline replay, before any replacement writes.
     struct ReplayOwner {
@@ -201,7 +202,8 @@ class Engine {
     // Convert only a validated committed layout, without replay or initialization.
     static FileImage file_image(Device& device);
     Engine(Device& device, size_t max_keys, bool initialize = false, Format format = Format::banks,
-           std::optional<ReplayOwner> owner = {});
+           std::optional<ReplayOwner> owner = {}, RingIndex index = RingIndex::standard);
+    size_t index_bytes() const { return active.index.bytes(); }
     std::optional<Record> get(View key, uint64_t now);
     // Valid only until the next mutation, maintenance pass or bank switch.
     struct ReadPlan {
@@ -210,14 +212,15 @@ class Engine {
     };
   private:
     std::optional<ReadPlan> plan_candidate(Index::Probe candidate) const;
+    Index::Probe candidate_after(View key, uint64_t previous) const;
     std::optional<ReadPlan> plan_overwrite(View key) const;
 
   public:
     std::optional<ReadPlan> plan_get(View key) const;
     // Continue a full-key collision search on an unchanged, sealed index.
     std::optional<ReadPlan> plan_after(View key, uint64_t previous) const;
-    // Value pieces borrow the supplied pages. A collision requires a fresh
-    // full-key lookup, which may evict the cache pages supplied here.
+    // Value pieces borrow the supplied pages. A collision carries no
+    // borrowed bytes and can continue with the next matching tag.
     struct Candidate {
         enum State { hit, expired, collision } state;
         PageViews value{};

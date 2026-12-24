@@ -20,7 +20,7 @@ from route_capacity import LIMIT, parse, plan
 import capacity_journal as progress
 
 
-def run(root, mode, state, counts, *, combine=None, pages=32768, pollers=None):
+def run(root, mode, state, counts, *, combine=None, pages=32768, pollers=None, indexes=None):
     geometry = Geometry(pages, OWNERS)
     check(max(counts) <= geometry.keys, "load will exceed the clean range")
     if combine is not None:
@@ -40,6 +40,10 @@ def run(root, mode, state, counts, *, combine=None, pages=32768, pollers=None):
     for epoch, label in enumerate(("load", "verify")):
         print(mode, label, file=sys.stderr, flush=True)
         args = ["--initialize"] if not epoch else []
+        if indexes is not None:
+            args.extend(["--nvme-stats", "--cache-mib", "0"])
+            if indexes[epoch]:
+                args.append("--compact-index")
         if combine and not epoch:
             args.append("--coalesce-mset")
         with target(root, images, epoch, pollers=pollers) as media:
@@ -47,6 +51,8 @@ def run(root, mode, state, counts, *, combine=None, pages=32768, pollers=None):
             with serve(OWNERS, "--ring", *args, **opts) as (proc, client):
                 open_ns = time.monotonic_ns() - started
                 stage = dict(initial=client.dbsize(), native_mtls=client.info()["native_mtls"])
+                if indexes is not None:
+                    stage["opening_reads"] = media()["num_read_ops"]
                 cmd = [sys.executable, "-B", LOADER, "verify" if epoch else "resume",
                        journal, HOST, "6502", root, "--workers", str(WORKERS), "--socket-timeout", "60"]
                 if not epoch and mode == "MSETNX":
@@ -56,6 +62,12 @@ def run(root, mode, state, counts, *, combine=None, pages=32768, pollers=None):
                     done = progress.read(db)
                 check(done == replace(state, done=state.count), "changed or incomplete journal")
                 stage["snapshot"] = snapshot(client, counts, 0, geometry)
+                if indexes is not None:
+                    info = client.info()
+                    check(info["compact_index"] == indexes[epoch] and info["cache_mib"] == 0,
+                          "wrong index or enabled cache")
+                    stage.update(compact=bool(info["compact_index"]), slot_bytes=info["index_bytes_per_shard"],
+                                 nvme_reads=[info[f"reactor_{i}_nvme_read_commands"] for i in range(OWNERS)])
                 if combine is not None:
                     mset_counters(stage, client)
                     check(stage["combine"] == (combine and not epoch), "incorrect write policy")
@@ -63,6 +75,10 @@ def run(root, mode, state, counts, *, combine=None, pages=32768, pollers=None):
                 kill(proc)
             counters = media()
             stage["controller_bytes"] = counters["bytes_written"]
+            if indexes is not None:
+                stage["closing_reads"] = counters["num_read_ops"]
+                check([b-a for a, b in zip(stage["opening_reads"], stage["closing_reads"])] == stage["nvme_reads"],
+                      "unaccounted reads")
             if combine is not None:
                 stage["controller_writes"] = counters["num_write_ops"]
                 stage["target_cpus"] = sorted(g["cpu"] for g in counters["groups"])

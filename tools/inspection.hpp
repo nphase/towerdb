@@ -67,14 +67,15 @@ class InspectionDevice final : public Device {
 
 template <class Service>
 std::vector<std::string> verify_images(const std::vector<std::unique_ptr<Device>>& owners,
-                                       size_t keys, Service service) {
+                                       size_t keys, Service service,
+                                       Engine::RingIndex index = Engine::RingIndex::standard) {
     if (!keys || keys > 100'000'000'000ULL)
         throw std::invalid_argument("invalid capacity");
     std::vector<std::string> summaries;
     inspect_images(owners, service, [&](const auto& images) {
         for (size_t i = 0; i < owners.size(); ++i) {
             InspectionDevice view(*owners[i], service);
-            Engine db(view, keys, false, images[i].format, Engine::ReplayOwner{i, owners.size()});
+            Engine db(view, keys, false, images[i].format, Engine::ReplayOwner{i, owners.size()}, index);
             summaries.push_back(commit_summary(images[i], db));
         }
     }, "verification");

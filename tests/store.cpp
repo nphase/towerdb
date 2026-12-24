@@ -75,9 +75,9 @@ void exercise(Layout layout) {
     }
 }
 
-static void counted_paths() {
-    Index index(514, Layout::counted_linear);
-    CHECK(index.bytes() == index.slots() * 12);
+static void counted_paths(Layout choice) {
+    Index index(514, choice);
+    CHECK(index.bytes() == index.slots() * (choice == Layout::compact_linear ? 10 : 12));
     const auto home = index.slots() - 2;
     auto find = [&](uint64_t id) {
         return index.find(home, [=](uint64_t a) { return a == id; });
@@ -125,8 +125,9 @@ static void counted_paths() {
 }
 
 int main() {
-    counted_paths();
-    for (auto layout : {Layout::linear, Layout::bucket4, Layout::counted_linear}) {
+    counted_paths(Layout::counted_linear);
+    counted_paths(Layout::compact_linear);
+    for (auto layout : {Layout::linear, Layout::bucket4, Layout::counted_linear, Layout::compact_linear}) {
         exercise(layout);
         Store collisions(100, [](View) -> uint64_t { return 0x300000001ULL; }, layout);
         for (int i = 0; i < 100; ++i)

@@ -275,6 +275,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [ ] Run the same live schedule with a dedicated client and separate storage host. Measure client CPU per verified reply, unfinished commands and controller service at fixed load before increasing concurrency again.
 - [x] [Check scheduled and drained SETs against live owner counts](docs/turnover.md). Compare both sides of the predicted threshold and measure the controller bytes separately from initial loading.
 - [x] [Replay the exact 100 billion ID schedule](docs/live-churn.md#checking-each-owner) for four and 64 owners. Reconcile owner populations after restart and separate acknowledged writes at the deadline from final totals after draining.
+- [x] [Compare compact circular indexes](docs/compact-index.md) across 250 million entries, native and Seastar collisions, opposite-width cold scans, simulated power loss and steady 85/15 traffic.
+- [ ] Measure compact slot cost on an independent physical SSD with skew and cold misses. Include end-to-end p99, controller reads per lookup and full cold recovery at the same per-owner capacity.
+
 - [x] [Count hash routing for 100 billion IDs](docs/route-capacity.md), size equal slices and verify admission and recovery on small live reactors.
 - [x] [Load and verify bounded ranges of live 8 KiB values](docs/live-capacity.md) through four-owner SPDK restart. Cross-check both ends of the 100B population and test refusals at the predicted limit.
 - [x] [Use multiple NVMe controllers on one host](docs/nvme-set.md). Bind owners to persistent device identities. Refuse missing, duplicated and reordered members before writing. Verify export and restore on RAM-backed targets.

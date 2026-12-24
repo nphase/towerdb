@@ -20,6 +20,16 @@ static size_t positive(View text, size_t limit, const char* error) {
 #endif
 
 int main(int argc, char** argv) try {
+    auto index = Engine::RingIndex::standard;
+    if (argc > 1 && View(argv[1]) == "--compact-index") {
+        const View command = argc > 2 ? argv[2] : "";
+        if (command != "verify" && command != "copy" && command != "verify-tcp" &&
+            command != "verify-pcie" && command != "verify-set")
+            throw std::invalid_argument("--compact-index requires verify or copy of a circular log");
+        index = Engine::RingIndex::compact;
+        --argc;
+        ++argv;
+    }
     if (argc == 4 && (View(argv[1]) == "health-set" || View(argv[1]) == "health-pcie" ||
                       View(argv[1]) == "health-tcp")) {
 #ifdef TOWER_SPDK
@@ -88,7 +98,7 @@ int main(int argc, char** argv) try {
         auto devices = View(argv[1]) == "verify-set"
                            ? open_nvme_layout(argv[2], shards)
                            : open_nvme_set(argv[2], 1, View(argv[1]) == "verify-tcp", shards);
-        auto commits = verify_images(devices.owners, keys, [&] { devices.admin->service(); });
+        auto commits = verify_images(devices.owners, keys, [&] { devices.admin->service(); }, index);
         // Print nothing until every owner and the second descriptor scan pass.
         for (size_t i = 0; i < commits.size(); ++i)
             std::cout << "owner=" << i << ' ' << commits[i] << '\n';
@@ -114,8 +124,8 @@ int main(int argc, char** argv) try {
     if (argc < 4 ||
         !((View(argv[1]) == "verify" && argc == 4) || (View(argv[1]) == "copy" && argc == 5)))
         throw std::invalid_argument(
-            "towerctl verify FILE MAX_KEYS | towerctl copy FILE MAX_KEYS NEW_FILE | "
-            "towerctl verify-tcp|verify-pcie|verify-set TRANSPORT_OR_MAP SHARDS MAX_KEYS | "
+            "towerctl [--compact-index] verify FILE MAX_KEYS | towerctl [--compact-index] copy FILE MAX_KEYS NEW_FILE | "
+            "towerctl [--compact-index] verify-tcp|verify-pcie|verify-set TRANSPORT_OR_MAP SHARDS MAX_KEYS | "
             "towerctl export-tcp|export-pcie|export-set TRANSPORT_OR_MAP SHARDS NEW_PREFIX | "
             "towerctl health-set MAP SHARDS | towerctl health-tcp|health-pcie TRANSPORT SERIAL");
     View arg = argv[3];
@@ -126,14 +136,16 @@ int main(int argc, char** argv) try {
     auto pages = std::filesystem::file_size(argv[2]) / page;
     auto d = open_file(argv[2], pages, false, OpenMode::existing);
     const auto image = Engine::file_image(*d);
-    Engine source(*d, keys, false, image.format);
+    Engine source(*d, keys, false, image.format, {}, index);
     std::cout << commit_summary(image, source) << std::endl;
     if (argc == 5) {
         auto target = open_file(argv[4], pages, false, OpenMode::create);
-        Engine dest(*target, keys, true, image.format);
-        source.visit([&](Record rec) { dest.put(std::move(rec)); });
-        dest.commit();
-        Engine check(*target, keys, false, image.format);
+        {
+            Engine dest(*target, keys, true, image.format, {}, index);
+            source.visit([&](Record rec) { dest.put(std::move(rec)); });
+            dest.commit();
+        } // Release the destination index before the independent replay.
+        Engine check(*target, keys, false, image.format, {}, index);
         if (check.size() != source.size())
             throw std::runtime_error("count mismatch");
         source.visit([&](Record rec) {

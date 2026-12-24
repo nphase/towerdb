@@ -114,6 +114,7 @@ struct Config {
     bool defer_follower_probes = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
+    Engine::RingIndex ring_index = Engine::RingIndex::standard;
     size_t reclaim_idle_ms = 0, reclaim_read_duty_pct = 0;
     size_t ring_start_pct = 0, expiry_budget = 0, reclaim_pause_us = 0, reclaim_duty_pct = 0;
 #ifdef TOWER_TRIGGER_TRIAL
@@ -140,6 +141,10 @@ Config options(int argc, char** argv) {
         View k = argv[i];
         if (k == "--reactor") {
             c.reactor = true;
+            continue;
+        }
+        if (k == "--compact-index") {
+            c.ring_index = Engine::RingIndex::compact;
             continue;
         }
         if (k == "--ring") {
@@ -492,6 +497,8 @@ Config options(int argc, char** argv) {
     if (c.async_expiry && (!c.async_reclaim || !c.expiry_budget ||
                            c.expiry_budget > AsyncReader::copy_slots))
         throw std::invalid_argument("--async-expiry requires --async-reclaim and --expiry-budget 1 to 8");
+    if (c.ring_index == Engine::RingIndex::compact && c.format != Engine::Format::ring)
+        throw std::invalid_argument("--compact-index requires --ring");
     if (c.expiry_budget && c.format != Engine::Format::ring)
         throw std::invalid_argument("--expiry-budget requires --ring");
     if (c.ring_start_pct && (c.ring_start_pct < 75 || c.format != Engine::Format::ring))
@@ -1577,6 +1584,10 @@ struct Server {
             field("ring_paced_groups", reactor->paced_groups);
         field("trace_reclaim_cpu", cfg.trace_reclaim_cpu);
         field("ring", cfg.format == Engine::Format::ring);
+        if (cfg.format == Engine::Format::ring) {
+            field("compact_index", cfg.ring_index == Engine::RingIndex::compact);
+            field("index_bytes_per_shard", engine->index_bytes());
+        }
         if (cfg.format == Engine::Format::ring)
             field("ring_start_pct", cfg.ring_start_pct ? cfg.ring_start_pct : 75);
         field("append_batches", reactor ? reactor->append_batches : 0);
@@ -2388,7 +2399,7 @@ struct Server {
             *device, cfg.keys, device->created || (!group && cfg.file.empty() && cfg.initialize),
             cfg.format, device->set_identity.empty()
                             ? std::nullopt
-                            : std::optional{Engine::ReplayOwner{owner, cfg.shards}});
+                            : std::optional{Engine::ReplayOwner{owner, cfg.shards}}, cfg.ring_index);
         engine->checkpoint_step(cfg.checkpoint_step_pct);
         if (cfg.expiry_budget)
             engine->enable_expiry_budget(cfg.expiry_budget);

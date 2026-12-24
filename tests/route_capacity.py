@@ -146,6 +146,14 @@ def check_full(path):
                   key_limit_per_shard=25_000_083_032, pages_per_shard=100_000_332_136)
     bound = capacity_plan.layout(row, 0, LIMIT, server)
     assert bound["expected_keys"] == plan(bins, 4)["counts"]
+    for mode in (0, 1):
+        sizing = plan(bins, 4, compact=mode)
+        assert sizing["slot_bytes"] == (10 if mode else 12)*31_250_103_790*4
+        assert sizing == dict(plan(bins, 4), slot_bytes=sizing["slot_bytes"])
+        current = dict(server, compact_index=mode, index_bytes_per_shard=sizing["slot_bytes"]//4)
+        assert capacity_plan.layout(row, 0, LIMIT, current) == bound
+        rejects(capacity_plan.layout, row, 0, LIMIT, dict(current, compact_index=1-mode))
+        rejects(capacity_plan.layout, row, 0, LIMIT, dict(current, index_bytes_per_shard=None))
     for field, value in [("key_limit_per_shard", 25_000_000_000),
                          ("pages_per_shard", 100_000_332_135),
                          ("pages_per_shard", None), ("reactor", 0), ("ring", 0), ("shards", 65)]:

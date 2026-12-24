@@ -49,6 +49,17 @@ with tempfile.TemporaryDirectory() as d:
             assert client("GET", "x") == b"a"*8192
             assert b"ring_cache:%d\r\n" % enabled in client("INFO")
             client.close()
+    ring = Path(d)/"ring.1.0"
+    original = ring.read_bytes()
+    copied = Path(d)/"repacked.1.0"
+    run("--compact-index", "verify", ring, "1024")
+    run("--compact-index", "copy", ring, "1024", copied)
+    run("verify", copied, "1024")
+    assert ring.read_bytes() == original
+    with serve(d+"/repacked", reactor=True, ring=True) as (port, _):
+        client = Client(port)
+        assert client("GET", "x") == b"a"*8192
+        client.close()
     src=Path(d)/"db.1.0"
     dst=Path(d)/"copy.1.0"
     with serve(d+"/db") as (port,_):
@@ -59,6 +70,9 @@ with tempfile.TemporaryDirectory() as d:
         client.close()
         run("verify",src,"1024",ok=False)
     initial=src.read_bytes()
+    run("--compact-index", "verify", src, "1024", ok=False)
+    run("--compact-index", "copy", src, "1024", dst, ok=False)
+    assert not dst.exists()
     run("verify",src,"1024")
     run("copy",src,"1024",dst)
     run("copy",src,"1024",dst,ok=False)

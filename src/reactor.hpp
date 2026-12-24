@@ -15,6 +15,7 @@
 #endif
 #include <array>
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <deque>
 #include <ctime>
@@ -586,8 +587,9 @@ template <class Clock> class BasicReactor {
                 ++completed_during_data;
         }
     }
-    void complete(const Engine::ReadPlan& plan, View key, uint64_t now, const PageViews& pages,
-                  ReplyTarget* target, bool resp3, std::optional<ReadTrace>& trace, View dma = {}, View record = {}) {
+    std::optional<Engine::ReadPlan> complete(
+        const Engine::ReadPlan& plan, View key, uint64_t now, const PageViews& pages,
+        ReplyTarget* target, bool resp3, std::optional<ReadTrace>& trace, View dma = {}, View record = {}) {
         auto before = db.read_ns();
         auto candidate = record.empty() ? db.inspect_get(plan, key, now, pages)
                                         : db.inspect_record(plan, key, now, record);
@@ -600,16 +602,39 @@ template <class Clock> class BasicReactor {
         if (!dma.empty())
             device.cache_fill(plan.block, dma);
         if (!target)
-            return;
+            return {};
         // A probe can evict the cache pages. Only a collision (no borrowed
         // value) needs a probe, and its owned result lives through encoding.
         std::optional<Record> fallback;
         if (candidate.state == Engine::Candidate::collision) {
-            fallback = db.get(key, now);
+            // The first candidate can be replaced while the publication
+            // overlap option is active. Only continue on a stable index.
+            // A matching but unsealed extent still needs the owner's
+            // ordinary lookup, which also sees staged bytes.
+            if (!publish_during_gets) {
+                auto previous = plan.address;
+                while (candidate.state == Engine::Candidate::collision) {
+                    const auto next = db.candidate_after(key, previous);
+                    if (!next.found)
+                        break;
+                    auto retry = db.plan_candidate(next);
+                    if (!retry) {
+                        fallback = db.get(key, now);
+                        break;
+                    }
+                    auto hit = device.cached_pages(retry->block, retry->pages);
+                    if (!hit)
+                        return retry;
+                    candidate = db.inspect_get(*retry, key, now, *hit);
+                    previous = retry->address;
+                }
+            } else {
+                fallback = db.get(key, now);
+            }
 #ifdef TOWER_EXPIRY_WATCH
             if (target->request)
-                target->request->expiry.kind = fallback ? testing::ExpiryDecision::collision_hit
-                                                       : testing::ExpiryDecision::collision_miss;
+                target->request->expiry.kind = fallback || candidate.state == Engine::Candidate::hit
+                    ? testing::ExpiryDecision::collision_hit : testing::ExpiryDecision::collision_miss;
 #endif
             if (fallback) {
                 candidate.state = Engine::Candidate::hit;
@@ -626,6 +651,7 @@ template <class Clock> class BasicReactor {
         if (target->request)
             target->request->ready = clock.now();
         reply_ready(trace);
+        return {};
     }
     bool poll_write() {
         if (!writing->traced)
@@ -1102,7 +1128,19 @@ template <class Clock> class BasicReactor {
         }
         return false;
     }
-    void finish_get(Slot& s, const PageViews& pages, View data, size_t skip) {
+    void submit_get(size_t i) {
+        const auto& plan = slots[i].plan;
+        const auto range = get_range(plan);
+        if (range.bytes == plan.pages * page) {
+            reader->submit(i, plan.block, plan.pages);
+        } else {
+            reader->submit_range(i, plan.block, plan.pages, range.skip, range.bytes);
+            ++trimmed_gets;
+            get_bytes_saved += plan.pages * page - range.bytes;
+        }
+        ++submitted;
+    }
+    bool finish_get(Slot& s, const PageViews& pages, View data, size_t skip) {
         if (s.target && s.target->request)
             s.target->request->data_done = clock.now();
         if (s.trace)
@@ -1110,12 +1148,17 @@ template <class Clock> class BasicReactor {
                 std::chrono::duration_cast<std::chrono::nanoseconds>(clock.now() - s.issued).count();
         // Partial transfers never become cache pages. Each matching
         // reader may refer to a different record within the same sectors.
+        std::optional<Engine::ReadPlan> retry;
         if (pages[0].empty()) {
             auto record = data.substr(position(s.plan.address) % page - skip);
-            complete(s.plan, s.key, s.now, pages, s.target, s.resp3, s.trace, {}, record);
+            retry = complete(s.plan, s.key, s.now, pages, s.target, s.resp3, s.trace, {}, record);
         } else {
-            complete(s.plan, s.key, s.now, pages, s.target, s.resp3, s.trace, s.borrowed ? View{} : data);
+            retry = complete(s.plan, s.key, s.now, pages, s.target, s.resp3, s.trace,
+                             s.borrowed ? View{} : data);
         }
+        if (retry)
+            s.plan = *retry;
+        return !retry;
     }
     void poll_reads() {
         reader->poll_reads();
@@ -1130,6 +1173,8 @@ template <class Clock> class BasicReactor {
             if (!copy_pending && reclaim_trace)
                 reclaim_trace->loaded = clock.point();
         }
+        static_assert(AsyncReader::limit <= 64);
+        uint64_t retry = 0;
         for (size_t i = 0; i < slots.size(); ++i) {
             auto& s = slots[i];
             if (!s.active || s.borrowed)
@@ -1142,24 +1187,40 @@ template <class Clock> class BasicReactor {
                 if (data.size() == s.plan.pages * page)
                     for (size_t n = 0; n < s.plan.pages; ++n)
                         pages[n] = data.substr(n * page, page);
-                finish_get(s, pages, data, range.skip);
+                if (!finish_get(s, pages, data, range.skip))
+                    retry |= uint64_t{1} << i;
                 // All views still belong to this consume() call. Cache
                 // installation is per transfer, reply encoding per GET.
                 for (auto next = s.next; next != AsyncReader::limit;) {
-                    auto& follower = slots[next];
+                    const auto id = next;
+                    auto& follower = slots[id];
                     next = follower.next;
-                    finish_get(follower, pages, data, range.skip);
-                    follower = {};
-                    --pending;
+                    if (finish_get(follower, pages, data, range.skip)) {
+                        follower = {};
+                        --pending;
+                    } else {
+                        retry |= uint64_t{1} << id;
+                    }
                 }
             });
-            if (!done)
+            if (!done || (retry & (uint64_t{1} << i)))
                 continue;
             s = {};
             if (!--pending) {
                 read_batch = 0;
                 batch_published = false;
             }
+        }
+        // consume() has released every DMA view. A follower retains its
+        // own logical slot. Give each retry one submission per poll and
+        // preserve the original TTL decision time and queue accounting.
+        while (retry) {
+            const auto i = std::countr_zero(retry);
+            retry &= retry - 1;
+            auto& s = slots[i];
+            s.borrowed = false;
+            s.next = AsyncReader::limit;
+            submit_get(i);
         }
     }
     void drain() {
@@ -1751,8 +1812,9 @@ template <class Clock> class BasicReactor {
 #endif
                     if (reclaiming())
                         ++reclaim_inline_gets;
-                    complete(*plan, args[1], now, *hit, &target, resp3, trace);
-                    return;
+                    plan = complete(*plan, args[1], now, *hit, &target, resp3, trace);
+                    if (!plan)
+                        return;
                 }
                 if (pending == slots.size()) {
                     WorkProfile::Scope waiting_slot(db.work, WorkProfile::drain);
@@ -1783,15 +1845,7 @@ template <class Clock> class BasicReactor {
                     testing::AttachRead arm(target.request ? &target.request->read : nullptr,
                                             target.request ? target.request->owner : 0);
 #endif
-                    const auto range = get_range(*plan);
-                    if (range.bytes == plan->pages * page) {
-                        reader->submit(i, plan->block, plan->pages);
-                    } else {
-                        reader->submit_range(i, plan->block, plan->pages, range.skip, range.bytes);
-                        ++trimmed_gets;
-                        get_bytes_saved += plan->pages * page - range.bytes;
-                    }
-                    ++submitted;
+                    submit_get(i);
                 }
                 if (target.request)
                     target.request->submitted = clock.now();

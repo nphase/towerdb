@@ -62,7 +62,11 @@ def parent_bytes(regions):
     return total
 
 
-def plan(bins, owners, percent=75):
+def slot_bytes(limit, compact=False):
+    return (10 if compact else 12) * (limit + (limit + 3) // 4)
+
+
+def plan(bins, owners, percent=75, *, compact=False):
     check(1 <= owners <= 64, "invalid owners")
     counts = [sum(bins[i::owners]) for i in range(owners)]
     peak = max(counts)
@@ -73,7 +77,7 @@ def plan(bins, owners, percent=75):
                 overflow=sum(max(0, n - mean_limit) for n in counts),
                 spare=peak * owners - sum(counts), pages=pages,
                 namespace_bytes=owners * pages * 4096,
-                slot_bytes=12 * slots * owners,
+                slot_bytes=slot_bytes(peak, compact) * owners,
                 expiry_bytes=8 * ((slots + 255) // 256) * owners,
                 parent_bytes=parent_bytes((slots + 255) // 256) * owners)
 
@@ -110,6 +114,10 @@ def layout(routes, first, count, info):
     limit, pages, pct = (info.get(k) for k in ("key_limit_per_shard", "pages_per_shard",
                                                "ring_start_pct"))
     check(all(type(n) is int for n in (limit, pages, pct)), "missing server geometry")
+    if "compact_index" in info or "index_bytes_per_shard" in info:
+        mode, size = info.get("compact_index"), info.get("index_bytes_per_shard")
+        check(type(mode) is int and mode in (0, 1) and type(size) is int and
+              size == slot_bytes(limit, mode), "inconsistent index slot allocation")
     sizing = plan(routes["bins"], owners, pct)
     busiest = sizing["counts"].index(sizing["peak"])
     check(limit >= sizing["peak"],

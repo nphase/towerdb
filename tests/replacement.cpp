@@ -181,6 +181,11 @@ void inspection() {
             size_t calls = 0;
             check(verify_images(owners, 8, [&] { ++calls; }) == source.claims);
             check(calls > 2 * count);
+            auto compact = [&] { return verify_images(owners, 8, noop, Engine::RingIndex::compact); };
+            if (format == Format::ring)
+                check(compact() == source.claims);
+            else
+                reject(compact, "compact index requires circular log");
             InspectionDevice view(*owners.front(), noop);
             reject([&] { view.sync(); }, "flush during offline");
             reject([&] { view.write(0, std::string(page, 0)); }, "write during offline");
@@ -188,6 +193,8 @@ void inspection() {
             auto image = Engine::file_image(tail);
             tail.visible[page * image.first + 16] ^= 1;
             reject([&] { verify_images(owners, 8, noop); }, "CRC32C");
+            if (format == Format::ring)
+                reject(compact, "CRC32C");
             tail.visible = tail.stable;
             // Change the alternate slot after capturing all initial headers.
             calls = 0;
