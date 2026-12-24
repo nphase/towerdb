@@ -426,7 +426,7 @@ int main(int argc, char** argv) try {
     }
     const bool ordered_windows = churn && windows && !local_windows && !poll_gaps && !streaming &&
                                  !live_first && !route_mode && !queue_path && !prepare_only &&
-                                 !preload_owners && (!trace || client_only);
+                                 !preload_owners && (!trace || client_only || relative_trace);
     const bool arrival_depth = argc > 1 && std::string_view(argv[1]) == "--arrival-depth";
     if (arrival_depth) {
         if (!ordered_windows)

@@ -197,6 +197,21 @@ int main() {
     }
     for (auto slot : {"replies-0", "replies-9", "replies-01", "replies-", "replies-x"})
         reject([&] { scratch::select("sn", "sn", slot, replies_capacity); });
+    constexpr auto pipe_capacity = 545 * scratch::pages + 4 * Rotation::slots;
+    for (unsigned i = 1; i <= 20; ++i) {
+        auto slot = std::string(i < 10 ? "pipe-0" : "pipe-") + std::to_string(i);
+        auto r = scratch::select("sn", "sn", slot, pipe_capacity);
+        require(r.slot == 121+i && r.base() == (464+4*i)*scratch::pages &&
+                r.length == scratch::pages && r.rotation == 512);
+        auto end = r.base() + r.length + 4*Rotation::slots;
+        reject([&] { scratch::select("sn", "sn", slot, end-1); });
+        reject([&] { scratch::select("sn", "other", slot, end); });
+        reject([&] { scratch::select("", "", slot, end); });
+        reject([&] { scratch::select_phase("sn", "sn", slot, end); });
+        reject([&] { scratch::select_probe("sn", "sn", slot, end); });
+    }
+    for (auto slot : {"pipe-0", "pipe-00", "pipe-21", "pipe-01x", "pipe-0x", "pipe-x1"})
+        reject([&] { scratch::select("sn", "sn", slot, pipe_capacity); });
     constexpr auto duty_capacity = 369 * scratch::pages + 4 * Rotation::slots;
     for (unsigned i = 1; i <= 8; ++i) {
         auto slot = "duty-" + std::to_string(i);

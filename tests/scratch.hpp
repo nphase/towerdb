@@ -20,6 +20,16 @@ struct Region {
 inline Region region{};
 inline Region select(std::string_view expected, std::string_view actual,
                      std::string_view index, uint64_t total) {
+    if (index.starts_with("pipe-")) {
+        if (expected.empty() || expected != actual || index.size() != 7 ||
+            index[5] < '0' || index[5] > '2' || index[6] < '0' || index[6] > '9')
+            throw std::invalid_argument("invalid pipeline serial or trial");
+        const auto trial = uint64_t((index[5]-'0')*10 + index[6]-'0');
+        Region r{121 + trial, total, pages, 512};
+        if (!trial || trial > 20 || r.base() + r.length + 4*r.rotation > total)
+            throw std::invalid_argument("invalid pipeline region");
+        return r;
+    }
     const bool partial = index.starts_with("partial-");
     const bool cache = partial || index.starts_with("cache-");
     // Slots 74 through 89 belong to the separate phase probe.

@@ -96,7 +96,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     profile = label.startswith(("cycle-nativejoin-", "cycle-nativehold-"))
     worker = label.startswith("cycle-nativeworker")
     handoff = worker or label.startswith(("cycle-nativeinlinehold-", "cycle-nativeinlinejoin-"))
-    handoff = handoff or WIRE_SUITES.get(path.name) in SPACE
+    pipeline = bool(scratch and "pipe_rate" in scratch)
+    handoff = handoff or WIRE_SUITES.get(path.name) in SPACE or pipeline
     admission = (independent or arrays or profile or handoff or
                  label.startswith("cycle-nativeburst-") or (turnover and mtls is not None))
     if admission:
@@ -181,8 +182,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             if scratch.get("publications"):
                 publication_fd = stack.enter_context(sealed_recording(4*PUBLICATION_STRIDE))
                 fixture["scratch"] = dict(scratch, publication_fd=publication_fd)
-            seconds = 16 if WIRE_SUITES[path.name] == "pcie-space" else 60
-            size = seconds * 16000 * 19 * 8
+            seconds = 16 if WIRE_SUITES.get(path.name) == "pcie-space" else 60
+            size = seconds * scratch.get("pipe_rate",16000) * 19 * 8
             requests = stack.enter_context(sealed_recording(size))
         if expiry_fd is not None:
             check((queued_probe or path.name in group_probe_order()) and driver and not scratch and not capture,
@@ -350,7 +351,7 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
                     o[k] = m[prefix+k]
             if width and m["wide_reclaim"]:
                 o["ring_wide_commits"] = m[prefix+"ring_wide_commits"]
-            if width or WIRE_SUITES.get(path.name) in SPACE:
+            if width or WIRE_SUITES.get(path.name) in SPACE or pipeline:
                 for field in ("ring_retired_pages", "ring_relocated_pages", "ring_async_reads", "ring_async_writes"):
                     o[field] = m[prefix + field]
             o["accepted"] = m[prefix+"accepted"] - base[prefix+"accepted"]
@@ -445,7 +446,9 @@ def recover(path, fixture, count, multi, worker):
     row.update(digest=digest, model=events)
     time.sleep(.12)  # Every acknowledged PX 100 deadline has now elapsed.
     begin = time.monotonic_ns()
-    if scratch is not None and "cache" in scratch:
+    if scratch is not None and "pipe_rate" in scratch:
+        row["pipeline_trial"] = scratch["slot"] - 121
+    elif scratch is not None and "cache" in scratch:
         row["cache_trial"] = scratch["slot"] - (113 if "reply_slots" in scratch else 61)
     elif scratch is not None and "rotation" in scratch and "duty" not in scratch:
         row["rotation_trial"] = scratch["slot"] - 53

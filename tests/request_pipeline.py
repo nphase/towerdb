@@ -18,7 +18,7 @@ PLAN = list(requests(20,TOTAL))
 REFUSED = {7, 71, 140, 293}
 
 
-def run(setting,trace=True):
+def run(setting,trace=True,paired=False):
     depth = setting or 1
     versions = [0]*20
     refused = set()
@@ -26,6 +26,9 @@ def run(setting,trace=True):
     def lane(i, sock):
         sock.settimeout(6)
         with sock, sock.makefile("rb") as stream:
+            if paired:
+                assert reply(stream) == [b"TOWER.TRACE",str(i+1).encode()]
+                sock.sendall(b"+OK\r\n")
             for start in range(0,20,depth):
                 responses = []
                 for n in range(start,min(20,start+depth)):
@@ -61,7 +64,7 @@ def run(setting,trace=True):
     with socket.create_server(("127.0.0.1",0),backlog=32) as server:
         server.settimeout(10)
         options = ["--pipeline-depth",str(setting)] if setting else []
-        capture = ["--trace-arrivals"] if trace else []
+        capture = ["--trace-requests"] if paired else ["--trace-arrivals"] if trace else []
         cmd = [BINARY,*capture,"--churn-ms","1","--windows","--arrival-depth",
                *options,"--poll-workers","2",str(server.getsockname()[1]),"20",str(TOTAL),"1","20"]
         with subprocess.Popen(cmd,stdout=subprocess.PIPE,text=True) as proc:
@@ -136,3 +139,4 @@ for mode in ("--windows-local","--windows-stream","--windows-gaps"):
 for depth in (0,1,4,16):
     run(depth)
 run(4,trace=False)
+run(4,paired=True)
