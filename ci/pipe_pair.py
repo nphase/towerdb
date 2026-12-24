@@ -67,10 +67,10 @@ def schedule(args):
     return cases(args.sustain,args.probe_policies)
 
 
-def command(host,certs,case):
+def command(host,certs,case,*,control_arrivals=False):
     _,rate,record,_,depth = case
     seconds = SUSTAIN_SECONDS if case in cases(True) else SECONDS
-    capture = ["--trace-requests"] if record else []
+    capture = ["--trace-requests"] if record else ["--trace-arrivals"] if control_arrivals else []
     pipeline = ["--pipeline-depth",str(depth)] if depth else []
     return ["taskset","-c","0,1","./latency_scratch",*capture,"--churn-ms","100","--windows",
             "--arrival-depth",*pipeline,"--poll-workers","2","--tls",host,certs/"server-ca.crt",
@@ -81,7 +81,7 @@ def digest(path):
     return sha256(Path(path).read_bytes()).hexdigest()
 
 
-def client(args, *, sequence=None, salt=None):
+def client(args, *, sequence=None, salt=None, control_arrivals=False):
     from peer_trial import channel
     from network_trial import retransmits
     if salt is None:
@@ -97,11 +97,14 @@ def client(args, *, sequence=None, salt=None):
             wire_hosts.announce(link,stream,salt)
             begin = retransmits()
             start = time.monotonic_ns()
-            result = subprocess.run(command(args.host,args.certs,case),stdout=subprocess.PIPE,timeout=360)
+            cmd = command(args.host,args.certs,case,control_arrivals=control_arrivals)
+            result = subprocess.run(cmd,stdout=subprocess.PIPE,timeout=360)
             data = result.stdout
             meta = dict(case=name,status=result.returncode,size=len(data),client_binary=binary,
                         client_retransmits=retransmits()-begin,elapsed_ns=time.monotonic_ns()-start,
                         log=sha256(data).hexdigest())
+            if control_arrivals and not case[2]:
+                meta["control_arrivals"] = 1
             check(result.returncode in (0,3) and 0 < len(data) <= LIMIT, "client failed")
             link.sendall(json.dumps(meta).encode()+b"\n"+data)
             check(stream.readline(16) == b"OK\n", "incomplete transfer")

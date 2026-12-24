@@ -52,6 +52,27 @@ In trial 5, second 21, at least 69 of 6,800 GETs took 14,041,088 ns or more befo
 
 Holding all remaining work fixed and deleting only the prior-reply wait would leave p99 at most the RTT p99 ceiling plus that same budget, or 4,125,805 ns. The 2.112 seconds of summed wait across concurrent requests in that second can exceed wall time. Only one command was outstanding at the second boundary. Sampling at that boundary misses the buildup. The minute recorded five TCP retransmissions on the database VM. Without per-request timestamps, neither those counters nor the target averages identify the initiating exchange.
 
+### Where the longest waits began
+
+For each recorded minute, find the GET that waited longest for the preceding reply on its connection. Follow the connection back to the first request in its uninterrupted queue, retaining the prior second’s state. A reply verified exactly at the next scheduled arrival releases the connection. Slots start at zero. The first request was the immediate predecessor in all four examples.
+
+| Trial | Second | Lane | First slot | Op | RTT µs | Admission to send µs | After send ≥ µs | GET waited µs |
+|---:|---:|---:|---:|---|---:|---:|---:|---:|
+| 1 | 49 | 10 | 391,749 | GET | 5,565.8 | 5,482.2 | 0.0 | 3,065.9 |
+| 2 | 29 | 16 | 227,055 | SET | 9,213.3 | 298.1 | 8,846.0 | 6,713.3 |
+| 7 | 9 | 16 | 66,435 | GET | 3,550.1 | 3,449.1 | 8.5 | 1,050.5 |
+| 8 | 30 | 13 | 235,372 | SET | 4,498.7 | 4,439.5 | 0.0 | 1,998.7 |
+
+- **Trials 1 and 7** began with GETs that spent 5.437 and 3.430 ms in the asynchronous read interval. The final empty completion polls started 5.405 and 3.409 ms after submission. Their largest poll gaps were 22.8 and 48.6 µs. The delay includes the NVMe/TCP path and target. These traces cannot assign it to the physical network or any one thread.
+- **Trial 2** began with a SET. At least 8.846 ms of its 9.213 ms round trip elapsed after the [server emptied its application output buffer](../src/server.cpp). This can include transport, socket queues, client scheduling and validation. It does not establish a retransmission on that connection.
+- **Trial 8** began with a SET whose first flush interval took 4.110 ms. Its data write, descriptor write and final flush took 51, 170 and 40 µs. Keep both barriers when testing durable writes.
+
+The [replay](../ci/isolated_arrivals.py) applies the [clock constraints](exchange-bounds.md) across all 480,000 exchanges in each minute. It permits an arbitrary offset and 0.95–1.05 client ns per server ns. A server send can return after a client has received a reply. The bound requires only that admission follows client dispatch and that the reply is ready before client verification.
+
+For example, in trial 2 slot 227,057 was ready 6,280 server ns before the send marker for slot 227,055. The client verified 227,057 at 28,382,235,694 ns. The marker can therefore be no later than 28,382,242,288 client ns, including the 5% allowance. The SET finished at 28,391,088,349 ns, leaving at least 8,846,061 ns after that marker. A lower bound of zero elsewhere leaves the actual delay open.
+
+Across these 240 seconds the p99 wait for prior replies was always zero. These are individual long waits. Neither the unrecorded burst in trial 5 nor the [original SSD burst](remote-ssd.md#what-caused-the-47-ms-tail) has the paired logs needed to repeat this calculation.
+
 ## Cleaner reservations
 
 Each slice includes the source reads, relocation and both durability barriers. Owner seconds sums the four individual cleaning clocks inside the measured server window. The final column counts wall time with at least three simultaneous slices, counting a four-way overlap once. The ordinary limit is two. Replaying the recorded intervals after removing exactly the slices that bypassed the limit found no instant when three ordinary cleaners ran together in either limited trace.
@@ -144,6 +165,12 @@ done
 ```
 
 Keep each trial’s `verified` and `client` files plus `requests.bin`, `polls.bin` and `observers.bin` for recorded trials. The target samples block-device counters around the client invocation including preload, handshake and drain, ending before recovery. Its thread scheduling counters and the database process counters cover threads present at both samples. The application’s timed request windows exclude preload. Compare durations within each host. No absolute time synchronization between hosts is assumed.
+
+### Keeping client arrival records on controls
+
+For a new comparison add `--control-arrivals` to the **client** invocation only. This selects the load generator’s `--trace-arrivals` on all four controls. It exports scheduled, dispatch and verified-reply times from the existing window samples after the workers finish. The client sends no trace command to the database on those connections. Additional output and transfer can change the time until the process kill and the broader target measurements. Keep this choice consistent for each comparison. The original eight runs omitted this option, so only trials 1, 2, 7 and 8 retained individual client samples.
+
+Run `python3 -B ci/isolated_arrivals.py "$OUT/$trial"` on a directory with individual samples to print one JSON object per second. The result includes exact p99 with the prior wait subtracted from each GET and the first exchange leading to the longest prior wait. Paired recordings also retain the server stages, completion polls and supporting clock observation when there is a positive post-send bound. A client-only record cannot separate time inside the database from time in transit.
 
 ## Replay
 

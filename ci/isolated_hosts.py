@@ -164,7 +164,11 @@ def main():
     cli.add_argument("role",choices=("order","target","client","server"))
     cli.add_argument("certs",type=Path,nargs="?")
     cli.add_argument("output",type=Path,nargs="?")
+    cli.add_argument("--control-arrivals",action="store_true",
+                     help="also export client samples after untraced trials")
     args = cli.parse_args()
+    if args.control_arrivals and args.role != "client":
+        cli.error("--control-arrivals is a client option")
     if args.role == "order":
         print(*(c[0] for c,_ in ARMS))
         return
@@ -176,7 +180,8 @@ def main():
     if args.role == "target":
         target(args.certs,serial,salt)
     elif args.role == "client":
-        pipe_pair.client(args,sequence=[c for c,_ in ARMS],salt=salt)
+        pipe_pair.client(args,sequence=[c for c,_ in ARMS],salt=salt,
+                         control_arrivals=args.control_arrivals)
     else:
         server(args,serial,salt)
 

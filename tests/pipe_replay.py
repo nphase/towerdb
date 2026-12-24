@@ -156,6 +156,10 @@ class Replay(unittest.TestCase):
             command = pair.command(isolated.DB,ROOT,case)
             self.assertEqual(command[-4:],["20","8000","60","58000"])
             self.assertEqual("--trace-requests" in command,i in (0,1,6,7))
+            captured = pair.command(isolated.DB,ROOT,case,control_arrivals=True)
+            self.assertEqual("--trace-arrivals" in captured,not case[2])
+            self.assertEqual("--trace-requests" in captured,case[2])
+            self.assertNotIn("--trace-arrivals",command)
         route = isolated.target_route("TWR0123456789abcdef")
         self.assertIn("traddr:10.77.0.4 trsvcid:4420",route)
         for invalid in ("","TOWER0001","TWR0123456789abcdef traddr:127.0.0.1"):
@@ -212,6 +216,35 @@ class Replay(unittest.TestCase):
         with self.assertRaises(ValueError):
             separated.wait_bounds(w)
 
+    def test_control_across_seconds(self):
+        # Slot 380 ties the next arrival. SET 381 holds its connection past
+        # two GET arrivals in second 2. The largest wait must retain its SET.
+        ends = [0]*20
+        lines = []
+        for j in range(800):
+            seq,i = divmod(j,20)
+            op = "SET" if (seq+i)%20 in (0,7,14) else "GET"
+            due = j*2500000
+            start = max(ends[i],due)
+            ends[i] = {380:10**9,381:1090000000}.get(j,start+1000)
+            lines.append(f"CLIENT {i+1} {seq} {op} {due} {start} {ends[i]}\n".encode())
+        common = dict(gets=340,sets=60,refused=0,p99_ns=1000,rtt_p99_ns=1000,
+                      dispatch_p99_ns=0,other_ns=0)
+        windows = [dict(common,second=1,blocked_ns=0,late=1,max_ns=50000000),
+                   dict(common,second=2,blocked_ns=125001000,late=2,max_ns=87501000)]
+        client = b"".join(lines)
+        row = dict(plan=dict(rate=400,seconds=2,clients=20,mixed_records=1),
+                   LOAD=dict(completed=800),windows=windows,log=sha256(client).hexdigest())
+        record = separated.arrivals.analyze(row,client)
+        separated.arrivals.verify(row,record)
+        self.assertIsNone(record[0]["peak"])
+        self.assertEqual(record[1]["waits_13ms"],2)
+        self.assertEqual(record[1]["peak"]["first"][:2],[381,"SET"])
+        self.assertEqual(record[1]["peak"]["prior_ns"],87500000)
+        for bad in (b"".join(lines[:-1]),client+lines[-1],client.replace(b"2 20 GET",b"2 20 SET")):
+            with self.assertRaises(ValueError):
+                separated.arrivals.analyze(dict(row,log=sha256(bad).hexdigest()),bad)
+
     def test_isolated_results(self):
         rows = list(map(json.loads,separated.ARCHIVE.read_text().splitlines()))
         separated.verify(rows)
@@ -246,6 +279,11 @@ class Replay(unittest.TestCase):
             (1,("effect","late",0),-1),
             (1,("effect","saved",3),999999),
             (1,("effect","fixed",2),-1),
+            (1,("arrivals",28,"peak","server","after_ns"),0),
+            (1,("arrivals",28,"peak","server","witness"),None),
+            (1,("arrivals",28,"peak","previous_finish_ns"),0),
+            (1,("arrivals",28,"peak","first",1),"GET"),
+            (1,("control_arrivals",),1),
             (1,("target","io","num_read_ops"),10),
             (1,("target","io","bytes_written"),4097),
             (1,("target","ns"),1),
@@ -253,6 +291,7 @@ class Replay(unittest.TestCase):
             (1,("info","owners",0,"cleaner_deferred"),100000),
             (2,("GET_8192","samples"),1),
             (2,("effect",),{}),
+            (2,("control_arrivals",),1),
             (3,("info","scratch_pcie"),1),
             (7,("checked",),57999),
         ):

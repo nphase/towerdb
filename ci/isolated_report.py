@@ -12,6 +12,7 @@ import pipe_report
 from cycle_ledger import SIZES, stream, width
 from dispatch_report import percentile
 from durable_report import check
+import isolated_arrivals as arrivals
 from isolated_hosts import ARMS, SIZE
 from pcie_trace import REQUEST
 from pcie_wait import dispatch_bound
@@ -156,6 +157,10 @@ def verify_row(row,i):
           (w["gets"],w["sets"],w["refused"]) == (6800,1200,0) and
           0 <= w["dispatch_p99_ns"] <= w["p99_ns"] for w in row["windows"]),
           "invalid one-second schedule")
+    check(("control_arrivals" not in row or (not trace and row["control_arrivals"] == 1)) and
+          ("arrivals" in row) == (trace or "control_arrivals" in row),"wrong client recording mode")
+    if "arrivals" in row:
+        arrivals.verify(row,row["arrivals"])
     probes.counters(row,expected="early")
     same_pair([row],required=True)
     target = row["target"]
@@ -212,13 +217,21 @@ def collect(folder):
         row["effect"] = direct_effect(row,client,data,intervals)
     else:
         check(not any((folder/f).exists() for f in ("requests.bin","polls.bin","observers.bin"))
-              and b"\nCLIENT " not in client,"traced control")
+              and (b"\nCLIENT " in client) == ("control_arrivals" in row),"wrong control logs")
+        if "control_arrivals" in row:
+            verify_sizes(row,client)
+    if ORDER[i-1][2] or "control_arrivals" in row:
+        row["arrivals"] = arrivals.analyze(row,client)
+        if ORDER[i-1][2]:
+            arrivals.locate(row["arrivals"],client,data,(folder/"polls.bin").read_bytes())
     verify_row(row,i)
     return row
 
 
 def verify(rows):
     same_pair(rows,required=True)
+    check(len({"control_arrivals" in r for r in rows if "joined" not in r}) == 1,
+          "inconsistent control recording")
     check(len(rows) == 8 and len({r["log"] for r in rows}) == 8 and
           len({(r["target"]["kernel"],r["target"]["hz"],r["server_binary"],
                 r["client_binary"],r["digest"]) for r in rows}) == 1,"different hosts, binaries or schedule")
@@ -363,6 +376,25 @@ def bursts(rows):
                   f"{lower//1000/1000:.3f} | {minimum:,} | {(upper+999)//1000/1000:.3f} |")
 
 
+def origins(rows):
+    print("| Trial | Second | Lane | First slot | Op | RTT µs | Admission to send µs | "
+          "After send ≥ µs | GET waited µs |")
+    print("|---:|---:|---:|---:|---|---:|---:|---:|---:|")
+    for r in rows:
+        windows = [w for w in r.get("arrivals",[]) if w["peak"]]
+        if not windows:
+            continue
+        w = max(windows,key=lambda v:v["peak"]["prior_ns"])
+        q = w["peak"]
+        slot,op,_,start,end = q["first"]
+        stages = "— | —"
+        if "server" in q:
+            s = q["server"]["request"]
+            stages = f"{(s[12]-s[5])/1e3:,.1f} | {q['server']['after_ns']//100/10:,.1f}"
+        print(f"| {r['pipeline_trial']} | {w['second']} | {q['lane']} | {slot:,} | {op} | "
+              f"{(end-start)/1e3:,.1f} | {stages} | {q['prior_ns']/1e3:,.1f} |")
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--collect",type=Path)
@@ -378,6 +410,6 @@ def main():
             print()
 
 
-TABLES = (latency,sizes,overlap,waits,storage,reads,direct,bursts)
+TABLES = (latency,sizes,overlap,waits,storage,reads,direct,bursts,origins)
 if __name__ == "__main__":
     main()

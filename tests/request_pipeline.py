@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Make a client fill each credit window before the peer releases any replies."""
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from pathlib import Path
 import socket
 import subprocess
@@ -10,6 +11,7 @@ import time
 from network import reply
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ci"))
+import isolated_arrivals
 from cycle_ledger import expires, key, requests, value
 
 BINARY = sys.argv[1]
@@ -18,7 +20,7 @@ PLAN = list(requests(20,TOTAL))
 REFUSED = {7, 71, 140, 293}
 
 
-def run(setting,trace=True,paired=False):
+def run(setting,trace=True,paired=False,control=False):
     depth = setting or 1
     versions = [0]*20
     refused = set()
@@ -39,7 +41,7 @@ def run(setting,trace=True,paired=False):
                     if put:
                         extra = [b"PX",b"1"] if expires(slot+1) else []
                         assert packet == [b"SET",key(i),value(i,slot+1),*extra]
-                        if slot in REFUSED:
+                        if slot in REFUSED and not control:
                             refused.add(slot)
                             responses.append(b"-OOM storage capacity reached\r\n")
                         else:
@@ -78,7 +80,8 @@ def run(setting,trace=True,paired=False):
                 for job in jobs:
                     job.result(timeout=9)
             log,_ = proc.communicate(timeout=6)
-            assert proc.returncode == 3 and refused == REFUSED, (proc.returncode,refused)
+            assert proc.returncode == (0 if control else 3)
+            assert refused == (set() if control else REFUSED)
     rows, records = {}, []
     for line in log.splitlines()[1:]:
         label,*fields = line.split()
@@ -126,6 +129,12 @@ def run(setting,trace=True,paired=False):
                                      p9999=counts[-1],max=counts[-1],free=counts.count(0),**late)
     assert overlap == (rows["PIPELINE"]["overlapped"] if setting else 0)
     assert blocked == rows["DISPATCH"]["blocked_ns"] == rows["WINDOW"]["blocked_ns"]
+    if control:
+        client = log.encode()
+        row = dict(plan=dict(clients=20,rate=TOTAL,seconds=1,mixed_records=1),
+                   LOAD=rows["LOAD"],log=sha256(client).hexdigest(),windows=[rows["WINDOW"]])
+        windows = isolated_arrivals.analyze(row,client)
+        isolated_arrivals.verify(row,windows)
 
 
 for depth in ("-1","0","17","2x"):
@@ -140,3 +149,4 @@ for depth in (0,1,4,16):
     run(depth)
 run(4,trace=False)
 run(4,paired=True)
+run(0,control=True)
