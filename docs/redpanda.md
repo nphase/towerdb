@@ -63,6 +63,8 @@ TLC explored **282 distinct states** (721 generated) with the normal rules and f
 
 Run `bash ci/publication-model.sh /path/to/tla2tools.jar` with Java and the [TLA+ 1.8.0 release](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0). The [GitHub workflow](../.github/workflows/test.yml) verifies a pinned SHA-256 digest before running TLC. The model represents the intended protocol. It does not derive transitions from C++, prove fairness, model sector tears, test multiple concurrent writers, or certify controller behavior. Physical power cuts and replay tests remain necessary.
 
+For a matching build, use [release asset 931496851](https://api.github.com/repos/tlaplus/tlaplus/releases/assets/931496851) with the `Accept: application/octet-stream` header. The named download changed on 24 December 2026. The replacement reports [revision 8650790](https://github.com/tlaplus/tlaplus/commit/865079098ff49444e6e0b814adf9f88699db9d61), two commits after the tag. Both the asset and the named download matched the SHA-256 in GitHub’s release metadata. The workflow pins that digest independently. When updating it, recheck the asset identity and run all three models, including the intentionally broken variants.
+
 ### Applying R2 to the client latency budget
 
 The [five-minute client measurements](pulse.md) separate time spent waiting on previous replies from new delays. Using one clock for both polling workers and an independent observer lets us test whether they stopped checking for work together. Keep the end-to-end scheduled percentile as the release criterion. Before adding a scheduling policy, check whether the slow path is inside the work that policy controls.
