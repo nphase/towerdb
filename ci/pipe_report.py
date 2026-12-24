@@ -7,10 +7,12 @@ from pathlib import Path
 
 from arrival_depth import CAUSES, limits
 from cycle_ledger import replay
+from deadline_report import DeadlineCounts
 from durable_report import check
 from fill_report import check_replies
 from pipe_pair import cases, KEYS, SECONDS
 from pipe_timing import FIELDS, SPLITS, TARGET, join
+from stream_check import check_waits
 from wire_hosts import same_pair
 
 ARCHIVE = Path(__file__).resolve().parents[1]/"docs/results/pipeline/hosts.jsonl"
@@ -103,6 +105,10 @@ def verify_row(row,position):
           row["reopened"] >= m["commit_generations"] and not row["CAPACITY"]["refused"]
           and (not cache or row["reopened_cache_mib"] == 0), "failed restart")
     check_replies(row,m,row["GET"]["samples"],count*17//20,count)
+    deadlines = DeadlineCounts()
+    for w in row["windows"]:
+        deadlines.add(w)
+    check_waits(row,deadlines.summary(row["GET"])["late"])
     model,_,digest = replay(row)
     check(model == row["model"] and row["digest"] == digest and
           row["verified_by_owner"] == [e["initial"] for e in model] and
@@ -121,6 +127,7 @@ def verify_row(row,position):
           0 <= a["p99"] <= a["p999"] <= a["p9999"] <= a["max"] < count//20 and
           all(0 <= a["free_"+k] <= row["GET_LATE"][k] for k in CAUSES) and
           sum(a["free_"+k] for k in CAUSES) <= a["free"] and
+          row["GET_LATE"]["blocked"] + sum(a["free_"+k] for k in CAUSES) <= deadlines.late and
           sum(row["GET_LATE"][k] for k in CAUSES) == sum(w["late"] for w in row["windows"]),
           "invalid arrival totals")
     for k,limit in zip(("p99","p999","p9999"),limits(row),strict=True):
@@ -158,7 +165,7 @@ def collect(folder):
 
 def table(rows):
     print("| Trial | Rate/s | Window | Cache MiB | Trace | GET p99 µs | RTT p99 µs | SET p99 µs | "
-          "GETs already queued | Max ahead |")
+          "Queued GETs | Max ahead |")
     print("|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|")
     for r in rows:
         p,a = r["plan"],r["GET_AHEAD"]

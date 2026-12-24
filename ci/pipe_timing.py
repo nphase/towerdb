@@ -83,6 +83,7 @@ def join(r,client,raw):
     free = [Group() for _ in range(3)]
     busy = Group()
     free_late = Counter()
+    late = Counter()
     win = [Counter() for _ in r["windows"]]
     reads = [0]*4
     overlap = peak = 0
@@ -124,16 +125,24 @@ def join(r,client,raw):
             w["late"] += finish-due >= TARGET
             group = busy if ahead else free[width(key)]
             group.add(sent-due,finish-sent,spans,bool(s[7]))
-            if not ahead and finish-due >= TARGET:
+            if finish-due >= TARGET:
                 dispatch = sent-due >= TARGET
                 rtt = finish-sent >= TARGET
-                free_late["both" if dispatch and rtt else "dispatch_only" if dispatch
-                          else "rtt_only" if rtt else "combined"] += 1
+                cause = ("both" if dispatch and rtt else "dispatch_only" if dispatch
+                         else "rtt_only" if rtt else "combined")
+                if not ahead:
+                    free_late[cause] += 1
+                late[cause] += 1
+                late["dispatch_ns"] += sent-due
+                late["rtt_ns"] += finish-sent
+                late["blocked"] += wait > 0
+                late["blocked_ns"] += wait
         f.append(finish)
     for j,w in enumerate(r["windows"],1):
         v = win[j-1]
         check(all(w[k] == v[k] for k in ("late","blocked_ns","other_ns")) and
               w["backlog"] == j*rate-sum(bisect_right(f,j*10**9) for f in finishes),"wrong window")
+    check(all(late[k] == v for k,v in r["GET_LATE"].items()),"different late GET accounting")
     check(all(after[k] == r["DISPATCH"][k] for k in ("after_get","after_set")) and
           max(0,max(f[-1] for f in finishes)-p["seconds"]*10**9) == r["LOAD"]["drain_ns"],
           "different blocking or drain")

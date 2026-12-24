@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Independent clocks, lane order, overlap and restart evidence."""
+from contextlib import redirect_stdout
 from copy import deepcopy
+from io import StringIO
+import json
 from hashlib import sha256
 from pathlib import Path
 import sys
@@ -11,6 +14,7 @@ sys.path.insert(0,str(ROOT/"ci"))
 import pipe_report as report
 import pipe_timing as timing
 import pipe_controls as controls
+from pipe_stall import analyze
 
 
 def example():
@@ -38,6 +42,8 @@ def example():
     row = dict(plan=plan,LOAD=dict(completed=40,drain_ns=0),log=sha256(data).hexdigest(),
                windows=[dict(late=34,blocked_ns=0,other_ns=0,backlog=0)],
                DISPATCH=dict(after_get=0,after_set=0),PIPELINE=dict(peak=2,overlapped=1),
+               GET_LATE=dict(rtt_only=34,dispatch_only=0,both=0,combined=0,dispatch_ns=0,
+                             rtt_ns=10_200_000,blocked=0,blocked_ns=0),
                GET_AHEAD=dict(samples=34,free=33,max=1,p99=1,p999=1,p9999=1,
                               free_rtt_only=33,free_both=0,free_dispatch_only=0,free_combined=0))
     for name,values in ops.items():
@@ -77,7 +83,7 @@ class Replay(unittest.TestCase):
             changed[index] += 1 if index != 5 else 100000
             with self.assertRaises(ValueError):
                 timing.join(row,data,timing.REQUEST.pack(*changed)+raw[size:])
-        for label,key in (("GET_AHEAD","free"),("PIPELINE","peak"),("GET","p99_ns")):
+        for label,key in (("GET_AHEAD","free"),("PIPELINE","peak"),("GET","p99_ns"),("GET_LATE","blocked")):
             altered = deepcopy(row)
             altered[label][key] += 1
             with self.assertRaises(ValueError):
@@ -110,6 +116,60 @@ class Replay(unittest.TestCase):
                         ("other_ns=20000","other_ns=0"),("drain_ns=0","drain_ns=1")):
             with self.assertRaises(ValueError):
                 controls.parse(dict(row,output=row["output"].replace(old,new)),1)
+
+
+    def test_host_results(self):
+        prior = set()
+        for label in ("hosts",):
+            root = report.ARCHIVE.parent
+            rows = list(map(json.loads,(root/(label+".jsonl")).read_text().splitlines()))
+            probes = list(map(json.loads,(root/(label+"-controls.jsonl")).read_text().splitlines()))
+            report.verify(rows)
+            exchange = controls.verify(probes)
+            doc = (ROOT/"docs/pipeline-hosts.md").read_text()
+            for function,data in ((report.table,rows),(report.widths,rows),(controls.table,probes)):
+                with redirect_stdout(StringIO()) as out:
+                    function(data)
+                self.assertIn(out.getvalue().strip(),doc)
+            self.assertEqual(sum(r["LOAD"]["completed"] for r in rows),14_400_000)
+            self.assertEqual(sum(r["SET"]["samples"] for r in rows),2_160_000)
+            self.assertEqual(sum(r["checked"] for r in rows),1_160_000)
+            self.assertEqual(sum(r["samples"] for r in exchange),560_000)
+            self.assertEqual({r["binary"] for r in probes if r["remote"]},{rows[0]["client_binary"]})
+            self.assertTrue(all(not any(r["joined"]["reads"]) for r in rows if r["info"]["cache_mib"]))
+            self.assertTrue(prior.isdisjoint(r["log"] for r in rows))
+            prior.update(r["log"] for r in rows)
+            for key in ("checked","reopened","rebind_ns"):
+                with self.assertRaises(ValueError):
+                    report.verify_row(dict(rows[0],**{key:0}),1)
+            for field,key in (("GET_AHEAD","free"),("CAPACITY","offered"),("GET_SUM","dispatch_ns"),
+                              ("GET_LATE","blocked"),("PIPELINE","overlapped")):
+                row = deepcopy(rows[1])
+                row[field][key] += 1
+                with self.assertRaises(ValueError):
+                    report.verify_row(row,2)
+            for field in ("digest","case","kernels","log"):
+                with self.assertRaises(ValueError):
+                    report.verify([dict(rows[0],**{field:rows[2][field] if field != "kernels"
+                                                  else rows[0]["kernels"] | {"client":"c"*64}}),*rows[1:]])
+            changed = deepcopy(probes)
+            changed[1]["remote"] = 1-changed[1]["remote"]
+            with self.assertRaises(ValueError):
+                controls.verify(changed)
+
+    def test_long_exchange(self):
+        row = json.loads(report.ARCHIVE.read_text().splitlines()[-1])
+        excerpt = json.loads(report.ARCHIVE.with_name("hosts-stall.json").read_text())
+        r = analyze(row,excerpt)
+        self.assertEqual((r["slot"],r["lane"],r["seq"]),(148925,6,7446))
+        self.assertEqual((r["reads"],r["writes"],r["blocked"],r["max_ahead"]),(34,6,39,41))
+        self.assertEqual((r["server_ns"],r["read_ns"],r["after_send_lower_ns"]),(146346,127227,206804945))
+        self.assertEqual((r["other_connections"],r["concurrent"],r["same_worker"]),(19,786,372))
+        for key in ("events","concurrent"):
+            other = deepcopy(excerpt)
+            other[key][1] = other[key][0]
+            with self.assertRaises(ValueError):
+                analyze(row,other)
 
 
 if __name__ == "__main__":
