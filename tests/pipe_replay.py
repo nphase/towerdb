@@ -4,14 +4,18 @@ from contextlib import redirect_stdout
 from copy import deepcopy
 from io import StringIO
 import json
+import os
 from hashlib import sha256
 from pathlib import Path
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"ci"))
 import pipe_report as report
+import pipe_pair as pair
 import pipe_timing as timing
 import pipe_controls as controls
 import pipe_overlap as overlap
@@ -56,6 +60,31 @@ def example():
 
 
 class Replay(unittest.TestCase):
+    @patch.dict(os.environ,{"TOWER_SCRATCH_SERIAL":"test"})
+    def test_probe_schedule(self):
+        cases = list(pair.cases(probe_policies=True))
+        self.assertEqual(len(cases),20)
+        self.assertEqual(len({c[0] for c in cases}),20)
+        self.assertTrue(set(cases).isdisjoint(pair.cases()))
+        args = SimpleNamespace(scratch_pci=None,scratch_rebind=None)
+        for i,case in enumerate(cases):
+            name,rate,record,cache,depth = case
+            self.assertEqual((rate,cache,depth),(16000,0,0))
+            self.assertEqual(record,i < 5 or i >= 15)
+            self.assertEqual(name[:-1],cases[19-i][0][:-1])
+            config = pair.fixture(case,args)
+            self.assertEqual(config["slot"],122+i)
+            self.assertEqual(config["region"],f"pipe-{i+1:02}")
+            self.assertEqual(config["probe_policy"],name.split("-")[3])
+            self.assertEqual(config["trace"],record)
+            self.assertNotIn("cache",config)
+            cmd = pair.command("10.0.0.2",Path("/test"),case)
+            self.assertEqual("--trace-requests" in cmd,record)
+            self.assertNotIn("--pipeline-depth",cmd)
+            self.assertEqual(cmd[-4:],["20","16000","60","58000"])
+        with self.assertRaises(ValueError):
+            list(pair.cases(True,True))
+
     def test_join(self):
         row,data,raw = example()
         t = timing.join(row,data,raw)

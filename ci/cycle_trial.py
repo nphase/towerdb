@@ -97,6 +97,21 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     worker = label.startswith("cycle-nativeworker")
     handoff = worker or label.startswith(("cycle-nativeinlinehold-", "cycle-nativeinlinejoin-"))
     pipeline = bool(scratch and "pipe_rate" in scratch)
+    policy_run = pipeline and "probe_policy" in scratch
+    if policy_run:
+        from pipe_pair import POLICIES, PROBE_CASES
+        check(122 <= scratch["slot"] < 122+len(PROBE_CASES) and
+              scratch["region"] == f"pipe-{scratch['slot']-121:02}", "different probe region")
+        arm = list(PROBE_CASES)[scratch["slot"]-122]
+        check(arm[0] == path.name and PROBE_CASES[arm] == scratch["probe_policy"] and
+              scratch["pipe_rate"] == arm[1] and scratch["trace"] == arm[2] and
+              "cache" not in scratch, "different probe schedule")
+        resume,concurrent,advance = POLICIES[scratch["probe_policy"]]
+        options[options.index("--resume-gets")+1] = resume
+        if concurrent:
+            options.append("--publish-during-gets")
+        if advance:
+            options.append("--early-probes")
     handoff = handoff or WIRE_SUITES.get(path.name) in SPACE or pipeline
     admission = (independent or arrays or profile or handoff or
                  label.startswith("cycle-nativeburst-") or (turnover and mtls is not None))
@@ -228,6 +243,11 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             time.sleep(.005)
             m = client.info()
         info = {k: m[k] for k in FIELDS}
+        if policy_run:
+            info.update({k:m[k] for k in ("queued_probe_gets","probe_scan","independent_gets",
+                                         "maintenance_gets","publish_during_gets","early_probes",
+                                         "group_probes","reclaim_probes")})
+            info["overwrite_cache_mib"] = m.get("overwrite_cache_mib",0)
         if replies:
             info["early_replies"] = m["early_replies"]
         if reuse:
@@ -300,6 +320,18 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
         for i in range(4):
             prefix = f"reactor_{i}_"
             o = {k: m[prefix+k] for k in PER_OWNER if not (solo and k == "ring_paced_groups")}
+            if policy_run:
+                o["gets_during_probe"] = m[prefix+"gets_during_probe"]
+                for enabled,fields in (
+                        (resume != "queued",("ring_queued_probe_gets","ring_queued_probe_reads")),
+                        (resume == "probe-scan",("ring_probe_scan_gets","ring_probe_scan_checks")),
+                        (concurrent,("overlap_publications","overlap_readers","overlap_unchecked",
+                                     "overlap_conflicts","overlap_checked_prefix")),
+                        (advance,("early_probe_reads","early_probe_cached"))):
+                    for field in fields:
+                        check((prefix+field in m) == enabled,"unexpected policy counter")
+                        if enabled:
+                            o[field] = m[prefix+field]
             if replies:
                 for k in ("early_local", "early_forwarded", "early_partial", "early_failed"):
                     check((prefix+k in m) == bool(m["early_replies"]), "missing reply counter")

@@ -16,8 +16,6 @@ from stream_check import check_waits
 from wire_hosts import same_pair
 
 ARCHIVE = Path(__file__).resolve().parents[1]/"docs/results/pipeline/hosts.jsonl"
-ORDER = list(cases())
-LONG = list(cases(True))
 
 
 def verify_group(g):
@@ -85,8 +83,8 @@ def verify_trace(row):
           sum(g["reads"] for g in groups) == sum(t["reads"]), "GET totals")
 
 
-def verify_row(row,position,sustain=False):
-    name,rate,record,cache,depth = (LONG if sustain else ORDER)[position-1]
+def verify_row(row,position,sustain=False,*,probe_policies=False):
+    name,rate,record,cache,depth = list(cases(sustain,probe_policies))[position-1]
     m,owners = row["info"],row["info"]["owners"]
     seconds = SUSTAIN_SECONDS if sustain else SECONDS
     count = rate*seconds
@@ -149,21 +147,21 @@ def verify_row(row,position,sustain=False):
         verify_trace(row)
 
 
-def verify(rows,sustain=False):
-    order = LONG if sustain else ORDER
+def verify(rows,sustain=False,*,probe_policies=False):
+    order = list(cases(sustain,probe_policies))
     check(len(rows) == len(order) and len({row["log"] for row in rows}) == len(order)
           and len({r["joined"]["trace"] for r in rows if "joined" in r}) ==
           sum(case[2] for case in order), "incomplete or duplicated comparison")
     same_pair(rows,required=True)
     for i,row in enumerate(rows,1):
-        verify_row(row,i,sustain)
+        verify_row(row,i,sustain,probe_policies=probe_policies)
         check(all(row[k] == rows[0][k] for k in ("server_binary","client_binary")) and
               row["info"]["scratch_device_pages"] == rows[0]["info"]["scratch_device_pages"],
               "different binary or device")
 
 
-def collect(folder,sustain=False):
-    order = LONG if sustain else ORDER
+def collect(folder,sustain=False,*,probe_policies=False):
+    order = list(cases(sustain,probe_policies))
     row = json.loads((folder/"verified").read_text())
     pos = row["pipeline_trial"]
     check(1 <= pos <= len(order) and folder.name == order[pos-1][0], "unknown trial")
@@ -173,7 +171,7 @@ def collect(folder,sustain=False):
         row["joined"] = join(row,client,(folder/"requests.bin").read_bytes())
     else:
         check(not (folder/"requests.bin").exists() and b"\nCLIENT " not in client, "instrumented control")
-    verify_row(row,pos,sustain)
+    verify_row(row,pos,sustain,probe_policies=probe_policies)
     return row
 
 

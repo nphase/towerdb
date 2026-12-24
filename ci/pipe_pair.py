@@ -21,9 +21,33 @@ SUSTAIN_SECONDS = 240
 PAIRS = ((4000,True,0,0), (8000,True,0,4), (16000,True,0,0),
          (16000,False,0,4), (16000,True,128,0))
 LIMIT = 80 << 20
+# Resume policy, publish verified overwrites during reads, start checks early.
+POLICIES = {
+    "queued": ("queued",False,False),
+    "probes": ("probes",False,False),
+    "scan": ("probe-scan",False,False),
+    "publish": ("probes",True,False),
+    "early": ("probes",True,True),
+}
 
 
-def cases(sustain=False):
+def probe_cases():
+    # Reverse both the tracing order and the policy order in the second half.
+    first = [(k,True) for k in POLICIES]+[(k,False) for k in reversed(POLICIES)]
+    for half,sequence in enumerate((first,reversed(first)),1):
+        for policy,record in sequence:
+            name = f"cycle-nativeinlinepipe-check-{policy}-{int(record)}-{KEYS}-packed-{half}"
+            yield (name,16000,record,0,0),policy
+
+
+PROBE_CASES = dict(probe_cases())
+
+
+def cases(sustain=False,probe_policies=False):
+    check(not (sustain and probe_policies),"select one scratch schedule")
+    if probe_policies:
+        yield from PROBE_CASES
+        return
     if sustain:
         for i,depth in enumerate((0,4,4,0)):
             label = f"cycle-nativeinlinepipe-long-16000-0-128-{depth}-{KEYS}-packed-{1+i//2}"
@@ -56,7 +80,7 @@ def client(args):
     from network_trial import retransmits
     salt = secrets.token_bytes(32)
     binary = digest("latency_scratch")
-    for case in cases(args.sustain):
+    for case in cases(args.sustain,args.probe_policies):
         name = case[0]
         with ExitStack() as stack:
             link = channel(args,stack,0)
@@ -103,7 +127,7 @@ def measure(args,path,db):
 
 def fixture(case,args):
     sustain = case in cases(True)
-    trials = list(cases(sustain))
+    trials = list(cases(sustain,case in PROBE_CASES))
     i = trials.index(case)+1
     _,rate,record,cache,_ = case
     # Long runs reserve the cache fixture's first four slots. This
@@ -112,6 +136,7 @@ def fixture(case,args):
     return dict(pci=args.scratch_pci,serial=os.environ["TOWER_SCRATCH_SERIAL"],rebind=args.scratch_rebind,
                 trace=record,pipe_rate=rate,slot=(61 if sustain else 121)+i,region=region,rotation=512,
                 sustain=sustain,
+                **({"probe_policy":PROBE_CASES[case]} if case in PROBE_CASES else {}),
                 **({"cache":cache} if cache else {}))
 
 
@@ -122,7 +147,7 @@ def server(args):
           and args.scratch_rebind and args.scratch_rebind.is_absolute() and args.scratch_rebind.is_file()
           and os.access(args.scratch_rebind,os.X_OK) and os.environ.get("TOWER_SCRATCH_SERIAL")
           and args.output, "dedicated scratch PCIe controller and rebind hook required")
-    case, = [c for c in cases(args.sustain) if c[0] == args.output.name]
+    case, = [c for c in cases(args.sustain,args.probe_policies) if c[0] == args.output.name]
     args.output.mkdir(mode=0o700)
     os.sched_setaffinity(0,{9})
     env["TOWER_PASSWORD"] = os.environ["TOWER_PASSWORD"]
@@ -142,11 +167,14 @@ if __name__ == "__main__":
     cli.add_argument("output",type=Path,nargs="?")
     cli.add_argument("--scratch-pci")
     cli.add_argument("--scratch-rebind",type=Path)
-    cli.add_argument("--sustain",action="store_true",
-                     help="four 240 s controls on unused cache-1 through cache-4 regions")
+    schedule = cli.add_mutually_exclusive_group()
+    schedule.add_argument("--sustain",action="store_true",
+                          help="four 240 s controls on unused cache-1 through cache-4 regions")
+    schedule.add_argument("--probe-policies",action="store_true",
+                          help="compare five read/write policies on unused pipe-01 through pipe-20 regions")
     args = cli.parse_args()
     if args.role == "order":
-        print(*(case[0] for case in cases(args.sustain)))
+        print(*(case[0] for case in cases(args.sustain,args.probe_policies)))
     else:
         check(args.host and args.certs and os.environ.get("TOWER_PASSWORD"), "missing test configuration")
         wire_hosts.private_endpoint(args.host,"pcie-pipeline")
