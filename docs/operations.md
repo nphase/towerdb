@@ -56,6 +56,8 @@ owner=0 format=TOWERR02 generation=97 pages=288 indexed=96
 
 The [Linux SPDK drill](../ci/inspect_trial.py) used one and four file-backed NVMe/TCP controllers with both the bank and ring formats. Each run wrote 96 full 8 KiB values over mutual TLS, killed the server and restarted the storage service. All four scans matched the expected populations and generations. Each rejected a key limit of two and a one-byte error in a committed value on the last controller, with no partial output. Target counters measured zero bytes written during all scans. Run `python3 -B /src/ci/inspect_trial.py` from the Linux build directory containing `towerd` and `towerctl` in the [test environment](nvme-set.md#reproduce). The [device tests](../tests/replacement.cpp) also cover a wrapped log, a misplaced record later deleted and a commit change during the scan. Direct PCIe and physical power loss remain untested here.
 
+For a checkpointed capacity fixture, [verify every value while the service is stopped](offline-live.md). Run `tools/offline_live.py` before any server restart, with the sealed client stream for a completed churn run. It distinguishes retained expired records from deleted ones and compares full values with the independent journal. Preserve the receipt before checking the normal service.
+
 ## Offline SPDK export
 
 Use [backup-set and restore-set](nvme-set.md#backup-and-replacement) for multiple controllers. The commands below use one controller.

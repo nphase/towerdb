@@ -2,13 +2,16 @@
 #include "engine.hpp"
 #include "export.hpp"
 #include "replacement.hpp"
+#ifdef TOWER_CLIENT_TLS
+#include "live_inspection.hpp"
+#endif
 #include <iostream>
 #include <filesystem>
 #include <charconv>
 #include <climits>
 using namespace tower;
 
-#ifdef TOWER_SPDK
+#if defined(TOWER_SPDK) || defined(TOWER_CLIENT_TLS)
 static size_t positive(View text, size_t limit, const char* error) {
     size_t result = 0;
     auto end = text.data() + text.size();
@@ -24,11 +27,45 @@ int main(int argc, char** argv) try {
     if (argc > 1 && (View(argv[1]) == "--compact-index" || View(argv[1]) == "--dense-index")) {
         const View command = argc > 2 ? argv[2] : "";
         if (command != "verify" && command != "copy" && command != "verify-tcp" &&
-            command != "verify-pcie" && command != "verify-set")
+            command != "verify-pcie" && command != "verify-set" && command != "verify-live")
             throw std::invalid_argument(std::string(argv[1]) + " requires verify or copy of a circular log");
         index = View(argv[1]) == "--compact-index" ? Engine::RingIndex::compact : Engine::RingIndex::dense;
         --argc;
         ++argv;
+    }
+    if (argc > 1 && View(argv[1]) == "verify-live") {
+#ifdef TOWER_CLIENT_TLS
+        if (argc != 6)
+            throw std::invalid_argument("use offline_live.py with a completed capacity journal");
+        const View kind = argv[2];
+        auto shards = positive(argv[4], 64, "invalid shard count");
+        auto keys = positive(argv[5], bench::live::limit, "invalid capacity");
+        bench::live::OfflinePlan plan(std::cin, shards, keys);
+        if (kind == "file") {
+            std::vector<std::unique_ptr<Device>> files;
+            for (size_t i = 0; i < shards; ++i) {
+                std::string path = argv[3];
+                path += "." + std::to_string(shards) + "." + std::to_string(i);
+                files.push_back(open_file(path, std::filesystem::file_size(path)/page, false, OpenMode::existing));
+            }
+            std::cout << bench::live::inspect_live(files, keys, index, plan, [] {}, true);
+        } else {
+#ifdef TOWER_SPDK
+            if (kind != "set" && kind != "tcp" && kind != "pcie")
+                throw std::invalid_argument("invalid offline storage type");
+            auto devices = kind == "set" ? open_nvme_layout(argv[3], shards)
+                                         : open_nvme_set(argv[3], 1, kind == "tcp", shards);
+            std::cout << bench::live::inspect_live(devices.owners, keys, index, plan,
+                                                   [&] { devices.admin->service(); }, false);
+#else
+            throw std::invalid_argument("NVMe verification requires a TOWER_SPDK build");
+#endif
+        }
+        std::cout.flush();
+        return std::cout ? 0 : 1;
+#else
+        throw std::invalid_argument("offline capacity verification requires an OpenSSL build");
+#endif
     }
     if (argc == 4 && (View(argv[1]) == "health-set" || View(argv[1]) == "health-pcie" ||
                       View(argv[1]) == "health-tcp")) {

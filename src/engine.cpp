@@ -296,7 +296,8 @@ static size_t walk_extent(Device& io, size_t first, size_t limit, Visitor visit,
     return data.size() / page;
 }
 
-void Engine::replay(std::optional<ReplayOwner> owner) {
+template <class Visitor> size_t Engine::walk_committed(Visitor visitor) {
+    size_t extents = 0;
     size_t block = log.head, left = ring ? log.occupied : active.used;
     std::unique_ptr<Device::ReplayBuffer> buffer;
     if (left && io.can_read_ahead())
@@ -316,24 +317,11 @@ void Engine::replay(std::optional<ReplayOwner> owner) {
         }
         const auto pages = walk_extent(io, offset(active) + block, limit,
                                        [&](const Record& r, size_t pos, View bytes) {
-            if (owner && owner->count > 1 && owner_for(r.key, owner->count) != owner->id)
-                throw std::runtime_error("backup key on wrong owner");
-            auto p = probe(active, r.key);
-            if (r.deleted) {
-                if (p.found)
-                    --active.count;
-                active.index.erase(p);
-            } else {
-                if (!p.found && ++active.count > capacity)
-                    throw Full("increase recovery capacity", Full::Limit::keys);
-                active.index.set(p, location(block * page + pos, bytes.size(), r.expires));
-                active.note(p.pos, r.expires);
-            }
+            visitor(r, location(block * page + pos, bytes.size(), r.expires));
         }, window);
         if (buffer)
             window.remove_prefix(pages * page);
-        if (ring)
-            ++log.extents;
+        ++extents;
         left -= pages;
         block += pages;
         if (ring && block == span - log.gap) {
@@ -341,6 +329,46 @@ void Engine::replay(std::optional<ReplayOwner> owner) {
             block = 0;
         }
     }
+    return extents;
+}
+
+void Engine::replay(std::optional<ReplayOwner> owner) {
+    const auto extents = walk_committed([&](const Record& r, uint64_t address) {
+        if (owner && owner->count > 1 && owner_for(r.key, owner->count) != owner->id)
+            throw std::runtime_error("backup key on wrong owner");
+        auto p = probe(active, r.key);
+        if (r.deleted) {
+            if (p.found)
+                --active.count;
+            active.index.erase(p);
+        } else {
+            if (!p.found && ++active.count > capacity)
+                throw Full("increase recovery capacity", Full::Limit::keys);
+            active.index.set(p, address);
+            active.note(p.pos, r.expires);
+        }
+    });
+    if (ring)
+        log.extents = extents;
+}
+
+void Engine::visit_committed(const std::function<void(const Record&)>& visitor) {
+    if (dirty || pending_commit.valid() || collecting || !staged.empty() || retirement.retired ||
+        copying() || !active.pending.empty())
+        throw std::logic_error("offline scan requires an idle committed engine");
+    size_t visited = 0;
+    walk_committed([&](const Record& r, uint64_t address) {
+        // A tag match alone cannot distinguish an old copy, a deletion
+        // followed by reinsertion, or a different key in the same chain.
+        if (!r.deleted && active.index.lookup(hash_key(r.key), [address](uint64_t candidate) {
+                return candidate == address;
+            }).found) {
+            visitor(r);
+            ++visited;
+        }
+    });
+    if (visited != active.count)
+        throw std::runtime_error("offline scan missed an indexed record");
 }
 
 void Engine::drain(Bank& b) {

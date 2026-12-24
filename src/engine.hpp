@@ -9,6 +9,7 @@
 #include <atomic>
 #include <array>
 #include <bitset>
+#include <functional>
 
 namespace tower {
 struct Record {
@@ -182,6 +183,7 @@ class Engine {
     bool apply_copy(uint64_t now, CopyBatch& batch, AsyncCommit* writer);
     void maintenance(uint64_t now, size_t budget, const std::atomic<bool>* waiting, CopyBatch* batch);
     void replay(std::optional<ReplayOwner> owner);
+    template <class Visitor> size_t walk_committed(Visitor visitor);
     Record load(const Bank& b, size_t addr, View first = {});
     Index::Probe probe(const Bank& b, View key, Record* out = nullptr);
     void append(Bank& b, const Record& r, Index::Probe p);
@@ -296,6 +298,9 @@ class Engine {
         expiry_budget = reads;
     }
     void checkpoint();
+    // For fenced offline readers. Walk in physical log order with bounded
+    // read-ahead. Include current expired values until actually removed.
+    void visit_committed(const std::function<void(const Record&)>& visitor);
     template <class Visitor> void visit(Visitor visitor) {
         for (size_t i = 0; i < active.index.slots(); ++i)
             if (auto addr = active.index.at(i); addr >= 2)

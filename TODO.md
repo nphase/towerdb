@@ -348,6 +348,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Refuse attachment during UIO controller shutdown](docs/remote-ssd.md#failed-recovery-on-direct-reattachment) and test the shutdown field together with enable, ready and fatal status before SPDK initialization.
 - [x] [Compare every non-expiring final version with the failed SSD image](docs/ssd-image.md). Check retired pages, value prefixes, misplaced descriptors and the ordering relative to the seven bursts.
 
+- [x] [Check complete workload values before restarting](docs/offline-live.md) from a completed capacity journal and client stream. Check each logical ID, retained expirations and physical reads against the online results on both runtimes.
+- [ ] Extend the [offline verifier](docs/offline-live.md) to interrupted streams. Preserve the exact confirmed prefix on each lane and both possible outcomes of an unresolved SET. Compare with the online interruption checks and repeat on direct PCIe.
+
 - [x] [Verify a stopped SPDK database without exporting it](docs/operations.md#inspecting-a-stopped-nvme-database). Reject corrupt records, changed commits and misplaced keys before printing any owner results.
 
 - [x] [Verify concurrent owner-local MSETNX, MSET and DEL](docs/operations.md#concurrent-group-witness) across server loss with a separate ledger, lost replies and torn-group rejection.

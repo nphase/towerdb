@@ -136,11 +136,38 @@ static void replay_windows(Engine::Format format, size_t gap = 0) {
     {
         Engine db(disk, 64, false, format);
         CHECK(db.size() == 43 && disk.runs == expected && disk.reads - before == 68);
+        disk.runs.clear();
+        const auto writes = disk.writes, barriers = disk.barriers;
+        size_t count = 0;
+        db.visit_committed([&](const Record& r) {
+            CHECK(!r.deleted);
+            if (r.key.starts_with("s"))
+                CHECK(!r.expires && r.value == r.key.substr(1));
+            else
+                CHECK(r.expires == 100 && r.value == value);
+            ++count;
+        });
+        CHECK(count == 43 && disk.runs == expected && disk.reads-before == 134);
+        CHECK(writes == disk.writes && disk.barriers == barriers);
+        disk.fail_at = first + 32;
+        try {
+            db.visit_committed([](const Record&) {});
+            CHECK(false);
+        } catch (const std::runtime_error& e) {
+            CHECK(View(e.what()) == "injected read fault");
+        }
+        disk.fail_at = 0;
         for (size_t i = 0; i < 22; ++i) {
             auto k = std::to_string(i);
             if (i != 11)
                 CHECK(db.get("s" + k, 0)->value == k);
             CHECK(db.get(k, 99)->value == value && !db.get(k, 100));
+        }
+        db.put({"1", "replacement"});
+        try {
+            db.visit_committed([](const Record&) {});
+            CHECK(false);
+        } catch (const std::logic_error&) {
         }
     }
     auto rejected = [&](View message) {

@@ -9,6 +9,8 @@
 
 Each 8 KiB value occupies three 4 KiB pages with its record header and key. With caching off, the original TTL lookup reads those three pages again. [TOWER.MGETPTTL](server.md#reading-a-value-and-its-remaining-lifetime) uses the record returned by the owner's existing multi-key lookup for both the value and its remaining lifetime. On these two populations the controller totals were exactly six pages per survivor for separate reads and three for paired reads. This equality is specific to these images. A fingerprint collision can require extra probes.
 
+For a stopped database, first run the [offline capacity check](offline-live.md). This preserves the initial occupancy and outstanding expiry evidence before the server begins recovery work.
+
 ## Using the checker
 
 Keep the database idle throughout verification. Use the original owner mapping, a private copy of the journal, mutual TLS and `TOWER_PASSWORD`. Build the clients with OpenSSL. These commands assume the variables in the [capacity workload example](live-churn.md#run-on-a-dedicated-test-database).

@@ -8,9 +8,6 @@ from pathlib import Path
 import secrets
 import sqlite3
 import sys
-import redis
-from redis.backoff import NoBackoff
-from redis.retry import Retry
 
 from recovery_reads import EXPIRY_WAIT_MS, check_population, scan
 
@@ -103,6 +100,9 @@ def verify(client, path):
 
 
 def connect(args, *, socket_timeout=5):
+    import redis
+    from redis.backoff import NoBackoff
+    from redis.retry import Retry
     secret = os.environ.get("TOWER_PASSWORD")
     if not secret:
         raise ValueError("set TOWER_PASSWORD")
@@ -116,6 +116,7 @@ def connect(args, *, socket_timeout=5):
 
 
 def main():
+    import redis
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("action", choices=["write", "verify", "verify-stream"])
     cli.add_argument("ledger", type=Path)

@@ -3,6 +3,7 @@
 import json
 import re
 import subprocess
+import time
 
 from durable_report import check
 
@@ -28,6 +29,26 @@ def snapshot(info):
                                  "expiry_budget", "storage_refusals", "ring_start_pct")}
 
 
+def live_start(folder, witness, opts, counters, result):
+    """Verify the actual values before any process can clean or expire them."""
+    import offline_live
+    before = counters()
+    started = time.monotonic_ns()
+    report = offline_live.scan(witness, folder/"stream.txt", kind="set", source=opts["nvme_set"],
+                               shards=4, keys=opts["limit"], prefix=("taskset", "-c", "2"))
+    elapsed = time.monotonic_ns()-started
+    after = counters()
+    check(before["bytes_written"] == after["bytes_written"] == [0]*4 and report["digest"] == result["digest"],
+          "unexpected offline writes or different workload")
+    # Keep the receipt even if the subsequent online restart or its audit fails.
+    report.update(target_writes=after["bytes_written"], elapsed_ns=elapsed,
+                  read_bytes=[b-a for a, b in zip(before["bytes_read"], after["bytes_read"])],
+                  read_ops=[b-a for a, b in zip(before["num_read_ops"], after["num_read_ops"])])
+    (folder/"offline.json").write_text(json.dumps(report, sort_keys=True)+"\n")
+    return dict(start=[{k: row[k] for k in ("generation", "pages", "indexed")}
+                       for row in report["owners"]], offline=report)
+
+
 def record(folder, audit, written, stopped, recovered, **context):
     # A failed audit must survive destruction of the private controllers.
     # Never promote the failed scan to a verified result.
@@ -50,6 +71,16 @@ def validate(audit, written, counts):
     check(state["keys"] == sum(counts["persistent"]), "recovery key count at INFO")
     check(state["commit_generations"] == sum(o["generation"] for o in end), "late recovery commit")
     check(state["pages_written"] * 4096 == sum(written), "recovery page count at INFO")
+    if "offline" in audit:
+        import offline_live
+        receipt = audit["offline"]
+        rows = receipt["owners"]
+        offline_live.validate(rows, 4, receipt["checked"], receipt["commands"], receipt["ttl_ms"])
+        check(receipt["target_writes"] == [0]*4 and
+              [r["persistent"] for r in rows] == counts["persistent"] and
+              [r["retained"] + r["absent"] for r in rows] == counts["expired"] and
+              all(all(r[k] == a[k] for k in ("generation", "pages", "indexed"))
+                  for r, a in zip(rows, start)), "offline and online recovery disagree")
     for i, (a, b) in enumerate(zip(start, end)):
         deleted = a["indexed"] - b["indexed"]
         # One candidate per synchronous expiry turn, one tombstone page

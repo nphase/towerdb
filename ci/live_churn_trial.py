@@ -323,7 +323,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         recording = "commands" in extra
         with target(root, media, epoch) as counters, set_layout_trial.recording(recording) as watch:
             if audit_recovery:
-                audit = dict(start=recovery_audit.inspect(opts, counters))
+                audit = recovery_audit.live_start(folder, witness, opts, counters, result)
                 common.extend(["--expiry-budget", "1"])
             start = time.monotonic_ns()
             with serve(OWNERS, *common, *maintenance, watch_fd=watch, **opts) as (proc, client):

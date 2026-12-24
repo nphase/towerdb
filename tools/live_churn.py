@@ -2,7 +2,6 @@
 """Mutate a dedicated checkpointed capacity fixture once, then verify after restart."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,19 +19,10 @@ from live_capacity import BATCH, batches, owner, preflight
 from live_schedule import SOCKET_COUNTS, Versions, sets_per_span, writes
 from powercheck import connect, require, value
 from recovery_reads import EXPIRY_WAIT_MS, check_population
-import stream_check
+from offline_live import inspect
 import live_capture
 import live_cut
 import native_scan
-
-
-def inspect(path, state, owners):
-    result = stream_check.verify(path, deadlines=True)
-    plan = result["live"]
-    require(plan["seed_sha256"] == hashlib.sha256(state.seed).hexdigest()
-            and (plan["first"], plan["count"], plan["owners"]) == (state.first, state.count, owners),
-            "stream does not match this journal or owner count")
-    return result
 
 
 def run(args, state, owners):

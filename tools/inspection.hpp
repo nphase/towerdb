@@ -13,7 +13,7 @@ inline std::string commit_summary(const Engine::FileImage& image, const Engine& 
 // owner after the entire scan, including those visited first.
 template <class Service, class Scan>
 void inspect_images(const std::vector<std::unique_ptr<Device>>& owners, Service& service, Scan scan,
-                    const std::string& operation = "export") {
+                    const std::string& operation = "export", bool files = false) {
     if (owners.empty() || owners.size() > 64)
         throw std::invalid_argument("invalid " + operation + " width");
     std::vector<Engine::FileImage> images;
@@ -22,7 +22,8 @@ void inspect_images(const std::vector<std::unique_ptr<Device>>& owners, Service&
         service();
         auto& io = *owners[i];
         if (io.set_identity != owners.front()->set_identity ||
-            (owners.size() > 1) != io.slice.has_value() ||
+            (files && (!io.set_identity.empty() || io.blocks != owners.front()->blocks)) ||
+            (!files && owners.size() > 1) != io.slice.has_value() ||
             (io.slice && (io.slice->owner != i || io.slice->count != owners.size() ||
                           io.slice->pages != owners.front()->slice->pages)))
             throw std::runtime_error("inconsistent " + operation + " layout");
