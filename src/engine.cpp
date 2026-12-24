@@ -322,7 +322,7 @@ template <class Visitor> size_t Engine::walk_committed(Visitor visitor, PrefixMa
             if (carry)
                 std::memmove(buffer->data, window.data(), window.size());
             const size_t count = std::min(Device::replay_pages, limit - carry);
-            io.read_replay(offset(active) + block + carry, *buffer, carry, count);
+            io.read_replay(offset(active) + block + carry, *buffer, carry, count, limit - carry);
             window = View(buffer->data, (carry + count) * page);
         }
         bool packed = false, tombstone = false;

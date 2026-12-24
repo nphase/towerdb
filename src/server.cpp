@@ -100,6 +100,7 @@ struct Config {
     size_t port = 6380, shards = 1, keys = 100000, pages = 65536, flush_ms = 10, cache_mib = 0;
     size_t overwrite_cache_mib = 0;
     size_t poll_us = 0, read_depth = 1, group_sets = 1, checkpoint_step_pct = 50;
+    size_t replay_depth = 1;
     bool reactor = false, async_writes = false, yield_reads = false, work_budgets = false;
     bool reply_slots = false;
     ReplyPass trace_pass = ReplyPass::disabled;
@@ -506,6 +507,8 @@ Config options(int argc, char** argv) {
             c.group_sets = number(v, 8);
         else if (k == "--read-depth")
             c.read_depth = number(v, AsyncReader::limit);
+        else if (k == "--replay-depth")
+            c.replay_depth = number(v, ReplayQueue::limit);
         else if (k == "--poll-us")
             c.poll_us = v == "0" ? 0 : number(v, 10000);
         else if (k == "--flush-ms")
@@ -716,6 +719,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("request profiling requires one reactor");
     if (c.read_depth > 1 && (!c.reactor || !c.file.empty()))
         throw std::invalid_argument("concurrent reads require --reactor and SPDK");
+    if (c.replay_depth > 1 && (!c.reactor || !c.file.empty()))
+        throw std::invalid_argument("--replay-depth above one requires --reactor and SPDK");
 #ifdef TOWER_SCRATCH
     if (!c.file.empty() || !c.nvme_set.empty() || c.shards != 4 || !c.reactor ||
         c.mode != "durable" || c.format != Engine::Format::ring)
@@ -1335,6 +1340,12 @@ struct Server {
                 auto& peer = group->inboxes[n];
                 const auto& sample = samples[n];
                 std::string prefix = "reactor_" + std::to_string(n) + "_";
+                if (cfg.file.empty()) {
+                    field(prefix + "replay_ns", peer.replay_stats.ns);
+                    field(prefix + "replay_pages", peer.replay_stats.pages);
+                    field(prefix + "replay_windows", peer.replay_stats.windows);
+                    field(prefix + "replay_peak", peer.replay_stats.peak);
+                }
                 if (cfg.nvme_stats)
                     peer.nvme_stats->report(prefix, ProgressTrace::now(), field);
                 if (peer.cpu >= 0)
@@ -1577,6 +1588,15 @@ struct Server {
         field("seastar", 1);
 #endif
         field("read_depth", cfg.read_depth);
+        if (reactor && cfg.file.empty()) {
+            field("replay_depth", cfg.replay_depth);
+            if (!group) {
+                field("replay_ns", device->replay_stats.ns);
+                field("replay_pages", device->replay_stats.pages);
+                field("replay_windows", device->replay_stats.windows);
+                field("replay_peak", device->replay_stats.peak);
+            }
+        }
         field("async_gets", reactor ? reactor->submitted : 0);
         field("sector_gets", cfg.sector_gets);
         if (cfg.sector_gets && !group) {
@@ -2581,12 +2601,20 @@ struct Server {
             if (cfg.descriptor_fua)
                 device->enable_descriptor_fua();
         }
+        const auto replay_start = steady_clock::now();
+        if (cfg.replay_depth > 1)
+            device->configure_replay(cfg.replay_depth);
         engine = std::make_unique<Engine>(
             *device, cfg.keys, device->created || (!group && cfg.file.empty() && cfg.initialize),
             cfg.format, device->set_identity.empty()
                             ? std::nullopt
                             : std::optional{Engine::ReplayOwner{owner, cfg.shards}}, cfg.ring_index,
             cfg.reclaim_headroom, cfg.trim_prefix);
+        if (cfg.replay_depth > 1)
+            device->configure_replay(1);
+        device->replay_stats.ns = duration_cast<nanoseconds>(steady_clock::now() - replay_start).count();
+        if (group)
+            inbox->replay_stats = device->replay_stats;
         engine->checkpoint_step(cfg.checkpoint_step_pct);
         if (cfg.expiry_budget)
             engine->enable_expiry_budget(cfg.expiry_budget);

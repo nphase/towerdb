@@ -351,6 +351,8 @@ In the [single-shard runtime comparison](desktop-path.md), Seastar reached 325 a
 
 [Combining writes inside MSETNX](mset-runs.md) cut controller write commands from 74,950 to 28,134 in each of four matched pairs. All eight 65,560-record loads passed restart verification. A separate interruption recovered 262,144 records. Counting all 100 billion IDs predicts 28.79 billion data commands with 64 owners. The scan allocated no payload storage. Keep combining opt-in for initial loads. In the [mixed recovery check](mset-runs.md#mixed-traffic-after-loading), all 27,000 durable SETs succeeded but GET p99 reached 338.69 ms.
 
+[Concurrent SPDK recovery](replay-depth.md) passed 24 cold opens at depths one through eight, with 1,703,936 value checks. On four owners with 196,608 keys the slowest owner took 456–490 ms at depth eight versus 505–672 ms at depth one. Two additional restarts verified 65,536 values each after interruption during replay on the other runtime. Depth one remains the default. Physical power-cut recovery is open.
+
 In [two paired million-record restarts](live-capacity.md#million-record-recovery-comparison), bounded read-ahead cut open time from 78.346 to 19.097 seconds and from 71.931 to 16.968 seconds. All 8.192 GB of payload matched after every restart. The controllers served 93,769 startup read commands instead of 2,000,016. This result measures file-backed SPDK recovery inside a running VM.
 
 On a fresh 16,384-record population, [grouping conditional inserts](live-capacity.md#measuring-conditional-inserts) reduced commits from 16,384 to 2,398 and bytes written by 21.3%. The four runs checked every full-size value after restart. Grouping changes initial write traffic. The per-record footprint stays the same.

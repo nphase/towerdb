@@ -387,6 +387,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 
 ## Backup and recovery
 
+- [x] [Overlap committed reads during startup](docs/replay-depth.md). Bound outstanding DMA, preserve replay order, account for the read commands and cross-check interrupted recovery on native and Seastar.
+- [ ] Compare depths 1, 2, 4 and 8 on physical controllers after log turnover. Include cold verification, startup memory, the busiest owner's scan time and a process loss while multiple queues are rebuilding.
+
 - [x] [Read the value and PTTL from one record](docs/verification.md) during preflight, checkpoint verification and recovery. Match the independent Python reports after a restart and interrupted writes.
 - [ ] Size the [full-value scan](docs/verification.md#coverage-and-limits) on a separate verifier host with physical NVMe. Measure read bandwidth, worker CPU, memory and owner queues through a population larger than the caches.
 

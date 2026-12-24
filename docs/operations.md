@@ -122,6 +122,8 @@ TOWER_BACKUP_SHA256="$DIGEST" python3 -B tests/restore_peer.py ./build/towerd ./
 
 For a long initial population on an isolated server use the [resumable load procedure](live-capacity.md#resumable-initial-loads). A journal commit covers a completed chunk. On restart the loader validates that prefix, reuses surviving values in the incomplete chunk and adds missing IDs with SET NX. It cannot certify individual acknowledgments in the last incomplete chunk. Use the independent ledger below to evaluate that guarantee.
 
+When restarting an existing SPDK database, [compare bounded read-ahead](replay-depth.md) at the usual depth one and higher depths through eight. Keep the controller layout and namespace identifiers fixed. Check `replay_peak` and `replay_ns` on every owner alongside time to authenticated INFO, then verify acknowledged values. The scan depth does not change the [controller reset procedure after process loss](nvme.md#pcie-restart-safety). Never add `--initialize` to a recovery command.
+
 ## Independent acknowledgment ledger
 
 [powercheck.py](../tools/powercheck.py) runs on a separate client that stays powered. Use a disposable empty database with durable acknowledgments, exclusive access, private mutual TLS, AUTH and at least the requested key capacity. The client needs Python 3, redis-py with Retry support and a reliable filesystem for its SQLite ledger. Set TOWER_PASSWORD securely. Supply a directory containing server-ca.crt, client.crt and client.key. The host name must match the server certificate.

@@ -524,9 +524,50 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         return result;
     }
     unsigned factor = 0;
+    // Startup only. A synchronous full-key comparison can poll this
+    // queue pair and use the normal DMA area without reusing a scan slot.
+    struct Scan final : ReplayQueue {
+        Nvme& device;
+        std::array<Completion, ReplayQueue::limit> records{};
+        char* buffer;
+        static constexpr size_t stride = replay_pages * page;
+        Scan(Nvme& io, size_t width)
+            : ReplayQueue(width), device(io),
+              buffer(static_cast<char*>(spdk_dma_zmalloc(width * stride, page, nullptr))) {
+            if (!buffer)
+                throw std::runtime_error("NVMe replay DMA allocation");
+        }
+        ~Scan() override { spdk_dma_free(buffer); }
+        void post(size_t slot, uint64_t block, size_t count) override {
+            const auto sector = device.lba(block, count, replay_pages);
+            auto& c = records[slot];
+            c = {};
+            if (spdk_nvme_ns_cmd_read(device.ns, device.queue, buffer + slot * stride,
+                                      sector, count * device.factor, callback, &c, 0))
+                throw std::runtime_error("NVMe replay submission failed");
+        }
+        void receive(size_t slot, char* output, size_t count) override {
+            device.wait(0, records[slot]);
+            std::memcpy(output, buffer + slot * stride, count * page);
+        }
+    };
+    std::unique_ptr<Scan> scan;
+    ReplayQueue* replay_queue() override { return scan.get(); }
+    void configure_replay(size_t width) override {
+        if (width == 1 && scan) {
+            scan->finish();
+            scan.reset();
+            return;
+        }
+        if (scan || async_dma || commit_dma || progress_trace || !can_read_ahead())
+            throw std::logic_error("NVMe replay requires an idle starting owner");
+        scan = std::make_unique<Scan>(*this, width);
+    }
     ~Nvme() override {
         if (queue)
             spdk_nvme_ctrlr_free_io_qpair(queue);
+        // On failed recovery there may still be pending callbacks.
+        scan.reset();
         if (commit_dma)
             spdk_dma_free(commit_dma);
         if (async_dma)

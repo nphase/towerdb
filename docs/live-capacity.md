@@ -238,6 +238,8 @@ The [four timed opens](results/docker-replay-million.jsonl) then reused this exa
 
 These results describe a single Linux VM with file-backed targets and no host reboot. Physical NVMe latency, device caches after a power cycle and workloads with repeated overwrites can change recovery time. Both paths still read the entire committed log. The [reproduction procedure](#repeat-the-recovery-comparison) requires a completed journal.
 
+A [separate recovery comparison](replay-depth.md) kept each read at 32 pages and varied the number outstanding per owner. It included a 196,608-key population with rotating descriptors and smaller single-owner comparisons between the native and Seastar runtimes. It did not repeat the million-record comparison above.
+
 ### Restarting the loader from a new container
 
 In a separate 16,384-key test the [first container](results/docker-resume-stop.json) stopped with 4,096 keys journaled and 6,158 on the target. A [new container](results/docker-resume-continued.json) opened the retained volume with fresh TLS credentials. It reused 2,062 values beyond the checkpoint, wrote the missing 10,226, restarted both services and verified the population. The table combines both invocations. Each controller starts with fresh counters.

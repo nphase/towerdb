@@ -2,6 +2,7 @@
 #pragma once
 #include "reply_target.hpp"
 #include "nvme_stats.hpp"
+#include "replay_queue.hpp"
 #include "reply_pass.hpp"
 #include "request_trace.hpp"
 #include "resp.hpp"
@@ -79,6 +80,7 @@ struct Forwarded {
 struct Inbox {
     static constexpr size_t limit = 256;
     std::shared_ptr<NvmeStats> nvme_stats;
+    ReplayStats replay_stats; // immutable after the startup barrier
     int event[2]{-1, -1};
     std::mutex mutex;
     std::deque<Forwarded> jobs;

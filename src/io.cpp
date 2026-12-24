@@ -58,11 +58,23 @@ std::string Device::read(uint64_t block, size_t count) {
     cache_fill(block, data);
     return data;
 }
-void Device::read_replay(uint64_t block, ReplayBuffer& buffer, size_t carry, size_t count) {
+void Device::read_replay(uint64_t block, ReplayBuffer& buffer, size_t carry, size_t count,
+                         size_t remaining) {
     if (!can_read_ahead() || carry > 2 || !count || count > replay_pages ||
-        block < 2 || block >= blocks || count > blocks - block)
+        block < 2 || block >= blocks || remaining > blocks - block ||
+        count != std::min(remaining, replay_pages))
         throw std::out_of_range("invalid replay read");
-    read_media(block, buffer.data + carry * page, count);
+    auto* output = buffer.data + carry * page;
+    size_t peak = 1;
+    if (auto* queue = replay_queue()) {
+        peak = queue->read(block, count, remaining, output);
+        reads += count;
+    } else {
+        read_media(block, output, count);
+    }
+    replay_stats.peak = std::max<uint64_t>(replay_stats.peak, peak);
+    ++replay_stats.windows;
+    replay_stats.pages += count;
 }
 void Device::read_media(uint64_t block, char* data, size_t count) {
     if (profile_reads) {

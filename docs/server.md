@@ -153,6 +153,8 @@ mkdir -p build/one
 ./build/towerd --reactor --file build/one/db --durability durable --profile-get
 ```
 
+For [parallel startup reads](replay-depth.md), `--replay-depth N` accepts 1 through 8. Depth one is the default. Higher depths require SPDK and `--reactor`. Both native and single-owner Seastar can queue 128 KiB windows in the committed portion of each owner's log, consuming them in order. Reserve N × 128 KiB of extra temporary DMA per owner above depth one. INFO reports `replay_depth` and per-owner `replay_ns`, `replay_windows`, `replay_pages` and `replay_peak` with the `reactor_N_` prefix for groups. These are startup measurements, independent of normal GET concurrency.
+
 With SPDK, `--reactor --read-depth 8` allows up to eight independent GETs in flight across connections. The permitted depth is 1 through 32. All depths support the [page cache](storage.md#optional-page-cache). For example, add `--cache-mib 4` to reserve 4 MiB of data pages for this shard. Each slot reserves three DMA pages (12 KiB) in addition to the normal SPDK scratch area. A depth of eight adds 96 KiB of DMA space. The [NVMe setup](nvme.md) requires exclusive access to an isolated test namespace.
 
 - The reactor checks whether all pages of an indexed GET candidate are cached before reserving a slot. A complete hit can return immediately even with every slot occupied. Any missing page results in one contiguous read for the full candidate. Missing keys and records still in the pending buffer use the regular lookup. The server verifies the record length, checksum and full key. A fingerprint collision triggers a full lookup. Expiry uses the time when the reactor began that lookup.

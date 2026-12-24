@@ -87,7 +87,7 @@ static void replay_windows(Engine::Format format, size_t gap = 0) {
         for (auto [b, carry, n] : std::vector<std::array<size_t, 3>>{
                  {1, 0, 1}, {2, 0, 0}, {2, 0, 33}, {2, 3, 1}, {disk.blocks - 1, 0, 2}}) {
             try {
-                disk.read_replay(b, *buffer, carry, n);
+                disk.read_replay(b, *buffer, carry, n, n);
                 CHECK(false);
             } catch (const std::out_of_range&) {
             }

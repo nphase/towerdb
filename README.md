@@ -100,6 +100,8 @@ In [16 isolated NVMe trials](docs/write-order.md), slow writes followed repeated
 
 [Conditional inserts](docs/live-capacity.md#measuring-conditional-inserts) loaded 16,384 full values 2.7–2.9× faster with 21.3% fewer controller bytes in two local comparisons. Use `--msetnx` with the checkpointed loader to group up to seven full-size values per owner. The default remains SET NX.
 
+[Concurrent reads during recovery](docs/replay-depth.md) are available with `--replay-depth 2` through `8` on SPDK reactors. Native and Seastar each recovered 65,536 full-size records after the other runtime was killed during replay. The default remains one pending scan read per owner.
+
 [Recovery at one million records](docs/live-capacity.md#million-record-recovery-comparison) took 17–19 seconds with bounded read-ahead and 72–78 seconds with the prior scan. The same four file-backed SPDK controllers served each run. All four restarts verified every value. Both paths read the same 12.288 GB. The new path issued 95.3% fewer read commands.
 
 [One million live records](docs/live-capacity.md#one-million-full-values) passed verification after a resumable load on four file-backed SPDK controllers. The first restart recovered 98,318 records. The loader verified those values, added 901,682 records and checked all 8.192 GB of payload after the second restart. This covers 0.001% of the 100B target. The OS and physical storage stayed powered.
