@@ -1965,7 +1965,7 @@ template <class Clock> class BasicReactor {
 #ifdef TOWER_TURN_CLOCK
         ++turns.turns;
 #endif
-        if (auto* trace = device.progress_trace.get())
+        if (auto* trace = device.progress_trace.get(); trace && !trace->stats)
             trace->turn(ProgressTrace::now(), queue.size(), commits, reclaim_commits);
         if (work_budgets)
             left = {};

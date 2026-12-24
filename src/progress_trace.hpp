@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "owner_watch.hpp"
+#include "nvme_stats.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <ostream>
 #include <stdexcept>
@@ -16,9 +18,10 @@ namespace tower {
 class ProgressTrace {
   public:
     OwnerWatch* owner_watch = nullptr;
+    std::shared_ptr<NvmeStats> stats;
     static constexpr uint64_t quantum = 10'000'000; // 10 ms
     static constexpr size_t capacity = 16384;
-    static constexpr size_t tickets = 80;
+    static constexpr size_t tickets = NvmeStats::tickets;
     static uint64_t now() {
         using namespace std::chrono;
         return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
@@ -99,6 +102,12 @@ class ProgressTrace {
         }
         void finish(uint64_t at, bool success = true) {
             sample(at);
+            if (log->stats) {
+                if (success)
+                    log->stats->record(op, descriptor, at - start, gap);
+                release();
+                return;
+            }
             // This owner alone handles the qpair. Only count successful
             // reads issued after the descriptor, including across buckets.
             // Failed submissions never enter finish().
@@ -130,6 +139,8 @@ class ProgressTrace {
         }
         // Submission failures return their slot without a completion.
         void release() {
+            if (log->stats)
+                log->stats->mark(op, descriptor, this - log->pool.data(), 0);
             // Return this slot even if completions arrive in reverse order.
             auto& active = log->active;
             auto last_index = --log->outstanding;
@@ -175,12 +186,17 @@ class ProgressTrace {
     }
     ProgressTrace(const ProgressTrace&) = delete;
     ProgressTrace& operator=(const ProgressTrace&) = delete;
-    Watch* issue(char op, uint64_t at) {
+    Watch* issue(char op, uint64_t at, bool descriptor = false) {
         if (outstanding == active.size())
             throw std::logic_error("too many traced commands");
         auto* ticket = active[outstanding];
         *ticket = {this, at, at, 0, 0, op, outstanding};
+        ticket->descriptor = descriptor;
         ++outstanding;
+        if (stats) {
+            stats->mark(op, descriptor, ticket - pool.data(), at);
+            return ticket;
+        }
         auto& w = window(at);
         w.inflight = std::max<uint64_t>(w.inflight, outstanding);
         return ticket;
@@ -193,9 +209,11 @@ class ProgressTrace {
         return *active[0];
     }
     void poll_begin(uint64_t at) {
-        auto& w = window(at);
-        ++w.polls;
-        w.inflight = std::max<uint64_t>(w.inflight, outstanding);
+        if (!stats) {
+            auto& w = window(at);
+            ++w.polls;
+            w.inflight = std::max<uint64_t>(w.inflight, outstanding);
+        }
         for (size_t i = 0; i < outstanding; ++i) {
             active[i]->sample(at);
             ++active[i]->checks;

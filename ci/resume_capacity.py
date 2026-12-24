@@ -50,7 +50,8 @@ def stop_after_failure(proc, error):
 
 
 @contextmanager
-def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, delay=False, sync_fd=None):
+def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, delay=False, sync_fd=None,
+           flush=None):
     """The socket and image paths always belong to this isolated process."""
     check(pollers in (None, 1, 4), "target CPU count")
     mask = "0xaa" if pollers == 4 else "0x2"  # CPUs 1, 3, 5 and 7 sit between owners.
@@ -93,8 +94,22 @@ def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, de
         check(read_fd is not None and sync_fd != read_fd, "flush recording requires separate read trace")
         cmd[0] = "./tower_syncs"
         cmd.append(str(sync_fd))
-    with subprocess.Popen(cmd, stdout=sys.stderr,
-                          pass_fds=tuple(fd for fd in (watch_fd, read_fd, sync_fd) if fd is not None)) as proc:
+    target_env = flush_fd = None
+    if flush:
+        mode, flush_fd, fault = flush
+        check(pollers == 1 and watch_fd is read_fd is sync_fd is None and
+              mode in ("inline", "aio") and fault in (None, "submit1", "submit2", "complete1", "complete2"),
+              "invalid flush comparison")
+        cmd[0] = "./tower_flush"
+        target_env = {k: v for k, v in os.environ.items() if not k.startswith("TOWER_FLUSH_")}
+        target_env["TOWER_FLUSH_MODE"] = mode
+        if flush_fd is not None:
+            target_env["TOWER_FLUSH_FD"] = str(flush_fd)
+        if fault:
+            target_env["TOWER_FLUSH_FAULT"] = fault
+    fds = (watch_fd, read_fd, sync_fd, flush_fd)
+    with subprocess.Popen(cmd, stdout=sys.stderr, env=target_env,
+                          pass_fds=tuple(fd for fd in fds if fd is not None)) as proc:
         try:
             end = time.monotonic() + 15
             while not Path(socket).is_socket():
@@ -114,6 +129,7 @@ def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, de
             measuring = False
             check(counters()["bytes_written"] == [0] * OWNERS, "fresh controller counters")
             measuring = True
+            counters.process = proc  # The isolated stats trial can pause its own target.
             try:
                 yield counters
             except subprocess.CalledProcessError as error:

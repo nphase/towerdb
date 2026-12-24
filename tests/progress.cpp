@@ -5,7 +5,9 @@
 #include <unistd.h>
 #endif
 #include <memory>
+#include <map>
 #include <sstream>
+#include <thread>
 
 using tower::ProgressTrace;
 
@@ -205,7 +207,74 @@ void selected_rounds() {
     }
 }
 
+void command_stats() {
+    ProgressTrace t(1);
+    auto metrics = std::make_shared<tower::NvmeStats>();
+    t.stats = metrics;
+    auto* data = t.issue('W', 100);
+    t.issue('R', 110)->release();
+    t.issue('F', 120)->finish(150, false);
+    auto* read = t.issue('R', 200);
+    t.poll_begin(250'000);
+    read->finish(250'199);
+    data->finish(250'200); // 250,100 ns, two gaps below the threshold
+    auto* descriptor = t.issue('W', 300'000, true);
+    descriptor->finish(550'000); // inclusive at the threshold
+    auto* flush = t.issue('F', 600'000);
+    for (uint64_t i = 1; i <= 24; ++i)
+        t.poll_begin(600'000 + 200'000 * i);
+    flush->finish(5'600'000);
+    t.issue('F', 6'000'000)->finish(53'000'000);
+    std::map<std::string, uint64_t> values;
+    auto sample = [&] {
+        metrics->report("reactor_2_", 60'000'000, [&](const std::string& key, uint64_t n) {
+            values[key] = n;
+        });
+    };
+    sample();
+    auto get = [&](const std::string& name) { return values.at("reactor_2_nvme_" + name); };
+    require(values.size() == 36 && get("read_commands") == 1 && get("read_late") == 0);
+    require(!get("descriptor_pending") && !get("data_pending") && !get("flush_pending"));
+    auto* a = t.issue('R', 54'000'000);
+    auto* b = t.issue('R', 55'000'000);
+    auto* c = t.issue('W', 56'000'000, true);
+    a->release();
+    sample();
+    require(get("read_pending") == 1 && get("read_oldest_ns") == 5'000'000);
+    require(get("descriptor_pending") == 1 && get("descriptor_oldest_ns") == 4'000'000);
+    c->finish(57'000'000, false);
+    b->release();
+    sample();
+    require(!get("read_pending") && !get("read_oldest_ns") && !get("descriptor_pending"));
+    require(get("data_commands") == 1 && get("data_late") == 1 && get("data_late_gap") == 0);
+    require(get("descriptor_commands") == 1 && get("descriptor_late_gap") == 1);
+    require(get("flush_commands") == 2 && get("flush_slow") == 2 && get("flush_late") == 2);
+    require(get("flush_slow_gap") == 1 && get("flush_late_gap") == 1 &&
+            get("flush_max_ns") == 47'000'000 && get("flush_total_ns") == 52'000'000);
+    // Polling and INFO can run on different threads. All 80 tickets
+    // must still be reusable after completion and submission errors.
+    std::thread writer([&] {
+        for (size_t i = 0; i < 500; ++i) {
+            std::array<ProgressTrace::Watch*, ProgressTrace::tickets> pending;
+            uint64_t now = 60'000'000 + i * 6'000'000;
+            for (auto& watch : pending)
+                watch = t.issue('R', now);
+            for (auto* watch : pending)
+                watch->finish(now + 5'000'000);
+        }
+    });
+    for (size_t i = 0; i < 500; ++i) {
+        sample();
+        require(get("read_slow_gap") == get("read_late_gap") && get("read_late") == get("read_slow")
+                && get("read_commands") == get("read_late") + 1);
+    }
+    writer.join();
+    sample();
+    require(get("read_commands") == 1 + 500 * ProgressTrace::tickets);
+}
+
 int main() {
+    command_stats();
     selected_rounds();
     write_delays();
     nested_reads();

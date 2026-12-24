@@ -92,6 +92,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Measure retransmission counters on both ends](docs/reply-tcp.md) of traced TLS requests. Keep the final open interval per connection separate. Verify the recovered values and expiry status after two local process kills.
 - [x] [Compare TCP counters on separate hosts](docs/remote-tcp.md) with four traced minutes, four controls and guarded recovery. Measure the overlap between slow writes and GETs waiting on preceding replies.
 - [x] [Combine adjacent writes within a queued SET group](docs/set-runs.md). Check wrapping, both flushes, interrupted 48 KiB transfers, cross-runtime reopens and the opportunity in the remote traces.
+- [x] [Expose pending commands and long callbacks in INFO](docs/server.md#live-nvme-latency-counters) for native and Seastar reactors. Compare per-owner counts with a separate SPDK target and observe an outstanding command during a controlled pause.
+- [x] [Compare inline and asynchronous file syncs](docs/flush-target.md) on one SPDK target thread. Retain both barriers, inject submission and completion errors, and verify acknowledged values on the stock target.
+
 - [ ] Repeat the [four-owner slowdown](docs/remote-tcp.md#the-storage-path-during-the-bursts) with independent physical controllers. Keep the 85/15 schedule, both durability barriers and untraced controls. Record command overlap and completion-check gaps on each controller.
 - [ ] Capture the start of the [206.9 ms SET backlog](docs/remote-reply-slots.md#checking-the-original-47-ms-tail) if it recurs. Record per-socket retransmission timing at each endpoint, client progress and the first pending storage request. Compare with untraced controls.
 - [x] [Keep PING on the authenticated socket owner](docs/reply-slots.md#a-stalled-shard-and-ping). Exercise binary echo payloads and a stopped storage target.

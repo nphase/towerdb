@@ -1,0 +1,10 @@
+{"runtime": "native", "fault": "submit1", "errors": 1, "ops": "WF", "acknowledged": false, "recovered": "old"}
+{"runtime": "native", "fault": "complete1", "errors": 1, "ops": "WF", "acknowledged": false, "recovered": "old"}
+{"runtime": "native", "fault": "submit2", "errors": 1, "ops": "WFWF", "acknowledged": false, "recovered": "new"}
+{"runtime": "native", "fault": "complete2", "errors": 1, "ops": "WFWF", "acknowledged": false, "recovered": "new"}
+{"runtime": "native", "fault": null, "errors": 0, "ops": "WFWF", "acknowledged": true, "recovered": "new"}
+{"runtime": "seastar", "fault": "submit1", "errors": 1, "ops": "WF", "acknowledged": false, "recovered": "old"}
+{"runtime": "seastar", "fault": "complete1", "errors": 1, "ops": "WF", "acknowledged": false, "recovered": "old"}
+{"runtime": "seastar", "fault": "submit2", "errors": 1, "ops": "WFWF", "acknowledged": false, "recovered": "new"}
+{"runtime": "seastar", "fault": "complete2", "errors": 1, "ops": "WFWF", "acknowledged": false, "recovered": "new"}
+{"runtime": "seastar", "fault": null, "errors": 0, "ops": "WFWF", "acknowledged": true, "recovered": "new"}

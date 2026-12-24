@@ -264,6 +264,28 @@ The experimental `--yield-reads` option requires `--reactor --overlap-reads`. On
 
 `--work-budgets` enables `--yield-reads` and applies [fixed limits per pass](scheduling.md) to new and queued work together. INFO exposes `work_budgets`, `reactor_read_budget_stops` and `reactor_group_budget_stops`. A stop counts a deferral at admission or an attempt to resume a queue head after its allowance ran out. Other dependencies can also block the same command. These counters can overlap with read yields. On a single reactor, `reactor_expired` counts expiry events during maintenance, including checkpoint copying.
 
+## Live NVMe latency counters
+
+Add `--nvme-stats` to a durable SPDK reactor to see slow commands in Redis `INFO` while the server is running. This works on a single native or Seastar shard and on native reactor groups. It is off by default. The mode reuses the progress recorder's command slots and cannot share them with `--trace-progress` or `--owner-watch-fd`. It samples a monotonic clock during polling, so keep a separate run with the option off when comparing latency.
+
+`nvme_stats:1` confirms collection. For one owner the prefixes are `nvme_read_`, `nvme_data_`, `nvme_descriptor_` and `nvme_flush_`. In groups prepend `reactor_N_`, with owners numbered from zero. For example, `reactor_3_nvme_flush_pending` counts outstanding flushes for owner 3.
+
+| Suffix | Meaning |
+|---|---|
+| `commands` | Successful NVMe commands since the recorder started after engine recovery |
+| `late` | Commands taking at least 250 µs |
+| `late_gap` | Late commands with a gap of at least 250 µs between completion checks |
+| `slow` | Commands taking at least 5 ms |
+| `slow_gap` | Slow commands with a gap of at least **250 µs** |
+| `total_ns`, `max_ns` | Sum and maximum of successful command durations in nanoseconds |
+| `pending`, `oldest_ns` | Commands being submitted or awaiting callbacks and the age of the oldest in nanoseconds. Both are zero when idle |
+
+A command starts immediately before submission and ends at its callback. The first and final intervals count toward the largest polling gap. Rejected submissions and failed completions release their slots without incrementing successful totals. Reads include probes and maintenance. `data` counts ordinary write commands, including combined extents. `descriptor` counts metadata writes identified by the NVMe driver. `flush` includes both publication barriers.
+
+Read the same fields before and after a burst in the same process. Subtract the `slow_gap` delta from the `slow` delta to count commands that exceeded 5 ms even though the owner checked for completions at least every 250 µs. A gap can include submission, other reactor work or descheduling. These numbers cannot isolate media latency. Multiple commands may overlap.
+
+An `INFO` response samples live owners independently. Counts, times and outstanding slots can change during that sample. The maximum is cumulative and resets on restart. Inspect a stalled owner through a connection accepted by another owner if possible. An `INFO` command on the stalled owner can queue behind the same operation. The [controlled pause and counter comparison](flush-target.md#checking-live-counters) exercises this path.
+
 ## Reactor stall timing
 
 For selected seconds in a long live run, [match the client and owner by request](live-pair.md). The Linux diagnostic option `--request-watch-first-round` selects complete rounds of 20 registered lanes in a sealed request recording. The first round is zero.

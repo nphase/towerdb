@@ -152,10 +152,8 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
     };
     void arm(Completion& c, char op, bool descriptor = false) {
         c = {};
-        if (progress_trace) {
-            c.watch = progress_trace->issue(op, ProgressTrace::now());
-            c.watch->descriptor = descriptor;
-        }
+        if (progress_trace)
+            c.watch = progress_trace->issue(op, ProgressTrace::now(), descriptor);
     }
     int poll_queue(uint32_t maximum) {
         auto* trace = progress_trace.get();
@@ -167,7 +165,8 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
 #endif
         trace->poll_begin(start);
         auto rc = spdk_nvme_qpair_process_completions(queue, maximum);
-        trace->poll_end(start, ProgressTrace::now());
+        if (!trace->stats)
+            trace->poll_end(start, ProgressTrace::now());
         return rc;
     }
     static void callback(void* arg, const spdk_nvme_cpl* result) {

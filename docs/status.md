@@ -289,6 +289,8 @@ In the [single-shard runtime comparison](desktop-path.md), Seastar reached 325 a
 
 ## What the capacity tests prove
 
+**Where GETs waited.** In the [single-poller storage comparison](flush-target.md), asynchronous file syncs allowed 432,434 reads to complete while syncs were outstanding. Scheduled GET p99 improved in three of four pairs, with every run still above 11 seconds. The prior reply on the same connection had already consumed 47.186 ms for 606,244 of 606,400 GETs reaching that threshold. The [new INFO counters](server.md#live-nvme-latency-counters) can identify outstanding commands and delayed polling on a future remote run.
+
 **Finishing by the deadline.** In [four mixed minutes](mset-runs.md#repeating-the-workload-from-a-clean-build), all four owners wrote enough to cover a full log span before 60 seconds. The worst minute still needed 8.73 more seconds to finish 19,558 GETs and 3,459 durable SETs. Its scheduled GET p99 reached 9.40 seconds. The two fresh restores and the original agreed on every record.
 
 [Combining writes inside MSETNX](mset-runs.md) cut controller write commands from 74,950 to 28,134 in each of four matched pairs. All eight 65,560-record loads passed restart verification. A separate interruption recovered 262,144 records. Counting all 100 billion IDs predicts 28.79 billion data commands with 64 owners. The scan allocated no payload storage. Keep combining opt-in for initial loads. In the [mixed recovery check](mset-runs.md#mixed-traffic-after-loading), all 27,000 durable SETs succeeded but GET p99 reached 338.69 ms.

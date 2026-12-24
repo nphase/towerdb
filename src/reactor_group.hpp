@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "reply_target.hpp"
+#include "nvme_stats.hpp"
 #include "reply_pass.hpp"
 #include "request_trace.hpp"
 #include "resp.hpp"
@@ -77,6 +78,7 @@ struct Forwarded {
 
 struct Inbox {
     static constexpr size_t limit = 256;
+    std::shared_ptr<NvmeStats> nvme_stats;
     int event[2]{-1, -1};
     std::mutex mutex;
     std::deque<Forwarded> jobs;

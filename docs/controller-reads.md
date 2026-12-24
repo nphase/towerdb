@@ -76,6 +76,8 @@ We intersect each read's issue-to-target-completion interval with the disjoint f
 
 Of 30,810 GETs whose 250 µs deadline fell between command issue and target completion, 24,722 crossed it during a file sync. In 17,762 cases (57.7%), that sync belonged to another controller. This count uses the initiator issue marker, slightly before the server's data interval. It excludes GETs whose deadline passed while waiting to send or in an earlier server stage.
 
+A [follow-up experiment](flush-target.md) changes the file sync itself while retaining one target thread. It records the issuing interval and completion separately, with submission and completion failures at each durability barrier.
+
 ## One thread per controller
 
 This [untraced comparison](results/controller-reads/cores) alternates a shared target thread (S) and four target threads (F). A separate [queue check](../ci/nvme_activity.py) verifies actual placement using SPDK statistics, including one I/O queue per thread on CPUs 1, 3, 5 and 7 for F. The four owner CPUs and two client CPUs stay fixed. Mean device times use the file backend's own statistics, including background I/O between opening the populated store and stopping the timed server.

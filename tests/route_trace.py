@@ -47,6 +47,9 @@ def exercise():
         invalid[-1] = "--trace-work"
         failed = subprocess.run(invalid, capture_output=True, timeout=5)
         assert failed.returncode and b"--trace-work requires --trace-owners" in failed.stderr
+        invalid[-1] = "--nvme-stats"
+        failed = subprocess.run(invalid, capture_output=True, timeout=5)
+        assert failed.returncode and b"--nvme-stats requires a durable SPDK reactor" in failed.stderr
         invalid[-1] = "--async-appends"
         failed = subprocess.run(invalid, capture_output=True, timeout=5)
         assert failed.returncode and b"--async-appends requires --async-checkpoint" in failed.stderr

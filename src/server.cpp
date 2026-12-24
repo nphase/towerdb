@@ -105,6 +105,7 @@ struct Config {
     }
     bool adaptive_wake = false, rotate_accept = false, reuse_replies = false, early_replies = false;
     bool trace_cpu = false, trace_work = false, trace_capacity = false, trace_progress = false;
+    bool nvme_stats = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_ttl_sets = false, ttl_probes = false, ttl_reclaim = false;
     bool publish_during_gets = false, reclaim_probes = false;
@@ -295,6 +296,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--rotate-accept") {
             c.rotate_accept = true;
+            continue;
+        }
+        if (k == "--nvme-stats") {
+            c.nvme_stats = true;
             continue;
         }
         if (k == "--trace-progress") {
@@ -629,6 +634,10 @@ Config options(int argc, char** argv) {
     if (c.request_watch_fd && (!c.trace_owners || c.request_watch_fd == c.owner_watch_fd ||
                                c.trace_work || c.trace_cpu || c.trace_reclaim_cpu || c.trace_capacity))
         throw std::invalid_argument("request recording requires --trace-owners and a separate descriptor");
+    if (c.nvme_stats && (!c.reactor || !c.file.empty() || c.mode != "durable" ||
+                         c.trace_progress || c.owner_watch_fd))
+        throw std::invalid_argument(
+            "--nvme-stats requires a durable SPDK reactor without --trace-progress or --owner-watch-fd");
     if (c.trace_progress && (!c.reactor || !c.file.empty()))
         throw std::invalid_argument("--trace-progress requires a reactor on SPDK");
     if (c.trace_requests && !c.reactor)
@@ -1220,6 +1229,8 @@ struct Server {
                 auto& peer = group->inboxes[n];
                 const auto& sample = samples[n];
                 std::string prefix = "reactor_" + std::to_string(n) + "_";
+                if (cfg.nvme_stats)
+                    peer.nvme_stats->report(prefix, ProgressTrace::now(), field);
                 if (peer.cpu >= 0)
                     field(prefix + "cpu", peer.cpu);
                 if (cfg.adaptive_wake)
@@ -1426,6 +1437,11 @@ struct Server {
 #endif
 #endif
         field("reactor", cfg.reactor);
+        if (cfg.nvme_stats) {
+            field("nvme_stats", 1);
+            if (!group)
+                device->progress_trace->stats->report("", ProgressTrace::now(), field);
+        }
 #ifdef TOWER_SEASTAR
         field("seastar", 1);
 #endif
@@ -2392,6 +2408,14 @@ struct Server {
             engine->skip_empty_slots();
         if (cfg.trace_progress)
             device->progress_trace = std::make_shared<ProgressTrace>();
+        if (cfg.nvme_stats) {
+            device->progress_trace = std::make_shared<ProgressTrace>(1);
+            auto& stats = device->progress_trace->stats;
+            stats = std::make_shared<NvmeStats>();
+            // Publish once before the group crosses its startup barrier.
+            if (group)
+                inbox->nvme_stats = stats;
+        }
         device->profile_reads = cfg.profile_get;
         const size_t cache_pages = cfg.cache_mib * (1048576 / page);
         if (cfg.overwrite_cache_mib)
@@ -2716,7 +2740,7 @@ struct Server {
         }
         if (watch && device->progress_trace)
             device->progress_trace.reset();
-        if (reactor && device->progress_trace)
+        if (reactor && cfg.trace_progress)
             device->progress_trace->dump(std::cout, owner);
         for (auto& [fd, c] : clients)
             close(fd);

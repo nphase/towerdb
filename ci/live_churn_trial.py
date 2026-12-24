@@ -91,16 +91,22 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         capture_even_pairs=False, capture_stages=False, peer=None, capture_target=False, capture_cpu=False,
         owner_window=None, trace_sockets=False, roomy_log=False, coalesce_sets=False, sweep=None,
         audit_recovery=False, compare_verifiers=False, paired_verifier=False, coalesce_mset=False,
-        restore_sets=False):
-    check(not coalesce_mset or not (comparison or sweep), "MSET load counters require a single mixed run")
+        restore_sets=False, flush_order=None):
+    if flush_order:
+        check(not (comparison or sweep or peer or trace or stages or settle or sockets or post_cleanup or
+                   trace_sockets or compare_verifiers or read_seconds) and reopen_pct == 95 and
+              all(a in "IiAa" for a in flush_order), "invalid AIO target comparison")
+        # Keep the server on the baseline 75% policy in every target trial.
+        comparison = "A" * len(flush_order)
+    check(not coalesce_mset or flush_order or not (comparison or sweep), "MSET load requires a plain server")
     check(not paired_verifier or sweep, "paired preflight and recovery require a fixed-work sweep")
     verifier = ["--native-verifier", "./live_verify", "--paired-pttl"] if paired_verifier else []
     check(not compare_verifiers or not (comparison or sweep or peer or post_cleanup),
           "verifier comparison needs a single local trial")
     check(not restore_sets or not (comparison or sweep or peer or post_cleanup or compare_verifiers),
           "backup and restore require a single local trial")
-    audit_recovery = audit_recovery or restore_sets
-    check(not audit_recovery or ((sweep or restore_sets) and reopen_pct == 95),
+    audit_recovery = bool(audit_recovery or restore_sets or flush_order)
+    check(not audit_recovery or ((sweep or restore_sets or flush_order) and reopen_pct == 95),
           "offline audit requires a sweep or restored sets and 95% reopen")
     if sweep is not None:
         check(sweep and not any((comparison, trace, stages, post_cleanup, publications, join,
@@ -447,9 +453,10 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     replacements = set_layout_trial.Replacements(root, images, opts, pages) if layouts else None
     baseline = replacements.hashes if layouts else [checksum(path) for path in images]
     digests = set()
+    interrupted = []
     for trial, arm in enumerate(sweep or comparison, 1):
         mode = None if sweep else arm
-        folder = output/(arm.name if sweep else f"{trial}-{mode}")
+        folder = output/(arm.name if sweep else f"{trial}-{flush_order[trial-1] if flush_order else mode}")
         folder.mkdir()
         print("restoring", folder.name, count, flush=True)
         with tempfile.TemporaryDirectory(dir=root) as tmp:
@@ -465,6 +472,32 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                         os.fsync(out.fileno())
                     copies[dest] = ident
                 check([checksum(path) for path in copies] == baseline, "image copy mismatch")
+            if flush_order:
+                from flush_trial import recording
+                with recording(folder, flush_order[trial-1], seconds*rate) as (flush, clock):
+                    try:
+                        with trial_target(copies, 2 * trial, folder, pollers=1, flush=flush) as counters:
+                            with serve(OWNERS, *flags, **opts) as (proc, client):
+                                initial = counters()
+                                result, info, _ = issue(proc, client, folder, timing_fd=clock)
+                            final = counters()
+                    except subprocess.CalledProcessError as error:
+                        # Only proceed with a fresh clone after a verified interruption.
+                        # Still fail the overall comparison once the other arms finish.
+                        if not (folder/"interrupted.json").is_file():
+                            raise
+                        (folder/"failure.txt").write_bytes(error.stderr)
+                        (folder/"source.json").write_text(json.dumps(dict(
+                            hashes=baseline, load=loaded, target_mode=flush[0], timed=clock is not None))+"\n")
+                        interrupted.append(folder.name)
+                        continue
+                    check(info["ring_start_pct"] == 75 and info["coalesce_mset"] == coalesce_mset,
+                          "changed server options")
+                    digests.add(recover(folder, copies, result, info, final["bytes_written"],
+                                        epoch=2*trial+1, initial=initial, final=final, hashes=baseline,
+                                        owners=owner_progress(info), target_mode=flush[0], timed=clock is not None))
+                    check(len(digests) == 1, "changed workload in flush comparison")
+                continue
             if sweep:
                 from set_read_trial import capture, POLLERS
                 rate, seconds, coalesce_sets = arm.rate, arm.seconds, arm.combine
@@ -644,6 +677,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                                 cleaner=cleaner, combined=combined, trial_pct=pct, paced=paced, pacing=pacing,
                                 **extra))
             check(len(digests) == 1, "changed workload across comparisons")
+    check(not interrupted, f"interrupted trials: {interrupted}")
 
 
 if __name__ == "__main__":

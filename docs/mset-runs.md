@@ -113,6 +113,8 @@ The worst run acknowledged 23,541 SETs by the deadline. The remaining 3,459 SETs
 
 The larger tail appeared in the second minute of both pairs. Export starts after the timed client finishes. The workload has a fixed order, different populations of values and shared virtual storage. It cannot establish what caused the stalls. A follow-up should vary run order and record storage command timing during the buildup.
 
+The [target comparison](flush-target.md) repeats this mixed workload with identical copies of the loaded files. It measures the time the storage thread spends issuing syncs and checks whether reads can complete while a sync is pending.
+
 ## Reproduce
 
 The tables above use checked-in results. Generate them and run the independent small-range checks from the repository root.
