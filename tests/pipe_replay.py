@@ -8,6 +8,7 @@ import os
 from hashlib import sha256
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -19,6 +20,7 @@ import pipe_pair as pair
 import pipe_timing as timing
 import pipe_controls as controls
 import pipe_overlap as overlap
+import probe_hosts as probes
 from pipe_stall import analyze
 
 
@@ -84,6 +86,63 @@ class Replay(unittest.TestCase):
             self.assertEqual(cmd[-4:],["20","16000","60","58000"])
         with self.assertRaises(ValueError):
             list(pair.cases(True,True))
+
+    def test_probe_intervals(self):
+        # SET on owner 0. Its check ends at 10, data starts at 20.
+        # Two overlapping local GETs cover [11,18). A second owner
+        # cannot extend the overlap even with a longer request.
+        raw = timing.REQUEST.pack(1,0,2,0,0,1,2,20,21,22,23,24,25,3,10,0,0,0,0)
+        for i,(owner,a,b) in enumerate(((0,11,15),(0,13,18),(1,9,21),(0,20,25)),2):
+            raw += timing.REQUEST.pack(i,0,1,owner,owner,1,2,a,b,0,0,b,b+1,0,0,0,0,0,0)
+        row = dict(LOAD=dict(completed=5),joined=dict(trace=sha256(raw).hexdigest(),reads=[3,1,0,0]))
+        x = probes.intervals(row,raw)
+        self.assertEqual(x["checks"],[1,0,0,0])
+        self.assertEqual(x["after_check"],[1,10,10,10,1])
+        self.assertEqual(x["read_overlap"],[1,7,7,7,1])
+        with self.assertRaises(ValueError):
+            probes.intervals(row,raw[::-1])
+        activity = overlap.activity(raw,6,11)
+        self.assertFalse(probes.intersects(activity[0],1,2))
+        self.assertTrue(probes.intersects(activity[0],1,3))
+        self.assertTrue(probes.intersects(activity[0],23,25))
+        self.assertFalse(probes.intersects(activity[0],24,25))
+        self.assertFalse(probes.intersects(activity[1],5,23))
+
+    def test_read_deadline_and_owner(self):
+        # One SET covers the entire first round. Every GET takes exactly
+        # the deadline on the server, one reply measures just under it
+        # on the independent client clock.
+        owners = timing.layout(100)
+        origins,client,server = [],[],[]
+        expected = 0
+        for i,(key,put) in enumerate(timing.requests(100,20)):
+            owner = owners[key]
+            origins.append(owner)
+            due = 25_000_000*i
+            a = 9_000_000_000+due
+            end = a+(490_000_000 if not i else timing.TARGET)
+            elapsed = end-a-int(i == 1)
+            if not put and elapsed >= timing.TARGET and owner != origins[0]:
+                expected += 1
+            op = "SET" if put else "GET"
+            client.append(f"CLIENT {i+1} 0 {op} {due} {due} {due+elapsed}\n")
+            server.append(timing.REQUEST.pack(i+1,0,1+put,owner,owner,a,a,a,end,end if put else 0,
+                          end if put else 0,end,end,0,0,0,0,0,0))
+        data,raw = "".join(client).encode(),b"".join(reversed(server))
+        row = dict(plan=dict(keys=100,rate=40),LOAD=dict(completed=20),log=sha256(data).hexdigest(),
+                   joined=dict(trace=sha256(raw).hexdigest(),origins=origins))
+        with TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path/"client").write_bytes(data)
+            (path/"requests.bin").write_bytes(raw)
+            row.update(probes.delayed(row,path))
+            (path/"client").write_bytes(data[:-1])
+            with self.assertRaises(ValueError):
+                probes.delayed(row,path)
+        self.assertTrue(0 < expected < 16)
+        self.assertEqual(len(probes.first_reads(row)),16)
+        self.assertEqual([sum(t[k] for t in row["slow"])
+                          for k in ("long","late","local_clear","all_clear")],[17,16,expected,0])
 
     def test_join(self):
         row,data,raw = example()
@@ -222,6 +281,58 @@ class Replay(unittest.TestCase):
             changed[1]["remote"] = 1-changed[1]["remote"]
             with self.assertRaises(ValueError):
                 controls.verify(changed)
+
+    def test_probe_results(self):
+        rows = list(map(json.loads,probes.ARCHIVE.read_text().splitlines()))
+        pings = list(map(json.loads,probes.ARCHIVE.with_name("probes-controls.jsonl").read_text().splitlines()))
+        probes.verify(rows)
+        probes.verify_controls(rows,pings)
+        doc = (ROOT/"docs/probe-hosts.md").read_text()
+        for function in (*probes.TABLES,controls.table):
+            with redirect_stdout(StringIO()) as out:
+                function(pings if function == controls.table else rows)
+            self.assertIn(out.getvalue().strip(),doc)
+        traced = [r for r in rows if "prefixes" in r]
+        self.assertEqual(sum(len(probes.first_reads(r)) for r in traced),200)
+        for i,key in enumerate(("ring_queued_probe_gets","ring_probe_scan_gets",
+                                "overlap_publications","early_probe_reads"),1):
+            for r in rows:
+                if probes.policy(r) == list(pair.POLICIES)[i]:
+                    self.assertGreater(probes.total(r,key),0)
+        for i,key,val in ((0,"ring_queued_probe_reads",0),(1,"ring_queued_probe_gets",-1),
+                          (2,"ring_probe_scan_gets",99999),(3,"overlap_readers",0),
+                          (4,"early_probe_reads",99999)):
+            bad = deepcopy(rows[i])
+            bad["info"]["owners"][0][key] = val
+            with self.assertRaises(ValueError):
+                probes.check_extra(bad)
+        for stage in ("checks","read_overlap","get_queue","set_server"):
+            bad = deepcopy(rows[0])
+            bad["intervals"][stage][0] += 1
+            with self.assertRaises(ValueError):
+                probes.check_extra(bad)
+        for field in ("all_clear","local_clear","long","reads"):
+            bad = deepcopy(rows[0])
+            bad["slow"][0][field] = bad["GET"]["samples"]
+            with self.assertRaises(ValueError):
+                probes.check_extra(bad)
+        for i in (0,1,2,3,4,5):
+            bad = deepcopy(rows[0])
+            bad["prefixes"][0][0][i] = 10**16
+            with self.assertRaises(ValueError):
+                probes.check_extra(bad)
+        bad = deepcopy(rows[0])
+        bad["prefixes"][0].pop()
+        with self.assertRaises(ValueError):
+            probes.check_extra(bad)
+        with self.assertRaises(ValueError):
+            probes.check_extra(dict(rows[5],prefixes=rows[0]["prefixes"]))
+        with self.assertRaises(ValueError):
+            probes.verify_controls(rows,[dict(r,binary="0"*64) for r in pings])
+        bad = deepcopy(pings)
+        bad[0]["kernels"]["client"] = bad[0]["kernels"]["server"]
+        with self.assertRaises(ValueError):
+            probes.verify_controls(rows,bad)
 
     def test_four_minute_runs(self):
         root = report.ARCHIVE.parent
