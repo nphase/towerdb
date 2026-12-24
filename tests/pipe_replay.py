@@ -24,6 +24,7 @@ import probe_hosts as probes
 import qpair_clock as clock
 import qpair_report as polls
 import isolated_hosts as isolated
+import isolated_report as separated
 from pipe_stall import analyze
 
 
@@ -163,6 +164,106 @@ class Replay(unittest.TestCase):
         self.assertEqual(isolated.scheduler({"1":[1,2,1],"3":[100,0,0]},
                                             {"1":[8,6,4],"4":[5,0,0]}),[7,4,3])
 
+    def test_reservation_clock(self):
+        # The first slice took a free slot and has no reservation trace.
+        spans = [([(1,9),(12,18),(250050,250080),(250090,250095)],[])]
+        decisions = [("L",9,11,1,2,1),("T",20,250020,3000,2,249990),
+                     ("U",250090,250090,0,0,0)]
+        grants, = separated.reservations(spans,[decisions])
+        self.assertEqual([e[6] for e in grants],[12,250050,250090])
+        owner = dict(ring_async_commits=4,cleaner_deferred=2,cleaner_elapsed=1,cleaner_urgent=1)
+        separated.verify_grants(owner,grants,250)
+        for i,j,value in [(0,0,"F"),(0,4,1),(1,1,17),(1,2,250019),(1,6,250019),
+                          (1,5,1000),(2,0,"L"),(2,3,1)]:
+            bad = deepcopy(grants)
+            bad[i][j] = value
+            with self.assertRaises(ValueError):
+                separated.verify_grants(owner,bad,250)
+        for bad in (decisions[:1]*2, [("L",7,11,2,1,4)], [("U",250100,250100,0,0,0)]):
+            with self.assertRaises(ValueError):
+                separated.reservations(spans,[bad])
+        with self.assertRaises(ValueError):
+            separated.verify_grants(owner,grants[:-1],250)
+
+    def test_cleaner_bypass_coverage(self):
+        spans = [([(1,6)],[]), ([(1,5)],[]), ([(4,8),(9,12)],[]), ([(4,5)],[])]
+        grants = [[],[],[["T",1,4,3,1,3,4,8]],[["U",4,4,0,0,0,4,5]]]
+        separated.verify_limit(spans,grants)
+        # Two bypass decisions in the correct minute are insufficient
+        # if they do not cover the actual over-limit intervals.
+        grants[2][0][-2:] = [9,12]
+        with self.assertRaises(ValueError):
+            separated.verify_limit(spans,grants)
+        grants[2][0][-2:] = [4,9]
+        with self.assertRaises(ValueError):
+            separated.verify_limit(spans,grants)
+
+    def test_prior_wait_bounds(self):
+        # Two of 100 GETs establish the rank. Exempting one from a 13 ms
+        # minimum wait costs one ns more than the difference to the bin floor.
+        floor = 13_008_896
+        w = dict(gets=100,dispatch_p99_ns=floor+123,p99_ns=14_000_000,
+                 max_ns=16_000_000,rtt_p99_ns=200_000,blocked_ns=2*floor,
+                 other_ns=floor-13_000_000+1)
+        self.assertEqual(separated.wait_bounds(w),(12_999_999,1,200_000+w["other_ns"]))
+        w["other_ns"] -= 1
+        self.assertEqual(separated.wait_bounds(w)[1],2)
+        w["blocked_ns"] = 0
+        with self.assertRaises(ValueError):
+            separated.wait_bounds(w)
+
+    def test_isolated_results(self):
+        rows = list(map(json.loads,separated.ARCHIVE.read_text().splitlines()))
+        separated.verify(rows)
+        doc = (ROOT/"docs/isolated-hosts.md").read_text()
+        for table in separated.TABLES:
+            with redirect_stdout(StringIO()) as out:
+                table(rows)
+            self.assertIn(out.getvalue().strip(),doc)
+        self.assertEqual(sum(r["checked"] for r in rows),464000)
+        self.assertEqual(sum(r["SET"]["samples"] for r in rows),576000)
+        self.assertEqual(sum(r["CHURN"]["ttl_writes"] for r in rows),36000)
+        for bad in (rows[:-1],rows[::-1],rows[:4]+rows[:4]):
+            with self.assertRaises(ValueError):
+                separated.verify(bad)
+        for name in ("client","server"):
+            bad = deepcopy(rows[0])
+            bad["target"]["kernel"] = bad["kernels"][name]
+            with self.assertRaises(ValueError):
+                separated.verify_row(bad,1)
+        for path in (("target","kernel"),("log",),("clock","observers"),("clock","polls"),
+                     ("joined","trace")):
+            bad = deepcopy(rows)
+            dest,source = bad[0],bad[1]
+            for key in path[:-1]:
+                dest,source = dest[key],source[key]
+            dest[path[-1]] = source[path[-1]] if path[0] != "target" else "0"*64
+            with self.assertRaises(ValueError):
+                separated.verify(bad)
+        for i,path,value in (
+            (0,("info","scratch_cleaner_delay_us"),250),
+            (0,("grants",),[]),
+            (1,("effect","late",0),-1),
+            (1,("effect","saved",3),999999),
+            (1,("effect","fixed",2),-1),
+            (1,("target","io","num_read_ops"),10),
+            (1,("target","io","bytes_written"),4097),
+            (1,("target","ns"),1),
+            (1,("owner_scheduler",1),-1),
+            (1,("info","owners",0,"cleaner_deferred"),100000),
+            (2,("GET_8192","samples"),1),
+            (2,("effect",),{}),
+            (3,("info","scratch_pcie"),1),
+            (7,("checked",),57999),
+        ):
+            bad = deepcopy(rows[i])
+            dest = bad
+            for key in path[:-1]:
+                dest = dest[key]
+            dest[path[-1]] = value
+            with self.assertRaises(ValueError):
+                separated.verify_row(bad,i+1)
+
     def test_cleaner_comparison(self):
         rows = list(map(json.loads,polls.CLEANERS.read_text().splitlines()))
         polls.verify(rows,local=True,cleaners=True)
@@ -197,13 +298,28 @@ class Replay(unittest.TestCase):
         # Clip outer edges. Owner 1 ends at the same time that owner 2 starts.
         cleaning = [([(2,12),(18,24)], [12,24]), ([(11,15)],[15]),
                     ([(15,19)],[19]), ([(22,26)],[26])]
-        self.assertEqual(polls.occupancy(cleaning,10,20),
+        intervals = [[] for _ in range(5)]
+        self.assertEqual(polls.occupancy(cleaning,10,20,intervals=intervals),
                          dict(elapsed=[0,8,2,0,0],occupied=[4,4,4,0],duration=10))
+        self.assertEqual(intervals,[[],[(10,11),(12,15),(15,18),(19,20)],[(11,12),(18,19)],[],[]])
         self.assertEqual(polls.matched(dict(strata=[[0,1,1,10,3,5,2],[0,1,2,5,0,20,2],
                                                     [0,2,2,10,10,0,0]])),(10,15.0,25.0))
         cleaning[1] = ([(11,15),(14,16)],[15,16])
         with self.assertRaises(ValueError):
             polls.occupancy(cleaning,10,20)
+
+    def test_direct_overlap(self):
+        intervals = [[],[(10,20)],[(20,30)],[(30,40)],[(40,50)]]
+        # A late GET that finishes exactly at 250 us after shortening still
+        # misses. Never count a cleaner starting at the end of the read.
+        requests = [(11,30,0),(24,41,17),(36,40,1),(50,10050,5000),(0,0,10),(40,50,-1)]
+        raw,client = [],[]
+        for i,(a,b,excess) in enumerate(requests,1):
+            raw.append(timing.REQUEST.pack(i,0,1,0,0,1,2,a,b,0,0,b+2,b+3,0,0,0,0,0,0))
+            client.append(f"CLIENT {i} 0 GET 0 0 {250000+excess}\n".encode())
+        row = dict(LOAD=dict(completed=len(raw)))
+        self.assertEqual(separated.direct_effect(row,b"".join(client),b"".join(raw[::-1]),intervals),
+                         dict(late=[2,0,1,1,1],saved=[1,0,1,1,0],fixed=[2,3,3,3]))
 
     def test_probe_intervals(self):
         # SET on owner 0. Its check ends at 10, data starts at 20.

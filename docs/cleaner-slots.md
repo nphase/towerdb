@@ -1,6 +1,6 @@
 # Limiting simultaneous cleaning on one controller
 
-**Leave the limit disabled.** In both comparisons with an added 100 µs read delay, the limit coincided with more time spent cleaning on three or four owners, worse client GET p99 and fewer late GETs. The two pairs without added delay saw only six deferrals in the limited runs. They tell us little about the benefit of limiting overlap.
+**Leave the limit disabled.** In both comparisons with an added 100 µs read delay, the limit coincided with more time spent cleaning on three or four owners, worse client GET p99 and fewer late GETs. The two pairs without added delay saw only six deferrals in the limited runs. They tell us little about the benefit of limiting overlap. In the [three-VM follow-up](isolated-hosts.md), the two untraced baselines met the minute-wide GET deadline and both untraced limited runs missed it.
 
 ## What changes
 

@@ -46,7 +46,7 @@ def classify(group,parts,p):
     group["minus_gap"] += sum(parts)-p[7] >= TARGET
 
 
-def occupancy(cleaning,start,end):
+def occupancy(cleaning,start,end,*,intervals=None):
     """Wall time at each cleaning concurrency, clipped to the server window."""
     check(len(cleaning) == 4 and start < end,"invalid cleaning window")
     events = []
@@ -64,6 +64,8 @@ def occupancy(cleaning,start,end):
     elapsed = [0]*5
     for at,change in sorted(events):
         elapsed[active] += at-cursor
+        if intervals is not None and active and at > cursor:
+            intervals[active].append((cursor,at))
         cursor = at
         active += change
         check(0 <= active <= 4,"invalid cleaning concurrency")
@@ -72,7 +74,7 @@ def occupancy(cleaning,start,end):
     return dict(elapsed=elapsed,occupied=occupied,duration=end-start)
 
 
-def history(folder,raw,reservations=None):
+def history(folder,raw,reservations=None,*,intervals=None):
     start = min(s[5] for s in REQUEST.iter_unpack(raw))
     end = max(s[12] for s in REQUEST.iter_unpack(raw))
     slices = []
@@ -82,7 +84,7 @@ def history(folder,raw,reservations=None):
         pairs = [(v[0],v[-1]) for k,v in owner if k in allowed]
         return pairs,[b for _,b in pairs]
     cleaning,maintenance = [[events(o,allowed) for o in slices] for allowed in ("C","CEX")]
-    return cleaning,maintenance,occupancy(cleaning,start,end)
+    return cleaning,maintenance,occupancy(cleaning,start,end,intervals=intervals)
 
 
 def summary(values):
