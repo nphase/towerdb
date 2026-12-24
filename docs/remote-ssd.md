@@ -146,6 +146,28 @@ The [timing comparison across all 14 remote traces](exchange-bounds.md) separate
 
 [Before sending a GET](ssd-waits.md#before-the-client-sent-the-get), p99 delay reached at least 46.465 ms. Among the 8,161 GETs at or above the dispatch p99 rank, at least 8,039 spent 40 ms or longer waiting for an earlier reply. All three size classes and misses had a dispatch p99 above 45 ms. These ranks use the client clock alone.
 
+### How many commands were ahead when each GET was due?
+
+**The 99th percentile was between 36 and 38 earlier commands on the same connection.** At least 8,161 GETs arrived behind 36 or more unverified replies. Each of those GETs had at least five earlier SETs that the client had yet to send. An earlier GET still needed at least 935.920 µs to finish before the client could send even the first of those writes. This was a serial workload. Only one command per connection could be on the wire.
+
+The [calculation](../ci/arrival_depth.py) uses the [original client counters](results/gce-pcie-failure.json), the [scheduled rotation](../tools/mixed_records.hpp) and the [histogram](../src/histogram.hpp). Count an earlier command from its scheduled arrival until the client verifies its reply. An exact tie with the next arrival counts as finished. For each incoming GET, also measure the time until the command **d positions back** on that connection finished. Use zero if it had already finished or never existed.
+
+| Rank | Minimum GET count | Earlier commands | 1 back, ms | 4 back, ms | 16 back, ms | 36 back, ms |
+|---|---:|---:|---:|---:|---:|---:|
+| p99 | 8,161 | 36–38 | 44.685920–47.251455 | 40.935920–43.501455 | 25.935920–28.501455 | 0.935920–3.501455 |
+| p99.9 | 817 | 60–62 | 74.701408–77.332479 | 70.951408–73.582479 | 55.951408–58.582479 | 30.951408–33.582479 |
+| p99.99 | 82 | 80–81 | 98.556512–101.187583 | 94.806512–97.437583 | 79.806512–82.437583 | 54.806512–57.437583 |
+
+Each cell bounds a separate percentile over all 816,000 GETs. The minimum count applies to each lower bound independently. For example, the p99 time until the fourth prior reply was 40.936–43.501 ms. The sixteenth prior reply still took 25.936–28.501 ms at p99. These are properties of the original completion order. [Actually sending multiple commands](pipeline.md) can change those completion times, so the intervals cannot predict the benefit of a larger pipeline.
+
+**Lower bound.** The nearest p99 rank is 807,840. Including that rank, at least 8,161 GETs took at least 47.185920 ms. Pair each with the 31st following GET on its connection. The 17 GETs in each repeating 20-command rotation place that successor 36 or 37 slots later. Each pair has a different endpoint. Even 37 slots take only 46.25 ms. A missing endpoint would require the initial GET to finish at least 0.935920 ms after the scheduled end, exceeding the recorded 0.262185 ms drain. At each endpoint's due time the initial GET and everything between them remained unfinished. That includes 31 GETs and five or six SETs. All the SETs follow the unfinished GET.
+
+**Upper bound.** If 39 earlier commands were still unfinished, the 33rd previous GET would be among them. It was due 38 or 39 slots earlier. Its elapsed time would exceed 47.5 ms, above the 47.251455 ms p99 ceiling. At most 8,160 GETs exceeded that ceiling. Matching each arrival to a distinct earlier GET limits the number of arrivals with 39 or more outstanding commands to 8,160.
+
+**Time to an earlier reply.** For the fourth prior command, match the slow GETs to their fourth following GET, four or five slots later. That leaves at least 47.185920 − 5 × 1.25 = 40.935920 ms. For the other direction the third previous GET was three or four slots earlier. It finished no sooner than the fourth prior command. A remaining wait above 47.251455 − 3 × 1.25 = 43.501455 ms would require a distinct GET above the p99 ceiling. The same two arguments apply at each rank and distance. If the recorded drain could hide the matched successor, the calculation uses zero for that time's lower bound.
+
+Run `python3 -B ci/arrival_depth.py` to reproduce the table. The [checks](../tests/arrival_depth.py) cover every rotation, ties, pauses and incomplete final queues. They also compare the bounds with [direct measurements](pipeline.md#counting-commands-ahead-at-arrival) in 32 separate runs. The original run had no per-request trace. It cannot tell which exchange started each burst.
+
 ### Which GETs waited the entire 47 ms before send?
 
 **At least 1,060 GETs in the original SSD minute spent 47,185,920 ns or more behind earlier replies before their own send.** This lower bound uses only the [original counters](results/gce-pcie-failure.json) and the fixed serial schedule. It counts distinct following GETs. Their own RTT adds more latency. The result establishes propagation on the client connection. It does not identify which earlier operation first slowed down.

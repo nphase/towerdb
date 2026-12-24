@@ -82,6 +82,48 @@ struct LateGets {
         rtt_ns += other.rtt_ns;
     }
 };
+// After the timed run, count every command due on this socket whose
+// reply was still unverified at GET arrival. Each cursor advances once
+// per completion, including requests that waited for a pipeline slot.
+static void report_arrival_depth(const auto& samples) {
+    constexpr size_t stride = mix::clients;
+    std::vector<uint32_t> bins(samples.size() / stride + 1);
+    uint64_t gets = 0, free = 0;
+    size_t peak = 0;
+    LateGets late;
+    for (size_t lane = 0; lane < stride; ++lane) {
+        size_t head = lane;
+        for (size_t j = lane; j < samples.size(); j += stride) {
+            const auto& s = samples[j];
+            if (!s.get)
+                continue;
+            while (head < j && samples[head].finish <= s.scheduled)
+                head += stride;
+            const auto ahead = (j - head) / stride;
+            ++bins[ahead];
+            ++gets;
+            peak = std::max(peak, ahead);
+            if (!ahead) {
+                ++free;
+                late.add(s.sent - s.scheduled, s.finish - s.sent);
+            }
+        }
+    }
+    auto quantile = [&](uint64_t denominator) {
+        uint64_t rank = gets - gets / denominator;
+        for (size_t i = 0; i < bins.size(); ++i) {
+            if (bins[i] >= rank)
+                return i;
+            rank -= bins[i];
+        }
+        throw std::logic_error("incomplete arrival counts");
+    };
+    std::cout << "GET_AHEAD samples=" << gets << " p99=" << quantile(100)
+              << " p999=" << quantile(1000) << " p9999=" << quantile(10000)
+              << " max=" << peak << " free=" << free
+              << " free_dispatch_only=" << late.dispatch_only << " free_rtt_only=" << late.rtt_only
+              << " free_both=" << late.both << " free_combined=" << late.combined << '\n';
+}
 struct Histograms {
     Samples gets, puts;
 };
@@ -382,14 +424,22 @@ int main(int argc, char** argv) try {
         return 2;
 #endif
     }
+    const bool ordered_windows = churn && windows && !local_windows && !poll_gaps && !streaming &&
+                                 !live_first && !route_mode && !queue_path && !prepare_only &&
+                                 !preload_owners && (!trace || client_only);
+    const bool arrival_depth = argc > 1 && std::string_view(argv[1]) == "--arrival-depth";
+    if (arrival_depth) {
+        if (!ordered_windows)
+            return 2;
+        --argc;
+        ++argv;
+    }
     unsigned pipeline_depth = 0;
     if (argc > 2 && std::string_view(argv[1]) == "--pipeline-depth") {
         std::string_view input(argv[2]);
         auto end = input.data()+input.size();
         auto [p,ec] = std::from_chars(input.data(), end, pipeline_depth);
-        if (ec != std::errc{} || p != end || !pipeline_depth || pipeline_depth > 16 ||
-            !churn || !windows || local_windows || poll_gaps || streaming || live_first ||
-            route_mode || queue_path || prepare_only || preload_owners || (trace && !client_only))
+        if (ec != std::errc{} || p != end || !pipeline_depth || pipeline_depth > 16 || !ordered_windows)
             return 2;
         argc -= 2;
         argv += 2;
@@ -471,7 +521,7 @@ int main(int argc, char** argv) try {
                "[--trace-dispatch] [--windows | --windows-local] [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] "
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
-               "latency [--trace-arrivals] --churn-ms N --windows --pipeline-depth 1..16 --poll-workers N "
+               "latency [--trace-arrivals] --churn-ms N --windows [--arrival-depth] [--pipeline-depth 1..16] --poll-workers N "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
@@ -736,6 +786,8 @@ int main(int argc, char** argv) try {
         std::cout << " trace_dispatch=1";
     if (windows)
         std::cout << " windows=1";
+    if (arrival_depth)
+        std::cout << " arrival_depth=1";
     if (pipeline_depth)
         std::cout << " pipeline_depth=" << pipeline_depth;
     if (streaming)
@@ -1796,6 +1848,8 @@ int main(int argc, char** argv) try {
         std::cout << "PIPELINE peak=" << peak << " overlapped=" << overlapped
                   << " refreshed=" << refreshed << '\n';
     }
+    if (arrival_depth)
+        report_arrival_depth(samples);
     SocketStats totals;
     for (auto& p : stats) {
         totals.last = std::max(totals.last, p.last);

@@ -18,7 +18,8 @@ PLAN = list(requests(20,TOTAL))
 REFUSED = {7, 71, 140, 293}
 
 
-def run(depth):
+def run(setting,trace=True):
+    depth = setting or 1
     versions = [0]*20
     refused = set()
 
@@ -59,8 +60,10 @@ def run(depth):
 
     with socket.create_server(("127.0.0.1",0),backlog=32) as server:
         server.settimeout(10)
-        cmd = [BINARY,"--trace-arrivals","--churn-ms","1","--windows","--pipeline-depth",
-               str(depth),"--poll-workers","2",str(server.getsockname()[1]),"20",str(TOTAL),"1","20"]
+        options = ["--pipeline-depth",str(setting)] if setting else []
+        capture = ["--trace-arrivals"] if trace else []
+        cmd = [BINARY,*capture,"--churn-ms","1","--windows","--arrival-depth",
+               *options,"--poll-workers","2",str(server.getsockname()[1]),"20",str(TOTAL),"1","20"]
         with subprocess.Popen(cmd,stdout=subprocess.PIPE,text=True) as proc:
             with server.accept()[0] as load, load.makefile("rb") as stream:
                 load.settimeout(6)
@@ -80,15 +83,25 @@ def run(depth):
             records.append(fields)
         else:
             rows[label] = {k:int(v) for k,v in (part.split("=") for part in fields)}
-    assert len(records) == TOTAL
+    assert len(records) == (TOTAL if trace else 0)
+    assert "arrival_depth=1" in log.splitlines()[0].split()
     assert rows["VERSIONS"] == {f"k{i}":v for i,v in enumerate(versions)}
     assert rows["REFUSED_SLOTS"] == {f"s{i}":1 for i in refused}
     assert rows["GET_MISS"]["samples"] and rows["GET"]["samples"] == 340
     assert rows["CAPACITY"]["refused"] == len(refused)
-    assert rows["PIPELINE"]["peak"] == depth
+    assert ("PIPELINE" in rows) == bool(setting)
+    if setting:
+        assert rows["PIPELINE"]["peak"] == depth
     if depth > 1:
         assert rows["PIPELINE"]["refreshed"] > 0
+    if not trace:
+        counts = rows["GET_AHEAD"]
+        assert counts["samples"] == 340 and 0 < counts["free"] < 340
+        assert 0 <= counts["p99"] <= counts["p999"] == counts["p9999"] == counts["max"] <= 19
+        return
     blocked = overlap = 0
+    counts = []
+    late = {"free_dispatch_only":0,"free_rtt_only":0,"free_both":0,"free_combined":0}
     for j,(lane_id,seq,op,due,sent,end) in enumerate(records):
         assert (int(lane_id),int(seq)) == (j%20+1,j//20)
         assert op == ("REFUSED" if j in refused else "SET" if PLAN[j][1] else "GET")
@@ -101,7 +114,14 @@ def run(depth):
             overlap += sent < int(records[j-20][-1])
         if op == "GET":
             blocked += max(0,prior-due)
-    assert overlap == rows["PIPELINE"]["overlapped"]
+            counts.append(sum(int(r[-1]) > due for r in records[j%20:j:20]))
+            if not counts[-1] and end-due >= 250000:
+                category = (sent-due >= 250000)+2*(end-sent >= 250000)
+                late[("free_combined","free_dispatch_only","free_rtt_only","free_both")[category]] += 1
+    counts.sort()
+    assert rows["GET_AHEAD"] == dict(samples=len(counts),p99=counts[-4],p999=counts[-1],
+                                     p9999=counts[-1],max=counts[-1],free=counts.count(0),**late)
+    assert overlap == (rows["PIPELINE"]["overlapped"] if setting else 0)
     assert blocked == rows["DISPATCH"]["blocked_ns"] == rows["WINDOW"]["blocked_ns"]
 
 
@@ -111,5 +131,8 @@ for depth in ("-1","0","17","2x"):
 for mode in ("--windows-local","--windows-stream","--windows-gaps"):
     assert subprocess.run([BINARY,"--churn-ms","1",mode,"--pipeline-depth","2",
                            "--poll-workers","2","1","20","400","1","20"],timeout=5).returncode == 2
-for depth in (1,4,16):
+    assert subprocess.run([BINARY,"--churn-ms","1",mode,"--arrival-depth",
+                           "--poll-workers","2","1","20","400","1","20"],timeout=5).returncode == 2
+for depth in (0,1,4,16):
     run(depth)
+run(4,trace=False)

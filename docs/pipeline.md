@@ -102,6 +102,52 @@ A GET enters this subset when the preceding reply on its connection was fully ve
 
 Even with no earlier reply outstanding, 20,232 of 633,701 Linux GETs at depth four missed 250 µs. All 137,419 such GETs at 4,000/s on macOS missed the deadline. Queueing on the same socket is insufficient to explain these misses. The next comparison should use independent machines with a direct network route and physical storage. Start below saturation and compare serial with four at the same rate. Retain free-connection counts alongside the full scheduled p99.
 
+## Counting commands ahead at arrival
+
+When each GET was due, how many earlier commands on its connection had yet to finish? Count replies verified **after** the scheduled arrival, including requests still waiting for dispatch. This measures what a client that kept up with arrivals would have had to absorb. Only the configured window can be in flight. Each cell gives the range of the individual run percentiles, in commands.
+
+| Client | Rate | Window | Runs | p99 | p99.9 | p99.99 |
+|---|---:|---:|---:|---:|---:|---:|
+| Linux | 16,000 | Serial | 4 | 1–78 | 13–126 | 17–149 |
+| Linux | 16,000 | 1 | 4 | 5–58 | 18–77 | 26–85 |
+| Linux | 16,000 | 4 | 4 | 1–53 | 4–83 | 7–91 |
+| Linux | 16,000 | 16 | 4 | 1–62 | 8–86 | 13–92 |
+| macOS | 4,000 | Serial | 2 | 14 | 16–24 | 18–26 |
+| macOS | 4,000 | 4 | 2 | 171–187 | 180–197 | 182–200 |
+| macOS | 8,000 | Serial | 2 | 38–426 | 46–443 | 49–448 |
+| macOS | 8,000 | 4 | 2 | 26–98 | 33–112 | 35–119 |
+| macOS | 16,000 | Serial | 2 | 3,472–4,589 | 3,533–4,662 | 3,560–4,694 |
+| macOS | 16,000 | 1 | 2 | 4,556–4,661 | 4,639–4,742 | 4,695–4,764 |
+| macOS | 16,000 | 4 | 2 | 2,900–5,223 | 2,969–5,296 | 2,997–5,338 |
+| macOS | 16,000 | 16 | 2 | 2,652–4,746 | 2,754–4,824 | 2,778–4,849 |
+
+In the fastest Linux run at depth four, p99 was one earlier command. In the slowest run with the same setting it was 53. At 4,000/s on macOS, the depth-four runs ended with almost no unfinished work, but both had at least 171 earlier commands at p99. Neither the number of commands in flight nor the final backlog describes how far the client fell behind during the run.
+
+The [original SSD minute](remote-ssd.md#how-many-commands-were-ahead-when-each-get-was-due) has only aggregate measurements. Its scheduled p99 and arrival order place the corresponding queue length at 36–38 commands. To check the method on the 32 new recordings, the [replay](../ci/arrival_depth.py) compares the aggregate bounds to the [direct counts](results/pipeline/arrival.jsonl) and time to replies one, four, sixteen and 36 commands earlier. It counts a missing prior command as zero wait. All 480 comparisons held across three ranks and five quantities per run. A long drain can reduce a lower bound to zero. This check validates the calculation on the new recordings without assuming the same source of delay in the two environments.
+
+### Late GETs with a free connection
+
+The [client](../tools/latency.cpp) can now report these counts without a full request log. Add `--arrival-depth` after `--windows` and before any `--pipeline-depth`. The client scans the retained samples after the timed run. `GET_AHEAD` reports exact queue lengths at p99, p99.9, p99.99 and maximum, plus the number of GETs with no previous command pending. It uses one 32-bit counter per possible queue length, at most 819.3 KiB for the bounded schedule. The table below uses the original timestamp logs replayed in Python. Replaying all 5,184,000 commands through the C++ reporting function matched the Python calculation for the three queue percentiles, the number of free arrivals and all four late categories in all 32 runs.
+
+| Client | Rate | Window | Late when free | Dispatch only | RTT only | Both | Combined |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Linux | 16,000 | Serial | 29,505 | 960 | 24,420 | 1,759 | 2,366 |
+| Linux | 16,000 | 1 | 30,781 | 947 | 25,691 | 1,774 | 2,369 |
+| Linux | 16,000 | 4 | 20,232 | 583 | 16,664 | 1,183 | 1,802 |
+| Linux | 16,000 | 16 | 26,015 | 687 | 21,594 | 1,785 | 1,949 |
+| macOS | 4,000 | Serial | 73,662 | 0 | 73,516 | 146 | 0 |
+| macOS | 4,000 | 4 | 63,757 | 0 | 63,640 | 117 | 0 |
+| macOS | 8,000 | Serial | 52,501 | 0 | 52,446 | 55 | 0 |
+| macOS | 8,000 | 4 | 82,626 | 0 | 82,593 | 33 | 0 |
+| macOS | 16,000 | Serial | 34 | 0 | 0 | 34 | 0 |
+| macOS | 16,000 | 1 | 113 | 0 | 83 | 30 | 0 |
+| macOS | 16,000 | 4 | 916 | 0 | 882 | 34 | 0 |
+| macOS | 16,000 | 16 | 558 | 0 | 524 | 34 | 0 |
+
+Dispatch runs from scheduled arrival to the first send attempt. RTT runs from that attempt through verification. “Only” means just that interval reached 250 µs. “Both” means each reached 250 µs independently. “Combined” means only the sum reached 250 µs.
+
+On Linux at depth four, 17,847 of the 20,232 late GETs that arrived on a free connection had a round trip of at least 250 µs. That is 2.73% of **all** 652,800 GETs at that setting. Removing dispatch delay alone while keeping the measured round trips would still leave more than 1% late across the four runs. The round trip includes any time the client took to notice and verify the reply. Measure server and client progress separately before attributing the cost to storage.
+
 ## Where the time went
 
 The [report generator](../ci/pipeline_report.py) checks all 20 connection sequences against the independent key and operation generator. It verifies the ordering of dispatches and finishes, the depth bound, start times, every second's backlog, end-of-run drain, client latency totals and histogram p99s. The deadline counts use individual timestamps.
@@ -182,6 +228,8 @@ Regenerate the tables from the [Linux](results/pipeline/linux.jsonl), [macOS](re
 ```sh
 python3 -B ci/pipeline_report.py
 python3 -B tests/pipeline_report.py
+python3 -B ci/arrival_depth.py --pipeline
+python3 -B tests/arrival_depth.py
 ```
 
 Use the [allocator image](allocator.md#reproduce) with at least 13 guest CPUs and a macOS build with OpenSSL for the full comparison. The first stage has no external network. The second publishes only a temporary mutual TLS listener on host loopback. The controller and storage RPC sockets remain in the guest. Keep the two stages sequential.
@@ -199,4 +247,6 @@ python3 -B ci/pipeline_report.py --collect-desktop "$run/desktop" > "$run/summar
 python3 -B ci/pipeline_trial.py --desktop "$run/linux" --lower-rates "$run/lower"
 python3 -B ci/pipeline_report.py --collect-lower "$run/lower" > "$run/summary/lower.jsonl"
 python3 -B ci/pipeline_report.py --results "$run/summary"
+python3 -B ci/arrival_depth.py --results "$run/summary" --collect "$run/guest" "$run/desktop" "$run/lower" > "$run/summary/arrival.jsonl"
+python3 -B ci/arrival_depth.py --results "$run/summary" --pipeline
 ```
