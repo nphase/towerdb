@@ -267,6 +267,99 @@ void publish(bool enabled, bool detach, int fault = -1) {
     require(cold.get("other", deadline)->value == fresh);
 }
 
+// Depth three permits one checked follower. A second one must keep
+// its queue position and lead the next group without a blocking read.
+void deferred_followers(bool detach, bool oldest, int fault = -1) {
+    Media io;
+    Engine db(io, 16, true, ring);
+    const std::array<std::string, 4> keys{"one", "two", key, "four"};
+    for (auto& k : keys)
+        db.put({k, old});
+    db.commit();
+    auto epoch = db.epoch();
+    VirtualClock::State t;
+    Owner r(io, db, nullptr, "durable", 10, 3, true, true, {t}, true, 4, true,
+            false, true, false, true);
+    r.enable_group_probes(true);
+    io.oldest_first = oldest;
+    io.forbid_sync = true;
+    io.fault = fault;
+    ReplyTarget writers[4], dependent;
+    for (size_t i = 0; i < keys.size(); ++i)
+        send(r, writers[i], {"SET", keys[i], fresh});
+    send(r, dependent, {"GET", key});
+    if (detach)
+        r.disconnect(writers[2]);
+    try {
+        while (writers[0].awaiting_reply)
+            r.advance();
+        require(writers[0].output == "+OK\r\n" && writers[1].output == writers[0].output);
+        require(r.commits == 1 && r.deferred_follower_probes == 1 && r.joined_sets == 1);
+        require(dependent.output.empty() && writers[2].output.empty() && writers[3].output.empty());
+        r.shutdown();
+        require(fault < 0 && io.sequence == "DDFWFDDFWF");
+        require(r.probe_reads == 2 && r.group_probe_reads == 2 && r.group_probe_joins == 2);
+        require(r.deferred_follower_probes == 1 && r.joined_sets == 2 && r.commits == 2);
+        require(dependent.output == bulk(fresh));
+    } catch (const Fault&) {
+        require(fault >= 0 && dependent.output.empty());
+    }
+    io.forbid_sync = false;
+    Engine cold(io, 16, false, ring);
+    for (size_t i = 0; i < keys.size(); ++i) {
+        const int offset = 10 * int(i/2);
+        // The simulated descriptor becomes visible at completion even
+        // when the following flush fails. Never credit that as an ACK.
+        const bool acknowledged = fault < 0 || fault >= offset+10;
+        const bool applied = fault < 0 || fault >= offset+8;
+        require(writers[i].output == (acknowledged && !(detach && i == 2) ? "+OK\r\n" : ""));
+        require(cold.get(keys[i], 1)->value == (applied ? fresh : old));
+    }
+    require(cold.epoch() == epoch + (fault < 0 ? 2 : (fault >= 8) + (fault >= 18)));
+}
+
+// A new key and an exact key-cache hit can still join. Repeated
+// fingerprints, including real collisions, must never be trusted.
+void follower_lookup(int mode) {
+    Media io;
+    Engine db(io, 4, true, ring);
+    db.put({"leader", old});
+    db.put({"88274", "other"});
+    db.put({"45500", "initial"});
+    db.commit();
+    if (mode == 1) {
+        db.configure_overwrite_cache(4096);
+        db.put({"88274", "warm"});
+        db.commit();
+    }
+    VirtualClock::State t;
+    Owner r(io, db, nullptr, "durable", 10, 3, true, true, {t}, true, 4, true,
+            false, true, false, true);
+    r.enable_group_probes(true);
+    ReplyTarget leader, follower, read;
+    const std::string name = mode == 0 ? "new" : mode == 1 ? "88274" : mode == 2 ? "leader" : "45500";
+    io.forbid_sync = true;
+    send(r, leader, {"SET", "leader", fresh});
+    send(r, follower, {"SET", name, "after"});
+    send(r, read, {"GET", name});
+    while (leader.awaiting_reply)
+        r.advance();
+    require(leader.output == "+OK\r\n" && r.joined_sets == size_t(mode < 2) &&
+            r.deferred_follower_probes == size_t(mode >= 2));
+    require(follower.awaiting_reply == (mode >= 2));
+    // A true collision takes the normal full-key lookup as the next
+    // leader. It must not block the first writer's acknowledgment.
+    io.forbid_sync = mode != 3;
+    r.shutdown();
+    require(follower.output == "+OK\r\n" && read.output == bulk("after"));
+    require(r.commits == 1 + size_t(mode >= 2));
+    io.forbid_sync = false;
+    Engine cold(io, 4, false, ring);
+    require(cold.get(name, 0)->value == "after" && cold.get("leader", 0)->value == (mode == 2 ? "after" : fresh));
+    if (mode == 3)
+        require(cold.get("88274", 0)->value == "other");
+}
+
 void grouped_publish(int conflict, bool check, bool detach) {
     Media io;
     Engine db(io, 16, true, ring);
@@ -568,6 +661,12 @@ void scan_limit(bool depth, bool timer) {
 } // namespace
 
 int main() {
+    for (int mode = 0; mode < 4; ++mode)
+        follower_lookup(mode);
+    for (bool detach : {false, true})
+        for (bool oldest : {false, true})
+            for (int fault = -1; fault < 20; ++fault)
+                deferred_followers(detach, oldest, fault);
     for (bool flag : {false, true}) {
         scan_barriers(flag);
         for (bool other : {false, true}) {

@@ -111,6 +111,8 @@ Across both series the clients verified all 144,000 durable SETs, including 137,
 
 Keep the current defaults. The next trace should match the first long command to controller progress and CPU scheduling on separate hosts. In particular, separate time spent preparing a group from time waiting for reads and time off CPU. An end-of-run count of cleaning commits cannot identify the first stall.
 
+The [follow-up experiment](followers.md) checks cold overwrites concurrently and measures group preparation with or without synchronous follower lookups. It also changes the read depth while keeping the group limit fixed.
+
 ## Reproduction
 
 Use the [SPDK test image](owner-window.md#reproduction) with at least twelve guest CPUs. Run each comparison sequentially with fresh temporary controller files. The test binary accepts the one-based selector `--trial-clean-owner 1..4` only with a larger common threshold. The reports and the rest of this page use zero-based owner numbers. The runner checks the production binary rejects the flag and tests invalid configurations before loading data.

@@ -2,6 +2,8 @@
 
 **Keep `--group-probes` off by default.** The option reused 627 of 631 follower reads. It lowered GET p99 in one pair and raised it in the other. All four completed runs missed 250 µs and accepted every write. One earlier attempt failed the premature-expiry check. The cause remains open.
 
+A [later comparison on four file-backed controllers](followers.md) tests this path with 480 encrypted connections, including a separate option for unchecked followers. It measures group preparation independently of scheduled latency.
+
 ## Workload and checks
 
 The [reactor option](probes.md#parallel-checks-for-queued-overwrites) gives otherwise synchronous SET followers a chance to verify the old record while the leader's read is outstanding. Both configurations use `--async-probes` and allow up to eight plain SETs to share one publication. Only the parallel rows add `--group-probes`. There is no waiting period to collect a larger group. Holding a DMA slot for a follower can reduce foreground GET concurrency. A group can also wait for a slower follower.

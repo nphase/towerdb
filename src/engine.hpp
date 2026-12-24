@@ -181,6 +181,12 @@ class Engine {
     void append(Bank& b, const Record& r, Index::Probe p);
     // Only the owning reactor can supply an address verified by inspect_get.
     void put_checked(Record r, std::optional<uint64_t> verified);
+    // Conservative even for staged bytes. A fingerprint match alone
+    // could lead to another candidate on disk. Never treat it as a hit.
+    bool needs_key_check(View key) const {
+        auto p = active.index.find(hash_key(key), [](uint64_t) { return true; });
+        return p.found && !known_key(p, key);
+    }
 
   public:
     WorkProfile* work = nullptr;

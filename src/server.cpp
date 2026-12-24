@@ -110,6 +110,7 @@ struct Config {
     bool publish_during_gets = false, reclaim_probes = false;
     bool sector_gets = false;
     bool group_probes = false, early_probes = false, async_mget = false, share_gets = false;
+    bool defer_follower_probes = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
     size_t reclaim_idle_ms = 0, reclaim_read_duty_pct = 0;
@@ -242,6 +243,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--early-probes") {
             c.early_probes = true;
+            continue;
+        }
+        if (k == "--defer-follower-probes") {
+            c.defer_follower_probes = true;
             continue;
         }
         if (k == "--group-probes") {
@@ -554,6 +559,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--reclaim-probes requires --async-reclaim --async-probes --work-budgets");
     if (c.early_probes && (!c.async_probes || !c.work_budgets))
         throw std::invalid_argument("--early-probes requires --async-probes and --work-budgets");
+    if (c.defer_follower_probes && (!c.group_probes || c.format != Engine::Format::ring))
+        throw std::invalid_argument("--defer-follower-probes requires --ring and --group-probes");
     if (c.group_probes && (!c.async_probes || c.group_sets < 2 || c.read_depth < 3))
         throw std::invalid_argument("--group-probes requires --async-probes, --group-sets above 1 and --read-depth at least 3");
     if (c.async_probes && !c.async_writes)
@@ -1010,6 +1017,8 @@ struct Server {
             inbox->group_probe_reads = reactor->group_probe_reads;
             inbox->group_probe_cached = reactor->group_probe_cached;
             inbox->group_probe_joins = reactor->group_probe_joins;
+            if (cfg.defer_follower_probes)
+                inbox->deferred_follower_probes = reactor->deferred_follower_probes;
         }
         if (cfg.async_probes) {
             inbox->probes = reactor->probe_reads;
@@ -1325,6 +1334,8 @@ struct Server {
                     field(prefix + "group_probe_reads", peer.group_probe_reads);
                     field(prefix + "group_probe_cached", peer.group_probe_cached);
                     field(prefix + "group_probe_joins", peer.group_probe_joins);
+                    if (cfg.defer_follower_probes)
+                        field(prefix + "deferred_follower_probes", peer.deferred_follower_probes);
                 }
                 if (cfg.publish_during_gets) {
                     field(prefix + "overlap_publications", peer.overlap_publications);
@@ -1452,6 +1463,9 @@ struct Server {
             field("early_probe_cached", reactor->early_probe_cached);
         }
         field("group_probes", cfg.group_probes);
+        field("defer_follower_probes", cfg.defer_follower_probes);
+        if (cfg.defer_follower_probes && !group)
+            field("deferred_follower_probes", reactor->deferred_follower_probes);
         if (cfg.group_probes && !group) {
             field("group_probe_reads", reactor->group_probe_reads);
             field("group_probe_cached", reactor->group_probe_cached);
@@ -2376,7 +2390,7 @@ struct Server {
         if (cfg.early_probes)
             reactor->enable_early_probes();
         if (cfg.group_probes)
-            reactor->enable_group_probes();
+            reactor->enable_group_probes(cfg.defer_follower_probes);
         if (cfg.ttl_probes || cfg.ttl_reclaim)
             reactor->enable_async_ttl_sets(cfg.ttl_probes, cfg.ttl_reclaim);
         if (cfg.reuse_reclaim_reads)

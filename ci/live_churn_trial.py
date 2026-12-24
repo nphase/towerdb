@@ -437,6 +437,11 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 rate, seconds, coalesce_sets = arm.rate, arm.seconds, arm.combine
                 trace_sockets = arm.recording != "plain" and arm.recording not in POLLERS
                 options = flags + (["--coalesce-sets"] if coalesce_sets else [])
+                if arm.followers:
+                    from follower_trial import follower_flags, follower_snapshot
+                    options.extend(follower_flags(arm.followers))
+                    if arm.follower_depth != 8:
+                        options.extend(["--read-depth", str(arm.follower_depth)])
                 if arm.resume:
                     check(arm.resume in ("independent", "maintenance") and arm.trigger, "invalid read policy trial")
                     options[options.index("--resume-gets")+1] = arm.resume
@@ -453,6 +458,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                         options += ["--trial-clean-owner", str(choice.index(75)+1)]
                 options[options.index("--ring-start-pct")+1] = str(pct)
                 with capture(folder, arm) as (server, storage, clock):
+                    if arm.followers:
+                        storage["pollers"] = 1
                     if arm.trigger is not None:
                         server["trigger_trial"] = True
                         storage["pollers"] = 1
@@ -466,6 +473,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                                 check(measured["pacing"]["feedback"] == arm.feedback, "wrong cleaner feedback mode")
                         final = counters()
                     placement = dict(opening=opened, closed=final) if "pollers" in storage else {}
+                    if arm.followers:
+                        measured["followers"] = follower_snapshot(info, arm.followers, arm.follower_depth)
                     if arm.resume:
                         measured["resume"] = resumption_snapshot(info, arm.resume)
                     if arm.trigger is not None:

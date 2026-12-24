@@ -97,6 +97,10 @@ def exercise():
                       ["--async-probes", "--group-sets", "4", "--read-depth", "2"]):
             failed = subprocess.run([*invalid, *extra], capture_output=True, timeout=5)
             assert failed.returncode and b"--group-probes requires" in failed.stderr
+        invalid[-1] = "--defer-follower-probes"
+        for extra in ([], ["--ring"], ["--group-probes"]):
+            failed = subprocess.run([*invalid, *extra], capture_output=True, timeout=5)
+            assert failed.returncode and b"--defer-follower-probes requires" in failed.stderr
         invalid[-1] = "--trace-capacity"
         failed = subprocess.run(invalid, capture_output=True, timeout=5)
         assert failed.returncode and b"requires one reactor" in failed.stderr

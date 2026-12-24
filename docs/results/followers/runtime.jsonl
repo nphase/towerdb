@@ -1,0 +1,2 @@
+{"async_commits": 128, "checked": 32, "deferred_follower_probes": 120, "group_probe_joins": 128, "group_probe_reads": 128, "joined_sets": 128, "overwrites": 256, "probe_reads": 128, "reader": "seastar", "writer": "native"}
+{"async_commits": 128, "checked": 32, "deferred_follower_probes": 120, "group_probe_joins": 128, "group_probe_reads": 128, "joined_sets": 128, "overwrites": 256, "probe_reads": 128, "reader": "native", "writer": "seastar"}

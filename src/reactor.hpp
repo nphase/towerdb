@@ -236,6 +236,7 @@ template <class Clock> class BasicReactor {
         Time started{}, finished{};
     };
     bool group_probes = false, early_probes = false, reclaim_probes = false;
+    bool defer_follower_probes = false;
     bool publish_during_gets = false, batch_published = false;
     std::array<GroupProbe, max_sets - 1> checks{};
 
@@ -302,6 +303,13 @@ template <class Clock> class BasicReactor {
             // publishing alongside GETs. Leave it at the head instead.
             if (pending && !match)
                 break;
+            // A cold follower can otherwise block the entire owner in
+            // put_checked(). Keep it first in line for its own probe.
+            // The gate above still applies to inserts with readers active.
+            if (defer_follower_probes && !match && db.needs_key_check(w.args[1])) {
+                ++deferred_follower_probes;
+                break;
+            }
             try {
                 db.put_checked({w.args[1], w.args[2]}, match ? match->address : std::nullopt);
             } catch (const Full&) {
@@ -1286,6 +1294,7 @@ template <class Clock> class BasicReactor {
     size_t independent_gets = 0, independent_checks = 0;
     size_t maintenance_gets = 0, maintenance_checks = 0;
     size_t group_probe_reads = 0, group_probe_cached = 0, group_probe_joins = 0;
+    size_t deferred_follower_probes = 0;
     AsyncMget::Stats multi;
     void enable_async_mget() {
         if (!yield_reads || !reader || !writer || slots.size() < 2)
@@ -1307,14 +1316,17 @@ template <class Clock> class BasicReactor {
             throw std::invalid_argument("early probes require asynchronous probes and work budgets");
         early_probes = true;
     }
-    void enable_group_probes() {
+    void enable_group_probes(bool defer_unchecked = false) {
 #ifdef TOWER_TURN_CLOCK
         // Followers in this mode can be issued before their join decision.
         throw std::invalid_argument("queue clock requires serial follower probes");
 #endif
         if (!async_probes || group_limit < 2 || slots.size() < 3)
             throw std::invalid_argument("group probes require asynchronous probes, SET groups and depth >= 3");
+        if (defer_unchecked && !db.ring)
+            throw std::invalid_argument("deferred follower probes require a ring");
         group_probes = true;
+        defer_follower_probes = defer_unchecked;
     }
     void enable_async_ttl_sets(bool probes, bool reclaim) {
         if ((probes && !async_probes) || (reclaim && reclamation == Phase::off))

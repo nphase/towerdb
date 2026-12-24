@@ -20,6 +20,8 @@ class Case(NamedTuple):
     owner_lanes: bool = False
     trigger: str | None = None
     resume: str | None = None
+    followers: str | None = None
+    follower_depth: int = 8
 
 
 def cases(rates=RATES, commands=COMMANDS, cleaning_control=False):
