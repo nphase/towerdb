@@ -22,6 +22,7 @@ import pipe_controls as controls
 import pipe_overlap as overlap
 import probe_hosts as probes
 import qpair_clock as clock
+import qpair_report as polls
 from pipe_stall import analyze
 
 
@@ -114,6 +115,48 @@ class Replay(unittest.TestCase):
         for i,value in enumerate([6,4,31,35,41,1,0,8]):
             with self.assertRaises(ValueError):
                 clock.timing(s,(*p[:i],value,*p[i+1:]))
+
+    def test_poll_calibration(self):
+        rows = list(map(json.loads,polls.LOCAL.read_text().splitlines()))
+        polls.verify(rows,local=True)
+        with redirect_stdout(StringIO()) as out:
+            polls.calibration(rows)
+        self.assertIn(out.getvalue().strip(),(ROOT/"docs/qpair-clock.md").read_text())
+        self.assertEqual(sum(r["checked"] for r in rows),232000)
+        self.assertTrue(all(sum(r["clock"]["reads"]) == 10195 for r in rows))
+        self.assertTrue(all(r["clock"]["times"]["read"][0] >= r["read_delay_us"]*1000 for r in rows))
+        self.assertEqual(sum(r["clock"]["groups"]["long"]["past"] for r in rows if r["read_delay_us"]),
+                         20368)
+        for path in (
+            ("clock","reads",1),
+            ("clock","cleaning",1),
+            ("clock","times","before_empty",4),
+            ("clock","groups","long","past"),
+            ("clock","groups","free_late","n"),
+            ("clock","examples","empty",4,1),
+            ("read_delay_us",),
+        ):
+            r = deepcopy(rows[1])
+            parent = r
+            for field in path[:-1]:
+                parent = parent[field]
+            parent[path[-1]] = 0
+            with self.assertRaises(ValueError):
+                polls.verify_row(r,True)
+        with self.assertRaises(ValueError):
+            polls.verify(rows,False)
+
+    def test_cleaning_occupancy(self):
+        # Clip outer edges. Owner 1 ends at the same time that owner 2 starts.
+        cleaning = [([(2,12),(18,24)], [12,24]), ([(11,15)],[15]),
+                    ([(15,19)],[19]), ([(22,26)],[26])]
+        self.assertEqual(polls.occupancy(cleaning,10,20),
+                         dict(elapsed=[0,8,2,0,0],occupied=[4,4,4,0],duration=10))
+        self.assertEqual(polls.matched(dict(strata=[[0,1,1,10,3,5,2],[0,1,2,5,0,20,2],
+                                                    [0,2,2,10,10,0,0]])),(10,15.0,25.0))
+        cleaning[1] = ([(11,15),(14,16)],[15,16])
+        with self.assertRaises(ValueError):
+            polls.occupancy(cleaning,10,20)
 
     def test_probe_intervals(self):
         # SET on owner 0. Its check ends at 10, data starts at 20.
@@ -309,6 +352,41 @@ class Replay(unittest.TestCase):
             changed[1]["remote"] = 1-changed[1]["remote"]
             with self.assertRaises(ValueError):
                 controls.verify(changed)
+
+    def test_poll_results(self):
+        rows = list(map(json.loads,polls.ARCHIVE.read_text().splitlines()))
+        pings = list(map(json.loads,polls.ARCHIVE.with_name("polls-controls.jsonl").read_text().splitlines()))
+        polls.verify(rows)
+        probes.verify_controls(rows,pings)
+        doc = (ROOT/"docs/qpair-clock.md").read_text()
+        for function in (*polls.TABLES,controls.table):
+            with redirect_stdout(StringIO()) as out:
+                function(pings if function == controls.table else rows)
+            self.assertIn(out.getvalue().strip(),doc)
+        self.assertEqual(sum(r["checked"] for r in rows),464000)
+        self.assertEqual(sum(r["SET"]["samples"] for r in rows),1152000)
+        self.assertEqual([i for i,r in enumerate(rows) if "clock" in r],[0,1,6,7])
+        for path in (("wall","occupied",1),("wall","elapsed",0),("strata",0,3),
+                     ("load",1,1,0,1),("groups","long","past")):
+            r = deepcopy(rows[0])
+            parent = r["clock"]
+            for field in path[:-1]:
+                parent = parent[field]
+            parent[path[-1]] += 1
+            with self.assertRaises(ValueError):
+                polls.verify_clock(r)
+        for field,value in (("no_queue",[-1]*len(polls.CAPS)),("queue_only",0)):
+            r = deepcopy(rows[0])
+            r["clock"]["residual"][field] = value
+            with self.assertRaises(ValueError):
+                polls.verify_clock(r)
+        bad = deepcopy(rows[2])
+        bad["clock"] = rows[0]["clock"]
+        with self.assertRaises(ValueError):
+            polls.verify_row(bad,False)
+        for invalid in (rows[:-1], rows[:7]+rows[:1], rows[::-1]):
+            with self.assertRaises(ValueError):
+                polls.verify(invalid)
 
     def test_probe_results(self):
         rows = list(map(json.loads,probes.ARCHIVE.read_text().splitlines()))

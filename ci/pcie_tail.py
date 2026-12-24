@@ -410,7 +410,8 @@ def guarded_runs(root):
               "pcie-maintenance", "pcie-commands", "rotation", "cache", "partial", "paired-rotation",
               "delivery-cache", "duty", "reclaim-probes", "source", "reply-slots", "reply-tcp")
     files = [root/f"gce-{suite}.jsonl" for suite in suites]
-    files.extend(root/"pipeline"/name for name in ("hosts.jsonl","compact.jsonl","sustain.jsonl","probes.jsonl"))
+    files.extend(root/"pipeline"/name for name in
+                 ("hosts.jsonl","compact.jsonl","sustain.jsonl","probes.jsonl","polls.jsonl"))
     for path in files:
         for record in map(json.loads, path.read_text().splitlines()):
             r = record.get("row", record)

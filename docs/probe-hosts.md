@@ -54,7 +54,7 @@ For each [recorded trial](results/pipeline/probes.jsonl), start with GETs that h
 
 A SET counts as active from issue on the owner through reply readiness. The last two columns exclude reads whose interval intersects any such SET on the same owner or on any of the four owners, respectively. Enqueued writes can still be waiting. Cleaning, expiry, other GETs and work outside the guest remain possible. Longer reads also have more opportunity to intersect a SET.
 
-In every trace the same-owner exclusion still leaves **11,348–13,496 misses**, more than the entire allowance. Of 158,012 qualifying misses before either exclusion, 83,952 involved the 8 KiB class. Even excluding active SETs on all owners leaves 2,040–2,737 per trial. The measurements include completion polling delay. They do not establish how much time the device itself consumed. The next test should record the last empty poll before each completion and concurrent cleaning, and repeat on dedicated NVMe with untraced controls.
+In every trace the same-owner exclusion still leaves **11,348–13,496 misses**, more than the entire allowance. Of 158,012 qualifying misses before either exclusion, 83,952 involved the 8 KiB class. Even excluding active SETs on all owners leaves 2,040–2,737 per trial. The measurements include completion polling delay. They do not establish how much time the device itself consumed. The [follow-up on a new VM pair](qpair-clock.md) recorded last empty polls and concurrent cleaning, with untraced controls. Repeat on dedicated physical NVMe.
 
 ### Queue and read intervals
 
