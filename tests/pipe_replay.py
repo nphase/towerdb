@@ -194,6 +194,28 @@ class Replay(unittest.TestCase):
             with self.assertRaises(ValueError):
                 controls.verify(changed)
 
+    def test_four_minute_runs(self):
+        root = report.ARCHIVE.parent
+        rows = list(map(json.loads,(root/"sustain.jsonl").read_text().splitlines()))
+        reference = json.loads((root/"compact.jsonl").read_text().splitlines()[0])
+        report.verify(rows,True)
+        for name in ("client_binary","server_binary"):
+            self.assertEqual({row[name] for row in rows},{reference[name]})
+        self.assertEqual(sum(row["SET"]["samples"] for row in rows),2_304_000)
+        self.assertEqual(sum(row["checked"] for row in rows),232_000)
+        self.assertEqual(sum(row["LOAD"]["completed"] for row in rows),15_360_000)
+        with redirect_stdout(StringIO()) as out:
+            report.sustained_table(rows)
+        self.assertIn(out.getvalue().strip(),(ROOT/"docs/pipeline-hosts.md").read_text())
+        with self.assertRaises(ValueError):
+            report.verify_row(rows[0],1)
+        with self.assertRaises(ValueError):
+            report.verify_row(dict(rows[0],info=rows[0]["info"] | {"scratch_slot":122}),1,True)
+        with self.assertRaises(ValueError):
+            report.verify_row(dict(rows[0],windows=rows[0]["windows"][:60]),1,True)
+        with self.assertRaises(ValueError):
+            report.verify_row(dict(rows[0],joined={}),1,True)
+
     def test_long_exchange(self):
         row = json.loads(report.ARCHIVE.read_text().splitlines()[-1])
         excerpt = json.loads(report.ARCHIVE.with_name("hosts-stall.json").read_text())

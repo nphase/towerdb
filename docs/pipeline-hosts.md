@@ -2,6 +2,23 @@
 
 The [driver](../ci/pipe_pair.py) compares serial dispatch and a four-command window on the [versioned 85/15 workload](cycle.md). It uses two independent kernels and client-local arrival times. It tests whether the [single-machine result](pipeline.md) carries over to a separate client through a direct private IPv4 connection. The [scratch server](../tests/scratch.hpp) is for a blank disposable PCIe device only. Each trial writes a fresh region. Never use a controller holding data.
 
+## Four-minute results without tracing
+
+**All 960 individual seconds passed the 250 µs GET p99 target.** The [four untraced runs](results/pipeline/sustain.jsonl) used the compact pair, 20 persistent mutual TLS connections, 16,000 commands/s and the same executable digests as the one-minute comparison. The cache covered the entire 512 MiB log. No GET or prior-value check issued an asynchronous storage read. Each four-minute run began on a fresh region and ended with a restart. This is four separate runs with the same client and server VMs.
+
+| Trial | Window | GET p99 µs | GET p99.9 µs | Max GET ms | SET p99 µs | Late GETs | Worst second p99 µs | Seconds passed | Drain µs |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 121.9 | 196.9 | 4.949 | 388.1 | 1,429 | 150.0 | 240 | 0.0 |
+| 2 | 4 | 121.1 | 198.1 | 4.493 | 383.5 | 1,479 | 154.9 | 240 | 9.0 |
+| 3 | 4 | 120.1 | 196.1 | 10.558 | 384.5 | 1,531 | 165.4 | 240 | 0.0 |
+| 4 | 1 | 121.0 | 195.6 | 4.155 | 377.3 | 1,339 | 209.7 | 240 | 0.0 |
+
+Across 13,056,000 GETs, 5,778 took at least 250 µs. The slowest second had 52 such reads out of 13,600, with a p99 of 209.7 µs. A single GET took 10.558 ms. A window of four improved p99 by less than 1 µs in each pair and increased the count of late GETs both times. Keep serial dispatch as the default.
+
+The server accepted all 2,304,000 durable SETs, including 144,000 with a 100 ms expiry. One command in trial 2 finished 9 µs beyond the scheduled end. Fourteen reads overlapped the expiry uncertainty interval. After the reply drain the harness killed the process, reset the dedicated controller and checked all 58,000 keys with the cache off. All 232,000 key checks passed.
+
+This result depends on a small resident log and a fast client path. All uncached one-minute tests still missed. The next deployment test should vary the working set independently of memory and measure SSD reads and owner queueing together on dedicated hardware. Keep the native and Seastar comparisons on equal hardware and retain the reset guard.
+
 ## Compact placement
 
 **GET p99 reached 121–125 µs in all four fully cached one-minute trials at 16,000 commands/s.** All 240 individual seconds passed. The slowest second had a p99 of 160.8 µs. The four minutes completed 3,264,000 GETs with 1,702 taking at least 250 µs. All 576,000 SETs were accepted. One reply per run drained after the scheduled minute. A single GET took 15.0 ms. The cache covered the entire 512 MiB log, and GETs issued no asynchronous storage reads in these trials. **All 16 uncached minutes missed**, even at 4,000/s.
@@ -277,6 +294,7 @@ for name in hosts compact; do
     python3 -B ci/pipe_report.py --results "$dir/$name.jsonl"
     python3 -B ci/pipe_controls.py "$dir/$name-controls.jsonl"
 done
+python3 -B ci/pipe_report.py --sustain --results "$dir/sustain.jsonl"
 python3 -B ci/pipe_overlap.py "$dir/compact.jsonl" "$dir/compact-overlap.jsonl"
 python3 -B tests/pipe_replay.py
 ```

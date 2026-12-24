@@ -83,7 +83,8 @@ for k in ("elapsed_ns","server_elapsed_ns","server_retransmits","client_retransm
     reject(retransmit_counts,dict(original,**{k:-1}))
 reject(retransmit_counts,dict(original,kernels=dict.fromkeys(("server","client"),"a"*64)))
 runs = list(guarded_runs(SOURCE.parent))
-assert len(runs) == 153 and sum(r["checked"] for r in runs) == 8874000
+assert len(runs) == 157 and sum(r["checked"] for r in runs) == 9106000
+assert sum(len(r["windows"]) == 240 for r in runs) == 4
 minutes = [r for r in runs if len(r["windows"]) == 60]
 assert len(minutes) == 149 and sum(r["info"]["cache_mib"] == 0 for r in minutes) == 121
 deadlines = [(*misses(r),r["GET"]["samples"]//100) for r in minutes]

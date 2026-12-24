@@ -892,6 +892,20 @@ assert sum(len(r["windows"]) for r in all_restarts) == 9004
 assert sum(len(r["windows"])-exact_deadlines(r)["missed_seconds"] for r in all_restarts) == 687
 assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 10
 
+extended = list(map(json.loads,(repo/"docs/results/pipeline/sustain.jsonl").read_text().splitlines()))
+wire_hosts.same_pair(extended,required=True)
+assert len(extended) == 4 and [r["info"]["scratch_slot"] for r in extended] == [62,63,64,65]
+assert all(len(r["windows"]) == 240 and r["plan"]["rate"] == 16000 for r in extended)
+all_restarts += extended
+assert len(all_restarts) == 157 and sum(r["checked"] for r in all_restarts) == 9106000
+assert sum(r["LOAD"]["completed"] for r in all_restarts) == 149824000
+assert sum(r["SET"]["samples"] for r in all_restarts) == 22473600
+assert sum(r["CAPACITY"]["refused"] for r in all_restarts) == 0
+assert sum(r["info"].get("scratch_descriptor_pages") == 512 for r in all_restarts) == 112
+assert sum(len(r["windows"]) for r in all_restarts) == 9964
+assert sum(len(r["windows"])-exact_deadlines(r)["missed_seconds"] for r in all_restarts) == 1647
+assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 14
+
 
 def check_maintenance():
     import tempfile

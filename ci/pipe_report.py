@@ -231,6 +231,23 @@ def sensitivity(rows):
         print("| "+" | ".join(f"{n:,}" for n in counts)+f" | {result} |")
 
 
+def sustained_table(rows):
+    print("| Trial | Window | GET p99 µs | GET p99.9 µs | Max GET ms | SET p99 µs | "
+          "Late GETs | Worst second p99 µs | Seconds passed | Drain µs |")
+    print("|"+"---:|"*10)
+    for row in rows:
+        g = row["GET"]
+        counts = DeadlineCounts()
+        for w in row["windows"]:
+            counts.add(w)
+        m = counts.summary(g)
+        worst = max(w["p99_ns"] for w in row["windows"])
+        print(f"| {row['pipeline_trial']} | {row['plan'].get('pipeline_depth',1)} | "
+              f"{g['p99_ns']/1000:,.1f} | {g['p999_ns']/1000:,.1f} | {g['max_ns']/1e6:,.3f} | "
+              f"{row['SET']['p99_ns']/1000:,.1f} | {m['late']:,} | {worst/1000:,.1f} | "
+              f"{len(row['windows'])-m['missed_seconds']} | {row['LOAD']['drain_ns']/1000:,.1f} |")
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--collect",type=Path)
@@ -242,10 +259,11 @@ if __name__ == "__main__":
     else:
         records = list(map(json.loads,args.results.read_text().splitlines()))
         verify(records,args.sustain)
-        table(records)
         if args.sustain:
-            raise SystemExit(0)
-        print()
-        widths(records)
-        print()
-        sensitivity(records)
+            sustained_table(records)
+        else:
+            table(records)
+            print()
+            widths(records)
+            print()
+            sensitivity(records)

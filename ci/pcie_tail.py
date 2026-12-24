@@ -403,14 +403,14 @@ def retransmit_counts(row):
 
 
 def guarded_runs(root):
-    """Include the four short traces, counting each stopped region just once."""
+    """Include four short traces and four long controls, counting each region once."""
     import json
     trials = set()
     suites = ("cycle-pcie", "cycle-pcie-space", "cycle-pcie-sockets", "cycle-pcie-minute",
               "pcie-maintenance", "pcie-commands", "rotation", "cache", "partial", "paired-rotation",
               "delivery-cache", "duty", "reclaim-probes", "source", "reply-slots", "reply-tcp")
     files = [root/f"gce-{suite}.jsonl" for suite in suites]
-    files.extend(root/"pipeline"/name for name in ("hosts.jsonl","compact.jsonl"))
+    files.extend(root/"pipeline"/name for name in ("hosts.jsonl","compact.jsonl","sustain.jsonl"))
     for path in files:
         for record in map(json.loads, path.read_text().splitlines()):
             r = record.get("row", record)
