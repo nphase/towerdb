@@ -1,11 +1,16 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Verify the deterministic split, request mix and both per-group timing totals."""
-from network import reply, serve
+from contextlib import closing
+from pathlib import Path
+from network import Client, reply, serve
 import socket
 import time
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"ci"))
+from cache_schedule import history, payload
 
 
 def run(port, *split):
@@ -42,7 +47,33 @@ def run(port, *split):
         assert value == rows["GET_HOT_SUM"][field] + rows["GET_COLD_SUM"][field]
 
 
+def versioned(path, hot):
+    args = [sys.argv[2], "--versioned-capacity", "--windows", "--poll-workers", "2"]
+    with serve(path, reactor=True, ring=True, cache_mib=1, ring_cache=True) as (port, proc):
+        cmd = args+[str(port), "4", "600", "1"]
+        for bad in (["33", "8192"], ["32", "8192", "5", "90"], ["4194308", "8192"]):
+            assert subprocess.run(cmd+bad, capture_output=True, timeout=5).returncode == 2
+        cmd += ["32", "8192"]
+        if hot:
+            cmd += ["8", "90"]
+        output = subprocess.check_output(cmd, timeout=15, text=True)
+        rows = {a: dict(pair.split("=") for pair in rest) for a, *rest in
+                (line.split() for line in output.splitlines()[1:]) if a in ("HISTORY", "GET", "SET", "GET_HOT")}
+        latest, reads, writes, hits, updated = history(32, 4, 600, 8 if hot else 0, 90 if hot else 0)
+        assert int(rows["GET"]["samples"]) == sum(reads.values())
+        assert int(rows["SET"]["samples"]) == sum(writes.values())
+        assert updated > 0 and rows["HISTORY"] == dict(updated_gets=str(updated), changed_keys=str(len(writes)))
+        assert (int(rows["GET_HOT"]["samples"]) == hits) if hot else "GET_HOT" not in rows
+        proc.kill()
+        proc.wait(10)
+    with serve(path, reactor=True, ring=True) as (port, _), closing(Client(port)) as client:
+        for i, version in enumerate(latest):
+            assert client("GET", i.to_bytes(8, "little")+bytes(range(248))) == payload(i, version)
+
+
 with tempfile.TemporaryDirectory() as d:
+    versioned(d+"/striped", False)
+    versioned(d+"/hot", True)
     with serve(d + "/store", mode="buffered", cache_mib=1, reactor=True) as (port, _):
         run(port)
         run(port, "4", "90")

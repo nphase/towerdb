@@ -587,7 +587,7 @@ template <class Clock> class BasicReactor {
             // units first. A cache hit or physical wrap ends a run of misses.
             for (size_t j = 0; j < copy->count; ++j) {
                 auto& s = copy->sources[j];
-                if (auto hit = device.cached_read(s.block, s.pages))
+                if (auto hit = device.cached_read(s.block, s.pages, true))
                     s.bytes = std::move(*hit);
             }
         }
@@ -607,7 +607,7 @@ template <class Clock> class BasicReactor {
                     pages += next.pages;
                     ++run;
                 }
-            } else if (auto hit = device.cached_read(s.block, s.pages)) {
+            } else if (auto hit = device.cached_read(s.block, s.pages, true)) {
                 if (expiring())
                     ++cached_expiry_sources;
                 s.bytes = std::move(*hit);

@@ -1,0 +1,19 @@
+keys=2048 value_bytes=8192 clients=16 rate=16000 seconds=4 capacity=1 key_bytes=256 windows=1 poll_workers=2 hot_keys=128 hot_percent=90
+WINDOW second=1 gets=13571 sets=2429 refused=0 late=215 backlog=0 p99_ns=391167 p999_ns=7675903 max_ns=8935833 dispatch_p99_ns=3583 rtt_p99_ns=264191 set_p99_ns=680959
+WINDOW second=2 gets=13678 sets=2322 refused=0 late=54 backlog=0 p99_ns=209919 p999_ns=367103 max_ns=606834 dispatch_p99_ns=459 rtt_p99_ns=209919 set_p99_ns=367103
+WINDOW second=3 gets=13572 sets=2428 refused=0 late=78 backlog=1 p99_ns=223487 p999_ns=564223 max_ns=872043 dispatch_p99_ns=543 rtt_p99_ns=222719 set_p99_ns=427519
+WINDOW second=4 gets=13597 sets=2403 refused=0 late=63 backlog=0 p99_ns=213759 p999_ns=389631 max_ns=591710 dispatch_p99_ns=585 rtt_p99_ns=213247 set_p99_ns=394751
+LOAD completed=64000 in_window=64000 drain_ns=0
+DISPATCH after_get=62 after_set=12 blocked_ns=284397390 other_ns=72415416
+GET samples=54418 dispatch_p99_ns=709 rtt_p99_ns=224511 p50_ns=35135 p99_ns=229119 p999_ns=2605055 p9999_ns=8314879 max_ns=8935833
+GET_SUM dispatch_ns=356812806 rtt_ns=2613857949 elapsed_ns=2970670755
+SET samples=9582 dispatch_p99_ns=750 rtt_p99_ns=452607 p50_ns=110335 p99_ns=467455 p999_ns=1366015 p9999_ns=8389708 max_ns=8389708
+SET_SUM dispatch_ns=48278156 rtt_ns=1414056588 elapsed_ns=1462334744
+CAPACITY offered=64000 refused=0 refused_in_window=0
+REFUSED samples=0 dispatch_p99_ns=0 rtt_p99_ns=0 p50_ns=0 p99_ns=0 p999_ns=0 p9999_ns=0 max_ns=0
+REFUSED_SUM dispatch_ns=0 rtt_ns=0 elapsed_ns=0
+GET_LATE dispatch_only=57 rtt_only=325 both=23 combined=5 dispatch_ns=348693495 rtt_ns=138525752
+GET_HOT samples=49042 dispatch_p99_ns=709 rtt_p99_ns=222719 p50_ns=34303 p99_ns=228607 p999_ns=2605055 p9999_ns=8421375 max_ns=8935833
+GET_HOT_SUM dispatch_ns=326745821 rtt_ns=2285185376 elapsed_ns=2611931197
+GET_COLD samples=5376 dispatch_p99_ns=833 rtt_p99_ns=233215 p50_ns=50367 p99_ns=235007 p999_ns=814079 p9999_ns=7673166 max_ns=7673166
+GET_COLD_SUM dispatch_ns=30066985 rtt_ns=328672573 elapsed_ns=358739558

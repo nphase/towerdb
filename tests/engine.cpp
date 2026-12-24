@@ -501,7 +501,7 @@ static void trim_churn() {
     for (int lap = 0; lap < 16; ++lap) {
         Engine db(disk, 32, lap == 0, ring, {}, layouts[lap%4], lap%2, true);
         db.enable_reclaim_packing();
-        db.configure_ring_cache(24);
+        db.configure_ring_cache(24, lap >= 8);
         verify(db);
         for (int group = 0; group < 100; ++group) {
             ++now;

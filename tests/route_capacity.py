@@ -118,7 +118,8 @@ def exercise(path, r, limit, pages, dense=False, reopen_dense=False, headroom=Fa
 
 
 def replacement_at_limit(path):
-    for args in (["--trim-prefix"], ["--ring", "--trim-prefix", "--durability", "buffered"],
+    for args in (["--protect-cache"], ["--ring", "--cache-mib", "1", "--ring-cache", "--protect-cache"],
+                 ["--trim-prefix"], ["--ring", "--trim-prefix", "--durability", "buffered"],
                  ["--ring", "--trim-prefix", "--durability", "periodic"],
                  ["--reclaim-headroom"], ["--reuse-replies"], ["--shards", "2", "--reuse-replies"], ["--trace-progress"],
                  ["--ring", "--async-expiry", "--expiry-budget", "8"],

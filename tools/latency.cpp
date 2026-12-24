@@ -30,6 +30,7 @@
 #include "sample_queue.hpp"
 #include "poll_watch.hpp"
 #include <csignal>
+#include <cstring>
 #include <cstdlib>
 #include <future>
 #include <algorithm>
@@ -265,7 +266,8 @@ int main(int argc, char** argv) try {
         ++argv;
     }
     const bool mixed = churn || (argc > 1 && std::string_view(argv[1]) == "--mixed-records");
-    if (mixed || (argc > 1 && std::string_view(argv[1]) == "--capacity")) {
+    const bool versioned = argc > 1 && std::string_view(argv[1]) == "--versioned-capacity";
+    if (mixed || versioned || (argc > 1 && std::string_view(argv[1]) == "--capacity")) {
         capacity = true;
         if ((trace && !((trace_capacity || relative_trace || client_only) && churn)) || probe)
             return 2;
@@ -520,7 +522,7 @@ int main(int argc, char** argv) try {
     if (argc < 5 || (argc > 7 && argc != 9)) {
         std::cerr
             << "latency [--trace-requests | --trace-loopback | --trace-owners | --trace-client | "
-               "--probe get|ping | --capacity | --trace-capacity] [--pause-us N] "
+               "--probe get|ping | --capacity | --versioned-capacity | --trace-capacity] [--pause-us N] "
                "[--trace-dispatch] [--windows | --windows-local] [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] "
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
@@ -599,6 +601,13 @@ int main(int argc, char** argv) try {
         port > 65535 || clients < 1 || (!split && clients > 64) || poll_workers > clients || rate < 1 || rate > 10000000 || seconds < 1 ||
         seconds > 604800)
         return 2;
+    // A single socket owns every version of its keys. Keep the history
+    // bounded and use only a single outstanding request on each socket.
+    if (versioned && (keys > 4194304 || keys % clients || hot_keys % clients ||
+                      !windows || pipeline_depth || streaming || trace_capacity))
+        return 2;
+    std::vector<uint64_t> acknowledged(versioned ? keys : 0);
+    std::vector<uint64_t> updated_reads(versioned ? clients : 0);
     std::optional<bench::live::Schedule> live;
     std::optional<bench::live::Values> values;
     bench::live::ReadInterval interval;
@@ -753,6 +762,8 @@ int main(int argc, char** argv) try {
         std::cout << " capacity=1 mixed_records=1 max_key_bytes=256 write_keys=" << mix::mutable_keys;
     else if (capacity)
         std::cout << " capacity=1 key_bytes=256";
+    if (versioned)
+        std::cout << " versioned=1";
     if (read_seconds)
         std::cout << " read_seconds=" << read_seconds;
     if (capture_cpu)
@@ -823,9 +834,16 @@ int main(int argc, char** argv) try {
         return bytes;
     };
     const auto key = [&](uint64_t id) { return bulk(raw_key(id)); };
-    const auto value = [bytes, mixed, &live, &values](uint64_t id, uint64_t version = 0) {
+    const auto value = [bytes, mixed, versioned, &live, &values](uint64_t id, uint64_t version = 0) {
         if (live)
             return bulk(values->payload(live->first + id, version));
+        if (versioned) {
+            auto payload = bench::live::little(id) + bench::live::little(version);
+            payload.resize(8192);
+            for (size_t n = 16; n < payload.size(); n *= 2)
+                std::memcpy(payload.data() + n, payload.data(), n);
+            return bulk(payload);
+        }
         std::string payload(mixed ? mix::value_sizes[mix::width(id)] : bytes, 'x');
         if (mixed)
             for (size_t j = 0; j < sizeof(version); ++j)
@@ -930,6 +948,7 @@ int main(int argc, char** argv) try {
         bench::Connection* socket = nullptr;
         bench::live::CaptureRow* record = nullptr;
         std::mt19937 rng, cohort;
+        size_t version_key = 0;
         bool read = false, popular = false, previous_read = false;
         bool waiting_value = false, due_without_value = false;
         unsigned refusal = 0;
@@ -1078,7 +1097,16 @@ int main(int argc, char** argv) try {
             else
                 k = hot_keys + k % (keys - hot_keys);
             l.read = l.rng() % 100 < 85 || probe;
-            l.data = ping ? std::string("+PONG\r\n") : value(k);
+            if (versioned) {
+                // Both ranges contain a whole number of stripes. Keep
+                // the same RNG calls and popularity decisions as capacity.
+                const auto base = l.popular ? 0 : hot_keys;
+                const auto width = l.popular ? hot_keys : keys - hot_keys;
+                k = base + ((k - base) % (width / clients)) * clients + i;
+                l.version_key = k;
+                l.data = value(k, l.read ? acknowledged[k] : uint64_t(j + 1));
+            } else
+                l.data = ping ? std::string("+PONG\r\n") : value(k);
         }
         if (gates)
             l.destination = tower::owner_for(raw_key(k), preload_owners);
@@ -1114,6 +1142,12 @@ int main(int argc, char** argv) try {
     };
     auto complete = [&](int worker, int i, Lane& l, bool accepted, Clock::time_point finish) {
         const auto target = l.target, sent = l.sent;
+        if (versioned) {
+            if (l.read)
+                updated_reads[i] += acknowledged[l.version_key] != 0;
+            else if (accepted)
+                acknowledged[l.version_key] = l.slot + 1;
+        }
         if (inbox_trace) {
             const auto& gap = gaps[l.slot];
             auto& row = inbox_timings[l.slot];
@@ -1929,6 +1963,14 @@ int main(int argc, char** argv) try {
     std::cout << "DISPATCH after_get=" << totals.after_get << " after_set=" << totals.after_set
               << " blocked_ns=" << totals.blocked_ns << " other_ns=" << totals.other_ns << std::endl;
     report(ping ? "PING" : "GET", &all->gets);
+    if (versioned) {
+        uint64_t updated = 0;
+        for (auto n : updated_reads)
+            updated += n;
+        std::cout << "HISTORY updated_gets=" << updated << " changed_keys="
+                  << std::count_if(acknowledged.begin(), acknowledged.end(), [](auto v) { return v != 0; })
+                  << std::endl;
+    }
     if (!probe)
         report("SET", &all->puts);
     uint64_t rejections = 0;

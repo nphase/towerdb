@@ -589,9 +589,19 @@ static size_t indexed_charge(uint64_t address) {
     return extent(address) - (position(address) % page != 0);
 }
 
+void Engine::supersede(Index::Probe p) {
+    if (!p.found || (!prefix && !io.protecting_cache()))
+        return;
+    const auto address = active.index.address(p);
+    if (prefix)
+        prefix->supersede(address);
+    // A record starting at page offset zero and reaching a second
+    // page cannot share its extent with a later header.
+    if (io.protecting_cache() && position(address) % page == 0 && extent(address) > 1)
+        io.cool_cache(offset(active) + position(address) / page, extent(address));
+}
 void Engine::set_active(Index::Probe p, uint64_t address) {
-    if (prefix && p.found)
-        prefix->supersede(active.index.address(p));
+    supersede(p);
     if (log.headroom) {
         if (p.found)
             log.indexed -= indexed_charge(active.index.address(p));
@@ -601,8 +611,7 @@ void Engine::set_active(Index::Probe p, uint64_t address) {
 }
 
 void Engine::erase_active(Index::Probe p) {
-    if (prefix && p.found)
-        prefix->supersede(active.index.address(p));
+    supersede(p);
     if (log.headroom && p.found)
         log.indexed -= indexed_charge(active.index.address(p));
     if (overwrite_keys && p.found) {

@@ -88,6 +88,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare cache disabled and a measured cache budget](docs/resident-reads.md) on the same virtual SSD workload. Report hits, allocation, 8 KiB reads, durable admission, p99 and the cost of sending replies on local and forwarded paths.
 - [x] [Test smaller cache budgets](docs/resident-reads.md#when-the-cache-is-smaller-than-the-log) on the same SSD and compare the number of GETs reaching storage with the exact latency deadline counts.
 - [x] [Compare log-order cache placement with physical placement](docs/ring-cache.md) at two memory budgets. Check publication failures, process loss and a cold reopen on the other runtime.
+- [x] [Test segmented cache replacement](docs/protect-cache.md) against ordinary LRU on native and Seastar. Verify versioned hot keys during encrypted traffic and on cold recovery after process loss.
+- [ ] Repeat the versioned four-owner comparison on independent hosts with real PCIe storage. Track the slowest arrival seconds, occupancy, cold reads and the cost of a shifting hot set.
 - [ ] Repeat log-order cache tests on separate hosts with physical NVMe. Include skew, a working set larger than RAM and recovery before the cache fills.
 - [x] [Tag each GET locally](docs/stall-chains.md#which-gets-missed-the-deadline) as cached, issued to storage or handled without a plan. Reconcile scheduled p99 and exact late counts by path, with uninstrumented controls at each cache size.
 - [x] [Bound how much of the original waiting could fit inside one pause](docs/remote-ssd.md#how-much-waiting-could-a-single-pause-explain) on each connection. Check the bound against the client schedule across all 20 lanes.

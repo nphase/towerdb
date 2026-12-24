@@ -1,0 +1,19 @@
+keys=2048 value_bytes=8192 clients=16 rate=16000 seconds=4 capacity=1 key_bytes=256 windows=1 poll_workers=2 hot_keys=128 hot_percent=90
+WINDOW second=1 gets=13571 sets=2429 refused=0 late=691 backlog=0 p99_ns=1435647 p999_ns=8167423 max_ns=9203625 dispatch_p99_ns=959487 rtt_p99_ns=680959 set_p99_ns=2093055
+WINDOW second=2 gets=13678 sets=2322 refused=0 late=165 backlog=1 p99_ns=261631 p999_ns=585727 max_ns=1056001 dispatch_p99_ns=7671 rtt_p99_ns=259583 set_p99_ns=515071
+WINDOW second=3 gets=13572 sets=2428 refused=0 late=84 backlog=2 p99_ns=231167 p999_ns=450047 max_ns=636626 dispatch_p99_ns=7383 rtt_p99_ns=230655 set_p99_ns=410623
+WINDOW second=4 gets=13597 sets=2403 refused=0 late=128 backlog=1 p99_ns=239359 p999_ns=1947647 max_ns=3077335 dispatch_p99_ns=7839 rtt_p99_ns=227071 set_p99_ns=771071
+LOAD completed=64000 in_window=63999 drain_ns=87335
+DISPATCH after_get=194 after_set=92 blocked_ns=549478640 other_ns=116581835
+GET samples=54418 dispatch_p99_ns=10383 rtt_p99_ns=333823 p50_ns=35519 p99_ns=435199 p999_ns=4669439 p9999_ns=9076735 max_ns=9203625
+GET_SUM dispatch_ns=666060475 rtt_ns=2953224529 elapsed_ns=3619285004
+SET samples=9582 dispatch_p99_ns=12879 rtt_p99_ns=865279 p50_ns=116351 p99_ns=1091583 p999_ns=3547135 p9999_ns=9265375 max_ns=9265375
+SET_SUM dispatch_ns=97042910 rtt_ns=1679127594 elapsed_ns=1776170504
+CAPACITY offered=64000 refused=0 refused_in_window=0
+REFUSED samples=0 dispatch_p99_ns=0 rtt_p99_ns=0 p50_ns=0 p99_ns=0 p999_ns=0 p9999_ns=0 max_ns=0
+REFUSED_SUM dispatch_ns=0 rtt_ns=0 elapsed_ns=0
+GET_LATE dispatch_only=180 rtt_only=814 both=54 combined=20 dispatch_ns=633559625 rtt_ns=463844540
+GET_HOT samples=49042 dispatch_p99_ns=10511 rtt_p99_ns=332287 p50_ns=34815 p99_ns=434687 p999_ns=4947967 p9999_ns=9093119 max_ns=9203625
+GET_HOT_SUM dispatch_ns=635631213 rtt_ns=2581777580 elapsed_ns=3217408793
+GET_COLD samples=5376 dispatch_p99_ns=9503 rtt_p99_ns=391167 p50_ns=50687 p99_ns=442879 p999_ns=2813951 p9999_ns=5208542 max_ns=5208542
+GET_COLD_SUM dispatch_ns=30429262 rtt_ns=371446949 elapsed_ns=401876211

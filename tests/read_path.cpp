@@ -72,7 +72,46 @@ void verify(Counted& disk, Engine& db) {
     db.put({"temp", "", 0, true});
     db.commit();
 }
-void ring_cache_test() {
+void protection_test() {
+    try {
+        PageCache invalid(8, 0, 0, true);
+        require(false);
+    } catch (const std::invalid_argument&) {
+    }
+    PageCache cache(8, 32, 0, true);
+    auto add = [&](uint64_t block) {
+        cache.install(block, std::string(page, char(block)).data());
+    };
+    for (size_t i = 2; i < 10; ++i)
+        add(i);
+    for (size_t i = 2; i < 8; ++i)
+        require(cache.find(i));
+    require(cache.find(8, true));
+    add(10);
+    add(11);
+    require(!cache.find(8) && !cache.find(9));
+    // Promote a seventh page, then displace the oldest protected page.
+    require(cache.find(10));
+    add(12);
+    require(!cache.find(11) && cache.find(2, true));
+    add(13);
+    require(!cache.find(2) && cache.find(3));
+    // A superseded page stays readable until replacement. A cleaner
+    // scan cannot undo its eviction priority.
+    cache.cool(3, 2);
+    require(cache.find(3, true) && cache.find(4, true));
+    require(cache.find(3, true)[page - 1] == 3 && cache.find(4, true)[0] == 4);
+    add(14);
+    add(15);
+    require(!cache.find(3) && !cache.find(4));
+    for (size_t block = 16; block < 34; ++block)
+        add(block);
+    require(cache.find(5) && cache.find(10));
+    require(cache.find(5)[0] == 5 && cache.find(10)[0] == 10);
+    cache.retire(9, 9);
+    require(!cache.find(5) && !cache.find(10));
+}
+void ring_cache_test(bool protect) {
     // With an odd span and two sets, the active prefix can occupy nine
     // ways in one physical set. Check every head and every wrap position.
     constexpr size_t span = 19, capacity = 16;
@@ -91,7 +130,7 @@ void ring_cache_test() {
         require(guard.find(2));
     }
     for (size_t start = 0; start < span; ++start) {
-        PageCache pool(capacity, span, start);
+        PageCache pool(capacity, span, start, protect);
         auto write = [&](size_t i) {
             pool.install(block(i), std::string(page, char(i)).data());
         };
@@ -123,7 +162,7 @@ void ring_cache_test() {
     Counted disk;
     constexpr auto ring = Engine::Format::ring;
     Engine db(disk, 4, true, ring);
-    db.configure_ring_cache(224);
+    db.configure_ring_cache(224, protect);
     db.enable_reclaim_packing();
     db.put({"anchor", "preserved"});
     db.commit();
@@ -138,7 +177,7 @@ void ring_cache_test() {
     require(db.ring_stats.wraps > 10 && db.ring_stats.released_padding && disk.reads == before);
     Engine opened(disk, 4, false, ring);
     require(disk.reads > before + 2 && !disk.cache_hits && !disk.cache_misses);
-    opened.configure_ring_cache(16);
+    opened.configure_ring_cache(16, protect);
     require(opened.get("hot", 10)->value == std::string(8192, char(999)));
     require(opened.get("anchor", 10)->value == "preserved");
 }
@@ -459,7 +498,9 @@ int main() {
     expiry_tree();
     indexed_expiry();
     cache_test();
-    ring_cache_test();
+    protection_test();
+    ring_cache_test(false);
+    ring_cache_test(true);
     Counted disk;
     Engine db(disk, 100, true);
     db.put({"a", "1"});

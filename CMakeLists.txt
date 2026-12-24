@@ -604,6 +604,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME dense_index COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/dense_index.py)
     add_test(NAME join_cleanup COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/join_cleanup.py)
     add_test(NAME headroom COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/headroom.py)
+    add_test(NAME protect_cache COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/protect_cache.py)
     add_test(NAME trim_prefix COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/trim_prefix.py
              $<TARGET_FILE:towerd>)
     set_tests_properties(trim_prefix PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)

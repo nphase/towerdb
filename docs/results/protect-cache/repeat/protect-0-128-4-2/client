@@ -1,0 +1,19 @@
+keys=2048 value_bytes=8192 clients=16 rate=16000 seconds=4 capacity=1 key_bytes=256 windows=1 poll_workers=2 hot_keys=128 hot_percent=90
+WINDOW second=1 gets=13571 sets=2429 refused=0 late=118 backlog=0 p99_ns=235007 p999_ns=7643135 max_ns=9072750 dispatch_p99_ns=1917 rtt_p99_ns=204543 set_p99_ns=416255
+WINDOW second=2 gets=13678 sets=2322 refused=0 late=51 backlog=0 p99_ns=208127 p999_ns=415743 max_ns=564959 dispatch_p99_ns=459 rtt_p99_ns=208127 set_p99_ns=396287
+WINDOW second=3 gets=13572 sets=2428 refused=0 late=55 backlog=1 p99_ns=209151 p999_ns=439807 max_ns=585209 dispatch_p99_ns=501 rtt_p99_ns=208895 set_p99_ns=380415
+WINDOW second=4 gets=13597 sets=2403 refused=0 late=38 backlog=1 p99_ns=200191 p999_ns=369663 max_ns=565584 dispatch_p99_ns=460 rtt_p99_ns=199935 set_p99_ns=346111
+LOAD completed=64000 in_window=63999 drain_ns=9710
+DISPATCH after_get=60 after_set=13 blocked_ns=309678006 other_ns=60706974
+GET samples=54418 dispatch_p99_ns=501 rtt_p99_ns=205055 p50_ns=33855 p99_ns=210431 p999_ns=3272703 p9999_ns=8601599 max_ns=9072750
+GET_SUM dispatch_ns=370384980 rtt_ns=2415884999 elapsed_ns=2786269979
+SET samples=9582 dispatch_p99_ns=500 rtt_p99_ns=374271 p50_ns=105471 p99_ns=380415 p999_ns=2572287 p9999_ns=8978250 max_ns=8978250
+SET_SUM dispatch_ns=55839370 rtt_ns=1323053001 elapsed_ns=1378892371
+CAPACITY offered=64000 refused=0 refused_in_window=0
+REFUSED samples=0 dispatch_p99_ns=0 rtt_p99_ns=0 p50_ns=0 p99_ns=0 p999_ns=0 p9999_ns=0 max_ns=0
+REFUSED_SUM dispatch_ns=0 rtt_ns=0 elapsed_ns=0
+GET_LATE dispatch_only=57 rtt_only=181 both=21 combined=3 dispatch_ns=363706486 rtt_ns=77865419
+GET_HOT samples=49042 dispatch_p99_ns=542 rtt_p99_ns=201983 p50_ns=33407 p99_ns=209919 p999_ns=3641343 p9999_ns=8732671 max_ns=9072750
+GET_HOT_SUM dispatch_ns=360131309 rtt_ns=2096584208 elapsed_ns=2456715517
+GET_COLD samples=5376 dispatch_p99_ns=500 rtt_p99_ns=215807 p50_ns=50303 p99_ns=222975 p999_ns=393215 p9999_ns=4266750 max_ns=4266750
+GET_COLD_SUM dispatch_ns=10253671 rtt_ns=319300791 elapsed_ns=329554462

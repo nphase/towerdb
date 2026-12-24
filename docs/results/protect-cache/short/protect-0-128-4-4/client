@@ -1,0 +1,19 @@
+keys=2048 value_bytes=8192 clients=16 rate=16000 seconds=4 capacity=1 key_bytes=256 windows=1 poll_workers=2 hot_keys=128 hot_percent=90
+WINDOW second=1 gets=13571 sets=2429 refused=0 late=149 backlog=0 p99_ns=277503 p999_ns=1906687 max_ns=2283709 dispatch_p99_ns=1167 rtt_p99_ns=244991 set_p99_ns=593919
+WINDOW second=2 gets=13678 sets=2322 refused=0 late=138 backlog=0 p99_ns=251135 p999_ns=898047 max_ns=1730834 dispatch_p99_ns=793 rtt_p99_ns=244223 set_p99_ns=576511
+WINDOW second=3 gets=13572 sets=2428 refused=0 late=162 backlog=1 p99_ns=310271 p999_ns=1523711 max_ns=2610585 dispatch_p99_ns=1585 rtt_p99_ns=246527 set_p99_ns=985087
+WINDOW second=4 gets=13597 sets=2403 refused=0 late=368 backlog=1 p99_ns=6627327 p999_ns=12271615 max_ns=12803627 dispatch_p99_ns=6021119 rtt_p99_ns=300543 set_p99_ns=8814591
+LOAD completed=64000 in_window=63999 drain_ns=69544
+DISPATCH after_get=277 after_set=76 blocked_ns=1648533589 other_ns=91436736
+GET samples=54418 dispatch_p99_ns=3963 rtt_p99_ns=250879 p50_ns=34303 p99_ns=387583 p999_ns=10747903 p9999_ns=12779519 max_ns=12803627
+GET_SUM dispatch_ns=1739970325 rtt_ns=2830025335 elapsed_ns=4569995660
+SET samples=9582 dispatch_p99_ns=4127 rtt_p99_ns=758783 p50_ns=109695 p99_ns=879615 p999_ns=12402687 p9999_ns=12924710 max_ns=12924710
+SET_SUM dispatch_ns=341989213 rtt_ns=1542644188 elapsed_ns=1884633401
+CAPACITY offered=64000 refused=0 refused_in_window=0
+REFUSED samples=0 dispatch_p99_ns=0 rtt_p99_ns=0 p50_ns=0 p99_ns=0 p999_ns=0 p9999_ns=0 max_ns=0
+REFUSED_SUM dispatch_ns=0 rtt_ns=0 elapsed_ns=0
+GET_LATE dispatch_only=261 rtt_only=466 both=82 combined=8 dispatch_ns=1729807849 rtt_ns=403150423
+GET_HOT samples=49042 dispatch_p99_ns=4255 rtt_p99_ns=248319 p50_ns=33663 p99_ns=388095 p999_ns=10584063 p9999_ns=12779519 max_ns=12803627
+GET_HOT_SUM dispatch_ns=1576416777 rtt_ns=2479211935 elapsed_ns=4055628712
+GET_COLD samples=5376 dispatch_p99_ns=2503 rtt_p99_ns=307199 p50_ns=49791 p99_ns=382975 p999_ns=10813439 p9999_ns=12321419 max_ns=12321419
+GET_COLD_SUM dispatch_ns=163553548 rtt_ns=350813400 elapsed_ns=514366948

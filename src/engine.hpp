@@ -68,6 +68,7 @@ class Engine {
     size_t overwrite_slots = 0;
     bool known_key(Index::Probe candidate, View key) const;
     void set_active(Index::Probe p, uint64_t address);
+    void supersede(Index::Probe p);
     void erase_active(Index::Probe p);
     // In the circular layout used is the physical append position. Occupied
     // includes at most two skipped pages when an extent cannot fit at the end.
@@ -307,10 +308,10 @@ class Engine {
         // Never lower an explicit threshold or raise it past 90%.
         return std::max(log.start, std::min(log.ceiling, (data_limit() + log.indexed) / 2));
     }
-    void configure_ring_cache(size_t pages) {
+    void configure_ring_cache(size_t pages, bool protect_hits = false) {
         if (!ring || !pages || copying() || retirement.retired)
             throw std::invalid_argument("ring cache requires an idle circular log");
-        io.configure_cache(pages, log.head);
+        io.configure_cache(pages, log.head, protect_hits);
     }
     void enable_reclaim_packing() {
         if (!ring || copying())

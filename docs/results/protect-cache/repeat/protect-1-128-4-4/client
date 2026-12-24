@@ -1,0 +1,19 @@
+keys=2048 value_bytes=8192 clients=16 rate=16000 seconds=4 capacity=1 key_bytes=256 windows=1 poll_workers=2 hot_keys=128 hot_percent=90
+WINDOW second=1 gets=13571 sets=2429 refused=0 late=7027 backlog=0 p99_ns=116391935 p999_ns=127795199 max_ns=131938750 dispatch_p99_ns=115998719 rtt_p99_ns=5341183 set_p99_ns=116129791
+WINDOW second=2 gets=13678 sets=2322 refused=0 late=162 backlog=0 p99_ns=262143 p999_ns=1400831 max_ns=1686542 dispatch_p99_ns=792 rtt_p99_ns=256255 set_p99_ns=477695
+WINDOW second=3 gets=13572 sets=2428 refused=0 late=141 backlog=1 p99_ns=254463 p999_ns=1400831 max_ns=1631501 dispatch_p99_ns=584 rtt_p99_ns=247551 set_p99_ns=419839
+WINDOW second=4 gets=13597 sets=2403 refused=0 late=37 backlog=1 p99_ns=200447 p999_ns=363007 max_ns=533043 dispatch_p99_ns=460 rtt_p99_ns=200447 set_p99_ns=333823
+LOAD completed=64000 in_window=63999 drain_ns=77835
+DISPATCH after_get=5643 after_set=1070 blocked_ns=281987725391 other_ns=47723220
+GET samples=54418 dispatch_p99_ns=98303999 rtt_p99_ns=1546239 p50_ns=37823 p99_ns=98697215 p999_ns=123338751 p9999_ns=130023423 max_ns=131938750
+GET_SUM dispatch_ns=282035448611 rtt_ns=6450527489 elapsed_ns=288485976100
+SET samples=9582 dispatch_p99_ns=96993279 rtt_p99_ns=9945087 p50_ns=110719 p99_ns=101187583 p999_ns=122028031 p9999_ns=130588417 max_ns=130588417
+SET_SUM dispatch_ns=51877936449 rtt_ns=5265784266 elapsed_ns=57143720715
+CAPACITY offered=64000 refused=0 refused_in_window=0
+REFUSED samples=0 dispatch_p99_ns=0 rtt_p99_ns=0 p50_ns=0 p99_ns=0 p999_ns=0 p9999_ns=0 max_ns=0
+REFUSED_SUM dispatch_ns=0 rtt_ns=0 elapsed_ns=0
+GET_LATE dispatch_only=4821 rtt_only=702 both=1829 combined=15 dispatch_ns=282025032960 rtt_ns=4168381520
+GET_HOT samples=49042 dispatch_p99_ns=98435071 rtt_p99_ns=1566719 p50_ns=36927 p99_ns=98697215 p999_ns=123207679 p9999_ns=130023423 max_ns=130956042
+GET_HOT_SUM dispatch_ns=253621731173 rtt_ns=5766007185 elapsed_ns=259387738358
+GET_COLD samples=5376 dispatch_p99_ns=96600063 rtt_p99_ns=1482751 p50_ns=50751 p99_ns=96731135 p999_ns=124125183 p9999_ns=131938750 max_ns=131938750
+GET_COLD_SUM dispatch_ns=28413717438 rtt_ns=684520304 elapsed_ns=29098237742

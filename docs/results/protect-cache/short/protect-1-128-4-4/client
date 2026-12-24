@@ -1,0 +1,19 @@
+keys=2048 value_bytes=8192 clients=16 rate=16000 seconds=4 capacity=1 key_bytes=256 windows=1 poll_workers=2 hot_keys=128 hot_percent=90
+WINDOW second=1 gets=13571 sets=2429 refused=0 late=252 backlog=0 p99_ns=458751 p999_ns=2768895 max_ns=3366125 dispatch_p99_ns=3835 rtt_p99_ns=276479 set_p99_ns=961535
+WINDOW second=2 gets=13678 sets=2322 refused=0 late=1429 backlog=1 p99_ns=8019967 p999_ns=12337151 max_ns=12885126 dispatch_p99_ns=7307263 rtt_p99_ns=1703935 set_p99_ns=8552447
+WINDOW second=3 gets=13572 sets=2428 refused=0 late=90 backlog=2 p99_ns=229375 p999_ns=486399 max_ns=675710 dispatch_p99_ns=501 rtt_p99_ns=229119 set_p99_ns=407551
+WINDOW second=4 gets=13597 sets=2403 refused=0 late=123 backlog=1 p99_ns=242943 p999_ns=727039 max_ns=1301793 dispatch_p99_ns=585 rtt_p99_ns=240895 set_p99_ns=533503
+LOAD completed=64000 in_window=63999 drain_ns=54919
+DISPATCH after_get=870 after_set=195 blocked_ns=3682187416 other_ns=52209112
+GET samples=54418 dispatch_p99_ns=2482175 rtt_p99_ns=515071 p50_ns=36991 p99_ns=3334143 p999_ns=10223615 p9999_ns=12730367 max_ns=12885126
+GET_SUM dispatch_ns=3734396528 rtt_ns=3702891264 elapsed_ns=7437287792
+SET samples=9582 dispatch_p99_ns=2007039 rtt_p99_ns=1517567 p50_ns=107007 p99_ns=3743743 p999_ns=11583487 p9999_ns=12882417 max_ns=12882417
+SET_SUM dispatch_ns=547061879 rtt_ns=1832972158 elapsed_ns=2380034037
+CAPACITY offered=64000 refused=0 refused_in_window=0
+REFUSED samples=0 dispatch_p99_ns=0 rtt_p99_ns=0 p50_ns=0 p99_ns=0 p999_ns=0 p9999_ns=0 max_ns=0
+REFUSED_SUM dispatch_ns=0 rtt_ns=0 elapsed_ns=0
+GET_LATE dispatch_only=718 rtt_only=864 both=301 combined=11 dispatch_ns=3723277931 rtt_ns=1156878050
+GET_HOT samples=49042 dispatch_p99_ns=2473983 rtt_p99_ns=505343 p50_ns=36223 p99_ns=3321855 p999_ns=10223615 p9999_ns=12763135 max_ns=12885126
+GET_HOT_SUM dispatch_ns=3351733242 rtt_ns=3261414154 elapsed_ns=6613147396
+GET_COLD samples=5376 dispatch_p99_ns=2752511 rtt_p99_ns=646143 p50_ns=49855 p99_ns=3526655 p999_ns=9928703 p9999_ns=12716667 max_ns=12716667
+GET_COLD_SUM dispatch_ns=382663286 rtt_ns=441477110 elapsed_ns=824140396

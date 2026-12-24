@@ -131,6 +131,7 @@ struct Config {
 #endif
     bool async_appends = false, async_reclaim = false, async_expiry = false;
     bool trace_reclaim_cpu = false, pack_reclaim = false, ring_cache = false;
+    bool protect_cache = false;
     bool coalesce_reclaim_reads = false, pace_reclaim = false, wide_reclaim = false;
     bool reclaim_feedback = false, reclaim_headroom = false, trim_prefix = false;
     bool yield_reclaim = false, reuse_reclaim_reads = false;
@@ -165,6 +166,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--ring-cache") {
             c.ring_cache = true;
+            continue;
+        }
+        if (k == "--protect-cache") {
+            c.protect_cache = true;
             continue;
         }
         if (k == "--pack-reclaim") {
@@ -561,6 +566,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--allow-shard-checkpoints requires --ring and multiple shards");
     if (c.ring_cache && (c.format != Engine::Format::ring || !c.cache_mib))
         throw std::invalid_argument("--ring-cache requires --ring and a positive --cache-mib");
+    if (c.protect_cache && (!c.ring_cache || !c.async_reclaim))
+        throw std::invalid_argument("--protect-cache requires --ring-cache and --async-reclaim");
     if (c.pack_reclaim && c.format != Engine::Format::ring)
         throw std::invalid_argument("--pack-reclaim requires --ring");
     if (c.reclaim_headroom && c.format != Engine::Format::ring)
@@ -1777,6 +1784,8 @@ struct Server {
         field("hardware_crc32c", crc32c::available());
         field("cache_mib", cfg.cache_mib * cfg.shards);
         field("ring_cache", cfg.ring_cache);
+        if (cfg.protect_cache)
+            field("protect_cache", 1);
         field("cache_page_hits", hits);
         field("cache_page_misses", misses);
         field("pages_read", r);
@@ -2596,7 +2605,7 @@ struct Server {
         if (cfg.overwrite_cache_mib)
             engine->configure_overwrite_cache(cfg.overwrite_cache_mib * 1048576);
         if (cfg.ring_cache)
-            engine->configure_ring_cache(cache_pages);
+            engine->configure_ring_cache(cache_pages, cfg.protect_cache);
         else
             device->configure_cache(cache_pages);
         reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), cfg.mode,

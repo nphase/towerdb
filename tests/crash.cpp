@@ -1849,7 +1849,7 @@ static void expiry_cuts(bool async, bool fua = false) {
 }
 
 static void ring_cuts(bool async, bool coalesce = false, bool pack = false,
-                      bool combine_reads = false, bool ring_cache = false) {
+                      bool combine_reads = false, bool ring_cache = false, bool protect = false) {
     // Roll the log one generation at a time. At each starting offset cut
     // every data write, flush and descriptor during a relocation, an atomic
     // update, then another relocation that can reuse the retired prefix.
@@ -1883,7 +1883,7 @@ static void ring_cuts(bool async, bool coalesce = false, bool pack = false,
                 media.paused = false;
                 Engine db(media, 8, false, ring);
                 if (ring_cache)
-                    db.configure_ring_cache(16);
+                    db.configure_ring_cache(16, protect);
                 if (pack)
                     db.enable_reclaim_packing();
                 media.remaining = boundary;
@@ -1947,7 +1947,8 @@ static void ring_cuts(bool async, bool coalesce = false, bool pack = false,
     }
     check_ring(bool(merged) == pack);
     check_ring(seed.ring_stats.wraps && seed.ring_stats.skipped_pages);
-    std::cout << (ring_cache ? "ring cache " : "") << (combine_reads ? "wide reads " : "")
+    std::cout << (protect ? "protected " : "") << (ring_cache ? "ring cache " : "")
+              << (combine_reads ? "wide reads " : "")
               << (pack ? "packed " : "") << (coalesce ? "combined " : "")
               << (async ? "async " : "") << traces
               << " ring cuts, " << acks << " after ACK passed\n";
@@ -2071,6 +2072,7 @@ int main() {
     ring_cuts(true, true, true);
     ring_cuts(true, true, true, true);
     ring_cuts(true, true, true, true, true);
+    ring_cuts(true, true, true, true, true, true);
     reclaim_pressure_cuts(true, true, true);
     reclaim_pressure_cuts(true, false, true);
     reclaim_pressure_cuts(false, true);

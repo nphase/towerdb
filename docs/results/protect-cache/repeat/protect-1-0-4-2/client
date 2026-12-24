@@ -1,0 +1,14 @@
+keys=2048 value_bytes=8192 clients=16 rate=16000 seconds=4 capacity=1 key_bytes=256 windows=1 poll_workers=2
+WINDOW second=1 gets=13571 sets=2429 refused=0 late=310 backlog=0 p99_ns=312319 p999_ns=719871 max_ns=1150917 dispatch_p99_ns=2419 rtt_p99_ns=311807 set_p99_ns=556031
+WINDOW second=2 gets=13678 sets=2322 refused=0 late=174 backlog=3 p99_ns=261375 p999_ns=446975 max_ns=881293 dispatch_p99_ns=543 rtt_p99_ns=260607 set_p99_ns=418815
+WINDOW second=3 gets=13572 sets=2428 refused=0 late=518 backlog=2 p99_ns=372735 p999_ns=2375679 max_ns=3652794 dispatch_p99_ns=4003 rtt_p99_ns=332287 set_p99_ns=591871
+WINDOW second=4 gets=13597 sets=2403 refused=0 late=121 backlog=0 p99_ns=247551 p999_ns=443391 max_ns=641169 dispatch_p99_ns=502 rtt_p99_ns=247295 set_p99_ns=390143
+LOAD completed=64000 in_window=64000 drain_ns=0
+DISPATCH after_get=47 after_set=20 blocked_ns=62581793 other_ns=9442753
+GET samples=54418 dispatch_p99_ns=1419 rtt_p99_ns=289791 p50_ns=48191 p99_ns=294911 p999_ns=1181695 p9999_ns=2994175 max_ns=3652794
+GET_SUM dispatch_ns=72024546 rtt_ns=3515765359 elapsed_ns=3587789905
+SET samples=9582 dispatch_p99_ns=1669 rtt_p99_ns=498175 p50_ns=114815 p99_ns=498175 p999_ns=1949695 p9999_ns=3932002 max_ns=3932002
+SET_SUM dispatch_ns=16258535 rtt_ns=1513384868 elapsed_ns=1529643403
+CAPACITY offered=64000 refused=0 refused_in_window=0
+REFUSED samples=0 dispatch_p99_ns=0 rtt_p99_ns=0 p50_ns=0 p99_ns=0 p999_ns=0 p9999_ns=0 max_ns=0
+REFUSED_SUM dispatch_ns=0 rtt_ns=0 elapsed_ns=0
