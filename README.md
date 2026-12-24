@@ -10,6 +10,8 @@ See the [project update](docs/status.md) for all eight phases, the 100B-key capa
 
 **Independent RAM target.** With no TowerDB cache and 8,000 commands/s, the [three-VM comparison](docs/isolated-hosts.md) reached 246.0 and 249.3 µs scheduled GET p99 in the two untraced baselines. The 8 KiB GETs missed 250 µs in both. Even the passing 249.3 µs minute contained a second at 16.5 ms. The target used SPDK NVMe/TCP backed by RAM.
 
+**TCP segment size.** In [eight further uncached minutes](docs/segments.md) on three fresh VMs, larger segments reduced deadline misses in every pair. The two untraced pairs disagreed on p99. All eight minutes missed the target at 267–304 µs. All 576,000 SETs succeeded and 464,000 key checks passed across eight process restarts. The storage target remained powered.
+
 **PCIe recovery warning.** After a [forced UIO restart](docs/remote-ssd.md#failed-recovery-on-direct-reattachment) on a virtual controller, [15 acknowledged values were absent from the captured region](docs/ssd-image.md). After process loss, fence the device and reset the dedicated controller before SPDK attachment. Disable unattended restarts on this path. [All 185 controlled restarts](docs/remote-ssd.md#recovery-coverage) passed on virtual NVMe. Physical power loss remains untested.
 
 [Interrupting writes on a powered local target](docs/publication-cuts.md) passed 928,000 key checks across 16 restarts. [Crashing during cleanup](docs/relocation-cuts.md) added 580,000 key checks across ten restarts. Physical power-loss testing remains open.

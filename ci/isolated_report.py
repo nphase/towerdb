@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 
 import pipe_report
-from cycle_ledger import SIZES, stream, width
+from cycle_ledger import SIZES, stream, width, write_volume
 from dispatch_report import percentile
 from durable_report import check
 import isolated_arrivals as arrivals
@@ -145,8 +145,8 @@ def verify_limit(cleaning,grants):
     check(not any(wall["elapsed"][3:]),"three ordinary cleaners active")
 
 
-def verify_row(row,i):
-    (name,_,trace,_,_),wait = ARMS[i-1]
+def verify_row(row,i,*,arms=ARMS):
+    (name,_,trace,_,_),wait = arms[i-1]
     check(row["case"] == name and row["read_polls"] == 1 and "read_delay_us" not in row and
           ("clock" in row) == ("slow" in row) == ("grants" in row) == ("effect" in row) == trace and
           row["info"]["scratch_cleaner_delay_us"] == wait and
@@ -177,6 +177,11 @@ def verify_row(row,i):
               "invalid target operation count")
     check(io["num_read_ops"] >= sum(o["async_gets"] for o in row["info"]["owners"]) and
           io["num_write_ops"] >= row["info"]["commit_generations"]-4,"missing target work")
+    # Each freshly initialized owner wrote a descriptor before target sampling.
+    # The final INFO can include additional housekeeping after sampling ends.
+    write_volume(row)
+    check(io["bytes_written"] <= (row["info"]["pages_written"]-4)*4096,
+          "unaccounted target writes")
     if trace:
         polls.verify_clock(row)
         verify_effect(row)
@@ -195,13 +200,14 @@ def verify_row(row,i):
         check(elapsed[3]+2*elapsed[4] <= bypass_ns,"unexpected cleaner concurrency")
 
 
-def collect(folder):
+def collect(folder,*,arms=ARMS,observer=None):
     row = json.loads((folder/"verified").read_bytes())
     i = row["pipeline_trial"]
-    check(i in range(1,len(ORDER)+1) and folder.name == ORDER[i-1][0],"isolated directory mismatch")
+    check(i in range(1,len(arms)+1) and folder.name == arms[i-1][0][0],"isolated directory mismatch")
+    traced = arms[i-1][0][2]
     client = (folder/"client").read_bytes()
     check(len(client) == row["size"] and sha256(client).hexdigest() == row["log"],"client changed")
-    if ORDER[i-1][2]:
+    if traced:
         data = (folder/"requests.bin").read_bytes()
         row["joined"] = join(row,client,data)
         verify_sizes(row,client)
@@ -212,7 +218,7 @@ def collect(folder):
         cleaning,_,wall = polls.history(folder,data,decisions,intervals=intervals)
         check(wall == row["clock"]["wall"],"changed maintenance history")
         row["grants"] = reservations(cleaning,decisions)
-        if ARMS[i-1][1]:
+        if arms[i-1][1]:
             verify_limit(cleaning,row["grants"])
         row["effect"] = direct_effect(row,client,data,intervals)
     else:
@@ -220,15 +226,15 @@ def collect(folder):
               and (b"\nCLIENT " in client) == ("control_arrivals" in row),"wrong control logs")
         if "control_arrivals" in row:
             verify_sizes(row,client)
-    if ORDER[i-1][2] or "control_arrivals" in row:
+    if traced or "control_arrivals" in row:
         row["arrivals"] = arrivals.analyze(row,client)
-        if ORDER[i-1][2]:
-            arrivals.locate(row["arrivals"],client,data,(folder/"polls.bin").read_bytes())
-    verify_row(row,i)
+        if traced:
+            arrivals.locate(row["arrivals"],client,data,(folder/"polls.bin").read_bytes(),observer=observer)
+    verify_row(row,i,arms=arms)
     return row
 
 
-def verify(rows):
+def verify(rows,*,arms=ARMS):
     same_pair(rows,required=True)
     check(len({"control_arrivals" in r for r in rows if "joined" not in r}) == 1,
           "inconsistent control recording")
@@ -236,7 +242,7 @@ def verify(rows):
           len({(r["target"]["kernel"],r["target"]["hz"],r["server_binary"],
                 r["client_binary"],r["digest"]) for r in rows}) == 1,"different hosts, binaries or schedule")
     for i,row in enumerate(rows,1):
-        verify_row(row,i)
+        verify_row(row,i,arms=arms)
     for field in ("polls","observers"):
         check(len({r["clock"][field] for r in rows if "clock" in r}) == 4,"duplicate clock")
     check(len({r["joined"]["trace"] for r in rows if "joined" in r}) == 4,"duplicate trace")
@@ -303,6 +309,20 @@ def storage(rows):
         print(f"| {r['pipeline_trial']} | " + " | ".join(cells) +
               f" | {t['scheduler'][1]/1e6:,.2f} | {r['owner_scheduler'][1]/1e6:,.2f} | "
               f"{r['server_retransmits']} | {r['client_retransmits']} |")
+
+
+def writes(rows):
+    print("| Trial | Key + value bytes | Target pages | INFO pages less init | Relocated | "
+          "Generation pages less init | Target / payload | Reopen ms | Checked |")
+    print("|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for r in rows:
+        info = r["info"]
+        written = r["target"]["io"]["bytes_written"]
+        payload,_ = write_volume(r)
+        moved = sum(o["ring_relocated_pages"] for o in info["owners"])
+        print(f"| {r['pipeline_trial']} | {payload:,} | {written//4096:,} | {info['pages_written']-4:,} | "
+              f"{moved:,} | {info['commit_generations']-4:,} | {written/payload:.3f}× | "
+              f"{r['reopen_ns']/1e6:,.2f} | {r['checked']:,} |")
 
 
 def reads(rows):
@@ -410,6 +430,6 @@ def main():
             print()
 
 
-TABLES = (latency,sizes,overlap,waits,storage,reads,direct,bursts,origins)
+TABLES = (latency,sizes,overlap,waits,storage,reads,direct,bursts,origins,writes)
 if __name__ == "__main__":
     main()

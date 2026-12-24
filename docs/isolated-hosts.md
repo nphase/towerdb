@@ -73,6 +73,30 @@ For example, in trial 2 slot 227,057 was ready 6,280 server ns before the send m
 
 Across these 240 seconds the p99 wait for prior replies was always zero. These are individual long waits. Neither the unrecorded burst in trial 5 nor the [original SSD burst](remote-ssd.md#what-caused-the-47-ms-tail) has the paired logs needed to repeat this calculation.
 
+### Was the client worker paused?
+
+The [worker replay](../ci/reply_progress.py) found nine requests with a guaranteed interval of at least 1 ms between the server send marker and client verification. The groups in trials 1, 2 and 8 finished within 10.106, 10.218 and 2.149 µs of one another, respectively. Every group spanned both workers. During each interval the **same worker** continued to dispatch and verify requests on other connections. Trial 7 had no such delay.
+
+| Trial | Slot | Lane | Op | After send ≥ µs | Full exchanges | Same worker | Visits ≥ | Gap ≤ µs |
+|---:|---:|---:|---|---:|---:|---:|---:|---:|
+| 1 | 52,697 | 18 | GET | 3,557.0 | 22 | 12 | 12 | 712.6 |
+| 1 | 52,706 | 7 | GET | 2,423.2 | 15 | 7 | 6 | 842.6 |
+| 1 | 52,707 | 8 | GET | 2,311.3 | 15 | 8 | 7 | 800.3 |
+| 1 | 52,710 | 11 | GET | 1,895.8 | 12 | 6 | 5 | 577.6 |
+| 2 | 227,055 | 16 | SET | 8,846.0 | 60 | 29 | 30 | 825.6 |
+| 2 | 227,062 | 3 | GET | 8,236.5 | 57 | 29 | 29 | 717.4 |
+| 2 | 227,069 | 10 | GET | 7,323.2 | 49 | 24 | 26 | 684.8 |
+| 8 | 387,852 | 13 | GET | 3,982.3 | 28 | 14 | 15 | 820.4 |
+| 8 | 387,857 | 18 | GET | 3,338.6 | 23 | 12 | 12 | 636.3 |
+
+Start at the latest plausible send marker from the clock calculation above and end at client verification. Count only exchanges on other connections that started and finished strictly inside that interval. The client [visits sockets in order](../tools/latency.cpp) with ten connections per worker. One visit does at most one TLS transfer. Writing the request and verifying the reply on the same connection require different visits.
+
+Rotate the worker’s order so that the pending connection comes last. Each time the observed socket position decreases or repeats, the worker must have visited the pending connection between those observations. Drop duplicate timestamps to avoid inferring any order within ties. For two successive required visits, the maximum possible separation runs from the start of the earlier interval to the end of the later interval. Include both boundary gaps. Omitted observations can loosen these bounds.
+
+In trial 2 the worker had to check lane 16 at least 30 times in 8.846 ms. It could not have been absent for the entire delay. Checks need not complete a TLS record. Only one server-wide TCP retransmission was counted that minute, and none in trials 1 and 8. The logs do not identify the packet, queue or thread causing any of the groups. The [segment experiment](segments.md) adds client-side receive and progress observations.
+
+Run `python3 -B ci/segment_report.py --previous` to check the [retained peer exchanges](results/pipeline/reply-progress.jsonl) against the original client and server trace digests and regenerate this table. To rebuild the file, use `python3 -B ci/segment_report.py --rebuild-previous "$OUT"` with the original trial directories described under [Replay](#replay).
+
 ## Cleaner reservations
 
 Each slice includes the source reads, relocation and both durability barriers. Owner seconds sums the four individual cleaning clocks inside the measured server window. The final column counts wall time with at least three simultaneous slices, counting a four-way overlap once. The ordinary limit is two. Replaying the recorded intervals after removing exactly the slices that bypassed the limit found no instant when three ordinary cleaners ran together in either limited trace.
@@ -115,6 +139,23 @@ Among the 349 waits, 88 lasted at least 250 µs. All 88 spent at least 90% of th
 | 8 | 694,381 | 3.82 | 379,967 | 3.14 | 5.12 | 459.03 | 0 | 0 |
 
 The mean latencies cover the target’s AIO block device. They exclude the NVMe/TCP round trip and cannot show the tail of a particular request. Run queue time sums Linux `schedstat` wait times for threads observed at both endpoints of the measurement interval. Retransmits are VM-wide kernel TCP counts. These broader measurements include setup and preload. None can date a stall on another host.
+
+### Write cost and restart
+
+| Trial | Key + value bytes | Target pages | INFO pages less init | Relocated | Generation pages less init | Target / payload | Reopen ms | Checked |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 591,480,184 | 790,465 | 790,465 | 335,868 | 190,040 | 5.474× | 825.52 | 58,000 |
+| 2 | 591,480,184 | 791,013 | 791,013 | 336,356 | 190,098 | 5.478× | 825.52 | 58,000 |
+| 3 | 591,480,184 | 790,729 | 790,729 | 336,100 | 190,072 | 5.476× | 826.07 | 58,000 |
+| 4 | 591,480,184 | 791,138 | 791,138 | 336,468 | 190,115 | 5.479× | 826.11 | 58,000 |
+| 5 | 591,480,184 | 790,316 | 790,316 | 335,751 | 190,015 | 5.473× | 726.16 | 58,000 |
+| 6 | 591,480,184 | 790,605 | 790,605 | 335,996 | 190,054 | 5.475× | 842.37 | 58,000 |
+| 7 | 591,480,184 | 790,100 | 790,100 | 335,534 | 190,006 | 5.471× | 825.85 | 58,000 |
+| 8 | 591,480,184 | 790,835 | 790,835 | 336,193 | 190,086 | 5.477× | 727.06 | 58,000 |
+
+The target and TowerDB agreed to the page in all eight trials. Each owner initialized one descriptor before the target started counting. Subtract those four pages from the final server total. The target stops before the final INFO sample, so subsequent maintenance could create a difference in another run. Each generation writes a descriptor. Relocation counts data pages copied during cleaning.
+
+The [client ledger](../ci/cycle_ledger.py) accounts for the key and value lengths of 58,000 inserts and 72,000 updates. No refusals occurred. Dividing the target's 4,096-byte page traffic by those bytes gives **5.471–5.479×**. This includes the preload, expiry and cleaning. The RAM target cannot measure physical [media amplification](operations.md#measuring-controller-and-media-writes).
 
 ### From submission to GET completion
 

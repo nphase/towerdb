@@ -77,6 +77,8 @@ For a matching build, use [release asset 931496851](https://api.github.com/repos
 
 ### Applying R2 to the client latency budget
 
+The [three-host traces](segments.md#did-the-client-stop-checking-for-replies) measure what happens between reactor passes and client verification. During one delay of at least 6.404 ms after the send marker, the client made over 1,700 read attempts across the exchange and completed 42 other requests during the delay. During a different 11.216 ms exchange at least 11.024 ms elapsed before admission. A shorter reactor budget alone cannot account for all of these delays. Keep native and Seastar comparisons on the same schedule and trace the kernel send and receive queues alongside reactor work.
+
 The [five-minute client measurements](pulse.md) separate time spent waiting on previous replies from new delays. Using one clock for both polling workers and an independent observer lets us test whether they stopped checking for work together. Keep the end-to-end scheduled percentile as the release criterion. Before adding a scheduling policy, check whether the slow path is inside the work that policy controls.
 
 R2 takes completed work from several queues and limits how much runs before the next reactor pass. Its [deficit-weighted round robin scheduler](https://www.redpanda.com/blog/r2-the-engine-of-engines) is worth testing for TowerDB because a cheap cache hit and an 8 KiB durable mutation consume different amounts of work. Track service cost by class, reserve progress for maintenance and measure the longest time until sockets are serviced. A scheduler must keep writes ordered with reads of the same key even when the read queue has credit left.

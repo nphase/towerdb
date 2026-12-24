@@ -83,7 +83,7 @@ def upper(sent,ready,finish):
     return finish+delta+(5*abs(delta)+99)//100
 
 
-def locate(results,client,raw,marks):
+def locate(results,client,raw,marks,*,observer=None):
     """Bound the first exchange of each selected queue on independent clocks."""
     n = len(raw)//REQUEST.size
     order = offsets(raw,n)
@@ -98,6 +98,8 @@ def locate(results,client,raw,marks):
         for column,t in zip(columns,(int(start),int(end),s[5],s[11],s[12]),strict=True):
             column.append(t)
     clocks = Clocks(columns,5)
+    if observer is not None:
+        observer(columns,clocks,results)
     for result in results:
         peak = result["peak"]
         if peak is None:

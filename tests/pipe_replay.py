@@ -25,6 +25,8 @@ import qpair_clock as clock
 import qpair_report as polls
 import isolated_hosts as isolated
 import isolated_report as separated
+import segment_report as segments
+import reply_progress as progress
 from pipe_stall import analyze
 
 
@@ -181,6 +183,52 @@ class Replay(unittest.TestCase):
         self.assertEqual(len(all_names),8)
         self.assertFalse(all_names.intersection(arm[0] for arm,_ in isolated.ARMS))
 
+    def test_progress_crossings(self):
+        # Worker 1 serves 2,4,6,... . Around lane 4 the order is 6..20,2.
+        # The repeated positions at 10..20 and 30..40 require visits.
+        events = [[1,10,20],[2,25,27],[5,30,40]]
+        self.assertEqual(progress.sweeps(4,0,50,events),
+                         dict(peers=3,same=2,visits=3,blind_ns=20))
+        self.assertEqual(progress.sweeps(4,0,50,[[5,10,10],[7,20,20]])["visits"],0)
+        self.assertEqual(progress.sweeps(4,0,50,[[5,10,10],[25,20,20]])["visits"],1)
+        self.assertEqual(progress.sweeps(4,0,50,[[1,10,10],[5,10,10]])["visits"],0)
+        self.assertEqual(progress.sweeps(4,0,50,[])["blind_ns"],50)
+        for bad in ([[3,10,40]],[[7,0,40]],[[7,10,50]],[[7,10,30],[27,29,32]]):
+            with self.assertRaises(ValueError):
+                progress.sweeps(4,0,50,bad)
+
+    def test_progress_examples(self):
+        self.assertEqual(progress.lower(121,100,1000),1019)
+        self.assertEqual(progress.lower(99,100,1000),998)
+        self.assertEqual(progress.lower(100,100,1000),1000)
+        rows = segments.previous()
+        with redirect_stdout(StringIO()) as out:
+            segments.movement(rows)
+        self.assertIn(out.getvalue().strip(),(ROOT/"docs/isolated-hosts.md").read_text())
+        self.assertEqual([r["segments"]["progress"]["count"] for r in rows],[4,3,0,2])
+        for field in ("blind_ns","visits","after_ns","same","finish"):
+            bad = deepcopy(rows[1]["segments"]["progress"])
+            bad["samples"][0][field] += 1
+            with self.assertRaises(ValueError):
+                progress.verify(bad,rows[1])
+
+    def test_receive_observation(self):
+        # Bracket a wall sample at 1 ms by monotonic samples at 310..312 us.
+        trace = [3,280000,290000,300000,301000,310000,1000000,312000,990000,27,27]
+        self.assertEqual(segments.classify(trace,20000,400000),("matched",300000,302000))
+        first = [1,280000,0,*trace[3:]]
+        self.assertEqual(segments.classify(first,20000,400000)[0],"matched")
+        for j,value,kind in ((8,0,"missing"),(9,10,"partial"),(8,1,"invalid"),(8,1000001,"invalid")):
+            bad = trace.copy()
+            bad[j] = value
+            self.assertEqual(segments.classify(bad,20000,400000),(kind,0,0))
+        for source,j,value in ((trace,2,0),(trace,1,40000),(trace,7,410000),
+                               (first,2,101),(first,7,299000),(first,10,0)):
+            bad = source.copy()
+            bad[j] = value
+            with self.assertRaises(ValueError):
+                segments.classify(bad,20000,400000)
+
     def test_reservation_clock(self):
         # The first slice took a free slot and has no reservation trace.
         spans = [([(1,9),(12,18),(250050,250080),(250090,250095)],[])]
@@ -258,6 +306,74 @@ class Replay(unittest.TestCase):
             with self.assertRaises(ValueError):
                 separated.arrivals.analyze(dict(row,log=sha256(bad).hexdigest()),bad)
 
+    def test_segment_results(self):
+        rows = list(map(json.loads,segments.ARCHIVE.read_bytes().splitlines()))
+        segments.verify(rows)
+        doc = (ROOT/"docs/segments.md").read_text()
+        for table in segments.TABLES:
+            with redirect_stdout(StringIO()) as out:
+                table(rows)
+            self.assertIn(out.getvalue().strip(),doc)
+        self.assertEqual(sum(r["checked"] for r in rows),464000)
+        self.assertEqual(sum(r["SET"]["samples"] for r in rows),576000)
+        self.assertEqual(sum(r["CHURN"]["ttl_writes"] for r in rows),36000)
+        self.assertEqual(sum(r["GET"]["samples"] for r in rows),3264000)
+        for r in rows:
+            self.assertEqual((r["info"]["pages_written"]-4)*4096,r["target"]["io"]["bytes_written"])
+        late = [separated.probes.misses(r) for r in rows]
+        by_size = {mss:sum(n for n,m in zip(late,isolated.MSS,strict=True) if m == mss)
+                   for mss in set(isolated.MSS)}
+        self.assertEqual(by_size,{1420:38263,8856:26849})
+        self.assertEqual(sum(w["late"] <= 68 for r in rows for w in r["windows"]),1)
+        self.assertEqual([r["segments"]["progress"]["count"] for r in rows if "joined" in r],
+                         [3,2,3,2])
+        received = [x["receive"][8] for x in rows[0]["segments"]["progress"]["samples"]]
+        self.assertEqual(max(received)-min(received),72)
+        self.assertEqual(rows[6]["segments"]["progress"]["origin"]["before_ns"],11024125)
+        counts = [r["segments"]["groups"]["get"] for r in rows if "joined" in r]
+        self.assertEqual([sum(g[k] for g in counts) for k in ("n","matched","before","after")],
+                         [27697,21780,18902,3])
+        with self.assertRaises(ValueError):
+            separated.verify(rows)
+        for bad in (rows[1:],rows[::-1],rows[:4]+rows[:4]):
+            with self.assertRaises(ValueError):
+                segments.verify(bad)
+        for path,value in (
+            (("tcp",1,0),1),
+            (("tcp",1,1),8856),
+            (("tcp",1,2),8844),
+            (("tcp",1,5),-1),
+            (("tcp",1,7),0),
+            (("classes",0,1),0),
+            (("classes",2,2),1),
+            (("groups","get","attempts"),0),
+            (("groups","get","before"),408000),
+            (("groups","get","matched"),0),
+            (("groups","set","partial"),72000),
+            (("progress","count"),0),
+            (("progress","origin","before_ns"),-1),
+            (("progress","origin","slot"),0),
+            (("progress","origin","witness",0),480000),
+            (("progress","samples",0,"receive"),[]),
+            (("progress","samples",0,"receive",1),0),
+        ):
+            bad = deepcopy(rows[0])
+            dest = bad["segments"]
+            for key in path[:-1]:
+                dest = dest[key]
+            dest[path[-1]] = value
+            with self.subTest(path=path),self.assertRaises(ValueError):
+                segments.verify_row(bad)
+        for i,key in ((0,"groups"),(0,"progress"),(2,"arrivals")):
+            bad = deepcopy(rows[i])
+            del (bad if i == 2 else bad["segments"])[key]
+            with self.assertRaises(ValueError):
+                segments.verify_row(bad)
+        bad = deepcopy(rows[2])
+        bad["segments"] = deepcopy(rows[1]["segments"])
+        with self.assertRaises(ValueError):
+            segments.verify_row(bad)
+
     def test_isolated_results(self):
         rows = list(map(json.loads,separated.ARCHIVE.read_text().splitlines()))
         separated.verify(rows)
@@ -299,6 +415,8 @@ class Replay(unittest.TestCase):
             (1,("control_arrivals",),1),
             (1,("target","io","num_read_ops"),10),
             (1,("target","io","bytes_written"),4097),
+            (1,("target","io","bytes_written"),rows[1]["target"]["io"]["bytes_written"]+4096),
+            (1,("info","logical_bytes"),0),
             (1,("target","ns"),1),
             (1,("owner_scheduler",1),-1),
             (1,("info","owners",0,"cleaner_deferred"),100000),
