@@ -51,7 +51,7 @@ def stop_after_failure(proc, error):
 
 @contextmanager
 def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, delay=False, sync_fd=None,
-           flush=None, read_delay_us=0):
+           flush=None, read_delay_us=0, write_clock=None):
     """The socket and image paths always belong to this isolated process."""
     check(pollers in (None, 1, 4), "target CPU count")
     check(read_delay_us in (0,100,400) and
@@ -110,7 +110,14 @@ def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, de
             target_env["TOWER_FLUSH_FD"] = str(flush_fd)
         if fault:
             target_env["TOWER_FLUSH_FAULT"] = fault
-    fds = (watch_fd, read_fd, sync_fd, flush_fd)
+    write_fd = None
+    if write_clock is not None:
+        write_fd,control = write_clock
+        check(len(images)==4 and epoch=="start" and not read_delay_us and
+              all(x is None for x in (pollers,watch_fd,read_fd,sync_fd,flush)) and
+              type(control) is bool,"write timing requires one dedicated target")
+        cmd = ["./tower_writes",socket,str(write_fd),"control" if control else "measure"]
+    fds = (watch_fd, read_fd, sync_fd, flush_fd, write_fd)
     with subprocess.Popen(cmd, stdout=sys.stderr, env=target_env,
                           pass_fds=tuple(fd for fd in fds if fd is not None)) as proc:
         try:

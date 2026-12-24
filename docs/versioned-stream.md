@@ -87,6 +87,8 @@ After draining, the client writes one ACKS row per group of up to 256 consecutiv
 
 The log is a final-state record for completed runs. Losing the client before it emits the ledger leaves the run incomplete. Use an [independent acknowledgment witness](operations.md#independent-acknowledgment-ledger) for interruption during writes.
 
+New `UNBLOCKED` rows [split the remaining delays](commit-timing.md#which-gets-still-missed) at the client's first send attempt. `dispatch_only`, `rtt_only` and `both` count GETs for which the named intervals reached 250 µs. `combined` counts GETs reaching the threshold only in the sum. `dispatch_ns` and `rtt_ns` sum those intervals over all four late groups. The checker accepts earlier logs with none of these fields and rejects a partial breakdown.
+
 ### Running against a dedicated server
 
 Use a fresh, isolated database with durable acknowledgments and a separate client with mutual TLS. This workload preloads and overwrites data. Choose a duration that fits the storage endurance budget. Keep the log on the client and require a zero exit status. Here HOST names the server certificate and CERTS holds the client key and certificates. Supply TOWER_PASSWORD through the environment.

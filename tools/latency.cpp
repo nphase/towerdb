@@ -620,6 +620,11 @@ int main(int argc, char** argv) try {
                       (relative_trace && (!transfers || !poll_workers))))
         return 2;
     std::vector<uint64_t> acknowledged(versioned ? keys : 0);
+#ifdef TOWER_WRITE_CLOCK
+    if (!version_stream || !tls || std::string_view(options[2]) != "127.0.0.1" ||
+        clients != 16 || rate != 16000 || seconds > 270 || keys != 8192 || watch_cpu != 7)
+        return 2;
+#endif
     std::vector<uint64_t> updated_reads(versioned ? clients : 0);
     std::optional<bench::live::Schedule> live;
     std::optional<bench::live::Values> values;
@@ -937,7 +942,11 @@ int main(int argc, char** argv) try {
             auto& socket = *connections.emplace_back(std::make_unique<bench::Connection>(endpoint));
             if (route_mode)
                 routes.attach(i, socket);
+#ifdef TOWER_WRITE_CLOCK
+            if (version_stream)
+#else
             if ((trace && !client_only) || live_stages)
+#endif
                 socket.request("*2\r\n" + bulk("TOWER.TRACE") + bulk(std::to_string(i + 1)), ok);
             if (poll_workers)
                 socket.enable_polling();
@@ -1573,6 +1582,7 @@ int main(int argc, char** argv) try {
         std::array<uint64_t, 3> sums{};
         auto unblocked = version_stream ? std::make_unique<tower::Histogram>() : nullptr;
         uint64_t unblocked_late = 0;
+        LateGets residual;
         std::vector<bench::PollHead> heads(poll_gaps ? clients : 0);
         uint64_t backlog = 0;
         std::unique_ptr<Samples> phase;
@@ -1648,6 +1658,7 @@ int main(int argc, char** argv) try {
                             throw std::logic_error("overlapping serialized commands");
                         unblocked->add(elapsed - wait);
                         own_late += elapsed - wait >= 250000;
+                        residual.add(s.sent - s.scheduled - wait, s.finish - s.sent);
                     }
                     if (local_windows || churn || version_stream) {
                         blocked += wait;
@@ -1752,7 +1763,10 @@ int main(int argc, char** argv) try {
         if (unblocked)
             std::cout << "UNBLOCKED samples=" << unblocked->count << " late=" << unblocked_late
                       << " p99_ns=" << unblocked->percentile(9900)
-                      << " max_ns=" << unblocked->maximum << " sum_ns=" << unblocked->sum << '\n';
+                      << " max_ns=" << unblocked->maximum << " sum_ns=" << unblocked->sum
+                      << " dispatch_only=" << residual.dispatch_only << " rtt_only=" << residual.rtt_only
+                      << " both=" << residual.both << " combined=" << residual.combined
+                      << " dispatch_ns=" << residual.dispatch_ns << " rtt_ns=" << residual.rtt_ns << '\n';
     };
     if (streaming) {
         try {

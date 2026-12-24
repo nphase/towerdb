@@ -32,7 +32,8 @@ def owners(info, watched=False):
     return [{k: info[f"reactor_{i}_{k}"] for k in fields} for i in range(4)]
 
 
-def run(root, folder, protect, seconds, *, arrivals=False, watch=False, paired=None, queue=None):
+def run(root, folder, protect, seconds, *, arrivals=False, watch=False, paired=None, queue=None,
+        write_clock=None):
     folder.mkdir()
     certificates(root)
     images = {root/f"disk{i}": uuid.uuid4() for i in range(4)}
@@ -59,7 +60,7 @@ def run(root, folder, protect, seconds, *, arrivals=False, watch=False, paired=N
     if queue is not None:
         check(protect and not (arrivals or watch or paired), "invalid queue comparison")
         live = queue.configure(options, cmd, opts)
-    with target(root, images, "start") as stats:
+    with target(root, images, "start",write_clock=write_clock) as stats:
         with serve(4, "--initialize", *options, **live) as (proc, client):
             base = client.info()
             before = owners(base, watched)

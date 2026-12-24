@@ -16,6 +16,9 @@
 #ifdef TOWER_READ_CLOCK
 #include "read_clock.hpp"
 #endif
+#ifdef TOWER_WRITE_CLOCK
+#include "write_clock.hpp"
+#endif
 #include "progress_trace.hpp"
 #include <fstream>
 #include <spdk/env.h>
@@ -138,6 +141,9 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
     uint64_t base = 0;
     spdk_nvme_ns* ns = nullptr;
     spdk_nvme_qpair* queue = nullptr;
+#ifdef TOWER_WRITE_CLOCK
+    testing::WriteClock writes;
+#endif
 #ifdef TOWER_QPAIR_CLOCK
     testing::QueueClock polls;
 #endif
@@ -145,6 +151,9 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         bool done = false, error = false;
         uint32_t bytes = 0;
         ProgressTrace::Watch* watch = nullptr;
+#ifdef TOWER_WRITE_CLOCK
+        testing::WriteClock* write = nullptr;
+#endif
 #ifdef TOWER_QPAIR_CLOCK
         testing::PendingPoll observation;
 #endif
@@ -169,6 +178,9 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         if (!trace)
             return spdk_nvme_qpair_process_completions(queue, maximum);
         auto start = ProgressTrace::now();
+#ifdef TOWER_WRITE_CLOCK
+        writes.poll(start);
+#endif
 #ifdef TOWER_READ_CLOCK
         testing::poll_start(start);
 #endif
@@ -191,6 +203,10 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         c.error = spdk_nvme_cpl_is_error(result);
         if (c.watch) {
             const auto at = ProgressTrace::now();
+#ifdef TOWER_WRITE_CLOCK
+            if (c.write)
+                c.write->finish(result->cid, at);
+#endif
 #ifdef TOWER_QPAIR_CLOCK
             c.observation.finish(at, c.watch->checks, c.watch->gap);
 #endif
@@ -248,10 +264,17 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         commit_dma = static_cast<char*>(spdk_dma_zmalloc(commit_pages * page, page, nullptr));
         if (!commit_dma)
             throw std::runtime_error("NVMe commit DMA allocation");
+#ifdef TOWER_WRITE_CLOCK
+        writes.attach(slice->owner);
+#endif
         return this;
     }
     void submit_flush() override {
         arm(publication, 'F');
+#ifdef TOWER_WRITE_CLOCK
+        publication.write = &writes;
+        writes.post('F', spdk_nvme_qpair_get_id(queue), 0, 0, publication.watch->start);
+#endif
         if (publication.submit_failed(spdk_nvme_ns_cmd_flush(ns, queue, callback, &publication)))
             throw std::runtime_error("NVMe commit flush submission failed");
     }
@@ -315,6 +338,11 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         }
 #endif
         arm(publication, 'W', block < 2);
+#ifdef TOWER_WRITE_CLOCK
+        publication.write = &writes;
+        writes.post(block < 2 ? 'D' : 'B', spdk_nvme_qpair_get_id(queue), sector, count*factor,
+                    publication.watch->start);
+#endif
         int rc = spdk_nvme_ns_cmd_write(ns, queue, commit_dma, sector, count * factor,
                                         callback, &publication, flags);
         if (publication.submit_failed(rc))
@@ -337,6 +365,10 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         const auto count = used / page;
         auto sector = lba(block, count, commit_pages);
         arm(publication, 'W');
+#ifdef TOWER_WRITE_CLOCK
+        publication.write = &writes;
+        writes.post('B', spdk_nvme_qpair_get_id(queue), sector, count*factor, publication.watch->start);
+#endif
         int rc = spdk_nvme_ns_cmd_write(ns, queue, commit_dma, sector, count * factor,
                                         callback, &publication, 0);
         if (publication.submit_failed(rc))
@@ -350,6 +382,10 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
             poll_reads();
         if (publication.error)
             throw std::runtime_error("NVMe commit completion failed");
+#ifdef TOWER_WRITE_CLOCK
+        if (publication.done)
+            writes.consume(ProgressTrace::now());
+#endif
 #ifdef TOWER_DESCRIPTOR_PULSE
         if (publication.done && current_stage() == Stage::descriptor)
             return pulse.ready(slice->owner);
@@ -553,6 +589,16 @@ NvmeSet connect_drives(const std::vector<std::string>& routes, unsigned nsid, bo
                        std::optional<std::string_view> restore_serial) {
     if (!count || count > 64)
         throw std::invalid_argument("NVMe owner count");
+#ifdef TOWER_WRITE_CLOCK
+    if (!tcp || nsid != 1 || routes.size() != 4 || count != 4 || !layout || restore_serial)
+        throw std::invalid_argument("write clock requires four disposable TCP namespaces");
+    for (size_t i = 0; i < 4; ++i) {
+        const std::string local = "trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 "
+                                  "subnqn:nqn.2025-01.io.towerdb:stall";
+        if (routes[i] != local + (i ? "." + std::to_string(i+1) : ""))
+            throw std::invalid_argument("write clock requires the loopback timing target");
+    }
+#endif
 #ifdef TOWER_SCRATCH
     if (nsid != 1 || routes.size() != 1 || count != 4 || layout || restore_serial)
         throw std::invalid_argument("scratch requires one controller and four owners");

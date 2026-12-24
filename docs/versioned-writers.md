@@ -4,6 +4,8 @@
 
 These measurements come from the recorded minutes of the [write priority experiment](versioned-priority.md). They test a hypothesis raised by the [shifted 270-second stream](versioned-pulse.md). The long stream did not record per-command server timestamps. These separate samples cannot identify the cause of any individual delay in that run or the [original virtual SSD minute](remote-ssd.md).
 
+The [follow-up run](commit-timing.md) recorded both ends of every asynchronous write and flush in one 270-second stream. It separates time before target execution, inside the target and waiting for the next initiator poll.
+
 ## Selection and timing
 
 The [join](../ci/versioned_writers.py) uses socket and command sequence. It checks the three recording hashes against the previously verified minute and retains all 852 slow SETs with their client, server and owner timing. Runs 3 and 6 had write priority enabled. Runs 4 and 5 had it disabled.

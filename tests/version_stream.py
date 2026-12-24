@@ -60,6 +60,8 @@ def run(root, clients, keys, hot):
     assert data["digest"] == sha256(b"".join(v.to_bytes(8,"little") for v in versions)).hexdigest()
     assert data["history"] == dict(changed_keys=len(writes),updated_gets=updates)
     assert data["no_prior_wait"]["late_lower"] == data["no_prior_wait"]["late_upper"] <= data["late_gets"]
+    late = data["no_prior_wait"]["late_gets"]
+    assert sum(late[k] for k in ("dispatch_only","rtt_only","both","combined")) == data["no_prior_wait"]["late_lower"]
     assert data["timing"]["dispatch_ns"] == data["timing"]["blocked_ns"]+data["timing"]["other_ns"]
     corrupted = root/"corrupt"
     for old,new in (("ACKS 0 ","ACKS 0 5 "),("ACKS 256 ","ACKS 257 "),("own_late=","own_late=99999"),
@@ -67,6 +69,7 @@ def run(root, clients, keys, hot):
                     ("stream_slots=16384","stream_slots=1"),("HISTORY ","REFUSED_SLOT slot=4\nHISTORY "),
                     ("HISTORY updated_gets=","HISTORY updated_gets=9999"),
                     (" sum_ns="," sum_ns=7777"),(" after_set="," after_set=99999"),
+                    (" dispatch_only="," dispatch_only=9999"),(" combined="," missing="),
                     ("DISPATCH after_get=","DISPATCH after_get=99999")):
         assert old in original
         corrupted.write_text(original.replace(old,new,1))

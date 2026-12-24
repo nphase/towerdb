@@ -97,8 +97,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Shift the start of the 270-second stream](docs/versioned-pulse.md) and check five predicted wall-clock intervals with a separate CPU. Keep every missed deadline and cold recovery check.
 - [x] [Identify slow GETs and SETs without a matching polling gap](docs/versioned-pulse.md#what-took-time-without-a-matching-polling-gap) and separate time before sending from time through the verified reply.
 - [x] [Match slow SETs to both endpoints in the recorded priority trials](docs/versioned-writers.md). Separate queueing, data, each durability barrier and client response timing. Count subsequent late GETs.
-- [ ] On a shifted full-width run, match SET delays to the time each data or flush completion becomes available and the next owner poll. Keep continuous socket histories and separate client and server clocks.
-- [ ] Separate time spent preparing and sending each new GET from time to its verified reply on the long full-width schedule. Count exactly which delays remain over 250 µs when prior waits are removed.
+- [x] [Match every SET to target completion and initiator polls](docs/commit-timing.md) on a shifted full-width stream. Keep continuous socket histories and separate client and server clocks.
+- [x] [Count GETs still late before dispatch, during the reply or across both intervals](docs/commit-timing.md#which-gets-still-missed) after removing only the prior reply wait. Repeat with the ordinary binaries.
+- [ ] Split time from write submission to target execution across the initiator, TCP receive path and target scheduling. Check when the completion first becomes available to the initiator. Compare against ordinary binaries and retain the separate client clock.
 - [ ] Match sub-5 ms reply delays for this schedule to owner readiness, socket writes and client checks across independent hosts. Keep clocks local to each endpoint.
 - [ ] Repeat the versioned four-owner comparison on independent hosts with real PCIe storage. Track the slowest arrival seconds, occupancy, cold reads and the cost of a shifting hot set.
 - [ ] Repeat log-order cache tests on separate hosts with physical NVMe. Include skew, a working set larger than RAM and recovery before the cache fills.

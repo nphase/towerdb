@@ -382,6 +382,21 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
           reads["rtt_p99_ns"] <= unblocked["p99_ns"] <= reads["p99_ns"] and
           unblocked["p99_ns"] <= unblocked["max_ns"] <= maximum, "versioned stream totals")
     meets_deadline(counts.gets,own,unblocked["p99_ns"],unblocked["max_ns"])
+    # Old records contain just the first five counters. Keep those
+    # readable and require any new breakdown to be complete.
+    base_fields = {"samples","late","p99_ns","max_ns","sum_ns"}
+    categories = ("dispatch_only","rtt_only","both","combined")
+    residual = {k:v for k,v in unblocked.items() if k not in base_fields}
+    if residual:
+        check(set(residual) == {*categories,"dispatch_ns","rtt_ns"} and
+              sum(residual[k] for k in categories) == own, "invalid residual GET counts")
+        validate_late(dict(GET_LATE=residual, GET_SUM=dict(dispatch_ns=other,
+                           rtt_ns=rows["GET_SUM"]["rtt_ns"],elapsed_ns=unblocked["sum_ns"])),counts.gets)
+        if popular:
+            check(residual["rtt_only"]+residual["both"] == late["rtt_only"]+late["both"] and
+                  residual["both"] <= late["both"] and residual["dispatch_only"] <= late["dispatch_only"] and
+                  all(residual[k] <= late[k] for k in ("dispatch_ns","rtt_ns")),
+                  "prior wait changed reply latency")
     exact = counts.summary(reads)
     result = dict(commands=offered,seconds=duration,late_gets=counts.late,over_budget_seconds=over,
                   peak_backlog=peak,client_peak_kib=rss,digest=digest.hexdigest(),checked=0,
@@ -398,6 +413,8 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
     if wait_bounds:
         result["no_prior_wait"] = dict(p99_lower_ns=bin_floor(unblocked["p99_ns"]),
                                        p99_upper_ns=unblocked["p99_ns"],late_lower=own,late_upper=own)
+        if residual:
+            result["no_prior_wait"]["late_gets"] = residual
     if client is not None:
         from recovery_reads import check_population, scan
         check(client.info().get("durability") == "durable","expected durable acknowledgments")

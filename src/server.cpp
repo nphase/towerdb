@@ -731,6 +731,11 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("publication interruption requires the local NVMe/TCP test fixture");
     tower::testing::publication_cut.configure();
 #endif
+#ifdef TOWER_WRITE_CLOCK
+    if (c.shards != 4 || c.nvme_set.empty() || !c.initialize || !c.async_writes || !c.nvme_stats ||
+        !c.request_watch_fd || c.request_first_round || c.mtls_bind != "127.0.0.1")
+        throw std::invalid_argument("write recording requires the four-owner test fixture");
+#endif
     return c;
 }
 void pin(size_t id) {
@@ -2038,9 +2043,18 @@ struct Server {
                 }
         }
         bool get = op == "GET" && a.size() == 2 && a[1].size() <= 256;
-        if (client.lane && (get || op == "SET"))
-            client.request = requests->start(client.lane, client.sequence++, get,
+        if (client.lane && (get || op == "SET")) {
+            const auto sequence = client.sequence++;
+#ifdef TOWER_WRITE_CLOCK
+            // Preserve every sequence number while bounding request
+            // storage by the number of writes on the long schedule.
+            client.request = get ? nullptr :
+#else
+            client.request =
+#endif
+                requests->start(client.lane, sequence, get,
                                              steady_clock::now(), owner, id);
+        }
         if (group && id != owner) {
             auto& destination = group->inboxes[id];
             auto* spare = cfg.reuse_replies ? &out : nullptr;
