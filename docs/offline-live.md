@@ -6,7 +6,7 @@ The [earlier unexplained audit](join-cleanup.md#one-unexplained-cold-audit) lost
 
 ## How to use it
 
-This checker is specific to the [capacity workload](live-churn.md) and a complete SQLite journal from `live_capacity.py load --checkpoint-keys`. Keep the original journal and completed, refusal-free client log on independent storage. Use only the journal for an untouched initial load. For a mutated image supply the corresponding stream from one fully drained `live_churn.py run`. An interrupted client has unresolved writes. Use [interruption verification](live-interruption.md) for that case.
+This checker is specific to the [capacity workload](live-churn.md) and a complete SQLite journal from `live_capacity.py load --checkpoint-keys`. Keep the original journal and client log on independent storage. Use only the journal for an untouched initial load. For a fully drained, refusal-free `live_churn.py run`, supply `--stream`. For a sealed interruption, use [the stopped and online checks](offline-cut.md) with `--cut`.
 
 **Stop all writers and fence the source until inspection exits.** Confirm the transport, device identities, owner count and per-owner key limit. Synchronize the clock with the original host. Supply the server file prefix for a file set, including a one-shard set. For NVMe use an SPDK build on the storage host. These examples assume a build with OpenSSL.
 

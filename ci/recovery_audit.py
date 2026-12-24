@@ -49,6 +49,23 @@ def live_start(folder, witness, opts, counters, result):
                        for row in report["owners"]], offline=report)
 
 
+def cut_start(folder, witness, counters, kind, source, owners, keys, *, replacement=False):
+    """Save the stopped receipt even if restart or comparison subsequently fails."""
+    import offline_live
+    before = counters()
+    report = offline_live.scan(witness, cut=folder/"stream.txt", kind=kind, source=source,
+                               shards=owners, keys=keys, index="dense", prefix=("taskset", "-c", "2"))
+    after = counters()
+    check(before["bytes_written"] == after["bytes_written"] == [0]*4, "unexpected offline write")
+    report.update(target_writes=after["bytes_written"],
+                  read_bytes=[b-a for a, b in zip(before["bytes_read"], after["bytes_read"])],
+                  read_ops=[b-a for a, b in zip(before["num_read_ops"], after["num_read_ops"])])
+    name = "offline-replacement.json" if replacement else "offline-cut.json"
+    with (folder/name).open("x") as out:
+        print(json.dumps(report, sort_keys=True), file=out)
+    return report
+
+
 def record(folder, audit, written, stopped, recovered, **context):
     # A failed audit must survive destruction of the private controllers.
     # Never promote the failed scan to a verified result.

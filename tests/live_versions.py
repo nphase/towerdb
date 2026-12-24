@@ -81,6 +81,7 @@ def split_prefix(keys, sockets, owners=0):
     result = split_live(plan, rows, ledger.copy(), schedule)
     prefix = [lane_writes(i % 20, n) for i, n in enumerate(result["last_round_per_socket"])]
     assert [schedule.history(i, prefix)[2] for i in range(keys)] == expected
+    assert schedule.confirmed_counts(prefix) == [ledger[f"a{i}"] for i in range(sockets)]
     assert sum(result["sets_in_window_per_socket"]) == sum(expected)
     for field in ("c0", "w0", "a0", "r0"):
         bad = ledger.copy()
@@ -103,6 +104,29 @@ for sockets in (80, 140, 260, 500):
 
 for owners, sockets, count in ((2, 40, 60), (3, 180, 320), (4, 480, 500), (4, 480, 4000)):
     split_prefix(count, sockets, owners)
+
+
+def early_interruption():
+    # All 100B positions would be touched by the planned stream. Only
+    # 670 can have been touched by these 480 independent cutoffs.
+    schedule = Versions(10**11, 10**12, owner_lanes=4)
+    prefix = [i % 20 + i // 20 + 1 for i in range(480)]
+    routed = []
+
+    def track(key, owners):
+        assert len(routed) < 670, "hashed an unsent suffix"
+        routed.append(key)
+        return shard(key, owners)
+
+    schedule.shard = track
+    counts = schedule.confirmed_counts(prefix)
+    assert len(set(routed)) == len(routed) == 670
+    # Compare with a short drained schedule covering every possible cutoff.
+    short = Versions(10**11, 6000, owner_lanes=4)
+    assert counts == [n for _, n in short.split_counts(prefix)]
+
+
+early_interruption()
 
 
 def interrupted(sockets, pause, separate=False):

@@ -349,7 +349,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare every non-expiring final version with the failed SSD image](docs/ssd-image.md). Check retired pages, value prefixes, misplaced descriptors and the ordering relative to the seven bursts.
 
 - [x] [Check complete workload values before restarting](docs/offline-live.md) from a completed capacity journal and client stream. Check each logical ID, retained expirations and physical reads against the online results on both runtimes.
-- [ ] Extend the [offline verifier](docs/offline-live.md) to interrupted streams. Preserve the exact confirmed prefix on each lane and both possible outcomes of an unresolved SET. Compare with the online interruption checks and repeat on direct PCIe.
+- [x] [Verify interrupted writes before starting recovery](docs/offline-cut.md). Match per-socket prefixes and each uncertain SET with the restarted service on one and four virtual SPDK namespaces. Check restored images on native and Seastar.
+- [ ] Repeat [stopped interruption verification](docs/offline-cut.md) on direct PCIe. Include physical power interruption, independent client evidence, device identity and write counters before first restart.
 
 - [x] [Verify a stopped SPDK database without exporting it](docs/operations.md#inspecting-a-stopped-nvme-database). Reject corrupt records, changed commits and misplaced keys before printing any owner results.
 

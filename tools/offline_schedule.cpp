@@ -11,6 +11,38 @@ struct Counts {
     uint64_t keys = 0, changed = 0, sets = 0, expired = 0, sum = 0;
 };
 
+// Probe the largest supported socket sets after many wraps at the
+// seven-day command limit. This tests arithmetic only, without any I/O.
+static void interrupted_bounds(uint64_t sockets, uint64_t owners) {
+    constexpr uint64_t rounds = 604800ULL * 10000000 / 20;
+    // A nonzero first ID and a width not divisible by the group count.
+    Schedule order(20, limit-20, owners);
+    OfflineSchedule reverse(20, limit-20, owners);
+    std::vector<uint64_t> prefix(sockets);
+    for (uint64_t socket = 0; socket < sockets; ++socket) {
+        auto lane = socket % 20;
+        auto next = Schedule::prior(lane, rounds) - 1;
+        // Pick a possible interruption just before this socket's final SET.
+        while (order.group(lane, next % order.width, sockets/20) != socket/20) {
+            if (next + 100000 < Schedule::prior(lane, rounds))
+                throw std::logic_error("missing test socket");
+            --next;
+        }
+        prefix[socket] = next;
+    }
+    for (uint64_t socket = 0; socket < sockets; ++socket) {
+        auto lane = socket % 20, next = prefix[socket];
+        auto key = order.offset(lane, next % order.width);
+        auto attempted = Schedule::write_round(lane, next)*20 + lane + 1;
+        auto previous = Schedule::write_round(lane, next-order.width)*20 + lane + 1;
+        auto got = reverse.confirmed(key, prefix);
+        if (got.offset != key || got.version != previous || got.visits != next/order.width ||
+            !reverse.next_write(key, attempted, prefix) || reverse.next_write(key, previous, prefix) ||
+            reverse.next_write((key+20) % (limit-20), attempted, prefix))
+            throw std::logic_error("wrong interrupted version");
+    }
+}
+
 static uint64_t number(std::string_view arg, uint64_t maximum) {
     uint64_t n;
     auto end = arg.data() + arg.size();
@@ -28,6 +60,8 @@ int main(int argc, char** argv) try {
     const auto workers = number(argv[3], 64);
     if (commands % 20 || count % 20)
         throw std::invalid_argument("expected complete rounds");
+    interrupted_bounds(500, 0);
+    interrupted_bounds(480, 4);
     Schedule forward(limit - count, count);
     OfflineSchedule reverse(limit - count, count);
     auto begin = std::chrono::steady_clock::now();

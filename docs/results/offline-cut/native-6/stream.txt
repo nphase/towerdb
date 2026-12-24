@@ -1,0 +1,70 @@
+keys=1000 max_value_bytes=8192 clients=60 rate=1600 seconds=12 capacity=1 live_format=3 live_first=99999999000 max_key_bytes=8 write_keys=1000 churn_ms=0 pin_workers=1 prepare_depth=16 key_lanes=20 preload_owners=1 verify_preload=1 windows=1 stream_slots=16384 poll_workers=2
+PRELOAD groups=144 elapsed_ns=41286333
+WINDOW second=1 gets=1360 sets=240 refused=0 late=33 backlog=0 p99_ns=282623 p999_ns=836607 max_ns=2047626 dispatch_p99_ns=4215 rtt_p99_ns=281599 set_p99_ns=489983 blocked_ns=0 other_ns=2476048 peak_kib=75108
+WINDOW second=2 gets=1360 sets=240 refused=0 late=28 backlog=0 p99_ns=309759 p999_ns=665599 max_ns=928709 dispatch_p99_ns=833 rtt_p99_ns=305663 set_p99_ns=373247 blocked_ns=0 other_ns=581069 peak_kib=75180
+WINDOW second=3 gets=1360 sets=240 refused=0 late=29 backlog=0 p99_ns=332287 p999_ns=706559 max_ns=723918 dispatch_p99_ns=834 rtt_p99_ns=332287 set_p99_ns=734207 blocked_ns=0 other_ns=732838 peak_kib=75180
+WINDOW second=4 gets=1360 sets=240 refused=0 late=18 backlog=0 p99_ns=278527 p999_ns=456191 max_ns=548584 dispatch_p99_ns=835 rtt_p99_ns=278527 set_p99_ns=466943 blocked_ns=0 other_ns=544540 peak_kib=75180
+WINDOW second=5 gets=1360 sets=240 refused=0 late=43 backlog=0 p99_ns=358911 p999_ns=574463 max_ns=676335 dispatch_p99_ns=835 rtt_p99_ns=358399 set_p99_ns=578559 blocked_ns=0 other_ns=531667 peak_kib=75180
+WINDOW second=6 gets=1360 sets=240 refused=0 late=20 backlog=0 p99_ns=276479 p999_ns=366591 max_ns=416377 dispatch_p99_ns=711 rtt_p99_ns=275967 set_p99_ns=356863 blocked_ns=0 other_ns=560092 peak_kib=75180
+INTERRUPTED lane=0 round=483 replies=167 sets=25 pending=0 attempted=0
+INTERRUPTED lane=1 round=482 replies=164 sets=25 pending=0 attempted=0
+INTERRUPTED lane=2 round=498 replies=154 sets=25 pending=0 attempted=0
+INTERRUPTED lane=3 round=488 replies=159 sets=25 pending=0 attempted=0
+INTERRUPTED lane=4 round=488 replies=161 sets=25 pending=0 attempted=0
+INTERRUPTED lane=5 round=481 replies=176 sets=25 pending=0 attempted=0
+INTERRUPTED lane=6 round=485 replies=160 sets=25 pending=0 attempted=0
+INTERRUPTED lane=7 round=481 replies=162 sets=25 pending=0 attempted=0
+INTERRUPTED lane=8 round=483 replies=152 sets=25 pending=0 attempted=0
+INTERRUPTED lane=9 round=483 replies=171 sets=25 pending=0 attempted=0
+INTERRUPTED lane=10 round=483 replies=154 sets=25 pending=0 attempted=0
+INTERRUPTED lane=11 round=481 replies=173 sets=25 pending=0 attempted=0
+INTERRUPTED lane=12 round=480 replies=161 sets=25 pending=0 attempted=0
+INTERRUPTED lane=13 round=480 replies=156 sets=25 pending=0 attempted=0
+INTERRUPTED lane=14 round=481 replies=154 sets=25 pending=0 attempted=0
+INTERRUPTED lane=15 round=480 replies=157 sets=25 pending=0 attempted=0
+INTERRUPTED lane=16 round=481 replies=166 sets=25 pending=0 attempted=0
+INTERRUPTED lane=17 round=482 replies=174 sets=25 pending=0 attempted=0
+INTERRUPTED lane=18 round=480 replies=165 sets=25 pending=0 attempted=0
+INTERRUPTED lane=19 round=480 replies=151 sets=25 pending=0 attempted=0
+INTERRUPTED lane=20 round=481 replies=174 sets=25 pending=0 attempted=0
+INTERRUPTED lane=21 round=481 replies=159 sets=24 pending=0 attempted=0
+INTERRUPTED lane=22 round=481 replies=172 sets=24 pending=0 attempted=0
+INTERRUPTED lane=23 round=481 replies=175 sets=24 pending=0 attempted=0
+INTERRUPTED lane=24 round=482 replies=160 sets=24 pending=0 attempted=0
+INTERRUPTED lane=25 round=482 replies=148 sets=24 pending=0 attempted=0
+INTERRUPTED lane=26 round=481 replies=164 sets=24 pending=0 attempted=0
+INTERRUPTED lane=27 round=482 replies=170 sets=25 pending=0 attempted=0
+INTERRUPTED lane=28 round=481 replies=171 sets=24 pending=0 attempted=0
+INTERRUPTED lane=29 round=481 replies=162 sets=24 pending=0 attempted=0
+INTERRUPTED lane=30 round=484 replies=169 sets=24 pending=0 attempted=0
+INTERRUPTED lane=31 round=483 replies=143 sets=24 pending=0 attempted=0
+INTERRUPTED lane=32 round=481 replies=163 sets=24 pending=0 attempted=0
+INTERRUPTED lane=33 round=481 replies=172 sets=24 pending=0 attempted=0
+INTERRUPTED lane=34 round=480 replies=159 sets=24 pending=0 attempted=0
+INTERRUPTED lane=35 round=484 replies=157 sets=24 pending=0 attempted=0
+INTERRUPTED lane=36 round=484 replies=170 sets=24 pending=0 attempted=0
+INTERRUPTED lane=37 round=483 replies=154 sets=24 pending=0 attempted=0
+INTERRUPTED lane=38 round=482 replies=157 sets=24 pending=0 attempted=0
+INTERRUPTED lane=39 round=481 replies=151 sets=24 pending=0 attempted=0
+INTERRUPTED lane=40 round=487 replies=140 sets=23 pending=0 attempted=0
+INTERRUPTED lane=41 round=489 replies=158 sets=23 pending=0 attempted=0
+INTERRUPTED lane=42 round=484 replies=155 sets=23 pending=0 attempted=0
+INTERRUPTED lane=43 round=482 replies=147 sets=23 pending=0 attempted=0
+INTERRUPTED lane=44 round=481 replies=160 sets=23 pending=0 attempted=0
+INTERRUPTED lane=45 round=485 replies=157 sets=23 pending=0 attempted=0
+INTERRUPTED lane=46 round=482 replies=157 sets=23 pending=0 attempted=0
+INTERRUPTED lane=47 round=487 replies=149 sets=23 pending=0 attempted=0
+INTERRUPTED lane=48 round=482 replies=158 sets=23 pending=0 attempted=0
+INTERRUPTED lane=49 round=482 replies=148 sets=23 pending=0 attempted=0
+INTERRUPTED lane=50 round=480 replies=157 sets=23 pending=1 attempted=0
+INTERRUPTED lane=51 round=480 replies=164 sets=23 pending=0 attempted=0
+INTERRUPTED lane=52 round=486 replies=156 sets=23 pending=0 attempted=0
+INTERRUPTED lane=53 round=484 replies=152 sets=23 pending=0 attempted=0
+INTERRUPTED lane=54 round=482 replies=167 sets=23 pending=0 attempted=0
+INTERRUPTED lane=55 round=486 replies=166 sets=23 pending=0 attempted=0
+INTERRUPTED lane=56 round=480 replies=144 sets=23 pending=0 attempted=0
+INTERRUPTED lane=57 round=480 replies=152 sets=23 pending=0 attempted=0
+INTERRUPTED lane=58 round=484 replies=158 sets=23 pending=0 attempted=0
+INTERRUPTED lane=59 round=482 replies=178 sets=23 pending=0 attempted=0
+INTERRUPTED_END seed0=15204447588907054372 seed1=14687765300099996843 seed2=15038953809424516322 seed3=3469144765538471512
+CUT_SHA256 f7b2b00460f87b235642998824dd559b0a2c121ab3e1cb1da0745f4ab328edc5

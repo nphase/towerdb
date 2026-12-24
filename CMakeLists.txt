@@ -499,6 +499,8 @@ if(OpenSSL_FOUND)
     if(Python3_Interpreter_FOUND)
         add_test(NAME offline_fixture COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/offline_fixture.py
                  $<TARGET_FILE:towerd> $<TARGET_FILE:towerctl>)
+        add_test(NAME offline_cut COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/offline_cut.py
+                 $<TARGET_FILE:towerd> $<TARGET_FILE:towerctl>)
     endif()
 endif()
 if(Python3_Interpreter_FOUND)
@@ -580,6 +582,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME dense_index COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/dense_index.py)
     add_test(NAME join_cleanup COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/join_cleanup.py)
     add_test(NAME offline_results COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/offline_results.py)
+    add_test(NAME offline_cut_results COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/offline_cut_results.py)
     add_test(NAME mset_runs COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/mset_runs.py
              $<TARGET_FILE:insert_counts>)
     add_test(NAME inbox_trace COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/inbox_trace.py)

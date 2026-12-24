@@ -55,15 +55,33 @@ class Versions:
         if not self.owner_lanes:
             return [(self.socket_sets(i, sockets, self.counts[i % 20]), self.socket_sets(i, sockets, n))
                     for i, n in enumerate(prefix)]
-        # Hash each distinct mutated key once, even after multiple rotations.
-        totals, within = [0] * sockets, [0] * sockets
-        for lane, total in enumerate(self.counts):
+        totals = [0] * sockets
+        within = self._routed_counts(prefix, totals)
+        return list(zip(totals, within))
+
+    def confirmed_counts(self, prefix):
+        """Count only SETs through the verified prefix of each interrupted socket."""
+        if not self.owner_lanes:
+            return [self.socket_sets(i, len(prefix), n) for i, n in enumerate(prefix)]
+        return self._routed_counts(prefix)
+
+    def _routed_counts(self, prefix, totals=None):
+        # Each prefix is a cutoff in its original lane. After an interruption
+        # no socket can confirm a position past the furthest cutoff in that
+        # lane. A drained log still needs totals for the entire schedule.
+        sockets = len(prefix)
+        within = [0] * sockets
+        for lane, planned in enumerate(self.counts):
+            total = planned if totals is not None else max(prefix[lane::20])
+            if total > planned:
+                raise ValueError("interruption exceeds planned SETs")
             for pos in range(min(total, self.width)):
                 i = lane + 20 * self.group(lane, pos, sockets // 20)
-                totals[i] += 1 + (total - pos - 1) // self.width
+                if totals is not None:
+                    totals[i] += 1 + (total - pos - 1) // self.width
                 if pos < prefix[i]:
                     within[i] += 1 + (prefix[i] - pos - 1) // self.width
-        return list(zip(totals, within))
+        return within
 
     def version(self, offset):
         return self.history(offset)[0]

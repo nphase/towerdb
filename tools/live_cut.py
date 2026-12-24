@@ -76,7 +76,7 @@ def prefixes(plan, rows, windows):
         unresolved += busy
         replies += n
         acked += a
-    check([within for _, within in schedule.split_counts(prefix)] == [r["sets"] for r in rows],
+    check(schedule.confirmed_counts(prefix) == [r["sets"] for r in rows],
           "interrupted SET count contradicts schedule")
     check((unresolved or refused) and windows * rate <= replies < rate * seconds and acked,
           "no interrupted work or no acknowledged SETs")
@@ -92,6 +92,17 @@ def prefixes(plan, rows, windows):
 
 def inspect(log, state, owners, *, sealing=None):
     """Seal only after the live client's dedicated nonzero exit. Verify on every reopen."""
+    return _inspect(log, state.first, state.count, owners, hashlib.sha256(state.seed).digest(), sealing)
+
+
+def archived(log, live):
+    """Recheck a published transcript without the private value seed or permission to seal."""
+    fingerprint = bytes.fromhex(live["seed_sha256"])
+    check(len(fingerprint) == 32, "invalid archived fingerprint")
+    return _inspect(log, live["first"], live["count"], live["owners"], fingerprint, None)
+
+
+def _inspect(log, first, count, owners, fingerprint, sealing):
     digest = hashlib.sha256()
 
     def line():
@@ -104,11 +115,11 @@ def inspect(log, state, owners, *, sealing=None):
     check_send_policy(p)
     sockets, rate, seconds = p["clients"], p["rate"], p["seconds"]
     gap = p.get("read_seconds", 0)
-    check(p["keys"] == p["write_keys"] == state.count and p["live_first"] == state.first
+    check(p["keys"] == p["write_keys"] == count and p["live_first"] == first
           and p["preload_owners"] == owners and p["capacity"] == p["windows"] == p["verify_preload"] == 1
           and p.get("paired_pttl", 1) == 1
           and p["max_value_bytes"] == 8192 and p["max_key_bytes"] == 8 and p["stream_slots"] == 16384
-          and sockets in SOCKET_COUNTS and sockets <= state.count
+          and sockets in SOCKET_COUNTS and sockets <= count
           and (p.get("key_lanes") == 20 if sockets > 20 else "key_lanes" not in p)
           and p["live_format"] == (4 if gap else 5 if "owner_lanes" in p else 3 if sockets > 20 else 2)
           and 20 <= rate <= 10_000_000 and rate % 20 == 0 and 1 <= seconds <= 604800
@@ -126,7 +137,7 @@ def inspect(log, state, owners, *, sealing=None):
     name, *parts = line()
     preload = fields(parts)
     check(name == "PRELOAD" and preload["elapsed_ns"] and
-          (state.count + 6)//7 <= preload["groups"] <= min(state.count, (state.count + 48*owners)//7),
+          (count + 6)//7 <= preload["groups"] <= min(count, (count + 48*owners)//7),
           "missing verified preload")
     if gap:
         name, start = line()
@@ -150,7 +161,6 @@ def inspect(log, state, owners, *, sealing=None):
         check(name == "INTERRUPTED", "missing interruption record")
         rows.append(fields(parts))
         name, *parts = line()
-    fingerprint = hashlib.sha256(state.seed).digest()
     check(name == "INTERRUPTED_END" and fields(parts) == {
         f"seed{i}": int.from_bytes(fingerprint[i*8:i*8+8], "little") for i in range(4)
     }, "interruption does not match this journal")
@@ -162,7 +172,7 @@ def inspect(log, state, owners, *, sealing=None):
         log.write(seal)
     else:
         check(log.read(len(seal)+1) == seal, "invalid interruption checksum")
-    plan = dict(first=state.first, count=state.count, owners=owners, ttl_ms=p["churn_ms"],
+    plan = dict(first=first, count=count, owners=owners, ttl_ms=p["churn_ms"],
                 commands=rate*(seconds-gap), format=p["live_format"], sockets=sockets,
                 rate=rate, read_seconds=gap, seed_sha256=fingerprint.hex())
     if "owner_window" in p:

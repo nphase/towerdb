@@ -7,7 +7,7 @@ The [capacity workload](live-churn.md#run-on-a-dedicated-test-database) can lose
 1. Use a disposable, dedicated durable database. Keep the authenticated load client, completed SQLite journal and output on a separately powered host. Protect the journal and log against replacement. The checksum detects accidental damage. It cannot establish who wrote the file.
 2. [Load the fixture and run the timed client](live-churn.md#run-on-a-dedicated-test-database) from a fresh output directory. For a planned process-loss drill, wait for at least one full mixed `WINDOW` line, then stop only the test server abruptly. Leave the client running. The procedure also works with split connections, a GET-only interval or [prepared values](live-payloads.md) in their supported combinations.
 3. Preserve the failed run. A TLS send or receive failure, a five-second exchange timeout or a [recognized server refusal](owner-window.md#the-interrupted-runs) during timed traffic can produce `interrupted stream sealed for verify-cut` and a final `CUT_SHA256` line. Require both. A setup failure, process deadline, unrecognized reply, empty SET history, simultaneous client failure or truncated log cannot qualify. Never rerun against an already mutated fixture.
-4. Fence writers. Follow the [device recovery procedure](operations.md) before reattaching SPDK storage. Reopen the same database without initialization, with the original owner mapping, clock settings and durable mode. Keep other traffic off the database. With the same client environment as the load, run
+4. Fence writers. Follow the [device recovery procedure](operations.md) before reattaching SPDK storage. Before starting the server, [check the stopped image against the interrupted stream](offline-cut.md) and save the receipt. Reopen the same database without initialization, with the original owner mapping, clock settings and durable mode. Keep other traffic off the database. With the same client environment as the load, run
 
 ```sh
 python3 -B tools/live_churn.py verify-cut "$run/ids.db" "$run/stream.txt" \
@@ -32,6 +32,7 @@ The verifier waits through the configured TTL, then checks each GET and PTTL. Pe
 | `pending_previous` | Only the previous state matched. |
 | `pending_attempted` | Only the attempted state matched. Its reply remains unconfirmed. |
 | `pending_indistinguishable` | Both candidates expired. Absence cannot tell which version survived. |
+| `pending_outcomes` | One entry per pending SET in offset order. Compare these with the stopped image using [compare_cut.py](../tools/compare_cut.py). |
 
 The three pending counts must add up to the number of unresolved SETs, both overall and on each storage owner. The verifier reconciles surviving values with DBSIZE and each owner's INFO count. Only the last surviving state per key is observable. Later overwrites, expiry and an accepted unresolved SET can hide the earlier write. Record the number of unresolved SETs separately from acknowledged writes.
 
@@ -69,6 +70,7 @@ All 12 unresolved SETs matched the attempted version after restart. They remain 
 Run from the isolated [SPDK build environment](idle-drain.md#reproduce) with a new output directory.
 
 ```sh
+cmake --build . --target towerctl
 python3 -B /src/ci/timeout_trial.py /out/timeout
 python3 -B /src/tests/interrupted_recovery.py
 ```

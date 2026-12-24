@@ -211,10 +211,21 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             # while the scratch directory and original witness still exist.
             if b"interrupted stream sealed for verify-cut" in (error.stderr or b""):
                 try:
+                    import offline_live
                     with target(root, media, epoch + 1) as counters:
+                        # Older timing-only images build just towerd and the load tools.
+                        # Preserve their network diagnostic. Never skip a failed inspection.
+                        stopped = None
+                        if Path("towerctl").is_file():
+                            stopped = recovery_audit.cut_start(folder, witness, counters, "set",
+                                                               opts["nvme_set"], OWNERS, opts["limit"])
+                        else:
+                            print("towerctl unavailable, network recovery only", file=sys.stderr)
                         with serve(OWNERS, "--ring", "--ring-start-pct", str(reopen_pct), **opts) as (proc, client):
                             report = invoke(client, folder, tool, "verify-cut", witness, folder/"stream.txt",
                                             *host, "--workers", "4", *verifier)
+                            if stopped is not None:
+                                offline_live.compare_cut(stopped, report)
                             check(report["checked"] == count and not report["complete"],
                                   "incomplete interruption scan")
                             if owner_lanes and paired_verifier:

@@ -1,0 +1,26 @@
+keys=16000 max_value_bytes=8192 clients=20 rate=16000 seconds=70 capacity=1 live_format=4 live_first=99999984000 max_key_bytes=8 write_keys=16000 churn_ms=100 read_seconds=10 capture_cpu=1 capture_first=1 capture_last=3 pin_workers=1 prepare_depth=16 preload_owners=4 verify_preload=1 windows=1 stream_slots=16384 poll_workers=2
+PRELOAD groups=2300 elapsed_ns=576627542
+SCHEDULE_NS 516536763402
+WINDOW second=1 gets=13600 sets=2400 refused=0 late=5126 backlog=14 p99_ns=48496639 p999_ns=56229887 max_ns=62710167 dispatch_p99_ns=47579135 rtt_p99_ns=3203071 set_p99_ns=49086463 blocked_ns=44956705108 other_ns=412452657 peak_kib=46164
+INTERRUPTED lane=0 round=815 replies=815 sets=123 pending=1 attempted=0
+INTERRUPTED lane=1 round=815 replies=815 sets=122 pending=1 attempted=0
+INTERRUPTED lane=2 round=815 replies=815 sets=122 pending=1 attempted=0
+INTERRUPTED lane=3 round=815 replies=815 sets=122 pending=1 attempted=0
+INTERRUPTED lane=4 round=815 replies=815 sets=122 pending=1 attempted=0
+INTERRUPTED lane=5 round=815 replies=815 sets=122 pending=1 attempted=16306
+INTERRUPTED lane=6 round=815 replies=815 sets=123 pending=1 attempted=0
+INTERRUPTED lane=7 round=815 replies=815 sets=123 pending=1 attempted=0
+INTERRUPTED lane=8 round=815 replies=815 sets=122 pending=1 attempted=0
+INTERRUPTED lane=9 round=815 replies=815 sets=122 pending=1 attempted=0
+INTERRUPTED lane=10 round=815 replies=815 sets=122 pending=1 attempted=0
+INTERRUPTED lane=11 round=815 replies=815 sets=122 pending=1 attempted=0
+INTERRUPTED lane=12 round=815 replies=815 sets=122 pending=1 attempted=16313
+INTERRUPTED lane=13 round=814 replies=814 sets=122 pending=1 attempted=16294
+INTERRUPTED lane=14 round=815 replies=815 sets=123 pending=1 attempted=0
+INTERRUPTED lane=15 round=814 replies=814 sets=122 pending=1 attempted=0
+INTERRUPTED lane=16 round=814 replies=814 sets=122 pending=1 attempted=0
+INTERRUPTED lane=17 round=814 replies=814 sets=122 pending=1 attempted=0
+INTERRUPTED lane=18 round=814 replies=814 sets=122 pending=1 attempted=0
+INTERRUPTED lane=19 round=814 replies=814 sets=122 pending=1 attempted=0
+INTERRUPTED_END seed0=13514713593388239820 seed1=10235582268078021669 seed2=12493504841461082579 seed3=17460883523748919934
+CUT_SHA256 112e7b6f5ed6ab5a380d4c4a75295523b3aee33813d558f87d317de139086aa3

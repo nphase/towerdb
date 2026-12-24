@@ -18,6 +18,8 @@ from network_trial import ROOT, process, wait_port
 from resume_capacity import HOST, LOADER, TRANSPORT, certificates, env, kill, serve, target
 import capacity_journal
 import live_cut
+import offline_live
+from recovery_audit import cut_start
 
 
 KEYS = 1000
@@ -160,6 +162,7 @@ def compare(root, out, writer, window, replacement):
     with target(root, images, 3) as counters:
         raw = subprocess.check_output(["taskset", "-c", "2", "./towerctl", "verify-tcp",
                                        TRANSPORT, "1", "2048"], timeout=45)
+        stopped = cut_start(out, witness, counters, "tcp", TRANSPORT, 1, 2048)
         if replacement:
             snapshot("backup-tcp", TRANSPORT, root/"backup")
         offline_stats = counters()
@@ -172,6 +175,9 @@ def compare(root, out, writer, window, replacement):
         state = capacity_journal.read(db)
         cut = live_cut.inspect(stream, state, 1)
         timed = check_values(records(original, offline), state, cut, time.time_ns()//1_000_000)
+        row = stopped["owners"][0]
+        check(all(row[k] == v for k, v in offline.items()) and row["retained"] == len(timed),
+              "stopped scan differs from direct image replay")
     extra = {}
     controller = 0
     if replacement:
@@ -190,11 +196,16 @@ def compare(root, out, writer, window, replacement):
         shutil.copyfile(source, device)
         check(checksum(device) == digest, "changed image before restart")
         with target(root, images, epoch) as counters:
+            if replacement and epoch == 1:
+                restored = cut_start(out, witness, counters, "tcp", options["transport"], 1, 2048, replacement=True)
+                check(restored == dict(stopped, read_ops=restored["read_ops"], read_bytes=restored["read_bytes"]),
+                      "different interrupted values after restore")
             with serve(1, "--ring", "--ring-start-pct", "95", "--expiry-budget", "1", seastar=runtime == "seastar",
                        **options) as (proc, client):
                 opening = client.info()
                 receipt = json.loads(subprocess.check_output(
                     [sys.executable, "-B", TOOL, "verify-cut", *args], env=env, timeout=60))
+                offline_live.compare_cut(stopped, receipt)
                 check(receipt["checked"] == KEYS and not receipt["complete"] and
                       receipt["interrupted"]["complete_seconds"] >= window, "incomplete interrupted scan")
                 closing = client.info()

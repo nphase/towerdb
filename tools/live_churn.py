@@ -92,6 +92,8 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS, *, na
     completed = result.get("completed_per_lane")
     prefix = None if completed is None else [writes(i, n) for i, n in enumerate(completed)]
     cut = result.get("interrupted")
+    # Each worker owns disjoint IDs. Keep only unresolved SETs (at most one per socket).
+    pending_outcomes = {}
     if cut:
         prefix = cut["prefix"]
     elif plan["format"] in (3, 5):
@@ -133,6 +135,7 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS, *, na
                             matches = outcome is not None
                             if matches:
                                 counts["pending_" + outcome][shard] += 1
+                                pending_outcomes[offset] = outcome
                         require(matches and ttl == (-2 if missing else -1),
                                 f"recovery mismatch at ID {i} version {v}")
                         counts["keys"][shard] += 1
@@ -172,7 +175,9 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS, *, na
                 and sum(resolved.values()) == len(cut["pending"])
                 and all(sum(counts[k][i] for k in resolved) == row["pending_sets"]
                         for i, row in enumerate(cut["by_owner"])), "invalid interrupted recovery counts")
-        result = dict(result, **resolved)
+        require(pending_outcomes.keys() == cut["pending"].keys(), "missing interrupted outcomes")
+        result = dict(result, **resolved, pending_outcomes=[
+            dict(offset=i, outcome=pending_outcomes[i]) for i in sorted(pending_outcomes)])
     else:
         validate(counts, versions.coverage(plan["ttl_ms"]))
         if "owner_window" in result:
