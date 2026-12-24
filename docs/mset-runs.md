@@ -96,6 +96,23 @@ All three openings verified the same 15,001 persistent values and 999 expiration
 
 The second minute overlapped the local regression suite. Its scheduled GET p99 reached 7.424 seconds. This run tests the restore procedure under backlog. All controllers shared one VM and underlying storage. Independent hardware, power-loss behavior and sustained latency remain open.
 
+## Repeating the workload from a clean build
+
+The [repeat](results/mset-repeat/) used a fresh build directory and the reproduction commands below. The [eight new loads](results/mset-repeat/runs.jsonl) matched the original per-controller counts. Combining took 11.46–14.22 seconds and the controls took 22.98–27.68 seconds. All 524,480 restart checks and [16 process cuts](results/mset-repeat/cuts.jsonl) passed. The [interrupted load](results/mset-repeat/resume.jsonl) reused 32,921 records beyond the journal and wrote 163,687. Both runs verified every one of the 262,144 records.
+
+The first minute in each pair uses a fresh initial load, runs mixed traffic, then reopens the source. The second uses another fresh load, runs the same schedule, then exports a backup and restores two layouts. The [repeat’s first](results/mset-repeat/mixed/stream.txt) and [second](results/mset-repeat/replacements/stream.txt) minutes ran without the concurrent local regression suite. Every trial had 153,000 reads and 27,000 acknowledged writes after draining. Peak backlog is the largest unfinished count sampled at a one-second boundary. The [report](../ci/mset_repeat.py) uses each connection’s completion count and the rotating 85/15 schedule to separate reads and writes by the deadline.
+
+| Minute | GET p99 ms | Peak backlog | Seconds ending ≥3,000 behind | GETs by 60 s | SETs by 60 s | Remaining | Drain ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Original 1 | 338.69 | 1,172 | 0 | 153,000 | 26,998 | 2 | 2.79 |
+| Original 2 | 7,423.92 | 21,694 | 30 | 153,000 | 27,000 | 0 | 0.00 |
+| Repeat 1 | 338.69 | 925 | 0 | 152,994 | 26,997 | 9 | 8.20 |
+| Repeat 2 | 9,395.24 | 23,017 | 56 | 133,442 | 23,541 | 23,017 | 8,732.78 |
+
+The worst run acknowledged 23,541 SETs by the deadline. The remaining 3,459 SETs and 19,558 GETs finished during the next 8.73 seconds. Even the slowest owner had already covered a full log span by 60 seconds. A turnover check alone would miss this backlog. The [source](results/mset-repeat/replacements/verified.json) and both [ordinary](results/mset-repeat/replacements/O/verified.json) and [rotated](results/mset-repeat/replacements/R/verified.json) replacements passed all 48,000 checks. All expirations had already been removed from the index, so reopening wrote zero pages.
+
+The larger tail appeared in the second minute of both pairs. Export starts after the timed client finishes. The workload has a fixed order, different populations of values and shared virtual storage. It cannot establish what caused the stalls. A follow-up should vary run order and record storage command timing during the buildup.
+
 ## Reproduce
 
 The tables above use checked-in results. Generate them and run the independent small-range checks from the repository root.
@@ -105,6 +122,7 @@ cmake -S . -B build
 cmake --build build --target insert_counts
 python3 -B ci/mset_report.py
 python3 -B ci/mset_restore.py
+python3 -B ci/mset_repeat.py
 python3 -B ci/resume_report.py docs/results/docker-mset-resume.jsonl
 python3 -B tests/mset_runs.py ./build/insert_counts
 python3 -B tools/stream_check.py --deadlines docs/results/docker-mset-churn.txt
@@ -137,6 +155,7 @@ docker run --rm --network none --shm-size=2g -v "$PWD:/src:ro" -v "$out:/out" \
 sed -n 's/^MSET_RESULT //p' "$out/cuts.log" > "$out/cuts.jsonl"
 python3 -B ci/mset_report.py "$out"
 python3 -B ci/mset_restore.py "$out/replacements"
+python3 -B ci/mset_repeat.py "$out"
 python3 -B ci/resume_report.py "$out/resume.jsonl"
 python3 -B tools/stream_check.py --deadlines "$out/mixed/stream.txt"
 ```

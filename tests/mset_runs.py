@@ -13,6 +13,7 @@ from reactor_group import key_hash
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci"))
 import mset_report as runs
+import mset_repeat
 import mset_restore
 import resume_report
 
@@ -124,7 +125,13 @@ wrong[1]["recovery_bytes"][2] += 4096
 rejects(mset_restore.validate, wrong, stream)
 
 doc = (root/"docs/mset-runs.md").read_text()
+repeat = runs.RESULTS/"mset-repeat"
+rows, timeline = mset_restore.load(repeat/"replacements")
+wrong = deepcopy(rows[0])
+wrong["recovered"]["owner_counts"]["sets_in_window"][1] += 1
+rejects(mset_repeat.timed, wrong, timeline, repeat/"replacements/stream.txt")
 for fn, args in ((runs.report, ()), (resume_report.report, (resume,)),
+                 (mset_repeat.report, (repeat,)),
                  (mset_restore.report, (restored, stream))):
     out = StringIO()
     with redirect_stdout(out):

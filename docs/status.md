@@ -289,6 +289,8 @@ In the [single-shard runtime comparison](desktop-path.md), Seastar reached 325 a
 
 ## What the capacity tests prove
 
+**Finishing by the deadline.** In [four mixed minutes](mset-runs.md#repeating-the-workload-from-a-clean-build), all four owners wrote enough to cover a full log span before 60 seconds. The worst minute still needed 8.73 more seconds to finish 19,558 GETs and 3,459 durable SETs. Its scheduled GET p99 reached 9.40 seconds. The two fresh restores and the original agreed on every record.
+
 [Combining writes inside MSETNX](mset-runs.md) cut controller write commands from 74,950 to 28,134 in each of four matched pairs. All eight 65,560-record loads passed restart verification. A separate interruption recovered 262,144 records. Counting all 100 billion IDs predicts 28.79 billion data commands with 64 owners. The scan allocated no payload storage. Keep combining opt-in for initial loads. In the [mixed recovery check](mset-runs.md#mixed-traffic-after-loading), all 27,000 durable SETs succeeded but GET p99 reached 338.69 ms.
 
 In [two paired million-record restarts](live-capacity.md#million-record-recovery-comparison), bounded read-ahead cut open time from 78.346 to 19.097 seconds and from 71.931 to 16.968 seconds. All 8.192 GB of payload matched after every restart. The controllers served 93,769 startup read commands instead of 2,000,016. This result measures file-backed SPDK recovery inside a running VM.
