@@ -201,8 +201,8 @@ def record(folder, origin, samples, commands, quiet, groups, clock, workers):
                 replay=queue_clock.replay(exchanges, MODES+OWNER))
 
 
-def collect(folder, mode):
-    r = queue_clock.collect(folder, "timed" if mode == "rx" else mode, False, record)
+def collect(folder, mode, endpoints=record):
+    r = queue_clock.collect(folder, "timed" if mode == "rx" else mode, False, endpoints)
     if "arrival" in r:
         r["rx"] = r.pop("arrival")
     witness = json.loads((folder/"witness").read_bytes())
@@ -281,8 +281,8 @@ def verify_rx(r):
               "inconsistent owner replay")
 
 
-def verify(rows):
-    schedule = [(case,"timed" if mode == "rx" else mode,flags) for case,mode,flags in cases()]
+def verify(rows, trials=cases):
+    schedule = [(case,"timed" if mode == "rx" else mode,flags) for case,mode,flags in trials()]
     queue_clock.verify(rows, schedule=schedule)
     for row, (_,mode,_) in zip(rows,schedule,strict=True):
         m, cpu = row["info"], row["server_cpu"]

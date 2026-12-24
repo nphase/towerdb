@@ -89,6 +89,7 @@ struct Inbox {
     std::atomic<size_t> logical = 0, hits = 0, misses = 0, commands = 0, rejected = 0;
     std::atomic<size_t> get_sector_bytes = 0, trimmed_gets = 0, get_bytes_saved = 0;
     std::atomic<size_t> shared_gets = 0, shared_get_pages = 0;
+    std::atomic<size_t> extra_get_polls = 0, useful_get_polls = 0, extra_get_completions = 0;
     std::atomic<size_t> cached_gets = 0, unplanned_gets = 0, cached_expiry_sources = 0;
     std::atomic<size_t> inflight = 0, submitted = 0, commits = 0, publishing = 0;
     std::atomic<size_t> storage_refusals = 0, key_limit_refusals = 0;

@@ -112,6 +112,7 @@ struct Config {
     bool publish_during_gets = false, reclaim_probes = false, join_reclaim_set = false;
     bool sector_gets = false;
     bool group_probes = false, early_probes = false, async_mget = false, share_gets = false;
+    bool poll_gets_before_service = false;
     bool defer_follower_probes = false;
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
@@ -240,6 +241,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--sector-gets") {
             c.sector_gets = true;
+            continue;
+        }
+        if (k == "--poll-gets-before-service") {
+            c.poll_gets_before_service = true;
             continue;
         }
         if (k == "--share-gets") {
@@ -586,6 +591,8 @@ Config options(int argc, char** argv) {
     }
     if (c.sector_gets && (!c.reactor || c.read_depth < 2 || !c.file.empty() || c.cache_mib))
         throw std::invalid_argument("--sector-gets requires SPDK, --reactor, --read-depth at least 2 and no page cache");
+    if (c.poll_gets_before_service && (!c.reactor || c.read_depth < 2 || !c.file.empty()))
+        throw std::invalid_argument("--poll-gets-before-service requires SPDK, --reactor and --read-depth at least 2");
     if (c.share_gets && (!c.reactor || c.read_depth < 2 || !c.file.empty()))
         throw std::invalid_argument("--share-gets requires SPDK, --reactor and --read-depth at least 2");
     if (c.async_mget && (!c.yield_reads || !c.overlap || c.read_depth < 2 || !c.file.empty()))
@@ -949,6 +956,11 @@ struct Server {
             inbox->get_sector_bytes = reactor->get_sector_bytes();
             inbox->trimmed_gets = reactor->trimmed_gets;
             inbox->get_bytes_saved = reactor->get_bytes_saved;
+        }
+        if (cfg.poll_gets_before_service) {
+            inbox->extra_get_polls = reactor->extra_get_polls;
+            inbox->useful_get_polls = reactor->useful_get_polls;
+            inbox->extra_get_completions = reactor->extra_get_completions;
         }
         if (cfg.share_gets) {
             inbox->shared_gets = reactor->shared_gets;
@@ -1397,6 +1409,11 @@ struct Server {
                     field(prefix + "trimmed_gets", peer.trimmed_gets);
                     field(prefix + "get_bytes_saved", peer.get_bytes_saved);
                 }
+                if (cfg.poll_gets_before_service) {
+                    field(prefix + "extra_get_polls", peer.extra_get_polls);
+                    field(prefix + "useful_get_polls", peer.useful_get_polls);
+                    field(prefix + "extra_get_completions", peer.extra_get_completions);
+                }
                 if (cfg.share_gets) {
                     field(prefix + "shared_gets", peer.shared_gets);
                     field(prefix + "shared_get_pages", peer.shared_get_pages);
@@ -1510,6 +1527,12 @@ struct Server {
             field("get_sector_bytes", reactor->get_sector_bytes());
             field("trimmed_gets", reactor->trimmed_gets);
             field("get_bytes_saved", reactor->get_bytes_saved);
+        }
+        field("poll_gets_before_service", cfg.poll_gets_before_service);
+        if (cfg.poll_gets_before_service && !group) {
+            field("extra_get_polls", reactor->extra_get_polls);
+            field("useful_get_polls", reactor->useful_get_polls);
+            field("extra_get_completions", reactor->extra_get_completions);
         }
         field("share_gets", cfg.share_gets);
         if (cfg.share_gets && !group) {
@@ -2775,6 +2798,12 @@ struct Server {
             // EINTR leaves the state intact. An outstanding arm forces a
             // nonblocking retry, so no reply is consumed without service().
             bool notified = cfg.adaptive_wake && inbox->finish_poll();
+            if (cfg.poll_gets_before_service && reactor->poll_gets_before_service() && inbox) {
+                // Forward newly ready GET replies without accepting a second
+                // batch of commands. Local outputs are serviced below.
+                snapshot();
+                deliver();
+            }
             if (cfg.poll_us && (events > 0 || notified))
                 poll_until = steady_clock::now() + microseconds(cfg.poll_us);
             if (fds[1].revents & POLLIN) {

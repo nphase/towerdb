@@ -34,6 +34,8 @@ The [conditional insert comparison](mset-runs.md) found work the owner can combi
 
 [Counting completed requests per connection](turnover.md) measures foreground progress without retaining the timing of every operation. A complete recovery after draining can hide how far an owner fell behind during the run. Require the same per-owner counts by the scheduled deadline when comparing future runtime and cleanup policies.
 
+[One extra check for completed GETs](get-poll.md) illustrates why a reactor change needs a client measurement. It finished 761,560 GETs before ordinary socket service, yet scheduled GET p99 improved in only three of eight matched comparisons. Keep maintenance and publication on their regular budgets. Count completions separately from deadline misses, and include the time a request waits behind earlier replies.
+
 [Sharing an outstanding read](shared-gets.md) keeps the work local to a single owner and uses its existing request limit. Verify the effect on device traffic separately from the effect on client latency. Both native and Seastar saved reads on a popular key. The four-owner case showed that fewer transfers can still coincide with a large backlog.
 
 [Giving a queued SET group one automatic cleaning turn](yield-reclaim.md) tests foreground priority with a bound on how often it can delay reclamation. Count actual grants, check that cleanup completes during idle periods on native and Seastar, and compare the wait for each operation against time behind prior replies on its connection. Use a matched run without tracing to decide whether to promote the policy.

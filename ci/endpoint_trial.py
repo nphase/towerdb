@@ -129,6 +129,12 @@ def trial(root, out, case, mode, center=None, changes=None, witness=False, meter
                     "ring_async_extents", "ring_extra_slices", "expiry_commits", "probe_reads"))
                 if end["wide_reclaim"]:
                     keys += tuple(f"reactor_{i}_ring_wide_commits" for i in range(4))
+                if "poll_gets_before_service" in end:
+                    keys += ("poll_gets_before_service",)
+                    keys += tuple(f"reactor_{i}_async_gets" for i in range(4))
+                    if end["poll_gets_before_service"]:
+                        keys += tuple(f"reactor_{i}_{k}" for i in range(4) for k in (
+                            "extra_get_polls", "useful_get_polls", "extra_get_completions"))
             row = dict(case=case, status=0, info={k:end[k] for k in keys}, written=media(),
                        expiry_watch=int(timed), binary=digest(Path(server)), client_binary=digest(Path(client)),
                        client_system="Linux", target_binary=digest(Path("tower_reads") if target is not None else

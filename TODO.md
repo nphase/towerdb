@@ -162,6 +162,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Pair the client send and socket counters with server poll and TLS times](docs/request-delivery.md) and check all 960,000 exchanges against the request log. Validate both forced restarts locally.
 - [x] [Measure the client write, server poll, TLS read, readiness and reply](docs/delivery-cache.md) with per-connection TCP counters for eight matched cache and response-control trials. Trace the queue ahead of the worst scheduled GET.
 - [x] [Check for other readable sockets on the same server thread](docs/cleaner-duty.md#what-happened-on-the-slowest-sockets) during the longest GET round trips. Bound gaps in server time and count shared poll calls once.
+- [x] [Test one more GET completion check before socket service](docs/get-poll.md) on native and Seastar. Check durable publication faults, pipelined visibility and cross-runtime recovery. Compare scheduled tail latency on ordinary and traced native builds.
+- [ ] Repeat the matched GET completion comparison on independent client and storage hosts. Record the first missed deadline per connection, GET service time, SET queue time and CPU cost alongside every accepted write. Keep the extra check disabled until scheduled GET p99 improves consistently.
+
 - [x] [Compare Linux receive timestamps with entry to and return from the server poll](docs/receive-clock.md). Check TLS byte counts, the clock offset, prior replies, storage intervals and ordinary binaries under the same schedule.
 - [ ] Isolate kernel delivery from server poll scheduling for delays like [slot 712,232](docs/paired-ssd.md#the-largest-individual-delays). Repeat the 8 KiB response control on closer host placements.
 - [x] [Partition owner waits](docs/delivery-cache.md#which-work-overlapped-the-queue) by earlier and later requests, cleaning and expiry. Include the 17-exchange queue and both cached repeats.

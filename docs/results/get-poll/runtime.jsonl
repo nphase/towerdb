@@ -1,0 +1,4 @@
+{"async_gets": 6800, "checked": 120, "cleanups": 654, "gets": 6800, "poll_gets_before_service": 0, "read_depth": 8, "refused": 0, "reopened_seastar": true, "seastar": false, "sets": 1200, "wraps": 16}
+{"async_gets": 6800, "checked": 120, "cleanups": 609, "extra_get_completions": 3272, "extra_get_polls": 15680, "gets": 6800, "poll_gets_before_service": 1, "read_depth": 8, "refused": 0, "reopened_seastar": true, "seastar": false, "sets": 1200, "useful_get_polls": 2178, "wraps": 15}
+{"async_gets": 6800, "checked": 120, "cleanups": 618, "gets": 6800, "poll_gets_before_service": 0, "read_depth": 8, "refused": 0, "reopened_seastar": false, "seastar": true, "sets": 1200, "wraps": 15}
+{"async_gets": 6800, "checked": 120, "cleanups": 608, "extra_get_completions": 2471, "extra_get_polls": 16826, "gets": 6800, "poll_gets_before_service": 1, "read_depth": 8, "refused": 0, "reopened_seastar": false, "seastar": true, "sets": 1200, "useful_get_polls": 1619, "wraps": 14}

@@ -1258,6 +1258,9 @@ template <class Clock> class BasicReactor {
             if (!copy_pending && reclaim_trace)
                 reclaim_trace->loaded = clock.point();
         }
+        consume_gets();
+    }
+    void consume_gets() {
         static_assert(AsyncReader::limit <= 64);
         uint64_t retry = 0;
         for (size_t i = 0; i < slots.size(); ++i) {
@@ -1404,6 +1407,25 @@ template <class Clock> class BasicReactor {
     }
     size_t get_sector_bytes() const { return sector_size; }
     size_t shared_gets = 0, shared_get_pages = 0;
+    size_t extra_get_polls = 0, useful_get_polls = 0, extra_get_completions = 0;
+    // One optional check before servicing sockets or waking Seastar waiters.
+    // Poll the shared queue pair, but leave the writer, probes, maintenance
+    // and MGET on the ordinary turn. Never refill a budget or resume a queue
+    // here. Count logical GETs, including detached and shared readers.
+    bool poll_gets_before_service() {
+        if (!pending)
+            return false;
+        WorkProfile::Scope poll(db.work, WorkProfile::progress);
+        ++extra_get_polls;
+        const auto before = pending;
+        reader->poll_reads();
+        consume_gets();
+        if (before == pending)
+            return false;
+        ++useful_get_polls;
+        extra_get_completions += before - pending;
+        return true;
+    }
     void enable_shared_gets() {
         if (!reader)
             throw std::invalid_argument("shared GETs require asynchronous reads");

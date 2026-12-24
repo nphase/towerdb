@@ -53,6 +53,8 @@ class SeastarShard {
                 if (!pure_poll())
                     return false;
                 shard.db.reactor->advance();
+                if (shard.db.cfg.poll_gets_before_service)
+                    shard.db.reactor->poll_gets_before_service();
                 auto& work = shard.waiting;
                 for (size_t i = 0; i < work.size();) {
                     auto* p = work[i];

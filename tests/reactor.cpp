@@ -280,7 +280,7 @@ void page_boundaries() {
     }
 }
 
-void shared_gets(bool enabled, bool sectors = false) {
+void shared_gets(bool enabled, bool sectors = false, bool extra = false) {
     Media io;
     Engine db(io, 32, true, Engine::Format::ring);
     std::string key(256, '\0'), prior(8192, 'x');
@@ -308,8 +308,19 @@ void shared_gets(bool enabled, bool sectors = false) {
     require(r.shared_get_pages == 3 * r.shared_gets);
     require(r.trimmed_gets == (sectors ? r.submitted : 0));
     require(r.get_bytes_saved == 3584 * r.trimmed_gets);
-    for (int i = 0; i < 4 && !io.order.empty(); ++i)
-        r.advance();
+    if (extra) {
+        io.hold_slot = io.order.back();
+        require(!r.poll_gets_before_service() && r.extra_get_polls == 1 && !r.useful_get_polls);
+        io.hold_slot = SIZE_MAX;
+        for (int i = 0; i < 4 && !io.order.empty(); ++i)
+            require(r.poll_gets_before_service());
+        require(!r.poll_gets_before_service() && r.useful_get_polls == (enabled ? 1u : 4u) &&
+                r.extra_get_polls == 1 + r.useful_get_polls && r.extra_get_completions == 4);
+        require(r.waiting() == 2 && io.sequence.empty());
+    } else {
+        for (int i = 0; i < 4 && !io.order.empty(); ++i)
+            r.advance();
+    }
     require(io.released == (enabled ? 1u : 4u) && before.output == bulk(prior) &&
             also.output == bulk(prior) && expired.output == "$-1\r\n" && resp3.output == "_\r\n");
     require(writer.output.empty() && after.output.empty());
@@ -356,7 +367,7 @@ void shared_packed(bool collision, bool sectors = false) {
     require(!a.awaiting_reply && a.output == bulk("first") && r.cached_gets == 1);
 }
 
-void compact_chain(bool oldest, bool sectors, bool detach, bool dense) {
+void compact_chain(bool oldest, bool sectors, bool detach, bool dense, bool extra = false) {
     Media io;
     io.oldest_first = oldest;
     Engine db(io, dense ? 34 : 32, true, Engine::Format::ring, {},
@@ -391,6 +402,11 @@ void compact_chain(bool oldest, bool sectors, bool detach, bool dense) {
     if (detach)
         r.disconnect(c);
     clock.wall = 1002; // TTL decisions must survive follow-up reads.
+    if (extra) {
+        for (int i = 0; i < 8 && !io.order.empty(); ++i)
+            r.poll_gets_before_service();
+        require(io.order.empty() && r.extra_get_completions == 4 && r.extra_get_polls == io.released);
+    }
     r.shutdown();
     io.forbid_sync = false;
     require(a.output == bulk(std::string(8192, 1)) && b.output == bulk(std::string(8192, 2)));
@@ -402,11 +418,17 @@ void compact_chain(bool oldest, bool sectors, bool detach, bool dense) {
         ReplyTarget retry;
         io.forbid_sync = true;
         send(r, retry, {"GET", keys[2]});
-        r.advance();
+        if (extra)
+            require(!r.poll_gets_before_service()); // alias, no completed GET
+        else
+            r.advance();
         require(r.submitted == 8 && io.released == 7 && io.order.size() == 1);
         io.truncate_slot = io.order.front();
         try {
-            r.advance();
+            if (extra)
+                r.poll_gets_before_service();
+            else
+                r.advance();
             require(false);
         } catch (const std::runtime_error& e) {
             require(View(e.what()) == "invalid DMA read size");
@@ -1524,7 +1546,7 @@ void reclaim_read_cache() {
         require(recovered.get(k, 0)->value == std::string(8192, k[0]));
 }
 
-void reclaim_resume(bool enable) {
+void reclaim_resume(bool enable, bool extra = false) {
     Media io;
     Engine db(io, 32, true, Engine::Format::ring);
     const std::string value(8192, 'v');
@@ -1547,8 +1569,16 @@ void reclaim_resume(bool enable) {
     send(r, set, {"SET", "c", "new"});
     send(r, dependent, {"GET", "c"});
     r.disconnect(gone);
-    r.advance();
-    r.advance();
+    if (extra) {
+        auto copy = r.copy_inflight();
+        require(r.poll_gets_before_service() && r.poll_gets_before_service() &&
+                !r.poll_gets_before_service());
+        require(r.extra_get_polls == 2 && r.extra_get_completions == 2 && copy == r.copy_inflight());
+        require(r.reclaiming() && io.sequence.empty());
+    } else {
+        r.advance();
+        r.advance();
+    }
     require(one.output == bulk(value) && two.output == bulk(value));
     require(r.waiting() == 5 && !r.resumed_gets && r.copy_inflight());
     // The source window has exhausted its GET allowance. Reclaim must
@@ -2544,7 +2574,7 @@ void reclaim_failure(int fault, bool coalesce = false, bool combine_reads = fals
         require(io.sequence.empty());
 }
 
-void publication(int fault, bool nx) {
+void publication(int fault, bool nx, bool extra = false) {
     Media io;
     Engine db(io, 64, true);
     db.put({"other", "safe"});
@@ -2568,6 +2598,13 @@ void publication(int fault, bool nx) {
         send(r, dependent, {"GET", "pair"});
         require(dependent.awaiting_reply && dependent.output.empty() && r.waiting() == 1);
         require(writer.awaiting_reply && io.sequence == "D");
+        if (extra) {
+            require(r.poll_gets_before_service() && !r.poll_gets_before_service());
+            require(!cold.awaiting_reply && r.extra_get_polls == 1 && r.extra_get_completions == 1);
+            require(writer.awaiting_reply && writer.output.empty() && dependent.awaiting_reply &&
+                    dependent.output.empty() && r.waiting() == 1 && io.sequence == "D" &&
+                    !io.polled && db.epoch() == epoch && io.barriers == barriers);
+        }
         while (dependent.awaiting_reply)
             r.advance();
     } catch (const Fault&) {
@@ -4594,6 +4631,9 @@ int main() {
     cached();
     read_slots();
     for (bool option : {false, true}) {
+        reclaim_resume(option, true);
+        shared_gets(option, false, true);
+        shared_gets(option, true, true);
         shared_gets(option);
         shared_packed(option);
         shared_bad_read(option);
@@ -4604,8 +4644,10 @@ int main() {
     for (bool oldest : {false, true})
         for (bool sectors : {false, true})
             for (bool detach : {false, true})
-                for (bool dense : {false, true})
+                for (bool dense : {false, true}) {
                     compact_chain(oldest, sectors, detach, dense);
+                    compact_chain(oldest, sectors, detach, dense, true);
+                }
     sector_slices(Engine::Format::ring);
     sector_slices(Engine::Format::banks);
     shared_sparse();
@@ -4838,6 +4880,8 @@ int main() {
     for (int i = -1; i < 10; ++i) {
         publication(i, false);
         publication(i, true);
+        publication(i, false, true);
+        publication(i, true, true);
     }
     for (int i = 0; i < 4; ++i)
         failure(i);
