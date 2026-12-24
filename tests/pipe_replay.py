@@ -23,6 +23,7 @@ import pipe_overlap as overlap
 import probe_hosts as probes
 import qpair_clock as clock
 import qpair_report as polls
+import isolated_hosts as isolated
 from pipe_stall import analyze
 
 
@@ -145,6 +146,22 @@ class Replay(unittest.TestCase):
                 polls.verify_row(r,True)
         with self.assertRaises(ValueError):
             polls.verify(rows,False)
+
+    def test_isolated_plan(self):
+        arms = isolated.ARMS
+        self.assertEqual(len({c[0] for c,_ in arms}),8)
+        self.assertEqual([d for _,d in arms],[0,250,250,0,0,250,250,0])
+        for i,(case,delay) in enumerate(arms):
+            command = pair.command(isolated.DB,ROOT,case)
+            self.assertEqual(command[-4:],["20","8000","60","58000"])
+            self.assertEqual("--trace-requests" in command,i in (0,1,6,7))
+        route = isolated.target_route("TWR0123456789abcdef")
+        self.assertIn("traddr:10.77.0.4 trsvcid:4420",route)
+        for invalid in ("","TOWER0001","TWR0123456789abcdef traddr:127.0.0.1"):
+            with self.assertRaises(ValueError):
+                isolated.target_route(invalid)
+        self.assertEqual(isolated.scheduler({"1":[1,2,1],"3":[100,0,0]},
+                                            {"1":[8,6,4],"4":[5,0,0]}),[7,4,3])
 
     def test_cleaner_comparison(self):
         rows = list(map(json.loads,polls.CLEANERS.read_text().splitlines()))

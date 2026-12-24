@@ -31,8 +31,8 @@ def policy(row):
     return PROBE_CASES[ORDER[row["pipeline_trial"]-1]]
 
 
-def counters(row):
-    mode,publish,early = POLICIES[policy(row)]
+def counters(row,*,expected=None):
+    mode,publish,early = POLICIES[expected or policy(row)]
     m = row["info"]
     expected = dict(queued_probe_gets=int(mode != "queued"),probe_scan=int(mode == "probe-scan"),
                     publish_during_gets=int(publish),early_probes=int(early),group_probes=0,

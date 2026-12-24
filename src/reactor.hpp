@@ -480,7 +480,14 @@ template <class Clock> class BasicReactor {
             bool urgent = extra_slices || (db.copying() && !db.log.automatic) ||
                           db.needs_set_space(256, 8192, true, coverage) ||
                           db.expiry_pending(clock.wall_ms());
-            if (!cleaner_slot.start(clock.now(), urgent))
+            auto at = clock.now();
+            auto elapsed = cleaner_slot.elapsed, bypass = cleaner_slot.urgent;
+            bool started = cleaner_slot.start(at, urgent);
+            if (slice_watch)
+                reservation.attempt(*slice_watch, std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                        at.time_since_epoch()).count(), started,
+                                    elapsed != cleaner_slot.elapsed, bypass != cleaner_slot.urgent);
+            if (!started)
                 return;
         }
 #endif
@@ -1496,6 +1503,7 @@ template <class Clock> class BasicReactor {
     size_t reclaim_growth_slices = 0, reclaim_timer_slices = 0, reclaim_pressure_slices = 0;
 #ifdef TOWER_CLEANER_SLOTS
     testing::CleanerSlot cleaner_slot;
+    OwnerWatch::Reservation reservation;
 #endif
     std::optional<ReclaimFeedback> feedback;
     size_t reclaim_read_pauses = 0;

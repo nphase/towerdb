@@ -105,8 +105,16 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
         from pipe_pair import POLICIES, PROBE_CASES
         check(122 <= scratch["slot"] < 122+len(PROBE_CASES) and
               scratch["region"] == f"pipe-{scratch['slot']-121:02}", "different probe region")
-        arm = list(PROBE_CASES)[scratch["slot"]-122]
-        check(arm[0] == path.name and PROBE_CASES[arm] == scratch["probe_policy"] and
+        if "isolated" in scratch:
+            from isolated_hosts import ARMS, target_route
+            i = scratch["slot"]-122
+            check(i < len(ARMS) and read_polls and scratch["pci"] is None and
+                  scratch["cleaner_delay_us"] == ARMS[i][1],"wrong isolated cleaner trial")
+            arm,expected = ARMS[i][0],"early"
+        else:
+            arm = list(PROBE_CASES)[scratch["slot"]-122]
+            expected = PROBE_CASES[arm]
+        check(arm[0] == path.name and expected == scratch["probe_policy"] and
               scratch["pipe_rate"] == arm[1] and scratch["trace"] == arm[2] and
               "cache" not in scratch, "different probe schedule")
         resume,concurrent,advance = POLICIES[scratch["probe_policy"]]
@@ -144,6 +152,9 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     if scratch is not None:
         check(handoff and count == 58000 and mtls and driver, "wrong scratch fixture")
         fixture.update(limit=16384, startup=180, scratch=scratch)
+        if "isolated" in scratch:
+            check(policy_run and scratch["isolated"] is True,"isolated scratch policy required")
+            fixture["transport"] = target_route(scratch["serial"])
         if "cache" in scratch:
             options.extend(["--cache-mib", str(scratch["cache"])])
         if scratch.get("ring_cache"):
@@ -161,7 +172,7 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
         if "cleaner_delay_us" in scratch:
             delay = scratch["cleaner_delay_us"]
             check(read_polls and not scratch.get("pci") and delay in (0,250),
-                  "cleaner slots require the local poll fixture")
+                  "cleaner slots require the disposable TCP poll fixture")
             if delay:
                 options.extend(["--scratch-cleaner-delay-us",str(delay)])
     if worker:

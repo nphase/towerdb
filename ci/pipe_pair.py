@@ -81,12 +81,13 @@ def digest(path):
     return sha256(Path(path).read_bytes()).hexdigest()
 
 
-def client(args):
+def client(args, *, sequence=None, salt=None):
     from peer_trial import channel
     from network_trial import retransmits
-    salt = secrets.token_bytes(32)
+    if salt is None:
+        salt = secrets.token_bytes(32)
     binary = digest("latency_scratch")
-    for case in schedule(args):
+    for case in (schedule(args) if sequence is None else sequence):
         name = case[0]
         with ExitStack() as stack:
             link = channel(args,stack,0)

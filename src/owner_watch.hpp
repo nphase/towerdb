@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -163,6 +164,34 @@ class OwnerWatch {
         }
     };
     void enable_slices(bool writes = false) { buffer->version = writes ? 4 : 3; }
+#ifdef TOWER_CLEANER_SLOTS
+    // A single optional record per deferred slice. Retrying only updates
+    // owner-local state. CPU samples follow the first and last attempts
+    // and include intervening foreground work. The C end marks release.
+    class Reservation {
+        uint64_t first = 0, baseline = 0, last = 0, gap = 0, failures = 0;
+      public:
+        void attempt(OwnerWatch& watch, uint64_t at, bool acquired, bool timed, bool urgent) {
+            if (first)
+                gap = std::max(gap, at - last);
+            else if (!acquired) {
+                first = at;
+                baseline = cpu();
+            }
+            if (!acquired) {
+                ++failures;
+                last = at;
+                return;
+            }
+            if (first || urgent) {
+                auto kind = urgent ? 'U' : timed ? 'T' : 'L';
+                watch.append({uint64_t(kind), first ? first : at, at, first ? cpu()-baseline : 0,
+                              failures, gap});
+                *this = {};
+            }
+        }
+    };
+#endif
     void record_publications(PublicationLog& log) { publications = &log; }
     void mark(char phase) {
         uint64_t at = now();

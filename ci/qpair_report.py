@@ -72,12 +72,12 @@ def occupancy(cleaning,start,end):
     return dict(elapsed=elapsed,occupied=occupied,duration=end-start)
 
 
-def history(folder,raw):
+def history(folder,raw,reservations=None):
     start = min(s[5] for s in REQUEST.iter_unpack(raw))
     end = max(s[12] for s in REQUEST.iter_unpack(raw))
     slices = []
     with (folder/"observers.bin").open("rb") as f:
-        snapshot(f.fileno(),4,start,end-start,timing=True,slices=slices)
+        snapshot(f.fileno(),4,start,end-start,timing=True,slices=slices,reservations=reservations)
     def events(owner,allowed):
         pairs = [(v[0],v[-1]) for k,v in owner if k in allowed]
         return pairs,[b for _,b in pairs]

@@ -83,8 +83,13 @@ def verify_trace(row):
           sum(g["reads"] for g in groups) == sum(t["reads"]), "GET totals")
 
 
-def verify_row(row,position,sustain=False,*,probe_policies=False):
-    name,rate,record,cache,depth = list(cases(sustain,probe_policies))[position-1]
+def verify_row(row,position,sustain=False,*,probe_policies=False,isolated=False):
+    if isolated:
+        from isolated_hosts import ARMS
+        check(1 <= position <= len(ARMS) and not sustain and not probe_policies,"wrong isolated trial")
+        name,rate,record,cache,depth = ARMS[position-1][0]
+    else:
+        name,rate,record,cache,depth = list(cases(sustain,probe_policies))[position-1]
     m,owners = row["info"],row["info"]["owners"]
     seconds = SUSTAIN_SECONDS if sustain else SECONDS
     count = rate*seconds
@@ -99,7 +104,7 @@ def verify_row(row,position,sustain=False,*,probe_policies=False):
           all(len(bytes.fromhex(row[k])) == 32 for k in ("log","server_binary","client_binary")) and
           min(row["elapsed_ns"],row["server_elapsed_ns"]) >= seconds*10**9 and
           min(row["server_retransmits"],row["client_retransmits"]) >= 0, "workload mismatch")
-    check(m["scratch_pcie"] == 1 and m["scratch_descriptor_pages"] == 512 and
+    check(m["scratch_pcie"] == int(not isolated) and m["scratch_descriptor_pages"] == 512 and
           m["nvme_namespace_pages"] == 131072 and m["scratch_slot"] == (61 if sustain else 121)+position and
           m["scratch_device_pages"] >= (241 if sustain else 545)*131072+2048 and m["cache_mib"] == cache*4 and
           m["shards"] == len(owners) == 4 and m["read_depth"] == m["group_sets"] == 8 and
@@ -111,7 +116,7 @@ def verify_row(row,position,sustain=False,*,probe_policies=False):
           [o["cpu"] for o in owners] == [2,4,6,8] and sorted(o["accepted"] for o in owners) == [5,5,5,6],
           "changed storage, network or scheduling")
     check(row["checked"] == sum(row["verified_by_owner"]) == KEYS and
-          row["rebind_ns"] > 0 and row["reopen_ns"] > 0 and
+          ("rebind_ns" not in row if isolated else row["rebind_ns"] > 0) and row["reopen_ns"] > 0 and
           row["reopened"] >= m["commit_generations"] and not row["CAPACITY"]["refused"]
           and (not cache or row["reopened_cache_mib"] == 0), "failed restart")
     check_replies(row,m,row["GET"]["samples"],count*17//20,count)

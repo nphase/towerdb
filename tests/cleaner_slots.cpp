@@ -9,6 +9,25 @@ using namespace tower::testing;
 using namespace std::chrono_literals;
 
 namespace {
+void reservation_clock() {
+    auto buffer = std::make_unique<OwnerWatch::Buffer>();
+    OwnerWatch watch(buffer.get());
+    OwnerWatch::Reservation r;
+    r.attempt(watch, 1, true, false, false);
+    require(!buffer->count);
+    r.attempt(watch, 5, false, false, false);
+    r.attempt(watch, 7, false, false, false);
+    r.attempt(watch, 16, true, false, false);
+    r.attempt(watch, 20, false, false, false);
+    r.attempt(watch, 250020, true, true, false);
+    r.attempt(watch, 260000, true, false, true);
+    const auto& e = buffer->entries;
+    require(buffer->count == 3 && e[0].kind == 'L' && e[0].start == 5 && e[0].end == 16 &&
+            e[0].gap_end == 2 && e[0].gap == 9);
+    require(e[1].kind == 'T' && e[1].gap_end == 1 && e[1].gap == 250000);
+    require(e[2].kind == 'U' && e[2].start == e[2].end && !e[2].gap_end && !e[2].gap);
+}
+
 void limits() {
     auto peers = std::make_shared<CleanerGroup>(250us);
     for (auto delay : {0us, 10001us}) {
@@ -202,6 +221,7 @@ void lifecycle(bool manual, bool release, size_t population = 68) {
 } // namespace
 
 int main() {
+    reservation_clock();
     limits();
     parallel();
     interrupted(true);

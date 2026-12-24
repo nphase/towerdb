@@ -25,10 +25,10 @@ def plan(smoke):
             [(4500, hot, False) for hot in (True, False)])
 
 
-def channel(args, stack, i):
+def channel(args, stack, i, *, port=6590):
     # A separate mutual TLS socket exchanges a start signal and the client
     # timestamps after the measured run. No trace bytes enter the database.
-    root, address = args.certs, (args.host, 6590)
+    root, address = args.certs, (args.host, port)
     if args.role == "server":
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(root / "server.pem")

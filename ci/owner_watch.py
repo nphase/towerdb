@@ -93,10 +93,11 @@ def validate(records, owners, duration):
                 previous = end
 
 
-def snapshot(fd, owners, origin, duration, *, timing=False, slices=None, writes=None):
+def snapshot(fd, owners, origin, duration, *, timing=False, slices=None, writes=None, reservations=None):
     records = []
     check(slices is None or (timing and not slices), "invalid maintenance recording request")
     check(writes is None or (timing and not writes), "invalid write timing request")
+    check(reservations is None or (slices is not None and not reservations), "invalid reservation request")
     versions = {4} if writes is not None else {3, 4} if slices is not None else {2, 3, 4} if timing else {1}
     encoding = None
     for i in range(owners):
@@ -115,7 +116,17 @@ def snapshot(fd, owners, origin, duration, *, timing=False, slices=None, writes=
         phases, io, maintenance = [], [], []
         previous = first
         commands = []
+        grants = []
         for kind, a, b, value, gap_end, gap in EVENT.iter_unpack(raw):
+            if version == 4 and kind in b"LTU":
+                # The fourth field is sampled thread CPU time. The last
+                # two count failed attempts and the longest retry gap.
+                check(first <= a <= b and (not grants or grants[-1][2] <= a) and
+                      ((gap_end > 0 and gap <= b-a <= gap*gap_end) or
+                       (kind == ord("U") and a == b and value == gap_end == gap == 0)),
+                      "invalid cleaner reservation")
+                grants.append((chr(kind),a,b,value,gap_end,gap))
+                continue
             if version == 4 and kind in b"BD":
                 check(first <= a and b-a >= BUDGET and
                       a <= gap_end-gap < gap_end <= b and b-a <= gap*(value+1) and
@@ -148,6 +159,8 @@ def snapshot(fd, owners, origin, duration, *, timing=False, slices=None, writes=
                 phases.append(event)
         if writes is not None:
             writes.append(commands)
+        if reservations is not None:
+            reservations.append(grants)
         if slices is not None:
             slices.append(maintenance)
         records.append(dict(owner=i, first=first-origin, last=last-origin, marks=marks,
