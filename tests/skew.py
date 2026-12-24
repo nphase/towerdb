@@ -3,6 +3,8 @@
 from contextlib import closing
 from pathlib import Path
 from network import Client, reply, serve
+import json
+import os
 import socket
 import time
 import subprocess
@@ -49,6 +51,8 @@ def run(port, *split):
 
 def versioned(path, hot):
     args = [sys.argv[2], "--versioned-capacity", "--windows", "--poll-workers", "2"]
+    if hot:
+        args.insert(1, "--trace-arrivals")
     with serve(path, reactor=True, ring=True, cache_mib=1, ring_cache=True) as (port, proc):
         cmd = args+[str(port), "4", "600", "1"]
         for bad in (["33", "8192"], ["32", "8192", "5", "90"], ["4194308", "8192"]):
@@ -57,6 +61,13 @@ def versioned(path, hot):
         if hot:
             cmd += ["8", "90"]
         output = subprocess.check_output(cmd, timeout=15, text=True)
+        arrivals = [line.split() for line in output.splitlines() if line.startswith("CLIENT ")]
+        assert len(arrivals) == (600 if hot else 0)
+        last = [0]*4
+        for j, (_, lane, seq, op, due, sent, end) in enumerate(arrivals):
+            assert (int(lane), int(seq)) == (j%4+1, j//4) and op in ("GET", "SET")
+            assert int(due) == j*10**9//600 and max(int(due), last[j%4]) <= int(sent) <= int(end)
+            last[j%4] = int(end)
         rows = {a: dict(pair.split("=") for pair in rest) for a, *rest in
                 (line.split() for line in output.splitlines()[1:]) if a in ("HISTORY", "GET", "SET", "GET_HOT")}
         latest, reads, writes, hits, updated = history(32, 4, 600, 8 if hot else 0, 90 if hot else 0)
@@ -79,6 +90,43 @@ with tempfile.TemporaryDirectory() as d:
         run(port, "4", "90")
         for args in (("4",), ("0", "90"), ("32", "90"), ("1", "0"), ("1", "100")):
             run(port, *args)
+
+
+# A held reply on one socket crosses two arrivals. Confirm the watch
+# attributes them to that exchange even when the lane count is not 20.
+if sys.platform == "linux" and len(os.sched_getaffinity(0)) >= 2:
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(10)
+        port = str(listener.getsockname()[1])
+        args = [sys.argv[2], "--trace-arrivals", "--versioned-capacity", "--windows",
+                "--poll-workers", "1", "--watch-cpu", str(max(os.sched_getaffinity(0)))]
+        params = [port, "1", "20", "1", "1", "8192"]
+        assert subprocess.run(args+["--report-cpu", "0"]+params, timeout=5).returncode == 2
+        with subprocess.Popen(args+params, stdout=subprocess.PIPE, text=True) as client:
+            with listener.accept()[0] as preload, preload.makefile("rb") as stream:
+                verb, key, data = reply(stream)
+                assert verb == b"SET" and data == payload(0, 0)
+                preload.sendall(b"+OK\r\n")
+                with listener.accept()[0] as worker, worker.makefile("rb") as requests:
+                    for i in range(20):
+                        command = reply(requests)
+                        if i == 0:
+                            time.sleep(.14)
+                        assert command[1] == key
+                        if command[0] == b"GET":
+                            worker.sendall(b"$8192\r\n"+data+b"\r\n")
+                        else:
+                            assert command == [b"SET", key, payload(0, i+1)]
+                            data = command[2]
+                            worker.sendall(b"+OK\r\n")
+            stdout, _ = client.communicate(timeout=10)
+            assert client.returncode == 0, stdout
+        lines = stdout.splitlines()
+        watch = json.loads(next(line[6:] for line in lines if line.startswith("WATCH ")))
+        slots = [list(map(int, line.split()[-3:])) for line in lines if line.startswith("CLIENT ")]
+        head = watch["exchanges"][0]
+        assert head[:4] == [0, *slots[0]] and head[3]-head[2] >= 130_000_000
+        assert head[4] >= 1 and slots[1][1] >= head[3] > slots[2][0]
 
 
 # Delay the only timed reply until after the one-second schedule. Verify

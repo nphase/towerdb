@@ -89,6 +89,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Test smaller cache budgets](docs/resident-reads.md#when-the-cache-is-smaller-than-the-log) on the same SSD and compare the number of GETs reaching storage with the exact latency deadline counts.
 - [x] [Compare log-order cache placement with physical placement](docs/ring-cache.md) at two memory budgets. Check publication failures, process loss and a cold reopen on the other runtime.
 - [x] [Test segmented cache replacement](docs/protect-cache.md) against ordinary LRU on native and Seastar. Verify versioned hot keys during encrypted traffic and on cold recovery after process loss.
+- [x] [Reconstruct the onset of long queues](docs/queue-onset.md) on versioned full-size traffic. Check exact socket history, shorter delays, spare CPU progress and cold restart.
+- [ ] Match sub-5 ms reply delays for this schedule to owner readiness, socket writes and client checks across independent hosts. Keep clocks local to each endpoint.
 - [ ] Repeat the versioned four-owner comparison on independent hosts with real PCIe storage. Track the slowest arrival seconds, occupancy, cold reads and the cost of a shifting hot set.
 - [ ] Repeat log-order cache tests on separate hosts with physical NVMe. Include skew, a working set larger than RAM and recovery before the cache fills.
 - [x] [Tag each GET locally](docs/stall-chains.md#which-gets-missed-the-deadline) as cached, issued to storage or handled without a plan. Reconcile scheduled p99 and exact late counts by path, with uninstrumented controls at each cache size.

@@ -469,7 +469,7 @@ int main(int argc, char** argv) try {
     if (argc > 2 && std::string_view(argv[1]) == "--watch-cpu") {
         size_t used = 0;
         watch_cpu = std::stoi(argv[2], &used);
-        if (argv[2][used] || watch_cpu < 0 || !streaming || !poll_workers)
+        if (argv[2][used] || watch_cpu < 0 || (!streaming && !versioned) || !poll_workers)
             return 2;
         argc -= 2;
         argv += 2;
@@ -485,7 +485,7 @@ int main(int argc, char** argv) try {
     if (argc > 2 && std::string_view(argv[1]) == "--report-cpu") {
         size_t used = 0;
         report_cpu = std::stoi(argv[2], &used);
-        if (argv[2][used] || report_cpu < 0 || watch_cpu < 0)
+        if (argv[2][used] || report_cpu < 0 || watch_cpu < 0 || !streaming)
             return 2;
         argc -= 2;
         argv += 2;
@@ -508,8 +508,8 @@ int main(int argc, char** argv) try {
     }
     const auto flag = argc > 1 ? std::string_view(argv[1]) : std::string_view{};
     bool tls = flag == "--tls", auth = tls || flag == "--auth";
-    if (arrivals && (!churn || !windows || local_windows || streaming || announce ||
-                     prepare_only || timing_fd >= 0))
+    if (arrivals && ((!churn && !versioned) || !windows || local_windows || streaming || announce ||
+                     prepare_only || timing_fd >= 0 || dispatch_trace))
         return 2;
     if (churn && !poll_workers)
         return 2;
@@ -526,6 +526,8 @@ int main(int argc, char** argv) try {
                "[--trace-dispatch] [--windows | --windows-local] [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] "
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
+               "latency [--trace-arrivals] --versioned-capacity --windows --poll-workers N [--watch-cpu N] "
+               "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
                "latency [--trace-arrivals] --churn-ms N --windows [--arrival-depth] [--pipeline-depth 1..16] --poll-workers N "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
@@ -1248,7 +1250,7 @@ int main(int argc, char** argv) try {
     std::array<ReplyPoll, 2> pollers{};
     std::unique_ptr<bench::PollWatch> watch;
     if (watch_cpu >= 0)
-        watch = std::make_unique<bench::PollWatch>(workers, watch_cpu, start, report_cpu);
+        watch = std::make_unique<bench::PollWatch>(workers, clients, watch_cpu, start, report_cpu);
     std::vector<std::jthread> pool;
     for (int w = 0; w < workers; ++w)
         pool.emplace_back([&, w] {
@@ -1818,9 +1820,11 @@ int main(int argc, char** argv) try {
         }
     }
 #endif
+    if (watch)
+        watch->stop();
     if (watch_origin)
         std::cout << "WATCH_ORIGIN " << ns(start.time_since_epoch()) << '\n';
-    if (watch)
+    if (watch && streaming)
         watch->report(std::cout);
     // Only the isolated same-host experiment can relate these times to
     // the server's steady clock. Ordinary traces stay relative to start.
@@ -1848,6 +1852,8 @@ int main(int argc, char** argv) try {
     }
     if (windows && !streaming)
         report_windows();
+    if (watch && !streaming)
+        watch->report(std::cout);
     publish_timings();
     if (capture_args)
         capture.publish(std::cout);

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
-#include "mixed_records.hpp"
-#include <array>
 #include <chrono>
 #include <cstdint>
 #include <future>
@@ -56,7 +54,7 @@ class PollWatch {
         uint64_t followers = 0, late_gets = 0, wait_ns = 0;
     };
     std::vector<Exchange> slow;
-    std::array<size_t, mixed::clients> head{};
+    std::vector<size_t> head;
     Progress observer;
     Time origin;
     int64_t phase_ns = 0;
@@ -80,7 +78,8 @@ class PollWatch {
 #endif
     }
 
-    PollWatch(int count, int cpu, Time start, int reporter = -1) : workers(count), origin(start) {
+    PollWatch(int count, int lanes, int cpu, Time start, int reporter)
+        : workers(count), head(lanes), origin(start) {
         validate(count, cpu, reporter);
 #ifdef __linux__
         cpu_set_t allowed;
@@ -180,7 +179,8 @@ class PollWatch {
         }
     }
 
-    void report(std::ostream& out) {
+    // Stop at worker join even when exchanges are replayed afterwards.
+    void stop() {
         thread.request_stop();
         thread.join();
         for (const auto& p : workers)
@@ -188,6 +188,9 @@ class PollWatch {
                 throw std::runtime_error("incomplete worker watch");
         if (observer.overflow || !observer.visits)
             throw std::runtime_error("incomplete observer watch");
+    }
+
+    void report(std::ostream& out) const {
         auto progress = [&](const Progress& p) {
             out << "{\"visits\":" << p.visits << ",\"first\":" << ns(p.first - origin)
                 << ",\"last\":" << ns(p.previous - origin) << ",\"gaps\":[";

@@ -16,6 +16,6 @@ cmake --build . -j3 --target towerd towerd_seastar latency read_path_tests
 export TMPDIR=/dev/shm
 case ${1:-short} in
     short|pilot) python3 -B /src/ci/protect_trial.py "$out" "$@" ;;
-    smoke|minute) python3 -B /src/ci/protect_group.py "$out" "$@" ;;
+    smoke|minute|onset|onset-smoke) python3 -B /src/ci/protect_group.py "$out" "$@" ;;
     *) exit 2 ;;
 esac

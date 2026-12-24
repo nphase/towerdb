@@ -51,6 +51,8 @@ The second bound matters even when dispatch p99 is short. It established at leas
 
 Cleaning still reads long ranges of pages. Saving individual GET commands therefore reduces total bytes less than the command count suggests. Write traffic was nearly unchanged. The same Linux guest hosted the clients, owners and a single SPDK NVMe/TCP target running four temporary RAM-file controllers. The developer host was shared. This cannot establish a production latency ranking or physical SSD wear.
 
+The [four follow-up minutes](queue-onset.md) record individual timings for this versioned schedule. They identify the first command to cross the threshold on each occupied connection and test how much delay remains after shortening different parts of each exchange.
+
 ## Versions and recovery
 
 The new `--versioned-capacity` mode gives each socket an exclusive stripe of keys in both the hot and cold ranges. Key count and hot count must be multiples of the socket count. It requires `--windows`, at most 4,194,304 keys and one outstanding request per connection. Every 8 KiB value repeats the little-endian key ID and a 64-bit version. Initial versions are zero. SET writes the one-based arrival number. The client changes its expected version only on ACK. This pattern exposes stale sectors and mixed versions. It is synthetic and compressible.

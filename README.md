@@ -172,6 +172,8 @@ The opt-in [circular log](docs/ring.md) accepted all **231,024 scheduled writes*
 
 [Protecting frequently read pages](docs/protect-cache.md) cut storage reads for GETs by 46–47% on a skewed, encrypted 85/15 workload with one sixth of the live data cached. All 576,768 SETs completed within their minutes. All four runs exceeded 250 µs scheduled GET p99, so the policy remains opt-in.
 
+[Four follow-up minutes](docs/queue-onset.md) traced every request on the same versioned workload. In 613 of 680 queues that reached 47.186 ms, several smaller delays accumulated before the first crossing. All 32,768 final values matched after restart. The original virtual SSD incident lacks a complete trace.
+
 [Optional prefix retirement](docs/trim-prefix.md) avoided all cleanup commits during paced, ordered overwrites on native and Seastar. In mixed 85/15 traffic it saved 2.5% of target reads and about 0.6% of bytes written through full cleanup. All four minutes missed 250 µs GET p99. The map would add 93.14 GiB to the 100 billion key plan.
 
 [Maximum-size records at high fill](docs/fill.md) exposed **66,368 refused writes out of 231,024** at 84.4% live bank occupancy on a RAM-backed SPDK target. Three runs beat the 250 µs GET P99 threshold while refusing writes. Monitor `storage_refusals` and `rejected_commands`. The [`key_limit_refusals` subset](docs/route-capacity.md#expired-keys-and-replacement-writes) identifies full indexes, including slots still occupied by expired records. [Starting the next copy earlier](docs/step.md) improved admission at a cost in write amplification. [Skipping empty slots](docs/scan.md) tests the scan cost separately. The [100B sizing model](docs/performance.md#headroom-at-maximum-record-size) accounts for both banks.

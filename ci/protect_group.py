@@ -31,7 +31,7 @@ def owners(info):
     return [{k: info[f"reactor_{i}_{k}"] for k in OWNER_FIELDS} for i in range(4)]
 
 
-def run(root, folder, protect, seconds):
+def run(root, folder, protect, seconds, *, arrivals=False, watch=False):
     folder.mkdir()
     certificates(root)
     images = {root/f"disk{i}": uuid.uuid4() for i in range(4)}
@@ -45,8 +45,10 @@ def run(root, folder, protect, seconds):
                "--scale-reclaim", "--rotate-accept", "--adaptive-wake", "--poll-us", "250"]
     if protect:
         options.append("--protect-cache")
-    cmd = ["taskset", "-c", "10,11", "./latency", "--versioned-capacity", "--windows", "--poll-workers",
-           "2", "--tls", HOST, root/"server-ca.crt", root/"client.crt", root/"client.key", "6502",
+    cmd = ["taskset", "-c", "7,10,11" if watch else "10,11", "./latency",
+           *(["--trace-arrivals"] if arrivals else []), "--versioned-capacity", "--windows", "--poll-workers",
+           "2", *(["--watch-cpu", "7"] if watch else []), "--tls", HOST,
+           root/"server-ca.crt", root/"client.crt", root/"client.key", "6502",
            str(CLIENTS), str(RATE), str(seconds), str(COUNT), "8192", str(HOT), "90"]
     with target(root, images, "start") as stats:
         with serve(4, "--initialize", *options, **opts) as (proc, client):
@@ -54,7 +56,9 @@ def run(root, folder, protect, seconds):
             before = owners(base)
             check(base["keys"] == 0 and base.get("protect_cache", 0) == protect, "unexpected cache policy")
             initial = stats()
-            result = measure(folder, cmd, proc, capacity=True, timeout=seconds+90)
+            # Keep per-slot output on tmpfs until the owner and target
+            # counters are final. Only the short summary goes to the report.
+            result = measure(root if arrivals else folder, cmd, proc, capacity=True, timeout=seconds+90)
             check(not result["status"], "unable to verify every version after refusal")
             until = time.monotonic()+30
             while True:
@@ -88,12 +92,25 @@ def run(root, folder, protect, seconds):
                 verified.append(len(group))
             kill(proc)
         result.update(checked=sum(verified), verified=verified, recovery_bytes=stats()["bytes_written"])
+    if arrivals:
+        result["case"] = folder.name
+        with (root/"client").open("rb") as src, (folder/"client").open("xb") as summary, \
+                (folder/"arrivals").open("xb") as slots:
+            for line in src:
+                (slots if line.startswith(b"CLIENT ") else summary).write(line)
     (folder/"result").write_text(json.dumps(result, sort_keys=True)+"\n")
     print(folder.name, sum(s["async_gets"] for s in sample), sum(result["device"]["num_read_ops"]), flush=True)
 
 
 if __name__ == "__main__":
     os.sched_setaffinity(0, {9})
+    if sys.argv[2:] in (["onset"], ["onset-smoke"]):
+        pilot = sys.argv[2] == "onset-smoke"
+        for seq, watch in enumerate((True,) if pilot else (False, True, True, False), 1):
+            with tempfile.TemporaryDirectory() as tmp:
+                run(Path(tmp), Path(sys.argv[1])/f"protect-onset-{seq}", True, 4 if pilot else 60,
+                    arrivals=True, watch=watch)
+        sys.exit(0)
     pilot = sys.argv[2:] == ["smoke"]
     for seq, protect in enumerate((True,) if pilot else (False, True, True, False), 1):
         with tempfile.TemporaryDirectory() as tmp:
