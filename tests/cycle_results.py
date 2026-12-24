@@ -878,6 +878,20 @@ assert sum(len(r["windows"])-exact_deadlines(r)["missed_seconds"] for r in all_r
 assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 6
 assert sum(len(r["windows"]) == 60 for r in all_restarts) == 109
 
+for name in ("hosts","compact"):
+    batch = list(map(json.loads,(repo/f"docs/results/pipeline/{name}.jsonl").read_text().splitlines()))
+    wire_hosts.same_pair(batch,required=True)
+    assert len(batch) == 20 and batch[0]["kernels"] not in [r["kernels"] for r in all_restarts]
+    all_restarts += batch
+assert len(all_restarts) == 153 and sum(r["checked"] for r in all_restarts) == 8874000
+assert sum(r["LOAD"]["completed"] for r in all_restarts) == 134464000
+assert sum(r["SET"]["samples"] for r in all_restarts) == 20169600
+assert sum(r["CAPACITY"]["refused"] for r in all_restarts) == 0
+assert sum(r["info"].get("scratch_descriptor_pages") == 512 for r in all_restarts) == 108
+assert sum(len(r["windows"]) for r in all_restarts) == 9004
+assert sum(len(r["windows"])-exact_deadlines(r)["missed_seconds"] for r in all_restarts) == 687
+assert sum(exact_deadlines(r)["meets_get_p99"] for r in all_restarts) == 10
+
 
 def check_maintenance():
     import tempfile

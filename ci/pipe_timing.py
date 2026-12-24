@@ -12,6 +12,7 @@ from durable_report import check
 from pcie_trace import REQUEST, durations
 
 TARGET = 250_000
+CAPS = (0,50_000,75_000,100_000,125_000,150_000,200_000)
 SPLITS = ("server","outside","both","combined")
 FIELDS = ("elapsed","dispatch","rtt","server","outside","queue","io","handoff","other",
           "without_io","without_server")
@@ -21,6 +22,16 @@ def crossing(a,b):
     if a >= TARGET:
         return "both" if b >= TARGET else "server"
     return "outside" if b >= TARGET else "combined"
+
+
+def read_caps(samples,thresholds):
+    """Keep observed dispatch and other work fixed, shortening long reads only."""
+    # A late GET stays late at cap C iff elapsed - read + C >= TARGET.
+    # On-time GETs cannot become late when the read is shortened.
+    ordered = sorted(thresholds)
+    allowed = samples//100
+    ceiling = None if len(ordered) <= allowed else max(-1,ordered[allowed]-1)
+    return dict(max_ns=ceiling,late=[bisect_right(ordered,c) for c in CAPS])
 
 
 class Group:
@@ -84,6 +95,7 @@ def join(r,client,raw):
     busy = Group()
     free_late = Counter()
     late = Counter()
+    thresholds = array("q")
     win = [Counter() for _ in r["windows"]]
     reads = [0]*4
     overlap = peak = 0
@@ -126,6 +138,7 @@ def join(r,client,raw):
             group = busy if ahead else free[width(key)]
             group.add(sent-due,finish-sent,spans,bool(s[7]))
             if finish-due >= TARGET:
+                thresholds.append(TARGET-(finish-due)+spans[5])
                 dispatch = sent-due >= TARGET
                 rtt = finish-sent >= TARGET
                 cause = ("both" if dispatch and rtt else "dispatch_only" if dispatch
@@ -162,4 +175,5 @@ def join(r,client,raw):
         check(r["PIPELINE"]["peak"] == peak and r["PIPELINE"]["overlapped"] == overlap,
               "different overlap or peak")
     return dict(trace=sha256(raw).hexdigest(),origins=origins,reads=reads,peak=peak,overlap=overlap,
+                caps=read_caps(len(ahead),thresholds),
                 free=[g.summary() for g in free],busy=busy.summary())

@@ -6,7 +6,9 @@ TowerDB is an experimental, [source-available](#license) key-value store for lat
 
 See the [project update](docs/status.md) for all eight phases, the 100B-key capacity gap and the remote latency results. The [validation register](docs/validation.md#project-status) links the tests behind each claim.
 
-**PCIe recovery warning.** After a [forced UIO restart](docs/remote-ssd.md#failed-recovery-on-direct-reattachment) on a virtual controller, [15 acknowledged values were absent from the captured region](docs/ssd-image.md). After process loss, fence the device and reset the dedicated controller before SPDK attachment. Disable unattended restarts on this path. [All 113 controlled restarts](docs/remote-ssd.md#recovery-coverage) passed on virtual NVMe. Physical power loss remains untested.
+**Remote latency.** On a [compact pair of VMs](docs/pipeline-hosts.md), four cached minutes at 16,000 commands/s achieved 121–125 µs scheduled GET p99 and accepted all 576,000 SETs. The cache covered the full 512 MiB log. Uncached p99 at the same rate ranged from 527 to 608 µs. Results varied substantially across hosts.
+
+**PCIe recovery warning.** After a [forced UIO restart](docs/remote-ssd.md#failed-recovery-on-direct-reattachment) on a virtual controller, [15 acknowledged values were absent from the captured region](docs/ssd-image.md). After process loss, fence the device and reset the dedicated controller before SPDK attachment. Disable unattended restarts on this path. [All 153 controlled restarts](docs/remote-ssd.md#recovery-coverage) passed on virtual NVMe. Physical power loss remains untested.
 
 [Interrupting writes on a powered local target](docs/publication-cuts.md) passed 928,000 key checks across 16 restarts. [Crashing during cleanup](docs/relocation-cuts.md) added 580,000 key checks across ten restarts. Physical power-loss testing remains open.
 

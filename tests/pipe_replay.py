@@ -14,6 +14,7 @@ sys.path.insert(0,str(ROOT/"ci"))
 import pipe_report as report
 import pipe_timing as timing
 import pipe_controls as controls
+import pipe_overlap as overlap
 from pipe_stall import analyze
 
 
@@ -117,10 +118,25 @@ class Replay(unittest.TestCase):
             with self.assertRaises(ValueError):
                 controls.parse(dict(row,output=row["output"].replace(old,new)),1)
 
+    def test_read_caps(self):
+        # 100 commands allow one late reply. Equal threshold values
+        # must cross together, including equality at the deadline.
+        self.assertIsNone(timing.read_caps(100,[0])["max_ns"])
+        self.assertEqual(timing.read_caps(100,[-1,0])["max_ns"],-1)
+        self.assertEqual(timing.read_caps(100,[0,1])["max_ns"],0)
+        for reads in ([50_000,50_000,100_000],[1,2,3],[200_000,200_001,249_999]):
+            times = [(250_000,io) for io in reads]+[(249_999,0)]*97
+            result = timing.read_caps(100,[timing.TARGET-e+io for e,io in times if e >= timing.TARGET])
+            def misses(c):
+                return sum(e-io+min(c,io) >= timing.TARGET for e,io in times)
+            self.assertEqual(result["late"],list(map(misses,timing.CAPS)))
+            self.assertLessEqual(misses(result["max_ns"]),1)
+            self.assertGreater(misses(result["max_ns"]+1),1)
+
 
     def test_host_results(self):
         prior = set()
-        for label in ("hosts",):
+        for label in ("hosts","compact"):
             root = report.ARCHIVE.parent
             rows = list(map(json.loads,(root/(label+".jsonl")).read_text().splitlines()))
             probes = list(map(json.loads,(root/(label+"-controls.jsonl")).read_text().splitlines()))
@@ -131,6 +147,27 @@ class Replay(unittest.TestCase):
                 with redirect_stdout(StringIO()) as out:
                     function(data)
                 self.assertIn(out.getvalue().strip(),doc)
+            if label == "hosts":
+                reference = rows[0]
+                self.assertTrue(all(r["joined"]["caps"]["max_ns"] == -1 for r in rows if "joined" in r))
+            else:
+                for k in ("server_binary","client_binary"):
+                    self.assertEqual(rows[0][k],reference[k])
+                values = list(map(json.loads,(root/"compact-overlap.jsonl").read_text().splitlines()))
+                self.assertEqual(len(values),8)
+                with redirect_stdout(StringIO()) as out:
+                    report.sensitivity(rows)
+                self.assertIn(out.getvalue().strip(),doc)
+                with redirect_stdout(StringIO()) as out:
+                    overlap.table(rows,values)
+                self.assertIn(out.getvalue().strip(),doc)
+                for k in ("queue_ns","without_read_write","probe_ns","write_ns"):
+                    with self.assertRaises(ValueError):
+                        overlap.verify(rows[4],dict(values[0],**{k:-1}))
+                bad = deepcopy(rows[0])
+                bad["joined"]["caps"]["max_ns"] = 0
+                with self.assertRaises(ValueError):
+                    report.verify_trace(bad)
             self.assertEqual(sum(r["LOAD"]["completed"] for r in rows),14_400_000)
             self.assertEqual(sum(r["SET"]["samples"] for r in rows),2_160_000)
             self.assertEqual(sum(r["checked"] for r in rows),1_160_000)

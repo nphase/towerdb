@@ -447,7 +447,7 @@ def recover(path, fixture, count, multi, worker):
     time.sleep(.12)  # Every acknowledged PX 100 deadline has now elapsed.
     begin = time.monotonic_ns()
     if scratch is not None and "pipe_rate" in scratch:
-        row["pipeline_trial"] = scratch["slot"] - 121
+        row["pipeline_trial"] = scratch["slot"] - (61 if scratch.get("sustain") else 121)
     elif scratch is not None and "cache" in scratch:
         row["cache_trial"] = scratch["slot"] - (113 if "reply_slots" in scratch else 61)
     elif scratch is not None and "rotation" in scratch and "duty" not in scratch:

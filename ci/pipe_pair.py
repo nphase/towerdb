@@ -16,13 +16,19 @@ import wire_hosts
 
 KEYS = 58000
 SECONDS = 60
+SUSTAIN_SECONDS = 240
 # Rate, server recording, cache MiB per owner, first client's window.
 PAIRS = ((4000,True,0,0), (8000,True,0,4), (16000,True,0,0),
          (16000,False,0,4), (16000,True,128,0))
 LIMIT = 80 << 20
 
 
-def cases():
+def cases(sustain=False):
+    if sustain:
+        for i,depth in enumerate((0,4,4,0)):
+            label = f"cycle-nativeinlinepipe-long-16000-0-128-{depth}-{KEYS}-packed-{1+i//2}"
+            yield label,16000,False,128,depth
+        return
     for half in (1,2):
         for rate,record,cache,first in (PAIRS if half == 1 else reversed(PAIRS)):
             order = (first,4-first) if half == 1 else (4-first,first)
@@ -33,11 +39,12 @@ def cases():
 
 def command(host,certs,case):
     _,rate,record,_,depth = case
+    seconds = SUSTAIN_SECONDS if case in cases(True) else SECONDS
     capture = ["--trace-requests"] if record else []
     pipeline = ["--pipeline-depth",str(depth)] if depth else []
     return ["taskset","-c","0,1","./latency_scratch",*capture,"--churn-ms","100","--windows",
             "--arrival-depth",*pipeline,"--poll-workers","2","--tls",host,certs/"server-ca.crt",
-            certs/"client.crt",certs/"client.key","6502","20",str(rate),str(SECONDS),str(KEYS)]
+            certs/"client.crt",certs/"client.key","6502","20",str(rate),str(seconds),str(KEYS)]
 
 
 def digest(path):
@@ -49,7 +56,7 @@ def client(args):
     from network_trial import retransmits
     salt = secrets.token_bytes(32)
     binary = digest("latency_scratch")
-    for case in cases():
+    for case in cases(args.sustain):
         name = case[0]
         with ExitStack() as stack:
             link = channel(args,stack,0)
@@ -95,11 +102,16 @@ def measure(args,path,db):
 
 
 def fixture(case,args):
-    trials = list(cases())
+    sustain = case in cases(True)
+    trials = list(cases(sustain))
     i = trials.index(case)+1
     _,rate,record,cache,_ = case
+    # Long runs reserve the cache fixture's first four slots. This
+    # schedule cannot share a device with the earlier cache experiment.
+    region = f"cache-{i}" if sustain else f"pipe-{i:02}"
     return dict(pci=args.scratch_pci,serial=os.environ["TOWER_SCRATCH_SERIAL"],rebind=args.scratch_rebind,
-                trace=record,pipe_rate=rate,slot=121+i,region=f"pipe-{i:02}",rotation=512,
+                trace=record,pipe_rate=rate,slot=(61 if sustain else 121)+i,region=region,rotation=512,
+                sustain=sustain,
                 **({"cache":cache} if cache else {}))
 
 
@@ -110,7 +122,7 @@ def server(args):
           and args.scratch_rebind and args.scratch_rebind.is_absolute() and args.scratch_rebind.is_file()
           and os.access(args.scratch_rebind,os.X_OK) and os.environ.get("TOWER_SCRATCH_SERIAL")
           and args.output, "dedicated scratch PCIe controller and rebind hook required")
-    case, = [c for c in cases() if c[0] == args.output.name]
+    case, = [c for c in cases(args.sustain) if c[0] == args.output.name]
     args.output.mkdir(mode=0o700)
     os.sched_setaffinity(0,{9})
     env["TOWER_PASSWORD"] = os.environ["TOWER_PASSWORD"]
@@ -130,9 +142,11 @@ if __name__ == "__main__":
     cli.add_argument("output",type=Path,nargs="?")
     cli.add_argument("--scratch-pci")
     cli.add_argument("--scratch-rebind",type=Path)
+    cli.add_argument("--sustain",action="store_true",
+                     help="four 240 s controls on unused cache-1 through cache-4 regions")
     args = cli.parse_args()
     if args.role == "order":
-        print(*(case[0] for case in cases()))
+        print(*(case[0] for case in cases(args.sustain)))
     else:
         check(args.host and args.certs and os.environ.get("TOWER_PASSWORD"), "missing test configuration")
         wire_hosts.private_endpoint(args.host,"pcie-pipeline")

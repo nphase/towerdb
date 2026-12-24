@@ -52,15 +52,13 @@ def uncovered(events, active):
     return spans
 
 
-def analyze(row, trace, raw, *, slices=None):
-    digest = hashlib.sha256(raw).hexdigest()
-    check(digest == trace["trace_sha256"] and len(raw) == row["LOAD"]["completed"] * REQUEST.size,
-          "request file does not match the paired trace")
-    active = [[] for _ in range(4)]
+def publication_groups(raw, active=None):
+    """Collapse followers to one sequence of publication events per owner."""
     commits = [{} for _ in range(4)]
     for x in REQUEST.iter_unpack(raw):
         owner = x[4]
-        active[owner].append((x[6], x[11]))
+        if active is not None:
+            active[owner].append((x[6], x[11]))
         if x[2] == 2:
             # Followers get individual submission stamps, then share all
             # completion boundaries. Use the earliest submission once.
@@ -71,7 +69,15 @@ def analyze(row, trace, raw, *, slices=None):
                 group[x[11]] = x[7:12]
     groups = [sorted(c.values()) for c in commits]
     check(all(a[-1] <= b[0] for g in groups for a, b in zip(g, g[1:])), "overlapping commits")
-    del commits
+    return groups
+
+
+def analyze(row, trace, raw, *, slices=None):
+    digest = hashlib.sha256(raw).hexdigest()
+    check(digest == trace["trace_sha256"] and len(raw) == row["LOAD"]["completed"] * REQUEST.size,
+          "request file does not match the paired trace")
+    active = [[] for _ in range(4)]
+    groups = publication_groups(raw,active)
     active = [union(intervals) for intervals in active]
     ends = [[p[-1] for p in g] for g in groups]
     active_ends = [[p[-1] for p in g] for g in active]

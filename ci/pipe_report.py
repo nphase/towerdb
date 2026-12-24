@@ -10,13 +10,14 @@ from cycle_ledger import replay
 from deadline_report import DeadlineCounts
 from durable_report import check
 from fill_report import check_replies
-from pipe_pair import cases, KEYS, SECONDS
-from pipe_timing import FIELDS, SPLITS, TARGET, join
+from pipe_pair import cases, KEYS, SECONDS, SUSTAIN_SECONDS
+from pipe_timing import CAPS, FIELDS, SPLITS, TARGET, join
 from stream_check import check_waits
 from wire_hosts import same_pair
 
 ARCHIVE = Path(__file__).resolve().parents[1]/"docs/results/pipeline/hosts.jsonl"
 ORDER = list(cases())
+LONG = list(cases(True))
 
 
 def verify_group(g):
@@ -62,6 +63,16 @@ def verify_trace(row):
     for g in groups:
         verify_group(g)
     a = row["GET_AHEAD"]
+    counts,cap = t["caps"]["late"],t["caps"]["max_ns"]
+    observed = sum(g["late"] for g in groups)
+    allowed = a["samples"]//100
+    check(len(counts) == len(CAPS) and counts == sorted(counts) and
+          all(type(n) is int and 0 <= n <= observed for n in counts) and
+          counts[0] == sum(g["times"]["without_io"][2] for g in groups) and
+          (cap is None) == (observed <= allowed) and
+          (cap is None or type(cap) is int and -1 <= cap < TARGET) and
+          all((n <= allowed) == (cap is None or c <= cap)
+              for c,n in zip(CAPS,counts,strict=True)),"inconsistent read caps")
     check(sum(g["n"] for g in groups) == a["samples"] and t["busy"]["n"] == a["samples"]-a["free"]
           and sum(g["late"] for g in t["free"]) == sum(a["free_"+k] for k in CAUSES)
           and sum(g["times"]["rtt"][2] for g in t["free"]) == a["free_rtt_only"]+a["free_both"]
@@ -74,11 +85,12 @@ def verify_trace(row):
           sum(g["reads"] for g in groups) == sum(t["reads"]), "GET totals")
 
 
-def verify_row(row,position):
-    name,rate,record,cache,depth = ORDER[position-1]
+def verify_row(row,position,sustain=False):
+    name,rate,record,cache,depth = (LONG if sustain else ORDER)[position-1]
     m,owners = row["info"],row["info"]["owners"]
-    count = rate*SECONDS
-    plan = dict(keys=KEYS,max_value_bytes=8192,clients=20,rate=rate,seconds=SECONDS,capacity=1,
+    seconds = SUSTAIN_SECONDS if sustain else SECONDS
+    count = rate*seconds
+    plan = dict(keys=KEYS,max_value_bytes=8192,clients=20,rate=rate,seconds=seconds,capacity=1,
                 mixed_records=1,max_key_bytes=256,write_keys=KEYS,churn_ms=100,windows=1,
                 arrival_depth=1,poll_workers=2)
     if depth:
@@ -87,11 +99,11 @@ def verify_row(row,position):
           row["route"] == "mtls" and row["tls"] is True and row["status"] == 0 and
           ("joined" in row) == record and ("PIPELINE" in row) == bool(depth) and
           all(len(bytes.fromhex(row[k])) == 32 for k in ("log","server_binary","client_binary")) and
-          min(row["elapsed_ns"],row["server_elapsed_ns"]) >= SECONDS*10**9 and
+          min(row["elapsed_ns"],row["server_elapsed_ns"]) >= seconds*10**9 and
           min(row["server_retransmits"],row["client_retransmits"]) >= 0, "workload mismatch")
     check(m["scratch_pcie"] == 1 and m["scratch_descriptor_pages"] == 512 and
-          m["nvme_namespace_pages"] == 131072 and m["scratch_slot"] == 121+position and
-          m["scratch_device_pages"] >= 545*131072+2048 and m["cache_mib"] == cache*4 and
+          m["nvme_namespace_pages"] == 131072 and m["scratch_slot"] == (61 if sustain else 121)+position and
+          m["scratch_device_pages"] >= (241 if sustain else 545)*131072+2048 and m["cache_mib"] == cache*4 and
           m["shards"] == len(owners) == 4 and m["read_depth"] == m["group_sets"] == 8 and
           m["ring_start_pct"] == 93 and m["poll_us"] == 250 and m["durability"] == "durable"
           and all(m[k] == 1 for k in ("native_mtls","rotate_accept","adaptive_wake","scale_reclaim",
@@ -137,29 +149,31 @@ def verify_row(row,position):
         verify_trace(row)
 
 
-def verify(rows):
-    check(len(rows) == len(ORDER) and len({row["log"] for row in rows}) == len(ORDER)
+def verify(rows,sustain=False):
+    order = LONG if sustain else ORDER
+    check(len(rows) == len(order) and len({row["log"] for row in rows}) == len(order)
           and len({r["joined"]["trace"] for r in rows if "joined" in r}) ==
-          sum(case[2] for case in ORDER), "incomplete or duplicated comparison")
+          sum(case[2] for case in order), "incomplete or duplicated comparison")
     same_pair(rows,required=True)
     for i,row in enumerate(rows,1):
-        verify_row(row,i)
+        verify_row(row,i,sustain)
         check(all(row[k] == rows[0][k] for k in ("server_binary","client_binary")) and
               row["info"]["scratch_device_pages"] == rows[0]["info"]["scratch_device_pages"],
               "different binary or device")
 
 
-def collect(folder):
+def collect(folder,sustain=False):
+    order = LONG if sustain else ORDER
     row = json.loads((folder/"verified").read_text())
     pos = row["pipeline_trial"]
-    check(1 <= pos <= len(ORDER) and folder.name == ORDER[pos-1][0], "unknown trial")
+    check(1 <= pos <= len(order) and folder.name == order[pos-1][0], "unknown trial")
     client = (folder/"client").read_bytes()
     check(len(client) == row["size"] and sha256(client).hexdigest() == row["log"], "client digest")
-    if ORDER[pos-1][2]:
+    if order[pos-1][2]:
         row["joined"] = join(row,client,(folder/"requests.bin").read_bytes())
     else:
         check(not (folder/"requests.bin").exists() and b"\nCLIENT " not in client, "instrumented control")
-    verify_row(row,pos)
+    verify_row(row,pos,sustain)
     return row
 
 
@@ -173,6 +187,8 @@ def table(rows):
               f"{r['info']['cache_mib']} | {'Yes' if 'joined' in r else 'No'} | "
               f"{r['GET']['p99_ns']/1e3:,.1f} | {r['GET']['rtt_p99_ns']/1e3:,.1f} | "
               f"{r['SET']['p99_ns']/1e3:,.1f} | {a['samples']-a['free']:,} | {a['max']:,} |")
+    if all("joined" not in r for r in rows):
+        return
     print()
     print("| Trial | Free GETs | RTT ≥250 µs | Server only | Outside only | Both | Neither alone | "
           "Late excluding read | Late excluding server |")
@@ -201,16 +217,35 @@ def widths(rows):
             means = [sum(g["times"][k][0] for g in groups)/n/1000 for k in keys]
             print(f"| {cache} | {size} | {n:,} | "+" | ".join(f"{v:,.2f}" for v in means)+" |")
 
+def sensitivity(rows):
+    print("| Trial | Allowed | Observed | "+" | ".join(f"{c//1000} µs" for c in CAPS)+" | Largest cap µs |")
+    print("|"+"---:|"*(len(CAPS)+4))
+    for r in rows:
+        if "joined" not in r:
+            continue
+        caps = r["joined"]["caps"]
+        cap = caps["max_ns"]
+        result = "Already passes" if cap is None else "None" if cap < 0 else f"{cap/1000:.3f}"
+        counts = [r["pipeline_trial"],r["GET"]["samples"]//100,
+                  sum(w["late"] for w in r["windows"]),*caps["late"]]
+        print("| "+" | ".join(f"{n:,}" for n in counts)+f" | {result} |")
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--collect",type=Path)
+    cli.add_argument("--sustain",action="store_true")
     cli.add_argument("--results",type=Path,default=ARCHIVE)
     args = cli.parse_args()
     if args.collect:
-        print(json.dumps(collect(args.collect),separators=(",",":"),sort_keys=True))
+        print(json.dumps(collect(args.collect,args.sustain),separators=(",",":"),sort_keys=True))
     else:
         records = list(map(json.loads,args.results.read_text().splitlines()))
-        verify(records)
+        verify(records,args.sustain)
         table(records)
+        if args.sustain:
+            raise SystemExit(0)
         print()
         widths(records)
+        print()
+        sensitivity(records)

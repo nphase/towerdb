@@ -2,6 +2,142 @@
 
 The [driver](../ci/pipe_pair.py) compares serial dispatch and a four-command window on the [versioned 85/15 workload](cycle.md). It uses two independent kernels and client-local arrival times. It tests whether the [single-machine result](pipeline.md) carries over to a separate client through a direct private IPv4 connection. The [scratch server](../tests/scratch.hpp) is for a blank disposable PCIe device only. Each trial writes a fresh region. Never use a controller holding data.
 
+## Compact placement
+
+**GET p99 reached 121–125 µs in all four fully cached one-minute trials at 16,000 commands/s.** All 240 individual seconds passed. The slowest second had a p99 of 160.8 µs. The four minutes completed 3,264,000 GETs with 1,702 taking at least 250 µs. All 576,000 SETs were accepted. One reply per run drained after the scheduled minute. A single GET took 15.0 ms. The cache covered the entire 512 MiB log, and GETs issued no asynchronous storage reads in these trials. **All 16 uncached minutes missed**, even at 4,000/s.
+
+On December 24, 2026 we repeated the schedule in us-central1-a with a new pair of the same N2 machine types and a shared [compact placement policy](https://docs.cloud.google.com/compute/docs/instances/placement-policies-overview). The server and client binaries matched the [first pair](#first-pair-without-a-placement-policy) byte for byte. Both pairs used Linux 7.0.0-1022-gcp, native mutual TLS, four storage owners, two client polling workers and the same version sequence. We ran the pairs sequentially. Different VMs, devices, network paths and times of day limit what we can attribute to placement. Neither pair established physical distance.
+
+| Scheduled GET p99 | First pair | Compact pair |
+|---|---:|---:|
+| 4,000/s, uncached | 1,063–1,110 µs | 345–354 µs |
+| 8,000/s, uncached | 1,077–1,114 µs | 353–367 µs |
+| 16,000/s, uncached | 1,298–1,985 µs | 527–608 µs |
+| 16,000/s, full cache | 894–912 µs | 121–125 µs |
+
+In the [20 compact trials](results/pipeline/compact.jsonl), the server accepted all 2,160,000 durable SETs. Among 14.4 million scheduled commands, 40 replies arrived after cutoff. The longest drain was 278 µs. Seventeen GETs overlapped the expiry uncertainty interval. The verifier checked all 58,000 final key states after every forced stop with the cache off. This is evidence for process recovery with a controller reset. Power loss and 100 billion live records remain untested.
+
+### What changed
+
+- **Client path.** At 4,000/s, all 816,000 GETs on the compact pair arrived on free connections. Only 313 had an outside interval of at least 250 µs. On the first pair, 815,951 arrived on free connections and every one had an outside interval that long. Check mutual TLS PING from the intended client network early in a deployment trial.
+- **Overlapping commands.** At 16,000/s without cache, four commands per connection improved scheduled p99 in all four compact comparisons by 0.7–8.6%. The smaller benefit than on the first pair is consistent with less queueing behind prior replies. Serial won both full-cache comparisons. Keep serial as the baseline.
+- **Storage path.** At 4,000/s the 8 KiB class contributed 165,777 of 248,194 late reads. In uncached 16,000/s runs, removing only GET read time left 18,002–25,228 misses per trace against a budget of 8,160. The cache also changed the work required to check and replace old values.
+- **Measurement.** Two free-connection GETs had a negative outside interval. The two kernels can stamp the server's send completion and the client's receipt at slightly different points. The tables retain these signed differences.
+
+### Compact results by trial
+
+Windows of one and four allow one and four outstanding commands per connection respectively. Each [recorded exchange](#joining-two-clocks) is matched to the same command on the other host. The second table considers free connections only.
+
+| Trial | Rate/s | Window | Cache MiB | Trace | GET p99 µs | RTT p99 µs | SET p99 µs | Queued GETs | Max ahead |
+|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|
+| 1 | 4,000 | 1 | 0 | Yes | 347.6 | 347.1 | 640.0 | 0 | 0 |
+| 2 | 4,000 | 4 | 0 | Yes | 345.1 | 344.6 | 654.3 | 0 | 0 |
+| 3 | 8,000 | 4 | 0 | Yes | 366.6 | 365.6 | 892.9 | 5 | 1 |
+| 4 | 8,000 | 1 | 0 | Yes | 352.8 | 352.3 | 884.7 | 3 | 1 |
+| 5 | 16,000 | 1 | 0 | Yes | 564.2 | 528.4 | 1,595.4 | 6,938 | 3 |
+| 6 | 16,000 | 4 | 0 | Yes | 547.8 | 545.8 | 1,560.6 | 6,365 | 3 |
+| 7 | 16,000 | 4 | 0 | No | 527.4 | 526.3 | 1,501.2 | 5,092 | 5 |
+| 8 | 16,000 | 1 | 0 | No | 536.6 | 512.0 | 1,511.4 | 5,202 | 4 |
+| 9 | 16,000 | 1 | 512 | Yes | 121.3 | 120.6 | 388.6 | 16 | 3 |
+| 10 | 16,000 | 4 | 512 | Yes | 122.8 | 122.0 | 393.7 | 34 | 12 |
+| 11 | 16,000 | 4 | 512 | Yes | 124.9 | 124.0 | 391.2 | 25 | 3 |
+| 12 | 16,000 | 1 | 512 | Yes | 124.8 | 124.2 | 387.1 | 60 | 7 |
+| 13 | 16,000 | 1 | 0 | No | 561.2 | 528.4 | 1,572.9 | 6,496 | 4 |
+| 14 | 16,000 | 4 | 0 | No | 557.1 | 556.0 | 1,570.8 | 6,772 | 3 |
+| 15 | 16,000 | 4 | 0 | Yes | 556.0 | 555.0 | 1,591.3 | 6,904 | 4 |
+| 16 | 16,000 | 1 | 0 | Yes | 608.3 | 559.1 | 1,708.0 | 9,550 | 5 |
+| 17 | 8,000 | 1 | 0 | Yes | 360.4 | 359.4 | 896.0 | 7 | 2 |
+| 18 | 8,000 | 4 | 0 | Yes | 357.9 | 357.4 | 894.0 | 3 | 1 |
+| 19 | 4,000 | 4 | 0 | Yes | 353.8 | 353.3 | 672.8 | 0 | 0 |
+| 20 | 4,000 | 1 | 0 | Yes | 347.1 | 347.1 | 669.7 | 0 | 0 |
+
+| Trial | Free GETs | RTT ≥250 µs | Server only | Outside only | Both | Neither alone | Late excluding read | Late excluding server |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 204,000 | 62,177 | 2,162 | 80 | 1 | 59,934 | 117 | 83 |
+| 2 | 204,000 | 59,555 | 2,164 | 72 | 2 | 57,317 | 111 | 77 |
+| 3 | 407,995 | 100,061 | 8,329 | 142 | 5 | 91,585 | 638 | 154 |
+| 4 | 407,997 | 83,980 | 7,699 | 114 | 1 | 76,166 | 472 | 116 |
+| 5 | 809,062 | 237,242 | 57,148 | 741 | 64 | 179,289 | 16,710 | 834 |
+| 6 | 809,635 | 211,756 | 53,624 | 687 | 41 | 157,404 | 15,366 | 756 |
+| 9 | 815,984 | 330 | 9 | 268 | 0 | 53 | 335 | 269 |
+| 10 | 815,966 | 328 | 4 | 278 | 0 | 46 | 334 | 284 |
+| 11 | 815,975 | 434 | 6 | 371 | 2 | 55 | 451 | 389 |
+| 12 | 815,940 | 459 | 17 | 365 | 0 | 77 | 461 | 367 |
+| 15 | 809,096 | 232,176 | 57,593 | 848 | 71 | 173,664 | 16,789 | 963 |
+| 16 | 806,450 | 254,679 | 68,990 | 1,013 | 78 | 184,598 | 19,991 | 1,118 |
+| 17 | 407,993 | 93,811 | 8,130 | 111 | 9 | 85,561 | 534 | 127 |
+| 18 | 407,997 | 92,554 | 7,737 | 162 | 9 | 84,646 | 589 | 180 |
+| 19 | 204,000 | 63,085 | 2,390 | 96 | 3 | 60,596 | 173 | 103 |
+| 20 | 204,000 | 62,597 | 2,269 | 57 | 2 | 60,269 | 102 | 59 |
+
+Mean intervals for free GETs, weighted by the number of requests in each trial, are in microseconds.
+
+| Cache MiB | Value KiB | Free GETs | Dispatch µs | Read µs | Handoff µs | Queue µs | Other server µs | Outside µs | Scheduled µs |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 1 | 1,892,106 | 0.79 | 116.79 | 4.21 | 5.89 | 13.08 | 57.13 | 197.88 |
+| 0 | 4 | 1,893,954 | 0.79 | 137.77 | 4.25 | 5.93 | 15.46 | 63.72 | 227.91 |
+| 0 | 8 | 1,896,165 | 0.78 | 158.71 | 4.27 | 5.93 | 18.30 | 70.35 | 258.34 |
+| 512 | 1 | 1,087,016 | 0.38 | 0.00 | 2.15 | 0.28 | 6.97 | 54.17 | 63.95 |
+| 512 | 4 | 1,088,129 | 0.38 | 0.00 | 2.14 | 0.29 | 9.28 | 60.38 | 72.47 |
+| 512 | 8 | 1,088,720 | 0.37 | 0.00 | 2.11 | 0.31 | 12.18 | 66.92 | 81.89 |
+
+### How fast would the read need to be?
+
+The limits in this table are an accounting experiment. For every GET, including requests on busy connections, shorten its storage read to at most the indicated duration. Leave shorter reads, dispatch waits, all other work and subsequent requests unchanged. Count each adjusted scheduled time at or above 250 µs. For a late GET, the smallest cap that leaves it late is 250 µs minus its observed time outside that read. Sorting those thresholds yields the largest whole-nanosecond cap meeting the miss budget. “None” means even zero read time misses. A faster device can also change queueing, which this calculation holds fixed.
+
+| Trial | Allowed | Observed | 0 µs | 50 µs | 75 µs | 100 µs | 125 µs | 150 µs | 200 µs | Largest cap µs |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 2,040 | 62,351 | 117 | 299 | 748 | 3,018 | 17,079 | 48,142 | 62,349 | 94.073 |
+| 2 | 2,040 | 59,732 | 111 | 323 | 743 | 2,500 | 12,825 | 42,823 | 59,732 | 96.108 |
+| 3 | 4,080 | 101,277 | 641 | 1,688 | 2,895 | 5,371 | 13,125 | 42,483 | 101,276 | 90.116 |
+| 4 | 4,080 | 85,097 | 475 | 1,172 | 1,982 | 3,619 | 7,785 | 23,373 | 85,055 | 104.319 |
+| 5 | 8,160 | 248,085 | 20,330 | 32,660 | 40,642 | 51,645 | 68,263 | 119,679 | 248,054 | None |
+| 6 | 8,160 | 220,214 | 18,002 | 28,995 | 36,416 | 46,365 | 60,150 | 93,812 | 220,068 | None |
+| 9 | 8,160 | 351 | 351 | 351 | 351 | 351 | 351 | 351 | 351 | Already passes |
+| 10 | 8,160 | 365 | 365 | 365 | 365 | 365 | 365 | 365 | 365 | Already passes |
+| 11 | 8,160 | 472 | 472 | 472 | 472 | 472 | 472 | 472 | 472 | Already passes |
+| 12 | 8,160 | 514 | 514 | 514 | 514 | 514 | 514 | 514 | 514 | Already passes |
+| 15 | 8,160 | 241,881 | 19,758 | 31,787 | 39,729 | 50,481 | 66,051 | 110,369 | 241,864 | None |
+| 16 | 8,160 | 267,886 | 25,228 | 39,621 | 48,295 | 59,421 | 76,190 | 129,869 | 267,742 | None |
+| 17 | 4,080 | 94,928 | 541 | 1,359 | 2,282 | 4,260 | 9,787 | 34,487 | 94,915 | 98.541 |
+| 18 | 4,080 | 93,686 | 591 | 1,327 | 2,228 | 3,951 | 8,834 | 29,408 | 93,680 | 101.230 |
+| 19 | 2,040 | 63,327 | 173 | 414 | 933 | 3,574 | 17,666 | 48,997 | 63,327 | 90.440 |
+| 20 | 2,040 | 62,784 | 102 | 283 | 723 | 2,884 | 16,349 | 47,749 | 62,784 | 94.854 |
+
+### GET queue time during writes
+
+The [overlap analysis](../ci/pipe_overlap.py) intersects the interval between a GET reaching its owner and starting execution with foreground SETs on that same owner. Publication covers the earliest submission in a group through final completion, including both flushes. Probe covers checks for prior values. Full SET covers issue through completion, including those checks and publication. Form the union within each category to count shared work once. The three percentages share a denominator and must not be added.
+
+The [last five columns](results/pipeline/compact-overlap.jsonl) count late GETs after subtracting the indicated intervals. The first subtracts only that GET's read. The next three also remove queue time overlapping the named work. The last subtracts read time and the entire owner queue. Every column keeps all other measured time fixed. Simultaneous activity does not establish why the request waited.
+
+| Trial | Publication | Probe | Full SET | Read only | Read and publication | Read and probe | Read and full SET | Read and whole queue |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5 | 2.3% | 32.4% | 61.1% | 20,330 | 20,221 | 12,895 | 9,734 | 6,790 |
+| 6 | 2.2% | 32.1% | 60.2% | 18,002 | 17,892 | 11,132 | 8,255 | 5,219 |
+| 9 | 16.6% | 0.0% | 16.6% | 351 | 348 | 351 | 348 | 347 |
+| 10 | 17.3% | 0.0% | 17.3% | 365 | 362 | 365 | 362 | 359 |
+| 11 | 16.8% | 0.0% | 16.8% | 472 | 469 | 472 | 469 | 468 |
+| 12 | 20.4% | 0.0% | 20.4% | 514 | 502 | 514 | 502 | 499 |
+| 15 | 2.1% | 32.4% | 60.6% | 19,758 | 19,644 | 12,434 | 9,257 | 6,254 |
+| 16 | 2.3% | 32.0% | 60.5% | 25,228 | 25,100 | 16,924 | 12,959 | 9,340 |
+
+The uncached comparisons show a consistent difference. Removing queue time overlapping publication in addition to the GET read changed only 109–128 misses per trial. Doing the same for the probe changed 6,870–8,304. Even removing the entire queue and read missed the 8,160 budget in trial 16. Test bounded progress on independent GETs during overwrite checks and verify same-key ordering. Keep the two durability barriers.
+
+### Compact PING and read controls
+
+The [short controls](results/pipeline/compact-controls.jsonl) used the same setup as the [first controls](#ping-and-fixed-size-reads). Remote PING p99 was 97–123 µs. The same-host comparison includes a different client build. The peer's executable matched across the two pairs.
+
+| Operation | Rate/s | Client | Scheduled p99 µs | RTT p99 µs | Mean RTT µs |
+|---|---:|---|---:|---:|---:|
+| PING | 4,000 | Local | 59.0 / 54.2 | 58.4 / 53.8 | 35.1 / 33.9 |
+| PING | 4,000 | Remote | 122.5 / 118.0 | 122.2 / 117.8 | 75.3 / 75.8 |
+| PING | 16,000 | Remote | 97.4 / 97.4 | 97.0 / 97.2 | 55.2 / 54.0 |
+| PING | 16,000 | Local | 22.7 / 24.4 | 22.0 / 24.2 | 14.8 / 14.9 |
+| GET 1 KiB | 4,000 | Remote | 132.6 / 142.6 | 132.6 / 142.3 | 84.6 / 85.8 |
+| GET 1 KiB | 4,000 | Local | 83.8 / 72.4 | 83.7 / 72.2 | 45.5 / 43.6 |
+| GET 8 KiB | 4,000 | Local | 84.5 / 82.4 | 84.4 / 82.3 | 53.4 / 52.2 |
+| GET 8 KiB | 4,000 | Remote | 154.6 / 159.7 | 154.1 / 159.2 | 100.7 / 99.7 |
+
 ## First pair without a placement policy
 
 **Four commands per connection improved scheduled GET p99 in all four uncached 16,000/s comparisons.** The reductions were 13.4–32.6%, including two comparisons without tracing. Serial dispatch p99 was 849–954 µs. With a window of four it fell to 21–23 µs. Round-trip p99 and SET p99 each increased in several comparisons. At 8,000/s serial won twice. At 4,000/s and with the 512 MiB cache, the winner changed between repeats. Keep the window optional.
@@ -128,6 +264,24 @@ done
 # Client, once for the complete sequence
 python3 -B /src/ci/pipe_pair.py client "$HOST" "$CERTS"
 ```
+
+### Four-minute controls
+
+For longer tests on an otherwise unused controller, add `--sustain` to all three `pipe_pair.py` invocations above. This schedule reserves `cache-1` through `cache-4` (slots 62–65). Those regions are disjoint from the twenty pipeline trials. Never run it on a device used for the earlier cache experiment. Each 240-second run schedules 3,840,000 commands at 16,000/s without individual traces. The bounded arrival history holds at most 4,194,304 commands. The order is serial, four, four, serial. Keep 128 MiB of cache on each of the four owners. Use a different output directory and pass `--sustain` to both collector and report.
+
+### Reproducing the published results
+
+```sh
+dir=docs/results/pipeline
+for name in hosts compact; do
+    python3 -B ci/pipe_report.py --results "$dir/$name.jsonl"
+    python3 -B ci/pipe_controls.py "$dir/$name-controls.jsonl"
+done
+python3 -B ci/pipe_overlap.py "$dir/compact.jsonl" "$dir/compact-overlap.jsonl"
+python3 -B tests/pipe_replay.py
+```
+
+To reconstruct the queue analysis, supply a fresh output filename to `ci/pipe_overlap.py` and append `--collect "$OUT"` for the one-minute run directory. It checks the hashes of the recordings and compares publication counts with each owner's ledger.
 
 ## Joining two clocks
 
