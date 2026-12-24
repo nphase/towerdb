@@ -1,0 +1,2 @@
+latency: benchmark request failed, incomplete results, lane=6 seq=5349 SET TCP receive timeout no_progress_ns=5000003919 max_poll_gap_ns=49366750 unsent_bytes=0 expected_bytes_left=5 live_id=99999997825 owner=0 dispatch_ns=1522172268
+live churn stopped: interrupted stream sealed for verify-cut, performance run failed

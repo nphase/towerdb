@@ -56,13 +56,13 @@ struct AsyncReader {
     virtual std::optional<std::string_view> completed(size_t slot) = 0;
     virtual void release(size_t slot) noexcept = 0;
 };
-// The engine owns foreground bytes through the final flush. Shadow
+// The engine owns foreground bytes through the final barrier. Shadow
 // bytes remain live through the last transfer of the entire batch.
 struct DataWrite {
     uint64_t block;
     std::string data;
 };
-// One publication group at a time. The owner polls until the final flush
+// One publication group at a time. The owner polls until the final barrier
 // completes. A submission or completion error is fatal at every stage.
 class AsyncCommit {
   public:
@@ -82,6 +82,7 @@ class AsyncCommit {
     Stage current_stage() const { return stage; }
     size_t unissued_extents() const { return unissued.size(); }
     size_t data_commands() const { return commands; }
+    bool descriptor_fua() const { return forced; }
 
   private:
     Stage stage = Stage::idle;
@@ -89,7 +90,7 @@ class AsyncCommit {
     std::string bytes;
 
     std::span<const DataWrite> unissued;
-    bool combine = false;
+    bool combine = false, forced = false;
     size_t commands = 0;
     void issue_extent() {
         const auto& first = unissued.front();
@@ -125,6 +126,12 @@ class AsyncCommit {
     virtual void submit_run(std::span<const DataWrite> run) = 0;
     virtual void submit_flush() = 0;
     virtual void submit_write(uint64_t block, std::string_view data) = 0;
+    // Return true only when successful completion of this specific write
+    // guarantees persistence. Never infer that from the data flush.
+    virtual bool submit_descriptor(uint64_t block, std::string_view data) {
+        submit_write(block, data);
+        return false;
+    }
     virtual bool step_done() = 0;
 
   public:
@@ -180,6 +187,7 @@ class AsyncCommit {
             }
         }
         combine = packing != Packing::separate;
+        forced = false;
         commands = 0;
         bytes = std::move(data);
         slot = block;
@@ -197,10 +205,10 @@ class AsyncCommit {
         }
         if (stage == Stage::data_flush) {
             stage = Stage::descriptor;
-            submit_write(slot, bytes);
+            forced = submit_descriptor(slot, bytes);
             return false;
         }
-        if (stage == Stage::descriptor) {
+        if (stage == Stage::descriptor && !forced) {
             stage = Stage::final_flush;
             submit_flush();
             return false;
@@ -239,6 +247,9 @@ struct Device : CommitPublisher {
         return n;
     }
     virtual AsyncCommit* async_commit(bool = false) { return nullptr; }
+    virtual void enable_descriptor_fua() {
+        throw std::invalid_argument("descriptor FUA requires direct PCIe");
+    }
     virtual AsyncReader* async_reader(size_t) { return nullptr; }
     bool created = false, profile_reads = false;
     uint64_t read_ns = 0;

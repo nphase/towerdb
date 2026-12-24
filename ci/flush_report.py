@@ -178,17 +178,22 @@ def timing(t, row, path):
     aio = row["target_mode"] == "aio"
     check(hashes([t["bdev_sha256"], t["client_sha256"]]) and row["timed"], "missing timing evidence")
     nf = sum(t["flushes"])
+    forced = t.get("forced", [0]*4)
+    check(len(forced) == 4 and all(type(n) is int and n >= 0 for n in forced)
+          and (min(forced) > 0 if row.get("descriptor_fua") else sum(forced) == 0), "FUA counts")
     check(t["reads"] == row["final"]["num_read_ops"] and t["writes"] == row["final"]["num_write_ops"]
           and nf == queue_activity(1, row["initial"], row["final"])[2] and
           sum(t["reads"])+sum(t["writes"])+nf == t["records"], "trace command counts")
     for i in range(4):
-        n, tail = t["flushes"][i], t["tail_writes"][i]
+        n, tail = t["flushes"][i]+forced[i], t["tail_writes"][i]
+        if row.get("descriptor_fua"):
+            check(n//2 == forced[i] and (n%2 == 0 or tail == 0), "missing FUA descriptor")
         check(0 < n and 0 <= tail <= (1 if n % 2 else 8) and
               0 <= t["empty"][i] <= row["owners"][i]["ring_async_commits"]+1, "publication sequence")
         # A descriptor can be readable even when its final barrier was never issued.
         expected = 1 + row["load"]["msetnx_by_owner"][i] + n//2 + (n % 2)*tail
         check(row["audit"]["start"][i]["generation"] == expected, "unexpected cold generation")
-    check(0 < t["during_client"] <= nf and 0 < t["latency_p99"] <= t["latency_max"] and
+    check(0 < t["during_client"] <= nf+sum(forced) and 0 < t["latency_p99"] <= t["latency_max"] and
           0 <= t["overlapping"] < t["during_client"] and 1 <= t["peak"] <= 4 and
           0 <= t["reads_during"] <= t["observed_reads"] <= sum(t["reads"]) and
           (aio or (t["peak"] == 1 and t["reads_during"] == t["overlapping"] == 0)), "overlap")
@@ -217,9 +222,12 @@ def timing(t, row, path):
           d["blocked"] <= sum(c["reads"] for c in chains.values()) <= 2550*secs, "deadline attribution")
 
 
-def series(folder, pilot=False, initial=False, replay=False):
+def series(folder, pilot=False, initial=False, replay=False, descriptor=False, pair=False):
     setup = read(folder/"setup.json")
     order, seconds = ("IA", 3) if pilot else (ORDER, 60)
+    if descriptor:
+        order = "AP" if pilot or pair else "APpaapPA"
+        check(setup.get("nvme_stats", False) is pair, "wrong initiator settings")
     check(setup["order"] == order and set(setup["binaries"]) == {"tower_flush", "towerd", "towerctl", "latency"}
           and hashes(setup["binaries"].values()), "unexpected setup")
     if initial:
@@ -232,7 +240,7 @@ def series(folder, pilot=False, initial=False, replay=False):
     baseline = digest = seed = None
     for name in names:
         arm = folder/name
-        mode = "aio" if name[-1].upper() == "A" else "inline"
+        mode = "aio" if name[-1].upper() in ("A", "P") else "inline"
         timed = name[-1].isupper()
         failed = (arm/"interrupted.json").exists()
         check(failed != (arm/"verified.json").exists(), "ambiguous result")
@@ -248,6 +256,7 @@ def series(folder, pilot=False, initial=False, replay=False):
             row = read(arm/"source.json")
         else:
             row = read(arm/"verified.json")
+            check(row.get("descriptor_fua", False) is (name[-1].upper() == "P"), "wrong descriptor mode")
             r = complete(row, arm/"stream.txt", seconds)
             check(digest is None or digest == r["digest"], "different scheduled work")
             digest = r["digest"]

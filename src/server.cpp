@@ -106,6 +106,7 @@ struct Config {
     bool adaptive_wake = false, rotate_accept = false, reuse_replies = false, early_replies = false;
     bool trace_cpu = false, trace_work = false, trace_capacity = false, trace_progress = false;
     bool nvme_stats = false;
+    bool descriptor_fua = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_ttl_sets = false, ttl_probes = false, ttl_reclaim = false;
     bool publish_during_gets = false, reclaim_probes = false;
@@ -301,6 +302,14 @@ Config options(int argc, char** argv) {
         }
         if (k == "--rotate-accept") {
             c.rotate_accept = true;
+            continue;
+        }
+#ifdef TOWER_FUA_LOOPBACK
+        if (k == "--test-descriptor-fua") {
+#else
+        if (k == "--descriptor-fua") {
+#endif
+            c.descriptor_fua = true;
             continue;
         }
         if (k == "--nvme-stats") {
@@ -595,6 +604,13 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--coalesce-sets requires --group-sets above 1");
     if (c.group_sets > 1 && !c.async_writes)
         throw std::invalid_argument("--group-sets requires --async-writes");
+    if (c.descriptor_fua && (!c.async_writes || !c.reactor || c.mode != "durable" ||
+                             c.format != Engine::Format::ring || !c.file.empty()))
+        throw std::invalid_argument("descriptor FUA requires --ring and durable SPDK --async-writes");
+#ifndef TOWER_FUA_LOOPBACK
+    if (c.descriptor_fua && !c.tcp.empty())
+        throw std::invalid_argument("descriptor FUA requires direct PCIe");
+#endif
     if (c.async_writes && (!c.overlap || !c.file.empty()))
         throw std::invalid_argument("--async-writes requires SPDK and --overlap-reads");
     if (c.overlap &&
@@ -1143,7 +1159,8 @@ struct Server {
         // Do no extra publication work on the normal command path.
         struct Sample {
             size_t keys, logical, epoch, cleaned, commits, joined_sets, expiry_commits,
-                reclaim_commits, storage_refusals, key_limit_refusals, forwarded;
+                reclaim_commits, storage_refusals, key_limit_refusals, forwarded, writes,
+                relocated_pages;
         };
         std::vector<Sample> samples;
         if (group) {
@@ -1165,14 +1182,15 @@ struct Server {
                     const size_t epoch = peer.epoch;
                     sample = {peer.keys, peer.logical, peer.epoch, peer.cleaned, peer.commits,
                               peer.joined_sets, peer.expiry_commits, peer.reclaim_commits,
-                              peer.storage_refusals, peer.key_limit_refusals, peer.forwarded};
+                              peer.storage_refusals, peer.key_limit_refusals, peer.forwarded,
+                              peer.writes, peer.relocated_pages};
                     if (epoch == sample.epoch && epoch == peer.epoch &&
                         (!cfg.async_reclaim || sample.cleaned == sample.reclaim_commits))
                         break;
                 }
                 keys += sample.keys;
                 r += peer.reads;
-                w += peer.writes;
+                w += sample.writes;
                 c += sample.epoch;
                 g += sample.cleaned;
                 l += sample.logical;
@@ -1275,10 +1293,10 @@ struct Server {
                     field(prefix + "ring_data_pages", peer.ring_data_pages);
                     field(prefix + "ring_retired_pages", peer.retired_pages);
                     field(prefix + "ring_min_free_pages", peer.min_free_pages);
-                    field(prefix + "ring_relocated_pages", peer.relocated_pages);
+                    field(prefix + "ring_relocated_pages", sample.relocated_pages);
                     field(prefix + "ring_wraps", peer.ring_wraps);
                     field(prefix + "commit_generations", sample.epoch);
-                    field(prefix + "pages_written", peer.writes);
+                    field(prefix + "pages_written", sample.writes);
                 }
                 if (cfg.async_reclaim) {
                     field(prefix + "ring_extra_slices", peer.extra_slices);
@@ -1477,6 +1495,7 @@ struct Server {
         field("overlap_reads", cfg.overlap);
         field("gets_during_commit", overlapped);
         field("async_writes", cfg.async_writes);
+        field("descriptor_fua", cfg.descriptor_fua);
         field("async_probes", cfg.async_probes);
         field("async_mget", cfg.async_mget);
         if (cfg.async_mget && !group) {
@@ -2290,6 +2309,8 @@ struct Server {
                 // Check layouts in order before parallel recovery or any writes.
                 for (auto& io : nvme.owners) {
                     nvme.admin->service();
+                    if (cfg.descriptor_fua)
+                        io->enable_descriptor_fua();
                     if (io->rotated() && cfg.format != Engine::Format::ring)
                         throw std::invalid_argument("rotate512 requires --ring");
                     Engine::preflight_slice(*io, cfg.initialize, cfg.format);
@@ -2393,8 +2414,11 @@ struct Server {
             requests->dump(std::cout);
     }
     void start_reactor() {
-        if (!device)
+        if (!device) {
             device = open_shard(cfg, owner);
+            if (cfg.descriptor_fua)
+                device->enable_descriptor_fua();
+        }
         engine = std::make_unique<Engine>(
             *device, cfg.keys, device->created || (!group && cfg.file.empty() && cfg.initialize),
             cfg.format, device->set_identity.empty()

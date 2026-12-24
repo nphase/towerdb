@@ -115,6 +115,10 @@ In the [native TLS experiment](native-tls.md), the owner that accepts the socket
 
 The [connection turnover experiment](admission.md) measured about 500 µs of server CPU per new TLS session. With 100 new sessions per second the median one-second GET p99 on established connections rose to about 248 µs. A shared pending limit protects connection slots during slow admissions. The [comparison with one dedicated proxy CPU](admission.md#comparing-tls-placement) put the established TLS sessions behind the same polling worker as the new ones. The proxy delivered 10.37% of GETs late during connection turnover. Native TLS delivered 1.95% late. Keep the fast path distributed across owners while testing how to isolate expensive admissions.
 
+### Measuring persistence at both ends
+
+The [descriptor experiment](descriptor-fua.md) counts flushes at the target and compares them with generations found during an independent restart. A shorter command sequence can still leave the client queued behind an earlier reply. Measure both from the same workload, including delayed delivery after the persistence operation has already completed. Keep GET deadlines tied to scheduled arrivals.
+
 ### Bounding work on a fingerprint collision
 
 A [shorter in-memory fingerprint](compact-index.md) makes the cost of false matches measurable. Following a cold mismatch with a synchronous lookup used to fetch the same extent twice. An owner can now submit the next sealed candidate after releasing its current read buffer, leaving the reactor free to service sockets between completions. Both the native reactor and Seastar passed the same forced collision, expiry, overwrite and restart sequence. The mixed runs use the native server. They do not compare runtime throughput.

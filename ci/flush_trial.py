@@ -17,7 +17,7 @@ from set_read_trial import dump
 
 @contextmanager
 def recording(folder, arm, commands):
-    mode = "aio" if arm.upper() == "A" else "inline"
+    mode = "aio" if arm.upper() in ("A", "P") else "inline"
     if arm.islower():
         yield (mode, None, None), None
         return

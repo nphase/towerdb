@@ -4,6 +4,7 @@
 // in its normal completion path before completing the NVMe command.
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <signal.h>
 
 struct tower_sample {
     uint64_t owner, kind, start, returned, done;
@@ -42,10 +43,11 @@ tower_init(void)
     tower_async = !strcmp(mode, "aio");
     if (fault) {
         if (!tower_async || !path || (strcmp(fault, "submit1") && strcmp(fault, "complete1") &&
-                                     strcmp(fault, "submit2") && strcmp(fault, "complete2"))) {
+                                     strcmp(fault, "submit2") && strcmp(fault, "complete2") &&
+                                     strcmp(fault, "pause2"))) {
             abort();
         }
-        tower_fail = *fault == 's' ? 1 : 2;
+        tower_fail = *fault == 's' ? 1 : *fault == 'p' ? 3 : 2;
         tower_point = fault[strlen(fault) - 1] - '0';
     }
     if (path) {
@@ -89,6 +91,22 @@ tower_begin(struct bdev_aio_task *task, char op)
 static int
 tower_issue(struct bdev_aio_task *task, io_context_t ctx, struct iocb *cb, char op)
 {
+    // SPDK 25.05 forwards the wire CDW12 to bdev. For this private target
+    // request data-integrity completion of exactly the flagged file range.
+    // The ordinary data writes and the earlier file sync are unchanged.
+    struct spdk_bdev_io *io = spdk_bdev_io_from_ctx(task);
+    if (op == 'W' && (io->u.bdev.nvme_cdw12.raw & (1u << 30))) {
+        if (cb->aio_lio_opcode != IO_CMD_PWRITEV || task->len != 4096 ||
+            cb->u.c.offset < 0 || cb->u.c.offset >= 8192) {
+            abort();
+        }
+        op = 'P';
+        cb->aio_rw_flags |= RWF_DSYNC;
+        ++tower_flushes;
+        if (tower_fail == 1 && tower_flushes == (uint64_t)tower_point) {
+            cb->aio_fildes = -1;
+        }
+    }
     struct tower_sample *s = tower_begin(task, op);
     task->tower = s;
     int rc = io_submit(ctx, 1, &cb);
@@ -108,8 +126,12 @@ tower_complete(struct bdev_aio_task *task, struct io_event *event)
     if (!s) {
         return;
     }
-    if (s->kind == 'F' && tower_fail == 2 && tower_flushes == (uint64_t)tower_point) {
-        event->res = -EIO;
+    if ((s->kind == 'F' || s->kind == 'P') && tower_flushes == (uint64_t)tower_point) {
+        if (tower_fail == 2) {
+            event->res = -EIO;
+        } else if (tower_fail == 3 && raise(SIGSTOP)) {
+            abort();
+        }
     }
     if (event->res != task->len) {
         ++tower_log->errors;

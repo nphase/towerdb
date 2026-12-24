@@ -17,7 +17,7 @@ from resume_capacity import kill, target
 from spdk_group import command, env, serve, wait_port
 
 
-def trial(root, fault, seastar):
+def trial(root, fault, seastar, fua=False):
     # Keep the four-controller fixture. Only the first is addressed here.
     disks = {root/f"disk{i}": uuid.uuid4() for i in range(4)}
     for path in disks:
@@ -30,7 +30,8 @@ def trial(root, fault, seastar):
             kill(proc)
     with sealed_recording(SIZE) as fd:
         with target(root, disks, "test", pollers=1, flush=("aio", fd, fault)):
-            args = command(1, "--ring", seastar=seastar)
+            extra = ["--test-descriptor-fua"] if fua else []
+            args = command(1, "--ring", *extra, seastar=seastar)
             with subprocess.Popen(args, env=env) as proc:
                 try:
                     wait_port("127.0.0.1", 6380, 15, proc)
@@ -53,7 +54,8 @@ def trial(root, fault, seastar):
         check((version, mode, errors) == (1, 1, int(bool(fault))) and 0 < count < 1000, "target counters")
         samples = list(EVENT.iter_unpack(os.pread(fd, count*EVENT.size, HEAD.size)))
         ops = "".join(chr(r[1]) for r in samples if chr(r[1]) != "R")
-        check(ops == ("WF" if fault and fault.endswith("1") else "WFWF"), "wrong publication order")
+        check(ops == ("WF" if fault and fault.endswith("1") else "WFP" if fua else "WFWF"),
+              f"wrong publication order {ops}")
         submit_error = bool(fault and fault.startswith("submit"))
         check(all(done >= returned >= start > 0 for _, _, start, returned, done in samples[:-1])
               and 0 < samples[-1][2] <= samples[-1][3] and
@@ -62,7 +64,8 @@ def trial(root, fault, seastar):
     with target(root, disks, "cold"):
         with serve(1, "--ring") as (proc, admin):
             got = admin.get("key")
-            check(admin.dbsize() == 1 and got == (old if ops == "WF" else new), "wrong recovered bytes")
+            earlier = ops == "WF" or (fua and fault == "submit2")
+            check(admin.dbsize() == 1 and got == (old if earlier else new), "wrong recovered bytes")
             kill(proc)
     return dict(runtime="seastar" if seastar else "native", fault=fault, errors=errors, ops=ops,
                 acknowledged=bool(response), recovered="old" if got == old else "new")

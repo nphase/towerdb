@@ -98,7 +98,7 @@ def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, de
     if flush:
         mode, flush_fd, fault = flush
         check(pollers == 1 and watch_fd is read_fd is sync_fd is None and
-              mode in ("inline", "aio") and fault in (None, "submit1", "submit2", "complete1", "complete2"),
+              mode in ("inline", "aio") and fault in (None, "submit1", "submit2", "complete1", "complete2", "pause2"),
               "invalid flush comparison")
         cmd[0] = "./tower_flush"
         target_env = {k: v for k, v in os.environ.items() if not k.startswith("TOWER_FLUSH_")}

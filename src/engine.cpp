@@ -411,7 +411,7 @@ bool Engine::poll_publication(AsyncCommit& writer) {
     finish_extents();
     ++generation;
     ++io.writes;
-    io.barriers += 2;
+    io.barriers += writer.descriptor_fua() ? 1 : 2;
     pending_keys->reset();
     dirty = false;
     return true;

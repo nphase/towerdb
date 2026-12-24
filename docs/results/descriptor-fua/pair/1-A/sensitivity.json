@@ -1,0 +1,1 @@
+{"actual": {"late": 105519, "long": 21377, "p99": 1246794093}, "client_sha256": "0c05dde88185f50e125223285a620a0a0f1213ce2a8d69a7225b9cb4da8d33dd", "direct_gets": {"late": 94303, "long": 2601, "p99": 102065082}, "free_sets": {"late": 98244, "long": 2816, "p99": 113979567}, "gets": 153000, "rtt": {"late": 92842, "long": 176, "p99": 10849083}}

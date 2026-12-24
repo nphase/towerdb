@@ -185,6 +185,7 @@ def routed_checkpoint(path):
             end = time.monotonic()+10
             while True:
                 after = info(c)
+                assert after[b"pages_written"] == after[b"reactor_0_pages_written"] + after[b"reactor_1_pages_written"]
                 if [after[f"reactor_{i}_ring_data_pages".encode()] for i in range(2)] == expected and not any(
                         after[f"reactor_{i}_ring_cleanup_pending".encode()] for i in range(2)):
                     break

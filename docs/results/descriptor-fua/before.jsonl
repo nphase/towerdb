@@ -1,0 +1,2 @@
+{"binary": "1550b9bbaf827fa75b8ce18ff8ba037dda3c5db0b0e9d5afa42fc105555bf5d1", "changes": 1087, "checked": 64, "cleanings": 900, "fua": false, "largest": 12, "mismatches": 128, "samples": 1454, "sets": 4096}
+{"binary": "1550b9bbaf827fa75b8ce18ff8ba037dda3c5db0b0e9d5afa42fc105555bf5d1", "changes": 1244, "checked": 64, "cleanings": 900, "fua": true, "largest": 12, "mismatches": 68, "samples": 2646, "sets": 4096}

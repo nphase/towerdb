@@ -558,6 +558,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME follower_report COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/follower_results.py)
     add_test(NAME publication_gate COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/overlap_results.py)
     add_test(NAME flush_target COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/flush_target.py)
+    add_test(NAME descriptor_fua COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/descriptor_fua.py)
     add_test(NAME compact_index COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/compact_index.py)
     add_test(NAME mset_runs COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/mset_runs.py
              $<TARGET_FILE:insert_counts>)

@@ -55,6 +55,12 @@ def target(raw, row, origin, duration):
     # Both barriers still run with exactly one descriptor between them.
     # A terminated writer can leave a prefix after the last publication.
     flushes, hist, empty = [0]*4, [], [0]*4
+    fua = row.get("descriptor_fua", False)
+    forced, descriptor_at, descriptor_ns = [0]*4, [0]*4, []
+    # Compare the initiator sample to target service, excluding startup
+    # reads but retaining the target's tail after the final INFO sample.
+    service = {op: dict(commands=0, slow=0, long=0, maximum=0)
+               for op in ("read", "data", "descriptor", "flush")} if "nvme" in row else None
     issue = array("q")
     returned = array("q")
     kinds = bytearray()
@@ -65,11 +71,23 @@ def target(raw, row, origin, duration):
     active = [0]*4
     during = [0]*row["recovered"]["seconds"]
     for owner, code, start, ret, done in EVENT.iter_unpack(memoryview(raw)[HEAD.size:]):
-        check(owner < 4 and code in OPERATIONS and previous <= start <= ret <= done and start > 0,
+        check(owner < 4 and (code in OPERATIONS or (fua and code == ord("P"))) and
+              previous <= start <= ret <= done and start > 0,
               "overlapping submissions or incomplete I/O")
         op = chr(code)
         previous = ret
         a, b, end = start-origin, ret-origin, done-origin
+        if service and (op != "R" or reads[owner] >= row["initial"]["num_read_ops"][owner]):
+            if op in ("W", "P"):
+                kind = "descriptor" if (flushes[owner]+forced[owner]) % 2 else "data"
+            else:
+                kind = "read" if op == "R" else "flush"
+            counts = service[kind]
+            elapsed = done-start
+            counts["commands"] += 1
+            counts["slow"] += elapsed >= 5_000_000
+            counts["long"] += elapsed >= FLOOR
+            counts["maximum"] = max(counts["maximum"], elapsed)
         if op == "R":
             reads[owner] += 1
             if 0 <= end <= duration:
@@ -77,17 +95,32 @@ def target(raw, row, origin, duration):
         else:
             check(start >= write_end[owner], "overlapping write or barrier on an owner")
             write_end[owner] = done
+            final = (flushes[owner]+forced[owner]) % 2
+            if final and not pending[owner]:
+                descriptor_at[owner] = start
+            # A flagged descriptor is one real write and one durability
+            # completion. Never count it as a standalone flush command.
+            persistent = op == "P"
+            if persistent:
+                check(final and not pending[owner], "FUA outside the descriptor")
+                writes[owner] += 1
+                pending[owner] += 1
+                forced[owner] += 1
+                op, code = "F", ord("F")
             if op == "W":
+                check(not (final and fua), "ordinary descriptor on FUA path")
                 writes[owner] += 1
                 pending[owner] += 1
             else:
-                if flushes[owner] % 2:
+                if final:
                     check(pending[owner] == 1, "missing or misplaced descriptor")
+                    descriptor_ns.append(done-descriptor_at[owner])
                 else:
                     check(pending[owner] <= 8, "too many data writes")
                     empty[owner] += pending[owner] == 0
                 pending[owner] = 0
-                flushes[owner] += 1
+                if not persistent:
+                    flushes[owner] += 1
                 check((ret < done) if aio else (ret == done), "wrong completion path")
                 if 0 <= a < duration:
                     hist.append(end-a)
@@ -127,10 +160,19 @@ def target(raw, row, origin, duration):
     check(hist and reads == row["final"]["num_read_ops"] and writes == row["final"]["num_write_ops"]
           and sum(flushes) == queue_activity(1, row["initial"], row["final"])[2], "bdev totals")
     hist.sort()
+    extra = {}
+    if service:
+        extra["service"] = service
+    if "descriptor_fua" in row:
+        descriptor_ns.sort()
+        check(descriptor_ns, "missing descriptor completions")
+        extra.update(forced=forced, descriptors=len(descriptor_ns),
+                     descriptor_ns=sum(descriptor_ns), descriptor_max=max(descriptor_ns),
+                     descriptor_p99=descriptor_ns[(99*len(descriptor_ns)-1)//100])
     return dict(records=n, reads=reads, writes=writes, flushes=flushes, tail_writes=pending, empty=empty,
                 during_client=len(hist), latency_p99=hist[(99*len(hist)-1)//100], latency_max=hist[-1],
                 reads_during=progress, observed_reads=len(ends), overlapping=at_sync, peak=full_sync,
-                hold=hold, largest=largest, flush_by_second=during), Calls(issue, returned, kinds)
+                hold=hold, largest=largest, flush_by_second=during, **extra), Calls(issue, returned, kinds)
 
 
 def client(raw, row, path, in_submit):

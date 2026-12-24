@@ -289,6 +289,8 @@ In the [single-shard runtime comparison](desktop-path.md), Seastar reached 325 a
 
 ## What the capacity tests prove
 
+**Removing one flush command.** [Descriptor Force Unit Access](descriptor-fua.md) reduced descriptor p99 in all three traced pairs. Scheduled GET p99 improved in two of four completed pairs. One control timed out. The nine completed runs passed the log turnover check but missed the latency target. All 160,000 cold checks passed, including checks for 15 unconfirmed SETs. Giving SETs zero service time in replay still left 36,901 GETs at or above 47.186 ms. Keep the two explicit flushes by default.
+
 **Where GETs waited.** In the [single-poller storage comparison](flush-target.md), asynchronous file syncs allowed 432,434 reads to complete while syncs were outstanding. Scheduled GET p99 improved in three of four pairs, with every run still above 11 seconds. The prior reply on the same connection had already consumed 47.186 ms for 606,244 of 606,400 GETs reaching that threshold. The [new INFO counters](server.md#live-nvme-latency-counters) can identify outstanding commands and delayed polling on a future remote run.
 
 **Index width under load.** [Ten-byte slots](compact-index.md) saved 625,839,616 bytes in a 250-million-entry test. Two 262,144-key loads recovered all values and TTLs under the other slot width. In four mixed minutes all 108,000 SETs eventually succeeded and 64,000 cold checks passed. Scheduled GET p99 ranged from 7.52 to 34.23 seconds. Keep the smaller layout opt-in.

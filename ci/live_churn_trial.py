@@ -64,6 +64,11 @@ def pacing_snapshot(info):
                                            for i in range(OWNERS)])
 
 
+def nvme_snapshot(info):
+    return [{k[len(prefix):]: v for k, v in info.items() if k.startswith(prefix) and type(v) is int}
+            for prefix in (f"reactor_{i}_nvme_" for i in range(OWNERS))]
+
+
 def failure_snapshot(client, folder, phase, seconds):
     # The control connection is independent of every loader and timed lane.
     # Record that the driver failed even if INFO cannot complete afterwards.
@@ -80,6 +85,8 @@ def failure_snapshot(client, folder, phase, seconds):
                                       "ring_async_commits", "storage_refusals"))
             sample = {k: info[k] for k in fields if type(info.get(k)) is int}
             sample["owners"] = owner_progress(info)
+            if info.get("nvme_stats"):
+                sample["nvme"] = nvme_snapshot(info)
         except (redis.RedisError, OSError) as exc:
             sample = dict(info_error=type(exc).__name__)
         sample["info_ns"] = time.monotonic_ns() - started
@@ -91,12 +98,12 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         capture_even_pairs=False, capture_stages=False, peer=None, capture_target=False, capture_cpu=False,
         owner_window=None, trace_sockets=False, roomy_log=False, coalesce_sets=False, sweep=None,
         audit_recovery=False, compare_verifiers=False, paired_verifier=False, coalesce_mset=False,
-        restore_sets=False, flush_order=None, compact_order=None):
+        restore_sets=False, flush_order=None, compact_order=None, nvme_stats=False):
     order = compact_order or flush_order
     if order:
         check(not (comparison or sweep or peer or trace or stages or settle or sockets or post_cleanup or
                    trace_sockets or compare_verifiers or read_seconds or (compact_order and flush_order))
-              and reopen_pct == 95 and all(a in ("SC" if compact_order else "IiAa") for a in order),
+              and reopen_pct == 95 and all(a in ("SC" if compact_order else "IiAaPp") for a in order),
               "invalid target or index comparison")
         # Keep the server on the baseline 75% policy in every trial.
         comparison = "A" * len(order)
@@ -154,6 +161,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     endpoint = (HOST, root) if peer is None else (peer.host, peer.certs)
     opts = dict(startup=300, limit=layout["peak"], nvme_set=four_controllers(root), mtls=endpoint)
     flags = list(OPTIONS)
+    if nvme_stats:
+        flags.append("--nvme-stats")
     flags[flags.index("--ring-start-pct")+1] = "75"
     flags += ["--scale-reclaim", "--pack-reclaim"]
     if coalesce_sets:
@@ -402,6 +411,9 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 check(info["checkpoints"] == 0 and not any(o["ring_async_commits"] for o in extra["owners"]),
                       "unexpected cleaning in larger log")
                 extra["cleaning_bound"] = bounds
+        if nvme_stats:
+            check(info.get("nvme_stats") == 1, "missing initiator counters")
+            extra["nvme"] = nvme_snapshot(info)
         row = dict(load=loaded, recovered=recovered, reopen_ns=reopen, controller_bytes=written,
                    recovery_bytes=recovery_writes, pages_per_owner=pages, reopen_pct=reopen_pct,
                    before={k: info[k] for k in ("commit_generations", "keys", "checkpoints", "pages_written",
@@ -492,10 +504,13 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 continue
             if flush_order:
                 from flush_trial import recording
-                with recording(folder, flush_order[trial-1], seconds*rate) as (flush, clock):
+                choice = flush_order[trial-1]
+                fua = choice.upper() == "P"
+                extra = ["--test-descriptor-fua"] if fua else []
+                with recording(folder, choice, seconds*rate) as (flush, clock):
                     try:
                         with trial_target(copies, 2 * trial, folder, pollers=1, flush=flush) as counters:
-                            with serve(OWNERS, *flags, **opts) as (proc, client):
+                            with serve(OWNERS, *flags, *extra, **opts) as (proc, client):
                                 initial = counters()
                                 result, info, _ = issue(proc, client, folder, timing_fd=clock)
                             final = counters()
@@ -509,11 +524,13 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                             hashes=baseline, load=loaded, target_mode=flush[0], timed=clock is not None))+"\n")
                         interrupted.append(folder.name)
                         continue
-                    check(info["ring_start_pct"] == 75 and info["coalesce_mset"] == coalesce_mset,
+                    check(info["ring_start_pct"] == 75 and info["coalesce_mset"] == coalesce_mset and
+                          info.get("descriptor_fua", 0) == fua,
                           "changed server options")
                     digests.add(recover(folder, copies, result, info, final["bytes_written"],
                                         epoch=2*trial+1, initial=initial, final=final, hashes=baseline,
-                                        owners=owner_progress(info), target_mode=flush[0], timed=clock is not None))
+                                        owners=owner_progress(info), target_mode=flush[0], timed=clock is not None,
+                                        descriptor_fua=fua))
                     check(len(digests) == 1, "changed workload in flush comparison")
                 continue
             if sweep:
@@ -745,6 +762,8 @@ if __name__ == "__main__":
                      help="record split socket dispatch, window admission and server stages on one kernel")
     cli.add_argument("--roomy-log", action="store_true",
                      help="size each split workload log for all writes without reaching the cleaning trigger")
+    cli.add_argument("--nvme-stats", action="store_true",
+                     help="include each owner's NVMe command ages and counters in failure snapshots")
     cli.add_argument("--coalesce-sets", action="store_true",
                      help="combine adjacent data writes in split workload SET groups")
     cli.add_argument("--coalesce-mset", action="store_true",
@@ -834,4 +853,4 @@ if __name__ == "__main__":
             args.capture_window, args.capture_even_pairs, args.capture_stages, capture_target=args.capture_target,
             capture_cpu=args.capture_cpu, owner_window=args.owner_window, trace_sockets=args.trace_sockets,
             roomy_log=args.roomy_log, coalesce_sets=args.coalesce_sets, compare_verifiers=args.compare_verifiers,
-            coalesce_mset=args.coalesce_mset, restore_sets=args.restore_sets)
+            coalesce_mset=args.coalesce_mset, restore_sets=args.restore_sets, nvme_stats=args.nvme_stats)

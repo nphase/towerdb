@@ -40,6 +40,7 @@ struct Media : Device {
 // Only a warm independent GET is allowed to bypass the committing MSET.
 struct ReactorMedia : Media, AsyncReader, AsyncCommit {
     std::string pending;
+    bool force_descriptor = false;
     uint64_t slot = 0;
     bool allow_runs = false;
     AsyncCommit* async_commit(bool coalesce = false) override {
@@ -70,6 +71,10 @@ struct ReactorMedia : Media, AsyncReader, AsyncCommit {
         throw std::logic_error("unexpected read completion");
     }
     void submit_flush() override { pending.clear(); }
+    bool submit_descriptor(uint64_t block, View data) override {
+        submit_write(block, data);
+        return force_descriptor;
+    }
     void submit_write(uint64_t block, View data) override {
         slot = block;
         pending = data;
@@ -77,8 +82,12 @@ struct ReactorMedia : Media, AsyncReader, AsyncCommit {
     bool step_done() override {
         if (pending.empty())
             sync();
-        else
+        else {
             transfer(slot, pending.data(), pending.size() / page, true);
+            // FUA persists only the descriptor, never other dirty blocks.
+            if (force_descriptor && current_stage() == Stage::descriptor)
+                std::memcpy(stable.data() + slot * page, pending.data(), page);
+        }
         return true;
     }
 };
@@ -164,17 +173,18 @@ struct HeldGetMedia final : ReactorMedia {
     void release(size_t i) noexcept override { reads[i].clear(); }
 };
 
-static void publish_during_gets_cuts(bool shared, bool sectors = false) {
+static void publish_during_gets_cuts(bool shared, bool sectors, bool fua) {
     using testing::require;
     constexpr auto ring = Engine::Format::ring;
     const std::string first(8192, 'n'), second(8192, 's'), key(256, '\0');
     size_t traces = 0;
     for (bool grouped : {false, true}) {
-        // One or two data extents, data flush, descriptor, final flush.
-        const int steps = grouped ? 5 : 4;
+        // One or two data extents, data flush, descriptor, optional final flush.
+        const int steps = (grouped ? 5 : 4) - fua;
         for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288}) {
             for (int boundary = 0; boundary <= steps; ++boundary) {
                 HeldGetMedia media;
+                media.force_descriptor = fua;
                 ReplyTarget reader, joined, leader, follower;
                 bool ack = boundary == steps;
                 {
@@ -231,7 +241,7 @@ static void publish_during_gets_cuts(bool shared, bool sectors = false) {
         }
     }
     std::cout << traces << (shared ? " shared" : "") << (sectors ? " sector" : "")
-              << " publication traces with an outstanding GET passed" << std::endl;
+              << " publication traces with an outstanding GET passed fua=" << fua << std::endl;
 }
 
 // Pause the first barrier after the owner has sealed the data extent.
@@ -639,7 +649,7 @@ static void grouped_cuts(bool combine, bool probes = false, bool warm_keys = fal
 
 // One seven-record command, including a run that must stop before
 // the two-page gap at the end of the ring. Only stable bytes survive.
-static void multi_set_cuts(bool compact, bool compact_reopen) {
+static void multi_set_cuts(bool compact, bool compact_reopen, bool fua) {
     using testing::require;
     constexpr auto format = Engine::Format::ring;
     size_t traces = 0;
@@ -686,11 +696,13 @@ static void multi_set_cuts(bool compact, bool compact_reopen) {
             }
             for (size_t tear : {0, 1, 512, 4092, 4095, 4096, 8192, 12287, 12288, 12289,
                                 24575, 24576, 24577, 36863, 36864, 36865, 49151, 49152}) {
-                for (int cut = 0; cut <= runs+3; ++cut) {
+                const int commands = runs + (fua ? 2 : 3);
+                for (int cut = 0; cut <= commands; ++cut) {
                     ReactorMedia media;
+                    media.force_descriptor = fua;
                     media.cache = media.stable = seed.stable;
                     ReplyTarget writer;
-                    const bool ack = cut == runs+3;
+                    const bool ack = cut == commands;
                     {
                         Engine db(media, 32, false, format, {}, width);
                         Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, false,
@@ -725,21 +737,23 @@ static void multi_set_cuts(bool compact, bool compact_reopen) {
             }
         }
     }
-    require(traces == 468);
+    require(traces == (fua ? 396u : 468u));
     std::cout << traces << " coalesced MSET and MSETNX fault traces passed, compact=" << compact
-              << " compact_reopen=" << compact_reopen << std::endl;
+              << " compact_reopen=" << compact_reopen << " fua=" << fua << std::endl;
 }
 
-static void full_set_cuts() {
-    // Two 48 KiB runs, data flush, descriptor, final flush. Tear both
+static void full_set_cuts(bool fua) {
+    // Two 48 KiB runs, data flush, descriptor, optional final flush. Tear both
     // runs inside every record and immediately around each extent end.
     size_t traces = 0;
     const auto format = Engine::Format::ring;
     auto value = [](size_t i) { return std::string(8192, char('a' + i)); };
     for (size_t tear : {0, 1, 512, 4092, 4095, 4096, 12287, 12288, 12289, 24575, 24576,
                         24577, 36863, 36864, 36865, 49151, 49152}) {
-        for (int cut = 0; cut <= 5; ++cut) {
+        const int commands = fua ? 4 : 5;
+        for (int cut = 0; cut <= commands; ++cut) {
             ReactorMedia media;
+            media.force_descriptor = fua;
             ReplyTarget prior;
             std::array<ReplyTarget, 8> set;
             {
@@ -758,9 +772,9 @@ static void full_set_cuts() {
                 media.tear = tear;
                 try {
                     r.shutdown();
-                    testing::require(cut == 5 && r.group_extents == 8 && r.group_commands == 2);
+                    testing::require(cut == commands && r.group_extents == 8 && r.group_commands == 2);
                 } catch (const Loss&) {
-                    testing::require(cut < 5);
+                    testing::require(cut < commands);
                 }
             }
             media.remaining = -1;
@@ -768,16 +782,16 @@ static void full_set_cuts() {
             Engine recovered(media, 32, false, format);
             testing::require(recovered.size() == 9 && recovered.get("prior", 0)->value == "safe");
             const bool old = recovered.get("0", 0).value().value == "old";
-            testing::require(!old || cut < 5);
+            testing::require(!old || cut < commands);
             for (size_t i = 0; i < set.size(); ++i) {
-                testing::require(set[i].output == (cut == 5 ? "+OK\r\n" : ""));
+                testing::require(set[i].output == (cut == commands ? "+OK\r\n" : ""));
                 testing::require(recovered.get(std::to_string(i), 0).value().value ==
                                  (old ? "old" : value(i)));
             }
             ++traces;
         }
     }
-    std::cout << traces << " maximum SET group fault traces passed" << std::endl;
+    std::cout << traces << " maximum SET group fault traces passed fua=" << fua << std::endl;
 }
 
 constexpr auto ring = Engine::Format::ring;
@@ -1260,7 +1274,7 @@ static void yield_reclaim_cuts(bool grouped) {
               << " after first ACK, " << granted << " after priority ACK passed\n";
 }
 
-static void wide_reclaim_cuts(bool merged, bool reuse = false) {
+static void wide_reclaim_cuts(bool merged, bool reuse, bool fua) {
     // The acknowledged replacement crosses 75%. The first slice emits
     // four then three extents. Only five pages remain to the physical end,
     // so the second emits one, skips two pages, then emits four and two.
@@ -1293,6 +1307,7 @@ static void wide_reclaim_cuts(bool merged, bool reuse = false) {
             media.blocks = base.blocks;
             media.cache = media.stable = base.stable;
             media.paused = false;
+            media.force_descriptor = fua;
             ReplyTarget reply;
             bool done = false;
             try {
@@ -1342,7 +1357,7 @@ static void wide_reclaim_cuts(bool merged, bool reuse = false) {
     }
     check_ring(acknowledged && acknowledged < traces);
     std::cout << (reuse ? "reuse " : "") << (merged ? "merged " : "") << traces << " wide cuts, " << acknowledged
-              << " after ACK passed\n";
+              << " after ACK passed fua=" << fua << '\n';
 }
 
 // Lose power at every read submission, completion poll, write and flush
@@ -1523,7 +1538,7 @@ static void paced_cuts(bool timer, bool duty = false, size_t idle_ms = 0, bool r
               << " after first ACK passed\n";
 }
 
-static void expiry_cuts(bool async) {
+static void expiry_cuts(bool async, bool fua = false) {
     // At the key limit, move the first four TTL records behind the head
     // while still live. The first reactor turn then expires all TTLs
     // together, across one or more tombstone writes. Replace a moved key
@@ -1545,6 +1560,7 @@ static void expiry_cuts(bool async) {
             CopyMedia media;
             media.paused = false;
             media.cache = media.stable = base.stable;
+            media.force_descriptor = fua;
             ReplyTarget reply;
             bool finished = false, expired = false;
             {
@@ -1608,7 +1624,8 @@ static void expiry_cuts(bool async) {
         }
     }
     check_ring(acked && acked < traces);
-    std::cout << (async ? "async " : "") << traces << " expiry publication cuts, " << acked << " after ACK passed\n";
+    std::cout << (async ? "async " : "") << traces << " expiry publication cuts, " << acked
+              << " after ACK passed fua=" << fua << '\n';
 }
 
 static void ring_cuts(bool async, bool coalesce = false, bool pack = false,
@@ -1731,10 +1748,10 @@ int main() {
     ring_replay(true);
     yield_reclaim_cuts(false);
     yield_reclaim_cuts(true);
-    wide_reclaim_cuts(false);
-    wide_reclaim_cuts(true);
-    wide_reclaim_cuts(false, true);
-    wide_reclaim_cuts(true, true);
+    for (bool merged : {false, true})
+        for (bool reuse : {false, true})
+            for (bool fua : {false, true})
+                wide_reclaim_cuts(merged, reuse, fua);
     for (bool slow : {false, true})
         for (bool coalesce : {false, true})
             reclaim_probe_cuts(slow, coalesce);
@@ -1748,6 +1765,7 @@ int main() {
     paced_cuts(true, false, 100, false, true);
     expiry_cuts(false);
     expiry_cuts(true);
+    expiry_cuts(true, true);
     ring_cuts(false);
     ring_cuts(true);
     ring_cuts(true, true);
@@ -1776,20 +1794,22 @@ int main() {
         grouped_cuts(combine, true);
         grouped_cuts(combine, true, true);
     }
-    full_set_cuts();
+    full_set_cuts(false);
+    full_set_cuts(true);
     for (bool compact : {false, true})
         for (bool reopen : {false, true})
-            multi_set_cuts(compact, reopen);
+            for (bool fua : {false, true})
+                multi_set_cuts(compact, reopen, fua);
     copy_cuts(true, false, false, true);
     for (bool repeat : {false, true}) {
         reuse_cuts(false, repeat);
         reuse_cuts(true, repeat);
     }
     reactor_cuts();
-    publish_during_gets_cuts(false);
-    publish_during_gets_cuts(true);
-    publish_during_gets_cuts(false, true);
-    publish_during_gets_cuts(true, true);
+    for (bool shared : {false, true})
+        for (bool sectors : {false, true})
+            for (bool fua : {false, true})
+                publish_during_gets_cuts(shared, sectors, fua);
     periodic_cut(false);
     periodic_cut(true);
     Media baseline;

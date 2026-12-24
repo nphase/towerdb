@@ -1,0 +1,1 @@
+{"binaries": {"tower_flush": "11c9d4d8c790250a5547760ec6447e79dbfebf3007a3bc737851cb39b3ccaa2a", "towerd": "9316a3778fa566282c6580c85375c4cd4c9e76fd9fa3fc768bac9b86f3c32c5e", "towerctl": "6c4ca2fa616ef8695a8a38493cab8ef5e2c281d734d4ba0ba6324ae75fb4fd3a", "latency": "3b7279e518c826d61f29572a36d14611c87cf4d0901a0f7a7c083c1a43a6e8bf"}, "order": "AP", "nvme_stats": true}

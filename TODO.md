@@ -92,6 +92,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Measure retransmission counters on both ends](docs/reply-tcp.md) of traced TLS requests. Keep the final open interval per connection separate. Verify the recovered values and expiry status after two local process kills.
 - [x] [Compare TCP counters on separate hosts](docs/remote-tcp.md) with four traced minutes, four controls and guarded recovery. Measure the overlap between slow writes and GETs waiting on preceding replies.
 - [x] [Combine adjacent writes within a queued SET group](docs/set-runs.md). Check wrapping, both flushes, interrupted 48 KiB transfers, cross-runtime reopens and the opportunity in the remote traces.
+- [x] [Compare descriptor FUA with a second explicit flush](docs/descriptor-fua.md). Check ordering, recovery after submission and completion failures, shared SETs, cleaning and deadline behavior. Capture the pending command during a simulated missing reply.
+- [ ] Repeat both publication modes on direct PCIe with a separate client and power interruption equipment. Include ordinary and rotated descriptors. Reproduce the [five-second SET timeout](docs/descriptor-fua.md#the-interrupted-control) with command ages on every owner and independent host progress timestamps.
+
 - [x] [Expose pending commands and long callbacks in INFO](docs/server.md#live-nvme-latency-counters) for native and Seastar reactors. Compare per-owner counts with a separate SPDK target and observe an outstanding command during a controlled pause.
 - [x] [Compare inline and asynchronous file syncs](docs/flush-target.md) on one SPDK target thread. Retain both barriers, inject submission and completion errors, and verify acknowledged values on the stock target.
 

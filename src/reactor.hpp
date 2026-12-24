@@ -670,7 +670,11 @@ template <class Clock> class BasicReactor {
                 switch (before) {
                 case Stage::data: request->data_done = now; break;
                 case Stage::data_flush: request->flush_done = now; break;
-                case Stage::descriptor: request->descriptor_done = now; break;
+                case Stage::descriptor:
+                    request->descriptor_done = now;
+                    if (done)
+                        request->ready = now; // FUA completion includes the final barrier.
+                    break;
                 case Stage::final_flush: request->ready = now; break;
                 case Stage::shadow:
                 case Stage::idle: break;

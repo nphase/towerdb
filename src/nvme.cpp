@@ -215,6 +215,12 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
     char* commit_dma = nullptr;
     Completion publication;
     size_t commit_pages = 3;
+    bool fua_capable = false, force_descriptor = false;
+    void enable_descriptor_fua() override {
+        if (!fua_capable)
+            throw std::invalid_argument("descriptor FUA requires direct PCIe");
+        force_descriptor = true;
+    }
     AsyncCommit* async_commit(bool coalesce = false) override {
         if (commit_dma)
             throw std::logic_error("duplicate async publisher");
@@ -262,6 +268,15 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
     }
 #endif
     void submit_write(uint64_t block, std::string_view data) override {
+        post_write(block, data, 0);
+    }
+    bool submit_descriptor(uint64_t block, std::string_view data) override {
+        if (block > 1 || data.size() != page || current_stage() != Stage::descriptor)
+            throw std::logic_error("invalid NVMe descriptor");
+        post_write(block, data, force_descriptor ? SPDK_NVME_IO_FLAGS_FORCE_UNIT_ACCESS : 0);
+        return force_descriptor;
+    }
+    void post_write(uint64_t block, std::string_view data, uint32_t flags) {
         size_t count = data.size() / page;
         if (!count || count > 3 || data.size() % page || block >= blocks || count > blocks - block)
             throw std::logic_error("invalid NVMe publication extent");
@@ -281,7 +296,7 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
 #endif
         arm(publication, 'W', block < 2);
         int rc = spdk_nvme_ns_cmd_write(ns, queue, commit_dma, sector, count * factor,
-                                        callback, &publication, 0);
+                                        callback, &publication, flags);
         if (publication.submit_failed(rc))
             throw std::runtime_error("NVMe commit write submission failed");
     }
@@ -648,6 +663,12 @@ NvmeSet connect_drives(const std::vector<std::string>& routes, unsigned nsid, bo
         io->base += scratch::region.base();
 #endif
         io->blocks = io->slice ? io->slice->length() : pages;
+#ifdef TOWER_FUA_LOOPBACK
+        // Only the disposable AIO fixture translates the wire bit to RWF_DSYNC.
+        io->fua_capable = tcp && std::string_view(addresses[member].traddr) == "127.0.0.1";
+#else
+        io->fua_capable = !tcp;
+#endif
         io->ns = members[member].ns;
         io->factor = members[member].factor;
         io->queue = spdk_nvme_ctrlr_alloc_io_qpair(admin->attached[member], nullptr, 0);
