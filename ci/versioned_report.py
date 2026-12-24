@@ -139,9 +139,11 @@ def record(c, path_id, row, stamps, parts, waiting):
         c["short_floor_checks"] += remaining >= TARGET and checks >= 10
 
 
-def aggregate(raw, lines, log, rate):
+def aggregate(raw, lines, log, rate, *, observer=None):
     count = rate*SECONDS
     offsets, publications = index(raw,count)
+    if observer is not None:
+        observer.begin(raw, publications)
     ops, owners = schedule()
     assigned = [-1]*LANES
     previous, last_ready = [0]*LANES, [0]*LANES
@@ -172,6 +174,8 @@ def aggregate(raw, lines, log, rate):
         second = windows[j//rate]
         c = second["paths"][kind]
         waiting = wait_parts(row,publications[owner])
+        if observer is not None:
+            observer.observe(row, stamps, parts, waiting)
         record(c,kind,row,stamps,parts,waiting)
         if get and wait:
             c["after_get" if prior_get[i] else "after_set"] += 1
@@ -294,13 +298,13 @@ def summary(row, data, place, rate=RATE):
     return g, s, groups, replay
 
 
-def pack(src, dest, rate):
+def pack(src, dest, rate, *, observer=None):
     check(rate in (4000,RATE), "unsupported arrival rate")
     dest.mkdir()
     (dest/"result").write_bytes((src/"result").read_bytes())
     with (src/"server").open("rb") as file, mmap.mmap(file.fileno(),0,access=mmap.ACCESS_READ) as raw:
         with (src/"raw").open("rb") as lines, (dest/"client").open("xb") as log:
-            data = aggregate(raw,lines,log,rate)
+            data = aggregate(raw,lines,log,rate,observer=observer)
         data["server_sha256"] = sha256(raw).hexdigest()
     digest = sha256()
     with (src/"raw").open("rb") as f:
@@ -309,6 +313,8 @@ def pack(src, dest, rate):
     data["client_sha256"] = digest.hexdigest()
     row = read(dest)
     summary(row,data,row["place"],rate)
+    if observer is not None:
+        data["queue"] = observer.finish(row)
     with (dest/"timing").open("x") as out:
         # Keep each second on its own line for inspection and diffs.
         windows = data.pop("windows")

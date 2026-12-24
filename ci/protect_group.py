@@ -27,11 +27,12 @@ FIELDS = ("keys", "shards", "native_mtls", "ring_cache", "cache_mib", "cache_pag
           "durability", "ring", "async_reclaim", "async_probes", "work_budgets", "group_sets", "read_depth")
 
 
-def owners(info):
-    return [{k: info[f"reactor_{i}_{k}"] for k in OWNER_FIELDS} for i in range(4)]
+def owners(info, watched=False):
+    fields = OWNER_FIELDS if not watched else tuple(k for k in OWNER_FIELDS if not k.startswith("nvme_"))
+    return [{k: info[f"reactor_{i}_{k}"] for k in fields} for i in range(4)]
 
 
-def run(root, folder, protect, seconds, *, arrivals=False, watch=False, paired=None):
+def run(root, folder, protect, seconds, *, arrivals=False, watch=False, paired=None, queue=None):
     folder.mkdir()
     certificates(root)
     images = {root/f"disk{i}": uuid.uuid4() for i in range(4)}
@@ -54,10 +55,14 @@ def run(root, folder, protect, seconds, *, arrivals=False, watch=False, paired=N
     if paired:
         check(not arrivals and not watch, "paired driver owns client recording")
         live = dict(opts, mtls=("tower-test", root), expiry_watch=True, request_fd=paired.fd)
+    watched = queue is not None and queue.watched
+    if queue is not None:
+        check(protect and not (arrivals or watch or paired), "invalid queue comparison")
+        live = queue.configure(options, cmd, opts)
     with target(root, images, "start") as stats:
         with serve(4, "--initialize", *options, **live) as (proc, client):
             base = client.info()
-            before = owners(base)
+            before = owners(base, watched)
             check(base["keys"] == 0 and base.get("protect_cache", 0) == protect, "unexpected cache policy")
             initial = stats()
             # Keep per-slot output on tmpfs until the owner and target
@@ -65,16 +70,18 @@ def run(root, folder, protect, seconds, *, arrivals=False, watch=False, paired=N
             if paired:
                 result = paired.measure(proc)
             else:
-                result = measure(root if arrivals else folder, cmd, proc, capacity=True, timeout=seconds+90)
+                result = measure(root if arrivals or watched else folder, cmd, proc, capacity=True, timeout=seconds+90)
+                if watched:
+                    result["case"] = folder.name
             check(not result["status"], "unable to verify every version after refusal")
             until = time.monotonic()+30
             while True:
                 info = client.info()
-                sample = owners(info)
+                sample = owners(info, watched)
                 if all(not (s["ring_cleanup_pending"] or s["publishing"] or s["inflight"]) and
                        s["ring_data_pages"] < trigger(PAGES, 93) for s in sample):
                     time.sleep(.25)
-                    if owners(client.info()) == sample:
+                    if owners(client.info(), watched) == sample:
                         break
                 check(time.monotonic() < until, "cleaner did not settle")
                 time.sleep(.01)
@@ -82,6 +89,8 @@ def run(root, folder, protect, seconds, *, arrivals=False, watch=False, paired=N
             result["info"]["protect_cache"] = info.get("protect_cache", 0)
             result.update(start=before, owners=sample, start_reads=base["pages_read"])
             kill(proc)
+        if queue is not None:
+            queue.finish(info, result, root, folder)
         final = stats()
         result["device"] = {k: [b-a for a, b in zip(initial[k], final[k], strict=True)] for k in initial}
 

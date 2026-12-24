@@ -4,7 +4,7 @@
 
 **A second delay remains outside those server markers.** Even after subtracting the entire measured server interval and one longest client check gap, the remaining time alone produced 10,996 and 9,517 late GETs in the two Linux replays. Each minute allows 8,158. The macOS path through Docker fell far behind at the same load and missed nearly every deadline even at 4,000/s. This path is unsuitable as a stand-in for a separate physical client.
 
-The next comparison should separate owner waiting during reclamation, probe reads, publication and periods without observable progress. Test bounded service of independent GETs against the current queue with the same memory budget, client and durability. Keep uninstrumented controls. Repeat on dedicated hosts with a physical controller before using the result to choose a runtime. The [Seastar comparison](protect-cache.md) used one owner. These runs keep the native four-owner server fixed.
+The [follow-up comparison](versioned-queue.md) separates owner waiting during reclamation, probe reads and publication from other waits. It tests bounded service of independent GETs against the current queue with the same memory budget, client and durability, including untraced controls. Repeat on dedicated hosts with a physical controller before using the result to choose a runtime. The [Seastar comparison](protect-cache.md) used one owner. These runs keep the native four-owner server fixed.
 
 ## Eight one-minute schedules
 

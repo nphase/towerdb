@@ -12,6 +12,8 @@ The [short comparison](results/reclaim-reads/maint-pilot) used an identical 16,0
 
 With [480 connections and four controllers](trigger.md#advancing-independent-gets), maintenance advanced 6,514 of 163,200 GETs. All four comparisons improved scheduled GET p99 with only one owner cleaning. The ordering reversed with all four cleaning. All 256,000 key checks after restart passed.
 
+The [versioned comparison](versioned-queue.md) uses full-width records on 16 persistent TLS connections, four native owners, the protected page cache and a hot set. It measures which owner phases coincided with the time queued and separates GETs admitted on arrival from those resumed during maintenance.
+
 ### One minute with 200,000 keys
 
 In the [four-arm comparison](results/reclaim-reads/maint-minute) each arm restored the same namespaces and scheduled 153,000 GETs and 27,000 durable SETs. I scans during foreground publication. M adds maintenance. All records had 8 KiB values. No request, owner or target traces were enabled. The workload and database used a shared Linux VM, including file-backed SPDK NVMe/TCP and native TLS.
