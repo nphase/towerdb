@@ -71,6 +71,8 @@ Workers fail on queue overflow. A socket failure, invalid reply, premature expir
 
 See the [exact deadline analysis](deadlines.md) for all ten five-minute runs, including the length and timing of consecutive misses.
 
+The [bounded pipeline experiment](pipeline.md) keeps the original 20 connections and permits more than one outstanding command per connection. It uses the finite `--windows` workload so the checker can recover every request's schedule, dispatch and reply order.
+
 ## Comparing independent keys on more connections
 
 A GET that is due while its socket is still waiting for the preceding reply cannot start on time. For a direct check, change the client count in a `--churn-ms N --windows-stream --poll-workers 2` command from 20 to 40 or 60. Use a population divisible by 20 and at least as large as the connection count. Extra connections are available without a clock observer. Keep the rate divisible by 20.

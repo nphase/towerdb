@@ -18,6 +18,7 @@
 #include "worker_progress.hpp"
 #endif
 #include "latency_connection.hpp"
+#include "request_pipeline.hpp"
 #include "value_batch.hpp"
 #include "owner_sockets.hpp"
 #include "owner_window.hpp"
@@ -381,6 +382,18 @@ int main(int argc, char** argv) try {
         return 2;
 #endif
     }
+    unsigned pipeline_depth = 0;
+    if (argc > 2 && std::string_view(argv[1]) == "--pipeline-depth") {
+        std::string_view input(argv[2]);
+        auto end = input.data()+input.size();
+        auto [p,ec] = std::from_chars(input.data(), end, pipeline_depth);
+        if (ec != std::errc{} || p != end || !pipeline_depth || pipeline_depth > 16 ||
+            !churn || !windows || local_windows || poll_gaps || streaming || live_first ||
+            route_mode || queue_path || prepare_only || preload_owners || (trace && !client_only))
+            return 2;
+        argc -= 2;
+        argv += 2;
+    }
     int poll_workers = 0;
     if (argc > 2 && std::string_view(argv[1]) == "--poll-workers") {
         size_t used = 0;
@@ -458,6 +471,8 @@ int main(int argc, char** argv) try {
                "[--trace-dispatch] [--windows | --windows-local] [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] "
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
+               "latency [--trace-arrivals] --churn-ms N --windows --pipeline-depth 1..16 --poll-workers N "
+               "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
                "latency --mixed-records --windows [--spin-us N | --poll-workers N] "
                "[--auth | --tls HOST CA CERT KEY] PORT 20 RATE SECONDS KEYS\n"
                "latency [--trace-capacity | --trace-requests | --trace-arrivals | --trace-client] --churn-ms N [--preload-msetnx OWNERS | --prepare-msetnx OWNERS | --verify-mget OWNERS] {--windows | --windows-local | --windows-gaps | --windows-stream} [--owner-sockets single|mixed|local|next | --queue-origins FILE] --poll-workers N [--watch-cpu N [--watch-origin] [--report-cpu N]] [--announce-start] "
@@ -721,6 +736,8 @@ int main(int argc, char** argv) try {
         std::cout << " trace_dispatch=1";
     if (windows)
         std::cout << " windows=1";
+    if (pipeline_depth)
+        std::cout << " pipeline_depth=" << pipeline_depth;
     if (streaming)
         std::cout << " stream_slots=" << Queue::capacity;
     if (watch_cpu >= 0)
@@ -838,8 +855,8 @@ int main(int argc, char** argv) try {
     std::cout << calibration;
 #endif
     const auto deadline = start + std::chrono::seconds(seconds);
-    // A lane has at most one exchange outstanding across its sockets.
-    // Only its assigned thread touches the lane and its version history.
+    // One command per lane object. The optional pipeline keeps a bounded
+    // ring of these objects on the thread that owns its socket and ledger.
     struct Lane {
         int64_t slot;
         bench::Connection* socket = nullptr;
@@ -1017,6 +1034,16 @@ int main(int argc, char** argv) try {
     auto wall_ms = [] {
         return uint32_t(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
     };
+    std::vector<bench::RequestPipeline<Lane>> pipelines(pipeline_depth ? clients : 0);
+    auto current_value = [&](int64_t slot, uint64_t version) {
+        return value(mix::churn_key(slot, keys), version);
+    };
+    // A credit is released when the exchange one window behind completes.
+    // Charge only that part of dispatch to waiting for the pipeline.
+    auto credit = [&](int64_t j) -> const Sample* {
+        auto stride = int64_t(pipeline_depth) * clients;
+        return j < stride ? nullptr : &samples[j - stride];
+    };
     auto complete = [&](int worker, int i, Lane& l, bool accepted, Clock::time_point finish) {
         const auto target = l.target, sent = l.sent;
         if (inbox_trace) {
@@ -1060,7 +1087,6 @@ int main(int argc, char** argv) try {
         }
         if (streaming)
             queues[i].push(current);
-        // Only the previous verified reply can occupy this part of dispatch.
         auto& m = stats[i];
         if (auto* row = l.record) {
             row->slot = l.slot;
@@ -1069,8 +1095,14 @@ int main(int argc, char** argv) try {
         }
         if (l.read) {
             auto ready = std::max(target, m.last);
+            bool prior_get = l.previous_read;
+            if (pipeline_depth) {
+                const auto* prior = credit(l.slot);
+                ready = prior ? std::max(target, start + nanoseconds(prior->finish)) : target;
+                prior_get = prior && prior->get;
+            }
             if (ready > target)
-                ++(l.previous_read ? m.after_get : m.after_set);
+                ++(prior_get ? m.after_get : m.after_set);
             m.blocked_ns += ns(ready - target);
             m.other_ns += ns(sent - ready);
         }
@@ -1143,6 +1175,26 @@ int main(int argc, char** argv) try {
                 }
                 if (pin_workers)
                     bench::PollWatch::pin_thread(cpus[w]);
+                if (pipeline_depth) {
+                    for (i = w; i < clients; i += workers)
+                        pipelines[i].init(i, pipeline_depth, operations, *connections[i], prepare);
+                    std::this_thread::sleep_until(start - milliseconds(1));
+                    bool active = true;
+                    while (active && !failed) {
+                        active = false;
+                        for (i = w; i < clients; i += workers) {
+                            auto& queue = pipelines[i];
+                            if (!queue.active(operations))
+                                continue;
+                            active = true;
+                            queue.visit(i, clients, operations, prepare, current_value, wall_ms, ok,
+                                        [&](Lane& l, bool accepted, Clock::time_point finish) {
+                                            complete(w, i, l, accepted, finish);
+                                        });
+                        }
+                    }
+                    return;
+                }
                 bench::live::WorkerVisits visits(capture_cpu ? bench::live::WorkerVisits::thread_ns : nullptr);
                 // Whole rounds only. Keep observing until the last recorded
                 // reply, even when it drains after the selected seconds.
@@ -1338,6 +1390,10 @@ int main(int argc, char** argv) try {
                     unexpected_failure = true;
                 // One writer, read by main only after every jthread joins.
                 if (!failed.exchange(true)) {
+                    if (pipeline_depth) {
+                        first_error = "pipeline lane=" + std::to_string(i + 1) + " " + e.what();
+                        return;
+                    }
                     first_error = "lane=" + std::to_string(i + 1) +
                                   " seq=" + std::to_string(lanes[i].slot / (split ? mix::clients : clients)) +
                                   (ping ? " PING " : lanes[i].read ? " GET " : " SET ") + e.what();
@@ -1411,7 +1467,12 @@ int main(int argc, char** argv) try {
                         throw std::overflow_error("latency total overflow");
                     sum += elapsed;
                 }
-                const auto wait = std::max(previous[lane], s.scheduled) - s.scheduled;
+                auto released = previous[lane];
+                if (pipeline_depth) {
+                    const auto* prior = credit(j);
+                    released = prior ? prior->finish : 0;
+                }
+                const auto wait = std::max(released, s.scheduled) - s.scheduled;
                 if (watch)
                     watch->exchange(j, s.get, s.scheduled, s.scheduled + wait, s.sent, s.finish);
                 if (origins)
@@ -1724,6 +1785,16 @@ int main(int argc, char** argv) try {
                           << " sets" << i << '=' << stats[i].puts + stats[i].refused;
         }
         std::cout << '\n';
+    }
+    if (pipeline_depth) {
+        uint64_t peak = 0, overlapped = 0, refreshed = 0;
+        for (const auto& q : pipelines) {
+            peak = std::max(peak, q.peak);
+            overlapped += q.overlapped;
+            refreshed += q.refreshed;
+        }
+        std::cout << "PIPELINE peak=" << peak << " overlapped=" << overlapped
+                  << " refreshed=" << refreshed << '\n';
     }
     SocketStats totals;
     for (auto& p : stats) {

@@ -144,6 +144,10 @@ def trial(root, case, place, mode):
                 "storage_refusals", "rejected_commands", "reactor_forwarded", "pages_written", "pages_read",
                 "commit_generations", "group_sets", "pace_groups", "async_expiry", "pack_reclaim",
                 "scale_reclaim", "ring_start_pct", "native_mtls", "async_reclaim", "async_writes")
+        if case.startswith("cycle-pipeline-"):
+            keys += ("poll_us", "adaptive_wake", "rotate_accept", "read_depth", "share_gets",
+                     "poll_gets_before_service", "wide_reclaim")
+            keys += tuple(f"reactor_{i}_ring_async_commits" for i in range(4))
         row = dict(case=case, status=0, info={k: end[k] for k in keys},
                    written=media(), expiry_watch=int(mode != "plain"),
                    binary=digest(Path("towerd" if mode == "plain" else "towerd_steps")))
@@ -151,7 +155,7 @@ def trial(root, case, place, mode):
         return recover(folder, {}, KEYS, False, False)
 
 
-def guest(pilot):
+def guest(pilot, *, schedule=cases):
     import socket
     from desktop_trial import EXCHANGE, event, receive as message
     from resume_capacity import certificates
@@ -164,18 +168,18 @@ def guest(pilot):
         for cert in ("server-ca.crt", "client.crt", "client.key"):
             shutil.copyfile(folder/cert, EXCHANGE/cert)
             (EXCHANGE/cert).chmod(0o600)
-        for case, place, mode in cases(pilot):
+        for case, place, mode in schedule(pilot):
             row = trial(folder, case, place, mode)
             (EXCHANGE/case/"verified").write_text(json.dumps(row))
             event(case, "verified")
             check(message() == "next", "missing acknowledgement")
 
 
-def run(build, out, pilot):
+def run(build, out, pilot, *, schedule=cases, client_run=issue, script="step_trial.py"):
     check(platform.system() == "Darwin", "run the host client on macOS")
     out.mkdir(mode=0o700)
-    with bridge(build, out, "step_trial.py", "--pilot-guest" if pilot else "--guest") as (proc, exchange, cid):
-        for case, place, mode in cases(pilot):
+    with bridge(build, out, script, "--pilot-guest" if pilot else "--guest") as (proc, exchange, cid):
+        for case, place, mode in schedule(pilot):
             receive(proc, case, "ready")
             port = published(cid.read_text().strip())
             secret = secrets.token_hex(32)
@@ -186,7 +190,7 @@ def run(build, out, pilot):
             folder = exchange/case
             try:
                 if place == "macos":
-                    issue(folder, exchange, binary, port, secret, place, mode)
+                    client_run(folder, exchange, binary, port, secret, place, mode)
                 proc.stdin.write(case+"\n")
                 proc.stdin.flush()
                 receive(proc, case, "verified")

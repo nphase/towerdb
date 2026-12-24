@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Make a client fill each credit window before the peer releases any replies."""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import time
+
+from network import reply
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ci"))
+from cycle_ledger import expires, key, requests, value
+
+BINARY = sys.argv[1]
+TOTAL = 400
+PLAN = list(requests(20,TOTAL))
+REFUSED = {7, 71, 140, 293}
+
+
+def run(depth):
+    versions = [0]*20
+    refused = set()
+
+    def lane(i, sock):
+        sock.settimeout(6)
+        with sock, sock.makefile("rb") as stream:
+            for start in range(0,20,depth):
+                responses = []
+                for n in range(start,min(20,start+depth)):
+                    packet = reply(stream)
+                    slot = 20*n+i
+                    k,put = PLAN[slot]
+                    assert k == i
+                    if put:
+                        extra = [b"PX",b"1"] if expires(slot+1) else []
+                        assert packet == [b"SET",key(i),value(i,slot+1),*extra]
+                        if slot in REFUSED:
+                            refused.add(slot)
+                            responses.append(b"-OOM storage capacity reached\r\n")
+                        else:
+                            versions[i] = slot+1
+                            responses.append(b"+OK\r\n")
+                    else:
+                        assert packet == [b"GET",key(i)]
+                        if expires(versions[i]):
+                            responses.append(b"$-1\r\n")
+                        else:
+                            data = value(i,versions[i])
+                            responses.append(b"$%d\r\n" % len(data)+data+b"\r\n")
+                # Split a null prefix, then coalesce the remaining replies.
+                buf = b"".join(responses)
+                pos = buf.find(b"$-1\r\n")
+                if pos >= 0:
+                    sock.sendall(buf[:pos+1])
+                    time.sleep(.002)
+                    buf = buf[pos+1:]
+                sock.sendall(buf)
+
+    with socket.create_server(("127.0.0.1",0),backlog=32) as server:
+        server.settimeout(10)
+        cmd = [BINARY,"--trace-arrivals","--churn-ms","1","--windows","--pipeline-depth",
+               str(depth),"--poll-workers","2",str(server.getsockname()[1]),"20",str(TOTAL),"1","20"]
+        with subprocess.Popen(cmd,stdout=subprocess.PIPE,text=True) as proc:
+            with server.accept()[0] as load, load.makefile("rb") as stream:
+                load.settimeout(6)
+                for i in range(20):
+                    assert reply(stream) == [b"SET",key(i),value(i,0)]
+                    load.sendall(b"+OK\r\n")
+            with ThreadPoolExecutor(max_workers=20) as pool:
+                jobs = [pool.submit(lane,i,server.accept()[0]) for i in range(20)]
+                for job in jobs:
+                    job.result(timeout=9)
+            log,_ = proc.communicate(timeout=6)
+            assert proc.returncode == 3 and refused == REFUSED, (proc.returncode,refused)
+    rows, records = {}, []
+    for line in log.splitlines()[1:]:
+        label,*fields = line.split()
+        if label == "CLIENT":
+            records.append(fields)
+        else:
+            rows[label] = {k:int(v) for k,v in (part.split("=") for part in fields)}
+    assert len(records) == TOTAL
+    assert rows["VERSIONS"] == {f"k{i}":v for i,v in enumerate(versions)}
+    assert rows["REFUSED_SLOTS"] == {f"s{i}":1 for i in refused}
+    assert rows["GET_MISS"]["samples"] and rows["GET"]["samples"] == 340
+    assert rows["CAPACITY"]["refused"] == len(refused)
+    assert rows["PIPELINE"]["peak"] == depth
+    if depth > 1:
+        assert rows["PIPELINE"]["refreshed"] > 0
+    blocked = overlap = 0
+    for j,(lane_id,seq,op,due,sent,end) in enumerate(records):
+        assert (int(lane_id),int(seq)) == (j%20+1,j//20)
+        assert op == ("REFUSED" if j in refused else "SET" if PLAN[j][1] else "GET")
+        due,sent,end = map(int,(due,sent,end))
+        assert due == j*2500000 and due <= sent <= end
+        prior = int(records[j-20*depth][-1]) if j >= 20*depth else 0
+        assert sent >= prior
+        if j >= 20:
+            assert end >= int(records[j-20][-1]) and sent >= int(records[j-20][-2])
+            overlap += sent < int(records[j-20][-1])
+        if op == "GET":
+            blocked += max(0,prior-due)
+    assert overlap == rows["PIPELINE"]["overlapped"]
+    assert blocked == rows["DISPATCH"]["blocked_ns"] == rows["WINDOW"]["blocked_ns"]
+
+
+for depth in ("-1","0","17","2x"):
+    assert subprocess.run([BINARY,"--churn-ms","1","--windows","--pipeline-depth",depth,
+                           "--poll-workers","2","1","20","400","1","20"],timeout=5).returncode == 2
+for mode in ("--windows-local","--windows-stream","--windows-gaps"):
+    assert subprocess.run([BINARY,"--churn-ms","1",mode,"--pipeline-depth","2",
+                           "--poll-workers","2","1","20","400","1","20"],timeout=5).returncode == 2
+for depth in (1,4,16):
+    run(depth)

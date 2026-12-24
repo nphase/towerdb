@@ -28,7 +28,7 @@ def read(path):
             row.setdefault("windows", []).append({k: int(v) for k, v in (p.split("=") for p in parts)})
             continue
         if key == "SCHEDULE_NS" and (watched or path.name.startswith((
-                "cycle-ends-pair-", "cycle-queueclock-",
+                "cycle-ends-pair-", "cycle-queueclock-", "cycle-pipeline-",
                 "cycle-nativeearlydelay-", "cycle-nativedraindelay-", "cycle-nativehotkeydelay-",
                 "cycle-nativediskkeydelay-", "cycle-nativepublish", "cycle-nativedrainwrite",
                 "cycle-nativepostcheck", "cycle-nativeduringcheck"))):
@@ -64,7 +64,7 @@ def read(path):
             continue
         if key == "CLIENT" and watched:
             continue
-        if key == "CLIENT" and path.name.startswith(("cycle-trace-", "cycle-clock", "cycle-replytcp-", "cycle-nativeinlineneartrace-",
+        if key == "CLIENT" and path.name.startswith(("cycle-trace-", "cycle-clock", "cycle-pipeline-", "cycle-replytcp-", "cycle-nativeinlineneartrace-",
                                                     "cycle-nativeinlinewidetrace-", "cycle-nativeinlineminute-",
                                                     "cycle-nativeinlinewritetrace-",
                                                     "cycle-nativeinlinerotate2trace-",

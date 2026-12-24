@@ -543,14 +543,19 @@ def verify_progress(r, local, monitored):
                 "partition lost GETs")
 
 
-def verify_workload(r, case, place):
+def verify_workload(r, case, place, *, pipeline_depth=None, rate=RATE):
     check(r["case"] == case and r["status"] == 0 and
           r["client_system"] == ("Linux" if place == "linux" else "Darwin") and
           all(len(bytes.fromhex(r[k])) == 32 for k in ("binary","log","client_binary")),
           "invalid case or client")
-    check(r["plan"] == dict(keys=KEYS, max_value_bytes=8192, clients=20, rate=RATE, seconds=SECONDS,
-          capacity=1, mixed_records=1, max_key_bytes=256, write_keys=KEYS, churn_ms=100,
-          windows=1, poll_gaps=1, poll_workers=2), "changed workload")
+    plan = dict(keys=KEYS, max_value_bytes=8192, clients=20, rate=rate, seconds=SECONDS,
+                capacity=1, mixed_records=1, max_key_bytes=256, write_keys=KEYS, churn_ms=100,
+                windows=1, poll_workers=2)
+    if pipeline_depth is None:
+        plan["poll_gaps"] = 1
+    elif pipeline_depth:
+        plan["pipeline_depth"] = pipeline_depth
+    check(r["plan"] == plan, "changed workload")
     m = r["info"]
     check(m["shards"] == 4 and m["durability"] == "durable" and m["group_sets"] == 8 and
           not any(m[k] for k in ("cache_mib","rejected_commands","storage_refusals")) and
@@ -559,10 +564,11 @@ def verify_workload(r, case, place):
           m["ring_start_pct"] == 93 and m["checkpoints"] > 0 and
           r["reopened"] >= m["commit_generations"] and r["checked"] == KEYS and
           r["written"] >= m["pages_written"]*4096, "wrong storage profile or recovery")
-    check(len(r["windows"]) == SECONDS and r["GET"]["samples"] == N and
-          r["SET"]["samples"] == COUNT-N and r["LOAD"]["completed"] == COUNT and
-          r["CAPACITY"]["offered"] == COUNT and not r["CAPACITY"]["refused"] and
-          all((w["second"], w["gets"], w["sets"]) == (i,13600,2400) for i,w in enumerate(r["windows"],1)),
+    gets,sets = rate*17//20,rate*3//20
+    check(rate%20 == 0 and len(r["windows"]) == SECONDS and r["GET"]["samples"] == gets*SECONDS and
+          r["SET"]["samples"] == sets*SECONDS and r["LOAD"]["completed"] == rate*SECONDS and
+          r["CAPACITY"]["offered"] == rate*SECONDS and not r["CAPACITY"]["refused"] and
+          all((w["second"], w["gets"], w["sets"]) == (i,gets,sets) for i,w in enumerate(r["windows"],1)),
           "wrong schedule or incomplete replies")
     events, _, digest = replay(r)
     check(digest == r["digest"] and events == r["model"], "incorrect ledger")

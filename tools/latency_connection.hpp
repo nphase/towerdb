@@ -150,7 +150,7 @@ class Connection {
             request(endpoint.auth, "+OK\r\n");
     }
     // The owner retains both byte strings until the entire reply has been
-    // verified. A partial write or read never opens another request slot.
+    // verified. Only the oldest completely written exchange can consume data.
     struct Exchange {
         std::string_view remaining, expected;
         bool count_full, accepted = true;
@@ -327,7 +327,7 @@ class Connection {
     // One nonblocking transfer per visit. Never bypass SSL on a TLS socket.
     bool advance(Exchange& x, std::chrono::steady_clock::time_point now,
                  std::chrono::steady_clock::time_point previous, bool* transferred = nullptr,
-                 [[maybe_unused]] pollfd* hint = nullptr) {
+                 [[maybe_unused]] pollfd* hint = nullptr, bool pipelined = false) {
         if (transferred)
             *transferred = false;
         char plain[max_reply];
@@ -335,6 +335,12 @@ class Connection {
         if (x.expected.empty() || x.expected.size() > max_reply)
             throw std::length_error("invalid reply length");
         const bool writing = !x.remaining.empty();
+        // An expired key may return "$-1\r\n" followed by a second
+        // reply in the same buffer. Stop at the shortest possible frame
+        // until consume() has resolved the optional null prefix.
+        size_t wanted = x.expected.size();
+        if (pipelined && x.may_miss)
+            wanted = std::min<size_t>(wanted, x.expected.front() == '$' ? 5 : 4);
         x.check_timeout(now, previous);
         ssize_t n;
 #ifdef TOWER_CLIENT_TLS
@@ -362,7 +368,7 @@ class Connection {
 #endif
             ERR_clear_error();
             const int rc = writing ? SSL_write(session.get(), x.remaining.data(), int(x.remaining.size()))
-                                   : SSL_read(session.get(), buf, int(x.expected.size()));
+                                   : SSL_read(session.get(), buf, int(wanted));
             if (rc <= 0) {
                 const int error = SSL_get_error(session.get(), rc);
                 if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE) {
@@ -386,7 +392,7 @@ class Connection {
 #endif
         {
             n = writing ? send(sock.fd, x.remaining.data(), x.remaining.size(), MSG_DONTWAIT)
-                        : recv(sock.fd, buf, x.expected.size(), MSG_DONTWAIT);
+                        : recv(sock.fd, buf, wanted, MSG_DONTWAIT);
             if (n < 0) {
                 if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
                     return false;

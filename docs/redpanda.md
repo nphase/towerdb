@@ -34,6 +34,8 @@ The [conditional insert comparison](mset-runs.md) found work the owner can combi
 
 [Counting completed requests per connection](turnover.md) measures foreground progress without retaining the timing of every operation. A complete recovery after draining can hide how far an owner fell behind during the run. Require the same per-owner counts by the scheduled deadline when comparing future runtime and cleanup policies.
 
+[Bounding outstanding client commands](pipeline.md) applies the same principle at the socket. A four-command limit reduced late GETs on the Linux loopback path. Increasing it to sixteen shifted more delay into the round trip and left more reads late. Keep the original scheduled arrival when measuring latency and check where each request first crossed its deadline.
+
 [One extra check for completed GETs](get-poll.md) illustrates why a reactor change needs a client measurement. It finished 761,560 GETs before ordinary socket service, yet scheduled GET p99 improved in only three of eight matched comparisons. Keep maintenance and publication on their regular budgets. Count completions separately from deadline misses, and include the time a request waits behind earlier replies.
 
 [Sharing an outstanding read](shared-gets.md) keeps the work local to a single owner and uses its existing request limit. Verify the effect on device traffic separately from the effect on client latency. Both native and Seastar saved reads on a popular key. The four-owner case showed that fewer transfers can still coincide with a large backlog.

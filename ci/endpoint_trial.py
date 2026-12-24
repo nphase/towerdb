@@ -40,7 +40,7 @@ def save(folder, fd, name, size, offset=0):
     (folder/name).write_bytes(data)
 
 
-def trial(root, out, case, mode, center=None, changes=None, witness=False, meter=False):
+def trial(root, out, case, mode, center=None, changes=None, witness=False, meter=False, client_run=issue):
     from allocator_trial import OPTIONS
     from network_trial import ticks
     from cycle_trial import recover
@@ -101,9 +101,9 @@ def trial(root, out, case, mode, center=None, changes=None, witness=False, meter
                     if meter:
                         start_ns,cpu = time.monotonic_ns(),ticks(proc)
                     with observe(folder) if witness else nullcontext():
-                        issue(folder, root, Path.cwd()/client, 6502, env["TOWER_PASSWORD"], "linux",
-                              "arrivals" if arrivals else mode,
-                              host="127.0.0.1", announce=center is not None, arrival_fd=outbound)
+                        client_run(folder, root, Path.cwd()/client, 6502, env["TOWER_PASSWORD"], "linux",
+                                   "arrivals" if arrivals else mode,
+                                   host="127.0.0.1", announce=center is not None, arrival_fd=outbound)
                     if meter:
                         measured = dict(ticks=ticks(proc)-cpu, hz=os.sysconf("SC_CLK_TCK"),
                                         wall_ns=time.monotonic_ns()-start_ns)
@@ -168,7 +168,7 @@ def trial(root, out, case, mode, center=None, changes=None, witness=False, meter
         print(case, "GET p99 ns", row["GET"]["p99_ns"], "recovered", row["checked"], flush=True)
 
 
-def run(out, trials, paired, witness=False, meter=False):
+def run(out, trials, paired, witness=False, meter=False, client_run=issue):
     check(Path("/.dockerenv").is_file() and len(Path("/proc/net/route").read_text().splitlines()) == 1 and
           all(name == "lo" or Path("/sys/class/net",name,"operstate").read_text().strip() == "down"
               for _,name in socket.if_nameindex()) and
@@ -182,7 +182,7 @@ def run(out, trials, paired, witness=False, meter=False):
         earliest = time.monotonic_ns()+12*10**9
         first = earliest+(BASE-earliest)%MINUTE
         for i,(label,mode,changes) in enumerate(trials):
-            trial(base, out, label, mode, first+i*MINUTE//2 if paired else None, changes, witness, meter)
+            trial(base, out, label, mode, first+i*MINUTE//2 if paired else None, changes, witness, meter, client_run)
 
 
 if __name__ == "__main__":
