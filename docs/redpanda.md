@@ -18,6 +18,8 @@ The [physical fill study](ring-density.md) illustrates why a limit on the number
 
 [Adjusting the wait when a slice frees no space](reclaim-feedback.md) tests whether an owner can spend less time copying live data while the client is active. A lower commit count at client exit can just mean that more cleanup runs afterwards. Compare both the deadline and the eventual cost, including pressure overrides and a cold read of every key.
 
+The [conditional insert comparison](mset-runs.md) found work the owner can combine immediately. A full seven-value MSETNX already has the bytes for two consecutive writes. Combining them inside the publication cut controller writes by 62.5% with no change in bytes, flush policy or queue admission. Both native and Seastar reopened the other runtime’s interrupted batches. This supports keeping the optimization in the shared writer.
+
 [Counting blocked publications](publication-gate.md) showed that only 13 of 17,663 probed groups encountered an unchecked follower in the overlap scan. All reads active at submission finished by final flush completion in 1,667 traced groups. On Seastar, a 66 ms stall during the initial MGET disappeared in a repeat with asynchronous MGET. Both runtimes agreed on grouping and recovery.
 
 [Checking queued overwrites in parallel](followers.md) tested whether a blocking record lookup kept the reactor from serving other connections. Preparation p99 improved in all four traced comparisons. Deferring the remaining unchecked lookups produced mixed results, even with an extra read slot. Keep the shared reactor logic available to both native and Seastar and compare the first slow groups on independent storage before changing defaults.

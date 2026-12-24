@@ -152,7 +152,18 @@ def interrupt(client, command, step):
         time.sleep(.02)
 
 
-def run(root, work, count, pages, step, timeout, *, recover=False, interrupt_only=False, verify_only=False):
+def mset_counters(stage, client):
+    info = client.info()
+    check(info["async_writes"], "expected asynchronous writes")
+    stage["combine"] = bool(info["coalesce_mset"])
+    for field in ("mset_extents", "mset_commands", "mset_commits"):
+        stage[field] = [info[f"reactor_{i}_{field}"] for i in range(OWNERS)]
+
+
+def run(root, work, count, pages, step, timeout, *, recover=False, interrupt_only=False, verify_only=False,
+        combine=False):
+    check(not combine or not (recover or interrupt_only or verify_only),
+          "the coalesced drill includes its own interruption and cold verification")
     first = LIMIT - count
     scan = parse(subprocess.check_output(["./route_counts", str(first), str(count), "4"]))
     layout = plan(scan["bins"], OWNERS)
@@ -192,7 +203,8 @@ def run(root, work, count, pages, step, timeout, *, recover=False, interrupt_onl
     def cmd(action):
         return [sys.executable, "-B", LOADER, action, journal, HOST, "6502", work, "--workers", str(WORKERS),
                 "--socket-timeout", str(timeout),
-                *([] if action == "verify" else ["--progress"])]
+                *([] if action == "verify" else ["--progress"]),
+                *(["--msetnx"] if combine and action != "verify" else [])]
 
     result = dict(socket_timeout=timeout, count=count, first=first, pages_per_owner=pages, keys_per_owner=geometry.keys,
                   step=step, counts=counts, id_sum=scan["id_sum"], hash_sum=scan["hash_sum"], stages=[])
@@ -204,14 +216,18 @@ def run(root, work, count, pages, step, timeout, *, recover=False, interrupt_onl
         result["run_id"] = uuid.uuid4().hex
     if interrupt_only:
         result["incomplete"] = True
+    if combine:
+        result["coalesce_mset"] = True
     for epoch, action in enumerate(actions):
         print("starting", action, count, flush=True)
-        with target(work, images, epoch) as media:
+        with target(work, images, epoch, pollers=1 if combine else None) as media:
             if verify_only:
                 # The target can probe its own backing files before towerd starts.
                 baseline = media()
             begin = time.monotonic_ns()
             flags = ["--initialize"] if action == "load" else []
+            if combine and action != "verify":
+                flags.append("--coalesce-mset")
             with serve(OWNERS, "--ring", *flags, **opts) as (proc, client):
                 stage = dict(action=action, open_ns=time.monotonic_ns() - begin, initial=client.dbsize(),
                              open_kib=resident(proc.pid), native_mtls=client.info()["native_mtls"])
@@ -238,8 +254,13 @@ def run(root, work, count, pages, step, timeout, *, recover=False, interrupt_onl
                     info = client.info()
                     partial = [info[f"reactor_{i}_keys"] for i in range(OWNERS)]
                 stage["snapshot"] = snapshot(client, partial if action == "load" else counts, 0, geometry)
+                if combine:
+                    mset_counters(stage, client)
                 kill(proc)
-            stage["controller_bytes"] = media()["bytes_written"]
+            counters = media()
+            stage["controller_bytes"] = counters["bytes_written"]
+            if combine:
+                stage["controller_writes"] = counters["num_write_ops"]
         name = f"{action}-{uuid.uuid4()}" if recover or verify_only else action
         with (root / f"{name}.json").open("x") as record:
             json.dump(stage, record)

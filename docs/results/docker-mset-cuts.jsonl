@@ -1,0 +1,16 @@
+{"engine": "native", "op": "MSETNX", "cut": 1, "acknowledged": false, "published": false, "writes": 1, "pages": 12, "reopened": "seastar", "checked": 7}
+{"engine": "seastar", "op": "MSETNX", "cut": 1, "acknowledged": false, "published": false, "writes": 1, "pages": 12, "reopened": "native", "checked": 14}
+{"engine": "native", "op": "MSETNX", "cut": 2, "acknowledged": false, "published": false, "writes": 2, "pages": 21, "reopened": "seastar", "checked": 21}
+{"engine": "seastar", "op": "MSETNX", "cut": 2, "acknowledged": false, "published": false, "writes": 2, "pages": 21, "reopened": "native", "checked": 28}
+{"engine": "native", "op": "MSETNX", "cut": 3, "acknowledged": false, "published": true, "writes": 3, "pages": 22, "reopened": "seastar", "checked": 35}
+{"engine": "seastar", "op": "MSETNX", "cut": 3, "acknowledged": false, "published": true, "writes": 3, "pages": 22, "reopened": "native", "checked": 42}
+{"engine": "native", "op": "MSETNX", "cut": 0, "acknowledged": true, "published": true, "writes": 3, "pages": 22, "reopened": "seastar", "checked": 49}
+{"engine": "seastar", "op": "MSETNX", "cut": 0, "acknowledged": true, "published": true, "writes": 3, "pages": 22, "reopened": "native", "checked": 56}
+{"engine": "native", "op": "MSET", "cut": 1, "acknowledged": false, "published": false, "writes": 1, "pages": 12, "reopened": "seastar", "checked": 56}
+{"engine": "seastar", "op": "MSET", "cut": 1, "acknowledged": false, "published": false, "writes": 1, "pages": 12, "reopened": "native", "checked": 56}
+{"engine": "native", "op": "MSET", "cut": 2, "acknowledged": false, "published": false, "writes": 2, "pages": 21, "reopened": "seastar", "checked": 56}
+{"engine": "seastar", "op": "MSET", "cut": 2, "acknowledged": false, "published": false, "writes": 2, "pages": 21, "reopened": "native", "checked": 56}
+{"engine": "native", "op": "MSET", "cut": 3, "acknowledged": false, "published": true, "writes": 3, "pages": 22, "reopened": "seastar", "checked": 56}
+{"engine": "seastar", "op": "MSET", "cut": 3, "acknowledged": false, "published": true, "writes": 3, "pages": 22, "reopened": "native", "checked": 56}
+{"engine": "native", "op": "MSET", "cut": 0, "acknowledged": true, "published": true, "writes": 3, "pages": 22, "reopened": "seastar", "checked": 56}
+{"engine": "seastar", "op": "MSET", "cut": 0, "acknowledged": true, "published": true, "writes": 3, "pages": 22, "reopened": "native", "checked": 56}

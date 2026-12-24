@@ -128,6 +128,8 @@ If a grouped pipeline raises a Redis or operating system error, the loader print
 
 The [lost-reply test](../tests/live_range.py) simulates a timeout after the server applied two commands. The journal still covered 65 keys, the server held 93 and the report identified both groups of seven. After a server kill and restart, `resume` found all 28 entries beyond the checkpoint, wrote the missing 120 and verified all 213 values.
 
+For an asynchronous durable ring server, add [`--coalesce-mset`](mset-runs.md) on the server to combine adjacent data writes within an MSETNX. The loader still uses `--msetnx`. The [interrupted test](mset-runs.md#interrupting-a-load) reused 32,844 keys beyond the last completed checkpoint, filled only the holes and checked all 262,144 records after another restart.
+
 ### Measuring conditional inserts
 
 The [four loads](results/docker-conditional-inserts.jsonl) used the same server binary, seed, eight workers, 16,384 distinct IDs ending at 99,999,999,999 and a 4,096-key journal checkpoint. All values were 8 KiB. Each pass initialized four new 128 MiB file-backed SPDK namespaces on one Linux VM. The control client checked the empty database. The timed client began with a fresh journal at position zero and used the resume command to preserve an identical seed. Both commands required durable publication over mutual TLS and Redis AUTH. After each load, the [runner](../ci/insert_trial.py) killed the server and storage target, reopened the images and checked all 134,217,728 payload bytes.

@@ -368,6 +368,9 @@ def saved(stem, rate=3000, seconds=60, sockets=20):
     assert stream["commands"] == rate * seconds and stream["deadlines"]["gets"] == rate * seconds * 17 // 20
     assert plan.get("sockets", 20) == sockets
     wide = stem.startswith("wide-live/")
+    if stem == "docker-mset-churn":
+        assert plan["format"] == 2 and count == 16000
+        owners(row, stream)
     if wide:
         assert plan["format"] == (2 if sockets == 20 else 3) and count == 16000
         owners(row, stream)
@@ -436,6 +439,7 @@ def saved(stem, rate=3000, seconds=60, sockets=20):
 
 
 saved("docker-live-churn")
+saved("docker-mset-churn")
 saved("docker-live-million")
 saved("turnover-baseline-2500", 2500)
 saved("turnover-baseline-2520", 2520)

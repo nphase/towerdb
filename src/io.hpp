@@ -73,7 +73,11 @@ class AsyncCommit {
     static constexpr size_t wide_extents = AsyncReader::copy_slots - 1;
     static_assert(wide_extents == 7);
     static constexpr size_t set_extents = 8;
-    enum class Packing { separate, reclaim, sets };
+    // A single MSET or MSETNX has at most 63 pairs. A fresh ring
+    // command starts with no pending bytes and each extent holds
+    // at least one record, so it cannot seal more extents than pairs.
+    static constexpr size_t multi_extents = 63;
+    enum class Packing { separate, reclaim, sets, multi_set };
     enum class Stage { idle, shadow, data, data_flush, descriptor, final_flush };
     Stage current_stage() const { return stage; }
     size_t unissued_extents() const { return unissued.size(); }
@@ -158,14 +162,15 @@ class AsyncCommit {
         if (stage != Stage::idle || block > 1 || data.size() != page)
             throw std::logic_error("invalid async commit");
         if (packing != Packing::separate) {
-            const auto limit = packing == Packing::sets ? set_extents : wide_extents;
+            const auto limit = packing == Packing::multi_set ? multi_extents :
+                               packing == Packing::sets ? set_extents : wide_extents;
             if (extents.size() > limit)
                 throw std::logic_error("oversized data batch");
             for (const auto& e : extents)
                 if (e.block < 2 || e.block > UINT64_MAX - 3 || e.data.empty() ||
                     e.data.size() > 3 * page || e.data.size() % page)
                     throw std::logic_error("invalid data extent");
-            if (packing == Packing::sets || extents.size() > run_extents) {
+            if (packing != Packing::reclaim || extents.size() > run_extents) {
                 unsigned breaks = 0;
                 for (size_t i = 1; i < extents.size(); ++i) {
                     const auto& prior = extents[i - 1];

@@ -19,6 +19,8 @@ For the [million-key run](results/docker-live-million.json), the loader inserted
 
 These are two checks of the same format from initial load through mutation and recovery. The [earlier million-key trial](file-cycle.md) used different key sizes, payloads, update selection and controller geometry. The latency difference between those experiments cannot be attributed to one change.
 
+A [later coalesced preload](mset-runs.md#mixed-traffic-after-loading) covered a full log span per owner during another 16,000-key minute. All writes succeeded. Two seconds accounted for 92.2% of the time GETs waited for earlier replies on the same connection. There was no paired control for the timing of this recovery check.
+
 ## Where late reads spent time
 
 | Records | Dispatch p99 | Round trip p99 | Late from dispatch alone | Late from round trip alone | Both over budget | Combined only |

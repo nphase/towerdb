@@ -49,8 +49,8 @@ def churn_traffic(load, recovery, initial, final):
     return dict(load_bytes=initial, after_load_bytes=timed, set_data_bytes=data)
 
 
-def validate(rows):
-    check([r["mode"] for r in rows] == list(ORDER), "incomplete insert comparison")
+def validate_loads(rows, order, count, step, workers, pages):
+    check([r["mode"] for r in rows] == list(order), "incomplete insert comparison")
     check(len({r["images"] for r in rows}) == len(rows) and
           all(re.fullmatch("[0-9a-f]{64}", r["images"]) for r in rows), "invalid or repeated fixture")
     for field in ("population", "binary"):
@@ -59,11 +59,11 @@ def validate(rows):
     for row in rows:
         counts = row["load"]["snapshot"]["keys"]
         check(counts == rows[0]["load"]["snapshot"]["keys"] and len(counts) == 4 and
-              sum(counts) == COUNT and 0 < min(counts) <= max(counts) <= 8190, "owner totals")
-        check(row["pages"] == 32768, "different device geometry")
+              sum(counts) == count and 0 < min(counts) <= max(counts) <= (pages - 8)//4, "owner totals")
+        check(row["pages"] == pages, "different device geometry")
         load = row["load"]["client"]
-        check(load["checkpoint_keys"] == STEP and load["checkpointed_before"] == load["reused"] == 0
-              and load["written"] == COUNT, "expected fresh load")
+        check(load["checkpoint_keys"] == step and load["checkpointed_before"] == load["reused"] == 0
+              and load["written"] == count, "expected fresh load")
         if row["mode"] == "MSETNX":
             groups = load.get("msetnx_by_owner", [])
             check(len(groups) == 4 and all(0 < g <= n <= g * 7 for g, n in zip(groups, counts)),
@@ -71,7 +71,7 @@ def validate(rows):
         else:
             check("msetnx_by_owner" not in load, "unexpected conditional batches")
             groups = counts
-        low, high, smaller, larger, singles = load_bounds(COUNT, 4, WORKERS, STEP)
+        low, high, smaller, larger, singles = load_bounds(count, 4, workers, step)
         expected = [4096 * (1 + 3*n + g) for n, g in zip(counts, groups)]
         if row["mode"] == "MSETNX":
             check(low <= sum(groups) <= high and smaller <= sum(expected) <= larger, "group bounds")
@@ -80,16 +80,20 @@ def validate(rows):
         for label in ("load", "verify"):
             stage = row[label]
             client = stage["client"]
-            check(stage["native_mtls"] == 1 and stage["initial"] == (0 if label == "load" else COUNT)
+            check(stage["native_mtls"] == 1 and stage["initial"] == (0 if label == "load" else count)
                   and client["action"] == ("resume" if label == "load" else "verify")
-                  and client["count"] == COUNT and client["first"] == LIMIT - COUNT
-                  and client["payload_bytes"] == COUNT * 8192 and client["workers"] == WORKERS
+                  and client["count"] == count and client["first"] == LIMIT - count
+                  and client["payload_bytes"] == count * 8192 and client["workers"] == workers
                   and client["elapsed_ns"] > 0, "client totals")
             written = expected if label == "load" else [0]*4
             check(stage["controller_bytes"] == written and
                   stage["snapshot"] == dict(keys=counts, refusals=0, checkpoints=0,
                                             generations=4 + sum(groups), pages_written=sum(written)//4096),
                   "publication or media mismatch")
+
+
+def validate(rows):
+    validate_loads(rows, ORDER, COUNT, STEP, WORKERS, 32768)
 
 
 def report(rows):

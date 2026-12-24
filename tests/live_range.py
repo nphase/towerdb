@@ -255,6 +255,17 @@ with tempfile.TemporaryDirectory() as name:
     print("verified interrupted load, exclusive progress, reconciliation and restart")
 
 
+# Check the compiled forecast against the actual loader, including the 24-key tail.
+scan = json.loads((Path(__file__).resolve().parents[1] / "docs/results/insert-counts-live.json").read_text())
+groups = [[0]*7 for _ in range(scan["owners"])]
+for offset in range(0, scan["count"], scan["checkpoint_keys"]):
+    length = min(scan["count"]-offset, scan["checkpoint_keys"])
+    for worker in range(scan["workers"]):
+        for slot, pairs in insert_groups(scan["first"]+offset, length, scan["workers"], worker,
+                                         scan["owners"], bytearray(length)):
+            groups[slot][len(pairs)-1] += 1
+assert groups == scan["groups"]
+
 # Independent hash and wire-size checks, including sparse resumed chunks.
 for owners in (1, 2, 4, 17, 64):
     first, count = LIMIT - 4099, 4099

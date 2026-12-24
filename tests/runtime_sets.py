@@ -95,9 +95,10 @@ def trial(engine, combine, previous, cut=0):
     return recovered
 
 
-prior = None
-for engine, combine in (("native", False), ("native", True), ("seastar", True), ("seastar", False)):
-    prior = trial(engine, combine, prior)
-for engine in ("native", "seastar"):
-    for cut in (1, 2, 3):
-        prior = trial(engine, True, prior, cut)
+if __name__ == "__main__":
+    prior = None
+    for engine, combine in (("native", False), ("native", True), ("seastar", True), ("seastar", False)):
+        prior = trial(engine, combine, prior)
+    for engine in ("native", "seastar"):
+        for cut in (1, 2, 3):
+            prior = trial(engine, True, prior, cut)

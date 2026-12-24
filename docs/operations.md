@@ -73,6 +73,8 @@ The exporter reads each written extent back, flushes data before publishing the 
 
 The `restore` operation creates new file-backed shards. For an offline restore to a fully zeroed replacement namespace, follow the [replacement NVMe procedure](replacement.md). Both paths recover the selected generation. Buffered or periodic writes beyond the last successful publication may be absent. Absolute expirations continue to elapse during downtime. If the newest descriptor is torn, the same fallback to an older valid descriptor applies as on ordinary startup.
 
+The [post-turnover restore drill](mset-runs.md#restoring-both-layouts-after-turnover) exported a stopped four-controller set before its first online reopen. Both fresh layouts reproduced the manifest. Read-only inspection before and after each online verification attributed all six newly written pages to three pending expiry deletions.
+
 ### Export validation
 
 The [engine tests](../tests/engine.cpp) check a torn alternate, a corrupt shard that stops the set before the first copy, wrong owner order, unchanged source write counts, omitted retired pages, existing output refusal and a concurrent publication on an earlier owner during a later copy. The descriptor race test must reject the entire export.

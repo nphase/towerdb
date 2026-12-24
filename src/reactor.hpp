@@ -47,8 +47,9 @@ constexpr bool resume_during_probe(ResumeGets policy) {
 
 struct SetGroup {
     size_t limit;
-    bool coalesce;
-    constexpr SetGroup(size_t n = 1, bool combine = false) : limit(n), coalesce(combine) {}
+    bool coalesce, coalesce_mset;
+    constexpr SetGroup(size_t n = 1, bool combine = false, bool multi = false)
+        : limit(n), coalesce(combine), coalesce_mset(multi) {}
 };
 
 // Test clocks can advance maintenance deadlines independently of absolute
@@ -86,7 +87,7 @@ template <class Clock> class BasicReactor {
     struct Write {
         ReplyTarget* target;
         std::string reply;
-        bool blocked = false, traced = false;
+        bool blocked = false, traced = false, multi_set = false;
         size_t extents = 0;
         size_t extra_reads = 0;
         Search search{};
@@ -223,7 +224,7 @@ template <class Clock> class BasicReactor {
     }
     size_t read_batch = 0;
     static constexpr size_t max_sets = AsyncCommit::set_extents;
-    bool coalesce_sets;
+    bool coalesce_sets, coalesce_mset;
     size_t group_limit, members = 0;
     std::array<ReplyTarget*, max_sets - 1> followers{};
 
@@ -1022,6 +1023,11 @@ template <class Clock> class BasicReactor {
                 }
                 followers[i] = nullptr;
             }
+            if (writing->multi_set) {
+                ++mset_commits;
+                mset_extents += writing->extents;
+                mset_commands += writer->data_commands();
+            }
             if (members) {
                 ++shared_commits;
                 joined_sets += members;
@@ -1397,6 +1403,7 @@ template <class Clock> class BasicReactor {
     size_t read_budget_stops = 0, group_budget_stops = 0;
     size_t shared_commits = 0, joined_sets = 0, largest_group = 0;
     size_t group_extents = 0, group_commands = 0;
+    size_t mset_commits = 0, mset_extents = 0, mset_commands = 0;
     size_t waiting() const { return queue.size(); }
     bool publishing() const { return writing || probing || mget || appending || reclaiming() || expiring(); }
     // A SET's final flush can immediately start cleaner reads. Another
@@ -1416,8 +1423,11 @@ template <class Clock> class BasicReactor {
         : clock(source), device(io), db(engine), profile(timing), durable(mode == "durable"),
           async_data(async_writes), yield_reads(yield || budgets), work_budgets(budgets),
           async_probes(probes), async_appends(appends), coalesce_sets(group.coalesce),
+          coalesce_mset(group.coalesce_mset),
           group_limit(group.limit), interval(flush_ms),
           flush(mode == "periodic" ? clock.now() + interval : Time::max()) {
+        if (coalesce_mset && (!db.ring || !async_data))
+            throw std::invalid_argument("MSET coalescing requires asynchronous ring writes");
         if (coalesce_sets && group_limit < 2)
             throw std::invalid_argument("coalescing requires SET groups");
         if (!group_limit || group_limit > max_sets || (group_limit > 1 && !async_data))
@@ -1462,7 +1472,7 @@ template <class Clock> class BasicReactor {
             slots.resize(depth);
         }
         if (overlap) {
-            if (!durable || !reader || !(writer = io.async_commit(coalesce || coalesce_sets)))
+            if (!durable || !reader || !(writer = io.async_commit(coalesce || coalesce_sets || coalesce_mset)))
                 throw std::invalid_argument("async publication unavailable");
             db.track_mutations();
         }
@@ -1905,11 +1915,21 @@ template <class Clock> class BasicReactor {
         if (durable && !get) {
             if (group_limit > 1 && !queue.empty() && reply == "+OK\r\n" && simple_set(args))
                 join_waiting_sets(checked);
-            const auto packing = combine && members ? AsyncCommit::Packing::sets
-                                                    : AsyncCommit::Packing::separate;
+            // Each MSET is already a single atomic command. Preserve
+            // that boundary even if another writer is waiting behind it.
+            static_assert((max_arguments - 1) / 2 == AsyncCommit::multi_extents);
+            const bool multi = async_data && args.size() >= 3 &&
+                               (args[0].size() == 4 || args[0].size() == 6) &&
+                               multi_key_stride(upper(args[0])) == 2;
+            auto packing = AsyncCommit::Packing::separate;
+            if (multi && coalesce_mset)
+                packing = AsyncCommit::Packing::multi_set;
+            else if (combine && members)
+                packing = AsyncCommit::Packing::sets;
             if (writer && db.begin_publication(*writer, packing)) {
                 target.awaiting_reply = true;
                 writing.emplace(&target, std::move(reply));
+                writing->multi_set = multi;
                 writing->extents = db.staged.size();
                 each_writer([&](ReplyTarget& w) {
                     if (w.request) {

@@ -101,6 +101,10 @@ def exercise():
         for extra in ([], ["--ring"], ["--group-probes"]):
             failed = subprocess.run([*invalid, *extra], capture_output=True, timeout=5)
             assert failed.returncode and b"--defer-follower-probes requires" in failed.stderr
+        invalid[-1] = "--coalesce-mset"
+        for extra in ([], ["--ring"], ["--async-writes"]):
+            failed = subprocess.run([*invalid, *extra], capture_output=True, timeout=5)
+            assert failed.returncode and b"--coalesce-mset requires" in failed.stderr
         invalid[-1] = "--trace-capacity"
         failed = subprocess.run(invalid, capture_output=True, timeout=5)
         assert failed.returncode and b"requires one reactor" in failed.stderr

@@ -70,6 +70,8 @@ This [calculation](../ci/insert_report.py) uses the same 100 billion distinct ID
 
 The lower bound rounds the total key count up to groups of seven. At each of the 1,525,879 journal checkpoints each worker can have one incomplete group per owner. With at most six unused places in each such group, the upper bound is the integer part of `(keys + 6 × workers × owners × checkpoints) / 7`. Count two flushes per publication plus the initialization barriers. The table excludes the client journal and filesystem or device write amplification.
 
+A [full grouping scan](mset-runs.md#counting-an-uninterrupted-load) now places the four-owner result inside these bounds at 14,306,638,473 publications and 1,287,399,991,201,792 bytes. With 64 owners, eight workers and the same checkpoint size, the scan counted 14,620,541,909 publications. Combining adjacent data writes would reduce the 64-owner data command count from 100 billion to 28,794,635,317 at the same byte volume.
+
 This saves about **351 TB of modeled writes** during initial load. Required namespace space is unchanged because descriptor pages are reused. The [live comparison](live-capacity.md#conditional-batches) concerns a smaller population. The model establishes no load time or SSD lifetime at full scale.
 
 ## Live boundary checks

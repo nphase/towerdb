@@ -149,7 +149,13 @@ trial() (
     case "$label" in
         nested-*) python3 -B /src/tests/descriptor_reads_trial.py "$output"; return ;;
         writes-*) python3 -B /src/tests/write_progress_trial.py "$output"; return ;;
-        runtime-sets) timeout 60 python3 -B /src/tests/runtime_sets.py; return ;;
+        runtime-sets)
+            if [[ ${1:-} == mset ]]; then
+                timeout 120 python3 -B /src/tests/runtime_mset.py
+            else
+                timeout 60 python3 -B /src/tests/runtime_sets.py
+            fi
+            return ;;
         runtime-reclaim) python3 -B /src/tests/runtime_reclaim.py "$@"; return ;;
         runtime-sectors) python3 -B /src/tests/runtime_shared.py --sector-gets; return ;;
         runtime-shared) python3 -B /src/tests/runtime_shared.py; return ;;
@@ -1010,6 +1016,7 @@ case "${1:-sweep}" in
         trial owners-mixed 0 recovery 2
         trial owners-mixed 0 recovery 4 ;;
     runtime-sets) trial runtime-sets 0 ordering ;;
+    runtime-mset) trial runtime-sets 0 ordering mset ;;
     runtime-test)
         timeout 40 python3 -B /src/tests/runtime_files.py ./towerd_seastar
         timeout 40 python3 -B /src/tests/runtime_ring_cache.py ./towerd ./towerd_seastar

@@ -637,6 +637,85 @@ static void grouped_cuts(bool combine, bool probes = false, bool warm_keys = fal
               << (combine ? " combined" : "") << " shared SET publication fault traces passed" << std::endl;
 }
 
+// One seven-record command, including a run that must stop before
+// the two-page gap at the end of the ring. Only stable bytes survive.
+static void multi_set_cuts() {
+    using testing::require;
+    constexpr auto format = Engine::Format::ring;
+    size_t traces = 0;
+    for (bool wrap : {false, true}) {
+        const int runs = wrap ? 3 : 2;
+        for (bool nx : {false, true}) {
+            ReactorMedia seed;
+            { Engine blank(seed, 32, true, format); }
+            if (wrap) {
+                // Place the initial short records six pages from the end.
+                auto desc = seed.read(1);
+                const uint64_t head = seed.blocks - 2 - 6;
+                for (int j = 0; j < 8; ++j)
+                    desc[16+j] = char(head >> (8*j));
+                const auto crc = crc32c::compute(View(desc).substr(0, page-4));
+                for (int j = 0; j < 4; ++j)
+                    desc[page-4+j] = char(crc >> (8*j));
+                seed.write(1, desc);
+                seed.sync();
+            }
+            Args args{nx ? "MSETNX" : "MSET"};
+            {
+                Engine db(seed, 32, false, format);
+                db.put({"prior", "durable"});
+                for (size_t i = 0; i < 7; ++i) {
+                    args.emplace_back(256, char(i));
+                    if (!nx)
+                        db.put({args.back(), "old"});
+                    args.emplace_back(8192, char(i+1));
+                }
+                db.commit();
+            }
+            for (size_t tear : {0, 1, 512, 4092, 4095, 4096, 8192, 12287, 12288, 12289,
+                                24575, 24576, 24577, 36863, 36864, 36865, 49151, 49152}) {
+                for (int cut = 0; cut <= runs+3; ++cut) {
+                    ReactorMedia media;
+                    media.cache = media.stable = seed.stable;
+                    ReplyTarget writer;
+                    const bool ack = cut == runs+3;
+                    {
+                        Engine db(media, 32, false, format);
+                        Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, false,
+                                  {1, false, true});
+                        media.remaining = cut;
+                        media.tear = tear;
+                        try {
+                            testing::send(r, writer, args);
+                            r.shutdown();
+                            require(ack && r.mset_commits == 1 && r.mset_commands == size_t(runs));
+                        } catch (const Loss&) {
+                            require(!ack && !r.mset_commits);
+                        }
+                    }
+                    require(writer.output == (ack ? nx ? ":1\r\n" : "+OK\r\n" : ""));
+                    media.cache = media.stable;
+                    media.remaining = -1;
+                    Engine cold(media, 32, false, format);
+                    require(cold.get("prior", 0)->value == "durable");
+                    const bool applied = cold.epoch() == 3;
+                    require((applied || cold.epoch() == 2) && (!ack || applied));
+                    require(cold.gap_pages() == (applied && wrap ? 2u : 0u));
+                    for (size_t i = 1; i < args.size(); i += 2) {
+                        auto row = cold.get(args[i], 0);
+                        if (applied)
+                            require(row && row->value == args[i+1]);
+                        else
+                            require(nx ? !row : row && row->value == "old");
+                    }
+                    ++traces;
+                }
+            }
+        }
+    }
+    std::cout << traces << " coalesced MSET and MSETNX fault traces passed" << std::endl;
+}
+
 static void full_set_cuts() {
     // Two 48 KiB runs, data flush, descriptor, final flush. Tear both
     // runs inside every record and immediately around each extent end.
@@ -1684,6 +1763,7 @@ int main() {
         grouped_cuts(combine, true, true);
     }
     full_set_cuts();
+    multi_set_cuts();
     copy_cuts(true, false, false, true);
     for (bool repeat : {false, true}) {
         reuse_cuts(false, repeat);

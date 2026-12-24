@@ -18,7 +18,8 @@ from allocator_trial import OPTIONS
 from cleaning_seed import checksum
 from durable_report import check
 from insert_report import churn_traffic
-from resume_capacity import HOST, LOADER, OWNERS, certificates, env, four_controllers, kill, serve, stop_after_failure, target
+from resume_capacity import (HOST, LOADER, OWNERS, certificates, env, four_controllers, kill,
+                             mset_counters, serve, stop_after_failure, target)
 from route_capacity import LIMIT, parse, plan
 from reclaim_reads_report import (PROBE_ORDERS, PROBE_MODES, DRAIN_MS, DRAIN_ORDERS, IDLE_MODES, LAYOUT_ORDERS, ORDERS,
                                   PACED_MODES, ROOM_MODES, ROOM_ORDERS, ROOM_PCT,
@@ -89,12 +90,18 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         post_cleanup=None, publications=False, join=False, sockets=None, read_seconds=0, capture_window=None,
         capture_even_pairs=False, capture_stages=False, peer=None, capture_target=False, capture_cpu=False,
         owner_window=None, trace_sockets=False, roomy_log=False, coalesce_sets=False, sweep=None,
-        audit_recovery=False, compare_verifiers=False, paired_verifier=False):
+        audit_recovery=False, compare_verifiers=False, paired_verifier=False, coalesce_mset=False,
+        restore_sets=False):
+    check(not coalesce_mset or not (comparison or sweep), "MSET load counters require a single mixed run")
     check(not paired_verifier or sweep, "paired preflight and recovery require a fixed-work sweep")
     verifier = ["--native-verifier", "./live_verify", "--paired-pttl"] if paired_verifier else []
     check(not compare_verifiers or not (comparison or sweep or peer or post_cleanup),
           "verifier comparison needs a single local trial")
-    check(not audit_recovery or (sweep and reopen_pct == 95), "offline audit requires a sweep and 95% reopen")
+    check(not restore_sets or not (comparison or sweep or peer or post_cleanup or compare_verifiers),
+          "backup and restore require a single local trial")
+    audit_recovery = audit_recovery or restore_sets
+    check(not audit_recovery or ((sweep or restore_sets) and reopen_pct == 95),
+          "offline audit requires a sweep or restored sets and 95% reopen")
     if sweep is not None:
         check(sweep and not any((comparison, trace, stages, post_cleanup, publications, join,
                                 read_seconds, capture_window, peer, roomy_log, coalesce_sets, trace_sockets))
@@ -125,7 +132,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     if comparison in ROOM_ORDERS or comparison in read_interval.DUTY_ORDERS or vary_client:
         triggers.update(dict.fromkeys(ROOM_MODES, ROOM_PCT))
     if ((comparison and "C" in comparison) or (sweep and any(c.no_clean or c.trigger for c in sweep))
-            or (audit_recovery and not settle)):
+            or (audit_recovery and not settle and sweep)):
         # Fail before allocating the images if this schedule cannot
         # separate foreground work from automatic reclamation.
         triggers["C"] = control_trigger(
@@ -143,6 +150,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     flags += ["--scale-reclaim", "--pack-reclaim"]
     if coalesce_sets:
         flags.append("--coalesce-sets")
+    if coalesce_mset:
+        flags.append("--coalesce-mset")
     witness = root/"fixture.db"
     host = [endpoint[0], "6502", endpoint[1]]
     tool = LOADER.with_name("live_churn.py")
@@ -172,7 +181,7 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
     @contextmanager
     def trial_target(media, epoch, folder, target_fd=None, owner_lanes=False, **read_options):
         try:
-            if layouts:
+            if layouts or coalesce_mset:
                 read_options["pollers"] = 1
             with target(root, media, epoch, watch_fd=target_fd, **read_options) as counters:
                 yield counters
@@ -295,6 +304,8 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             start = time.monotonic_ns()
             with serve(OWNERS, *common, *maintenance, watch_fd=watch, **opts) as (proc, client):
                 reopen = time.monotonic_ns() - start
+                if restore_sets:
+                    extra["geometry"] = set_layout_trial.geometry(client.info())
                 if layouts:
                     check(set_layout_trial.geometry(client.info()) == extra["layout"]["geometry"],
                           "changed layout on restart")
@@ -369,6 +380,11 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         if not comparison:
             if not sweep:
                 extra["traffic"] = churn_traffic(loaded, recovered, load_bytes, written)
+                if coalesce_mset:
+                    check(all(load_counters[k] == [info[f"reactor_{i}_{k}"] for i in range(OWNERS)]
+                              for k in ("mset_extents", "mset_commands", "mset_commits")),
+                          "unexpected multi-key publication during timed SETs")
+                    extra["mset_load"] = load_counters
             if sockets and sockets > 20:
                 extra["owners"] = owner_progress(info)
                 check(info["coalesce_sets"] == coalesce_sets and info["group_sets"] == 8,
@@ -402,10 +418,27 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 if comparison or sweep:
                     kill(proc)
                 else:
-                    load_bytes = counters()["bytes_written"]
+                    before_run = counters()
+                    load_bytes = before_run["bytes_written"]
+                    if coalesce_mset:
+                        load_counters = dict(controller_writes=before_run["num_write_ops"])
+                        mset_counters(load_counters, client)
+                        check(load_counters["combine"], "missing MSET combining")
                     result, info, _ = issue(proc, client, output, timing_fd=clock)
             written = counters()["bytes_written"]
         if not (comparison or sweep):
+            if restore_sets:
+                # Export before any online open can turn expiry into a tombstone.
+                original = opts["nvme_set"]
+                backups = set_layout_trial.Replacements(root, images, opts, pages)
+                for mode in ("O", "R"):
+                    folder = output/mode
+                    folder.mkdir()
+                    shutil.copyfile(output/"stream.txt", folder/"stream.txt")
+                    with tempfile.TemporaryDirectory(dir=root) as tmp:
+                        copies, layout = backups.install(Path(tmp), mode, mode)
+                        recover(folder, copies, result, info, written, epoch=mode, replacement=layout)
+                opts["nvme_set"] = original
             recover(output, images, result, info, written)
             return
 
@@ -662,6 +695,10 @@ if __name__ == "__main__":
                      help="size each split workload log for all writes without reaching the cleaning trigger")
     cli.add_argument("--coalesce-sets", action="store_true",
                      help="combine adjacent data writes in split workload SET groups")
+    cli.add_argument("--coalesce-mset", action="store_true",
+                     help="combine data in conditional inserts before a single mixed workload")
+    cli.add_argument("--restore-sets", action="store_true",
+                     help="audit recovery on both new layouts and the source, requires --reopen-pct 95")
     cli.add_argument("--trace-stalls", action="store_true",
                      help="capture same-VM client and owner timings for a bounded comparison")
     cli.add_argument("--settle-cleaning", action="store_true",
@@ -744,4 +781,5 @@ if __name__ == "__main__":
             args.post_cleanup, args.record_publications, args.join_publications, args.sockets, args.read_seconds,
             args.capture_window, args.capture_even_pairs, args.capture_stages, capture_target=args.capture_target,
             capture_cpu=args.capture_cpu, owner_window=args.owner_window, trace_sockets=args.trace_sockets,
-            roomy_log=args.roomy_log, coalesce_sets=args.coalesce_sets, compare_verifiers=args.compare_verifiers)
+            roomy_log=args.roomy_log, coalesce_sets=args.coalesce_sets, compare_verifiers=args.compare_verifiers,
+            coalesce_mset=args.coalesce_mset, restore_sets=args.restore_sets)

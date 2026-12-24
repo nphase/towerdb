@@ -1043,8 +1043,10 @@ void wide_bounds() {
     // overflow and a second discontinuity before submitting any data.
     using Packing = AsyncCommit::Packing;
     for (auto [size, packing] : {std::pair{7, Packing::reclaim}, {8, Packing::reclaim},
-                                 {8, Packing::sets}, {9, Packing::sets}}) {
-        const bool fragmented = size == (packing == Packing::sets ? 8 : 7);
+                                 {8, Packing::sets}, {9, Packing::sets},
+                                 {63, Packing::multi_set}, {64, Packing::multi_set}}) {
+        const bool fragmented = size == (packing == Packing::sets ? 8 :
+                                          packing == Packing::multi_set ? 63 : 7);
         std::vector<DataWrite> parts;
         for (int i = 0; i < size; ++i)
             parts.push_back({2 + size_t(i) * (fragmented ? 2 : 1), std::string(page, 'v')});
@@ -4159,6 +4161,89 @@ void grouped_sets(bool combine) {
     require(limited.storage_refusals == 1 && limited.key_limit_refusals == 1);
 }
 
+void multi_set_run(bool combine, bool nx, bool detached, int fault = -1) {
+    constexpr auto format = Engine::Format::ring;
+    Media io;
+    Engine db(io, 16, true, format);
+    io.configure_cache(64);
+    db.put({"safe", "unchanged"});
+    db.commit();
+    const auto initial = db.epoch();
+    Reactor r(io, db, nullptr, "durable", 10, 4, true, true, {}, true, {1, false, combine});
+    ReplyTarget write, dependent, independent;
+    Args args{nx ? "mSeTnX" : "MSET"};
+    for (size_t i = 0; i < 7; ++i) {
+        args.emplace_back(256, char(i));
+        args.emplace_back(8192, char('a'+i));
+    }
+    const auto commands = combine ? 2u : 7u;
+    io.fault = fault;
+    try {
+        send(r, write, args);
+        send(r, dependent, {"GET", args[13]});
+        send(r, independent, {"GET", "safe"});
+        require(write.output.empty() && dependent.output.empty() && independent.output == bulk("unchanged"));
+        require(r.visible_counts().first == 1 && !r.mset_commits && !r.mset_commands);
+        if (detached)
+            r.disconnect(write);
+        else
+            io.observe = &write;
+        r.shutdown();
+        require(fault < 0 && io.sequence == std::string(commands, 'D')+"FWF");
+        require(r.mset_commits == 1 && r.mset_extents == 7 && r.mset_commands == commands);
+        require(!r.group_commands && !r.joined_sets && r.data_pages == 21);
+        require(dependent.output == bulk(args[14]));
+    } catch (const Fault&) {
+        require(fault >= 0 && dependent.output.empty() && !r.mset_commits && !r.mset_commands);
+    }
+    require(write.output == (fault >= 0 || detached ? "" : nx ? ":1\r\n" : "+OK\r\n"));
+    // This device makes a completed descriptor visible before the final flush.
+    const bool published = fault < 0 || fault >= int(2*(commands+2));
+    io.configure_cache(0);
+    Engine cold(io, 16, false, format);
+    require(cold.get("safe", 0)->value == "unchanged" && cold.epoch() == initial+published);
+    for (size_t i = 1; i < args.size(); i += 2) {
+        auto row = cold.get(args[i], 0);
+        require(published ? row && row->value == args[i+1] : !row);
+    }
+}
+
+void multi_set_limits() {
+    Media io;
+    constexpr auto format = Engine::Format::ring;
+    Engine db(io, 66, true, format);
+    Reactor r(io, db, nullptr, "durable", 10, 4, true, true, {}, true, {8, true, true});
+    // Maximum legal pair count, within a 64 KiB RESP frame. Five
+    // records seal a two-page extent and the last three seal one page.
+    Args args{"MSETNX"};
+    for (size_t i = 0; i < 63; ++i) {
+        args.emplace_back(8, char(i));
+        args.emplace_back(990, char(i));
+    }
+    std::string frame = "*127\r\n";
+    for (auto& arg : args)
+        frame += bulk(arg);
+    Args parsed;
+    require(parse(frame, parsed) == frame.size() && parsed == args);
+    ReplyTarget a, b, c, d, e, f;
+    send(r, a, args);
+    send(r, b, {"MSETNX", "blocked", "x", args[args.size()-2], "collision"});
+    send(r, c, {"MSETNX", "repeat", "one", "repeat", "two"});
+    send(r, d, {"SET", "plain", "ok"});
+    send(r, e, {"SET", "last", "ok"});
+    send(r, f, {"MSETNX", "over-limit", "no"});
+    r.shutdown();
+    require(a.output == ":1\r\n" && b.output == ":0\r\n" && c.output == ":1\r\n");
+    require(d.output == "+OK\r\n" && e.output == d.output && f.output.starts_with("-OOM"));
+    require(r.mset_commits == 2 && r.mset_extents == 14 && r.mset_commands == 5);
+    require(r.joined_sets == 1 && r.group_commands == 1 && r.commits == 3);
+    Engine cold(io, 66, false, format);
+    require(cold.size() == 66 && cold.get("repeat", 0)->value == "two");
+    require(!cold.get("blocked", 0) && !cold.get("over-limit", 0));
+    for (size_t i = 1; i < args.size(); i += 2)
+        require(cold.get(args[i], 0)->value == args[i+1]);
+}
+
 void full_set_group(bool combine, bool wrap, bool mirror) {
     Media io;
     const auto format = mirror ? Engine::Format::banks : Engine::Format::ring;
@@ -4295,6 +4380,13 @@ void buffered() {
 }
 } // namespace
 int main() {
+    multi_set_limits();
+    for (bool nx : {false, true})
+        for (bool detached : {false, true}) {
+            multi_set_run(false, nx, detached);
+            for (int fault = -1; fault < 10; ++fault)
+                multi_set_run(true, nx, detached, fault);
+        }
     work_clock();
     adaptive_notifications();
     admission_limits();

@@ -129,7 +129,7 @@ struct Config {
     bool yield_reclaim = false, reuse_reclaim_reads = false;
     bool allow_shard_checkpoints = false;
     bool coalesce_reclaim = false, pace_groups = false, scale_reclaim = false;
-    bool coalesce_sets = false;
+    bool coalesce_sets = false, coalesce_mset = false;
     ResumeGets resume_gets = ResumeGets::off;
     bool direct = false, initialize = false, overlap = false, prefill = false;
 };
@@ -187,6 +187,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--coalesce-reclaim-reads") {
             c.coalesce_reclaim_reads = true;
+            continue;
+        }
+        if (k == "--coalesce-mset") {
+            c.coalesce_mset = true;
             continue;
         }
         if (k == "--coalesce-sets") {
@@ -573,6 +577,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--defer-mirrors requires --async-checkpoint");
     if (c.async_checkpoint && !c.async_writes)
         throw std::invalid_argument("--async-checkpoint requires --async-writes");
+    if (c.coalesce_mset && (!c.async_writes || c.format != Engine::Format::ring))
+        throw std::invalid_argument("--coalesce-mset requires --ring and --async-writes");
     if (c.coalesce_sets && c.group_sets < 2)
         throw std::invalid_argument("--coalesce-sets requires --group-sets above 1");
     if (c.group_sets > 1 && !c.async_writes)
@@ -904,6 +910,11 @@ struct Server {
             inbox->unplanned_gets = reactor->unplanned_gets;
             inbox->cached_expiry_sources = reactor->cached_expiry_sources;
         }
+        if (inbox->mset_commits.load(std::memory_order_relaxed) != reactor->mset_commits) {
+            inbox->mset_extents = reactor->mset_extents;
+            inbox->mset_commands = reactor->mset_commands;
+            inbox->mset_commits = reactor->mset_commits;
+        }
         if (inbox->joined_sets.load(std::memory_order_relaxed) != reactor->joined_sets) {
             inbox->group_extents = reactor->group_extents;
             inbox->group_commands = reactor->group_commands;
@@ -1217,6 +1228,11 @@ struct Server {
                 if (cfg.reply_slots)
                     field(prefix + "reply_slots", peer.reply_slots);
                 field(prefix + "keys", sample.keys);
+                if (cfg.async_writes) {
+                    field(prefix + "mset_commits", peer.mset_commits);
+                    field(prefix + "mset_extents", peer.mset_extents);
+                    field(prefix + "mset_commands", peer.mset_commands);
+                }
 #ifdef TOWER_TRIGGER_TRIAL
                 field(prefix + "trial_pct", cfg.trial_pct(n));
 #endif
@@ -1562,6 +1578,12 @@ struct Server {
         field("reactor_maintenance_yields", reactor ? reactor->maintenance_yields : 0);
         field("group_sets", cfg.group_sets);
         field("coalesce_sets", cfg.coalesce_sets);
+        field("coalesce_mset", cfg.coalesce_mset);
+        if (cfg.async_writes && !group) {
+            field("mset_commits", reactor->mset_commits);
+            field("mset_extents", reactor->mset_extents);
+            field("mset_commands", reactor->mset_commands);
+        }
         field("group_extents", reactor ? reactor->group_extents : 0);
         field("group_commands", reactor ? reactor->group_commands : 0);
         field("shared_commits", reactor ? reactor->shared_commits : 0);
@@ -2382,7 +2404,7 @@ struct Server {
                                             cfg.flush_ms, cfg.read_depth, cfg.overlap,
                                             cfg.async_writes, ReactorClock{cfg.trace_reclaim_cpu},
                                             cfg.yield_reads,
-                                            SetGroup{cfg.group_sets, cfg.coalesce_sets},
+                                            SetGroup{cfg.group_sets, cfg.coalesce_sets, cfg.coalesce_mset},
                                             cfg.work_budgets, cfg.async_checkpoint,
                                             cfg.async_probes, cfg.async_appends, cfg.async_reclaim,
                                             cfg.coalesce_reclaim, cfg.pace_groups, cfg.async_expiry);
