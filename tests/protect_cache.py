@@ -76,6 +76,9 @@ for odds in (0, 1, 10, 12, 75, 1000):
                        else rng.choice([0, 0, 5000]), rng.randrange(span), rng.randrange(300000))
                       for _ in range(count)]
             windows.append(window(events))
+            second = dict(windows[-1],blocked_ns=sum(a for a,_,_ in events),
+                          other_ns=sum(b for _,b,_ in events))
+            assert 0 <= report.window_bound(second) <= sum(a >= floor for a,_,_ in events)
             samples.extend(events)
         get = window(samples)
         get["samples"] = len(samples)

@@ -258,6 +258,150 @@ def split_live(plan, rows, ledger, schedule):
                 last_round_per_socket=last)
 
 
+def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wait_ms):
+    """Check fixed-width streams in one pass with one uint64 per key."""
+    from cache_schedule import generator, payload
+    from pcie_tail import bin_floor
+    from reactor_report import validate_dispatch, validate_late
+
+    keys, sockets, rate, duration = (p[k] for k in ("keys","clients","rate","seconds"))
+    popular = p.get("hot_keys",0)
+    pct = p.get("hot_percent",0)
+    plan = dict(keys=keys,clients=sockets,rate=rate,seconds=duration,poll_workers=p["poll_workers"],
+                value_bytes=8192,key_bytes=256,versioned=1,stream_slots=16384,capacity=1,windows=1)
+    if popular:
+        plan.update(hot_keys=popular,hot_percent=pct)
+    check(p == plan and 1 <= p["poll_workers"] <= sockets <= min(64,keys) and keys <= 4194304 and
+          keys%sockets == popular%sockets == 0 and 0 <= popular < keys and
+          (0 < pct < 100 if popular else not pct) and 1 <= rate <= 10**7 and
+          1 <= duration <= 604800, "invalid version stream plan")
+    offered = rate*duration
+    versions = array("Q",[0])*keys
+    draws = [(generator(42+i),generator(1042+i)) for i in range(sockets)]
+    counts = DeadlineCounts()
+    hot = updated = maximum = blocked = other = own = peak = backlog = rss = over = 0
+    for second in range(duration):
+        name,*parts = f.readline().split() or [""]
+        check(name == "WINDOW", "incomplete or refused version stream")
+        w = fields(parts)
+        start,end = second*rate,(second+1)*rate
+        # Preserve the per-connection generators across non-divisible
+        # second boundaries. A key can only be read or written by its lane.
+        gets = 0
+        for lane,(rng,cohort) in enumerate(draws):
+            for j in range(start+(lane-start)%sockets,end,sockets):
+                frequent = popular and cohort(32)%100 < pct
+                base,width = (0,popular) if frequent else (popular,keys-popular)
+                k = base+rng(32)%(width//sockets)*sockets+lane
+                if rng(32)%100 < 85:
+                    gets += 1
+                    hot += int(frequent)
+                    updated += versions[k] != 0
+                else:
+                    versions[k] = j+1
+        check(w["second"] == second+1 and w["gets"] == gets and w["sets"] == rate-gets and
+              not w["refused"] and w["backlog"] <= backlog+rate and w["peak_kib"] >= max(1,rss) and
+              w["own_late"] <= w["late"] <= gets and w["late"]-w["own_late"] <= w["blocked_ns"] and
+              bool(w["set_p99_ns"]) == (rate>gets) and bool(w["p99_ns"]) == bool(gets) and
+              w["blocked_ns"]+w["other_ns"] <= gets*w["max_ns"] and
+              max(w["dispatch_p99_ns"],w["rtt_p99_ns"]) <= w["p99_ns"] <= w["p999_ns"] <= w["max_ns"],
+              "inconsistent versioned window")
+        if gets:
+            counts.add(w)
+        else:
+            check(not w["max_ns"], "latency without GETs")
+            counts.seconds += 1
+            counts.streak = 0
+        rss,backlog = w["peak_kib"],w["backlog"]
+        maximum,peak = max(maximum,w["max_ns"]),max(peak,backlog)
+        blocked += w["blocked_ns"]
+        other += w["other_ns"]
+        own += w["own_late"]
+        over += w["p99_ns"] >= TARGET_NS
+
+    # Consume the fixed summary format in order and check each bounded
+    # ACK chunk as it arrives. Never keep one Python object per reply.
+    rows = {"status":0}
+    def take(name):
+        tag,*parts = f.readline().split() or [""]
+        check(tag == name, f"expected {name} in version stream")
+        rows[tag] = fields(parts)
+        return rows[tag]
+    unblocked = take("UNBLOCKED")
+    stream = take("STREAM")
+    load = take("LOAD")
+    dispatch = take("DISPATCH")
+    reads = take("GET")
+    take("GET_SUM")
+    history = take("HISTORY")
+    check(history == dict(changed_keys=keys-versions.count(0),updated_gets=updated),
+          "wrong versioned read history")
+    digest = hashlib.sha256()
+    for base in range(0,keys,256):
+        prefix,offset,*values = f.readline().split() or ["",""]
+        check(prefix == "ACKS" and offset == str(base) and len(values) == min(256,keys-base),
+              "incorrect ACK chunk")
+        for k,v in enumerate(values,base):
+            check(v == str(versions[k]),f"wrong acknowledged version at key {k}")
+            digest.update(versions[k].to_bytes(8,"little"))
+    sets = take("SET")
+    take("SET_SUM")
+    take("CAPACITY")
+    take("REFUSED")
+    take("REFUSED_SUM")
+    if popular:
+        late = take("GET_LATE")
+        validate_late(rows,counts.gets)
+        check(late["rtt_only"]+late["both"] <= own, "prior wait cannot shorten reply time")
+        for k,n in (("GET_HOT",hot),("GET_COLD",counts.gets-hot)):
+            check(take(k)["samples"]==n, "incorrect hot set count")
+            totals = take(k+"_SUM")
+            check(totals["elapsed_ns"] == totals["dispatch_ns"]+totals["rtt_ns"],"hot set timing")
+        check(all(rows["GET_HOT_SUM"][k]+rows["GET_COLD_SUM"][k]==v for k,v in rows["GET_SUM"].items())
+              and sum(late[k] for k in ("dispatch_only","rtt_only","both","combined")) == counts.late,
+              "inconsistent hot set or late totals")
+    check(not f.readline(), "trailing version stream data")
+    check_replies(rows,{},counts.gets,counts.gets,offered)
+    validate_dispatch(rows)
+    waited = dispatch["after_get"]+dispatch["after_set"]
+    check(0 < stream["peak_per_lane"] <= p["stream_slots"] and
+          load["in_window"]+backlog == offered and maximum == reads["max_ns"] and
+          dispatch["blocked_ns"] == blocked and dispatch["other_ns"] == other and
+          counts.late-own <= waited <= blocked and
+          unblocked["samples"] == counts.gets and unblocked["late"] == own and
+          unblocked["sum_ns"]+blocked == rows["GET_SUM"]["elapsed_ns"] and
+          own*TARGET_NS <= unblocked["sum_ns"] <=
+          own*unblocked["max_ns"]+(counts.gets-own)*(TARGET_NS-1) and
+          reads["rtt_p99_ns"] <= unblocked["p99_ns"] <= reads["p99_ns"] and
+          unblocked["p99_ns"] <= unblocked["max_ns"] <= maximum, "versioned stream totals")
+    meets_deadline(counts.gets,own,unblocked["p99_ns"],unblocked["max_ns"])
+    exact = counts.summary(reads)
+    result = dict(commands=offered,seconds=duration,late_gets=counts.late,over_budget_seconds=over,
+                  peak_backlog=peak,client_peak_kib=rss,digest=digest.hexdigest(),checked=0,
+                  get_p99_ns=reads["p99_ns"],get_p999_ns=reads["p999_ns"],history=history,
+                  peak_per_lane=stream["peak_per_lane"])
+    if deadlines:
+        result["deadlines"] = dict(**exact,set_p99_ns=sets["p99_ns"],final_backlog=backlog,drain_ns=load["drain_ns"])
+    if timing:
+        result["timing"] = dict(**dispatch,dispatch_p99_ns=reads["dispatch_p99_ns"],
+                                rtt_p99_ns=reads["rtt_p99_ns"],dispatch_ns=blocked+other)
+    if wait_bounds:
+        result["no_prior_wait"] = dict(p99_lower_ns=bin_floor(unblocked["p99_ns"]),
+                                       p99_upper_ns=unblocked["p99_ns"],late_lower=own,late_upper=own)
+    if client is not None:
+        from recovery_reads import check_population, scan
+        check(client.info().get("durability") == "durable","expected durable acknowledgments")
+        ids = (i.to_bytes(8,"little")+bytes(range(248)) for i in range(keys))
+        for k,got in enumerate(scan(client,ids)):
+            check(got == payload(k,versions[k]),f"recovery mismatch key={k} version={versions[k]}")
+            result["checked"] += 1
+        check(result["checked"] == keys,"short recovery scan")
+        if population_wait_ms is not None:
+            check_population(client,keys,keys,population_wait_ms)
+            result.update(persistent=keys,expired=0)
+    return result
+
+
 def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=False, population_wait_ms=None):
     if population_wait_ms is not None:
         check(client is not None and population_wait_ms >= 0, "exact population needs an online check")
@@ -271,6 +415,8 @@ def verify(path, client=None, *, deadlines=False, timing=False, wait_bounds=Fals
     waiting_second = None
     with path.open(encoding="ascii") as f:
         p = fields(f.readline().split())
+        if "versioned" in p:
+            return verify_versions(f,p,client,deadlines,timing,wait_bounds,population_wait_ms)
         check_send_policy(p)
         rate, keys, duration = p["rate"], p["keys"], p["seconds"]
         live = "live_format" in p

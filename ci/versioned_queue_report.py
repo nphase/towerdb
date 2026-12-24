@@ -57,11 +57,15 @@ class Observer:
             read_timing(f.fileno(),4,lo,hi-lo,records)
             self.observed = [counts(f.fileno(),i) for i in range(4)]
         check(all(code == "C" for owner in slices for code,t in owner), "unexpected expiry")
+        self.cleaners(slices)
         self.slice_counts = list(map(len,slices))
         self.spans = [cover(s,c,p) for s,c,p in zip(slices,publications,probes,strict=True)]
         self.clocks = [[0]*len(REPLAY) for _ in range(LANES)]
         self.series = [dict(get=Counter(),short=Counter(),put=Counter(),replay=Counter())
                        for _ in range(SECONDS)]
+
+    def cleaners(self, slices):
+        """Optional analysis of complete, individual cleaner intervals."""
 
     def observe(self, row, stamps, parts, waiting):
         start, stop = row[16] or row[5],row[6]

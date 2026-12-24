@@ -59,6 +59,8 @@ The [tests](../tests/deadline_results.py) check rounding, impossible sums, overl
 
 ## What the client retains
 
+For a fixed 256-byte key and 8 KiB value with skewed or uniform access, use [full-width version streaming](versioned-stream.md). It uses one socket per key residue, emits the final acknowledged versions in bounded chunks and checks every byte on reopen. The mixed-size workload below also exercises expiry.
+
 For an optional per-connection record, add [`--queue-origins FILE`](queue-origins.md#recording-and-checking-a-run) immediately after `--windows-stream`. It keeps the first exchange and the longest earlier service for the most blocked GET on each connection each second. It preserves the regular stream format.
 
 The existing `--windows` report stores every request until the end of the run. Its 4,194,304-request limit allows 262 complete seconds at 16,000 commands/s. [The client](../tools/latency.cpp) accepts `--churn-ms N --windows-stream --poll-workers W` for schedules up to seven days. It can use the same plaintext loopback or authenticated TLS connections. This mode excludes request traces and poll gap history.

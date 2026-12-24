@@ -106,6 +106,10 @@ def run(root, folder, protect, seconds, *, arrivals=False, watch=False, paired=N
                     expected = [payload(k, versions[k]) for k in part]
                     check(client.mget([key(k) for k in part]) == expected, "cold version mismatch")
                 verified.append(len(group))
+            if queue is not None and queue.stream:
+                from stream_check import verify
+                result["stream"] = verify(folder/"client",client,deadlines=True,timing=True,
+                                          wait_bounds=True,population_wait_ms=0)
             kill(proc)
         result.update(checked=sum(verified), verified=verified, recovery_bytes=stats()["bytes_written"])
     if arrivals:

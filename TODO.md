@@ -92,7 +92,10 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Reconstruct the onset of long queues](docs/queue-onset.md) on versioned full-size traffic. Check exact socket history, shorter delays, spare CPU progress and cold restart.
 - [x] [Match versioned replies across two kernels on one computer](docs/versioned-pair.md) at 4,000 and 16,000/s. Reconcile every command, preserve the drain and separate owner queues from storage reads and client checks.
 - [x] [Separate owner queue time during cleaning, foreground publication and probes](docs/versioned-queue.md) on the versioned schedule. Test bounded service of independent GETs with both durability barriers and untraced controls.
-- [ ] On the same [versioned schedule](docs/versioned-queue.md), hold read admission fixed and test a queued SET before another cleaner slice with equal free-space reserves. Measure SET waits, following GETs, refusals, cleanup progress and all final versions.
+- [x] [Test a queued SET before another cleaner slice](docs/versioned-priority.md) with equal read admission and free-space reserves. Check subsequent GETs, refusals, cleaning and every final version.
+- [x] [Stream full-width versioned traffic](docs/versioned-stream.md) past the in-memory trace limit. Replay every arrival, measure GETs still late without the previous reply wait and check the cold population.
+- [ ] Repeat the [270-second stream](docs/versioned-stream.md#a-burst-every-60-seconds) at a different start phase. Compare worker, independent CPU and exchange gaps against all five prior bursts. Keep per-second deadline counts and every recovered key.
+- [ ] Separate time spent preparing and sending each new GET from time to its verified reply on the long full-width schedule. Count exactly which delays remain over 250 µs when prior waits are removed.
 - [ ] Match sub-5 ms reply delays for this schedule to owner readiness, socket writes and client checks across independent hosts. Keep clocks local to each endpoint.
 - [ ] Repeat the versioned four-owner comparison on independent hosts with real PCIe storage. Track the slowest arrival seconds, occupancy, cold reads and the cost of a shifting hot set.
 - [ ] Repeat log-order cache tests on separate hosts with physical NVMe. Include skew, a working set larger than RAM and recovery before the cache fills.

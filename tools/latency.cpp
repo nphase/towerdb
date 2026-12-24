@@ -357,7 +357,9 @@ int main(int argc, char** argv) try {
     const bool poll_gaps = argc > 1 && std::string_view(argv[1]) == "--windows-gaps";
     const bool streaming = argc > 1 && std::string_view(argv[1]) == "--windows-stream";
     const bool transfers = versioned && relative_trace && poll_gaps;
-    if ((poll_gaps || streaming) && !transfers && (!churn || (trace && !(poll_gaps && relative_trace))))
+    const bool version_stream = versioned && streaming;
+    if ((poll_gaps || streaming) && !transfers && !version_stream &&
+        (!churn || (trace && !(poll_gaps && relative_trace))))
         return 2;
     bool windows = local_windows || poll_gaps || streaming || (argc > 1 && std::string_view(argv[1]) == "--windows");
     if (windows) {
@@ -530,6 +532,8 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency [--trace-arrivals] --versioned-capacity --windows --poll-workers N [--watch-cpu N] "
                "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
+               "latency --versioned-capacity --windows-stream --poll-workers N "
+               "[--auth | --tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
                "latency --trace-requests --versioned-capacity --windows-gaps --poll-workers N "
                "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
                "latency [--trace-arrivals] --churn-ms N --windows [--arrival-depth] [--pipeline-depth 1..16] --poll-workers N "
@@ -551,7 +555,7 @@ int main(int argc, char** argv) try {
     // lane by key, never by request, so independent workers cannot race a key.
     // Allow the largest complete set of 20 lanes below the server's
     // 512-client limit, leaving space for the independent control session.
-    const bool split = streaming && clients > mix::clients && clients % mix::clients == 0 &&
+    const bool split = streaming && !versioned && clients > mix::clients && clients % mix::clients == 0 &&
                        clients <= (live_first ? 500 : 60);
     const bool inbox_trace = live_first && split && timing_fd >= 0 && live_stages;
     if (timing_fd >= 0 && (owner_window || split) && !inbox_trace)
@@ -610,7 +614,8 @@ int main(int argc, char** argv) try {
     // A single socket owns every version of its keys. Keep the history
     // bounded and use only a single outstanding request on each socket.
     if (versioned && (keys > 4194304 || keys % clients || hot_keys % clients ||
-                      !windows || pipeline_depth || streaming || trace_capacity ||
+                      !windows || pipeline_depth || trace_capacity ||
+                      (version_stream && (!poll_workers || trace || dispatch_trace || watch_cpu >= 0)) ||
                       (relative_trace && (!transfers || !poll_workers))))
         return 2;
     std::vector<uint64_t> acknowledged(versioned ? keys : 0);
@@ -1565,6 +1570,8 @@ int main(int argc, char** argv) try {
         // crosses many boundaries. No later slot can finish before its due time.
         std::vector<int64_t> previous(clients);
         std::array<uint64_t, 3> sums{};
+        auto unblocked = version_stream ? std::make_unique<tower::Histogram>() : nullptr;
+        uint64_t unblocked_late = 0;
         std::vector<bench::PollHead> heads(poll_gaps ? clients : 0);
         uint64_t backlog = 0;
         std::unique_ptr<Samples> phase;
@@ -1582,6 +1589,7 @@ int main(int argc, char** argv) try {
             auto reads = std::make_unique<Samples>();
             auto writes = std::make_unique<tower::Histogram>();
             uint64_t late = 0, rejected = 0, blocked = 0, dispatch = 0;
+            uint64_t own_late = 0;
             bench::PollWindow visits;
             const Sample* longest = nullptr;
             for (int64_t j = int64_t(i)*rate; j < int64_t(i+1)*rate; ++j) {
@@ -1632,7 +1640,15 @@ int main(int argc, char** argv) try {
                 if (local_windows && (!longest || s.finish - s.sent > longest->finish - longest->sent))
                     longest = &samples[j];
                 if (s.get) {
-                    if (local_windows || churn) {
+                    if (unblocked) {
+                        // Remove only this socket's prior-reply delay. Keep
+                        // preparation, dispatch and all time through verification.
+                        if (wait > s.sent - s.scheduled)
+                            throw std::logic_error("overlapping serialized commands");
+                        unblocked->add(elapsed - wait);
+                        own_late += elapsed - wait >= 250000;
+                    }
+                    if (local_windows || churn || version_stream) {
                         blocked += wait;
                         dispatch += s.sent - s.scheduled;
                     }
@@ -1694,8 +1710,12 @@ int main(int argc, char** argv) try {
             if (longest)
                 std::cout << " peak_due_ns=" << longest->scheduled << " peak_sent_ns=" << longest->sent
                           << " peak_end_ns=" << longest->finish << " peak_get=" << int(longest->get);
-            if (local_windows || churn)
+            if (local_windows || churn || version_stream)
                 std::cout << " blocked_ns=" << blocked << " other_ns=" << dispatch - blocked;
+            if (unblocked) {
+                unblocked_late += own_late;
+                std::cout << " own_late=" << own_late;
+            }
             if (streaming) {
                 rusage usage{};
                 if (getrusage(RUSAGE_SELF, &usage))
@@ -1728,6 +1748,10 @@ int main(int argc, char** argv) try {
             }
             flush_stream();
         }
+        if (unblocked)
+            std::cout << "UNBLOCKED samples=" << unblocked->count << " late=" << unblocked_late
+                      << " p99_ns=" << unblocked->percentile(9900)
+                      << " max_ns=" << unblocked->maximum << " sum_ns=" << unblocked->sum << '\n';
     };
     if (streaming) {
         try {
@@ -2008,6 +2032,14 @@ int main(int argc, char** argv) try {
         std::cout << "HISTORY updated_gets=" << updated << " changed_keys="
                   << std::count_if(acknowledged.begin(), acknowledged.end(), [](auto v) { return v != 0; })
                   << std::endl;
+        // The client has drained. Bound each line even for millions of keys.
+        if (version_stream)
+            for (size_t base = 0; base < acknowledged.size(); base += 256) {
+                std::cout << "ACKS " << base;
+                for (size_t k = base; k < std::min(base + 256, acknowledged.size()); ++k)
+                    std::cout << ' ' << acknowledged[k];
+                std::cout << '\n';
+            }
     }
     if (!probe)
         report("SET", &all->puts);

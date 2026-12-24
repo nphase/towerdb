@@ -4,6 +4,8 @@
 
 The [earlier queue measurements](set-layout.md#matching-requests-and-storage-callbacks) placed over half the cumulative waiting behind earlier replies inside server queues. The server already gives foreground work a turn after completing a cleanup slice. Here we test whether it helps to let a queued write group go first when another slice becomes eligible.
 
+A [second test with hot keys and a protected cache](versioned-priority.md) varied write priority with independent reads enabled in both arms. Both policies passed three of four minutes. No default changed.
+
 ## Scheduling rule
 
 The [reactor](../src/reactor.hpp) implements `--yield-reclaim` on native and single-shard Seastar. The option defaults off. It requires `--async-reclaim` and `--work-budgets`. With more than one SET per group it also requires `--pace-groups`.

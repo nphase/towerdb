@@ -20,6 +20,9 @@ ORDER = ORDER + ORDER[::-1]
 FLAGS = ("resume_gets","commit_gets","queued_commit_gets","independent_gets","maintenance_gets")
 COUNTERS = ("resumed_gets","before_clean_gets","queued_commit_gets","independent_checks",
             "independent_gets","maintenance_checks","maintenance_gets")
+SPACE = ("nvme_shard_pages","nvme_set_members","scale_reclaim","pace_groups","reclaim_headroom",
+         "reclaim_pause_us","reclaim_idle_ms","pace_reclaim","reclaim_duty_pct","wide_reclaim",
+         "reuse_reclaim_reads","yield_reclaim")
 
 
 def counts(fd, i):
@@ -47,8 +50,15 @@ class Queue:
     watched: bool
     owner: int = -1
     requests: int = -1
+    priority: bool | None = None
+    stream: bool = False
 
     def configure(self, options, cmd, opts):
+        if self.stream:
+            check(not self.watched, "stream cannot retain a full trace")
+            cmd[cmd.index("--windows")] = "--windows-stream"
+        if self.priority:
+            options.append("--yield-reclaim")
         if self.advance:
             options.extend(["--resume-gets","maintenance"])
         if not self.watched:
@@ -63,8 +73,16 @@ class Queue:
                       server_binary=digest(Path("towerd_expiry" if self.watched else "towerd")),
                       settings={k:info[k] for k in FLAGS+("probe_scan","queued_probe_gets")},
                       recorded=int(self.watched))
+        if self.stream:
+            result["client_sha256"] = digest(folder/"client")
         result["advanced"] = [{k:info.get(f"reactor_{i}_ring_{k}",0) for k in COUNTERS}
                               for i in range(4)]
+        if self.priority is not None:
+            result["space"] = {k:info[k] for k in SPACE}
+            keys = ("min_free_pages","extra_slices","early_slices","limit_hits","paced_groups")
+            if self.priority:
+                keys += ("reclaim_yields",)
+            result["cleaning"] = [{k:info[f"reactor_{i}_ring_{k}"] for k in keys} for i in range(4)]
         if self.watched:
             save(self.requests,folder/"server")
             save(self.owner,folder/"watch")
@@ -73,7 +91,7 @@ class Queue:
                 result["owners"][i].update(counts(self.owner,i))
 
 
-def launch(out, pilot):
+def launch(out, pilot, priority=False, stream=False):
     sys.path[1:1] = [str(ROOT/"tests"), str(ROOT/"tools")]
     os.environ["PATH"] = "/opt/spdk/scripts:"+os.environ["PATH"]
     from protect_group import run
@@ -83,12 +101,17 @@ def launch(out, pilot):
           "use the isolated Linux container with no network")
     os.sched_setaffinity(0,{9})
     out.mkdir(mode=0o700)
-    seconds = 5 if pilot else 60
-    for i, (advance, watched) in enumerate(ORDER[2:3] if pilot else ORDER,1):
-        folder = out/f"protect-queue-{i}"
+    seconds = 5 if pilot else 270 if stream else 60
+    name = "stream" if stream else "priority" if priority else "queue"
+    order = ORDER[:1] if stream else ORDER[2:3] if pilot else ORDER
+    for i, (enabled, watched) in enumerate(order,1):
+        folder = out/f"protect-{name}-{i}"
         with ExitStack() as stack:
             root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/dev/shm")))
-            profile = Queue(advance,watched)
+            if stream or priority:
+                profile = Queue(True,watched,priority=enabled,stream=stream)
+            else:
+                profile = Queue(enabled,watched)
             if watched:
                 profile.owner = stack.enter_context(recorder(4,timing=True))
                 profile.requests = stack.enter_context(sealed_recording(RATE*seconds*ROW.size))
@@ -99,5 +122,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out",type=Path)
     parser.add_argument("--pilot",action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--priority",action="store_true",
+                      help="keep independent reads enabled and vary --yield-reclaim")
+    mode.add_argument("--stream",action="store_true",
+                      help="check a 270-second version stream against a cold reopen")
     args = parser.parse_args()
-    launch(args.out,args.pilot)
+    launch(args.out,args.pilot,args.priority,args.stream)

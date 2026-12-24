@@ -24,7 +24,7 @@ FIELDS = ("keys", "ring_cache", "cache_mib", "cache_page_hits", "cache_page_miss
           "durability", "ring", "async_reclaim", "async_probes", "work_budgets", "group_sets", "read_depth")
 
 
-def run(root, folder, runtime, hot, mib, protect):
+def run(root, folder, runtime, hot, mib, protect, *, versioned=False):
     folder.mkdir()
     images = {root/f"disk{i}": uuid.uuid4() for i in range(4)}
     for path in images:
@@ -36,8 +36,9 @@ def run(root, folder, runtime, hot, mib, protect):
                "--group-sets", "8", "--pace-groups", "--scale-reclaim"]
     if protect:
         options.append("--protect-cache")
-    cmd = ["taskset", "-c", "10,11", "./latency", "--capacity", "--windows", "--poll-workers",
-           "2", "--auth", "6380", "16", "16000", "4", str(COUNT), "8192"]
+    mode = ["--versioned-capacity","--windows-stream"] if versioned else ["--capacity","--windows"]
+    cmd = ["taskset", "-c", "10,11", "./latency", *mode, "--poll-workers",
+           "2", "--auth", "6380", "16", "16000", "12" if versioned else "4", str(COUNT), "8192"]
     if hot:
         cmd.extend([str(hot), "90"])
     with target(root, images, "writer") as stats:
@@ -62,16 +63,28 @@ def run(root, folder, runtime, hot, mib, protect):
             for k in ("seastar", "protect_cache"):
                 result["info"][k] = info.get(k, 0)
             result["start"] = {k: base[k] for k in ("pages_read", "pages_written", "commit_generations", "nvme_read_commands")}
-            check(client.set(key(0), b"z"*8192), "marker write")
+            if versioned:
+                from desktop_path import digest
+                check(result["status"] == 0, "versioned run refused writes")
+                result["info"]["nvme_flush_commands"] = info["nvme_flush_commands"]
+                result["client_sha256"] = digest(folder/"client")
+                result["binaries"] = {name:digest(Path(name)) for name in ("latency","towerd","towerd_seastar")}
+            else:
+                check(client.set(key(0), b"z"*8192), "marker write")
             kill(proc)
     with target(root, images, "cold") as stats:
         with serve(1, "--ring", "--ring-start-pct", "95", seastar=not runtime, limit=4096) as (proc, client):
             cold = client.info()
             check(not cold["cache_mib"] and cold["keys"] == COUNT, "cold population")
-            for i in range(0, COUNT, 32):
-                ids = range(i, i+32)
-                expected = [b"z"*8192 if not k else k.to_bytes(8, "little") + b"x"*8184 for k in ids]
-                check(client.mget([key(k) for k in ids]) == expected, "cold recovery")
+            if versioned:
+                from stream_check import verify
+                result["stream"] = verify(folder/"client",client,deadlines=True,timing=True,
+                                          wait_bounds=True,population_wait_ms=0)
+            else:
+                for i in range(0, COUNT, 32):
+                    ids = range(i, i+32)
+                    expected = [b"z"*8192 if not k else k.to_bytes(8, "little") + b"x"*8184 for k in ids]
+                    check(client.mget([key(k) for k in ids]) == expected, "cold recovery")
             kill(proc)
         result.update(checked=COUNT, reopened=cold["commit_generations"],
                       cold_seastar=cold.get("seastar", 0), recovery_bytes=sum(stats()["bytes_written"]))
@@ -81,6 +94,16 @@ def run(root, folder, runtime, hot, mib, protect):
 
 if __name__ == "__main__":
     os.sched_setaffinity(0, {9})
+    if sys.argv[2:] == ["--versioned"]:
+        os.environ["PATH"] = "/opt/spdk/scripts:"+os.environ["PATH"]
+        up = [p.parent.name for p in Path("/sys/class/net").glob("*/flags") if int(p.read_text(),16)&1]
+        check(Path("/.dockerenv").is_file() and up == ["lo"],"use the isolated Linux container")
+        out = Path(sys.argv[1])
+        out.mkdir(mode=0o700)
+        for runtime in (False,True):
+            with tempfile.TemporaryDirectory(dir="/dev/shm") as tmp:
+                run(Path(tmp),out/f"cross-{int(runtime)}",runtime,128,4,True,versioned=True)
+        sys.exit(0)
     for runtime in (False, True):
         for hot, mib in ((128, 4), (0, 4)):
             for seq, protect in enumerate((False, True, True, False), 1):

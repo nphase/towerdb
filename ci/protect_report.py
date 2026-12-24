@@ -17,8 +17,8 @@ FLOOR = 47_185_920
 
 
 @lru_cache(maxsize=3)
-def schedule(rate=16000):
-    versions, reads, writes, hot, changed = history(8192, 16, rate*60, 512, 90)
+def schedule(rate=16000, seconds=60):
+    versions, reads, writes, hot, changed = history(8192, 16, rate*seconds, 512, 90)
     parts = [[0, 0, 0] for _ in range(4)]
     for k, version in enumerate(versions):
         check(not version or (version-1) % 16 == k % 16, "wrong final writer")
@@ -30,30 +30,37 @@ def schedule(rate=16000):
 
 
 def prior_bound(r):
+    d = r["DISPATCH"]
+    return wait_bound(r["GET"], r["windows"], d["after_set"]+d["after_get"], d["blocked_ns"], d["other_ns"])
+
+
+def window_bound(w):
+    # Per-second totals omit the number of positive waits. Allow every
+    # request to have waited, including those with a zero contribution.
+    return wait_bound(dict(w,samples=w["gets"]), [w], w["gets"], w["blocked_ns"], w["other_ns"])
+
+
+def wait_bound(get, windows, left, remaining, budget):
     # At least n//100+1 observations reach the p99 bin. Each dispatch
     # at that floor with a shorter prior wait needs other dispatch work.
-    budget = r["DISPATCH"]["other_ns"]
-    cost = bin_floor(r["GET"]["dispatch_p99_ns"]) - FLOOR + 1
-    ranked = max(0, r["GET"]["samples"]//100 + 1 - budget//cost) if cost > 0 else 0
+    cost = bin_floor(get["dispatch_p99_ns"]) - FLOOR + 1
+    ranked = max(0, get["samples"]//100 + 1 - budget//cost) if cost > 0 else 0
 
     # Bound total waiting even when the whole-minute p99 is low. In
     # each second sort waits by size. Each ranked wait is at most the
     # same rank of dispatch and of total elapsed time, even if the
     # underlying GETs differ. Respect the exact number of late GETs.
     ceilings = []
-    for w in r["windows"]:
+    for w in windows:
         n, late = w["gets"], w["late"]
         start = 0
         for end, upper in ((n//1000, w["max_ns"]), (n//100, w["p999_ns"]), (n, w["dispatch_p99_ns"])):
             slow = max(0, min(end, late)-start)
             ceilings.extend(((upper, slow), (min(upper, TARGET-1), end-start-slow)))
             start = end
-    left = r["DISPATCH"]["after_set"] + r["DISPATCH"]["after_get"]
-    remaining = r["DISPATCH"]["blocked_ns"]
     extra = []
     # Merge the seconds and intersect with whole-run ranks. Store
     # counts of equal ceilings so memory only scales with seconds.
-    get = r["GET"]
     n, rank = get["samples"], 0
     for ceiling, count in sorted(ceilings, reverse=True):
         for end, limit in ((n//1000, get["max_ns"]), (n//100, get["p999_ns"]), (n, get["dispatch_p99_ns"])):

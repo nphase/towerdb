@@ -344,6 +344,8 @@ The native load generator accepts durations up to seven days. For a 72-hour expe
 
 For [versioned hot-key traffic](protect-cache.md#versions-and-recovery), use `./build/latency --versioned-capacity --windows --poll-workers 2 --auth 6380 16 16000 60 8192 8192 512 90` against a disposable empty instance with the appropriate `TOWER_PASSWORD`. This preloads 8,192 keys and mutates the population. It schedules 90% of requests to 512 hot keys. The number of keys in each range must be divisible by the connection count. The driver checks every GET against the most recent acknowledgment on the owning connection. The accompanying SPDK runner also checks the final values on restart.
 
+For a longer run, replace `--windows` with `--windows-stream` and save standard output. The [streaming procedure](versioned-stream.md#how-to-check-a-run) checks that all scheduled reads and writes completed, reconstructs every expected version and verifies every recovered value and expiry. Use a fresh, dedicated durable instance and the [separate acknowledgment ledger](#independent-acknowledgment-ledger) for cuts during active writes.
+
 From another shell on the same host run `./build/latency 6380 4 5000 259200`. At full rate this schedules 1.296 billion requests, approximately 194 million updates. The load generator fails on a mismatched reply or timeout. This is a hot-set endurance test only. Run separate high-fill and cold-data trials before extrapolating. The command documents a future experiment and is not a recorded result.
 
 ### Versioned 72-hour workload

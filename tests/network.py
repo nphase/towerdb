@@ -49,6 +49,11 @@ class Client:
 
 class Reopened(Client):
     """Small socket adapter for recovery tests without redis-py."""
+    def dbsize(self):
+        count = self("DBSIZE")
+        assert count.startswith(b":")
+        return int(count[1:])
+
     def info(self):
         return dict(line.split(":", 1) for line in self("INFO").decode().splitlines() if ":" in line)
 
