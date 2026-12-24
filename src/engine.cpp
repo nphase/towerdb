@@ -981,7 +981,8 @@ void Engine::plan_reclaim(CopyBatch& batch, bool wide) {
     }
 }
 
-void Engine::stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, bool coalesce) {
+void Engine::stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, bool coalesce,
+                           ReclaimSet* joined) {
     static_assert(slice_extents * relocation_reserve == AsyncCommit::max_reclaim_pages);
     if (!ring || (!batch.count && (!batch.ahead || batch.ahead->bytes.empty())) ||
         batch.start != log.head || batch.checkpoint != generation)
@@ -1001,7 +1002,9 @@ void Engine::stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, 
     }
     if (window.size() != expected * page)
         throw std::logic_error("invalid reclamation window");
-    reclaim(now, batch.reclaim_limit, nullptr, window);
+    if (joined && (!coalesce || !log.automatic || batch.reclaim_limit != slice_extents))
+        throw std::logic_error("invalid SET during automatic cleanup");
+    reclaim(now, batch.reclaim_limit, nullptr, window, joined);
     if (batch.ahead) {
         // Retirement counts data pages only. The read plan skipped any
         // wrap gap. finish_reclaim advances cleaned after the final flush.
@@ -1019,13 +1022,24 @@ void Engine::stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, 
 // fits in that extent's page count. Reserve three pages plus the possible
 // wrap gap even when the last available foreground page holds a tombstone.
 void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiting,
-                     View prefetched) {
+                     View prefetched, ReclaimSet* joined) {
     if (collecting || !staged.empty() || retirement.retired)
         throw std::logic_error("ring reclamation during publication");
     finish_commit();
     drain(active);
     if (!prefetched.empty())
         begin_command(true);
+    if (joined) {
+        // Pay for the entire SET before taking any credit for the old
+        // prefix. Keep it separate from relocated extents. A superseded
+        // source then fails the exact address check below, even if the
+        // new bytes have the same fingerprint or the old TTL has elapsed.
+        if (!collecting || joined->value.deleted || joined->value.expires ||
+            needs_set_space(joined->value.key.size(), joined->value.value.size(), true))
+            throw std::logic_error("unsafe SET during cleanup");
+        put_checked(std::move(joined->value), joined->verified);
+        drain(active);
+    }
     const auto before = log.occupied, old_gap = log.gap;
     size_t retired = 0, released = 0, head = log.head;
     struct Move {

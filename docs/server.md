@@ -178,6 +178,14 @@ Only an independent single-key GET can bypass queued engine work. Before looking
 
 Each pass resumes up to 16 queued commands in order, stopping when another publication starts. The socket loop has a chance to send the previous acknowledgment before the next queued write. Synchronous index probes, a saturated read queue, maintenance and draining outstanding reads can still delay sockets. See [the eight-connection test](operations.md#queued-commands-and-socket-progress).
 
+### Sharing cleanup with a SET
+
+[`--join-reclaim-set`](join-cleanup.md) is experimental and off by default. It requires `--coalesce-reclaim --async-probes --work-budgets` and the usual durable asynchronous circular configuration. Request and owner traces assume separate publication timelines, so the server rejects those trace options with this experiment. Seven-extent slices and explicit checkpoints remain separate.
+
+Only one plain unconditional SET at the queue head may join a four-extent automatic cleanup. Its overwrite check can use a spare maintenance slot during the source reads. The owner must have space for the SET before retirement and must verify the exact key or establish absence. Other commands retain their normal path. The owner keeps the SET queued through the shared descriptor's persistence barrier, even after a disconnect.
+
+INFO reports `join_reclaim_set`. When enabled, `reclaim_sets` counts completed shared SETs and `reclaim_set_probes` counts additional read submissions for candidate checks. Use the `reactor_I_` prefix for owner I in a group. For a successful plain SET workload, add shared SETs to `async_commits + joined_sets` for the total. Each shared publication is already included in `ring_async_commits`. Its SET is included in the publication's extent and command counts. `ring_relocated_pages` counts only pages moved by cleanup.
+
 ### Grouping queued SETs
 
 The experimental [`--async-probes`](probes.md) option needs `--async-writes` and uses one existing foreground read slot for an uncached plain SET overwrite. Until the record is verified the owner may admit up to read depth minus one independent GET device reads. A pending maintenance deadline or work budget can stop admission earlier. The counters `probe_reads` and `gets_during_probe` count submitted device reads. The `ttl_probe_reads` counter is the subset of probes for SET with EX or PX. In multicore mode inspect `reactor_I_probe_reads`, `reactor_I_ttl_probe_reads`, `reactor_I_gets_during_probe` and `reactor_I_joined_sets` per owner. The owner's publishing flag includes this initial verification phase. The default is off.

@@ -1,0 +1,13 @@
+Traceback (most recent call last):
+  File "/src/ci/join_cleanup.py", line 17, in <module>
+    run(Path(tmp), output, 16000, 60, 3000, 95, None,
+  File "/src/ci/live_churn_trial.py", line 518, in run
+    digests.add(recover(folder, copies, result, info, final["bytes_written"],
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/src/ci/live_churn_trial.py", line 374, in recover
+    recovery_audit.validate(audit, recovery_writes, recovered["owner_counts"])
+  File "/src/ci/recovery_audit.py", line 32, in validate
+    check(len(start) == len(end) == len(written) == 4 and state["ring_start_pct"] == 95 and
+  File "/src/ci/durable_report.py", line 16, in check
+    raise ValueError(message)
+ValueError: unexpected recovery activity

@@ -92,8 +92,12 @@ class Engine {
         size_t before = 0, retired = 0, released = 0, written = 0;
         size_t saved = 0;
     } retirement;
+    struct ReclaimSet {
+        Record value;
+        std::optional<uint64_t> verified;
+    };
     void reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiting,
-                 View prefetched = {});
+                 View prefetched = {}, ReclaimSet* joined = nullptr);
     void finish_reclaim();
     std::unique_ptr<Bank> shadow, spare;
     bool reserved = false, preparing = false;
@@ -172,7 +176,8 @@ class Engine {
     void plan_expiry(uint64_t now, CopyBatch& batch);
     bool stage_expiry(uint64_t now, CopyBatch& batch, AsyncCommit& writer);
     void plan_reclaim(CopyBatch& batch, bool wide);
-    void stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, bool coalesce);
+    void stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, bool coalesce,
+                       ReclaimSet* joined = nullptr);
     void plan_copy(CopyBatch& batch, size_t budget);
     bool apply_copy(uint64_t now, CopyBatch& batch, AsyncCommit* writer);
     void maintenance(uint64_t now, size_t budget, const std::atomic<bool>* waiting, CopyBatch* batch);

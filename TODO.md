@@ -166,6 +166,11 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Partition owner waits](docs/delivery-cache.md#which-work-overlapped-the-queue) by earlier and later requests, cleaning and expiry. Include the 17-exchange queue and both cached repeats.
 - [x] [Pace automatic cleaning by measured service time](docs/cleaner-duty.md). Check idle progress with native and Seastar, reserve pressure, expiry, explicit checkpoints and interruption during wrap.
 - [x] [Compare bounded maintenance turns](docs/cleaner-duty.md#two-host-results) with the current owner scheduler on separate hosts. Preserve durability, expiry, cleaning progress and free-space reserves. Measure queue times, GET and SET p99, refusals and recovery.
+- [x] [Share one automatic cleanup publication with a queued SET](docs/join-cleanup.md). Keep the old prefix pinned through the final barrier, check full keys, ordered replies, both runtimes and cold recovery.
+- [x] [Measure writes through idle](docs/join-cleanup.md#waiting-for-cleanup-to-finish) for shared and separate SET publications on the local SPDK target. Check live pages copied per page freed, final descriptor generations, controller counters and zero writes during cold verification.
+
+- [ ] Repeat the [shared SET comparison](docs/join-cleanup.md) on dedicated hosts under sustained turnover. Separate time checking the SET from source reads and relocation, count all writes through idle and validate acknowledgments across physical power interruption.
+
 - [x] [Check one queued SET during a cleaner flush](docs/reclaim-probes.md). Test both completion orders and both runtimes. Verify acknowledgments and expiry after recovery and [account for prior exchanges](docs/reclaim-probes.md#how-the-backlog-grew) on the most delayed socket.
 - [x] [Partition owner queue time](docs/reclaim-probes.md#what-occupied-the-storage-owners) across concurrent foreground and maintenance work. Check the impact of individual maintenance stages and cross-check the slowest reads against the per-second counters.
 - [x] Compare separate and [combined source reads](docs/reclaim-reads.md#paired-results) on independent hosts with rotating commit descriptors. Keep the write policy constant. Check foreground latency, owner queues, read drain time, backlog, refusals and recovery.

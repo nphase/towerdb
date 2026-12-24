@@ -566,6 +566,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME descriptor_fua COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/descriptor_fua.py)
     add_test(NAME compact_index COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/compact_index.py)
     add_test(NAME dense_index COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/dense_index.py)
+    add_test(NAME join_cleanup COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/join_cleanup.py)
     add_test(NAME mset_runs COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/mset_runs.py
              $<TARGET_FILE:insert_counts>)
     add_test(NAME inbox_trace COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/inbox_trace.py)

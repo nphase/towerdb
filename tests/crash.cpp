@@ -1359,6 +1359,85 @@ static void wide_reclaim_cuts(bool merged, bool reuse, bool fua) {
               << " after ACK passed fua=" << fua << '\n';
 }
 
+// One generation must recover either the pre-cleanup state or all of
+// the new extents, including a SET whose previous bytes might be retired.
+static void joined_cleanup_cuts(bool inside, bool fua, int shift) {
+    const std::string old(8192, 'o'), next(8192, 'n');
+    const bool wrap = shift == 2 || shift == 5;
+    const auto key = inside ? "0" : "12";
+    CopyMedia base;
+    const int count = 15;
+    Engine seed(base, 32, true, ring);
+    // Move the head without consuming more data pages. The new layout
+    // always begins with keys 0..3. Wrap in relocation (2), in the SET
+    // itself (5), or consume a pre-existing gap at the source (18).
+    auto id = [&](int i) { return std::to_string((i + count - shift % count) % count); };
+    for (int i = 0; i < count; ++i)
+        seed.put({id(i), old});
+    seed.commit();
+    for (int i = 0; i < shift; ++i) {
+        seed.put({id(i), old});
+        seed.commit();
+        seed.maintain(0, 1);
+    }
+    check_ring(seed.gap_pages() == (shift == 18 ? 2 : 0));
+    check_ring(seed.pages() - seed.gap_pages() == 45);
+    size_t traces = 0, acks = 0;
+    for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12287, 12288, 12289,
+                        24576, 36864, 49151, 49152}) {
+        for (int boundary = 0;; ++boundary) {
+            check_ring(boundary < 64);
+            CopyMedia media;
+            media.cache = media.stable = base.stable;
+            media.paused = false;
+            media.force_descriptor = fua;
+            ReplyTarget writer, dependent;
+            bool done = false;
+            try {
+                Engine db(media, 32, false, ring, {}, Engine::RingIndex::dense);
+                testing::VirtualClock::State time{1, 1000};
+                BasicReactor<testing::VirtualClock> r(media, db, nullptr, "durable", 10, 2, true,
+                    true, {time}, true, 1, true, false, true, false, true, true);
+                r.enable_join_reclaim_set();
+                media.remaining = boundary;
+                media.tear = tear;
+                r.advance();
+                testing::send(r, writer, {"SET", key, next});
+                testing::send(r, dependent, {"GET", key});
+                for (int turn = 0; turn < 64 && writer.awaiting_reply; ++turn) {
+                    check_ring(dependent.output.empty());
+                    r.advance();
+                }
+                check_ring(writer.output == "+OK\r\n" && !r.commits && r.reclaim_sets == 1 &&
+                           r.reclaim_commits == 1 && db.epoch() == seed.epoch()+1);
+                check_ring(db.ring_stats.wraps == wrap && db.ring_stats.relocated == (inside ? 9 : 12));
+                done = true;
+            } catch (const Loss&) {
+                check_ring(writer.output.empty() || writer.output == "+OK\r\n");
+            }
+            const bool ack = !writer.output.empty();
+            Media cold;
+            cold.cache = cold.stable = media.stable;
+            Engine reopened(cold, 32, false, ring);
+            const bool published = reopened.epoch() == seed.epoch()+1;
+            check_ring(reopened.gap_pages() == (published ? (wrap ? 2 : 0) : seed.gap_pages()));
+            check_ring(reopened.size() == size_t(count) && (published || reopened.epoch() == seed.epoch()));
+            check_ring(!ack || published);
+            for (int i = 0; i < count; ++i) {
+                auto k = std::to_string(i);
+                auto value = reopened.get(k, 0);
+                check_ring(value && value->value == (k == key && published ? next : old));
+            }
+            ++traces;
+            acks += ack;
+            if (done)
+                break;
+        }
+    }
+    std::cout << traces << " cleanup SET traces (" << acks << " ACKs, inside=" << inside
+              << ", FUA=" << fua << ", shift=" << shift << ") passed" << std::endl;
+}
+
 // Lose power at every read submission, completion poll, write and flush
 // from source selection through the queued SET's acknowledgment. Recover
 // with neither the prior cache nor the in-flight verification buffer.
@@ -1733,6 +1812,10 @@ static void ring_cuts(bool async, bool coalesce = false, bool pack = false,
 }
 
 int main() {
+    for (bool inside : {false, true})
+        for (bool fua : {false, true})
+            for (int shift : {0, 2, 5, 18})
+                joined_cleanup_cuts(inside, fua, shift);
     packed_boundary(1000, 4112, true);
     packed_boundary(1001, 4097, false);
     packed_boundary(1000, 4113, false);

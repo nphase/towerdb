@@ -109,7 +109,7 @@ struct Config {
     bool descriptor_fua = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_ttl_sets = false, ttl_probes = false, ttl_reclaim = false;
-    bool publish_during_gets = false, reclaim_probes = false;
+    bool publish_during_gets = false, reclaim_probes = false, join_reclaim_set = false;
     bool sector_gets = false;
     bool group_probes = false, early_probes = false, async_mget = false, share_gets = false;
     bool defer_follower_probes = false;
@@ -248,6 +248,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--publish-during-gets") {
             c.publish_during_gets = true;
+            continue;
+        }
+        if (k == "--join-reclaim-set") {
+            c.join_reclaim_set = true;
             continue;
         }
         if (k == "--reclaim-probes") {
@@ -667,6 +671,9 @@ Config options(int argc, char** argv) {
             "--nvme-stats requires a durable SPDK reactor without --trace-progress or --owner-watch-fd");
     if (c.trace_progress && (!c.reactor || !c.file.empty()))
         throw std::invalid_argument("--trace-progress requires a reactor on SPDK");
+    if (c.join_reclaim_set && (!c.coalesce_reclaim || !c.async_probes || !c.work_budgets ||
+                               c.trace_requests || c.trace_owners))
+        throw std::invalid_argument("--join-reclaim-set requires --coalesce-reclaim --async-probes --work-budgets without request tracing");
     if (c.trace_requests && !c.reactor)
         throw std::invalid_argument("--trace-requests requires --reactor");
     if (c.reactor && c.shards > 1 && (c.profile_get || c.trace_requests))
@@ -989,6 +996,10 @@ struct Server {
                 inbox->extra_runs.store(reactor->extra_runs, std::memory_order_release);
             }
             inbox->reclaim_commits = reactor->reclaim_commits;
+            if (cfg.join_reclaim_set) {
+                inbox->reclaim_sets = reactor->reclaim_sets;
+                inbox->reclaim_set_probes = reactor->reclaim_set_probes;
+            }
             inbox->reclaim_extents = reactor->reclaim_extents;
             if (cfg.yield_reclaim)
                 inbox->reclaim_yields = reactor->reclaim_yields;
@@ -1312,6 +1323,10 @@ struct Server {
                     field(prefix + "ring_extra_max_ns", peer.extra_max_ns);
                     field(prefix + "ring_extra_ge_250us", peer.extra_ge_250us);
                     field(prefix + "ring_async_commits", sample.reclaim_commits);
+                    if (cfg.join_reclaim_set) {
+                        field(prefix + "reclaim_sets", peer.reclaim_sets);
+                        field(prefix + "reclaim_set_probes", peer.reclaim_set_probes);
+                    }
                     if (cfg.yield_reclaim)
                         field(prefix + "ring_reclaim_yields", peer.reclaim_yields);
                     if (cfg.wide_reclaim)
@@ -1522,6 +1537,11 @@ struct Server {
             field("overlap_unchecked", reactor->overlap_unchecked);
             field("overlap_checked_prefix", reactor->overlap_checked_prefix);
             field("overlap_conflicts", reactor->overlap_conflicts);
+        }
+        field("join_reclaim_set", cfg.join_reclaim_set);
+        if (cfg.join_reclaim_set && !group) {
+            field("reclaim_sets", reactor->reclaim_sets);
+            field("reclaim_set_probes", reactor->reclaim_set_probes);
         }
         field("reclaim_probes", cfg.reclaim_probes);
         if (cfg.reclaim_probes && !group) {
@@ -2483,6 +2503,8 @@ struct Server {
             reactor->enable_publish_during_gets();
         if (cfg.reclaim_probes)
             reactor->enable_reclaim_probes();
+        if (cfg.join_reclaim_set)
+            reactor->enable_join_reclaim_set();
         if (cfg.early_probes)
             reactor->enable_early_probes();
         if (cfg.group_probes)

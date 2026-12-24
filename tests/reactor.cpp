@@ -935,6 +935,142 @@ void reclaim_probe(bool slow, bool detached, bool late, bool timed) {
     require(opened.get("a", 0)->value == old && opened.get("other", 0)->value == old);
 }
 
+// A queued SET can share a descriptor with relocation. Test a key
+// inside and outside the prefix, an absent key and a detached writer.
+void joined_cleanup(bool inside, bool insert, bool detach, bool oldest, bool cached) {
+    Media io;
+    Engine db(io, 65, true, Engine::Format::ring, {}, Engine::RingIndex::dense);
+    const std::string key = insert ? std::string(256, '\0') : inside ? "0" : "61";
+    const std::string old(8192, 'x'), next(insert ? 37 : 8192, 'y');
+    if (cached)
+        db.configure_overwrite_cache(1 << 20);
+    for (int i = 0; i < 64; ++i)
+        db.put({std::to_string(i), old});
+    db.commit();
+    require(db.needs_cleaning());
+    VirtualClock::State time{1, 1000};
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                 true, 1, true, false, true, false, true, true);
+    r.enable_join_reclaim_set();
+    r.enable_reclaim_probes();
+    r.enable_resume_gets(ResumeGets::maintenance);
+    const auto epoch = db.epoch(), bytes = db.logical_bytes;
+    io.forbid_sync = true;
+    io.oldest_first = oldest;
+    r.advance();
+    require(r.copy_inflight() == 4);
+    ReplyTarget writer, dependent, unrelated, late;
+    send(r, writer, {"SET", key, next});
+    require(r.reclaim_set_probes == (!insert && !cached));
+    if (detach)
+        r.disconnect(writer);
+    else
+        io.observe = &writer;
+    send(r, dependent, {"GET", key});
+    send(r, unrelated, {"GET", "60"});
+    for (int i = 0; i < 24 && !io.submitted; ++i)
+        r.advance();
+    require(io.submitted && writer.output.empty() && !db.unchanged(key));
+    require(unrelated.output == bulk(old) && dependent.output.empty());
+    send(r, late, {"GET", key});
+    for (int i = 0; i < 32 && !r.reclaim_commits; ++i) {
+        require(writer.output.empty() && dependent.output.empty() && late.output.empty());
+        require(r.visible_counts() == std::pair<size_t, uint64_t>{64, bytes});
+        require(db.epoch() == epoch && !r.reclaim_sets);
+        r.advance();
+    }
+    io.observe = nullptr;
+    require(r.reclaim_sets == 1 && r.reclaim_commits == 1 && !r.commits && db.epoch() == epoch + 1);
+    require(writer.output == (detach ? "" : "+OK\r\n"));
+    require(io.sequence == (inside && !insert ? "DFWF" : "DDFWF"));
+    require(db.ring_stats.relocated == (inside && !insert ? 9 : 12));
+    require(r.visible_counts().first == 64u + insert);
+    r.shutdown();
+    require(dependent.output == bulk(next) && late.output == bulk(next));
+    io.forbid_sync = false;
+    Engine recovered(io, 65, false, Engine::Format::ring);
+    require(recovered.get(key, 0)->value == next && recovered.size() == 64u + insert);
+    for (int i = 0; i < 64; ++i)
+        if (std::to_string(i) != key)
+            require(recovered.get(std::to_string(i), 0)->value == old);
+}
+
+void cleanup_set_limits() {
+    enum Case { collision, timed, manual, wide, tight, full, bad_read, later_alias };
+    auto aliased = [](uint64_t id) {
+        std::string key(256, 0);
+        for (int i = 0; i < 8; ++i)
+            key[248+i] = char(id >> (8*i));
+        return key;
+    };
+    const std::string old(8192, 'o'), next(8192, 'n');
+    for (auto test : {collision, timed, manual, wide, tight, full, bad_read, later_alias}) {
+        Media io;
+        io.blocks = test == wide ? 100 : 64;
+        Engine db(io, test == full ? 15 : 34, true, Engine::Format::ring, {},
+                  Engine::RingIndex::dense);
+        auto key = test == full ? std::string("absent") : aliased(183250);
+        if (test == later_alias) {
+            // Two independent homes on either side of index wrap. A read
+            // stops at 39. Insertion encounters the same tag at slot zero.
+            auto tag = [](uint64_t h) { return uint16_t((h >> 32) ^ (h >> 56)); };
+            require(hash_key("7") % 40 == 39 && tag(hash_key("7")) != tag(hash_key(key)));
+            require(hash_key("10010208") % 40 == 0 && tag(hash_key("10010208")) == tag(hash_key(key)));
+            db.put({"7", old});
+            db.put({"10010208", old});
+        } else {
+            db.put({test == collision ? aliased(98378) : "other", old});
+            db.put({test == full ? "old" : key, old});
+        }
+        for (int i = 2; i < (test == tight ? 18 : test == wide ? 24 : 15); ++i) {
+            auto filler = std::to_string(i)+"z";
+            if (test == later_alias) {
+                for (int n = 0; hash_key(filler) % 40 != size_t(i); ++n)
+                    filler = std::to_string(n)+"z";
+            }
+            db.put({filler, old});
+        }
+        db.commit();
+        if (test == manual)
+            db.checkpoint();
+        VirtualClock::State time{1, 1000};
+        BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                     true, 1, true, false, true, false, true, true);
+        r.enable_join_reclaim_set();
+        if (test == wide)
+            r.enable_wide_reclaim();
+        r.advance();
+        ReplyTarget writer;
+        send(r, writer, test == timed ? Args{"SET", key, next, "PX", "500"} : Args{"SET", key, next});
+        require(r.reclaim_set_probes == (test == collision || test == bad_read));
+        io.forbid_sync = true;
+        if (test == bad_read) {
+            io.truncate_slot = 2 + AsyncReader::copy_slots - 1;
+            bool failed = false;
+            try {
+                r.advance();
+            } catch (const std::runtime_error& e) {
+                failed = View(e.what()) == "invalid overwrite DMA size";
+            }
+            require(failed && writer.output.empty() && !r.reclaim_commits && !io.submitted);
+            continue;
+        }
+        for (int j = 0; j < 24 && !io.submitted; ++j)
+            r.advance();
+        require(io.submitted && db.unchanged(key) && writer.output.empty());
+        io.forbid_sync = false;
+        r.shutdown();
+        require(r.reclaim_sets == 0 && !writer.output.empty());
+        Engine cold(io, 34, false, Engine::Format::ring);
+        const bool accepted = writer.output == "+OK\r\n";
+        require(accepted == (test != full && test != tight));
+        if (accepted)
+            require(cold.get(key, 1000)->value == next && bool(cold.get(key, 1500)) != (test == timed));
+        if (test == collision)
+            require(cold.get(aliased(98378), 0)->value == old);
+    }
+}
+
 void reclaim_probe_limits() {
     for (auto mode : {"disabled", "relocated", "conditional", "missing", "warm", "pressure",
                       "truncated", "failed", "barrier", "group"}) {
@@ -4482,6 +4618,14 @@ int main() {
                 for (bool timed : {false, true})
                     reclaim_probe(slow, detached, late, timed);
     reclaim_probe_limits();
+    cleanup_set_limits();
+    for (bool oldest : {false, true})
+        for (bool detach : {false, true}) {
+            joined_cleanup(false, true, detach, oldest, false);
+            for (bool cached : {false, true})
+                for (bool inside : {false, true})
+                    joined_cleanup(inside, false, detach, oldest, cached);
+        }
     async_reclamation();
     async_reclamation(true);
     async_reclamation(false, true);

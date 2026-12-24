@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Account for expiry deletions across an otherwise idle four-controller cold scan."""
+import json
 import re
 import subprocess
 
@@ -27,13 +28,28 @@ def snapshot(info):
                                  "expiry_budget", "storage_refusals", "ring_start_pct")}
 
 
+def record(folder, audit, written, stopped, recovered, **context):
+    # A failed audit must survive destruction of the private controllers.
+    # Never promote the failed scan to a verified result.
+    try:
+        check(stopped == written, "late recovery writes")
+        validate(audit, written, recovered["owner_counts"])
+    except ValueError as error:
+        failure = dict(error=str(error), audit=audit, recovery_bytes=written,
+                       stopped_bytes=stopped, recovered=recovered, **context)
+        (folder/"audit-failure.json").write_text(json.dumps(failure, sort_keys=True)+"\n")
+        raise
+
+
 def validate(audit, written, counts):
     start, end, state = audit["start"], audit["end"], audit["state"]
     check(len(start) == len(end) == len(written) == 4 and state["ring_start_pct"] == 95 and
-          state["expiry_budget"] == 1 and state["checkpoints"] == state["storage_refusals"] == 0 and
-          state["keys"] == sum(counts["persistent"]) and
-          state["commit_generations"] == sum(o["generation"] for o in end) and
-          state["pages_written"] * 4096 == sum(written), "unexpected recovery activity")
+          state["expiry_budget"] == 1, "unexpected recovery configuration")
+    check(state["checkpoints"] == 0, "cleaning during cold verification")
+    check(state["storage_refusals"] == 0, "recovery storage refusal")
+    check(state["keys"] == sum(counts["persistent"]), "recovery key count at INFO")
+    check(state["commit_generations"] == sum(o["generation"] for o in end), "late recovery commit")
+    check(state["pages_written"] * 4096 == sum(written), "recovery page count at INFO")
     for i, (a, b) in enumerate(zip(start, end)):
         deleted = a["indexed"] - b["indexed"]
         # One candidate per synchronous expiry turn, one tombstone page

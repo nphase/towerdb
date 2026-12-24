@@ -39,6 +39,7 @@ import recovery_audit
 
 def owner_progress(info):
     fields = ("async_commits", "inflight", "joined_sets", "group_extents", "group_commands",
+              "reclaim_set_probes", "reclaim_sets",
               "ring_async_commits", "ring_data_pages", "ring_retired_pages",
               "ring_relocated_pages", "ring_wraps", "ring_scaled_slices", "ring_early_slices", "pages_written")
     return [{k: info[f"reactor_{i}_{k}"] for k in fields if f"reactor_{i}_{k}" in info}
@@ -99,12 +100,14 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
         capture_even_pairs=False, capture_stages=False, peer=None, capture_target=False, capture_cpu=False,
         owner_window=None, trace_sockets=False, roomy_log=False, coalesce_sets=False, sweep=None,
         audit_recovery=False, compare_verifiers=False, paired_verifier=False, coalesce_mset=False,
-        restore_sets=False, flush_order=None, compact_order=None, nvme_stats=False):
-    order = compact_order or flush_order
+        restore_sets=False, flush_order=None, compact_order=None, nvme_stats=False, cleanup_order=None):
+    order = compact_order or flush_order or cleanup_order
     if order:
-        check(not (comparison or sweep or peer or trace or stages or settle or sockets or post_cleanup or
-                   trace_sockets or compare_verifiers or read_seconds or (compact_order and flush_order))
-              and reopen_pct == 95 and all(a in ("SCD" if compact_order else "IiAaPp") for a in order),
+        choices = "SJ" if cleanup_order else "SCD" if compact_order else "IiAaPp"
+        check(not (comparison or sweep or peer or trace or stages or sockets or post_cleanup or
+                   trace_sockets or compare_verifiers or read_seconds) and (not settle or cleanup_order)
+              and sum(map(bool, (compact_order, flush_order, cleanup_order))) == 1
+              and reopen_pct == 95 and all(a in choices for a in order),
               "invalid target or index comparison")
         # Keep the server on the baseline 75% policy in every trial.
         comparison = "A" * len(order)
@@ -296,7 +299,10 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
             info, extra["settlement"] = settle_cleaning.settle(client, counters, result, start, info, exited)
             if sweep:
                 extra["idle_pacing"] = pacing_snapshot(info)
+            if sweep or cleanup_order:
                 extra["cleaner"] = [dict(commits=o["ring_async_commits"]) for o in extra["settlement"]["verified"]]
+            if cleanup_order:
+                extra["trial_pct"] = info["ring_start_pct"]
         elif stages:
             # Preserve the same INFO used for the aggregate counters.
             # A second sample could let background work catch up before the kill.
@@ -367,8 +373,10 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                 kill(proc)
             if audit_recovery:
                 audit["end"] = recovery_audit.inspect(opts, counters)
-                check(counters()["bytes_written"] == recovery_writes, "late recovery writes")
-                recovery_audit.validate(audit, recovery_writes, recovered["owner_counts"])
+                recovery_audit.record(folder, audit, recovery_writes, counters()["bytes_written"], recovered,
+                                      controller_bytes=written, pages_per_owner=pages,
+                                      joining=bool(info.get("join_reclaim_set")), owners=owner_progress(info),
+                                      before=recovery_audit.snapshot(info))
                 extra["audit"] = audit
             if post_cleanup:
                 lap["final"] = counters()
@@ -487,32 +495,43 @@ def run(root, output, count, seconds, rate, reopen_pct, comparison, settle=False
                         os.fsync(out.fileno())
                     copies[dest] = ident
                 check([checksum(path) for path in copies] == baseline, "image copy mismatch")
-            if compact_order:
-                compact = compact_order[trial-1] == "C"
-                dense = compact_order[trial-1] == "D"
+            if compact_order or cleanup_order:
+                compact = order[trial-1] == "C"
+                dense = order[trial-1] == "D"
+                joining = order[trial-1] == "J"
                 extra = ["--compact-index"] if compact else ["--dense-index"] if dense else []
+                if joining:
+                    extra.append("--join-reclaim-set")
                 try:
                     with trial_target(copies, 2 * trial, folder, pollers=1) as counters:
                         with serve(OWNERS, *flags, *extra, **opts) as (proc, client):
                             initial = counters()
-                            result, info, _ = issue(proc, client, folder)
+                            result, info, measured = issue(proc, client, folder, counters)
                         final = counters()
                 except subprocess.CalledProcessError as error:
                     if not (folder/"interrupted.json").is_file():
                         raise
                     (folder/"failure.txt").write_bytes(error.stderr)
                     (folder/"source.json").write_text(json.dumps(dict(
-                        hashes=baseline, load=loaded, compact=compact, dense=dense))+"\n")
+                        hashes=baseline, load=loaded, compact=compact, dense=dense, joining=joining))+"\n")
                     interrupted.append(folder.name)
                     continue
                 check(info["ring_start_pct"] == 75 and info["coalesce_mset"] == coalesce_mset and
+                      info.get("join_reclaim_set", 0) == joining and
                       info["compact_index"] == compact and info.get("dense_index", 0) == dense,
                       "changed server options")
-                digests.add(recover(folder, copies, result, info, final["bytes_written"],
-                                    epoch=2*trial+1, initial=initial, final=final, hashes=baseline,
-                                    owners=owner_progress(info), compact=compact, dense=dense,
-                                    index_bytes=info["index_bytes_per_shard"]))
-                check(len(digests) == 1, "changed workload in index comparison")
+                try:
+                    digest = recover(folder, copies, result, info, final["bytes_written"],
+                                     epoch=2*trial+1, initial=initial, final=final, hashes=baseline,
+                                     owners=owner_progress(info), compact=compact, dense=dense, joining=joining,
+                                     index_bytes=info["index_bytes_per_shard"], **measured)
+                except ValueError:
+                    if not cleanup_order or not (folder/"audit-failure.json").is_file():
+                        raise
+                    interrupted.append(folder.name)
+                    continue
+                digests.add(digest)
+                check(len(digests) == 1, "changed workload in publication or index comparison")
                 continue
             if flush_order:
                 from flush_trial import recording

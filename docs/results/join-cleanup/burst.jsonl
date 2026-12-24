@@ -1,0 +1,4 @@
+{"cached": false, "checked": 120, "cleanups": 299, "followers": 894, "groups": 300, "probes": 6, "seastar": false, "sets": 1200, "shared": 6, "wraps": 7}
+{"cached": true, "checked": 120, "cleanups": 293, "followers": 894, "groups": 296, "probes": 0, "seastar": false, "sets": 1200, "shared": 10, "wraps": 7}
+{"cached": false, "checked": 120, "cleanups": 300, "followers": 890, "groups": 302, "probes": 8, "seastar": true, "sets": 1200, "shared": 8, "wraps": 7}
+{"cached": true, "checked": 120, "cleanups": 294, "followers": 894, "groups": 297, "probes": 0, "seastar": true, "sets": 1200, "shared": 9, "wraps": 7}

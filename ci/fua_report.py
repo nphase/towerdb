@@ -101,8 +101,9 @@ def samples(path, fixed=True):
 
 
 def traffic(row):
-    # At the INFO snapshot, every SET is acknowledged. A publishing group
-    # contributes three data pages per SET and one descriptor. For this
+    # At the INFO snapshot, every SET is acknowledged. Each SET writes
+    # three data pages. A group gets one descriptor. A SET joined to
+    # cleanup uses the cleaner descriptor already counted below. For this
     # workload an expiry batch fits a single page plus its descriptor.
     # Reconcile the inferred expiry count with the generation counter.
     before = row["before"]
@@ -116,7 +117,9 @@ def traffic(row):
           cleaner == before["checkpoints"] and sum(o["pages_written"] for o in owners) == before["pages_written"],
           "different INFO snapshots")
     for n, o, size in zip(sets, owners, row["controller_bytes"]):
-        check(n == o["async_commits"]+o["joined_sets"] and 0 < o["async_commits"] <= n
+        shared = o["reclaim_sets"] if row.get("joining") else 0
+        check(n == o["async_commits"]+o["joined_sets"]+shared and 0 < o["async_commits"] <= n
+              and 0 <= shared <= o["ring_async_commits"]
               and size % 4096 == 0 and size//4096 >= o["pages_written"], "owner SET or page mismatch")
         rest = (o["pages_written"] - 3*n - o["ring_relocated_pages"] -
                 o["async_commits"] - o["ring_async_commits"])

@@ -403,6 +403,71 @@ template <class Clock> class BasicReactor {
     // These DMA slots are separate from the GET pool. Only the owner moves
     // the cursor, after every slot is released and no command is publishing.
     OwnerWatch::Slice maintenance_slice;
+    // One automatic four-extent slice may carry the queue's first SET.
+    // Leave it in place, including its dependency counters, until ACK.
+    // Disconnect clears only the reply pointer. No borrowed views survive
+    // a poll and no extra foreground read slot is consumed.
+    struct CleanupSet {
+        std::optional<Engine::ReadPlan> reading;
+        std::optional<uint64_t> verified;
+        bool ready = false;
+    };
+    bool join_reclaim_set = false;
+    CleanupSet cleanup_set;
+    size_t cleanup_probe_slot() const { return slots.size() + AsyncReader::copy_slots - 1; }
+    void offer_cleanup_set() {
+        if (!join_reclaim_set || queue.empty() || !db.log.automatic || exhausted(false) ||
+            copy->reclaim_limit != Engine::slice_extents || copy->count >= AsyncReader::copy_slots)
+            return;
+        auto& w = queue.front();
+        const auto& a = w.args;
+        constexpr auto coverage = Engine::slice_extents * (1 + early_limit);
+        if (w.get || w.query || !simple_set(a) ||
+            db.needs_set_space(a[1].size(), a[2].size(), true, scale_reclaim ? coverage : 0))
+            return;
+        if (cleanup_set.ready || cleanup_set.reading)
+            throw std::logic_error("multiple SETs in one cleanup");
+        // The sealed index cannot move until all reads, including these
+        // source reads, have drained. Never wait on a synchronous probe.
+        if (auto plan = db.plan_overwrite(a[1])) {
+            if (auto hit = device.cached_pages(plan->block, plan->pages)) {
+                cleanup_set.verified = verify_key(*plan, a[1], *hit);
+                if (!cleanup_set.verified)
+                    return;
+            } else {
+                if (!copy_pending)
+                    return;
+                reader->submit(cleanup_probe_slot(), plan->block, plan->pages);
+                cleanup_set.reading = plan;
+                ++copy_pending;
+                ++reclaim_set_probes;
+                charge(false);
+                return;
+            }
+        } else {
+            // A negative read can stop at a zero crossing, but insertion
+            // may walk farther to find space. Reject a later tag alias
+            // rather than unexpectedly fetching its record synchronously.
+            auto p = db.active.index.find(hash_key(a[1]), [](uint64_t) { return true; });
+            if (p.found ? !db.known_key(p, a[1]) : db.size() == db.capacity)
+                return;
+        }
+        charge(false);
+        cleanup_set.ready = true;
+    }
+    void finish_cleanup_set() {
+        if (!cleanup_set.ready)
+            return;
+        auto& w = queue.front();
+        if (auto* target = w.target) {
+            target->awaiting_reply = false;
+            target->append("+OK\r\n");
+        }
+        track(w, -1);
+        queue.pop_front();
+        cleanup_set = {};
+        ++reclaim_sets;
+    }
     void start_reclaim() {
         if (reclaim_duty || reclaim_read_duty)
             reclaim_begin = clock.now();
@@ -429,6 +494,7 @@ template <class Clock> class BasicReactor {
         if (copy->ahead)
             reclaim_reused_pages += copy->ahead->bytes.size() / page;
         submit_copy();
+        offer_cleanup_set();
         if (slice_watch && !copy_pending)
             maintenance_slice.loaded();
         if (reclaim_trace) {
@@ -519,6 +585,13 @@ template <class Clock> class BasicReactor {
             copy_peak = std::max(copy_peak, copy_pending);
     }
     void poll_copy() {
+        if (cleanup_set.reading &&
+            consume_probe(cleanup_probe_slot(), *cleanup_set.reading, queue.front().args[1],
+                          cleanup_set.verified, nullptr)) {
+            cleanup_set.reading.reset();
+            cleanup_set.ready = cleanup_set.verified.has_value();
+            --copy_pending;
+        }
         for (size_t j = 0; j < copy->count; ++j) {
             auto& s = copy->sources[j];
             if (!s.reading)
@@ -714,7 +787,7 @@ template <class Clock> class BasicReactor {
         if (maintenance_due || exhausted(false) || read_batch >= slots.size())
             return;
         if (during_reclaim) {
-            if (reclamation != Phase::publishing || probing)
+            if (reclamation != Phase::publishing || probing || cleanup_set.ready)
                 return;
         } else if (!pending || publishing())
             return;
@@ -954,6 +1027,7 @@ template <class Clock> class BasicReactor {
             const auto retired = db.retirement.retired, written = db.retirement.written;
             const bool freed = retired > written;
             db.finish_reclaim();
+            finish_cleanup_set();
             if (page_pace) {
                 if (db.log.automatic && db.log.remaining) {
                     if (!reclaim_idle.count())
@@ -1095,7 +1169,13 @@ template <class Clock> class BasicReactor {
                 reclaim_trace->drained = clock.point();
             if (slice_watch)
                 maintenance_slice.drained();
-            db.stage_reclaim(clock.wall_ms(), *copy, *writer, coalesce_reclaim);
+            std::optional<Engine::ReclaimSet> joined;
+            if (cleanup_set.ready) {
+                const auto& a = queue.front().args;
+                joined.emplace(Record{a[1], a[2]}, cleanup_set.verified);
+            }
+            db.stage_reclaim(clock.wall_ms(), *copy, *writer, coalesce_reclaim,
+                             joined ? &*joined : nullptr);
 #ifdef TOWER_PUBLICATION_CUT
             relocation_cut.start(trace_owner, db.epoch(), db.log.head, db.retirement.retired,
                                  db.retirement.released, db.retirement.written, db.staged, *writer);
@@ -1332,6 +1412,12 @@ template <class Clock> class BasicReactor {
     size_t probe_reads = 0, ttl_probe_reads = 0, gets_during_probe = 0;
     size_t early_probe_reads = 0, early_probe_cached = 0;
     size_t reclaim_probe_reads = 0, reclaim_probe_ready = 0;
+    size_t reclaim_sets = 0, reclaim_set_probes = 0;
+    void enable_join_reclaim_set() {
+        if (!coalesce_reclaim || !work_budgets || !async_probes)
+            throw std::invalid_argument("joining SETs requires combined cleanup, probes and work budgets");
+        join_reclaim_set = true;
+    }
     size_t overlap_publications = 0, overlap_readers = 0;
     // One reason per rejected scan. A prefix includes at least one
     // verified follower before the first unchecked follower.
@@ -1625,7 +1711,9 @@ template <class Clock> class BasicReactor {
                     ++deferred;
                 }
                 if (queue.size() == 1 && !read) {
-                    if (reclaim_probes && reclamation == Phase::publishing)
+                    if (join_reclaim_set && reclamation == Phase::reading)
+                        offer_cleanup_set();
+                    else if (reclaim_probes && reclamation == Phase::publishing)
                         try_early_probe(true);
                     else if (early_probes)
                         try_early_probe();

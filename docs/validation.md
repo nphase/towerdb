@@ -104,6 +104,8 @@ The [original MGET series](async-mget.md#concurrent-encrypted-traffic) and [matc
 
 ## Recent latency and capacity checks
 
+[Shared cleanup and SET publication](join-cleanup.md) passed 3,630 simulated interruptions and 240 controls. All 240 interruptions after acknowledgment recovered the new value. Both runtime directions passed 480 cold key checks in total. Fifteen of sixteen mixed runs passed the cold activity audit, covering 240,000 verified keys. All four runs that let cleanup finish had zero writes during recovery. The failed run still appears in the latency results. Its counters were lost. A [controlled one-page difference](join-cleanup.md#one-unexplained-cold-audit) reproduced an idle cleanup with an intact value. Physical power loss and the cause of the original failure remain open.
+
 [Large-address recovery](dense-index.md#recovery-at-the-end-of-a-large-namespace) passed eight native and Seastar restarts at 8, 10, 12 and 14 tag bits. Both offline index widths and the server rejected all eight deliberately damaged images. The devices were sparse and contained three live records each.
 
 [Dense circular slots](dense-index.md) passed a 250-million-entry resident test, two 262,144-key full-value loads followed by opposite-width restarts, 524,288 absent GETs, four native and Seastar collision fixtures and 4,320 additional simulated MSET or MSETNX traces. A complete scan of the 100 billion IDs measured probe paths for the busiest owner. The 1.054 TB memory projection excludes other host memory and requires a live hardware test.
