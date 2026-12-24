@@ -164,6 +164,8 @@ Of the 3,806 long zero-timeout calls, 1,828 overlapped an independent gap by at 
 
 The pilots placed the median gap about 9.54 ms later within the 64/3 ms cycle. Shifting that window by 9.54 ms covered 4,560 of the same 4,622 starts. This exploratory adjustment followed inspection of the data. It was never used to delete time or select trials. Guest CPU throttling counters stayed unchanged.
 
+The [Linux receive clock comparison](receive-clock.md) places the kernel software timestamp inside the earlier dispatch-to-admission interval. In four new timed runs, 2,227 GETs spent at least 250 µs between the timestamp and entry into the poll that returned their socket. Neither timestamp establishes exactly when the socket became readable.
+
 ## Recovery and reproduction
 
 Every trial completed 192,000 commands, including 28,800 durable SETs, with no refusals. The harness killed the server with the target still running, waited for the short expiries and reopened on the ordinary native server without initializing it. It checked every expected value and absence. All 125,120 checks in the main series and 15,640 pilot checks passed. This exercises process loss with power maintained. See [virtual SSD recovery](remote-ssd.md#recovery-coverage) for the separate guarded controller reset procedure. Physical power loss remains untested.

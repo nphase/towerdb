@@ -203,6 +203,9 @@ class NativeTls {
         return Step::proceed;
     }
 
+#ifdef TOWER_RX_CLOCK
+    uint64_t wire_read() const { return BIO_number_read(SSL_get_rbio(ssl.get())); }
+#endif
     Step receive(char* data, int length, ssize_t& received) {
         ERR_clear_error();
         int n = SSL_read(ssl.get(), data, length);

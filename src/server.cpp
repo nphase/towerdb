@@ -2180,14 +2180,24 @@ struct Server {
                     c.timing.previous_start = previous_start;
                     c.timing.previous_end = previous_end;
                     c.timing.wait_ms = wait_ms;
+#ifdef TOWER_RX_CLOCK
+                    c.timing.rx.peek(fd);
+#endif
 #endif
                 }
+#ifdef TOWER_RX_CLOCK
+                auto wire = timing ? c.tls->wire_read() : 0;
+#endif
                 auto at = timing ? scratch::stamp() : 0;
 #endif
                 auto step = c.tls->receive(buffer, sizeof(buffer), n);
 #if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
                 if (timing)
                     c.timing.read.record(at, step == NativeTls::Step::proceed && n > 0 ? n : 0);
+#ifdef TOWER_RX_CLOCK
+                if (timing)
+                    c.timing.rx.consumed += c.tls->wire_read() - wire;
+#endif
 #ifdef TOWER_SCRATCH
                 if (!reply_tcp.empty() && timing && c.timing.read.positive && !c.tcp.read_end)
                     c.tcp.at_read = sample_replies(fd, c.tcp.read_start, c.tcp.read_end);
@@ -2558,6 +2568,10 @@ struct Server {
         nonblocking(fd);
         int one = 1;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#ifdef TOWER_RX_CLOCK
+        if (setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &one, sizeof(one)))
+            throw std::runtime_error("cannot enable receive timestamps");
+#endif
 #ifdef TOWER_SERVER_TLS
         std::unique_ptr<NativeTls> tls;
         if (tls_context) {

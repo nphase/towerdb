@@ -22,6 +22,7 @@ TARGET_SIZE = 32+48*(1 << 21)
 SAMPLE = struct.Struct("<33Q")
 TURN = struct.Struct("<43Q")
 INBOUND = struct.Struct("<23Q")
+RX_INBOUND = struct.Struct("<30Q")
 OUTBOUND = struct.Struct("<19Q")
 
 
@@ -55,7 +56,8 @@ def trial(root, out, case, mode, center=None, changes=None, witness=False, meter
     options.extend(["--scale-reclaim", "--pack-reclaim"])
     timed = mode != "plain"
     turns = changes is not None
-    arrivals = mode == "arrivals"
+    arrivals = mode in ("arrivals", "rx")
+    inbound_layout = RX_INBOUND if mode == "rx" else INBOUND
     if turns:
         if "--poll-us" in changes:
             i = options.index("--poll-us")
@@ -65,7 +67,8 @@ def trial(root, out, case, mode, center=None, changes=None, witness=False, meter
     client = "latency_steps" if timed else "latency"
     if arrivals:
         check(turns and center is not None and witness, "missing owner or spare clock")
-        server,client = "towerd_arrivals","latency_arrivals"
+        server = "towerd_rx" if mode == "rx" else "towerd_arrivals"
+        client = "latency_arrivals"
     with ExitStack() as stack:
         def file(size):
             return stack.enter_context(sealed_recording(size))
@@ -78,9 +81,9 @@ def trial(root, out, case, mode, center=None, changes=None, witness=False, meter
             if turns:
                 flags.update(turn_watch=True)
                 if arrivals:
-                    inbound = file(RATE*SECONDS*INBOUND.size)
+                    inbound = file(RATE*SECONDS*inbound_layout.size)
                     outbound = file(RATE*SECONDS*OUTBOUND.size)
-                    flags.update(arrival_fd=inbound)
+                    flags.update(arrival_fd=inbound, rx_clock=mode == "rx")
             else:
                 polls, target = file(4*POLL_SIZE), file(TARGET_SIZE)
                 flags.update(poll_fd=polls)
@@ -91,12 +94,15 @@ def trial(root, out, case, mode, center=None, changes=None, witness=False, meter
                     if center is not None:
                         # Leave room for warmup before the selected interval.
                         wait = (center-time.monotonic_ns())/1e9 - 6.5
-                        check(0 < wait < 60, "missed timing window")
+                        # First center is 12 to <72 s from scheduling. After
+                        # the 6.5 s warmup deduction a wait can exceed 60 s.
+                        check(0 < wait < 66, "missed timing window")
                         time.sleep(wait)
                     if meter:
                         start_ns,cpu = time.monotonic_ns(),ticks(proc)
                     with observe(folder) if witness else nullcontext():
-                        issue(folder, root, Path.cwd()/client, 6502, env["TOWER_PASSWORD"], "linux", mode,
+                        issue(folder, root, Path.cwd()/client, 6502, env["TOWER_PASSWORD"], "linux",
+                              "arrivals" if arrivals else mode,
                               host="127.0.0.1", announce=center is not None, arrival_fd=outbound)
                     if meter:
                         measured = dict(ticks=ticks(proc)-cpu, hz=os.sysconf("SC_CLK_TCK"),
@@ -140,7 +146,7 @@ def trial(root, out, case, mode, center=None, changes=None, witness=False, meter
         if timed and turns:
             save(folder, reqs, "turns", RATE*SECONDS*TURN.size)
         if arrivals:
-            save(folder, inbound, "inbound", RATE*SECONDS*INBOUND.size)
+            save(folder, inbound, "inbound", RATE*SECONDS*inbound_layout.size)
             save(folder, outbound, "outbound", RATE*SECONDS*OUTBOUND.size)
         if target is not None:
             save(folder, reqs, "reads", RATE*SECONDS*SAMPLE.size)
