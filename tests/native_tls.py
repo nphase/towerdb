@@ -574,8 +574,14 @@ def live_churn(root, owners, latency):
             assert client.get(last) is None and client.set(head, saved)
             resumed = execute("live_capacity.py", "resume", journal, *endpoint, *paired)
             assert resumed["checkpointed_before"] == 111 and resumed["written"] == 1 and resumed["reused"] == 8
-        report = execute("live_churn.py", "run", journal, log, *cmd)
+        report = execute("live_churn.py", "run", journal, log, *cmd, "--engine-writes")
         assert report["commands"] == 1600 and report["deadlines"]["gets"] == 1360
+        writes = report["engine_writes"]
+        assert writes["sets"] == 240 and writes["payload_bytes"] == 240 * 8200
+        assert writes["engine_bytes"] == writes["delta"]["pages_written"] * 4096
+        assert writes["delta"]["logical_bytes"] == 240 * 8220 + 28 * writes["expiry_records"]
+        assert b"--engine-writes requires run" in execute(
+            "live_churn.py", "verify", journal, log, *endpoint, "--engine-writes", fail=True)
         with closing(sqlite3.connect(journal)) as db:
             seed, = db.execute("SELECT seed FROM progress").fetchone()
         assert seed.hex() not in log.read_text()

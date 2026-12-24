@@ -11,12 +11,50 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"tools"))
 from live_cut import classify, prefixes
+import live_writes
 from live_schedule import SOCKET_COUNTS, Versions, turnover, writes as lane_writes
 from stream_check import fields, split_live, verify
 from cycle_ledger import expires, key_id, requests, shard
 sys.path.insert(0, str(root/"ci"))
 from insert_report import churn_traffic
 from owner_window_report import ORDER, load, report
+
+
+def engine_accounting():
+    # A read-only interval, followed by drain, must not add mutations.
+    result = dict(live=dict(commands=1600, ttl_ms=100), commands=2400, deadlines=dict(gets=2160))
+    info = dict(durability="durable", ring=1, shards=4, pages_written=100, logical_bytes=8220,
+                commit_generations=40, checkpoints=5, storage_refusals=0, key_limit_refusals=0)
+    before = live_writes.sample(info, 4)
+    end = dict(before, pages_written=1100, logical_bytes=8220 * 241 + 28 * 15,
+               commit_generations=300, checkpoints=10)
+    checked = live_writes.measure(before, end, result)
+    assert checked["expiry_records"] == 15 and checked["sets"] == 240
+    assert checked["engine_per_payload"] == 4096000 / (240 * 8200)
+    disabled = dict(result, live=dict(commands=1600, ttl_ms=0))
+    no_expiry = dict(end, logical_bytes=8220 * 241)
+    assert live_writes.measure(before, no_expiry, disabled)["expiry_records"] == 0
+    for bad in (dict(info, durability="periodic"), dict(info, shards=1), dict(info, ring=0),
+                dict(info, pages_written=None), dict(info, logical_bytes=True)):
+        try:
+            live_writes.sample(bad, 4)
+        except ValueError:
+            continue
+        raise AssertionError("accepted bad baseline")
+    for bad, run in ((end, disabled), (end, dict(result, commands=2401)),
+                     (dict(end, logical_bytes=end["logical_bytes"] + 1), result),
+                     (dict(end, logical_bytes=end["logical_bytes"] + 28), result),
+                     (dict(end, logical_bytes=8220 * 240), result),
+                     (dict(end, pages_written=800), result), (dict(end, checkpoints=4), result),
+                     (dict(end, storage_refusals=1), result), (dict(end, commit_generations=40), result)):
+        try:
+            live_writes.measure(before, bad, run)
+        except ValueError:
+            continue
+        raise AssertionError("accepted incorrect write totals")
+
+
+engine_accounting()
 
 
 def compare(count, commands):

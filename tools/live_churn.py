@@ -22,10 +22,11 @@ from recovery_reads import EXPIRY_WAIT_MS, check_population
 from offline_live import inspect
 import live_capture
 import live_cut
+import live_writes
 import native_scan
 
 
-def run(args, state, owners):
+def run(args, state, owners, *, before=None):
     fds = () if args.live_timing_fd is None else (args.live_timing_fd,)
     cmd = [args.latency, "--churn-ms", str(args.ttl_ms), "--live-range", str(state.first),
            *(["--read-seconds", str(args.read_seconds)] if args.read_seconds else []),
@@ -55,7 +56,13 @@ def run(args, state, owners):
         if process.returncode == 4:
             raise ValueError("interrupted stream sealed for verify-cut, performance run failed")
         process.check_returncode()
+    if before is not None:
+        # An idle control connection may have expired during a long run.
+        with connect(args) as control:
+            after = live_writes.sample(control.info(), owners)
     result = inspect(args.log, state, owners)
+    if before is not None:
+        result["engine_writes"] = live_writes.measure(before, after, result)
     if args.read_seconds and hasattr(os, "sched_getaffinity"):
         # The latency subprocess inherits this Linux affinity mask.
         result["client_cpus"] = sorted(os.sched_getaffinity(0))
@@ -250,12 +257,16 @@ def main():
     parser.add_argument("--capture-window", type=int, nargs=2, metavar=("FIRST", "LAST"),
                         help="run only, record inclusive scheduled seconds to LOG.capture during a read-interval trial")
     parser.add_argument("--ttl-ms", type=int, help="0 disables expiry")
+    parser.add_argument("--engine-writes", action="store_true",
+                        help="run only, compare INFO page and logical write deltas with full-value SETs")
     parser.add_argument("--require-turnover", action="store_true",
                         help="verify only, require a full span of SET data acknowledged per owner by the deadline")
     parser.add_argument("--expiry-wait-ms", type=int,
                         help="verification only, wait for the exact persistent count after scanning (default 5000)")
     args = parser.parse_args()
     mutate = args.action == "run"
+    if args.engine_writes and not mutate:
+        parser.error("--engine-writes requires run")
     if args.paired_pttl and not mutate and args.native_verifier is None:
         parser.error("--paired-pttl requires --native-verifier")
     if mutate and args.native_verifier is not None:
@@ -314,14 +325,16 @@ def main():
         require(state.done == state.count and state.count % 20 == 0,
                 "need a completed journal with a multiple of 20 keys")
         preflight(client, state.first, state.count, args.workers)
-        owners = client.info()["shards"]
+        info = client.info()
+        owners = info["shards"]
         require(type(owners) is int and 1 <= owners <= 64, "invalid owner count")
         if mutate:
             require((args.sockets or 20) <= state.count, "need at least one key per socket")
             if args.owner_lanes:
                 require(owners >= 2 and args.sockets % (20 * owners) == 0,
                         "owner lanes need at least two owners and equal groups of 20 sockets per owner")
-            result = run(args, state, owners)
+            before = live_writes.sample(info, owners) if args.engine_writes else None
+            result = run(args, state, owners, before=before)
         else:
             if args.action == "verify-cut":
                 with args.log.open("rb") as log:

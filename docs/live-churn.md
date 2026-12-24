@@ -74,6 +74,16 @@ To [measure worker CPU and readiness waits](poll-policy.md), run on Linux with t
 
 If the server disconnects during timed work, preserve the failed run. A [sealed interruption record](live-interruption.md) allows a separate recovery check against the verified SET prefixes and the exact outstanding attempts. Use `verify-cut` only for that check.
 
+## Engine writes during the capacity run
+
+Add `--engine-writes` to the **run** command above on a dedicated durable circular log. Keep its JSON output separately from the client stream. This opt-in measurement samples INFO after loading, before the driver starts its initial value scan, and again on a fresh authenticated connection after the driver drains and saves its log. It adds no queries during the timed portion. A lost connection during the second sample can leave a completed client log without write measurements. Preserve the log for recovery. A rerun needs a fresh population.
+
+The [write check](../tools/live_writes.py) uses the verified stream and includes acknowledgments during drain. One round of 20 mixed requests contributes three SETs. A read-only interval contributes none. Each SET contributes 8,200 key and value bytes and 20 bytes of framing. Any additional logical bytes must be whole 28-byte expiry records, at most one per timed SET. A cleaner can discard an expired value without writing a tombstone.
+
+The `engine_writes` object preserves both counter samples, their differences, the SET count, inferred expiry record count, client payload bytes and engine bytes. Divide the change in 4,096-byte pages written by the payload in pages to get `engine_per_payload`. The numerator includes cleaning, expiry, descriptors and any checkpoint activity inside the interval. It excludes the initial load. Counter decreases, refusals, too few pages for the records and publication, or an inconsistent logical total fail the check. Other writers and process restarts invalidate the measurement even if the totals happen to agree. Each owner publishes its counters independently.
+
+The [encrypted regression](../tests/native_tls.py) checked 240 updates in a 1,600-command run and verified recovery on a two-owner file fixture. The [arithmetic tests](../tests/live_versions.py) cover read-only periods, expiry, unexplained bytes, decreasing counters and missing pages. Use the separate [controller health comparison](operations.md#measuring-controller-and-media-writes) for device and media measurements.
+
 ## Reconstructing the final values
 
 Each group of 20 scheduled arrivals contains 17 GETs and three SETs. The writers rotate across 20 logical lanes. Each lane visits its keys once per write cycle in a fixed permutation. GETs sample that permutation with replacement. This gives predictable coverage of updates and differs from the [mixed-width workload](stream.md), where both operations sample with replacement. Every sixteenth group puts a deadline on its three writes when `--ttl-ms` is positive. Zero disables expiry.
