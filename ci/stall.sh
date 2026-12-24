@@ -1076,6 +1076,9 @@ case "${1:-sweep}" in
     runtime-probe-scan)
         trial owners-probe-queue 0 ordering 1 --scan
         trial owners-probe-queue 0 ordering 2 --scan ;;
+    runtime-probe-early)
+        trial owners-probe-queue 0 ordering 1 --early
+        trial owners-probe-queue 0 ordering 2 --early ;;
     runtime-probe-queue)
         trial owners-probe-queue 0 ordering 1
         trial owners-probe-queue 0 ordering 2 ;;

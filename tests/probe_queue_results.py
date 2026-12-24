@@ -176,3 +176,18 @@ for n in (1, 2):
     assert next(socket_rows) == f"PUBLISH_RECOVERED {n} 4"
 assert not list(socket_rows)
 print("Verified 32 ordered SETs, eight reopens and eight mixed publication trials")
+
+socket_rows = iter((data/"docker-probe-early-order.txt").read_text().splitlines())
+for n in (1, 2):
+    for arm in range(4):
+        runtime = "seastar" if n == 1 and arm >= 2 else "native"
+        enabled = arm in (1, 2)
+        for _ in range(4):
+            row = next(socket_rows).split()
+            assert row[:4] == ["PROBE_EARLY", str(n), runtime, "probes" if enabled else "queued"]
+            prior, other, done, during, started, published, resumed = map(int, row[4:])
+            assert 120_000_000 <= prior <= other <= done
+            assert during == started == published == enabled and resumed == 0
+    assert next(socket_rows) == f"RECOVERED {n} 4"
+assert not list(socket_rows)
+print("Verified 32 prior reads, dependent pipelines, independent reads and eight reopens")

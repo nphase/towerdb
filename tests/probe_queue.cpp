@@ -132,7 +132,7 @@ void barriers(int kind) {
     require(r.group_probe_joins == (kind == 2));
 }
 
-void earlier_read_slots() {
+void earlier_read_slots(bool publish = false, bool detach = false) {
     Media io;
     Engine db(io, 16, true, ring);
     db.put({key, old});
@@ -142,13 +142,15 @@ void earlier_read_slots() {
             false, true, false, true);
     r.enable_resume_gets(ResumeGets::probes);
     r.enable_early_probes();
+    if (publish)
+        r.enable_publish_during_gets();
     ReplyTarget gate, before[2], writer, after[2];
     send(r, gate, {"SET", "gate", "ok"});
     for (auto& target : before)
         send(r, target, {"GET", "gate"});
     send(r, writer, {"SET", key, fresh});
-    for (auto& target : after)
-        send(r, target, {"GET", "gate"});
+    send(r, after[0], {"GET", "gate"});
+    send(r, after[1], {"GET", publish ? key : "gate"});
     for (int i = 0; i < 12 && io.order.empty(); ++i)
         r.advance();
     require(io.order == std::vector<size_t>({0, 1}));
@@ -160,12 +162,35 @@ void earlier_read_slots() {
     // both complete only one additional queued read may start.
     require(io.order == std::vector<size_t>({3, 0}) && r.waiting() == 1);
     require(r.queued_probe_gets == 1 && r.queued_probe_reads == 1);
+    if (publish) {
+        // Keep the unrelated transfer in flight while the overwrite
+        // crosses both flushes. Its slot stays live even on disconnect.
+        if (detach) {
+            r.disconnect(after[0]);
+            r.disconnect(writer);
+        }
+        io.hold_slot = 0;
+        auto generation = db.epoch();
+        r.advance();
+        require(r.overlap_publications == 1 && r.overlap_readers == 1);
+        require(io.sequence == "DFWFD" && io.order == std::vector<size_t>({0}));
+        for (int i = 0; i < 7; ++i) {
+            r.advance();
+            require(db.epoch() == generation && after[1].output.empty() && writer.output.empty());
+        }
+        r.advance();
+        require(db.epoch() == generation + 1 && io.sequence == "DFWFDFWF");
+        require(after[0].output.empty() && writer.output == (detach ? "" : "+OK\r\n"));
+        io.hold_slot = SIZE_MAX;
+    }
     r.shutdown();
-    require(writer.output == "+OK\r\n" && r.queued_probe_gets == 1);
+    require(writer.output == (detach ? "" : "+OK\r\n") && r.queued_probe_gets == 1);
     for (auto& target : before)
         require(target.output == bulk("ok"));
-    for (auto& target : after)
-        require(target.output == bulk("ok"));
+    require(after[0].output == (detach ? "" : bulk("ok")));
+    require(after[1].output == (publish ? bulk(fresh) : bulk("ok")));
+    Engine cold(io, 16, false, ring);
+    require(cold.get(key, 0)->value == fresh && cold.get("gate", 0)->value == "ok");
 }
 
 void safe_read_failure(bool short_read) {
@@ -731,6 +756,8 @@ int main() {
         safe_read_failure(flag);
     }
     earlier_read_slots();
+    earlier_read_slots(true);
+    earlier_read_slots(true, true);
     for (int kind = 0; kind < 3; ++kind)
         barriers(kind);
     std::cout << "Queued reads during SET verification passed\n";
