@@ -1200,6 +1200,68 @@ static void ring_format() {
 // With 65 pages the fixed two-page hint does not fire. After the
 // first three extents, 45 source pages need a scaled hint of three.
 // Only the fifth extent is stale in all three cases.
+static void batch_pressure_cuts(bool fua) {
+    CopyMedia base;
+    Engine seed(base, 20, true, ring);
+    const std::string old(8192, 'o'), latest(8192, 'v'), next(8192, 'n');
+    Args batch{"MSET"};
+    for (int i = 0; i < 12; ++i)
+        seed.put({std::to_string(i), old});
+    for (int i = 0; i < 6; ++i) {
+        seed.put({std::to_string(i), latest});
+        batch.push_back(std::to_string(i+6));
+        batch.push_back(next);
+    }
+    seed.commit();
+    size_t traces = 0, acks = 0;
+    for (size_t tear : {0, 1, 16, 64, 512, 4092, 4095, 4096, 8192, 12288, 12289, 24576, 36864, 49151, 49152}) {
+        for (int boundary = 0; ; ++boundary) {
+            check_ring(boundary < 120);
+            CopyMedia media;
+            media.cache = media.stable = base.stable;
+            media.force_descriptor = fua;
+            media.paused = false;
+            ReplyTarget writer;
+            bool done = false;
+            try {
+                Engine db(media, 20, false, ring);
+                Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, true,
+                          SetGroup{8, false, true}, true, false, false, false, true, true, true);
+                media.remaining = boundary;
+                media.tear = tear;
+                testing::send(r, writer, batch);
+                for (int i = 0; i < 512 && (writer.awaiting_reply || r.reclaim_commits < 3); ++i)
+                    r.advance();
+                check_ring(writer.output == "+OK\r\n");
+                check_ring(r.reclaim_extra_slices == 1 && r.mset_commits == 1);
+                // Two slices before ACK reclaim six old records and one
+                // after ACK frees four more. 42 data pages remain.
+                check_ring(r.reclaim_commits == 3 && db.pages() - db.gap_pages() == 42);
+                check_ring(!db.copying() && !db.needs_cleaning());
+                r.shutdown();
+                done = true;
+            } catch (const Loss&) {
+            }
+            media.remaining = -1;
+            media.cache = media.stable;
+            Engine reopened(media, 20, false, ring);
+            const bool ack = writer.output == "+OK\r\n";
+            auto first = reopened.get("6", 0);
+            check_ring(first && (first->value == next || (!ack && first->value == old)));
+            for (int i = 0; i < 12; ++i) {
+                auto entry = reopened.get(std::to_string(i), 0);
+                check_ring(entry && entry->value == (i < 6 ? latest : first->value));
+            }
+            if (done)
+                break;
+            ++traces;
+            acks += ack;
+        }
+    }
+    check_ring(acks && traces > acks);
+    std::cout << traces << " MSET pressure cuts, " << acks << " after ACK passed fua=" << fua << '\n';
+}
+
 static void reclaim_pressure_cuts(bool early, bool coalesce = false, bool scaled = false) {
     CopyMedia base;
     if (early) {
@@ -1958,6 +2020,8 @@ static void headroom_cuts(bool fua) {
 }
 
 int main() {
+    batch_pressure_cuts(false);
+    batch_pressure_cuts(true);
     prefix_cuts();
     for (bool fua : {false, true})
         publish_during_gets_cuts(true, true, fua, true);

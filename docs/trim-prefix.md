@@ -26,7 +26,7 @@ The [runtime fixture](../ci/trim_runtime.py) seeded 120 keys of 256 bytes each w
 | Seastar | on | 200 | 0 | 2,400 | 15,564,800 | 7 | 120 |
 | Seastar | off | 499 | 299 | 2,703 | 16,789,504 | 7 | 120 |
 
-Each enabled run released 1,200 extents and 3,600 pages in its 200 foreground commits. Controls ended with 372 data pages versus 360 enabled. The figures cover the writer after seeding and exclude recovery. A preliminary unpaced Seastar control returned a storage-capacity error. Six full-size replacements can append 18 pages while an ordinary cleanup slice handles at most four extents. The reported comparison checks occupancy after every batch and waits below the cleaning threshold before continuing, in all four arms. It measures work under that pacing. Unpaced admission at high occupancy remains open.
+Each enabled run released 1,200 extents and 3,600 pages in its 200 foreground commits. Controls ended with 372 data pages versus 360 enabled. The figures cover the writer after seeding and exclude recovery. A preliminary unpaced Seastar control returned a storage-capacity error. Six full-size replacements can append 18 pages while an ordinary cleanup slice handles at most four extents. The reported comparison checks occupancy after every batch and waits below the cleaning threshold before continuing, in all four arms. It measures work under that pacing. A [follow-up with pipelined batches](batch-pressure.md) tests server-side pacing with the client occupancy check removed.
 
 ## Continuous 85/15 traffic
 

@@ -112,7 +112,7 @@ class Engine {
     };
     void reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiting,
                  View prefetched = {}, ReclaimSet* joined = nullptr);
-    void finish_reclaim();
+    void finish_reclaim(bool keep_for_batch = false);
     std::unique_ptr<Bank> shadow, spare;
     bool reserved = false, preparing = false;
     size_t reset_region = 0;
@@ -185,6 +185,7 @@ class Engine {
     uint64_t checkpoint_id = 0;
     bool defer_unscanned = false, skip_empty = false;
     size_t planned_end = 0;
+    static size_t record_pages(size_t key, size_t value);
     bool needs_set_space(size_t key, size_t value, bool early = false,
                          size_t extents_per_turn = 0) const;
     void inspect_expiry(uint64_t now, size_t slot, const Record& r);

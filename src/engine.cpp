@@ -659,6 +659,9 @@ void Engine::append(Bank& b, const Record& r, Index::Probe p) {
     if (b.pending.size() >= page)
         drain(b);
 }
+size_t Engine::record_pages(size_t key, size_t value) {
+    return (header + key + value + page - 1) / page;
+}
 void Engine::batch(std::vector<Record> records) {
     // All command validations precede writes. An I/O error fences the worker.
     std::set<std::string> added;
@@ -670,7 +673,7 @@ void Engine::batch(std::vector<Record> records) {
             throw std::length_error("key/value limit");
         if (!r.deleted && !probe(active, r.key).found)
             added.insert(r.key);
-        reserve += (header + r.key.size() + r.value.size() + page - 1) / page;
+        reserve += record_pages(r.key.size(), r.value.size());
     }
     if (added.size() > capacity - active.count)
         throw Full("batch too large", Full::Limit::keys);
@@ -937,7 +940,7 @@ bool Engine::apply_copy(uint64_t now, CopyBatch& batch, AsyncCommit* writer) {
 // Only called between durable publications. The next ordinary SET will
 // occupy its own sealed extent and cannot borrow relocation reserves.
 bool Engine::needs_set_space(size_t key, size_t value, bool early, size_t extents_per_turn) const {
-    const auto needed = (header + key + value + page - 1) / page;
+    const auto needed = record_pages(key, value);
     // Start helping while at most 64 maximum-size SETs still fit.
     // Cap the hint at 1/32 of the data span. Never increase the reserve.
     constexpr auto slack = 64 * relocation_reserve;
@@ -1249,7 +1252,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
 
 // Count a slice only after the descriptor's final flush. Until this point
 // the old prefix is still pinned, including when every source was obsolete.
-void Engine::finish_reclaim() {
+void Engine::finish_reclaim(bool keep_for_batch) {
     if (dirty || !retirement.retired || !staged.empty())
         throw std::logic_error("unpublished reclamation");
     const auto [before, retired, released, written, saved] = retirement;
@@ -1265,7 +1268,7 @@ void Engine::finish_reclaim() {
     ++cleaned;
     const auto data = log.occupied - log.gap;
     const auto trigger = cleaning_trigger();
-    if (log.automatic && data < trigger)
+    if (log.automatic && data < trigger && !keep_for_batch)
         log.remaining = log.remaining_extents = 0;
     // A concurrent overwrite can invalidate a copy behind the head. It
     // may also have consumed the last foreground pages. Never depend on a

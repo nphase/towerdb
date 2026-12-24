@@ -281,7 +281,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Combine adjacent cleaner reads](docs/reclaim-reads.md), reuse reserved DMA slots and exercise physical wrap, cache holes, interruption and recovery on the native and Seastar paths.
 - [x] [Compare adjacent relocation writes in one transfer with separate submissions](docs/coalesce.md). Retain the same recovery protocol and measure scheduled GET P99, errors and write cost.
 - [x] [Release obsolete single-record prefixes during existing commits](docs/trim-prefix.md). Compare ordered and mixed traffic, cost at 100 billion keys, cross-runtime recovery, outstanding readers and publication cuts.
-- [ ] [Address unpaced MSET admission](docs/trim-prefix.md#ordered-overwrites-on-two-runtimes) on a nearly full ring. Check refusals, atomicity, fairness and GET latency while six-key requests outpace four-extent cleanup.
+- [x] [Bound cleanup before a large MSET](docs/batch-pressure.md). Check whole-batch admission, crash atomicity and reader progress with and without server pacing on native and Seastar.
+- [ ] Test burst admission on physical devices at sustained high occupancy with independent readers, cold keys and multiple writers. Include repeated all-live prefixes longer than the 16-slice budget.
 
 - [x] [Adjust automatic cleaning using indexed pages](docs/headroom.md). Compare two fixed thresholds, include the final full pass and verify recovery with the native and Seastar reactors.
 - [x] [Compare the indexed-page trigger with fixed 85% and 90% thresholds](docs/headroom.md#changing-population-and-record-sizes) during repeated changes in population and record sizes.

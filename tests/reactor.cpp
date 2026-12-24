@@ -1318,6 +1318,51 @@ void reuse_reclamation(bool merge, bool intervene) {
         require(reopened.get(std::to_string(i), 0)->value == (i == 9 ? "new" : "old"));
 }
 
+void batch_pressure(bool pace, bool nx, bool obsolete) {
+    Media io;
+    Engine db(io, 96, true, Engine::Format::ring);
+    const int keys = obsolete ? 75 : 81;
+    for (int i = 0; i < 81; ++i) {
+        db.put({std::to_string(i % keys), std::string(8192, char(i))});
+        db.commit();
+    }
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              SetGroup{8, false, true}, true, false, false, false, true, true, pace);
+    // Only three more pages can be consumed. Freeing four old extents
+    // still leaves the six-pair command short by one three-page extent.
+    r.advance();
+    require(r.reclaiming());
+    Args a{nx ? "mSeTnX" : "mSeT"};
+    const int first = nx ? keys : 12;
+    for (int i = 0; i < 6; ++i) {
+        a.push_back(std::to_string(first+i));
+        a.push_back(std::string(8192, char(100+i)));
+    }
+    ReplyTarget write, read;
+    send(r, write, std::move(a));
+    send(r, read, {"GET", std::to_string(first)});
+    for (int i = 0; i < 2048 && (write.awaiting_reply || read.awaiting_reply); ++i)
+        r.advance();
+    require(!write.awaiting_reply && !read.awaiting_reply);
+    r.shutdown();
+    const bool ok = pace && obsolete;
+    require(r.storage_refusals == !ok && r.mset_commits == ok);
+    require(r.reclaim_extra_slices == (pace ? (obsolete ? 1u : 16u) : 0u));
+    require(r.reclaim_limit_hits == (pace && !obsolete));
+    require(write.output == (ok ? (nx ? ":1\r\n" : "+OK\r\n") : "-OOM storage capacity reached\r\n"));
+    require(read.output == (!ok && nx ? "$-1\r\n" : bulk(std::string(8192, char(ok ? 100 : first)))));
+    Engine reopened(io, 96, false, Engine::Format::ring);
+    for (int i = 0; i < keys + (nx ? 6 : 0); ++i) {
+        auto record = reopened.get(std::to_string(i), 0);
+        if (ok && i >= first && i < first+6)
+            require(record && record->value == std::string(8192, char(100+i-first)));
+        else if (i >= keys)
+            require(!record);
+        else
+            require(record && record->value == std::string(8192, char(i+keys < 81 ? i+keys : i)));
+    }
+}
+
 void reuse_under_pressure(bool merge) {
     Media io;
     Engine db(io, 96, true, Engine::Format::ring);
@@ -4630,6 +4675,11 @@ int main() {
     page_boundaries();
     cached();
     read_slots();
+    for (bool nx : {false, true}) {
+        batch_pressure(false, nx, true);
+        batch_pressure(true, nx, true);
+        batch_pressure(true, nx, false);
+    }
     for (bool option : {false, true}) {
         reclaim_resume(option, true);
         shared_gets(option, false, true);

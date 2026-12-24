@@ -256,10 +256,34 @@ template <class Clock> class BasicReactor {
         return simple_set(a) ||
                (timed && a.size() == 5 && timed_set_deadline(a, clock.wall_ms()));
     }
+    bool batch_pressure(const Args& a) const {
+        // MSET is one atomic command. Match Engine::batch's conservative
+        // page charge before execution, without probing keys or staging a
+        // partial batch. Never speculate for a batch that still fits.
+        if (!pace_groups || a.size() < 3 || a.size() % 2 == 0 ||
+            (a[0].size() != 4 && a[0].size() != 6))
+            return false;
+        const size_t used = db.log.occupied - db.log.gap;
+        size_t needed = db.put_reserve();
+        if (used + needed + 3 * (a.size() / 2) <= db.data_limit())
+            return false;
+        const auto op = upper(a[0]);
+        if (op != "MSET" && op != "MSETNX")
+            return false;
+        for (size_t i = 1; i < a.size(); i += 2) {
+            if (a[i].size() > 256 || a[i + 1].size() > 8192)
+                return false;
+            needed += Engine::record_pages(a[i].size(), a[i + 1].size());
+        }
+        return needed <= db.data_limit() && used + needed > db.data_limit();
+    }
     bool space_pressure(const Args& a, bool early = false) const {
         constexpr auto coverage = Engine::slice_extents * (1 + early_limit);
-        return reclamation == Phase::idle &&
-               (a.size() == 3 || (ttl_reclaim && a.size() == 5)) &&
+        if (reclamation != Phase::idle)
+            return false;
+        if (!early && batch_pressure(a))
+            return db.copying() || db.needs_cleaning();
+        return (a.size() == 3 || (ttl_reclaim && a.size() == 5)) &&
                db.needs_set_space(a[1].size(), a[2].size(), early, scale_reclaim ? coverage : 0) &&
                can_overwrite(a, ttl_reclaim) &&
                (db.copying() || db.needs_cleaning());
@@ -1048,7 +1072,11 @@ template <class Clock> class BasicReactor {
             // Releasing wrap padding does not free any data allowance.
             const auto retired = db.retirement.retired, written = db.retirement.written;
             const bool freed = retired > written;
-            db.finish_reclaim();
+            // A slice can cross the trigger before a full MSET fits.
+            // Preserve this pass only while the next bounded slice can
+            // help that same queued command. Never start a new lap here.
+            db.finish_reclaim(extra_slices < max_extra_slices && !probing &&
+                              !queue.empty() && batch_pressure(queue.front().args));
             finish_cleanup_set();
             if (page_pace) {
                 if (db.log.automatic && db.log.remaining) {
@@ -1096,9 +1124,9 @@ template <class Clock> class BasicReactor {
             reclaim_owed = false;
             wide_commits += copy->reclaim_limit > Engine::slice_extents;
             reclaim_writes += writer->data_commands();
-            // A queued SET can reach the reserve while the cleaner is
+            // A queued write can reach the reserve while the cleaner is
             // relocating a run of live records. Try bounded extra slices
-            // before executing that SET once. Never retry a mutation.
+            // before executing it once. Never retry a mutation.
             // An overlapping probe already owns the next mutation. The
             // queue now starts *after* that SET. Never run another slice
             // under its verified locator or give its successor priority.

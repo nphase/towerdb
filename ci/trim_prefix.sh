@@ -14,6 +14,10 @@ cd /out/build
 cmake -S /src -B . -G Ninja -DTOWER_SPDK=ON -DTOWER_SEASTAR=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build . -j3 --target towerd towerd_seastar towerctl latency route_counts
 export TMPDIR=/dev/shm
+if [[ ${1:-all} == pressure ]]; then
+    python3 -B /src/ci/batch_pressure.py > "$out/pressure.jsonl"
+    exit
+fi
 if [[ ${1:-all} != minute ]]; then
     python3 -B /src/ci/trim_runtime.py > "$out/runtime.jsonl"
 fi

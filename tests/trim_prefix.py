@@ -14,6 +14,7 @@ from reactor_group import info, shard
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"ci"))
 import trim_report as report
+import batch_report
 from headroom_report import settled, thresholds
 
 
@@ -47,6 +48,20 @@ def archives():
     data = report.rows(base/"runtime.jsonl")
     data[1]["trimmed"][1] -= 1
     rejects(lambda: list(report.ordered(data)))
+
+    with redirect_stdout(StringIO()) as result:
+        batch_report.report()
+    doc = (ROOT/"docs/batch-pressure.md").read_text()
+    for table in result.getvalue().strip().split("\n\n"):
+        assert table in doc
+    batch = report.rows(batch_report.ARCHIVE)
+    for field in ("refused", "checked", "commits", "written", "extra", "wraps", "pages"):
+        batch[0][field] += 1
+        rejects(lambda: batch_report.verify(batch))
+        batch[0][field] -= 1
+    batch[1]["versions"][0] = 9
+    rejects(lambda: batch_report.verify(batch))
+    rejects(lambda: batch_report.verify(batch[:-1]))
 
 
 def live(path):
