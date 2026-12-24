@@ -190,6 +190,8 @@ The [first million-key attempt](results/docker-resume-timeout.json) interrupted 
 
 ### One million full values
 
+Use this result for a workload with 8 KiB values throughout. A [separate mixed-size test](packed-capacity.md) verified 4,194,304 live 256-byte keys after each of two restarts. It used 236 bytes per value on average.
+
 After the [incomplete pilot](#incomplete-million-key-pilot), the [million-key retry](results/docker-resume-million.json) used IDs 99,999,000,000 through 99,999,999,999, retained controller files on a private Docker volume and used a 60-second socket timeout. It verified **8,192,000,000 payload bytes** after the second restart. Owners 0 through 3 held 249,708, 249,292, 249,970, 251,030 records respectively. Each namespace had 4 GiB. Both the four controller files and client journal were on the same VM. Killing both services left the OS, VM and physical storage powered.
 
 | Stage | Keys on open | Keys at end | Journal keys | Open s | Client s | Server RSS MiB at end | Device bytes written |

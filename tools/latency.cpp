@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <future>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <iostream>
@@ -51,6 +52,13 @@
 using namespace std::chrono;
 using Clock = steady_clock;
 namespace mix = bench::mixed;
+// Every aligned group of 128 IDs has the same value histogram. Rotate
+// the large records between sockets on successive groups.
+static constexpr std::array<size_t, 3> version_sizes{128, 512, 8192};
+static uint8_t version_class(uint64_t id) {
+    const auto bucket = (id ^ (id >> 7)) & 127;
+    return !bucket ? 2 : bucket < 16 ? 1 : 0;
+}
 struct Samples {
     tower::Histogram schedule, elapsed, roundtrip;
     void merge(const Samples& other) {
@@ -147,7 +155,8 @@ static auto ns(Clock::duration d) {
 // Group only the untimed load or verification. Each worker buffers one partial command
 // per owner. All connections finish before the first scheduled operation.
 static uint64_t grouped_preload(const bench::Endpoint& endpoint, bench::Connection& control,
-                                size_t owners, uint64_t keys, auto raw_key, auto value, bool verify, bool paired) {
+                                size_t owners, uint64_t keys, auto raw_key, auto value, bool verify, bool paired,
+                                bool variable) {
     auto config = [&](const std::string& field, const std::string& expected) {
         control.request("*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n" + bulk(field),
                         "*2\r\n" + bulk(field) + bulk(expected));
@@ -194,9 +203,18 @@ static uint64_t grouped_preload(const bench::Endpoint& endpoint, bench::Connecti
                 for (uint64_t id = worker; id < keys && !stop.load(); id += workers) {
                     auto key = raw_key(id);
                     auto& b = batches[tower::owner_for(key, owners)];
-                    b.pairs += bulk(key);
-                    b.pairs += value(id);
-                    if (++b.count == 7)
+                    if (variable) {
+                        auto encoded = bulk(key) + value(id);
+                        // Reserve room for the RESP array header and MSETNX.
+                        // A run of large values can reach 64 KiB before 32 pairs.
+                        if (b.pairs.size() + encoded.size() > 65536 - 32)
+                            flush(b);
+                        b.pairs += encoded;
+                    } else {
+                        b.pairs += bulk(key);
+                        b.pairs += value(id);
+                    }
+                    if (++b.count == (variable ? 32u : 7u))
                         flush(b);
                 }
                 for (auto& b : batches)
@@ -266,7 +284,8 @@ int main(int argc, char** argv) try {
         ++argv;
     }
     const bool mixed = churn || (argc > 1 && std::string_view(argv[1]) == "--mixed-records");
-    const bool versioned = argc > 1 && std::string_view(argv[1]) == "--versioned-capacity";
+    const bool variable = argc > 1 && std::string_view(argv[1]) == "--versioned-mix";
+    const bool versioned = variable || (argc > 1 && std::string_view(argv[1]) == "--versioned-capacity");
     if (mixed || versioned || (argc > 1 && std::string_view(argv[1]) == "--capacity")) {
         capacity = true;
         if ((trace && !(versioned && relative_trace) &&
@@ -341,7 +360,7 @@ int main(int argc, char** argv) try {
     if (prepare_only || verify || (argc > 2 && std::string_view(argv[1]) == "--preload-msetnx")) {
         size_t used = 0;
         preload_owners = std::stoi(argv[2], &used);
-        if (!churn || argv[2][used] || preload_owners < 1 || preload_owners > 64)
+        if ((!churn && !variable) || argv[2][used] || preload_owners < 1 || preload_owners > 64)
             return 2;
         argc -= 2;
         argv += 2;
@@ -358,6 +377,8 @@ int main(int argc, char** argv) try {
     const bool streaming = argc > 1 && std::string_view(argv[1]) == "--windows-stream";
     const bool transfers = versioned && relative_trace && poll_gaps;
     const bool version_stream = versioned && streaming;
+    if (variable && (!version_stream || !preload_owners || prepare_only || verify))
+        return 2;
     if ((poll_gaps || streaming) && !transfers && !version_stream &&
         (!churn || (trace && !(poll_gaps && relative_trace))))
         return 2;
@@ -532,7 +553,7 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency [--trace-arrivals] --versioned-capacity --windows --poll-workers N [--watch-cpu N] "
                "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
-               "latency --versioned-capacity --windows-stream --poll-workers N [--watch-cpu N] "
+               "latency {--versioned-capacity | --versioned-mix --preload-msetnx OWNERS} --windows-stream --poll-workers N [--watch-cpu N] "
                "[--auth | --tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
                "latency --trace-requests --versioned-capacity --windows-gaps --poll-workers N "
                "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
@@ -572,7 +593,7 @@ int main(int argc, char** argv) try {
     if (due_sends && (!prepare_values || route_mode || clients != DueSends::workers * DueSends::width ||
                       poll_workers != DueSends::workers))
         return 2;
-    if (route_mode && (!streaming || prepare_only || preload_owners < 2 || clients != mix::clients ||
+    if (route_mode && (!churn || !streaming || prepare_only || preload_owners < 2 || clients != mix::clients ||
                        trace || timing_fd >= 0 || watch_cpu >= 0 || queue_path || !auth))
         return 2;
     bench::OwnerSockets routes(route_mode, preload_owners);
@@ -773,7 +794,7 @@ int main(int argc, char** argv) try {
     if (probe)
         std::cout << (ping ? "ping_only=1 " : "get_only=1 ");
     std::cout << "keys=" << (ping ? 0 : keys)
-              << (mixed ? " max_value_bytes=" : " value_bytes=") << (ping ? 0 : bytes)
+              << (mixed || variable ? " max_value_bytes=" : " value_bytes=") << (ping ? 0 : bytes)
               << " clients=" << clients
               << " rate=" << rate << " seconds=" << seconds;
     if (live)
@@ -789,6 +810,8 @@ int main(int argc, char** argv) try {
         std::cout << " capacity=1 key_bytes=256";
     if (versioned)
         std::cout << " versioned=1";
+    if (variable)
+        std::cout << " version_mix=1";
     if (read_seconds)
         std::cout << " read_seconds=" << read_seconds;
     if (capture_cpu)
@@ -861,12 +884,12 @@ int main(int argc, char** argv) try {
         return bytes;
     };
     const auto key = [&](uint64_t id) { return bulk(raw_key(id)); };
-    const auto value = [bytes, mixed, versioned, &live, &values](uint64_t id, uint64_t version = 0) {
+    const auto value = [bytes, mixed, versioned, variable, &live, &values](uint64_t id, uint64_t version = 0) {
         if (live)
             return bulk(values->payload(live->first + id, version));
         if (versioned) {
             auto payload = bench::live::little(id) + bench::live::little(version);
-            payload.resize(8192);
+            payload.resize(variable ? version_sizes[version_class(id)] : 8192);
             for (size_t n = 16; n < payload.size(); n *= 2)
                 std::memcpy(payload.data() + n, payload.data(), n);
             return bulk(payload);
@@ -905,7 +928,7 @@ int main(int argc, char** argv) try {
         routes.socket_owner(preload); // Reject incompatible servers before the first MSETNX.
     if (preload_owners) {
         auto begin = Clock::now();
-        auto groups = grouped_preload(endpoint, preload, preload_owners, keys, raw_key, value, verify, paired);
+        auto groups = grouped_preload(endpoint, preload, preload_owners, keys, raw_key, value, verify, paired, variable);
         std::cout << "PRELOAD groups=" << groups << " elapsed_ns=" << ns(Clock::now() - begin)
                   << std::endl;
         if (prepare_only)
@@ -1135,6 +1158,8 @@ int main(int argc, char** argv) try {
                 const auto width = l.popular ? hot_keys : keys - hot_keys;
                 k = base + ((k - base) % (width / clients)) * clients + i;
                 l.version_key = k;
+                if (variable)
+                    l.width = version_class(k);
                 l.data = value(k, l.read ? acknowledged[k] : uint64_t(j + 1));
             } else
                 l.data = ping ? std::string("+PONG\r\n") : value(k);
@@ -1267,7 +1292,9 @@ int main(int argc, char** argv) try {
             gap = {elapsed, ns(at - start)};
         l.last_check = at;
     };
-    std::vector<Samples> widths(mixed ? mix::value_sizes.size() : 0), outcomes(churn ? 2 : 0);
+    std::vector<Samples> widths(variable ? version_sizes.size() : mixed ? mix::value_sizes.size() : 0);
+    std::array<uint64_t, version_sizes.size()> width_late{};
+    std::vector<Samples> outcomes(churn ? 2 : 0);
     uint64_t ttl_writes = 0, ttl_reads = 0, updated = 0, uncertain = 0;
     // The reporter independently reconstructs each socket's last
     // in-window round from the ordered samples for the split live ledger.
@@ -1668,13 +1695,15 @@ int main(int argc, char** argv) try {
                     reads->schedule.add(s.sent - s.scheduled);
                     reads->roundtrip.add(s.finish - s.sent);
                     late += elapsed >= 250000;
-                    if (mixed) {
+                    if (mixed || variable) {
                         auto add = [&](Samples& group) {
                             group.schedule.add(s.sent - s.scheduled);
                             group.elapsed.add(elapsed);
                             group.roundtrip.add(s.finish - s.sent);
                         };
                         add(widths[s.width]);
+                        if (variable)
+                            width_late[s.width] += elapsed >= 250000;
                         if (churn) {
                             updated += s.updated;
                             ttl_reads += s.expiring;
@@ -2120,10 +2149,16 @@ int main(int argc, char** argv) try {
             report("GET_HIT", &outcomes[0]);
             report("GET_MISS", &outcomes[1]);
         }
-        for (size_t i = 0; i < widths.size(); ++i) {
-            const auto label = "GET_" + std::to_string(mix::value_sizes[i]);
-            report(label.c_str(), &widths[i]);
-        }
+    }
+    if (variable) {
+        std::cout << "WIDTH_LATE";
+        for (size_t i = 0; i < widths.size(); ++i)
+            std::cout << " bytes_" << version_sizes[i] << '=' << width_late[i];
+        std::cout << '\n';
+    }
+    for (size_t i = 0; i < widths.size(); ++i) {
+        const auto label = "GET_" + std::to_string(variable ? version_sizes[i] : mix::value_sizes[i]);
+        report(label.c_str(), &widths[i]);
     }
     flush_stream();
     return rejections ? 3 : 0;

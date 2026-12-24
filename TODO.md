@@ -366,6 +366,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Verify interrupted live traffic](docs/live-interruption.md) with a surviving client. Reconcile per-connection SET acknowledgments with every recovered ID and account separately for unresolved attempts.
 - [x] [Run timed traffic on the checkpointed capacity population](docs/live-churn.md) and verify every ID after process loss without keeping per-key client state. Check both 16,000 and one million full values.
 - [x] [Require the exact post-expiry population](docs/live-churn.md#run-on-a-dedicated-test-database) after a full recovery scan. Test a persistent key outside the range and a delayed expiry sweep.
+- [x] [Load and recover 4,194,304 mixed-size records](docs/packed-capacity.md). Check the final value and expiry of every key, per-size p99 and controller traffic after 85/15 updates.
+- [ ] Match slow replies in the [mixed-size run](docs/packed-capacity.md#why-the-queue-matters) to server and SPDK target clocks. Separate time on the socket, on the owning reactor and at the target.
 - [ ] Load all 100 billion records on one host, compare the live distribution with the routing histogram, restart and verify every value. Measure resident memory, hardware capacity, steady-state admission and latency separately.
 - [x] [Allocate all expiry metadata](docs/expiry.md#full-size-deadline-arrays) for both the four- and 64-owner layouts from the 100 billion ID scan and verify deadlines and resident memory.
 - [x] [Reproduce refusals behind a long run of live records](docs/prefix.md) and compare scaled cleaning on native and Seastar. Check versions and publication faults.

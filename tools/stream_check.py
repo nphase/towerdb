@@ -258,8 +258,15 @@ def split_live(plan, rows, ledger, schedule):
                 last_round_per_socket=last)
 
 
+def version_width(k):
+    """Value mix 1 assigns each aligned 128 IDs one large and 15 medium values."""
+    group, slot = divmod(k, 128)
+    bucket = slot ^ (group % 128)
+    return 8192 if bucket == 0 else 512 if bucket < 16 else 128
+
+
 def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wait_ms):
-    """Check fixed-width streams in one pass with one uint64 per key."""
+    """Check version streams in one pass with one uint64 per key."""
     from cache_schedule import generator, payload
     from pcie_tail import bin_floor
     from reactor_report import validate_dispatch, validate_late
@@ -269,6 +276,11 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
     pct = p.get("hot_percent",0)
     plan = dict(keys=keys,clients=sockets,rate=rate,seconds=duration,poll_workers=p["poll_workers"],
                 value_bytes=8192,key_bytes=256,versioned=1,stream_slots=16384,capacity=1,windows=1)
+    variable = "version_mix" in p
+    if variable:
+        owners = p.get("preload_owners",0)
+        check(1 <= owners <= 64, "missing owner count for variable widths")
+        plan.update(version_mix=1,max_value_bytes=plan.pop("value_bytes"),preload_owners=owners)
     if "watch_cpu" in p:
         check(sockets > 0 and rate%sockets == 0, "watch requires complete rounds")
         plan["watch_cpu"] = p["watch_cpu"]
@@ -279,6 +291,15 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
           (0 < pct < 100 if popular else not pct) and 1 <= rate <= 10**7 and
           1 <= duration <= 604800, "invalid version stream plan")
     offered = rate*duration
+    if variable:
+        line = f.readline()
+        check(line.startswith("PRELOAD ") and line.endswith("\n"), "missing conditional load")
+        preload = fields(line.split()[1:])
+        # Except for the final partial group per worker and owner, even
+        # an all-8 KiB group holds at least seven pairs.
+        check(set(preload) == {"groups","elapsed_ns"} and preload["elapsed_ns"] > 0 and
+              (keys+31)//32 <= preload["groups"] <= min(keys,(keys+6*8*owners)//7), "invalid variable preload")
+        widths = {n:dict(gets=0,sets=0) for n in (128,512,8192)}
     versions = array("Q",[0])*keys
     draws = [(generator(42+i),generator(1042+i)) for i in range(sockets)]
     counts = DeadlineCounts()
@@ -296,7 +317,10 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
                 frequent = popular and cohort(32)%100 < pct
                 base,width = (0,popular) if frequent else (popular,keys-popular)
                 k = base+rng(32)%(width//sockets)*sockets+lane
-                if rng(32)%100 < 85:
+                read = rng(32)%100 < 85
+                if variable:
+                    widths[version_width(k)]["gets" if read else "sets"] += 1
+                if read:
                     gets += 1
                     hot += int(frequent)
                     updated += versions[k] != 0
@@ -367,6 +391,26 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
         check(all(rows["GET_HOT_SUM"][k]+rows["GET_COLD_SUM"][k]==v for k,v in rows["GET_SUM"].items())
               and sum(late[k] for k in ("dispatch_only","rtt_only","both","combined")) == counts.late,
               "inconsistent hot set or late totals")
+    if variable:
+        late_widths = take("WIDTH_LATE")
+        check(set(late_widths)=={f"bytes_{n}" for n in widths} and
+              sum(late_widths.values())==counts.late, "wrong per-size late counts")
+        for n,hits in widths.items():
+            h = take(f"GET_{n}")
+            sums = take(f"GET_{n}_SUM")
+            late = late_widths[f"bytes_{n}"]
+            check(h.keys()==reads.keys() and h["samples"]==hits["gets"] and
+                  h["p50_ns"]<=h["p99_ns"]<=h["p999_ns"]<=h["p9999_ns"]<=h["max_ns"] and
+                  max(h["rtt_p99_ns"],h["dispatch_p99_ns"])<=h["p99_ns"] and
+                  sums.keys()==rows["GET_SUM"].keys() and sums["elapsed_ns"]==sums["dispatch_ns"]+sums["rtt_ns"]
+                  and late*TARGET_NS<=sums["elapsed_ns"]<=h["samples"]*h["max_ns"], "inconsistent width histogram")
+            if h["samples"]:
+                meets_deadline(h["samples"],late,h["p99_ns"],h["max_ns"])
+            else:
+                check(not late and not h["max_ns"], "latency without reads for width")
+            hits.update(late=late,p99_ns=h["p99_ns"],p999_ns=h["p999_ns"],max_ns=h["max_ns"])
+        check(all(sum(rows[f"GET_{n}_SUM"][k] for n in widths)==v for k,v in rows["GET_SUM"].items()) and
+              max(h["max_ns"] for h in widths.values())==maximum, "wrong per-size GET totals")
     check(not f.readline(), "trailing version stream data")
     check_replies(rows,{},counts.gets,counts.gets,offered)
     validate_dispatch(rows)
@@ -402,6 +446,8 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
                   peak_backlog=peak,client_peak_kib=rss,digest=digest.hexdigest(),checked=0,
                   get_p99_ns=reads["p99_ns"],get_p999_ns=reads["p999_ns"],history=history,
                   peak_per_lane=stream["peak_per_lane"])
+    if variable:
+        result.update(version_mix=1,preload=preload,widths=widths)
     if "watch_cpu" in p:
         from version_watch import verify_chains
         result["watch"] = verify_chains(p,watch,rows,counts.late)
@@ -420,7 +466,10 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
         check(client.info().get("durability") == "durable","expected durable acknowledgments")
         ids = (i.to_bytes(8,"little")+bytes(range(248)) for i in range(keys))
         for k,got in enumerate(scan(client,ids)):
-            check(got == payload(k,versions[k]),f"recovery mismatch key={k} version={versions[k]}")
+            expected = payload(k,versions[k])
+            if variable:
+                expected = expected[:version_width(k)]
+            check(got == expected,f"recovery mismatch key={k} version={versions[k]}")
             result["checked"] += 1
         check(result["checked"] == keys,"short recovery scan")
         if population_wait_ms is not None:

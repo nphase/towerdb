@@ -73,6 +73,8 @@ Both writers accepted every SET and generated the same final version map. Each u
 
 ## What the streaming client retains
 
+For 128-byte, 512-byte and 8 KiB values on the same schedule, use the [variable-width client](packed-capacity.md#reproduce). It preloads the full population with MSETNX and reports a separate GET histogram and exact late count for each value size.
+
 Use `--versioned-capacity --windows-stream --poll-workers N` for skewed or uniform 85/15 traffic with 256-byte keys and 8 KiB values. The [client](../tools/latency.cpp) preloads version zero, gives each connection its own keys and updates the expected version only after a successful SET. Each GET compares all 8,192 bytes with the expected value. A slot number and key identifier repeat throughout the payload. Changing the number of polling workers leaves the connection schedule intact.
 
 The ordinary `--windows` mode stores every scheduled operation for later analysis and stops at 4,194,304 operations or 3,600 seconds. The streaming mode uses a fixed [16,384-entry queue](../tools/sample_queue.hpp) per socket, one 64-bit version per key, histograms and an eight-byte completion counter per scheduled second. It supports up to 64 sockets, 4,194,304 keys and seven days. Use a multiple of the socket count for both the total and the hot key range. A worker stops the run on queue overflow. A slow reporter cannot silently drop a request or delay the schedule by asking the worker to wait for space.
