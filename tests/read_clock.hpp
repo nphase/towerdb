@@ -10,9 +10,13 @@ struct ReadClock {
     uint64_t queue, cid, sector, blocks, issue, callback, first, checks;
 };
 struct PollHistory {
+#ifndef TOWER_PACKED_CLOCK
     static constexpr size_t limit = 4 << 20;
+#endif
     uint64_t count;
+#ifndef TOWER_PACKED_CLOCK
     uint64_t starts[limit];
+#endif
 };
 
 inline std::span<PollHistory> histories;
@@ -35,8 +39,13 @@ struct AttachRead {
 inline void poll_start(uint64_t at) {
     if (!outstanding)
         return;
+#ifdef TOWER_PACKED_CLOCK
+    (void)at;
+    ++history->count;
+#else
     if (history->count >= PollHistory::limit)
         throw std::runtime_error("poll recording overflow");
     history->starts[history->count++] = at;
+#endif
 }
 } // namespace tower::testing

@@ -214,6 +214,11 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
             if (auto* r = c.read) {
                 r->cid = result->cid;
                 r->callback = at;
+#ifdef TOWER_PACKED_CLOCK
+                // The compact fixture keeps a timestamp in place of
+                // the offset into the full per-owner poll history.
+                r->first = c.watch->last;
+#endif
                 r->checks = c.watch->checks;
                 --testing::outstanding;
             }

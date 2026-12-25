@@ -8,7 +8,12 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 
-enum { controllers = 4, max_queues = 16, depth = 4096, limit = 1 << 21 };
+#ifdef TOWER_PACKED_CLOCK
+enum { limit = 1 << 22 };
+#else
+enum { limit = 1 << 21 };
+#endif
+enum { controllers = 4, max_queues = 16, depth = 4096 };
 
 struct sample {
     uint64_t queue, cid, sector, blocks, begin, end;
@@ -100,10 +105,22 @@ __wrap_fsync(int fd)
 }
 #endif
 
+static unsigned
+record_queue(struct spdk_nvmf_request *req)
+{
+#ifdef TOWER_PACKED_CLOCK
+    uint8_t op = req->cmd->nvme_cmd.opc;
+    if (op == SPDK_NVME_OPC_WRITE || op == SPDK_NVME_OPC_FLUSH) {
+        return slot(req, op);
+    }
+#endif
+    return slot(req, SPDK_NVME_OPC_READ);
+}
+
 void
 __wrap_spdk_nvmf_request_exec(struct spdk_nvmf_request *req)
 {
-    unsigned q = slot(req, SPDK_NVME_OPC_READ);
+    unsigned q = record_queue(req);
     if (q) {
         const struct spdk_nvme_cmd *cmd = &req->cmd->nvme_cmd;
         struct sample **entry = &active[q][cmd->cid];
@@ -113,6 +130,15 @@ __wrap_spdk_nvmf_request_exec(struct spdk_nvmf_request *req)
         *entry = &log_data->records[log_data->count++];
         **entry = (struct sample){q, cmd->cid,
             cmd->cdw10 | ((uint64_t)cmd->cdw11 << 32), (cmd->cdw12 & 65535) + 1, now_ns(), 0};
+#ifdef TOWER_PACKED_CLOCK
+        // Preserve the underlying queue and command IDs across opcodes.
+        if (cmd->opc == SPDK_NVME_OPC_WRITE) {
+            (*entry)->queue += controllers * max_queues;
+        } else if (cmd->opc == SPDK_NVME_OPC_FLUSH) {
+            (*entry)->queue += 2 * controllers * max_queues;
+            (*entry)->sector = (*entry)->blocks = 0;
+        }
+#endif
         // Positive control only. Keep the queue and read unmodified.
         if (log_data->every && !(log_data->count % log_data->every)) {
             while (now_ns() - (*entry)->begin < 350000) {}
@@ -144,7 +170,7 @@ __wrap_spdk_nvmf_request_exec(struct spdk_nvmf_request *req)
 int
 __wrap_spdk_nvmf_request_complete(struct spdk_nvmf_request *req)
 {
-    unsigned q = slot(req, SPDK_NVME_OPC_READ);
+    unsigned q = record_queue(req);
     if (q) {
         struct sample **entry = &active[q][req->cmd->nvme_cmd.cid];
         if (!*entry || spdk_nvme_cpl_is_error(&req->rsp->nvme_cpl)) {
@@ -193,6 +219,12 @@ main(int argc, char **argv)
     }
     log_data->version = !strncmp(argv[3], "set", 3) ? 2 : 1;
     log_data->every = strstr(argv[3], "delay") ? 256 : 0;
+#ifdef TOWER_PACKED_CLOCK
+    if (strcmp(argv[3], "set")) {
+        return 2;
+    }
+    log_data->version = 3;
+#endif
 #ifdef TOWER_FSYNC_TRACE
     long log_fd = strtol(argv[4], &end, 10);
     if (*end || log_fd < 3 || log_fd > INT_MAX || fcntl(log_fd, F_GET_SEALS) != seals ||

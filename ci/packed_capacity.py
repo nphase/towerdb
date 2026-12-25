@@ -46,14 +46,15 @@ def plan(counter,pilot=False):
     return [tuple(map(int,line.split())) for line in rows]
 
 
-def audit(row,expected,log,*,pilot=False,initial=False):
+def audit(row,expected,log,*,pilot=False,initial=False,timing=False):
     count,pages,seconds = (65536,12288,5) if pilot else (4194304,300032,60)
     v = row["verified"]
     digest,stream = log
     check(row["keys"]==v["checked"]==v["persistent"]==sum(p[0] for p in expected)==count
           and row["seconds"]==seconds and row["rate"]==16000 and row["pages"]==pages and
           row["limit"]==count//4+8192 and v["expired"]==0,"unexpected population or geometry")
-    check(len(row["images"])==len(set(row["images"]))==4 and set(row["binaries"])=={"towerd","latency"}
+    builds = {"towerd","towerd_packed","tower_reads","latency_packed"} if timing else {"towerd","latency"}
+    check(len(row["images"])==len(set(row["images"]))==4 and set(row["binaries"])==builds
           and all(len(bytes.fromhex(s))==32 for s in [*row["images"],*row["binaries"].values(),row["stream_sha256"]]),
           "bad run identities")
     check(v["version_mix"]==1 and v["commands"]==seconds*16000 and

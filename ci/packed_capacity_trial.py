@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Run a variable-width version stream, kill both processes and check every key."""
 import argparse
+from contextlib import contextmanager, ExitStack
 import gzip
 import json
 import os
 from pathlib import Path
 import shutil
+import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -28,7 +31,40 @@ def snapshot(info):
     return [{k:info[f"reactor_{i}_{k}"] for k in FIELDS} for i in range(OWNERS)]
 
 
-def exercise(root,out,pilot):
+@contextmanager
+def recordings(folder,commands,data):
+    if folder is None:
+        yield {},{},None
+        return
+    from owner_watch import recorder, sealed_recording
+    folder.mkdir(mode=0o700)
+    check(sys.byteorder=="little","timing requires little-endian Linux")
+    with ExitStack() as stack:
+        def allocate(n):
+            return stack.enter_context(sealed_recording(n))
+        owners = stack.enter_context(recorder(4))
+        requests = allocate(commands*264)
+        exchanges = allocate(960000*48)
+        target = allocate(32+(1<<22)*48)
+        polls = allocate(32)
+        data["binaries"].update({b:digest(Path(b)) for b in ("towerd_packed","tower_reads")})
+        yield dict(read_fd=target),dict(watch_fd=owners,request_fd=requests,poll_fd=polls,packed_clock=True),exchanges
+        # Every writer has exited. Do not copy unused target slots or
+        # partial results on an interrupted experiment.
+        version,n,completed,delay = struct.unpack("<4Q",os.pread(target,32,0))
+        check(version==3 and 0<n==completed<=1<<22 and not delay,"incomplete target trace")
+        data["trace"] = {}
+        for name,fd,count in (("server",requests,commands*264),("client",exchanges,commands*48),
+                              ("nvme",target,32+48*n),("owners",owners,os.fstat(owners).st_size)):
+            path = folder/name
+            with path.open("xb") as dest:
+                for pos in range(0,count,1<<20):
+                    dest.write(os.pread(fd,min(count-pos,1<<20),pos))
+            check(path.stat().st_size==count,"short endpoint capture")
+            data["trace"][name] = digest(path)
+
+
+def exercise(root,out,pilot,timing=False,independent=False):
     from resume_capacity import HOST, certificates, four_controllers, kill, resident, serve, target
     from route_trial import measure
     from stream_check import verify
@@ -47,19 +83,38 @@ def exercise(root,out,pilot):
                "--group-sets","8","--pace-groups","--rotate-accept","--adaptive-wake",
                "--poll-us","250","--replay-depth","8"]
     limit = count//4+8192
+    if independent:
+        options.extend(["--resume-gets","independent"])
     settings = dict(limit=limit,mtls=(HOST,root),nvme_set=layout,startup=120)
     cmd = ["taskset","-c","7,10,11","./latency","--versioned-mix","--preload-msetnx","4",
            "--windows-stream","--poll-workers","2","--watch-cpu","7","--tls",HOST,root/"server-ca.crt",
            root/"client.crt",root/"client.key","6502","16",str(RATE),str(seconds),str(count),"8192"]
+    if timing:
+        cmd[3] = "./latency_packed"
     data = dict(keys=count,pages=pages,limit=limit,rate=RATE,seconds=seconds,
-                binaries={name:digest(Path(name)) for name in ("towerd","latency")})
-    with target(root,images,"load") as device:
-        with serve(OWNERS,"--initialize",*options,**settings) as (proc,client):
+                binaries={name:digest(Path(name)) for name in ("towerd",Path(cmd[3]).name)})
+    folder = out.with_suffix(".clocks") if timing else None
+    with recordings(folder,seconds*RATE,data) as (device_opts,server_opts,fd), \
+            target(root,images,"load",**device_opts) as device:
+        with serve(OWNERS,"--initialize",*options,**settings,**server_opts) as (proc,client):
             check(client.dbsize()==0,"target is not empty")
             print("START",count,flush=True)
-            trial = measure(root,cmd,proc,capacity=True,timeout=900)
-            check(not trial["status"] and client.dbsize()==count,"refusal or missing record")
-            data["loaded"] = snapshot(client.info())
+            if timing:
+                from spdk_group import env
+                with (root/"client").open("xb") as log:
+                    subprocess.run(cmd,stdout=log,timeout=900,check=True,pass_fds=(fd,),
+                                   env=dict(env,TOWER_PACKED_FD=str(fd)))
+            else:
+                trial = measure(root,cmd,proc,capacity=True,timeout=900)
+                check(not trial["status"],"refused write")
+            check(client.dbsize()==count,"missing record")
+            info = client.info()
+            data["loaded"] = snapshot(info)
+            check(info["independent_gets"]==info["resume_gets"]==int(independent)
+                  and not info["maintenance_gets"],"wrong owner scheduling policy")
+            if independent:
+                counters = ("before_clean_gets","queued_commit_gets","independent_gets","independent_checks")
+                data["advanced"] = [{k:info[f"reactor_{i}_ring_{k}"] for k in counters} for i in range(4)]
             data["writer_kib"] = resident(proc.pid)
             kill(proc)
         data["load_io"] = device()
@@ -100,6 +155,8 @@ if __name__=="__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("out",type=Path)
     cli.add_argument("--pilot",action="store_true")
+    cli.add_argument("--timing",action="store_true",help="use the isolated packed timing build")
+    cli.add_argument("--independent",action="store_true",help="serve eligible reads during a commit")
     args = cli.parse_args()
     check(args.out.suffix==".json" and not args.out.exists() and not args.out.with_suffix(".txt.gz").exists(),
           "choose a fresh .json output path")
@@ -109,4 +166,4 @@ if __name__=="__main__":
     sys.path[1:1] = [str(ROOT/"tests"),str(ROOT/"tools")]
     os.sched_setaffinity(0,{9})
     with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
-        exercise(Path(folder),args.out,args.pilot)
+        exercise(Path(folder),args.out,args.pilot,args.timing,args.independent)

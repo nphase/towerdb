@@ -8,7 +8,7 @@
 #include "reply_poll.hpp"
 #include "store.hpp"
 #include "request_trace.hpp"
-#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK) || defined(TOWER_PACKED_CLOCK)
 #include "socket_trace.hpp"
 #endif
 #ifdef TOWER_SCRATCH
@@ -670,6 +670,19 @@ int main(int argc, char** argv) try {
         bench::PollWatch::validate(poll_workers, watch_cpu, report_cpu);
     const auto cpus = pin_workers ? bench::PollWatch::worker_cpus(poll_workers) : std::vector<int>{};
     auto operations = int64_t(rate) * seconds;
+#ifdef TOWER_PACKED_CLOCK
+    if (!variable || !tls || std::string_view(options[2]) != "127.0.0.1" || preload_owners != 4 ||
+        rate != 16000 || clients != 16 || poll_workers != 2 || watch_cpu != 7 || hot_keys ||
+        !((seconds == 60 && keys == 4194304) || (seconds == 5 && keys == 65536)))
+        return 2;
+    struct Exchange {
+        uint64_t due, sent, finish, id, op, owner;
+    };
+    tower::scratch::SocketTrace<Exchange, 960000> packed_clock("TOWER_PACKED_FD");
+    auto exchanges = packed_clock.samples();
+    if (exchanges.empty())
+        return 2;
+#endif
 #ifdef TOWER_POLL_STEPS
     if (!relative_trace || !tls || !poll_gaps || !announce || poll_workers != 2 ||
         clients != 20 || operations > int64_t(tower::RequestTrace::group_limit))
@@ -965,7 +978,7 @@ int main(int argc, char** argv) try {
             auto& socket = *connections.emplace_back(std::make_unique<bench::Connection>(endpoint));
             if (route_mode)
                 routes.attach(i, socket);
-#ifdef TOWER_WRITE_CLOCK
+#if defined(TOWER_WRITE_CLOCK) || defined(TOWER_PACKED_CLOCK)
             if (version_stream)
 #else
             if ((trace && !client_only) || live_stages)
@@ -1198,6 +1211,11 @@ int main(int argc, char** argv) try {
     };
     auto complete = [&](int worker, int i, Lane& l, bool accepted, Clock::time_point finish) {
         const auto target = l.target, sent = l.sent;
+#ifdef TOWER_PACKED_CLOCK
+        exchanges[l.slot] = {tower::scratch::stamp(target), tower::scratch::stamp(sent),
+                             tower::scratch::stamp(finish), l.version_key, l.read ? 1u : 2u,
+                             tower::owner_for(raw_key(l.version_key), 4)};
+#endif
         if (versioned) {
             if (l.read)
                 updated_reads[i] += acknowledged[l.version_key] != 0;
