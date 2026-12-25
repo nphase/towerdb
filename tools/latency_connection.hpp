@@ -38,6 +38,10 @@ struct TlsExchangeFailure : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+struct PeerClosed : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 // TowerDB sends these replies only when it refuses the operation. A
 // complete reply leaves no uncertainty about the attempted SET.
 struct LiveRefusal : std::runtime_error {
@@ -221,7 +225,7 @@ class Connection {
         // reply. Partial and mixed frames still fail byte verification.
         void consume(std::string_view part) {
             if (part.empty())
-                throw std::runtime_error("connection closed before complete reply");
+                throw PeerClosed("connection closed before complete reply");
             if (!negative.empty() || (live_start && part.front() == '-'))
                 return consume_negative(part);
             live_start = false;
@@ -426,6 +430,8 @@ class Connection {
             if (n < 0) {
                 if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
                     return false;
+                if (errno == EPIPE || errno == ECONNRESET)
+                    throw PeerClosed(writing ? "send failed" : "receive failed");
                 throw std::runtime_error(writing ? "send failed" : "receive failed");
             }
         }

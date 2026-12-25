@@ -31,6 +31,23 @@ void boundaries() {
     maximum.accept(63,last,bench::SparseAcks::max_operations);
     require(maximum.get(63,last)==bench::SparseAcks::max_operations);
     require(maximum.finish()==1);
+    bench::SparseEpoch epoch;
+    epoch.index = bench::SparseEpoch::limit - 1;
+    std::ostringstream final;
+    maximum.write(final,epoch.base());
+    require(final.str()=="CHANGES 0 99999999999 8796093022208\n");
+    require(epoch.seed()+1042+63 < UINT32_MAX);
+    std::stringstream prior;
+    auto append = [&](uint64_t v) {
+        for (unsigned i = 0; i < 8; ++i)
+            prior.put(char(v >> (i*8)));
+    };
+    for (auto n : std::array<uint64_t,9>{1,epoch.index,4,last+1,16,513,1,0,0})
+        append(n);
+    for (size_t i = 0; i < 513; ++i)
+        append(i==15 ? epoch.base()-bench::SparseAcks::max_operations+16 : 0);
+    epoch.load(prior,4,last+1,16,513,1,0,0);
+    require(epoch.prior.size()==513 && epoch.prior[15]==epoch.base()-4194304+16);
 }
 
 void simulate(uint64_t keys, unsigned lanes, uint64_t operations, uint64_t hot) {

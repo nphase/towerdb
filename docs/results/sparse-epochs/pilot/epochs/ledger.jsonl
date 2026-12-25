@@ -1,0 +1,4 @@
+{"format":1,"plan":{"clients":16,"epochs":3,"hot":0,"keys":65536,"owners":4,"percent":0,"rate":16000,"seconds":3,"workers":2}}
+{"epoch":0,"sha256":"1588dd59bd349f34feda2a8e3f2014e44f22f5581d1fdb1d3cf9137c36062743","status":0}
+{"epoch":1,"sha256":"9ce60337bbff203a82db73fd498e8c4495768c28a9b782170fbdfd2bc59e2d60","status":0}
+{"epoch":2,"sha256":"fd5734e8dbcb9e3d24b3f7f58c152dc983dcbc73aeed79b12d13db7b9f5a522b","status":4}

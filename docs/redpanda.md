@@ -185,6 +185,8 @@ Choose the smallest depth that meets the tail target at the required rate. If no
 
 [The sparse workload client](sparse-acks.md#how-the-client-checks-acknowledgments) gives each socket a separate preallocated table and sorts only after the run. At 8,650,752 keys this kept a minute's acknowledgment table to 15.36 MB. The live run still missed the GET target with cleaning idle. Account for the client queue separately from reply time when evaluating storage or reactor changes.
 
+[Carrying versions across intervals](sparse-epochs.md) keeps the SQLite lookup and ledger updates outside timed client work. The tradeoff is a pause between intervals while the client prepares the next schedule. Count that time separately before using this approach for a sustained throughput claim. A continuous test needs an uninterrupted arrival stream and a bounded queue for preparing future versions.
+
 ## Decision rule
 
 Use the [85/15 workload](performance.md#hot-and-cold-get-workload) with 8 KiB values, durable writes and verified responses. Reverse trial order, repeat with uniform traffic and a working set larger than cache, and include checkpoint activity. Report scheduled GET P99 and P99.9, SET P99, achieved rate, rejections and CPU cost together. Keep changes experimental if a gain disappears on reversal, drops requests, delays maintenance indefinitely or weakens acknowledged-write recovery. RAM-backed tests establish ordering. Physical NVMe latency and power-loss behavior require separate validation.

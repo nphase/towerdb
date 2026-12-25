@@ -769,6 +769,11 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME sparse_acks COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/sparse_acks.py
              $<TARGET_FILE:sparse_ack_tests> $<TARGET_FILE:towerd> $<TARGET_FILE:latency>)
     set_tests_properties(sparse_acks PROPERTIES TIMEOUT 60)
+    add_test(NAME sparse_epochs COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/epoch_client.py
+             $<TARGET_FILE:towerd> $<TARGET_FILE:latency>)
+    set_tests_properties(sparse_epochs PROPERTIES TIMEOUT 90)
+    add_test(NAME sparse_epoch_archive COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/epoch_archive.py
+             $<TARGET_FILE:packed_footprint>)
     set_tests_properties(mixed_records churn_client stream_client version_stream PROPERTIES TIMEOUT 40)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME watch_client COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/watch_client.py $<TARGET_FILE:towerd> $<TARGET_FILE:latency>)

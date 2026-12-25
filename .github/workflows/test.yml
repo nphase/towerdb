@@ -37,6 +37,7 @@ jobs:
       - run: /usr/bin/python3 -B tests/witness.py ./build/towerd
       - run: /usr/bin/python3 -B tests/group_witness.py ./build/towerd
       - run: /usr/bin/python3 -B tests/native_tls.py ./build/towerd --group-witness
+      - run: /usr/bin/python3 -B tests/native_tls.py ./build/towerd --sparse-epochs ./build/latency
       - run: /usr/bin/python3 -B tests/live_range.py ./build/towerd
       - run: /usr/bin/python3 -B tests/native_tls.py ./build/towerd ./build/latency
       - run: /usr/bin/python3 -B tests/tls.py ./build/towerd ./build/latency

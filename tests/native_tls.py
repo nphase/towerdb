@@ -923,6 +923,31 @@ def group_witness(root, owners):
     print("verified group witness CLI after encrypted restart", owners, flush=True)
 
 
+def sparse_epochs(root, owners, latency):
+    tool = Path(__file__).resolve().parents[1] / "tools/sparse_epochs.py"
+    journal = root/"sparse"
+
+    def run(action, *options):
+        data = subprocess.check_output([sys.executable, "-B", tool, action, journal, *options],
+                                       env=environment(root), timeout=45)
+        return [json.loads(row) for row in data.splitlines()]
+
+    with serve(root, owners, "--ring", "--word-index", prefix="epochs") as (port, server):
+        rows = run("write", HOST, str(port), root, "--latency", latency, "--keys", "1024",
+                   "--owners", str(owners), "--seconds", "1", "--epochs", "3", "--rate", "1201",
+                   "--clients", "8", "--workers", "2")
+        server.kill()
+        assert server.wait(10) == -signal.SIGKILL
+    replay = run("audit")
+    with serve(root, owners, "--ring", "--word-index", prefix="epochs") as (port, _):
+        result = run("verify", HOST, str(port), root)
+    assert replay[:-1] == rows == result[:-1]
+    assert replay[-1]["replies"] == 3603 and replay[-1]["inherited_gets"] == 477
+    assert replay[-1]["acknowledged_sets"] == 549 and not replay[-1]["interrupted"]
+    assert result[-1] == dict(replay[-1], checked=1024, pending_attempted=0, pending_previous=0)
+    print("verified sparse epoch CLI after encrypted restart", owners, flush=True)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     certificates(root)
@@ -931,6 +956,8 @@ with tempfile.TemporaryDirectory() as tmp:
         client_limit(root)
     elif sys.argv[2:] == ["--group-witness"]:
         group_witness(root, 2 if multiple else 1)
+    elif sys.argv[2:3] == ["--sparse-epochs"]:
+        sparse_epochs(root, 2 if multiple else 1, sys.argv[3])
     elif len(sys.argv) > 2:
         with serve(root, 2 if multiple else 1) as (port, _):
             check(root, port, PASSWORD)

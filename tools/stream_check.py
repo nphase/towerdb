@@ -289,7 +289,7 @@ def verify_changes(f, versions, keys):
     return digest
 
 
-def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wait_ms):
+def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wait_ms, *, epoch=None):
     """Replay dense histories or track only keys with acknowledged writes."""
     from cache_schedule import generator, payload
     from pcie_tail import bin_floor
@@ -302,6 +302,13 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
                 value_bytes=8192,key_bytes=256,versioned=1,stream_slots=16384,capacity=1,windows=1)
     variable = "version_mix" in p
     sparse = "sparse_acks" in p
+    index = 0
+    if epoch is not None:
+        index = epoch.index
+        check(sparse and client is None and "watch_cpu" not in p and 0 <= index < 2**21
+              and not epoch.changes, "invalid sparse epoch replay")
+        plan.update(sparse_epoch=index)
+    version_base = index * 4194304
     if sparse:
         check(variable and rate*duration <= 4194304, "invalid sparse schedule")
         plan.update(sparse_acks=1)
@@ -321,6 +328,11 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
           1 <= duration <= 604800, "invalid version stream plan")
     offered = rate*duration
     if variable:
+        widths = {n:dict(gets=0,sets=0) for n in (128,512,8192)}
+    if index:
+        check(f.readline()==f"RESUME base={version_base}\n", "wrong epoch base")
+        preload = None
+    elif variable:
         line = f.readline()
         check(line.startswith("PRELOAD ") and line.endswith("\n"), "missing conditional load")
         preload = fields(line.split()[1:])
@@ -328,11 +340,13 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
         # an all-8 KiB group holds at least seven pairs.
         check(set(preload) == {"groups","elapsed_ns"} and preload["elapsed_ns"] > 0 and
               (keys+31)//32 <= preload["groups"] <= min(keys,(keys+6*8*owners)//7), "invalid variable preload")
-        widths = {n:dict(gets=0,sets=0) for n in (128,512,8192)}
-    versions = {} if sparse else array("Q",[0])*keys
+    versions = epoch.changes if epoch is not None else {} if sparse else array("Q",[0])*keys
     def version_at(k):
+        if index and k not in versions:
+            return epoch.before(k)
         return versions.get(k,0) if sparse else versions[k]
-    draws = [(generator(42+i),generator(1042+i)) for i in range(sockets)]
+    seed = index*2048
+    draws = [(generator(seed+42+i),generator(seed+1042+i)) for i in range(sockets)]
     counts = DeadlineCounts()
     hot = updated = maximum = blocked = other = own = peak = backlog = rss = over = 0
     for second in range(duration):
@@ -356,7 +370,7 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
                     hot += int(frequent)
                     updated += version_at(k) != 0
                 else:
-                    versions[k] = j+1
+                    versions[k] = version_base+j+1
         check(w["second"] == second+1 and w["gets"] == gets and w["sets"] == rate-gets and
               not w["refused"] and w["backlog"] <= backlog+rate and w["peak_kib"] >= max(1,rss) and
               w["own_late"] <= w["late"] <= gets and w["late"]-w["own_late"] <= w["blocked_ns"] and

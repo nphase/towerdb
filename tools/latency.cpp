@@ -358,12 +358,23 @@ int main(int argc, char** argv) try {
         ++argv;
     }
     int preload_owners = 0;
+    bench::SparseEpoch epoch;
+    const bool series = sparse && argc > 3 && std::string_view(argv[1]) == "--sparse-epoch";
+    if (series) {
+        std::string_view number(argv[2]);
+        auto end = number.data()+number.size();
+        auto [p,ec] = std::from_chars(number.data(), end, epoch.index);
+        if (ec != std::errc{} || p != end || epoch.index >= bench::SparseEpoch::limit)
+            return 2;
+        --argc;
+        ++argv;
+    }
     const bool prepare_only = argc > 2 && std::string_view(argv[1]) == "--prepare-msetnx";
     const bool paired = argc > 2 && std::string_view(argv[1]) == "--verify-paired";
     if (paired && !live_first)
         return 2;
     const bool verify = paired || (argc > 2 && std::string_view(argv[1]) == "--verify-mget");
-    if (prepare_only || verify || (argc > 2 && std::string_view(argv[1]) == "--preload-msetnx")) {
+    if (series || prepare_only || verify || (argc > 2 && std::string_view(argv[1]) == "--preload-msetnx")) {
         size_t used = 0;
         preload_owners = std::stoi(argv[2], &used);
         if ((!churn && !variable) || argv[2][used] || preload_owners < 1 || preload_owners > 64)
@@ -561,6 +572,8 @@ int main(int argc, char** argv) try {
                "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
                "latency {--versioned-capacity | --versioned-mix [--sparse-acks] --preload-msetnx OWNERS} --windows-stream --poll-workers N [--watch-cpu N] "
                "[--auth | --tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
+               "latency --versioned-mix --sparse-acks --sparse-epoch INDEX OWNERS --windows-stream --poll-workers N "
+               "{--auth | --tls HOST CA CERT KEY} PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
                "latency --trace-requests --versioned-capacity --windows-gaps --poll-workers N "
                "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
                "latency [--trace-arrivals] --churn-ms N --windows [--arrival-depth] [--pipeline-depth 1..16] --poll-workers N "
@@ -649,12 +662,19 @@ int main(int argc, char** argv) try {
                                           report_cpu >= 0 || (watch_cpu >= 0 && rate % clients))) ||
                       (relative_trace && (!transfers || !poll_workers))))
         return 2;
+    if (series && (watch_cpu >= 0 || !auth))
+        return 2;
+    if (epoch.index)
+        epoch.load(std::cin, preload_owners, keys, clients, rate, seconds, hot_keys, hot_pct);
     std::vector<uint64_t> acknowledged(versioned && !sparse ? keys : 0);
     std::optional<bench::SparseAcks> changes;
     if (sparse)
         changes.emplace(clients, uint64_t(rate) * seconds);
-    const auto version_at = [&](int lane, uint64_t key) {
-        return sparse ? changes->get(lane, key) : acknowledged[key];
+    const auto version_at = [&](int lane, uint64_t key, size_t slot) {
+        if (!sparse)
+            return acknowledged[key];
+        auto local = changes->get(lane, key);
+        return local ? epoch.base() + local : epoch.index ? epoch.prior[slot] : uint64_t{0};
     };
 #ifdef TOWER_WRITE_CLOCK
     if (!version_stream || !tls || std::string_view(options[2]) != "127.0.0.1" ||
@@ -842,6 +862,8 @@ int main(int argc, char** argv) try {
         std::cout << " version_mix=1";
     if (sparse)
         std::cout << " sparse_acks=1";
+    if (series)
+        std::cout << " sparse_epoch=" << epoch.index;
     if (read_seconds)
         std::cout << " read_seconds=" << read_seconds;
     if (capture_cpu)
@@ -956,7 +978,9 @@ int main(int argc, char** argv) try {
     bench::Connection preload(endpoint);
     if (route_mode && !verify)
         routes.socket_owner(preload); // Reject incompatible servers before the first MSETNX.
-    if (preload_owners) {
+    if (epoch.index) {
+        std::cout << "RESUME base=" << epoch.base() << std::endl;
+    } else if (preload_owners) {
         auto begin = Clock::now();
         auto groups = grouped_preload(endpoint, preload, preload_owners, keys, raw_key, value, verify, paired, variable);
         std::cout << "PRELOAD groups=" << groups << " elapsed_ns=" << ns(Clock::now() - begin)
@@ -1076,6 +1100,10 @@ int main(int argc, char** argv) try {
     lanes.reserve(clients);
     for (int i = 0; i < clients; ++i) {
         lanes.emplace_back(i);
+        if (epoch.index) {
+            lanes.back().rng.seed(epoch.seed() + 42 + i);
+            lanes.back().cohort.seed(epoch.seed() + 1042 + i);
+        }
         if (!route_mode)
             lanes.back().socket = connections[i].get();
         if (split)
@@ -1188,7 +1216,7 @@ int main(int argc, char** argv) try {
                 l.version_key = k;
                 if (variable)
                     l.width = version_class(k);
-                l.data = value(k, l.read ? version_at(i, k) : uint64_t(j + 1));
+                l.data = value(k, l.read ? version_at(i, k, j) : epoch.base() + uint64_t(j + 1));
             } else
                 l.data = ping ? std::string("+PONG\r\n") : value(k);
         }
@@ -1233,7 +1261,7 @@ int main(int argc, char** argv) try {
 #endif
         if (versioned) {
             if (l.read)
-                updated_reads[i] += version_at(i, l.version_key) != 0;
+                updated_reads[i] += version_at(i, l.version_key, l.slot) != 0;
             else if (accepted) {
                 if (sparse)
                     changes->accept(i, l.version_key, l.slot + 1);
@@ -1614,7 +1642,8 @@ int main(int argc, char** argv) try {
                         row.state = 3; // terminal refusal, never a verified reply
                     }
                 } else if (!dynamic_cast<const bench::TlsExchangeFailure*>(&e) &&
-                    !(live && dynamic_cast<const bench::ExchangeTimeout*>(&e)))
+                    !((live || series) && dynamic_cast<const bench::ExchangeTimeout*>(&e)) &&
+                    !(series && dynamic_cast<const bench::PeerClosed*>(&e)))
                     unexpected_failure = true;
                 // One writer, read by main only after every jthread joins.
                 if (!failed.exchange(true)) {
@@ -1871,6 +1900,25 @@ int main(int argc, char** argv) try {
         for (size_t j = 0; j < gaps.size(); ++j)
             worker_log->gap_end[j] = gaps[j].end;
 #endif
+    if (failed && series && !unexpected_failure) {
+        // Every worker has stopped. Only the single pending exchange per
+        // lane can be unresolved. Never include it in the confirmed map.
+        for (int i = 0; i < clients; ++i) {
+            const auto& l = lanes[i];
+            const auto& m = stats[i];
+            const auto count = m.gets + m.puts;
+            if (m.refused || count != uint64_t(l.slot / clients))
+                throw std::runtime_error("inconsistent sparse interruption");
+            std::cout << "SPARSE_CUT lane=" << i << " replies=" << count << " sets=" << m.puts
+                      << " updated=" << updated_reads[i] << " pending=" << bool(l.pending)
+                      << " attempted=" << (l.pending && !l.read ? epoch.base() + l.slot + 1 : 0) << '\n';
+        }
+        std::cout << "SPARSE_END changed=" << changes->finish() << '\n';
+        changes->write(std::cout, epoch.base());
+        flush_stream();
+        std::cerr << "latency: interrupted sparse epoch, " << first_error << '\n';
+        return 4;
+    }
     if (failed && live && !unexpected_failure) {
         // After joining, only the current exchange can still have an
         // unknown outcome. Prepared payloads have never been issued.
@@ -2119,7 +2167,7 @@ int main(int argc, char** argv) try {
         std::cout << "HISTORY updated_gets=" << updated << " changed_keys=" << changed << std::endl;
         // The client has drained. Bound each line even for millions of keys.
         if (sparse)
-            changes->write(std::cout);
+            changes->write(std::cout, epoch.base());
         else if (version_stream)
             for (size_t base = 0; base < acknowledged.size(); base += 256) {
                 std::cout << "ACKS " << base;

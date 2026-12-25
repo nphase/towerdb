@@ -1,0 +1,329 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""Run or independently replay consecutive sparse mixed-width schedules."""
+import argparse
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import struct
+import subprocess
+import tempfile
+
+from powercheck import connect, require
+from recovery_reads import check_population, scan
+from stream_check import fields, verify_changes, verify_versions, version_draw, version_width
+from cache_schedule import generator, payload
+
+STRIDE = 1 << 22
+LIMIT = 1 << 21
+
+
+@dataclass(frozen=True)
+class Plan:
+    keys: int
+    epochs: int
+    seconds: int
+    rate: int = 16000
+    clients: int = 16
+    workers: int = 2
+    owners: int = 4
+    hot: int = 0
+    percent: int = 0
+
+    def __post_init__(self):
+        require(all(type(x) is int for x in asdict(self).values()) and
+                1 <= self.workers <= self.clients <= min(self.keys,64) and 1 <= self.owners <= 64 and
+                self.keys <= 100_000_000_000 and self.keys%self.clients == self.hot%self.clients == 0 and
+                0 <= self.hot < self.keys and (0 < self.percent < 100 if self.hot else not self.percent) and
+                1 <= self.epochs <= LIMIT and 1 <= self.seconds <= 604800 and
+                1 <= self.rate and self.clients <= self.operations <= STRIDE,"invalid epoch plan")
+
+    @property
+    def operations(self):
+        return self.seconds*self.rate
+
+    def args(self,index,connection):
+        args = ["--versioned-mix","--sparse-acks","--sparse-epoch",str(index),str(self.owners),
+                "--windows-stream","--poll-workers",str(self.workers),*connection,str(self.clients),
+                str(self.rate),str(self.seconds),str(self.keys),"8192"]
+        return args + ([str(self.hot),str(self.percent)] if self.hot else [])
+
+    def header(self,index):
+        p = dict(keys=self.keys,clients=self.clients,rate=self.rate,seconds=self.seconds,
+                 max_value_bytes=8192,key_bytes=256,capacity=1,versioned=1,version_mix=1,sparse_acks=1,
+                 sparse_epoch=index,windows=1,preload_owners=self.owners,poll_workers=self.workers,
+                 stream_slots=16384)
+        if self.hot:
+            p.update(hot_keys=self.hot,hot_percent=self.percent)
+        return p
+
+    def lane(self,index,lane):
+        seed = 2048*index+lane
+        rng,cohort = generator(42+seed),generator(1042+seed)
+        for slot in range(lane,self.operations,self.clients):
+            hot = self.hot and cohort(32)%100 < self.percent
+            base,width = (0,self.hot) if hot else (self.hot,self.keys-self.hot)
+            key = base+version_draw(rng,self.keys)%(width//self.clients)*self.clients+lane
+            yield slot,key,rng(32)%100 < 85
+
+
+@contextmanager
+def state(scratch=None):
+    # Reconstruct from sealed client streams on every audit. The scratch
+    # index can be discarded at any time without losing a receipt.
+    with tempfile.TemporaryDirectory(dir=scratch) as temp, closing(sqlite3.connect(Path(temp)/"index")) as db:
+        db.execute("PRAGMA cache_size=-8192")
+        db.execute("CREATE TABLE versions (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)")
+        yield db
+
+
+class Epoch:
+    def __init__(self,plan,index,db):
+        require(0 <= index < plan.epochs,"epoch outside plan")
+        self.plan,self.index,self.db = plan,index,db
+        self.changes = {}
+        self.pending = {}
+        self.inherited = 0
+
+    def lookup(self,k):
+        row = self.db.execute("SELECT version FROM versions WHERE id=?",(k,)).fetchone()
+        return row[0] if row else 0
+
+    def before(self,k):
+        v = self.lookup(k)
+        self.inherited += bool(v)
+        return v
+
+    def prepare(self,out):
+        """Prepare only this epoch's slots. Never consult SQLite during timing."""
+        if not self.index:
+            return
+        p = self.plan
+        out.write(struct.pack("<9Q",1,self.index,p.owners,p.keys,p.clients,p.rate,p.seconds,p.hot,p.percent))
+        lanes = [p.lane(self.index,i) for i in range(p.clients)]
+        for i in range(p.operations):
+            slot,k,read = next(lanes[i%p.clients])
+            require(slot==i,"wrong sparse lane")
+            out.write(struct.pack("<Q",self.lookup(k) if read else 0))
+
+    def interrupted(self,stream):
+        p,index = self.plan,self.index
+        line = stream.readline()
+        if index:
+            require(line==f"RESUME base={index*STRIDE}\n","wrong interrupted epoch")
+        else:
+            require(line.startswith("PRELOAD ") and line.endswith("\n"),"incomplete preload")
+            load = fields(line.split()[1:])
+            require(set(load)=={"groups","elapsed_ns"} and load["elapsed_ns"]>0 and
+                    (p.keys+31)//32<=load["groups"]<=min(p.keys,(p.keys+48*p.owners)//7),"invalid preload")
+        # Reported windows must be complete and covered by the per-lane
+        # prefixes. An interrupted stream never qualifies for latency.
+        windows = []
+        line = stream.readline()
+        while line.startswith("WINDOW "):
+            w = fields(line.split()[1:])
+            require(w["second"]==len(windows)+1<=p.seconds and w["refused"]==0 and
+                    w["gets"]+w["sets"]==p.rate,"invalid interrupted window")
+            windows.append(w["sets"])
+            line = stream.readline()
+        remaining = windows.copy()
+        sets = replies = updated_gets = unresolved = 0
+        for lane in range(p.clients):
+            require(line.startswith("SPARSE_CUT ") and line.endswith("\n"),"missing interrupted lane")
+            row = fields(line.split()[1:])
+            count,pending = row["replies"],row["pending"]
+            require(pending in (0,1) and lane+count*p.clients>=len(windows)*p.rate and
+                    lane+(count+pending-1)*p.clients<p.operations,"invalid reply prefix")
+            writes = updated = attempted = 0
+            for n,(slot,k,read) in enumerate(p.lane(index,lane)):
+                v = index*STRIDE+slot+1
+                if n==count:
+                    if pending and not read:
+                        attempted = v
+                        self.pending[k] = v
+                    break
+                if read:
+                    updated += k in self.changes or bool(self.before(k))
+                else:
+                    if slot//p.rate<len(windows):
+                        remaining[slot//p.rate] -= 1
+                    writes += 1
+                    self.changes[k] = v
+            require(row==dict(lane=lane,replies=count,sets=writes,updated=updated,pending=pending,
+                              attempted=attempted),"incorrect interrupted history")
+            sets += writes
+            replies += count
+            updated_gets += updated
+            unresolved += pending
+            line = stream.readline()
+        require(unresolved and not any(remaining) and
+                line==f"SPARSE_END changed={len(self.changes)}\n","incomplete cut")
+        digest = verify_changes(stream,self.changes,p.keys)
+        require(not stream.readline(),"trailing cut data")
+        return dict(replies=replies,sets=sets,updated_gets=updated_gets,unresolved=unresolved,
+                    pending_sets=len(self.pending),digest=digest.hexdigest())
+
+    def apply(self,stream,status):
+        header = fields(stream.readline().split())
+        require(header==self.plan.header(self.index) and status in (0,4),"unexpected epoch or client failure")
+        if status==4:
+            result = self.interrupted(stream)
+        else:
+            v = verify_versions(stream,header,None,True,True,True,None,epoch=self)
+            result = dict(replies=v["commands"],sets=v["commands"]-v["deadlines"]["gets"],
+                          updated_gets=v["history"]["updated_gets"],digest=v["digest"],
+                          late_gets=v["late_gets"],p99_ns=v["get_p99_ns"],
+                          client_peak_kib=v["client_peak_kib"],rtt_p99_ns=v["timing"]["rtt_p99_ns"])
+        with self.db:
+            self.db.executemany("INSERT OR REPLACE INTO versions VALUES (?,?)",self.changes.items())
+        result.update(epoch=self.index,changed=len(self.changes),inherited_gets=self.inherited)
+        return result
+
+
+def record(journal,row):
+    journal.write(json.dumps(row,sort_keys=True,separators=(",",":"))+"\n")
+    journal.flush()
+    os.fsync(journal.fileno())
+
+
+def receipt(path,index,status):
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while block := f.read(1<<20):
+            digest.update(block)
+    return dict(epoch=index,status=status,sha256=digest.hexdigest())
+
+
+def write(root,plan,client,run,*,scratch=None,report=print):
+    """Use one surviving client and exclusive ownership of an empty test population."""
+    info = client.info()
+    require(info.get("durability")=="durable" and client.dbsize()==0,"need an empty durable database")
+    require(int(info["shards"])==plan.owners,"different owner count")
+    root.mkdir(mode=0o700)
+    with (root/"ledger.jsonl").open("x",encoding="ascii") as journal,state(scratch) as db:
+        record(journal,dict(format=1,plan=asdict(plan)))
+        for index in range(plan.epochs):
+            epoch = Epoch(plan,index,db)
+            path = root/f"{index}.txt.gz"
+            with tempfile.TemporaryFile(dir=scratch) as prior,(root/f"{index}.txt").open("x+b") as log:
+                epoch.prepare(prior)
+                prior.seek(0)
+                status = run(index,prior,log)
+                log.flush()
+                os.fsync(log.fileno())
+                require(status in (0,4),f"unverified client failure in epoch {index}, status {status}")
+                log.seek(0)
+                with path.open("xb") as raw:
+                    with gzip.GzipFile(filename="",mode="wb",fileobj=raw,mtime=0) as dst:
+                        shutil.copyfileobj(log,dst)
+                    raw.flush()
+                    os.fsync(raw.fileno())
+            with gzip.open(path,"rt",encoding="ascii") as stream:
+                result = epoch.apply(stream,status)
+            record(journal,receipt(path,index,status))
+            (root/f"{index}.txt").unlink()
+            report(result)
+            if status==4:
+                return 4
+    return 0
+
+
+def verify_population(client,db,keys,pending):
+    require(client.info().get("durability")=="durable","need durable recovery")
+    versions = iter(db.execute("SELECT id,version FROM versions ORDER BY id"))
+    current = next(versions,None)
+    ids = (k.to_bytes(8,"little")+bytes(range(248)) for k in range(keys))
+    checked = attempted = previous = 0
+    for k,got in enumerate(scan(client,ids)):
+        v = 0
+        if current and current[0]==k:
+            v = current[1]
+            current = next(versions,None)
+        width = version_width(k)
+        if got==payload(k,v)[:width]:
+            previous += k in pending
+        elif k in pending and got==payload(k,pending[k])[:width]:
+            attempted += 1
+        else:
+            raise ValueError(f"recovery mismatch key={k} last acknowledged={v}")
+        checked += 1
+    require(checked==keys and current is None and attempted+previous==len(pending),"incomplete recovery")
+    check_population(client,keys,keys,0)
+    return dict(checked=checked,pending_previous=previous,pending_attempted=attempted)
+
+
+def audit(root,client=None,*,scratch=None,report=print):
+    """Rebuild on disk from the plan, every verified prefix and each sorted change map."""
+    with (root/"ledger.jsonl").open(encoding="ascii") as journal,state(scratch) as db:
+        header = json.loads(journal.readline())
+        plan = Plan(**header["plan"])
+        require(header==dict(format=1,plan=asdict(plan)),"unknown epoch history")
+        sets = replies = inherited = 0
+        for index in range(plan.epochs):
+            line = journal.readline()
+            require(line.endswith("\n"),"incomplete epoch history")
+            row = json.loads(line)
+            path = root/f"{index}.txt.gz"
+            status = row["status"]
+            require(type(status) is int and row==receipt(path,index,status),"changed epoch evidence")
+            epoch = Epoch(plan,index,db)
+            with gzip.open(path,"rt",encoding="ascii") as stream:
+                result = epoch.apply(stream,status)
+            report(result)
+            sets += result["sets"]
+            replies += result["replies"]
+            inherited += result["inherited_gets"]
+            if status==4:
+                break
+        require(not journal.readline(),"extra epoch receipt")
+        summary = dict(epochs=index+1,interrupted=status==4,replies=replies,acknowledged_sets=sets,
+                       inherited_gets=inherited,pending_sets=len(epoch.pending),
+                       changed=db.execute("SELECT COUNT(*) FROM versions").fetchone()[0])
+        if client is not None:
+            summary.update(verify_population(client,db,plan.keys,epoch.pending))
+        return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action",required=True)
+    for name in ("write","verify","audit"):
+        cmd = commands.add_parser(name)
+        cmd.add_argument("directory",type=Path)
+        cmd.add_argument("--scratch",type=Path,help="disk space for a disposable index of changed IDs")
+        if name!="audit":
+            cmd.add_argument("host")
+            cmd.add_argument("port",type=int)
+            cmd.add_argument("certs",type=Path)
+        if name=="write":
+            cmd.add_argument("--latency",type=Path,required=True)
+            for k in ("epochs","seconds","keys"):
+                cmd.add_argument("--"+k,type=int,required=True)
+            for k in ("rate","clients","workers","owners","hot","percent"):
+                cmd.add_argument("--"+k,type=int,default=getattr(Plan,k))
+    args = parser.parse_args()
+    def emit(row):
+        print(json.dumps(row,sort_keys=True),flush=True)
+    if args.action=="audit":
+        emit(audit(args.directory,scratch=args.scratch,report=emit))
+        return 0
+    with connect(args) as client:
+        if args.action=="verify":
+            emit(audit(args.directory,client,scratch=args.scratch,report=emit))
+            return 0
+        plan = Plan(**{k:vars(args)[k] for k in Plan.__annotations__})
+        connection = ["--tls",args.host,args.certs/"server-ca.crt",args.certs/"client.crt",
+                      args.certs/"client.key",str(args.port)]
+        def run(index,prior,log):
+            return subprocess.run([args.latency.resolve(),*plan.args(index,connection)],
+                                  stdin=prior,stdout=log).returncode
+        return write(args.directory,plan,client,run,scratch=args.scratch,report=emit)
+
+
+if __name__=="__main__":
+    raise SystemExit(main())
