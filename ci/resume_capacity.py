@@ -51,7 +51,8 @@ def stop_after_failure(proc, error):
 
 @contextmanager
 def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, delay=False, sync_fd=None,
-           flush=None, read_delay_us=0, write_clock=None, capsule=None, receive_fd=None, poll_group_fd=None):
+           flush=None, read_delay_us=0, write_clock=None, capsule=None, receive_fd=None, poll_group_fd=None,
+           work_fd=None, aio_calls=False):
     """The socket and image paths always belong to this isolated process."""
     check(pollers in (None, 1, 4), "target CPU count")
     check(read_delay_us in (0,100,400) and
@@ -131,7 +132,15 @@ def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, de
     if poll_group_fd is not None:
         check(receive_fd is not None and poll_group_fd not in (receive_fd,read_fd),"missing transport clocks")
         target_env["TOWER_POLL_GROUP_FD"] = str(poll_group_fd)
-    fds = (watch_fd, read_fd, sync_fd, flush_fd, write_fd, receive_fd, poll_group_fd)
+    if work_fd is not None:
+        check(poll_group_fd is not None and work_fd not in (receive_fd,read_fd,poll_group_fd),
+              "target work needs the poll timeline")
+        target_env["TOWER_WORK_FD"] = str(work_fd)
+        if aio_calls:
+            target_env["TOWER_WORK_AIO"] = "1"
+        else:
+            target_env.pop("TOWER_WORK_AIO",None)
+    fds = (watch_fd, read_fd, sync_fd, flush_fd, write_fd, receive_fd, poll_group_fd, work_fd)
     with subprocess.Popen(cmd, stdout=sys.stderr, env=target_env,
                           pass_fds=tuple(fd for fd in fds if fd is not None)) as proc:
         try:

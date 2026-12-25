@@ -32,7 +32,7 @@ def snapshot(info):
 
 
 @contextmanager
-def recordings(folder,commands,data,wire=False,progress=False):
+def recordings(folder,commands,data,wire=False,progress=False,work=False):
     if folder is None:
         yield {},{},None
         return
@@ -56,6 +56,9 @@ def recordings(folder,commands,data,wire=False,progress=False):
             server["send_fd"] = allocate(OWNERS*stride)
             if progress:
                 storage["poll_group_fd"] = allocate(64+(1<<19)*32)
+                if work:
+                    storage["work_fd"] = allocate(88+(1<<20)*24)
+                    storage["aio_calls"] = work==2
         yield storage,server,exchanges
         # Every writer has exited. Do not copy unused target slots or
         # partial results on an interrupted experiment.
@@ -95,9 +98,23 @@ def recordings(folder,commands,data,wire=False,progress=False):
                     dest.write(os.pread(fd,n*32,64))
                 check(path.stat().st_size==64+n*32,"short target polling trace")
                 data["poll_group"] = digest(path)
+                if work:
+                    fd = storage["work_fd"]
+                    head = os.pread(fd,88,0)
+                    version,steps,count,other,issued,done,sends,reads,*io = struct.unpack("<11Q",head)
+                    check(version==work and steps==n and count<=1<<20 and other==0
+                          and issued==done==completed and sends and reads,"incomplete target work")
+                    check(sum(io)==(issued if version==2 else 0),"missing or repeated bdev call")
+                    size = 88 if version==2 else 64
+                    path = folder/"work"
+                    with path.open("xb") as dest:
+                        dest.write(head[:size])
+                        dest.write(os.pread(fd,count*24,88))
+                    check(path.stat().st_size==size+count*24,"short target work log")
+                    data["target_work"] = digest(path)
 
 
-def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=False):
+def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=False,work=False):
     from resume_capacity import HOST, certificates, four_controllers, kill, resident, serve, target
     from route_trial import measure
     from stream_check import verify
@@ -127,7 +144,7 @@ def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=F
     data = dict(keys=count,pages=pages,limit=limit,rate=RATE,seconds=seconds,
                 binaries={name:digest(Path(name)) for name in ("towerd",Path(cmd[3]).name)})
     folder = out.with_suffix(".clocks") if timing else None
-    with recordings(folder,seconds*RATE,data,wire,progress) as (device_opts,server_opts,fd), \
+    with recordings(folder,seconds*RATE,data,wire,progress,work) as (device_opts,server_opts,fd), \
             target(root,images,"load",**device_opts) as device:
         with serve(OWNERS,"--initialize",*options,**settings,**server_opts) as (proc,client):
             check(client.dbsize()==0,"target is not empty")
@@ -191,6 +208,10 @@ if __name__=="__main__":
     cli.add_argument("--timing",action="store_true",help="use the isolated packed timing build")
     cli.add_argument("--transport",action="store_true",help="also record NVMe/TCP send and receive calls")
     cli.add_argument("--poll-group",action="store_true",help="add NVMe/TCP calls and target epoll intervals")
+    detail = cli.add_mutually_exclusive_group()
+    detail.add_argument("--target-work",action="store_const",const=1,default=0,help="record work within long steps")
+    detail.add_argument("--target-aio",dest="target_work",action="store_const",const=2,
+                        help="also time io_submit and fsync inside submissions")
     cli.add_argument("--independent",action="store_true",help="serve eligible reads during a commit")
     args = cli.parse_args()
     check(args.out.suffix==".json" and not args.out.exists() and not args.out.with_suffix(".txt.gz").exists(),
@@ -201,5 +222,6 @@ if __name__=="__main__":
     sys.path[1:1] = [str(ROOT/"tests"),str(ROOT/"tools")]
     os.sched_setaffinity(0,{9})
     with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
-        wire = args.transport or args.poll_group
-        exercise(Path(folder),args.out,args.pilot,args.timing or wire,args.independent,wire,args.poll_group)
+        progress = args.poll_group or args.target_work
+        wire = args.transport or progress
+        exercise(Path(folder),args.out,args.pilot,args.timing or wire,args.independent,wire,progress,args.target_work)

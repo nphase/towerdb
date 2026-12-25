@@ -19,6 +19,7 @@ static struct wire_stream streams[4096];
 static inline uint64_t wire_now(void);
 #ifdef TOWER_PDU_RECEIVE
 #include "packed_epoll.h"
+#include <libaio.h>
 #endif
 
 static void *
@@ -54,6 +55,14 @@ wire_setup(void)
         if (progress->first || progress->count) {
             abort();
         }
+    }
+    const char *details = getenv("TOWER_WORK_FD");
+    if (details) {
+        work = wire_map(details, sizeof(*work));
+        if (!progress || work->version || work->count) {
+            abort();
+        }
+        work->version = getenv("TOWER_WORK_AIO") ? 2 : 1;
     }
 #endif
     for (unsigned i = 0; i < wire_controllers; ++i) {
@@ -109,16 +118,103 @@ wire_observe(int fd, const struct iovec *iov, size_t count, size_t done,
 }
 
 #ifdef TOWER_PDU_RECEIVE
+unsigned
+packed_enter(unsigned kind)
+{
+    if (!work || !progress->last) {
+        return work_kinds;
+    }
+    unsigned prior = work_change(kind, wire_now());
+    ++work->calls[kind];
+    return prior;
+}
+
+void
+packed_leave(unsigned prior)
+{
+    if (prior != work_kinds) {
+        work_change(prior, wire_now());
+    }
+}
+
+static inline unsigned
+work_socket(int fd, unsigned kind)
+{
+    return work && fd >= 0 && fd < 4096 && watched[fd] ? packed_enter(kind) : work_kinds;
+}
+
+// The fixture's file bdev submits one vector per read or write. Only
+// account for calls made inside a timed NVMe request on the target.
+int __real_io_submit(io_context_t ctx, long nr, struct iocb *ios[]);
+int __wrap_io_submit(io_context_t ctx, long nr, struct iocb *ios[]);
+int __real_fsync(int fd);
+int __wrap_fsync(int fd);
+
+int
+__wrap_io_submit(io_context_t ctx, long nr, struct iocb *ios[])
+{
+    if (!work || work->version != 2 || current_work != submission) {
+        return __real_io_submit(ctx, nr, ios);
+    }
+    if (nr != 1 || (ios[0]->aio_lio_opcode != IO_CMD_PREADV &&
+                    ios[0]->aio_lio_opcode != IO_CMD_PWRITEV)) {
+        abort();
+    }
+    unsigned prior = packed_enter(ios[0]->aio_lio_opcode == IO_CMD_PREADV ?
+                                  aio_read_call : aio_write_call);
+    int rc = __real_io_submit(ctx, nr, ios);
+    packed_leave(prior);
+    return rc;
+}
+
+int
+__wrap_fsync(int fd)
+{
+    if (!work || work->version != 2 || current_work != submission) {
+        return __real_fsync(fd);
+    }
+    unsigned prior = packed_enter(sync_call);
+    int rc = __real_fsync(fd);
+    packed_leave(prior);
+    return rc;
+}
+
+ssize_t __real_sendmsg(int fd, const struct msghdr *msg, int flags);
+ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags);
+ssize_t __real_writev(int fd, const struct iovec *iov, int count);
+ssize_t __wrap_writev(int fd, const struct iovec *iov, int count);
+
+ssize_t
+__wrap_sendmsg(int fd, const struct msghdr *msg, int flags)
+{
+    unsigned prior = work_socket(fd, sending);
+    ssize_t n = __real_sendmsg(fd, msg, flags);
+    packed_leave(prior);
+    return n;
+}
+
+ssize_t
+__wrap_writev(int fd, const struct iovec *iov, int count)
+{
+    unsigned prior = work_socket(fd, sending);
+    ssize_t n = __real_writev(fd, iov, count);
+    packed_leave(prior);
+    return n;
+}
+
 ssize_t __real_readv(int fd, const struct iovec *iov, int count);
 ssize_t __wrap_readv(int fd, const struct iovec *iov, int count);
 
 ssize_t
 __wrap_readv(int fd, const struct iovec *iov, int count)
 {
+    unsigned prior = work_socket(fd, receiving);
     uint64_t before = lanes ? wire_now() : 0;
     ssize_t n = __real_readv(fd, iov, count);
+    uint64_t end = n > 0 && lanes ? wire_now() : 0;
+    packed_leave(prior);
     if (n > 0 && lanes) {
-        wire_observe(fd, iov, count, n, before, wire_now());
+        wire_observe(fd, iov, count, n, before, end);
     }
     return n;
 }

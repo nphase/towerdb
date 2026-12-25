@@ -44,6 +44,7 @@ class Target:
         self.read_pages = [0]*4
         self.write_pages = [0]*4
         self.ops = Counter()
+        self.calls = [0]*3
         previous = 0
         last = {}
         for offset in range(HEADER.size,len(raw),COMMAND.size):
@@ -55,6 +56,7 @@ class Target:
                   "invalid command, queue or clock order")
             previous = a
             last[q,cid] = b
+            self.calls[op] += 1
             if op==0:
                 self.read_counts[owner] += 1
                 self.read_pages[owner] += n
@@ -212,7 +214,7 @@ def savings(get,costs,svc):
             back+reply,publish,0 if get else svc,io+publish,max(svc-GAP,0),svc)
 
 
-def link(folder,seconds,transport=False,poll_group=False):
+def link(folder,seconds,transport=False,poll_group=False,work=False):
     """Input is from a single offline VM. Validate all joins before saving."""
     count = RATE*seconds
     with ExitStack() as stack:
@@ -240,10 +242,12 @@ def link(folder,seconds,transport=False,poll_group=False):
         path = None
         if transport:
             path = packed_path.Transport(mapped("send"),mapped("receive"),nvme,origin,LANES,RATE,
-                                         mapped("epoll") if poll_group else None)
+                                         mapped("epoll") if poll_group else None,work)
         result = analyze(client,server,offsets,target,totals,origin,count,chain,path)
         if path:
             result["transport"] = path.result()
+            if work:
+                result["target_calls"] = target.calls
         result["chain"] = list(chain.values())
         from step_report import owners
         phases,delays = owners(owner,origin,origin+result["last_ns"])
@@ -545,6 +549,9 @@ def validate(row,t,client,watch):
           "missing socket records")
     if "transport" in t:
         packed_path.validate(row,t)
+    work = "target_work" in row
+    check(work==("work" in t)==("target_calls" in t)==("waits" in t.get("transport",{})),
+          "incomplete work trace")
     for k in ("get","set","chain_get","chain_set"):
         costs = sums if k.startswith("chain") else t["sums"]
         a,b,c,d,low = t["overlap"][k]
@@ -594,19 +601,27 @@ def check_extents(raw,origin,pages,model):
 def archive(source,dest,counter):
     row,windows,watch,pages = load_case(source,counter)
     folder = source.with_suffix(".clocks")
-    t = link(folder,row["seconds"],"transport" in row,"poll_group" in row)
+    t = link(folder,row["seconds"],"transport" in row,"poll_group" in row,"target_work" in row)
     reconcile(t,pages)
     with (folder/"nvme").open("rb") as f,mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as raw:
         progress = packed_progress.gaps(raw,t)
         check_extents(raw,t["origin"],row["pages"],pages)
+        if "target_work" in row:
+            import packed_work
+            t["work"] = packed_work.collect(row,t,(folder/"work").read_bytes(),
+                                            source.with_suffix(".host.json").read_bytes(),raw)
     with (folder/"client").open("rb") as f,mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as raw:
         check(sha256(raw).hexdigest()==t["trace"]["client"],"different client clocks")
         check_histograms(raw,row["verified"])
         t["tails"] = tails(raw,t["origin"])
+        if "target_work" in row:
+            t["work"]["replay"] = packed_work.replay(t,CLIENT.iter_unpack(raw),row)
     t["overlap"] = overlaps(folder,t)
     # Validate the serialized form including tuples converted to lists.
     raw = json.dumps(t,separators=(",",":"),sort_keys=True).encode("ascii")
     validate(row,json.loads(raw),windows,watch)
+    if "target_work" in row:
+        packed_work.details(row,json.loads(raw),commands=progress["commands"])
     dest.mkdir(parents=True,exist_ok=True)
     prefix = dest/source.stem
     packed_progress.save(prefix.with_suffix(".gaps.json"),progress)

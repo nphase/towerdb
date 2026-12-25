@@ -650,6 +650,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME packed_capacity COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/packed_capacity.py $<TARGET_FILE:packed_pages>)
     add_test(NAME packed_timing COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/packed_timing.py $<TARGET_FILE:packed_pages>)
     add_test(NAME packed_path COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/packed_path.py $<TARGET_FILE:packed_pages>)
+    add_test(NAME packed_work COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/target_work.py $<TARGET_FILE:packed_pages>)
     add_test(NAME trim_prefix COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/trim_prefix.py
              $<TARGET_FILE:towerd>)
     set_tests_properties(trim_prefix PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)

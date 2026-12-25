@@ -157,7 +157,7 @@ If slot waits dominate, compare the current loop with deferring the blocked GET 
 
 The [storage target trials](target-watch.md) found long commands even when owners checked for completion frequently. Many coincided with long gaps on the target reactor itself. Measure both ends of a queue before changing its depth or the owner work budget. The reporter now also reconstructs a lower bound on outstanding requests from connections with slow replies.
 
-[Measuring send, receive and dispatch](packed-path.md#target-polling) on the 4.2-million-key workload connected each long pause to an individual storage request. In two local runs, long polling steps covered 70.9% and 73.9% of the wait from send return to receive entry. Most of that overlap was outside the polling call. Check which work and scheduling pauses occupy that interval before changing queue depth. Switching the database runtime would leave the separate SPDK target in place.
+[Measuring send, receive and dispatch](packed-path.md#target-polling) on the 4.2-million-key workload connected each long pause to an individual storage request. In two local runs, long polling steps covered 70.9% and 73.9% of the wait from send return to receive entry. Most of that overlap was outside the polling call. In a [follow-up with clocks inside the target](packed-work.md), 45 of 67 intervals lasting at least 5 ms were in Linux read submission. A reactor that checks its budget between calls can still stall during a single call. Time the submission itself before deciding how much work to admit per turn. Switching the database runtime would leave the separate SPDK target in place.
 
 ### 2. Calibrate read concurrency and cache size together
 

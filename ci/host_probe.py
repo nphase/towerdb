@@ -21,6 +21,10 @@ def guest(name, cache):
     else:
         cmd = [sys.executable, "-B", "/src/ci/maintenance_trial.py", name,
                "--cache", str(cache), "--sockets", "tls", "--worker-gaps"]
+    echo(cmd)
+
+
+def echo(cmd):
     with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=sys.stderr) as child:
         os.sched_setaffinity(0, {3})
         print("ready", flush=True)

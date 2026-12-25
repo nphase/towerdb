@@ -7,6 +7,9 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#ifdef TOWER_PDU_RECEIVE
+#include "packed_work.h"
+#endif
 
 #ifdef TOWER_PACKED_CLOCK
 enum { limit = 1 << 22 };
@@ -154,7 +157,13 @@ __wrap_spdk_nvmf_request_exec(struct spdk_nvmf_request *req)
         *current = (struct barrier){flush, req->cmd->nvme_cmd.cid, now_ns(), 0, 0, 0};
     }
 #endif
+#ifdef TOWER_PDU_RECEIVE
+    unsigned prior = q ? packed_enter(submission) : work_kinds;
+#endif
     __real_spdk_nvmf_request_exec(req);
+#ifdef TOWER_PDU_RECEIVE
+    packed_leave(prior);
+#endif
 #ifdef TOWER_FSYNC_TRACE
     if (flush) {
         current->leave = now_ns();
@@ -180,7 +189,14 @@ __wrap_spdk_nvmf_request_complete(struct spdk_nvmf_request *req)
         *entry = NULL;
         ++log_data->complete;
     }
+#ifdef TOWER_PDU_RECEIVE
+    unsigned prior = q ? packed_enter(completion) : work_kinds;
+    int rc = __real_spdk_nvmf_request_complete(req);
+    packed_leave(prior);
+    return rc;
+#else
     return __real_spdk_nvmf_request_complete(req);
+#endif
 }
 
 static void

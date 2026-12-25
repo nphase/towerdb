@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "../ci/packed_stream.h"
+#include "../ci/packed_work.h"
 #include <array>
 #include <stdexcept>
 #include <vector>
@@ -19,6 +20,24 @@ static std::vector<uint8_t> capsule(uint8_t type, uint8_t header, size_t size) {
 }
 
 int main() {
+    // The next step must overwrite a discarded short call. A timed
+    // syscall restores its enclosing submission when it returns.
+    static work_log log{};
+    work = &log;
+    work_change(receiving, 10);
+    work_change(outside, 20);
+    work_finish(0, 0);
+    check(!next_change && !log.count && !log.steps);
+    auto initial = work_change(submission, 30);
+    auto parent = work_change(aio_read_call, 40);
+    work_change(parent, 50);
+    work_change(initial, 60);
+    work_finish(1, 0);
+    work_finish(1, 1);
+    check(log.count == 4 && log.steps == 2 && log.changes[0].at == 30);
+    check(log.changes[1].kind == aio_read_call && log.changes[2].kind == submission);
+    check(log.changes[3].step == 0 && !log.changes[3].kind);
+
     static wire_lane lanes[wire_controllers];
     wire_stream stream{};
     auto ic = capsule(0, 128, 128);

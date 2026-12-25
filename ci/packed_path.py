@@ -90,7 +90,7 @@ def split(issue,command,send,receive):
 
 class Transport:
     """One stream per controller. All reads, including preload, must match."""
-    def __init__(self,send,receive,nvme,origin,lanes,rate,poll_log=None):
+    def __init__(self,send,receive,nvme,origin,lanes,rate,poll_log=None,work=False):
         self.send,self.receive = send,receive
         self.trace = dict(send=sha256(send).hexdigest(),receive=sha256(receive).hexdigest())
         check(len(send)==len(receive),"unequal endpoint logs")
@@ -133,6 +133,7 @@ class Transport:
         check(starts==limits,"unmatched transport reads")
         self.lanes,self.rate = lanes,rate
         self.polls = Polls.unpack(poll_log,origin) if poll_log is not None else None
+        self.waits = [] if work else None
         self.arms = ARMS+POLL_CUTS if self.polls else ARMS
         self.last = [[0]*len(self.arms) for _ in range(lanes)]
         self.windows = []
@@ -164,6 +165,8 @@ class Transport:
             w["long"] += total>=GAP
             if self.polls:
                 cover = self.polls.cover(tx[4],rx[3])
+                if self.waits is not None and cover[2]:
+                    self.waits.append((j,tx[4],rx[3]))
                 cuts[len(ARMS):] = cover[:3]
                 for key,ns in zip(POLL_FIELDS,cover,strict=True):
                     w[key] += ns
@@ -189,6 +192,8 @@ class Transport:
                       late=dict(zip(self.arms,self.late)),tail=dict(zip(self.arms,self.tail)))
         if self.polls:
             result["polls"] = [self.polls.header,self.polls.spans]
+        if self.waits is not None:
+            result["waits"] = self.waits
         return result
 
 

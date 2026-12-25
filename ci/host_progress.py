@@ -102,10 +102,14 @@ def verify(item, trial, enabled):
     if not enabled:
         return
     host = item["host"]
-    check(host["worker_sha256"] == progress["sha256"] and len(bytes.fromhex(host["sha256"])) == 32
-          and len(host["events"]) == len(progress["common"]), "changed host or worker recording")
+    verify_intervals(progress["common"], host, progress["sha256"])
+
+
+def verify_intervals(intervals, host, digest):
+    check(host["worker_sha256"] == digest and len(bytes.fromhex(host["sha256"])) == 32
+          and len(host["events"]) == len(intervals), "changed host or worker recording")
     seen = {}
-    for (a, b), e in zip(progress["common"], host["events"], strict=True):
+    for (a, b), e in zip(intervals, host["events"], strict=True):
         check(0 <= e["first"] <= host["exchanges"]-len(e["samples"]), "echo indices")
         for i, s in enumerate(e["samples"], e["first"]):
             check(seen.setdefault(i, s) == s, "inconsistent shared echo")

@@ -2,6 +2,7 @@
 // One CPU, one I/O epoll group. Report only long intervals, including
 // time outside the kernel between consecutive nonblocking polls.
 #include <sys/epoll.h>
+#include "packed_work.h"
 
 enum { poll_limit = 524288, poll_threshold = 250000 };
 struct poll_span {
@@ -38,7 +39,12 @@ poll_mark(uint64_t at, unsigned inside)
     if (!before) {
         progress->first = at;
         progress->threshold = poll_threshold;
-    } else if (at-before >= poll_threshold) {
+    }
+    int keep = before && at-before >= poll_threshold;
+    if (work) {
+        work_finish(keep, inside);
+    }
+    if (keep) {
         if (progress->count >= poll_limit) {
             abort();
         }
