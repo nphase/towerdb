@@ -18,6 +18,29 @@ A copy keeps the source index and one destination index live. It releases the wr
 
 [Upgrade test](../ci/upgrade.sh) builds the first disk-backed network version bd71503 from Git history, opens its data with the current binary, checkpoints and verifies an older binary can read the new state. Requires a non-shallow clone. Changes that invalidate this test require a new version and explicit migration plan. The initial volatile Store experiment did not have this disk format.
 
+## Read-only recovery over Redis
+
+Use this mode when an independent client needs to check every key after a restart. A full scan can take hours. A successful overwrite of an already checked key would leave the final key count unchanged. Automatic cleaning can also rewrite a nearly full log during the scan.
+
+1. Preserve the original client ledger. Stop all writers and obtain exclusive control of the recovered devices. Follow the [PCIe reattachment procedure](remote-ssd.md#procedure) on UIO hardware, even for read-only access.
+2. Start the server with the original storage layout, owner count, key limit, durability and private connection settings. Add `--read-only`. Omit `--initialize` and `--prefill`. A missing shard file is an error. The server uses read-only file descriptors and keeps the exclusive locks. On SPDK this mode blocks TowerDB data writes and flushes at submission. It cannot prevent a second host, a separate tool or the drive itself from changing the media.
+3. Use the original witness and a verification command with `--require-read-only`. Check the final JSON record and exit status. Keep the returned `recovery_id` alongside the image and controller observations. Discard partial results after a restart, even if the same port and storage are reused.
+4. Stop the verification process before reopening the server in normal mode. There is no command to enable writes on a running read-only server.
+
+For a completed or interrupted continuous mixed-size workload, run this on the surviving client with the original TLS credentials and `TOWER_PASSWORD` set.
+
+```sh
+python3 -B tools/sparse_epochs.py verify /witness/run01 tower-test 6502 /private/client \
+    --continuous --scratch /witness/scratch --native-verifier ./build/live_verify \
+    --verify-workers 4 --verify-stats --require-read-only
+```
+
+Omit `--continuous` for separate intervals. The same check is available for `live_capacity.py verify`, `live_churn.py verify` and `live_churn.py verify-cut`. Choose the tool that wrote the witness. Both Python and native verification work with this flag.
+
+Each read-only start generates a public identifier shared across its owners. The client checks `INFO` for durable mode, read-only state, zero pages written and the same identifier at both ends of the scan. Every authenticated native worker checks `CONFIG GET tower-recovery-id` on its own connection before reading. Python includes that check in every pipeline of values and expiries, including uncertain writes after a native pass. A missing or different identifier fails verification. The identifier detects changes of server process. Use the existing TLS identity checks, device identities, independent ledger and image checks to establish which data was recovered.
+
+Time continues to pass during verification. Expired keys disappear from reads at their deadlines. The bounded expiry sweep removes their index entries in memory, so `DBSIZE` may lag. The on-media history stays intact. Use a reliable clock across restarts. A read-only process restart exercises replay and network verification. Physical power interruption and an independent restore are separate tests.
+
 ## Offline shard-set backup and restore
 
 Use [snapshot.py](../tools/snapshot.py) with Python 3.8+ and the matching build of towerctl. Stop the file-backed server and keep it stopped until backup completes. Supply the original per-shard capacity and shard count. Use new paths under trusted directories. In this example the original files are db.2.0 and db.2.1, with 4,096 pages and 1,024 keys per shard.

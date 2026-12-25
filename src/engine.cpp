@@ -981,6 +981,14 @@ void Engine::inspect_expiry(uint64_t now, size_t slot, const Record& r) {
     }
     // The verified locator identifies the exact slot even on a tag collision.
     const auto home = ring ? hash_key(r.key) % active.index.slots() : 0;
+    if (io.read_only()) {
+        // A read-only open never reuses a page. Drop the exact expired
+        // locator in RAM only, so a subsequent open replays the same image.
+        erase_active({slot, 0, true, 0, home});
+        --active.count;
+        ++expired;
+        return;
+    }
     append(active, {r.key, "", 0, true}, {slot, 0, true, 0, home});
     dirty = true;
     // The old copy may already have moved behind the head.

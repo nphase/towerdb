@@ -1395,6 +1395,14 @@ template <class Clock> class BasicReactor {
         drain();
         WorkProfile::Scope slice(db.work, WorkProfile::maintenance);
         maintenance_due = false;
+        if (device.read_only()) {
+            // Service the controller and expire entries only in memory.
+            // Never start an asynchronous tombstone or cleaner publication.
+            const auto wall = clock.wall_ms();
+            db.maintain(wall, db.expiry_budget ? Engine::Bank::region : 32);
+            tick = clock.now() + Ms(db.expiry_pending(wall) ? 0 : 10);
+            return;
+        }
         // Inline work in issue() must leave the writer for its caller. The
         // next socket pass owns the deadline and starts the async window.
         if (!allow_append && expiry != Phase::off) {

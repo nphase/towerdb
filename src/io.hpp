@@ -241,6 +241,13 @@ struct NamespaceSlice {
 class ProgressTrace;
 class SetDevice;
 struct Device : CommitPublisher {
+    // Set once before replay, shared by the maintenance and submission paths.
+    void prohibit_writes() { protected_media = true; }
+    bool read_only() const { return protected_media; }
+    void require_writable() const {
+        if (protected_media)
+            throw std::logic_error("write on read-only storage");
+    }
     std::shared_ptr<ProgressTrace> progress_trace;
     // A slice spans the logical group. The NVMe transport translates its
     // owner to a controller-local offset exactly once at startup.
@@ -271,6 +278,7 @@ struct Device : CommitPublisher {
     // The device owner calls this on its maintenance timer even while idle.
     virtual void service() {}
     void publish(uint64_t slot, std::string data) override {
+        require_writable();
         sync();
         write(slot, std::move(data));
         sync();
@@ -314,6 +322,7 @@ struct Device : CommitPublisher {
                      size_t remaining);
 
   private:
+    bool protected_media = false;
     virtual ReplayQueue* replay_queue() { return nullptr; }
     virtual bool supports_read_ahead() const { return false; }
     void read_media(uint64_t block, char* data, size_t count);

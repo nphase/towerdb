@@ -3,14 +3,19 @@
 import subprocess
 
 
+def verifier(binary, recovery_id):
+    return [binary] if recovery_id is None else [binary, "--recovery-id", recovery_id]
+
+
 def scan(args, first, count, seed, owners, workers, *, commands=0, ttl_ms=0, prefix=None, cut=None,
-         owner_lanes=False):
+         owner_lanes=False, recovery_id=None):
     prefix = prefix or []
     pending = sorted(cut["pending"]) if cut else []
     fields = [args.port, first, count, owners, workers, commands, int(bool(ttl_ms)), int(bool(cut)),
               int(args.paired_pttl), len(prefix), len(pending), *prefix, *pending, seed.hex()]
     # Keep the journal seed off the command line. TOWER_PASSWORD stays in the environment.
-    cmd = [args.native_verifier, *(["--owner-lanes"] if owner_lanes else []), args.host, args.certs / "server-ca.crt",
+    cmd = [*verifier(args.native_verifier, recovery_id), *(["--owner-lanes"] if owner_lanes else []),
+           args.host, args.certs / "server-ca.crt",
            args.certs / "client.crt", args.certs / "client.key"]
     result = subprocess.run(cmd, input=" ".join(map(str, fields)).encode("ascii"), stdout=subprocess.PIPE)
     if result.returncode:
@@ -34,7 +39,7 @@ def scan(args, first, count, seed, owners, workers, *, commands=0, ttl_ms=0, pre
     return counts
 
 
-def sparse(args,db,keys,pending,owners):
+def sparse(args,db,keys,pending,owners,*,recovery_id=None):
     """Feed sorted changes through a bounded pipe. Uncertain IDs stay with Python."""
     workers = args.verify_workers
     if not (1<=workers<=64 and 1<=owners<=64 and 1<=keys<=100_000_000_000 and
@@ -42,7 +47,7 @@ def sparse(args,db,keys,pending,owners):
         raise ValueError("invalid sparse scan plan")
     count = db.execute("SELECT COUNT(*) FROM versions").fetchone()[0]
     fields = [args.port,keys,owners,workers,count,len(pending),*sorted(pending)]
-    cmd = [args.native_verifier.resolve(),"--sparse",args.host,args.certs/"server-ca.crt",
+    cmd = [*verifier(args.native_verifier.resolve(), recovery_id),"--sparse",args.host,args.certs/"server-ca.crt",
            args.certs/"client.crt",args.certs/"client.key"]
     checksum = 0
     with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as proc:

@@ -10,6 +10,60 @@ using namespace tower;
 using namespace tower::testing;
 
 namespace {
+void read_only_recovery() {
+    Media io;
+    {
+        Engine seed(io, 128, true, Engine::Format::ring);
+        seed.ring_start(95);
+        for (int i = 0; i < 67; ++i) {
+            seed.put({std::to_string(i), std::string(8192, 'v')});
+            seed.commit();
+        }
+        seed.put({"expires", "prior"});
+        seed.commit();
+        seed.put({"expires", "last", 1010});
+        seed.commit();
+    }
+    const auto bytes = io.bytes;
+    const auto writes = io.writes, barriers = io.barriers;
+    io.prohibit_writes();
+    Engine db(io, 128, false, Engine::Format::ring, std::nullopt, Engine::RingIndex::word);
+    db.enable_expiry_budget(1);
+    require(db.size() == 68 && db.pages() > db.cleaning_trigger() && !db.needs_cleaning());
+    const auto epoch = db.epoch();
+    VirtualClock::State clock;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 4, true, true, {clock},
+                                 true, 1, true, false, false, false, true, true, false, true);
+    ReplyTarget earlier;
+    send(r, earlier, {"GET", "expires"});
+    clock.wall = 1010;
+    const auto services = io.services;
+    for (int j = 1; j <= 40; ++j) {
+        clock.steady = 10 * j;
+        r.advance();
+    }
+    require(earlier.output == bulk("last") && db.size() == 67 && db.expired == 1);
+    require(!db.get("expires", clock.wall) && io.services > services && !db.copying());
+    r.shutdown();
+    require(db.epoch() == epoch && io.writes == writes && io.barriers == barriers &&
+            io.bytes == bytes && io.sequence.empty() && !io.submitted);
+    // Both direct writes and descriptor publication must fail before I/O.
+    for (bool publish : {false, true}) {
+        bool blocked = false;
+        try {
+            if (publish)
+                io.publish(0, std::string(page, 'x'));
+            else
+                io.write(2, std::string(page, 'x'));
+        } catch (const std::logic_error&) {
+            blocked = true;
+        }
+        require(blocked && io.bytes == bytes && io.barriers == barriers);
+    }
+    Engine again(io, 128, false, Engine::Format::ring);
+    require(again.size() == 68 && again.get("expires", 1000)->value == "last");
+}
+
 void read_slots() {
     NvmeReadSlots slots;
     slots.initialize(10);
@@ -4875,6 +4929,7 @@ void buffered() {
 }
 } // namespace
 int main() {
+    read_only_recovery();
     multi_set_limits();
     for (bool nx : {false, true})
         for (bool detached : {false, true}) {

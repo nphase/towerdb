@@ -8,6 +8,8 @@
 
 ## What the results mean
 
+**Protecting long verification scans.** A [read-only restart](operations.md#read-only-recovery-over-redis) prevents an overwrite of a key that the verifier already checked. The optional client check also detects a change of server process. The existing ten-million-key result used external checks of the images and controller writes.
+
 | Question | Strongest evidence | Decision |
 |---|---|---|
 | Can a remote bidder depend on 250 µs GET p99? | [Two remote native TLS trials](remote-tls.md) reached 236.3 and 239.4 µs. With 100 new sessions/s, a handshake worker held p99 at 231.4 and 236.0 µs. Both comparisons used a RAM target. The [initial virtual PCIe trial](remote-ssd.md#what-caused-the-47-ms-tail) reached 47.25 ms. With cleaning active and [a fully resident test log](resident-reads.md), four minutes reached 224–241 µs. The uncached controls reached 743–1,286 µs. Four [cached TCP trials](remote-tcp.md) ranged from 210.9 µs to 3.48 s on a single host pair. [Two new host pairs](pipeline-hosts.md) using identical binaries reached 894–912 µs and 121–125 µs with a fully cached log. | Keep native C++ reactors, SPDK, Linux TCP and persistent connections. Validate on a larger working set and physical storage. |

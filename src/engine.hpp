@@ -348,6 +348,8 @@ class Engine {
     std::vector<Record> records();
     void maintain(uint64_t now, size_t budget, const std::atomic<bool>* waiting = nullptr);
     bool needs_cleaning() const {
+        if (io.read_only())
+            return false;
         if (ring)
             return !copying() && pages() - log.gap >= retry_after &&
                    pages() - log.gap >= cleaning_trigger();

@@ -18,7 +18,7 @@ import capacity_journal as progress
 import capacity_plan
 import native_scan
 from powercheck import connect, require, value
-from recovery_reads import read_batch
+from recovery_reads import read_batch, read_only_id
 
 LIMIT = capacity_plan.LIMIT
 BATCH = 16
@@ -138,7 +138,7 @@ def grouped_insert(client, first, count, seed, workers, present, publications):
     return completed
 
 
-def transfer(client, first, count, seed, workers, load, present=None):
+def transfer(client, first, count, seed, workers, load, present=None, *, recovery_id=None):
     # During reconciliation only, one byte per ID in the unfinished chunk.
     # Batches are disjoint so workers never update the same position.
     stop = threading.Event()
@@ -160,7 +160,8 @@ def transfer(client, first, count, seed, workers, load, present=None):
                         replies = pipe.execute()
                     else:
                         replies = read_batch(pipe, (i.to_bytes(8, "little") for i in ids),
-                                             context=f"capacity scan starting at ID {ids[0]}")
+                                             context=f"capacity scan starting at ID {ids[0]}",
+                                             recovery_id=recovery_id)
                     require(len(replies) == len(ids), "incomplete pipeline")
                     for i, reply in zip(ids, replies):
                         if load:
@@ -181,23 +182,23 @@ def transfer(client, first, count, seed, workers, load, present=None):
         return sum(pool.map(run, range(workers)))
 
 
-def verify_loaded(client, first, count, seed, workers, native, *, complete):
+def verify_loaded(client, first, count, seed, workers, native, *, complete, recovery_id=None):
     if native is None:
-        return transfer(client, first, count, seed, workers, False)
+        return transfer(client, first, count, seed, workers, False, recovery_id=recovery_id)
     owners = client.info().get("shards")
     require(type(owners) is int and 1 <= owners <= 64, "invalid owner count")
-    counts = native_scan.scan(native, first, count, seed, owners, workers)
+    counts = native_scan.scan(native, first, count, seed, owners, workers, recovery_id=recovery_id)
     if complete:
         capacity_plan.match_counts(counts["keys"], client.info())
     return sum(counts["keys"])
 
 
-def scan(client, first, count, seed, workers, load, routes=None, native=None):
+def scan(client, first, count, seed, workers, load, routes=None, native=None, *, recovery_id=None):
     sizing = preflight(client, first, count, workers, routes)
     require(client.dbsize() == (0 if load else count), "unexpected initial key count")
     start = time.monotonic_ns()
     completed = (transfer(client, first, count, seed, workers, True) if load else
-                 verify_loaded(client, first, count, seed, workers, native, complete=True))
+                 verify_loaded(client, first, count, seed, workers, native, complete=True, recovery_id=recovery_id))
     elapsed = time.monotonic_ns() - start
     require(completed == count and client.dbsize() == count, "unexpected final key count")
     return dict(first=first, count=completed, payload_bytes=count * 8192,
@@ -281,14 +282,15 @@ def populate(client, path, workers, new=None, *, report_progress=False, msetnx=F
                 **({"msetnx_by_owner": publications} if msetnx else {}))
 
 
-def verify_range(client, path, workers, *, routes=None, native=None):
+def verify_range(client, path, workers, *, routes=None, native=None, recovery_id=None):
     with path.open("rb") as f:
         data = f.read(513)
     if data.startswith(progress.MAGIC):
         with progress.journal(path, readonly=True) as db:
             state = progress.read(db)
         require(state.done == state.count, "incomplete capacity witness")
-        return scan(client, state.first, state.count, state.seed, workers, False, routes, native)
+        return scan(client, state.first, state.count, state.seed, workers, False, routes, native,
+                    recovery_id=recovery_id)
     require(0 < len(data) <= 512, "empty or oversize capacity witness")
     row = json.loads(data)
     require(isinstance(row, dict) and set(row) == {"format", "first", "count", "seed"} and
@@ -296,12 +298,14 @@ def verify_range(client, path, workers, *, routes=None, native=None):
             isinstance(row["seed"], str) and len(row["seed"]) == 64, "invalid capacity witness")
     seed = bytes.fromhex(row["seed"])
     require(len(seed) == 32, "invalid seed")
-    return scan(client, row["first"], row["count"], seed, workers, False, routes, native)
+    return scan(client, row["first"], row["count"], seed, workers, False, routes, native,
+                recovery_id=recovery_id)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["load", "resume", "verify"])
+    parser.add_argument("--require-read-only", action="store_true", help="verify one read-only server start")
     parser.add_argument("witness", type=Path)
     parser.add_argument("host")
     parser.add_argument("port", type=int)
@@ -322,6 +326,8 @@ def main():
                         help="insert up to seven full values per owner per command in a journaled load")
     parser.add_argument("--progress", action="store_true", help="print durable cursor advances to stderr")
     args = parser.parse_args()
+    if args.require_read_only and args.action != "verify":
+        parser.error("--require-read-only requires verify")
     native = args if args.native_verifier is not None else None
     if args.paired_pttl and not native:
         parser.error("--paired-pttl requires --native-verifier")
@@ -351,7 +357,11 @@ def main():
                 report = populate(client, args.witness, args.workers, report_progress=args.progress,
                                   msetnx=args.msetnx, routes=routes, native=native)
             else:
-                report = verify_range(client, args.witness, args.workers, routes=routes, native=native)
+                marker = read_only_id(client.info()) if args.require_read_only else None
+                report = verify_range(client, args.witness, args.workers, routes=routes, native=native,
+                                      recovery_id=marker)
+                if marker:
+                    report["recovery_id"] = read_only_id(client.info(), marker)
     print(json.dumps(report, sort_keys=True))
 
 

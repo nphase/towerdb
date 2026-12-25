@@ -574,6 +574,18 @@ def live_churn(root, owners, latency):
             assert client.get(last) is None and client.set(head, saved)
             resumed = execute("live_capacity.py", "resume", journal, *endpoint, *paired)
             assert resumed["checkpointed_before"] == 111 and resumed["written"] == 1 and resumed["reused"] == 8
+        assert b"--read-only" in execute("live_capacity.py", "verify", journal, *endpoint,
+                                         "--require-read-only", fail=True)
+    with serve(root, owners, "--ring", "--read-only", prefix="live") as (port, _):
+        for flags in ([], paired):
+            checked = execute("live_capacity.py", "verify", journal, HOST, str(port), root,
+                              "--require-read-only", *flags)
+            assert checked["count"] == count and checked["recovery_id"].startswith("r")
+        before = checked["recovery_id"]
+        print("verified protected capacity range", first, count, flush=True)
+    with serve(root, owners, "--ring", prefix="live") as (port, server):
+        endpoint = [HOST, str(port), root]
+        cmd = [*endpoint, "--latency", latency, "--rate", "1600", "--seconds", "1", "--ttl-ms", "100"]
         report = execute("live_churn.py", "run", journal, log, *cmd, "--engine-writes")
         assert report["commands"] == 1600 and report["deadlines"]["gets"] == 1360
         writes = report["engine_writes"]
@@ -597,9 +609,15 @@ def live_churn(root, owners, latency):
         server.kill()
         assert server.wait(10) == -signal.SIGKILL
 
+    with serve(root, owners, "--ring", "--read-only", prefix="live") as (port, _):
+        protected = compare("verify", journal, log, HOST, str(port), root, "--require-read-only")
+        assert protected["checked"] == count and protected["expired"] > 0
+        assert protected["recovery_id"] != before
+        print("verified protected expiry scan", protected["checked"], protected["expired"], flush=True)
     with serve(root, owners, "--ring", "--durability", "durable", prefix="live") as (port, _):
         args = [HOST, str(port), root]
         verified = compare("verify", journal, log, *args)
+        assert protected["owner_counts"] == verified["owner_counts"]
         assert verified["checked"] == count and verified["digest"] == report["digest"]
         assert verified["persistent"] + verified["expired"] == count and verified["expired"] > 0
         counts = verified["owner_counts"]
@@ -1024,15 +1042,25 @@ def sparse_epochs(root, owners, latency, continuous=False, depth=0):
         server.kill()
         assert server.wait(10) == -signal.SIGKILL
     replay = run("audit")
-    with serve(root, owners, "--ring", "--word-index", prefix=prefix) as (port, _):
+    with serve(root, owners, "--ring", "--word-index", "--read-only", prefix=prefix) as (port, _):
         result = run("verify", HOST, str(port), root)
-        measured = run("verify", HOST, str(port), root, "--verify-stats")
+        measured = run("verify", HOST, str(port), root, "--verify-stats", "--require-read-only")
+        marker = measured[-1].pop("recovery_id")
+        verifier = Path(latency).resolve().with_name("live_verify")
+        wrong = marker[:-1] + ("1" if marker.endswith("0") else "0")
+        denied = subprocess.run([verifier, "--recovery-id", wrong, "--sparse", HOST,
+                                 root/"server-ca.crt", root/"client.crt", root/"client.key"],
+                                env=environment(root), input=f"{port} 1 {owners} 1 0 1 0".encode(),
+                                timeout=15, capture_output=True)
+        # No data reads are needed in this all-pending plan. The marker alone must fail it.
+        assert denied.returncode and not denied.stdout and PASSWORD.encode() not in denied.stderr
         stats = measured[-1].pop("scan")
         assert measured == result and stats["elapsed_ns"] > 0 and not stats["workers"]
         for workers in ("1","4"):
             measured = run("verify", HOST, str(port), root, "--native-verifier",
                            Path(latency).resolve().with_name("live_verify"), "--verify-workers", workers,
-                           "--verify-stats")
+                           "--verify-stats", "--require-read-only")
+            assert measured[-1].pop("recovery_id") == marker
             stats = measured[-1].pop("scan")
             assert measured == result and stats["elapsed_ns"] > 0 and stats["workers"] == int(workers)
             assert sum(stats["owners"]["checked"]) == 1024

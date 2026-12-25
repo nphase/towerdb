@@ -45,6 +45,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <filesystem>
+#include <random>
 
 using namespace tower;
 using namespace std::chrono;
@@ -146,11 +147,21 @@ struct Config {
     bool coalesce_sets = false, coalesce_mset = false;
     ResumeGets resume_gets = ResumeGets::off;
     bool direct = false, initialize = false, overlap = false, prefill = false;
+    std::string recovery_id;
+    bool read_only() const { return !recovery_id.empty(); }
 };
 Config options(int argc, char** argv) {
     Config c;
     for (int i = 1; i < argc; ++i) {
         View k = argv[i];
+        if (k == "--read-only") {
+            // One public continuity marker shared by every owner of this start.
+            std::random_device source;
+            c.recovery_id = "r";
+            for (int j = 0; j < 32; ++j)
+                c.recovery_id += "0123456789abcdef"[source() & 15];
+            continue;
+        }
         if (k == "--reactor") {
             c.reactor = true;
             continue;
@@ -560,6 +571,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("handshake options require --mtls-bind");
     if (c.mode != "durable" && c.mode != "periodic" && c.mode != "buffered")
         throw std::invalid_argument("unknown durability");
+    if (c.read_only() && (c.initialize || c.prefill || c.mode != "durable"))
+        throw std::invalid_argument("--read-only requires durable storage without --initialize or --prefill");
     if ((!c.file.empty() + !c.tcp.empty() + !c.pci.empty() + !c.nvme_set.empty()) != 1 ||
         (c.file.empty() && (c.direct || c.prefill)))
         throw std::invalid_argument("choose --file PATH or one explicit NVMe target");
@@ -800,7 +813,8 @@ void pin(size_t id) {
 std::unique_ptr<Device> open_shard(const Config& cfg, size_t id) {
     if (!cfg.file.empty()) {
         auto path = cfg.file + "." + std::to_string(cfg.shards) + "." + std::to_string(id);
-        return open_file(path, cfg.pages, cfg.direct, OpenMode::regular, cfg.prefill);
+        return open_file(path, cfg.pages, cfg.direct,
+                         cfg.read_only() ? OpenMode::existing : OpenMode::regular, cfg.prefill);
     }
 #ifdef TOWER_SPDK
     return open_nvme(cfg.tcp.empty() ? cfg.pci : cfg.tcp, 1, !cfg.tcp.empty());
@@ -818,6 +832,8 @@ struct Worker : JobQueue {
             try {
                 pin(id);
                 auto io = open_shard(cfg, id);
+                if (cfg.read_only())
+                    io->prohibit_writes();
                 Engine db(*io, cfg.keys, io->created || (cfg.file.empty() && cfg.initialize));
                 db.checkpoint_step(cfg.checkpoint_step_pct);
                 if (cfg.reserve_checkpoint)
@@ -825,7 +841,7 @@ struct Worker : JobQueue {
                 io->profile_reads = cfg.profile_get;
                 io->configure_cache(cfg.cache_mib * (1048576 / page));
                 std::unique_ptr<OverlapPublisher> helper;
-                if (cfg.overlap)
+                if (cfg.overlap && !cfg.read_only())
                     helper = std::make_unique<OverlapPublisher>(db, *this, *io, wake);
                 count = db.size();
                 reads = io->reads;
@@ -1374,6 +1390,10 @@ struct Server {
         field("meter_wide", m.wide);
         field("meter_wide_cross", m.wide_cross);
 #endif
+        if (cfg.read_only()) {
+            field("read_only", 1);
+            s += "recovery_id:" + cfg.recovery_id + "\r\n";
+        }
         field("connected_clients", group ? group->connected.load() : clients.size() + negotiating);
         field("total_commands_processed", total);
         field("rejected_commands", errors);
@@ -2088,10 +2108,11 @@ struct Server {
                      {"databases", "1"},
                      {"maxclients", std::to_string(ReactorGroup::max_clients)},
                      {"tower-durability", cfg.mode},
+                     {"tower-recovery-id", cfg.recovery_id},
                      {"tower-cache-mib", std::to_string(cfg.cache_mib)},
                      {"tower-flush-ms", std::to_string(cfg.flush_ms)},
                      {"tower-shards", std::to_string(cfg.shards)}}) {
-                if (a[2] == "*" || upper(a[2]) == upper(key)) {
+                if (!value.empty() && (a[2] == "*" || upper(a[2]) == upper(key))) {
                     fields += bulk(key) + bulk(value);
                     ++n;
                 }
@@ -2135,6 +2156,16 @@ struct Server {
                     inbox->rejected = rejected;
                 out += "-BUSY shard queue full\r\n";
             }
+            return;
+        }
+        // Check before routing so no worker, local or forwarded reactor can
+        // execute a mutation. New storage commands require explicit review.
+        if (cfg.read_only() && op != "GET" && op != "MGET" && op != mget_pttl &&
+            op != "EXISTS" && op != "TTL" && op != "PTTL" && op != "PING" && op != "SELECT") {
+            ++rejected;
+            if (inbox)
+                inbox->rejected = rejected;
+            out += "-READONLY TowerDB recovery is read-only\r\n";
             return;
         }
         const bool maintenance = cfg.shards > 1 && op.starts_with("TOWER.") && op != mget_pttl;
@@ -2603,6 +2634,8 @@ struct Server {
                 // Check layouts in order before parallel recovery or any writes.
                 for (auto& io : nvme.owners) {
                     nvme.admin->service();
+                    if (cfg.read_only())
+                        io->prohibit_writes();
                     if (cfg.descriptor_fua)
                         io->enable_descriptor_fua();
                     if (io->rotated() && cfg.format != Engine::Format::ring)
@@ -2718,6 +2751,8 @@ struct Server {
             if (cfg.descriptor_fua)
                 device->enable_descriptor_fua();
         }
+        if (cfg.read_only())
+            device->prohibit_writes();
         const auto replay_start = steady_clock::now();
         if (cfg.replay_depth > 1)
             device->configure_replay(cfg.replay_depth);

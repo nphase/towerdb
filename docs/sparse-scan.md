@@ -19,6 +19,8 @@ The [Python caller](../tools/native_scan.py) checks coverage, owner rows, bounds
 
 ## Run against a recovered store
 
+For a long recovery check, use a [read-only server](operations.md#read-only-recovery-over-redis) and add `--require-read-only` to the verification command. This binds the value and expiry checks to one protected server start. Earlier archived scans used separate image and controller checks.
+
 Build the verifier with OpenSSL. Keep the existing journal and certificates on the verification host. Use the same private endpoint that the original client used. The store must remain quiescent for the entire scan. Set `TOWER_PASSWORD` in the environment.
 
 ```sh

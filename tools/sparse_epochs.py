@@ -16,7 +16,7 @@ import tempfile
 import time
 
 from powercheck import connect, require
-from recovery_reads import check_population, scan
+from recovery_reads import check_population, read_only_id, scan
 from stream_check import fields, verify_changes, verify_versions, version_draw, version_width
 from cache_schedule import generator, payload
 
@@ -204,6 +204,7 @@ def receipt(path,index,status):
 
 def preflight(plan,client):
     info = client.info()
+    require(not int(info.get("read_only",0)),"cannot load a read-only database")
     require(info.get("durability")=="durable" and client.dbsize()==0,"need an empty durable database")
     require(int(info["shards"])==plan.owners,"different owner count")
 
@@ -268,9 +269,12 @@ def pending_outcome(attempts,observed):
     return result
 
 
-def verify_population(client,db,keys,pending,*,attempts=None,native=None,owners=None,stats=None):
+def verify_population(client,db,keys,pending,*,attempts=None,native=None,owners=None,stats=None,
+                      require_read_only=False):
     start = time.monotonic_ns()
-    require(client.info().get("durability")=="durable","need durable recovery")
+    info = client.info()
+    require(info.get("durability")=="durable","need durable recovery")
+    marker = read_only_id(info) if require_read_only else None
     # Older ledgers have a single uncertain version per key.
     if attempts is None:
         pending = {k:(v,) for k,v in pending.items()}
@@ -279,7 +283,7 @@ def verify_population(client,db,keys,pending,*,attempts=None,native=None,owners=
         versions = iter(db.execute("SELECT id,version FROM versions ORDER BY id"))
         checked = 0
     else:
-        counts = native(db,keys,pending,owners)
+        counts = native(db,keys,pending,owners,**({"recovery_id":marker} if marker else {}))
         checked = sum(counts["checked"])
         require(checked+len(pending)==keys,"incomplete native coverage")
         # Only pending keys can have more than one legal version. Bound
@@ -291,7 +295,7 @@ def verify_population(client,db,keys,pending,*,attempts=None,native=None,owners=
     ids = (k.to_bytes(8,"little")+bytes(range(248)) for k in selected)
     attempted = previous = 0
     observed = {}
-    for k,got in zip(selected,scan(client,ids),strict=True):
+    for k,got in zip(selected,scan(client,ids,recovery_id=marker),strict=True):
         v = 0
         if current and current[0]==k:
             v = current[1]
@@ -313,6 +317,8 @@ def verify_population(client,db,keys,pending,*,attempts=None,native=None,owners=
     require(checked==keys and current is None and attempted+previous==len(pending),"incomplete recovery")
     check_population(client,keys,keys,0)
     result = dict(checked=checked,pending_previous=previous,pending_attempted=attempted)
+    if marker:
+        result["recovery_id"] = read_only_id(client.info(),marker)
     if attempts is not None:
         result.update(pending_outcome(attempts,observed))
     if stats is not None:
@@ -322,7 +328,7 @@ def verify_population(client,db,keys,pending,*,attempts=None,native=None,owners=
     return result
 
 
-def audit(root,client=None,*,scratch=None,report=print,native=None,stats=None):
+def audit(root,client=None,*,scratch=None,report=print,native=None,stats=None,require_read_only=False):
     """Rebuild on disk from the plan, every verified prefix and each sorted change map."""
     with (root/"ledger.jsonl").open(encoding="ascii") as journal,state(scratch) as db:
         header = json.loads(journal.readline())
@@ -351,7 +357,7 @@ def audit(root,client=None,*,scratch=None,report=print,native=None,stats=None):
                        changed=db.execute("SELECT COUNT(*) FROM versions").fetchone()[0])
         if client is not None:
             summary.update(verify_population(client,db,plan.keys,epoch.pending,native=native,owners=plan.owners,
-                                             stats=stats))
+                                             stats=stats,require_read_only=require_read_only))
         return summary
 
 
@@ -371,6 +377,7 @@ def main():
             cmd.add_argument("--native-verifier",type=Path,help="path to live_verify for paired value and TTL reads")
             cmd.add_argument("--verify-workers",type=int,help="native scanning connections, 1 to 64 (default 4)")
             cmd.add_argument("--verify-stats",action="store_true",help="report scan time and native owner totals")
+            cmd.add_argument("--require-read-only",action="store_true",help="require one read-only server start")
         if name=="write":
             cmd.add_argument("--pipeline-depth",type=int,choices=range(1,17))
             cmd.add_argument("--latency",type=Path,required=True)
@@ -381,6 +388,7 @@ def main():
     args = parser.parse_args()
     options = {}
     if args.action=="verify":
+        options["require_read_only"] = args.require_read_only
         if args.verify_stats:
             options["stats"] = {}
         if args.verify_workers is not None and (not args.native_verifier or not 1<=args.verify_workers<=64):

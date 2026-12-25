@@ -75,6 +75,8 @@ def measure(proc,client,device,owner,group,key,value,hold):
 
 
 def run(root,n,seastar):
+    from redis.exceptions import ReadOnlyError
+    from recovery_reads import read_only_id
     from reactor_group import shard
     from resume_capacity import four_controllers, kill, serve, target
     images = {root/f"disk{i}":uuid.uuid4() for i in range(4)}
@@ -93,10 +95,18 @@ def run(root,n,seastar):
             kill(proc)
     original = [digest(p) for p in images]
     with target(root,images,"cold") as device:
-        with serve(n,"--ring",**options) as (proc,client):
+        with serve(n,"--ring","--read-only",**options) as (proc,client):
             meta = client.info()
+            marker = read_only_id(meta)
+            try:
+                client.set(key,b"forbidden")
+            except ReadOnlyError:
+                pass
+            else:
+                raise ValueError("cold server accepted an overwrite")
             check("nvme_poll_stats" not in meta and "nvme_stats" not in meta and
                   client.get(key)==value and client.pttl(key)==-1,"cold replay failed")
+            read_only_id(client.info(),marker)
             kill(proc)
         writes = device()["bytes_written"]
     check(writes==[0]*4 and original==[digest(p) for p in images],"cold replay changed storage")

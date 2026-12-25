@@ -284,6 +284,7 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         return this;
     }
     void submit_flush() override {
+        require_writable();
         arm(publication, 'F');
 #ifdef TOWER_WRITE_CLOCK
         publication.write = &writes;
@@ -334,6 +335,7 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         return force_descriptor;
     }
     void post_write(uint64_t block, std::string_view data, uint32_t flags) {
+        require_writable();
         size_t count = data.size() / page;
         if (!count || count > 3 || data.size() % page || block >= blocks || count > blocks - block)
             throw std::logic_error("invalid NVMe publication extent");
@@ -363,6 +365,7 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
             throw std::runtime_error("NVMe commit write submission failed");
     }
     void submit_run(std::span<const DataWrite> run) override {
+        require_writable();
         // Copy straight into the one publication DMA buffer. A run can
         // never include either descriptor or cross a namespace slice.
         if (!commit_dma || run.size() < 2 || run.size() > max_reclaim_pages || current_stage() != Stage::data)
@@ -596,8 +599,10 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
     bool supports_read_ahead() const override { return true; }
     void media(uint64_t sector, char* data, size_t n, bool w, bool descriptor) {
         Completion c;
-        if (w)
+        if (w) {
+            require_writable();
             std::memcpy(dma, data, page * n);
+        }
         auto submit = w ? spdk_nvme_ns_cmd_write : spdk_nvme_ns_cmd_read;
         arm(c, w ? 'W' : 'R', descriptor);
         wait(submit(ns, queue, dma, sector, n * factor, callback, &c, 0), c);
@@ -636,6 +641,7 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         media(sector, data, n, w, w && (block < 2 || block >= blocks));
     }
     void sync() override {
+        require_writable();
         Completion c;
         arm(c, 'F');
         wait(spdk_nvme_ns_cmd_flush(ns, queue, callback, &c), c);

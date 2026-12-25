@@ -4,6 +4,8 @@ The [roadmap](roadmap.md) numbers the initial model M0 and eight engineering pha
 
 ## Project status
 
+**Read-only recovery (M3–M7).** The [verification mode](operations.md#read-only-recovery-over-redis) protects a recovered image during network scans. The [socket tests](../tests/read_only.py) check file contents across repeated opens, expiry, pipelined mutations and two owners. The [reactor fixture](../tests/reactor.cpp) exercises a log above its cleaning threshold with asynchronous publication configured. The [TLS checks](../tests/native_tls.py) cover separate and continuous witnesses, 8 KiB payloads, a stale server identifier and agreement between Python and native scans. The earlier NVMe calibration predates this mode. Repeat with the [updated fixture](../ci/nvme_poll_trial.py) and on physical SSDs.
+
 Read the [project overview](status.md) for a short account of each phase and the next engineering decisions.
 
 **TowerDB is a single-node alpha.** The server handles a [Redis command subset](server.md), keys up to 256 bytes, values up to 8 KiB and configurable acknowledgement policy. The initial storage model, billion-entry index tests and virtual NVMe path are implemented. The remaining release decisions depend on three kinds of evidence.

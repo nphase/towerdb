@@ -18,7 +18,7 @@ from churn_plan import validate
 from live_capacity import BATCH, batches, owner, preflight
 from live_schedule import POLL_POLICIES, SOCKET_COUNTS, Versions, sets_per_span, writes
 from powercheck import connect, require, value
-from recovery_reads import EXPIRY_WAIT_MS, check_population
+from recovery_reads import EXPIRY_WAIT_MS, check_population, execute_reads, read_only_id
 from offline_live import inspect
 import live_capture
 import live_cut
@@ -89,7 +89,8 @@ def run(args, state, owners, *, before=None):
     return result
 
 
-def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS, *, native=None):
+def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS, *, native=None,
+            recovery_id=None):
     plan = result["live"]
     owner_lanes = plan["owners"] if plan["format"] == 5 else 0
     versions = Versions(state.count, plan["commands"], first=state.first, owner_lanes=owner_lanes)
@@ -128,7 +129,7 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS, *, na
                     for i in ids:
                         k = i.to_bytes(8, "little")
                         pipe.get(k).pttl(k)
-                    replies = pipe.execute()
+                    replies = execute_reads(pipe, recovery_id)
                     require(len(replies) == len(ids) * 2, "short recovery pipeline")
                     for j, i in enumerate(ids):
                         offset = i - state.first
@@ -162,7 +163,7 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS, *, na
     if native:
         counts = native_scan.scan(native, state.first, state.count, state.seed, owners, workers,
                                   commands=plan["commands"], ttl_ms=plan["ttl_ms"], prefix=prefix, cut=cut,
-                                  owner_lanes=bool(owner_lanes))
+                                  owner_lanes=bool(owner_lanes), recovery_id=recovery_id)
         skipped = counts.pop("skipped")
         if cut:
             # Only the bounded unresolved set needs two possible values.
@@ -197,6 +198,8 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS, *, na
     counts["observed_keys"] = match_counts(counts["persistent"], info)
     result = dict(result, checked=checked, expired=expired, persistent=checked - expired,
                   owner_counts=counts, recovery_scan_ns=time.monotonic_ns() - start)
+    if recovery_id:
+        result["recovery_id"] = read_only_id(info, recovery_id)
     if prefix is not None and not cut:
         acked = counts["sets_in_window"]
         expected = sum(result.get("sets_in_window_per_socket", prefix))
@@ -218,6 +221,7 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS, *, na
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["run", "verify", "verify-cut"])
+    parser.add_argument("--require-read-only", action="store_true", help="verify one read-only server start")
     parser.add_argument("witness", type=Path)
     parser.add_argument("log", type=Path)
     parser.add_argument("host")
@@ -265,6 +269,8 @@ def main():
                         help="verification only, wait for the exact persistent count after scanning (default 5000)")
     args = parser.parse_args()
     mutate = args.action == "run"
+    if args.require_read_only and mutate:
+        parser.error("--require-read-only requires verify or verify-cut")
     if args.engine_writes and not mutate:
         parser.error("--engine-writes requires run")
     if args.paired_pttl and not mutate and args.native_verifier is None:
@@ -343,7 +349,8 @@ def main():
                 receipt = inspect(args.log, state, owners)
             result = recover(client, state, receipt, args.workers,
                              EXPIRY_WAIT_MS if args.expiry_wait_ms is None else args.expiry_wait_ms,
-                             native=args if args.native_verifier is not None else None)
+                             native=args if args.native_verifier is not None else None,
+                             recovery_id=read_only_id(info) if args.require_read_only else None)
     print(json.dumps(result, sort_keys=True))
     if args.require_turnover:
         require("turnover" in result, "need a circular log and a live completion ledger for turnover")

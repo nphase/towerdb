@@ -88,6 +88,7 @@ void Device::read_media(uint64_t block, char* data, size_t count) {
     reads += count;
 }
 void Device::write(uint64_t block, std::string data) {
+    require_writable();
     size_t count = data.size() / page;
     if (!count || count > 3 || data.size() % page || block >= blocks || count > blocks - block)
         throw std::out_of_range("invalid write extent");
@@ -171,6 +172,7 @@ struct File final : Device {
     }
     bool supports_read_ahead() const override { return true; }
     std::unique_ptr<Device> publisher() override {
+        require_writable();
         auto other = std::make_unique<File>();
         other->fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
         if (other->fd < 0)
@@ -179,6 +181,7 @@ struct File final : Device {
         return other;
     }
     void sync() override {
+        require_writable();
 #ifdef __APPLE__
         if (fcntl(fd, F_FULLFSYNC) < 0)
             fail("F_FULLFSYNC");
@@ -204,6 +207,7 @@ std::unique_ptr<Device> open_backup_fd(int fd) {
     if (flock(f->fd, LOCK_EX | LOCK_NB))
         fail("lock backup");
     f->blocks = uint64_t(st.st_size) / page;
+    f->prohibit_writes();
     return f;
 }
 
@@ -233,6 +237,8 @@ std::unique_ptr<Device> open_file(const std::string& path, uint64_t blocks, bool
     if (!S_ISREG(st.st_mode))
         throw std::runtime_error("expected regular file");
     f->created = created;
+    if (mode == OpenMode::existing)
+        f->prohibit_writes();
     if (created) {
         if (ftruncate(f->fd, blocks * page))
             fail("size database");

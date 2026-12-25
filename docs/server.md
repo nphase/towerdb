@@ -1,5 +1,7 @@
 # Single-node server
 
+For an existing image, [read-only recovery](operations.md#read-only-recovery-over-redis) accepts `--read-only` with durable mode on the worker and reactor paths. It refuses initialization and prefilling, disables automatic cleaning and checkpoints, and expires keys in memory. `GET`, `MGET`, `TOWER.MGETPTTL`, `EXISTS`, `TTL`, `PTTL`, connection commands and inspection remain available. Storage commands outside this list return `-READONLY` before routing. This includes conditional writes, counters, deletes, expiry changes and explicit maintenance. `INFO` adds `read_only:1` and `recovery_id`. The same public ID is available through `CONFIG GET tower-recovery-id`. These fields are absent on a writable server.
+
 Run from the root after a release build. Use a new private data directory. Each shard creates a file named PREFIX.SHARD_COUNT.SHARD_ID. Keep the same prefix, page count, shard count and hash implementation on restart. A different shard count selects a different set of files. This is experimental storage. Keep an independent copy of valuable data.
 
 ```sh

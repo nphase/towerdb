@@ -59,6 +59,18 @@ struct Plan {
 
 using tower::bulk;
 
+void config(bench::Connection& socket, const std::string& key, const std::string& value) {
+    socket.request("*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n" + bulk(key),
+                   "*2\r\n" + bulk(key) + bulk(value));
+}
+
+// A worker never reconnects. Check its own authenticated socket before
+// consuming a block, even when a different connection checked the plan.
+void check_start(bench::Connection& socket, const std::string& id) {
+    if (!id.empty())
+        config(socket, "tower-recovery-id", id);
+}
+
 struct Counts {
     uint64_t keys = 0, sets = 0, changed = 0, expired = 0, within = 0, skipped = 0;
     void add(const Counts& c) {
@@ -71,13 +83,15 @@ struct Counts {
     }
 };
 
-std::vector<Counts> scan(const Plan& plan, const Values& values, const bench::Endpoint& endpoint) {
+std::vector<Counts> scan(const Plan& plan, const Values& values, const bench::Endpoint& endpoint,
+                         const std::string& recovery_id) {
     std::atomic<bool> stop{false};
     std::vector<std::future<std::vector<Counts>>> jobs;
     for (size_t w = 0; w < plan.workers; ++w) {
         jobs.push_back(std::async(std::launch::async, [&, w] {
             try {
                 bench::Connection socket(endpoint);
+                check_start(socket, recovery_id);
                 std::vector<Counts> counts(plan.owners);
                 std::vector<bench::ValueBatch> batches(plan.owners, bench::ValueBatch(plan.paired));
                 for (uint64_t n = w; n < plan.count && !stop.load(); n += plan.workers) {
@@ -185,7 +199,7 @@ struct Coverage {
     }
 };
 
-void scan_sparse(const SparsePlan& plan, const bench::Endpoint& endpoint) {
+void scan_sparse(const SparsePlan& plan, const bench::Endpoint& endpoint, const std::string& recovery_id) {
     SparseStream stream(plan);
     std::atomic<bool> stop{false};
     std::vector<std::future<std::vector<Coverage>>> jobs;
@@ -193,6 +207,7 @@ void scan_sparse(const SparsePlan& plan, const bench::Endpoint& endpoint) {
         jobs.push_back(std::async(std::launch::async, [&] {
             try {
                 bench::Connection socket(endpoint);
+                check_start(socket, recovery_id);
                 std::vector<Coverage> counts(plan.owners);
                 std::vector<bench::ValueBatch> batches(plan.owners, bench::ValueBatch(true));
                 std::vector<uint64_t> versions;
@@ -253,6 +268,15 @@ void scan_sparse(const SparsePlan& plan, const bench::Endpoint& endpoint) {
 
 int main(int argc, char** argv) try {
     std::signal(SIGPIPE, SIG_IGN);
+    std::string recovery_id;
+    if (argc >= 3 && std::string_view(argv[1]) == "--recovery-id") {
+        recovery_id = argv[2];
+        if (recovery_id.size() != 33 || recovery_id[0] != 'r' ||
+            recovery_id.find_first_not_of("0123456789abcdef", 1) != std::string::npos)
+            throw std::invalid_argument("invalid recovery id");
+        argc -= 2;
+        argv += 2;
+    }
     const bool owner_lanes = argc == 6 && std::string_view(argv[1]) == "--owner-lanes";
     const bool sparse = argc == 6 && std::string_view(argv[1]) == "--sparse";
     if (owner_lanes || sparse) {
@@ -284,18 +308,15 @@ int main(int argc, char** argv) try {
     endpoint.auth = "*2\r\n$4\r\nAUTH\r\n" + bulk(password);
     {
         bench::Connection control(endpoint);
-        auto config = [&](const std::string& key, const std::string& value) {
-            control.request("*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n" + bulk(key),
-                            "*2\r\n" + bulk(key) + bulk(value));
-        };
-        config("tower-shards", std::to_string(sparse ? sparse_plan->owners : plan->owners));
-        config("tower-durability", "durable");
+        check_start(control, recovery_id);
+        config(control, "tower-shards", std::to_string(sparse ? sparse_plan->owners : plan->owners));
+        config(control, "tower-durability", "durable");
     }
     if (sparse) {
-        scan_sparse(*sparse_plan, endpoint);
+        scan_sparse(*sparse_plan, endpoint, recovery_id);
         return 0;
     }
-    auto total = scan(*plan, *values, endpoint);
+    auto total = scan(*plan, *values, endpoint, recovery_id);
     for (size_t i = 0; i < total.size(); ++i) {
         const auto& c = total[i];
         std::cout << i << ' ' << c.keys << ' ' << c.sets << ' ' << c.changed << ' ' << c.expired
