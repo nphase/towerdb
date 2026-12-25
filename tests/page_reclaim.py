@@ -80,3 +80,13 @@ for k in ("ring_page_extra_extents","ring_async_writes","ring_reclaim_reused_pag
 bad = deepcopy(cases)
 bad[2]["cold_writes"][0] = 4096
 rejects(laps,bad,binary)
+bad = deepcopy(cases)
+bad[6]["full"] = False
+rejects(laps,bad,binary)
+bad = deepcopy(cases)
+bad[7]["end"]["ring_page_extended_commits"] = 1
+rejects(laps,bad,binary)
+for i in (2,5,7):
+    bad = deepcopy(cases)
+    bad[i]["images"][0] = "ff"*32
+    rejects(laps,bad,binary)

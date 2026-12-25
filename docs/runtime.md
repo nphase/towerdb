@@ -69,7 +69,7 @@ The [Linux and macOS client comparison](desktop-path.md) repeated both orders wi
 
 The [ordered recovery test](window-pipeline.md#which-writes-can-survive) exercises all 17 possible prefixes of a 16-write batch. Each runtime writes a fresh image that the other runtime checks after a forced stop. The test includes repeated overwrites and leaves the writers' replies unread.
 
-[One full cleanup lap](page-reclaim.md#one-full-lap-on-each-runtime) needed 95 commits with the four-extent limit and 32 with the twelve-page limit on both native and Seastar. Both reopened the other runtime’s log with all 377 records intact and zero writes. The guest used timer fallback for Seastar. This test covers compatibility and command counts only.
+[One full cleanup lap](page-reclaim.md#one-full-lap-on-each-runtime) needed 95 commits with the four-extent limit and 32 with the twelve-page limit on both native and Seastar. Both reopened the other runtime’s log with all 377 records intact and zero writes. With 127 full 8 KiB values, both policies needed 32 commits and produced identical image hashes on both runtimes. The guest used timer fallback for Seastar. This test covers compatibility and command counts only.
 
 The [versioned queue tests](queue-recovery.md) exercise both GET admission policies on a single Seastar shard with a 94% cleaning trigger, grouped durable writes and optional group pacing. After SIGKILL, the native server checks every version on the original namespace and the restored files. These are separate from the timed trials above.
 

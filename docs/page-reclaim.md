@@ -118,16 +118,24 @@ Each time the driver stopped the storage target and created a new target over th
 
 ### One full lap on each runtime
 
-| Writer | Reader | Mode | Cleanups | Cleanup reads | Cleanup writes | Total flushes | Checked | Reopen writes B |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Native | Seastar | reuse | 95 | 93 | 96 | 944 | 377 | 0 |
-| Native | Seastar | pages | 32 | 32 | 33 | 818 | 377 | 0 |
-| Seastar | Native | reuse | 95 | 93 | 96 | 944 | 377 | 0 |
-| Seastar | Native | pages | 32 | 32 | 33 | 818 | 377 | 0 |
+| Values | Writer | Reader | Mode | Cleanups | Cleanup reads | Cleanup writes | Total flushes | Bytes | Checked | Reopen writes B |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Mixed | Native | Seastar | reuse | 95 | 93 | 96 | 944 | 5,042,176 | 377 | 0 |
+| Mixed | Native | Seastar | pages | 32 | 32 | 33 | 818 | 4,784,128 | 377 | 0 |
+| Mixed | Seastar | Native | reuse | 95 | 93 | 96 | 944 | 5,042,176 | 377 | 0 |
+| Mixed | Seastar | Native | pages | 32 | 32 | 33 | 818 | 4,784,128 | 377 | 0 |
+| 8 KiB | Native | Seastar | reuse | 32 | 32 | 33 | 318 | 3,776,512 | 127 | 0 |
+| 8 KiB | Native | Seastar | pages | 32 | 32 | 33 | 318 | 3,776,512 | 127 | 0 |
+| 8 KiB | Seastar | Native | reuse | 32 | 32 | 33 | 318 | 3,776,512 | 127 | 0 |
+| 8 KiB | Seastar | Native | pages | 32 | 32 | 33 | 318 | 3,776,512 | 127 | 0 |
 
-The [controlled comparison](../ci/page_lap_trial.py) isolates one full lap on one active 512-page namespace. Three more namespaces stay blank. With packing off, 377 SETs create 377 extents. The eleventh value fills 8 KiB and uses three pages with its key and header. The other values use one page each. The last SET crosses the 75% threshold at 379 data pages. All records stay live through one lap and the destination wraps once. The first page-limited batch leaves two pages of the three-page record for the next batch to finish.
+The [controlled comparison](../ci/page_lap_trial.py) isolates one full lap on one active 512-page namespace. Three more namespaces stay blank. With packing off, the mixed case uses 377 SETs to create 377 extents. The eleventh value fills 8 KiB and uses three pages with its key and header. The other values use one page each. The last SET crosses the 75% threshold at 379 data pages. All records stay live through one lap and the destination wraps once. The first page-limited batch leaves two pages of the three-page record for the next batch to finish.
 
-Both native and Seastar writers reduced cleanup commits from 95 to 32, with exactly 379 source pages fetched and 379 pages relocated in every case. The target wrote 5,042,176 bytes with four extents and 4,784,128 bytes with the page limit, a saving of exactly 63 descriptors. Each writer was killed and the other runtime verified all 377 records after reopening the files. Seastar used epoll and its timer fallback because the guest denied performance events and real-time scheduling. This checks compatibility and work counts only.
+Both native and Seastar writers reduced cleanup commits from 95 to 32, with exactly 379 source pages fetched and 379 pages relocated in every mixed case. The target wrote 5,042,176 bytes with four extents and 4,784,128 bytes with the page limit, a saving of exactly 63 descriptors.
+
+The 8 KiB control fills the same namespace to nearly the same level with 127 maximum-size keys and values. Each record takes three pages. The 126th SET leaves 378 pages and the 127th crosses the same 379-page threshold. Four extents already use the entire window. Neither policy can extend the batch. All four runs retired and relocated 381 pages in 32 commits, with the same command counts, bytes written and final image hash. The mixed case also produced identical image hashes across runtimes for each policy.
+
+After each writer was killed the other runtime verified every record after reopening the files. Seastar used epoll and its timer fallback because the guest denied performance events and real-time scheduling. This checks compatibility and work counts only.
 
 The [reactor tests](../tests/reactor.cpp) cover a live spill following an expired key, with zero, one or two pages left. They check the behavior with and without read reuse or combined reads, verify a 720-record slice of tiny entries, check pressure and explicit checkpoints and reject bad checksums and padding on the twelfth extent before the first write.
 
@@ -135,7 +143,7 @@ The [fault tests](../tests/crash.cpp) interrupted two successive cleanup commits
 
 ## Decision
 
-Keep the four-extent default. For packed mixed records, include the page limit in the next physical-drive comparison. Hold read reuse constant, measure time between socket polls, record the first slow exchange before each backlog and check wear through idle. Repeat with full 8 KiB values, where four three-page records already fill the read buffer. These tests cover a million live keys. The [100 billion live key target](status.md#what-the-capacity-tests-prove) remains open.
+Keep the four-extent default. For packed mixed records, include the page limit in the next physical-drive comparison. Hold read reuse constant, measure time between socket polls, record the first slow exchange before each backlog and check wear through idle. Include a sustained full 8 KiB control to test whether the extra accounting affects latency when batching stays the same. These tests cover a million live keys. The [100 billion live key target](status.md#what-the-capacity-tests-prove) remains open.
 
 ## Reproduce
 

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from continuous_report import Plan, ROOT, audit, bursts, check, measure, table, validate_schedule, windows
-from page_lap_trial import BLOCKS, KEYS, PAGES, NAMES
+from page_lap_trial import BLOCKS, FULL_KEYS, KEYS, PAGES, NAMES
 from shared_page_report import account, wait_bounds
 
 ARCHIVE = ROOT/"docs/results/page-reclaim"
@@ -113,18 +113,29 @@ def validate(name,row,shape,prep,v):
               0<other<=pages<=3*other,"target and owner traffic disagree")
     return ledger,totals
 
-def lap_counts(by_page):
-    # Only ID 10 spills. No records are obsolete and no extents are packed.
+def lap_counts(by_page,full):
+    # Each record has a separate extent. The last seed must be the
+    # first one to cross the 75% automatic cleanup threshold.
     n = carry = 0
-    sizes = [3 if i==10 else 1 for i in range(KEYS)]
+    keys = FULL_KEYS if full else KEYS
+    sizes = [3 if full or i==10 else 1 for i in range(keys)]
     remaining = sum(sizes)
-    commits = reads = reused = extended = extra = 0
+    trigger = ((BLOCKS-2-5)*75+99)//100
+    check(remaining-sizes[-1]<trigger<=remaining,"incorrect cleanup threshold")
+    destination = remaining
+    commits = reads = writes = reused = extended = extra = wraps = 0
     while remaining:
         window = min(12,remaining)
         reads += window>carry
         reused += carry
         used = count = 0
-        while n<KEYS and count<(12 if by_page else 4) and used+sizes[n]<=window:
+        writes += 1
+        while n<keys and count<(12 if by_page else 4) and used+sizes[n]<=window:
+            if destination+sizes[n]>BLOCKS-2:
+                wraps += 1
+                writes += count>0
+                destination = 0
+            destination += sizes[n]
             used += sizes[n]
             n += 1
             count += 1
@@ -134,31 +145,33 @@ def lap_counts(by_page):
         commits += 1
         extended += count>4
         extra += max(0,count-4)
-    counts = dict(ring_async_commits=commits,ring_async_extents=KEYS,ring_async_reads=reads,
-                  ring_async_writes=commits+1,ring_reclaim_read_pages=PAGES,ring_reclaim_reused_pages=reused,
-                  ring_scanned_extents=KEYS,ring_relocated_pages=PAGES,ring_wraps=1,
-                  nvme_descriptor_commands=KEYS+commits,nvme_flush_commands=2*(KEYS+commits),
-                  nvme_data_commands=KEYS+commits+1,reclaim_by_page=int(by_page),
+    counts = dict(ring_async_commits=commits,ring_async_extents=keys,ring_async_reads=reads,
+                  ring_async_writes=writes,ring_reclaim_read_pages=sum(sizes),ring_reclaim_reused_pages=reused,
+                  ring_scanned_extents=keys,ring_relocated_pages=sum(sizes),ring_wraps=wraps,
+                  nvme_descriptor_commands=keys+commits,nvme_flush_commands=2*(keys+commits),
+                  nvme_data_commands=keys+writes,reclaim_by_page=int(by_page),
                   reuse_reclaim_reads=1,coalesce_reclaim_reads=1)
-    check(set(counts)==set(NAMES) and sum(sizes)==PAGES,"incorrect lap geometry")
+    check(set(counts)==set(NAMES) and wraps==1 and sum(sizes)==(3*FULL_KEYS if full else PAGES),
+          "incorrect lap geometry")
     if by_page:
         counts.update(ring_page_extended_commits=extended,ring_page_extra_extents=extra)
     return counts
 
 
 def laps(cases,binary):
-    check(len(cases)==4,"missing runtime or control")
+    check(len(cases)==8,"missing runtime, size or control")
     blank = hashlib.sha256(bytes(BLOCKS*4096)).hexdigest()
     rows = []
     for i,row in enumerate(cases):
-        seastar,by_page = i>=2,bool(i%2)
-        end = lap_counts(by_page)
+        full,seastar,by_page = i>=4,i%4>=2,bool(i%2)
+        end = lap_counts(by_page,full)
+        keys = end["ring_scanned_extents"]
         # A single namespace starts with one initial descriptor. The
         # two additional guard writes belong to multi-owner sets only.
-        total = 4096*(1+end["nvme_descriptor_commands"]+2*PAGES)
+        total = 4096*(1+end["nvme_descriptor_commands"]+2*end["ring_relocated_pages"])
         builds = row["binaries"]
         check(row["writer_seastar"] is seastar and row["reader_seastar"] is (not seastar) and
-              row["by_page"] is by_page and row["checked"]==KEYS and
+              row["by_page"] is by_page and row["full"] is full and row["checked"]==keys and
               builds==cases[0]["binaries"] and builds["towerd"]==binary and
               len(bytes.fromhex(builds["towerd_seastar"]))==32 and
               row["images"][1:]==[blank]*3 and row["images"][0]!=blank and
@@ -166,9 +179,14 @@ def laps(cases,binary):
               row["cold_writes"]==[0]*4 and row["written"]==[total,0,0,0] and
               row["end"]==end and all(type(n) is int for n in row["end"].values()),
               "inconsistent single-lap recovery")
-        rows.append(["Seastar" if seastar else "Native","Native" if seastar else "Seastar",
+        # The single-owner image has no variable identity or timestamps.
+        # Full-size extents fill the window after four records in either
+        # mode, so even the sequence of persisted descriptors must match.
+        reference = cases[4 if full else int(by_page)]
+        check(row["images"]==reference["images"],"different image for equivalent publications")
+        rows.append(["8 KiB" if full else "Mixed","Seastar" if seastar else "Native","Native" if seastar else "Seastar",
                      "pages" if by_page else "reuse",end["ring_async_commits"],end["ring_async_reads"],
-                     end["ring_async_writes"],end["nvme_flush_commands"],row["checked"],sum(row["cold_writes"])])
+                     end["ring_async_writes"],end["nvme_flush_commands"],total,row["checked"],sum(row["cold_writes"])])
     return rows
 
 
@@ -235,7 +253,7 @@ def report(counter,folder=ARCHIVE):
     table(["Run","Reads","Data","Descriptors","Flushes","Commands","≥250 µs","≥5 ms","With gap"],commands)
     table(["Run","Replies","SETs","Unresolved","Pending SETs","Old IDs","New IDs","Checked","Reopen writes B"],
           recovery)
-    table(["Writer","Reader","Mode","Cleanups","Cleanup reads","Cleanup writes","Total flushes","Checked",
+    table(["Values","Writer","Reader","Mode","Cleanups","Cleanup reads","Cleanup writes","Total flushes","Bytes","Checked",
            "Reopen writes B"],cross)
     return evidence
 
