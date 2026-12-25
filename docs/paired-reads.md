@@ -1,6 +1,6 @@
 # GET latency during paired reads
 
-**Keep `--async-mget` off by default.** With storage deliberately delayed, both native and Seastar could answer another client before the paired read completed. Under encrypted 85/15 traffic, all four trials missed the 250 µs scheduled GET p99 goal. The best result was 2.576 ms. The second asynchronous run was over 150 times slower.
+**Keep `--async-mget` off by default.** With storage deliberately delayed, both native and Seastar could answer another client before the paired read completed. Under encrypted 85/15 traffic, all four untraced trials missed the 250 µs scheduled GET p99 goal. The best untraced result was 2.576 ms. The second asynchronous run was over 150 times slower.
 
 ## What changed
 
@@ -69,6 +69,44 @@ Only boundaries with a positive lower bound appear. The array counts follow owne
 
 The [regression test](../tests/paired_reads_archive.py) checks all phases of the actual schedule and compares the bounds against explicit queues of different sizes, including a call starting exactly on a slot boundary.
 
+## Replaying all 768,000 foreground requests
+
+**In trace 4 a GET waited 224.386 ms behind 91 earlier requests.** The longest of those commands took only 24.945 ms from connection availability through verified reply. On a serial connection with an arrival every 1.25 ms, repeated shorter delays can build a queue far longer than any one exchange.
+
+We repeated the four encrypted runs with [per-request timestamps](results/paired-reads/trace) enabled on the client. All 115,200 SETs succeeded and the four restarts each checked 7,820 keys. The server and workload generator matched the first series byte for byte. This series has its own workload timings. It cannot reconstruct individual requests in the earlier runs.
+
+| Trace | Path | GET p99 ms | Missed seconds | Long GETs | Wait minimum | Actual long waits | Residual p99 ms | Residual misses | Long after release |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | Inline | 0.132293 | 1 | 0 | 0 | 0 | 0.130670 | 535 | 0 |
+| 2 | Async | 0.409629 | 4 | 0 | 0 | 0 | 0.259045 | 1,681 | 0 |
+| 3 | Async | 224.739334 | 9 | 16,307 | 4,904 | 16,184 | 3.691375 | 20,805 | 44 |
+| 4 | Inline | 149.702878 | 11 | 9,920 | 2,921 | 9,842 | 3.334583 | 14,205 | 0 |
+
+Long means at least 47.185920 ms. Of 26,227 long GETs, **26,026 had already waited that long for the previous reply**. The minimum column uses the same calculation as the untraced runs. Actual long waits use individual client timestamps. Residual p99 and misses subtract only that wait. The final column counts GETs and SETs whose remaining duration reached the threshold. Trace 1 passed the full-run target and missed it in one of twelve seconds. None passed every second.
+
+### Following the longest wait in each run
+
+The [replay tool](../ci/paired_reads_trace.py) picks the GET with the largest inherited wait in each run. It then follows the preceding commands on that socket back to the last one with zero inherited wait. Slot numbers are zero-based across the entire scheduled stream. Dispatch covers time from availability or scheduled arrival, whichever came later, to the first send attempt. RTT covers the rest of each exchange. Longest is the maximum dispatch plus RTT for one preceding command.
+
+| Trace | GET slot | First slot | Earlier GETs | Earlier SETs | Dispatch ms | GET RTT ms | SET RTT ms | Spacing ms | Longest ms | Peak wait ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 27 | 7 | 0 | 1 | 3.700209 | 0.000000 | 0.752458 | 1.250000 | 4.452667 | 3.202667 |
+| 2 | 103,567 | 103,367 | 9 | 1 | 0.366127 | 39.481876 | 4.146625 | 12.500000 | 11.323542 | 31.494628 |
+| 3 | 6,541 | 1,061 | 232 | 42 | 16.785424 | 301.881993 | 332.772750 | 342.500000 | 64.691583 | 308.940167 |
+| 4 | 85,570 | 83,750 | 77 | 14 | 13.121294 | 264.767959 | 60.247083 | 113.750000 | 24.944583 | 224.386336 |
+
+For trace 4, dispatch plus GET and SET round trips totaled 338.136336 ms across 77 reads and 14 writes. The schedule allowed 113.75 ms. The difference exactly reproduces the wait before slot 85,570. Trace 3 had a different mix. Its 42 preceding SETs accumulated more round trip time than the 232 preceding GETs combined. The client can locate the delay relative to sending. Separating storage, server scheduling, network delivery and client polling requires timestamps at those stages.
+
+### Checking the estimates against individual replies
+
+At one second boundary, the aggregate counters guaranteed a nonzero number of foreground GETs queued throughout successful array reads on all four owners. The direct count checks every GET due in that second before the interval starts whose preceding reply finished after the boundary.
+
+| Trace | Second | Interval ms | GET minimum | GETs | Socket minimum | Sockets |
+|---|---:|---:|---:|---:|---:|---:|
+| 4 | 6 | 47.185920 | 824 | 842 | 7 | 20 |
+
+The archived timings store two little-endian 64-bit nanosecond durations per slot, dispatch after release and round trip. The checker reconstructs request type, scheduled arrival, send time and finish time. It verifies the SHA-256 of each original client trace, per-second pending and late counts, both components of dispatch, the scheduled p99 bin and the calculated limits. The compressed binary files contain timing data only.
+
 ## Recovery after a live interruption
 
 A separate [drill](../ci/sparse_epoch_trial.py) used four RAM-backed controller images, 16 encrypted connections, depth 16, 256-byte keys and mixed 128-byte, 512-byte and 8 KiB values. The server died during the continuous 85/15 schedule. The target restarted over the same files. Four fresh server processes then read each population with 32 native verifier workers. Each pass had to match the same owner state and recovery decisions. The workload processes had exited before verification.
@@ -122,7 +160,19 @@ run_paired_scan full
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target packed_footprint async_mget_tests
 python3 -B ci/paired_reads_report.py build/packed_footprint --folder "$out" --logs "$out"
+python3 -B ci/paired_reads_trace.py
 ctest --test-dir build -R '^(async_mget|paired_reads_archive)$' --output-on-failure
 ```
 
 The last command checks the [simulator](../tests/async_mget.cpp) and [archived evidence](../tests/paired_reads_archive.py). The simulator covers the largest signed RESP lifetime and overflow, invalid arguments, injected storage faults, collisions, and duplicate replies across windows.
+
+For a fresh comparison with individual timestamps, run this after the commands above. Use a separate output directory so that the traced and untraced cases cannot overwrite each other.
+
+```sh
+traces=$(mktemp -d)
+docker run --rm --init --network none --shm-size=2g --memory=3900m --memory-swap=3900m \
+  -v "$PWD:/src:ro" -v "$traces:/out" -w /out/build \
+  -e PYTHONPATH=/src/ci:/src/tests:/src/tools towerdb-allocator bash /src/ci/stall.sh mget-paired-trace
+python3 -B ci/paired_reads_trace.py --collect "$traces" --folder "$traces/replay"
+python3 -B ci/paired_reads_trace.py --folder "$traces/replay"
+```

@@ -188,7 +188,7 @@ trial() (
             taskset -c 2 ./replay_fill "${label#replay-fill-}" | tee "$output/result"
             return ;;
         cycle-native*arrayplain-*|cycle-native*arraywatch-*|cycle-native*arraypaired-*)
-            python3 -B /src/ci/mget_trial.py "$output"
+            python3 -B /src/ci/mget_trial.py "$output" "$@"
             if [[ $label == *arraywatch-* ]]; then finish_target_watch; fi
             return ;;
         cycle-nativedrainwrite*|cycle-nativepublish*|cycle-nativepostcheck*|cycle-nativeduringcheck*|cycle-nativehotkey-*|cycle-nativediskkey-*|cycle-nativehotkeydelay-*|cycle-nativediskkeydelay-*|cycle-nativeearly-*|cycle-nativedrain-*|cycle-nativeearlydelay-*|cycle-nativedraindelay-*|cycle-nativeparallel-*|cycle-nativeserial-*|cycle-nativefifo-*|cycle-nativeindependent-*)
@@ -1030,10 +1030,12 @@ case "${1:-sweep}" in
         trial runtime-copy 0 recovery --defer-mirrors --async-probes --async-appends
         trial owners-appends 32000 uniform 2
         trial owners-appends 32000 uniform 4 ;;
-    mget-paired)
+    mget-paired|mget-paired-trace)
+        trace_args=()
+        if [[ $1 == mget-paired-trace ]]; then trace_args+=(--trace-client); fi
         labels=$(cd /src/ci && python3 -B -c 'from cycle_report import paired_mget_order; print(*paired_mget_order())')
         for label in $labels; do
-            trial "$label" 16000 uniform
+            trial "$label" 16000 uniform "${trace_args[@]}"
         done ;;
     mget-load|mget-load-repeat)
         labels=$(cd /src/ci && python3 -B -c 'from cycle_report import matched_mget_order; print(*matched_mget_order())')

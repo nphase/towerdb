@@ -66,6 +66,8 @@ On slot 8 a further 4,096 overwrites changed every value before SIGKILL. The pat
 
 ## What caused the 47 ms tail
 
+[A later local replay](paired-reads.md#replaying-all-768000-foreground-requests) shows how the queue can grow from shorter delays. One GET waited 224.386 ms behind 91 earlier commands. The longest of those commands took 24.945 ms after its connection was available. These traces came from a separate RAM-backed fixture and cannot establish which event triggered the original remote slowdown.
+
 In a [continuous mixed comparison](poll-policy.md#how-much-of-the-tail-came-before-send), at least 5,551 GETs waited for earlier replies for the full 47.186 ms threshold before send. The two spinning controls account for at least 404. RTT alone forced at least 370 one-second misses of the 250 µs target. These are lower bounds from a separate local workload. They cannot identify the cause of the original PCIe incident.
 
 A [later local reproduction](attempt-cpu.md#a-long-queue-while-writes-were-quiet) recorded 109 GETs reaching the original bin floor in a read-only interval with unchanged publication counters. All 109 overlapped simultaneous gaps in both client workers and the separate storage poller. This is another way to reach the threshold. The original two-host run lacked this evidence.

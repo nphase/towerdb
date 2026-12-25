@@ -23,7 +23,7 @@ from spdk_group import env, ticks
 from tls import certificates
 
 
-def drive(output, proc, root, watch):
+def drive(output, proc, root, watch, client_trace=False):
     def cpu():
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
         return round((usage.ru_utime + usage.ru_stime)*1e9)
@@ -36,7 +36,7 @@ def drive(output, proc, root, watch):
         expected = [[part for v in row for part in (v, -1)] for row in expected]
     command = "TOWER.MGETPTTL" if paired else "MGET"
     host = "127.0.0.1"
-    trace = ["--trace-client"] if watch else []
+    trace = ["--trace-client"] if watch or client_trace else []
     cmd = ["taskset", "-c", "10,11", "./latency", *trace, "--churn-ms", "100", "--windows",
            "--poll-workers", "2", "--announce-start", "--tls", host, root/"server-ca.crt",
            root/"client.crt", root/"client.key", "6502", "20", "16000", "12", "7820"]
@@ -92,6 +92,7 @@ def drive(output, proc, root, watch):
         from target_watch import mark_origin
         mark_origin(origin)
         extra = dict(_origin=origin, call_cpu=call_cpu)
+    if watch or client_trace:
         marker, results = results.split(b"\n", 1)
         check(marker == f"LOOPBACK_START {origin}".encode(), "inconsistent client clock")
         lines = results.splitlines(keepends=True)
@@ -108,15 +109,21 @@ def drive(output, proc, root, watch):
 if __name__ == "__main__":
     path = Path(sys.argv[1])
     check(path.name in matched_mget_order() + paired_mget_order(), "unexpected trial")
+    client_trace = sys.argv[2:]==["--trace-client"] and path.name in paired_mget_order()
+    check(client_trace or len(sys.argv)==2,"unexpected trace option")
     watch = "arraywatch-" in path.name
     os.sched_setaffinity(0, {3})
     with tempfile.TemporaryDirectory() as name:
         root = Path(name)
         certificates(root)
-        row = run(path, lambda out, p: drive(out, p, root, watch), mtls=("127.0.0.1", root), capture=watch)
+        row = run(path, lambda out, p: drive(out, p, root, watch, client_trace),
+                  mtls=("127.0.0.1", root), capture=watch)
     row["sha256"] = {Path(f).name: hashlib.sha256(Path(f).read_bytes()).hexdigest()
                      for f in ("towerd", "latency", path/"client", path/"arrays")}
     destination = "before-target-stop" if watch else "verified"
+    if client_trace:
+        destination = "verified-trace"
+        row["requests_sha256"] = hashlib.sha256((path/"requests").read_bytes()).hexdigest()
     (path/destination).write_text(json.dumps(row, separators=(",", ":"))+"\n")
     validate(row)
     print("verified", path.name, row["GET"]["p99_ns"], row["checked"], flush=True)

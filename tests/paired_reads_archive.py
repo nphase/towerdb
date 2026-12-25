@@ -2,6 +2,7 @@
 """Verify paired read evidence against the ledgers and reject altered runs."""
 from contextlib import redirect_stdout
 from copy import deepcopy
+import gzip
 from io import StringIO
 from pathlib import Path
 import sys
@@ -11,6 +12,7 @@ sys.path.insert(0,str(root/"ci"))
 from paired_reads_report import (ARCHIVE, LANES, SLOT, SSD_FLOOR, concurrent_waits, progress,
                                  report, traffic, validate)
 from cycle_ledger import stream
+from paired_reads_trace import predecessors, replay, report as traced_report, TIMING
 
 
 def reject(fn,*args):
@@ -93,3 +95,18 @@ for name,(row,*rest) in runs.items():
     reject_change("passes",3,"scans",0,"owners","id_sum",1)
     for k in ("mgets","mget_paired","mget_reads","mget_shared","gets_during_mget","mget_collisions"):
         reject_change("passes",1,"counters",k,1)
+
+
+with redirect_stdout(StringIO()) as out:
+    traces,results,overlap,chains = traced_report()
+for block in out.getvalue().strip().split("\n\n"):
+    assert block in doc
+assert all(r["sha256"][k]==rows[0]["sha256"][k] for r in traces for k in ("towerd","latency"))
+assert sum(r[6] for r in results)==26026 and sum(r[4] for r in results)==26227
+assert overlap==[[4,6,"47.185920",824,842,7,20]]
+assert results[-1][-1]==0 and chains[-1][3:5]==[77,14]
+data = bytearray(gzip.decompress((ARCHIVE/"trace/4.bin.gz").read_bytes()))
+reject(replay,traces[-1],data[:-1])
+data[-TIMING.size] ^= 1
+reject(replay,traces[-1],data)
+reject(predecessors,[],b"",1,0)
