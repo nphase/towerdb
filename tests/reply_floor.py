@@ -45,6 +45,9 @@ for _ in range(150):
     prefix = [list(accumulate(reads[lane::lanes],initial=0)) for lane in range(lanes)]
     events = [(i,rng.randrange(THRESHOLD,2*FLOOR)) for i in range(len(reads)) if rng.randrange(5)==0]
     assert replay(prefix,events,step)==direct(reads,lanes,events,step)
+    # Removing the overlap with polling gaps can leave even a single ns.
+    trimmed = [(i,1+duration%THRESHOLD) for i,duration in events]
+    assert replay(prefix,trimmed,step,minimum=1)==direct(reads,lanes,trimmed,step)
 
 for invalid in ([(0,THRESHOLD-1)],[(2,THRESHOLD)],[(0,FLOOR),(0,FLOOR)],[(1,FLOOR),(0,FLOOR)]):
     try:

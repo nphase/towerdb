@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "socket_trace.hpp"
+#include "poll_gaps.hpp"
 #include "worker_progress.hpp"
 #include <memory>
 #include <iostream>
@@ -25,6 +26,27 @@ void reject() {
 } // namespace
 
 int main() {
+    // Exclude time spent inside the poll. Keep the exact budget edge,
+    // periodic retirement samples and an explicit overflow count.
+    using Gaps = tower::testing::PollGaps;
+    auto gaps = std::make_unique<Gaps>();
+    gaps->before_poll(1, 0, 0);
+    gaps->returned = 10;
+    gaps->before_poll(10 + Gaps::threshold - 1, 3, 1);
+    check(!gaps->count && gaps->turns == 1);
+    gaps->returned = Gaps::threshold * 2;
+    gaps->before_poll(Gaps::threshold * 3, 5, 2);
+    check(gaps->count == 1 && gaps->rows[0].start == gaps->returned &&
+          gaps->rows[0].previous_retired == 3 && gaps->rows[0].retired == 5 &&
+          gaps->rows[0].moved == 2 && gaps->rows[0].turns == 2);
+    gaps->returned = gaps->last + Gaps::period - 1;
+    gaps->before_poll(gaps->returned + 1, 5, 2);
+    check(gaps->count == 2 && gaps->rows[1].end == gaps->rows[0].end + Gaps::period);
+    gaps->count = std::size(gaps->rows);
+    gaps->returned = gaps->last;
+    gaps->before_poll(gaps->returned + Gaps::threshold, 6, 3);
+    check(gaps->lost == 1 && gaps->count == std::size(gaps->rows));
+
     unsetenv(variable);
     check(SocketTrace<ClientSocket>().samples().empty());
     for (auto value : {"", "-1", "2", "7x"}) {

@@ -54,12 +54,13 @@ int main(int argc, char** argv) {
     const bool pack = argc >= 2 && tower::View(argv[argc - 1]) == "--pack-appends";
     const auto profile = argc == 2 + int(pack) ? tower::View(argv[1]) : tower::View{};
     const bool pilot = profile == "--pilot", expanded = profile == "--expanded";
-    const bool sparse = profile == "--sparse";
+    const bool sparse = profile == "--sparse", spare = profile == "--spare";
     const bool windows = argc == 2 && tower::View(argv[1]) == "--window-pages";
-    if (argc != 1 + int(pack) && !pilot && !windows && !expanded && !sparse)
+    if (argc != 1 + int(pack) && !pilot && !windows && !expanded && !sparse && !spare)
         return 2;
     const size_t count = pilot ? 65536 : sparse ? 8650752 : expanded ? 6553600 : 4194304;
-    const size_t commands = (pilot ? 5 : 60) * 16000;
+    const size_t seconds = pilot ? 5 : spare ? 150 : 60;
+    const size_t commands = seconds * 16000;
     std::array<Owner, 4> owners{};
     std::array<std::array<Batch, 4>, 8> pending{};
     std::vector<uint8_t> route(count);
@@ -78,7 +79,7 @@ int main(int argc, char** argv) {
             worker[i].publish(owners[i]);
     // One extent per scheduled SET is an upper bound, even when
     // publication groups straddle an arrival-second boundary.
-    std::array<std::array<size_t, 4>, 60> upper{};
+    std::vector<std::array<size_t, 4>> upper(seconds);
     for (size_t lane = 0; lane < 16; ++lane) {
         std::mt19937 rng(42 + lane);
         for (size_t j = lane; j < commands; j += 16) {

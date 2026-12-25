@@ -57,7 +57,7 @@ def runtimes(data):
            "Total bytes","Verified"],out)
 
 
-def audit(row,expected,log,name):
+def audit(row,expected,log,name,*,spare=None):
     check(name in PILOTS+FULL,"unknown run")
     cleaner = row["cleaner"]
     policy = name.split("-")[0]
@@ -78,7 +78,7 @@ def audit(row,expected,log,name):
         merges += whole
         shrunk.append(pages)
     pilot = name in PILOTS
-    m = check_packed(row,expected,log,"small-pilot" if pilot else "small",shrunk=shrunk)
+    m = check_packed(row,expected,log,"small-pilot" if pilot else "small",shrunk=shrunk,spare=spare)
     ledger = wrapped(row,expected,row["pages"],full_pass=False,shrunk=shrunk)
     io = row["load_io"]
     for count,size,owner in zip(io["num_read_ops"],io["bytes_read"],row["loaded"],strict=True):

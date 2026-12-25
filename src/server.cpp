@@ -9,8 +9,11 @@
 #include "set_device.hpp"
 #ifdef TOWER_SPDK
 #include "nvme_layout.hpp"
-#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
+#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK) || defined(TOWER_GAP_CLOCK)
 #include "socket_trace.hpp"
+#endif
+#ifdef TOWER_GAP_CLOCK
+#include "poll_gaps.hpp"
 #endif
 #endif
 #include "reactor.hpp"
@@ -2415,7 +2418,16 @@ struct Server {
     OwnerWatch::Buffer* watch_buffer = nullptr;
     OwnerWatch::Timeline* watch_timeline = nullptr;
     OwnerWatch::PublicationLog* watch_publications = nullptr;
+#ifdef TOWER_GAP_CLOCK
+    testing::PollGaps* poll_gaps = nullptr;
+#endif
     void run() {
+#ifdef TOWER_GAP_CLOCK
+        scratch::SocketTrace<testing::PollGaps, 4> gaps("TOWER_GAP_FD");
+        if (gaps.samples().empty() || cfg.shards != 4 || !cfg.reactor || cfg.nvme_set.empty() ||
+            cfg.mtls_bind != "127.0.0.1" || cfg.format != Engine::Format::ring)
+            throw std::invalid_argument("poll gap timing requires four loopback ring owners");
+#endif
 #ifdef __linux__
         WatchMapping watches(cfg.owner_watch_fd, cfg.shards,
                              !cfg.nvme_set.empty() && cfg.format == Engine::Format::ring &&
@@ -2557,6 +2569,9 @@ struct Server {
                         try {
                             Server shard{cfg, &peers, i, &peers.inboxes[i]};
                             shard.requests = requests;
+#ifdef TOWER_GAP_CLOCK
+                            shard.poll_gaps = &gaps.samples()[i];
+#endif
 #if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
                             shard.sockets = sockets;
 #endif
@@ -2895,6 +2910,10 @@ struct Server {
                 before_poll = steady_clock::now();
             if (poll_return)
                 requests->gap(*poll_return, before_poll, owner, cpu_ns);
+#ifdef TOWER_GAP_CLOCK
+            poll_gaps->before_poll(scratch::stamp(), engine->checkpoints.retired_pages,
+                                   engine->ring_stats.relocated);
+#endif
             do {
                 bool spin = cfg.poll_us && steady_clock::now() < poll_until;
                 auto timeout = reactor ? reactor->timeout_ms() : 100;
@@ -2920,6 +2939,9 @@ struct Server {
                 if (cfg.adaptive_wake && inbox->notified())
                     break;
             } while (!stopping);
+#ifdef TOWER_GAP_CLOCK
+            poll_gaps->returned = scratch::stamp();
+#endif
             if (watch)
                 watch->mark('P'); // includes intentional waiting
             if (time_pass || requests || trace_pass)

@@ -32,7 +32,7 @@ def schedule(lanes=LANES, rounds=SECONDS*RATE//LANES):
     return rows
 
 
-def replay(prefix,events,step=STEP):
+def replay(prefix,events,step=STEP,*,minimum=THRESHOLD):
     """Every omitted exchange takes zero time, including previously queued ones."""
     lanes = len(prefix)
     period = lanes*step
@@ -53,7 +53,7 @@ def replay(prefix,events,step=STEP):
 
     for slot,duration in events:
         pos,lane = divmod(slot,lanes)
-        check(last[lane]<pos<len(prefix[lane])-1 and duration>=THRESHOLD,"invalid reply or order")
+        check(last[lane]<pos<len(prefix[lane])-1 and duration>=minimum>0,"invalid reply or order")
         charge(lane,pos)
         last[lane] = pos
         finish[lane] = max(slot*step,finish[lane])+duration

@@ -4,6 +4,8 @@
 
 Keeping only the slow **GET** reply intervals was enough to break the **250 µs** target in the same 10 minutes. Slow SET replies alone did so in four minutes. The next measurement should trace both commands across the client, network, owner and storage target. Making SETs instantaneous in an actual system could also shorten GETs that were blocked by writes. The replay keeps measured GET costs fixed and cannot predict that effect.
 
+[Four longer runs](spare-space.md#how-much-of-a-slow-reply-overlapped-a-gap) added server polling clocks. Across those runs 55.4% of slow reply time coincided with a gap of at least 250 µs on at least one server owner. The replay compares dropping a whole affected reply with subtracting only the overlap.
+
 ## Recorded workload
 
 The [four cleanup runs](record-packing.md), [six packed append trials](append-packing.md) and [larger client test](sparse-acks.md) used a shared ARM64 VM with a RAM-backed SPDK NVMe/TCP target. All used 16 TLS connections with one outstanding exchange each. Each minute scheduled 815,808 GETs and 144,192 SETs at 16,000 commands/s. Below, p99 and late counts come from the original measurements. The last two columns count individual reply intervals of at least 5 ms.

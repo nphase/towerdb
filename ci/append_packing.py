@@ -18,7 +18,7 @@ PILOTS = ("small-pilot","packed-pilot","control-pilot")
 TRIALS = ("control","packed","packed-repeat","control-repeat","small","expanded")
 
 
-def audit(row,expected,log,name,*,shrunk=(0,0,0,0)):
+def audit(row,expected,log,name,*,shrunk=(0,0,0,0),spare=None):
     mode = name.split("-")[0]
     pilot = name in PILOTS
     check(pilot or name in TRIALS or name=="sparse","unknown trial")
@@ -26,7 +26,12 @@ def audit(row,expected,log,name,*,shrunk=(0,0,0,0)):
     if mode=="sparse":
         pages = 375808
     population = mode if mode in ("expanded","sparse") else None
-    check_run(row,expected,log,pages,pilot=pilot,population=population)
+    gap_seconds = None
+    if spare is not None:
+        from spare_clock import geometry
+        check(mode=="small","unexpected layout for spare capacity comparison")
+        pages,gap_seconds = geometry(spare,pilot)
+    check_run(row,expected,log,pages,pilot=pilot,population=population,gap_seconds=gap_seconds)
     check_settlement(row,expected)
     a = row["append"]
     check(a["trial"]==mode and a["enabled"]==int(mode!="control") and a["reopened"]==0

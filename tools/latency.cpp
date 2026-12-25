@@ -1957,6 +1957,10 @@ int main(int argc, char** argv) try {
 #endif
     if (watch)
         watch->stop();
+#ifdef TOWER_GAP_CLOCK
+    if (watch && version_stream)
+        std::cout << "WATCH_ORIGIN " << ns(start.time_since_epoch()) << '\n';
+#endif
     if (watch_origin)
         std::cout << "WATCH_ORIGIN " << ns(start.time_since_epoch()) << '\n';
     if (watch && streaming)

@@ -32,7 +32,16 @@ def snapshot(info):
 
 
 @contextmanager
-def recordings(folder,commands,data,wire=False,progress=False,work=False):
+def recordings(folder,commands,data,wire=False,progress=False,work=False,*,gap_path=None):
+    if gap_path is not None:
+        from owner_watch import sealed_recording
+        from spare_clock import STRIDE, save
+        check(folder is None and sys.byteorder=="little","use the isolated socket timing build")
+        data["binaries"]["towerd_gaps"] = digest(Path("towerd_gaps"))
+        with sealed_recording(OWNERS*STRIDE) as fd:
+            yield {},dict(gap_fd=fd),None
+            save(fd,gap_path,data)
+        return
     if folder is None:
         yield {},{},None
         return
@@ -137,12 +146,15 @@ def settle(client,count,info):
 
 
 def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=False,work=False,
-             wrap=False,append_test=None,cleaner=None):
+             wrap=False,append_test=None,cleaner=None,spare=None):
     from resume_capacity import HOST, certificates, four_controllers, kill, resident, serve, target
     from route_trial import measure
     from stream_check import verify
 
     count,pages,seconds = (65536,12288,5) if pilot else (4194304,300032,60)
+    if spare:
+        check(not cleaner,"choose one cleaner experiment")
+        cleaner = "records"
     if cleaner:
         check(cleaner in ("groups","records") and not wrap and not append_test,"unexpected comparison")
         append_test = "small"
@@ -159,6 +171,9 @@ def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=F
             pages = 4608 if pilot else 171008
         else:
             pages = (6656 if append_test else 6144) if pilot else 263168
+    if spare:
+        from spare_clock import geometry
+        pages,seconds = geometry(spare,pilot)
     check(shutil.disk_usage(root).free > pages*4096*OWNERS+64*1024**2, "insufficient shared memory")
     images = {root/f"disk{i}":uuid.uuid4() for i in range(OWNERS)}
     for path in images:
@@ -184,10 +199,16 @@ def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=F
         cmd.insert(5,"--sparse-acks")
     if timing:
         cmd[3] = "./latency_packed"
+    if spare:
+        cmd[3] = "./latency_gaps"
     data = dict(keys=count,pages=pages,limit=limit,rate=RATE,seconds=seconds,
                 binaries={name:digest(Path(name)) for name in ("towerd",Path(cmd[3]).name)})
     folder = out.with_suffix(".clocks") if timing else None
-    with recordings(folder,seconds*RATE,data,wire,progress,work) as (device_opts,server_opts,fd), \
+    gap_path = out.with_suffix(".gaps.gz") if spare else None
+    if spare:
+        check(not gap_path.exists(),"choose a fresh gap recording path")
+        data["spare"] = dict(layout=spare)
+    with recordings(folder,seconds*RATE,data,wire,progress,work,gap_path=gap_path) as (device_opts,server_opts,fd), \
             target(root,images,"load",**device_opts) as device:
         load_options = [*options,"--pack-appends"] if pack else options
         if cleaner=="records":
@@ -202,8 +223,17 @@ def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=F
                                    env=dict(env,TOWER_PACKED_FD=str(fd)))
             else:
                 try:
+                    begin = time.monotonic_ns()
                     trial = measure(root,cmd,proc,capacity=True,timeout=900)
                     check(not trial["status"],"refused write")
+                    if spare:
+                        from owner_watch import extract_origin
+                        end = time.monotonic_ns()
+                        origin,stream = extract_origin((root/"client").read_bytes())
+                        check(begin<=origin and origin+seconds*10**9<=end,"bad schedule bounds")
+                        data["spare"].update(begin=begin,origin=origin,end=end)
+                        (root/"client").write_bytes(stream)
+                        del stream
                 except (subprocess.SubprocessError,ValueError):
                     if wrap and (root/"client").exists():
                         with out.with_suffix(".failed.txt").open("xb") as f:
@@ -292,6 +322,8 @@ if __name__=="__main__":
                           help="compare append packing or check a larger sparse acknowledgment run")
     geometry.add_argument("--cleaner",choices=("groups","records"),
                           help="compare whole groups and individual records on the smaller packed logs")
+    geometry.add_argument("--spare",choices=("narrow","wide"),
+                          help="vary free space at fixed packing settings and record socket polling gaps")
     cli.add_argument("--timing",action="store_true",help="use the isolated packed timing build")
     cli.add_argument("--transport",action="store_true",help="also record NVMe/TCP send and receive calls")
     cli.add_argument("--poll-group",action="store_true",help="add NVMe/TCP calls and target epoll intervals")
@@ -312,4 +344,4 @@ if __name__=="__main__":
         progress = args.poll_group or args.target_work
         wire = args.transport or progress
         exercise(Path(folder),args.out,args.pilot,args.timing or wire,args.independent,wire,progress,
-                 args.target_work,args.wrap,args.append_test,args.cleaner)
+                 args.target_work,args.wrap,args.append_test,args.cleaner,args.spare)

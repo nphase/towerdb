@@ -69,7 +69,7 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
           transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None, mtls=None, watch_fd=None, request_fd=None,
           allowed=cpus, scratch=None, expiry_watch=False, pulse=None, pulse_classes=None, step_watch=False,
           poll_fd=None, turn_watch=False, arrival_fd=None, cut=None, trigger_trial=False, rx_clock=False,
-          write_fd=None, packed_clock=False, send_fd=None):
+          write_fd=None, packed_clock=False, send_fd=None, gap_fd=None):
     cmd = command(n, *extra, mode=mode, allowed=allowed, seastar=seastar, limit=limit, transport=transport, meter=meter,
                   nvme_set=nvme_set, scratch=scratch)
     if trigger_trial:
@@ -82,6 +82,11 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
         assert expiry_watch and watch_fd is not None and mtls and transport == TRANSPORT and not nvme_set
         cmd[3] = "./towerd_steps"
     server_env = dict(env, LD_PRELOAD="libmimalloc.so.2") if mimalloc else env
+    if gap_fd is not None:
+        assert n == 4 and nvme_set and mtls[0] == "127.0.0.1" and cmd[3] == "./towerd"
+        assert "--initialize" in extra and not scratch and watch_fd is request_fd is None
+        cmd[3] = "./towerd_gaps"
+        server_env = dict(server_env,TOWER_GAP_FD=str(gap_fd))
     if write_fd is not None:
         assert n == 4 and nvme_set and mtls[0] == "127.0.0.1" and cmd[3] == "./towerd"
         assert request_fd is not None and write_fd != request_fd and not scratch
@@ -153,7 +158,7 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
     if publication_fd is not None:
         server_env = dict(server_env, TOWER_SCRATCH_PUBLICATION_FD=str(publication_fd))
     descriptors = (watch_fd, request_fd, socket_fd, reply_tcp_fd, publication_fd, pulse_fd,
-                   pulse_classes, poll_fd, arrival_fd, write_fd, send_fd)
+                   pulse_classes, poll_fd, arrival_fd, write_fd, send_fd, gap_fd)
     p = subprocess.Popen(cmd, env=server_env, stdout=stdout, stderr=errors,
                          pass_fds=tuple(fd for fd in descriptors if fd is not None))
     try:

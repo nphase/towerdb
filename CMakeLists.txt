@@ -422,6 +422,15 @@ if(OpenSSL_FOUND)
         target_include_directories(towerd_endpoints PRIVATE tests)
         target_include_directories(towerd_endpoints SYSTEM PRIVATE ${SPDK_INCLUDE_DIRS})
         target_link_libraries(towerd_endpoints PRIVATE towerdb Threads::Threads OpenSSL::SSL)
+        # Record socket poll gaps without allocating a trace per command.
+        add_executable(towerd_gaps EXCLUDE_FROM_ALL src/server.cpp)
+        target_compile_definitions(towerd_gaps PRIVATE TOWER_SERVER_TLS TOWER_GAP_CLOCK)
+        target_include_directories(towerd_gaps PRIVATE tests)
+        target_include_directories(towerd_gaps SYSTEM PRIVATE ${SPDK_INCLUDE_DIRS})
+        target_link_libraries(towerd_gaps PRIVATE towerdb Threads::Threads OpenSSL::SSL)
+        add_executable(latency_gaps EXCLUDE_FROM_ALL tools/latency.cpp)
+        target_compile_definitions(latency_gaps PRIVATE TOWER_CLIENT_TLS TOWER_GAP_CLOCK)
+        target_link_libraries(latency_gaps PRIVATE towerdb Threads::Threads OpenSSL::SSL)
         # Full-population timing uses only the callback poll per GET.
         add_executable(towerd_packed EXCLUDE_FROM_ALL src/server.cpp src/nvme.cpp)
         target_compile_definitions(towerd_packed PRIVATE TOWER_SERVER_TLS TOWER_EXPIRY_WATCH
@@ -661,6 +670,9 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME record_packing COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/record_packing.py
              $<TARGET_FILE:packed_pages> $<TARGET_FILE:packed_footprint>)
     add_test(NAME reply_floor COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/reply_floor.py)
+    add_test(NAME spare_timing COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/spare_timing.py)
+    add_test(NAME spare_space COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/spare_space.py
+             $<TARGET_FILE:packed_pages> $<TARGET_FILE:packed_footprint>)
     add_test(NAME trim_prefix COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/trim_prefix.py
              $<TARGET_FILE:towerd>)
     set_tests_properties(trim_prefix PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)

@@ -40,7 +40,7 @@ def schedule(path):
 
 
 def plan(counter,pilot=False,*,pack_appends=False,population=None):
-    check(population in (None,"expanded","sparse") and not (pilot and population),"choose one population")
+    check(population in (None,"expanded","sparse","spare") and not (pilot and population),"choose one population")
     args = [counter]+(["--pilot"] if pilot else ["--"+population] if population else [])
     if pack_appends:
         args.append("--pack-appends")
@@ -49,10 +49,10 @@ def plan(counter,pilot=False,*,pack_appends=False,population=None):
     return [tuple(map(int,line.split())) for line in rows]
 
 
-def check_run(row,expected,log,pages,*,pilot=False,initial=False,timing=False,population=None):
+def check_run(row,expected,log,pages,*,pilot=False,initial=False,timing=False,population=None,gap_seconds=None):
     """Check the workload and recovery evidence shared by both namespace sizes."""
     count = 65536 if pilot else {None:4194304,"expanded":6553600,"sparse":8650752}[population]
-    seconds = 5 if pilot else 60
+    seconds = gap_seconds if gap_seconds is not None else (5 if pilot else 60)
     v = row["verified"]
     digest,stream = log
     check(v.get("sparse_acks",0)==int(population=="sparse"),"unexpected acknowledgment format")
@@ -60,6 +60,10 @@ def check_run(row,expected,log,pages,*,pilot=False,initial=False,timing=False,po
           and row["seconds"]==seconds and row["rate"]==16000 and row["pages"]==pages and
           row["limit"]==count//4+8192 and v["expired"]==0,"unexpected population or geometry")
     builds = {"towerd","towerd_packed","tower_reads","latency_packed"} if timing else {"towerd","latency"}
+    if gap_seconds is not None:
+        check(not timing and not initial and not population and gap_seconds==(5 if pilot else 150),
+              "wrong poll clock workload")
+        builds = {"towerd","towerd_gaps","latency_gaps"}
     check(len(row["images"])==len(set(row["images"]))==4 and set(row["binaries"])==builds
           and all(len(bytes.fromhex(s))==32 for s in [*row["images"],*row["binaries"].values(),row["stream_sha256"]]),
           "bad run identities")

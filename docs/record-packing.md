@@ -94,7 +94,7 @@ The peak backlog at a second boundary was at most seven commands before cleaning
 
 [Replaying the slow replies](reply-floor.md) left more than 8,158 GETs at or above 47.186 ms in all four runs even when every reply shorter than 5 ms took zero time. Slow GET replies alone were enough to miss the 250 µs target in both record runs.
 
-Next, vary spare capacity with the cleaning policy fixed. Compare socket progress, queue growth, bytes and net pages freed over several full traversals. Use independent client and storage hosts before making latency decisions.
+[A follow-up with two log sizes](spare-space.md) fixed the cleaning policy, reversed test order and measured socket polling gaps over at least four full log lengths per owner. Copies per page freed fell to about 9.6 with more space. Scheduled GET p99 remained above 250 µs in every run.
 
 ## Recovery after process loss
 
