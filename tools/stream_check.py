@@ -265,8 +265,32 @@ def version_width(k):
     return 8192 if bucket == 0 else 512 if bucket < 16 else 128
 
 
+def version_draw(rng,keys):
+    draw = rng(32)
+    if keys >= 1<<32:
+        draw = (draw<<32) | rng(32)
+    return draw
+
+
+def verify_changes(f, versions, keys):
+    """Require every changed key in ID order, without scanning the untouched space."""
+    digest = hashlib.sha256(b"towerdb-sparse-acks-v1\0"+keys.to_bytes(8,"little"))
+    ordered = sorted(versions)
+    for base in range(0,len(ordered),128):
+        line = f.readline(4096)
+        group = ordered[base:base+128]
+        parts = line.split()
+        check(line.endswith("\n") and parts[:2] == ["CHANGES",str(base)] and
+              len(parts) == 2+2*len(group),"invalid changed-key chunk")
+        for i,k in enumerate(group):
+            v = versions[k]
+            check(parts[2*i+2]==str(k) and parts[2*i+3]==str(v),f"wrong changed entry at key {k}")
+            digest.update(k.to_bytes(8,"little")+v.to_bytes(8,"little"))
+    return digest
+
+
 def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wait_ms):
-    """Check version streams in one pass with one uint64 per key."""
+    """Replay dense histories or track only keys with acknowledged writes."""
     from cache_schedule import generator, payload
     from pcie_tail import bin_floor
     from reactor_report import validate_dispatch, validate_late
@@ -277,6 +301,10 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
     plan = dict(keys=keys,clients=sockets,rate=rate,seconds=duration,poll_workers=p["poll_workers"],
                 value_bytes=8192,key_bytes=256,versioned=1,stream_slots=16384,capacity=1,windows=1)
     variable = "version_mix" in p
+    sparse = "sparse_acks" in p
+    if sparse:
+        check(variable and rate*duration <= 4194304, "invalid sparse schedule")
+        plan.update(sparse_acks=1)
     if variable:
         owners = p.get("preload_owners",0)
         check(1 <= owners <= 64, "missing owner count for variable widths")
@@ -287,7 +315,7 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
     if popular:
         plan.update(hot_keys=popular,hot_percent=pct)
     check(p == plan and 1 <= p["poll_workers"] <= sockets <= min(64,keys) and
-          keys <= (8388608 if variable else 4194304) and
+          keys <= (100_000_000_000 if sparse else 8388608 if variable else 4194304) and
           keys%sockets == popular%sockets == 0 and 0 <= popular < keys and
           (0 < pct < 100 if popular else not pct) and 1 <= rate <= 10**7 and
           1 <= duration <= 604800, "invalid version stream plan")
@@ -301,7 +329,9 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
         check(set(preload) == {"groups","elapsed_ns"} and preload["elapsed_ns"] > 0 and
               (keys+31)//32 <= preload["groups"] <= min(keys,(keys+6*8*owners)//7), "invalid variable preload")
         widths = {n:dict(gets=0,sets=0) for n in (128,512,8192)}
-    versions = array("Q",[0])*keys
+    versions = {} if sparse else array("Q",[0])*keys
+    def version_at(k):
+        return versions.get(k,0) if sparse else versions[k]
     draws = [(generator(42+i),generator(1042+i)) for i in range(sockets)]
     counts = DeadlineCounts()
     hot = updated = maximum = blocked = other = own = peak = backlog = rss = over = 0
@@ -317,14 +347,14 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
             for j in range(start+(lane-start)%sockets,end,sockets):
                 frequent = popular and cohort(32)%100 < pct
                 base,width = (0,popular) if frequent else (popular,keys-popular)
-                k = base+rng(32)%(width//sockets)*sockets+lane
+                k = base+version_draw(rng,keys)%(width//sockets)*sockets+lane
                 read = rng(32)%100 < 85
                 if variable:
                     widths[version_width(k)]["gets" if read else "sets"] += 1
                 if read:
                     gets += 1
                     hot += int(frequent)
-                    updated += versions[k] != 0
+                    updated += version_at(k) != 0
                 else:
                     versions[k] = j+1
         check(w["second"] == second+1 and w["gets"] == gets and w["sets"] == rate-gets and
@@ -366,16 +396,20 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
     reads = take("GET")
     take("GET_SUM")
     history = take("HISTORY")
-    check(history == dict(changed_keys=keys-versions.count(0),updated_gets=updated),
+    changed = len(versions) if sparse else keys-versions.count(0)
+    check(history == dict(changed_keys=changed,updated_gets=updated),
           "wrong versioned read history")
-    digest = hashlib.sha256()
-    for base in range(0,keys,256):
-        prefix,offset,*values = f.readline().split() or ["",""]
-        check(prefix == "ACKS" and offset == str(base) and len(values) == min(256,keys-base),
-              "incorrect ACK chunk")
-        for k,v in enumerate(values,base):
-            check(v == str(versions[k]),f"wrong acknowledged version at key {k}")
-            digest.update(versions[k].to_bytes(8,"little"))
+    if sparse:
+        digest = verify_changes(f,versions,keys)
+    else:
+        digest = hashlib.sha256()
+        for base in range(0,keys,256):
+            prefix,offset,*values = f.readline().split() or ["",""]
+            check(prefix == "ACKS" and offset == str(base) and len(values) == min(256,keys-base),
+                  "incorrect ACK chunk")
+            for k,v in enumerate(values,base):
+                check(v == str(versions[k]),f"wrong acknowledged version at key {k}")
+                digest.update(versions[k].to_bytes(8,"little"))
     sets = take("SET")
     take("SET_SUM")
     take("CAPACITY")
@@ -399,17 +433,17 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
         for n,hits in widths.items():
             h = take(f"GET_{n}")
             sums = take(f"GET_{n}_SUM")
-            late = late_widths[f"bytes_{n}"]
+            width_late = late_widths[f"bytes_{n}"]
             check(h.keys()==reads.keys() and h["samples"]==hits["gets"] and
                   h["p50_ns"]<=h["p99_ns"]<=h["p999_ns"]<=h["p9999_ns"]<=h["max_ns"] and
                   max(h["rtt_p99_ns"],h["dispatch_p99_ns"])<=h["p99_ns"] and
                   sums.keys()==rows["GET_SUM"].keys() and sums["elapsed_ns"]==sums["dispatch_ns"]+sums["rtt_ns"]
-                  and late*TARGET_NS<=sums["elapsed_ns"]<=h["samples"]*h["max_ns"], "inconsistent width histogram")
+                  and width_late*TARGET_NS<=sums["elapsed_ns"]<=h["samples"]*h["max_ns"], "inconsistent width histogram")
             if h["samples"]:
-                meets_deadline(h["samples"],late,h["p99_ns"],h["max_ns"])
+                meets_deadline(h["samples"],width_late,h["p99_ns"],h["max_ns"])
             else:
-                check(not late and not h["max_ns"], "latency without reads for width")
-            hits.update(late=late,p99_ns=h["p99_ns"],p999_ns=h["p999_ns"],max_ns=h["max_ns"])
+                check(not width_late and not h["max_ns"], "latency without reads for width")
+            hits.update(late=width_late,p99_ns=h["p99_ns"],p999_ns=h["p999_ns"],max_ns=h["max_ns"])
         check(all(sum(rows[f"GET_{n}_SUM"][k] for n in widths)==v for k,v in rows["GET_SUM"].items()) and
               max(h["max_ns"] for h in widths.values())==maximum, "wrong per-size GET totals")
     check(not f.readline(), "trailing version stream data")
@@ -449,6 +483,8 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
                   peak_per_lane=stream["peak_per_lane"])
     if variable:
         result.update(version_mix=1,preload=preload,widths=widths)
+    if sparse:
+        result["sparse_acks"] = 1
     if "watch_cpu" in p:
         from version_watch import verify_chains
         result["watch"] = verify_chains(p,watch,rows,counts.late)
@@ -467,10 +503,11 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
         check(client.info().get("durability") == "durable","expected durable acknowledgments")
         ids = (i.to_bytes(8,"little")+bytes(range(248)) for i in range(keys))
         for k,got in enumerate(scan(client,ids)):
-            expected = payload(k,versions[k])
+            version = version_at(k)
+            expected = payload(k,version)
             if variable:
                 expected = expected[:version_width(k)]
-            check(got == expected,f"recovery mismatch key={k} version={versions[k]}")
+            check(got == expected,f"recovery mismatch key={k} version={version}")
             result["checked"] += 1
         check(result["checked"] == keys,"short recovery scan")
         if population_wait_ms is not None:

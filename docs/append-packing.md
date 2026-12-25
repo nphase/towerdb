@@ -87,7 +87,7 @@ The [earlier resident index test](word-index.md) used eight-byte keys with a dif
 
 The encoded records total 51.2 decimal TB including 20 bytes per record beyond the key and value. Packing reduces initial data bytes by 36.14%. Data TB sums the occupied pages across owners. Set TB sizes 64 equal namespaces to keep even the fullest log strictly below the specified cleaning trigger. It includes 512 rotating slots per owner, guard pages and the minimum reserve for admitting a batch before packing. Tag bits are the remaining fingerprint bits at the indicated geometry.
 
-The 75% figure of **79.359 TB** is an initial sizing estimate for this exact mix and batching order. It excludes extra headroom for sustained overwrites, growth and hardware provisioning. The largest live trial covered **0.0065536%** of the key target. The versioned client currently tracks at most 8,388,608 keys. A live test of 100 billion records still needs a scalable acknowledgment ledger for this workload, full storage allocation, churn, recovery and independent verification.
+The 75% figure of **79.359 TB** is an initial sizing estimate for this exact mix and batching order. It excludes extra headroom for sustained overwrites, growth and hardware provisioning. The largest live trial here covered 0.0065536% of the key target. A [follow-up with sparse acknowledgments](sparse-acks.md) passed the dense client's 8,388,608-key limit and verified 8,650,752 records. A live test of 100 billion records still needs full storage allocation, churn, recovery and independent verification.
 
 ## Reproduce
 

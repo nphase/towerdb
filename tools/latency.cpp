@@ -28,6 +28,7 @@
 #include "poll_gaps.hpp"
 #include "queue_origins.hpp"
 #include "sample_queue.hpp"
+#include "sparse_acks.hpp"
 #include "poll_watch.hpp"
 #include <csignal>
 #include <cstring>
@@ -294,6 +295,11 @@ int main(int argc, char** argv) try {
         --argc;
         ++argv;
     }
+    const bool sparse = variable && argc > 1 && std::string_view(argv[1]) == "--sparse-acks";
+    if (sparse) {
+        --argc;
+        ++argv;
+    }
     std::optional<uint64_t> live_first;
     if (argc > 2 && std::string_view(argv[1]) == "--live-range") {
         std::string_view first(argv[2]);
@@ -553,7 +559,7 @@ int main(int argc, char** argv) try {
                "PORT CLIENTS RATE SECONDS [KEYS [VALUE_BYTES [HOT_KEYS HOT_PERCENT]]]\n"
                "latency [--trace-arrivals] --versioned-capacity --windows --poll-workers N [--watch-cpu N] "
                "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
-               "latency {--versioned-capacity | --versioned-mix --preload-msetnx OWNERS} --windows-stream --poll-workers N [--watch-cpu N] "
+               "latency {--versioned-capacity | --versioned-mix [--sparse-acks] --preload-msetnx OWNERS} --windows-stream --poll-workers N [--watch-cpu N] "
                "[--auth | --tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
                "latency --trace-requests --versioned-capacity --windows-gaps --poll-workers N "
                "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
@@ -636,13 +642,20 @@ int main(int argc, char** argv) try {
     // bounded and use only a single outstanding request on each socket.
     // The streamed mixed-width run uses at most 64 MiB of ACKs. Keep
     // the existing 32 MiB ceiling for fixed-width and traced workloads.
-    if (versioned && (keys > (variable ? 8388608 : 4194304) || keys % clients || hot_keys % clients ||
+    if (versioned && ((sparse ? uint64_t(rate)*seconds > bench::SparseAcks::max_operations
+                             : keys > (variable ? 8388608 : 4194304)) || keys % clients || hot_keys % clients ||
                       !windows || pipeline_depth || trace_capacity ||
                       (version_stream && (!poll_workers || trace || dispatch_trace || watch_origin ||
                                           report_cpu >= 0 || (watch_cpu >= 0 && rate % clients))) ||
                       (relative_trace && (!transfers || !poll_workers))))
         return 2;
-    std::vector<uint64_t> acknowledged(versioned ? keys : 0);
+    std::vector<uint64_t> acknowledged(versioned && !sparse ? keys : 0);
+    std::optional<bench::SparseAcks> changes;
+    if (sparse)
+        changes.emplace(clients, uint64_t(rate) * seconds);
+    const auto version_at = [&](int lane, uint64_t key) {
+        return sparse ? changes->get(lane, key) : acknowledged[key];
+    };
 #ifdef TOWER_WRITE_CLOCK
     if (!version_stream || !tls || std::string_view(options[2]) != "127.0.0.1" ||
         clients != 16 || rate != 16000 || seconds > 270 || keys != 8192 || watch_cpu != 7)
@@ -827,6 +840,8 @@ int main(int argc, char** argv) try {
         std::cout << " versioned=1";
     if (variable)
         std::cout << " version_mix=1";
+    if (sparse)
+        std::cout << " sparse_acks=1";
     if (read_seconds)
         std::cout << " read_seconds=" << read_seconds;
     if (capture_cpu)
@@ -1133,9 +1148,7 @@ int main(int argc, char** argv) try {
                 l.record->empty = l.due_without_value ? 2 : int(l.waiting_value);
             l.waiting_value = l.due_without_value = false;
         }
-        uint64_t k = l.rng();
-        if (keys > UINT32_MAX)
-            k = (k << 32) | l.rng();
+        uint64_t k = bench::draw_key(l.rng, keys);
         if (churn) {
             const auto logical = interval.mixed_slot(j);
             l.read = interval.contains(j) || !mix::churn_write(logical);
@@ -1175,7 +1188,7 @@ int main(int argc, char** argv) try {
                 l.version_key = k;
                 if (variable)
                     l.width = version_class(k);
-                l.data = value(k, l.read ? acknowledged[k] : uint64_t(j + 1));
+                l.data = value(k, l.read ? version_at(i, k) : uint64_t(j + 1));
             } else
                 l.data = ping ? std::string("+PONG\r\n") : value(k);
         }
@@ -1220,9 +1233,13 @@ int main(int argc, char** argv) try {
 #endif
         if (versioned) {
             if (l.read)
-                updated_reads[i] += acknowledged[l.version_key] != 0;
-            else if (accepted)
-                acknowledged[l.version_key] = l.slot + 1;
+                updated_reads[i] += version_at(i, l.version_key) != 0;
+            else if (accepted) {
+                if (sparse)
+                    changes->accept(i, l.version_key, l.slot + 1);
+                else
+                    acknowledged[l.version_key] = l.slot + 1;
+            }
         }
         if (inbox_trace) {
             const auto& gap = gaps[l.slot];
@@ -2093,11 +2110,13 @@ int main(int argc, char** argv) try {
         uint64_t updated = 0;
         for (auto n : updated_reads)
             updated += n;
-        std::cout << "HISTORY updated_gets=" << updated << " changed_keys="
-                  << std::count_if(acknowledged.begin(), acknowledged.end(), [](auto v) { return v != 0; })
-                  << std::endl;
+        const auto changed = sparse ? changes->finish()
+                                    : std::count_if(acknowledged.begin(), acknowledged.end(), [](auto v) { return v != 0; });
+        std::cout << "HISTORY updated_gets=" << updated << " changed_keys=" << changed << std::endl;
         // The client has drained. Bound each line even for millions of keys.
-        if (version_stream)
+        if (sparse)
+            changes->write(std::cout);
+        else if (version_stream)
             for (size_t base = 0; base < acknowledged.size(); base += 256) {
                 std::cout << "ACKS " << base;
                 for (size_t k = base; k < std::min(base + 256, acknowledged.size()); ++k)

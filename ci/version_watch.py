@@ -5,20 +5,22 @@ from durable_report import check
 from pulse_report import SECOND, THRESHOLD, verify_progress
 
 
-def read_schedule(lanes):
+def read_schedule(lanes,keys=0):
     """Look up read/write choices in increasing slot order on each lane."""
     generators = [generator(42+i) for i in range(lanes)]
     drawn = [-1]*lanes
     is_get = [False]*lanes
 
     def read(slot):
-        # The key draw always consumes one word. Hot set selection has
+        # Large populations consume two words per key. Hot set selection has
         # a separate generator. The last follower may start the next chain.
         lane = slot%lanes
         check(drawn[lane] <= slot//lanes,"out of order socket history")
         rng = generators[lane]
         while drawn[lane]<slot//lanes:
             rng(32)
+            if keys >= 1<<32:
+                rng(32)
             is_get[lane] = rng(32)%100 < 85
             drawn[lane] += 1
         return is_get[lane]
@@ -32,7 +34,7 @@ def verify_chains(plan, watch, rows, late):
     lanes,rate = plan["clients"],plan["rate"]
     n = rate*plan["seconds"]
     finish = plan["seconds"]*SECOND+rows["LOAD"]["drain_ns"]
-    read = read_schedule(lanes)
+    read = read_schedule(lanes,plan.get("keys",0))
     previous,reads,blocked,long_reads = -1,0,0,0
     horizons = [-1]*lanes
     prior = [0]*lanes

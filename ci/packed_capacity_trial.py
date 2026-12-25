@@ -143,14 +143,16 @@ def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=F
     from stream_check import verify
 
     count,pages,seconds = (65536,12288,5) if pilot else (4194304,300032,60)
-    if append_test=="expanded":
-        check(not pilot,"the expanded population is a full run")
-        count = 6553600
-    pack = append_test in ("packed","small","expanded")
+    if append_test in ("expanded","sparse"):
+        check(not pilot,"the larger populations require full runs")
+        count = 8650752 if append_test=="sparse" else 6553600
+    pack = append_test in ("packed","small","expanded","sparse")
     wrap = wrap or bool(append_test)
     if wrap:
         check(not timing and not independent,"use the ordinary build for turnover")
-        if append_test=="small":
+        if append_test=="sparse":
+            pages = 375808
+        elif append_test=="small":
             pages = 4608 if pilot else 171008
         else:
             pages = (6656 if append_test else 6144) if pilot else 263168
@@ -175,6 +177,8 @@ def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=F
     cmd = ["taskset","-c","7,10,11","./latency","--versioned-mix","--preload-msetnx","4",
            "--windows-stream","--poll-workers","2","--watch-cpu","7","--tls",HOST,root/"server-ca.crt",
            root/"client.crt",root/"client.key","6502","16",str(RATE),str(seconds),str(count),"8192"]
+    if append_test=="sparse":
+        cmd.insert(5,"--sparse-acks")
     if timing:
         cmd[3] = "./latency_packed"
     data = dict(keys=count,pages=pages,limit=limit,rate=RATE,seconds=seconds,
@@ -264,8 +268,8 @@ if __name__=="__main__":
     cli.add_argument("--pilot",action="store_true")
     geometry = cli.add_mutually_exclusive_group()
     geometry.add_argument("--wrap",action="store_true",help="use smaller namespaces with scaled, packed cleaning")
-    geometry.add_argument("--append-test",choices=("control","packed","small","expanded"),
-                          help="compare append packing at equal capacity, on smaller images or with more keys")
+    geometry.add_argument("--append-test",choices=("control","packed","small","expanded","sparse"),
+                          help="compare append packing or check a larger sparse acknowledgment run")
     cli.add_argument("--timing",action="store_true",help="use the isolated packed timing build")
     cli.add_argument("--transport",action="store_true",help="also record NVMe/TCP send and receive calls")
     cli.add_argument("--poll-group",action="store_true",help="add NVMe/TCP calls and target epoll intervals")

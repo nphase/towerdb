@@ -39,9 +39,9 @@ def schedule(path):
         return digest.hexdigest(),json.loads(json.dumps(result))
 
 
-def plan(counter,pilot=False,*,pack_appends=False,expanded=False):
-    check(not (pilot and expanded),"choose one population")
-    args = [counter]+(["--pilot"] if pilot else ["--expanded"] if expanded else [])
+def plan(counter,pilot=False,*,pack_appends=False,population=None):
+    check(population in (None,"expanded","sparse") and not (pilot and population),"choose one population")
+    args = [counter]+(["--pilot"] if pilot else ["--"+population] if population else [])
     if pack_appends:
         args.append("--pack-appends")
     rows = subprocess.check_output(args,text=True).splitlines()
@@ -49,11 +49,13 @@ def plan(counter,pilot=False,*,pack_appends=False,expanded=False):
     return [tuple(map(int,line.split())) for line in rows]
 
 
-def check_run(row,expected,log,pages,*,pilot=False,initial=False,timing=False,expanded=False):
+def check_run(row,expected,log,pages,*,pilot=False,initial=False,timing=False,population=None):
     """Check the workload and recovery evidence shared by both namespace sizes."""
-    count,seconds = (65536,5) if pilot else (6553600 if expanded else 4194304,60)
+    count = 65536 if pilot else {None:4194304,"expanded":6553600,"sparse":8650752}[population]
+    seconds = 5 if pilot else 60
     v = row["verified"]
     digest,stream = log
+    check(v.get("sparse_acks",0)==int(population=="sparse"),"unexpected acknowledgment format")
     check(row["keys"]==v["checked"]==v["persistent"]==sum(p[0] for p in expected)==count
           and row["seconds"]==seconds and row["rate"]==16000 and row["pages"]==pages and
           row["limit"]==count//4+8192 and v["expired"]==0,"unexpected population or geometry")

@@ -46,6 +46,13 @@ with redirect_stdout(StringIO()) as tables:
 doc = (root/"docs/append-packing.md").read_text()
 parts = tables.getvalue().strip().split("\n\n")
 assert len(parts)==6 and all(part in doc for part in parts)
+with redirect_stdout(StringIO()) as sparse_tables:
+    sparse = report(sys.argv[1],sparse_only=True)
+sparse_doc = (root/"docs/sparse-acks.md").read_text()
+sparse_parts = sparse_tables.getvalue().strip().split("\n\n")
+assert len(sparse_parts)==6 and all(part in sparse_doc for part in sparse_parts)
+assert sparse["sparse"][0]["binaries"]["towerd"]==runs["control"][0]["binaries"]["towerd"]
+runs.update(sparse)
 for layout in ("ordinary","packed"):
     data = max(o[layout]["pages"] for o in full["owners"])
     for pct in (75,95):
@@ -61,6 +68,8 @@ for name,(row,expected,log,_) in runs.items():
     if count not in shapes:
         shapes[count] = measure(counter,0,count,4,2)
     compare_live(row,shapes[count])
+    if name=="sparse":
+        reject(audit,change(row,("verified","sparse_acks"),-1),expected,log,name)
     reject(compare_live,change(row,("append","preload",0,"commands"),1),shapes[count])
     for path in (("append","enabled"),("append","reopened"),("append","preload",1,"pages"),
                  ("append","preload",2,"commits"),("open_io","bytes_written",1),("verified","checked"),

@@ -177,6 +177,8 @@ Choose the smallest depth that meets the tail target at the required rate. If no
 
 [Reusing the records already in each publication](append-packing.md) saved 36.38% of initial data pages without a batching timer. Counting both bytes and I/Os mattered. Load commands rose 7.54% and startup load times moved in opposite directions across the two pairs. At 6,553,600 keys the cleaner copied 28.18 pages per net page freed. Measure spare capacity through several cleaning cycles before trading it for more records.
 
+[The sparse workload client](sparse-acks.md#how-the-client-checks-acknowledgments) gives each socket a separate preallocated table and sorts only after the run. At 8,650,752 keys this kept a minute's acknowledgment table to 15.36 MB. The live run still missed the GET target with cleaning idle. Account for the client queue separately from reply time when evaluating storage or reactor changes.
+
 ## Decision rule
 
 Use the [85/15 workload](performance.md#hot-and-cold-get-workload) with 8 KiB values, durable writes and verified responses. Reverse trial order, repeat with uniform traffic and a working set larger than cache, and include checkpoint activity. Report scheduled GET P99 and P99.9, SET P99, achieved rate, rejections and CPU cost together. Keep changes experimental if a gain disappears on reversal, drops requests, delays maintenance indefinitely or weakens acknowledged-write recovery. RAM-backed tests establish ordering. Physical NVMe latency and power-loss behavior require separate validation.

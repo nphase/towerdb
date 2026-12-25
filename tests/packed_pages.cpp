@@ -54,10 +54,11 @@ int main(int argc, char** argv) {
     const bool pack = argc >= 2 && tower::View(argv[argc - 1]) == "--pack-appends";
     const auto profile = argc == 2 + int(pack) ? tower::View(argv[1]) : tower::View{};
     const bool pilot = profile == "--pilot", expanded = profile == "--expanded";
+    const bool sparse = profile == "--sparse";
     const bool windows = argc == 2 && tower::View(argv[1]) == "--window-pages";
-    if (argc != 1 + int(pack) && !pilot && !windows && !expanded)
+    if (argc != 1 + int(pack) && !pilot && !windows && !expanded && !sparse)
         return 2;
-    const size_t count = pilot ? 65536 : expanded ? 6553600 : 4194304;
+    const size_t count = pilot ? 65536 : sparse ? 8650752 : expanded ? 6553600 : 4194304;
     const size_t commands = (pilot ? 5 : 60) * 16000;
     std::array<Owner, 4> owners{};
     std::array<std::array<Batch, 4>, 8> pending{};
