@@ -88,6 +88,8 @@ When the server enables [`--reclaim-headroom`](headroom.md), the routed load als
 
 ## Resumable initial loads
 
+For a client interruption during **verification**, use a separate [scan journal](operations.md#resuming-a-recovery-scan). The load checkpoint below tracks writes. A scan journal tracks reads on one read-only server start. After churn, keep the original witness and log and use `live_churn.py verify` or `verify-cut` with the scan journal.
+
 Use the same isolated durable fixture as above. Keep the journal on the independent client and let only one loader access the test database. Set `--checkpoint-keys` from 1 through 1,048,576 to choose how much progress to record per commit. Use `--progress` on a checkpointed load or resume to log each committed cursor to standard error. The filename extension has no effect. This example uses the last million IDs in the 100B range. Size storage and the per-owner key limit for the entire range before starting.
 
 ```sh

@@ -29,6 +29,14 @@ uint64_t number(uint64_t low, uint64_t high) {
     return value;
 }
 
+// A slice addresses positions in the full scan, never a new population.
+// In particular a churn receipt still uses the original permutation width.
+struct Range {
+    uint64_t begin, end;
+    Range(bool ranged, uint64_t count)
+        : begin(ranged ? number(0, count - 1) : 0), end(ranged ? number(begin + 1, count) : count) {}
+};
+
 struct Plan {
     uint64_t first = number(0, bench::live::limit - 1);
     uint64_t count = number(1, bench::live::limit - first);
@@ -36,11 +44,12 @@ struct Plan {
     uint64_t commands = number(0, 604800ULL * 10000000);
     bool expiry = number(0, commands != 0), cut = number(0, commands != 0);
     bool paired = number(0, 1);
+    Range range;
     std::vector<uint64_t> prefix;
     std::set<uint64_t> pending;
     std::optional<Schedule> schedule;
 
-    explicit Plan(bool owner_lanes) {
+    Plan(bool owner_lanes, bool ranged) : range(ranged, count) {
         const auto sockets = number(cut ? 20 : 0, commands ? std::min(count, uint64_t(500)) : 0);
         const auto unresolved = number(0, cut ? sockets : 0);
         if (commands % 20 || sockets % 20)
@@ -94,7 +103,7 @@ std::vector<Counts> scan(const Plan& plan, const Values& values, const bench::En
                 check_start(socket, recovery_id);
                 std::vector<Counts> counts(plan.owners);
                 std::vector<bench::ValueBatch> batches(plan.owners, bench::ValueBatch(plan.paired));
-                for (uint64_t n = w; n < plan.count && !stop.load(); n += plan.workers) {
+                for (uint64_t n = plan.range.begin + w; n < plan.range.end && !stop.load(); n += plan.workers) {
                     const auto r = plan.schedule
                         ? plan.schedule->recovered(n, plan.commands, plan.prefix, plan.cut)
                         : Schedule::Recovered{n, 0, 0, 0};
@@ -141,13 +150,14 @@ std::vector<Counts> scan(const Plan& plan, const Values& values, const bench::En
 struct SparsePlan {
     uint64_t keys = number(1, bench::live::limit);
     size_t owners = number(1, 64), workers = number(1, 64);
-    uint64_t changed = number(0, keys);
+    Range range;
+    uint64_t changed = number(0, range.end - range.begin);
     std::set<uint64_t> pending;
 
-    SparsePlan() {
-        const auto n = number(0, std::min<uint64_t>(keys, 64 * 16));
+    explicit SparsePlan(bool ranged) : range(ranged, keys) {
+        const auto n = number(0, std::min<uint64_t>(range.end - range.begin, 64 * 16));
         for (uint64_t i = 0; i < n; ++i)
-            if (!pending.insert(number(0, keys - 1)).second)
+            if (!pending.insert(number(range.begin, range.end - 1)).second)
                 throw std::invalid_argument("duplicate pending ID");
     }
 };
@@ -155,21 +165,22 @@ struct SparsePlan {
 class SparseStream {
     const SparsePlan& plan;
     std::mutex lock;
-    uint64_t next = 0, remaining, lower = 0;
+    uint64_t next, remaining, lower;
     std::optional<uint64_t> id;
   public:
-    explicit SparseStream(const SparsePlan& p) : plan(p), remaining(p.changed) {}
+    explicit SparseStream(const SparsePlan& p)
+        : plan(p), next(p.range.begin), remaining(p.changed), lower(p.range.begin) {}
 
     bool take(uint64_t& first, std::vector<uint64_t>& versions) {
         std::lock_guard guard(lock);
-        if (next == plan.keys)
+        if (next == plan.range.end)
             return false;
         first = next;
-        next = std::min(next + 4096, plan.keys);
+        next = std::min(next + 4096, plan.range.end);
         versions.assign(next - first, 0);
         while (remaining) {
             if (!id)
-                id = number(lower, plan.keys - 1);
+                id = number(lower, plan.range.end - 1);
             if (*id >= next)
                 break;
             versions.at(*id - first) = number(1, 1ULL << 43);
@@ -177,7 +188,7 @@ class SparseStream {
             id.reset();
             --remaining;
         }
-        if (next == plan.keys) {
+        if (next == plan.range.end) {
             std::string extra;
             if (remaining || std::cin >> extra || !std::cin.eof())
                 throw std::invalid_argument("unexpected sparse scan data");
@@ -277,6 +288,13 @@ int main(int argc, char** argv) try {
         argc -= 2;
         argv += 2;
     }
+    const bool ranged = argc > 1 && std::string_view(argv[1]) == "--scan-range";
+    if (ranged) {
+        if (recovery_id.empty())
+            throw std::invalid_argument("range verification requires a read-only server id");
+        --argc;
+        ++argv;
+    }
     const bool owner_lanes = argc == 6 && std::string_view(argv[1]) == "--owner-lanes";
     const bool sparse = argc == 6 && std::string_view(argv[1]) == "--sparse";
     if (owner_lanes || sparse) {
@@ -292,9 +310,9 @@ int main(int argc, char** argv) try {
     std::optional<SparsePlan> sparse_plan;
     std::optional<Values> values;
     if (sparse) {
-        sparse_plan.emplace();
+        sparse_plan.emplace(ranged);
     } else {
-        plan.emplace(owner_lanes);
+        plan.emplace(owner_lanes, ranged);
         std::string seed, extra;
         if (!(std::cin >> seed) || std::cin >> extra)
             throw std::invalid_argument("invalid scan input");

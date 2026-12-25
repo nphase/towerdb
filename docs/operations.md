@@ -41,6 +41,24 @@ Each read-only start generates a public identifier shared across its owners. The
 
 Time continues to pass during verification. Expired keys disappear from reads at their deadlines. The bounded expiry sweep removes their index entries in memory, so `DBSIZE` may lag. The on-media history stays intact. Use a reliable clock across restarts. A read-only process restart exercises replay and network verification. Physical power interruption and an independent restore are separate tests.
 
+## Resuming a recovery scan
+
+To keep completed work if a verification client dies, add `--scan-journal` to a native verification command. Keep the journal on a trusted local disk on the surviving client. Choose a fresh path separate from the workload witness, load checkpoint and scratch directory. Leave the recovered server running with `--read-only` throughout.
+
+```sh
+python3 -B tools/sparse_epochs.py verify /witness/run01 tower-test 6502 /private/client \
+    --continuous --scratch /witness/scratch --native-verifier ./build/live_verify \
+    --verify-workers 4 --verify-stats --scan-journal /witness/run01.scan
+```
+
+The same option works with `live_capacity.py verify`, `live_churn.py verify` and `live_churn.py verify-cut`. It implies `--require-read-only`. Run the same command again after a client interruption. The verifier checks the server start, native executable, expected data and scan settings before reusing any work. A new server start requires a new journal and a complete scan. If the journal is damaged, preserve it for investigation and use a fresh path. Keep the original witness in every case.
+
+By default each range covers 16,777,216 positions. Set `--scan-chunk-keys` before the first run to trade the amount of repeated work for more frequent connections and commits. For churn, a position follows the original workload permutation. Each successful nonfinal range commits the next position and cumulative per-owner counts in a single SQLite row. The client then prints `scan_checkpoint` to standard error. Sparse verification still rebuilds the expected versions from the witness and reads the sorted changed IDs to match the journal.
+
+Only a successful exit with the final report counts as a pass. Every invocation rechecks the last range, resolves every uncertain write against the ledger, checks the final key count and confirms the same read-only start. Even rerunning a successful command repeats these checks. To reread every byte, use a fresh journal or omit the option.
+
+In the final JSON, `scan_resume.previous_positions` includes positions deferred for uncertain writes. `reused_checks` excludes them and `current_checks` includes them. Owner totals cover the full population. Use the current checks with the current invocation's elapsed time when calculating throughput.
+
 ## Offline shard-set backup and restore
 
 Use [snapshot.py](../tools/snapshot.py) with Python 3.8+ and the matching build of towerctl. Stop the file-backed server and keep it stopped until backup completes. Supply the original per-shard capacity and shard count. Use new paths under trusted directories. In this example the original files are db.2.0 and db.2.1, with 4,096 pages and 1,024 keys per shard.

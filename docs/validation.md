@@ -192,6 +192,8 @@ The [original MGET series](async-mget.md#concurrent-encrypted-traffic) and [matc
 
 ## Recent latency and capacity checks
 
+The [scan checkpoint test](../tests/scan_checkpoint.py) kills a client during its second range, checks reuse across 100 billion synthetic positions and rejects invalid counts, corrupted state, competing clients and changed inputs. The [TLS fixtures](../tests/native_tls.py) exercise the [operator procedure](operations.md#resuming-a-recovery-scan) on small databases with actual values, expiries, interrupted writes and server restarts. Count only the keys actually read from the server as evidence of capacity.
+
 [Shared cleanup and SET publication](join-cleanup.md) passed 3,630 simulated interruptions and 240 controls. All 240 interruptions after acknowledgment recovered the new value. Both runtime directions passed 480 cold key checks in total. Fifteen of sixteen mixed runs passed the cold activity audit, covering 240,000 verified keys. All four runs that let cleanup finish had zero writes during recovery. The failed run still appears in the latency results. Its counters were lost. A [controlled one-page difference](join-cleanup.md#one-unexplained-cold-audit) reproduced an idle cleanup with an intact value. Physical power loss and the cause of the original failure remain open.
 
 [Large-address recovery](dense-index.md#recovery-at-the-end-of-a-large-namespace) passed eight native and Seastar restarts at 8, 10, 12 and 14 tag bits. Both offline index widths and the server rejected all eight deliberately damaged images. The devices were sparse and contained three live records each.

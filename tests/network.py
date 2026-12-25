@@ -70,15 +70,21 @@ class Reopened(Client):
     def pttl(self, key):
         self.commands.append(("PTTL", key))
 
+    def config_get(self, key):
+        self.commands.append(("CONFIG", "GET", key))
+
     def execute(self):
         commands, self.commands = self.commands, []
         self.socket.sendall(b"".join(encode(*args) for args in commands))
         values = []
-        for verb, _ in commands:
+        for verb, *_ in commands:
             data = reply(self.stream)
             if verb == "PTTL":
                 assert data.startswith(b":")
                 data = int(data[1:])
+            if verb == "CONFIG":
+                assert len(data) == 2
+                data = {data[0]: data[1]}
             values.append(data)
         return values
 

@@ -582,6 +582,12 @@ def live_churn(root, owners, latency):
                               "--require-read-only", *flags)
             assert checked["count"] == count and checked["recovery_id"].startswith("r")
         before = checked["recovery_id"]
+        options = [*paired, "--scan-journal", root/"initial.scan", "--scan-chunk-keys", "37"]
+        for previous in (0, 111):
+            resumed = execute("live_capacity.py", "verify", journal, HOST, str(port), root, *options)
+            assert resumed["recovery_id"] == before and resumed["count"] == count
+            assert resumed["scan_resume"] == dict(chunk_keys=37, previous_positions=previous,
+                                                   reused_checks=previous, current_checks=count-previous)
         print("verified protected capacity range", first, count, flush=True)
     with serve(root, owners, "--ring", prefix="live") as (port, server):
         endpoint = [HOST, str(port), root]
@@ -613,6 +619,14 @@ def live_churn(root, owners, latency):
         protected = compare("verify", journal, log, HOST, str(port), root, "--require-read-only")
         assert protected["checked"] == count and protected["expired"] > 0
         assert protected["recovery_id"] != before
+        assert b"different read-only start" in execute("live_capacity.py", "verify", journal, HOST,
+                                                       str(port), root, *options, fail=True)
+        options = [*paired, "--scan-journal", root/"churn.scan", "--scan-chunk-keys", "37"]
+        for previous in (0, 111):
+            resumed = execute("live_churn.py", "verify", journal, log, HOST, str(port), root, *options)
+            assert resumed["owner_counts"] == protected["owner_counts"]
+            assert resumed["scan_resume"] == dict(chunk_keys=37, previous_positions=previous,
+                                                   reused_checks=previous, current_checks=count-previous)
         print("verified protected expiry scan", protected["checked"], protected["expired"], flush=True)
     with serve(root, owners, "--ring", "--durability", "durable", prefix="live") as (port, _):
         args = [HOST, str(port), root]
@@ -820,10 +834,21 @@ def live_churn(root, owners, latency):
                 assert server.wait(10) == -signal.SIGKILL
                 assert client.returncode and not out and b"sealed for verify-cut" in err, err
                 assert PASSWORD.encode() not in err
+        with serve(root, owners, "--ring", "--read-only", prefix=prefix) as (port, _):
+            scan_options = [*paired, "--scan-journal", root/f"{prefix}.scan", "--scan-chunk-keys", "41"]
+            for previous in (0, 123):
+                protected = execute("live_churn.py", "verify-cut", journal, log,
+                                    HOST, str(port), root, *scan_options)
+                resumed = protected["scan_resume"]
+                assert resumed["previous_positions"] == previous
+                assert resumed["reused_checks"] + resumed["current_checks"] == 140
+                assert resumed["current_checks"] >= len(protected["interrupted"]["pending"])
         with serve(root, owners, "--ring", "--durability", "durable", prefix=prefix) as (port, _):
             endpoint = [HOST, str(port), root]
             execute("live_churn.py", "verify", journal, log, *endpoint, fail=True)
             recovered = compare("verify-cut", journal, log, *endpoint)
+            assert protected["owner_counts"] == recovered["owner_counts"]
+            assert protected["pending_outcomes"] == recovered["pending_outcomes"]
             cut = recovered["interrupted"]
             if prefix == "cut20" and cut_policy:
                 assert recovered["live"]["poll_policy"] == 4 and b"POLL_POLICY " not in log.read_bytes()
@@ -1019,6 +1044,54 @@ def sparse_verifier(root, owners, binary):
             result = subprocess.run(cmd, input=f"{port} {keys} {owners} 2 {tail}".encode(),
                                     capture_output=True, timeout=10)
             assert result.returncode and not result.stdout and PASSWORD.encode() not in result.stderr
+    import native_scan
+    with serve(root, owners, "--ring", "--word-index", "--read-only", prefix="scan") as (port, _), \
+         connect(context(root), port) as (sock, stream), state(root) as db, \
+         patch.dict(os.environ, TOWER_PASSWORD=PASSWORD):
+        authenticate(sock, stream)
+        client = Client(sock, stream)
+        args.port = port
+        args.scan_journal = root/"pending.scan"
+        args.scan_chunk_keys = 83
+        with db:
+            db.executemany("INSERT INTO versions VALUES (?,?)", changed.items())
+        part = native_scan.sparse_range
+        calls = []
+
+        def interrupt(*fields):
+            calls.append(fields[-1])
+            if len(calls) == 2:
+                raise ConnectionError("interrupted after the first range")
+            return part(*fields)
+
+        def verify():
+            return verify_population(client, db, keys, pending, attempts=attempts, native=native,
+                                     owners=owners, require_read_only=True)
+
+        with patch.object(native_scan, "sparse_range", interrupt):
+            try:
+                verify()
+            except ConnectionError:
+                assert calls == [[0, 83], [83, 166]]
+            else:
+                raise AssertionError("missing interrupted native range")
+        # Even a change in the sealed prefix must invalidate this cursor.
+        with db:
+            db.execute("UPDATE versions SET version=41 WHERE id=1")
+        try:
+            verify()
+        except ValueError as error:
+            assert "expected data" in str(error)
+        else:
+            raise AssertionError("accepted different confirmed versions")
+        with db:
+            db.execute("UPDATE versions SET version=42 WHERE id=1")
+        for prior in (83, 249):
+            restored = verify()
+            assert restored["pending_published"] == 3 and restored["pending_attempted"] == 2
+            assert restored["scan_resume"] == dict(chunk_keys=83, previous_positions=prior,
+                                                   reused_checks=prior-2, current_checks=keys-prior+2)
+        print("verified resumed pending writes", restored["checked"], restored["pending_published"], flush=True)
     print("verified sparse scan failures and ordered pending writes", flush=True)
 
 
@@ -1064,6 +1137,38 @@ def sparse_epochs(root, owners, latency, continuous=False, depth=0):
             stats = measured[-1].pop("scan")
             assert measured == result and stats["elapsed_ns"] > 0 and stats["workers"] == int(workers)
             assert sum(stats["owners"]["checked"]) == 1024
+        cursor = root/f"{prefix}.scan"
+        checkpoint = ["--native-verifier", verifier, "--verify-workers", "2", "--scan-journal",
+                      cursor, "--scan-chunk-keys", "151", "--verify-stats"]
+        if depth:
+            import select
+            with subprocess.Popen([sys.executable, "-B", tool, "verify", journal, *flags, HOST,
+                                   str(port), root, *checkpoint], env=environment(root),
+                                  stderr=subprocess.PIPE, stdout=subprocess.DEVNULL) as proc:
+                try:
+                    assert select.select([proc.stderr], [], [], 30)[0]
+                    assert proc.stderr.readline().strip() == b"scan_checkpoint=151 population=1024"
+                finally:
+                    proc.kill()
+                assert proc.wait(10) == -signal.SIGKILL
+        for repeat in range(2):
+            measured = run("verify", HOST, str(port), root, *checkpoint)
+            resume = measured[-1].pop("scan_resume")
+            assert measured[-1].pop("recovery_id") == marker
+            totals = measured[-1].pop("scan")["owners"]
+            assert sum(totals["checked"]) == 1024 and sum(totals["id_sum"]) == 1023*512
+            assert measured == result
+            prior = resume["previous_positions"]
+            assert prior % 151 == 0 and (prior > 0) == bool(repeat or depth)
+            assert not repeat or prior == 906
+            assert resume["reused_checks"] == prior and resume["current_checks"] == 1024-prior
+            print("verified scan resume", prefix, prior, 1024-prior, flush=True)
+    with serve(root, owners, "--ring", "--word-index", "--read-only", prefix=prefix) as (port, _):
+        denied = subprocess.run([sys.executable, "-B", tool, "verify", journal, *flags, HOST,
+                                 str(port), root, *checkpoint], env=environment(root), timeout=30,
+                                capture_output=True)
+        assert denied.returncode and b"different read-only start" in denied.stderr
+        assert b'"checked"' not in denied.stdout
     assert replay[:-1] == result[:-1]
     assert rows == (replay[-1:] if continuous else replay[:-1])
     assert replay[-1]["replies"] == rate*3 and replay[-1]["inherited_gets"] == 477

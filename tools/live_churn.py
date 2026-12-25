@@ -24,6 +24,7 @@ import live_capture
 import live_cut
 import live_writes
 import native_scan
+import scan_journal
 
 
 def run(args, state, owners, *, before=None):
@@ -164,6 +165,8 @@ def recover(client, state, result, workers, expiry_wait_ms=EXPIRY_WAIT_MS, *, na
         counts = native_scan.scan(native, state.first, state.count, state.seed, owners, workers,
                                   commands=plan["commands"], ttl_ms=plan["ttl_ms"], prefix=prefix, cut=cut,
                                   owner_lanes=bool(owner_lanes), recovery_id=recovery_id)
+        if "scan_resume" in counts:
+            result = dict(result, scan_resume=counts.pop("scan_resume"))
         skipped = counts.pop("skipped")
         if cut:
             # Only the bounded unresolved set needs two possible values.
@@ -222,6 +225,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["run", "verify", "verify-cut"])
     parser.add_argument("--require-read-only", action="store_true", help="verify one read-only server start")
+    scan_journal.arguments(parser)
     parser.add_argument("witness", type=Path)
     parser.add_argument("log", type=Path)
     parser.add_argument("host")
@@ -268,6 +272,7 @@ def main():
     parser.add_argument("--expiry-wait-ms", type=int,
                         help="verification only, wait for the exact persistent count after scanning (default 5000)")
     args = parser.parse_args()
+    scan_journal.configure(parser, args)
     mutate = args.action == "run"
     if args.require_read_only and mutate:
         parser.error("--require-read-only requires verify or verify-cut")

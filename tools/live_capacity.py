@@ -17,6 +17,7 @@ import redis
 import capacity_journal as progress
 import capacity_plan
 import native_scan
+import scan_journal
 from powercheck import connect, require, value
 from recovery_reads import read_batch, read_only_id
 
@@ -182,12 +183,15 @@ def transfer(client, first, count, seed, workers, load, present=None, *, recover
         return sum(pool.map(run, range(workers)))
 
 
-def verify_loaded(client, first, count, seed, workers, native, *, complete, recovery_id=None):
+def verify_loaded(client, first, count, seed, workers, native, *, complete, recovery_id=None, report=None):
     if native is None:
         return transfer(client, first, count, seed, workers, False, recovery_id=recovery_id)
     owners = client.info().get("shards")
     require(type(owners) is int and 1 <= owners <= 64, "invalid owner count")
     counts = native_scan.scan(native, first, count, seed, owners, workers, recovery_id=recovery_id)
+    if "scan_resume" in counts:
+        require(complete and report is not None, "checkpoints require full recovery verification")
+        report["scan_resume"] = counts["scan_resume"]
     if complete:
         capacity_plan.match_counts(counts["keys"], client.info())
     return sum(counts["keys"])
@@ -196,14 +200,16 @@ def verify_loaded(client, first, count, seed, workers, native, *, complete, reco
 def scan(client, first, count, seed, workers, load, routes=None, native=None, *, recovery_id=None):
     sizing = preflight(client, first, count, workers, routes)
     require(client.dbsize() == (0 if load else count), "unexpected initial key count")
+    extra = {}
     start = time.monotonic_ns()
     completed = (transfer(client, first, count, seed, workers, True) if load else
-                 verify_loaded(client, first, count, seed, workers, native, complete=True, recovery_id=recovery_id))
+                 verify_loaded(client, first, count, seed, workers, native, complete=True,
+                               recovery_id=recovery_id, report=extra))
     elapsed = time.monotonic_ns() - start
     require(completed == count and client.dbsize() == count, "unexpected final key count")
     return dict(first=first, count=completed, payload_bytes=count * 8192,
                 workers=workers, elapsed_ns=elapsed, action="load" if load else "verify",
-                **route_result(client, sizing))
+                **route_result(client, sizing), **extra)
 
 
 def load_range(client, path, first, count, workers, *, routes=None):
@@ -306,6 +312,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["load", "resume", "verify"])
     parser.add_argument("--require-read-only", action="store_true", help="verify one read-only server start")
+    scan_journal.arguments(parser)
     parser.add_argument("witness", type=Path)
     parser.add_argument("host")
     parser.add_argument("port", type=int)
@@ -326,6 +333,7 @@ def main():
                         help="insert up to seven full values per owner per command in a journaled load")
     parser.add_argument("--progress", action="store_true", help="print durable cursor advances to stderr")
     args = parser.parse_args()
+    scan_journal.configure(parser, args)
     if args.require_read_only and args.action != "verify":
         parser.error("--require-read-only requires verify")
     native = args if args.native_verifier is not None else None

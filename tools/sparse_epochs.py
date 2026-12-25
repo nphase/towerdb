@@ -14,6 +14,7 @@ import struct
 import subprocess
 import tempfile
 import time
+import scan_journal
 
 from powercheck import connect, require
 from recovery_reads import check_population, read_only_id, scan
@@ -317,6 +318,8 @@ def verify_population(client,db,keys,pending,*,attempts=None,native=None,owners=
     require(checked==keys and current is None and attempted+previous==len(pending),"incomplete recovery")
     check_population(client,keys,keys,0)
     result = dict(checked=checked,pending_previous=previous,pending_attempted=attempted)
+    if native is not None and "scan_resume" in counts:
+        result["scan_resume"] = counts.pop("scan_resume")
     if marker:
         result["recovery_id"] = read_only_id(client.info(),marker)
     if attempts is not None:
@@ -378,6 +381,7 @@ def main():
             cmd.add_argument("--verify-workers",type=int,help="native scanning connections, 1 to 64 (default 4)")
             cmd.add_argument("--verify-stats",action="store_true",help="report scan time and native owner totals")
             cmd.add_argument("--require-read-only",action="store_true",help="require one read-only server start")
+            scan_journal.arguments(cmd)
         if name=="write":
             cmd.add_argument("--pipeline-depth",type=int,choices=range(1,17))
             cmd.add_argument("--latency",type=Path,required=True)
@@ -388,6 +392,7 @@ def main():
     args = parser.parse_args()
     options = {}
     if args.action=="verify":
+        scan_journal.configure(parser,args)
         options["require_read_only"] = args.require_read_only
         if args.verify_stats:
             options["stats"] = {}

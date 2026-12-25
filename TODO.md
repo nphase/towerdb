@@ -422,6 +422,9 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 
 ## Backup and recovery
 
+- [x] [Resume a native recovery scan after client interruption](docs/operations.md#resuming-a-recovery-scan). Bind completed ranges to the same read-only start and expectations, then resolve all uncertain writes again.
+- [ ] Interrupt the verifier during a full-scale recovery scan. Record repeated reads, journal overhead, scratch use, total time across attempts and final per-owner counts. Repeat with a fresh journal to compare full coverage.
+
 - [x] [Protect the recovered store during a full network scan](docs/operations.md#read-only-recovery-over-redis). Keep expiry observable, reject writes before routing and check the same server start on each verification connection.
 - [ ] Repeat protected recovery with native and Seastar SPDK owners and an independent physical SSD. Include a nearly full log, expired keys, controller write counts and a cold restart while the verifier is running.
 - [x] [Overlap committed reads during startup](docs/replay-depth.md). Bound outstanding DMA, preserve replay order, account for the read commands and cross-check interrupted recovery on native and Seastar.

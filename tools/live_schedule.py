@@ -95,16 +95,20 @@ class Versions:
         # the original permutation wraps, even for uneven partitions.
         return full * ((self.width + groups - 1 - group) // groups) + (tail + groups - 1 - group) // groups
 
+    def scan_position(self, offset):
+        """Invert the full native scan order, retaining the key's original lane."""
+        position, lane = divmod(offset, 20)
+        if not 0 <= position < self.width:
+            raise ValueError("key outside live schedule")
+        ordinal = ((position - 31337 * lane) * self.inverse) % self.width
+        return 20 * ordinal + lane
+
     def history(self, offset, prefix=None, *, interrupted=False):
         """Final version, visits and visits by the socket's original lane cutoff.
 
         For an interrupted stream the final verified visit is at that cutoff.
         """
-        position, lane = divmod(offset, 20)
-        if not 0 <= position < self.width:
-            raise ValueError("key outside live schedule")
-        # Undo the C++ permutation, then count visits in this lane.
-        ordinal = ((position - 31337 * lane) * self.inverse) % self.width
+        ordinal, lane = divmod(self.scan_position(offset), 20)
         if interrupted and prefix is None:
             raise ValueError("missing interruption prefixes")
         cutoff = 0 if prefix is None else prefix[lane + 20 * self.group(lane, ordinal, len(prefix) // 20)]
