@@ -13,6 +13,8 @@ from paired_reads_report import (ARCHIVE, LANES, SLOT, SSD_FLOOR, concurrent_wai
                                  report, traffic, validate)
 from cycle_ledger import stream
 from paired_reads_trace import predecessors, replay, report as traced_report, TIMING
+from paired_queues import (Arrays, Exchange, PERIOD, bursts, common_wait, nested_reply, outstanding,
+                           queues, reduced)
 
 
 def reject(fn,*args):
@@ -110,3 +112,49 @@ reject(replay,traces[-1],data[:-1])
 data[-TIMING.size] ^= 1
 reject(replay,traces[-1],data)
 reject(predecessors,[],b"",1,0)
+
+# Exact endpoints, gaps and the wrap to owner zero. Cross-check against
+# direct intersection so adjacent windows never double charge a boundary.
+times = [(1,PERIOD),(0,7),(100,500),(0,2*PERIOD),(PERIOD,PERIOD+8)]
+arrays = Arrays(times)
+reject(Arrays,[(0,PERIOD+1),(0,1)])
+for start in (0,1,5,PERIOD,PERIOD+7,3*PERIOD,5*PERIOD):
+    for end in (start,start+1,start+PERIOD,7*PERIOD):
+        for owner in range(4):
+            spans = [max(0,min(end,b)-max(start,a)) for a,b,_ in arrays.calls]
+            assert arrays.overlap(start,end,owner)==(sum(spans[owner::4]),sum(spans))
+
+# A SET can cross first and leave a GET above the threshold. Reset the
+# next busy period on equality, and exclude SET-only crossings.
+period = LANES*SLOT
+a = Exchange(0,True,0,0,1,SSD_FLOOR+period)
+b = Exchange(LANES,False,1,a.finish,a.finish+1,a.finish+2)
+assert not list(queues([a]))
+assert list(queues([a,b]))==[(a,a,a,1)]
+assert reduced([[a,b]],Arrays([(0,period*2)]))==[[SSD_FLOOR-2*period+2],[2],
+                                                   [SSD_FLOOR-2*period+2],[2]]
+
+
+def sample(slot,send,finish,owner=0):
+    return Exchange(slot,False,owner,slot*SLOT,send,finish)
+
+
+# A completion exactly at the next due time must leave no inherited wait.
+free = sample(0,0,period)
+late = sample(LANES,period,period+SSD_FLOOR)
+assert list(queues([free,late]))==[(late,late,late,1)]
+c = sample(1,2*SLOT,4*SLOT)
+d = sample(0,SLOT,5*SLOT)
+lanes = [[d],[c]]
+assert nested_reply(d,lanes) and not nested_reply(c,lanes)
+assert not nested_reply(d,[[d],[sample(1,2*SLOT,4*SLOT,1)]])
+assert not nested_reply(d,[[d],[sample(1,SLOT,4*SLOT)]])
+assert not nested_reply(d,[[d],[sample(1,2*SLOT,5*SLOT)]])
+assert common_wait(lanes)==((2*SLOT,2*SLOT,4*SLOT),0)
+assert outstanding(lanes,2*SLOT,4*SLOT)=="2/0 0/0 0/0 0/0"
+reject(outstanding,lanes,2*SLOT,5*SLOT)
+assert common_wait([[d],[sample(1,5*SLOT,6*SLOT)]])==((0,0,0),0)
+# Transitive overlaps belong together. Merely touching the end starts
+# another burst, including when the input arrives out of order.
+parts = [sample(i,i*SLOT,(i+2)*SLOT) for i in (4,0,1,2)]
+assert [len(g) for g in bursts([(r,r,r,1) for r in parts])]==[3,1]

@@ -9,7 +9,8 @@ import struct
 
 from paired_reads_report import (ARCHIVE, LANES, SLOT, SSD_FLOOR, check, check_waits, inspect,
                                  no_prior_wait, paired_mget_order, prior_floor, progress, table)
-from cycle_ledger import stream
+from cycle_ledger import layout, stream
+from paired_queues import Exchange, QueueReport
 from pcie_tail import bin_floor
 from stall_report import client_records
 
@@ -63,7 +64,7 @@ def predecessors(plan,data,wait,slot):
             *(f"{ns/1e6:.6f}" for ns in (dispatch,get,put,commands*period,longest,peak))]
 
 
-def replay(row,data):
+def replay(row,data,*,queues=None,index=None):
     summary,_,_ = inspect(row)
     check_waits(row,summary["late"])
     check(len(data)==COUNT*TIMING.size and not row["CAPACITY"]["refused"],"incomplete accepted schedule")
@@ -80,6 +81,8 @@ def replay(row,data):
     slow = 0
     digest = sha256()
     plan = stream(7820,COUNT)
+    owners = layout(7820)
+    lanes = [[] for _ in range(LANES)]
     for i,(dispatch,rtt) in enumerate(TIMING.iter_unpack(data)):
         lane = i%LANES
         due = i*SLOT
@@ -89,6 +92,9 @@ def replay(row,data):
         sent = ready+dispatch
         finish = sent+rtt
         last[lane] = finish
+        if queues is not None:
+            key,write = plan[i]
+            lanes[lane].append(Exchange(i,write,owners[key],ready,sent,finish))
         op = "SET" if plan[i][1] else "GET"
         slow += finish-ready>=SSD_FLOOR
         digest.update(f"CLIENT {lane+1} {i//LANES} {op} {due} {sent} {finish}\n".encode("ascii"))
@@ -130,6 +136,8 @@ def replay(row,data):
           bounds["late_lower"]<=misses<=bounds["late_upper"],"residual or wait outside bounds")
     rank = p99(elapsed)
     check(bin_floor(row["GET"]["p99_ns"])<=rank<=row["GET"]["p99_ns"],"wrong scheduled rank")
+    if queues is not None:
+        queues.add(index,row,lanes,long)
     return ([f"{rank/1e6:.6f}",summary["missed_seconds"],long,lower,inherited,
              f"{residual/1e6:.6f}",misses,slow],observations,predecessors(plan,data,*peak))
 
@@ -145,6 +153,7 @@ def report(folder=ARCHIVE/"trace",collect=None):
     for key in ("latency","towerd"):
         check(len({r["sha256"][key] for r in rows})==1,"different binaries")
     results,overlap,chains = [],[],[]
+    queues = QueueReport()
     for i,row in enumerate(rows,1):
         path = folder/f"{i}.bin.gz"
         if collect:
@@ -153,7 +162,7 @@ def report(folder=ARCHIVE/"trace",collect=None):
         else:
             with gzip.open(path,"rb") as f:
                 data = f.read(COUNT*TIMING.size+1)
-        stats,calls,chain = replay(row,data)
+        stats,calls,chain = replay(row,data,queues=queues,index=i)
         if collect:
             path.write_bytes(gzip.compress(data,compresslevel=6,mtime=0))
         results.append([i,"Async" if row["info"]["async_mget"] else "Inline",*stats])
@@ -167,6 +176,7 @@ def report(folder=ARCHIVE/"trace",collect=None):
            "SET RTT ms","Spacing ms","Longest ms","Peak wait ms"],chains)
     if overlap:
         table(["Trace","Second","Interval ms","GET minimum","GETs","Socket minimum","Sockets"],overlap)
+    queues.print_tables()
     return rows,results,overlap,chains
 
 

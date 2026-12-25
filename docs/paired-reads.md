@@ -109,6 +109,66 @@ At one second boundary, the aggregate counters guaranteed a nonzero number of fo
 
 The archived timings store two little-endian 64-bit nanosecond durations per slot, dispatch after release and round trip. The checker reconstructs request type, scheduled arrival, send time and finish time. It verifies the SHA-256 of each original client trace, per-second pending and late counts, both components of dispatch, the scheduled p99 bin and the calculated limits. The compressed binary files contain timing data only.
 
+### Five bursts across all 20 sockets
+
+**Four bursts accounted for 22,524 of 26,227 long GETs.** In each of their 80 queues, the largest individual exchange through the first crossing took less than 47.185920 ms. The other burst accounted for 3,703 long GETs and included one 52.004333 ms interval with all 20 connections awaiting replies. The two patterns call for different measurements.
+
+The [queue analysis](../ci/paired_queues.py) uses only the four local traces above. A queue starts with a command that inherits zero wait and ends before the next such command. Keep queues containing at least one GET whose scheduled latency reached 47.185920 ms. A SET may have crossed first. Group overlapping intervals from queue start to the verified reply of the first command crossing the threshold, including transitive overlaps. The method assumes neither a fixed number of bursts nor one queue per socket.
+
+| Trace | First due ms | Common ms | Queues | Sockets | Long GETs | SET first | First clear of arrays | Largest ≥47.185920 ms | Same owner replied |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3 | 61.937500 | 41.330250 | 20 | 20 | 8,087 | 13 | 12 | 0 | 18 |
+| 3 | 4090.937500 | 56.705710 | 20 | 20 | 4,517 | 4 | 9 | 0 | 19 |
+| 3 | 10902.375000 | 97.602713 | 20 | 20 | 3,703 | 3 | 3 | 20 | 15 |
+| 4 | 5233.562500 | 48.982419 | 20 | 20 | 4,832 | 4 | 13 | 0 | 20 |
+| 4 | 5776.687500 | 55.862545 | 20 | 20 | 5,088 | 3 | 2 | 0 | 16 |
+
+First due is the earliest arrival in a burst. Common is the time shared by all the intervals from queue start to first crossing. A socket can send and verify many commands in this time. The first exchange in 39 queues had no overlap with any paired call, even including dispatch once the connection was available. Of 100 queues, 27 started with a SET and 73 with a GET.
+
+The last two columns pick the largest individual exchange from connection availability to verified reply through the first crossing. Ties go to the earlier slot. In **88 of 100 queues**, another socket started sending to the same key owner and verified a reply strictly inside the selected round trip. This shows that some work progressed on that owner. A single stalled socket gives an incomplete picture of server progress.
+
+### When every connection was waiting
+
+To identify a simultaneous gap, intersect the 20 measured intervals from first send attempt through verification. On each send, take the earliest finish among all connections and retain the positive differences. One connection cannot have two requests in flight. An interval ends when any reply is verified. The final column shows GETs and SETs by key owner in order from zero through three during the longest intersection.
+
+| Trace | Long intersections | Start ms | End ms | Longest ms | With array ms | GET/SET by owner |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 0 | 2674.062502 | 2674.923710 | 0.861208 | 0.000000 | 2/3 5/0 6/0 3/1 |
+| 2 | 0 | 6491.434336 | 6494.464878 | 3.030542 | 3.030542 | 4/0 2/0 8/2 3/1 |
+| 3 | 1 | 10950.223380 | 11002.227713 | 52.004333 | 52.004333 | 4/1 2/0 9/3 0/1 |
+| 4 | 0 | 5961.802795 | 5976.656503 | 14.853708 | 14.853708 | 2/6 2/2 2/2 1/3 |
+
+The only intersection to reach 47.185920 ms had **15 GETs and five SETs** outstanding. A paired call to owner zero also spanned that entire interval. Each foreground request was between its first send attempt and verified completion. These timestamps cannot establish when the server received the request or whether the client, guest scheduler, network or storage stopped making progress. They also cannot identify the first delay in the [original remote SSD run](remote-ssd.md#what-caused-the-47-ms-tail).
+
+### How much delay coincided with paired reads
+
+Use the recorded intervals on the shared guest clock. For each foreground command, consider only time from the later of its due time and the previous verified reply through its own completion. Measure how much of that interval coincided with the companion client sending and checking a paired call to the same key owner, then repeat with calls to any owner. The rows marked *whole* remove the entire foreground exchange if it overlaps even briefly. The other rows remove only the actual overlap.
+
+Replay from the original arrival times and socket order. Each exchange starts at the later of the scheduled time and the preceding replayed completion. Only its own duration changes. The overlap is always measured on the original timeline. This prevents charging or removing inherited waits twice.
+
+| Trace | Removed | GET p99 ms | Late GETs | Long GETs |
+|---|---:|---:|---:|---:|
+| 1 | Key owner | 0.122085 | 553 | 0 |
+| 1 | Key owner, whole | 0.121753 | 546 | 0 |
+| 1 | Any owner | 0.106628 | 498 | 0 |
+| 1 | Any owner, whole | 0.104047 | 459 | 0 |
+| 2 | Key owner | 0.360670 | 2,148 | 0 |
+| 2 | Key owner, whole | 0.334129 | 2,034 | 0 |
+| 2 | Any owner | 0.264837 | 1,714 | 0 |
+| 2 | Any owner, whole | 0.220712 | 1,418 | 0 |
+| 3 | Key owner | 90.907125 | 30,821 | 4,896 |
+| 3 | Key owner, whole | 58.507087 | 27,857 | 2,283 |
+| 3 | Any owner | 6.523335 | 18,498 | 0 |
+| 3 | Any owner, whole | 2.351292 | 13,273 | 0 |
+| 4 | Key owner | 78.651631 | 21,169 | 4,860 |
+| 4 | Key owner, whole | 40.736042 | 19,217 | 1,112 |
+| 4 | Any owner | 3.249709 | 13,327 | 0 |
+| 4 | Any owner, whole | 1.725127 | 10,180 | 0 |
+
+Even removing whole exchanges that overlapped a paired call to the same owner left 3,395 long GETs. Removing time coincident with calls to any owner eliminated all long GETs in this replay. Even the more generous whole-exchange removal left GET p99 at 2.351 ms and 1.725 ms in traces 3 and 4. Shared pauses can extend both clients' requests, and earlier work can affect later commands. The replay measures timing overlap and cannot predict the result of disabling paired reads.
+
+For the next hardware run, retain client poll timing independently of server progress. Match each key owner to its read or publication completion and the return of the reply. Capture the commands before the first crossing, including the shorter exchanges. A trigger based only on individual round trips of 47 ms would miss the buildup in four of the five bursts.
+
 ## Recovery after a live interruption
 
 A separate [drill](../ci/sparse_epoch_trial.py) used four RAM-backed controller images, 16 encrypted connections, depth 16, 256-byte keys and mixed 128-byte, 512-byte and 8 KiB values. The server died during the continuous 85/15 schedule. The target restarted over the same files. Four fresh server processes then read each population with 32 native verifier workers. Each pass had to match the same owner state and recovery decisions. The workload processes had exited before verification.
