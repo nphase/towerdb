@@ -67,6 +67,8 @@ The [Linux and macOS client comparison](desktop-path.md) repeated both orders wi
 
 ## Recovery and lifecycle tests
 
+The [ordered recovery test](window-pipeline.md#which-writes-can-survive) exercises all 17 possible prefixes of a 16-write batch. Each runtime writes a fresh image that the other runtime checks after a forced stop. The test includes repeated overwrites and leaves the writers' replies unread.
+
 The [versioned queue tests](queue-recovery.md) exercise both GET admission policies on a single Seastar shard with a 94% cleaning trigger, grouped durable writes and optional group pacing. After SIGKILL, the native server checks every version on the original namespace and the restored files. These are separate from the timed trials above.
 
 An initial comparison stopped after four PING trials and the first native cache trial. The Seastar recovery process crashed during termination. The symbolized stack showed Seastar's signal trampoline on the DPDK interrupt thread. That thread has no Seastar reactor. The fix blocks SIGINT and SIGTERM before starting either runtime's helpers and registers [Seastar's signal handlers](https://github.com/scylladb/seastar/blob/8df8212e53577e1d8477a5c901457cd61d88afc7/src/core/reactor.cc) on the owner after opening storage. The [signal test](../tests/runtime_signals.py) alternates both signals with open and closed connections, changes a maximum-size binary record on every pass and checks the next reopen. The runner checks helper signal masks through /proc. The measurements above cover a new complete series after the fix.

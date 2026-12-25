@@ -30,7 +30,8 @@ def validate_schedule(row,shape,preparation,summary,p,interrupt,*,pilot=False):
     if cut:
         check(interrupt<=summary["windows"]<p.epochs*p.seconds
               and summary["windows"]*p.rate<=summary["replies"]<p.operations*p.epochs
-              and 0<summary["unresolved"]<=p.clients and summary["pending_sets"]<=summary["unresolved"]
+              and 0<summary["unresolved"]<=p.clients*summary.get("pipeline_depth",1)
+              and summary["pending_sets"]<=summary["unresolved"]
               and "p99_ns" not in summary,"incorrect interrupted client")
         if not pilot:
             samples = row["observed"]

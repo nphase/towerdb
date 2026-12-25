@@ -64,9 +64,10 @@ def publication(info,policy):
     return [{k:info[f"reactor_{i}_{k}"] for k in names} for i in range(4)]
 
 
-def exercise(root,out,pilot,continuous=False,drain=False,policy=None):
+def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0):
     from resume_capacity import HOST, certificates, env, four_controllers, kill, serve, target
     from sparse_epochs import Plan, audit, write
+    pipeline = {"depth":depth} if depth else {}
     if continuous:
         from continuous import arguments, audit, write
     p = Plan(65536,3,3) if pilot else Plan(1048576,3 if drain else 4,20 if policy else 90)
@@ -110,7 +111,7 @@ def exercise(root,out,pilot,continuous=False,drain=False,policy=None):
                                       "pack_reclaim_records","pack_appends","ring_start_pct")}
 
             def run(index,prior,log):
-                args = arguments(p,connection) if continuous else p.args(index,connection)
+                args = arguments(p,connection,**pipeline) if continuous else p.args(index,connection)
                 cmd = ["taskset","-c","10,11","./latency",*args]
                 print("START",index,flush=True)
                 with subprocess.Popen(cmd,env=env,stdin=prior,stdout=log) as proc:
@@ -135,7 +136,7 @@ def exercise(root,out,pilot,continuous=False,drain=False,policy=None):
             def emit(row):
                 print(json.dumps(row,sort_keys=True),flush=True)
 
-            check(write(journal,p,client,run,scratch=root,report=emit)==(0 if drain else 4),
+            check(write(journal,p,client,run,scratch=root,report=emit,**pipeline)==(0 if drain else 4),
                   "unexpected client outcome")
         result["written"] = device()
     result["images"] = [digest(path) for path in images]
@@ -162,13 +163,15 @@ if __name__=="__main__":
     cli.add_argument("--pilot",action="store_true")
     cli.add_argument("--continuous",action="store_true")
     cli.add_argument("--drain",action="store_true",help="kill after a complete continuous run")
+    cli.add_argument("--pipeline-depth",type=int,choices=range(1,17))
     cli.add_argument("--page-policy",choices=("separate","joined","shared"))
     args = cli.parse_args()
     check(not args.drain or args.continuous,"drain requires one continuous schedule")
     check(not args.page_policy or args.continuous,"page comparison requires continuous arrivals")
+    check(not args.pipeline_depth or args.continuous,"pipeline requires continuous arrivals")
     active = [p.parent.name for p in Path("/sys/class/net").glob("*/flags") if int(p.read_text(),16)&1]
     check(Path("/.dockerenv").is_file() and active==["lo"],"requires isolated Linux container")
     os.environ["PATH"] = "/opt/spdk/scripts:"+os.environ["PATH"]
     os.sched_setaffinity(0,{9})
     with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
-        exercise(Path(folder),args.out,args.pilot,args.continuous,args.drain,args.page_policy)
+        exercise(Path(folder),args.out,args.pilot,args.continuous,args.drain,args.page_policy,args.pipeline_depth)

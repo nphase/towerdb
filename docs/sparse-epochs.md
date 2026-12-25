@@ -92,6 +92,8 @@ ctest --test-dir build -R '^(sparse_acks|sparse_epochs|sparse_epoch_archive)$' -
 
 ## Reproduce the interruption
 
+For a single arrival clock, see the [continuous schedule](continuous.md). Its optional [pipeline](window-pipeline.md) can leave up to 16 unresolved commands per connection. The separate-epoch driver here keeps one outstanding command per connection.
+
 Use the [offline image](allocator.md#reproduce) and at least 12 guest CPUs. All data files in this fixture are temporary. The output directory keeps the client evidence after the container exits.
 
 ```sh

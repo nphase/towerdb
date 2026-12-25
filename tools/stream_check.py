@@ -328,6 +328,8 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
     if flow is not None:
         check(sparse and client is None and epoch is None and p == flow.header(), "invalid continuous stream")
         plan.update(epoch_seconds=flow.plan.seconds)
+        if flow.depth:
+            plan.update(pipeline_depth=flow.depth)
     if sparse:
         check(variable and rate*plan.get("epoch_seconds",duration) <= 4194304, "invalid sparse schedule")
         plan.update(sparse_acks=1)
@@ -425,6 +427,12 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
         check(marker == "WATCH","missing versioned progress log")
         watch = json.loads(raw)
     stream = take("STREAM")
+    if flow is not None and flow.depth:
+        pipeline = take("PIPELINE")
+        outstanding,overlap = pipeline["peak"],pipeline["overlapped"]
+        check(pipeline==dict(peak=outstanding,overlapped=overlap,refreshed=0) and
+              1<=outstanding<=min(flow.depth,offered//sockets) and outstanding-1<=overlap<=offered-sockets and
+              (outstanding==1)==(overlap==0), "invalid continuous pipeline")
     load = take("LOAD")
     dispatch = take("DISPATCH")
     reads = take("GET")
@@ -522,6 +530,8 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
         result.update(version_mix=1,preload=preload,widths=widths)
     if sparse:
         result["sparse_acks"] = 1
+    if flow is not None and flow.depth:
+        result["pipeline"] = pipeline
     if "watch_cpu" in p:
         from version_watch import verify_chains
         result["watch"] = verify_chains(p,watch,rows,counts.late)

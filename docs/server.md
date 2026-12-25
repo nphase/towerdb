@@ -447,6 +447,8 @@ With `--overlap-reads`, INFO reports `overlap_reads:1`. The counters accumulate 
 
 ## Testing
 
+The [continuous pipeline test](window-pipeline.md) lets the client send up to 16 commands on each connection before earlier replies arrive. This setting belongs to the load generator. The server still executes one command per connection at a time, including writes dispatched to different owners.
+
 [Network tests](../tests/network.py) cover fragmented and pipelined binary frames, abrupt process loss, auth, conditional writes, expiry, integer overflow and contended increments. [Redis differential tests](../tests/redis_compat.py) compare 1,200 commands using redis-py and Redis 7 in disposable processes. Run the Linux suite inside Docker:
 
 ```sh

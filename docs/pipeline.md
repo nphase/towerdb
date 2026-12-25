@@ -214,6 +214,8 @@ All 19,200 writes were accepted, all 108,800 GETs matched the expected value or 
 
 ## Run it
 
+For mixed-width workloads spanning multiple intervals on one clock, the [continuous client](window-pipeline.md#reproduce) also accepts `--pipeline-depth`. It uses a separate recovery ledger and requires every write to succeed.
+
 Use a fresh, empty test database with enough index and log headroom. The client preloads every key. For example, with an existing authenticated mutual TLS server and `TOWER_PASSWORD` in the client environment, collect a four-command window with the following command.
 
 ```sh

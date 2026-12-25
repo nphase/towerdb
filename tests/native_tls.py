@@ -923,11 +923,12 @@ def group_witness(root, owners):
     print("verified group witness CLI after encrypted restart", owners, flush=True)
 
 
-def sparse_epochs(root, owners, latency, continuous=False):
+def sparse_epochs(root, owners, latency, continuous=False, depth=0):
     tool = Path(__file__).resolve().parents[1] / "tools/sparse_epochs.py"
-    prefix = "continuous" if continuous else "epochs"
+    prefix = f"continuous-{depth}" if continuous else "epochs"
     journal = root/prefix
     flags = ["--continuous"] if continuous else []
+    pipeline = ["--pipeline-depth", str(depth)] if depth else []
     rate = 1200 if continuous else 1201
 
     def run(action, *options):
@@ -938,7 +939,7 @@ def sparse_epochs(root, owners, latency, continuous=False):
     with serve(root, owners, "--ring", "--word-index", prefix=prefix) as (port, server):
         rows = run("write", HOST, str(port), root, "--latency", latency, "--keys", "1024",
                    "--owners", str(owners), "--seconds", "1", "--epochs", "3", "--rate", str(rate),
-                   "--clients", "8", "--workers", "2")
+                   "--clients", "8", "--workers", "2", *pipeline)
         server.kill()
         assert server.wait(10) == -signal.SIGKILL
     replay = run("audit")
@@ -948,7 +949,11 @@ def sparse_epochs(root, owners, latency, continuous=False):
     assert rows == (replay[-1:] if continuous else replay[:-1])
     assert replay[-1]["replies"] == rate*3 and replay[-1]["inherited_gets"] == 477
     assert replay[-1]["acknowledged_sets"] == (548 if continuous else 549) and not replay[-1]["interrupted"]
-    assert result[-1] == dict(replay[-1], checked=1024, pending_attempted=0, pending_previous=0)
+    extra = {}
+    if depth:
+        assert replay[-1]["pipeline_depth"] == depth and replay[-1]["pending_keys"] == 0
+        extra["pending_published"] = 0
+    assert result[-1] == dict(replay[-1], checked=1024, pending_attempted=0, pending_previous=0, **extra)
     print("verified sparse epoch CLI after encrypted restart", owners, prefix, flush=True)
 
 
@@ -963,6 +968,7 @@ with tempfile.TemporaryDirectory() as tmp:
     elif sys.argv[2:3] == ["--sparse-epochs"]:
         sparse_epochs(root, 2 if multiple else 1, sys.argv[3])
         sparse_epochs(root, 2 if multiple else 1, sys.argv[3], continuous=True)
+        sparse_epochs(root, 2 if multiple else 1, sys.argv[3], continuous=True, depth=4)
     elif len(sys.argv) > 2:
         with serve(root, 2 if multiple else 1) as (port, _):
             check(root, port, PASSWORD)

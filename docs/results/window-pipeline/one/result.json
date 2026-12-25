@@ -1,0 +1,460 @@
+{
+  "binaries": {
+    "latency": "bc92fdc0310ed56fbdb377737baba849730dde0b6c9adedde50416ea5e62e2d1",
+    "towerd": "d8e0cd9a62f24f36cc577c13f792c942dc2457c0ca89f7fb63fb0434d3ae6849"
+  },
+  "completed": [
+    [
+      {
+        "commit_generations": 186377,
+        "keys": 262595,
+        "pages_written": 862664,
+        "probe_reads": 35516,
+        "ring_data_pages": 40083,
+        "ring_relocated_pages": 602079,
+        "ring_retired_pages": 636202,
+        "ring_wraps": 15
+      },
+      {
+        "commit_generations": 181895,
+        "keys": 261770,
+        "pages_written": 839954,
+        "probe_reads": 35239,
+        "ring_data_pages": 40081,
+        "ring_relocated_pages": 584238,
+        "ring_retired_pages": 617976,
+        "ring_wraps": 14
+      },
+      {
+        "commit_generations": 178676,
+        "keys": 262348,
+        "pages_written": 821675,
+        "probe_reads": 34944,
+        "ring_data_pages": 40083,
+        "ring_relocated_pages": 569516,
+        "ring_retired_pages": 602914,
+        "ring_wraps": 14
+      },
+      {
+        "commit_generations": 181159,
+        "keys": 261863,
+        "pages_written": 836144,
+        "probe_reads": 35122,
+        "ring_data_pages": 40083,
+        "ring_relocated_pages": 581276,
+        "ring_retired_pages": 614900,
+        "ring_wraps": 14
+      }
+    ]
+  ],
+  "cut_second": 0,
+  "images": [
+    "60cca7af9503dbddd2d47fd4ad7f36dfed38be6e172d7c92fd321396d4a040f5",
+    "d8d26c8dd7dd0b5b73182ad40565f2124208de361804f7895fde1847f625b343",
+    "5a101f86c525444e9090ed0314a1c8315f8b44e738928b71c674e3d9bbba4518",
+    "8c2697a700251af5b8eaf56b5905eb23946015e3599b8eb8d9e09cadfaa7b990"
+  ],
+  "pages": 45056,
+  "plan": {
+    "clients": 16,
+    "epochs": 3,
+    "hot": 0,
+    "keys": 1048576,
+    "owners": 4,
+    "percent": 0,
+    "rate": 16000,
+    "seconds": 20,
+    "workers": 2
+  },
+  "policy": "separate",
+  "publication": [
+    {
+      "async_commits": 43726,
+      "joined_sets": 763,
+      "mset_commits": 8210,
+      "mset_pages": 38052,
+      "ring_async_commits": 142650,
+      "ring_packed_pages_saved": 33068,
+      "ring_repack_shrunk_pages": 0,
+      "ring_repack_splits": 143025
+    },
+    {
+      "async_commits": 43423,
+      "joined_sets": 826,
+      "mset_commits": 8184,
+      "mset_pages": 38033,
+      "ring_async_commits": 138471,
+      "ring_packed_pages_saved": 32752,
+      "ring_repack_shrunk_pages": 0,
+      "ring_repack_splits": 140343
+    },
+    {
+      "async_commits": 43146,
+      "joined_sets": 817,
+      "mset_commits": 8202,
+      "mset_pages": 37970,
+      "ring_async_commits": 135529,
+      "ring_packed_pages_saved": 32396,
+      "ring_repack_shrunk_pages": 0,
+      "ring_repack_splits": 140670
+    },
+    {
+      "async_commits": 43309,
+      "joined_sets": 903,
+      "mset_commits": 8187,
+      "mset_pages": 38029,
+      "ring_async_commits": 137849,
+      "ring_packed_pages_saved": 32626,
+      "ring_repack_shrunk_pages": 0,
+      "ring_repack_splits": 140243
+    }
+  ],
+  "read": {
+    "bytes_read": [
+      2355560448,
+      2349604864,
+      2353565696,
+      2350051328
+    ],
+    "bytes_written": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "num_read_ops": [
+      527524,
+      526007,
+      527215,
+      526158
+    ]
+  },
+  "ready_ns": 559381584,
+  "recovered": [
+    {
+      "commit_generations": 186377,
+      "keys": 262595,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 40083,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 181895,
+      "keys": 261770,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 40081,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 178676,
+      "keys": 262348,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 40083,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 181159,
+      "keys": 261863,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 40083,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    }
+  ],
+  "settlement": {
+    "confirmed": [
+      {
+        "commit_generations": 186377,
+        "inflight": 0,
+        "keys": 262595,
+        "pages_written": 862664,
+        "publishing": 0,
+        "ring_async_commits": 142650,
+        "ring_cleanup_pending": 0,
+        "ring_data_pages": 40083,
+        "ring_relocated_pages": 602079,
+        "ring_retired_pages": 636202,
+        "ring_wraps": 15
+      },
+      {
+        "commit_generations": 181895,
+        "inflight": 0,
+        "keys": 261770,
+        "pages_written": 839954,
+        "publishing": 0,
+        "ring_async_commits": 138471,
+        "ring_cleanup_pending": 0,
+        "ring_data_pages": 40081,
+        "ring_relocated_pages": 584238,
+        "ring_retired_pages": 617976,
+        "ring_wraps": 14
+      },
+      {
+        "commit_generations": 178676,
+        "inflight": 0,
+        "keys": 262348,
+        "pages_written": 821675,
+        "publishing": 0,
+        "ring_async_commits": 135529,
+        "ring_cleanup_pending": 0,
+        "ring_data_pages": 40083,
+        "ring_relocated_pages": 569516,
+        "ring_retired_pages": 602914,
+        "ring_wraps": 14
+      },
+      {
+        "commit_generations": 181159,
+        "inflight": 0,
+        "keys": 261863,
+        "pages_written": 836144,
+        "publishing": 0,
+        "ring_async_commits": 137849,
+        "ring_cleanup_pending": 0,
+        "ring_data_pages": 40083,
+        "ring_relocated_pages": 581276,
+        "ring_retired_pages": 614900,
+        "ring_wraps": 14
+      }
+    ],
+    "elapsed_ns": 255002709,
+    "quiet": [
+      {
+        "commit_generations": 186377,
+        "inflight": 0,
+        "keys": 262595,
+        "pages_written": 862664,
+        "publishing": 0,
+        "ring_async_commits": 142650,
+        "ring_cleanup_pending": 0,
+        "ring_data_pages": 40083,
+        "ring_relocated_pages": 602079,
+        "ring_retired_pages": 636202,
+        "ring_wraps": 15
+      },
+      {
+        "commit_generations": 181895,
+        "inflight": 0,
+        "keys": 261770,
+        "pages_written": 839954,
+        "publishing": 0,
+        "ring_async_commits": 138471,
+        "ring_cleanup_pending": 0,
+        "ring_data_pages": 40081,
+        "ring_relocated_pages": 584238,
+        "ring_retired_pages": 617976,
+        "ring_wraps": 14
+      },
+      {
+        "commit_generations": 178676,
+        "inflight": 0,
+        "keys": 262348,
+        "pages_written": 821675,
+        "publishing": 0,
+        "ring_async_commits": 135529,
+        "ring_cleanup_pending": 0,
+        "ring_data_pages": 40083,
+        "ring_relocated_pages": 569516,
+        "ring_retired_pages": 602914,
+        "ring_wraps": 14
+      },
+      {
+        "commit_generations": 181159,
+        "inflight": 0,
+        "keys": 261863,
+        "pages_written": 836144,
+        "publishing": 0,
+        "ring_async_commits": 137849,
+        "ring_cleanup_pending": 0,
+        "ring_data_pages": 40083,
+        "ring_relocated_pages": 581276,
+        "ring_retired_pages": 614900,
+        "ring_wraps": 14
+      }
+    ],
+    "stop": [
+      {
+        "commit_generations": 186377,
+        "inflight": 0,
+        "keys": 262595,
+        "pages_written": 862664,
+        "publishing": 0,
+        "ring_async_commits": 142650,
+        "ring_cleanup_pending": 0,
+        "ring_data_pages": 40083,
+        "ring_relocated_pages": 602079,
+        "ring_retired_pages": 636202,
+        "ring_wraps": 15
+      },
+      {
+        "commit_generations": 181895,
+        "inflight": 0,
+        "keys": 261770,
+        "pages_written": 839954,
+        "publishing": 0,
+        "ring_async_commits": 138471,
+        "ring_cleanup_pending": 0,
+        "ring_data_pages": 40081,
+        "ring_relocated_pages": 584238,
+        "ring_retired_pages": 617976,
+        "ring_wraps": 14
+      },
+      {
+        "commit_generations": 178676,
+        "inflight": 0,
+        "keys": 262348,
+        "pages_written": 821675,
+        "publishing": 0,
+        "ring_async_commits": 135529,
+        "ring_cleanup_pending": 0,
+        "ring_data_pages": 40083,
+        "ring_relocated_pages": 569516,
+        "ring_retired_pages": 602914,
+        "ring_wraps": 14
+      },
+      {
+        "commit_generations": 181159,
+        "inflight": 0,
+        "keys": 261863,
+        "pages_written": 836144,
+        "publishing": 0,
+        "ring_async_commits": 137849,
+        "ring_cleanup_pending": 0,
+        "ring_data_pages": 40083,
+        "ring_relocated_pages": 581276,
+        "ring_retired_pages": 614900,
+        "ring_wraps": 14
+      }
+    ]
+  },
+  "verification": {
+    "acknowledged_sets": 144130,
+    "boundaries": [
+      1,
+      0,
+      2
+    ],
+    "changed": 134751,
+    "checked": 1048576,
+    "deadlines": {
+      "allowed_late": 8158,
+      "drain_ns": 110069,
+      "final_backlog": 2,
+      "first_longest_start": 51,
+      "gets": 815870,
+      "late": 24952,
+      "longest_miss_seconds": 5,
+      "meets_get_p99": false,
+      "missed_seconds": 24,
+      "most_late_gets": 12979,
+      "set_p99_ns": 200802303,
+      "target_ns": 250000,
+      "worst_second": 52
+    },
+    "inherited_gets": 35257,
+    "interrupted": false,
+    "io": {
+      "blocks": 1920,
+      "max_ns": 200042,
+      "read_ns": 7585790
+    },
+    "no_prior_wait": {
+      "late_gets": {
+        "both": 149,
+        "combined": 432,
+        "dispatch_ns": 472948381,
+        "dispatch_only": 85,
+        "rtt_ns": 13964684134,
+        "rtt_only": 15267
+      },
+      "late_lower": 15933,
+      "late_upper": 15933,
+      "p99_lower_ns": 358912,
+      "p99_upper_ns": 359423
+    },
+    "p999_ns": 331350015,
+    "p99_ns": 191365119,
+    "peak_backlog": 1161,
+    "peak_kib": 41680,
+    "pending_attempted": 0,
+    "pending_keys": 0,
+    "pending_previous": 0,
+    "pending_published": 0,
+    "pending_sets": 0,
+    "pipeline": {
+      "overlapped": 0,
+      "peak": 1,
+      "refreshed": 0
+    },
+    "pipeline_depth": 1,
+    "replies": 960000,
+    "timing": {
+      "after_get": 12936,
+      "after_set": 2517,
+      "blocked_ns": 2853095762859,
+      "dispatch_ns": 2853857274149,
+      "dispatch_p99_ns": 190578687,
+      "other_ns": 761511290,
+      "rtt_p99_ns": 349183
+    },
+    "unresolved": 0,
+    "updated_gets": 53746,
+    "widths": {
+      "128": {
+        "gets": 714037,
+        "late": 21828,
+        "max_ns": 359447982,
+        "p999_ns": 331350015,
+        "p99_ns": 191365119,
+        "sets": 126077
+      },
+      "512": {
+        "gets": 95512,
+        "late": 2939,
+        "max_ns": 358713649,
+        "p999_ns": 327679999,
+        "p99_ns": 193986559,
+        "sets": 16935
+      },
+      "8192": {
+        "gets": 6321,
+        "late": 185,
+        "max_ns": 351878857,
+        "p999_ns": 333971455,
+        "p99_ns": 152567807,
+        "sets": 1118
+      }
+    },
+    "windows": 60
+  },
+  "written": {
+    "bytes_read": [
+      8200253440,
+      7988535296,
+      7846617088,
+      7959961600
+    ],
+    "bytes_written": [
+      3533471744,
+      3440451584,
+      3365580800,
+      3424845824
+    ],
+    "num_read_ops": [
+      856045,
+      837970,
+      826749,
+      835815
+    ]
+  }
+}

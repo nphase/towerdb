@@ -14,7 +14,7 @@ class Continuous {
     static constexpr size_t block = 512, header = 10;
     struct alignas(64) Lane {
         unsigned char data[8 * block];
-        uint64_t version = 0, checksum = 0, reads = 0, total_ns = 0, max_ns = 0;
+        uint64_t checksum = 0, reads = 0, total_ns = 0, max_ns = 0;
     };
     std::vector<Lane> lanes;
     uint64_t period;
@@ -88,26 +88,34 @@ public:
         if (read ? v && (v >= epoch*stride + local + 1 || source >= period || source % lanes.size() != i)
                  : v != epoch*stride + local + 1)
             throw std::runtime_error("invalid continuous version");
-        return lane.version = v;
+        return v;
     }
 
-    bool confirm(unsigned i, uint64_t id, bool read, bool accepted) {
+    static uint64_t update(uint64_t checksum, uint64_t id, bool read, uint64_t version) {
+        constexpr uint64_t prime = 1099511628211ULL;
+        return (((checksum ^ (2*id + read)) * prime) ^ version) * prime;
+    }
+
+    bool confirm(unsigned i, uint64_t id, uint64_t version, bool read, bool accepted) {
         if (!accepted)
             throw std::runtime_error("continuous workload refused");
         auto& lane = lanes[i];
         // Order-sensitive replay check over verified replies only.
-        constexpr uint64_t prime = 1099511628211ULL;
-        lane.checksum = (((lane.checksum ^ (2*id + read)) * prime) ^ lane.version) * prime;
-        return read && lane.version;
+        lane.checksum = update(lane.checksum, id, read, version);
+        return read && version;
     }
 
     void report(std::ostream& out, unsigned i, uint64_t count, uint64_t sets,
-                uint64_t updated, bool pending, bool read) const {
+                uint64_t updated, size_t pending, uint64_t attempted,
+                bool pipeline = false, bool sending = false) const {
         const auto& lane = lanes[i];
         out << "PREFIX lane=" << i << " replies=" << count << " sets=" << sets
-            << " updated=" << updated << " pending=" << pending
-            << " attempted=" << (pending && !read ? lane.version : 0)
-            << " checksum=" << lane.checksum << " blocks=" << lane.reads
+            << " updated=" << updated << " pending=" << pending;
+        if (pipeline)
+            out << " sending=" << sending << " pending_checksum=" << attempted;
+        else
+            out << " attempted=" << attempted;
+        out << " checksum=" << lane.checksum << " blocks=" << lane.reads
             << " read_ns=" << lane.total_ns << " max_ns=" << lane.max_ns << '\n';
     }
 };

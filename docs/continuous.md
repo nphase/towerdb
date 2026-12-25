@@ -160,6 +160,8 @@ The first command displays the [saved measurement](results/continuous/preparatio
 
 ## How the surviving client works
 
+This run uses one outstanding request per socket. For the optional [bounded pipeline](window-pipeline.md), add `--pipeline-depth N` to `write --continuous` with N from 1 to 16. Audit and verification read the depth from the journal. The pipeline can leave several unresolved writes to the same key. Their recovered versions must agree with a single prefix of the writes on each socket.
+
 The [earlier interval test](sparse-epochs.md) recorded a sorted change map and restarted the client between schedules. For this run we kept its key draws, request types and version numbers. The [new driver](../tools/continuous.py) makes a stronger assumption about writes. Any refusal invalidates the workload. This lets it calculate what a GET should return ahead of time.
 
 1. Before connecting the workload sockets, Python predicts versions using a disposable SQLite index. Each interval uses a new pair of seeds per socket. Version zero is the initial load. A SET in interval *i*, slot *j* writes *i* × 4,194,304 + *j* + 1. Each socket owns disjoint IDs and issues at most one command at a time. No other socket can race an update to one of its IDs.

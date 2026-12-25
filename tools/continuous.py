@@ -16,14 +16,31 @@ from stream_check import DeadlineCounts, check_version_window
 BLOCK = 512
 
 
-def validate(plan):
+def validate(plan,depth=0):
+    require(type(depth) is int and 0<=depth<=16,"invalid continuous pipeline depth")
     require(plan.epochs*plan.seconds<=604800 and plan.operations%plan.clients==0,
             "continuous runs require complete rounds and at most seven days")
 
 
-def arguments(plan,connection):
-    validate(plan)
-    return plan.args(0,connection,continuous=True)
+def arguments(plan,connection,*,depth=0):
+    validate(plan,depth)
+    args = plan.args(0,connection,continuous=True)
+    if depth:
+        pos = args.index("--poll-workers")
+        args[pos:pos] = ["--pipeline-depth",str(depth)]
+    return args
+
+
+def metadata(plan,depth):
+    validate(plan,depth)
+    if depth:
+        return dict(format=3,plan=asdict(plan),pipeline_depth=depth)
+    return dict(format=2,plan=asdict(plan))
+
+
+def checksum(previous,k,read,v):
+    prime = 1099511628211
+    return (((previous ^ (2*k+read))*prime ^ v)*prime) % (1<<64)
 
 
 def commit(epoch):
@@ -74,11 +91,13 @@ def blocks(rounds,count):
 
 class Replay:
     """Rebuild actual state from an empty index, never from the projected file."""
-    def __init__(self,plan,db):
-        validate(plan)
-        self.plan,self.db = plan,db
+    def __init__(self,plan,db,*,depth=0):
+        validate(plan,depth)
+        self.plan,self.db,self.depth = plan,db,depth
         self.pending = {}
-        self.lanes = [dict(lane=i,replies=0,sets=0,updated=0,pending=0,attempted=0,checksum=0)
+        self.attempts = [[] for _ in range(plan.clients)] if depth else None
+        tail = dict(sending=0,pending_checksum=0) if depth else dict(attempted=0)
+        self.lanes = [dict(lane=i,replies=0,sets=0,updated=0,pending=0,checksum=0,**tail)
                       for i in range(plan.clients)]
         self.inherited = self.windows = self.queries = 0
         self.boundaries = []
@@ -87,6 +106,8 @@ class Replay:
     def header(self):
         p = self.plan.header(0)
         del p["sparse_epoch"]
+        if self.depth:
+            p["pipeline_depth"] = self.depth
         return dict(p,epoch_seconds=self.plan.seconds,seconds=self.plan.seconds*self.plan.epochs)
 
     def begin(self,index):
@@ -109,8 +130,19 @@ class Replay:
             row["sets"] += 1
             v = e.changes[k] = e.index*STRIDE+slot+1
         row["replies"] += 1
-        prime = 1099511628211
-        row["checksum"] = (((row["checksum"] ^ (2*k+read))*prime ^ v)*prime) % (1<<64)
+        row["checksum"] = checksum(row["checksum"],k,read,v)
+
+    def uncertain(self,lane,slot,k,read):
+        row = self.lanes[lane]
+        row["pending"] += 1
+        v = 0 if read else self.epoch.index*STRIDE+slot+1
+        if self.depth:
+            row["pending_checksum"] = checksum(row["pending_checksum"],k,read,v)
+            if not read:
+                self.attempts[lane].append((k,v))
+                self.pending.setdefault(k,[]).append(v)
+        elif not read:
+            row["attempted"] = self.pending[k] = v
 
     def end(self):
         e = self.epoch
@@ -138,7 +170,10 @@ class Replay:
             require(line.startswith("PREFIX ") and line.endswith("\n"),"missing continuous prefix")
             self.digest.update(line.encode("ascii"))
             row = fields(line.split()[1:])
-            require(row["lane"]==i and row["pending"] in (0,1),"invalid prefix lane")
+            require(row["lane"]==i and 0<=row["pending"]<=(self.depth or 1),"invalid prefix lane")
+            if self.depth:
+                require(row["sending"] in (0,1) and row["sending"]<=row["pending"],"invalid partial send")
+                self.lanes[i]["sending"] = row["sending"]
             rows.append(row)
         return rows
 
@@ -148,9 +183,11 @@ class Replay:
         self.io = dict(blocks=0,read_ns=0,max_ns=0)
         for expected,row in zip(self.lanes,rows,strict=True):
             n = expected["replies"]
-            # After each reply the worker prepares at most one more slot,
-            # even if it never manages to send that request.
-            prepared = min(n+1,rounds*p.epochs)
+            # A full queue or a partial send prevents preparing the next slot.
+            ahead = expected["pending"]
+            if ahead<(self.depth or 1) and not expected.get("sending"):
+                ahead += 1
+            prepared = min(n+ahead,rounds*p.epochs)
             require(row==dict(expected,blocks=blocks(rounds,prepared),read_ns=row["read_ns"],max_ns=row["max_ns"])
                     and row["max_ns"]<=row["read_ns"]<=row["max_ns"]*row["blocks"],
                     "incorrect verified prefix or block counts")
@@ -196,18 +233,17 @@ class Replay:
             last = True
             for lane,row in enumerate(rows):
                 n = row["replies"]-index*rounds
-                if n<0:
+                stop = n+row["pending"]
+                if stop<=0:
                     continue
-                if n>=rounds:
+                if stop>rounds:
                     last = False
                 for j,(slot,k,read) in enumerate(p.lane(index,lane)):
-                    if j==n:
-                        if row["pending"]:
-                            self.lanes[lane]["pending"] = 1
-                            if not read:
-                                v = self.pending[k] = index*STRIDE+slot+1
-                                self.lanes[lane]["attempted"] = v
+                    if j>=stop:
                         break
+                    if j>=n:
+                        self.uncertain(lane,slot,k,read)
+                        continue
                     self.observe(lane,slot,k,read)
                     second = index*p.seconds+slot//p.rate
                     if not read and second<len(remaining):
@@ -236,18 +272,26 @@ class Replay:
                            widths={str(k):counts for k,counts in v["widths"].items()})
         def total(k):
             return sum(r[k] for r in self.lanes)
+        pending_sets = len(self.pending)
+        if self.depth:
+            pending_sets = sum(map(len,self.attempts))
+            summary.update(pipeline_depth=self.depth,pending_keys=len(self.pending))
+            if pending_sets:
+                summary["pending_writes"] = [[[k,v] for k,v in lane] for lane in self.attempts]
+            if status==0:
+                summary["pipeline"] = v["pipeline"]
         return dict(summary,replies=total("replies"),acknowledged_sets=total("sets"),
                     updated_gets=total("updated"),inherited_gets=self.inherited,changed=self.changed,
-                    interrupted=status==4,unresolved=total("pending"),pending_sets=len(self.pending),
+                    interrupted=status==4,unresolved=total("pending"),pending_sets=pending_sets,
                     windows=self.windows,boundaries=self.boundaries,io=self.io)
 
 
-def write(root,plan,client,run,*,scratch=None,report=print):
-    validate(plan)
+def write(root,plan,client,run,*,scratch=None,report=print,depth=0):
+    validate(plan,depth)
     preflight(plan,client)
     root.mkdir(mode=0o700)
     with (root/"ledger.jsonl").open("x",encoding="ascii") as journal:
-        record(journal,dict(format=2,plan=asdict(plan)))
+        record(journal,metadata(plan,depth))
         path = root/"stream.txt.gz"
         with tempfile.TemporaryFile(dir=scratch) as prior,(root/"stream.txt").open("x+b") as log:
             prepare(plan,prior,journal,scratch=scratch)
@@ -263,8 +307,8 @@ def audit(root,client=None,*,scratch=None,report=print):
     with (root/"ledger.jsonl").open(encoding="ascii") as journal,state(scratch) as db:
         header = json.loads(journal.readline())
         plan = Plan(**header["plan"])
-        validate(plan)
-        require(header==dict(format=2,plan=asdict(plan)),"unknown continuous history")
+        depth = header.get("pipeline_depth",0)
+        require(header==metadata(plan,depth),"unknown continuous history")
         preparation = []
         for i in range(plan.epochs):
             r = json.loads(journal.readline())
@@ -280,9 +324,9 @@ def audit(root,client=None,*,scratch=None,report=print):
         path,status = root/"stream.txt.gz",item["status"]
         require(type(status) is int and item==receipt(path,0,status) and not journal.readline(),
                 "changed continuous evidence")
-        history = Replay(plan,db)
+        history = Replay(plan,db,depth=depth)
         with gzip.open(path,"rt",encoding="ascii") as stream:
             result = history.apply(stream,status,preparation)
         if client is not None:
-            result.update(verify_population(client,db,plan.keys,history.pending))
+            result.update(verify_population(client,db,plan.keys,history.pending,attempts=history.attempts))
         return result

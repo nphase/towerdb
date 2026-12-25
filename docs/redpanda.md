@@ -189,6 +189,8 @@ Choose the smallest depth that meets the tail target at the required rate. If no
 
 [Carrying versions across intervals](sparse-epochs.md) keeps the SQLite lookup and ledger updates outside timed client work. The tradeoff is a pause between intervals while the client prepares the next schedule. The [continuous follow-up](continuous.md) precomputes versions and uses one 4 KiB buffer per connection. It measures read stalls and includes waiting for earlier replies across boundaries. This makes a finite schedule possible with fixed client buffers. It requires scratch space proportional to the total command count and invalidates the run on any refused write.
 
+[Bounded client pipelines](window-pipeline.md) test the effect of moving the queue. A free slot lets another command reach the socket, while the server continues to execute commands in connection order. At depth sixteen, subtracting the time waiting for the slot left every late GET above the deadline in both runs. Keep the queue bounded, retain scheduled latency and compare the whole path before adding concurrency or changing the server runtime.
+
 ## Decision rule
 
 Use the [85/15 workload](performance.md#hot-and-cold-get-workload) with 8 KiB values, durable writes and verified responses. Reverse trial order, repeat with uniform traffic and a working set larger than cache, and include checkpoint activity. Report scheduled GET P99 and P99.9, SET P99, achieved rate, rejections and CPU cost together. Keep changes experimental if a gain disappears on reversal, drops requests, delays maintenance indefinitely or weakens acknowledged-write recovery. RAM-backed tests establish ordering. Physical NVMe latency and power-loss behavior require separate validation.

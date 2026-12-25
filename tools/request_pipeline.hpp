@@ -29,7 +29,9 @@ template<class Lane> class RequestPipeline {
         auto& l = item.lane;
         l.slot = next;
         prepare(i, l);
-        item.version = l.state->version;
+        // Continuous schedules already carry the predicted version for
+        // this exact slot. Only churn workloads need a mutable key state.
+        item.version = l.state ? l.state->version : 0;
         item.reading = false;
     }
 
@@ -46,6 +48,14 @@ template<class Lane> class RequestPipeline {
         prepare_next(i, operations, prepare);
     }
     bool active(int64_t operations) const { return size || next < operations; }
+    // Inspect only attempted commands after joining all workers. A
+    // prepared but unsent tail slot never belongs to the uncertain set.
+    size_t outstanding() const { return size; }
+    bool partial_send() const { return sending; }
+    void pending(auto&& visit) const {
+        for (size_t i = 0; i < size; ++i)
+            visit(slots[(head + i) % slots.size()].lane);
+    }
     // One nonblocking transfer per visit. Prefer a due send when there is
     // room. A partial write always stays at the tail until fully written.
     void visit(int i, int stride, int64_t operations, auto& prepare, auto& value,
@@ -72,7 +82,7 @@ template<class Lane> class RequestPipeline {
             // An earlier SET, including a refused SET, has now been
             // resolved. Derive the expected version from the ACK ledger
             // only when this GET reaches the front of the socket.
-            if (l.read) {
+            if (l.read && l.state) {
                 if (item.version != l.state->version) {
                     l.data = value(l.slot, l.state->version);
                     exchange.expected = l.data;

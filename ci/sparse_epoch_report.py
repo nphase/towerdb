@@ -10,7 +10,7 @@ from compact_report import check, table
 from desktop_path import ROOT
 from packed_footprint import measure
 sys.path.insert(0,str(ROOT/"tools"))
-from sparse_epochs import Plan, STRIDE, audit
+from sparse_epochs import Plan, STRIDE, audit, pending_outcome
 
 ARCHIVE = ROOT/"docs/results/sparse-epochs"
 
@@ -32,10 +32,17 @@ def validate(name,row,shape,history,summary):
 
 def validate_storage(row,shape,p,summary,snapshots):
     v = row["verification"]
-    check(v["checked"]==p.keys and v["pending_attempted"]+v["pending_previous"]==summary["pending_sets"]
+    keys = summary.get("pending_keys",summary["pending_sets"])
+    extra = {}
+    if "pipeline_depth" in summary:
+        observed = dict(v.get("pending_observed",[]))
+        extra = pending_outcome(summary.get("pending_writes",[]),observed)
+        check(type(v["pending_published"]) is int and len(observed)==keys and
+              v["pending_attempted"]==sum(bool(n) for n in observed.values()),"inconsistent published prefix")
+    check(v["checked"]==p.keys and v["pending_attempted"]+v["pending_previous"]==keys
           and min(v["pending_attempted"],v["pending_previous"])>=0 and
           v==dict(summary,checked=p.keys,pending_previous=v["pending_previous"],
-                  pending_attempted=v["pending_attempted"]),"inconsistent recovery")
+                  pending_attempted=v["pending_attempted"],**extra),"inconsistent recovery")
     check(len(row["images"])==len(set(row["images"]))==4 and set(row["binaries"])=={"towerd","latency"}
           and all(len(bytes.fromhex(h))==32 for h in [*row["images"],*row["binaries"].values()])
           and row["ready_ns"]>0,"invalid image or executable evidence")

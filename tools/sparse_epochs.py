@@ -243,12 +243,40 @@ def write(root,plan,client,run,*,scratch=None,report=print):
     return 0
 
 
-def verify_population(client,db,keys,pending):
+def published_prefix(writes,observed):
+    """One socket executes in order. Zero denotes the last confirmed value."""
+    latest = dict.fromkeys((k for k,_ in writes),0)
+    wanted = {k:observed[k] for k in latest}
+    if latest==wanted:
+        return 0
+    for count,(k,v) in enumerate(writes,1):
+        latest[k] = v
+        if latest==wanted:
+            return count
+    raise ValueError("recovery cannot follow the socket's write order")
+
+
+def pending_outcome(attempts,observed):
+    require(observed.keys()=={k for writes in attempts for k,_ in writes},"incomplete pending evidence")
+    count = sum(published_prefix(w,observed) for w in attempts)
+    result = dict(pending_published=count)
+    if observed:
+        # A zero records equality to the last confirmed version, including
+        # the case where that version is itself nonzero.
+        result["pending_observed"] = [[k,observed[k]] for k in sorted(observed)]
+    return result
+
+
+def verify_population(client,db,keys,pending,*,attempts=None):
     require(client.info().get("durability")=="durable","need durable recovery")
+    # Older ledgers have a single uncertain version per key.
+    if attempts is None:
+        pending = {k:(v,) for k,v in pending.items()}
     versions = iter(db.execute("SELECT id,version FROM versions ORDER BY id"))
     current = next(versions,None)
     ids = (k.to_bytes(8,"little")+bytes(range(248)) for k in range(keys))
     checked = attempted = previous = 0
+    observed = {}
     for k,got in enumerate(scan(client,ids)):
         v = 0
         if current and current[0]==k:
@@ -256,15 +284,24 @@ def verify_population(client,db,keys,pending):
             current = next(versions,None)
         width = version_width(k)
         if got==payload(k,v)[:width]:
-            previous += k in pending
-        elif k in pending and got==payload(k,pending[k])[:width]:
-            attempted += 1
+            if k in pending:
+                observed[k] = 0
+                previous += 1
         else:
-            raise ValueError(f"recovery mismatch key={k} last acknowledged={v}")
+            for candidate in pending.get(k,()):
+                if got==payload(k,candidate)[:width]:
+                    observed[k] = candidate
+                    attempted += 1
+                    break
+            else:
+                raise ValueError(f"recovery mismatch key={k} last acknowledged={v}")
         checked += 1
     require(checked==keys and current is None and attempted+previous==len(pending),"incomplete recovery")
     check_population(client,keys,keys,0)
-    return dict(checked=checked,pending_previous=previous,pending_attempted=attempted)
+    result = dict(checked=checked,pending_previous=previous,pending_attempted=attempted)
+    if attempts is not None:
+        result.update(pending_outcome(attempts,observed))
+    return result
 
 
 def audit(root,client=None,*,scratch=None,report=print):
@@ -312,12 +349,18 @@ def main():
             cmd.add_argument("port",type=int)
             cmd.add_argument("certs",type=Path)
         if name=="write":
+            cmd.add_argument("--pipeline-depth",type=int,choices=range(1,17))
             cmd.add_argument("--latency",type=Path,required=True)
             for k in ("epochs","seconds","keys"):
                 cmd.add_argument("--"+k,type=int,required=True)
             for k in ("rate","clients","workers","owners","hot","percent"):
                 cmd.add_argument("--"+k,type=int,default=getattr(Plan,k))
     args = parser.parse_args()
+    options = {}
+    if getattr(args,"pipeline_depth",None):
+        if not args.continuous:
+            parser.error("--pipeline-depth requires --continuous")
+        options["depth"] = args.pipeline_depth
     if args.continuous:
         from continuous import arguments, audit as replay, write as launch
     else:
@@ -335,10 +378,10 @@ def main():
         connection = ["--tls",args.host,args.certs/"server-ca.crt",args.certs/"client.crt",
                       args.certs/"client.key",str(args.port)]
         def run(index,prior,log):
-            options = arguments(plan,connection) if args.continuous else plan.args(index,connection)
-            return subprocess.run([args.latency.resolve(),*options],
+            argv = arguments(plan,connection,**options) if args.continuous else plan.args(index,connection)
+            return subprocess.run([args.latency.resolve(),*argv],
                                   stdin=prior,stdout=log).returncode
-        return launch(args.directory,plan,client,run,scratch=args.scratch,report=emit)
+        return launch(args.directory,plan,client,run,scratch=args.scratch,report=emit,**options)
 
 
 if __name__=="__main__":

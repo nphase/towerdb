@@ -490,7 +490,8 @@ int main(int argc, char** argv) try {
         std::string_view input(argv[2]);
         auto end = input.data()+input.size();
         auto [p,ec] = std::from_chars(input.data(), end, pipeline_depth);
-        if (ec != std::errc{} || p != end || !pipeline_depth || pipeline_depth > 16 || !ordered_windows)
+        if (ec != std::errc{} || p != end || !pipeline_depth || pipeline_depth > 16 ||
+            !(ordered_windows || (continuous && version_stream)))
             return 2;
         argc -= 2;
         argv += 2;
@@ -576,7 +577,8 @@ int main(int argc, char** argv) try {
                "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
                "latency {--versioned-capacity | --versioned-mix [--sparse-acks] --preload-msetnx OWNERS} --windows-stream --poll-workers N [--watch-cpu N] "
                "[--auth | --tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
-               "latency --versioned-mix --sparse-acks {--sparse-epoch INDEX | --sparse-continuous INTERVAL_SECONDS} OWNERS --windows-stream --poll-workers N "
+               "latency --versioned-mix --sparse-acks {--sparse-epoch INDEX OWNERS --windows-stream | "
+               "--sparse-continuous INTERVAL_SECONDS OWNERS --windows-stream [--pipeline-depth 1..16]} --poll-workers N "
                "{--auth | --tls HOST CA CERT KEY} PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
                "latency --trace-requests --versioned-capacity --windows-gaps --poll-workers N "
                "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
@@ -655,13 +657,13 @@ int main(int argc, char** argv) try {
         port > 65535 || clients < 1 || (!split && clients > 64) || poll_workers > clients || rate < 1 || rate > 10000000 || seconds < 1 ||
         seconds > 604800)
         return 2;
-    // A single socket owns every version of its keys. Keep the history
-    // bounded and use only a single outstanding request on each socket.
+    // A single socket owns every version of its keys. Only continuous
+    // schedules can predict an earlier, still outstanding SET's value.
     // The streamed mixed-width run uses at most 64 MiB of ACKs. Keep
     // the existing 32 MiB ceiling for fixed-width and traced workloads.
     if (versioned && ((sparse ? !continuous && uint64_t(rate)*seconds > bench::SparseAcks::max_operations
                              : keys > (variable ? 8388608 : 4194304)) || keys % clients || hot_keys % clients ||
-                      !windows || pipeline_depth || trace_capacity ||
+                      !windows || (pipeline_depth && !continuous) || trace_capacity ||
                       (version_stream && (!poll_workers || trace || dispatch_trace || watch_origin ||
                                           report_cpu >= 0 || (watch_cpu >= 0 && rate % clients))) ||
                       (relative_trace && (!transfers || !poll_workers))))
@@ -1066,6 +1068,7 @@ int main(int argc, char** argv) try {
         bench::live::CaptureRow* record = nullptr;
         std::mt19937 rng, cohort;
         size_t version_key = 0;
+        uint64_t predicted = 0;
         bool read = false, popular = false, previous_read = false;
         bool waiting_value = false, due_without_value = false;
         unsigned refusal = 0;
@@ -1076,7 +1079,7 @@ int main(int argc, char** argv) try {
         mix::State* state = nullptr;
         int ttl = 0;
         uint32_t wall_sent_ms = 0;
-        Clock::time_point target, sent, last_check;
+        Clock::time_point target, sent, last_check, released{};
         std::string command, data;
         std::optional<bench::Connection::Exchange> pending;
         explicit Lane(int i) : slot(i), rng(42 + i), cohort(1042 + i) {}
@@ -1185,9 +1188,12 @@ int main(int argc, char** argv) try {
                 l.record->empty = l.due_without_value ? 2 : int(l.waiting_value);
             l.waiting_value = l.due_without_value = false;
         }
+        // All pipeline slots on a connection share one random sequence.
+        // Only predictions and wire buffers are specific to each slot.
+        auto& draws = flow ? lanes[i] : l;
         if (flow)
-            flow->reseed(j, i, l.rng, l.cohort);
-        uint64_t k = bench::draw_key(l.rng, keys);
+            flow->reseed(j, i, draws.rng, draws.cohort);
+        uint64_t k = bench::draw_key(draws.rng, keys);
         if (churn) {
             const auto logical = interval.mixed_slot(j);
             l.read = interval.contains(j) || !mix::churn_write(logical);
@@ -1212,12 +1218,12 @@ int main(int argc, char** argv) try {
             l.width = mix::width(k);
             l.data = value(k, l.read ? 0 : j + 1);
         } else {
-            l.popular = hot_keys && int(l.cohort() % 100) < hot_pct;
+            l.popular = hot_keys && int(draws.cohort() % 100) < hot_pct;
             if (l.popular)
                 k %= hot_keys;
             else
                 k = hot_keys + k % (keys - hot_keys);
-            l.read = l.rng() % 100 < 85 || probe;
+            l.read = draws.rng() % 100 < 85 || probe;
             if (versioned) {
                 // Both ranges contain a whole number of stripes. Keep
                 // the same RNG calls and popularity decisions as capacity.
@@ -1227,8 +1233,9 @@ int main(int argc, char** argv) try {
                 l.version_key = k;
                 if (variable)
                     l.width = version_class(k);
-                l.data = value(k, flow ? flow->prepare(j, i, l.read) :
-                                  l.read ? version_at(i, k, j) : epoch.base() + uint64_t(j + 1));
+                l.predicted = flow ? flow->prepare(j, i, l.read) :
+                              l.read ? version_at(i, k, j) : epoch.base() + uint64_t(j + 1);
+                l.data = value(k, l.predicted);
             } else
                 l.data = ping ? std::string("+PONG\r\n") : value(k);
         }
@@ -1258,12 +1265,6 @@ int main(int argc, char** argv) try {
     auto current_value = [&](int64_t slot, uint64_t version) {
         return value(mix::churn_key(slot, keys), version);
     };
-    // A credit is released when the exchange one window behind completes.
-    // Charge only that part of dispatch to waiting for the pipeline.
-    auto credit = [&](int64_t j) -> const Sample* {
-        auto stride = int64_t(pipeline_depth) * clients;
-        return j < stride ? nullptr : &samples[j - stride];
-    };
     auto complete = [&](int worker, int i, Lane& l, bool accepted, Clock::time_point finish) {
         const auto target = l.target, sent = l.sent;
 #ifdef TOWER_PACKED_CLOCK
@@ -1272,7 +1273,7 @@ int main(int argc, char** argv) try {
                              tower::owner_for(raw_key(l.version_key), 4)};
 #endif
         if (flow)
-            updated_reads[i] += flow->confirm(i, l.version_key, l.read, accepted);
+            updated_reads[i] += flow->confirm(i, l.version_key, l.predicted, l.read, accepted);
         else if (versioned) {
             if (l.read)
                 updated_reads[i] += version_at(i, l.version_key, l.slot) != 0;
@@ -1331,19 +1332,15 @@ int main(int argc, char** argv) try {
             row->previous = l.slot < clients ? 0 : ns(m.last - start);
         }
         if (l.read) {
-            auto ready = std::max(target, m.last);
-            bool prior_get = l.previous_read;
-            if (pipeline_depth) {
-                const auto* prior = credit(l.slot);
-                ready = prior ? std::max(target, start + nanoseconds(prior->finish)) : target;
-                prior_get = prior && prior->get;
-            }
+            // The previous use of this slot is exactly one window back.
+            auto ready = std::max(target, pipeline_depth ? l.released : m.last);
             if (ready > target)
-                ++(prior_get ? m.after_get : m.after_set);
+                ++(l.previous_read ? m.after_get : m.after_set);
             m.blocked_ns += ns(ready - target);
             m.other_ns += ns(sent - ready);
         }
         l.previous_read = l.read;
+        l.released = finish;
         m.last = finish;
         if (finish <= deadline) {
             ++(accepted ? m.in_window : m.refused_in_window);
@@ -1646,8 +1643,7 @@ int main(int argc, char** argv) try {
                     bench::PollWatch::verify_cpu(cpus[w]);
                 }
             } catch (const std::exception& e) {
-                // A timed-out exchange is still the sole outstanding
-                // command on this live socket. Never advance or retry it.
+                // Stop on an uncertain outcome. Never advance or retry it.
                 if (auto* refusal = dynamic_cast<const bench::LiveRefusal*>(&e); live && refusal) {
                     lanes[i].refusal = refusal->code;
                     if (inbox_trace) {
@@ -1685,7 +1681,9 @@ int main(int argc, char** argv) try {
         std::vector<uint64_t> completions(seconds);
         // One counter per second (at most seven days), even if a reply
         // crosses many boundaries. No later slot can finish before its due time.
-        std::vector<int64_t> previous(clients);
+        // Reconstruct slot release from ordered replies independently
+        // of the worker. Keep only one window, even in a multi-day run.
+        std::vector<int64_t> previous(clients * std::max(1u, pipeline_depth));
         std::array<uint64_t, 3> sums{};
         auto unblocked = version_stream ? std::make_unique<tower::Histogram>() : nullptr;
         uint64_t unblocked_late = 0;
@@ -1742,27 +1740,23 @@ int main(int argc, char** argv) try {
                         throw std::overflow_error("latency total overflow");
                     sum += elapsed;
                 }
-                auto released = previous[lane];
-                if (pipeline_depth) {
-                    const auto* prior = credit(j);
-                    released = prior ? prior->finish : 0;
-                }
+                auto& released = previous[pipeline_depth ? j % previous.size() : size_t(lane)];
                 const auto wait = std::max(released, s.scheduled) - s.scheduled;
                 if (watch)
                     watch->exchange(j, s.get, s.scheduled, s.scheduled + wait, s.sent, s.finish);
                 if (origins)
                     origins->add(lane, j, s.get, s.accepted, s.scheduled, s.sent, s.finish);
-                previous[lane] = s.finish;
+                released = s.finish;
                 if (poll_gaps)
                     visits.add(heads[j % clients], s.get, s.scheduled, s.sent, s.finish, gaps[j].ns);
                 if (local_windows && (!longest || s.finish - s.sent > longest->finish - longest->sent))
                     longest = &samples[j];
                 if (s.get) {
                     if (unblocked) {
-                        // Remove only this socket's prior-reply delay. Keep
+                        // Remove only the wait for this slot's release. Keep
                         // preparation, dispatch and all time through verification.
                         if (wait > s.sent - s.scheduled)
-                            throw std::logic_error("overlapping serialized commands");
+                            throw std::logic_error("send before slot release");
                         unblocked->add(elapsed - wait);
                         own_late += elapsed - wait >= 250000;
                         residual.add(s.sent - s.scheduled - wait, s.finish - s.sent);
@@ -1915,16 +1909,32 @@ int main(int argc, char** argv) try {
             worker_log->gap_end[j] = gaps[j].end;
 #endif
     auto report_prefixes = [&] {
-        // Every worker has stopped. Only the single pending exchange per
-        // lane can be unresolved. Never include it in the confirmed map.
+        // Every worker has stopped. Separate the verified reply prefix
+        // from all attempts that could have reached the server.
         for (int i = 0; i < clients; ++i) {
             const auto& l = lanes[i];
             const auto& m = stats[i];
             const auto count = m.gets + m.puts;
+            if (flow && pipeline_depth) {
+                const auto& q = pipelines[i];
+                uint64_t checksum = 0, ordinal = count;
+                q.pending([&](const Lane& item) {
+                    if (uint64_t(item.slot) != ordinal++ * clients + i || !item.pending)
+                        throw std::runtime_error("noncontiguous pending command");
+                    checksum = bench::Continuous::update(checksum, item.version_key, item.read,
+                                                         item.read ? 0 : item.predicted);
+                });
+                if (m.refused || ordinal > uint64_t(operations / clients))
+                    throw std::runtime_error("inconsistent pipeline prefix");
+                flow->report(std::cout, i, count, m.puts, updated_reads[i], q.outstanding(),
+                             checksum, true, q.partial_send());
+                continue;
+            }
             if (m.refused || count != uint64_t(l.slot / clients))
                 throw std::runtime_error("inconsistent sparse interruption");
             if (flow) {
-                flow->report(std::cout, i, count, m.puts, updated_reads[i], bool(l.pending), l.read);
+                flow->report(std::cout, i, count, m.puts, updated_reads[i], bool(l.pending),
+                             l.pending && !l.read ? l.predicted : 0);
                 continue;
             }
             std::cout << "SPARSE_CUT lane=" << i << " replies=" << count << " sets=" << m.puts
