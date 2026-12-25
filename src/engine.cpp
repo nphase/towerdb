@@ -1183,7 +1183,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
         checkpoints.copied += out.moves.size();
         out.moves.clear();
     };
-    size_t saved = 0;
+    size_t saved = 0, splits = 0, shrunk = 0;
     // Keep every source page pinned until this entire slice is published.
     // Charge a deferred partial page in full before reading another extent.
     budget = std::min(budget, prefetched.empty() ? slice_extents : AsyncCommit::wide_extents);
@@ -1209,9 +1209,9 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
             current.bytes.append(bytes);
         }, prefetched.empty() ? View{} : prefetched.substr(retired * page));
         if (!current.bytes.empty()) {
-            // Merge whole surviving groups only. All headers must remain in
-            // page one, and the next group must absorb the prefix without
-            // using another page. Each successful merge saves exactly one.
+            // Prefer a whole merge. The final header must lie in page
+            // one and the next group must absorb the pending page without
+            // needing another page. Each such merge saves exactly one.
             if (const auto prefix = pending.bytes.size()) {
                 const auto n = current.bytes.size();
                 if (prefix + current.moves.back().pos + 16 <= page &&
@@ -1226,6 +1226,29 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
                     std::swap(pending, current);
                     ++saved;
                 } else {
+                    // Fill the pending page with complete leading records.
+                    // The suffix keeps its original order and all its
+                    // headers move left. Neither extent can grow in pages.
+                    if (log.pack_records && current.moves.size() > 1 &&
+                        current.moves[1].pos <= page - prefix) {
+                        size_t count = 1;
+                        while (count + 1 < current.moves.size() &&
+                               current.moves[count + 1].pos <= page - prefix)
+                            ++count;
+                        const auto bytes = current.moves[count].pos;
+                        pending.bytes.append(current.bytes, 0, bytes);
+                        for (size_t i = 0; i < count; ++i) {
+                            auto move = current.moves[i];
+                            move.pos += prefix;
+                            pending.moves.push_back(move);
+                        }
+                        current.moves.erase(current.moves.begin(), current.moves.begin() + count);
+                        current.bytes.erase(0, bytes);
+                        for (auto& move : current.moves)
+                            move.pos -= bytes;
+                        ++splits;
+                        shrunk += (n - 1) / page - (current.bytes.size() - 1) / page;
+                    }
                     emit(pending);
                 }
             }
@@ -1256,7 +1279,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
     log.occupied -= retired + released;
     log.gap -= released;
     dirty = true;
-    retirement = {before, retired, released, written, saved};
+    retirement = {before, retired, released, written, saved + shrunk, splits, shrunk};
     if (!prefetched.empty())
         return; // Only read-only work may overlap the publication.
     commit();
@@ -1268,12 +1291,14 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
 void Engine::finish_reclaim(bool keep_for_batch) {
     if (dirty || !retirement.retired || !staged.empty())
         throw std::logic_error("unpublished reclamation");
-    const auto [before, retired, released, written, saved] = retirement;
+    const auto [before, retired, released, written, saved, splits, shrunk] = retirement;
     io.retire_cache(retired + released, log.head);
     retirement = {};
     ring_stats.released_padding += released;
     ring_stats.relocated += written;
     ring_stats.packed_pages_saved += saved;
+    ring_stats.repack_splits += splits;
+    ring_stats.repack_shrunk_pages += shrunk;
     checkpoints.retired_pages += retired;
     checkpoints.published_pages += written;
     if (!cleaned || span - before < checkpoints.min_free_pages)

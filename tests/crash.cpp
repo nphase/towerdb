@@ -937,6 +937,99 @@ static void packed_siblings() {
                opened.get("88274", 0)->value == "replacement");
 }
 
+// Pack across a physical wrap, overwrite a record which changed
+// extents, and reuse the retired prefix. Check every durable image
+// including failures after the SET reply and before the next barrier.
+static void repack_cuts(bool combined, bool fua) {
+    using Layout = Engine::RingIndex;
+    CopyMedia base;
+    Engine seed(base, 32, true, ring);
+    for (int i = 0; i < 53; ++i) {
+        seed.put({"temporary", "old"});
+        seed.commit();
+    }
+    seed.put({"temporary", "", 0, true});
+    seed.commit();
+    seed.checkpoint();
+    while (seed.copying())
+        seed.maintain(0, 4);
+    check_ring(!seed.pages());
+    std::vector<Record> records;
+    auto group = [&](std::initializer_list<size_t> sizes) {
+        std::vector<Record> batch;
+        for (size_t bytes : sizes) {
+            char id = char('a' + records.size());
+            batch.push_back({std::string(256,id), std::string(bytes - 276,id)});
+            records.push_back(batch.back());
+        }
+        seed.batch(batch);
+        seed.commit();
+    };
+    group({3692});
+    group({404,404,7788});
+    group({404,404,404,404,404,404});
+    group({404,404,404,404,404,404});
+    check_ring(seed.pages()==6 && seed.ring_extents()==4);
+    size_t cuts = 0, after = 0;
+    for (size_t tear : {0,1,16,512,3691,3692,4092,4095,4096,4097,8191,8192,12288,16383,16384}) {
+        for (int boundary = 0;; ++boundary) {
+            check_ring(boundary < 80);
+            CopyMedia media;
+            media.cache = media.stable = base.stable;
+            media.paused = false;
+            media.force_descriptor = fua;
+            ReplyTarget reply;
+            bool done = false;
+            Engine db(media, 32, false, ring, {}, Layout::word, true, true);
+            db.enable_reclaim_packing(true);
+            db.configure_ring_cache(16,true);
+            Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, true,
+                      1, false, false, false, false, true, combined);
+            media.remaining = boundary;
+            media.tear = tear;
+            try {
+                db.checkpoint();
+                while (db.copying() || r.reclaiming())
+                    r.advance();
+                check_ring(r.reclaim_commits==1 && db.ring_stats.wraps==1 && db.gap_pages()==1);
+                check_ring(db.ring_stats.repack_splits==2 && db.ring_stats.repack_shrunk_pages==1 &&
+                           db.ring_stats.packed_pages_saved==1 && db.ring_stats.relocated==5);
+                testing::send(r,reply,{"SET",records[1].key,"new"});
+                while (reply.awaiting_reply)
+                    r.advance();
+                check_ring(reply.output=="+OK\r\n");
+                db.checkpoint();
+                while (db.copying() || r.reclaiming())
+                    r.advance();
+                r.shutdown();
+                done = true;
+            } catch (const Loss&) {
+                if (!r.reclaim_commits)
+                    check_ring(!db.ring_stats.repack_splits && !db.ring_stats.repack_shrunk_pages &&
+                               !db.ring_stats.packed_pages_saved);
+            }
+            media.remaining = -1;
+            media.cache = media.stable;
+            media.configure_cache(0);
+            Engine reopened(media,32,false,ring);
+            check_ring(reopened.size()==records.size() && !reopened.get("temporary",0));
+            const bool ack = reply.output=="+OK\r\n";
+            for (size_t i=0; i<records.size(); ++i) {
+                auto record = reopened.get(records[i].key,0);
+                check_ring(record && (i==1 ? record->value=="new" || (!ack && record->value==records[i].value)
+                                            : record->value==records[i].value));
+            }
+            if (done)
+                break;
+            ++cuts;
+            after += ack;
+        }
+    }
+    check_ring(after && after<cuts);
+    std::cout << cuts << " record packing cuts, " << after << " after ACK, combined=" << combined
+              << " fua=" << fua << std::endl;
+}
+
 static void packed_reserve() {
     Media media;
     media.blocks = 32;
@@ -2044,6 +2137,9 @@ int main() {
     packed_boundary(1001, 4097, false);
     packed_boundary(1000, 4113, false);
     packed_siblings();
+    for (bool combined : {false,true})
+        for (bool fua : {false,true})
+            repack_cuts(combined,fua);
     packed_reserve();
     ring_format();
     ring_full();

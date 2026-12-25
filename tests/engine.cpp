@@ -527,7 +527,87 @@ static void append_packing() {
     }
 }
 
-static void trim_churn(bool pack_appends) {
+static void reclaim_records() {
+    constexpr auto ring = Engine::Format::ring;
+    using Layout = Engine::RingIndex;
+    // Use encoded lengths. Each source batch seals a single extent.
+    auto exercise = [&](const std::vector<std::vector<size_t>>& groups, bool split) {
+        Disk disk;
+        disk.blocks = 96;
+        disk.stable.resize(disk.blocks * page);
+        disk.cache = disk.stable;
+        std::vector<Record> all;
+        Engine db(disk, 64, true, ring, {}, Layout::word, true, true);
+        db.enable_reclaim_packing(split);
+        size_t pages = 0;
+        for (auto& group : groups) {
+            std::vector<Record> batch;
+            size_t total = 0;
+            for (size_t bytes : group) {
+                CHECK(total + 16 <= page && bytes >= 276 && bytes <= 8468);
+                total += bytes;
+                const char id = char(all.size());
+                batch.push_back({std::string(256,id), std::string(bytes-276,id), id%2 ? 300u : 0u});
+                all.push_back(batch.back());
+            }
+            db.batch(batch);
+            db.commit();
+            pages += (total + page - 1) / page;
+        }
+        CHECK(db.ring_extents() == groups.size() && db.pages() == pages);
+        db.checkpoint();
+        db.maintain(100, 4);
+        auto stats = db.ring_stats;
+        CHECK(!db.copying() && stats.scanned == groups.size());
+        CHECK(stats.relocated == db.pages() && stats.relocated >= minimum_pages(all));
+        CHECK(stats.relocated + stats.packed_pages_saved == pages);
+        CHECK(stats.repack_shrunk_pages <= stats.repack_splits);
+        CHECK(db.ring_extents() + stats.packed_pages_saved - stats.repack_shrunk_pages == groups.size());
+        CHECK(split || (!stats.repack_splits && !stats.repack_shrunk_pages));
+        Engine cold(disk, 64, false, ring, {}, Layout::standard, true);
+        CHECK(cold.size() == all.size() && cold.pages() == db.pages() && cold.indexed_pages() == db.indexed_pages());
+        for (const auto& r : all) {
+            for (auto* image : {&db, &cold}) {
+                auto got = image->get(r.key, 299);
+                CHECK(got && got->value == r.value && got->expires == r.expires);
+                CHECK(bool(image->get(r.key, 300)) == !r.expires);
+            }
+        }
+        return stats;
+    };
+    const std::vector<std::vector<size_t>> groups(3, std::vector<size_t>(6, 404));
+    auto previous = exercise(groups, false);
+    auto packed = exercise(groups, true);
+    CHECK(previous.relocated == 3 && packed.relocated == 2 && packed.repack_splits == 1);
+    CHECK(!packed.repack_shrunk_pages && packed.packed_pages_saved == 1);
+    // The third header cannot follow the pending page. Moving one
+    // record leaves a shorter one- or two-page suffix. Test both sides
+    // of an exact fit and of the suffix's page boundary.
+    for (size_t tail : {3692, 3693, 7788, 7789}) {
+        for (size_t prefix : {3692, 3693}) {
+            auto r = exercise({{prefix}, {404,404,tail}}, true);
+            CHECK(r.repack_splits == size_t(prefix == 3692));
+            CHECK(r.repack_shrunk_pages == size_t(prefix == 3692 && (tail == 3692 || tail == 7788)));
+        }
+    }
+    std::mt19937 rng(77899);
+    for (int round = 0; round < 256; ++round) {
+        std::vector<std::vector<size_t>> batches(4);
+        for (auto& batch : batches) {
+            size_t total = 0;
+            while (total + 16 <= page && batch.size() < 10 && rng()%5) {
+                auto n = 276 + rng()%768;
+                batch.push_back(n);
+                total += n;
+            }
+            if (total + 16 <= page)
+                batch.push_back(276 + rng()%8193);
+        }
+        exercise(batches, true);
+    }
+}
+
+static void trim_churn(bool pack_appends, bool records = false) {
     constexpr auto ring = Engine::Format::ring;
     using Layout = Engine::RingIndex;
     constexpr Layout layouts[]{Layout::standard, Layout::compact, Layout::dense, Layout::word};
@@ -554,7 +634,7 @@ static void trim_churn(bool pack_appends) {
     // and reuse old physical head and continuation pages many times.
     for (int lap = 0; lap < 16; ++lap) {
         Engine db(disk, 32, lap == 0, ring, {}, layouts[lap%4], lap%2, true);
-        db.enable_reclaim_packing();
+        db.enable_reclaim_packing(records);
         if (pack_appends)
             db.enable_append_packing();
         db.configure_ring_cache(24, lap >= 8);
@@ -673,7 +753,9 @@ int main(int argc, char**) {
     trim_tests();
     trim_churn(false);
     trim_churn(true);
+    trim_churn(true, true);
     append_packing();
+    reclaim_records();
     for (auto layout : {Engine::RingIndex::standard, Engine::RingIndex::compact, Engine::RingIndex::dense,
                         Engine::RingIndex::word})
         headroom(layout);

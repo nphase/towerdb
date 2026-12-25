@@ -12,6 +12,16 @@ The policy changes where the [engine](../src/engine.cpp) seals a page. It preser
 
 [Engine tests](../tests/engine.cpp) compare 256 batches against a minimum computed by trying all legal in-order extent boundaries without wrap. A separate test overwrites, expires, deletes and relocates records across 16 reopens with a prefix map and cache. [Crash tests](../tests/crash.cpp) add 1,440 cases with mixed MSET and MSETNX values, both contiguous and split writes, simulated torn media, two descriptor policies, and recovery between the standard and eight-byte index layouts. An acknowledged group must be complete. An unacknowledged group may be wholly visible or wholly absent. These simulated failures do not certify physical power-loss behavior.
 
+## Moving individual records
+
+Use `--ring --pack-reclaim-records` to let the cleaner fill part of a page from the next group. This enables `--pack-reclaim` and keeps its first choice of merging the entire group when possible. When that fails, the [engine](../src/engine.cpp) takes the longest prefix of complete records that fits in the pending page. It leaves at least one record in the next extent, adjusts every affected byte offset, seals the pending page and considers the remaining records for the next merge. The usual exact-address and expiry checks apply before moving any record.
+
+For example, three groups of six 404-byte records occupy three 4 KiB pages. No two groups fit together as a whole. Moving four records from the second group to the first leaves two that can join all six in the third. The output has two pages of ten and eight records. A split can also drop a continuation page immediately. With 3,692 bytes pending, consider a source containing records of 404, 404 and 7,788 bytes. The final header would fall beyond the first page if all three were appended. Moving just the first 404 bytes exactly fills the pending page and leaves 8,192 bytes in the next extent, saving one page.
+
+Neither output can grow in pages during a split. The pending page remains fully charged against the reserve. The surviving headers in the second extent move toward its start. This preserves order, the source budget, the wrap allowance and the on-disk format. Both outputs belong to the same publication and the owner keeps the old prefix pinned until its descriptor is durable. There is no new waiting period or cross-publication buffer. The option defaults off and can change on reopen.
+
+The [engine tests](../tests/engine.cpp) check exact boundaries, mixed pages, 256 randomized four-extent slices, repeated wraps, overwrites, deletion, expiry, cache and index changes. The [crash tests](../tests/crash.cpp) exercise 1,290 simulated interruptions including 510 after acknowledging a replacement. Each case recovers a word-index image with the standard index, with separate or combined data writes and either a final flush or descriptor FUA. These tests simulate torn writes and interrupted reads. Physical power-loss validation remains open.
+
 ## What changes
 
 The circular cleaner traditionally seals the surviving records from each source extent separately. A short record followed by a 4 KiB value uses three pages across two extents. If the short record and the next header fit in page one, and their combined bytes fit in two pages, they can share the second extent's existing page budget.
