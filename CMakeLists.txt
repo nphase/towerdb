@@ -795,6 +795,8 @@ if(Python3_Interpreter_FOUND)
              $<TARGET_FILE:packed_footprint>)
     add_test(NAME array_sector_archive COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/array_sector_archive.py
              $<TARGET_FILE:packed_footprint>)
+    add_test(NAME ten_million_archive COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/ten_million_archive.py
+             $<TARGET_FILE:packed_footprint>)
     set_tests_properties(mixed_records churn_client stream_client version_stream PROPERTIES TIMEOUT 40)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME watch_client COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/watch_client.py $<TARGET_FILE:towerd> $<TARGET_FILE:latency>)

@@ -20,7 +20,18 @@ from replay_trial import digest
 sys.path[1:1] = [str(ROOT/"tests"),str(ROOT/"tools")]
 
 
-def cut(proc,writer,log,seconds,observed=None):
+def resident(proc):
+    fields = {}
+    for line in Path(f"/proc/{proc.pid}/status").read_text().splitlines():
+        if line.startswith(("VmRSS:", "VmHWM:")):
+            name,n,unit = line.split()
+            check(unit=="kB","unknown process memory units")
+            fields[name[:-1]] = int(n)*1024
+    check(0<fields["VmRSS"]<=fields["VmHWM"],"invalid server memory sample")
+    return fields
+
+
+def cut(proc,writer,log,seconds,observed=None,memory=None):
     limit = time.monotonic()+600
     previous = gap_at = time.monotonic_ns()
     gap = 0
@@ -48,6 +59,8 @@ def cut(proc,writer,log,seconds,observed=None):
     # Give each socket an opportunity to issue its next command.
     writer.send_signal(signal.SIGSTOP)
     time.sleep(.04)
+    if memory is not None:
+        memory["stopped"] = resident(writer)
     writer.kill()
     check(writer.wait(10)==-signal.SIGKILL,"expected process loss")
 
@@ -162,23 +175,20 @@ def compare_paired(root,journal,client,device,result,baseline,ready,enabled,work
     result.setdefault("passes",[]).append(run)
 
 
-def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0,window=None,
-             comparison=False,large=False,paired=False,sectors=False):
+def exercise(root,*,out,p,pages,pilot,continuous,drain,policy,depth,window,
+             comparison,large,paired,sectors,ten_million):
     from resume_capacity import HOST, certificates, env, four_controllers, kill, serve, target
-    from sparse_epochs import Plan, audit, write
+    from sparse_epochs import audit, write
     pipeline = {"depth":depth} if depth else {}
     if continuous:
         from continuous import arguments, audit, write
-    p = Plan(65536,3,3) if pilot else Plan(1048576,3 if drain else 4,20 if policy else 90)
-    pages = 4608 if pilot else 45056
-    if large:
-        p = Plan(9437184,4,20)
-        pages = 405504
     out.mkdir()
     result = dict(plan=asdict(p),pages=pages,binaries={k:digest(Path(k)) for k in ("latency","towerd")})
     sector = 512 if sectors else 4096
     if sectors:
         result["sector_bytes"] = sector
+    if ten_million:
+        result["memory"] = {}
     images = {root/f"disk{i}":uuid.uuid4() for i in range(4)}
     for image in images:
         with image.open("xb") as f:
@@ -233,8 +243,11 @@ def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0,win
                     try:
                         if window:
                             result["loaded_io"] = preload_stats(proc,log,client,window,p.keys)
+                            if ten_million:
+                                result["memory"]["loaded"] = resident(writer)
+                                print("LOADED",p.keys,result["memory"]["loaded"],flush=True)
                         if not drain and (continuous or index==p.epochs-1):
-                            cut(proc,writer,log,result["cut_second"],result.get("observed"))
+                            cut(proc,writer,log,result["cut_second"],result.get("observed"),result.get("memory"))
                         status = proc.wait(900)
                     finally:
                         if proc.poll() is None:
@@ -263,7 +276,8 @@ def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0,win
         order = (False,True,True,False)
         modes = [(enabled,32,None) for enabled in order] if paired else [(False,32,None)]
         if sectors:
-            modes = [(True,n,trim) for n in (1,32) for trim in order]
+            counts = (32,) if ten_million else (1,32)
+            modes = [(True,n,trim) for n in counts for trim in order]
         if paired:
             result["target_start"] = device()
         for enabled,workers,trim in modes:
@@ -279,7 +293,11 @@ def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0,win
                 result.setdefault("ready_ns",ready)
                 check(result.setdefault("recovered",recovered)==recovered,"different recovered owners")
                 if paired:
+                    if ten_million:
+                        opened = resident(proc)
                     compare_paired(root,journal,client,device,result,baseline,ready,enabled,workers,trim)
+                    if ten_million:
+                        result["passes"][-1]["memory"] = dict(opened=opened,verified=resident(proc))
                 elif comparison:
                     compare_scans(root,journal,client,device,result,large)
                 else:
@@ -294,7 +312,8 @@ def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0,win
     print("VERIFIED",result["verification"],flush=True)
 
 
-if __name__=="__main__":
+def trial_options(argv=None):
+    from sparse_epochs import Plan
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("out",type=Path)
     cli.add_argument("--pilot",action="store_true")
@@ -308,22 +327,39 @@ if __name__=="__main__":
     reads.add_argument("--paired-scans",action="store_true")
     reads.add_argument("--sector-scans",action="store_true")
     cli.add_argument("--large-scan",action="store_true")
-    args = cli.parse_args()
+    cli.add_argument("--ten-million",action="store_true",
+                     help="load ten million mixed keys for four parallel sector scans")
+    args = cli.parse_args(argv)
     check(not args.drain or args.continuous,"drain requires one continuous schedule")
     check(not args.page_policy or args.continuous,"page comparison requires continuous arrivals")
     check(not args.pipeline_depth or args.continuous,"pipeline requires continuous arrivals")
     check(not args.reclaim_window or args.page_policy=="separate","cleanup comparison uses separate commits")
     check(not args.compare_scans or args.continuous,"scan comparison needs continuous arrivals")
     paired = args.paired_scans or args.sector_scans
+    check(not args.ten_million or (args.sector_scans and not args.pilot and not args.large_scan),
+          "ten million keys require the full sector scan")
     check(not paired or (args.continuous and args.reclaim_window=="pages" and
                                     not args.compare_scans and not args.drain and args.pipeline_depth==16),
           "paired scans require a depth-16 interruption with page cleanup")
     check(not args.large_scan or (args.compare_scans and not args.drain and not args.pilot and
                                  args.reclaim_window=="pages"),"large scan needs page cleanup and interruption")
+    if args.large_scan or args.ten_million:
+        p,pages = Plan(10_000_000 if args.ten_million else 9437184,4,20),405504
+    elif args.pilot:
+        p,pages = Plan(65536,3,3),4608
+    else:
+        p,pages = Plan(1048576,3 if args.drain else 4,20 if args.page_policy else 90),45056
+    return dict(out=args.out,p=p,pages=pages,pilot=args.pilot,continuous=args.continuous,
+                drain=args.drain,policy=args.page_policy,depth=args.pipeline_depth,window=args.reclaim_window,
+                comparison=args.compare_scans,large=args.large_scan,paired=paired,sectors=args.sector_scans,
+                ten_million=args.ten_million)
+
+
+if __name__=="__main__":
+    options = trial_options()
     active = [p.parent.name for p in Path("/sys/class/net").glob("*/flags") if int(p.read_text(),16)&1]
     check(Path("/.dockerenv").is_file() and active==["lo"],"requires isolated Linux container")
     os.environ["PATH"] = "/opt/spdk/scripts:"+os.environ["PATH"]
     os.sched_setaffinity(0,{9})
     with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
-        exercise(Path(folder),args.out,args.pilot,args.continuous,args.drain,args.page_policy,args.pipeline_depth,
-                 args.reclaim_window,args.compare_scans,args.large_scan,paired,args.sector_scans)
+        exercise(Path(folder),**options)

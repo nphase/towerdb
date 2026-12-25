@@ -94,8 +94,8 @@ def traffic(rows,logs=None):
     table(["Run","Second","Backlog","Interval ms","Arrays by owner","Queued GETs ≥","Sockets ≥"],overlap)
 
 
-def validate(name,row,shape,prep,v,expected,*,sectors=False):
-    p,pages,cut = PLANS[name]
+def validate(name,row,shape,prep,v,expected,*,sectors=False,plan=None,counts=(1,32)):
+    p,pages,cut = PLANS[name] if plan is None else plan
     check(row["policy"]=="separate" and row["cleanup_window"]=="pages" and
           v["pipeline_depth"]==16 and len(bytes.fromhex(row["verifier"]))==32,
           "unexpected writer or verifier")
@@ -103,7 +103,7 @@ def validate(name,row,shape,prep,v,expected,*,sectors=False):
     validate_schedule(row,shape,prep,v,p,cut,pilot=name=="pilot",pages=pages,sector=unit)
     validate_io(row,shape,p,v,"pages",True,sector=unit)
     runs = row["passes"]
-    order = [(True,n,trim) for n in (1,32) for trim in MODES] if sectors else [(m,32,None) for m in MODES]
+    order = [(True,n,trim) for n in counts for trim in MODES] if sectors else [(m,32,None) for m in MODES]
     check(len(runs)==len(order) and row["ready_ns"]==runs[0]["ready_ns"],"missing cold start")
     start = row["target_start"]
     check(start["bytes_written"]==[0]*p.owners and

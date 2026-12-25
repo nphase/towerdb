@@ -17,7 +17,7 @@ PLANS = {"pilot":(Plan(65536,3,3),4608,7),"full":(Plan(1048576,3,20),45056,0),
 SAMPLES = ("checked","changed","skipped","batches","id_sum","version_sum")
 
 
-def inventory(path,p,v):
+def inventory(path,p,v,*,prior_keys=8650752):
     # The client checks consecutive replies on each connection. Regenerate
     # the final confirmed version in memory here, independent of the
     # verifier's SQLite cursor and C++ block boundaries.
@@ -49,7 +49,7 @@ def inventory(path,p,v):
     for k in {k for lane in v.get("pending_writes",[]) for k,_ in lane}:
         skipped[owner(k)] += 1
     return dict(changed=counts,version_sum=sums,skipped=skipped,
-                high=sum(k>=8650752 for k in latest),highest=max(latest))
+                high=sum(k>=prior_keys for k in latest),highest=max(latest))
 
 
 def validate(name,row,shape,prep,v,expected):

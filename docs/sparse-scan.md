@@ -2,7 +2,7 @@
 
 **Both recovery paths checked every value and expiry after 151,217 acknowledged SETs.** The native scan took 42.1 seconds with four workers. The Python reference took 568.9 seconds on the same files. Both observed the last acknowledged versions for all 43 IDs with interrupted writes. The storage target reported zero writes during reopen and verification.
 
-The largest run covered 0.009437184% of 100 billion live keys. It used RAM-backed storage with fresh server and target processes. Physical power loss, SSD wear and capacity for the complete dataset remain open.
+The largest run in this series covered 0.009437184% of 100 billion live keys. It used RAM-backed storage with fresh server and target processes. Physical power loss, SSD wear and capacity for the complete dataset remain open. A [later interruption at ten million keys](ten-million.md) used the same storage allocation and four native verification passes.
 
 A [follow-up on the server](paired-reads.md) compares synchronous and asynchronous handling of the same seven-key requests after an interruption. Each pass uses a fresh server and 32 client workers.
 

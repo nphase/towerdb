@@ -2,6 +2,8 @@
 
 **The million-key audit read 56.4% fewer bytes with the same 877,451 device commands.** Every recovered value and expiry agreed. The improvement applies to the verification scan after startup. Replay still reads full pages. Under live 85/15 traffic, one of four runs met the 250 µs scheduled GET p99 goal and every run missed it in at least one second. Keep both options off by default.
 
+[A larger interruption test](ten-million.md) checked ten million mixed records on each of four fresh opens. Parallel scans moved about 55.6% fewer bytes with shorter transfers. Host resource pressure precludes a speed comparison.
+
 ## How packed records share one transfer
 
 Enable [`--async-mget`](async-mget.md) and [`--sector-gets`](sector-gets.md) together on an uncached SPDK reactor. The [array reader](../src/async_mget.hpp) handles both `MGET` and [`TOWER.MGETPTTL`](paired-reads.md). The native server supports multiple owners and the Seastar adapter supports one.

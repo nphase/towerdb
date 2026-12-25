@@ -51,9 +51,9 @@ def traffic(rows,logs=None):
            "Late on RTT alone","Wait ≥47.185920 ms, minimum","Queued as all owners replied, minimum"],waits)
 
 
-def validate(name,row,*inputs):
+def validate(name,row,*inputs,plan=None,counts=(1,32)):
     check(row["sector_bytes"]==512,"different logical sector size")
-    validate_paired(name,row,*inputs,sectors=True)
+    validate_paired(name,row,*inputs,sectors=True,plan=plan,counts=counts)
     start = row["target_start"]
     for i in range(4):
         # Only the target discovery reads precede the first aligned
