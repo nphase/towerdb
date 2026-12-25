@@ -87,7 +87,9 @@ trial() (
     esac
     if [[ $label == plain-clean-bank-* ]]; then capacity=1000000; fi
     local sector=4096
-    if [[ $label == sectors512-* || $label == runtime-sectors || $label == cycle-sectors-* || $label == cycle-pages-* ]]; then
+    if [[ $label == sectors512-* || $label == runtime-sectors || $label == runtime-array-sectors ||
+          $label == cycle-nativeasyncarraypages-* || $label == cycle-nativeasyncarraysectors-* ||
+          $label == cycle-sectors-* || $label == cycle-pages-* ]]; then
         sector=512
     fi
     rpc.py bdev_malloc_create -b scratch "$size" "$sector"
@@ -158,6 +160,7 @@ trial() (
             return ;;
         runtime-reclaim) python3 -B /src/tests/runtime_reclaim.py "$@"; return ;;
         runtime-sectors) python3 -B /src/tests/runtime_shared.py --sector-gets; return ;;
+        runtime-array-sectors) python3 -B /src/tests/runtime_array_sectors.py; return ;;
         runtime-shared) python3 -B /src/tests/runtime_shared.py; return ;;
         shared-*|sectors512-*|sectors4096-*) python3 -B /src/ci/shared_get_trial.py "$output"; return ;;
         set-disconnect)
@@ -187,7 +190,7 @@ trial() (
         replay-fill-*)
             taskset -c 2 ./replay_fill "${label#replay-fill-}" | tee "$output/result"
             return ;;
-        cycle-native*arrayplain-*|cycle-native*arraywatch-*|cycle-native*arraypaired-*)
+        cycle-native*arrayplain-*|cycle-native*arraywatch-*|cycle-native*arraypaired-*|cycle-nativeasyncarraypages-*|cycle-nativeasyncarraysectors-*)
             python3 -B /src/ci/mget_trial.py "$output" "$@"
             if [[ $label == *arraywatch-* ]]; then finish_target_watch; fi
             return ;;
@@ -1030,6 +1033,11 @@ case "${1:-sweep}" in
         trial runtime-copy 0 recovery --defer-mirrors --async-probes --async-appends
         trial owners-appends 32000 uniform 2
         trial owners-appends 32000 uniform 4 ;;
+    array-sectors)
+        labels=$(cd /src/ci && python3 -B -c 'from cycle_report import array_sector_order; print(*array_sector_order())')
+        for label in $labels; do
+            trial "$label" 16000 uniform
+        done ;;
     mget-paired|mget-paired-trace)
         trace_args=()
         if [[ $1 == mget-paired-trace ]]; then trace_args+=(--trace-client); fi
@@ -1067,6 +1075,7 @@ case "${1:-sweep}" in
             trial "writes-$setting" 0 progress
         done ;;
     runtime-sectors) trial runtime-sectors 0 ordering ;;
+    runtime-array-sectors) trial runtime-array-sectors 0 ordering ;;
     runtime-shared) trial runtime-shared 0 ordering ;;
     runtime-ranges)
         for label in "${@:2}"; do

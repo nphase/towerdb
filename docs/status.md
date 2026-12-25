@@ -33,6 +33,8 @@
 
 **Recovery verification.** [Two scans of 9,437,184 mixed keys](sparse-scan.md) agreed after 151,217 acknowledged SETs. All 43 pending writes retained their previous values. The four-worker verifier checked 224,148 keys/s and read 31.09 GB from the controllers. The Python scan checked 16,590 keys/s and read 78.52 GB. Reopening and both scans wrote zero bytes. Keep the surviving client’s journal and allow time to verify the entire population.
 
+**Checking recovered values.** [Eight reopens of the same million-key image](array-sectors.md) verified all values and expiries after 151,589 acknowledged writes. A single verifier read 56.4% fewer bytes with sector reads. The live encrypted trials accepted 115,200 SETs. One of four met the whole-run GET deadline and all missed at least one second. Keep the option off by default.
+
 **GETs during paired reads.** [Four untraced encrypted comparisons](paired-reads.md) accepted 115,200 durable SETs. With asynchronous arrays, the best scheduled GET p99 was 2.576 ms and the repeat reached 405.275 ms. Both missed the 250 µs target. All four fresh server processes verified the same interrupted 1,048,576-key image with zero storage writes. Keep `--async-mget` off by default. At one boundary [at least 6,634 GETs on 17 or more sockets](paired-reads.md#when-an-owner-can-still-answer-another-client) waited for a previous reply throughout 95.617 ms while all four owners served another client.
 
 In [four traced repeats](paired-reads.md#replaying-all-768000-foreground-requests), one inline run reached 132.293 µs scheduled GET p99. It missed the target in one second out of twelve. Across the four traces, 26,026 of 26,227 GETs taking at least 47.185920 ms had waited that long for the previous reply.

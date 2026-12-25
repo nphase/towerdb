@@ -64,7 +64,7 @@ def validate(name,row,shape,prep,v):
     return validate_io(row,shape,p,v,mode,cut)
 
 
-def validate_io(row,shape,p,v,mode,cut):
+def validate_io(row,shape,p,v,mode,cut,*,sector=4096):
     device = row["initial_device"]
     check(set(device)==set(row["written"]) and device["bytes_written"]==[3*4096]*4 and
           all(len(vals)==4 and all(type(n) is int and n>0 for n in vals) for vals in device.values()),
@@ -72,8 +72,8 @@ def validate_io(row,shape,p,v,mode,cut):
     start,loaded = (sample(row,stage,mode) for stage in ("initial_io","loaded_io"))
     for i,owner in enumerate(shape["owners"]):
         d = interval(start[i],loaded[i])
-        check(device["bytes_read"][i]%4096==0 and
-              device["bytes_read"][i]>=4096*device["num_read_ops"][i] and
+        check(device["bytes_read"][i]%sector==0 and
+              device["bytes_read"][i]>=sector*device["num_read_ops"][i] and
               d["nvme_descriptor_commands"]==owner["groups"] and
               d["nvme_flush_commands"]==2*owner["groups"] and
               d["nvme_data_commands"]==owner["packed"]["commands"],"wrong preload traffic")

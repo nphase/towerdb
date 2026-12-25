@@ -2,6 +2,8 @@
 
 **Keep `--async-mget` off by default.** With storage deliberately delayed, both native and Seastar could answer another client before the paired read completed. Under encrypted 85/15 traffic, all four untraced trials missed the 250 µs scheduled GET p99 goal. The best untraced result was 2.576 ms. The second asynchronous run was over 150 times slower.
 
+[A follow-up comparison](array-sectors.md) kept asynchronous reads enabled and changed the sectors requested from storage. The million-key verification scan read 56.4% fewer bytes. One of four short load runs met the whole-run deadline and all four missed at least one second.
+
 ## What changed
 
 The [sparse verifier](sparse-scan.md) asks for up to seven values and their remaining lifetimes on one owner using [`TOWER.MGETPTTL`](server.md#reading-a-value-and-its-remaining-lifetime). Previously that command waited synchronously even with `--async-mget`. It now uses the [same scheduling limits as MGET](async-mget.md#request-ordering) on a sealed index.

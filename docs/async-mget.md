@@ -16,6 +16,8 @@ Enable this experiment on an SPDK reactor with durable acknowledgment, `--overla
 
 `INFO` exposes `async_mget`. When enabled it also reports `mgets` (both kinds of array started), `mget_paired` (the `TOWER.MGETPTTL` subset), `mget_reads` (DMA submissions), `mget_shared` (shared cold transfers or previous-window replies), `mget_collisions` (candidate mismatches) and `gets_during_mget` (single GET admissions during the array). Grouped reactors use the `reactor_N_` prefix. `async_gets` still counts single GET transfers. `publishing` includes the array while it prevents mutations.
 
+[Adding `--sector-gets`](array-sectors.md) on an uncached reactor lets keys sharing a cold extent contribute to one sector-aligned read. `mget_read_bytes` tracks submitted bytes, `mget_trimmed_reads` counts shorter transfers and `mget_bytes_saved` gives their reduction relative to full pages. Both switches default to off.
+
 ## Delayed device
 
 The [socket comparison](../tests/runtime_mget.py) imposed a 250 ms read delay on an SPDK RAM target with caching off. Each client sent a missing-key GET about 40 ms after an MGET on a different connection. A third connection pipelined an overwrite and a GET. The array had to return the previous value in every position and the subsequent GET had to return the overwrite. Both paths reopened the same storage after changing runtimes.

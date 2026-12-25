@@ -9,7 +9,7 @@ import re
 import sys
 
 from cycle_ledger import layout, requests, width
-from cycle_report import mget_order, paired_mget_order, validate
+from cycle_report import array_sector_order, mget_order, paired_mget_order, validate
 from durable_report import check
 from fill_report import read
 
@@ -37,10 +37,29 @@ def watch_duration(arrays, drain_ns):
     return max(SAMPLES*PERIOD + drain_ns, (SAMPLES-1)*PERIOD + arrays["times"][-1][1])
 
 
+def check_array_ranges(row):
+    # Check the schedule independently of the runner's option parser.
+    trim = array_sector_order().index(row["case"]) in (1,2)
+    info = row["info"]
+    check(info["sector_gets"]==trim and info["async_mget"]==1, "wrong live policy")
+    for o in info["owners"]:
+        # Each 8 KiB value occupies three pages. Packed offsets and the
+        # conservative end hint determine which sectors can be skipped.
+        reads,t = o["mget_reads"],o["mget_trimmed_reads"]
+        saved = o["mget_bytes_saved"]
+        check(o.get("get_sector_bytes") == (512 if trim else None) and
+              all(type(n) is int for n in (reads,t,saved,o["mget_read_bytes"])) and
+              reads==7*(SAMPLES//4) and 0<=t<=reads and bool(t)==trim and saved%512==0 and
+              512*t<=saved<=3584*t and o["mget_read_bytes"]+saved==12288*reads,
+              "wrong live array volume")
+
+
 def inspect(row, logs=None):
     validate(row)
+    if row["case"] in array_sector_order():
+        check_array_ranges(row)
     data = row["arrays"]
-    paired = row["case"] in paired_mget_order()
+    paired = row["case"] in paired_mget_order() + array_sector_order()
     check(data["ids"] == groups(paired) and data["cpu"] == 3 and data["cpu_ns"] > 0, "MGET client")
     times = data["times"]
     check(len(times) == SAMPLES, "incomplete MGET schedule")

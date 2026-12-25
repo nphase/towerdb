@@ -30,7 +30,7 @@ def validate(name,row,shape,history,summary):
     validate_storage(row,shape,p,summary,p.epochs-1)
 
 
-def validate_storage(row,shape,p,summary,snapshots):
+def validate_storage(row,shape,p,summary,snapshots,*,sector=4096):
     v = row["verification"]
     keys = summary.get("pending_keys",summary["pending_sets"])
     extra = {}
@@ -54,7 +54,7 @@ def validate_storage(row,shape,p,summary,snapshots):
         check(set(io)=={"bytes_written","bytes_read","num_read_ops"} and all(len(v)==4 for v in io.values())
               and all(type(n) is int and n>=0 for v in io.values() for n in v),"bad device sample")
         for n,r,w in zip(io["num_read_ops"],io["bytes_read"],io["bytes_written"],strict=True):
-            check(r>=4096*n>0 and r%4096==w%4096==0 and (w==0)==(event=="read"),"wrong device traffic")
+            check(r>=sector*n>0 and r%sector==w%4096==0 and (w==0)==(event=="read"),"wrong device traffic")
     for i,owner in enumerate(shape["owners"]):
         old = None
         for j,obs in enumerate([*(stage[i] for stage in completed),row["recovered"][i]]):

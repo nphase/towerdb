@@ -133,7 +133,7 @@ def compare_scans(root,journal,client,device,result,large,order=None):
         print("SCAN",workers,summary["checked"],stats["elapsed_ns"],sum(stats["bytes_read"]),flush=True)
 
 
-def compare_paired(root,journal,client,device,result,baseline,ready,enabled):
+def compare_paired(root,journal,client,device,result,baseline,ready,enabled,workers,trim):
     def delta():
         current = device()
         return {k:[b-a for a,b in zip(values,current[k],strict=True)] for k,values in baseline.items()}
@@ -141,7 +141,7 @@ def compare_paired(root,journal,client,device,result,baseline,ready,enabled):
     # New process and empty page cache on each pass. Only the read-only
     # target is shared. Account for its cold replay traffic separately.
     run = dict(plan=result["plan"],ready_ns=ready,enabled=enabled)
-    compare_scans(root,journal,client,delta,run,False,(32,))
+    compare_scans(root,journal,client,delta,run,False,(workers,))
     for field in ("verification","verifier"):
         check(result.setdefault(field,run[field])==run.pop(field),"different scan outcome or binary")
     del run["plan"]
@@ -150,6 +150,12 @@ def compare_paired(root,journal,client,device,result,baseline,ready,enabled):
     run["read"] = delta()
     if enabled:
         fields = ("mgets","mget_paired","mget_reads","mget_shared","mget_collisions","gets_during_mget")
+        if trim is not None:
+            check(info["sector_gets"]==int(trim),"unexpected sector policy")
+            run["sector_gets"] = trim
+            fields += ("mget_read_bytes","mget_trimmed_reads","mget_bytes_saved")
+            if trim:
+                fields += ("get_sector_bytes","trimmed_gets","get_bytes_saved")
         run["counters"] = {k:[info[f"reactor_{i}_{k}"] for i in range(4)] for k in fields}
         check(run["counters"]["mget_paired"]==run["scans"][0]["owners"]["batches"],
               "not all batches used asynchronous reads")
@@ -157,7 +163,7 @@ def compare_paired(root,journal,client,device,result,baseline,ready,enabled):
 
 
 def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0,window=None,
-             comparison=False,large=False,paired=False):
+             comparison=False,large=False,paired=False,sectors=False):
     from resume_capacity import HOST, certificates, env, four_controllers, kill, serve, target
     from sparse_epochs import Plan, audit, write
     pipeline = {"depth":depth} if depth else {}
@@ -170,6 +176,9 @@ def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0,win
         pages = 405504
     out.mkdir()
     result = dict(plan=asdict(p),pages=pages,binaries={k:digest(Path(k)) for k in ("latency","towerd")})
+    sector = 512 if sectors else 4096
+    if sectors:
+        result["sector_bytes"] = sector
     images = {root/f"disk{i}":uuid.uuid4() for i in range(4)}
     for image in images:
         with image.open("xb") as f:
@@ -202,7 +211,7 @@ def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0,win
         result["cut_second"] = 0 if drain else (p.epochs-1)*p.seconds+result["cut_second"]
         if not pilot and not drain:
             result["observed"] = []
-    with target(root,images,"write") as device:
+    with target(root,images,"write",sector=sector) as device:
         with serve(4,"--initialize",*options,*writing,
                    "--ring-start-pct","90",**settings) as (writer,client):
             if window:
@@ -250,22 +259,27 @@ def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0,win
                   "unexpected client outcome")
         result["written"] = device()
     result["images"] = [digest(path) for path in images]
-    with target(root,images,"read") as device:
-        modes = (False,True,True,False) if paired else (False,)
+    with target(root,images,"read",sector=sector) as device:
+        order = (False,True,True,False)
+        modes = [(enabled,32,None) for enabled in order] if paired else [(False,32,None)]
+        if sectors:
+            modes = [(True,n,trim) for n in (1,32) for trim in order]
         if paired:
             result["target_start"] = device()
-        for enabled in modes:
+        for enabled,workers,trim in modes:
             flags = ["--async-mget"] if enabled else []
+            if trim:
+                flags.append("--sector-gets")
             baseline = device() if paired else None
             before = time.monotonic_ns()
             with serve(4,*options,"--ring-start-pct","95",*flags,**settings) as (proc,client):
                 ready = time.monotonic_ns()-before
                 recovered = snapshot(client.info())
-                print("OPEN",ready,"async",enabled,flush=True)
+                print("OPEN",ready,"async",enabled,"sector reads",trim,flush=True)
                 result.setdefault("ready_ns",ready)
                 check(result.setdefault("recovered",recovered)==recovered,"different recovered owners")
                 if paired:
-                    compare_paired(root,journal,client,device,result,baseline,ready,enabled)
+                    compare_paired(root,journal,client,device,result,baseline,ready,enabled,workers,trim)
                 elif comparison:
                     compare_scans(root,journal,client,device,result,large)
                 else:
@@ -290,7 +304,9 @@ if __name__=="__main__":
     cli.add_argument("--page-policy",choices=("separate","joined","shared"))
     cli.add_argument("--reclaim-window",choices=("four","reuse","pages"))
     cli.add_argument("--compare-scans",action="store_true")
-    cli.add_argument("--paired-scans",action="store_true")
+    reads = cli.add_mutually_exclusive_group()
+    reads.add_argument("--paired-scans",action="store_true")
+    reads.add_argument("--sector-scans",action="store_true")
     cli.add_argument("--large-scan",action="store_true")
     args = cli.parse_args()
     check(not args.drain or args.continuous,"drain requires one continuous schedule")
@@ -298,7 +314,8 @@ if __name__=="__main__":
     check(not args.pipeline_depth or args.continuous,"pipeline requires continuous arrivals")
     check(not args.reclaim_window or args.page_policy=="separate","cleanup comparison uses separate commits")
     check(not args.compare_scans or args.continuous,"scan comparison needs continuous arrivals")
-    check(not args.paired_scans or (args.continuous and args.reclaim_window=="pages" and
+    paired = args.paired_scans or args.sector_scans
+    check(not paired or (args.continuous and args.reclaim_window=="pages" and
                                     not args.compare_scans and not args.drain and args.pipeline_depth==16),
           "paired scans require a depth-16 interruption with page cleanup")
     check(not args.large_scan or (args.compare_scans and not args.drain and not args.pilot and
@@ -309,4 +326,4 @@ if __name__=="__main__":
     os.sched_setaffinity(0,{9})
     with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
         exercise(Path(folder),args.out,args.pilot,args.continuous,args.drain,args.page_policy,args.pipeline_depth,
-                 args.reclaim_window,args.compare_scans,args.large_scan,args.paired_scans)
+                 args.reclaim_window,args.compare_scans,args.large_scan,paired,args.sector_scans)

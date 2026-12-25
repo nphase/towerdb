@@ -65,7 +65,7 @@ void snapshot(bool oldest, bool resp3, bool ring, bool paired) {
     require(after.get("b", time.wall)->value == "after" && !after.get("timed", time.wall));
 }
 
-void collisions(bool cache, bool both, bool paired) {
+void collisions(bool cache, bool both, bool paired, bool sectors = false) {
     Media io;
     Engine db(io, 4, true);
     if (cache)
@@ -77,6 +77,10 @@ void collisions(bool cache, bool both, bool paired) {
         db.commit();
     }
     Reactor r(io, db, nullptr, "durable", 10, 5, true, true, {}, true);
+    if (sectors) {
+        io.sector = 512;
+        r.enable_sector_gets();
+    }
     r.enable_async_mget();
     ReplyTarget t;
     io.forbid_sync = true;
@@ -93,6 +97,8 @@ void collisions(bool cache, bool both, bool paired) {
     require(r.multi.collisions == 2 && io.order.empty());
     require(r.multi.reads == (cache ? 0u : 1u + both));
     require(r.multi.shared == (cache ? 0u : 3u + both));
+    if (sectors)
+        require(r.multi.trimmed == r.multi.reads && r.multi.read_bytes == 512 + 8704 * size_t(both));
 }
 
 void packed(bool cache) {
@@ -156,7 +162,7 @@ void wide_reply(bool disconnect, bool cached) {
     }
 }
 
-void fault(int kind, bool paired) {
+void fault(int kind, bool paired, bool sectors) {
     Media io;
     Engine db(io, 8, true);
     db.put({"a", "safe"});
@@ -166,6 +172,10 @@ void fault(int kind, bool paired) {
     Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true);
     r.enable_async_mget();
     ReplyTarget t, write;
+    if (sectors) {
+        io.sector = 512;
+        r.enable_sector_gets();
+    }
     send(r, t, {paired ? "TOWER.MGETPTTL" : "MGET", "a", "b"});
     send(r, write, {"SET", "a", "unexpected"});
     for (size_t i = 0; i < 3 && r.multi.reads < 2; ++i)
@@ -195,7 +205,7 @@ void fault(int kind, bool paired) {
 
 // Compare the wire result with the existing synchronous path across
 // different slot limits, packed records, evictions and DMA schedules.
-void differential(size_t depth) {
+void differential(size_t depth, size_t sector) {
     std::mt19937 prng(41461 + depth);
     Media io;
     Engine db(io, 32, true);
@@ -210,6 +220,10 @@ void differential(size_t depth) {
     VirtualClock::State time;
     BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, depth, true, true, {time}, true);
     r.enable_async_mget();
+    if (sector) {
+        io.sector = sector;
+        r.enable_sector_gets();
+    }
     for (size_t trial = 0; trial < 64; ++trial) {
         bool paired = trial >= 32;
         Args args{paired ? "TOWER.MGETPTTL" : "MGET"};
@@ -219,7 +233,7 @@ void differential(size_t depth) {
         io.configure_cache(0);
         const bool resp3 = trial % 2;
         auto expected = execute(db, args, time.wall, resp3);
-        io.configure_cache(trial % 3 == 0 ? 0 : trial % 3 == 1 ? 8 : 32);
+        io.configure_cache(sector || trial % 3 == 0 ? 0 : trial % 3 == 1 ? 8 : 32);
         ReplyTarget t;
         io.forbid_sync = true;
         send(r, t, std::move(args), resp3);
@@ -232,7 +246,78 @@ void differential(size_t depth) {
         io.forbid_sync = false;
     }
     require(r.multi.commands == 64 && r.multi.paired == 32 && !r.commits);
+    require((r.multi.read_bytes + r.multi.bytes_saved) % page == 0);
+    require(bool(r.multi.trimmed) == (sector && sector < page));
     r.shutdown();
+}
+
+void union_read(bool reverse, bool paired, bool corrupt) {
+    Media io;
+    io.sector = 512;
+    Engine db(io, 32, true, Engine::Format::ring, {}, Engine::RingIndex::word);
+    db.put({"x", std::string(555, 'x')});
+    db.put({"y", std::string(150, 'y'), 1001});
+    db.put({"z", std::string(160, 'z')});
+    db.commit();
+    db.put({"a", std::string(3800, 'a')});
+    db.put({"b", wide});
+    db.commit();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 4, true, true, {time}, true);
+    r.enable_sector_gets();
+    r.enable_async_mget();
+    Args args{paired ? "TOWER.MGETPTTL" : "MGET", "x", "y", "z", "b", "b", "y"};
+    if (reverse)
+        std::swap(args[1], args[2]);
+    auto expected = execute(db, args, time.wall, true);
+    io.forbid_sync = true;
+    ReplyTarget t;
+    send(r, t, std::move(args), true);
+    // x needs [0,1536), y and z need [512,1536). b starts in the
+    // last sector of its first page and spans three pages.
+    require(io.data[3].size() == 1536 && io.data[2].size() == 8704);
+    require(r.multi.reads == 2 && r.multi.shared == 4 && r.multi.trimmed == 2);
+    require(r.multi.read_bytes == 10240 && r.multi.bytes_saved == 6144);
+    time.wall += 10;
+    if (corrupt) {
+        io.data[3][790] ^= 1; // z is always a follower.
+        try {
+            r.shutdown();
+            require(false);
+        } catch (const std::runtime_error& e) {
+            require(View(e.what()) == "record CRC32C" && t.output.empty());
+        }
+    } else {
+        r.shutdown();
+        require(t.output == expected && io.released == 2 && io.order.empty());
+    }
+}
+
+void disjoint(bool reverse, bool paired, bool full) {
+    Media io;
+    io.sector = 512;
+    Engine db(io, 8, true);
+    db.put({"x", "x"});
+    db.put({"pad", std::string(full ? 2200 : 1024, 'p')});
+    db.put({"y", "y"});
+    db.commit();
+    // First record needs [0,512). Skip the middle key. The last
+    // record needs [1024,1536) or [2048,4096), so the span may also
+    // restore a full page even though both members are short reads.
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true);
+    r.enable_sector_gets();
+    r.enable_async_mget();
+    Args args{paired ? "TOWER.MGETPTTL" : "MGET", "x", "y"};
+    if (reverse)
+        std::swap(args[1], args[2]);
+    auto expected = execute(db, args, 0, false);
+    io.forbid_sync = true;
+    ReplyTarget t;
+    send(r, t, std::move(args));
+    require(r.multi.reads == 1 && r.multi.shared == 1 && r.multi.trimmed == size_t(!full));
+    require(r.multi.read_bytes == (full ? page : 1536) && r.multi.read_bytes + r.multi.bytes_saved == page);
+    r.shutdown();
+    require(t.output == expected && io.released == 1 && io.order.empty());
 }
 
 void expiry_limits() {
@@ -288,13 +373,18 @@ int main() {
     validation();
     expiry_limits();
     for (size_t depth : {2, 3, 4, 5, 8, 16})
-        differential(depth);
+        for (size_t sector : {0, 512, 1024, 2048, 4096})
+            differential(depth, sector);
     for (bool a : {false, true}) {
         packed(a);
         for (bool b : {false, true}) {
             wide_reply(a, b);
             for (bool paired : {false, true}) {
                 collisions(a, b, paired);
+                if (!a)
+                    collisions(false, b, paired, true);
+                union_read(a, paired, b);
+                disjoint(a, paired, b);
                 for (bool c : {false, true})
                     snapshot(a, b, c, paired);
             }
@@ -302,5 +392,6 @@ int main() {
     }
     for (int kind = 0; kind < 3; ++kind)
         for (bool paired : {false, true})
-            fault(kind, paired);
+            for (bool sectors : {false, true})
+                fault(kind, paired, sectors);
 }

@@ -15,6 +15,7 @@ class AsyncMget {
     static constexpr size_t dma_limit = 8, limit = 2 * dma_limit;
     struct Part {
         Engine::ReadPlan plan{};
+        ReadRange range{}; // Aligned span of the group, only on its source.
         size_t source = limit; // Index of the first part reading this extent.
         size_t slot = 0;
         std::string encoded;
@@ -24,7 +25,7 @@ class AsyncMget {
     uint64_t now;
     bool paired;
     std::string nil;
-    size_t depth, width, begin = 1, count = 0, pending = 0;
+    size_t sector, depth, width, begin = 1, count = 0, pending = 0;
     std::string output;
     // Offsets survive output reallocation. A repeated key in a later
     // window can use the exact bytes verified at this snapshot.
@@ -33,6 +34,7 @@ class AsyncMget {
   public:
     struct Stats {
         size_t commands = 0, paired = 0, reads = 0, shared = 0, collisions = 0, gets = 0;
+        uint64_t read_bytes = 0, trimmed = 0, bytes_saved = 0;
     };
     size_t independent;
     static bool valid(const Args& a) {
@@ -46,10 +48,10 @@ class AsyncMget {
             return false;
         return std::all_of(a.begin() + 1, a.end(), [](const auto& k) { return k.size() <= 256; });
     }
-    AsyncMget(Args&& request, uint64_t wall, bool resp3, size_t slots)
+    AsyncMget(Args&& request, uint64_t wall, bool resp3, size_t slots, size_t sector_size)
         : args(std::move(request)), now(wall), paired(args[0].size() == mget_pttl.size()),
           nil(resp3 ? "_\r\n" : "$-1\r\n"),
-          depth(slots), width(std::min({dma_limit, depth - 1, args.size() - 1})),
+          sector(sector_size), depth(slots), width(std::min({dma_limit, depth - 1, args.size() - 1})),
           output("*" + std::to_string((args.size() - 1) * (paired ? 2 : 1)) + "\r\n"),
           independent(depth - width) {
         if (paired)
@@ -64,9 +66,8 @@ class AsyncMget {
     std::string take() { return std::move(output); }
 
   private:
-    void inspect(Engine& db, size_t i, const PageViews& pages, Stats& stats) {
+    void encode(size_t i, const Engine::Candidate& candidate, Stats& stats) {
         auto& p = parts[i];
-        auto candidate = db.inspect_get(p.plan, args[begin + i], now, pages);
         if (candidate.state == Engine::Candidate::collision) {
             // An empty encoding requests another candidate on the next
             // turn. Even a zero-length value has a nonempty RESP encoding.
@@ -86,18 +87,29 @@ class AsyncMget {
                 continue;
             if (reader.consume(parts[i].slot, [&](View data) {
                     const auto& plan = parts[i].plan;
-                    if (data.size() != plan.pages * page)
+                    const auto range = parts[i].range;
+                    if (data.size() != range.bytes)
                         throw std::runtime_error("invalid MGET DMA size");
+                    const bool full = data.size() == plan.pages * page;
                     PageViews pages{};
-                    for (size_t n = 0; n < plan.pages; ++n)
-                        pages[n] = data.substr(n * page, page);
+                    if (full)
+                        for (size_t n = 0; n < plan.pages; ++n)
+                            pages[n] = data.substr(n * page, page);
                     for (size_t j = i; j < count; ++j) {
                         if (parts[j].source != i)
                             continue;
-                        inspect(db, j, pages, stats);
+                        const auto& candidate = parts[j].plan;
+                        const auto& key = args[begin + j];
+                        if (full)
+                            encode(j, db.inspect_get(candidate, key, now, pages), stats);
+                        else {
+                            auto record = data.substr(position(candidate.address) % page - range.skip);
+                            encode(j, db.inspect_record(candidate, key, now, record), stats);
+                        }
                         parts[j].source = limit;
                     }
-                    device.cache_fill(plan.block, data);
+                    if (full)
+                        device.cache_fill(plan.block, data);
                 }))
                 --pending;
         }
@@ -132,13 +144,20 @@ class AsyncMget {
             }
             if (auto hit = device.cached_pages(plan->block, plan->pages)) {
                 p.plan = *plan;
-                inspect(db, i, *hit, stats);
+                encode(i, db.inspect_get(p.plan, key, now, *hit), stats);
                 continue;
             }
+            const auto range = sector == page ? ReadRange{0, plan->pages * page}
+                                              : read_range(plan->address, sector);
             for (size_t j = 0; j < i; ++j) {
-                const auto& prior = parts[j];
+                auto& prior = parts[j];
                 if (prior.source == j && prior.plan.block == plan->block &&
                     prior.plan.pages == plan->pages) {
+                    // Packed records may occupy disjoint sectors on the
+                    // same page. Preserve one transfer for the whole group.
+                    const auto end = std::max(prior.range.skip + prior.range.bytes, range.skip + range.bytes);
+                    prior.range.skip = std::min(prior.range.skip, range.skip);
+                    prior.range.bytes = end - prior.range.skip;
                     p.source = j;
                     ++stats.shared;
                     break;
@@ -150,12 +169,30 @@ class AsyncMget {
                 if (pending == width)
                     continue;
                 p.slot = depth - 1 - pending;
-                reader.submit(p.slot, plan->block, plan->pages);
+                p.range = range;
                 p.source = i;
                 ++pending;
-                ++stats.reads;
             }
             p.plan = *plan;
+        }
+        // Submit only after every follower has contributed its range.
+        if (pending) {
+            for (size_t i = 0; i < count; ++i) {
+                const auto& p = parts[i];
+                if (p.source != i)
+                    continue;
+                const auto bytes = p.plan.pages * page;
+                if (p.range.bytes == bytes)
+                    reader.submit(p.slot, p.plan.block, p.plan.pages);
+                else {
+                    reader.submit_range(p.slot, p.plan.block, p.plan.pages, p.range.skip, p.range.bytes);
+                    ++stats.trimmed;
+                    stats.bytes_saved += bytes - p.range.bytes;
+                }
+                ++stats.reads;
+                stats.read_bytes += p.range.bytes;
+            }
+            return false;
         }
         for (size_t i = 0; i < count; ++i)
             if (parts[i].encoded.empty())

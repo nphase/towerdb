@@ -16,9 +16,9 @@ from redis.retry import Retry
 
 from cycle_trial import run
 from cycle_ledger import key, value
-from cycle_report import matched_mget_order, paired_mget_order, validate
+from cycle_report import array_sector_order, matched_mget_order, paired_mget_order, validate
 from durable_report import check
-from mget_report import groups, PERIOD, SAMPLES
+from mget_report import check_array_ranges, groups, PERIOD, SAMPLES
 from spdk_group import env, ticks
 from tls import certificates
 
@@ -28,7 +28,7 @@ def drive(output, proc, root, watch, client_trace=False):
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
         return round((usage.ru_utime + usage.ru_stime)*1e9)
 
-    paired = output.name in paired_mget_order()
+    paired = output.name in paired_mget_order() + array_sector_order()
     arrays = groups(paired)
     keys = [[key(i) for i in ids] for ids in arrays]
     expected = [[value(i, 0) for i in ids] for ids in arrays]
@@ -108,7 +108,7 @@ def drive(output, proc, root, watch, client_trace=False):
 
 if __name__ == "__main__":
     path = Path(sys.argv[1])
-    check(path.name in matched_mget_order() + paired_mget_order(), "unexpected trial")
+    check(path.name in matched_mget_order() + paired_mget_order() + array_sector_order(), "unexpected trial")
     client_trace = sys.argv[2:]==["--trace-client"] and path.name in paired_mget_order()
     check(client_trace or len(sys.argv)==2,"unexpected trace option")
     watch = "arraywatch-" in path.name
@@ -124,6 +124,8 @@ if __name__ == "__main__":
     if client_trace:
         destination = "verified-trace"
         row["requests_sha256"] = hashlib.sha256((path/"requests").read_bytes()).hexdigest()
-    (path/destination).write_text(json.dumps(row, separators=(",", ":"))+"\n")
     validate(row)
+    if path.name in array_sector_order():
+        check_array_ranges(row)
+    (path/destination).write_text(json.dumps(row, separators=(",", ":"))+"\n")
     print("verified", path.name, row["GET"]["p99_ns"], row["checked"], flush=True)

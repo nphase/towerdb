@@ -108,6 +108,8 @@ In [16 isolated NVMe trials](docs/write-order.md), slow writes followed repeated
 
 [Paired value and expiry reads](docs/paired-reads.md) now use the same optional scheduler. All four untraced encrypted 85/15 trials missed the 250 µs GET p99 target. In [four traced repeats](docs/paired-reads.md#replaying-all-768000-foreground-requests), one passed overall and none passed every second. The default stays synchronous.
 
+[Reading only the sectors needed for a batch](docs/array-sectors.md) cut the million-key recovery check from 3.66 GB to 1.60 GB with the same 877,451 device commands. Native and Seastar both passed forced restarts. Under encrypted load, all four short runs missed the 250 µs GET p99 target in at least one second.
+
 [Reading past a blocked queue head](docs/independent-gets.md) let unrelated GETs finish during a stalled commit on native and Seastar. Four one-minute native TLS runs reached 62.0–81.5 µs GET p99 with zero refusals. Only 32 of 1,632,000 reads in the two enabled runs used this option. It remains off by default.
 
 [Reading beyond a blocked request during an overwrite check](docs/probe-scan.md) let 945 additional GETs start early in two one-minute runs. Scheduled GET p99 improved in both pairs, but the number of GETs missing 250 µs rose in both. All 64,000 restart checks and eight additional process-loss tests passed. The option stays off by default.

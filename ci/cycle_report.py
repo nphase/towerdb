@@ -253,6 +253,11 @@ def paired_mget_order():
             for kind, rep in (("inline", 1), ("async", 1), ("async", 2), ("inline", 2))]
 
 
+def array_sector_order():
+    return [f"cycle-nativeasyncarray{mode}-16000-mtls-7820-packed-{rep}"
+            for mode,rep in (("pages",1),("sectors",1),("sectors",2),("pages",2))]
+
+
 def independent_order():
     return [f"cycle-native{policy}-16000-mtls-7820-packed-{rep}"
             for policy, rep in (("fifo", 1), ("independent", 1), ("independent", 2), ("fifo", 2))]
@@ -350,7 +355,8 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     suite = "group-probes" if grouped else WIRE_SUITES.get(row["case"])
     if row["case"] in independent_order():
         suite = "independent"
-    if row["case"] in mget_order() + matched_mget_order() + paired_mget_order():
+    array_sectors = row["case"] in array_sector_order()
+    if array_sectors or row["case"] in mget_order() + matched_mget_order() + paired_mget_order():
         suite = "arrays"
     if local_maintenance:
         check(suite == "pcie-minute" and row["fixture"] == "file-nvme-tcp", "local maintenance fixture")
@@ -424,8 +430,9 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
         expected.update(yield_reclaim=int(label.startswith("cycle-dpulseyield")),
                         pace_reclaim=int(reuse or (roles and label.endswith("7")) or
                                          label.startswith("cycle-dpulsepaced")))
-    if sector:
-        expected.update(sector_gets=int(label == "cycle-sectors"), share_gets=0)
+    if sector or array_sectors:
+        trim = label == "cycle-sectors" or label.startswith("cycle-nativeasyncarraysectors-")
+        expected.update(sector_gets=int(trim), share_gets=0)
         check(row["reopened_sector_gets"] == 0, "sector reads enabled on recovery")
     scratch_fields = {"scratch_slot", "scratch_device_pages", "scratch_pcie"}
     slot_test = suite == "pcie-slots"
@@ -521,7 +528,7 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
         expected.update(native_mtls=1, async_mget=int(label.startswith("cycle-nativeasyncarray")))
         # The archived inline label selected the handshake experiment by prefix.
         # Its async counterpart used the default limit. Do not mix the series.
-        if row["case"] in matched_mget_order() + paired_mget_order() or not expected["async_mget"]:
+        if array_sectors or row["case"] in matched_mget_order() + paired_mget_order() or not expected["async_mget"]:
             expected.update(mtls_pending_limit=32, mtls_pending=0, mtls_limit_refused=0,
                             mtls_abandoned=0, mtls_handshakes=22, mtls_authenticated=22)
         else:
@@ -581,7 +588,7 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
         if expires(slot + 1):
             ttl_refusals[layout(n)[key_id(slot, n)]] += 1
     for e, o, refused_px in zip(events, owners, ttl_refusals):
-        if sector:
+        if sector or array_sectors:
             for field in ("get_sector_bytes", "trimmed_gets", "get_bytes_saved"):
                 check((field in o) == bool(expected["sector_gets"]), "sector counter coverage")
             if expected["sector_gets"]:

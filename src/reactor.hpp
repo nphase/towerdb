@@ -2082,7 +2082,7 @@ template <class Clock> class BasicReactor {
             // sealed. Index misses cannot hide unpublished in-memory bytes.
             if (async_mget && AsyncMget::valid(args) && !db.dirty && db.active.pending.empty() &&
                 db.staged.empty()) {
-                mget.emplace(std::move(args), clock.wall_ms(), resp3, slots.size());
+                mget.emplace(std::move(args), clock.wall_ms(), resp3, slots.size(), sector_size);
                 mget_target = &target;
                 target.awaiting_reply = true;
                 ++multi.commands;

@@ -64,7 +64,7 @@ def validate(name,row,shape,prep,v,expected):
     return sum(old["packed"]["pages"] for old in shape["owners"])
 
 
-def validate_scans(row,shape,p,v,expected,order):
+def validate_scans(row,shape,p,v,expected,order,*,sector=4096):
     start,end = row["startup_io"],row["read"]
     check(len(row["scans"])==len(order) and set(start)==set(end) and
           all(len(values)==p.owners and all(type(n) is int and n>=0 for n in values)
@@ -84,7 +84,7 @@ def validate_scans(row,shape,p,v,expected,order):
               all(type(s[k]) is int for k in ("total_ns","elapsed_ns")) and
               0<s["elapsed_ns"]<=s["total_ns"],"incorrect scan path or timing")
         for n,b,k in zip(s["num_read_ops"],s["bytes_read"],keys,strict=True):
-            check(b%4096==0 and b>=4096*n and n>=((k+6)//7 if workers else 2*k),
+            check(b%sector==0 and b>=sector*n and n>=((k+6)//7 if workers else 2*k),
                   "incomplete controller scan")
         if not workers:
             continue

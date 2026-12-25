@@ -12,7 +12,7 @@ import time
 import reply_pass
 from allocator_trial import OPTIONS
 from cycle_ledger import expires, key, layout, replay, value
-from cycle_report import (SPACE, WIRE_SUITES, class_order, early_probe_order, group_probe_order,
+from cycle_report import (SPACE, WIRE_SUITES, array_sector_order, class_order, early_probe_order, group_probe_order,
                           independent_order, matched_mget_order, overwrite_order, paired_mget_order, probe_queue_order,
                           publish_order, pulse_cases, reply_order, reuse_order, sector_order, timeline_order, width_order)
 from durable_report import check
@@ -50,7 +50,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     mode = label.removeprefix("cycle-trace-") if traced else "both"
     if live or mode == "compare":
         mode = "base"
-    arrays = path.name in matched_mget_order() + paired_mget_order()
+    array_sectors = path.name in array_sector_order()
+    arrays = array_sectors or path.name in matched_mget_order() + paired_mget_order()
     check(policy in ("single", "packed") and
           (rep in ("1", "2") or (capture and rep in ("3", "4"))), "workload")
     options = list(OPTIONS)
@@ -70,7 +71,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
         options.append("--reuse-reclaim-reads")
     if reuse or (roles and label.endswith("7")) or (pulse and label.startswith("cycle-dpulsepaced")):
         options.append("--pace-reclaim")
-    if sector and label == "cycle-sectors":
+    trim = label == "cycle-sectors" or label.startswith("cycle-nativeasyncarraysectors-")
+    if (sector or array_sectors) and trim:
         options.append("--sector-gets")
     independent = path.name in independent_order()
     if independent and label.startswith("cycle-nativeindependent-"):
@@ -280,9 +282,9 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             info["wide_reclaim"] = m["wide_reclaim"]
         if pulse:
             info.update(yield_reclaim=m["yield_reclaim"], pace_reclaim=m["pace_reclaim"])
-        if sector:
+        if sector or array_sectors:
             info.update(sector_gets=m["sector_gets"], share_gets=m["share_gets"])
-            check(m["sector_gets"] == (label == "cycle-sectors") and not m["share_gets"], "read policy")
+            check(m["sector_gets"] == trim and not m["share_gets"], "read policy")
         if scratch is not None and "pace" in scratch:
             info["pace_reclaim"] = m["pace_reclaim"]
         if scratch is not None:
@@ -395,8 +397,11 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             if arrays and m["async_mget"]:
                 for k in ("mgets", "mget_reads", "mget_shared", "mget_collisions", "gets_during_mget"):
                     o[k] = m[prefix+k]
-                if path.name in paired_mget_order():
+                if array_sectors or path.name in paired_mget_order():
                     o["mget_paired"] = m[prefix+"mget_paired"]
+                if array_sectors:
+                    for k in ("mget_read_bytes","mget_trimmed_reads","mget_bytes_saved"):
+                        o[k] = m[prefix+k]
             if publish and m["publish_during_gets"]:
                 for k in ("overlap_publications", "overlap_readers"):
                     o[k] = m[prefix+k]
@@ -430,7 +435,7 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
                 for k in ("ring_reclaim_yields", "ring_reclaim_growth", "ring_reclaim_timer", "ring_reclaim_pressure"):
                     if prefix+k in m:
                         o[k] = m[prefix+k]
-            if sector and m["sector_gets"]:
+            if (sector or array_sectors) and m["sector_gets"]:
                 for k in ("get_sector_bytes", "trimmed_gets", "get_bytes_saved"):
                     o[k] = m[prefix+k]
             info["owners"].append(o)
@@ -543,7 +548,7 @@ def recover(path, fixture, count, multi, worker):
             row["reopened_trace"] = after.get("trace_reply_pass", 0)
         if path.name in reply_order()+reply_order(True) or path.name in reply_pass.CASES:
             row["reopened_early_replies"] = after["early_replies"]
-        if path.name in sector_order():
+        if path.name in sector_order() + array_sector_order():
             row["reopened_sector_gets"] = after["sector_gets"]
             check(not after["sector_gets"] and not after["cache_mib"], "recovery requires cold page reads")
         if multi or scratch is not None:

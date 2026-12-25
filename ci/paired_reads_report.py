@@ -94,26 +94,30 @@ def traffic(rows,logs=None):
     table(["Run","Second","Backlog","Interval ms","Arrays by owner","Queued GETs ≥","Sockets ≥"],overlap)
 
 
-def validate(name,row,shape,prep,v,expected):
+def validate(name,row,shape,prep,v,expected,*,sectors=False):
     p,pages,cut = PLANS[name]
     check(row["policy"]=="separate" and row["cleanup_window"]=="pages" and
           v["pipeline_depth"]==16 and len(bytes.fromhex(row["verifier"]))==32,
           "unexpected writer or verifier")
-    validate_schedule(row,shape,prep,v,p,cut,pilot=name=="pilot",pages=pages)
-    validate_io(row,shape,p,v,"pages",True)
+    unit = 512 if sectors else 4096
+    validate_schedule(row,shape,prep,v,p,cut,pilot=name=="pilot",pages=pages,sector=unit)
+    validate_io(row,shape,p,v,"pages",True,sector=unit)
     runs = row["passes"]
-    check(len(runs)==4 and row["ready_ns"]==runs[0]["ready_ns"],"missing cold start")
+    order = [(True,n,trim) for n in (1,32) for trim in MODES] if sectors else [(m,32,None) for m in MODES]
+    check(len(runs)==len(order) and row["ready_ns"]==runs[0]["ready_ns"],"missing cold start")
     start = row["target_start"]
     check(start["bytes_written"]==[0]*p.owners and
-          all(0<=4096*n<=b and b%4096==0 for n,b in zip(start["num_read_ops"],start["bytes_read"],strict=True)),
+          all(0<=unit*n<=b and b%unit==0 for n,b in zip(start["num_read_ops"],start["bytes_read"],strict=True)),
           "invalid target baseline")
     for k,values in row["read"].items():
         check(list(map(sum,zip(start[k],*(r["read"][k] for r in runs),strict=True)))==values,
               "controller totals differ")
-    for r,enabled in zip(runs,MODES,strict=True):
+    for r,(enabled,workers,trim) in zip(runs,order,strict=True):
         check(r["enabled"] is enabled and r["ready_ns"]>0 and ("counters" in r)==enabled and
-              r["read"]["bytes_written"]==[0]*p.owners,"unexpected mode or changed image")
-        validate_scans(dict(r,recovered=row["recovered"]),shape,p,v,expected,(32,))
+              r.get("sector_gets") is trim and r["read"]["bytes_written"]==[0]*p.owners,
+              "unexpected mode or changed image")
+        validate_scans(dict(r,recovered=row["recovered"]),shape,p,v,expected,(workers,),
+                       sector=unit if trim else 4096)
         s, = r["scans"]
         owners = s["owners"]
         # Workers claim different blocks and each may end with a partial batch.

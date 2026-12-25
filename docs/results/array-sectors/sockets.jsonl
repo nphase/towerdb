@@ -1,0 +1,8 @@
+{"runtime": "seastar", "trim": false, "ttl": 599678, "mgets": 2, "mget_paired": 1, "mget_reads": 4, "mget_shared": 8, "mget_read_bytes": 32768, "mget_trimmed_reads": 0, "mget_bytes_saved": 0}
+{"runtime": "native", "trim": false, "ttl": 599370, "mgets": 2, "mget_paired": 1, "mget_reads": 4, "mget_shared": 8, "mget_read_bytes": 32768, "mget_trimmed_reads": 0, "mget_bytes_saved": 0}
+{"runtime": "seastar", "trim": true, "ttl": 599099, "mgets": 2, "mget_paired": 1, "mget_reads": 4, "mget_shared": 8, "mget_read_bytes": 20480, "mget_trimmed_reads": 4, "mget_bytes_saved": 12288}
+{"runtime": "native", "trim": true, "ttl": 598794, "mgets": 2, "mget_paired": 1, "mget_reads": 4, "mget_shared": 8, "mget_read_bytes": 20480, "mget_trimmed_reads": 4, "mget_bytes_saved": 12288}
+{"runtime": "seastar", "trim": true, "ttl": 598518, "mgets": 2, "mget_paired": 1, "mget_reads": 4, "mget_shared": 8, "mget_read_bytes": 20480, "mget_trimmed_reads": 4, "mget_bytes_saved": 12288}
+{"runtime": "native", "trim": true, "ttl": 598206, "mgets": 2, "mget_paired": 1, "mget_reads": 4, "mget_shared": 8, "mget_read_bytes": 20480, "mget_trimmed_reads": 4, "mget_bytes_saved": 12288}
+{"runtime": "seastar", "trim": false, "ttl": 597930, "mgets": 2, "mget_paired": 1, "mget_reads": 4, "mget_shared": 8, "mget_read_bytes": 32768, "mget_trimmed_reads": 0, "mget_bytes_saved": 0}
+{"runtime": "native", "trim": false, "ttl": 597618, "mgets": 2, "mget_paired": 1, "mget_reads": 4, "mget_shared": 8, "mget_read_bytes": 32768, "mget_trimmed_reads": 0, "mget_bytes_saved": 0}

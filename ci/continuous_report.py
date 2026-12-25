@@ -21,7 +21,7 @@ def validate(name,row,shape,preparation,summary):
     check(pilot or summary["replies"]>STRIDE,"missing extended workload")
 
 
-def validate_schedule(row,shape,preparation,summary,p,interrupt,*,pilot=False,pages=45056):
+def validate_schedule(row,shape,preparation,summary,p,interrupt,*,pilot=False,pages=45056,sector=4096):
     cut = interrupt!=0
     check(row["plan"]==asdict(p) and row["pages"]==(4608 if pilot else pages)
           and row["cut_second"]==interrupt and len(preparation)==p.epochs
@@ -47,7 +47,7 @@ def validate_schedule(row,shape,preparation,summary,p,interrupt,*,pilot=False,pa
               and summary["boundaries"][-1]==summary["deadlines"]["final_backlog"]
               and summary["deadlines"]["gets"]+summary["acknowledged_sets"]==summary["replies"],
               "missing scheduled commands")
-    validate_storage(row,shape,p,summary,0 if cut else 1)
+    validate_storage(row,shape,p,summary,0 if cut else 1,sector=sector)
 
 
 def windows(path):

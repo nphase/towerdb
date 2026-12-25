@@ -1161,6 +1161,9 @@ struct Server {
             inbox->mgets = reactor->multi.commands;
             inbox->mget_paired = reactor->multi.paired;
             inbox->mget_reads = reactor->multi.reads;
+            inbox->mget_read_bytes = reactor->multi.read_bytes;
+            inbox->mget_trimmed_reads = reactor->multi.trimmed;
+            inbox->mget_bytes_saved = reactor->multi.bytes_saved;
             inbox->mget_shared = reactor->multi.shared;
             inbox->mget_collisions = reactor->multi.collisions;
             inbox->mget_gets = reactor->multi.gets;
@@ -1547,6 +1550,9 @@ struct Server {
                     field(prefix + "mgets", peer.mgets);
                     field(prefix + "mget_paired", peer.mget_paired);
                     field(prefix + "mget_reads", peer.mget_reads);
+                    field(prefix + "mget_read_bytes", peer.mget_read_bytes);
+                    field(prefix + "mget_trimmed_reads", peer.mget_trimmed_reads);
+                    field(prefix + "mget_bytes_saved", peer.mget_bytes_saved);
                     field(prefix + "mget_shared", peer.mget_shared);
                     field(prefix + "mget_collisions", peer.mget_collisions);
                     field(prefix + "gets_during_mget", peer.mget_gets);
@@ -1683,6 +1689,9 @@ struct Server {
             field("mgets", reactor->multi.commands);
             field("mget_paired", reactor->multi.paired);
             field("mget_reads", reactor->multi.reads);
+            field("mget_read_bytes", reactor->multi.read_bytes);
+            field("mget_trimmed_reads", reactor->multi.trimmed);
+            field("mget_bytes_saved", reactor->multi.bytes_saved);
             field("mget_shared", reactor->multi.shared);
             field("mget_collisions", reactor->multi.collisions);
             field("gets_during_mget", reactor->multi.gets);

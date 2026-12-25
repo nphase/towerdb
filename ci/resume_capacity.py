@@ -52,9 +52,10 @@ def stop_after_failure(proc, error):
 @contextmanager
 def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, delay=False, sync_fd=None,
            flush=None, read_delay_us=0, write_clock=None, capsule=None, receive_fd=None, poll_group_fd=None,
-           work_fd=None, aio_calls=False):
+           work_fd=None, aio_calls=False, sector=4096):
     """The socket and image paths always belong to this isolated process."""
     check(pollers in (None, 1, 4), "target CPU count")
+    check(sector in (512,4096), "target sector size")
     check(read_delay_us in (0,100,400) and
           (not read_delay_us or not any((pollers,watch_fd,read_fd,delay,sync_fd,flush))),
           "read calibration requires an isolated target")
@@ -159,7 +160,7 @@ def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, de
             for i, (image, identity) in enumerate(images.items(), start=1):
                 name = f"disk{i}"
                 nqn = NQN if i == 1 else f"{NQN}.{i}"
-                rpc("bdev_aio_create", image, name, "4096")
+                rpc("bdev_aio_create", image, name, str(sector))
                 if i == 1 and read_delay_us:
                     rpc("bdev_delay_create","-b",name,"-d","delayed","-r",str(read_delay_us),
                         "-t",str(read_delay_us),"-w","0","-n","0")
