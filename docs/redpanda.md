@@ -177,6 +177,8 @@ Choose the smallest depth that meets the tail target at the required rate. If no
 
 [Reusing the records already in each publication](append-packing.md) saved 36.38% of initial data pages without a batching timer. Counting both bytes and I/Os mattered. Load commands rose 7.54% and startup load times moved in opposite directions across the two pairs. At 6,553,600 keys the cleaner copied 28.18 pages per net page freed. Measure spare capacity through several cleaning cycles before trading it for more records.
 
+[Moving individual records within the same four-source limit](record-packing.md) showed why we count useful work per turn. None of the 949,011 splits in two full runs immediately shrank the remaining group by a page. The new layout still reduced copies per page freed from about 23 to 16. Count traffic until the cleaner is idle and check scheduled latency separately. The second trial was faster in each pair regardless of policy. Native and Seastar read each other's output after process loss.
+
 [The sparse workload client](sparse-acks.md#how-the-client-checks-acknowledgments) gives each socket a separate preallocated table and sorts only after the run. At 8,650,752 keys this kept a minute's acknowledgment table to 15.36 MB. The live run still missed the GET target with cleaning idle. Account for the client queue separately from reply time when evaluating storage or reactor changes.
 
 ## Decision rule

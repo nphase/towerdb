@@ -658,6 +658,8 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME packed_wrap COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/packed_wrap.py $<TARGET_FILE:packed_pages>)
     add_test(NAME append_packing COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/append_packing.py
              $<TARGET_FILE:packed_pages> $<TARGET_FILE:packed_footprint>)
+    add_test(NAME record_packing COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/record_packing.py
+             $<TARGET_FILE:packed_pages> $<TARGET_FILE:packed_footprint>)
     add_test(NAME trim_prefix COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/trim_prefix.py
              $<TARGET_FILE:towerd>)
     set_tests_properties(trim_prefix PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)

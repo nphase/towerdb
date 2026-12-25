@@ -137,12 +137,15 @@ def settle(client,count,info):
 
 
 def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=False,work=False,
-             wrap=False,append_test=None):
+             wrap=False,append_test=None,cleaner=None):
     from resume_capacity import HOST, certificates, four_controllers, kill, resident, serve, target
     from route_trial import measure
     from stream_check import verify
 
     count,pages,seconds = (65536,12288,5) if pilot else (4194304,300032,60)
+    if cleaner:
+        check(cleaner in ("groups","records") and not wrap and not append_test,"unexpected comparison")
+        append_test = "small"
     if append_test in ("expanded","sparse"):
         check(not pilot,"the larger populations require full runs")
         count = 8650752 if append_test=="sparse" else 6553600
@@ -187,6 +190,8 @@ def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=F
     with recordings(folder,seconds*RATE,data,wire,progress,work) as (device_opts,server_opts,fd), \
             target(root,images,"load",**device_opts) as device:
         load_options = [*options,"--pack-appends"] if pack else options
+        if cleaner=="records":
+            load_options.append("--pack-reclaim-records")
         with serve(OWNERS,"--initialize",*load_options,**settings,**server_opts) as (proc,client):
             check(client.dbsize()==0,"target is not empty")
             print("START",count,flush=True)
@@ -206,6 +211,18 @@ def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=F
                     raise
             if wrap:
                 info,data["settlement"] = settle(client,count,client.info())
+                if cleaner:
+                    enabled = info["pack_reclaim_records"]
+                    check(enabled==int(cleaner=="records"),"unexpected record packing setting")
+                    counts = []
+                    for i in range(OWNERS):
+                        fields = {}
+                        for k in ("splits","shrunk_pages"):
+                            name = f"reactor_{i}_ring_repack_{k}"
+                            check((name in info)==bool(enabled),"unexpected packing counters")
+                            fields[k] = info.get(name,0)
+                        counts.append(fields)
+                    data["cleaner"] = dict(policy=cleaner,enabled=enabled,counts=counts)
                 data["cleaning"] = [{k:info[f"reactor_{i}_{k}"] for k in
                                      ("ring_async_commits","ring_packed_pages_saved","ring_min_free_pages",
                                       "ring_async_extents","ring_limit_hits")} for i in range(OWNERS)]
@@ -239,6 +256,9 @@ def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=F
             if append_test:
                 check(not info["pack_appends"],"must reopen without append packing")
                 data["append"]["reopened"] = info["pack_appends"]
+            if cleaner:
+                check(not info["pack_reclaim_records"],"reopen with ordinary group packing")
+                data["cleaner"]["reopened"] = info["pack_reclaim_records"]
             data["open_io"] = device()
             data["replay"] = [{k:info[f"reactor_{i}_replay_{k}"] for k in ("ns","pages","windows","peak")}
                               for i in range(OWNERS)]
@@ -270,6 +290,8 @@ if __name__=="__main__":
     geometry.add_argument("--wrap",action="store_true",help="use smaller namespaces with scaled, packed cleaning")
     geometry.add_argument("--append-test",choices=("control","packed","small","expanded","sparse"),
                           help="compare append packing or check a larger sparse acknowledgment run")
+    geometry.add_argument("--cleaner",choices=("groups","records"),
+                          help="compare whole groups and individual records on the smaller packed logs")
     cli.add_argument("--timing",action="store_true",help="use the isolated packed timing build")
     cli.add_argument("--transport",action="store_true",help="also record NVMe/TCP send and receive calls")
     cli.add_argument("--poll-group",action="store_true",help="add NVMe/TCP calls and target epoll intervals")
@@ -290,4 +312,4 @@ if __name__=="__main__":
         progress = args.poll_group or args.target_work
         wire = args.transport or progress
         exercise(Path(folder),args.out,args.pilot,args.timing or wire,args.independent,wire,progress,
-                 args.target_work,args.wrap,args.append_test)
+                 args.target_work,args.wrap,args.append_test,args.cleaner)

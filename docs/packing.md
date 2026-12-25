@@ -14,6 +14,8 @@ The policy changes where the [engine](../src/engine.cpp) seals a page. It preser
 
 ## Moving individual records
 
+[Two comparisons with 4,194,304 keys](record-packing.md) measured 25.1% and 27.3% fewer controller bytes written after loading. Scheduled GET p99 moved in opposite directions. Keep this option off by default.
+
 Use `--ring --pack-reclaim-records` to let the cleaner fill part of a page from the next group. This enables `--pack-reclaim` and keeps its first choice of merging the entire group when possible. When that fails, the [engine](../src/engine.cpp) takes the longest prefix of complete records that fits in the pending page. It leaves at least one record in the next extent, adjusts every affected byte offset, seals the pending page and considers the remaining records for the next merge. The usual exact-address and expiry checks apply before moving any record.
 
 For example, three groups of six 404-byte records occupy three 4 KiB pages. No two groups fit together as a whole. Moving four records from the second group to the first leaves two that can join all six in the third. The output has two pages of ten and eight records. A split can also drop a continuation page immediately. With 3,692 bytes pending, consider a source containing records of 404, 404 and 7,788 bytes. The final header would fall beyond the first page if all three were appended. Moving just the first 404 bytes exactly fills the pending page and leaves 8,192 bytes in the next extent, saving one page.

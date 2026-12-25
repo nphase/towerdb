@@ -386,6 +386,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare mixed record sizes](docs/prefix.md#mixed-record-sizes) at equal occupied pages with 90% and 94% triggers. Count remaining extents, compare group sizes and reconcile versions on native and Seastar.
 - [x] [Schedule independent mixed-size reads](docs/independent.md) while three writers update hot keys on native and Seastar. Check versions and page counts at 90%, 93% and 94%.
 - [x] [Pack live records within one cleaner slice](docs/packing.md) and check read and write costs, crash recovery and two-owner restore.
+- [x] [Compare moving individual records with merging whole groups](docs/record-packing.md) in both orders. Reconcile controller traffic, verify four full restarts and check native and Seastar recovery in both directions.
 - [x] [Compare mixed-size overwrites and expiry across all keys](docs/packing.md#overwrites-and-expiry-across-the-whole-population) at six starting fill levels. Check every refusal and reopen.
 - [x] Measure [scheduled latency during updates and expiry with packing](docs/backlog.md) and [replay the five early refusals at 99%](docs/packing.md#replaying-the-five-refusals) under bounded SPDK reclamation.
 - [x] [Verify four-owner reads after updates and expiry](docs/cycle.md), including exact refusals, version replay and recovery after process loss at two fill levels.

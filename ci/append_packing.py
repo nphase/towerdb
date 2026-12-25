@@ -18,7 +18,7 @@ PILOTS = ("small-pilot","packed-pilot","control-pilot")
 TRIALS = ("control","packed","packed-repeat","control-repeat","small","expanded")
 
 
-def audit(row,expected,log,name):
+def audit(row,expected,log,name,*,shrunk=(0,0,0,0)):
     mode = name.split("-")[0]
     pilot = name in PILOTS
     check(pilot or name in TRIALS or name=="sparse","unknown trial")
@@ -45,7 +45,7 @@ def audit(row,expected,log,name):
               and not any(o["ring_async_commits"] for o in row["settlement"]["quiet"]),
               "unexpected cleaning on larger packed run")
     else:
-        wrapped(row,expected,pages,full_pass=False)
+        wrapped(row,expected,pages,full_pass=False,shrunk=shrunk)
     return summary(row,expected)
 
 

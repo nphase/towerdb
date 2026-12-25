@@ -25,6 +25,8 @@ Each trial used the same server binary with four native reactors, four private c
 
 ## Cost of cleaning
 
+A [follow-up on the smaller log](record-packing.md) kept the preload fixed and varied how the cleaner filled partial pages. Moving individual records reduced copies per page freed from about 23 to 16 in both pairs.
+
 The target reports controller bytes written. Subtract the 4 KiB preload pages, one descriptor per batch, four initial descriptors and eight guards. The remaining update bytes include foreground data and descriptors, relocated data and cleaning descriptors, including work after the last reply. The denominator counts only the new SET value bytes. Replay pages count the final committed span and can include superseded records.
 
 | Run | Value bytes | Wraps | Retired | Copied | Cleaning commits | Foreground pages | Update bytes | Bytes/value byte |

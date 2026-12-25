@@ -64,7 +64,7 @@ def check_settlement(row,expected):
               "inconsistent cleaning snapshots")
 
 
-def wrapped(row,expected,pages,*,full_pass):
+def wrapped(row,expected,pages,*,full_pass,shrunk=(0,0,0,0)):
     span = pages-ROTATION-2
     threshold = trigger(pages-ROTATION,95)
     opened = row["open_io"]
@@ -76,7 +76,8 @@ def wrapped(row,expected,pages,*,full_pass):
                                                  "ring_relocated_pages"))
         saved,extents = c["ring_packed_pages_saved"],c["ring_async_extents"]
         check(0<clean==c["ring_async_commits"] and clean<=retired<=12*clean
-              and 0<extents<=moved<=3*extents and 0<saved<=retired-moved and extents+saved<=4*clean
+              and 0<extents<=moved<=3*extents and 0<saved<=retired-moved
+              and 0<=shrunk[i]<=saved and extents+saved-shrunk[i]<=4*clean
               and 0<c["ring_min_free_pages"]<=span-threshold and not c["ring_limit_hits"],
               "impossible retirement or relocation")
         # Each generation writes one descriptor. The two guard pages and
@@ -112,7 +113,7 @@ def traffic(name,row,expected):
             f"{pages*PAGE/values:.2f}×"]
 
 
-def boundaries(expected,ledger,upper,windows):
+def boundaries(expected,ledger,upper,windows,pages=FULL_PAGES):
     """Find conservative cuts without assigning a timestamp to a cleaner turn."""
     check(len(upper)==len(windows)==60 and all(len(w)==4 and min(w)>=0 for w in upper),
           "bad arrival counts")
@@ -126,12 +127,12 @@ def boundaries(expected,ledger,upper,windows):
         used = [a+b for a,b in zip(used,row,strict=True)]
         check(w["second"]==sec and w["sets"]<=sum(row)<=3*w["sets"] and w["backlog"]>=0,
               "wrong per-second schedule")
-        if max(used)<trigger(FULL_PAGES-ROTATION,95) and not w["backlog"]:
+        if max(used)<trigger(pages-ROTATION,95) and not w["backlog"]:
             early = sec
         # Charge every batching saving for the minute to this prefix.
         # Even if every pending request is a three-page SET on this
         # owner, its published data alone has exceeded the initial span.
-        if late is None and all(n-s-3*w["backlog"]>FULL_PAGES-ROTATION-2 for n,s in zip(used,saved,strict=True)):
+        if late is None and all(n-s-3*w["backlog"]>pages-ROTATION-2 for n,s in zip(used,saved,strict=True)):
             late = sec
     check(early and late and early<late<60,"missing pre-cleaning or post-reuse observations")
     return early,late
