@@ -112,7 +112,7 @@ struct Config {
     }
     bool adaptive_wake = false, rotate_accept = false, reuse_replies = false, early_replies = false;
     bool trace_cpu = false, trace_work = false, trace_capacity = false, trace_progress = false;
-    bool nvme_stats = false;
+    bool nvme_stats = false, nvme_poll_stats = false;
     bool descriptor_fua = false;
     bool profile_get = false, trace_requests = false, trace_owners = false, reserve_checkpoint = false;
     bool async_ttl_sets = false, ttl_probes = false, ttl_reclaim = false;
@@ -368,6 +368,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--nvme-stats") {
             c.nvme_stats = true;
+            continue;
+        }
+        if (k == "--nvme-poll-stats") {
+            c.nvme_stats = c.nvme_poll_stats = true;
             continue;
         }
         if (k == "--trace-progress") {
@@ -1650,6 +1654,8 @@ struct Server {
         field("reactor", cfg.reactor);
         if (cfg.nvme_stats) {
             field("nvme_stats", 1);
+            if (cfg.nvme_poll_stats)
+                field("nvme_poll_stats", 1);
             if (!group)
                 device->progress_trace->stats->report("", ProgressTrace::now(), field);
         }
@@ -2751,7 +2757,7 @@ struct Server {
         if (cfg.nvme_stats) {
             device->progress_trace = std::make_shared<ProgressTrace>(1);
             auto& stats = device->progress_trace->stats;
-            stats = std::make_shared<NvmeStats>();
+            stats = std::make_shared<NvmeStats>(cfg.nvme_poll_stats);
             // Publish once before the group crosses its startup barrier.
             if (group)
                 inbox->nvme_stats = stats;

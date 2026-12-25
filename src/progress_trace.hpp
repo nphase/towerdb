@@ -88,6 +88,7 @@ class ProgressTrace {
         uint64_t gap_end = 0;
         bool descriptor = false;
         uint64_t reads = 0, last_read = 0, silence = 0;
+        NvmeStats::Polls polls{};
         void read_done(uint64_t at) {
             silence = std::max(silence, at - (reads ? last_read : start));
             last_read = at;
@@ -100,13 +101,18 @@ class ProgressTrace {
             }
             last = at;
         }
-        void finish(uint64_t at, bool success = true) {
+        NvmeStats::Handoff finish(uint64_t at, bool success = true) {
+            const auto last_poll = last;
             sample(at);
             if (log->stats) {
-                if (success)
+                NvmeStats::Handoff handoff;
+                if (success) {
                     log->stats->record(op, descriptor, at - start, gap);
+                    if (log->stats->phases)
+                        handoff = log->stats->split(op, descriptor, start, polls, last_poll, at, checks);
+                }
                 release();
-                return;
+                return handoff;
             }
             // This owner alone handles the qpair. Only count successful
             // reads issued after the descriptor, including across buckets.
@@ -136,6 +142,7 @@ class ProgressTrace {
                 w.op = op;
             }
             release();
+            return {};
         }
         // Submission failures return their slot without a completion.
         void release() {
@@ -155,6 +162,7 @@ class ProgressTrace {
     std::array<Watch, tickets> pool{};
     std::array<Watch*, tickets> active{};
     size_t outstanding = 0;
+    uint64_t previous_return = 0;
     uint64_t last_turn = 0, last_groups = 0, last_cleanings = 0;
     std::vector<Window> data;
     uint64_t first_tick = 0, last_tick = 0;
@@ -215,11 +223,17 @@ class ProgressTrace {
             w.inflight = std::max<uint64_t>(w.inflight, outstanding);
         }
         for (size_t i = 0; i < outstanding; ++i) {
+            if (stats && stats->phases)
+                active[i]->polls.enter(at, previous_return, active[i]->last, active[i]->checks != 0);
             active[i]->sample(at);
             ++active[i]->checks;
         }
     }
     void poll_end(uint64_t begin, uint64_t at) {
+        if (stats) {
+            previous_return = at;
+            return;
+        }
         window(at).poll.note(at, at - begin);
     }
     void turn(uint64_t at, size_t queued, size_t groups, size_t cleanings) {

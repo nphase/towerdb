@@ -345,6 +345,27 @@ Read the same fields before and after a burst in the same process. Subtract the 
 
 An `INFO` response samples live owners independently. Counts, times and outstanding slots can change during that sample. The maximum is cumulative and resets on restart. Inspect a stalled owner through a connection accepted by another owner if possible. An `INFO` command on the stalled owner can queue behind the same operation. The [controlled pause and counter comparison](flush-target.md#checking-live-counters) exercises this path.
 
+### NVMe polling and callback timing
+
+Use [`--nvme-poll-stats`](nvme-poll.md) to break down time on the owner. It implies `--nvme-stats` and reports `nvme_poll_stats` as 1. Both options default off. Recording adds clock reads at submission return, polling return and consumption. For the same four command prefixes the following fields accumulate from startup.
+
+| Suffix | Meaning |
+|---|---|
+| `submit_ns` | Command start through return from the submission call |
+| `outside_ns` | Submission return through the first completion check, plus each interval from a check's return to the start of the next check |
+| `prior_polls_ns` | Time inside checks that returned with this command still outstanding |
+| `final_poll_ns` | Start of the completing check through the callback timestamp |
+| `checks` | Number of checks while this command was outstanding, including the completing check |
+| `slow_` before any of the five fields above | The same sum restricted to commands lasting at least 5 ms |
+| `slow_submit_half`, `slow_outside_half`, `slow_prior_half`, `slow_final_half` | Slow commands where submission, one interval outside checks, one earlier check or the final interval took strictly more than half of the command time. Each command counts at most once. |
+| `untimed` | Successful commands without a complete sequence of submission and polling timestamps |
+| `consumed`, `handoff_ns`, `handoff_max_ns` | Count, total and maximum time from the callback timestamp to the owner's first observation of the ready result |
+| `handoff_late`, `handoff_slow` | Handoffs taking at least 250 µs or at least 5 ms respectively |
+
+Use quiet endpoints with `pending` and `untimed` both zero and `commands` equal to `consumed`. Subtract additive fields between the endpoints. The first four duration deltas sum to `total_ns`. Handoff begins at that interval's end and includes callback accounting. It ends before processing the result or replying. The maxima are cumulative. During live traffic concurrent updates can straddle an INFO sample.
+
+An earlier poll may complete other commands. One queue check can contribute to multiple pending commands. All intervals include scheduling pauses. A long check can mean the owner stopped running inside the call. These clocks cannot determine the instant hardware finished a command.
+
 ## Reactor stall timing
 
 For selected seconds in a long live run, [match the client and owner by request](live-pair.md). The Linux diagnostic option `--request-watch-first-round` selects complete rounds of 20 registered lanes in a sealed request recording. The first round is zero.

@@ -151,6 +151,11 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         bool done = false, error = false;
         uint32_t bytes = 0;
         ProgressTrace::Watch* watch = nullptr;
+        NvmeStats::Handoff handoff;
+        void consume() {
+            if (handoff.counts)
+                handoff.consume(ProgressTrace::now());
+        }
 #ifdef TOWER_WRITE_CLOCK
         testing::WriteClock* write = nullptr;
 #endif
@@ -164,6 +169,8 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
             if (rc && watch) {
                 watch->release();
                 watch = nullptr;
+            } else if (watch && watch->log->stats && watch->log->stats->phases) {
+                watch->polls.submitted = ProgressTrace::now();
             }
             return rc != 0;
         }
@@ -189,7 +196,7 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         polls.begin(start);
 #endif
         auto rc = spdk_nvme_qpair_process_completions(queue, maximum);
-        if (!trace->stats) {
+        if (!trace->stats || trace->stats->phases) {
             const auto end = ProgressTrace::now();
 #ifdef TOWER_QPAIR_CLOCK
             polls.end(rc, end);
@@ -223,7 +230,8 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
                 --testing::outstanding;
             }
 #endif
-            c.watch->finish(at, !c.error);
+            c.handoff = c.watch->finish(at, !c.error);
+            c.watch = nullptr;
         }
         c.done = true;
     }
@@ -246,6 +254,7 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
         }
         if (c.error)
             throw std::runtime_error("NVMe completion error");
+        c.consume();
     }
     static constexpr size_t depth = 32;
     std::array<Completion, depth> completions{};
@@ -387,6 +396,8 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
             poll_reads();
         if (publication.error)
             throw std::runtime_error("NVMe commit completion failed");
+        if (publication.done)
+            publication.consume();
 #ifdef TOWER_WRITE_CLOCK
         if (publication.done)
             writes.consume(ProgressTrace::now());
@@ -484,6 +495,7 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
             return {};
         if (pending[slot].error)
             throw std::runtime_error("NVMe read completion failed");
+        pending[slot].consume();
         return std::string_view(async_dma + slot * 3 * page, pending[slot].bytes);
     }
     void release(size_t slot) noexcept override {
@@ -520,6 +532,7 @@ struct Nvme final : SetDevice, AsyncReader, AsyncCommit {
                         throw std::runtime_error("NVMe disconnected during gather");
                 }
                 failed |= completions[i].error;
+                completions[i].consume();
                 std::memcpy(result[pos + i].data(), dma + i * page, page);
             }
             if (failed)

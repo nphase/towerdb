@@ -273,7 +273,88 @@ void command_stats() {
     require(get("read_commands") == 1 + 500 * ProgressTrace::tickets);
 }
 
+void poll_phases() {
+    ProgressTrace t(1);
+    auto metrics = std::make_shared<tower::NvmeStats>(true);
+    t.stats = metrics;
+    auto* a = t.issue('R', 100);
+    a->polls.submitted = 120;
+    t.poll_begin(150);
+    t.poll_end(150, 240);
+    auto* b = t.issue('W', 300, true);
+    b->polls.submitted = 400;
+    t.poll_begin(450);
+    auto meta = b->finish(460);
+    t.poll_end(450, 480);
+    // b's ticket is reused before the descriptor is consumed.
+    auto* c = t.issue('F', 510);
+    require(c == b);
+    c->polls.submitted = 540;
+    meta.consume(550);
+    meta.consume(999); // observing the same completion twice
+    t.poll_begin(5'000'550);
+    auto flush = c->finish(5'000'560);
+    auto read = a->finish(5'000'580);
+    t.poll_end(5'000'550, 5'000'600);
+    read.consume(5'250'580);
+    flush.consume(10'000'560);
+    auto* d = t.issue('W', 11'000'000);
+    d->polls.submitted = 16'000'000;
+    t.poll_begin(16'000'000);
+    d->finish(16'000'000).consume(16'000'000);
+    t.poll_end(16'000'000, 16'000'010);
+    auto* e = t.issue('W', 16'000'020);
+    e->polls.submitted = 16'000'020;
+    t.poll_begin(16'000'020);
+    e->finish(21'000'020).consume(21'000'025);
+    t.poll_end(16'000'020, 21'000'040);
+    t.issue('R', 22'000'000)->release();
+    require(!t.issue('R', 23'000'000)->finish(24'000'000, false).counts);
+    std::map<std::string, uint64_t> values;
+    auto sample = [&] {
+        metrics->report("", 30'000'000, [&](const std::string& key, uint64_t n) { values[key] = n; });
+    };
+    sample();
+    auto get = [&](const std::string& name) { return values.at("nvme_" + name); };
+    require(get("descriptor_submit_ns") == 100 && get("descriptor_outside_ns") == 50 &&
+            !get("descriptor_prior_polls_ns") && get("descriptor_final_poll_ns") == 10 &&
+            get("descriptor_consumed") == 1 && get("descriptor_handoff_ns") == 90);
+    require(get("read_submit_ns") == 20 && get("read_outside_ns") == 30 + 210 + 5'000'070 &&
+            get("read_prior_polls_ns") == 120 && get("read_final_poll_ns") == 30 &&
+            get("read_checks") == 3 && get("read_slow_checks") == 3 && get("read_commands") == 1);
+    require(get("read_handoff_late") == 1 && !get("read_handoff_slow") &&
+            get("flush_handoff_slow") == 1 && get("flush_handoff_max_ns") == 5'000'000);
+    require(get("read_slow_outside_half") == 1 && get("flush_slow_outside_half") == 1 &&
+            get("data_slow_submit_half") == 1 && get("data_slow_final_half") == 1);
+    for (std::string k : {"read_", "data_", "descriptor_", "flush_"}) {
+        require(!get(k + "pending") && !get(k + "untimed") && get(k + "consumed") == get(k + "commands"));
+        for (std::string part : {"submit_ns", "outside_ns", "prior_polls_ns", "final_poll_ns"})
+            require(get(k + "slow_" + part) == (k == "descriptor_" ? 0 : get(k + part)));
+        require(get(k + "submit_ns") + get(k + "outside_ns") + get(k + "prior_polls_ns") +
+                get(k + "final_poll_ns") == get(k + "total_ns"));
+    }
+    t.issue('R', 25'000'000)->finish(25'000'010).consume(25'000'030);
+    sample();
+    require(get("read_untimed") == 1 && get("read_consumed") == 2);
+    // One non-completing poll dominates the first request. The second
+    // has an exact half in each of two polls, so neither dominates.
+    uint64_t start = 30'000'000;
+    for (uint64_t duration : {4'000'000, 2'500'000}) {
+        auto* w = t.issue('F', start);
+        w->polls.submitted = start;
+        t.poll_begin(start);
+        t.poll_end(start, start + duration);
+        t.poll_begin(start + duration);
+        w->finish(start + 5'000'000).consume(start + 5'000'001);
+        t.poll_end(start + duration, start + 5'000'001);
+        sample();
+        require(get("flush_slow_prior_half") == 1 && !get("flush_slow_final_half"));
+        start += 6'000'000;
+    }
+}
+
 int main() {
+    poll_phases();
     command_stats();
     selected_rounds();
     write_delays();

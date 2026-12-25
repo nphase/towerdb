@@ -201,6 +201,8 @@ Choose the smallest depth that meets the tail target at the required rate. If no
 
 [Packing within one cleanup](window-pack.md) tests a related tradeoff. A reactor can spend more CPU before submitting a write to reduce future I/O. The alternative layout has a fixed input limit, and an ordered fallback when that work cannot save a page. Measure writes through idle and scheduled GET p99 separately. Both the native and Seastar owners have to reopen each other's images.
 
+[Measuring each step of NVMe polling](nvme-poll.md) makes the distinction between CPU consumption and elapsed time concrete. A reactor stopped during an earlier poll can report a slow poll even when the target completed the request long before the reactor resumed. Count those intervals separately from the time to consume a ready result.
+
 ## Decision rule
 
 Use the [85/15 workload](performance.md#hot-and-cold-get-workload) with 8 KiB values, durable writes and verified responses. Reverse trial order, repeat with uniform traffic and a working set larger than cache, and include checkpoint activity. Report scheduled GET P99 and P99.9, SET P99, achieved rate, rejections and CPU cost together. Keep changes experimental if a gain disappears on reversal, drops requests, delays maintenance indefinitely or weakens acknowledged-write recovery. RAM-backed tests establish ordering. Physical NVMe latency and power-loss behavior require separate validation.

@@ -47,9 +47,10 @@ def exercise():
         invalid[-1] = "--trace-work"
         failed = subprocess.run(invalid, capture_output=True, timeout=5)
         assert failed.returncode and b"--trace-work requires --trace-owners" in failed.stderr
-        invalid[-1] = "--nvme-stats"
-        failed = subprocess.run(invalid, capture_output=True, timeout=5)
-        assert failed.returncode and b"--nvme-stats requires a durable SPDK reactor" in failed.stderr
+        for flag in ("--nvme-stats", "--nvme-poll-stats"):
+            invalid[-1] = flag
+            failed = subprocess.run(invalid, capture_output=True, timeout=5)
+            assert failed.returncode and b"--nvme-stats requires a durable SPDK reactor" in failed.stderr
         invalid[-1] = "--compact-index"
         failed = subprocess.run(invalid, capture_output=True, timeout=5)
         assert failed.returncode and b"--compact-index requires --ring" in failed.stderr
