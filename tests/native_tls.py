@@ -589,6 +589,11 @@ def live_churn(root, owners, latency):
             assert resumed["scan_resume"] == dict(chunk_keys=37, previous_positions=previous,
                                                    reused_checks=previous, current_checks=count-previous)
         print("verified protected capacity range", first, count, flush=True)
+    # Hold the data constant to isolate the server-start check. After
+    # churn, expired records trigger the initial DBSIZE check first.
+    with serve(root, owners, "--ring", "--read-only", prefix="live") as (port, _):
+        refusal = execute("live_capacity.py", "verify", journal, HOST, str(port), root, *options, fail=True)
+        assert b"different read-only start" in refusal, refusal
     with serve(root, owners, "--ring", prefix="live") as (port, server):
         endpoint = [HOST, str(port), root]
         cmd = [*endpoint, "--latency", latency, "--rate", "1600", "--seconds", "1", "--ttl-ms", "100"]
@@ -619,8 +624,8 @@ def live_churn(root, owners, latency):
         protected = compare("verify", journal, log, HOST, str(port), root, "--require-read-only")
         assert protected["checked"] == count and protected["expired"] > 0
         assert protected["recovery_id"] != before
-        assert b"different read-only start" in execute("live_capacity.py", "verify", journal, HOST,
-                                                       str(port), root, *options, fail=True)
+        refusal = execute("live_capacity.py", "verify", journal, HOST, str(port), root, *options, fail=True)
+        assert b"unexpected initial key count" in refusal, refusal
         options = [*paired, "--scan-journal", root/"churn.scan", "--scan-chunk-keys", "37"]
         for previous in (0, 111):
             resumed = execute("live_churn.py", "verify", journal, log, HOST, str(port), root, *options)
