@@ -18,15 +18,14 @@ from compact_report import shard, table
 from desktop_path import ROOT
 from durable_report import check
 from packed_capacity import PAGE, schedule, plan, audit
+import packed_progress
+from packed_progress import COMMAND, HEADER, GAP, FLOOR
 from pcie_trace import durations
 from stream_check import fields, version_width
 
 CLIENT = struct.Struct("<6Q")
 SERVER = struct.Struct("<33Q")
-COMMAND = struct.Struct("<6Q")
-HEADER = struct.Struct("<4Q")
-LANES, RATE, TICK, BUDGET, GAP = 16,16000,62500,250000,5000000
-FLOOR = 47185920  # Lower edge of the original remote p99 histogram bucket.
+LANES, RATE, TICK, BUDGET = 16,16000,62500,250000
 ARCHIVE = ROOT/"docs/results/packed-timing"
 
 
@@ -584,7 +583,7 @@ def archive(source,dest,counter):
     t = link(folder,row["seconds"])
     reconcile(t,pages)
     with (folder/"nvme").open("rb") as f,mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as raw:
-        check(sha256(raw).hexdigest()==t["trace"]["nvme"],"different target clocks")
+        progress = packed_progress.gaps(raw,t)
         check_extents(raw,t["origin"],row["pages"],pages)
     with (folder/"client").open("rb") as f,mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as raw:
         check(sha256(raw).hexdigest()==t["trace"]["client"],"different client clocks")
@@ -596,6 +595,7 @@ def archive(source,dest,counter):
     validate(row,json.loads(raw),windows,watch)
     dest.mkdir(parents=True,exist_ok=True)
     prefix = dest/source.stem
+    packed_progress.save(prefix.with_suffix(".gaps.json"),progress)
     with prefix.with_suffix(".timing.gz").open("xb") as handle:
         with gzip.GzipFile(filename="",fileobj=handle,mode="wb",mtime=0) as f:
             f.write(raw)
@@ -691,6 +691,7 @@ def report(counter,folder=ARCHIVE):
                                for stage in stages_])
     table(["Removed",*CASES],[[("none" if arm=="all" else arm),*[r[1]["replay"][arm] for r in runs.values()]]
                               for arm in ARMS])
+    packed_progress.compare(runs,folder)
     return runs
 
 

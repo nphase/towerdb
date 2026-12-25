@@ -147,6 +147,28 @@ Each entry counts GETs still taking at least 250 µs. The allowance is 8,158 per
 
 **Start the next test at read submission.** Of the three GET storage intervals, removing the time from submission to target execution reduced late reads the most in every run. This interval includes initiator work, NVMe/TCP and target scheduling. The measurement cannot separate those contributions. Even removing all GET I/O and all SET publication time together leaves between 17,486 and 189,937 late reads. Keep both flushes. Compare the initiator's send and progress times with the target's receive and scheduling times on dedicated hosts, using local clocks at each endpoint and interleaved uninstrumented controls. Direct PCIe requires its own measurement.
 
+## What happened after read submission
+
+**The long waits were almost entirely after the submission call returned.** For 2,075 GETs, at least 5 ms passed from the issue marker in [the initiator](../src/nvme.cpp) until target execution. Of those, 2,072 still had at least 5 ms to wait when [the reactor](../src/reactor.hpp) recorded the return from submission. The post-return interval accounted for 99.936% of the total 26.253 seconds across those 2,075 reads. The return marker cannot tell us when a packet reached the wire.
+
+| Run | To target | Before | After | Time after | Whole | Part or whole | Joint | ≥47.186 ms | Of those with a gap | Touched | All gaps | Gap ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| full | 871 | 0 | 870 | 99.986% | 16 | 699 | 248 | 28 | 28 | 184 | 233 | 2466.475 |
+| advance | 112 | 0 | 112 | 99.990% | 2 | 93 | 42 | 13 | 13 | 15 | 20 | 351.208 |
+| advance2 | 881 | 1 | 879 | 99.911% | 13 | 613 | 166 | 28 | 28 | 127 | 154 | 1675.636 |
+| full2 | 211 | 1 | 211 | 99.768% | 7 | 192 | 42 | 4 | 4 | 40 | 51 | 619.937 |
+
+**To target** counts issue-to-entry intervals of at least 5 ms. Before and After count the portions on either side of the submission return that independently reached 5 ms. The split is capped at target entry if the operation started there before the call returned. Time after is the post-return share of the total. The qualifying interval lies inside the GET's own elapsed time, so the archive of exchanges lasting at least 5 ms captures every qualifying GET.
+
+The [progress check](../ci/packed_progress.py) merges start and completion timestamps of **every timed read, write and flush** across the four controllers. It records gaps of at least 5 ms between consecutive events. Commands may already be in flight. These clocks cannot distinguish target processing, CPU scheduling or time spent waiting on other work.
+
+- **Whole** means there was no other recorded event strictly inside the post-return wait. This happened in just 38 cases. In the other 2,034, the target started or completed at least one other command during that wait.
+- **Part or whole** counts waits sharing at least 5 continuous ms with a target gap. In 498 of these 1,597 cases, an independent observer on CPU 7 also went at least 5 ms without a sample over the same interval (**Joint**).
+- **All 73** GETs that spent at least 47.185920 ms between issue and target entry overlapped a gap by at least 5 ms after submission returned. This is a different population from the 189,254 GETs that reached that threshold end to end.
+- **Touched** counts distinct target gaps contributing at least 5 ms to one or more post-return waits. All gaps and Gap ms count those intervals across the entire workload, including periods with no qualifying GET. Several reads can wait through one gap.
+
+The next useful markers are the initiator's TCP send, target receive and target dispatch, with progress measured independently on each host. Keep the end-to-end measurement for the full workload. The 5 ms subset alone cannot explain the missed 250 µs objective.
+
 ## How each exchange was matched
 
 The [fixture](../ci/packed_capacity_trial.py) ran the client, server and SPDK target in one Linux VM, using its monotonic clock. On different machines these timestamps cannot be subtracted directly. Four storage owners used guest CPUs 2, 4, 6 and 8. The target ran on CPU 1. Two client threads polled on 10 and 11 with an observer on 7. Native mutual TLS protected 16 persistent TCP connections. Each connection carried at most one outstanding command.
@@ -194,6 +216,6 @@ done
 python3 -B ci/packed_timing.py build/packed_pages --folder "$out/archive"
 ```
 
-To check the published numbers without Docker or SPDK, run `python3 -B ci/packed_timing.py build/packed_pages`. The [archive](results/packed-timing) retains each client stream with the full acknowledgement history, recovery report, hashes, per-second totals, records for every exchange lasting at least 5 ms after prior wait and the entire queue ending at the slowest GET. Slow GETs include their target read. The worst queue includes the target writes and flushes for its SETs. Rebuilding all joins or changing the replay scenarios requires fresh raw clock files.
+To check the published numbers without Docker or SPDK, run `python3 -B ci/packed_timing.py build/packed_pages`. The [archive](results/packed-timing) retains each client stream with the full acknowledgement history, recovery report, hashes, target gaps of at least 5 ms, per-second totals, records for every exchange lasting at least 5 ms after prior wait and the entire queue ending at the slowest GET. Slow GETs include their target read. The worst queue includes the target writes and flushes for its SETs. Rebuilding all joins or changing the replay scenarios requires fresh raw clock files.
 
 The [tests](../tests/packed_timing.py) replay command ID reuse across controllers, reject malformed records and validate the archived tables. The small smoke test uses `run_packed_clock /out/pilot.json --timing --pilot` and the same `--record` command for `pilot.json`. An initial smoke test looked for the ordinary latency client in a build containing only the timing client and stopped before traffic. The fixture now records the binary it actually launches. The retry verified 65,536 keys.

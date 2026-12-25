@@ -2,6 +2,7 @@
 """Check controller reuse, serial queues and the published endpoint evidence."""
 from contextlib import redirect_stdout
 from copy import deepcopy
+from hashlib import sha256
 from io import StringIO
 from pathlib import Path
 import sys
@@ -9,6 +10,7 @@ import sys
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(root/"ci"))
 import packed_timing as p
+import packed_progress as progress
 
 
 def reject(fn,*args):
@@ -47,6 +49,30 @@ x[29:32] = [31,42,41]
 assert device.read(x)==next_read
 reject(target,first,(1,4,2,1,24,30))
 reject(target,(0,4,2,1,22,25))
+
+# A different controller can complete out of order and split a gap.
+# A tied event at a gap boundary is allowed. An interior event is not.
+g = p.GAP
+raw = target((1,4,2,1,20,20+g),(81,4,5,1,30,40),
+             (129,5,0,0,20+2*g,20+2*g),(1,4,2,1,20+3*g,21+3*g)).raw
+snapshot = dict(origin=20,last_ns=4*g,target=dict(reads=2,writes=1,flushes=1),
+                trace=dict(nvme=sha256(raw).hexdigest()))
+record = progress.gaps(raw,snapshot)
+assert record["gaps"]==[[g,2*g],[2*g,3*g]] and record["events"]==8
+request = [0]*33
+request[7] = 20+g
+request[29] = 20
+snapshot["slow"] = [(0,0,[],request,(1,4,2,1,20+3*g,21+3*g))]
+stats = progress.analyze(snapshot,record,[[g,2*g]])
+assert stats["distinct"]==2 and stats["joint"]==stats["gap"]==1 and not stats["empty"]
+assert stats["before"]==stats["after"]==1 and stats["post"]==2*g
+request[7] += g
+stats = progress.analyze(snapshot,record,[[g,2*g]])
+assert stats["empty"]==1 and stats["joint"]==0
+reject(progress.gaps,raw[:-1],snapshot)
+reject(progress.analyze,snapshot,dict(record,events=7),[])
+reject(progress.analyze,snapshot,dict(record,gaps=[[g,3*g+1]]),[])
+reject(progress.analyze,snapshot,dict(record,gaps=[[g,2*g],[g,3*g]]),[])
 
 # Two records in a single publication followed by a rotated descriptor.
 writes = [(65,0,2,2,20,25),(65,1,4,1,26,28),(129,2,0,0,30,35),
@@ -89,7 +115,7 @@ with redirect_stdout(StringIO()) as tables:
     runs = p.report(sys.argv[1])
 doc = (root/"docs/packed-timing.md").read_text()
 parts = tables.getvalue().strip().split("\n\n")
-assert len(parts)==10 and all(t in doc for t in parts)
+assert len(parts)==11 and all(t in doc for t in parts)
 row,t,windows,watch,_,_ = runs["advance"]
 reject(p.policy,row,False)
 bad = deepcopy(row)
