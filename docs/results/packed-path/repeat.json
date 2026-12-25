@@ -1,0 +1,306 @@
+{
+  "binaries": {
+    "latency_packed": "dbeec6343f2bb02cf84315a11e4113b158a265dced75fb545d8d72243ea80f44",
+    "tower_reads": "7d84ec5265c851ddcea75c8cce25a8ecb72aa915bf80264e54bd82a8014d6b84",
+    "towerd": "68c4c09ce7515f620b960340976aaee5222fd5c28c335eddd55992e878d5b4d2",
+    "towerd_packed": "12d826848286ddbc48ab386f665e61a02fe01fbb286e4a11a7799c3fd4f3cecb"
+  },
+  "final_io": {
+    "bytes_read": [
+      10741858304,
+      10749657088,
+      10752512000,
+      10742259712
+    ],
+    "bytes_written": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "num_read_ops": [
+      2141056,
+      2142317,
+      2143693,
+      2140944
+    ]
+  },
+  "images": [
+    "76cc175cb7957ab570fdac30a9b27a60e0acd183cf2b7f618857fcb450e3f804",
+    "6524f163e9d0464648c356e4cf5ce277371b8793db35209bf6ba577489006467",
+    "4b8a3db5b592b80d9b241a42e897aea0fb4c090267567489d3b58a3dd305648e",
+    "ef2f817b247501c73c88f79eb1183842344a25aecfc9025a6f5305801e69709e"
+  ],
+  "keys": 4194304,
+  "limit": 1056768,
+  "load_io": {
+    "bytes_read": [
+      2314067968,
+      2312130560,
+      2318516224,
+      2316656640
+    ],
+    "bytes_written": [
+      1405804544,
+      1410994176,
+      1409388544,
+      1409327104
+    ],
+    "num_read_ops": [
+      539490,
+      539092,
+      540427,
+      539878
+    ]
+  },
+  "loaded": [
+    {
+      "commit_generations": 68149,
+      "keys": 1048318,
+      "pages_written": 343214,
+      "probe_reads": 35383,
+      "ring_data_pages": 275063,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 68718,
+      "keys": 1048636,
+      "pages_written": 344481,
+      "probe_reads": 35942,
+      "ring_data_pages": 275761,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 68654,
+      "keys": 1049344,
+      "pages_written": 344089,
+      "probe_reads": 35858,
+      "ring_data_pages": 275433,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 68590,
+      "keys": 1048006,
+      "pages_written": 344074,
+      "probe_reads": 35835,
+      "ring_data_pages": 275482,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    }
+  ],
+  "open_io": {
+    "bytes_read": [
+      1289691136,
+      1295826944,
+      1293570048,
+      1294270464
+    ],
+    "bytes_written": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "num_read_ops": [
+      44316,
+      44933,
+      44871,
+      44830
+    ]
+  },
+  "pages": 300032,
+  "poll_group": "fe6ae9a4e15572398e29a4bc95b0476c4323ef71d17e9e63fefa2e356b362070",
+  "rate": 16000,
+  "reader_kib": {
+    "VmHWM": 79216,
+    "VmRSS": 79216
+  },
+  "ready_ns": 3023267751,
+  "reopened": [
+    {
+      "commit_generations": 68149,
+      "keys": 1048318,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 275063,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 68718,
+      "keys": 1048636,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 275761,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 68654,
+      "keys": 1049344,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 275433,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 68590,
+      "keys": 1048006,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 275482,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    }
+  ],
+  "replay": [
+    {
+      "ns": 2807961960,
+      "pages": 275063,
+      "peak": 8,
+      "windows": 8596
+    },
+    {
+      "ns": 2835105418,
+      "pages": 275761,
+      "peak": 8,
+      "windows": 8618
+    },
+    {
+      "ns": 2850604751,
+      "pages": 275433,
+      "peak": 8,
+      "windows": 8608
+    },
+    {
+      "ns": 2855487334,
+      "pages": 275482,
+      "peak": 8,
+      "windows": 8609
+    }
+  ],
+  "seconds": 60,
+  "stream_sha256": "dc7e14fa8c2fd7191c81edbd5a2216063e9ae00471d23456a3d79de1c5d72619",
+  "trace": {
+    "client": "9fb46c334ee8ecfc82e73d12bc200cfb3ff2d6a0c02592c204c7948539dcb6c9",
+    "nvme": "f01fb221d23906b67d21c6c87bcede1a07609b6b9c8028b51b3c2c98b8e88546",
+    "owners": "2559b98af44189fbdc4143b31b391ee390603979c628acbb4446cb2141ad68a9",
+    "server": "0b110eb5a10ce3fce9f8379bb3443f289970be044fba83761404a052d5fab53a"
+  },
+  "transport": {
+    "receive": "006f4787b1a6c0342e274f7316d22640295aed2366c930713fcbb1021a5e0292",
+    "send": "b4c238ae1d75c6f5abc0d61dff258e584dd5b9111cbf60ed9ce8bfd9751557ae"
+  },
+  "verified": {
+    "checked": 4194304,
+    "client_peak_kib": 106744,
+    "commands": 960000,
+    "deadlines": {
+      "allowed_late": 8158,
+      "drain_ns": 0,
+      "final_backlog": 0,
+      "first_longest_start": 43,
+      "gets": 815808,
+      "late": 25304,
+      "longest_miss_seconds": 4,
+      "meets_get_p99": false,
+      "missed_seconds": 14,
+      "most_late_gets": 12143,
+      "set_p99_ns": 394264575,
+      "target_ns": 250000,
+      "worst_second": 44
+    },
+    "digest": "3cc0a7f7200680a59c269a42057355b8c1d6c090d550c3bc94927e09654bb18c",
+    "expired": 0,
+    "get_p999_ns": 587202559,
+    "get_p99_ns": 387973119,
+    "history": {
+      "changed_keys": 141860,
+      "updated_gets": 14001
+    },
+    "late_gets": 25304,
+    "no_prior_wait": {
+      "late_gets": {
+        "both": 228,
+        "combined": 658,
+        "dispatch_ns": 586741269,
+        "dispatch_only": 70,
+        "rtt_ns": 17510524344,
+        "rtt_only": 12458
+      },
+      "late_lower": 13414,
+      "late_upper": 13414,
+      "p99_lower_ns": 432128,
+      "p99_upper_ns": 432639
+    },
+    "over_budget_seconds": 14,
+    "peak_backlog": 4419,
+    "peak_per_lane": 147,
+    "persistent": 4194304,
+    "preload": {
+      "elapsed_ns": 11662697214,
+      "groups": 131089
+    },
+    "seconds": 60,
+    "timing": {
+      "after_get": 17605,
+      "after_set": 3334,
+      "blocked_ns": 5852376194347,
+      "dispatch_ns": 5853329039912,
+      "dispatch_p99_ns": 387448831,
+      "other_ns": 952845565,
+      "rtt_p99_ns": 408575
+    },
+    "version_mix": 1,
+    "watch": {
+      "exchanges": 510,
+      "get_exchanges": 362,
+      "late_followers": 18806,
+      "phase_ns": 27359143672,
+      "wait_ns": 5842545322834
+    },
+    "widths": {
+      "128": {
+        "gets": 713905,
+        "late": 22144,
+        "max_ns": 620286645,
+        "p999_ns": 587202559,
+        "p99_ns": 387973119,
+        "sets": 126156
+      },
+      "512": {
+        "gets": 95506,
+        "late": 2964,
+        "max_ns": 616758812,
+        "p999_ns": 588251135,
+        "p99_ns": 387973119,
+        "sets": 16903
+      },
+      "8192": {
+        "gets": 6397,
+        "late": 196,
+        "max_ns": 615929229,
+        "p999_ns": 576716799,
+        "p99_ns": 402653183,
+        "sets": 1133
+      }
+    }
+  },
+  "verify_ns": 321801727688,
+  "writer_kib": {
+    "VmHWM": 682228,
+    "VmRSS": 682228
+  }
+}

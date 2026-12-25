@@ -32,7 +32,7 @@ def snapshot(info):
 
 
 @contextmanager
-def recordings(folder,commands,data):
+def recordings(folder,commands,data,wire=False,progress=False):
     if folder is None:
         yield {},{},None
         return
@@ -48,7 +48,15 @@ def recordings(folder,commands,data):
         target = allocate(32+(1<<22)*48)
         polls = allocate(32)
         data["binaries"].update({b:digest(Path(b)) for b in ("towerd_packed","tower_reads")})
-        yield dict(read_fd=target),dict(watch_fd=owners,request_fd=requests,poll_fd=polls,packed_clock=True),exchanges
+        storage = dict(read_fd=target)
+        server = dict(watch_fd=owners,request_fd=requests,poll_fd=polls,packed_clock=True)
+        if wire:
+            stride = 8+655360*40
+            storage["receive_fd"] = allocate(OWNERS*stride)
+            server["send_fd"] = allocate(OWNERS*stride)
+            if progress:
+                storage["poll_group_fd"] = allocate(64+(1<<19)*32)
+        yield storage,server,exchanges
         # Every writer has exited. Do not copy unused target slots or
         # partial results on an interrupted experiment.
         version,n,completed,delay = struct.unpack("<4Q",os.pread(target,32,0))
@@ -62,9 +70,34 @@ def recordings(folder,commands,data):
                     dest.write(os.pread(fd,min(count-pos,1<<20),pos))
             check(path.stat().st_size==count,"short endpoint capture")
             data["trace"][name] = digest(path)
+        if wire:
+            data["transport"] = {}
+            for name,fd in (("send",server["send_fd"]),("receive",storage["receive_fd"])):
+                path = folder/name
+                with path.open("xb") as dest:
+                    for i in range(OWNERS):
+                        n, = struct.unpack("<Q",os.pread(fd,8,i*stride))
+                        check(0<n<=655360,"missing transport reads")
+                        size = 8+n*40
+                        chunk = os.pread(fd,size,i*stride)
+                        check(len(chunk)==size,"short transport stream")
+                        dest.write(chunk)
+                data["transport"][name] = digest(path)
+            if progress:
+                fd = storage["poll_group_fd"]
+                head = os.pread(fd,64,0)
+                first,last,calls,events,n,registrations,mask,threshold = struct.unpack("<8Q",head)
+                check(0<first<last and calls and events and n<=1<<19 and registrations>=4 and
+                      mask==15 and threshold==250000,"missing target poll group")
+                path = folder/"epoll"
+                with path.open("xb") as dest:
+                    dest.write(head)
+                    dest.write(os.pread(fd,n*32,64))
+                check(path.stat().st_size==64+n*32,"short target polling trace")
+                data["poll_group"] = digest(path)
 
 
-def exercise(root,out,pilot,timing=False,independent=False):
+def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=False):
     from resume_capacity import HOST, certificates, four_controllers, kill, resident, serve, target
     from route_trial import measure
     from stream_check import verify
@@ -94,7 +127,7 @@ def exercise(root,out,pilot,timing=False,independent=False):
     data = dict(keys=count,pages=pages,limit=limit,rate=RATE,seconds=seconds,
                 binaries={name:digest(Path(name)) for name in ("towerd",Path(cmd[3]).name)})
     folder = out.with_suffix(".clocks") if timing else None
-    with recordings(folder,seconds*RATE,data) as (device_opts,server_opts,fd), \
+    with recordings(folder,seconds*RATE,data,wire,progress) as (device_opts,server_opts,fd), \
             target(root,images,"load",**device_opts) as device:
         with serve(OWNERS,"--initialize",*options,**settings,**server_opts) as (proc,client):
             check(client.dbsize()==0,"target is not empty")
@@ -156,6 +189,8 @@ if __name__=="__main__":
     cli.add_argument("out",type=Path)
     cli.add_argument("--pilot",action="store_true")
     cli.add_argument("--timing",action="store_true",help="use the isolated packed timing build")
+    cli.add_argument("--transport",action="store_true",help="also record NVMe/TCP send and receive calls")
+    cli.add_argument("--poll-group",action="store_true",help="add NVMe/TCP calls and target epoll intervals")
     cli.add_argument("--independent",action="store_true",help="serve eligible reads during a commit")
     args = cli.parse_args()
     check(args.out.suffix==".json" and not args.out.exists() and not args.out.with_suffix(".txt.gz").exists(),
@@ -166,4 +201,5 @@ if __name__=="__main__":
     sys.path[1:1] = [str(ROOT/"tests"),str(ROOT/"tools")]
     os.sched_setaffinity(0,{9})
     with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
-        exercise(Path(folder),args.out,args.pilot,args.timing,args.independent)
+        wire = args.transport or args.poll_group
+        exercise(Path(folder),args.out,args.pilot,args.timing or wire,args.independent,wire,args.poll_group)

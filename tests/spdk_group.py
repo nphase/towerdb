@@ -69,7 +69,7 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
           transport=TRANSPORT, meter=False, mimalloc=False, nvme_set=None, mtls=None, watch_fd=None, request_fd=None,
           allowed=cpus, scratch=None, expiry_watch=False, pulse=None, pulse_classes=None, step_watch=False,
           poll_fd=None, turn_watch=False, arrival_fd=None, cut=None, trigger_trial=False, rx_clock=False,
-          write_fd=None, packed_clock=False):
+          write_fd=None, packed_clock=False, send_fd=None):
     cmd = command(n, *extra, mode=mode, allowed=allowed, seastar=seastar, limit=limit, transport=transport, meter=meter,
                   nvme_set=nvme_set, scratch=scratch)
     if trigger_trial:
@@ -98,6 +98,9 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
         server_env = dict(server_env, TOWER_TEST_SOCKET_FD=str(arrival_fd))
     if packed_clock:
         assert poll_fd is not None and nvme_set and write_fd is None and not turn_watch
+    if send_fd is not None:
+        assert packed_clock and "--initialize" in extra and send_fd != poll_fd
+        server_env = dict(server_env, TOWER_PDU_FD=str(send_fd))
     if poll_fd is not None:
         assert mtls[0] == "127.0.0.1" and transport == TRANSPORT
         if nvme_set:
@@ -150,7 +153,7 @@ def serve(n, *extra, mode="durable", stdout=subprocess.DEVNULL, seastar=False, l
     if publication_fd is not None:
         server_env = dict(server_env, TOWER_SCRATCH_PUBLICATION_FD=str(publication_fd))
     descriptors = (watch_fd, request_fd, socket_fd, reply_tcp_fd, publication_fd, pulse_fd,
-                   pulse_classes, poll_fd, arrival_fd, write_fd)
+                   pulse_classes, poll_fd, arrival_fd, write_fd, send_fd)
     p = subprocess.Popen(cmd, env=server_env, stdout=stdout, stderr=errors,
                          pass_fds=tuple(fd for fd in descriptors if fd is not None))
     try:

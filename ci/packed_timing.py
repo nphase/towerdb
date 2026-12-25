@@ -19,6 +19,7 @@ from desktop_path import ROOT
 from durable_report import check
 from packed_capacity import PAGE, schedule, plan, audit
 import packed_progress
+import packed_path
 from packed_progress import COMMAND, HEADER, GAP, FLOOR
 from pcie_trace import durations
 from stream_check import fields, version_width
@@ -87,6 +88,7 @@ class Target:
               (i+1==len(entries) or COMMAND.unpack_from(self.raw,entries[i+1])[4]>=callback),
               "mismatched or reused GET")
         self.seen[j] = 1
+        self.ordinal = j
         return row
 
     def publication(self,owner,issued,bounds):
@@ -210,7 +212,7 @@ def savings(get,costs,svc):
             back+reply,publish,0 if get else svc,io+publish,max(svc-GAP,0),svc)
 
 
-def link(folder,seconds):
+def link(folder,seconds,transport=False,poll_group=False):
     """Input is from a single offline VM. Validate all joins before saving."""
     count = RATE*seconds
     with ExitStack() as stack:
@@ -235,7 +237,13 @@ def link(folder,seconds):
         chain = dict.fromkeys(range(worst[1],worst[2]+1,LANES))
         totals,by_owner = publications(target,server,offsets,writes,chain)
         print("Verified publications",sum(o["groups"] for o in by_owner),flush=True,file=sys.stderr)
-        result = analyze(client,server,offsets,target,totals,origin,count,chain)
+        path = None
+        if transport:
+            path = packed_path.Transport(mapped("send"),mapped("receive"),nvme,origin,LANES,RATE,
+                                         mapped("epoll") if poll_group else None)
+        result = analyze(client,server,offsets,target,totals,origin,count,chain,path)
+        if path:
+            result["transport"] = path.result()
         result["chain"] = list(chain.values())
         from step_report import owners
         phases,delays = owners(owner,origin,origin+result["last_ns"])
@@ -247,7 +255,7 @@ def link(folder,seconds):
         return result
 
 
-def analyze(client,server,offsets,target,totals,origin,count,chain):
+def analyze(client,server,offsets,target,totals,origin,count,chain,path=None):
     keys = 65536 if count==80000 else 4194304
     rng = [generator(42+i) for i in range(LANES)]
     last = [0]*LANES
@@ -274,6 +282,8 @@ def analyze(client,server,offsets,target,totals,origin,count,chain):
         cmd = target.read(x) if get else ()
         free,costs = stages(c,x,last[lane],cmd)
         own = finish-free
+        if path:
+            path.advance(j,c,x,cmd,target.ordinal if get else None,own,j in chain)
         labels = GET if get else SET
         label = "get" if get else "set"
         op_counts[label] += 1
@@ -531,6 +541,10 @@ def validate(row,t,client,watch):
           "wrong slow GET count")
     check(t["chain"],"empty trace of worst GET")
     counts,sums = chain_detail(t,row["keys"])
+    check(("transport" in t)==("transport" in row) and ("transport" in row or "poll_group" not in row),
+          "missing socket records")
+    if "transport" in t:
+        packed_path.validate(row,t)
     for k in ("get","set","chain_get","chain_set"):
         costs = sums if k.startswith("chain") else t["sums"]
         a,b,c,d,low = t["overlap"][k]
@@ -580,7 +594,7 @@ def check_extents(raw,origin,pages,model):
 def archive(source,dest,counter):
     row,windows,watch,pages = load_case(source,counter)
     folder = source.with_suffix(".clocks")
-    t = link(folder,row["seconds"])
+    t = link(folder,row["seconds"],"transport" in row,"poll_group" in row)
     reconcile(t,pages)
     with (folder/"nvme").open("rb") as f,mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as raw:
         progress = packed_progress.gaps(raw,t)

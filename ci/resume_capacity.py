@@ -51,7 +51,7 @@ def stop_after_failure(proc, error):
 
 @contextmanager
 def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, delay=False, sync_fd=None,
-           flush=None, read_delay_us=0, write_clock=None, capsule=None):
+           flush=None, read_delay_us=0, write_clock=None, capsule=None, receive_fd=None, poll_group_fd=None):
     """The socket and image paths always belong to this isolated process."""
     check(pollers in (None, 1, 4), "target CPU count")
     check(read_delay_us in (0,100,400) and
@@ -124,7 +124,14 @@ def target(root, images, epoch, *, pollers=None, watch_fd=None, read_fd=None, de
         if capsule is not None:
             check(not control,"delay injection would bias the capsule test")
             cmd[-1] = f"inline{capsule//1024}"
-    fds = (watch_fd, read_fd, sync_fd, flush_fd, write_fd)
+    if receive_fd is not None:
+        check(cmd[0]=="./tower_reads" and not delay and epoch=="load" and receive_fd!=read_fd,
+              "receive timing needs the isolated packed target")
+        target_env = dict(os.environ,TOWER_PDU_FD=str(receive_fd))
+    if poll_group_fd is not None:
+        check(receive_fd is not None and poll_group_fd not in (receive_fd,read_fd),"missing transport clocks")
+        target_env["TOWER_POLL_GROUP_FD"] = str(poll_group_fd)
+    fds = (watch_fd, read_fd, sync_fd, flush_fd, write_fd, receive_fd, poll_group_fd)
     with subprocess.Popen(cmd, stdout=sys.stderr, env=target_env,
                           pass_fds=tuple(fd for fd in fds if fd is not None)) as proc:
         try:

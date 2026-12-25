@@ -1,0 +1,293 @@
+{
+  "binaries": {
+    "latency": "191626fd335a2ca7094d16dbf813cc206a20735c6ef35af1a582854a989cd926",
+    "towerd": "68c4c09ce7515f620b960340976aaee5222fd5c28c335eddd55992e878d5b4d2"
+  },
+  "final_io": {
+    "bytes_read": [
+      10741444608,
+      10749255680,
+      10752118784,
+      10741821440
+    ],
+    "bytes_written": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "num_read_ops": [
+      2141062,
+      2142311,
+      2143687,
+      2140941
+    ]
+  },
+  "images": [
+    "afa9463e53805d5548dba6f2f0b6b8ef66a59bd063074e20bd87e94ab0d2808d",
+    "13b7e52df60dcfef28015d8ef2a44035841891eb25a08202507fd8b64a5aec85",
+    "da28b0c1aebbc0a66ec2f5a862c58963afd483ffdf4cb36efdf112caae335e21",
+    "640ac7cacb021ceeaec4b48b04ad78495d46c97d05364b3983439b3d54415ce1"
+  ],
+  "keys": 4194304,
+  "limit": 1056768,
+  "load_io": {
+    "bytes_read": [
+      2314108928,
+      2312126464,
+      2318499840,
+      2316660736
+    ],
+    "bytes_written": [
+      1404891136,
+      1410228224,
+      1408614400,
+      1408446464
+    ],
+    "num_read_ops": [
+      539500,
+      539091,
+      540423,
+      539879
+    ]
+  },
+  "loaded": [
+    {
+      "commit_generations": 68036,
+      "keys": 1048318,
+      "pages_written": 342991,
+      "probe_reads": 35270,
+      "ring_data_pages": 274953,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 68626,
+      "keys": 1048636,
+      "pages_written": 344294,
+      "probe_reads": 35850,
+      "ring_data_pages": 275666,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 68558,
+      "keys": 1049344,
+      "pages_written": 343900,
+      "probe_reads": 35762,
+      "ring_data_pages": 275340,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 68482,
+      "keys": 1048006,
+      "pages_written": 343859,
+      "probe_reads": 35727,
+      "ring_data_pages": 275375,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    }
+  ],
+  "open_io": {
+    "bytes_read": [
+      1289252864,
+      1295433728,
+      1293185024,
+      1293832192
+    ],
+    "bytes_written": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "num_read_ops": [
+      44316,
+      44929,
+      44867,
+      44827
+    ]
+  },
+  "pages": 300032,
+  "rate": 16000,
+  "reader_kib": {
+    "VmHWM": 79236,
+    "VmRSS": 79236
+  },
+  "ready_ns": 2991183793,
+  "reopened": [
+    {
+      "commit_generations": 68036,
+      "keys": 1048318,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 274953,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 68626,
+      "keys": 1048636,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 275666,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 68558,
+      "keys": 1049344,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 275340,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 68482,
+      "keys": 1048006,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 275375,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    }
+  ],
+  "replay": [
+    {
+      "ns": 2763540376,
+      "pages": 274953,
+      "peak": 8,
+      "windows": 8593
+    },
+    {
+      "ns": 2791532834,
+      "pages": 275666,
+      "peak": 8,
+      "windows": 8615
+    },
+    {
+      "ns": 2801841876,
+      "pages": 275340,
+      "peak": 8,
+      "windows": 8605
+    },
+    {
+      "ns": 2806644085,
+      "pages": 275375,
+      "peak": 8,
+      "windows": 8606
+    }
+  ],
+  "seconds": 60,
+  "stream_sha256": "2e8a57727ad47e2595d25caba3d8a802ed9319ac2e666c1fc3e43c7f8db6339b",
+  "verified": {
+    "checked": 4194304,
+    "client_peak_kib": 61724,
+    "commands": 960000,
+    "deadlines": {
+      "allowed_late": 8158,
+      "drain_ns": 0,
+      "final_backlog": 0,
+      "first_longest_start": 46,
+      "gets": 815808,
+      "late": 36596,
+      "longest_miss_seconds": 13,
+      "meets_get_p99": false,
+      "missed_seconds": 25,
+      "most_late_gets": 13308,
+      "set_p99_ns": 334495743,
+      "target_ns": 250000,
+      "worst_second": 38
+    },
+    "digest": "3cc0a7f7200680a59c269a42057355b8c1d6c090d550c3bc94927e09654bb18c",
+    "expired": 0,
+    "get_p999_ns": 535822335,
+    "get_p99_ns": 331874303,
+    "history": {
+      "changed_keys": 141860,
+      "updated_gets": 14001
+    },
+    "late_gets": 36596,
+    "no_prior_wait": {
+      "late_gets": {
+        "both": 287,
+        "combined": 947,
+        "dispatch_ns": 745159475,
+        "dispatch_only": 91,
+        "rtt_ns": 24901945840,
+        "rtt_only": 21104
+      },
+      "late_lower": 22429,
+      "late_upper": 22429,
+      "p99_lower_ns": 707584,
+      "p99_upper_ns": 708607
+    },
+    "over_budget_seconds": 25,
+    "peak_backlog": 2452,
+    "peak_per_lane": 109,
+    "persistent": 4194304,
+    "preload": {
+      "elapsed_ns": 10589174338,
+      "groups": 131089
+    },
+    "seconds": 60,
+    "timing": {
+      "after_get": 22820,
+      "after_set": 4675,
+      "blocked_ns": 5143409741510,
+      "dispatch_ns": 5144553837224,
+      "dispatch_p99_ns": 330825727,
+      "other_ns": 1144095714,
+      "rtt_p99_ns": 684031
+    },
+    "version_mix": 1,
+    "watch": {
+      "exchanges": 805,
+      "get_exchanges": 525,
+      "late_followers": 22127,
+      "phase_ns": 33216013093,
+      "wait_ns": 5130218768023
+    },
+    "widths": {
+      "128": {
+        "gets": 713905,
+        "late": 31992,
+        "max_ns": 559254851,
+        "p999_ns": 535822335,
+        "p99_ns": 330301439,
+        "sets": 126156
+      },
+      "512": {
+        "gets": 95506,
+        "late": 4315,
+        "max_ns": 558068434,
+        "p999_ns": 536870911,
+        "p99_ns": 342884351,
+        "sets": 16903
+      },
+      "8192": {
+        "gets": 6397,
+        "late": 289,
+        "max_ns": 545428351,
+        "p999_ns": 524812287,
+        "p99_ns": 336592895,
+        "sets": 1133
+      }
+    }
+  },
+  "verify_ns": 259328698782,
+  "writer_kib": {
+    "VmHWM": 81020,
+    "VmRSS": 81020
+  }
+}

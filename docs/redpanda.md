@@ -157,6 +157,8 @@ If slot waits dominate, compare the current loop with deferring the blocked GET 
 
 The [storage target trials](target-watch.md) found long commands even when owners checked for completion frequently. Many coincided with long gaps on the target reactor itself. Measure both ends of a queue before changing its depth or the owner work budget. The reporter now also reconstructs a lower bound on outstanding requests from connections with slow replies.
 
+[Measuring send, receive and dispatch](packed-path.md#target-polling) on the 4.2-million-key workload connected each long pause to an individual storage request. In two local runs, long polling steps covered 70.9% and 73.9% of the wait from send return to receive entry. Most of that overlap was outside the polling call. Check which work and scheduling pauses occupy that interval before changing queue depth. Switching the database runtime would leave the separate SPDK target in place.
+
 ### 2. Calibrate read concurrency and cache size together
 
 [Redpanda measures device IOPS and bandwidth](https://docs.redpanda.com/streaming/current/manage/io-optimization/) before choosing I/O settings. For TowerDB, sweep read depths 2, 4, 8, 16 and 32 at a fixed offered load on the same disposable PCIe device. Repeat with the cache disabled, a 4 MiB cache and a 64 MiB cache. Hold durable acknowledgment and read overlap settings fixed. Record slot waits, device reads per GET, hot and cold P99, SET P99 and CPU time per completed request.

@@ -369,6 +369,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Load and recover 4,194,304 mixed-size records](docs/packed-capacity.md). Check the final value and expiry of every key, per-size p99 and controller traffic after 85/15 updates.
 - [x] Match slow replies in the [mixed-size run](docs/packed-capacity.md#why-the-queue-matters) to [server and SPDK target clocks](docs/packed-timing.md). Separate time on the socket, on the owning reactor and at the target.
 - [x] [Check progress after GET submission](docs/packed-timing.md#what-happened-after-read-submission) across four controllers and the independent CPU observer during long waits.
+- [x] [Time NVMe/TCP send, receive and dispatch on one kernel](docs/packed-path.md) with four million live keys. Match the byte offsets at both ends and intersect each wait with target polling steps.
+- [ ] Split the target work between polls into submission, completion, response delivery and other reactor work. Compare target CPU time to progress on the physical host during long pauses.
 - [ ] Measure TCP send, target receive and dispatch separately in the [mixed-size comparison](docs/packed-timing.md#what-would-one-faster-stage-change). Use dedicated hosts, local clocks per endpoint and interleaved runs without timing enabled. Check direct PCIe separately.
 - [ ] Load all 100 billion records on one host, compare the live distribution with the routing histogram, restart and verify every value. Measure resident memory, hardware capacity, steady-state admission and latency separately.
 - [x] [Allocate all expiry metadata](docs/expiry.md#full-size-deadline-arrays) for both the four- and 64-owner layouts from the 100 billion ID scan and verify deadlines and resident memory.

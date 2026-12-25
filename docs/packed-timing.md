@@ -147,6 +147,8 @@ Each entry counts GETs still taking at least 250 µs. The allowance is 8,158 per
 
 **Start the next test at read submission.** Of the three GET storage intervals, removing the time from submission to target execution reduced late reads the most in every run. This interval includes initiator work, NVMe/TCP and target scheduling. The measurement cannot separate those contributions. Even removing all GET I/O and all SET publication time together leaves between 17,486 and 189,937 late reads. Keep both flushes. Compare the initiator's send and progress times with the target's receive and scheduling times on dedicated hosts, using local clocks at each endpoint and interleaved uninstrumented controls. Direct PCIe requires its own measurement.
 
+The [follow-up](packed-path.md) joins successful send and receive calls to the target execution on the same kernel. It includes a control with ordinary binaries. Independent hosts still need endpoint-local clocks.
+
 ## What happened after read submission
 
 **The long waits were almost entirely after the submission call returned.** For 2,075 GETs, at least 5 ms passed from the issue marker in [the initiator](../src/nvme.cpp) until target execution. Of those, 2,072 still had at least 5 ms to wait when [the reactor](../src/reactor.hpp) recorded the return from submission. The post-return interval accounted for 99.936% of the total 26.253 seconds across those 2,075 reads. The return marker cannot tell us when a packet reached the wire.
