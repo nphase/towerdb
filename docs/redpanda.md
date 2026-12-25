@@ -199,6 +199,8 @@ Choose the smallest depth that meets the tail target at the required rate. If no
 
 [Cleaning by page count](page-reclaim.md) tests how much useful work a reactor can finish within one I/O buffer. Limiting pages alone could allow twelve pages full of tiny records to delay foreground service. A separate cap on records keeps the previous worst case. The new policy halved controller writes in both orders. Scheduled GET p99 changed direction on repeat. Measure the time to the next socket poll as well as bytes per commit before changing the default.
 
+[Packing within one cleanup](window-pack.md) tests a related tradeoff. A reactor can spend more CPU before submitting a write to reduce future I/O. The alternative layout has a fixed input limit, and an ordered fallback when that work cannot save a page. Measure writes through idle and scheduled GET p99 separately. Both the native and Seastar owners have to reopen each other's images.
+
 ## Decision rule
 
 Use the [85/15 workload](performance.md#hot-and-cold-get-workload) with 8 KiB values, durable writes and verified responses. Reverse trial order, repeat with uniform traffic and a working set larger than cache, and include checkpoint activity. Report scheduled GET P99 and P99.9, SET P99, achieved rate, rejections and CPU cost together. Keep changes experimental if a gain disappears on reversal, drops requests, delays maintenance indefinitely or weakens acknowledged-write recovery. RAM-backed tests establish ordering. Physical NVMe latency and power-loss behavior require separate validation.

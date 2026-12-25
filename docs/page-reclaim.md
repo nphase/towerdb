@@ -19,6 +19,8 @@ The [publication code](../src/io.hpp) checks the **total** page count before iss
 
 Use the option on a durable SPDK reactor with `--ring --async-writes --async-reclaim --coalesce-reclaim`. It defaults off and excludes [`--wide-reclaim`](wide-reclaim.md), which can instead read as many as 21 pages for seven extents. Explicit checkpoints and turns that also commit a foreground SET keep the four-extent limit. [INFO](server.md) exposes the setting and counts completed extended commits and extra source extents. A commit that processes ten source extents adds one to `ring_page_extended_commits` and six to `ring_page_extra_extents`, even if packing writes fewer extents.
 
+The [follow-up experiment](window-pack.md) keeps the same twelve-page input and compares ordered packing with rearranging survivors inside one publication.
+
 ## Matched runs
 
 The [trial](../ci/sparse_epoch_trial.py) uses one ARM64 Linux VM with four native owners, one SPDK NVMe/TCP target with four RAM-backed namespaces of 45,056 pages each and two client workers. Each run starts from empty images, loads 1,048,576 distinct 256-byte keys and issues the same 960,000 operations over three continuous 20-second intervals. Each aligned set of 128 IDs has 112 values of 128 bytes, 15 of 512 bytes and one of 8 KiB. Sixteen mutually authenticated TLS connections carry serial commands at a combined 16,000/s. The 85/15 mix yields 815,870 GETs and 144,130 durable SETs per complete run.

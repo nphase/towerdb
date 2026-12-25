@@ -31,27 +31,34 @@ def value(i,full):
 
 
 def run(root,seastar,by_page,full):
-    from resume_capacity import kill, serve, target
     keys = FULL_KEYS if full else KEYS
     pages = 3*keys if full else PAGES
-    images = {root/f"disk{i}": uuid.uuid4() for i in range(4)}
-    for image in images:
-        with image.open("xb") as f:
-            f.truncate(BLOCKS*4096)
     options = ["--ring","--word-index","--work-budgets","--nvme-stats","--async-reclaim",
                "--coalesce-reclaim","--coalesce-reclaim-reads","--reuse-reclaim-reads"]
     names = list(NAMES)
     if by_page:
         options.append("--reclaim-by-page")
         names.extend(["ring_page_extended_commits","ring_page_extra_extents"])
+    row = cross_read(root,seastar,keys,lambda i:value(i,full),options,names,
+                     lambda info:info["ring_relocated_pages"]>=pages)
+    return dict(row,by_page=by_page,full=full)
+
+
+def cross_read(root,seastar,keys,payload,options,names,done):
+    """Kill a single writer at the requested cleanup boundary and verify with the other runtime."""
+    from resume_capacity import kill, serve, target
+    images = {root/f"disk{i}": uuid.uuid4() for i in range(4)}
+    for image in images:
+        with image.open("xb") as f:
+            f.truncate(BLOCKS*4096)
     with target(root,images,"live") as counts:
         with serve(1,*options,"--initialize","--ring-start-pct","75",limit=512,seastar=seastar) as (writer,client):
             for i in range(keys):
-                check(client.set(key(i),value(i,full)),"failed seed")
+                check(client.set(key(i),payload(i)),"failed seed")
             deadline = time.monotonic()+8
             while True:
                 info = client.info()
-                if info["ring_relocated_pages"]>=pages:
+                if done(info):
                     break
                 check(time.monotonic()<deadline,"cleanup did not finish")
                 time.sleep(.005)
@@ -64,11 +71,11 @@ def run(root,seastar,by_page,full):
         with serve(1,"--ring","--ring-start-pct","95",limit=512,seastar=not seastar) as (reader,client):
             check(client.dbsize()==keys,"wrong cold size")
             for i in range(keys):
-                check(client.get(key(i))==value(i,full) and client.pttl(key(i))==-1,"incorrect cold record")
+                check(client.get(key(i))==payload(i) and client.pttl(key(i))==-1,"incorrect cold record")
             kill(reader)
         cold = counts()["bytes_written"]
     check(not any(cold) and original==[digest(k) for k in images],"recovery wrote storage")
-    return dict(writer_seastar=seastar,reader_seastar=not seastar,by_page=by_page,full=full,
+    return dict(writer_seastar=seastar,reader_seastar=not seastar,
                 end=end,written=written,images=original,checked=keys,cold_writes=cold,
                 binaries={n:digest(Path(n)) for n in ("towerd","towerd_seastar")})
 

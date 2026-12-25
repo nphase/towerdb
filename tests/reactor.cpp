@@ -1427,10 +1427,12 @@ void page_reclamation(size_t prefix, bool merge, bool manual, bool pressure, boo
         require(reopened.get(std::to_string(i), 1000)->value == "keep");
 }
 
-void page_corruption(bool merge, bool padding) {
+void page_corruption(bool merge, bool padding, bool window = false) {
     Media io;
     constexpr auto ring = Engine::Format::ring;
     Engine db(io, 256, true, ring);
+    if (window)
+        db.enable_reclaim_packing(true, false, true);
     for (size_t i = 0; i < 190; ++i) {
         db.put({std::to_string(i), "keep"});
         db.commit();
@@ -1462,9 +1464,11 @@ void page_corruption(bool merge, bool padding) {
         require(reopened.get(std::to_string(i), 0)->value == "keep");
 }
 
-void page_record_budget() {
+std::string page_record_budget(bool pack = false, bool window = false) {
     Media io;
     Engine db(io, 1200, true, Engine::Format::ring);
+    if (pack)
+        db.enable_reclaim_packing(true, false, window);
     for (unsigned i = 0; i < 900; ++i) {
         db.put({std::string{char(i), char(i >> 8)}, ""});
         if (i % 180 == 179)
@@ -1480,9 +1484,11 @@ void page_record_budget() {
     r.advance();
     r.shutdown();
     require(db.checkpoints.retired_pages == 4 && db.checkpoints.copied == 720 && !r.page_extended_commits);
+    require(!db.ring_stats.repacked_windows && !db.ring_stats.window_pages_saved);
     Engine reopened(io, 1200, false, Engine::Format::ring);
     for (unsigned i = 0; i < 900; ++i)
         require(reopened.get(std::string{char(i), char(i >> 8)}, 0)->value.empty());
+    return io.bytes;
 }
 
 void reuse_reclamation(bool merge, bool intervene) {
@@ -4941,12 +4947,16 @@ int main() {
     wide_bounds();
     page_bounds();
     page_record_budget();
+    // Above the planning cap the entire image must match ordered packing.
+    require(page_record_budget(true, true) == page_record_budget(true, false));
     for (bool merge : {false, true}) {
         for (bool reuse : {false, true})
             for (size_t prefix : {10, 11, 12})
                 page_reclamation(prefix, merge, false, false, reuse);
         page_corruption(merge, false);
         page_corruption(merge, true);
+        page_corruption(merge, false, true);
+        page_corruption(merge, true, true);
         page_reclamation(12, merge, true, false);
         page_reclamation(12, merge, false, true);
     }

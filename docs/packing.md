@@ -26,6 +26,10 @@ Neither output can grow in pages during a split. The pending page remains fully 
 
 The [engine tests](../tests/engine.cpp) check exact boundaries, mixed pages, 256 randomized four-extent slices, repeated wraps, overwrites, deletion, expiry, cache and index changes. The [crash tests](../tests/crash.cpp) exercise 1,290 simulated interruptions including 510 after acknowledging a replacement. Each case recovers a word-index image with the standard index, with separate or combined data writes and either a final flush or descriptor FUA. These tests simulate torn writes and interrupted reads. Physical power-loss validation remains open.
 
+## Changing the order of survivors
+
+The [window packing experiment](window-pack.md) constructs an alternative layout for the same complete source extents. Only the current live record at each exact index address is eligible. The cleaner may change placement within a single automatic publication. Read order, the FIFO retirement boundary, and the order of foreground mutations stay the same.
+
 ## What changes
 
 The circular cleaner traditionally seals the surviving records from each source extent separately. A short record followed by a 4 KiB value uses three pages across two extents. If the short record and the next header fit in page one, and their combined bytes fit in two pages, they can share the second extent's existing page budget.

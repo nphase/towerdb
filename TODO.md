@@ -449,6 +449,8 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 
 - [x] [Run bounded pipelines across continuous intervals](docs/window-pipeline.md). Keep the original draws, account for slot waits and verify ordered recovery with repeated writes on both native and Seastar.
 - [x] [Compare FIFO cleanup by extent count and by page count](docs/page-reclaim.md) using the same read buffer. Check partial records, command counts, cold recovery and tail latency in both orders.
+- [x] [Try reordering only the live records in one automatic cleanup](docs/window-pack.md). Keep the same page reserve and retire the same source prefix. Check crash recovery, native and Seastar compatibility, writes through idle and scheduled GET p99 in both orders.
+- [ ] Repeat ordered and alternative layouts on dedicated hosts. Record CPU time per cleanup, source and destination page counts, and reply delays by owner. Keep the option off until it shows a repeatable benefit at the latency target.
 - [ ] Compare the page limit and the four-extent control on physical NVMe, with identical read reuse settings and fixed key and value distributions. Measure time between socket polls, durable write latency and SSD wear through idle. Include skew, cold reads and a full 8 KiB control.
 - [ ] Repeat the same window comparison on separate hosts with physical NVMe. Match the first late send to the earlier reply that released the slot and measure work already queued after send. Require both orders to pass the scheduled GET target before recommending a depth.
 

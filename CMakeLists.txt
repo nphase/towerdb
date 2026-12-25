@@ -723,6 +723,9 @@ set_tests_properties(reply_slots PROPERTIES TIMEOUT 30)
 add_executable(reactor_tests tests/reactor.cpp)
 target_link_libraries(reactor_tests PRIVATE towerdb Threads::Threads)
 add_test(NAME reactor COMMAND reactor_tests)
+add_executable(repack_window_tests tests/repack_window.cpp)
+target_link_libraries(repack_window_tests PRIVATE towerdb Threads::Threads)
+add_test(NAME repack_window COMMAND repack_window_tests)
 add_executable(probe_queue_tests tests/probe_queue.cpp)
 target_link_libraries(probe_queue_tests PRIVATE towerdb Threads::Threads)
 add_test(NAME probe_queue COMMAND probe_queue_tests)
@@ -789,6 +792,8 @@ if(Python3_Interpreter_FOUND)
              $<TARGET_FILE:packed_footprint>)
     add_test(NAME page_reclaim COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/page_reclaim.py
              $<TARGET_FILE:packed_footprint> $<TARGET_FILE:towerd>)
+    add_test(NAME window_pack_archive COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/window_pack_archive.py
+             $<TARGET_FILE:packed_footprint>)
     add_test(NAME sparse_scan_archive COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/sparse_scan_archive.py
              $<TARGET_FILE:packed_footprint>)
     add_test(NAME paired_reads_archive COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/paired_reads_archive.py

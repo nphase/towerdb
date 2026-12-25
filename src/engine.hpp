@@ -79,7 +79,7 @@ class Engine {
         // span several pages. Wrap padding never contributes an extent.
         size_t extents = 0, remaining_extents = 0;
         bool automatic = false, changed = false, pack = false, pack_appends = false;
-        bool pack_records = false, pack_set = false;
+        bool pack_records = false, pack_set = false, pack_window = false;
         // Optional estimate rebuilt during replay. No per-key state.
         bool headroom = false;
         size_t indexed = 0, ceiling = 0;
@@ -108,6 +108,7 @@ class Engine {
         size_t before = 0, retired = 0, released = 0, written = 0;
         size_t saved = 0, splits = 0, shrunk = 0;
         bool shared_set = false;
+        size_t window_saved = 0;
     } retirement;
     struct ReclaimSet {
         Record value;
@@ -316,12 +317,13 @@ class Engine {
             throw std::invalid_argument("ring cache requires an idle circular log");
         io.configure_cache(pages, log.head, protect_hits);
     }
-    void enable_reclaim_packing(bool records = false, bool joined = false) {
+    void enable_reclaim_packing(bool records = false, bool joined = false, bool window = false) {
         if (!ring || copying())
             throw std::invalid_argument("reclamation packing requires an idle circular log");
         log.pack = true;
-        log.pack_records = records || joined;
+        log.pack_records = records || joined || window;
         log.pack_set = joined;
+        log.pack_window = window;
     }
     void enable_append_packing() {
         if (!ring || copying() || dirty || collecting || pending_commit.valid())
@@ -368,6 +370,7 @@ class Engine {
     struct RingStats {
         uint64_t scanned = 0, relocated = 0, wraps = 0, skipped_pages = 0, released_padding = 0;
         uint64_t packed_pages_saved = 0, repack_splits = 0, repack_shrunk_pages = 0;
+        uint64_t repacked_windows = 0, window_pages_saved = 0;
         uint64_t packed_sets = 0;
         uint64_t trim_commits = 0, trim_pages = 0, trim_extents = 0;
     } ring_stats;

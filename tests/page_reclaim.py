@@ -23,6 +23,9 @@ def rejects(fn,*args):
 
 
 with tempfile.TemporaryDirectory() as tmp:
+    cmd = [sys.argv[2],"--reactor","--file",Path(tmp)/"shard","--ring","--pack-reclaim-window"]
+    result = subprocess.run(cmd,timeout=5,capture_output=True)
+    assert result.returncode and b"--pack-reclaim-window requires --reclaim-by-page" in result.stderr
     for flags in ([],["--wide-reclaim","--coalesce-reclaim"],["--coalesce-reclaim","--wide-reclaim"]):
         cmd = [sys.argv[2],"--reactor","--file",Path(tmp)/"shard","--reclaim-by-page",*flags]
         result = subprocess.run(cmd,timeout=5,capture_output=True)

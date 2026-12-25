@@ -135,7 +135,7 @@ struct Config {
 #endif
     bool async_appends = false, async_reclaim = false, async_expiry = false;
     bool trace_reclaim_cpu = false, pack_reclaim = false, pack_appends = false, ring_cache = false;
-    bool pack_reclaim_records = false, pack_reclaim_set = false;
+    bool pack_reclaim_records = false, pack_reclaim_set = false, pack_reclaim_window = false;
     bool protect_cache = false;
     bool coalesce_reclaim_reads = false, pace_reclaim = false, wide_reclaim = false;
     bool reclaim_by_page = false;
@@ -188,6 +188,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--pack-reclaim-records") {
             c.pack_reclaim = c.pack_reclaim_records = true;
+            continue;
+        }
+        if (k == "--pack-reclaim-window") {
+            c.pack_reclaim = c.pack_reclaim_records = c.pack_reclaim_window = true;
             continue;
         }
         if (k == "--pack-reclaim-set") {
@@ -626,6 +630,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--wide-reclaim requires --coalesce-reclaim");
     if (c.reclaim_by_page && (!c.coalesce_reclaim || c.wide_reclaim))
         throw std::invalid_argument("--reclaim-by-page requires --coalesce-reclaim and excludes --wide-reclaim");
+    if (c.pack_reclaim_window && !c.reclaim_by_page)
+        throw std::invalid_argument("--pack-reclaim-window requires --reclaim-by-page");
     if (c.coalesce_reclaim && !c.async_reclaim)
         throw std::invalid_argument("--coalesce-reclaim requires --async-reclaim");
     if (c.async_reclaim && (c.format != Engine::Format::ring || !c.async_writes))
@@ -1057,6 +1063,10 @@ struct Server {
         }
         if (cfg.pack_reclaim_set)
             inbox->packed_sets.store(engine->ring_stats.packed_sets, std::memory_order_relaxed);
+        if (cfg.pack_reclaim_window) {
+            inbox->repacked_windows = engine->ring_stats.repacked_windows;
+            inbox->window_pages_saved = engine->ring_stats.window_pages_saved;
+        }
         if (cfg.async_reclaim || cfg.allow_shard_checkpoints || cfg.reclaim_headroom || cfg.trim_prefix) {
             // Sample ring occupancy only between publications. While a
             // descriptor is staged its new head cannot be used for sizing.
@@ -1427,6 +1437,10 @@ struct Server {
                 }
                 if (cfg.pack_reclaim_set)
                     field(prefix + "ring_packed_sets", peer.packed_sets);
+                if (cfg.pack_reclaim_window) {
+                    field(prefix + "ring_repacked_windows", peer.repacked_windows);
+                    field(prefix + "ring_window_pages_saved", peer.window_pages_saved);
+                }
                 if (cfg.reclaim_headroom) {
                     field(prefix + "ring_trigger_pages", peer.ring_trigger_pages);
                     field(prefix + "ring_indexed_pages", peer.ring_indexed_pages);
@@ -1814,6 +1828,7 @@ struct Server {
         field("yield_reclaim", cfg.yield_reclaim);
         field("pack_reclaim", cfg.pack_reclaim);
         field("pack_reclaim_records", cfg.pack_reclaim_records);
+        field("pack_reclaim_window", cfg.pack_reclaim_window);
         field("pack_reclaim_set", cfg.pack_reclaim_set);
         field("pack_appends", cfg.pack_appends);
         field("pace_groups", cfg.pace_groups);
@@ -1967,6 +1982,10 @@ struct Server {
                 }
                 if (cfg.pack_reclaim_set)
                     field("ring_packed_sets", log.packed_sets);
+                if (cfg.pack_reclaim_window) {
+                    field("ring_repacked_windows", log.repacked_windows);
+                    field("ring_window_pages_saved", log.window_pages_saved);
+                }
                 field("ring_wraps", log.wraps);
                 field("ring_skipped_pages", log.skipped_pages);
                 field("ring_released_padding", log.released_padding);
@@ -2711,7 +2730,8 @@ struct Server {
         if (cfg.expiry_budget)
             engine->enable_expiry_budget(cfg.expiry_budget);
         if (cfg.pack_reclaim)
-            engine->enable_reclaim_packing(cfg.pack_reclaim_records, cfg.pack_reclaim_set);
+            engine->enable_reclaim_packing(cfg.pack_reclaim_records, cfg.pack_reclaim_set,
+                                           cfg.pack_reclaim_window);
         if (cfg.pack_appends)
             engine->enable_append_packing();
 #ifdef TOWER_TRIGGER_TRIAL

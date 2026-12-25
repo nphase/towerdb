@@ -176,7 +176,9 @@ def compare_paired(root,journal,client,device,result,baseline,ready,enabled,work
 
 
 def exercise(root,*,out,p,pages,pilot,continuous,drain,policy,depth,window,
-             comparison,large,paired,sectors,ten_million):
+             comparison,large,paired,sectors,ten_million,pack_window=False):
+    # Plan's dependencies prepend tests, which has another route_capacity.py.
+    sys.path.insert(0,str(ROOT/"ci"))
     from resume_capacity import HOST, certificates, env, four_controllers, kill, serve, target
     from sparse_epochs import audit, write
     pipeline = {"depth":depth} if depth else {}
@@ -210,6 +212,8 @@ def exercise(root,*,out,p,pages,pilot,continuous,drain,policy,depth,window,
             writing.append("--reuse-reclaim-reads")
         if window=="pages":
             writing.append("--reclaim-by-page")
+            if pack_window:
+                writing.append("--pack-reclaim-window")
     if policy:
         result["policy"] = policy
         if policy!="separate":
@@ -225,7 +229,10 @@ def exercise(root,*,out,p,pages,pilot,continuous,drain,policy,depth,window,
         with serve(4,"--initialize",*options,*writing,
                    "--ring-start-pct","90",**settings) as (writer,client):
             if window:
-                result["initial_io"] = cleanup_stats(client.info(),window)
+                info = client.info()
+                result["initial_io"] = cleanup_stats(info,window)
+                if window=="pages":
+                    check(info["pack_reclaim_window"]==int(pack_window),"incorrect packing mode")
                 result["initial_device"] = device()
             if policy and not drain:
                 # A killed writer has no final INFO. Confirm its actual
@@ -260,6 +267,12 @@ def exercise(root,*,out,p,pages,pilot,continuous,drain,policy,depth,window,
                         result["publication"] = publication(info,policy)
                         if window:
                             result["settled_io"] = cleanup_stats(info,window)
+                            if window=="pages":
+                                check(info["pack_reclaim_window"]==int(pack_window),"packing mode changed")
+                                result["packing"] = dict(enabled=info["pack_reclaim_window"],owners=[
+                                    [info[f"reactor_{i}_ring_{name}"] for name in
+                                     ("repacked_windows","window_pages_saved")] if pack_window else [0,0]
+                                    for i in range(4)])
                     result["completed"].append(snapshot(info))
                 if drain:
                     kill(writer)
@@ -322,6 +335,7 @@ def trial_options(argv=None):
     cli.add_argument("--pipeline-depth",type=int,choices=range(1,17))
     cli.add_argument("--page-policy",choices=("separate","joined","shared"))
     cli.add_argument("--reclaim-window",choices=("four","reuse","pages"))
+    cli.add_argument("--pack-window",action="store_true")
     cli.add_argument("--compare-scans",action="store_true")
     reads = cli.add_mutually_exclusive_group()
     reads.add_argument("--paired-scans",action="store_true")
@@ -334,6 +348,8 @@ def trial_options(argv=None):
     check(not args.page_policy or args.continuous,"page comparison requires continuous arrivals")
     check(not args.pipeline_depth or args.continuous,"pipeline requires continuous arrivals")
     check(not args.reclaim_window or args.page_policy=="separate","cleanup comparison uses separate commits")
+    check(not args.pack_window or (args.reclaim_window=="pages" and args.drain),
+          "window packing comparison needs a drained page run")
     check(not args.compare_scans or args.continuous,"scan comparison needs continuous arrivals")
     paired = args.paired_scans or args.sector_scans
     check(not args.ten_million or (args.sector_scans and not args.pilot and not args.large_scan),
@@ -352,7 +368,7 @@ def trial_options(argv=None):
     return dict(out=args.out,p=p,pages=pages,pilot=args.pilot,continuous=args.continuous,
                 drain=args.drain,policy=args.page_policy,depth=args.pipeline_depth,window=args.reclaim_window,
                 comparison=args.compare_scans,large=args.large_scan,paired=paired,sectors=args.sector_scans,
-                ten_million=args.ten_million)
+                ten_million=args.ten_million,pack_window=args.pack_window)
 
 
 if __name__=="__main__":

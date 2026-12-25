@@ -22,6 +22,8 @@ In an earlier run, [9,437,184 mixed records](docs/sparse-scan.md) passed both th
 
 [Limiting cleanup by pages](docs/page-reclaim.md) cut controller writes by 50.9% and 50.6% across two one-million-key comparisons. Scheduled GET p99 improved in the first comparison and worsened in the second. The option stays off by default.
 
+[Reordering live records inside one cleanup](docs/window-pack.md) cut controller writes by another 22.7% and 18.7% in two comparisons with 16 outstanding requests per connection. All four restarts verified 1,048,576 keys. GET p99 rose in both pairs. Keep `--pack-reclaim-window` off for latency-sensitive workloads.
+
 **Space pressure.** [All 6,553,600 mixed records](docs/append-packing.md) survived a restart of TowerDB and its RAM-backed target after 144,192 durable writes and 12 log wraps. Packing cut initial data pages by 36.38% at equal key counts. The 6.55 million key run cost 390.79 controller bytes per updated value byte and reached 1,018 ms scheduled GET p99. Packing remains opt-in.
 
 [Moving individual records during cleaning](docs/record-packing.md) cut controller writes after loading by 25.1% and 27.3% at 4,194,304 keys. All four restarts passed. The faster policy for GET p99 changed when we reversed test order.

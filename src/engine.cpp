@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "engine.hpp"
 #include "record_location.hpp"
+#include "repack_window.hpp"
 #include "crc32c.hpp"
 #include <cstring>
 #include <set>
 #include <algorithm>
+#include <utility>
 
 namespace tower {
 namespace {
@@ -1202,7 +1204,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
     bool holding_set = !active.pending.empty(), shared_set = false;
     if (holding_set)
         pending.bytes.swap(active.pending);
-    auto emit = [&](Output& out) {
+    auto seal = [&](Output& out) {
         if (holding_set) {
             if (out.bytes.size() > (span - active.used) * page)
                 throw std::logic_error("relocated joined SET");
@@ -1218,6 +1220,21 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
         checkpoints.copied += out.moves.size();
         out.moves.clear();
     };
+    // A staged page-limited slice contains only independently verified
+    // live versions. Keep their original placement as a fallback. Account
+    // for every deferred page until the destination layout is committed.
+    const bool alternate = by_page && log.pack_window;
+    std::vector<Output> outputs;
+    size_t deferred = 0, survivors = 0;
+    auto emit = [&](Output& out) {
+        if (!alternate) {
+            seal(out);
+            return;
+        }
+        deferred += (out.bytes.size() + page - 1) / page;
+        survivors += out.moves.size();
+        outputs.push_back(std::exchange(out, {}));
+    };
     size_t saved = 0, splits = 0, shrunk = 0;
     // Keep every source page pinned until this entire slice is published.
     // Charge a deferred partial page in full before reading another extent.
@@ -1229,7 +1246,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
     budget = by_page ? AsyncCommit::max_reclaim_pages :
              std::min(budget, prefetched.empty() ? slice_extents : AsyncCommit::wide_extents);
     while (budget-- && log.remaining &&
-           log.occupied - log.gap + size_t(!pending.bytes.empty()) <= data_limit()) {
+           log.occupied - log.gap + deferred + size_t(!pending.bytes.empty()) <= data_limit()) {
         const View tail = prefetched.empty() ? View{} : prefetched.substr(retired * page);
         if (by_page && (visited > (slice_extents - 1) * max_records || !complete_source(tail)))
             break;
@@ -1322,12 +1339,47 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
         emit(pending);
     if (!retired)
         throw std::logic_error("no ring relocation space");
+    size_t window_saved = 0;
+    if (deferred > 1 && survivors <= RepackWindow::limit) {
+        struct Source {
+            const Move* move;
+            View bytes;
+        };
+        std::array<Source, RepackWindow::limit> sources;
+        std::array<size_t, RepackWindow::limit> lengths;
+        size_t n = 0;
+        for (const auto& out : outputs)
+            for (const auto& m : out.moves) {
+                sources[n] = {&m, View(out.bytes).substr(m.pos, m.bytes)};
+                lengths[n++] = m.bytes;
+            }
+        RepackWindow plan;
+        if (plan.plan({lengths.data(), n}, deferred)) {
+            window_saved = deferred - plan.page_count();
+            Output packed;
+            for (size_t i = 0; i < plan.extents(); ++i) {
+                plan.visit(i, [&](size_t index) {
+                    auto m = *sources[index].move;
+                    m.pos = packed.bytes.size();
+                    packed.moves.push_back(m);
+                    packed.bytes.append(sources[index].bytes);
+                });
+                seal(packed);
+            }
+        }
+    }
+    if (!window_saved)
+        for (auto& out : outputs)
+            seal(out);
     const auto written = (log.occupied - log.gap) - (before - old_gap);
+    if (alternate && written + window_saved != deferred)
+        throw std::logic_error("unexpected repacked page count");
     log.head = head;
     log.occupied -= retired + released;
     log.gap -= released;
     dirty = true;
-    retirement = {before, retired, released, written, saved + shrunk, splits, shrunk, shared_set};
+    retirement = {before, retired, released, written, saved + shrunk + window_saved,
+                  splits, shrunk, shared_set, window_saved};
     if (!prefetched.empty())
         return; // Only read-only work may overlap the publication.
     commit();
@@ -1339,7 +1391,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
 void Engine::finish_reclaim(bool keep_for_batch) {
     if (dirty || !retirement.retired || !staged.empty())
         throw std::logic_error("unpublished reclamation");
-    const auto [before, retired, released, written, saved, splits, shrunk, shared_set] = retirement;
+    const auto [before, retired, released, written, saved, splits, shrunk, shared_set, window_saved] = retirement;
     io.retire_cache(retired + released, log.head);
     retirement = {};
     ring_stats.released_padding += released;
@@ -1347,6 +1399,8 @@ void Engine::finish_reclaim(bool keep_for_batch) {
     ring_stats.packed_pages_saved += saved;
     ring_stats.repack_splits += splits;
     ring_stats.repack_shrunk_pages += shrunk;
+    ring_stats.repacked_windows += window_saved != 0;
+    ring_stats.window_pages_saved += window_saved;
     ring_stats.packed_sets += shared_set;
     checkpoints.retired_pages += retired;
     checkpoints.published_pages += written;

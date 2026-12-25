@@ -1516,7 +1516,7 @@ static void yield_reclaim_cuts(bool grouped) {
               << " after first ACK, " << granted << " after priority ACK passed\n";
 }
 
-enum class PageCase { small, spill, packed };
+enum class PageCase { small, spill, packed, window };
 
 static void page_reclaim_cuts(PageCase layout, bool merged, bool fua) {
     // The replacement is page 43, crossing the 75% trigger. The first
@@ -1526,12 +1526,17 @@ static void page_reclaim_cuts(PageCase layout, bool merged, bool fua) {
     constexpr auto ring = Engine::Format::ring;
     CopyMedia base;
     const bool spill = layout == PageCase::spill, packed = layout == PageCase::packed;
+    const bool window = layout == PageCase::window;
     const size_t count = spill ? 40 : 42;
     auto value = [&](size_t i) {
         // With two-byte keys and a 20-byte header, 12 leaves exactly
         // 404 bytes free. Lift 13 into that space to shrink the next
         // extent from three to two pages. Then merge 16, 17 and 19.
         constexpr size_t sizes[] = {3692, 404, 404, 7788, 522, 522};
+        // The second window can pair each long record with a short
+        // one, saving one more page than consecutive packing at wrap.
+        if (window && i >= 12 && i < 16)
+            return std::string((i < 14 ? 2600 : 1496) - 22, char(i));
         const auto n = packed && i >= 12 && i < 18 ? sizes[i - 12] - 22 :
                        spill && i == 10 ? 8192 : 3000;
         return std::string(n, char(i));
@@ -1561,8 +1566,8 @@ static void page_reclaim_cuts(PageCase layout, bool merged, bool fua) {
             bool done = false;
             try {
                 Engine db(media, 64, false, ring, {}, Engine::RingIndex::word);
-                if (packed)
-                    db.enable_reclaim_packing(true);
+                if (packed || window)
+                    db.enable_reclaim_packing(true, false, window);
                 testing::VirtualClock::State time;
                 BasicReactor<testing::VirtualClock> r(media, db, nullptr, "durable", 10, 2, true,
                                                        true, {time}, true, 1, true, false, false,
@@ -1585,6 +1590,9 @@ static void page_reclaim_cuts(PageCase layout, bool merged, bool fua) {
                 if (packed)
                     check_ring(db.ring_stats.repack_splits == 1 && db.ring_stats.repack_shrunk_pages == 1 &&
                                db.ring_stats.packed_pages_saved == 3 && db.ring_stats.relocated == 20);
+                if (window)
+                    check_ring(db.ring_stats.window_pages_saved == 1 && db.ring_stats.repacked_windows == 1 &&
+                               db.ring_stats.packed_pages_saved == 2 && db.ring_stats.relocated == 21);
                 check_ring(reply.output == "+OK\r\n" && db.ring_stats.wraps == 1);
                 r.shutdown();
                 done = true;
@@ -1606,7 +1614,8 @@ static void page_reclaim_cuts(PageCase layout, bool merged, bool fua) {
         }
     }
     check_ring(acknowledged && acknowledged < traces);
-    std::cout << traces << " page-limited cuts, " << acknowledged << " after ACK passed spill="
+    std::cout << traces << (window ? " repacked window cuts, " : " page-limited cuts, ")
+              << acknowledged << " after ACK passed spill="
               << spill << " packed=" << packed << " merged=" << merged << " fua=" << fua << '\n';
 }
 
@@ -2266,7 +2275,7 @@ int main() {
         for (bool fua : {false,true})
             repack_cuts(combined,fua);
     packed_reserve();
-    for (auto layout : {PageCase::small, PageCase::spill, PageCase::packed})
+    for (auto layout : {PageCase::small, PageCase::spill, PageCase::packed, PageCase::window})
         for (bool merged : {false, true})
             for (bool fua : {false, true})
                 page_reclaim_cuts(layout, merged, fua);

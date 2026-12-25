@@ -101,6 +101,7 @@ struct Inbox {
     std::atomic<size_t> append_extents = 0, gets_during_append = 0;
     std::atomic<size_t> packed_pages_saved = 0;
     std::atomic<size_t> repack_splits = 0, repack_shrunk_pages = 0;
+    std::atomic<uint64_t> repacked_windows = 0, window_pages_saved = 0;
     std::atomic<size_t> packed_sets = 0;
     std::atomic<size_t> reclaim_reads = 0, reclaim_reads_saved = 0;
     std::atomic<uint64_t> reclaim_read_pages = 0, reclaim_reused_pages = 0;
