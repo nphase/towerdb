@@ -1104,7 +1104,7 @@ void Engine::plan_reclaim(CopyBatch& batch, bool wide) {
 }
 
 void Engine::stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, bool coalesce,
-                           ReclaimSet* joined) {
+                           ReclaimSet* joined, bool by_page) {
     static_assert(slice_extents * relocation_reserve == AsyncCommit::max_reclaim_pages);
     if (!ring || (!batch.count && (!batch.ahead || batch.ahead->bytes.empty())) ||
         batch.start != log.head || batch.checkpoint != generation)
@@ -1126,7 +1126,9 @@ void Engine::stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, 
         throw std::logic_error("invalid reclamation window");
     if (joined && (!coalesce || !log.automatic || batch.reclaim_limit != slice_extents))
         throw std::logic_error("invalid SET during automatic cleanup");
-    reclaim(now, batch.reclaim_limit, nullptr, window, joined);
+    if (by_page && (!coalesce || !log.automatic || joined || batch.reclaim_limit != slice_extents))
+        throw std::logic_error("invalid page-limited cleanup");
+    reclaim(now, batch.reclaim_limit, nullptr, window, joined, by_page);
     if (batch.ahead) {
         // Retirement counts data pages only. The read plan skipped any
         // wrap gap. finish_reclaim advances cleaned after the final flush.
@@ -1134,17 +1136,33 @@ void Engine::stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, 
         batch.ahead->head = log.head;
         batch.ahead->completed = cleaned + 1 + ring_stats.trim_commits;
     }
-    const auto packing = coalesce ? AsyncCommit::Packing::reclaim : AsyncCommit::Packing::separate;
+    const auto packing = by_page ? AsyncCommit::Packing::reclaim_pages :
+                         coalesce ? AsyncCommit::Packing::reclaim : AsyncCommit::Packing::separate;
     if (!begin_publication(writer, packing))
         throw std::logic_error("missing reclamation descriptor");
     batch.count = 0;
+}
+
+// Only the last record can spill. Inspect lengths before touching any
+// index entry when an optional extra extent may end outside the window.
+// walk_extent still validates every checksum, physical limit and padding
+// byte of an extent before its source pages can be retired.
+static bool complete_source(View tail) {
+    if (tail.empty())
+        return false;
+    if (tail.size() >= 3 * page)
+        return true;
+    size_t pos = 0;
+    while (pos < page && tail[pos])
+        pos += length(tail.substr(pos));
+    return pos <= tail.size();
 }
 
 // Move a bounded FIFO prefix. A live subset of one packed extent still
 // fits in that extent's page count. Reserve three pages plus the possible
 // wrap gap even when the last available foreground page holds a tombstone.
 void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiting,
-                     View prefetched, ReclaimSet* joined) {
+                     View prefetched, ReclaimSet* joined, bool by_page) {
     if (collecting || !staged.empty() || retirement.retired)
         throw std::logic_error("ring reclamation during publication");
     finish_commit();
@@ -1201,12 +1219,22 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
     size_t saved = 0, splits = 0, shrunk = 0;
     // Keep every source page pinned until this entire slice is published.
     // Charge a deferred partial page in full before reading another extent.
-    budget = std::min(budget, prefetched.empty() ? slice_extents : AsyncCommit::wide_extents);
+    // Match the original worst-case number of records even if all the
+    // additional pages are full of tiny keys. Reserve one whole extent
+    // before inspecting its headers. Count obsolete and expired records too.
+    constexpr size_t max_records = (page + header - 1) / header;
+    size_t visited = 0;
+    budget = by_page ? AsyncCommit::max_reclaim_pages :
+             std::min(budget, prefetched.empty() ? slice_extents : AsyncCommit::wide_extents);
     while (budget-- && log.remaining &&
            log.occupied - log.gap + size_t(!pending.bytes.empty()) <= data_limit()) {
+        const View tail = prefetched.empty() ? View{} : prefetched.substr(retired * page);
+        if (by_page && (visited > (slice_extents - 1) * max_records || !complete_source(tail)))
+            break;
         auto limit = std::min(log.remaining, span - log.gap - head);
         auto pages = walk_extent(io, offset(active) + head, limit,
                                  [&](const Record& r, size_t pos, View bytes) {
+            ++visited;
             if (r.deleted)
                 return;
             auto address = location(head * page + pos, bytes.size(), r.expires);
@@ -1222,7 +1250,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
             }
             current.moves.push_back({p, current.bytes.size(), bytes.size(), r.expires});
             current.bytes.append(bytes);
-        }, prefetched.empty() ? View{} : prefetched.substr(retired * page));
+        }, tail);
         if (!current.bytes.empty()) {
             // Prefer a whole merge. The final header must lie in page
             // one and the next group must absorb the pending page without

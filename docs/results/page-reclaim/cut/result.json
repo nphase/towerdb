@@ -1,0 +1,1292 @@
+{
+  "binaries": {
+    "latency": "e6aeddba0c6433104f9d218b4d2d1c6231f7ad0bb18e0fc389b689ea1f22f925",
+    "towerd": "683ff4552d6ef51e1776151ecf2ff2541363b7b8904add771ec619e2c179abad"
+  },
+  "cleanup_window": "pages",
+  "completed": [],
+  "cut_second": 63,
+  "images": [
+    "25de15acf1fc1b2b49a25df29bda0d49e3e079a0ee77891e414ae65821c88d74",
+    "7d968237ed3a9ff3447a062f481e0e3c23073087631b9eee4c6ab551dfa37235",
+    "cd41b48ac6b617064deffbf0f4e63b7b58680a50e9f196c1f24b1540b5980f8b",
+    "c3e417f87a6f4ff3e26a5ad8701a0ffee0ba2f5b67123998a739bfae97515966"
+  ],
+  "initial_device": {
+    "bytes_read": [
+      186707968,
+      186707968,
+      186707968,
+      186707968
+    ],
+    "bytes_written": [
+      12288,
+      12288,
+      12288,
+      12288
+    ],
+    "num_read_ops": [
+      44581,
+      44581,
+      44581,
+      44581
+    ]
+  },
+  "initial_io": {
+    "owners": [
+      {
+        "nvme_data_commands": 0,
+        "nvme_data_late": 0,
+        "nvme_data_late_gap": 0,
+        "nvme_data_max_ns": 0,
+        "nvme_data_oldest_ns": 0,
+        "nvme_data_pending": 0,
+        "nvme_data_slow": 0,
+        "nvme_data_slow_gap": 0,
+        "nvme_data_total_ns": 0,
+        "nvme_descriptor_commands": 0,
+        "nvme_descriptor_late": 0,
+        "nvme_descriptor_late_gap": 0,
+        "nvme_descriptor_max_ns": 0,
+        "nvme_descriptor_oldest_ns": 0,
+        "nvme_descriptor_pending": 0,
+        "nvme_descriptor_slow": 0,
+        "nvme_descriptor_slow_gap": 0,
+        "nvme_descriptor_total_ns": 0,
+        "nvme_flush_commands": 0,
+        "nvme_flush_late": 0,
+        "nvme_flush_late_gap": 0,
+        "nvme_flush_max_ns": 0,
+        "nvme_flush_oldest_ns": 0,
+        "nvme_flush_pending": 0,
+        "nvme_flush_slow": 0,
+        "nvme_flush_slow_gap": 0,
+        "nvme_flush_total_ns": 0,
+        "nvme_read_commands": 0,
+        "nvme_read_late": 0,
+        "nvme_read_late_gap": 0,
+        "nvme_read_max_ns": 0,
+        "nvme_read_oldest_ns": 0,
+        "nvme_read_pending": 0,
+        "nvme_read_slow": 0,
+        "nvme_read_slow_gap": 0,
+        "nvme_read_total_ns": 0,
+        "ring_async_extents": 0,
+        "ring_async_reads": 0,
+        "ring_async_reads_saved": 0,
+        "ring_async_writes": 0,
+        "ring_limit_hits": 0,
+        "ring_page_extended_commits": 0,
+        "ring_page_extra_extents": 0,
+        "ring_reclaim_read_pages": 0,
+        "ring_reclaim_reused_pages": 0
+      },
+      {
+        "nvme_data_commands": 0,
+        "nvme_data_late": 0,
+        "nvme_data_late_gap": 0,
+        "nvme_data_max_ns": 0,
+        "nvme_data_oldest_ns": 0,
+        "nvme_data_pending": 0,
+        "nvme_data_slow": 0,
+        "nvme_data_slow_gap": 0,
+        "nvme_data_total_ns": 0,
+        "nvme_descriptor_commands": 0,
+        "nvme_descriptor_late": 0,
+        "nvme_descriptor_late_gap": 0,
+        "nvme_descriptor_max_ns": 0,
+        "nvme_descriptor_oldest_ns": 0,
+        "nvme_descriptor_pending": 0,
+        "nvme_descriptor_slow": 0,
+        "nvme_descriptor_slow_gap": 0,
+        "nvme_descriptor_total_ns": 0,
+        "nvme_flush_commands": 0,
+        "nvme_flush_late": 0,
+        "nvme_flush_late_gap": 0,
+        "nvme_flush_max_ns": 0,
+        "nvme_flush_oldest_ns": 0,
+        "nvme_flush_pending": 0,
+        "nvme_flush_slow": 0,
+        "nvme_flush_slow_gap": 0,
+        "nvme_flush_total_ns": 0,
+        "nvme_read_commands": 0,
+        "nvme_read_late": 0,
+        "nvme_read_late_gap": 0,
+        "nvme_read_max_ns": 0,
+        "nvme_read_oldest_ns": 0,
+        "nvme_read_pending": 0,
+        "nvme_read_slow": 0,
+        "nvme_read_slow_gap": 0,
+        "nvme_read_total_ns": 0,
+        "ring_async_extents": 0,
+        "ring_async_reads": 0,
+        "ring_async_reads_saved": 0,
+        "ring_async_writes": 0,
+        "ring_limit_hits": 0,
+        "ring_page_extended_commits": 0,
+        "ring_page_extra_extents": 0,
+        "ring_reclaim_read_pages": 0,
+        "ring_reclaim_reused_pages": 0
+      },
+      {
+        "nvme_data_commands": 0,
+        "nvme_data_late": 0,
+        "nvme_data_late_gap": 0,
+        "nvme_data_max_ns": 0,
+        "nvme_data_oldest_ns": 0,
+        "nvme_data_pending": 0,
+        "nvme_data_slow": 0,
+        "nvme_data_slow_gap": 0,
+        "nvme_data_total_ns": 0,
+        "nvme_descriptor_commands": 0,
+        "nvme_descriptor_late": 0,
+        "nvme_descriptor_late_gap": 0,
+        "nvme_descriptor_max_ns": 0,
+        "nvme_descriptor_oldest_ns": 0,
+        "nvme_descriptor_pending": 0,
+        "nvme_descriptor_slow": 0,
+        "nvme_descriptor_slow_gap": 0,
+        "nvme_descriptor_total_ns": 0,
+        "nvme_flush_commands": 0,
+        "nvme_flush_late": 0,
+        "nvme_flush_late_gap": 0,
+        "nvme_flush_max_ns": 0,
+        "nvme_flush_oldest_ns": 0,
+        "nvme_flush_pending": 0,
+        "nvme_flush_slow": 0,
+        "nvme_flush_slow_gap": 0,
+        "nvme_flush_total_ns": 0,
+        "nvme_read_commands": 0,
+        "nvme_read_late": 0,
+        "nvme_read_late_gap": 0,
+        "nvme_read_max_ns": 0,
+        "nvme_read_oldest_ns": 0,
+        "nvme_read_pending": 0,
+        "nvme_read_slow": 0,
+        "nvme_read_slow_gap": 0,
+        "nvme_read_total_ns": 0,
+        "ring_async_extents": 0,
+        "ring_async_reads": 0,
+        "ring_async_reads_saved": 0,
+        "ring_async_writes": 0,
+        "ring_limit_hits": 0,
+        "ring_page_extended_commits": 0,
+        "ring_page_extra_extents": 0,
+        "ring_reclaim_read_pages": 0,
+        "ring_reclaim_reused_pages": 0
+      },
+      {
+        "nvme_data_commands": 0,
+        "nvme_data_late": 0,
+        "nvme_data_late_gap": 0,
+        "nvme_data_max_ns": 0,
+        "nvme_data_oldest_ns": 0,
+        "nvme_data_pending": 0,
+        "nvme_data_slow": 0,
+        "nvme_data_slow_gap": 0,
+        "nvme_data_total_ns": 0,
+        "nvme_descriptor_commands": 0,
+        "nvme_descriptor_late": 0,
+        "nvme_descriptor_late_gap": 0,
+        "nvme_descriptor_max_ns": 0,
+        "nvme_descriptor_oldest_ns": 0,
+        "nvme_descriptor_pending": 0,
+        "nvme_descriptor_slow": 0,
+        "nvme_descriptor_slow_gap": 0,
+        "nvme_descriptor_total_ns": 0,
+        "nvme_flush_commands": 0,
+        "nvme_flush_late": 0,
+        "nvme_flush_late_gap": 0,
+        "nvme_flush_max_ns": 0,
+        "nvme_flush_oldest_ns": 0,
+        "nvme_flush_pending": 0,
+        "nvme_flush_slow": 0,
+        "nvme_flush_slow_gap": 0,
+        "nvme_flush_total_ns": 0,
+        "nvme_read_commands": 0,
+        "nvme_read_late": 0,
+        "nvme_read_late_gap": 0,
+        "nvme_read_max_ns": 0,
+        "nvme_read_oldest_ns": 0,
+        "nvme_read_pending": 0,
+        "nvme_read_slow": 0,
+        "nvme_read_slow_gap": 0,
+        "nvme_read_total_ns": 0,
+        "ring_async_extents": 0,
+        "ring_async_reads": 0,
+        "ring_async_reads_saved": 0,
+        "ring_async_writes": 0,
+        "ring_limit_hits": 0,
+        "ring_page_extended_commits": 0,
+        "ring_page_extra_extents": 0,
+        "ring_reclaim_read_pages": 0,
+        "ring_reclaim_reused_pages": 0
+      }
+    ],
+    "settings": {
+      "coalesce_reclaim": 1,
+      "coalesce_reclaim_reads": 1,
+      "nvme_stats": 1,
+      "reclaim_by_page": 1,
+      "reuse_reclaim_reads": 1,
+      "wide_reclaim": 0
+    }
+  },
+  "loaded_io": {
+    "owners": [
+      {
+        "nvme_data_commands": 9314,
+        "nvme_data_late": 45,
+        "nvme_data_late_gap": 10,
+        "nvme_data_max_ns": 1031792,
+        "nvme_data_oldest_ns": 0,
+        "nvme_data_pending": 0,
+        "nvme_data_slow": 0,
+        "nvme_data_slow_gap": 0,
+        "nvme_data_total_ns": 634216815,
+        "nvme_descriptor_commands": 8210,
+        "nvme_descriptor_late": 3,
+        "nvme_descriptor_late_gap": 1,
+        "nvme_descriptor_max_ns": 672792,
+        "nvme_descriptor_oldest_ns": 0,
+        "nvme_descriptor_pending": 0,
+        "nvme_descriptor_slow": 0,
+        "nvme_descriptor_slow_gap": 0,
+        "nvme_descriptor_total_ns": 150751887,
+        "nvme_flush_commands": 16420,
+        "nvme_flush_late": 2,
+        "nvme_flush_late_gap": 0,
+        "nvme_flush_max_ns": 293750,
+        "nvme_flush_oldest_ns": 0,
+        "nvme_flush_pending": 0,
+        "nvme_flush_slow": 0,
+        "nvme_flush_slow_gap": 0,
+        "nvme_flush_total_ns": 259751885,
+        "nvme_read_commands": 19,
+        "nvme_read_late": 0,
+        "nvme_read_late_gap": 0,
+        "nvme_read_max_ns": 31291,
+        "nvme_read_oldest_ns": 0,
+        "nvme_read_pending": 0,
+        "nvme_read_slow": 0,
+        "nvme_read_slow_gap": 0,
+        "nvme_read_total_ns": 280709,
+        "ring_async_extents": 0,
+        "ring_async_reads": 0,
+        "ring_async_reads_saved": 0,
+        "ring_async_writes": 0,
+        "ring_limit_hits": 0,
+        "ring_page_extended_commits": 0,
+        "ring_page_extra_extents": 0,
+        "ring_reclaim_read_pages": 0,
+        "ring_reclaim_reused_pages": 0
+      },
+      {
+        "nvme_data_commands": 9345,
+        "nvme_data_late": 42,
+        "nvme_data_late_gap": 8,
+        "nvme_data_max_ns": 734875,
+        "nvme_data_oldest_ns": 0,
+        "nvme_data_pending": 0,
+        "nvme_data_slow": 0,
+        "nvme_data_slow_gap": 0,
+        "nvme_data_total_ns": 634561829,
+        "nvme_descriptor_commands": 8184,
+        "nvme_descriptor_late": 2,
+        "nvme_descriptor_late_gap": 0,
+        "nvme_descriptor_max_ns": 292250,
+        "nvme_descriptor_oldest_ns": 0,
+        "nvme_descriptor_pending": 0,
+        "nvme_descriptor_slow": 0,
+        "nvme_descriptor_slow_gap": 0,
+        "nvme_descriptor_total_ns": 153894417,
+        "nvme_flush_commands": 16368,
+        "nvme_flush_late": 5,
+        "nvme_flush_late_gap": 1,
+        "nvme_flush_max_ns": 433084,
+        "nvme_flush_oldest_ns": 0,
+        "nvme_flush_pending": 0,
+        "nvme_flush_slow": 0,
+        "nvme_flush_slow_gap": 0,
+        "nvme_flush_total_ns": 265330293,
+        "nvme_read_commands": 23,
+        "nvme_read_late": 0,
+        "nvme_read_late_gap": 0,
+        "nvme_read_max_ns": 64166,
+        "nvme_read_oldest_ns": 0,
+        "nvme_read_pending": 0,
+        "nvme_read_slow": 0,
+        "nvme_read_slow_gap": 0,
+        "nvme_read_total_ns": 387626,
+        "ring_async_extents": 0,
+        "ring_async_reads": 0,
+        "ring_async_reads_saved": 0,
+        "ring_async_writes": 0,
+        "ring_limit_hits": 0,
+        "ring_page_extended_commits": 0,
+        "ring_page_extra_extents": 0,
+        "ring_reclaim_read_pages": 0,
+        "ring_reclaim_reused_pages": 0
+      },
+      {
+        "nvme_data_commands": 9345,
+        "nvme_data_late": 52,
+        "nvme_data_late_gap": 7,
+        "nvme_data_max_ns": 695458,
+        "nvme_data_oldest_ns": 0,
+        "nvme_data_pending": 0,
+        "nvme_data_slow": 0,
+        "nvme_data_slow_gap": 0,
+        "nvme_data_total_ns": 637081331,
+        "nvme_descriptor_commands": 8202,
+        "nvme_descriptor_late": 3,
+        "nvme_descriptor_late_gap": 0,
+        "nvme_descriptor_max_ns": 472167,
+        "nvme_descriptor_oldest_ns": 0,
+        "nvme_descriptor_pending": 0,
+        "nvme_descriptor_slow": 0,
+        "nvme_descriptor_slow_gap": 0,
+        "nvme_descriptor_total_ns": 155526752,
+        "nvme_flush_commands": 16404,
+        "nvme_flush_late": 8,
+        "nvme_flush_late_gap": 1,
+        "nvme_flush_max_ns": 330042,
+        "nvme_flush_oldest_ns": 0,
+        "nvme_flush_pending": 0,
+        "nvme_flush_slow": 0,
+        "nvme_flush_slow_gap": 0,
+        "nvme_flush_total_ns": 268399922,
+        "nvme_read_commands": 51,
+        "nvme_read_late": 0,
+        "nvme_read_late_gap": 0,
+        "nvme_read_max_ns": 38042,
+        "nvme_read_oldest_ns": 0,
+        "nvme_read_pending": 0,
+        "nvme_read_slow": 0,
+        "nvme_read_slow_gap": 0,
+        "nvme_read_total_ns": 788625,
+        "ring_async_extents": 0,
+        "ring_async_reads": 0,
+        "ring_async_reads_saved": 0,
+        "ring_async_writes": 0,
+        "ring_limit_hits": 0,
+        "ring_page_extended_commits": 0,
+        "ring_page_extra_extents": 0,
+        "ring_reclaim_read_pages": 0,
+        "ring_reclaim_reused_pages": 0
+      },
+      {
+        "nvme_data_commands": 9356,
+        "nvme_data_late": 52,
+        "nvme_data_late_gap": 3,
+        "nvme_data_max_ns": 971708,
+        "nvme_data_oldest_ns": 0,
+        "nvme_data_pending": 0,
+        "nvme_data_slow": 0,
+        "nvme_data_slow_gap": 0,
+        "nvme_data_total_ns": 643370811,
+        "nvme_descriptor_commands": 8187,
+        "nvme_descriptor_late": 2,
+        "nvme_descriptor_late_gap": 0,
+        "nvme_descriptor_max_ns": 341042,
+        "nvme_descriptor_oldest_ns": 0,
+        "nvme_descriptor_pending": 0,
+        "nvme_descriptor_slow": 0,
+        "nvme_descriptor_slow_gap": 0,
+        "nvme_descriptor_total_ns": 152809868,
+        "nvme_flush_commands": 16374,
+        "nvme_flush_late": 2,
+        "nvme_flush_late_gap": 0,
+        "nvme_flush_max_ns": 350834,
+        "nvme_flush_oldest_ns": 0,
+        "nvme_flush_pending": 0,
+        "nvme_flush_slow": 0,
+        "nvme_flush_slow_gap": 0,
+        "nvme_flush_total_ns": 267825828,
+        "nvme_read_commands": 30,
+        "nvme_read_late": 0,
+        "nvme_read_late_gap": 0,
+        "nvme_read_max_ns": 50083,
+        "nvme_read_oldest_ns": 0,
+        "nvme_read_pending": 0,
+        "nvme_read_slow": 0,
+        "nvme_read_slow_gap": 0,
+        "nvme_read_total_ns": 556665,
+        "ring_async_extents": 0,
+        "ring_async_reads": 0,
+        "ring_async_reads_saved": 0,
+        "ring_async_writes": 0,
+        "ring_limit_hits": 0,
+        "ring_page_extended_commits": 0,
+        "ring_page_extra_extents": 0,
+        "ring_reclaim_read_pages": 0,
+        "ring_reclaim_reused_pages": 0
+      }
+    ],
+    "settings": {
+      "coalesce_reclaim": 1,
+      "coalesce_reclaim_reads": 1,
+      "nvme_stats": 1,
+      "reclaim_by_page": 1,
+      "reuse_reclaim_reads": 1,
+      "wide_reclaim": 0
+    }
+  },
+  "observed": [
+    [
+      956750647476,
+      1798199794703114179,
+      956750284226,
+      347875
+    ],
+    [
+      958068962394,
+      1798199796021432096,
+      957954594810,
+      3536584
+    ],
+    [
+      959067347644,
+      1798199797019817721,
+      958126052935,
+      3237709
+    ],
+    [
+      960067512561,
+      1798199798019982014,
+      959810640186,
+      3844458
+    ],
+    [
+      961068699102,
+      1798199799020932291,
+      960185712353,
+      3962208
+    ],
+    [
+      962066595395,
+      1798199800018839042,
+      962055629978,
+      3479917
+    ],
+    [
+      963067972103,
+      1798199801020203751,
+      962983397228,
+      4539417
+    ],
+    [
+      964067174937,
+      1798199802019409085,
+      963887462395,
+      8291917
+    ],
+    [
+      965067337271,
+      1798199803019569043,
+      964149692521,
+      3500208
+    ],
+    [
+      966067229480,
+      1798199804019462710,
+      965956220021,
+      3661167
+    ],
+    [
+      967067652564,
+      1798199805019887378,
+      966525970230,
+      3164792
+    ],
+    [
+      968069369106,
+      1798199806021601836,
+      967087508105,
+      5154167
+    ],
+    [
+      969068932356,
+      1798199807021161920,
+      968341298898,
+      3887583
+    ],
+    [
+      970067648565,
+      1798199808019881796,
+      969154312481,
+      4881959
+    ],
+    [
+      971069413774,
+      1798199809021644171,
+      970137455690,
+      3171292
+    ],
+    [
+      972069300483,
+      1798199810021530672,
+      971512727691,
+      3418041
+    ],
+    [
+      973069103858,
+      1798199811021333839,
+      973065904775,
+      3199083
+    ],
+    [
+      974067096484,
+      1798199812019328256,
+      974063914859,
+      3181625
+    ],
+    [
+      975068837192,
+      1798199813021069173,
+      974119488692,
+      7069708
+    ],
+    [
+      976066841151,
+      1798199814019071340,
+      975958962568,
+      3135667
+    ],
+    [
+      977067065152,
+      1798199815019298591,
+      977063899527,
+      3165625
+    ],
+    [
+      978069242444,
+      1798199816021473258,
+      977133541068,
+      3191250
+    ],
+    [
+      979069127694,
+      1798199817021359508,
+      978096976361,
+      3134250
+    ],
+    [
+      980068751111,
+      1798199818020981134,
+      979462961778,
+      3171625
+    ],
+    [
+      981066627362,
+      1798199819018858926,
+      981060901154,
+      3160583
+    ],
+    [
+      982069283404,
+      1798199820021516843,
+      981337892862,
+      3171833
+    ],
+    [
+      983067177821,
+      1798199821019409885,
+      983006547155,
+      3598666
+    ],
+    [
+      984069115363,
+      1798199822021347052,
+      984065936988,
+      3178375
+    ],
+    [
+      985068088114,
+      1798199823020320595,
+      984537513614,
+      6676500
+    ],
+    [
+      986066906031,
+      1798199824019137470,
+      985841969614,
+      3131375
+    ],
+    [
+      987068654073,
+      1798199825020885470,
+      986756750281,
+      3545959
+    ],
+    [
+      988069356824,
+      1798199826021602096,
+      988056831532,
+      3890250
+    ],
+    [
+      989067580866,
+      1798199827019812638,
+      988421435115,
+      3818000
+    ],
+    [
+      990067309783,
+      1798199828019541347,
+      989563147366,
+      7773292
+    ],
+    [
+      991067787449,
+      1798199829020316791,
+      990873970199,
+      3138250
+    ],
+    [
+      992083195867,
+      1798199830035725375,
+      992060575533,
+      6260917
+    ],
+    [
+      993286998492,
+      1798199831239545501,
+      992623276450,
+      37965667
+    ],
+    [
+      994067079534,
+      1798199832019606251,
+      993525659867,
+      3486375
+    ],
+    [
+      995074305451,
+      1798199833026835710,
+      994819949576,
+      10183459
+    ],
+    [
+      996069946952,
+      1798199834022477169,
+      995794673118,
+      10771125
+    ],
+    [
+      997067623452,
+      1798199835020152378,
+      996474942494,
+      3153666
+    ],
+    [
+      998068875911,
+      1798199836021404920,
+      997747548953,
+      3166666
+    ],
+    [
+      999068550912,
+      1798199837021080462,
+      998584291870,
+      5204208
+    ],
+    [
+      1000068269787,
+      1798199838020798504,
+      999685432495,
+      4872500
+    ],
+    [
+      1001068778496,
+      1798199839021306921,
+      1000120583204,
+      4033791
+    ],
+    [
+      1002067839496,
+      1798199840020367380,
+      1001757923621,
+      3519959
+    ],
+    [
+      1003069501580,
+      1798199841022029464,
+      1002968639747,
+      3570333
+    ],
+    [
+      1004067800497,
+      1798199842020329756,
+      1003077967288,
+      3148834
+    ],
+    [
+      1005067260414,
+      1798199843019789715,
+      1004104768456,
+      4707875
+    ],
+    [
+      1006068257540,
+      1798199844020786007,
+      1005315438290,
+      6642708
+    ],
+    [
+      1007067971915,
+      1798199845020501007,
+      1007060309165,
+      4995000
+    ],
+    [
+      1008066689583,
+      1798199846019217800,
+      1007178199332,
+      4188292
+    ],
+    [
+      1009066348708,
+      1798199847018877925,
+      1008087695124,
+      3378292
+    ],
+    [
+      1010066669000,
+      1798199848019198009,
+      1009923880208,
+      3391709
+    ],
+    [
+      1011069330626,
+      1798199849021859551,
+      1011062926334,
+      3241792
+    ],
+    [
+      1012068435834,
+      1798199850020964426,
+      1011135253251,
+      3943750
+    ],
+    [
+      1013066609960,
+      1798199851019140594,
+      1012499658710,
+      6894291
+    ],
+    [
+      1014066588585,
+      1798199852019128386,
+      1013297421377,
+      3455166
+    ],
+    [
+      1015066185294,
+      1798199853018714720,
+      1014664532544,
+      3329083
+    ],
+    [
+      1016067248420,
+      1798199854019776637,
+      1015791457003,
+      6293708
+    ],
+    [
+      1017067866003,
+      1798199855020395387,
+      1016814552753,
+      28892125
+    ],
+    [
+      1018066736254,
+      1798199856019265721,
+      1017562436795,
+      14472459
+    ],
+    [
+      1019068693421,
+      1798199857021223430,
+      1018138111671,
+      6256291
+    ],
+    [
+      1020068052297,
+      1798199858020580389,
+      1019934900213,
+      6927834
+    ]
+  ],
+  "pages": 45056,
+  "plan": {
+    "clients": 16,
+    "epochs": 4,
+    "hot": 0,
+    "keys": 1048576,
+    "owners": 4,
+    "percent": 0,
+    "rate": 16000,
+    "seconds": 20,
+    "workers": 2
+  },
+  "policy": "separate",
+  "read": {
+    "bytes_read": [
+      2359070720,
+      2353315840,
+      2357731328,
+      2354106368
+    ],
+    "bytes_written": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "num_read_ops": [
+      528367,
+      526883,
+      528211,
+      527131
+    ]
+  },
+  "ready_ns": 563195167,
+  "recovered": [
+    {
+      "commit_generations": 75664,
+      "keys": 262595,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 40082,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 74244,
+      "keys": 261770,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 40083,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 73376,
+      "keys": 262348,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 40081,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 74157,
+      "keys": 261863,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 40083,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    }
+  ],
+  "startup": {
+    "join_reclaim_set": 0,
+    "keys": 0,
+    "pack_appends": 1,
+    "pack_reclaim_records": 1,
+    "pack_reclaim_set": 0,
+    "ring_start_pct": 90
+  },
+  "verification": {
+    "acknowledged_sets": 151215,
+    "boundaries": [
+      0,
+      1,
+      6
+    ],
+    "changed": 140850,
+    "checked": 1048576,
+    "inherited_gets": 40529,
+    "interrupted": true,
+    "io": {
+      "blocks": 2016,
+      "max_ns": 465583,
+      "read_ns": 9982419
+    },
+    "pending_attempted": 0,
+    "pending_keys": 38,
+    "pending_observed": [
+      [
+        2885,
+        0
+      ],
+      [
+        9485,
+        0
+      ],
+      [
+        22863,
+        0
+      ],
+      [
+        28444,
+        0
+      ],
+      [
+        57021,
+        0
+      ],
+      [
+        92277,
+        0
+      ],
+      [
+        117735,
+        0
+      ],
+      [
+        127262,
+        0
+      ],
+      [
+        139002,
+        0
+      ],
+      [
+        139464,
+        0
+      ],
+      [
+        201554,
+        0
+      ],
+      [
+        340517,
+        0
+      ],
+      [
+        366580,
+        0
+      ],
+      [
+        394244,
+        0
+      ],
+      [
+        415979,
+        0
+      ],
+      [
+        475912,
+        0
+      ],
+      [
+        480808,
+        0
+      ],
+      [
+        495529,
+        0
+      ],
+      [
+        523493,
+        0
+      ],
+      [
+        532962,
+        0
+      ],
+      [
+        543791,
+        0
+      ],
+      [
+        545573,
+        0
+      ],
+      [
+        554732,
+        0
+      ],
+      [
+        555736,
+        0
+      ],
+      [
+        611472,
+        0
+      ],
+      [
+        664996,
+        0
+      ],
+      [
+        700525,
+        0
+      ],
+      [
+        708659,
+        0
+      ],
+      [
+        711605,
+        0
+      ],
+      [
+        734719,
+        0
+      ],
+      [
+        796809,
+        0
+      ],
+      [
+        864319,
+        0
+      ],
+      [
+        873041,
+        0
+      ],
+      [
+        901009,
+        0
+      ],
+      [
+        954278,
+        0
+      ],
+      [
+        968042,
+        0
+      ],
+      [
+        968820,
+        0
+      ],
+      [
+        975506,
+        0
+      ]
+    ],
+    "pending_previous": 38,
+    "pending_published": 0,
+    "pending_sets": 38,
+    "pending_writes": [
+      [
+        [
+          611472,
+          12630993
+        ]
+      ],
+      [
+        [
+          901009,
+          12631074
+        ],
+        [
+          873041,
+          12631090
+        ]
+      ],
+      [
+        [
+          532962,
+          12630995
+        ],
+        [
+          975506,
+          12631075
+        ],
+        [
+          201554,
+          12631091
+        ]
+      ],
+      [
+        [
+          708659,
+          12631092
+        ]
+      ],
+      [
+        [
+          366580,
+          12630981
+        ],
+        [
+          394244,
+          12631061
+        ],
+        [
+          968820,
+          12631109
+        ],
+        [
+          664996,
+          12631173
+        ]
+      ],
+      [
+        [
+          340517,
+          12630998
+        ],
+        [
+          92277,
+          12631014
+        ],
+        [
+          545573,
+          12631030
+        ],
+        [
+          2885,
+          12631094
+        ],
+        [
+          711605,
+          12631110
+        ],
+        [
+          523493,
+          12631158
+        ]
+      ],
+      [
+        [
+          954278,
+          12631095
+        ]
+      ],
+      [
+        [
+          117735,
+          12631096
+        ]
+      ],
+      [
+        [
+          475912,
+          12631001
+        ],
+        [
+          139464,
+          12631033
+        ],
+        [
+          480808,
+          12631113
+        ],
+        [
+          555736,
+          12631177
+        ]
+      ],
+      [
+        [
+          495529,
+          12631034
+        ],
+        [
+          796809,
+          12631050
+        ]
+      ],
+      [
+        [
+          139002,
+          12631115
+        ],
+        [
+          968042,
+          12631179
+        ]
+      ],
+      [
+        [
+          415979,
+          12631068
+        ]
+      ],
+      [
+        [
+          28444,
+          12631117
+        ],
+        [
+          554732,
+          12631197
+        ]
+      ],
+      [
+        [
+          9485,
+          12630974
+        ],
+        [
+          57021,
+          12631086
+        ],
+        [
+          700525,
+          12631182
+        ]
+      ],
+      [
+        [
+          127262,
+          12631135
+        ]
+      ],
+      [
+        [
+          22863,
+          12631008
+        ],
+        [
+          864319,
+          12631024
+        ],
+        [
+          543791,
+          12631104
+        ],
+        [
+          734719,
+          12631168
+        ]
+      ]
+    ],
+    "pipeline_depth": 16,
+    "replies": 1008049,
+    "unresolved": 256,
+    "updated_gets": 59145,
+    "windows": 63
+  },
+  "written": {
+    "bytes_read": [
+      2696728576,
+      2635210752,
+      2611359744,
+      2634465280
+    ],
+    "bytes_written": [
+      1932283904,
+      1871147008,
+      1840869376,
+      1868115968
+    ],
+    "num_read_ops": [
+      327454,
+      324951,
+      325005,
+      325288
+    ]
+  }
+}

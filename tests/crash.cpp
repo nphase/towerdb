@@ -48,7 +48,7 @@ struct ReactorMedia : Media, AsyncReader, AsyncCommit {
         return this;
     }
     void submit_run(std::span<const DataWrite> run) override {
-        if (!allow_runs || run.size() < 2 || run.size() > 4 || current_stage() != Stage::data)
+        if (!allow_runs || run.size() < 2 || run.size() > max_reclaim_pages || current_stage() != Stage::data)
             throw std::logic_error("unexpected relocation run");
         std::string data;
         auto block = run.front().block;
@@ -1516,6 +1516,100 @@ static void yield_reclaim_cuts(bool grouped) {
               << " after first ACK, " << granted << " after priority ACK passed\n";
 }
 
+enum class PageCase { small, spill, packed };
+
+static void page_reclaim_cuts(PageCase layout, bool merged, bool fua) {
+    // The replacement is page 43, crossing the 75% trigger. The first
+    // publication writes twelve adjacent one-page extents, or stops at
+    // ten when only two pages of the next three-page extent were read.
+    // The second publication wraps and skips the superseded copy of 18.
+    constexpr auto ring = Engine::Format::ring;
+    CopyMedia base;
+    const bool spill = layout == PageCase::spill, packed = layout == PageCase::packed;
+    const size_t count = spill ? 40 : 42;
+    auto value = [&](size_t i) {
+        // With two-byte keys and a 20-byte header, 12 leaves exactly
+        // 404 bytes free. Lift 13 into that space to shrink the next
+        // extent from three to two pages. Then merge 16, 17 and 19.
+        constexpr size_t sizes[] = {3692, 404, 404, 7788, 522, 522};
+        const auto n = packed && i >= 12 && i < 18 ? sizes[i - 12] - 22 :
+                       spill && i == 10 ? 8192 : 3000;
+        return std::string(n, char(i));
+    };
+    const std::string next(3000, 'x');
+    Engine seed(base, 64, true, ring);
+    for (size_t i = 0; i < count; ++i) {
+        if (packed && i == 13) {
+            std::vector<Record> group{{"13", value(13)}, {"14", value(14)}, {"15", value(15)}};
+            seed.batch(group);
+            i += 2;
+        } else
+            seed.put({std::to_string(i), value(i)});
+        seed.commit();
+    }
+    check_ring(seed.pages() == 42 && seed.ring_extents() == count - (packed ? 2 : 0) &&
+               !seed.needs_cleaning());
+    size_t traces = 0, acknowledged = 0;
+    for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12288, 24576, 36864, 40960, 49151, 49152}) {
+        for (int boundary = 0;; ++boundary) {
+            check_ring(boundary < 64);
+            CopyMedia media;
+            media.cache = media.stable = base.stable;
+            media.paused = false;
+            media.force_descriptor = fua;
+            ReplyTarget reply;
+            bool done = false;
+            try {
+                Engine db(media, 64, false, ring, {}, Engine::RingIndex::word);
+                if (packed)
+                    db.enable_reclaim_packing(true);
+                testing::VirtualClock::State time;
+                BasicReactor<testing::VirtualClock> r(media, db, nullptr, "durable", 10, 2, true,
+                                                       true, {time}, true, 1, true, false, false,
+                                                       false, true, true);
+                r.enable_reclaim_by_page();
+                r.enable_reclaim_reuse();
+                if (merged)
+                    r.enable_coalesced_reclaim_reads();
+                media.remaining = boundary;
+                media.tear = tear;
+                Args set{"SET", "18", next};
+                check_ring(r.dispatch(reply, set, false, false));
+                for (int i = 0; i < 128 && r.reclaim_commits < 2; ++i)
+                    r.advance();
+                check_ring(r.reclaim_commits == 2 && r.page_extended_commits == 2 && r.reclaim_writes == 3);
+                check_ring(r.reclaim_read_pages == (spill ? 22u : 24u) &&
+                           db.checkpoints.retired_pages == r.reclaim_read_pages &&
+                           r.reclaim_reused_pages == (spill ? 2u : 0u) &&
+                           r.page_extra_extents == (spill ? 12u : packed ? 14u : 16u));
+                if (packed)
+                    check_ring(db.ring_stats.repack_splits == 1 && db.ring_stats.repack_shrunk_pages == 1 &&
+                               db.ring_stats.packed_pages_saved == 3 && db.ring_stats.relocated == 20);
+                check_ring(reply.output == "+OK\r\n" && db.ring_stats.wraps == 1);
+                r.shutdown();
+                done = true;
+            } catch (const Loss&) {}
+            media.remaining = -1;
+            media.cache = media.stable;
+            Engine reopened(media, 64, false, ring);
+            const bool ack = reply.output == "+OK\r\n";
+            check_ring(reopened.size() == count && (!ack || reopened.epoch() > seed.epoch()));
+            for (size_t i = 0; i < count; ++i) {
+                auto record = reopened.get(std::to_string(i), 0);
+                check_ring(record && (i == 18 ? record->value == next || (!ack && record->value == value(i))
+                                              : record->value == value(i)));
+            }
+            if (done)
+                break;
+            ++traces;
+            acknowledged += ack;
+        }
+    }
+    check_ring(acknowledged && acknowledged < traces);
+    std::cout << traces << " page-limited cuts, " << acknowledged << " after ACK passed spill="
+              << spill << " packed=" << packed << " merged=" << merged << " fua=" << fua << '\n';
+}
+
 static void wide_reclaim_cuts(bool merged, bool reuse, bool fua) {
     // The acknowledged replacement crosses 75%. The first slice emits
     // four then three extents. Only five pages remain to the physical end,
@@ -2172,6 +2266,10 @@ int main() {
         for (bool fua : {false,true})
             repack_cuts(combined,fua);
     packed_reserve();
+    for (auto layout : {PageCase::small, PageCase::spill, PageCase::packed})
+        for (bool merged : {false, true})
+            for (bool fua : {false, true})
+                page_reclaim_cuts(layout, merged, fua);
     ring_format();
     ring_full();
     ring_overwrite_behind_head();

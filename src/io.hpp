@@ -67,8 +67,8 @@ struct DataWrite {
 // completes. A submission or completion error is fatal at every stage.
 class AsyncCommit {
   public:
-    // A wide publication can use two DMA runs plus one split at wrap.
-    // The device still needs room for at most four extents per command.
+    // The normal four-extent run and a page-limited run both fit in
+    // the same 12-page DMA buffer. A wrap always starts another run.
     static constexpr size_t run_extents = 4;
     static constexpr size_t max_reclaim_pages = 3 * run_extents;
     static constexpr size_t wide_extents = AsyncReader::copy_slots - 1;
@@ -78,7 +78,7 @@ class AsyncCommit {
     // command starts with no pending bytes and each extent holds
     // at least one record, so it cannot seal more extents than pairs.
     static constexpr size_t multi_extents = 63;
-    enum class Packing { separate, reclaim, sets, multi_set };
+    enum class Packing { separate, reclaim, sets, multi_set, reclaim_pages };
     enum class Stage { idle, shadow, data, data_flush, descriptor, final_flush };
     Stage current_stage() const { return stage; }
     size_t unissued_extents() const { return unissued.size(); }
@@ -91,16 +91,17 @@ class AsyncCommit {
     std::string bytes;
 
     std::span<const DataWrite> unissued;
-    bool combine = false, forced = false;
+    size_t run_limit = 1;
+    bool forced = false;
     size_t commands = 0;
     void issue_extent() {
         const auto& first = unissued.front();
         size_t count = 1;
-        if (combine) {
+        if (run_limit > 1) {
             // Stop at a physical discontinuity, including the end of
             // the owner's circular range. The logical extents stay intact.
             size_t pages = first.data.size() / page;
-            while (count < run_extents && count < unissued.size() &&
+            while (count < run_limit && count < unissued.size() &&
                    unissued[count].block == first.block + pages) {
                 pages += unissued[count].data.size() / page;
                 ++count;
@@ -147,7 +148,7 @@ class AsyncCommit {
             if (e.block < 2)
                 throw std::logic_error("shadow extent overlaps descriptor");
         stage = Stage::shadow;
-        combine = false;
+        run_limit = 1;
         commands = 0;
         unissued = extents;
         issue_extent();
@@ -169,15 +170,22 @@ class AsyncCommit {
                Packing packing = Packing::separate) {
         if (stage != Stage::idle || block > 1 || data.size() != page)
             throw std::logic_error("invalid async commit");
+        const bool by_page = packing == Packing::reclaim_pages;
         if (packing != Packing::separate) {
             const auto limit = packing == Packing::multi_set ? multi_extents :
+                               by_page ? max_reclaim_pages :
                                packing == Packing::sets ? set_extents : wide_extents;
             if (extents.size() > limit)
                 throw std::logic_error("oversized data batch");
-            for (const auto& e : extents)
+            size_t pages = 0;
+            for (const auto& e : extents) {
                 if (e.block < 2 || e.block > UINT64_MAX - 3 || e.data.empty() ||
                     e.data.size() > 3 * page || e.data.size() % page)
                     throw std::logic_error("invalid data extent");
+                pages += e.data.size() / page;
+            }
+            if (by_page && pages > max_reclaim_pages)
+                throw std::logic_error("oversized relocation window");
             if (packing != Packing::reclaim || extents.size() > run_extents) {
                 unsigned breaks = 0;
                 for (size_t i = 1; i < extents.size(); ++i) {
@@ -187,7 +195,7 @@ class AsyncCommit {
                 }
             }
         }
-        combine = packing != Packing::separate;
+        run_limit = packing == Packing::separate ? 1 : by_page ? max_reclaim_pages : run_extents;
         forced = false;
         commands = 0;
         bytes = std::move(data);

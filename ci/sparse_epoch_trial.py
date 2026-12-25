@@ -64,7 +64,43 @@ def publication(info,policy):
     return [{k:info[f"reactor_{i}_{k}"] for k in names} for i in range(4)]
 
 
-def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0):
+def cleanup_stats(info,window):
+    settings = dict(reclaim_by_page=int(window=="pages"),reuse_reclaim_reads=int(window!="four"),
+                    wide_reclaim=0,coalesce_reclaim=1,coalesce_reclaim_reads=1,nvme_stats=1)
+    check(all(info[k]==v for k,v in settings.items()),"wrong cleanup controls")
+    names = ["ring_async_reads","ring_async_reads_saved","ring_async_extents","ring_async_writes",
+             "ring_reclaim_read_pages","ring_reclaim_reused_pages","ring_limit_hits"]
+    if window=="pages":
+        names.extend(["ring_page_extended_commits","ring_page_extra_extents"])
+    owners = []
+    for i in range(4):
+        prefix = f"reactor_{i}_"
+        values = {k[len(prefix):]:v for k,v in info.items() if k.startswith(prefix+"nvme_")}
+        values.update({k:info[prefix+k] for k in names})
+        owners.append(values)
+    return dict(settings=settings,owners=owners)
+
+
+def preload_stats(proc,log,client,window,keys):
+    # PRELOAD is flushed before the timed sockets connect and the 300 ms
+    # start delay. Read through a separate file description on CPU 9.
+    deadline = time.monotonic()+600
+    with Path(log.name).open("rb") as stream:
+        while True:
+            pos = stream.tell()
+            line = stream.readline()
+            if line.startswith(b"PRELOAD ") and line.endswith(b"\n"):
+                break
+            check(proc.poll() is None and time.monotonic()<deadline,"missing preload")
+            if not line.endswith(b"\n"):
+                stream.seek(pos)
+                time.sleep(.002)
+    info = client.info()
+    check(info["keys"]==keys,"incomplete preload")
+    return cleanup_stats(info,window)
+
+
+def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0,window=None):
     from resume_capacity import HOST, certificates, env, four_controllers, kill, serve, target
     from sparse_epochs import Plan, audit, write
     pipeline = {"depth":depth} if depth else {}
@@ -88,6 +124,13 @@ def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0):
                "--scale-reclaim","--pack-reclaim"]
     connection = ["--tls",HOST,root/"server-ca.crt",root/"client.crt",root/"client.key","6502"]
     writing = ["--pack-appends","--pack-reclaim-records"]
+    if window:
+        result["cleanup_window"] = window
+        writing.extend(["--coalesce-reclaim-reads","--nvme-stats"])
+        if window!="four":
+            writing.append("--reuse-reclaim-reads")
+        if window=="pages":
+            writing.append("--reclaim-by-page")
     if policy:
         result["policy"] = policy
         if policy!="separate":
@@ -102,6 +145,9 @@ def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0):
     with target(root,images,"write") as device:
         with serve(4,"--initialize",*options,*writing,
                    "--ring-start-pct","90",**settings) as (writer,client):
+            if window:
+                result["initial_io"] = cleanup_stats(client.info(),window)
+                result["initial_device"] = device()
             if policy and not drain:
                 # A killed writer has no final INFO. Confirm its actual
                 # flags before traffic without sampling during the cut.
@@ -116,6 +162,8 @@ def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0):
                 print("START",index,flush=True)
                 with subprocess.Popen(cmd,env=env,stdin=prior,stdout=log) as proc:
                     try:
+                        if window:
+                            result["loaded_io"] = preload_stats(proc,log,client,window,p.keys)
                         if not drain and (continuous or index==p.epochs-1):
                             cut(proc,writer,log,result["cut_second"],result.get("observed"))
                         status = proc.wait(900)
@@ -128,6 +176,8 @@ def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0):
                     if policy:
                         info,result["settlement"] = settle(client,p.keys,info,trigger=90)
                         result["publication"] = publication(info,policy)
+                        if window:
+                            result["settled_io"] = cleanup_stats(info,window)
                     result["completed"].append(snapshot(info))
                 if drain:
                     kill(writer)
@@ -165,13 +215,16 @@ if __name__=="__main__":
     cli.add_argument("--drain",action="store_true",help="kill after a complete continuous run")
     cli.add_argument("--pipeline-depth",type=int,choices=range(1,17))
     cli.add_argument("--page-policy",choices=("separate","joined","shared"))
+    cli.add_argument("--reclaim-window",choices=("four","reuse","pages"))
     args = cli.parse_args()
     check(not args.drain or args.continuous,"drain requires one continuous schedule")
     check(not args.page_policy or args.continuous,"page comparison requires continuous arrivals")
     check(not args.pipeline_depth or args.continuous,"pipeline requires continuous arrivals")
+    check(not args.reclaim_window or args.page_policy=="separate","cleanup comparison uses separate commits")
     active = [p.parent.name for p in Path("/sys/class/net").glob("*/flags") if int(p.read_text(),16)&1]
     check(Path("/.dockerenv").is_file() and active==["lo"],"requires isolated Linux container")
     os.environ["PATH"] = "/opt/spdk/scripts:"+os.environ["PATH"]
     os.sched_setaffinity(0,{9})
     with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
-        exercise(Path(folder),args.out,args.pilot,args.continuous,args.drain,args.page_policy,args.pipeline_depth)
+        exercise(Path(folder),args.out,args.pilot,args.continuous,args.drain,args.page_policy,args.pipeline_depth,
+                 args.reclaim_window)

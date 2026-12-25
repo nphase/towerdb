@@ -58,7 +58,7 @@ struct Media final : Device, AsyncReader, AsyncCommit {
         return this;
     }
     void submit_run(std::span<const DataWrite> run) override {
-        if (!allow_runs || run.size() < 2 || run.size() > 4 || current_stage() != Stage::data)
+        if (!allow_runs || run.size() < 2 || run.size() > max_reclaim_pages || current_stage() != Stage::data)
             throw std::logic_error("unexpected relocation run");
         std::string data;
         auto block = run.front().block;

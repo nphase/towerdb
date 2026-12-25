@@ -114,7 +114,7 @@ class Engine {
         std::optional<uint64_t> verified;
     };
     void reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiting,
-                 View prefetched = {}, ReclaimSet* joined = nullptr);
+                 View prefetched = {}, ReclaimSet* joined = nullptr, bool by_page = false);
     void finish_reclaim(bool keep_for_batch = false);
     std::unique_ptr<Bank> shadow, spare;
     bool reserved = false, preparing = false;
@@ -196,7 +196,7 @@ class Engine {
     bool stage_expiry(uint64_t now, CopyBatch& batch, AsyncCommit& writer);
     void plan_reclaim(CopyBatch& batch, bool wide);
     void stage_reclaim(uint64_t now, CopyBatch& batch, AsyncCommit& writer, bool coalesce,
-                       ReclaimSet* joined = nullptr);
+                       ReclaimSet* joined = nullptr, bool by_page = false);
     void plan_copy(CopyBatch& batch, size_t budget);
     bool apply_copy(uint64_t now, CopyBatch& batch, AsyncCommit* writer);
     void maintenance(uint64_t now, size_t budget, const std::atomic<bool>* waiting, CopyBatch* batch);

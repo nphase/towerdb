@@ -783,6 +783,8 @@ if(Python3_Interpreter_FOUND)
              $<TARGET_FILE:packed_footprint>)
     add_test(NAME window_pipeline COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/window_pipeline.py
              $<TARGET_FILE:packed_footprint>)
+    add_test(NAME page_reclaim COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/page_reclaim.py
+             $<TARGET_FILE:packed_footprint> $<TARGET_FILE:towerd>)
     set_tests_properties(mixed_records churn_client stream_client version_stream PROPERTIES TIMEOUT 40)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME watch_client COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/watch_client.py $<TARGET_FILE:towerd> $<TARGET_FILE:latency>)

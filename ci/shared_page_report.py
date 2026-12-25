@@ -34,7 +34,7 @@ def routes(keys,seconds):
     return counts
 
 
-def account(row,shape,p,v):
+def account(row,shape,p,v,*,extra_extents=(0,0,0,0)):
     policy = row["policy"]
     counts = routes(p.keys,p.seconds)
     final = row["completed"][0]
@@ -69,7 +69,7 @@ def account(row,shape,p,v):
         saved,splits,shrunk = (g[k] for k in ("ring_packed_pages_saved","ring_repack_splits",
                                              "ring_repack_shrunk_pages"))
         check(clean<=retired<=12*clean and 0<=shrunk<=min(saved,splits) and
-              same_page<=saved-shrunk+splits<=3*clean+same_page and
+              same_page<=saved-shrunk+splits<=3*clean+same_page+extra_extents[i] and
               0<saved<=retired-copied,"invalid packing counts")
         # Two guard pages and one descriptor per generation. Neither
         # skipped padding nor releases of padding write any data.

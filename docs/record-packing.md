@@ -2,6 +2,8 @@
 
 **Moving individual records reduced controller writes after loading by 25.1% and 27.3% in two comparisons.** At 4,194,304 keys, the cleaner copied about 16 pages per net page freed, down from 23. Both policies recovered every value. The faster policy for scheduled GET p99 changed when we reversed the order, and all four runs missed 250 µs. Keep `--pack-reclaim-records` off by default.
 
+[Using more source extents in each commit](page-reclaim.md) gives the packer more opportunities to fill the final page while keeping the original twelve-page read limit.
+
 ## Controlled comparison
 
 Each [full run](results/record-packing) started from a fresh image of 4,194,304 keys. We ran groups, records, records again and then groups again. Both policies pack whole groups of survivors. Only the records runs enabled [moving individual records](packing.md#moving-individual-records) with `--pack-reclaim-records`. Each cleaner turn examines at most four source extents. Both policies keep the same publication and flush rules.

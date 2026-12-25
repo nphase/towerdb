@@ -138,6 +138,7 @@ struct Config {
     bool pack_reclaim_records = false, pack_reclaim_set = false;
     bool protect_cache = false;
     bool coalesce_reclaim_reads = false, pace_reclaim = false, wide_reclaim = false;
+    bool reclaim_by_page = false;
     bool reclaim_feedback = false, reclaim_headroom = false, trim_prefix = false;
     bool yield_reclaim = false, reuse_reclaim_reads = false;
     bool allow_shard_checkpoints = false;
@@ -211,6 +212,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--wide-reclaim") {
             c.wide_reclaim = true;
+            continue;
+        }
+        if (k == "--reclaim-by-page") {
+            c.reclaim_by_page = true;
             continue;
         }
         if (k == "--reclaim-feedback") {
@@ -619,6 +624,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--yield-reclaim requires --async-reclaim, --work-budgets and --pace-groups for grouped SETs");
     if (c.wide_reclaim && !c.coalesce_reclaim)
         throw std::invalid_argument("--wide-reclaim requires --coalesce-reclaim");
+    if (c.reclaim_by_page && (!c.coalesce_reclaim || c.wide_reclaim))
+        throw std::invalid_argument("--reclaim-by-page requires --coalesce-reclaim and excludes --wide-reclaim");
     if (c.coalesce_reclaim && !c.async_reclaim)
         throw std::invalid_argument("--coalesce-reclaim requires --async-reclaim");
     if (c.async_reclaim && (c.format != Engine::Format::ring || !c.async_writes))
@@ -1094,6 +1101,10 @@ struct Server {
                 inbox->reclaim_yields = reactor->reclaim_yields;
             if (cfg.wide_reclaim)
                 inbox->wide_commits = reactor->wide_commits;
+            if (cfg.reclaim_by_page) {
+                inbox->page_extended_commits = reactor->page_extended_commits;
+                inbox->page_extra_extents = reactor->page_extra_extents;
+            }
             inbox->reclaim_reads = reactor->copy_reads;
             inbox->reclaim_read_pages = reactor->reclaim_read_pages;
             inbox->reclaim_reused_pages = reactor->reclaim_reused_pages;
@@ -1449,6 +1460,10 @@ struct Server {
                         field(prefix + "ring_reclaim_yields", peer.reclaim_yields);
                     if (cfg.wide_reclaim)
                         field(prefix + "ring_wide_commits", peer.wide_commits);
+                    if (cfg.reclaim_by_page) {
+                        field(prefix + "ring_page_extended_commits", peer.page_extended_commits);
+                        field(prefix + "ring_page_extra_extents", peer.page_extra_extents);
+                    }
                     field(prefix + "ring_async_extents", peer.reclaim_extents);
                     field(prefix + "ring_async_reads", peer.reclaim_reads);
                     field(prefix + "ring_reclaim_read_pages", peer.reclaim_read_pages);
@@ -1782,6 +1797,7 @@ struct Server {
             field("ring_indexed_pages", engine->indexed_pages());
         }
         field("wide_reclaim", cfg.wide_reclaim);
+        field("reclaim_by_page", cfg.reclaim_by_page);
         field("reuse_reclaim_reads", cfg.reuse_reclaim_reads);
         field("yield_reclaim", cfg.yield_reclaim);
         field("pack_reclaim", cfg.pack_reclaim);
@@ -1894,6 +1910,10 @@ struct Server {
                     field("ring_reclaim_yields", reactor->reclaim_yields);
                 if (cfg.wide_reclaim)
                     field("ring_wide_commits", reactor->wide_commits);
+                if (cfg.reclaim_by_page) {
+                    field("ring_page_extended_commits", reactor->page_extended_commits);
+                    field("ring_page_extra_extents", reactor->page_extra_extents);
+                }
                 field("ring_async_reads", reactor->copy_reads);
                 field("ring_reclaim_read_pages", reactor->reclaim_read_pages);
                 field("ring_reclaim_reused_pages", reactor->reclaim_reused_pages);
@@ -2744,6 +2764,8 @@ struct Server {
             reactor->enable_coalesced_reclaim_reads();
         if (cfg.wide_reclaim)
             reactor->enable_wide_reclaim();
+        if (cfg.reclaim_by_page)
+            reactor->enable_reclaim_by_page();
         if (cfg.yield_reclaim)
             reactor->enable_yield_reclaim();
         if (cfg.scale_reclaim)

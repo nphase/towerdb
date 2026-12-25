@@ -164,7 +164,8 @@ template <class Clock> class BasicReactor {
     Phase reclamation = Phase::off, expiry = Phase::off;
     bool foreground_due = false, coalesce_reclaim = false, pace_groups = false;
     bool scale_reclaim = false, ttl_probes = false, ttl_reclaim = false;
-    bool coalesce_reclaim_reads = false, wide_reclaim = false;
+    bool coalesce_reclaim_reads = false, wide_reclaim = false, reclaim_by_page = false;
+    size_t pending_extra_extents = 0;
     bool yield_reclaim = false, reclaim_owed = false;
     ResumeGets resume_gets = ResumeGets::off;
     static constexpr unsigned max_extra_slices = 16;
@@ -1123,6 +1124,11 @@ template <class Clock> class BasicReactor {
             ++reclaim_commits;
             reclaim_owed = false;
             wide_commits += copy->reclaim_limit > Engine::slice_extents;
+            if (pending_extra_extents) {
+                ++page_extended_commits;
+                page_extra_extents += pending_extra_extents;
+                pending_extra_extents = 0;
+            }
             reclaim_writes += writer->data_commands();
             // A queued write can reach the reserve while the cleaner is
             // relocating a run of live records. Try bounded extra slices
@@ -1229,8 +1235,15 @@ template <class Clock> class BasicReactor {
                 const auto& a = queue.front().args;
                 joined.emplace(Record{a[1], a[2]}, cleanup_set.verified);
             }
+            // Explicit checkpoints retain their normal work bound. A
+            // joined SET has its own page charge outside the read window.
+            const bool by_page = reclaim_by_page && db.log.automatic && !joined;
+            const auto before = db.ring_stats.scanned;
             db.stage_reclaim(clock.wall_ms(), *copy, *writer, coalesce_reclaim,
-                             joined ? &*joined : nullptr);
+                             joined ? &*joined : nullptr, by_page);
+            const auto scanned = db.ring_stats.scanned - before;
+            if (by_page && scanned > Engine::slice_extents)
+                pending_extra_extents = scanned - Engine::slice_extents;
 #ifdef TOWER_PUBLICATION_CUT
             relocation_cut.start(trace_owner, db.epoch(), db.log.head, db.retirement.retired,
                                  db.retirement.released, db.retirement.written, db.staged, *writer);
@@ -1512,6 +1525,7 @@ template <class Clock> class BasicReactor {
     uint64_t extra_runs = 0, extra_ns = 0, extra_max_ns = 0, extra_ge_250us = 0;
     size_t reclaim_writes = 0, paced_groups = 0, resumed_gets = 0;
     size_t reclaim_reads_saved = 0, wide_commits = 0;
+    size_t page_extended_commits = 0, page_extra_extents = 0;
     uint64_t reclaim_read_pages = 0, reclaim_reused_pages = 0;
     void enable_reclaim_reuse() {
         if (reclamation != Phase::idle || copy->ahead)
@@ -1525,9 +1539,14 @@ template <class Clock> class BasicReactor {
         yield_reclaim = true;
     }
     void enable_wide_reclaim() {
-        if (!coalesce_reclaim)
+        if (reclaim_by_page || !coalesce_reclaim)
             throw std::invalid_argument("wide reclamation requires combined relocation writes");
         wide_reclaim = true;
+    }
+    void enable_reclaim_by_page() {
+        if (wide_reclaim || !coalesce_reclaim)
+            throw std::invalid_argument("page-limited reclamation requires combined writes and a normal read window");
+        reclaim_by_page = true;
     }
     size_t reclaim_growth_slices = 0, reclaim_timer_slices = 0, reclaim_pressure_slices = 0;
 #ifdef TOWER_CLEANER_SLOTS

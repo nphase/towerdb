@@ -977,6 +977,8 @@ void joined_cleanup(bool inside, bool insert, bool detach, bool oldest, bool cac
                                  true, 1, true, false, true, false, true, true);
     r.enable_join_reclaim_set();
     r.enable_reclaim_probes();
+    if (pack)
+        r.enable_reclaim_by_page(); // Joined SETs still own a separate page allowance.
     r.enable_resume_gets(ResumeGets::maintenance);
     const auto epoch = db.epoch(), bytes = db.logical_bytes;
     io.forbid_sync = true;
@@ -1321,6 +1323,10 @@ void wide_bounds() {
         normal.enable_wide_reclaim();
         require(false);
     } catch (const std::invalid_argument&) {}
+    try {
+        normal.enable_reclaim_by_page();
+        require(false);
+    } catch (const std::invalid_argument&) {}
     // SET groups allow one more extent than a wide relocation. Reject
     // overflow and a second discontinuity before submitting any data.
     using Packing = AsyncCommit::Packing;
@@ -1338,6 +1344,145 @@ void wide_bounds() {
         } catch (const std::logic_error&) {}
         require(io.sequence.empty() && io.current_stage() == AsyncCommit::Stage::idle);
     }
+}
+
+void page_bounds() {
+    // Check page totals even for a short vector, and reject fragmentation
+    // before issuing any part of the publication.
+    Media io;
+    using Packing = AsyncCommit::Packing;
+    for (auto count : {5u, 12u, 13u}) {
+        std::vector<DataWrite> parts;
+        size_t block = 2;
+        for (size_t i = 0; i < count; ++i) {
+            auto pages = count == 5 ? 3 : 1;
+            parts.push_back({block, std::string(pages * page, 'v')});
+            block += pages + (count == 12);
+        }
+        try {
+            io.start(0, std::string(page, 0), parts, Packing::reclaim_pages);
+            require(false);
+        } catch (const std::logic_error&) {}
+        require(io.sequence.empty() && io.current_stage() == AsyncCommit::Stage::idle);
+    }
+}
+
+void page_reclamation(size_t prefix, bool merge, bool manual, bool pressure, bool reuse = true) {
+    // A two-record extent follows the one-page records. Its first key
+    // expires before cleanup. Even that key must be left alone when only
+    // one or two pages of the extent fit in the first read window.
+    Media io;
+    constexpr auto ring = Engine::Format::ring;
+    Engine db(io, 256, true, ring, {}, Engine::RingIndex::word, false, true);
+    const size_t count = pressure ? 243 : 189;
+    const std::string big(8192, 'B');
+    for (size_t i = 0; i < count; ++i) {
+        if (i == prefix) {
+            db.put({"expires", "earlier", 999});
+            db.put({"spill", big});
+            db.commit();
+        }
+        db.put({std::to_string(i), "keep"});
+        db.commit();
+    }
+    require(db.needs_cleaning() && db.pages() == count + 3);
+    if (manual)
+        db.checkpoint();
+    VirtualClock::State clock{1, 1000};
+    BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {clock},
+                                  true, 1, true, false, false, false, true, true);
+    r.enable_reclaim_by_page();
+    if (reuse)
+        r.enable_reclaim_reuse();
+    try {
+        r.enable_wide_reclaim();
+        require(false);
+    } catch (const std::invalid_argument&) {}
+    if (merge)
+        r.enable_coalesced_reclaim_reads();
+    io.forbid_sync = true;
+    r.advance();
+    const size_t first = manual || pressure ? 4 : prefix;
+    require(r.copy_inflight() == (merge ? 1u : 4u));
+    for (int i = 0; i < 64 && io.current_stage() != AsyncCommit::Stage::final_flush; ++i)
+        r.advance();
+    require(io.sequence == "DFWF" && !r.page_extra_extents && !r.page_extended_commits);
+    require(!r.reclaim_commits && r.reclaim_extents == first && db.size() == count + 2);
+    r.shutdown();
+    require(r.reclaim_commits == 1 && db.checkpoints.retired_pages == first && r.reclaim_writes == 1);
+    require(r.page_extra_extents == first - 4 && r.page_extended_commits == (first > 4));
+    if (!manual && !pressure) {
+        r.advance();
+        r.shutdown();
+        require(db.checkpoints.retired_pages == first + 12 && db.size() == count + 1);
+        require(r.page_extended_commits == 2 && r.page_extra_extents == first - 4 + 6);
+        const auto carried = reuse ? 12 - first : 0;
+        require(r.reclaim_read_pages == 24 - carried && r.reclaim_reused_pages == carried);
+    }
+    io.forbid_sync = false;
+    Engine reopened(io, 256, false, ring);
+    require(reopened.get("spill", 1000)->value == big);
+    require(bool(reopened.get("expires", 998)) == (manual || pressure));
+    for (size_t i = 0; i < count; ++i)
+        require(reopened.get(std::to_string(i), 1000)->value == "keep");
+}
+
+void page_corruption(bool merge, bool padding) {
+    Media io;
+    constexpr auto ring = Engine::Format::ring;
+    Engine db(io, 256, true, ring);
+    for (size_t i = 0; i < 190; ++i) {
+        db.put({std::to_string(i), "keep"});
+        db.commit();
+    }
+    const auto before = io.bytes;
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              1, true, false, false, false, true, true);
+    r.enable_reclaim_by_page();
+    if (merge)
+        r.enable_coalesced_reclaim_reads();
+    io.forbid_sync = true;
+    r.advance();
+    // Damage the DMA copy of the twelfth extent. Even if the length
+    // preflight succeeds, none of the preceding eleven can be published.
+    auto& data = io.data[merge ? 2 : 5];
+    require(data.size() == (merge ? 12 : 3) * page);
+    data[data.size() - (padding ? 1 : page - 18)] ^= 1;
+    try {
+        r.shutdown();
+        require(false);
+    } catch (const std::runtime_error& error) {
+        require(View(error.what()) == (padding ? "invalid page padding" : "record CRC32C"));
+    }
+    require(!r.reclaim_commits && !r.page_extended_commits && !r.page_extra_extents);
+    require(io.sequence.empty() && io.bytes == before);
+    io.forbid_sync = false;
+    Engine reopened(io, 256, false, ring);
+    for (size_t i = 0; i < 190; ++i)
+        require(reopened.get(std::to_string(i), 0)->value == "keep");
+}
+
+void page_record_budget() {
+    Media io;
+    Engine db(io, 1200, true, Engine::Format::ring);
+    for (unsigned i = 0; i < 900; ++i) {
+        db.put({std::string{char(i), char(i >> 8)}, ""});
+        if (i % 180 == 179)
+            db.commit();
+    }
+    for (unsigned i = 0; i < 185; ++i) {
+        db.put({"long" + std::to_string(i), "v"});
+        db.commit();
+    }
+    Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true,
+              1, true, false, false, false, true, true);
+    r.enable_reclaim_by_page();
+    r.advance();
+    r.shutdown();
+    require(db.checkpoints.retired_pages == 4 && db.checkpoints.copied == 720 && !r.page_extended_commits);
+    Engine reopened(io, 1200, false, Engine::Format::ring);
+    for (unsigned i = 0; i < 900; ++i)
+        require(reopened.get(std::string{char(i), char(i >> 8)}, 0)->value.empty());
 }
 
 void reuse_reclamation(bool merge, bool intervene) {
@@ -4794,6 +4939,17 @@ int main() {
                       YieldCase::timed, YieldCase::conditional, YieldCase::read})
         yield_reclamation(mode);
     wide_bounds();
+    page_bounds();
+    page_record_budget();
+    for (bool merge : {false, true}) {
+        for (bool reuse : {false, true})
+            for (size_t prefix : {10, 11, 12})
+                page_reclamation(prefix, merge, false, false, reuse);
+        page_corruption(merge, false);
+        page_corruption(merge, true);
+        page_reclamation(12, merge, true, false);
+        page_reclamation(12, merge, false, true);
+    }
     for (bool merge : {false, true}) {
         for (bool variant : {false, true}) {
             reuse_reclamation(merge, variant);

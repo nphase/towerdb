@@ -14,6 +14,8 @@ Every two seconds, each owner postpones the final flush after a successful descr
 
 The number in each label is the maximum automatic cleanup width in extents. A sealed extent takes one to three pages. [Wider cleanup](wide-reclaim.md) shares a single descriptor and two flushes across up to seven extents whenever space permits. The paced cases also use [new foreground pages](reclaim-pacing.md) to decide when to resume cleanup. Burst cases run without this pacing. All four modes get the same delays.
 
+[A separate test on mixed sizes](page-reclaim.md) uses a fixed twelve-page limit and varies how many complete extents can share the commit. It runs without injected delays.
+
 **Reading the tables.** GET p99 spans all 12 seconds from scheduled arrival to verified reply. The next column uses all 108,800 GETs due during the eight seconds beginning at the trigger. Both threshold counts use those eight seconds. The first counts scheduled latency at or above 47,185,920 ns. The second requires that much time waiting for an earlier reply before dispatch. Cleanup counters cover the whole server run through the final INFO sample. Written pages include all writes reported by the server, including preload, data and descriptors. Each page is 4 KiB. These counts do not measure NAND wear.
 
 | Mode | Pass | Cleanup commits | Read commands | Written pages | GET p99 ms | Eight seconds p99 ms | ≥47.186 ms | Already waiting ≥47.186 ms |
