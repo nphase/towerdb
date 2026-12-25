@@ -14,7 +14,7 @@ import uuid
 
 from desktop_path import ROOT
 from durable_report import check
-from packed_capacity_trial import snapshot
+from packed_capacity_trial import settle, snapshot
 from replay_trial import digest
 
 sys.path[1:1] = [str(ROOT/"tests"),str(ROOT/"tools")]
@@ -52,12 +52,24 @@ def cut(proc,writer,log,seconds,observed=None):
     check(writer.wait(10)==-signal.SIGKILL,"expected process loss")
 
 
-def exercise(root,out,pilot,continuous=False,drain=False):
+def publication(info,policy):
+    check(info["join_reclaim_set"]==(policy!="separate") and info["pack_reclaim_set"]==(policy=="shared")
+          and info["pack_reclaim_records"] and info["pack_appends"],"unexpected publication policy")
+    names = ["async_commits","joined_sets","mset_commits","mset_pages","ring_async_commits",
+             "ring_packed_pages_saved","ring_repack_splits","ring_repack_shrunk_pages"]
+    if policy!="separate":
+        names.extend(["reclaim_sets","reclaim_set_probes"])
+    if policy=="shared":
+        names.append("ring_packed_sets")
+    return [{k:info[f"reactor_{i}_{k}"] for k in names} for i in range(4)]
+
+
+def exercise(root,out,pilot,continuous=False,drain=False,policy=None):
     from resume_capacity import HOST, certificates, env, four_controllers, kill, serve, target
     from sparse_epochs import Plan, audit, write
     if continuous:
         from continuous import arguments, audit, write
-    p = Plan(65536,3,3) if pilot else Plan(1048576,3 if drain else 4,90)
+    p = Plan(65536,3,3) if pilot else Plan(1048576,3 if drain else 4,20 if policy else 90)
     pages = 4608 if pilot else 45056
     out.mkdir()
     result = dict(plan=asdict(p),pages=pages,binaries={k:digest(Path(k)) for k in ("latency","towerd")})
@@ -74,6 +86,11 @@ def exercise(root,out,pilot,continuous=False,drain=False):
                "--rotate-accept","--adaptive-wake","--poll-us","250","--replay-depth","8",
                "--scale-reclaim","--pack-reclaim"]
     connection = ["--tls",HOST,root/"server-ca.crt",root/"client.crt",root/"client.key","6502"]
+    writing = ["--pack-appends","--pack-reclaim-records"]
+    if policy:
+        result["policy"] = policy
+        if policy!="separate":
+            writing.append("--pack-reclaim-set" if policy=="shared" else "--join-reclaim-set")
     journal = out/"epochs"
     result["completed"] = []
     result["cut_second"] = 1 if pilot else 3
@@ -82,8 +99,16 @@ def exercise(root,out,pilot,continuous=False,drain=False):
         if not pilot and not drain:
             result["observed"] = []
     with target(root,images,"write") as device:
-        with serve(4,"--initialize",*options,"--pack-appends","--pack-reclaim-records",
+        with serve(4,"--initialize",*options,*writing,
                    "--ring-start-pct","90",**settings) as (writer,client):
+            if policy and not drain:
+                # A killed writer has no final INFO. Confirm its actual
+                # flags before traffic without sampling during the cut.
+                info = client.info()
+                publication(info,policy)
+                result["startup"] = {k:info[k] for k in ("keys","join_reclaim_set","pack_reclaim_set",
+                                      "pack_reclaim_records","pack_appends","ring_start_pct")}
+
             def run(index,prior,log):
                 args = arguments(p,connection) if continuous else p.args(index,connection)
                 cmd = ["taskset","-c","10,11","./latency",*args]
@@ -98,7 +123,11 @@ def exercise(root,out,pilot,continuous=False,drain=False):
                             kill(proc)
                 if drain or (not continuous and index<p.epochs-1):
                     check(status==0,"early interruption")
-                    result["completed"].append(snapshot(client.info()))
+                    info = client.info()
+                    if policy:
+                        info,result["settlement"] = settle(client,p.keys,info,trigger=90)
+                        result["publication"] = publication(info,policy)
+                    result["completed"].append(snapshot(info))
                 if drain:
                     kill(writer)
                 return status
@@ -133,11 +162,13 @@ if __name__=="__main__":
     cli.add_argument("--pilot",action="store_true")
     cli.add_argument("--continuous",action="store_true")
     cli.add_argument("--drain",action="store_true",help="kill after a complete continuous run")
+    cli.add_argument("--page-policy",choices=("separate","joined","shared"))
     args = cli.parse_args()
     check(not args.drain or args.continuous,"drain requires one continuous schedule")
+    check(not args.page_policy or args.continuous,"page comparison requires continuous arrivals")
     active = [p.parent.name for p in Path("/sys/class/net").glob("*/flags") if int(p.read_text(),16)&1]
     check(Path("/.dockerenv").is_file() and active==["lo"],"requires isolated Linux container")
     os.environ["PATH"] = "/opt/spdk/scripts:"+os.environ["PATH"]
     os.sched_setaffinity(0,{9})
     with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
-        exercise(Path(folder),args.out,args.pilot,args.continuous,args.drain)
+        exercise(Path(folder),args.out,args.pilot,args.continuous,args.drain,args.page_policy)

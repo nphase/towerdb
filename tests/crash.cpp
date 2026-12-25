@@ -1604,19 +1604,32 @@ static void wide_reclaim_cuts(bool merged, bool reuse, bool fua) {
 
 // One generation must recover either the pre-cleanup state or all of
 // the new extents, including a SET whose previous bytes might be retired.
-static void joined_cleanup_cuts(bool inside, bool fua, int shift) {
-    const std::string old(8192, 'o'), next(8192, 'n');
-    const bool wrap = shift == 2 || shift == 5;
-    const auto key = inside ? "0" : "12";
+enum class CleanupLayout { separate, merged, split };
+static void joined_cleanup_cuts(bool inside, bool fua, int shift, CleanupLayout layout) {
+    const bool pack = layout != CleanupLayout::separate, split = layout == CleanupLayout::split;
+    const std::string old(8192, 'o'), small(128, 's'), next(pack ? 128 : 8192, 'n');
+    // The short SET can share the first live extent unless the tail
+    // has just two pages left (shift 5). There it must seal in place.
+    const bool shared = pack && shift != 5;
+    const bool wrap = shift == 5 || shift == 4 || (shift == 2 && !(shared && inside));
+    const size_t gap = wrap ? (pack && shift == 5 ? 1 : 2) : 0;
+    const int count = split ? 34 : 15, capacity = split ? 40 : 32;
+    auto name = [&](int i) { return split ? std::string(256, char(i)) : std::to_string(i); };
+    auto prior = [&](int i) -> const std::string& { return split && i < 20 ? small : old; };
+    const auto key = name(inside ? 0 : split ? 33 : 12);
     CopyMedia base;
-    const int count = 15;
-    Engine seed(base, 32, true, ring);
+    Engine seed(base, capacity, true, ring);
     // Move the head without consuming more data pages. The new layout
     // always begins with keys 0..3. Wrap in relocation (2), in the SET
     // itself (5), or consume a pre-existing gap at the source (18).
-    auto id = [&](int i) { return std::to_string((i + count - shift % count) % count); };
-    for (int i = 0; i < count; ++i)
-        seed.put({id(i), old});
+    auto id = [&](int i) { return name((i + count - shift % count) % count); };
+    for (int i = 0; i < count; ++i) {
+        seed.put({id(i), prior(i)});
+        // Four short groups of 6, 6, 6 and 2. Overwriting a source
+        // leaves 20 records including the SET. Otherwise 21 survive.
+        if (split && (i == 5 || i == 11 || i == 17 || i == 19))
+            seed.commit();
+    }
     seed.commit();
     for (int i = 0; i < shift; ++i) {
         seed.put({id(i), old});
@@ -1624,10 +1637,13 @@ static void joined_cleanup_cuts(bool inside, bool fua, int shift) {
         seed.maintain(0, 1);
     }
     check_ring(seed.gap_pages() == (shift == 18 ? 2 : 0));
-    check_ring(seed.pages() - seed.gap_pages() == 45);
-    size_t traces = 0, acks = 0;
-    for (size_t tear : {0, 1, 16, 512, 4092, 4095, 4096, 8192, 12287, 12288, 12289,
-                        24576, 36864, 49151, 49152}) {
+    check_ring(seed.pages() - seed.gap_pages() == (split ? 46u : 45u));
+    size_t traces = 0, acks = 0, controls = 0;
+    const std::array<size_t, 15> runs{0, 1, 16, 512, 4092, 4095, 4096, 8192, 12287, 12288,
+                                      12289, 24576, 36864, 49151, 49152};
+    const std::array<size_t, 15> records{0, 1, 16, 403, 404, 405, 512, 4039, 4040, 4095,
+                                         4096, 4097, 8191, 8192, 12288};
+    for (size_t tear : split ? records : runs) {
         for (int boundary = 0;; ++boundary) {
             check_ring(boundary < 64);
             CopyMedia media;
@@ -1637,7 +1653,9 @@ static void joined_cleanup_cuts(bool inside, bool fua, int shift) {
             ReplyTarget writer, dependent;
             bool done = false;
             try {
-                Engine db(media, 32, false, ring, {}, Engine::RingIndex::dense);
+                Engine db(media, capacity, false, ring, {}, Engine::RingIndex::dense);
+                if (pack)
+                    db.enable_reclaim_packing(true, true);
                 testing::VirtualClock::State time{1, 1000};
                 BasicReactor<testing::VirtualClock> r(media, db, nullptr, "durable", 10, 2, true,
                     true, {time}, true, 1, true, false, true, false, true, true);
@@ -1653,7 +1671,11 @@ static void joined_cleanup_cuts(bool inside, bool fua, int shift) {
                 }
                 check_ring(writer.output == "+OK\r\n" && !r.commits && r.reclaim_sets == 1 &&
                            r.reclaim_commits == 1 && db.epoch() == seed.epoch()+1);
-                check_ring(db.ring_stats.wraps == wrap && db.ring_stats.relocated == (inside ? 9 : 12));
+                const auto moved = split ? (inside ? 1u : 2u) : (inside ? 9u : 12u) - shared;
+                check_ring(db.ring_stats.wraps == wrap && db.ring_stats.relocated == moved);
+                check_ring(db.ring_stats.packed_sets == shared);
+                check_ring(db.ring_stats.packed_pages_saved == (split ? 4 - moved : shared));
+                check_ring(db.ring_stats.repack_splits == (split ? moved : 0));
                 done = true;
             } catch (const Loss&) {
                 check_ring(writer.output.empty() || writer.output == "+OK\r\n");
@@ -1661,24 +1683,28 @@ static void joined_cleanup_cuts(bool inside, bool fua, int shift) {
             const bool ack = !writer.output.empty();
             Media cold;
             cold.cache = cold.stable = media.stable;
-            Engine reopened(cold, 32, false, ring);
+            Engine reopened(cold, capacity, false, ring);
             const bool published = reopened.epoch() == seed.epoch()+1;
-            check_ring(reopened.gap_pages() == (published ? (wrap ? 2 : 0) : seed.gap_pages()));
+            check_ring(reopened.gap_pages() == (published ? gap : seed.gap_pages()));
             check_ring(reopened.size() == size_t(count) && (published || reopened.epoch() == seed.epoch()));
             check_ring(!ack || published);
             for (int i = 0; i < count; ++i) {
-                auto k = std::to_string(i);
+                auto k = name(i);
                 auto value = reopened.get(k, 0);
-                check_ring(value && value->value == (k == key && published ? next : old));
+                check_ring(value && value->value == (k == key && published ? next : prior(i)));
             }
             ++traces;
             acks += ack;
+            controls += done;
             if (done)
                 break;
         }
     }
-    std::cout << traces << " cleanup SET traces (" << acks << " ACKs, inside=" << inside
-              << ", FUA=" << fua << ", shift=" << shift << ") passed" << std::endl;
+    check_ring(controls == runs.size() && acks > controls);
+    std::cout << traces - controls << (split ? " split" : pack ? " packed" : "")
+              << " cleanup SET cuts (" << acks - controls << " after ACK, " << controls
+              << " controls, inside=" << inside << ", FUA=" << fua << ", shift=" << shift
+              << ") passed" << std::endl;
 }
 
 // Lose power at every read submission, completion poll, write and flush
@@ -2129,10 +2155,15 @@ int main() {
         publish_during_gets_cuts(true, true, fua, true);
     headroom_cuts(false);
     headroom_cuts(true);
-    for (bool inside : {false, true})
-        for (bool fua : {false, true})
+    for (bool inside : {false, true}) {
+        for (bool fua : {false, true}) {
             for (int shift : {0, 2, 5, 18})
-                joined_cleanup_cuts(inside, fua, shift);
+                joined_cleanup_cuts(inside, fua, shift, CleanupLayout::separate);
+            for (int shift : {0, 2, 4, 5, 18})
+                joined_cleanup_cuts(inside, fua, shift, CleanupLayout::merged);
+            joined_cleanup_cuts(inside, fua, 0, CleanupLayout::split);
+        }
+    }
     packed_boundary(1000, 4112, true);
     packed_boundary(1001, 4097, false);
     packed_boundary(1000, 4113, false);

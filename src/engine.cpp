@@ -1153,16 +1153,19 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
         begin_command(true);
     if (joined) {
         // Pay for the entire SET before taking any credit for the old
-        // prefix. Keep it separate from relocated extents. A superseded
+        // prefix. Index the SET first so a superseded
         // source then fails the exact address check below, even if the
         // new bytes have the same fingerprint or the old TTL has elapsed.
         if (!collecting || joined->value.deleted || joined->value.expires ||
             needs_set_space(joined->value.key.size(), joined->value.value.size(), true))
             throw std::logic_error("unsafe SET during cleanup");
         put_checked(std::move(joined->value), joined->verified);
-        drain(active);
+        if (!log.pack_set || active.pending.size() + 16 > page)
+            drain(active);
     }
-    const auto before = log.occupied, old_gap = log.gap;
+    // Charge the entire foreground page, even when it still has room
+    // for survivors. Only additional pages count as relocation writes.
+    const auto before = pages(), old_gap = log.gap;
     size_t retired = 0, released = 0, head = log.head;
     struct Move {
         Index::Probe probe;
@@ -1173,7 +1176,19 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
         std::vector<Move> moves;
         std::string bytes;
     } pending, current;
+    // A short joined SET is already indexed at the start of this page.
+    // It has no Move and must stay at this physical address. The first
+    // emit always contains it, even if all source records were stale.
+    bool holding_set = !active.pending.empty(), shared_set = false;
+    if (holding_set)
+        pending.bytes.swap(active.pending);
     auto emit = [&](Output& out) {
+        if (holding_set) {
+            if (out.bytes.size() > (span - active.used) * page)
+                throw std::logic_error("relocated joined SET");
+            shared_set = !out.moves.empty();
+            holding_set = false;
+        }
         wrap((out.bytes.size() + page - 1) / page);
         for (auto& m : out.moves)
             // Relocation preserves the index slot and full key. Only the address changes.
@@ -1214,7 +1229,10 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
             // needing another page. Each such merge saves exactly one.
             if (const auto prefix = pending.bytes.size()) {
                 const auto n = current.bytes.size();
-                if (prefix + current.moves.back().pos + 16 <= page &&
+                // If a multi-page merge would wrap, seal the SET in
+                // place. A split can still fill the rest of its page.
+                if ((!holding_set || prefix + n <= (span - active.used) * page) &&
+                    prefix + current.moves.back().pos + 16 <= page &&
                     prefix + n <= ((n + page - 1) / page) * page) {
                     for (auto move : current.moves) {
                         move.pos += prefix;
@@ -1279,7 +1297,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
     log.occupied -= retired + released;
     log.gap -= released;
     dirty = true;
-    retirement = {before, retired, released, written, saved + shrunk, splits, shrunk};
+    retirement = {before, retired, released, written, saved + shrunk, splits, shrunk, shared_set};
     if (!prefetched.empty())
         return; // Only read-only work may overlap the publication.
     commit();
@@ -1291,7 +1309,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
 void Engine::finish_reclaim(bool keep_for_batch) {
     if (dirty || !retirement.retired || !staged.empty())
         throw std::logic_error("unpublished reclamation");
-    const auto [before, retired, released, written, saved, splits, shrunk] = retirement;
+    const auto [before, retired, released, written, saved, splits, shrunk, shared_set] = retirement;
     io.retire_cache(retired + released, log.head);
     retirement = {};
     ring_stats.released_padding += released;
@@ -1299,6 +1317,7 @@ void Engine::finish_reclaim(bool keep_for_batch) {
     ring_stats.packed_pages_saved += saved;
     ring_stats.repack_splits += splits;
     ring_stats.repack_shrunk_pages += shrunk;
+    ring_stats.packed_sets += shared_set;
     checkpoints.retired_pages += retired;
     checkpoints.published_pages += written;
     if (!cleaned || span - before < checkpoints.min_free_pages)

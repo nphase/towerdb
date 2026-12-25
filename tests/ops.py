@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory() as d:
                   ["--reactor", "--coalesce-sets"],
                   ["--ring", "--reactor", "--coalesce-reclaim"],
                   ["--ring", "--reactor", "--join-reclaim-set"],
+                  ["--ring", "--reactor", "--pack-reclaim-set"],
                   ["--reactor", "--trace-reclaim-cpu", "--trace-requests"],
                   ["--ring", "--reactor", "--async-reclaim"],
                   ["--ring", "--reactor", "--checkpoint-step-pct", "10"],

@@ -201,6 +201,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Compare bounded maintenance turns](docs/cleaner-duty.md#two-host-results) with the current owner scheduler on separate hosts. Preserve durability, expiry, cleaning progress and free-space reserves. Measure queue times, GET and SET p99, refusals and recovery.
 - [x] [Share one automatic cleanup publication with a queued SET](docs/join-cleanup.md). Keep the old prefix pinned through the final barrier, check full keys, ordered replies, both runtimes and cold recovery.
 - [x] [Measure writes through idle](docs/join-cleanup.md#waiting-for-cleanup-to-finish) for shared and separate SET publications on the local SPDK target. Check live pages copied per page freed, final descriptor generations, controller counters and zero writes during cold verification.
+- [x] [Share a short SET page with relocated records](docs/shared-pages.md) in the same cleanup turn. Verify the SET address at wrap, torn writes, cold recovery and the cost through idle in both trial orders.
 
 - [ ] Repeat the [shared SET comparison](docs/join-cleanup.md) on dedicated hosts under sustained turnover. Separate time checking the SET from source reads and relocation, count all writes through idle and validate acknowledgments across physical power interruption.
 

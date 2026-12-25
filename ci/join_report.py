@@ -71,12 +71,12 @@ def deadlines(path, r, get, peak):
     return latency, waiting
 
 
-def bursts(results):
+def bursts(results, *, checked=120):
     check([(r["seastar"], r["cached"]) for r in results] ==
           [(a, b) for a in (False, True) for b in (False, True)], "missing runtime")
     for r in results:
         check(r["sets"] == 1200 == r["groups"]+r["followers"]+r["shared"] and
-              r["checked"] == 120 and 0 < r["shared"] <= r["cleanups"] and
+              r["checked"] == checked and 0 < r["shared"] <= r["cleanups"] and
               0 <= r["probes"] <= r["cleanups"]+1 and r["wraps"] >= 2, "invalid burst")
         yield ("Seastar" if r["seastar"] else "native", "yes" if r["cached"] else "no",
                r["shared"], r["probes"], r["groups"], r["followers"], r["cleanups"], r["wraps"])

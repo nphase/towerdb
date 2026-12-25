@@ -134,10 +134,10 @@ def recordings(folder,commands,data,wire=False,progress=False,work=False,*,gap_p
                     data["target_work"] = digest(path)
 
 
-def settle(client,count,info):
+def settle(client,count,info,*,trigger=95):
     """Let any pending slices finish before attributing final controller writes."""
     from settle_cleaning import HOLD_NS, idle, sample
-    check(info["scale_reclaim"] and info["pack_reclaim"] and info["ring_start_pct"]==95,
+    check(info["scale_reclaim"] and info["pack_reclaim"] and info["ring_start_pct"]==trigger,
           "different reclamation policy")
     start = time.monotonic_ns()
     result = dict(stop=sample(info))

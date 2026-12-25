@@ -135,7 +135,7 @@ struct Config {
 #endif
     bool async_appends = false, async_reclaim = false, async_expiry = false;
     bool trace_reclaim_cpu = false, pack_reclaim = false, pack_appends = false, ring_cache = false;
-    bool pack_reclaim_records = false;
+    bool pack_reclaim_records = false, pack_reclaim_set = false;
     bool protect_cache = false;
     bool coalesce_reclaim_reads = false, pace_reclaim = false, wide_reclaim = false;
     bool reclaim_feedback = false, reclaim_headroom = false, trim_prefix = false;
@@ -187,6 +187,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--pack-reclaim-records") {
             c.pack_reclaim = c.pack_reclaim_records = true;
+            continue;
+        }
+        if (k == "--pack-reclaim-set") {
+            c.pack_reclaim = c.pack_reclaim_records = c.pack_reclaim_set = c.join_reclaim_set = true;
             continue;
         }
         if (k == "--scale-reclaim") {
@@ -1044,6 +1048,8 @@ struct Server {
             inbox->repack_splits.store(engine->ring_stats.repack_splits, std::memory_order_relaxed);
             inbox->repack_shrunk_pages.store(engine->ring_stats.repack_shrunk_pages, std::memory_order_relaxed);
         }
+        if (cfg.pack_reclaim_set)
+            inbox->packed_sets.store(engine->ring_stats.packed_sets, std::memory_order_relaxed);
         if (cfg.async_reclaim || cfg.allow_shard_checkpoints || cfg.reclaim_headroom || cfg.trim_prefix) {
             // Sample ring occupancy only between publications. While a
             // descriptor is staged its new head cannot be used for sizing.
@@ -1404,6 +1410,8 @@ struct Server {
                     field(prefix + "ring_repack_splits", peer.repack_splits);
                     field(prefix + "ring_repack_shrunk_pages", peer.repack_shrunk_pages);
                 }
+                if (cfg.pack_reclaim_set)
+                    field(prefix + "ring_packed_sets", peer.packed_sets);
                 if (cfg.reclaim_headroom) {
                     field(prefix + "ring_trigger_pages", peer.ring_trigger_pages);
                     field(prefix + "ring_indexed_pages", peer.ring_indexed_pages);
@@ -1778,6 +1786,7 @@ struct Server {
         field("yield_reclaim", cfg.yield_reclaim);
         field("pack_reclaim", cfg.pack_reclaim);
         field("pack_reclaim_records", cfg.pack_reclaim_records);
+        field("pack_reclaim_set", cfg.pack_reclaim_set);
         field("pack_appends", cfg.pack_appends);
         field("pace_groups", cfg.pace_groups);
         if (!group && cfg.pace_groups)
@@ -1924,6 +1933,8 @@ struct Server {
                     field("ring_repack_splits", log.repack_splits);
                     field("ring_repack_shrunk_pages", log.repack_shrunk_pages);
                 }
+                if (cfg.pack_reclaim_set)
+                    field("ring_packed_sets", log.packed_sets);
                 field("ring_wraps", log.wraps);
                 field("ring_skipped_pages", log.skipped_pages);
                 field("ring_released_padding", log.released_padding);
@@ -2668,7 +2679,7 @@ struct Server {
         if (cfg.expiry_budget)
             engine->enable_expiry_budget(cfg.expiry_budget);
         if (cfg.pack_reclaim)
-            engine->enable_reclaim_packing(cfg.pack_reclaim_records);
+            engine->enable_reclaim_packing(cfg.pack_reclaim_records, cfg.pack_reclaim_set);
         if (cfg.pack_appends)
             engine->enable_append_packing();
 #ifdef TOWER_TRIGGER_TRIAL

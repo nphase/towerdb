@@ -959,11 +959,13 @@ void reclaim_probe(bool slow, bool detached, bool late, bool timed) {
 
 // A queued SET can share a descriptor with relocation. Test a key
 // inside and outside the prefix, an absent key and a detached writer.
-void joined_cleanup(bool inside, bool insert, bool detach, bool oldest, bool cached) {
+void joined_cleanup(bool inside, bool insert, bool detach, bool oldest, bool cached, bool pack = false) {
     Media io;
     Engine db(io, 65, true, Engine::Format::ring, {}, Engine::RingIndex::dense);
     const std::string key = insert ? std::string(256, '\0') : inside ? "0" : "61";
-    const std::string old(8192, 'x'), next(insert ? 37 : 8192, 'y');
+    const std::string old(8192, 'x'), next(insert ? 37 : pack ? 512 : 8192, 'y');
+    if (pack)
+        db.enable_reclaim_packing(true, true);
     if (cached)
         db.configure_overwrite_cache(1 << 20);
     for (int i = 0; i < 64; ++i)
@@ -998,14 +1000,15 @@ void joined_cleanup(bool inside, bool insert, bool detach, bool oldest, bool cac
     for (int i = 0; i < 32 && !r.reclaim_commits; ++i) {
         require(writer.output.empty() && dependent.output.empty() && late.output.empty());
         require(r.visible_counts() == std::pair<size_t, uint64_t>{64, bytes});
-        require(db.epoch() == epoch && !r.reclaim_sets);
+        require(db.epoch() == epoch && !r.reclaim_sets && !db.ring_stats.packed_sets);
         r.advance();
     }
     io.observe = nullptr;
     require(r.reclaim_sets == 1 && r.reclaim_commits == 1 && !r.commits && db.epoch() == epoch + 1);
     require(writer.output == (detach ? "" : "+OK\r\n"));
-    require(io.sequence == (inside && !insert ? "DFWF" : "DDFWF"));
-    require(db.ring_stats.relocated == (inside && !insert ? 9 : 12));
+    require(io.sequence == (pack || (inside && !insert) ? "DFWF" : "DDFWF"));
+    require(db.ring_stats.relocated == (inside && !insert ? 9u : 12u)-pack);
+    require(db.ring_stats.packed_sets == pack && db.ring_stats.packed_pages_saved == pack);
     require(r.visible_counts().first == 64u + insert);
     r.shutdown();
     require(dependent.output == bulk(next) && late.output == bulk(next));
@@ -1015,6 +1018,67 @@ void joined_cleanup(bool inside, bool insert, bool detach, bool oldest, bool cac
     for (int i = 0; i < 64; ++i)
         if (std::to_string(i) != key)
             require(recovered.get(std::to_string(i), 0)->value == old);
+}
+
+// A short SET may start an extent even if no survivors follow it.
+// Check a split between two packed sources and the exact header limit.
+void packed_cleanup_layouts() {
+    enum Layout { stale, split, last_header, beyond_header };
+    for (auto layout : {stale, split, last_header, beyond_header}) {
+        Media io;
+        io.blocks = 64;
+        Engine db(io, 64, true, Engine::Format::ring, {}, Engine::RingIndex::word,
+                  false, layout != stale);
+        db.enable_reclaim_packing(true, true);
+        auto key = [](int id) { return std::string(256, char(id)); };
+        const bool boundary = layout == last_header || layout == beyond_header;
+        const std::string old(boundary ? 3821 : 128, 'o');
+        const std::string next(boundary ? 3804 + (layout == beyond_header) : 128, 'n');
+        int id = boundary ? 1 : 0;
+        for (int group = 0; group < 4; ++group) {
+            // A 404-byte SET and 19 surviving records fill two pages.
+            // The second group supplies four records to the first page.
+            int count = layout == split ? (group == 3 ? 2 : 6) : 1;
+            for (int i = 0; i < count; ++i)
+                db.put({key(layout == stale ? 0 : id++), old});
+            db.commit();
+        }
+        const std::string large(8192, 'x');
+        const int fillers = boundary ? 12 : 14;
+        for (int i = 0; i < fillers; ++i)
+            db.put({std::to_string(i), large});
+        db.commit();
+        const auto before = db.pages();
+        require(before == (boundary ? 44u : 46u) && db.needs_cleaning());
+        VirtualClock::State time{1, 1000};
+        BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, 2, true, true, {time},
+                                     true, 1, true, false, true, false, true, true);
+        r.enable_join_reclaim_set();
+        r.enable_reclaim_probes();
+        io.forbid_sync = true;
+        r.advance();
+        ReplyTarget writer;
+        send(r, writer, {"SET", key(0), next});
+        for (int i = 0; i < 32 && !r.reclaim_commits; ++i)
+            r.advance();
+        require(writer.output == "+OK\r\n" && r.reclaim_sets == 1 && !r.commits);
+        const bool shared = layout == split || layout == last_header;
+        require(db.ring_stats.scanned == 4 && db.ring_stats.packed_sets == shared);
+        require(db.ring_stats.repack_splits == (layout == split));
+        require(db.ring_stats.packed_pages_saved == (layout == split ? 3u : shared));
+        require(db.ring_stats.relocated == (boundary ? 8u - shared : size_t(shared)));
+        require(position(db.plan_get(key(0))->address) == before * page);
+        if (shared)
+            require(position(db.plan_get(key(1))->address) == before * page + 276 + next.size());
+        r.shutdown();
+        io.forbid_sync = false;
+        Engine cold(io, 64, false, Engine::Format::ring);
+        require(cold.size() == size_t(fillers + std::max(1, id)) && cold.get(key(0), 0)->value == next);
+        for (int i = 1; i < id; ++i)
+            require(cold.get(key(i), 0)->value == old);
+        for (int i = 0; i < fillers; ++i)
+            require(cold.get(std::to_string(i), 0)->value == large);
+    }
 }
 
 void cleanup_set_limits() {
@@ -4711,12 +4775,15 @@ int main() {
                     reclaim_probe(slow, detached, late, timed);
     reclaim_probe_limits();
     cleanup_set_limits();
+    packed_cleanup_layouts();
     for (bool oldest : {false, true})
         for (bool detach : {false, true}) {
-            joined_cleanup(false, true, detach, oldest, false);
-            for (bool cached : {false, true})
-                for (bool inside : {false, true})
-                    joined_cleanup(inside, false, detach, oldest, cached);
+            for (bool pack : {false,true}) {
+                joined_cleanup(false, true, detach, oldest, false, pack);
+                for (bool cached : {false, true})
+                    for (bool inside : {false, true})
+                        joined_cleanup(inside, false, detach, oldest, cached, pack);
+            }
         }
     async_reclamation();
     async_reclamation(true);

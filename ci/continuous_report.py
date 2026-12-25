@@ -17,11 +17,16 @@ def validate(name,row,shape,preparation,summary):
     pilot,cut = name=="pilot",name!="full"
     p = Plan(65536,3,3) if pilot else Plan(1048576,4 if cut else 3,90)
     interrupt = 7 if pilot else 273 if cut else 0
+    validate_schedule(row,shape,preparation,summary,p,interrupt,pilot=pilot)
+    check(pilot or summary["replies"]>STRIDE,"missing extended workload")
+
+
+def validate_schedule(row,shape,preparation,summary,p,interrupt,*,pilot=False):
+    cut = interrupt!=0
     check(row["plan"]==asdict(p) and row["pages"]==(4608 if pilot else 45056)
           and row["cut_second"]==interrupt and len(preparation)==p.epochs
           and summary["interrupted"]==cut and summary["inherited_gets"]>0
-          and len(summary["boundaries"])==summary["windows"]//p.seconds
-          and (pilot or summary["replies"]>STRIDE),"wrong continuous workload")
+          and len(summary["boundaries"])==summary["windows"]//p.seconds,"wrong continuous workload")
     if cut:
         check(interrupt<=summary["windows"]<p.epochs*p.seconds
               and summary["windows"]*p.rate<=summary["replies"]<p.operations*p.epochs
