@@ -4,6 +4,8 @@
 
 The largest run covered 0.009437184% of 100 billion live keys. It used RAM-backed storage with fresh server and target processes. Physical power loss, SSD wear and capacity for the complete dataset remain open.
 
+A [follow-up on the server](paired-reads.md) compares synchronous and asynchronous handling of the same seven-key requests after an interruption. Each pass uses a fresh server and 32 client workers.
+
 ## What the verifier checks
 
 After stopping all writers, use the [sparse workload journal](sparse-epochs.md) on the surviving client. The original Python verifier remains the default. The optional [native worker](../tools/live_verify.cpp) uses mutual TLS, Redis authentication and the same expected owner count and durable write mode. An error fails the check. There is no automatic downgrade or retry.

@@ -59,8 +59,13 @@ def validate(name,row,shape,prep,v,expected):
           len(bytes.fromhex(row["verifier"]))==32,"wrong verifier or writer")
     validate_schedule(row,shape,prep,v,p,cut,pilot=name=="pilot",pages=pages)
     validate_io(row,shape,p,v,"pages",bool(cut))
-    start,end = row["startup_io"],row["read"]
     order = {"pilot":(0,1,4,4,1,0),"full":(0,1,4,8,16,32,64,64,32,16,8,4,1,0),"large":(4,0)}[name]
+    validate_scans(row,shape,p,v,expected,order)
+    return sum(old["packed"]["pages"] for old in shape["owners"])
+
+
+def validate_scans(row,shape,p,v,expected,order):
+    start,end = row["startup_io"],row["read"]
     check(len(row["scans"])==len(order) and set(start)==set(end) and
           all(len(values)==p.owners and all(type(n) is int and n>=0 for n in values)
               for values in start.values()) and start["bytes_written"]==[0]*p.owners,
@@ -94,7 +99,6 @@ def validate(name,row,shape,prep,v,expected):
         if first is None:
             first = counts["id_sum"]
         check(counts["id_sum"]==first,"different ID coverage")
-    return sum(old["packed"]["pages"] for old in shape["owners"])
 
 
 def retired(row):

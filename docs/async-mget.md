@@ -4,6 +4,8 @@
 
 ## Request ordering
 
+The switch covers both `MGET` and [`TOWER.MGETPTTL`](paired-reads.md). Paired reads have a seven-key cap. They append each remaining lifetime to the corresponding value before releasing the storage slot.
+
 Enable this experiment on an SPDK reactor with durable acknowledgment, `--overlap-reads`, `--read-depth` of at least two and either `--yield-reads` or `--work-budgets`. The native server supports one or more owners. The Seastar adapter supports one. The server still rejects arrays that cross owners.
 
 - The [reactor](../src/reactor.hpp) lets earlier reads and publications drain before starting a valid MGET. It samples wall time once. Writes, other arrays and maintenance wait until it has encoded the full reply. Thus later keys in the array retain the same expiry boundary as the first key.
@@ -12,7 +14,7 @@ Enable this experiment on an SPDK reactor with durable acknowledgment, `--overla
 - Each candidate must pass length, CRC32C and full binary key checks. A fingerprint collision continues at the [next candidate](../src/engine.cpp) without a synchronous read. Replies are owned strings before the DMA slot is released. Missing values use the negotiated RESP version. The socket receives one ordered array after every member is ready.
 - A disconnect detaches the local reply. Already submitted reads drain before reuse. A forwarded request may complete on the remote owner after the originating socket closes. Device errors fence the owner. No partial array can reach the client.
 
-`INFO` exposes `async_mget`. When enabled it also reports `mgets` (commands started), `mget_reads` (DMA submissions), `mget_shared` (shared cold transfers or previous-window replies), `mget_collisions` (candidate mismatches) and `gets_during_mget` (single GET admissions during the array). Grouped reactors use the `reactor_N_` prefix. `async_gets` still counts single GET transfers. `publishing` includes the array while it prevents mutations.
+`INFO` exposes `async_mget`. When enabled it also reports `mgets` (both kinds of array started), `mget_paired` (the `TOWER.MGETPTTL` subset), `mget_reads` (DMA submissions), `mget_shared` (shared cold transfers or previous-window replies), `mget_collisions` (candidate mismatches) and `gets_during_mget` (single GET admissions during the array). Grouped reactors use the `reactor_N_` prefix. `async_gets` still counts single GET transfers. `publishing` includes the array while it prevents mutations.
 
 ## Delayed device
 
@@ -105,7 +107,7 @@ These observations localize individual waits in new runs. The earlier 2.62 s run
 
 ## Reproduce
 
-The [simulator](../tests/async_mget.cpp) compares 192 arrays against the synchronous implementation at depths 2, 3, 4, 5, 8 and 16. It also checks duplicate and packed records, warm and cold fingerprint collisions, CRC and short-read failures, time passing during a batch, disconnection, queue dependencies, shutdown and both log layouts.
+The [simulator](../tests/async_mget.cpp) compares 192 MGET and 192 paired arrays against the synchronous implementation at depths 2, 3, 4, 5, 8 and 16. It also checks duplicate and packed records, warm and cold fingerprint collisions, CRC and short-read failures, time passing during a batch, disconnection, queue dependencies, shutdown and both log layouts.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

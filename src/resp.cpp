@@ -5,6 +5,7 @@
 #include <optional>
 namespace tower {
 namespace {
+constexpr char range[] = "-ERR value is not an integer or out of range\r\n";
 template <class T> bool number(View s, T& value) {
     auto end = s.data() + s.size();
     auto r = std::from_chars(s.data(), end, value);
@@ -107,12 +108,22 @@ std::string integer(int64_t v) {
     return ":" + std::to_string(v) + "\r\n";
 }
 
+std::string lifetime(uint64_t expires, uint64_t now, bool seconds) {
+    if (!expires)
+        return integer(-1);
+    if (expires <= now)
+        return integer(-2);
+    auto ms = expires - now;
+    if (seconds)
+        return integer(ms / 1000 + (ms % 1000 >= 500));
+    return ms <= INT64_MAX ? integer(int64_t(ms)) : range;
+}
+
 std::string execute(Engine& db, const Args& a, uint64_t now, bool resp3) {
     const auto op = upper(a.at(0));
     const auto n = a.size();
     const std::string nil = resp3 ? "_\r\n" : "$-1\r\n";
     const std::string syntax = "-ERR syntax error\r\n";
-    const std::string range = "-ERR value is not an integer or out of range\r\n";
     if (op == "PING" && n <= 2)
         return n == 2 ? bulk(a[1]) : "+PONG\r\n";
     if (op == "SELECT" && n == 2 && a[1] == "0")
@@ -152,16 +163,6 @@ std::string execute(Engine& db, const Args& a, uint64_t now, bool resp3) {
         db.batch(std::move(changes));
         return nx ? integer(1) : "+OK\r\n";
     }
-    auto lifetime = [&](const std::optional<Record>& r, bool seconds) {
-        if (!r)
-            return integer(-2);
-        if (!r->expires)
-            return integer(-1);
-        auto ms = r->expires - now;
-        if (seconds)
-            return integer(ms / 1000 + (ms % 1000 >= 500));
-        return ms <= INT64_MAX ? integer(int64_t(ms)) : range;
-    };
     if (op == "MGET" || op == mget_pttl || op == "EXISTS" || op == "DEL" || op == "UNLINK") {
         for (size_t i = 1; i < n; ++i)
             if (a[i].size() > 256)
@@ -170,14 +171,14 @@ std::string execute(Engine& db, const Args& a, uint64_t now, bool resp3) {
             // Bound synchronous verification to seven full values. Both fields
             // come from the same record and the same expiry snapshot.
             const bool paired = op == mget_pttl;
-            if (paired && n > 8)
+            if (paired && n - 1 > max_paired_keys)
                 return syntax;
             std::string reply = "*" + std::to_string((n - 1) * (paired ? 2 : 1)) + "\r\n";
             std::vector<View> keys(a.begin() + 1, a.end());
             for (auto& r : db.multi_get(keys, now)) {
                 reply += r ? bulk(r->value) : nil;
                 if (paired)
-                    reply += lifetime(r, false);
+                    reply += r ? lifetime(r->expires, now) : integer(-2);
             }
             return reply;
         }
@@ -228,7 +229,7 @@ std::string execute(Engine& db, const Args& a, uint64_t now, bool resp3) {
         return bulk(r->value);
     }
     if ((op == "TTL" || op == "PTTL") && n == 2)
-        return lifetime(r, op == "TTL");
+        return r ? lifetime(r->expires, now, op == "TTL") : integer(-2);
     if (op == "PERSIST" && n == 2) {
         if (!r || !r->expires)
             return integer(0);

@@ -106,6 +106,8 @@ In [16 isolated NVMe trials](docs/write-order.md), slow writes followed repeated
 
 [Asynchronous MGET](docs/async-mget.md) kept independent reads moving on native and Seastar during delayed storage reads. In [eight encrypted load runs with matched connection limits](docs/async-mget.md#matched-admission-and-stall-timing), all 230,400 writes succeeded and all 62,560 final key states matched after restart. Every run missed the GET latency target. Keep the option off by default.
 
+[Paired value and expiry reads](docs/paired-reads.md) now use the same optional scheduler. All four encrypted 85/15 comparisons missed the 250 µs GET p99 target. The default stays synchronous.
+
 [Reading past a blocked queue head](docs/independent-gets.md) let unrelated GETs finish during a stalled commit on native and Seastar. Four one-minute native TLS runs reached 62.0–81.5 µs GET p99 with zero refusals. Only 32 of 1,632,000 reads in the two enabled runs used this option. It remains off by default.
 
 [Reading beyond a blocked request during an overwrite check](docs/probe-scan.md) let 945 additional GETs start early in two one-minute runs. Scheduled GET p99 improved in both pairs, but the number of GETs missing 250 µs rose in both. All 64,000 restart checks and eight additional process-loss tests passed. The option stays off by default.

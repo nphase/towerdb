@@ -13,7 +13,7 @@ import reply_pass
 from allocator_trial import OPTIONS
 from cycle_ledger import expires, key, layout, replay, value
 from cycle_report import (SPACE, WIRE_SUITES, class_order, early_probe_order, group_probe_order,
-                          independent_order, matched_mget_order, overwrite_order, probe_queue_order,
+                          independent_order, matched_mget_order, overwrite_order, paired_mget_order, probe_queue_order,
                           publish_order, pulse_cases, reply_order, reuse_order, sector_order, timeline_order, width_order)
 from durable_report import check
 from fill_report import read
@@ -50,7 +50,7 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
     mode = label.removeprefix("cycle-trace-") if traced else "both"
     if live or mode == "compare":
         mode = "base"
-    arrays = path.name in matched_mget_order()
+    arrays = path.name in matched_mget_order() + paired_mget_order()
     check(policy in ("single", "packed") and
           (rep in ("1", "2") or (capture and rep in ("3", "4"))), "workload")
     options = list(OPTIONS)
@@ -395,6 +395,8 @@ def run(path, driver=None, *, mtls=None, capture=False, scratch=None, expiry_fd=
             if arrays and m["async_mget"]:
                 for k in ("mgets", "mget_reads", "mget_shared", "mget_collisions", "gets_during_mget"):
                     o[k] = m[prefix+k]
+                if path.name in paired_mget_order():
+                    o["mget_paired"] = m[prefix+"mget_paired"]
             if publish and m["publish_during_gets"]:
                 for k in ("overlap_publications", "overlap_readers"):
                     o[k] = m[prefix+k]

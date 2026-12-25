@@ -100,7 +100,7 @@ def preload_stats(proc,log,client,window,keys):
     return cleanup_stats(info,window)
 
 
-def compare_scans(root,journal,client,device,result,large):
+def compare_scans(root,journal,client,device,result,large,order=None):
     from continuous import audit
     from native_scan import sparse
     from resume_capacity import HOST, env
@@ -114,7 +114,9 @@ def compare_scans(root,journal,client,device,result,large):
     result["startup_io"] = before = device()
     result["scans"] = []
     forward = (0,1,4) if result["plan"]["keys"]==65536 else (0,1,4,8,16,32,64)
-    for workers in ((4,0) if large else forward+forward[::-1]):
+    if order is None:
+        order = (4,0) if large else forward+forward[::-1]
+    for workers in order:
         options.verify_workers = workers
         stats = dict(workers=workers)
         start = time.monotonic_ns()
@@ -131,8 +133,31 @@ def compare_scans(root,journal,client,device,result,large):
         print("SCAN",workers,summary["checked"],stats["elapsed_ns"],sum(stats["bytes_read"]),flush=True)
 
 
+def compare_paired(root,journal,client,device,result,baseline,ready,enabled):
+    def delta():
+        current = device()
+        return {k:[b-a for a,b in zip(values,current[k],strict=True)] for k,values in baseline.items()}
+
+    # New process and empty page cache on each pass. Only the read-only
+    # target is shared. Account for its cold replay traffic separately.
+    run = dict(plan=result["plan"],ready_ns=ready,enabled=enabled)
+    compare_scans(root,journal,client,delta,run,False,(32,))
+    for field in ("verification","verifier"):
+        check(result.setdefault(field,run[field])==run.pop(field),"different scan outcome or binary")
+    del run["plan"]
+    info = client.info()
+    check(info["async_mget"]==int(enabled),"different read policy")
+    run["read"] = delta()
+    if enabled:
+        fields = ("mgets","mget_paired","mget_reads","mget_shared","mget_collisions","gets_during_mget")
+        run["counters"] = {k:[info[f"reactor_{i}_{k}"] for i in range(4)] for k in fields}
+        check(run["counters"]["mget_paired"]==run["scans"][0]["owners"]["batches"],
+              "not all batches used asynchronous reads")
+    result.setdefault("passes",[]).append(run)
+
+
 def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0,window=None,
-             comparison=False,large=False):
+             comparison=False,large=False,paired=False):
     from resume_capacity import HOST, certificates, env, four_controllers, kill, serve, target
     from sparse_epochs import Plan, audit, write
     pipeline = {"depth":depth} if depth else {}
@@ -226,16 +251,26 @@ def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0,win
         result["written"] = device()
     result["images"] = [digest(path) for path in images]
     with target(root,images,"read") as device:
-        before = time.monotonic_ns()
-        with serve(4,*options,"--ring-start-pct","95",**settings) as (proc,client):
-            result["ready_ns"] = time.monotonic_ns()-before
-            result["recovered"] = snapshot(client.info())
-            print("OPEN",result["ready_ns"],flush=True)
-            if comparison:
-                compare_scans(root,journal,client,device,result,large)
-            else:
-                result["verification"] = audit(journal,client,scratch=root,report=lambda row:None)
-            kill(proc)
+        modes = (False,True,True,False) if paired else (False,)
+        if paired:
+            result["target_start"] = device()
+        for enabled in modes:
+            flags = ["--async-mget"] if enabled else []
+            baseline = device() if paired else None
+            before = time.monotonic_ns()
+            with serve(4,*options,"--ring-start-pct","95",*flags,**settings) as (proc,client):
+                ready = time.monotonic_ns()-before
+                recovered = snapshot(client.info())
+                print("OPEN",ready,"async",enabled,flush=True)
+                result.setdefault("ready_ns",ready)
+                check(result.setdefault("recovered",recovered)==recovered,"different recovered owners")
+                if paired:
+                    compare_paired(root,journal,client,device,result,baseline,ready,enabled)
+                elif comparison:
+                    compare_scans(root,journal,client,device,result,large)
+                else:
+                    result["verification"] = audit(journal,client,scratch=root,report=lambda row:None)
+                kill(proc)
         result["read"] = device()
     check(result["images"]==[digest(path) for path in images] and
           result["read"]["bytes_written"]==[0]*4,"reopen changed storage")
@@ -255,6 +290,7 @@ if __name__=="__main__":
     cli.add_argument("--page-policy",choices=("separate","joined","shared"))
     cli.add_argument("--reclaim-window",choices=("four","reuse","pages"))
     cli.add_argument("--compare-scans",action="store_true")
+    cli.add_argument("--paired-scans",action="store_true")
     cli.add_argument("--large-scan",action="store_true")
     args = cli.parse_args()
     check(not args.drain or args.continuous,"drain requires one continuous schedule")
@@ -262,6 +298,9 @@ if __name__=="__main__":
     check(not args.pipeline_depth or args.continuous,"pipeline requires continuous arrivals")
     check(not args.reclaim_window or args.page_policy=="separate","cleanup comparison uses separate commits")
     check(not args.compare_scans or args.continuous,"scan comparison needs continuous arrivals")
+    check(not args.paired_scans or (args.continuous and args.reclaim_window=="pages" and
+                                    not args.compare_scans and not args.drain and args.pipeline_depth==16),
+          "paired scans require a depth-16 interruption with page cleanup")
     check(not args.large_scan or (args.compare_scans and not args.drain and not args.pilot and
                                  args.reclaim_window=="pages"),"large scan needs page cleanup and interruption")
     active = [p.parent.name for p in Path("/sys/class/net").glob("*/flags") if int(p.read_text(),16)&1]
@@ -270,4 +309,4 @@ if __name__=="__main__":
     os.sched_setaffinity(0,{9})
     with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
         exercise(Path(folder),args.out,args.pilot,args.continuous,args.drain,args.page_policy,args.pipeline_depth,
-                 args.reclaim_window,args.compare_scans,args.large_scan)
+                 args.reclaim_window,args.compare_scans,args.large_scan,args.paired_scans)

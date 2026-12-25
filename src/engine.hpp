@@ -252,6 +252,7 @@ class Engine {
     struct Candidate {
         enum State { hit, expired, collision } state;
         PageViews value{};
+        uint64_t expires = 0; // Verified together with value on a hit.
     };
     Candidate inspect_get(const ReadPlan& plan, View key, uint64_t now, const PageViews& pages) const;
     // Contiguous bytes starting at the record header, with no borrowed

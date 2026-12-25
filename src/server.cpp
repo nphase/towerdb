@@ -1159,6 +1159,7 @@ struct Server {
         }
         if (cfg.async_mget) {
             inbox->mgets = reactor->multi.commands;
+            inbox->mget_paired = reactor->multi.paired;
             inbox->mget_reads = reactor->multi.reads;
             inbox->mget_shared = reactor->multi.shared;
             inbox->mget_collisions = reactor->multi.collisions;
@@ -1544,6 +1545,7 @@ struct Server {
                 }
                 if (cfg.async_mget) {
                     field(prefix + "mgets", peer.mgets);
+                    field(prefix + "mget_paired", peer.mget_paired);
                     field(prefix + "mget_reads", peer.mget_reads);
                     field(prefix + "mget_shared", peer.mget_shared);
                     field(prefix + "mget_collisions", peer.mget_collisions);
@@ -1679,6 +1681,7 @@ struct Server {
         field("async_mget", cfg.async_mget);
         if (cfg.async_mget && !group) {
             field("mgets", reactor->multi.commands);
+            field("mget_paired", reactor->multi.paired);
             field("mget_reads", reactor->multi.reads);
             field("mget_shared", reactor->multi.shared);
             field("mget_collisions", reactor->multi.collisions);

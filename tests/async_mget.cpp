@@ -8,7 +8,7 @@ namespace {
 const std::string wide(8192, 'v');
 const std::string binary(256, '\0');
 
-void snapshot(bool oldest, bool resp3, bool ring) {
+void snapshot(bool oldest, bool resp3, bool ring, bool paired) {
     Media io;
     io.oldest_first = oldest;
     auto format = ring ? Engine::Format::ring : Engine::Format::banks;
@@ -26,7 +26,7 @@ void snapshot(bool oldest, bool resp3, bool ring) {
     ReplyTarget batch, writer, follow, other, absent;
     batch.output = "+PONG\r\n";
     io.forbid_sync = true;
-    send(r, batch, {"mGet", binary, "b", "timed", "never", "b", binary}, resp3);
+    send(r, batch, {paired ? "tower.mGetPTTL" : "mGet", binary, "b", "timed", "never", "b", binary}, resp3);
     require(batch.awaiting_reply && io.order == std::vector<size_t>({2, 1}));
     time.wall += 20;
     // Cross the sweep deadline on the asynchronous ring path. The bank
@@ -47,8 +47,15 @@ void snapshot(bool oldest, bool resp3, bool ring) {
     }
     require(!batch.awaiting_reply);
     const auto nil = resp3 ? "_\r\n" : "$-1\r\n";
-    require(batch.output == "+PONG\r\n*6\r\n" + bulk(wide) + bulk("b") + bulk("timed") + nil +
-                                bulk("b") + bulk(wide));
+    if (paired) {
+        auto pair = bulk(wide) + integer(-1);
+        auto b = bulk("b") + integer(-1);
+        require(batch.output == "+PONG\r\n*12\r\n" + pair + b + bulk("timed") + integer(1) +
+                                    nil + integer(-2) + b + pair);
+    } else
+        require(batch.output == "+PONG\r\n*6\r\n" + bulk(wide) + bulk("b") + bulk("timed") + nil +
+                                    bulk("b") + bulk(wide));
+    require(r.multi.paired == paired);
     io.forbid_sync = false;
     r.shutdown();
     require(other.output == bulk("side") && writer.output == "+OK\r\n" && follow.output == bulk("after"));
@@ -58,7 +65,7 @@ void snapshot(bool oldest, bool resp3, bool ring) {
     require(after.get("b", time.wall)->value == "after" && !after.get("timed", time.wall));
 }
 
-void collisions(bool cache, bool both) {
+void collisions(bool cache, bool both, bool paired) {
     Media io;
     Engine db(io, 4, true);
     if (cache)
@@ -73,11 +80,16 @@ void collisions(bool cache, bool both) {
     r.enable_async_mget();
     ReplyTarget t;
     io.forbid_sync = true;
-    send(r, t, {"MGET", "88274", "45500", "45500", "88274"});
+    send(r, t, {paired ? "TOWER.MGETPTTL" : "MGET", "88274", "45500", "45500", "88274"});
     require(t.awaiting_reply && t.output.empty());
     r.shutdown();
     std::string second = both ? bulk(wide) : "$-1\r\n";
-    require(t.output == "*4\r\n" + bulk("first") + second + second + bulk("first"));
+    auto first = bulk("first");
+    if (paired) {
+        first += integer(-1);
+        second += integer(both ? -1 : -2);
+    }
+    require(t.output == (paired ? "*8\r\n" : "*4\r\n") + first + second + second + first);
     require(r.multi.collisions == 2 && io.order.empty());
     require(r.multi.reads == (cache ? 0u : 1u + both));
     require(r.multi.shared == (cache ? 0u : 3u + both));
@@ -144,7 +156,7 @@ void wide_reply(bool disconnect, bool cached) {
     }
 }
 
-void fault(int kind) {
+void fault(int kind, bool paired) {
     Media io;
     Engine db(io, 8, true);
     db.put({"a", "safe"});
@@ -154,7 +166,7 @@ void fault(int kind) {
     Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true);
     r.enable_async_mget();
     ReplyTarget t, write;
-    send(r, t, {"MGET", "a", "b"});
+    send(r, t, {paired ? "TOWER.MGETPTTL" : "MGET", "a", "b"});
     send(r, write, {"SET", "a", "unexpected"});
     for (size_t i = 0; i < 3 && r.multi.reads < 2; ++i)
         r.advance();
@@ -198,9 +210,10 @@ void differential(size_t depth) {
     VirtualClock::State time;
     BasicReactor<VirtualClock> r(io, db, nullptr, "durable", 10, depth, true, true, {time}, true);
     r.enable_async_mget();
-    for (size_t trial = 0; trial < 32; ++trial) {
-        Args args{"MGET"};
-        auto n = trial ? 1 + prng() % 127 : 127;
+    for (size_t trial = 0; trial < 64; ++trial) {
+        bool paired = trial >= 32;
+        Args args{paired ? "TOWER.MGETPTTL" : "MGET"};
+        auto n = paired ? 1 + trial % 7 : (trial ? 1 + prng() % 127 : 127);
         for (size_t i = 0; i < n; ++i)
             args.push_back(keys[prng() % keys.size()]);
         io.configure_cache(0);
@@ -218,8 +231,29 @@ void differential(size_t depth) {
         require(!t.awaiting_reply && io.order.empty() && t.output == expected);
         io.forbid_sync = false;
     }
-    require(r.multi.commands == 32 && !r.commits);
+    require(r.multi.commands == 64 && r.multi.paired == 32 && !r.commits);
     r.shutdown();
+}
+
+void expiry_limits() {
+    Media io;
+    Engine db(io, 8, true);
+    db.put({"limit", "", uint64_t(INT64_MAX) + 1000});
+    db.put({"overflow", "yes", UINT64_MAX});
+    db.commit();
+    VirtualClock::State time;
+    BasicReactor<VirtualClock> clocked(io, db, nullptr, "durable", 10, 2, true, true, {time}, true);
+    clocked.enable_async_mget();
+    Args limits{"TOWER.MGETPTTL", "limit", "overflow", "missing", "overflow"};
+    auto expected = "*8\r\n" + bulk("") + integer(INT64_MAX);
+    auto large = bulk("yes") + "-ERR value is not an integer or out of range\r\n";
+    expected += large + "$-1\r\n:-2\r\n" + large;
+    require(execute(db, limits, time.wall, false) == expected);
+    ReplyTarget result;
+    io.forbid_sync = true;
+    send(clocked, result, std::move(limits));
+    clocked.shutdown();
+    require(result.output == expected && clocked.multi.paired == 1);
 }
 
 void validation() {
@@ -228,7 +262,9 @@ void validation() {
     Reactor r(io, db, nullptr, "durable", 10, 2, true, true, {}, true);
     r.enable_async_mget();
     for (auto a : {Args{"MGET"}, Args{"MGET", std::string(257, 'x')},
-                   Args{"MGET", "a", std::string(257, 'x')}}) {
+                   Args{"MGET", "a", std::string(257, 'x')}, Args{"TOWER.MGETPTTL"},
+                   Args{"TOWER.MGETPTTL", "a", std::string(257, 'x')},
+                   Args{"TOWER.MGETPTTL", "a", "a", "a", "a", "a", "a", "a", "a"}}) {
         auto expected = execute(db, a, 0, false);
         ReplyTarget t;
         send(r, t, a);
@@ -250,17 +286,21 @@ void validation() {
 
 int main() {
     validation();
+    expiry_limits();
     for (size_t depth : {2, 3, 4, 5, 8, 16})
         differential(depth);
     for (bool a : {false, true}) {
         packed(a);
         for (bool b : {false, true}) {
             wide_reply(a, b);
-            collisions(a, b);
-            for (bool c : {false, true})
-                snapshot(a, b, c);
+            for (bool paired : {false, true}) {
+                collisions(a, b, paired);
+                for (bool c : {false, true})
+                    snapshot(a, b, c, paired);
+            }
         }
     }
     for (int kind = 0; kind < 3; ++kind)
-        fault(kind);
+        for (bool paired : {false, true})
+            fault(kind, paired);
 }

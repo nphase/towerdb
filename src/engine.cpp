@@ -831,6 +831,7 @@ Engine::Candidate Engine::inspect_get(const ReadPlan& plan, View key, uint64_t n
     if (expires && expires <= now)
         return {Candidate::expired};
     Candidate result{Candidate::hit};
+    result.expires = expires;
     size_t i = 0;
     visit(16 + k, n - header - k, [&](View part) { result.value[i++] = part; });
     return result;
@@ -848,6 +849,7 @@ Engine::Candidate Engine::inspect_record(const ReadPlan& plan, View key, uint64_
     if (expires && expires <= now)
         return {Candidate::expired};
     Candidate result{Candidate::hit};
+    result.expires = expires;
     result.value[0] = bytes.substr(16 + k, n - header - k);
     return result;
 }

@@ -9,7 +9,7 @@ import re
 import sys
 
 from cycle_ledger import layout, requests, width
-from cycle_report import mget_order, validate
+from cycle_report import mget_order, paired_mget_order, validate
 from durable_report import check
 from fill_report import read
 
@@ -20,15 +20,16 @@ PERIOD = 10_000_000
 SAMPLES = 1200
 
 
-@lru_cache(maxsize=1)
-def groups():
+@lru_cache(maxsize=3)
+def groups(paired=False):
     # Keep version zero for the entire 12 s. No synchronization assumption
     # is needed between the array verification and the other clients.
     writes = {i for i, change in requests(7820, 12*16000) if change}
     owners = layout(7820)
+    size = 7 if paired else 16
     arrays = [[i for i, s in enumerate(owners)
-               if s == owner and width(i) == 2 and i not in writes][:16] for owner in range(4)]
-    check(all(len(a) == 16 for a in arrays), "insufficient stable 8 KiB keys")
+               if s == owner and width(i) == 2 and i not in writes][:size] for owner in range(4)]
+    check(all(len(a) == size for a in arrays), "insufficient stable 8 KiB keys")
     return arrays
 
 
@@ -39,7 +40,8 @@ def watch_duration(arrays, drain_ns):
 def inspect(row, logs=None):
     validate(row)
     data = row["arrays"]
-    check(data["ids"] == groups() and data["cpu"] == 3 and data["cpu_ns"] > 0, "MGET client")
+    paired = row["case"] in paired_mget_order()
+    check(data["ids"] == groups(paired) and data["cpu"] == 3 and data["cpu_ns"] > 0, "MGET client")
     times = data["times"]
     check(len(times) == SAMPLES, "incomplete MGET schedule")
     finish = 0
@@ -52,8 +54,11 @@ def inspect(row, logs=None):
     for o in info["owners"]:
         for k in ("mgets", "mget_reads", "mget_collisions", "mget_shared", "gets_during_mget"):
             check((k in o) == bool(info["async_mget"]), "wrong MGET path")
+        if paired:
+            check(o.get("mget_paired") == (SAMPLES//4 if info["async_mget"] else None),
+                  "paired read coverage")
         if info["async_mget"]:
-            check(o["mgets"] == SAMPLES//4 and o["mget_reads"] == 16*o["mgets"] and
+            check(o["mgets"] == SAMPLES//4 and o["mget_reads"] == (7 if paired else 16)*o["mgets"] and
                   o["mget_collisions"] == o["mget_shared"] == 0, "MGET coverage")
             count += o["gets_during_mget"]
     check(count <= row["GET"]["samples"], "overlap count")

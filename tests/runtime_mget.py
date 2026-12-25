@@ -38,13 +38,16 @@ for n, (engine, enabled) in enumerate((("native", False), ("native", True),
         assert meta["read_depth"] == 8 and meta["work_budgets"] and meta["keys"] == 8
         with closing(connect()) as batch, closing(connect()) as fast, closing(connect()) as writer:
             for i, extra in enumerate(([], [key, "b"], [key, "b", "d"],
-                                       [key, "b", "d", "e", "f", "g", "h"], keys + ["b"])):
-                read = keys + extra
+                                       [key, "b", "d", "e", "f", "g", "h"], keys + ["b"], None)):
+                paired = extra is None
+                read = keys if paired else keys + extra
                 values = {key: value, "b": prior, "c": b"", "d": b"extra",
                           "e": b"5", "f": b"6", "g": b"7", "h": b"8"}
                 expected = [values.get(k) for k in read]
+                if paired:
+                    expected = [part for v in expected for part in (v, b":-2" if v is None else b":-1")]
                 start = time.monotonic_ns()
-                batch.socket.sendall(encode("MGET", *read))
+                batch.socket.sendall(encode("TOWER.MGETPTTL" if paired else "MGET", *read))
                 time.sleep(.04)
                 assert not select.select([batch.socket], [], [], 0)[0]
                 sent = time.monotonic_ns()
@@ -63,11 +66,12 @@ for n, (engine, enabled) in enumerate((("native", False), ("native", True),
                 total = time.monotonic_ns() - start
                 assert reply(writer.stream) == b"+OK" and reply(writer.stream) == next_value
                 prior = next_value
-                print("ARRAY", engine, int(enabled), len(read), elapsed, total, flush=True)
+                print("PAIRED" if paired else "ARRAY", engine, int(enabled), len(read), elapsed, total, flush=True)
         meta = admin.info()
         if enabled:
-            assert meta["mgets"] == 5 and meta["gets_during_mget"] == 5
-            assert meta["mget_reads"] == 21 and meta["mget_shared"] == 22
+            assert meta["mgets"] == 6 and meta["gets_during_mget"] == 6
+            assert meta["mget_paired"] == 1
+            assert meta["mget_reads"] == 24 and meta["mget_shared"] == 24
             assert meta["mget_collisions"] == 0
         else:
             assert "mgets" not in meta

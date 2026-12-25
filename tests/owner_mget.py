@@ -19,9 +19,10 @@ options = ["--rotate-accept", "--adaptive-wake", "--work-budgets", "--reuse-repl
            "--ring", "--async-reclaim", "--async-probes", "--resume-gets", "queued",
            "--cache-mib", "0", "--async-mget"]
 with serve(2, "--initialize", *options) as (proc, admin), ExitStack() as stack:
-    peers = [stack.enter_context(closing(connect())) for _ in range(3)]
+    peers = [stack.enter_context(closing(connect())) for _ in range(5)]
     origins = {peer: info(peer)[b"reactor_owner"] for peer in peers}
-    batch, observer = next((a, b) for a, b in combinations(peers, 2) if origins[a] == origins[b])
+    batch, observer, other = next((a, b, c) for a, b, c in combinations(peers, 3)
+                                  if origins[a] == origins[b] == origins[c])
     remote = 1 - origins[batch]
     prefix = f"reactor_{remote}_".encode()
     choices = [bytes(range(255)) + bytes([i]) for i in range(256)]
@@ -31,6 +32,7 @@ with serve(2, "--initialize", *options) as (proc, admin), ExitStack() as stack:
     for k, v in zip(keys, values):
         assert admin.set(k, v)
     assert batch("MGET", local, keys[0]).startswith(b"-CROSSSLOT")
+    assert batch("TOWER.MGETPTTL", local, keys[0]).startswith(b"-CROSSSLOT")
     assert batch("HELLO", 3)[b"proto"] == b":3"
     packet = encode("MGET", *keys, missing, keys[0])
     batch.socket.sendall(packet[:-1])
@@ -49,14 +51,24 @@ with serve(2, "--initialize", *options) as (proc, admin), ExitStack() as stack:
     assert meta[prefix+b"mgets"] == 1 and meta[prefix+b"gets_during_mget"] == 2
     print("COLD_GET", elapsed, flush=True)
     assert meta[prefix+b"mget_reads"] == 18 and meta[prefix+b"mget_shared"] == 1
-    batch.socket.sendall(packet)
+    paired = encode("TOWER.MGETPTTL", *keys[:5], missing, keys[0])
+    batch.socket.sendall(paired + encode("PING"))
     pending(observer, remote)
-    batch.socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-    batch.close()
-    deadline = time.monotonic() + 5
-    while info(observer)[prefix+b"inflight"]:
-        assert time.monotonic() < deadline
-    assert info(observer)[prefix+b"mgets"] == 2
+    assert observer("GET", missing) is None
+    assert reply(batch.stream) == [part for v in values[:5] for part in (v, b":-1")] + [
+        b"_", b":-2", values[0], b":-1"]
+    assert reply(batch.stream) == b"+PONG"
+    assert info(observer)[prefix+b"mget_paired"] == 1
+    for peer, request in ((batch, packet), (other, paired)):
+        peer.socket.sendall(request)
+        pending(observer, remote)
+        peer.socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        peer.close()
+        deadline = time.monotonic() + 5
+        while info(observer)[prefix+b"inflight"]:
+            assert time.monotonic() < deadline
+    assert info(observer)[prefix+b"mget_paired"] == 2
+    assert info(observer)[prefix+b"mgets"] == 4
     values[-1] = b"acknowledged"
     assert observer("SET", keys[-1], values[-1]) == b"+OK"
     proc.kill()
@@ -76,5 +88,8 @@ with tempfile.TemporaryDirectory() as name:
         pipe.mget(group).mget([missing, keys[-1]]).ping()
         assert pipe.execute() == [expected, [None, b"acknowledged"], True]
         assert client.info()[prefix.decode()+"mgets"] == 2
+        pipe.execute_command("TOWER.MGETPTTL", *keys[:7]).ping()
+        assert pipe.execute() == [[part for v in values[:7] for part in (v, -1)], True]
+        assert client.info()[prefix.decode()+"mget_paired"] == 1
 print("Remote MGET, RESP3 pipeline, disconnect, SIGKILL, 19 states and mTLS pipeline verified",
       flush=True)

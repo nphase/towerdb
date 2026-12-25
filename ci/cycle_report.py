@@ -248,6 +248,11 @@ def matched_mget_order():
             for rep in (1, 2) for mode in (modes if rep == 1 else reversed(modes))]
 
 
+def paired_mget_order():
+    return [f"cycle-native{kind}arraypaired-16000-mtls-7820-packed-{rep}"
+            for kind, rep in (("inline", 1), ("async", 1), ("async", 2), ("inline", 2))]
+
+
 def independent_order():
     return [f"cycle-native{policy}-16000-mtls-7820-packed-{rep}"
             for policy, rep in (("fifo", 1), ("independent", 1), ("independent", 2), ("fifo", 2))]
@@ -345,7 +350,7 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
     suite = "group-probes" if grouped else WIRE_SUITES.get(row["case"])
     if row["case"] in independent_order():
         suite = "independent"
-    if row["case"] in mget_order() + matched_mget_order():
+    if row["case"] in mget_order() + matched_mget_order() + paired_mget_order():
         suite = "arrays"
     if local_maintenance:
         check(suite == "pcie-minute" and row["fixture"] == "file-nvme-tcp", "local maintenance fixture")
@@ -516,7 +521,7 @@ def validate(row, *, local_maintenance=False, ring_cache=False):
         expected.update(native_mtls=1, async_mget=int(label.startswith("cycle-nativeasyncarray")))
         # The archived inline label selected the handshake experiment by prefix.
         # Its async counterpart used the default limit. Do not mix the series.
-        if row["case"] in matched_mget_order() or not expected["async_mget"]:
+        if row["case"] in matched_mget_order() + paired_mget_order() or not expected["async_mget"]:
             expected.update(mtls_pending_limit=32, mtls_pending=0, mtls_limit_refused=0,
                             mtls_abandoned=0, mtls_handshakes=22, mtls_authenticated=22)
         else:

@@ -397,7 +397,7 @@ PING, HELLO 2/3, AUTH, SELECT 0, QUIT, INFO, DBSIZE, CONFIG GET, GET, GETDEL, SE
 
 `TOWER.MGETPTTL key [key ...]` is a TowerDB extension for [recovery scans](verification.md). It accepts one through seven binary keys on a single owner. The flat array contains the value followed by the PTTL integer for each input in order, including duplicates. A persistent value has PTTL `-1`. Missing and expired keys return a null and `-2`. Other lifetimes are in milliseconds. All pairs use the same time and owner snapshot.
 
-This read-only command uses the synchronous multi-key read path, including with `--async-mget`. Use it on an idle single-node service. The experimental cluster rejects it. Keys on different owners return `CROSSSLOT`. The seven-key limit keeps even a full-width response below 64 KiB. The standard Redis `MGET` and `PTTL` commands keep their existing behavior.
+The default path reads synchronously. With [`--async-mget`](paired-reads.md), an eligible command yields between reads and independent GETs can progress while the array waits for storage. Each command uses one snapshot. A full recovery scan still requires a quiescent store because a later batch can see a newer version. The experimental cluster rejects it. Keys on different owners return `CROSSSLOT`. The seven-key limit keeps even a full-width response below 64 KiB. The standard Redis `MGET` and `PTTL` commands keep their existing behavior.
 
 ### Atomic conditional inserts
 

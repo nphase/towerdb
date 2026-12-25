@@ -16,7 +16,7 @@ from redis.retry import Retry
 
 from cycle_trial import run
 from cycle_ledger import key, value
-from cycle_report import matched_mget_order, validate
+from cycle_report import matched_mget_order, paired_mget_order, validate
 from durable_report import check
 from mget_report import groups, PERIOD, SAMPLES
 from spdk_group import env, ticks
@@ -28,9 +28,13 @@ def drive(output, proc, root, watch):
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
         return round((usage.ru_utime + usage.ru_stime)*1e9)
 
-    arrays = groups()
+    paired = output.name in paired_mget_order()
+    arrays = groups(paired)
     keys = [[key(i) for i in ids] for ids in arrays]
     expected = [[value(i, 0) for i in ids] for ids in arrays]
+    if paired:
+        expected = [[part for v in row for part in (v, -1)] for row in expected]
+    command = "TOWER.MGETPTTL" if paired else "MGET"
     host = "127.0.0.1"
     trace = ["--trace-client"] if watch else []
     cmd = ["taskset", "-c", "10,11", "./latency", *trace, "--churn-ms", "100", "--windows",
@@ -70,7 +74,8 @@ def drive(output, proc, root, watch):
                     if watch:
                         begin = time.thread_time_ns()
                     sent = time.monotonic_ns()
-                    check(client.mget(keys[owner]) == expected[owner], "MGET bytes or order")
+                    check(client.execute_command(command, *keys[owner]) == expected[owner],
+                          "array bytes, expiry or order")
                     stamps.append((sent-due, time.monotonic_ns()-due))
                     if watch:
                         call_cpu.append(time.thread_time_ns()-begin)
@@ -102,7 +107,7 @@ def drive(output, proc, root, watch):
 
 if __name__ == "__main__":
     path = Path(sys.argv[1])
-    check(path.name in matched_mget_order(), "unexpected trial")
+    check(path.name in matched_mget_order() + paired_mget_order(), "unexpected trial")
     watch = "arraywatch-" in path.name
     os.sched_setaffinity(0, {3})
     with tempfile.TemporaryDirectory() as name:

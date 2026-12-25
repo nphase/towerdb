@@ -11,7 +11,7 @@ Each 8 KiB value occupies three 4 KiB pages with its record header and key. With
 
 For a stopped database, first run the [offline capacity check](offline-live.md). This preserves the initial occupancy and outstanding expiry evidence before the server begins recovery work.
 
-The [mixed-width scanner](sparse-scan.md) also uses paired reads. It rebuilds the latest version from a sparse journal and checks all possible ordered prefixes for uncertain writes.
+The [mixed-width scanner](sparse-scan.md) also uses paired reads. It rebuilds the latest version from a sparse journal and checks all possible ordered prefixes for uncertain writes. An [optional scheduling experiment](paired-reads.md) lets independent GETs proceed while the server waits for storage. Stop writers for the complete scan in either mode.
 
 ## Using the checker
 

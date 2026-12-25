@@ -2086,6 +2086,7 @@ template <class Clock> class BasicReactor {
                 mget_target = &target;
                 target.awaiting_reply = true;
                 ++multi.commands;
+                multi.paired += mget->with_ttl();
                 step_mget();
                 return;
             }

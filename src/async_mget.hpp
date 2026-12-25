@@ -22,7 +22,8 @@ class AsyncMget {
     std::array<Part, limit> parts;
     Args args;
     uint64_t now;
-    View nil;
+    bool paired;
+    std::string nil;
     size_t depth, width, begin = 1, count = 0, pending = 0;
     std::string output;
     // Offsets survive output reallocation. A repeated key in a later
@@ -31,24 +32,35 @@ class AsyncMget {
 
   public:
     struct Stats {
-        size_t commands = 0, reads = 0, shared = 0, collisions = 0, gets = 0;
+        size_t commands = 0, paired = 0, reads = 0, shared = 0, collisions = 0, gets = 0;
     };
     size_t independent;
     static bool valid(const Args& a) {
-        return a.size() >= 2 && a.size() <= max_arguments && a[0].size() == 4 &&
-               upper(a[0]) == "MGET" &&
-               std::all_of(a.begin() + 1, a.end(), [](const auto& k) { return k.size() <= 256; });
+        if (a.size() < 2 || a.size() > max_arguments)
+            return false;
+        if (a[0].size() == 4) {
+            if (upper(a[0]) != "MGET")
+                return false;
+        } else if (a[0].size() != mget_pttl.size() || a.size() - 1 > max_paired_keys ||
+                   upper(a[0]) != mget_pttl)
+            return false;
+        return std::all_of(a.begin() + 1, a.end(), [](const auto& k) { return k.size() <= 256; });
     }
     AsyncMget(Args&& request, uint64_t wall, bool resp3, size_t slots)
-        : args(std::move(request)), now(wall), nil(resp3 ? "_\r\n" : "$-1\r\n"),
+        : args(std::move(request)), now(wall), paired(args[0].size() == mget_pttl.size()),
+          nil(resp3 ? "_\r\n" : "$-1\r\n"),
           depth(slots), width(std::min({dma_limit, depth - 1, args.size() - 1})),
-          output("*" + std::to_string(args.size() - 1) + "\r\n"), independent(depth - width) {
+          output("*" + std::to_string((args.size() - 1) * (paired ? 2 : 1)) + "\r\n"),
+          independent(depth - width) {
+        if (paired)
+            nil += integer(-2);
         if (args.size() - 1 > 2 * width) {
             ends.reserve(args.size());
             ends.push_back(output.size());
         }
     }
     bool reading() const { return pending != 0; }
+    bool with_ttl() const { return paired; }
     std::string take() { return std::move(output); }
 
   private:
@@ -59,9 +71,11 @@ class AsyncMget {
             // An empty encoding requests another candidate on the next
             // turn. Even a zero-length value has a nonempty RESP encoding.
             ++stats.collisions;
-        } else if (candidate.state == Engine::Candidate::hit)
+        } else if (candidate.state == Engine::Candidate::hit) {
             append_bulk(p.encoded, candidate.value);
-        else
+            if (paired)
+                p.encoded += lifetime(candidate.expires, now);
+        } else
             p.encoded = nil;
     }
 
