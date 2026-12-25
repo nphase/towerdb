@@ -60,6 +60,8 @@ Seconds 53–55 accounted for 29,750 late GETs. Backlog rose to 10,573 requests 
 
 The next comparison should vary spare space while holding the cleaner, binary, offered schedule and observation method fixed. Measure bytes copied per page freed and how long owners go without serving a socket. Keep both durability barriers. The [remote 47 ms result](remote-ssd.md#what-caused-the-47-ms-tail) came from another configuration that used virtual PCIe devices.
 
+The [append packing comparison](append-packing.md) repeats this workload in both orders, tests smaller namespaces and recovers 6,553,600 mixed records on the original wrap geometry.
+
 ## Reproduction
 
 The [auditor](../ci/packed_wrap.py) checks the [pilot and wrap archives](results/packed-wrap) and the existing [control](results/packed-work/control.json) with its [client stream](results/packed-work/control.txt.gz). To regenerate these tables locally from the stored results, run

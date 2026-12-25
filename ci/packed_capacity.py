@@ -39,16 +39,19 @@ def schedule(path):
         return digest.hexdigest(),json.loads(json.dumps(result))
 
 
-def plan(counter,pilot=False):
-    args = [counter]+(["--pilot"] if pilot else [])
+def plan(counter,pilot=False,*,pack_appends=False,expanded=False):
+    check(not (pilot and expanded),"choose one population")
+    args = [counter]+(["--pilot"] if pilot else ["--expanded"] if expanded else [])
+    if pack_appends:
+        args.append("--pack-appends")
     rows = subprocess.check_output(args,text=True).splitlines()
     check(len(rows)==4,"expected four owners")
     return [tuple(map(int,line.split())) for line in rows]
 
 
-def check_run(row,expected,log,pages,*,pilot=False,initial=False,timing=False):
+def check_run(row,expected,log,pages,*,pilot=False,initial=False,timing=False,expanded=False):
     """Check the workload and recovery evidence shared by both namespace sizes."""
-    count,seconds = (65536,5) if pilot else (4194304,60)
+    count,seconds = (65536,5) if pilot else (6553600 if expanded else 4194304,60)
     v = row["verified"]
     digest,stream = log
     check(row["keys"]==v["checked"]==v["persistent"]==sum(p[0] for p in expected)==count
@@ -102,6 +105,10 @@ def check_run(row,expected,log,pages,*,pilot=False,initial=False,timing=False):
 def audit(row,expected,log,*,pilot=False,initial=False,timing=False):
     pages = 12288 if pilot else 300032
     check_run(row,expected,log,pages,pilot=pilot,initial=initial,timing=timing)
+    return unwrapped(row,expected,pages)
+
+
+def unwrapped(row,expected,pages):
     opened,final = row["open_io"],row["final_io"]
     rows = []
     for i,(keys,groups,packed,sets,large) in enumerate(expected):

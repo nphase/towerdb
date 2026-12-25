@@ -45,22 +45,33 @@ def replay_windows(span,retired,data,wraps):
 def audit(row,expected,log,*,pilot=False):
     pages = 6144 if pilot else FULL_PAGES
     check_run(row,expected,log,pages,pilot=pilot)
-    span = pages-ROTATION-2
-    threshold = trigger(pages-ROTATION,95)
+    check_settlement(row,expected)
+    return wrapped(row,expected,pages,full_pass=not pilot)
+
+
+def check_settlement(row,expected):
     q = row["settlement"]
     for phase in ("stop","quiet","confirmed"):
         check_sample(q[phase])
     check(q["quiet"]==q["confirmed"] and idle(q["quiet"],row["keys"])
           and q["elapsed_ns"]>=HOLD_NS and len(row["cleaning"])==4,"unstable finish")
-    opened = row["open_io"]
-    rows = []
-    for i,(keys,groups,packed,sets,large) in enumerate(expected):
-        old,r,c = (row[k][i] for k in ("loaded","replay","cleaning"))
+    for i,(keys,*_) in enumerate(expected):
+        old = row["loaded"][i]
         stop,last = q["stop"][i],q["quiet"][i]
         check(all(old[k]==last[k] for k in old if k!="probe_reads") and stop["keys"]==keys
               and all(stop[k]<=last[k] for k in ("pages_written","commit_generations","ring_wraps",
                       "ring_async_commits","ring_retired_pages","ring_relocated_pages")),
               "inconsistent cleaning snapshots")
+
+
+def wrapped(row,expected,pages,*,full_pass):
+    span = pages-ROTATION-2
+    threshold = trigger(pages-ROTATION,95)
+    opened = row["open_io"]
+    rows = []
+    for i,(_,groups,packed,sets,large) in enumerate(expected):
+        old,r,c = (row[k][i] for k in ("loaded","replay","cleaning"))
+        last = row["settlement"]["quiet"][i]
         clean,retired,moved = (last[k] for k in ("ring_async_commits","ring_retired_pages",
                                                  "ring_relocated_pages"))
         saved,extents = c["ring_packed_pages_saved"],c["ring_async_extents"]
@@ -78,7 +89,7 @@ def audit(row,expected,log,*,pilot=False):
         check((sets+7)//8<=foreground<=sets and foreground+2*large<=appended<=sets+2*large
               and walked==retired+data and packed<threshold and 0<data<threshold
               and wraps>0 and walked//span<=wraps<=walked//(span-2)
-              and (pilot or retired>=span),
+              and (not full_pass or retired>=span),
               "wrong publication, occupancy or wrap count")
         check(r["windows"] in replay_windows(span,retired,data,wraps),"wrong split replay coverage")
         # Retiring the old copy can remove a full-key probe on replay.

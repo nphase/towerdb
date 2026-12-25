@@ -1,0 +1,77 @@
+{
+  "binaries": {
+    "previous": "68c4c09ce7515f620b960340976aaee5222fd5c28c335eddd55992e878d5b4d2",
+    "seastar": "8714e8fdd7deb6b92d5acaae1038dbf33c3f8e21c23cb3c9b533b04628b1e11d",
+    "towerd": "6a818f6d8c8838669b1126231adec4244e016220cf868f479739bc0ca450c219"
+  },
+  "runs": [
+    {
+      "commits": 144,
+      "image": "b307ed01cac08b21cbfcc7dd03bf38a68722c31a6371b44de1eec1f2c54edfb3",
+      "pages": 720,
+      "scans": [
+        {
+          "checked": 4096,
+          "reader": "seastar",
+          "writes": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "checked": 4096,
+          "reader": "previous",
+          "writes": [
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "writer": "native",
+      "writes": [
+        3543040,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "commits": 144,
+      "image": "b307ed01cac08b21cbfcc7dd03bf38a68722c31a6371b44de1eec1f2c54edfb3",
+      "pages": 720,
+      "scans": [
+        {
+          "checked": 4096,
+          "reader": "native",
+          "writes": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "checked": 4096,
+          "reader": "previous",
+          "writes": [
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "writer": "seastar",
+      "writes": [
+        3543040,
+        0,
+        0,
+        0
+      ]
+    }
+  ]
+}

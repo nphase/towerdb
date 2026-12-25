@@ -175,6 +175,8 @@ Choose the smallest depth that meets the tail target at the required rate. If no
 
 [TowerDB tested groups of up to eight already queued SETs](stalls.md#sharing-publication-between-queued-sets) without a timer. The two barriers remained in place, each changed key remained fenced, and 54 additional interruption cases checked recovery. Grouping eliminated only 423 of 68,390 potential timed publications and had inconsistent effects on read latency. Keep single-command publication as the SPDK default. Reconsider grouping for a workload with higher concurrent write demand and repeat under the same durability contract.
 
+[Reusing the records already in each publication](append-packing.md) saved 36.38% of initial data pages without a batching timer. Counting both bytes and I/Os mattered. Load commands rose 7.54% and startup load times moved in opposite directions across the two pairs. At 6,553,600 keys the cleaner copied 28.18 pages per net page freed. Measure spare capacity through several cleaning cycles before trading it for more records.
+
 ## Decision rule
 
 Use the [85/15 workload](performance.md#hot-and-cold-get-workload) with 8 KiB values, durable writes and verified responses. Reverse trial order, repeat with uniform traffic and a working set larger than cache, and include checkpoint activity. Report scheduled GET P99 and P99.9, SET P99, achieved rate, rejections and CPU cost together. Keep changes experimental if a gain disappears on reversal, drops requests, delays maintenance indefinitely or weakens acknowledged-write recovery. RAM-backed tests establish ordering. Physical NVMe latency and power-loss behavior require separate validation.

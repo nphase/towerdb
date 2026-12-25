@@ -31,7 +31,7 @@ struct Batch {
             pairs = wire = 0;
         }
     }
-    void append(Owner& out, size_t value) {
+    void append(Owner& out, size_t value, bool pack) {
         // Two bulk strings with 3-digit lengths, except 8192.
         const auto bytes = 256 + value + 16 + (value == 8192);
         if (pairs == 32 || wire + bytes > 65536 - 32)
@@ -40,7 +40,8 @@ struct Batch {
         ++pairs;
         ++out.keys;
         const auto record = 20 + 256 + value;
-        if (used > page - 16 || used + record > 3 * page)
+        const auto room = pack ? (page - record % page) % page : 3 * page - record;
+        if (used > page - 16 || used > room)
             seal(out);
         used += record;
         if (used >= page)
@@ -50,11 +51,13 @@ struct Batch {
 } // namespace
 
 int main(int argc, char** argv) {
-    const bool pilot = argc == 2 && tower::View(argv[1]) == "--pilot";
+    const bool pack = argc >= 2 && tower::View(argv[argc - 1]) == "--pack-appends";
+    const auto profile = argc == 2 + int(pack) ? tower::View(argv[1]) : tower::View{};
+    const bool pilot = profile == "--pilot", expanded = profile == "--expanded";
     const bool windows = argc == 2 && tower::View(argv[1]) == "--window-pages";
-    if (argc != 1 && !pilot && !windows)
+    if (argc != 1 + int(pack) && !pilot && !windows && !expanded)
         return 2;
-    const size_t count = pilot ? 65536 : 4194304;
+    const size_t count = pilot ? 65536 : expanded ? 6553600 : 4194304;
     const size_t commands = (pilot ? 5 : 60) * 16000;
     std::array<Owner, 4> owners{};
     std::array<std::array<Batch, 4>, 8> pending{};
@@ -67,7 +70,7 @@ int main(int argc, char** argv) {
             key[j] = char(id >> (j * 8));
         auto i = tower::owner_for(key, owners.size());
         route[id] = uint8_t(i);
-        pending[id % 8][i].append(owners[i], width(id));
+        pending[id % 8][i].append(owners[i], width(id), pack);
     }
     for (auto& worker : pending)
         for (size_t i = 0; i < owners.size(); ++i)

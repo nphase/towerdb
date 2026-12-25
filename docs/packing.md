@@ -4,6 +4,8 @@
 
 ## Packing new writes
 
+[Six live trials](append-packing.md) compare initial page counts, cleaning costs and recovery. A [separate sizing run](append-packing.md#sizing-100-billion-mixed-records) routes all 100 billion 256-byte keys with the same mix of values.
+
 With `--ring --pack-appends`, a pending prefix can share the next record's extent only when its 16-byte header fits in the first page and the resulting extent uses no more pages than the next record would need alone. For example, a 3,776-byte record followed by a 788-byte record would normally spill into a second 4 KiB page and seal it. Starting the second record on the next page costs the same two pages and leaves 3,308 bytes for following records in that publication. A long record can still absorb a prefix when the combined bytes fit its two or three pages.
 
 The policy changes where the [engine](../src/engine.cpp) seals a page. It preserves insertion order, publication groups, the two durability barriers and the on-disk format. Existing conservative space checks still reserve each record separately before admitting a batch. The policy does not collect more requests or pack across commits. A series of individually committed short SETs still costs one data page per SET. It can create more extents, so compare `mset_commands` together with `mset_pages`. [Combining adjacent writes](mset-runs.md) and packing during cleanup can be selected independently.

@@ -136,15 +136,24 @@ def settle(client,count,info):
     raise ValueError("cleanup did not settle within ten minutes")
 
 
-def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=False,work=False,wrap=False):
+def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=False,work=False,
+             wrap=False,append_test=None):
     from resume_capacity import HOST, certificates, four_controllers, kill, resident, serve, target
     from route_trial import measure
     from stream_check import verify
 
     count,pages,seconds = (65536,12288,5) if pilot else (4194304,300032,60)
+    if append_test=="expanded":
+        check(not pilot,"the expanded population is a full run")
+        count = 6553600
+    pack = append_test in ("packed","small","expanded")
+    wrap = wrap or bool(append_test)
     if wrap:
         check(not timing and not independent,"use the ordinary build for turnover")
-        pages = 6144 if pilot else 263168
+        if append_test=="small":
+            pages = 4608 if pilot else 171008
+        else:
+            pages = (6656 if append_test else 6144) if pilot else 263168
     check(shutil.disk_usage(root).free > pages*4096*OWNERS+64*1024**2, "insufficient shared memory")
     images = {root/f"disk{i}":uuid.uuid4() for i in range(OWNERS)}
     for path in images:
@@ -173,7 +182,8 @@ def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=F
     folder = out.with_suffix(".clocks") if timing else None
     with recordings(folder,seconds*RATE,data,wire,progress,work) as (device_opts,server_opts,fd), \
             target(root,images,"load",**device_opts) as device:
-        with serve(OWNERS,"--initialize",*options,**settings,**server_opts) as (proc,client):
+        load_options = [*options,"--pack-appends"] if pack else options
+        with serve(OWNERS,"--initialize",*load_options,**settings,**server_opts) as (proc,client):
             check(client.dbsize()==0,"target is not empty")
             print("START",count,flush=True)
             if timing:
@@ -198,6 +208,11 @@ def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=F
             check(client.dbsize()==count,"missing record")
             if not wrap:
                 info = client.info()
+            if append_test:
+                check(info["pack_appends"]==int(pack),"wrong append packing mode")
+                data["append"] = dict(trial=append_test,enabled=info["pack_appends"],
+                                      preload=[{k:info[f"reactor_{i}_mset_{k}"] for k in
+                                                ("commits","extents","pages","commands")} for i in range(OWNERS)])
             data["loaded"] = snapshot(info)
             check(info["independent_gets"]==info["resume_gets"]==int(independent)
                   and not info["maintenance_gets"],"wrong owner scheduling policy")
@@ -217,6 +232,9 @@ def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=F
             data["ready_ns"] = time.monotonic_ns()-before
             info = client.info()
             data["reopened"] = snapshot(info)
+            if append_test:
+                check(not info["pack_appends"],"must reopen without append packing")
+                data["append"]["reopened"] = info["pack_appends"]
             data["open_io"] = device()
             data["replay"] = [{k:info[f"reactor_{i}_replay_{k}"] for k in ("ns","pages","windows","peak")}
                               for i in range(OWNERS)]
@@ -244,7 +262,10 @@ if __name__=="__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("out",type=Path)
     cli.add_argument("--pilot",action="store_true")
-    cli.add_argument("--wrap",action="store_true",help="use smaller namespaces with scaled, packed cleaning")
+    geometry = cli.add_mutually_exclusive_group()
+    geometry.add_argument("--wrap",action="store_true",help="use smaller namespaces with scaled, packed cleaning")
+    geometry.add_argument("--append-test",choices=("control","packed","small","expanded"),
+                          help="compare append packing at equal capacity, on smaller images or with more keys")
     cli.add_argument("--timing",action="store_true",help="use the isolated packed timing build")
     cli.add_argument("--transport",action="store_true",help="also record NVMe/TCP send and receive calls")
     cli.add_argument("--poll-group",action="store_true",help="add NVMe/TCP calls and target epoll intervals")
@@ -265,4 +286,4 @@ if __name__=="__main__":
         progress = args.poll_group or args.target_work
         wire = args.transport or progress
         exercise(Path(folder),args.out,args.pilot,args.timing or wire,args.independent,wire,progress,
-                 args.target_work,args.wrap)
+                 args.target_work,args.wrap,args.append_test)
