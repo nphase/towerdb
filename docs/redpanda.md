@@ -185,7 +185,7 @@ Choose the smallest depth that meets the tail target at the required rate. If no
 
 [The sparse workload client](sparse-acks.md#how-the-client-checks-acknowledgments) gives each socket a separate preallocated table and sorts only after the run. At 8,650,752 keys this kept a minute's acknowledgment table to 15.36 MB. The live run still missed the GET target with cleaning idle. Account for the client queue separately from reply time when evaluating storage or reactor changes.
 
-[Carrying versions across intervals](sparse-epochs.md) keeps the SQLite lookup and ledger updates outside timed client work. The tradeoff is a pause between intervals while the client prepares the next schedule. Count that time separately before using this approach for a sustained throughput claim. A continuous test needs an uninterrupted arrival stream and a bounded queue for preparing future versions.
+[Carrying versions across intervals](sparse-epochs.md) keeps the SQLite lookup and ledger updates outside timed client work. The tradeoff is a pause between intervals while the client prepares the next schedule. The [continuous follow-up](continuous.md) precomputes versions and uses one 4 KiB buffer per connection. It measures read stalls and includes waiting for earlier replies across boundaries. This makes a finite schedule possible with fixed client buffers. It requires scratch space proportional to the total command count and invalidates the run on any refused write.
 
 ## Decision rule
 

@@ -26,17 +26,21 @@ def validate(name,row,shape,history,summary):
           cut*p.rate<=history[-1]["replies"]<p.operations and
           0<=summary["pending_sets"]<=history[-1]["unresolved"]<=p.clients,
           "unexpected workload or interrupted prefix")
+    check(pilot or sum(e["replies"] for e in history[:-1])>STRIDE,"missing extended workload")
+    validate_storage(row,shape,p,summary,p.epochs-1)
+
+
+def validate_storage(row,shape,p,summary,snapshots):
     v = row["verification"]
     check(v["checked"]==p.keys and v["pending_attempted"]+v["pending_previous"]==summary["pending_sets"]
           and min(v["pending_attempted"],v["pending_previous"])>=0 and
           v==dict(summary,checked=p.keys,pending_previous=v["pending_previous"],
                   pending_attempted=v["pending_attempted"]),"inconsistent recovery")
-    check(pilot or sum(e["replies"] for e in history[:-1])>STRIDE,"missing extended workload")
     check(len(row["images"])==len(set(row["images"]))==4 and set(row["binaries"])=={"towerd","latency"}
           and all(len(bytes.fromhex(h))==32 for h in [*row["images"],*row["binaries"].values()])
           and row["ready_ns"]>0,"invalid image or executable evidence")
     completed = row["completed"]
-    check(shape["count"]==p.keys and len(completed)==p.epochs-1 and len(row["recovered"])==4 and
+    check(shape["count"]==p.keys and len(completed)==snapshots and len(row["recovered"])==4 and
           all(len(s)==4 for s in completed),"missing storage owner")
     for event in ("written","read"):
         io = row[event]
@@ -60,7 +64,7 @@ def validate(name,row,shape,history,summary):
             old = obs
         check(not old["pages_written"] and row["read"]["num_read_ops"][i]>=owner["keys"],
               "missing cold reads or storage changed")
-    check(pilot or min(o["ring_retired_pages"] for o in completed[-1])>=row["pages"]-514,
+    check(not completed or p.keys==65536 or min(o["ring_retired_pages"] for o in completed[-1])>=row["pages"]-514,
           "not all owners reused a log")
 
 

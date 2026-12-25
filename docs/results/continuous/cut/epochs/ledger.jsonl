@@ -1,0 +1,6 @@
+{"format":2,"plan":{"clients":16,"epochs":4,"hot":0,"keys":1048576,"owners":4,"percent":0,"rate":16000,"seconds":90,"workers":2}}
+{"changed":195448,"epoch":0,"hits":0,"index_bytes":2580480,"lookup_ns":0,"prepare_ns":963132917,"queries":0}
+{"changed":195903,"epoch":1,"hits":205624,"index_bytes":4665344,"lookup_ns":1715802991,"prepare_ns":2912855459,"queries":1105157}
+{"changed":194983,"epoch":2,"hits":374924,"index_bytes":6598656,"lookup_ns":1848432159,"prepare_ns":3081963627,"queries":1106464}
+{"changed":195682,"epoch":3,"hits":509428,"index_bytes":8249344,"lookup_ns":1930327634,"prepare_ns":3169439502,"queries":1105207}
+{"epoch":0,"sha256":"8e5ced67de3b4243fd313dc3db2c7dd777206745e96f20ccc57ffa159e81c8a8","status":4}

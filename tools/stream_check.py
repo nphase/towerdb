@@ -289,7 +289,23 @@ def verify_changes(f, versions, keys):
     return digest
 
 
-def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wait_ms, *, epoch=None):
+def check_version_window(w,second,gets,rate,backlog,rss,counts):
+    check(w["second"] == second+1 and w["gets"] == gets and w["sets"] == rate-gets and
+          not w["refused"] and w["backlog"] <= backlog+rate and w["peak_kib"] >= max(1,rss) and
+          w["own_late"] <= w["late"] <= gets and w["late"]-w["own_late"] <= w["blocked_ns"] and
+          bool(w["set_p99_ns"]) == (rate>gets) and bool(w["p99_ns"]) == bool(gets) and
+          w["blocked_ns"]+w["other_ns"] <= gets*w["max_ns"] and
+          max(w["dispatch_p99_ns"],w["rtt_p99_ns"]) <= w["p99_ns"] <= w["p999_ns"] <= w["max_ns"],
+          "inconsistent versioned window")
+    if gets:
+        counts.add(w)
+    else:
+        check(not w["max_ns"], "latency without GETs")
+        counts.seconds += 1
+        counts.streak = 0
+
+
+def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wait_ms, *, epoch=None, flow=None):
     """Replay dense histories or track only keys with acknowledged writes."""
     from cache_schedule import generator, payload
     from pcie_tail import bin_floor
@@ -309,8 +325,11 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
               and not epoch.changes, "invalid sparse epoch replay")
         plan.update(sparse_epoch=index)
     version_base = index * 4194304
+    if flow is not None:
+        check(sparse and client is None and epoch is None and p == flow.header(), "invalid continuous stream")
+        plan.update(epoch_seconds=flow.plan.seconds)
     if sparse:
-        check(variable and rate*duration <= 4194304, "invalid sparse schedule")
+        check(variable and rate*plan.get("epoch_seconds",duration) <= 4194304, "invalid sparse schedule")
         plan.update(sparse_acks=1)
     if variable:
         owners = p.get("preload_owners",0)
@@ -353,6 +372,12 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
         name,*parts = f.readline().split() or [""]
         check(name == "WINDOW", "incomplete or refused version stream")
         w = fields(parts)
+        if flow is not None and second % flow.plan.seconds == 0:
+            interval = second // flow.plan.seconds
+            flow.begin(interval)
+            if interval:
+                seed = interval*2048
+                draws = [(generator(seed+42+i),generator(seed+1042+i)) for i in range(sockets)]
         start,end = second*rate,(second+1)*rate
         # Preserve the per-connection generators across non-divisible
         # second boundaries. A key can only be read or written by its lane.
@@ -365,31 +390,26 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
                 read = rng(32)%100 < 85
                 if variable:
                     widths[version_width(k)]["gets" if read else "sets"] += 1
+                if flow is not None:
+                    flow.observe(lane,j%flow.plan.operations,k,read)
                 if read:
                     gets += 1
                     hot += int(frequent)
-                    updated += version_at(k) != 0
-                else:
+                    if flow is None:
+                        updated += version_at(k) != 0
+                elif flow is None:
                     versions[k] = version_base+j+1
-        check(w["second"] == second+1 and w["gets"] == gets and w["sets"] == rate-gets and
-              not w["refused"] and w["backlog"] <= backlog+rate and w["peak_kib"] >= max(1,rss) and
-              w["own_late"] <= w["late"] <= gets and w["late"]-w["own_late"] <= w["blocked_ns"] and
-              bool(w["set_p99_ns"]) == (rate>gets) and bool(w["p99_ns"]) == bool(gets) and
-              w["blocked_ns"]+w["other_ns"] <= gets*w["max_ns"] and
-              max(w["dispatch_p99_ns"],w["rtt_p99_ns"]) <= w["p99_ns"] <= w["p999_ns"] <= w["max_ns"],
-              "inconsistent versioned window")
-        if gets:
-            counts.add(w)
-        else:
-            check(not w["max_ns"], "latency without GETs")
-            counts.seconds += 1
-            counts.streak = 0
+        check_version_window(w,second,gets,rate,backlog,rss,counts)
         rss,backlog = w["peak_kib"],w["backlog"]
         maximum,peak = max(maximum,w["max_ns"]),max(peak,backlog)
         blocked += w["blocked_ns"]
         other += w["other_ns"]
         own += w["own_late"]
         over += w["p99_ns"] >= TARGET_NS
+        if flow is not None:
+            flow.window(w)
+            if (second+1)%flow.plan.seconds==0:
+                flow.complete()
 
     # Consume the fixed summary format in order and check each bounded
     # ACK chunk as it arrives. Never keep one Python object per reply.
@@ -409,13 +429,16 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
     dispatch = take("DISPATCH")
     reads = take("GET")
     take("GET_SUM")
-    history = take("HISTORY")
-    changed = len(versions) if sparse else keys-versions.count(0)
-    check(history == dict(changed_keys=changed,updated_gets=updated),
-          "wrong versioned read history")
-    if sparse:
-        digest = verify_changes(f,versions,keys)
+    if flow is not None:
+        history,digest = flow.finish(f)
     else:
+        history = take("HISTORY")
+        changed = len(versions) if sparse else keys-versions.count(0)
+        check(history == dict(changed_keys=changed,updated_gets=updated),
+              "wrong versioned read history")
+    if flow is None and sparse:
+        digest = verify_changes(f,versions,keys)
+    elif flow is None:
         digest = hashlib.sha256()
         for base in range(0,keys,256):
             prefix,offset,*values = f.readline().split() or ["",""]

@@ -1,0 +1,89 @@
+{
+  "bytes": 92160080,
+  "intervals": [
+    {
+      "changed": 216606,
+      "epoch": 0,
+      "hits": 0,
+      "index_bytes": 3522560,
+      "lookup_ns": 0,
+      "prepare_ns": 1758226834,
+      "queries": 0
+    },
+    {
+      "changed": 216402,
+      "epoch": 1,
+      "hits": 3,
+      "index_bytes": 7016448,
+      "lookup_ns": 2008843881,
+      "prepare_ns": 3890864500,
+      "queries": 1223598
+    },
+    {
+      "changed": 215785,
+      "epoch": 2,
+      "hits": 3,
+      "index_bytes": 10727424,
+      "lookup_ns": 2193356341,
+      "prepare_ns": 4233033416,
+      "queries": 1224214
+    },
+    {
+      "changed": 216774,
+      "epoch": 3,
+      "hits": 8,
+      "index_bytes": 14508032,
+      "lookup_ns": 2559748767,
+      "prepare_ns": 4962641417,
+      "queries": 1223225
+    },
+    {
+      "changed": 215381,
+      "epoch": 4,
+      "hits": 9,
+      "index_bytes": 18239488,
+      "lookup_ns": 2943084806,
+      "prepare_ns": 5518618417,
+      "queries": 1224618
+    },
+    {
+      "changed": 216026,
+      "epoch": 5,
+      "hits": 18,
+      "index_bytes": 21958656,
+      "lookup_ns": 3399681497,
+      "prepare_ns": 6413186167,
+      "queries": 1223971
+    },
+    {
+      "changed": 216254,
+      "epoch": 6,
+      "hits": 13,
+      "index_bytes": 25677824,
+      "lookup_ns": 3198308409,
+      "prepare_ns": 6114405042,
+      "queries": 1223745
+    },
+    {
+      "changed": 215883,
+      "epoch": 7,
+      "hits": 15,
+      "index_bytes": 29478912,
+      "lookup_ns": 4080715346,
+      "prepare_ns": 7276246959,
+      "queries": 1224115
+    }
+  ],
+  "plan": {
+    "clients": 16,
+    "epochs": 8,
+    "hot": 0,
+    "keys": 100000000000,
+    "owners": 4,
+    "percent": 0,
+    "rate": 16000,
+    "seconds": 90,
+    "workers": 2
+  },
+  "sha256": "d97ea99277ae76d194e18a50bae52a26df30c02f210e6d2e537e7b620fc5e3d4"
+}

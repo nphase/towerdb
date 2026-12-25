@@ -47,10 +47,12 @@ class Plan:
     def operations(self):
         return self.seconds*self.rate
 
-    def args(self,index,connection):
-        args = ["--versioned-mix","--sparse-acks","--sparse-epoch",str(index),str(self.owners),
+    def args(self,index,connection,*,continuous=False):
+        mode = ["--sparse-continuous",str(self.seconds)] if continuous else ["--sparse-epoch",str(index)]
+        duration = self.epochs*self.seconds if continuous else self.seconds
+        args = ["--versioned-mix","--sparse-acks",*mode,str(self.owners),
                 "--windows-stream","--poll-workers",str(self.workers),*connection,str(self.clients),
-                str(self.rate),str(self.seconds),str(self.keys),"8192"]
+                str(self.rate),str(duration),str(self.keys),"8192"]
         return args + ([str(self.hot),str(self.percent)] if self.hot else [])
 
     def header(self,index):
@@ -199,11 +201,27 @@ def receipt(path,index,status):
     return dict(epoch=index,status=status,sha256=digest.hexdigest())
 
 
-def write(root,plan,client,run,*,scratch=None,report=print):
-    """Use one surviving client and exclusive ownership of an empty test population."""
+def preflight(plan,client):
     info = client.info()
     require(info.get("durability")=="durable" and client.dbsize()==0,"need an empty durable database")
     require(int(info["shards"])==plan.owners,"different owner count")
+
+
+def seal(path,log,status):
+    log.flush()
+    os.fsync(log.fileno())
+    require(status in (0,4),f"unverified client failure for {path.name}, status {status}")
+    log.seek(0)
+    with path.open("xb") as raw:
+        with gzip.GzipFile(filename="",mode="wb",fileobj=raw,mtime=0) as dst:
+            shutil.copyfileobj(log,dst)
+        raw.flush()
+        os.fsync(raw.fileno())
+
+
+def write(root,plan,client,run,*,scratch=None,report=print):
+    """Use one surviving client and exclusive ownership of an empty test population."""
+    preflight(plan,client)
     root.mkdir(mode=0o700)
     with (root/"ledger.jsonl").open("x",encoding="ascii") as journal,state(scratch) as db:
         record(journal,dict(format=1,plan=asdict(plan)))
@@ -214,15 +232,7 @@ def write(root,plan,client,run,*,scratch=None,report=print):
                 epoch.prepare(prior)
                 prior.seek(0)
                 status = run(index,prior,log)
-                log.flush()
-                os.fsync(log.fileno())
-                require(status in (0,4),f"unverified client failure in epoch {index}, status {status}")
-                log.seek(0)
-                with path.open("xb") as raw:
-                    with gzip.GzipFile(filename="",mode="wb",fileobj=raw,mtime=0) as dst:
-                        shutil.copyfileobj(log,dst)
-                    raw.flush()
-                    os.fsync(raw.fileno())
+                seal(path,log,status)
             with gzip.open(path,"rt",encoding="ascii") as stream:
                 result = epoch.apply(stream,status)
             record(journal,receipt(path,index,status))
@@ -295,6 +305,7 @@ def main():
     for name in ("write","verify","audit"):
         cmd = commands.add_parser(name)
         cmd.add_argument("directory",type=Path)
+        cmd.add_argument("--continuous",action="store_true",help="one arrival clock across all intervals")
         cmd.add_argument("--scratch",type=Path,help="disk space for a disposable index of changed IDs")
         if name!="audit":
             cmd.add_argument("host")
@@ -307,22 +318,27 @@ def main():
             for k in ("rate","clients","workers","owners","hot","percent"):
                 cmd.add_argument("--"+k,type=int,default=getattr(Plan,k))
     args = parser.parse_args()
+    if args.continuous:
+        from continuous import arguments, audit as replay, write as launch
+    else:
+        launch,replay = write,audit
     def emit(row):
         print(json.dumps(row,sort_keys=True),flush=True)
     if args.action=="audit":
-        emit(audit(args.directory,scratch=args.scratch,report=emit))
+        emit(replay(args.directory,scratch=args.scratch,report=emit))
         return 0
     with connect(args) as client:
         if args.action=="verify":
-            emit(audit(args.directory,client,scratch=args.scratch,report=emit))
+            emit(replay(args.directory,client,scratch=args.scratch,report=emit))
             return 0
         plan = Plan(**{k:vars(args)[k] for k in Plan.__annotations__})
         connection = ["--tls",args.host,args.certs/"server-ca.crt",args.certs/"client.crt",
                       args.certs/"client.key",str(args.port)]
         def run(index,prior,log):
-            return subprocess.run([args.latency.resolve(),*plan.args(index,connection)],
+            options = arguments(plan,connection) if args.continuous else plan.args(index,connection)
+            return subprocess.run([args.latency.resolve(),*options],
                                   stdin=prior,stdout=log).returncode
-        return write(args.directory,plan,client,run,scratch=args.scratch,report=emit)
+        return launch(args.directory,plan,client,run,scratch=args.scratch,report=emit)
 
 
 if __name__=="__main__":

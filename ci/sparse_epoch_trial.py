@@ -20,12 +20,24 @@ from replay_trial import digest
 sys.path[1:1] = [str(ROOT/"tests"),str(ROOT/"tools")]
 
 
-def cut(proc,writer,log,seconds):
+def cut(proc,writer,log,seconds,observed=None):
     limit = time.monotonic()+600
+    previous = gap_at = time.monotonic_ns()
+    gap = 0
     with Path(log.name).open("rb") as observations:
         while True:
             offset = observations.tell()
             line = observations.readline()
+            if observed is not None:
+                now = time.monotonic_ns()
+                if now-previous>gap:
+                    gap,gap_at = now-previous,previous
+                previous = now
+                if line.endswith(b"\n") and line.startswith((b"PRELOAD ",b"WINDOW ")):
+                    # Independent observer on CPU 9. These timestamps
+                    # describe when output was seen, never a request RTT.
+                    observed.append([now,time.time_ns(),gap_at,gap])
+                    gap = 0
             if line.startswith(f"WINDOW second={seconds} ".encode()) and line.endswith(b"\n"):
                 break
             check(proc.poll() is None and writer.poll() is None and time.monotonic()<limit,
@@ -40,10 +52,12 @@ def cut(proc,writer,log,seconds):
     check(writer.wait(10)==-signal.SIGKILL,"expected process loss")
 
 
-def exercise(root,out,pilot):
+def exercise(root,out,pilot,continuous=False,drain=False):
     from resume_capacity import HOST, certificates, env, four_controllers, kill, serve, target
     from sparse_epochs import Plan, audit, write
-    p = Plan(65536,3,3) if pilot else Plan(1048576,4,90)
+    if continuous:
+        from continuous import arguments, audit, write
+    p = Plan(65536,3,3) if pilot else Plan(1048576,3 if drain else 4,90)
     pages = 4608 if pilot else 45056
     out.mkdir()
     result = dict(plan=asdict(p),pages=pages,binaries={k:digest(Path(k)) for k in ("latency","towerd")})
@@ -63,29 +77,37 @@ def exercise(root,out,pilot):
     journal = out/"epochs"
     result["completed"] = []
     result["cut_second"] = 1 if pilot else 3
+    if continuous:
+        result["cut_second"] = 0 if drain else (p.epochs-1)*p.seconds+result["cut_second"]
+        if not pilot and not drain:
+            result["observed"] = []
     with target(root,images,"write") as device:
         with serve(4,"--initialize",*options,"--pack-appends","--pack-reclaim-records",
                    "--ring-start-pct","90",**settings) as (writer,client):
             def run(index,prior,log):
-                cmd = ["taskset","-c","10,11","./latency",*p.args(index,connection)]
+                args = arguments(p,connection) if continuous else p.args(index,connection)
+                cmd = ["taskset","-c","10,11","./latency",*args]
                 print("START",index,flush=True)
                 with subprocess.Popen(cmd,env=env,stdin=prior,stdout=log) as proc:
                     try:
-                        if index==p.epochs-1:
-                            cut(proc,writer,log,result["cut_second"])
+                        if not drain and (continuous or index==p.epochs-1):
+                            cut(proc,writer,log,result["cut_second"],result.get("observed"))
                         status = proc.wait(900)
                     finally:
                         if proc.poll() is None:
                             kill(proc)
-                if index<p.epochs-1:
+                if drain or (not continuous and index<p.epochs-1):
                     check(status==0,"early interruption")
                     result["completed"].append(snapshot(client.info()))
+                if drain:
+                    kill(writer)
                 return status
 
             def emit(row):
                 print(json.dumps(row,sort_keys=True),flush=True)
 
-            check(write(journal,p,client,run,scratch=root,report=emit)==4,"expected interrupted client")
+            check(write(journal,p,client,run,scratch=root,report=emit)==(0 if drain else 4),
+                  "unexpected client outcome")
         result["written"] = device()
     result["images"] = [digest(path) for path in images]
     with target(root,images,"read") as device:
@@ -109,10 +131,13 @@ if __name__=="__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("out",type=Path)
     cli.add_argument("--pilot",action="store_true")
+    cli.add_argument("--continuous",action="store_true")
+    cli.add_argument("--drain",action="store_true",help="kill after a complete continuous run")
     args = cli.parse_args()
+    check(not args.drain or args.continuous,"drain requires one continuous schedule")
     active = [p.parent.name for p in Path("/sys/class/net").glob("*/flags") if int(p.read_text(),16)&1]
     check(Path("/.dockerenv").is_file() and active==["lo"],"requires isolated Linux container")
     os.environ["PATH"] = "/opt/spdk/scripts:"+os.environ["PATH"]
     os.sched_setaffinity(0,{9})
     with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
-        exercise(Path(folder),args.out,args.pilot)
+        exercise(Path(folder),args.out,args.pilot,args.continuous,args.drain)

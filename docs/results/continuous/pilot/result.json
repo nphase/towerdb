@@ -1,0 +1,132 @@
+{
+  "binaries": {
+    "latency": "79786d8b2533e737eadb0feb584c11da0c7c1d496c61c9ecdc076e9c514314f0",
+    "towerd": "554f095cdc7b612d203353cc519ee8ad086f5f7387f2f5a5e0163f1c2d539ef1"
+  },
+  "completed": [],
+  "cut_second": 7,
+  "images": [
+    "aa731e6dd5375f1cca5ae14354141dcb8ff0d8528c3e982f79f43c1ee8352fed",
+    "e482a2db1d60963d5ac780c9ac6974df8c615c5651730be94a37b1d0e60321d0",
+    "6a7076048c132e2f69f7c478e6cd1ec8550c08325382bb5baeaa1294d6850099",
+    "68866535f2554ca2b010f9bf643f0ab102a4dc9b8f164c0493a09c4e78284780"
+  ],
+  "pages": 4608,
+  "plan": {
+    "clients": 16,
+    "epochs": 3,
+    "hot": 0,
+    "keys": 65536,
+    "owners": 4,
+    "percent": 0,
+    "rate": 16000,
+    "seconds": 3,
+    "workers": 2
+  },
+  "read": {
+    "bytes_read": [
+      156073984,
+      156844032,
+      155471872,
+      153710592
+    ],
+    "bytes_written": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "num_read_ops": [
+      33514,
+      33693,
+      33383,
+      32938
+    ]
+  },
+  "ready_ns": 227510167,
+  "recovered": [
+    {
+      "commit_generations": 7036,
+      "keys": 16441,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 3680,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 7067,
+      "keys": 16514,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 3679,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 7086,
+      "keys": 16382,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 3680,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 6907,
+      "keys": 16199,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 3679,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    }
+  ],
+  "verification": {
+    "acknowledged_sets": 16789,
+    "boundaries": [
+      0,
+      0
+    ],
+    "changed": 14797,
+    "checked": 65536,
+    "inherited_gets": 6620,
+    "interrupted": true,
+    "io": {
+      "blocks": 224,
+      "max_ns": 12583,
+      "read_ns": 419459
+    },
+    "pending_attempted": 0,
+    "pending_previous": 1,
+    "pending_sets": 1,
+    "replies": 112029,
+    "unresolved": 16,
+    "updated_gets": 11225,
+    "windows": 7
+  },
+  "written": {
+    "bytes_read": [
+      252628992,
+      253882368,
+      251547648,
+      248037376
+    ],
+    "bytes_written": [
+      85303296,
+      85704704,
+      85270528,
+      83828736
+    ],
+    "num_read_ops": [
+      41614,
+      41761,
+      41367,
+      40924
+    ]
+  }
+}

@@ -29,6 +29,7 @@
 #include "queue_origins.hpp"
 #include "sample_queue.hpp"
 #include "sparse_acks.hpp"
+#include "continuous.hpp"
 #include "poll_watch.hpp"
 #include <csignal>
 #include <cstring>
@@ -359,12 +360,15 @@ int main(int argc, char** argv) try {
     }
     int preload_owners = 0;
     bench::SparseEpoch epoch;
-    const bool series = sparse && argc > 3 && std::string_view(argv[1]) == "--sparse-epoch";
+    const bool continuous = sparse && argc > 3 && std::string_view(argv[1]) == "--sparse-continuous";
+    const bool series = continuous || (sparse && argc > 3 && std::string_view(argv[1]) == "--sparse-epoch");
+    uint64_t epoch_seconds = 0;
     if (series) {
         std::string_view number(argv[2]);
         auto end = number.data()+number.size();
-        auto [p,ec] = std::from_chars(number.data(), end, epoch.index);
-        if (ec != std::errc{} || p != end || epoch.index >= bench::SparseEpoch::limit)
+        auto [p,ec] = std::from_chars(number.data(), end, continuous ? epoch_seconds : epoch.index);
+        if (ec != std::errc{} || p != end || epoch.index >= bench::SparseEpoch::limit ||
+            (continuous && (!epoch_seconds || epoch_seconds > 604800)))
             return 2;
         --argc;
         ++argv;
@@ -572,7 +576,7 @@ int main(int argc, char** argv) try {
                "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
                "latency {--versioned-capacity | --versioned-mix [--sparse-acks] --preload-msetnx OWNERS} --windows-stream --poll-workers N [--watch-cpu N] "
                "[--auth | --tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
-               "latency --versioned-mix --sparse-acks --sparse-epoch INDEX OWNERS --windows-stream --poll-workers N "
+               "latency --versioned-mix --sparse-acks {--sparse-epoch INDEX | --sparse-continuous INTERVAL_SECONDS} OWNERS --windows-stream --poll-workers N "
                "{--auth | --tls HOST CA CERT KEY} PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
                "latency --trace-requests --versioned-capacity --windows-gaps --poll-workers N "
                "[--tls HOST CA CERT KEY] PORT SOCKETS RATE SECONDS KEYS 8192 [HOT_KEYS HOT_PCT]\n"
@@ -655,7 +659,7 @@ int main(int argc, char** argv) try {
     // bounded and use only a single outstanding request on each socket.
     // The streamed mixed-width run uses at most 64 MiB of ACKs. Keep
     // the existing 32 MiB ceiling for fixed-width and traced workloads.
-    if (versioned && ((sparse ? uint64_t(rate)*seconds > bench::SparseAcks::max_operations
+    if (versioned && ((sparse ? !continuous && uint64_t(rate)*seconds > bench::SparseAcks::max_operations
                              : keys > (variable ? 8388608 : 4194304)) || keys % clients || hot_keys % clients ||
                       !windows || pipeline_depth || trace_capacity ||
                       (version_stream && (!poll_workers || trace || dispatch_trace || watch_origin ||
@@ -668,7 +672,10 @@ int main(int argc, char** argv) try {
         epoch.load(std::cin, preload_owners, keys, clients, rate, seconds, hot_keys, hot_pct);
     std::vector<uint64_t> acknowledged(versioned && !sparse ? keys : 0);
     std::optional<bench::SparseAcks> changes;
-    if (sparse)
+    std::optional<bench::Continuous> flow;
+    if (continuous)
+        flow.emplace(seconds, epoch_seconds, preload_owners, keys, clients, rate, hot_keys, hot_pct);
+    else if (sparse)
         changes.emplace(clients, uint64_t(rate) * seconds);
     const auto version_at = [&](int lane, uint64_t key, size_t slot) {
         if (!sparse)
@@ -862,7 +869,9 @@ int main(int argc, char** argv) try {
         std::cout << " version_mix=1";
     if (sparse)
         std::cout << " sparse_acks=1";
-    if (series)
+    if (continuous)
+        std::cout << " epoch_seconds=" << epoch_seconds;
+    else if (series)
         std::cout << " sparse_epoch=" << epoch.index;
     if (read_seconds)
         std::cout << " read_seconds=" << read_seconds;
@@ -1176,6 +1185,8 @@ int main(int argc, char** argv) try {
                 l.record->empty = l.due_without_value ? 2 : int(l.waiting_value);
             l.waiting_value = l.due_without_value = false;
         }
+        if (flow)
+            flow->reseed(j, i, l.rng, l.cohort);
         uint64_t k = bench::draw_key(l.rng, keys);
         if (churn) {
             const auto logical = interval.mixed_slot(j);
@@ -1216,7 +1227,8 @@ int main(int argc, char** argv) try {
                 l.version_key = k;
                 if (variable)
                     l.width = version_class(k);
-                l.data = value(k, l.read ? version_at(i, k, j) : epoch.base() + uint64_t(j + 1));
+                l.data = value(k, flow ? flow->prepare(j, i, l.read) :
+                                  l.read ? version_at(i, k, j) : epoch.base() + uint64_t(j + 1));
             } else
                 l.data = ping ? std::string("+PONG\r\n") : value(k);
         }
@@ -1259,7 +1271,9 @@ int main(int argc, char** argv) try {
                              tower::scratch::stamp(finish), l.version_key, l.read ? 1u : 2u,
                              tower::owner_for(raw_key(l.version_key), 4)};
 #endif
-        if (versioned) {
+        if (flow)
+            updated_reads[i] += flow->confirm(i, l.version_key, l.read, accepted);
+        else if (versioned) {
             if (l.read)
                 updated_reads[i] += version_at(i, l.version_key, l.slot) != 0;
             else if (accepted) {
@@ -1900,7 +1914,7 @@ int main(int argc, char** argv) try {
         for (size_t j = 0; j < gaps.size(); ++j)
             worker_log->gap_end[j] = gaps[j].end;
 #endif
-    if (failed && series && !unexpected_failure) {
+    auto report_prefixes = [&] {
         // Every worker has stopped. Only the single pending exchange per
         // lane can be unresolved. Never include it in the confirmed map.
         for (int i = 0; i < clients; ++i) {
@@ -1909,12 +1923,21 @@ int main(int argc, char** argv) try {
             const auto count = m.gets + m.puts;
             if (m.refused || count != uint64_t(l.slot / clients))
                 throw std::runtime_error("inconsistent sparse interruption");
+            if (flow) {
+                flow->report(std::cout, i, count, m.puts, updated_reads[i], bool(l.pending), l.read);
+                continue;
+            }
             std::cout << "SPARSE_CUT lane=" << i << " replies=" << count << " sets=" << m.puts
                       << " updated=" << updated_reads[i] << " pending=" << bool(l.pending)
                       << " attempted=" << (l.pending && !l.read ? epoch.base() + l.slot + 1 : 0) << '\n';
         }
-        std::cout << "SPARSE_END changed=" << changes->finish() << '\n';
-        changes->write(std::cout, epoch.base());
+    };
+    if (failed && series && !unexpected_failure) {
+        report_prefixes();
+        if (!flow) {
+            std::cout << "SPARSE_END changed=" << changes->finish() << '\n';
+            changes->write(std::cout, epoch.base());
+        }
         flush_stream();
         std::cerr << "latency: interrupted sparse epoch, " << first_error << '\n';
         return 4;
@@ -2158,7 +2181,9 @@ int main(int argc, char** argv) try {
     std::cout << "DISPATCH after_get=" << totals.after_get << " after_set=" << totals.after_set
               << " blocked_ns=" << totals.blocked_ns << " other_ns=" << totals.other_ns << std::endl;
     report(ping ? "PING" : "GET", &all->gets);
-    if (versioned) {
+    if (flow)
+        report_prefixes();
+    else if (versioned) {
         uint64_t updated = 0;
         for (auto n : updated_reads)
             updated += n;

@@ -28,7 +28,7 @@ SETs count successful replies. Changed IDs count the distinct keys written withi
 
 The first three intervals completed **4,320,000 commands** before the interruption test began. The scheduled p99 ranged from 1.419 to 112.329 ms. Reply p99 also exceeded 250 µs in all three. Both three-second pilot intervals passed the scheduled deadline. The much shorter pilot would give a misleading picture of sustained performance.
 
-Preparation, reconnecting and replaying the ledger took place between intervals. The intervals have different schedules and starting populations of updated keys. This test cannot estimate a continuous 270-second percentile or qualify a 72-hour soak. Other development and tests shared the machine during parts of the run.
+Preparation, reconnecting and replaying the ledger took place between intervals. The intervals have different schedules and starting populations of updated keys. This test cannot estimate a continuous 270-second percentile or qualify a 72-hour soak. Other development and tests shared the machine during parts of the run. The [continuous follow-up](continuous.md) uses one client process and one arrival clock for all three schedules.
 
 ## Log reuse and restart
 

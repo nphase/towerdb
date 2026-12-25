@@ -12,6 +12,8 @@ See the [project update](docs/status.md) for all eight phases, the 100B-key capa
 
 [Tracking updates across intervals](docs/sparse-epochs.md) preserved the latest versions after 655,988 acknowledged SETs, at least 67 log lengths retired on every owner and a server interruption. All 1,048,576 records passed recovery. Scheduled GET p99 missed 250 µs in all three completed 90-second intervals.
 
+[One continuous 270-second test](docs/continuous.md) completed 4,320,000 commands and recovered all 1,048,576 records. Scheduled GET p99 was 405.799 ms. Waiting for earlier replies amplified four bursts that began 60 seconds apart. Even outside those bursts, late reads exceeded the budget.
+
 **Space pressure.** [All 6,553,600 mixed records](docs/append-packing.md) survived a restart of TowerDB and its RAM-backed target after 144,192 durable writes and 12 log wraps. Packing cut initial data pages by 36.38% at equal key counts. The 6.55 million key run cost 390.79 controller bytes per updated value byte and reached 1,018 ms scheduled GET p99. Packing remains opt-in.
 
 [Moving individual records during cleaning](docs/record-packing.md) cut controller writes after loading by 25.1% and 27.3% at 4,194,304 keys. All four restarts passed. The faster policy for GET p99 changed when we reversed test order.
