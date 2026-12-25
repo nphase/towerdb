@@ -92,7 +92,7 @@ template <class Clock> class BasicReactor {
         ReplyTarget* target;
         std::string reply;
         bool blocked = false, traced = false, multi_set = false;
-        size_t extents = 0;
+        size_t extents = 0, mset_pages = 0;
         size_t extra_reads = 0;
         Search search{};
     };
@@ -1184,6 +1184,7 @@ template <class Clock> class BasicReactor {
             if (writing->multi_set) {
                 ++mset_commits;
                 mset_extents += writing->extents;
+                mset_pages += writing->mset_pages;
                 mset_commands += writer->data_commands();
             }
             if (members) {
@@ -1638,7 +1639,7 @@ template <class Clock> class BasicReactor {
     size_t read_budget_stops = 0, group_budget_stops = 0;
     size_t shared_commits = 0, joined_sets = 0, largest_group = 0;
     size_t group_extents = 0, group_commands = 0;
-    size_t mset_commits = 0, mset_extents = 0, mset_commands = 0;
+    size_t mset_commits = 0, mset_extents = 0, mset_commands = 0, mset_pages = 0;
     size_t waiting() const { return queue.size(); }
     bool publishing() const { return writing || probing || mget || appending || reclaiming() || expiring(); }
     // A SET's final flush can immediately start cleaner reads. Another
@@ -2161,6 +2162,9 @@ template <class Clock> class BasicReactor {
                 writing.emplace(&target, std::move(reply));
                 writing->multi_set = multi;
                 writing->extents = db.staged.size();
+                if (multi)
+                    for (const auto& extent : db.staged)
+                        writing->mset_pages += extent.data.size() / page;
                 each_writer([&](ReplyTarget& w) {
                     if (w.request) {
                         writing->traced = true;

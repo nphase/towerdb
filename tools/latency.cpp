@@ -634,7 +634,9 @@ int main(int argc, char** argv) try {
         return 2;
     // A single socket owns every version of its keys. Keep the history
     // bounded and use only a single outstanding request on each socket.
-    if (versioned && (keys > 4194304 || keys % clients || hot_keys % clients ||
+    // The streamed mixed-width run uses at most 64 MiB of ACKs. Keep
+    // the existing 32 MiB ceiling for fixed-width and traced workloads.
+    if (versioned && (keys > (variable ? 8388608 : 4194304) || keys % clients || hot_keys % clients ||
                       !windows || pipeline_depth || trace_capacity ||
                       (version_stream && (!poll_workers || trace || dispatch_trace || watch_origin ||
                                           report_cpu >= 0 || (watch_cpu >= 0 && rate % clients))) ||

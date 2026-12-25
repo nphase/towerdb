@@ -286,7 +286,8 @@ def verify_versions(f, p, client, deadlines, timing, wait_bounds, population_wai
         plan["watch_cpu"] = p["watch_cpu"]
     if popular:
         plan.update(hot_keys=popular,hot_percent=pct)
-    check(p == plan and 1 <= p["poll_workers"] <= sockets <= min(64,keys) and keys <= 4194304 and
+    check(p == plan and 1 <= p["poll_workers"] <= sockets <= min(64,keys) and
+          keys <= (8388608 if variable else 4194304) and
           keys%sockets == popular%sockets == 0 and 0 <= popular < keys and
           (0 < pct < 100 if popular else not pct) and 1 <= rate <= 10**7 and
           1 <= duration <= 604800, "invalid version stream plan")

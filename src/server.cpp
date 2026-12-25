@@ -131,7 +131,7 @@ struct Config {
     }
 #endif
     bool async_appends = false, async_reclaim = false, async_expiry = false;
-    bool trace_reclaim_cpu = false, pack_reclaim = false, ring_cache = false;
+    bool trace_reclaim_cpu = false, pack_reclaim = false, pack_appends = false, ring_cache = false;
     bool protect_cache = false;
     bool coalesce_reclaim_reads = false, pace_reclaim = false, wide_reclaim = false;
     bool reclaim_feedback = false, reclaim_headroom = false, trim_prefix = false;
@@ -171,6 +171,10 @@ Config options(int argc, char** argv) {
         }
         if (k == "--protect-cache") {
             c.protect_cache = true;
+            continue;
+        }
+        if (k == "--pack-appends") {
+            c.pack_appends = true;
             continue;
         }
         if (k == "--pack-reclaim") {
@@ -573,6 +577,8 @@ Config options(int argc, char** argv) {
         throw std::invalid_argument("--protect-cache requires --ring-cache and --async-reclaim");
     if (c.pack_reclaim && c.format != Engine::Format::ring)
         throw std::invalid_argument("--pack-reclaim requires --ring");
+    if (c.pack_appends && c.format != Engine::Format::ring)
+        throw std::invalid_argument("--pack-appends requires --ring");
     if (c.reclaim_headroom && c.format != Engine::Format::ring)
         throw std::invalid_argument("--reclaim-headroom requires --ring");
     if (c.trim_prefix && (c.format != Engine::Format::ring || c.mode != "durable"))
@@ -1010,6 +1016,7 @@ struct Server {
         }
         if (inbox->mset_commits.load(std::memory_order_relaxed) != reactor->mset_commits) {
             inbox->mset_extents = reactor->mset_extents;
+            inbox->mset_pages = reactor->mset_pages;
             inbox->mset_commands = reactor->mset_commands;
             inbox->mset_commits = reactor->mset_commits;
         }
@@ -1359,6 +1366,7 @@ struct Server {
                 if (cfg.async_writes) {
                     field(prefix + "mset_commits", peer.mset_commits);
                     field(prefix + "mset_extents", peer.mset_extents);
+                    field(prefix + "mset_pages", peer.mset_pages);
                     field(prefix + "mset_commands", peer.mset_commands);
                 }
 #ifdef TOWER_TRIGGER_TRIAL
@@ -1753,6 +1761,7 @@ struct Server {
         field("reuse_reclaim_reads", cfg.reuse_reclaim_reads);
         field("yield_reclaim", cfg.yield_reclaim);
         field("pack_reclaim", cfg.pack_reclaim);
+        field("pack_appends", cfg.pack_appends);
         field("pace_groups", cfg.pace_groups);
         if (!group && cfg.pace_groups)
             field("ring_paced_groups", reactor->paced_groups);
@@ -1789,6 +1798,7 @@ struct Server {
         if (cfg.async_writes && !group) {
             field("mset_commits", reactor->mset_commits);
             field("mset_extents", reactor->mset_extents);
+            field("mset_pages", reactor->mset_pages);
             field("mset_commands", reactor->mset_commands);
         }
         field("group_extents", reactor ? reactor->group_extents : 0);
@@ -2620,6 +2630,8 @@ struct Server {
             engine->enable_expiry_budget(cfg.expiry_budget);
         if (cfg.pack_reclaim)
             engine->enable_reclaim_packing();
+        if (cfg.pack_appends)
+            engine->enable_append_packing();
 #ifdef TOWER_TRIGGER_TRIAL
         engine->ring_start(cfg.trial_pct(owner));
 #else

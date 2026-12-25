@@ -103,7 +103,7 @@ gzip -dc "$out/full.txt.gz" > "$out/client"
 python3 -B tools/stream_check.py --deadlines --timing --wait-bounds "$out/client"
 ```
 
-To run the client separately, use `--versioned-mix --preload-msetnx OWNERS --windows-stream --poll-workers N` with the same endpoint arguments as the [fixed-width version stream](versioned-stream.md). Supply 8192 as the maximum value size. The population must divide evenly across sockets, with at most 4,194,304 keys. The benchmark writes to the entire population. Use an empty, isolated database.
+To run the client separately, use `--versioned-mix --preload-msetnx OWNERS --windows-stream --poll-workers N` with the same endpoint arguments as the [fixed-width version stream](versioned-stream.md). Supply 8192 as the maximum value size. The population must divide evenly across sockets, with at most 8,388,608 keys in this streamed mixed-width mode. The client and verifier each use up to 64 MiB for version history. The fixed-width limit remains 4,194,304. The benchmark writes to the entire population. Use an empty, isolated database.
 
 To check the archived evidence, build `packed_pages` and run `python3 -B ci/packed_capacity.py build/packed_pages`. The [reporter](../ci/packed_capacity.py) checks the complete [repeat stream](results/packed-capacity/full.txt.gz) against the [recovery report](results/packed-capacity/full.json). For the [first run](results/packed-capacity/initial.json) only the summary and hashes were retained. The reporter checks that run’s schedule, owner totals and controller accounting against the repeat and the page model.
 

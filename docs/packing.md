@@ -2,6 +2,14 @@
 
 **Packing reduced average engine page writes by 56.9%** in the [scheduled mixed-size workload](independent.md). SET p99 improved in every pair. GET p99 was higher in three of four pairs. Keep `--pack-reclaim` off by default while testing other distributions, including overwrites of packed keys.
 
+## Packing new writes
+
+With `--ring --pack-appends`, a pending prefix can share the next record's extent only when its 16-byte header fits in the first page and the resulting extent uses no more pages than the next record would need alone. For example, a 3,776-byte record followed by a 788-byte record would normally spill into a second 4 KiB page and seal it. Starting the second record on the next page costs the same two pages and leaves 3,308 bytes for following records in that publication. A long record can still absorb a prefix when the combined bytes fit its two or three pages.
+
+The policy changes where the [engine](../src/engine.cpp) seals a page. It preserves insertion order, publication groups, the two durability barriers and the on-disk format. Existing conservative space checks still reserve each record separately before admitting a batch. The policy does not collect more requests or pack across commits. A series of individually committed short SETs still costs one data page per SET. It can create more extents, so compare `mset_commands` together with `mset_pages`. [Combining adjacent writes](mset-runs.md) and packing during cleanup can be selected independently.
+
+[Engine tests](../tests/engine.cpp) compare 256 batches against a minimum computed by trying all legal in-order extent boundaries without wrap. A separate test overwrites, expires, deletes and relocates records across 16 reopens with a prefix map and cache. [Crash tests](../tests/crash.cpp) add 1,440 cases with mixed MSET and MSETNX values, both contiguous and split writes, simulated torn media, two descriptor policies, and recovery between the standard and eight-byte index layouts. An acknowledged group must be complete. An unacknowledged group may be wholly visible or wholly absent. These simulated failures do not certify physical power-loss behavior.
+
 ## What changes
 
 The circular cleaner traditionally seals the surviving records from each source extent separately. A short record followed by a 4 KiB value uses three pages across two extents. If the short record and the next header fit in page one, and their combined bytes fit in two pages, they can share the second extent's existing page budget.

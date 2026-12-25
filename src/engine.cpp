@@ -625,8 +625,12 @@ void Engine::erase_active(Index::Probe p) {
 void Engine::append(Bank& b, const Record& r, Index::Probe p) {
     WorkProfile::Scope timing(&b == &active ? nullptr : work, WorkProfile::shadow_append);
     auto data = encode(r);
-    // Keep every record header in its first page and extents within three pages.
-    if (b.pending.size() + 16 > page || b.pending.size() + data.size() > 3 * page)
+    // Only the last record may spill. When adding a short record would
+    // seal a second page, starting it on a fresh page costs the same and
+    // leaves its suffix available to the next append. A long record can
+    // still absorb a prefix within its own one-to-three-page allocation.
+    const auto limit = log.pack_appends ? ((data.size() + page - 1) / page) * page : 3 * page;
+    if (b.pending.size() + 16 > page || b.pending.size() + data.size() > limit)
         drain(b);
     const size_t reserve = (&b == &active && !r.deleted) ? put_reserve() : 0;
     auto needed = (b.pending.size() + data.size() + page - 1) / page;

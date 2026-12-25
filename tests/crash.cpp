@@ -726,23 +726,28 @@ static void grouped_cuts(bool combine, bool probes = false, bool warm_keys = fal
 }
 
 // One seven-record command, including a run that must stop before
-// the two-page gap at the end of the ring. Only stable bytes survive.
-static void multi_set_cuts(Engine::RingIndex width, Engine::RingIndex reopen, bool fua) {
+// the gap at the end of the ring. Only stable bytes survive.
+static void multi_set_cuts(Engine::RingIndex width, Engine::RingIndex reopen, bool fua, bool pack = false) {
     using testing::require;
     constexpr auto format = Engine::Format::ring;
     size_t traces = 0;
     using Width = Engine::RingIndex;
     // All four compact fingerprints collide at home slot 39 of 40.
     constexpr uint64_t ids[] = {98378, 183250, 216948, 248846};
+    // The first two would spill onto a second page. With append packing
+    // the middle three share a prefix with the large record unless the
+    // device ends first. The wrap case forces a second submission.
+    constexpr size_t mixed[] = {3500, 512, 512, 1800, 8192, 4096, 128};
     for (bool wrap : {false, true}) {
-        const int runs = wrap ? 3 : 2;
+        const int runs = (wrap ? 3 : 2) - int(pack);
         for (bool nx : {false, true}) {
             ReactorMedia seed;
             { Engine blank(seed, 32, true, format); }
             if (wrap) {
-                // Place the initial short records six pages from the end.
+                // Mixed writes seal a partial prefix at the boundary,
+                // leaving one skipped page. Full values skip two.
                 auto desc = seed.read(1);
-                const uint64_t head = seed.blocks - 2 - 6;
+                const uint64_t head = seed.blocks - 2 - (pack ? 4 : 6);
                 for (int j = 0; j < 8; ++j)
                     desc[16+j] = char(head >> (8*j));
                 const auto crc = crc32c::compute(View(desc).substr(0, page-4));
@@ -767,7 +772,7 @@ static void multi_set_cuts(Engine::RingIndex width, Engine::RingIndex reopen, bo
                     }
                     if (!nx)
                         db.put({args.back(), "old"});
-                    args.emplace_back(8192, char(i+1));
+                    args.emplace_back(pack ? mixed[i] : 8192, char(i+1));
                 }
                 db.commit();
             }
@@ -783,6 +788,8 @@ static void multi_set_cuts(Engine::RingIndex width, Engine::RingIndex reopen, bo
                     {
                         Engine db(media, width == Width::dense ? 34 : width == Width::word ? 35 : 32,
                                   false, format, {}, width);
+                        if (pack)
+                            db.enable_append_packing();
                         Reactor r(media, db, nullptr, "durable", 10, 2, true, true, {}, false,
                                   {1, false, true});
                         media.remaining = cut;
@@ -791,8 +798,9 @@ static void multi_set_cuts(Engine::RingIndex width, Engine::RingIndex reopen, bo
                             testing::send(r, writer, args);
                             r.shutdown();
                             require(ack && r.mset_commits == 1 && r.mset_commands == size_t(runs));
+                            require(r.mset_pages == (pack ? 7u + wrap : 21u));
                         } catch (const Loss&) {
-                            require(!ack && !r.mset_commits);
+                            require(!ack && !r.mset_commits && !r.mset_pages);
                         }
                     }
                     require(writer.output == (ack ? nx ? ":1\r\n" : "+OK\r\n" : ""));
@@ -803,7 +811,7 @@ static void multi_set_cuts(Engine::RingIndex width, Engine::RingIndex reopen, bo
                     require(cold.get("prior", 0)->value == "durable");
                     const bool applied = cold.epoch() == 3;
                     require((applied || cold.epoch() == 2) && (!ack || applied));
-                    require(cold.gap_pages() == (applied && wrap ? 2u : 0u));
+                    require(cold.gap_pages() == (applied && wrap ? (pack ? 1u : 2u) : 0u));
                     for (size_t i = 1; i < args.size(); i += 2) {
                         auto row = cold.get(args[i], 0);
                         if (applied)
@@ -816,8 +824,8 @@ static void multi_set_cuts(Engine::RingIndex width, Engine::RingIndex reopen, bo
             }
         }
     }
-    require(traces == (fua ? 396u : 468u));
-    std::cout << traces << " coalesced MSET and MSETNX fault traces passed, layout=" << int(width)
+    require(traces == (fua ? 396u : 468u) - (pack ? 72u : 0u));
+    std::cout << traces << (pack ? " packed" : "") << " coalesced MSET and MSETNX fault traces passed, layout=" << int(width)
               << " reopen=" << int(reopen) << " fua=" << fua << std::endl;
 }
 
@@ -2100,6 +2108,10 @@ int main() {
         for (auto reopen : {Width::standard, Width::compact, Width::dense, Width::word})
             for (bool fua : {false, true})
                 multi_set_cuts(width, reopen, fua);
+    for (bool fua : {false, true}) {
+        multi_set_cuts(Width::word, Width::standard, fua, true);
+        multi_set_cuts(Width::standard, Width::word, fua, true);
+    }
     copy_cuts(true, false, false, true);
     for (bool repeat : {false, true}) {
         reuse_cuts(false, repeat);

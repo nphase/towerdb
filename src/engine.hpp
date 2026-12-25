@@ -78,7 +78,7 @@ class Engine {
         // Rebuilt during replay. One extent can hold several records or
         // span several pages. Wrap padding never contributes an extent.
         size_t extents = 0, remaining_extents = 0;
-        bool automatic = false, changed = false, pack = false;
+        bool automatic = false, changed = false, pack = false, pack_appends = false;
         // Optional estimate rebuilt during replay. No per-key state.
         bool headroom = false;
         size_t indexed = 0, ceiling = 0;
@@ -317,6 +317,11 @@ class Engine {
         if (!ring || copying())
             throw std::invalid_argument("reclamation packing requires an idle circular log");
         log.pack = true;
+    }
+    void enable_append_packing() {
+        if (!ring || copying() || dirty || collecting || pending_commit.valid())
+            throw std::invalid_argument("append packing requires an idle circular log");
+        log.pack_appends = true;
     }
     void enable_expiry_budget(size_t reads) {
         if (!ring || !reads || reads > 32 || expiry_budget || copying())

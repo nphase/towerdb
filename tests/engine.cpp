@@ -473,7 +473,61 @@ static void headroom(Engine::RingIndex index) {
     CHECK(db.pages()-db.gap_pages() < db.cleaning_trigger());
 }
 
-static void trim_churn() {
+// Try all legal final extent boundaries, independent of the append policy.
+// These batches start on a fresh ring with no wrap or space pressure.
+static size_t minimum_pages(const std::vector<Record>& records) {
+    std::vector<size_t> best(records.size()+1, 3*records.size());
+    best[0] = 0;
+    for (size_t i = 0; i < records.size(); ++i) {
+        size_t bytes = 0;
+        for (size_t j = i; j < records.size() && bytes + 16 <= page; ++j) {
+            bytes += 20 + records[j].key.size() + records[j].value.size();
+            if (bytes > 3*page)
+                break;
+            best[j+1] = std::min(best[j+1], best[i] + (bytes + page - 1) / page);
+        }
+    }
+    return best.back();
+}
+
+static void append_packing() {
+    constexpr auto ring = Engine::Format::ring;
+    Disk disk;
+    disk.blocks = 224;
+    disk.cache.resize(disk.blocks * page);
+    disk.stable = disk.cache;
+    std::mt19937 rng(2217);
+    for (int round = 0; round < 256; ++round) {
+        std::vector<Record> batch;
+        const size_t pairs = round == 0 ? 32 : 1 + rng()%63;
+        for (size_t i = 0; i < pairs; ++i) {
+            // Target the final legal header, the first illegal header,
+            // exact page ends and both sides of a continuation boundary.
+            constexpr size_t lengths[]{0, 128, 512, 3804, 3805, 3819, 3820, 3821, 7915, 7916, 7917, 8192};
+            const auto n = round == 0 ? 128 : round%2 ? lengths[rng()%12] : rng()%8193;
+            batch.push_back({std::string(256, char(i)), std::string(n, char(round)), i%3 ? 100u : 0u});
+        }
+        std::fill(disk.cache.begin(), disk.cache.end(), 0);
+        disk.stable = disk.cache;
+        {
+            Engine db(disk, 64, true, ring, {}, Engine::RingIndex::word);
+            db.enable_append_packing();
+            db.batch(batch);
+            db.commit();
+            CHECK(db.pages() == minimum_pages(batch));
+            CHECK(round != 0 || db.pages() == 4);
+        }
+        Engine cold(disk, 64, false, ring);
+        CHECK(cold.size() == pairs);
+        for (const auto& entry : batch) {
+            auto found = cold.get(entry.key, 99);
+            CHECK(found && found->value == entry.value && found->expires == entry.expires);
+            CHECK(bool(cold.get(entry.key, 100)) == !entry.expires);
+        }
+    }
+}
+
+static void trim_churn(bool pack_appends) {
     constexpr auto ring = Engine::Format::ring;
     using Layout = Engine::RingIndex;
     constexpr Layout layouts[]{Layout::standard, Layout::compact, Layout::dense, Layout::word};
@@ -501,6 +555,8 @@ static void trim_churn() {
     for (int lap = 0; lap < 16; ++lap) {
         Engine db(disk, 32, lap == 0, ring, {}, layouts[lap%4], lap%2, true);
         db.enable_reclaim_packing();
+        if (pack_appends)
+            db.enable_append_packing();
         db.configure_ring_cache(24, lap >= 8);
         verify(db);
         for (int group = 0; group < 100; ++group) {
@@ -615,7 +671,9 @@ static void trim_tests() {
 
 int main(int argc, char**) {
     trim_tests();
-    trim_churn();
+    trim_churn(false);
+    trim_churn(true);
+    append_packing();
     for (auto layout : {Engine::RingIndex::standard, Engine::RingIndex::compact, Engine::RingIndex::dense,
                         Engine::RingIndex::word})
         headroom(layout);

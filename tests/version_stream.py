@@ -41,6 +41,9 @@ for opt in (["--watch-origin"],["--report-cpu","1"]):
 
 
 mix = [latency,"--versioned-mix","--preload-msetnx","1","--windows-stream"]
+for args,limit in ((mix,8388608),(prefix,4194304)):
+    assert subprocess.run([*args,*poll,"1","16","320","1",str(limit+16),"8192"],
+                          timeout=5,capture_output=True).returncode==2
 assert subprocess.run([*mix[:3],"4",mix[-1],"--owner-sockets","mixed",*poll,"--auth",
                        "1","20","320","1","320","8192"],env=env,timeout=5,capture_output=True).returncode==2
 for bad in ([latency,"--versioned-mix","--windows-stream"], [*mix[:-1],"--windows"],
