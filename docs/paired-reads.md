@@ -37,6 +37,38 @@ The [schedule and counters](results/paired-reads/load.jsonl) show 738 GET admiss
 
 Three runs spent over 96% of their cumulative GET time behind previous replies. This explains how delays can spread through the workload. Even the smallest round trip p99 exceeded 250 µs. These four runs do not identify what started the original [47 ms tail](remote-reply-slots.md#checking-the-original-47-ms-tail). Repeat with independent physical hosts and trace the first delayed exchange before recommending a change.
 
+## When an owner can still answer another client
+
+Across these four runs **at least 23,018 GETs waited 47.185920 ms or longer just for the previous reply on their connection**. The threshold is the lower edge of the [original virtual SSD p99 bin](remote-ssd.md#what-caused-the-47-ms-tail). These observations come from the new local trials. The original minute used another machine and did not have the extra array client.
+
+| Run | Minimum GETs waiting ≥47.185920 ms | Late on RTT alone | Residual p99 low ms | Residual p99 high ms |
+|---|---:|---:|---:|---:|
+| 1 | 1,628 | 13,308 | 2.121728 | 11.078635 |
+| 2 | 0 | 3,180 | 0.543744 | 2.150399 |
+| 3 | 9,118 | 27,712 | 4.202496 | 18.891378 |
+| 4 | 12,272 | 14,182 | 2.289664 | 11.793786 |
+
+The [wait calculation](../ci/poll_report.py) uses the recorded late counts, waiting time, and latency ranks to bound the number of long waits. In run 2 the maximum GET took 22.927 ms, so no GET could have reached the threshold. The [residual interval](../ci/pcie_wait.py) bounds p99 after subtracting only the previous-reply wait from each observed GET. It keeps dispatch after release and the full round trip. It does not predict the effect of pipelining. **58,382 GETs took at least 250 µs on the round trip alone.** Every run still fails the target under that subtraction.
+
+The companion client used the same monotonic clock and start time. At the three boundaries below, each owner completed at least one array while foreground GETs were already stuck behind a previous reply. The largest queue affected at least 17 of the 20 sockets. A single socket stall or a continuous freeze of the entire guest cannot account for that whole interval. Shorter stalls and delayed recovery from them remain possible.
+
+| Run | Second | Backlog | Interval ms | Arrays by owner | Queued GETs ≥ | Sockets ≥ |
+|---|---:|---:|---:|---:|---:|---:|
+| 3 | 4 | 4,189 | 47.185920 | 1/2/2/1 | 2,884 | 11 |
+| 3 | 8 | 3,199 | 47.185920 | 1/1/2/1 | 2,043 | 16 |
+| 4 | 4 | 9,377 | 95.616832 | 1/1/1/1 | 6,634 | 17 |
+
+Only boundaries with a positive lower bound appear. The array counts follow owner order 0 through 3. The counts cover complete calls from immediately before issuing the command to after checking its response. A queued GET was due before the interval started and its preceding reply was still outstanding at the end. It need not have reached the server.
+
+### Deriving the lower bounds
+
+1. End the interval at a scheduled second boundary. Start at the earlier of 47.185920 ms before that boundary and the start of the fourth most recent completed array. The four serial calls rotate through every owner.
+2. From the unfinished count, subtract every command unfinished at the previous boundary, all slots scheduled in the interval and one possible leading command per socket. Each remaining command had an unfinished predecessor. Using only arrivals from the current second avoids counting them in two rows.
+3. The qualifying commands form a contiguous stretch on each affected socket. All 20 phases of the schedule have at least `floor(17 × n / 20)` GETs in any stretch of `n` commands. Allow each socket up to 19/20 of a GET in rounding loss. For run 4, removing 1 earlier command, 1,529 recent arrivals and 20 possible leaders from 9,377 leaves 7,827 commands. At least 6,634 were GETs.
+4. Every such GET has age above the interval length and below the maximum GET latency for its arrival second. Count how many 1.25 ms slots on one socket can fit in that range. At most 17 of each 20 can be GETs. Even allowing every remaining partial slot to be a GET gives a minimum of 17 sockets in run 4.
+
+The [regression test](../tests/paired_reads_archive.py) checks all phases of the actual schedule and compares the bounds against explicit queues of different sizes, including a call starting exactly on a slot boundary.
+
 ## Recovery after a live interruption
 
 A separate [drill](../ci/sparse_epoch_trial.py) used four RAM-backed controller images, 16 encrypted connections, depth 16, 256-byte keys and mixed 128-byte, 512-byte and 8 KiB values. The server died during the continuous 85/15 schedule. The target restarted over the same files. Four fresh server processes then read each population with 32 native verifier workers. Each pass had to match the same owner state and recovery decisions. The workload processes had exited before verification.

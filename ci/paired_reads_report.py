@@ -6,11 +6,65 @@ from pathlib import Path
 
 from sparse_scan_report import (ROOT, Plan, audit, check, inventory, measure, table,
                                 validate_io, validate_scans, validate_schedule)
-from mget_report import inspect, paired_mget_order
+from mget_report import inspect, paired_mget_order, PERIOD
+from mget_watch import LANES, SLOT
+from pcie_wait import no_prior_wait
+from poll_report import prior_floor, SSD_FLOOR
+from stream_check import check_waits
 
 ARCHIVE = ROOT/"docs/results/paired-reads"
 PLANS = {"pilot": (Plan(65536,3,3),4608,7), "full": (Plan(1048576,4,20),45056,63)}
 MODES = (False,True,True,False)
+
+
+def concurrent_waits(w,previous,span):
+    """GETs due in this second whose preceding reply is still outstanding at its end."""
+    # Remove every possible carry-in, every arrival in the suffix and
+    # the first unfinished command on each serial connection. All other
+    # eligible arrivals have an unfinished predecessor on their socket.
+    n = w["backlog"]-previous-span//SLOT-LANES
+    # Each contiguous stretch of m commands on a socket has >= floor(17m/20)
+    # GETs. Allow up to 19/20 of rounding loss on each of the 20 sockets.
+    reads = max(0,(17*n-19*LANES+19)//20)
+    if not reads:
+        return 0,0
+    # Such a GET must have age strictly between span and the maximum
+    # scheduled GET latency in its arrival second. Age can equal one
+    # second for a slot due exactly at the start of that second.
+    period = LANES*SLOT
+    slots = (min(w["max_ns"]-1,10**9)-span+period-1)//period
+    cap = 17*(slots//20)+min(17,slots%20)
+    check(cap>0 and reads<=min(w["late"],LANES*cap) and reads*span<=w["blocked_ns"],
+          "impossible number of unfinished reads")
+    return reads,(reads+cap-1)//cap
+
+
+def progress(row):
+    # Both streams use the same guest monotonic clock and schedule origin.
+    # A completed call includes checking the returned values and lifetimes.
+    times = [(i*PERIOD+sent,i*PERIOD+done,i%4)
+             for i,(sent,done) in enumerate(row["arrays"]["times"])]
+    last = 0
+    previous = 0
+    for w in row["windows"]:
+        end = w["second"]*10**9
+        while last<len(times) and times[last][1]<=end:
+            last += 1
+        check(0<=w["backlog"]<=previous+16000,"impossible backlog")
+        if last>=4:
+            # The last four serial arrays rotate through all four owners.
+            # Include only calls entirely inside this suffix of the second.
+            span = max(SSD_FLOOR,end-times[last-4][0])
+            if span<10**9:
+                reads,lanes = concurrent_waits(w,previous,span)
+                if reads:
+                    calls = [0]*4
+                    for start,_,owner in reversed(times[:last]):
+                        if start<end-span:
+                            break
+                        calls[owner] += 1
+                    yield w["second"],w["backlog"],span,calls,reads,lanes
+        previous = w["backlog"]
 
 
 def traffic(rows,logs=None):
@@ -18,9 +72,16 @@ def traffic(rows,logs=None):
     for k in ("towerd","latency","client","arrays"):
         check(len({r["sha256"][k] for r in rows})==(1 if k in ("towerd","latency") else len(rows)),
               "binary changed or observation repeated")
-    data = []
-    for r in rows:
+    data,delays,overlap = [],[],[]
+    for i,r in enumerate(rows,1):
         d,count,p99 = inspect(r,logs)
+        check_waits(r,d["late"])
+        long_waits = prior_floor(r["GET"],r["windows"],r["GET_LATE"])
+        residual = no_prior_wait(r)
+        delays.append([i,long_waits,residual["late_lower"],
+                       f'{residual["p99_lower_ns"]/1e6:.6f}',f'{residual["p99_upper_ns"]/1e6:.6f}'])
+        for second,backlog,span,calls,reads,lanes in progress(r):
+            overlap.append([i,second,backlog,f'{span/1e6:.6f}',"/".join(map(str,calls)),reads,lanes])
         blocked = r["DISPATCH"]["blocked_ns"]
         check(0<=blocked<=r["GET_SUM"]["elapsed_ns"],"bad blocked time")
         data.append(["Async" if r["info"]["async_mget"] else "Inline",
@@ -29,6 +90,8 @@ def traffic(rows,logs=None):
                      f'{p99/1e6:.3f}',count,r["CAPACITY"]["refused"],r["checked"]])
     table(["Path","GET p99 ms","Dispatch p99 ms","Round trip p99 ms","Late GETs","Blocked time",
            "Array p99 ms","GETs during arrays","Refused SETs","Checked"],data)
+    table(["Run","Minimum GETs waiting ≥47.185920 ms","Late on RTT alone","Residual p99 low ms","Residual p99 high ms"],delays)
+    table(["Run","Second","Backlog","Interval ms","Arrays by owner","Queued GETs ≥","Sockets ≥"],overlap)
 
 
 def validate(name,row,shape,prep,v,expected):

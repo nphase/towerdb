@@ -8,7 +8,9 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(root/"ci"))
-from paired_reads_report import ARCHIVE, report, traffic, validate
+from paired_reads_report import (ARCHIVE, LANES, SLOT, SSD_FLOOR, concurrent_waits, progress,
+                                 report, traffic, validate)
+from cycle_ledger import stream
 
 
 def reject(fn,*args):
@@ -35,7 +37,11 @@ for line,label in zip(delayed,labels,strict=True):
     assert (int(miss)<100_000_000)==bool(int(enabled))
 
 assert all(r["GET"]["p99_ns"]>=250000 and r["CAPACITY"]["refused"]==0 for r in rows)
+assert [sum(e[-2] for e in progress(r)) for r in rows]==[0,0,4927,6634]
 reject(traffic,rows[::-1])
+bad = deepcopy(rows)
+bad[2]["windows"][3]["backlog"] = 16001
+reject(traffic,bad)
 for k in ("mget_paired","mget_reads","mgets"):
     bad = deepcopy(rows)
     bad[1]["info"]["owners"][0][k] -= 1
@@ -43,6 +49,31 @@ for k in ("mget_paired","mget_reads","mgets"):
 bad = deepcopy(rows)
 bad[0]["arrays"]["times"][0][1] += 1
 reject(traffic,bad)
+
+# Verify the rounding bound against the actual operation pattern at
+# every phase. Each lane repeats after twenty of its own commands.
+schedule = stream(7820,16000)
+for lane in range(LANES):
+    reads = [not write for _,write in schedule[lane::LANES]]
+    assert reads==reads[:20]*40
+    for phase in range(20):
+        for n in range(21):
+            assert sum(reads[phase:phase+n])>=17*n//20
+
+# Synthetic unfinished suffixes with known slots and active connections.
+# No request in the suffix finishes until just after the boundary.
+for active in (1,4,10,17,20):
+    for depth in (40,73,100,255,799):
+        for span in (SSD_FLOOR,800*SLOT-1,800*SLOT,800*SLOT+1):
+            unfinished = [range(16000+i-depth*LANES,16000,LANES) for i in range(active)]
+            stalled = [[j for j in slots[1:] if j*SLOT<10**9-span and not schedule[j][1]]
+                       for slots in unfinished]
+            truth = sum(map(len,stalled))
+            w = dict(backlog=active*depth,late=truth,blocked_ns=span*truth,
+                     max_ns=depth*LANES*SLOT+1)
+            lower,sockets = concurrent_waits(w,0,span)
+            assert lower<=truth and sockets<=sum(map(bool,stalled))
+            assert concurrent_waits(w,w["backlog"],span)==(0,0)
 
 for name,(row,*rest) in runs.items():
     def reject_change(*path):
