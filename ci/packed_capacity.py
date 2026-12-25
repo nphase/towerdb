@@ -46,8 +46,9 @@ def plan(counter,pilot=False):
     return [tuple(map(int,line.split())) for line in rows]
 
 
-def audit(row,expected,log,*,pilot=False,initial=False,timing=False):
-    count,pages,seconds = (65536,12288,5) if pilot else (4194304,300032,60)
+def check_run(row,expected,log,pages,*,pilot=False,initial=False,timing=False):
+    """Check the workload and recovery evidence shared by both namespace sizes."""
+    count,seconds = (65536,5) if pilot else (4194304,60)
     v = row["verified"]
     digest,stream = log
     check(row["keys"]==v["checked"]==v["persistent"]==sum(p[0] for p in expected)==count
@@ -84,24 +85,37 @@ def audit(row,expected,log,*,pilot=False,initial=False,timing=False):
               "invalid device counters")
     check(opened["bytes_written"]==final["bytes_written"]==[0]*4,"write on restart or scan")
     check(all(len(row[k])==4 for k in ("loaded","reopened","replay")),"missing shard")
+    for i,(keys,*_) in enumerate(expected):
+        old,new,r = (row[k][i] for k in ("loaded","reopened","replay"))
+        check(old["keys"]==new["keys"]==keys and new["commit_generations"]==old["commit_generations"]
+              and r["pages"]==old["ring_data_pages"]==new["ring_data_pages"],
+              "recovered a different population or generation")
+        check(before["bytes_written"][i]==old["pages_written"]*PAGE and new["pages_written"]==0,
+              "unexpected device writes")
+        check(r["peak"]==8 and 0<r["ns"]<=row["ready_ns"],"wrong replay depth or duration")
+        reads = final["num_read_ops"][i]-opened["num_read_ops"][i]
+        size = final["bytes_read"][i]-opened["bytes_read"][i]
+        check(reads>=2*keys and reads%2==0 and size%(2*PAGE)==0 and PAGE*reads<=size<=3*PAGE*reads,
+              "missing GET or PTTL reads")
+
+
+def audit(row,expected,log,*,pilot=False,initial=False,timing=False):
+    pages = 12288 if pilot else 300032
+    check_run(row,expected,log,pages,pilot=pilot,initial=initial,timing=timing)
+    opened,final = row["open_io"],row["final_io"]
     rows = []
     for i,(keys,groups,packed,sets,large) in enumerate(expected):
-        old,new,r = (row[k][i] for k in ("loaded","reopened","replay"))
+        old,r = row["loaded"][i],row["replay"][i]
         data = r["pages"]
         commits = old["commit_generations"]-groups-1
         # A publication contains 1..8 timed writes. Each large record
         # consumes at least two more pages than its base contribution.
-        check(old["keys"]==new["keys"]==keys and new["commit_generations"]==old["commit_generations"] and
-              (sets+7)//8<=commits<=sets and
-              packed+commits+2*large<=data<=packed+sets+2*large and
-              data==old["ring_data_pages"]==new["ring_data_pages"] and data<(pages-514)*.95 and
+        check((sets+7)//8<=commits<=sets and
+              packed+commits+2*large<=data<=packed+sets+2*large and data<(pages-514)*.95 and
               not any(old[k] for k in ("ring_wraps","ring_retired_pages","ring_relocated_pages")),
               "unexpected packing, cleanup or commit count")
-        check(old["pages_written"]==data+old["commit_generations"]+2 and
-              before["bytes_written"][i]==old["pages_written"]*PAGE and new["pages_written"]==0,
-              "unexpected data, descriptor or guard writes")
-        check(r["windows"]==(data+31)//32 and r["peak"]==8 and 0<r["ns"]<=row["ready_ns"],
-              "wrong replay coverage")
+        check(old["pages_written"]==data+old["commit_generations"]+2,"unexpected guard writes")
+        check(r["windows"]==(data+31)//32,"wrong replay coverage")
         # Three attach reads plus 21 metadata reads. Each overwrite
         # must consult the previous full key, including repeated SETs.
         probes = opened["num_read_ops"][i]-r["windows"]-24
@@ -109,9 +123,6 @@ def audit(row,expected,log,*,pilot=False,initial=False,timing=False):
         check(probes>=sets and PAGE*(probes+2*large)<=extra<=3*PAGE*probes and extra%PAGE==0,
               "missing replay reads")
         reads = final["num_read_ops"][i]-opened["num_read_ops"][i]
-        size = final["bytes_read"][i]-opened["bytes_read"][i]
-        check(reads>=2*keys and reads%2==0 and size%(2*PAGE)==0 and PAGE*reads<=size<=3*PAGE*reads,
-              "missing GET or PTTL reads")
         rows.append([i,keys,groups,packed,sets,commits,data,r["windows"],probes-sets,reads-2*keys])
     return rows
 

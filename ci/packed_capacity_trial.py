@@ -114,12 +114,37 @@ def recordings(folder,commands,data,wire=False,progress=False,work=False):
                     data["target_work"] = digest(path)
 
 
-def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=False,work=False):
+def settle(client,count,info):
+    """Let any pending slices finish before attributing final controller writes."""
+    from settle_cleaning import HOLD_NS, idle, sample
+    check(info["scale_reclaim"] and info["pack_reclaim"] and info["ring_start_pct"]==95,
+          "different reclamation policy")
+    start = time.monotonic_ns()
+    result = dict(stop=sample(info))
+    while time.monotonic_ns()-start<600*10**9:
+        before = sample(info)
+        if idle(before,count):
+            time.sleep(HOLD_NS/1e9)
+            info = client.info()
+            after = sample(info)
+            if after==before:
+                result.update(elapsed_ns=time.monotonic_ns()-start,quiet=before,confirmed=after)
+                return info,result
+        else:
+            time.sleep(.05)
+            info = client.info()
+    raise ValueError("cleanup did not settle within ten minutes")
+
+
+def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=False,work=False,wrap=False):
     from resume_capacity import HOST, certificates, four_controllers, kill, resident, serve, target
     from route_trial import measure
     from stream_check import verify
 
     count,pages,seconds = (65536,12288,5) if pilot else (4194304,300032,60)
+    if wrap:
+        check(not timing and not independent,"use the ordinary build for turnover")
+        pages = 6144 if pilot else 263168
     check(shutil.disk_usage(root).free > pages*4096*OWNERS+64*1024**2, "insufficient shared memory")
     images = {root/f"disk{i}":uuid.uuid4() for i in range(OWNERS)}
     for path in images:
@@ -133,6 +158,8 @@ def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=F
                "--group-sets","8","--pace-groups","--rotate-accept","--adaptive-wake",
                "--poll-us","250","--replay-depth","8"]
     limit = count//4+8192
+    if wrap:
+        options.extend(["--scale-reclaim","--pack-reclaim"])
     if independent:
         options.extend(["--resume-gets","independent"])
     settings = dict(limit=limit,mtls=(HOST,root),nvme_set=layout,startup=120)
@@ -155,10 +182,22 @@ def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=F
                     subprocess.run(cmd,stdout=log,timeout=900,check=True,pass_fds=(fd,),
                                    env=dict(env,TOWER_PACKED_FD=str(fd)))
             else:
-                trial = measure(root,cmd,proc,capacity=True,timeout=900)
-                check(not trial["status"],"refused write")
+                try:
+                    trial = measure(root,cmd,proc,capacity=True,timeout=900)
+                    check(not trial["status"],"refused write")
+                except (subprocess.SubprocessError,ValueError):
+                    if wrap and (root/"client").exists():
+                        with out.with_suffix(".failed.txt").open("xb") as f:
+                            f.write((root/"client").read_bytes())
+                    raise
+            if wrap:
+                info,data["settlement"] = settle(client,count,client.info())
+                data["cleaning"] = [{k:info[f"reactor_{i}_{k}"] for k in
+                                     ("ring_async_commits","ring_packed_pages_saved","ring_min_free_pages",
+                                      "ring_async_extents","ring_limit_hits")} for i in range(OWNERS)]
             check(client.dbsize()==count,"missing record")
-            info = client.info()
+            if not wrap:
+                info = client.info()
             data["loaded"] = snapshot(info)
             check(info["independent_gets"]==info["resume_gets"]==int(independent)
                   and not info["maintenance_gets"],"wrong owner scheduling policy")
@@ -205,6 +244,7 @@ if __name__=="__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("out",type=Path)
     cli.add_argument("--pilot",action="store_true")
+    cli.add_argument("--wrap",action="store_true",help="use smaller namespaces with scaled, packed cleaning")
     cli.add_argument("--timing",action="store_true",help="use the isolated packed timing build")
     cli.add_argument("--transport",action="store_true",help="also record NVMe/TCP send and receive calls")
     cli.add_argument("--poll-group",action="store_true",help="add NVMe/TCP calls and target epoll intervals")
@@ -224,4 +264,5 @@ if __name__=="__main__":
     with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
         progress = args.poll_group or args.target_work
         wire = args.transport or progress
-        exercise(Path(folder),args.out,args.pilot,args.timing or wire,args.independent,wire,progress,args.target_work)
+        exercise(Path(folder),args.out,args.pilot,args.timing or wire,args.independent,wire,progress,
+                 args.target_work,args.wrap)

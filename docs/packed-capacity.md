@@ -2,6 +2,8 @@
 
 **Both cold restarts recovered 4,194,304 live keys. Both minutes missed the latency target.** All 288,384 durable SETs succeeded across the two runs. Scheduled GET p99 was 280 ms and 705 ms against a 250 µs goal. The largest population here is just 0.004194304% of 100 billion. All traffic stayed inside a shared Linux VM with RAM-backed storage.
 
+A [follow-up with less free space](packed-wrap.md) checks the same 4,194,304 keys after every owner retired a full log. It separates controller writes for foreground updates from those for cleaning.
+
 ## Population and workload
 
 Each key is a 256-byte binary string. The first eight bytes hold a little-endian ID from 0 through 4,194,303. The suffix contains bytes 0 through 247. The value repeats the ID and the last acknowledged version in 16-byte blocks. Fresh records have version zero. A successful SET records its one-based arrival number. These payloads are deliberately repetitive.

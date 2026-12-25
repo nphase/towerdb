@@ -51,7 +51,8 @@ struct Batch {
 
 int main(int argc, char** argv) {
     const bool pilot = argc == 2 && tower::View(argv[1]) == "--pilot";
-    if (argc != 1 && !pilot)
+    const bool windows = argc == 2 && tower::View(argv[1]) == "--window-pages";
+    if (argc != 1 && !pilot && !windows)
         return 2;
     const size_t count = pilot ? 65536 : 4194304;
     const size_t commands = (pilot ? 5 : 60) * 16000;
@@ -71,6 +72,9 @@ int main(int argc, char** argv) {
     for (auto& worker : pending)
         for (size_t i = 0; i < owners.size(); ++i)
             worker[i].publish(owners[i]);
+    // One extent per scheduled SET is an upper bound, even when
+    // publication groups straddle an arrival-second boundary.
+    std::array<std::array<size_t, 4>, 60> upper{};
     for (size_t lane = 0; lane < 16; ++lane) {
         std::mt19937 rng(42 + lane);
         for (size_t j = lane; j < commands; j += 16) {
@@ -79,8 +83,14 @@ int main(int argc, char** argv) {
                 auto& owner = owners[route[id]];
                 ++owner.sets;
                 owner.large += width(id) == 8192;
+                upper[j / 16000][route[id]] += width(id) == 8192 ? 3 : 1;
             }
         }
+    }
+    if (windows) {
+        for (const auto& row : upper)
+            std::cout << row[0] << ' ' << row[1] << ' ' << row[2] << ' ' << row[3] << '\n';
+        return 0;
     }
     for (const auto& o : owners)
         std::cout << o.keys << ' ' << o.groups << ' ' << o.pages << ' ' << o.sets << ' ' << o.large << '\n';
