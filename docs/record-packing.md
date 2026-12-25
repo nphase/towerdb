@@ -92,6 +92,8 @@ Dispatch ends at the first send attempt. Reply time continues from there through
 
 The peak backlog at a second boundary was at most seven commands before cleaning and at least 6,855 later in each full run. Across all four minutes, 10,137 of 10,394 slow exchanges without a matching client polling gap spent at least 5 ms between the first send attempt and the verified reply. Slow exchanges without a matching gap preceded 232,894 of the 247,372 late GETs behind slow exchanges. A long stall on the client worker alone cannot explain these queues. That interval still includes client, transport, server and storage delays. It does not isolate the cause of the [original remote 47.25 ms tail](remote-ssd.md#what-caused-the-47-ms-tail).
 
+[Replaying the slow replies](reply-floor.md) left more than 8,158 GETs at or above 47.186 ms in all four runs even when every reply shorter than 5 ms took zero time. Slow GET replies alone were enough to miss the 250 µs target in both record runs.
+
 Next, vary spare capacity with the cleaning policy fixed. Compare socket progress, queue growth, bytes and net pages freed over several full traversals. Use independent client and storage hosts before making latency decisions.
 
 ## Recovery after process loss

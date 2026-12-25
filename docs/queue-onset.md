@@ -23,6 +23,8 @@ We use the lower edge of the [original virtual SSD p99 bin](remote-ssd.md#which-
 
 ## Finding the first crossing
 
+[Eleven additional minutes](reply-floor.md) used the mixed-size capacity workload. Keeping only reply intervals of at least 5 ms still put GET p99 over 47 ms in ten of them. The replay uses the lower bound available from the client logs without tracing every request.
+
 On each socket, requests are due 1 ms apart. The next exchange can start at the later of its due time and the previous verified reply. Call this time *ready*. The interval from due to ready is prior waiting. The interval from ready through the first send attempt is other dispatch. The rest ends at reply verification. Own cost is other dispatch plus reply time. Prior alone and own cost can both reach the threshold on the same read.
 
 A queue starts when prior waiting is zero. It lasts until the next such request or the final reply on that socket. Only queues with a GET reaching 47 ms are included below. Count the first **command** reaching 47 ms, even if it was a SET. Before send counts those first crossings whose send attempt was already at least 47 ms late. Accumulated means no own cost reached 47 ms up to and including that first crossing.

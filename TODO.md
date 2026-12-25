@@ -392,6 +392,7 @@ Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clie
 - [x] [Verify four-owner reads after updates and expiry](docs/cycle.md), including exact refusals, version replay and recovery after process loss at two fill levels.
 - [x] [Compare asynchronous overwrite verification and bounded cleaning for SET EX and PX](docs/cycle.md#expiring-writes-under-pressure) under pressure.
 - [x] [Trace the first exchange in each socket backlog](docs/backlog.md), isolate the overwrite read and extra cleaner wait, and measure the latter without tracing.
+- [x] [Replay only slow replies from eleven mixed minutes](docs/reply-floor.md) and separate read and write delays, worker gaps, and waits that can accumulate to 47 ms.
 - [ ] Repeat the [packing comparison](docs/backlog.md#packing-at-two-fill-levels) and [TTL options](docs/backlog.md#separating-the-two-ttl-options) on dedicated hosts. Record remote p99, handoff delays, refusals, cleaning intervals and device writes.
 - [x] [Collect offline controller health and endurance counters](docs/operations.md#measuring-controller-and-media-writes). Reject replaced devices and unavailable media evidence in qualification mode.
 - [x] [Reconcile engine writes with the full-value ledger](docs/live-churn.md#engine-writes-during-the-capacity-run), including drain, read-only intervals, expiry and maintenance. Reject counter regressions and missing data or descriptor pages.
