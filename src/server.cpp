@@ -13,7 +13,7 @@
 #include "socket_trace.hpp"
 #endif
 #ifdef TOWER_GAP_CLOCK
-#include "poll_gaps.hpp"
+#include "gap_cpu.hpp"
 #endif
 #endif
 #include "reactor.hpp"
@@ -2420,10 +2420,14 @@ struct Server {
     OwnerWatch::PublicationLog* watch_publications = nullptr;
 #ifdef TOWER_GAP_CLOCK
     testing::PollGaps* poll_gaps = nullptr;
+    testing::GapCpu* gap_cpu = nullptr;
 #endif
     void run() {
 #ifdef TOWER_GAP_CLOCK
         scratch::SocketTrace<testing::PollGaps, 4> gaps("TOWER_GAP_FD");
+        scratch::SocketTrace<testing::GapCpu, 4> resources("TOWER_GAP_CPU_FD");
+        if (!resources.samples().empty() && !cfg.owner_watch_fd)
+            throw std::invalid_argument("socket CPU timing requires an owner recording");
         if (gaps.samples().empty() || cfg.shards != 4 || !cfg.reactor || cfg.nvme_set.empty() ||
             cfg.mtls_bind != "127.0.0.1" || cfg.format != Engine::Format::ring)
             throw std::invalid_argument("poll gap timing requires four loopback ring owners");
@@ -2571,6 +2575,8 @@ struct Server {
                             shard.requests = requests;
 #ifdef TOWER_GAP_CLOCK
                             shard.poll_gaps = &gaps.samples()[i];
+                            if (!resources.samples().empty())
+                                shard.gap_cpu = &resources.samples()[i];
 #endif
 #if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK)
                             shard.sockets = sockets;
@@ -2913,6 +2919,8 @@ struct Server {
 #ifdef TOWER_GAP_CLOCK
             poll_gaps->before_poll(scratch::stamp(), engine->checkpoints.retired_pages,
                                    engine->ring_stats.relocated);
+            if (gap_cpu)
+                gap_cpu->finish(*poll_gaps);
 #endif
             do {
                 bool spin = cfg.poll_us && steady_clock::now() < poll_until;
@@ -2940,7 +2948,7 @@ struct Server {
                     break;
             } while (!stopping);
 #ifdef TOWER_GAP_CLOCK
-            poll_gaps->returned = scratch::stamp();
+            poll_gaps->returned = gap_cpu ? gap_cpu->start(scratch::stamp()) : scratch::stamp();
 #endif
             if (watch)
                 watch->mark('P'); // includes intentional waiting

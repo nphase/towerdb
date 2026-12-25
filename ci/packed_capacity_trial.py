@@ -32,15 +32,26 @@ def snapshot(info):
 
 
 @contextmanager
-def recordings(folder,commands,data,wire=False,progress=False,work=False,*,gap_path=None):
+def recordings(folder,commands,data,wire=False,progress=False,work=False,*,gap_path=None,cpu_path=None):
+    check(cpu_path is None or gap_path is not None,"thread clocks require socket gap timing")
     if gap_path is not None:
         from owner_watch import sealed_recording
         from spare_clock import STRIDE, save
         check(folder is None and sys.byteorder=="little","use the isolated socket timing build")
         data["binaries"]["towerd_gaps"] = digest(Path("towerd_gaps"))
-        with sealed_recording(OWNERS*STRIDE) as fd:
-            yield {},dict(gap_fd=fd),None
+        with ExitStack() as stack:
+            fd = stack.enter_context(sealed_recording(OWNERS*STRIDE))
+            opts = dict(gap_fd=fd)
+            if cpu_path is not None:
+                from gap_cpu import CPU_STRIDE, save_cpu
+                from owner_watch import recorder
+                check(not cpu_path.exists(),"use a fresh CPU recording")
+                opts["gap_cpu_fd"] = stack.enter_context(sealed_recording(OWNERS*CPU_STRIDE))
+                opts["watch_fd"] = stack.enter_context(recorder(OWNERS,timing=True))
+            yield {},opts,None
             save(fd,gap_path,data)
+            if cpu_path is not None:
+                save_cpu(opts["gap_cpu_fd"],opts["watch_fd"],fd,cpu_path,data)
         return
     if folder is None:
         yield {},{},None
@@ -146,7 +157,7 @@ def settle(client,count,info):
 
 
 def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=False,work=False,
-             wrap=False,append_test=None,cleaner=None,spare=None):
+             wrap=False,append_test=None,cleaner=None,spare=None,gap_cpu=False):
     from resume_capacity import HOST, certificates, four_controllers, kill, resident, serve, target
     from route_trial import measure
     from stream_check import verify
@@ -208,7 +219,9 @@ def exercise(root,out,pilot,timing=False,independent=False,wire=False,progress=F
     if spare:
         check(not gap_path.exists(),"choose a fresh gap recording path")
         data["spare"] = dict(layout=spare)
-    with recordings(folder,seconds*RATE,data,wire,progress,work,gap_path=gap_path) as (device_opts,server_opts,fd), \
+    cpu_path = out.with_suffix(".cpu.gz") if gap_cpu else None
+    with recordings(folder,seconds*RATE,data,wire,progress,work,
+                    gap_path=gap_path,cpu_path=cpu_path) as (device_opts,server_opts,fd), \
             target(root,images,"load",**device_opts) as device:
         load_options = [*options,"--pack-appends"] if pack else options
         if cleaner=="records":
@@ -324,6 +337,7 @@ if __name__=="__main__":
                           help="compare whole groups and individual records on the smaller packed logs")
     geometry.add_argument("--spare",choices=("narrow","wide"),
                           help="vary free space at fixed packing settings and record socket polling gaps")
+    cli.add_argument("--gap-cpu",action="store_true",help="bracket --spare gaps with owner thread CPU and record I/O")
     cli.add_argument("--timing",action="store_true",help="use the isolated packed timing build")
     cli.add_argument("--transport",action="store_true",help="also record NVMe/TCP send and receive calls")
     cli.add_argument("--poll-group",action="store_true",help="add NVMe/TCP calls and target epoll intervals")
@@ -344,4 +358,4 @@ if __name__=="__main__":
         progress = args.poll_group or args.target_work
         wire = args.transport or progress
         exercise(Path(folder),args.out,args.pilot,args.timing or wire,args.independent,wire,progress,
-                 args.target_work,args.wrap,args.append_test,args.cleaner,args.spare)
+                 args.target_work,args.wrap,args.append_test,args.cleaner,args.spare,args.gap_cpu)

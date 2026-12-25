@@ -115,7 +115,7 @@ A hit means a window contained some shared gap time. To test the remaining workl
 
 All **nine** prediction windows contained a shared gap. Shared gaps occupied 492 ms of the nine seconds inside the windows and 350 ms of the 591 seconds outside. Even excluding every arrival second that touched the windows left **326,765 late GETs out of 7,913,967**. After subtracting the previous reply wait, 214,807 still missed. The predicted intervals alone cannot account for the delay. This shared VM cannot explain the trigger on the original remote SSD.
 
-Repeat the comparison with independent client and server machines and direct PCIe storage. Record thread CPU time alongside elapsed time in the gaps to distinguish a descheduled owner from one actively doing work. Keep all scheduled arrivals in the latency result. There is no runtime comparison in these trials. The [native and Seastar recovery check](record-packing.md#native-and-seastar-recovery) covers the on-disk layout separately.
+The [follow-up with thread CPU measurements](gap-cpu.md) found high guest CPU readings in 274 of 276 service gaps lasting at least 5 ms. In 112 of those 274 gaps both client workers and the observer also stopped reporting progress for most of the gap. Repeat the comparison with independent client and server machines, host scheduling data and direct PCIe storage. Keep all scheduled arrivals in the latency result. There is no runtime comparison in these trials. The [native and Seastar recovery check](record-packing.md#native-and-seastar-recovery) covers the on-disk layout separately.
 
 ## Recovery
 

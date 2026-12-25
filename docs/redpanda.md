@@ -179,7 +179,9 @@ Choose the smallest depth that meets the tail target at the required rate. If no
 
 [Moving individual records within the same four-source limit](record-packing.md) showed why we count useful work per turn. None of the 949,011 splits in two full runs immediately shrank the remaining group by a page. The new layout still reduced copies per page freed from about 23 to 16. Count traffic until the cleaner is idle and check scheduled latency separately. The second trial was faster in each pair regardless of policy. Native and Seastar read each other's output after process loss.
 
-[Holding the policy fixed while varying spare space](spare-space.md) cut writes by 35–36% with the larger logs, yet scheduled GET p99 increased in both pairs. Only 226 of 11,052 gaps between polls lasting at least 250 µs included a retirement. Before changing how much work an owner gets per turn, compare thread CPU time with elapsed time in those gaps and measure it on independent hosts.
+[Holding the policy fixed while varying spare space](spare-space.md) cut writes by 35–36% with the larger logs, yet scheduled GET p99 increased in both pairs. Only 226 of 11,052 gaps between polls lasting at least 250 µs included a retirement.
+
+[Measuring the owner between polls](gap-cpu.md) showed why a work budget needs an independent measure of progress. Linux charged at least 90% of elapsed time to the thread in 274 of 276 long gaps. In 112 of those, both client workers and a separate clock observer also stopped reporting progress for most of the gap. Repeat on independent hosts before tuning reactor budgets or changing runtimes. Track submission, completion checks and target execution for the same request.
 
 [The sparse workload client](sparse-acks.md#how-the-client-checks-acknowledgments) gives each socket a separate preallocated table and sorts only after the run. At 8,650,752 keys this kept a minute's acknowledgment table to 15.36 MB. The live run still missed the GET target with cleaning idle. Account for the client queue separately from reply time when evaluating storage or reactor changes.
 

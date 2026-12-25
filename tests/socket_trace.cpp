@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "socket_trace.hpp"
-#include "poll_gaps.hpp"
+#include "gap_cpu.hpp"
 #include "worker_progress.hpp"
+#include <thread>
 #include <memory>
 #include <iostream>
 #include <string>
@@ -46,6 +47,31 @@ int main() {
     gaps->returned = gaps->last;
     gaps->before_poll(gaps->returned + Gaps::threshold, 6, 3);
     check(gaps->lost == 1 && gaps->count == std::size(gaps->rows));
+
+    // A real gap pairs with the exact turn. Both resource readings must
+    // lie on the outside of the interval even when the thread blocks.
+    gaps = std::make_unique<Gaps>();
+    auto cpu = std::make_unique<tower::testing::GapCpu>();
+    gaps->returned = cpu->start(stamp());
+    std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    gaps->before_poll(stamp(), 0, 0);
+    cpu->finish(*gaps);
+    check(cpu->count == 1 && gaps->count == 1);
+    const auto& measured = cpu->rows[0];
+    check(measured.start == gaps->rows[0].start && measured.end == gaps->rows[0].end &&
+          measured.before.wall <= measured.start && measured.after.wall >= measured.end &&
+          measured.after.cpu >= measured.before.cpu &&
+          measured.after.voluntary >= measured.before.voluntary &&
+          measured.after.involuntary >= measured.before.involuntary);
+    cpu->finish(*gaps);
+    check(cpu->count == 1);
+    gaps->count += 2;
+    try {
+        cpu->finish(*gaps);
+        throw std::runtime_error("accepted an unpaired CPU sample");
+    } catch (const std::runtime_error& error) {
+        check(std::string_view(error.what()) == "unpaired owner CPU recording");
+    }
 
     unsetenv(variable);
     check(SocketTrace<ClientSocket>().samples().empty());

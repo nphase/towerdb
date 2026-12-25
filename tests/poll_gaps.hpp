@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
 
@@ -15,7 +16,8 @@ struct alignas(64) PollGaps {
     };
     uint64_t count = 0, lost = 0, turns = 0, last = 0;
     uint64_t returned = 0, prior = 0, reserved[2]{};
-    Row rows[1 << 17];
+    static constexpr std::size_t capacity = 1 << 17;
+    Row rows[capacity];
 
     void before_poll(uint64_t now, uint64_t retired, uint64_t moved) {
         if (returned) {

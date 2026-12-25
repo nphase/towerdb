@@ -673,6 +673,8 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME spare_timing COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/spare_timing.py)
     add_test(NAME spare_space COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/spare_space.py
              $<TARGET_FILE:packed_pages> $<TARGET_FILE:packed_footprint>)
+    add_test(NAME gap_cpu COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/gap_cpu_test.py
+             $<TARGET_FILE:packed_pages> $<TARGET_FILE:packed_footprint>)
     add_test(NAME trim_prefix COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/trim_prefix.py
              $<TARGET_FILE:towerd>)
     set_tests_properties(trim_prefix PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
