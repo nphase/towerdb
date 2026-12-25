@@ -18,6 +18,8 @@ Read the [project overview](status.md) for a short account of each phase and the
 
 **Polling and completion handoff (M3, M6 and M7).** [Twelve controlled GETs](nvme-poll.md) matched read counters with the target's physical operation count. Six server pauses continued after the target completed the I/O. All six landed inside an earlier check. Native, Seastar and a four-owner group recovered the original value and expiry without writing. The [offline comparison](../tools/nvme_poll.py) verifies the timing sums and requires quiet endpoints.
 
+**Timeout recovery (M3–M7).** The [deadline fixture](drain-timeout.md) verified the expected versions and expiries after an interrupted million-key trial. The 51 keys with pending SETs retained their previous versions. The driver exited 124 after completing the scan. The original 900-second timeout had no sealed ledger and cannot count toward recovery coverage.
+
 **Matched endpoint records (M3–M7).** [Eight minutes with two client kernels](versioned-pair.md) matched all 4,078,908 GETs and 721,092 durable SETs by socket and sequence. Each run used the same four-owner Linux server with fresh RAM storage and verified all 8,192 final values after a process kill. Recovery wrote zero bytes. All eight runs missed the scheduled latency target. Dedicated physical clients and storage remain open.
 
 **Serving reads during cleaning and writes (M3–M7).** [Eight more one-minute schedules](versioned-queue.md) verified 6,526,464 reads and accepted all 1,153,536 durable SETs. The cold reopens verified 65,536 final values with zero bytes written. Both policies missed 250 µs in each minute. The four traces check the queue intervals against all cleanup slices and deduplicate foreground group commits.

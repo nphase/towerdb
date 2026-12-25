@@ -783,6 +783,8 @@ if(Python3_Interpreter_FOUND)
              $<TARGET_FILE:towerd> $<TARGET_FILE:latency>)
     set_tests_properties(continuous PROPERTIES TIMEOUT 90)
     add_test(NAME nvme_poll_stats COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/nvme_poll_stats.py)
+    add_test(NAME drain_timeout COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/drain_timeout.py
+             $<TARGET_FILE:packed_footprint>)
     add_test(NAME sparse_epoch_archive COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/epoch_archive.py
              $<TARGET_FILE:packed_footprint>)
     add_test(NAME continuous_archive COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/continuous_archive.py

@@ -81,6 +81,8 @@ def cleanup_stats(info,window):
     settings = dict(reclaim_by_page=int(window=="pages"),reuse_reclaim_reads=int(window!="four"),
                     wide_reclaim=0,coalesce_reclaim=1,coalesce_reclaim_reads=1,nvme_stats=1)
     check(all(info[k]==v for k,v in settings.items()),"wrong cleanup controls")
+    if "nvme_poll_stats" in info:
+        settings["nvme_poll_stats"] = info["nvme_poll_stats"]
     names = ["ring_async_reads","ring_async_reads_saved","ring_async_extents","ring_async_writes",
              "ring_reclaim_read_pages","ring_reclaim_reused_pages","ring_limit_hits"]
     if window=="pages":
@@ -175,8 +177,24 @@ def compare_paired(root,journal,client,device,result,baseline,ready,enabled,work
     result.setdefault("passes",[]).append(run)
 
 
+def wait_for_drain(proc,writer,seconds,stop):
+    """On deadline stop the disposable writer first so the client can seal its prefixes."""
+    begin = time.monotonic_ns()
+    try:
+        return proc.wait(seconds),None
+    except subprocess.TimeoutExpired:
+        elapsed = time.monotonic_ns()-begin
+        stop(writer)
+        # Allow the client to report every confirmed prefix and pending
+        # command. It can also have finished just as the deadline fired.
+        status = proc.wait(60)
+        check(status in (0,4),"missing client ledger after drain timeout")
+        return status,dict(limit_s=seconds,elapsed_ns=elapsed,status=status)
+
+
 def exercise(root,*,out,p,pages,pilot,continuous,drain,policy,depth,window,
-             comparison,large,paired,sectors,ten_million,pack_window=False):
+             comparison,large,paired,sectors,ten_million,pack_window=False,poll_stats=False,
+             drain_timeout=900):
     # Plan's dependencies prepend tests, which has another route_capacity.py.
     sys.path.insert(0,str(ROOT/"ci"))
     from resume_capacity import HOST, certificates, env, four_controllers, kill, serve, target
@@ -207,7 +225,7 @@ def exercise(root,*,out,p,pages,pilot,continuous,drain,policy,depth,window,
     writing = ["--pack-appends","--pack-reclaim-records"]
     if window:
         result["cleanup_window"] = window
-        writing.extend(["--coalesce-reclaim-reads","--nvme-stats"])
+        writing.extend(["--coalesce-reclaim-reads","--nvme-poll-stats" if poll_stats else "--nvme-stats"])
         if window!="four":
             writing.append("--reuse-reclaim-reads")
         if window=="pages":
@@ -231,6 +249,7 @@ def exercise(root,*,out,p,pages,pilot,continuous,drain,policy,depth,window,
             if window:
                 info = client.info()
                 result["initial_io"] = cleanup_stats(info,window)
+                check(info.get("nvme_poll_stats",0)==int(poll_stats),"incorrect poll timing mode")
                 if window=="pages":
                     check(info["pack_reclaim_window"]==int(pack_window),"incorrect packing mode")
                 result["initial_device"] = device()
@@ -255,7 +274,15 @@ def exercise(root,*,out,p,pages,pilot,continuous,drain,policy,depth,window,
                                 print("LOADED",p.keys,result["memory"]["loaded"],flush=True)
                         if not drain and (continuous or index==p.epochs-1):
                             cut(proc,writer,log,result["cut_second"],result.get("observed"),result.get("memory"))
-                        status = proc.wait(900)
+                        if drain and window:
+                            status,timeout = wait_for_drain(proc,writer,drain_timeout,kill)
+                            if timeout:
+                                result["drain_timeout"] = timeout
+                                result["cut_second"] = None
+                                print("DRAIN TIMEOUT",timeout,flush=True)
+                                return status
+                        else:
+                            status = proc.wait(900)
                     finally:
                         if proc.poll() is None:
                             kill(proc)
@@ -281,8 +308,9 @@ def exercise(root,*,out,p,pages,pilot,continuous,drain,policy,depth,window,
             def emit(row):
                 print(json.dumps(row,sort_keys=True),flush=True)
 
-            check(write(journal,p,client,run,scratch=root,report=emit,**pipeline)==(0 if drain else 4),
-                  "unexpected client outcome")
+            status = write(journal,p,client,run,scratch=root,report=emit,**pipeline)
+            expected = result.get("drain_timeout",{}).get("status",0 if drain else 4)
+            check(status==expected,"unexpected client outcome")
         result["written"] = device()
     result["images"] = [digest(path) for path in images]
     with target(root,images,"read",sector=sector) as device:
@@ -311,6 +339,8 @@ def exercise(root,*,out,p,pages,pilot,continuous,drain,policy,depth,window,
                     compare_paired(root,journal,client,device,result,baseline,ready,enabled,workers,trim)
                     if ten_million:
                         result["passes"][-1]["memory"] = dict(opened=opened,verified=resident(proc))
+                elif "drain_timeout" in result and Path("live_verify").is_file():
+                    compare_scans(root,journal,client,device,result,False,(4,))
                 elif comparison:
                     compare_scans(root,journal,client,device,result,large)
                 else:
@@ -323,6 +353,7 @@ def exercise(root,*,out,p,pages,pilot,continuous,drain,policy,depth,window,
         json.dump(result,f,sort_keys=True,indent=2)
         f.write("\n")
     print("VERIFIED",result["verification"],flush=True)
+    return 124 if "drain_timeout" in result else 0
 
 
 def trial_options(argv=None):
@@ -332,10 +363,13 @@ def trial_options(argv=None):
     cli.add_argument("--pilot",action="store_true")
     cli.add_argument("--continuous",action="store_true")
     cli.add_argument("--drain",action="store_true",help="kill after a complete continuous run")
+    cli.add_argument("--drain-timeout",type=int,
+                     help="deadline in seconds after preload for a drained cleanup run (default 900)")
     cli.add_argument("--pipeline-depth",type=int,choices=range(1,17))
     cli.add_argument("--page-policy",choices=("separate","joined","shared"))
     cli.add_argument("--reclaim-window",choices=("four","reuse","pages"))
     cli.add_argument("--pack-window",action="store_true")
+    cli.add_argument("--poll-stats",action="store_true",help="measure NVMe command phases through idle")
     cli.add_argument("--compare-scans",action="store_true")
     reads = cli.add_mutually_exclusive_group()
     reads.add_argument("--paired-scans",action="store_true")
@@ -345,11 +379,15 @@ def trial_options(argv=None):
                      help="load ten million mixed keys for four parallel sector scans")
     args = cli.parse_args(argv)
     check(not args.drain or args.continuous,"drain requires one continuous schedule")
+    check(args.drain_timeout is None or (args.drain_timeout>0 and args.drain and args.reclaim_window),
+          "drain deadline requires positive seconds and a drained cleanup run")
     check(not args.page_policy or args.continuous,"page comparison requires continuous arrivals")
     check(not args.pipeline_depth or args.continuous,"pipeline requires continuous arrivals")
     check(not args.reclaim_window or args.page_policy=="separate","cleanup comparison uses separate commits")
     check(not args.pack_window or (args.reclaim_window=="pages" and args.drain),
           "window packing comparison needs a drained page run")
+    check(not args.poll_stats or (args.reclaim_window and args.drain),
+          "poll timing requires a drained cleanup run")
     check(not args.compare_scans or args.continuous,"scan comparison needs continuous arrivals")
     paired = args.paired_scans or args.sector_scans
     check(not args.ten_million or (args.sector_scans and not args.pilot and not args.large_scan),
@@ -368,7 +406,8 @@ def trial_options(argv=None):
     return dict(out=args.out,p=p,pages=pages,pilot=args.pilot,continuous=args.continuous,
                 drain=args.drain,policy=args.page_policy,depth=args.pipeline_depth,window=args.reclaim_window,
                 comparison=args.compare_scans,large=args.large_scan,paired=paired,sectors=args.sector_scans,
-                ten_million=args.ten_million,pack_window=args.pack_window)
+                ten_million=args.ten_million,pack_window=args.pack_window,poll_stats=args.poll_stats,
+                drain_timeout=args.drain_timeout or 900)
 
 
 if __name__=="__main__":
@@ -378,4 +417,4 @@ if __name__=="__main__":
     os.environ["PATH"] = "/opt/spdk/scripts:"+os.environ["PATH"]
     os.sched_setaffinity(0,{9})
     with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
-        exercise(Path(folder),**options)
+        sys.exit(exercise(Path(folder),**options))

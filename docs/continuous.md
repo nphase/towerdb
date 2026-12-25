@@ -172,6 +172,8 @@ The [earlier interval test](sparse-epochs.md) recorded a sorted change map and r
 
 Each interval must contain a whole number of socket rounds and at most 4,194,304 commands. Seconds may split a round. Total duration is limited to seven days. A continuous 72-hour schedule at 16,000/s needs 33,177,600,080 bytes for predictions plus space for the index, journal and logs. The SQLite index grows with the number of distinct written keys. Python keeps one interval's changes at a time and one preparation record per interval. The client uses 4 KiB of version data per socket in addition to the normal sample queues, histograms and one completion counter per second.
 
+The [isolated cleanup driver](drain-timeout.md) can preserve a ledger even if a drained trial times out. It interrupts the writer while keeping the client alive to record its prefixes. The driver exits 124 after verifying recovery in this case.
+
 ## Run on a dedicated fixture
 
 Use an empty durable database reserved for testing with the matching owner count, mutual TLS, AUTH and the [client certificates](operations.md#independent-acknowledgment-ledger). Set `TOWER_PASSWORD` on the surviving client. Use a fresh directory and a scratch filesystem with adequate space. This command loads the database and runs three consecutive 90-second schedules.

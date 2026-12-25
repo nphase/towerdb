@@ -53,6 +53,10 @@ The group used four native owners. An independent owner reported a pending read 
 
 The result depends on where the owner stops. In an earlier pilot a stop also landed between polls and another landed inside the completing call. The table covers the repeated test with the final instrumentation. Production traffic needs independent target observations and host scheduling evidence before assigning a cause. This calibration establishes neither a latency bound nor a comparison of runtime speed.
 
+## High-fill workload
+
+The [first matched comparison](drain-timeout.md) stopped when the control failed to drain within 900 seconds. The revised harness recovered 1,048,576 keys after a forced timeout and captured all four command classes through preload. Its observations cover the initial load only. The overhead of detailed timing on the mixed GET and SET stream remains unmeasured.
+
 ## Reproduce
 
 The [archive](results/nvme-poll/cal.jsonl) contains the two read snapshots per pause, the target deltas, cold image hashes and binary hashes. The [test](../tests/nvme_poll_stats.py) rebuilds this table, checks invalid samples and exercises the offline tool for single and multiple owners.

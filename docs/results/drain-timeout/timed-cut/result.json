@@ -1,0 +1,1723 @@
+{
+  "binaries": {
+    "latency": "6e2b08f0a075388331ad88623cf3da802152c07d896ec8dd2693d2f8ac65dc80",
+    "towerd": "7e41381e54b0fdda51517363260297eb3d3b611ca34d94643083291141496556"
+  },
+  "cleanup_window": "pages",
+  "completed": [],
+  "cut_second": null,
+  "drain_timeout": {
+    "elapsed_ns": 20006085676,
+    "limit_s": 20,
+    "status": 4
+  },
+  "images": [
+    "31a7c6083634bb6bfa62c83924804749ba9a97fb04c3d157b4335fa9e6b4580c",
+    "cccf3f2816e33d043f5796ef7c508c991004214ac07086263ca42b2ff672d1fa",
+    "a03a6589ed7857756b2a1ae50e16b06aab3518f9cd22e68ac14ff5ef06f8ef92",
+    "b02c0c1d105ac672f79fbb4f352ba3006d1bc3c9ba7498f77870036399eeaebc"
+  ],
+  "initial_device": {
+    "bytes_read": [
+      186707968,
+      186707968,
+      186707968,
+      186707968
+    ],
+    "bytes_written": [
+      12288,
+      12288,
+      12288,
+      12288
+    ],
+    "num_read_ops": [
+      44581,
+      44581,
+      44581,
+      44581
+    ]
+  },
+  "initial_io": {
+    "owners": [
+      {
+        "nvme_data_checks": 0,
+        "nvme_data_commands": 0,
+        "nvme_data_consumed": 0,
+        "nvme_data_final_poll_ns": 0,
+        "nvme_data_handoff_late": 0,
+        "nvme_data_handoff_max_ns": 0,
+        "nvme_data_handoff_ns": 0,
+        "nvme_data_handoff_slow": 0,
+        "nvme_data_late": 0,
+        "nvme_data_late_gap": 0,
+        "nvme_data_max_ns": 0,
+        "nvme_data_oldest_ns": 0,
+        "nvme_data_outside_ns": 0,
+        "nvme_data_pending": 0,
+        "nvme_data_prior_polls_ns": 0,
+        "nvme_data_slow": 0,
+        "nvme_data_slow_checks": 0,
+        "nvme_data_slow_final_half": 0,
+        "nvme_data_slow_final_poll_ns": 0,
+        "nvme_data_slow_gap": 0,
+        "nvme_data_slow_outside_half": 0,
+        "nvme_data_slow_outside_ns": 0,
+        "nvme_data_slow_prior_half": 0,
+        "nvme_data_slow_prior_polls_ns": 0,
+        "nvme_data_slow_submit_half": 0,
+        "nvme_data_slow_submit_ns": 0,
+        "nvme_data_submit_ns": 0,
+        "nvme_data_total_ns": 0,
+        "nvme_data_untimed": 0,
+        "nvme_descriptor_checks": 0,
+        "nvme_descriptor_commands": 0,
+        "nvme_descriptor_consumed": 0,
+        "nvme_descriptor_final_poll_ns": 0,
+        "nvme_descriptor_handoff_late": 0,
+        "nvme_descriptor_handoff_max_ns": 0,
+        "nvme_descriptor_handoff_ns": 0,
+        "nvme_descriptor_handoff_slow": 0,
+        "nvme_descriptor_late": 0,
+        "nvme_descriptor_late_gap": 0,
+        "nvme_descriptor_max_ns": 0,
+        "nvme_descriptor_oldest_ns": 0,
+        "nvme_descriptor_outside_ns": 0,
+        "nvme_descriptor_pending": 0,
+        "nvme_descriptor_prior_polls_ns": 0,
+        "nvme_descriptor_slow": 0,
+        "nvme_descriptor_slow_checks": 0,
+        "nvme_descriptor_slow_final_half": 0,
+        "nvme_descriptor_slow_final_poll_ns": 0,
+        "nvme_descriptor_slow_gap": 0,
+        "nvme_descriptor_slow_outside_half": 0,
+        "nvme_descriptor_slow_outside_ns": 0,
+        "nvme_descriptor_slow_prior_half": 0,
+        "nvme_descriptor_slow_prior_polls_ns": 0,
+        "nvme_descriptor_slow_submit_half": 0,
+        "nvme_descriptor_slow_submit_ns": 0,
+        "nvme_descriptor_submit_ns": 0,
+        "nvme_descriptor_total_ns": 0,
+        "nvme_descriptor_untimed": 0,
+        "nvme_flush_checks": 0,
+        "nvme_flush_commands": 0,
+        "nvme_flush_consumed": 0,
+        "nvme_flush_final_poll_ns": 0,
+        "nvme_flush_handoff_late": 0,
+        "nvme_flush_handoff_max_ns": 0,
+        "nvme_flush_handoff_ns": 0,
+        "nvme_flush_handoff_slow": 0,
+        "nvme_flush_late": 0,
+        "nvme_flush_late_gap": 0,
+        "nvme_flush_max_ns": 0,
+        "nvme_flush_oldest_ns": 0,
+        "nvme_flush_outside_ns": 0,
+        "nvme_flush_pending": 0,
+        "nvme_flush_prior_polls_ns": 0,
+        "nvme_flush_slow": 0,
+        "nvme_flush_slow_checks": 0,
+        "nvme_flush_slow_final_half": 0,
+        "nvme_flush_slow_final_poll_ns": 0,
+        "nvme_flush_slow_gap": 0,
+        "nvme_flush_slow_outside_half": 0,
+        "nvme_flush_slow_outside_ns": 0,
+        "nvme_flush_slow_prior_half": 0,
+        "nvme_flush_slow_prior_polls_ns": 0,
+        "nvme_flush_slow_submit_half": 0,
+        "nvme_flush_slow_submit_ns": 0,
+        "nvme_flush_submit_ns": 0,
+        "nvme_flush_total_ns": 0,
+        "nvme_flush_untimed": 0,
+        "nvme_read_checks": 0,
+        "nvme_read_commands": 0,
+        "nvme_read_consumed": 0,
+        "nvme_read_final_poll_ns": 0,
+        "nvme_read_handoff_late": 0,
+        "nvme_read_handoff_max_ns": 0,
+        "nvme_read_handoff_ns": 0,
+        "nvme_read_handoff_slow": 0,
+        "nvme_read_late": 0,
+        "nvme_read_late_gap": 0,
+        "nvme_read_max_ns": 0,
+        "nvme_read_oldest_ns": 0,
+        "nvme_read_outside_ns": 0,
+        "nvme_read_pending": 0,
+        "nvme_read_prior_polls_ns": 0,
+        "nvme_read_slow": 0,
+        "nvme_read_slow_checks": 0,
+        "nvme_read_slow_final_half": 0,
+        "nvme_read_slow_final_poll_ns": 0,
+        "nvme_read_slow_gap": 0,
+        "nvme_read_slow_outside_half": 0,
+        "nvme_read_slow_outside_ns": 0,
+        "nvme_read_slow_prior_half": 0,
+        "nvme_read_slow_prior_polls_ns": 0,
+        "nvme_read_slow_submit_half": 0,
+        "nvme_read_slow_submit_ns": 0,
+        "nvme_read_submit_ns": 0,
+        "nvme_read_total_ns": 0,
+        "nvme_read_untimed": 0,
+        "ring_async_extents": 0,
+        "ring_async_reads": 0,
+        "ring_async_reads_saved": 0,
+        "ring_async_writes": 0,
+        "ring_limit_hits": 0,
+        "ring_page_extended_commits": 0,
+        "ring_page_extra_extents": 0,
+        "ring_reclaim_read_pages": 0,
+        "ring_reclaim_reused_pages": 0
+      },
+      {
+        "nvme_data_checks": 0,
+        "nvme_data_commands": 0,
+        "nvme_data_consumed": 0,
+        "nvme_data_final_poll_ns": 0,
+        "nvme_data_handoff_late": 0,
+        "nvme_data_handoff_max_ns": 0,
+        "nvme_data_handoff_ns": 0,
+        "nvme_data_handoff_slow": 0,
+        "nvme_data_late": 0,
+        "nvme_data_late_gap": 0,
+        "nvme_data_max_ns": 0,
+        "nvme_data_oldest_ns": 0,
+        "nvme_data_outside_ns": 0,
+        "nvme_data_pending": 0,
+        "nvme_data_prior_polls_ns": 0,
+        "nvme_data_slow": 0,
+        "nvme_data_slow_checks": 0,
+        "nvme_data_slow_final_half": 0,
+        "nvme_data_slow_final_poll_ns": 0,
+        "nvme_data_slow_gap": 0,
+        "nvme_data_slow_outside_half": 0,
+        "nvme_data_slow_outside_ns": 0,
+        "nvme_data_slow_prior_half": 0,
+        "nvme_data_slow_prior_polls_ns": 0,
+        "nvme_data_slow_submit_half": 0,
+        "nvme_data_slow_submit_ns": 0,
+        "nvme_data_submit_ns": 0,
+        "nvme_data_total_ns": 0,
+        "nvme_data_untimed": 0,
+        "nvme_descriptor_checks": 0,
+        "nvme_descriptor_commands": 0,
+        "nvme_descriptor_consumed": 0,
+        "nvme_descriptor_final_poll_ns": 0,
+        "nvme_descriptor_handoff_late": 0,
+        "nvme_descriptor_handoff_max_ns": 0,
+        "nvme_descriptor_handoff_ns": 0,
+        "nvme_descriptor_handoff_slow": 0,
+        "nvme_descriptor_late": 0,
+        "nvme_descriptor_late_gap": 0,
+        "nvme_descriptor_max_ns": 0,
+        "nvme_descriptor_oldest_ns": 0,
+        "nvme_descriptor_outside_ns": 0,
+        "nvme_descriptor_pending": 0,
+        "nvme_descriptor_prior_polls_ns": 0,
+        "nvme_descriptor_slow": 0,
+        "nvme_descriptor_slow_checks": 0,
+        "nvme_descriptor_slow_final_half": 0,
+        "nvme_descriptor_slow_final_poll_ns": 0,
+        "nvme_descriptor_slow_gap": 0,
+        "nvme_descriptor_slow_outside_half": 0,
+        "nvme_descriptor_slow_outside_ns": 0,
+        "nvme_descriptor_slow_prior_half": 0,
+        "nvme_descriptor_slow_prior_polls_ns": 0,
+        "nvme_descriptor_slow_submit_half": 0,
+        "nvme_descriptor_slow_submit_ns": 0,
+        "nvme_descriptor_submit_ns": 0,
+        "nvme_descriptor_total_ns": 0,
+        "nvme_descriptor_untimed": 0,
+        "nvme_flush_checks": 0,
+        "nvme_flush_commands": 0,
+        "nvme_flush_consumed": 0,
+        "nvme_flush_final_poll_ns": 0,
+        "nvme_flush_handoff_late": 0,
+        "nvme_flush_handoff_max_ns": 0,
+        "nvme_flush_handoff_ns": 0,
+        "nvme_flush_handoff_slow": 0,
+        "nvme_flush_late": 0,
+        "nvme_flush_late_gap": 0,
+        "nvme_flush_max_ns": 0,
+        "nvme_flush_oldest_ns": 0,
+        "nvme_flush_outside_ns": 0,
+        "nvme_flush_pending": 0,
+        "nvme_flush_prior_polls_ns": 0,
+        "nvme_flush_slow": 0,
+        "nvme_flush_slow_checks": 0,
+        "nvme_flush_slow_final_half": 0,
+        "nvme_flush_slow_final_poll_ns": 0,
+        "nvme_flush_slow_gap": 0,
+        "nvme_flush_slow_outside_half": 0,
+        "nvme_flush_slow_outside_ns": 0,
+        "nvme_flush_slow_prior_half": 0,
+        "nvme_flush_slow_prior_polls_ns": 0,
+        "nvme_flush_slow_submit_half": 0,
+        "nvme_flush_slow_submit_ns": 0,
+        "nvme_flush_submit_ns": 0,
+        "nvme_flush_total_ns": 0,
+        "nvme_flush_untimed": 0,
+        "nvme_read_checks": 0,
+        "nvme_read_commands": 0,
+        "nvme_read_consumed": 0,
+        "nvme_read_final_poll_ns": 0,
+        "nvme_read_handoff_late": 0,
+        "nvme_read_handoff_max_ns": 0,
+        "nvme_read_handoff_ns": 0,
+        "nvme_read_handoff_slow": 0,
+        "nvme_read_late": 0,
+        "nvme_read_late_gap": 0,
+        "nvme_read_max_ns": 0,
+        "nvme_read_oldest_ns": 0,
+        "nvme_read_outside_ns": 0,
+        "nvme_read_pending": 0,
+        "nvme_read_prior_polls_ns": 0,
+        "nvme_read_slow": 0,
+        "nvme_read_slow_checks": 0,
+        "nvme_read_slow_final_half": 0,
+        "nvme_read_slow_final_poll_ns": 0,
+        "nvme_read_slow_gap": 0,
+        "nvme_read_slow_outside_half": 0,
+        "nvme_read_slow_outside_ns": 0,
+        "nvme_read_slow_prior_half": 0,
+        "nvme_read_slow_prior_polls_ns": 0,
+        "nvme_read_slow_submit_half": 0,
+        "nvme_read_slow_submit_ns": 0,
+        "nvme_read_submit_ns": 0,
+        "nvme_read_total_ns": 0,
+        "nvme_read_untimed": 0,
+        "ring_async_extents": 0,
+        "ring_async_reads": 0,
+        "ring_async_reads_saved": 0,
+        "ring_async_writes": 0,
+        "ring_limit_hits": 0,
+        "ring_page_extended_commits": 0,
+        "ring_page_extra_extents": 0,
+        "ring_reclaim_read_pages": 0,
+        "ring_reclaim_reused_pages": 0
+      },
+      {
+        "nvme_data_checks": 0,
+        "nvme_data_commands": 0,
+        "nvme_data_consumed": 0,
+        "nvme_data_final_poll_ns": 0,
+        "nvme_data_handoff_late": 0,
+        "nvme_data_handoff_max_ns": 0,
+        "nvme_data_handoff_ns": 0,
+        "nvme_data_handoff_slow": 0,
+        "nvme_data_late": 0,
+        "nvme_data_late_gap": 0,
+        "nvme_data_max_ns": 0,
+        "nvme_data_oldest_ns": 0,
+        "nvme_data_outside_ns": 0,
+        "nvme_data_pending": 0,
+        "nvme_data_prior_polls_ns": 0,
+        "nvme_data_slow": 0,
+        "nvme_data_slow_checks": 0,
+        "nvme_data_slow_final_half": 0,
+        "nvme_data_slow_final_poll_ns": 0,
+        "nvme_data_slow_gap": 0,
+        "nvme_data_slow_outside_half": 0,
+        "nvme_data_slow_outside_ns": 0,
+        "nvme_data_slow_prior_half": 0,
+        "nvme_data_slow_prior_polls_ns": 0,
+        "nvme_data_slow_submit_half": 0,
+        "nvme_data_slow_submit_ns": 0,
+        "nvme_data_submit_ns": 0,
+        "nvme_data_total_ns": 0,
+        "nvme_data_untimed": 0,
+        "nvme_descriptor_checks": 0,
+        "nvme_descriptor_commands": 0,
+        "nvme_descriptor_consumed": 0,
+        "nvme_descriptor_final_poll_ns": 0,
+        "nvme_descriptor_handoff_late": 0,
+        "nvme_descriptor_handoff_max_ns": 0,
+        "nvme_descriptor_handoff_ns": 0,
+        "nvme_descriptor_handoff_slow": 0,
+        "nvme_descriptor_late": 0,
+        "nvme_descriptor_late_gap": 0,
+        "nvme_descriptor_max_ns": 0,
+        "nvme_descriptor_oldest_ns": 0,
+        "nvme_descriptor_outside_ns": 0,
+        "nvme_descriptor_pending": 0,
+        "nvme_descriptor_prior_polls_ns": 0,
+        "nvme_descriptor_slow": 0,
+        "nvme_descriptor_slow_checks": 0,
+        "nvme_descriptor_slow_final_half": 0,
+        "nvme_descriptor_slow_final_poll_ns": 0,
+        "nvme_descriptor_slow_gap": 0,
+        "nvme_descriptor_slow_outside_half": 0,
+        "nvme_descriptor_slow_outside_ns": 0,
+        "nvme_descriptor_slow_prior_half": 0,
+        "nvme_descriptor_slow_prior_polls_ns": 0,
+        "nvme_descriptor_slow_submit_half": 0,
+        "nvme_descriptor_slow_submit_ns": 0,
+        "nvme_descriptor_submit_ns": 0,
+        "nvme_descriptor_total_ns": 0,
+        "nvme_descriptor_untimed": 0,
+        "nvme_flush_checks": 0,
+        "nvme_flush_commands": 0,
+        "nvme_flush_consumed": 0,
+        "nvme_flush_final_poll_ns": 0,
+        "nvme_flush_handoff_late": 0,
+        "nvme_flush_handoff_max_ns": 0,
+        "nvme_flush_handoff_ns": 0,
+        "nvme_flush_handoff_slow": 0,
+        "nvme_flush_late": 0,
+        "nvme_flush_late_gap": 0,
+        "nvme_flush_max_ns": 0,
+        "nvme_flush_oldest_ns": 0,
+        "nvme_flush_outside_ns": 0,
+        "nvme_flush_pending": 0,
+        "nvme_flush_prior_polls_ns": 0,
+        "nvme_flush_slow": 0,
+        "nvme_flush_slow_checks": 0,
+        "nvme_flush_slow_final_half": 0,
+        "nvme_flush_slow_final_poll_ns": 0,
+        "nvme_flush_slow_gap": 0,
+        "nvme_flush_slow_outside_half": 0,
+        "nvme_flush_slow_outside_ns": 0,
+        "nvme_flush_slow_prior_half": 0,
+        "nvme_flush_slow_prior_polls_ns": 0,
+        "nvme_flush_slow_submit_half": 0,
+        "nvme_flush_slow_submit_ns": 0,
+        "nvme_flush_submit_ns": 0,
+        "nvme_flush_total_ns": 0,
+        "nvme_flush_untimed": 0,
+        "nvme_read_checks": 0,
+        "nvme_read_commands": 0,
+        "nvme_read_consumed": 0,
+        "nvme_read_final_poll_ns": 0,
+        "nvme_read_handoff_late": 0,
+        "nvme_read_handoff_max_ns": 0,
+        "nvme_read_handoff_ns": 0,
+        "nvme_read_handoff_slow": 0,
+        "nvme_read_late": 0,
+        "nvme_read_late_gap": 0,
+        "nvme_read_max_ns": 0,
+        "nvme_read_oldest_ns": 0,
+        "nvme_read_outside_ns": 0,
+        "nvme_read_pending": 0,
+        "nvme_read_prior_polls_ns": 0,
+        "nvme_read_slow": 0,
+        "nvme_read_slow_checks": 0,
+        "nvme_read_slow_final_half": 0,
+        "nvme_read_slow_final_poll_ns": 0,
+        "nvme_read_slow_gap": 0,
+        "nvme_read_slow_outside_half": 0,
+        "nvme_read_slow_outside_ns": 0,
+        "nvme_read_slow_prior_half": 0,
+        "nvme_read_slow_prior_polls_ns": 0,
+        "nvme_read_slow_submit_half": 0,
+        "nvme_read_slow_submit_ns": 0,
+        "nvme_read_submit_ns": 0,
+        "nvme_read_total_ns": 0,
+        "nvme_read_untimed": 0,
+        "ring_async_extents": 0,
+        "ring_async_reads": 0,
+        "ring_async_reads_saved": 0,
+        "ring_async_writes": 0,
+        "ring_limit_hits": 0,
+        "ring_page_extended_commits": 0,
+        "ring_page_extra_extents": 0,
+        "ring_reclaim_read_pages": 0,
+        "ring_reclaim_reused_pages": 0
+      },
+      {
+        "nvme_data_checks": 0,
+        "nvme_data_commands": 0,
+        "nvme_data_consumed": 0,
+        "nvme_data_final_poll_ns": 0,
+        "nvme_data_handoff_late": 0,
+        "nvme_data_handoff_max_ns": 0,
+        "nvme_data_handoff_ns": 0,
+        "nvme_data_handoff_slow": 0,
+        "nvme_data_late": 0,
+        "nvme_data_late_gap": 0,
+        "nvme_data_max_ns": 0,
+        "nvme_data_oldest_ns": 0,
+        "nvme_data_outside_ns": 0,
+        "nvme_data_pending": 0,
+        "nvme_data_prior_polls_ns": 0,
+        "nvme_data_slow": 0,
+        "nvme_data_slow_checks": 0,
+        "nvme_data_slow_final_half": 0,
+        "nvme_data_slow_final_poll_ns": 0,
+        "nvme_data_slow_gap": 0,
+        "nvme_data_slow_outside_half": 0,
+        "nvme_data_slow_outside_ns": 0,
+        "nvme_data_slow_prior_half": 0,
+        "nvme_data_slow_prior_polls_ns": 0,
+        "nvme_data_slow_submit_half": 0,
+        "nvme_data_slow_submit_ns": 0,
+        "nvme_data_submit_ns": 0,
+        "nvme_data_total_ns": 0,
+        "nvme_data_untimed": 0,
+        "nvme_descriptor_checks": 0,
+        "nvme_descriptor_commands": 0,
+        "nvme_descriptor_consumed": 0,
+        "nvme_descriptor_final_poll_ns": 0,
+        "nvme_descriptor_handoff_late": 0,
+        "nvme_descriptor_handoff_max_ns": 0,
+        "nvme_descriptor_handoff_ns": 0,
+        "nvme_descriptor_handoff_slow": 0,
+        "nvme_descriptor_late": 0,
+        "nvme_descriptor_late_gap": 0,
+        "nvme_descriptor_max_ns": 0,
+        "nvme_descriptor_oldest_ns": 0,
+        "nvme_descriptor_outside_ns": 0,
+        "nvme_descriptor_pending": 0,
+        "nvme_descriptor_prior_polls_ns": 0,
+        "nvme_descriptor_slow": 0,
+        "nvme_descriptor_slow_checks": 0,
+        "nvme_descriptor_slow_final_half": 0,
+        "nvme_descriptor_slow_final_poll_ns": 0,
+        "nvme_descriptor_slow_gap": 0,
+        "nvme_descriptor_slow_outside_half": 0,
+        "nvme_descriptor_slow_outside_ns": 0,
+        "nvme_descriptor_slow_prior_half": 0,
+        "nvme_descriptor_slow_prior_polls_ns": 0,
+        "nvme_descriptor_slow_submit_half": 0,
+        "nvme_descriptor_slow_submit_ns": 0,
+        "nvme_descriptor_submit_ns": 0,
+        "nvme_descriptor_total_ns": 0,
+        "nvme_descriptor_untimed": 0,
+        "nvme_flush_checks": 0,
+        "nvme_flush_commands": 0,
+        "nvme_flush_consumed": 0,
+        "nvme_flush_final_poll_ns": 0,
+        "nvme_flush_handoff_late": 0,
+        "nvme_flush_handoff_max_ns": 0,
+        "nvme_flush_handoff_ns": 0,
+        "nvme_flush_handoff_slow": 0,
+        "nvme_flush_late": 0,
+        "nvme_flush_late_gap": 0,
+        "nvme_flush_max_ns": 0,
+        "nvme_flush_oldest_ns": 0,
+        "nvme_flush_outside_ns": 0,
+        "nvme_flush_pending": 0,
+        "nvme_flush_prior_polls_ns": 0,
+        "nvme_flush_slow": 0,
+        "nvme_flush_slow_checks": 0,
+        "nvme_flush_slow_final_half": 0,
+        "nvme_flush_slow_final_poll_ns": 0,
+        "nvme_flush_slow_gap": 0,
+        "nvme_flush_slow_outside_half": 0,
+        "nvme_flush_slow_outside_ns": 0,
+        "nvme_flush_slow_prior_half": 0,
+        "nvme_flush_slow_prior_polls_ns": 0,
+        "nvme_flush_slow_submit_half": 0,
+        "nvme_flush_slow_submit_ns": 0,
+        "nvme_flush_submit_ns": 0,
+        "nvme_flush_total_ns": 0,
+        "nvme_flush_untimed": 0,
+        "nvme_read_checks": 0,
+        "nvme_read_commands": 0,
+        "nvme_read_consumed": 0,
+        "nvme_read_final_poll_ns": 0,
+        "nvme_read_handoff_late": 0,
+        "nvme_read_handoff_max_ns": 0,
+        "nvme_read_handoff_ns": 0,
+        "nvme_read_handoff_slow": 0,
+        "nvme_read_late": 0,
+        "nvme_read_late_gap": 0,
+        "nvme_read_max_ns": 0,
+        "nvme_read_oldest_ns": 0,
+        "nvme_read_outside_ns": 0,
+        "nvme_read_pending": 0,
+        "nvme_read_prior_polls_ns": 0,
+        "nvme_read_slow": 0,
+        "nvme_read_slow_checks": 0,
+        "nvme_read_slow_final_half": 0,
+        "nvme_read_slow_final_poll_ns": 0,
+        "nvme_read_slow_gap": 0,
+        "nvme_read_slow_outside_half": 0,
+        "nvme_read_slow_outside_ns": 0,
+        "nvme_read_slow_prior_half": 0,
+        "nvme_read_slow_prior_polls_ns": 0,
+        "nvme_read_slow_submit_half": 0,
+        "nvme_read_slow_submit_ns": 0,
+        "nvme_read_submit_ns": 0,
+        "nvme_read_total_ns": 0,
+        "nvme_read_untimed": 0,
+        "ring_async_extents": 0,
+        "ring_async_reads": 0,
+        "ring_async_reads_saved": 0,
+        "ring_async_writes": 0,
+        "ring_limit_hits": 0,
+        "ring_page_extended_commits": 0,
+        "ring_page_extra_extents": 0,
+        "ring_reclaim_read_pages": 0,
+        "ring_reclaim_reused_pages": 0
+      }
+    ],
+    "settings": {
+      "coalesce_reclaim": 1,
+      "coalesce_reclaim_reads": 1,
+      "nvme_poll_stats": 1,
+      "nvme_stats": 1,
+      "reclaim_by_page": 1,
+      "reuse_reclaim_reads": 1,
+      "wide_reclaim": 0
+    }
+  },
+  "loaded_io": {
+    "owners": [
+      {
+        "nvme_data_checks": 2563510,
+        "nvme_data_commands": 9314,
+        "nvme_data_consumed": 9314,
+        "nvme_data_final_poll_ns": 273984602,
+        "nvme_data_handoff_late": 4,
+        "nvme_data_handoff_max_ns": 25676166,
+        "nvme_data_handoff_ns": 34270378,
+        "nvme_data_handoff_slow": 1,
+        "nvme_data_late": 1736,
+        "nvme_data_late_gap": 1205,
+        "nvme_data_max_ns": 162156292,
+        "nvme_data_oldest_ns": 0,
+        "nvme_data_outside_ns": 6465577384,
+        "nvme_data_pending": 0,
+        "nvme_data_prior_polls_ns": 3591818209,
+        "nvme_data_slow": 580,
+        "nvme_data_slow_checks": 1692523,
+        "nvme_data_slow_final_half": 15,
+        "nvme_data_slow_final_poll_ns": 202869614,
+        "nvme_data_slow_gap": 575,
+        "nvme_data_slow_outside_half": 188,
+        "nvme_data_slow_outside_ns": 5083803057,
+        "nvme_data_slow_prior_half": 106,
+        "nvme_data_slow_prior_polls_ns": 2793493272,
+        "nvme_data_slow_submit_half": 0,
+        "nvme_data_slow_submit_ns": 19395785,
+        "nvme_data_submit_ns": 29192716,
+        "nvme_data_total_ns": 10360572911,
+        "nvme_data_untimed": 0,
+        "nvme_descriptor_checks": 242027,
+        "nvme_descriptor_commands": 8210,
+        "nvme_descriptor_consumed": 8210,
+        "nvme_descriptor_final_poll_ns": 82921182,
+        "nvme_descriptor_handoff_late": 2,
+        "nvme_descriptor_handoff_max_ns": 527792,
+        "nvme_descriptor_handoff_ns": 6081864,
+        "nvme_descriptor_handoff_slow": 0,
+        "nvme_descriptor_late": 203,
+        "nvme_descriptor_late_gap": 162,
+        "nvme_descriptor_max_ns": 33068291,
+        "nvme_descriptor_oldest_ns": 0,
+        "nvme_descriptor_outside_ns": 438228436,
+        "nvme_descriptor_pending": 0,
+        "nvme_descriptor_prior_polls_ns": 348254538,
+        "nvme_descriptor_slow": 47,
+        "nvme_descriptor_slow_checks": 93080,
+        "nvme_descriptor_slow_final_half": 5,
+        "nvme_descriptor_slow_final_poll_ns": 41038836,
+        "nvme_descriptor_slow_gap": 47,
+        "nvme_descriptor_slow_outside_half": 16,
+        "nvme_descriptor_slow_outside_ns": 247197888,
+        "nvme_descriptor_slow_prior_half": 11,
+        "nvme_descriptor_slow_prior_polls_ns": 199803027,
+        "nvme_descriptor_slow_submit_half": 0,
+        "nvme_descriptor_slow_submit_ns": 25790,
+        "nvme_descriptor_submit_ns": 2709820,
+        "nvme_descriptor_total_ns": 872113976,
+        "nvme_descriptor_untimed": 0,
+        "nvme_flush_checks": 436054,
+        "nvme_flush_commands": 16420,
+        "nvme_flush_consumed": 16420,
+        "nvme_flush_final_poll_ns": 237899942,
+        "nvme_flush_handoff_late": 3,
+        "nvme_flush_handoff_max_ns": 3745125,
+        "nvme_flush_handoff_ns": 18546933,
+        "nvme_flush_handoff_slow": 0,
+        "nvme_flush_late": 346,
+        "nvme_flush_late_gap": 261,
+        "nvme_flush_max_ns": 36600791,
+        "nvme_flush_oldest_ns": 0,
+        "nvme_flush_outside_ns": 942706425,
+        "nvme_flush_pending": 0,
+        "nvme_flush_prior_polls_ns": 537259548,
+        "nvme_flush_slow": 99,
+        "nvme_flush_slow_checks": 212121,
+        "nvme_flush_slow_final_half": 14,
+        "nvme_flush_slow_final_poll_ns": 166205706,
+        "nvme_flush_slow_gap": 99,
+        "nvme_flush_slow_outside_half": 36,
+        "nvme_flush_slow_outside_ns": 639509177,
+        "nvme_flush_slow_prior_half": 19,
+        "nvme_flush_slow_prior_polls_ns": 313511454,
+        "nvme_flush_slow_submit_half": 0,
+        "nvme_flush_slow_submit_ns": 2224579,
+        "nvme_flush_submit_ns": 7727879,
+        "nvme_flush_total_ns": 1725593794,
+        "nvme_flush_untimed": 0,
+        "nvme_read_checks": 852,
+        "nvme_read_commands": 19,
+        "nvme_read_consumed": 19,
+        "nvme_read_final_poll_ns": 67915,
+        "nvme_read_handoff_late": 0,
+        "nvme_read_handoff_max_ns": 1000,
+        "nvme_read_handoff_ns": 11002,
+        "nvme_read_handoff_slow": 0,
+        "nvme_read_late": 0,
+        "nvme_read_late_gap": 0,
+        "nvme_read_max_ns": 181125,
+        "nvme_read_oldest_ns": 0,
+        "nvme_read_outside_ns": 20665,
+        "nvme_read_pending": 0,
+        "nvme_read_prior_polls_ns": 411669,
+        "nvme_read_slow": 0,
+        "nvme_read_slow_checks": 0,
+        "nvme_read_slow_final_half": 0,
+        "nvme_read_slow_final_poll_ns": 0,
+        "nvme_read_slow_gap": 0,
+        "nvme_read_slow_outside_half": 0,
+        "nvme_read_slow_outside_ns": 0,
+        "nvme_read_slow_prior_half": 0,
+        "nvme_read_slow_prior_polls_ns": 0,
+        "nvme_read_slow_submit_half": 0,
+        "nvme_read_slow_submit_ns": 0,
+        "nvme_read_submit_ns": 7584,
+        "nvme_read_total_ns": 507833,
+        "nvme_read_untimed": 0,
+        "ring_async_extents": 0,
+        "ring_async_reads": 0,
+        "ring_async_reads_saved": 0,
+        "ring_async_writes": 0,
+        "ring_limit_hits": 0,
+        "ring_page_extended_commits": 0,
+        "ring_page_extra_extents": 0,
+        "ring_reclaim_read_pages": 0,
+        "ring_reclaim_reused_pages": 0
+      },
+      {
+        "nvme_data_checks": 2472941,
+        "nvme_data_commands": 9345,
+        "nvme_data_consumed": 9345,
+        "nvme_data_final_poll_ns": 351729259,
+        "nvme_data_handoff_late": 3,
+        "nvme_data_handoff_max_ns": 888542,
+        "nvme_data_handoff_ns": 9819397,
+        "nvme_data_handoff_slow": 0,
+        "nvme_data_late": 1781,
+        "nvme_data_late_gap": 1221,
+        "nvme_data_max_ns": 87603417,
+        "nvme_data_oldest_ns": 0,
+        "nvme_data_outside_ns": 6708967935,
+        "nvme_data_pending": 0,
+        "nvme_data_prior_polls_ns": 3655488302,
+        "nvme_data_slow": 597,
+        "nvme_data_slow_checks": 1614560,
+        "nvme_data_slow_final_half": 20,
+        "nvme_data_slow_final_poll_ns": 283318632,
+        "nvme_data_slow_gap": 594,
+        "nvme_data_slow_outside_half": 210,
+        "nvme_data_slow_outside_ns": 5279538594,
+        "nvme_data_slow_prior_half": 101,
+        "nvme_data_slow_prior_polls_ns": 2920390994,
+        "nvme_data_slow_submit_half": 1,
+        "nvme_data_slow_submit_ns": 12606828,
+        "nvme_data_submit_ns": 25633293,
+        "nvme_data_total_ns": 10741818789,
+        "nvme_data_untimed": 0,
+        "nvme_descriptor_checks": 224439,
+        "nvme_descriptor_commands": 8184,
+        "nvme_descriptor_consumed": 8184,
+        "nvme_descriptor_final_poll_ns": 107893041,
+        "nvme_descriptor_handoff_late": 3,
+        "nvme_descriptor_handoff_max_ns": 7361334,
+        "nvme_descriptor_handoff_ns": 15805564,
+        "nvme_descriptor_handoff_slow": 1,
+        "nvme_descriptor_late": 203,
+        "nvme_descriptor_late_gap": 154,
+        "nvme_descriptor_max_ns": 52856125,
+        "nvme_descriptor_oldest_ns": 0,
+        "nvme_descriptor_outside_ns": 586595384,
+        "nvme_descriptor_pending": 0,
+        "nvme_descriptor_prior_polls_ns": 289896459,
+        "nvme_descriptor_slow": 49,
+        "nvme_descriptor_slow_checks": 86323,
+        "nvme_descriptor_slow_final_half": 7,
+        "nvme_descriptor_slow_final_poll_ns": 65379957,
+        "nvme_descriptor_slow_gap": 49,
+        "nvme_descriptor_slow_outside_half": 19,
+        "nvme_descriptor_slow_outside_ns": 392760147,
+        "nvme_descriptor_slow_prior_half": 9,
+        "nvme_descriptor_slow_prior_polls_ns": 166387359,
+        "nvme_descriptor_slow_submit_half": 0,
+        "nvme_descriptor_slow_submit_ns": 618372,
+        "nvme_descriptor_submit_ns": 3032961,
+        "nvme_descriptor_total_ns": 987417845,
+        "nvme_descriptor_untimed": 0,
+        "nvme_flush_checks": 378562,
+        "nvme_flush_commands": 16368,
+        "nvme_flush_consumed": 16368,
+        "nvme_flush_final_poll_ns": 265822200,
+        "nvme_flush_handoff_late": 3,
+        "nvme_flush_handoff_max_ns": 2789917,
+        "nvme_flush_handoff_ns": 14548712,
+        "nvme_flush_handoff_slow": 0,
+        "nvme_flush_late": 351,
+        "nvme_flush_late_gap": 267,
+        "nvme_flush_max_ns": 144080000,
+        "nvme_flush_oldest_ns": 0,
+        "nvme_flush_outside_ns": 1016719321,
+        "nvme_flush_pending": 0,
+        "nvme_flush_prior_polls_ns": 617641638,
+        "nvme_flush_slow": 97,
+        "nvme_flush_slow_checks": 159748,
+        "nvme_flush_slow_final_half": 15,
+        "nvme_flush_slow_final_poll_ns": 168421708,
+        "nvme_flush_slow_gap": 96,
+        "nvme_flush_slow_outside_half": 37,
+        "nvme_flush_slow_outside_ns": 707432158,
+        "nvme_flush_slow_prior_half": 17,
+        "nvme_flush_slow_prior_polls_ns": 390504173,
+        "nvme_flush_slow_submit_half": 0,
+        "nvme_flush_slow_submit_ns": 44380,
+        "nvme_flush_submit_ns": 5526037,
+        "nvme_flush_total_ns": 1905709196,
+        "nvme_flush_untimed": 0,
+        "nvme_read_checks": 17264,
+        "nvme_read_commands": 25,
+        "nvme_read_consumed": 25,
+        "nvme_read_final_poll_ns": 175457,
+        "nvme_read_handoff_late": 0,
+        "nvme_read_handoff_max_ns": 2209,
+        "nvme_read_handoff_ns": 17126,
+        "nvme_read_handoff_slow": 0,
+        "nvme_read_late": 4,
+        "nvme_read_late_gap": 2,
+        "nvme_read_max_ns": 5668083,
+        "nvme_read_oldest_ns": 0,
+        "nvme_read_outside_ns": 407187,
+        "nvme_read_pending": 0,
+        "nvme_read_prior_polls_ns": 12923522,
+        "nvme_read_slow": 2,
+        "nvme_read_slow_checks": 11782,
+        "nvme_read_slow_final_half": 0,
+        "nvme_read_slow_final_poll_ns": 84125,
+        "nvme_read_slow_gap": 2,
+        "nvme_read_slow_outside_half": 0,
+        "nvme_read_slow_outside_ns": 277404,
+        "nvme_read_slow_prior_half": 1,
+        "nvme_read_slow_prior_polls_ns": 10760971,
+        "nvme_read_slow_submit_half": 0,
+        "nvme_read_slow_submit_ns": 1375,
+        "nvme_read_submit_ns": 13459,
+        "nvme_read_total_ns": 13519625,
+        "nvme_read_untimed": 0,
+        "ring_async_extents": 0,
+        "ring_async_reads": 0,
+        "ring_async_reads_saved": 0,
+        "ring_async_writes": 0,
+        "ring_limit_hits": 0,
+        "ring_page_extended_commits": 0,
+        "ring_page_extra_extents": 0,
+        "ring_reclaim_read_pages": 0,
+        "ring_reclaim_reused_pages": 0
+      },
+      {
+        "nvme_data_checks": 2410983,
+        "nvme_data_commands": 9345,
+        "nvme_data_consumed": 9345,
+        "nvme_data_final_poll_ns": 405961751,
+        "nvme_data_handoff_late": 8,
+        "nvme_data_handoff_max_ns": 6133167,
+        "nvme_data_handoff_ns": 18382203,
+        "nvme_data_handoff_slow": 1,
+        "nvme_data_late": 1740,
+        "nvme_data_late_gap": 1223,
+        "nvme_data_max_ns": 165823834,
+        "nvme_data_oldest_ns": 0,
+        "nvme_data_outside_ns": 6489700291,
+        "nvme_data_pending": 0,
+        "nvme_data_prior_polls_ns": 3541810447,
+        "nvme_data_slow": 582,
+        "nvme_data_slow_checks": 1572059,
+        "nvme_data_slow_final_half": 17,
+        "nvme_data_slow_final_poll_ns": 331110038,
+        "nvme_data_slow_gap": 581,
+        "nvme_data_slow_outside_half": 200,
+        "nvme_data_slow_outside_ns": 5050064205,
+        "nvme_data_slow_prior_half": 97,
+        "nvme_data_slow_prior_polls_ns": 2774722585,
+        "nvme_data_slow_submit_half": 1,
+        "nvme_data_slow_submit_ns": 7561295,
+        "nvme_data_submit_ns": 15446696,
+        "nvme_data_total_ns": 10452919185,
+        "nvme_data_untimed": 0,
+        "nvme_descriptor_checks": 227763,
+        "nvme_descriptor_commands": 8202,
+        "nvme_descriptor_consumed": 8202,
+        "nvme_descriptor_final_poll_ns": 53713844,
+        "nvme_descriptor_handoff_late": 1,
+        "nvme_descriptor_handoff_max_ns": 1416375,
+        "nvme_descriptor_handoff_ns": 6470504,
+        "nvme_descriptor_handoff_slow": 0,
+        "nvme_descriptor_late": 189,
+        "nvme_descriptor_late_gap": 140,
+        "nvme_descriptor_max_ns": 61919416,
+        "nvme_descriptor_oldest_ns": 0,
+        "nvme_descriptor_outside_ns": 536988085,
+        "nvme_descriptor_pending": 0,
+        "nvme_descriptor_prior_polls_ns": 387070855,
+        "nvme_descriptor_slow": 43,
+        "nvme_descriptor_slow_checks": 89121,
+        "nvme_descriptor_slow_final_half": 3,
+        "nvme_descriptor_slow_final_poll_ns": 26540751,
+        "nvme_descriptor_slow_gap": 43,
+        "nvme_descriptor_slow_outside_half": 17,
+        "nvme_descriptor_slow_outside_ns": 325188529,
+        "nvme_descriptor_slow_prior_half": 10,
+        "nvme_descriptor_slow_prior_polls_ns": 256501264,
+        "nvme_descriptor_slow_submit_half": 0,
+        "nvme_descriptor_slow_submit_ns": 24286,
+        "nvme_descriptor_submit_ns": 4382847,
+        "nvme_descriptor_total_ns": 982155631,
+        "nvme_descriptor_untimed": 0,
+        "nvme_flush_checks": 415242,
+        "nvme_flush_commands": 16404,
+        "nvme_flush_consumed": 16404,
+        "nvme_flush_final_poll_ns": 189222783,
+        "nvme_flush_handoff_late": 6,
+        "nvme_flush_handoff_max_ns": 11487584,
+        "nvme_flush_handoff_ns": 32997804,
+        "nvme_flush_handoff_slow": 2,
+        "nvme_flush_late": 370,
+        "nvme_flush_late_gap": 281,
+        "nvme_flush_max_ns": 41956166,
+        "nvme_flush_oldest_ns": 0,
+        "nvme_flush_outside_ns": 1021017240,
+        "nvme_flush_pending": 0,
+        "nvme_flush_prior_polls_ns": 594482819,
+        "nvme_flush_slow": 100,
+        "nvme_flush_slow_checks": 178648,
+        "nvme_flush_slow_final_half": 11,
+        "nvme_flush_slow_final_poll_ns": 103126162,
+        "nvme_flush_slow_gap": 100,
+        "nvme_flush_slow_outside_half": 37,
+        "nvme_flush_slow_outside_ns": 699425144,
+        "nvme_flush_slow_prior_half": 17,
+        "nvme_flush_slow_prior_polls_ns": 361859314,
+        "nvme_flush_slow_submit_half": 2,
+        "nvme_flush_slow_submit_ns": 11635294,
+        "nvme_flush_submit_ns": 17190751,
+        "nvme_flush_total_ns": 1821913593,
+        "nvme_flush_untimed": 0,
+        "nvme_read_checks": 13286,
+        "nvme_read_commands": 51,
+        "nvme_read_consumed": 51,
+        "nvme_read_final_poll_ns": 303210,
+        "nvme_read_handoff_late": 0,
+        "nvme_read_handoff_max_ns": 17000,
+        "nvme_read_handoff_ns": 49583,
+        "nvme_read_handoff_slow": 0,
+        "nvme_read_late": 2,
+        "nvme_read_late_gap": 2,
+        "nvme_read_max_ns": 7143833,
+        "nvme_read_oldest_ns": 0,
+        "nvme_read_outside_ns": 5878163,
+        "nvme_read_pending": 0,
+        "nvme_read_prior_polls_ns": 7412379,
+        "nvme_read_slow": 2,
+        "nvme_read_slow_checks": 11478,
+        "nvme_read_slow_final_half": 0,
+        "nvme_read_slow_final_poll_ns": 18041,
+        "nvme_read_slow_gap": 2,
+        "nvme_read_slow_outside_half": 1,
+        "nvme_read_slow_outside_ns": 5812155,
+        "nvme_read_slow_prior_half": 0,
+        "nvme_read_slow_prior_polls_ns": 6380553,
+        "nvme_read_slow_submit_half": 0,
+        "nvme_read_slow_submit_ns": 1501,
+        "nvme_read_submit_ns": 29665,
+        "nvme_read_total_ns": 13623417,
+        "nvme_read_untimed": 0,
+        "ring_async_extents": 0,
+        "ring_async_reads": 0,
+        "ring_async_reads_saved": 0,
+        "ring_async_writes": 0,
+        "ring_limit_hits": 0,
+        "ring_page_extended_commits": 0,
+        "ring_page_extra_extents": 0,
+        "ring_reclaim_read_pages": 0,
+        "ring_reclaim_reused_pages": 0
+      },
+      {
+        "nvme_data_checks": 2364698,
+        "nvme_data_commands": 9356,
+        "nvme_data_consumed": 9356,
+        "nvme_data_final_poll_ns": 359489234,
+        "nvme_data_handoff_late": 0,
+        "nvme_data_handoff_max_ns": 223708,
+        "nvme_data_handoff_ns": 7109140,
+        "nvme_data_handoff_slow": 0,
+        "nvme_data_late": 1813,
+        "nvme_data_late_gap": 1272,
+        "nvme_data_max_ns": 93957458,
+        "nvme_data_oldest_ns": 0,
+        "nvme_data_outside_ns": 6177321873,
+        "nvme_data_pending": 0,
+        "nvme_data_prior_polls_ns": 3638217434,
+        "nvme_data_slow": 583,
+        "nvme_data_slow_checks": 1514459,
+        "nvme_data_slow_final_half": 16,
+        "nvme_data_slow_final_poll_ns": 274919708,
+        "nvme_data_slow_gap": 580,
+        "nvme_data_slow_outside_half": 190,
+        "nvme_data_slow_outside_ns": 4774408839,
+        "nvme_data_slow_prior_half": 104,
+        "nvme_data_slow_prior_polls_ns": 2819724419,
+        "nvme_data_slow_submit_half": 1,
+        "nvme_data_slow_submit_ns": 11586462,
+        "nvme_data_submit_ns": 28207558,
+        "nvme_data_total_ns": 10203236099,
+        "nvme_data_untimed": 0,
+        "nvme_descriptor_checks": 282994,
+        "nvme_descriptor_commands": 8187,
+        "nvme_descriptor_consumed": 8187,
+        "nvme_descriptor_final_poll_ns": 99171191,
+        "nvme_descriptor_handoff_late": 1,
+        "nvme_descriptor_handoff_max_ns": 623834,
+        "nvme_descriptor_handoff_ns": 5789130,
+        "nvme_descriptor_handoff_slow": 0,
+        "nvme_descriptor_late": 189,
+        "nvme_descriptor_late_gap": 140,
+        "nvme_descriptor_max_ns": 83029959,
+        "nvme_descriptor_oldest_ns": 0,
+        "nvme_descriptor_outside_ns": 696240957,
+        "nvme_descriptor_pending": 0,
+        "nvme_descriptor_prior_polls_ns": 307917398,
+        "nvme_descriptor_slow": 51,
+        "nvme_descriptor_slow_checks": 137071,
+        "nvme_descriptor_slow_final_half": 5,
+        "nvme_descriptor_slow_final_poll_ns": 55867165,
+        "nvme_descriptor_slow_gap": 51,
+        "nvme_descriptor_slow_outside_half": 22,
+        "nvme_descriptor_slow_outside_ns": 501856535,
+        "nvme_descriptor_slow_prior_half": 4,
+        "nvme_descriptor_slow_prior_polls_ns": 187945721,
+        "nvme_descriptor_slow_submit_half": 0,
+        "nvme_descriptor_slow_submit_ns": 27203,
+        "nvme_descriptor_submit_ns": 5433643,
+        "nvme_descriptor_total_ns": 1108763189,
+        "nvme_descriptor_untimed": 0,
+        "nvme_flush_checks": 477444,
+        "nvme_flush_commands": 16374,
+        "nvme_flush_consumed": 16374,
+        "nvme_flush_final_poll_ns": 225590532,
+        "nvme_flush_handoff_late": 2,
+        "nvme_flush_handoff_max_ns": 496584,
+        "nvme_flush_handoff_ns": 11392693,
+        "nvme_flush_handoff_slow": 0,
+        "nvme_flush_late": 367,
+        "nvme_flush_late_gap": 278,
+        "nvme_flush_max_ns": 80365000,
+        "nvme_flush_oldest_ns": 0,
+        "nvme_flush_outside_ns": 1125041447,
+        "nvme_flush_pending": 0,
+        "nvme_flush_prior_polls_ns": 593895339,
+        "nvme_flush_slow": 95,
+        "nvme_flush_slow_checks": 238177,
+        "nvme_flush_slow_final_half": 15,
+        "nvme_flush_slow_final_poll_ns": 159012378,
+        "nvme_flush_slow_gap": 95,
+        "nvme_flush_slow_outside_half": 32,
+        "nvme_flush_slow_outside_ns": 770648117,
+        "nvme_flush_slow_prior_half": 10,
+        "nvme_flush_slow_prior_polls_ns": 349382925,
+        "nvme_flush_slow_submit_half": 1,
+        "nvme_flush_slow_submit_ns": 10624747,
+        "nvme_flush_submit_ns": 18320771,
+        "nvme_flush_total_ns": 1962848089,
+        "nvme_flush_untimed": 0,
+        "nvme_read_checks": 654,
+        "nvme_read_commands": 30,
+        "nvme_read_consumed": 30,
+        "nvme_read_final_poll_ns": 95335,
+        "nvme_read_handoff_late": 0,
+        "nvme_read_handoff_max_ns": 750,
+        "nvme_read_handoff_ns": 17206,
+        "nvme_read_handoff_slow": 0,
+        "nvme_read_late": 0,
+        "nvme_read_late_gap": 0,
+        "nvme_read_max_ns": 31500,
+        "nvme_read_oldest_ns": 0,
+        "nvme_read_outside_ns": 15634,
+        "nvme_read_pending": 0,
+        "nvme_read_prior_polls_ns": 369783,
+        "nvme_read_slow": 0,
+        "nvme_read_slow_checks": 0,
+        "nvme_read_slow_final_half": 0,
+        "nvme_read_slow_final_poll_ns": 0,
+        "nvme_read_slow_gap": 0,
+        "nvme_read_slow_outside_half": 0,
+        "nvme_read_slow_outside_ns": 0,
+        "nvme_read_slow_prior_half": 0,
+        "nvme_read_slow_prior_polls_ns": 0,
+        "nvme_read_slow_submit_half": 0,
+        "nvme_read_slow_submit_ns": 0,
+        "nvme_read_submit_ns": 12669,
+        "nvme_read_total_ns": 493421,
+        "nvme_read_untimed": 0,
+        "ring_async_extents": 0,
+        "ring_async_reads": 0,
+        "ring_async_reads_saved": 0,
+        "ring_async_writes": 0,
+        "ring_limit_hits": 0,
+        "ring_page_extended_commits": 0,
+        "ring_page_extra_extents": 0,
+        "ring_reclaim_read_pages": 0,
+        "ring_reclaim_reused_pages": 0
+      }
+    ],
+    "settings": {
+      "coalesce_reclaim": 1,
+      "coalesce_reclaim_reads": 1,
+      "nvme_poll_stats": 1,
+      "nvme_stats": 1,
+      "reclaim_by_page": 1,
+      "reuse_reclaim_reads": 1,
+      "wide_reclaim": 0
+    }
+  },
+  "pages": 45056,
+  "plan": {
+    "clients": 16,
+    "epochs": 3,
+    "hot": 0,
+    "keys": 1048576,
+    "owners": 4,
+    "percent": 0,
+    "rate": 16000,
+    "seconds": 20,
+    "workers": 2
+  },
+  "policy": "separate",
+  "read": {
+    "bytes_read": [
+      1025875968,
+      1023209472,
+      1024638976,
+      1023254528
+    ],
+    "bytes_written": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "num_read_ops": [
+      211979,
+      211315,
+      211739,
+      211385
+    ]
+  },
+  "ready_ns": 2759781293,
+  "recovered": [
+    {
+      "commit_generations": 9307,
+      "keys": 262595,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 39174,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 9310,
+      "keys": 261770,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 39185,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 9348,
+      "keys": 262348,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 39126,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    },
+    {
+      "commit_generations": 9266,
+      "keys": 261863,
+      "pages_written": 0,
+      "probe_reads": 0,
+      "ring_data_pages": 39130,
+      "ring_relocated_pages": 0,
+      "ring_retired_pages": 0,
+      "ring_wraps": 0
+    }
+  ],
+  "scans": [
+    {
+      "bytes_read": [
+        857968640,
+        854851584,
+        856633344,
+        855408640
+      ],
+      "elapsed_ns": 172797396786,
+      "num_read_ops": [
+        209465,
+        208702,
+        209139,
+        208840
+      ],
+      "owners": {
+        "batches": [
+          37513,
+          37395,
+          37479,
+          37409
+        ],
+        "changed": [
+          1255,
+          1352,
+          1331,
+          1287
+        ],
+        "checked": [
+          262580,
+          261750,
+          262342,
+          261853
+        ],
+        "id_sum": [
+          137916955830,
+          137394901688,
+          137330933444,
+          137112498638
+        ],
+        "skipped": [
+          15,
+          20,
+          6,
+          10
+        ],
+        "version_sum": [
+          21683650,
+          23436334,
+          23047160,
+          22630906
+        ]
+      },
+      "total_ns": 173072186578,
+      "workers": 4
+    }
+  ],
+  "startup_io": {
+    "bytes_read": [
+      167907328,
+      168357888,
+      168005632,
+      167845888
+    ],
+    "bytes_written": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "num_read_ops": [
+      2514,
+      2613,
+      2600,
+      2545
+    ]
+  },
+  "verification": {
+    "acknowledged_sets": 5234,
+    "boundaries": [],
+    "changed": 5225,
+    "checked": 1048576,
+    "inherited_gets": 0,
+    "interrupted": true,
+    "io": {
+      "blocks": 80,
+      "max_ns": 10791,
+      "read_ns": 406043
+    },
+    "pending_attempted": 0,
+    "pending_keys": 51,
+    "pending_observed": [
+      [
+        60554,
+        0
+      ],
+      [
+        87723,
+        0
+      ],
+      [
+        142696,
+        0
+      ],
+      [
+        146032,
+        0
+      ],
+      [
+        241310,
+        0
+      ],
+      [
+        257844,
+        0
+      ],
+      [
+        287459,
+        0
+      ],
+      [
+        340380,
+        0
+      ],
+      [
+        386321,
+        0
+      ],
+      [
+        389857,
+        0
+      ],
+      [
+        408896,
+        0
+      ],
+      [
+        416454,
+        0
+      ],
+      [
+        423794,
+        0
+      ],
+      [
+        463460,
+        0
+      ],
+      [
+        489959,
+        0
+      ],
+      [
+        510031,
+        0
+      ],
+      [
+        527977,
+        0
+      ],
+      [
+        538840,
+        0
+      ],
+      [
+        545099,
+        0
+      ],
+      [
+        545702,
+        0
+      ],
+      [
+        573363,
+        0
+      ],
+      [
+        612449,
+        0
+      ],
+      [
+        622613,
+        0
+      ],
+      [
+        637824,
+        0
+      ],
+      [
+        650441,
+        0
+      ],
+      [
+        651488,
+        0
+      ],
+      [
+        660270,
+        0
+      ],
+      [
+        720281,
+        0
+      ],
+      [
+        730642,
+        0
+      ],
+      [
+        738440,
+        0
+      ],
+      [
+        743092,
+        0
+      ],
+      [
+        745225,
+        0
+      ],
+      [
+        746397,
+        0
+      ],
+      [
+        776133,
+        0
+      ],
+      [
+        780456,
+        0
+      ],
+      [
+        802084,
+        0
+      ],
+      [
+        846590,
+        0
+      ],
+      [
+        860770,
+        0
+      ],
+      [
+        869615,
+        0
+      ],
+      [
+        871645,
+        0
+      ],
+      [
+        889162,
+        0
+      ],
+      [
+        911235,
+        0
+      ],
+      [
+        914015,
+        0
+      ],
+      [
+        944367,
+        0
+      ],
+      [
+        945847,
+        0
+      ],
+      [
+        982747,
+        0
+      ],
+      [
+        993422,
+        0
+      ],
+      [
+        997439,
+        0
+      ],
+      [
+        1025309,
+        0
+      ],
+      [
+        1025707,
+        0
+      ],
+      [
+        1029959,
+        0
+      ]
+    ],
+    "pending_previous": 51,
+    "pending_published": 0,
+    "pending_sets": 51,
+    "pending_writes": [
+      [
+        [
+          408896,
+          34481
+        ],
+        [
+          637824,
+          34561
+        ],
+        [
+          651488,
+          34641
+        ],
+        [
+          146032,
+          34721
+        ]
+      ],
+      [
+        [
+          389857,
+          34850
+        ],
+        [
+          386321,
+          34866
+        ],
+        [
+          612449,
+          34898
+        ]
+      ],
+      [
+        [
+          730642,
+          34963
+        ],
+        [
+          423794,
+          35043
+        ],
+        [
+          860770,
+          35075
+        ]
+      ],
+      [
+        [
+          573363,
+          35460
+        ],
+        [
+          911235,
+          35556
+        ],
+        [
+          287459,
+          35620
+        ]
+      ],
+      [
+        [
+          257844,
+          36469
+        ],
+        [
+          802084,
+          36517
+        ],
+        [
+          743092,
+          36597
+        ],
+        [
+          463460,
+          36693
+        ]
+      ],
+      [
+        [
+          776133,
+          34518
+        ],
+        [
+          622613,
+          34550
+        ]
+      ],
+      [
+        [
+          545702,
+          36279
+        ],
+        [
+          416454,
+          36343
+        ]
+      ],
+      [
+        [
+          489959,
+          35096
+        ],
+        [
+          1029959,
+          35224
+        ],
+        [
+          945847,
+          35240
+        ]
+      ],
+      [
+        [
+          142696,
+          35193
+        ],
+        [
+          538840,
+          35257
+        ],
+        [
+          738440,
+          35369
+        ],
+        [
+          780456,
+          35401
+        ]
+      ],
+      [
+        [
+          745225,
+          34474
+        ],
+        [
+          650441,
+          34506
+        ],
+        [
+          527977,
+          34618
+        ],
+        [
+          720281,
+          34634
+        ]
+      ],
+      [
+        [
+          889162,
+          36123
+        ],
+        [
+          60554,
+          36283
+        ]
+      ],
+      [
+        [
+          982747,
+          35932
+        ],
+        [
+          87723,
+          36044
+        ],
+        [
+          1025707,
+          36108
+        ],
+        [
+          545099,
+          36124
+        ]
+      ],
+      [
+        [
+          340380,
+          34557
+        ]
+      ],
+      [
+        [
+          746397,
+          33470
+        ],
+        [
+          1025309,
+          33582
+        ],
+        [
+          871645,
+          33710
+        ]
+      ],
+      [
+        [
+          241310,
+          34943
+        ],
+        [
+          846590,
+          34991
+        ],
+        [
+          660270,
+          35087
+        ],
+        [
+          993422,
+          35135
+        ]
+      ],
+      [
+        [
+          997439,
+          35680
+        ],
+        [
+          510031,
+          35728
+        ],
+        [
+          914015,
+          35808
+        ],
+        [
+          944367,
+          35824
+        ],
+        [
+          869615,
+          35872
+        ]
+      ]
+    ],
+    "pipeline_depth": 16,
+    "replies": 35113,
+    "unresolved": 256,
+    "updated_gets": 77,
+    "windows": 2
+  },
+  "verifier": "24e28a2bb57de13cd13cd0b772fe9703e6a1b7e38fb3afeb5f2c418dc6240421",
+  "written": {
+    "bytes_read": [
+      223870976,
+      223055872,
+      223748096,
+      223014912
+    ],
+    "bytes_written": [
+      198586368,
+      198643712,
+      198557696,
+      198242304
+    ],
+    "num_read_ops": [
+      53488,
+      53317,
+      53486,
+      53279
+    ]
+  }
+}

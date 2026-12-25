@@ -30,7 +30,7 @@ def validate(name,row,shape,history,summary):
     validate_storage(row,shape,p,summary,p.epochs-1)
 
 
-def validate_storage(row,shape,p,summary,snapshots,*,sector=4096):
+def validate_storage(row,shape,p,summary,snapshots,*,sector=4096,native_only=False):
     v = row["verification"]
     keys = summary.get("pending_keys",summary["pending_sets"])
     extra = {}
@@ -69,7 +69,17 @@ def validate_storage(row,shape,p,summary,snapshots,*,sector=4096):
                                                               "ring_wraps","pages_written","probe_reads"))),
                       "inconsistent recycling or writes")
             old = obs
-        check(not old["pages_written"] and row["read"]["num_read_ops"][i]>=owner["keys"],
+        # A native-only scan can share one page among up to seven
+        # adjacent keys. Require the independently checked batch ledger
+        # as well as a read for each unresolved ID verified separately.
+        minimum = owner["keys"]
+        if native_only:
+            check(len(row["scans"])==1 and row["scans"][0]["workers"]>0,"expected one native scan")
+            counts = row["scans"][0]["owners"]
+            minimum = counts["batches"][i]+counts["skipped"][i]
+            check(minimum>=(owner["keys"]+6)//7 and row["scans"][0]["num_read_ops"][i]>=minimum,
+                  "missing native scan reads")
+        check(not old["pages_written"] and row["read"]["num_read_ops"][i]>=minimum,
               "missing cold reads or storage changed")
     check(not completed or p.keys==65536 or min(o["ring_retired_pages"] for o in completed[-1])>=row["pages"]-514,
           "not all owners reused a log")
