@@ -109,6 +109,34 @@ The [target gap check](packed-timing.md#what-happened-after-read-submission) use
 | watch | 119 | 0 | 119 | 99.993% | 2 | 94 | 43 | 9 | 9 | 29 | 43 | 611.493 |
 | repeat | 103 | 0 | 103 | 99.995% | 0 | 101 | 13 | 3 | 3 | 21 | 28 | 506.547 |
 
+## Which controllers had work in progress?
+
+**In 120 of 163 GETs that waited at least 5 ms during a target gap, only other controllers had commands outstanding during at least one such wait.** All four controllers share a target thread. A delay on this path can affect a read even when the target has no command in progress for that read's controller.
+
+A gap here is at least 5 ms between consecutive command starts or completions across the entire target. Outstanding means the target had entered execution and had yet to enter the completion callback. This excludes commands waiting in a socket and replies still being delivered. A read can be a GET or an overwrite check. The next event ends the gap. Tied means a start and a completion had the same timestamp.
+
+| Run | Outstanding | Gaps | ms | Next start | Next completion | Tied | GET pairs | No local command |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| watch | None | 19 | 198.811 | 19 | 0 | 0 | 21 | 21 |
+| watch | Reads | 14 | 304.278 | 6 | 8 | 0 | 42 | 30 |
+| watch | Writes or flushes | 2 | 12.897 | 2 | 0 | 0 | 7 | 7 |
+| watch | Both | 8 | 95.507 | 6 | 2 | 0 | 17 | 15 |
+| repeat | None | 8 | 105.177 | 8 | 0 | 0 | 6 | 6 |
+| repeat | Reads | 9 | 122.183 | 7 | 2 | 0 | 47 | 44 |
+| repeat | Writes or flushes | 7 | 242.230 | 4 | 3 | 0 | 26 | 22 |
+| repeat | Both | 4 | 36.956 | 2 | 2 | 0 | 13 | 9 |
+
+A GET pairs with a gap when at least 5 ms of its **between** interval lies inside that gap. No local command means the GET's own controller had no outstanding command. One GET can pair with multiple gaps. The next table counts each GET once per column per run. Other only requires at least one outstanding command elsewhere during the same overlap. The last five columns describe the longest gap across all commands in that run.
+
+| Run | GETs | No local command | Other only | Longest gap ms | Reads | Writes | Flushes | Controllers |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| watch | 83 | 72 | 51 | 152.930 | 7 | 0 | 0 | 1 |
+| repeat | 80 | 69 | 69 | 125.219 | 0 | 1 | 0 | 1 |
+
+The longest gaps differed. Seven reads on one controller were pending during the 152.930 ms gap. The target then began another command before recording any completion. A single write was pending throughout the 125.219 ms gap in the repeat. Its completion ended that gap. Neither operation type was outstanding in both gaps. No command was outstanding during 27 of the 71 gaps. A gap by itself need not delay any GET.
+
+The [checker](../ci/packed_progress.py) retains the commands at both boundaries and all commands lasting at least 5 ms. Any command outstanding through a whole gap must meet that duration. It independently counts starts through the left boundary and subtracts completions through that point, including ties. It compares that count with the retained commands spanning the gap, then matches the socket's controller and clips the overlap at both ends. All socket waits eligible for this comparison occur within exchanges retained by the 5 ms recording threshold. These records establish concurrency. They cannot distinguish time processing a command from time waiting for the virtual CPU.
+
 ## Would a shorter wait meet the deadline?
 
 | Removed | sample late | watch late | repeat late | sample ≥47.186 ms | watch ≥47.186 ms | repeat ≥47.186 ms |

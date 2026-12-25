@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
 """Measure progress across all four controllers while a submitted GET waits."""
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from hashlib import sha256
 import gzip
@@ -32,8 +32,109 @@ def gaps(raw,t):
             events.extend((a-origin,b-origin))
     check(len(events)==2*sum(t["target"].values()),"different target command count")
     events.sort()
-    return dict(nvme=t["trace"]["nvme"],events=len(events),
-                gaps=[[a,b] for a,b in pairwise(events) if b-a>=GAP])
+    record = dict(nvme=t["trace"]["nvme"],events=len(events),
+                  gaps=[[a,b] for a,b in pairwise(events) if b-a>=GAP])
+    if "polls" in t.get("transport",{}):
+        capture_activity(raw,record,origin,events)
+        activity(t,record)
+    return record
+
+
+def capture_activity(raw,record,origin,events):
+    """Preserve every command spanning a gap or touching either boundary."""
+    spans = record["gaps"]
+    edges = {origin+v for gap in spans for v in gap}
+    rows = []
+    pending = []
+    count = 0
+    for offset in range(HEADER.size,len(raw),COMMAND.size):
+        cmd = COMMAND.unpack_from(raw,offset)
+        a,b = cmd[4:]
+        if a<origin:
+            continue
+        while len(pending)<len(spans) and origin+spans[len(pending)][0]<a:
+            # Every start adds one. Every completion subtracts one.
+            # All starts up to the boundary are known in submission order.
+            n = bisect_right(events,spans[len(pending)][0])
+            pending.append(2*count-n)
+        count += 1
+        if b-a>=GAP or a in edges or b in edges:
+            rows.append(cmd)
+    while len(pending)<len(spans):
+        n = bisect_right(events,spans[len(pending)][0])
+        pending.append(2*count-n)
+    record.update(commands=rows,pending=pending,checksum=checksum(rows))
+
+
+def checksum(rows):
+    return sha256(b"".join(COMMAND.pack(*row) for row in rows)).hexdigest()
+
+
+def activity(t,record):
+    """A pending command is between target execution entry and completion entry."""
+    spans = record["gaps"]
+    origin = t["origin"]
+    rows = list(map(tuple,record["commands"]))
+    edges = {origin+v for gap in spans for v in gap}
+    check(len(record["pending"])==len(spans) and
+          record["nvme"]==t["trace"]["nvme"] and record["events"]==2*sum(t["target"].values()),
+          "wrong target activity log")
+    marks = set()
+    previous = origin
+    last = {}
+    for code,cid,lba,n,a,b in rows:
+        q = code%64
+        check(0<=code<192 and q%16 and 0<=cid<4096 and 0<=lba<1<<64 and
+              (1<=n<=32 if code<128 else lba==n==0) and
+              previous<=a<=b<=origin+t["last_ns"] and last.get((q,cid),0)<=a and
+              (a in edges or b in edges or b-a>=GAP),"bad target boundary command")
+        marks.update((a,b))
+        previous = a
+        last[q,cid] = b
+    check(edges<=marks and checksum(rows)==record["checksum"],"missing or changed target gap boundary")
+    known = {tuple(cmd) for *_,cmd in t["slow"] if cmd}
+    known.update(tuple(cmd) for *_,group in t["chain"] for cmd in group)
+    witnesses = set(rows)
+    check(all(cmd in witnesses for cmd in known if cmd[4] in edges or cmd[5] in edges or cmd[5]-cmd[4]>=GAP),
+          "missing matched target command")
+
+    summary = {name:Counter() for name in ("None","Reads","Writes or flushes","Both")}
+    hits,free,other = set(),set(),set()
+    longest = None
+    end = 0
+    for (x,y),count in zip(spans,record["pending"],strict=True):
+        a,b = origin+x,origin+y
+        check(end<=x<=y-GAP and not any(a<v<b for v in marks),"event inside target gap")
+        end = y
+        active = [r for r in rows if r[4]<=a and b<=r[5]]
+        check(len(active)==count,"wrong number of outstanding target commands")
+        owners = {code%64//16 for code,*_ in active}
+        ops = Counter(r[0]//64 for r in active)
+        if ops[0]:
+            kind = "Reads" if ops[0]==count else "Both"
+        else:
+            kind = "Writes or flushes" if count else "None"
+        starts = any(r[4]==b for r in rows)
+        finishes = any(r[5]==b for r in rows)
+        s = summary[kind]
+        s["gaps"] += 1
+        s["duration"] += b-a
+        s["start"] += starts and not finishes
+        s["complete"] += finishes and not starts
+        s["tied"] += starts and finishes
+        if longest is None or b-a>longest[0]:
+            longest = (b-a,ops[0],ops[1],ops[2],len(owners))
+        for slot,tx,rx in t["transport"]["samples"]:
+            if min(b,rx[3])-max(a,tx[4])<GAP:
+                continue
+            s["pairs"] += 1
+            hits.add(slot)
+            if (tx[0]&63)//16 not in owners:
+                s["free"] += 1
+                free.add(slot)
+                if owners:
+                    other.add(slot)
+    return summary,(len(hits),len(free),len(other)),longest
 
 
 def save(path,record):
@@ -95,6 +196,7 @@ def analyze(t,record,observer):
 
 def compare(runs,folder):
     rows = []
+    states,requests = [],[]
     for name,(_,t,*_) in runs.items():
         with gzip.open(folder/(name+".txt.gz"),"rt") as f:
             w = json.loads(next(l[6:] for l in f if l.startswith("WATCH ")))
@@ -102,8 +204,20 @@ def compare(runs,folder):
               w["observer"]["last"]>=t["last_ns"],"observer coverage changed")
         record = json.loads((folder/(name+".gaps.json")).read_text())
         s = analyze(t,record,w["observer"]["gaps"])
+        if "polls" in t.get("transport",{}):
+            groups,counts,longest = activity(t,record)
+            for kind,g in groups.items():
+                states.append([name,kind,g["gaps"],f'{g["duration"]/1e6:,.3f}',
+                               g["start"],g["complete"],g["tied"],g["pairs"],g["free"]])
+            peak = [f'{longest[0]/1e6:,.3f}',*longest[1:]] if longest else ["—"]*5
+            requests.append([name,*counts,*peak])
         share = f'{s["post"]*100/s["total"]:.3f}%' if s["total"] else "—"
         rows.append([name,s["slow"],s["before"],s["after"],share,s["empty"],s["gap"],s["joint"],
                      s["floor"],s["floor_gap"],s["distinct"],s["count"],f'{s["time"]/1e6:.3f}'])
     table(["Run","To target","Before","After","Time after","Whole","Part or whole",
            "Joint","≥47.186 ms","Of those with a gap","Touched","All gaps","Gap ms"],rows)
+    if states:
+        table(["Run","Outstanding","Gaps","ms","Next start","Next completion","Tied",
+               "GET pairs","No local command"],states)
+        table(["Run","GETs","No local command","Other only","Longest gap ms",
+               "Reads","Writes","Flushes","Controllers"],requests)
