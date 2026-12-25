@@ -21,9 +21,9 @@ def validate(name,row,shape,preparation,summary):
     check(pilot or summary["replies"]>STRIDE,"missing extended workload")
 
 
-def validate_schedule(row,shape,preparation,summary,p,interrupt,*,pilot=False):
+def validate_schedule(row,shape,preparation,summary,p,interrupt,*,pilot=False,pages=45056):
     cut = interrupt!=0
-    check(row["plan"]==asdict(p) and row["pages"]==(4608 if pilot else 45056)
+    check(row["plan"]==asdict(p) and row["pages"]==(4608 if pilot else pages)
           and row["cut_second"]==interrupt and len(preparation)==p.epochs
           and summary["interrupted"]==cut and summary["inherited_gets"]>0
           and len(summary["boundaries"])==summary["windows"]//p.seconds,"wrong continuous workload")

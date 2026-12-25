@@ -128,6 +128,8 @@ When restarting an existing SPDK database, [compare bounded read-ahead](replay-d
 
 For a multi-connection workload with 256-byte keys and three value sizes, the [sparse interval driver](sparse-epochs.md#run-on-a-dedicated-fixture) records verified prefixes on a surviving client. It can check an interrupted workload after a server restart. It saves evidence between intervals and on a recognized disconnect. The [continuous option](continuous.md#run-on-a-dedicated-fixture) keeps connections open across intervals and requires every SET to succeed. It saves the verified prefixes when the client stops. The serial witness below records each intent before transmission and each observed success before issuing the next write.
 
+After recovery and with writers stopped, [parallel value and expiry checks](sparse-scan.md#run-against-a-recovered-store) can use the same sparse journal. Run them on the verification client with the matching owner count. A nonzero exit or missing final `checked` count invalidates the scan. Retain the separate per-intent witness for physical power tests.
+
 [powercheck.py](../tools/powercheck.py) runs on a separate client that stays powered. Use a disposable empty database with durable acknowledgments, exclusive access, private mutual TLS, AUTH and at least the requested key capacity. The client needs Python 3, redis-py with Retry support and a reliable filesystem for its SQLite ledger. Set TOWER_PASSWORD securely. Supply a directory containing server-ca.crt, client.crt and client.key. The host name must match the server certificate.
 
 ```sh

@@ -189,6 +189,8 @@ python3 -B tools/sparse_epochs.py audit --continuous /witness/run02 --scratch /w
 python3 -B tools/sparse_epochs.py verify --continuous /witness/run02 tower-test 6502 /private/client --scratch /witness/scratch
 ```
 
+For a parallel scan, add `--native-verifier ./build/live_verify --verify-workers 4 --verify-stats` to the verify command. The [verification guide](sparse-scan.md#run-against-a-recovered-store) describes the paired reads, recovery decisions and counters.
+
 ## Replay and reproduce
 
 The [archive](results/continuous) contains the streams, timing records, binary and image digests, owner snapshots and controller counters. The [live regression](../tests/continuous_client.py) stops a local server across a boundary and checks that the backlog and late reads carry over. It also interrupts a second process, changes a recovered value and tests corrupted histories with recomputed receipts.

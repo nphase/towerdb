@@ -13,6 +13,7 @@ import sqlite3
 import struct
 import subprocess
 import tempfile
+import time
 
 from powercheck import connect, require
 from recovery_reads import check_population, scan
@@ -267,17 +268,30 @@ def pending_outcome(attempts,observed):
     return result
 
 
-def verify_population(client,db,keys,pending,*,attempts=None):
+def verify_population(client,db,keys,pending,*,attempts=None,native=None,owners=None,stats=None):
+    start = time.monotonic_ns()
     require(client.info().get("durability")=="durable","need durable recovery")
     # Older ledgers have a single uncertain version per key.
     if attempts is None:
         pending = {k:(v,) for k,v in pending.items()}
-    versions = iter(db.execute("SELECT id,version FROM versions ORDER BY id"))
+    if native is None:
+        selected = range(keys)
+        versions = iter(db.execute("SELECT id,version FROM versions ORDER BY id"))
+        checked = 0
+    else:
+        counts = native(db,keys,pending,owners)
+        checked = sum(counts["checked"])
+        require(checked+len(pending)==keys,"incomplete native coverage")
+        # Only pending keys can have more than one legal version. Bound
+        # these point queries by the number of occupied client slots.
+        selected = sorted(pending)
+        versions = ((k,v) for k in selected for (v,) in
+                    db.execute("SELECT version FROM versions WHERE id=?",(k,)))
     current = next(versions,None)
-    ids = (k.to_bytes(8,"little")+bytes(range(248)) for k in range(keys))
-    checked = attempted = previous = 0
+    ids = (k.to_bytes(8,"little")+bytes(range(248)) for k in selected)
+    attempted = previous = 0
     observed = {}
-    for k,got in enumerate(scan(client,ids)):
+    for k,got in zip(selected,scan(client,ids),strict=True):
         v = 0
         if current and current[0]==k:
             v = current[1]
@@ -301,10 +315,14 @@ def verify_population(client,db,keys,pending,*,attempts=None):
     result = dict(checked=checked,pending_previous=previous,pending_attempted=attempted)
     if attempts is not None:
         result.update(pending_outcome(attempts,observed))
+    if stats is not None:
+        stats["elapsed_ns"] = time.monotonic_ns()-start
+        if native is not None:
+            stats["owners"] = counts
     return result
 
 
-def audit(root,client=None,*,scratch=None,report=print):
+def audit(root,client=None,*,scratch=None,report=print,native=None,stats=None):
     """Rebuild on disk from the plan, every verified prefix and each sorted change map."""
     with (root/"ledger.jsonl").open(encoding="ascii") as journal,state(scratch) as db:
         header = json.loads(journal.readline())
@@ -332,7 +350,8 @@ def audit(root,client=None,*,scratch=None,report=print):
                        inherited_gets=inherited,pending_sets=len(epoch.pending),
                        changed=db.execute("SELECT COUNT(*) FROM versions").fetchone()[0])
         if client is not None:
-            summary.update(verify_population(client,db,plan.keys,epoch.pending))
+            summary.update(verify_population(client,db,plan.keys,epoch.pending,native=native,owners=plan.owners,
+                                             stats=stats))
         return summary
 
 
@@ -348,6 +367,10 @@ def main():
             cmd.add_argument("host")
             cmd.add_argument("port",type=int)
             cmd.add_argument("certs",type=Path)
+        if name=="verify":
+            cmd.add_argument("--native-verifier",type=Path,help="path to live_verify for paired value and TTL reads")
+            cmd.add_argument("--verify-workers",type=int,help="native scanning connections, 1 to 64 (default 4)")
+            cmd.add_argument("--verify-stats",action="store_true",help="report scan time and native owner totals")
         if name=="write":
             cmd.add_argument("--pipeline-depth",type=int,choices=range(1,17))
             cmd.add_argument("--latency",type=Path,required=True)
@@ -357,6 +380,16 @@ def main():
                 cmd.add_argument("--"+k,type=int,default=getattr(Plan,k))
     args = parser.parse_args()
     options = {}
+    if args.action=="verify":
+        if args.verify_stats:
+            options["stats"] = {}
+        if args.verify_workers is not None and (not args.native_verifier or not 1<=args.verify_workers<=64):
+            parser.error("--verify-workers requires --native-verifier and a count from 1 to 64")
+        if args.native_verifier:
+            from functools import partial
+            from native_scan import sparse
+            args.verify_workers = args.verify_workers or 4
+            options["native"] = partial(sparse,args)
     if getattr(args,"pipeline_depth",None):
         if not args.continuous:
             parser.error("--pipeline-depth requires --continuous")
@@ -372,7 +405,10 @@ def main():
         return 0
     with connect(args) as client:
         if args.action=="verify":
-            emit(replay(args.directory,client,scratch=args.scratch,report=emit))
+            result = replay(args.directory,client,scratch=args.scratch,report=emit,**options)
+            if args.verify_stats:
+                result["scan"] = dict(options["stats"],workers=args.verify_workers or 0)
+            emit(result)
             return 0
         plan = Plan(**{k:vars(args)[k] for k in Plan.__annotations__})
         connection = ["--tls",args.host,args.certs/"server-ca.crt",args.certs/"client.crt",

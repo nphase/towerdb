@@ -143,7 +143,7 @@ The [100 billion key routing scan](append-packing.md#sizing-100-billion-mixed-re
 | narrow | 89.413% | 253,933,887 | 14,188,474 | 13 | 66.567 |
 | wide | 85.313% | 266,135,058 | 25,779,587 | 13 | 69.766 |
 
-Matching the lower initial fill would cost an additional **3.20 decimal TB** at that scale. Both layouts preserve 13 fingerprint bits in the word index. This calculation uses the exact routed population and value mix. It does not predict write amplification, reserve for growth or prove live capacity. The [75% initial sizing estimate](append-packing.md#sizing-100-billion-mixed-records) is larger. The [largest verified mixed population](sparse-acks.md) remains 8,650,752 keys.
+Matching the lower initial fill would cost an additional **3.20 decimal TB** at that scale. Both layouts preserve 13 fingerprint bits in the word index. This calculation uses the exact routed population and value mix. It does not predict write amplification, reserve for growth or prove live capacity. The [75% initial sizing estimate](append-packing.md#sizing-100-billion-mixed-records) is larger. The [largest verified mixed population](sparse-scan.md) reached 9,437,184 keys.
 
 ## Verify the archive
 

@@ -4,6 +4,8 @@
 
 This is a live process-recovery test on RAM-backed SPDK NVMe/TCP. It covers 0.008650752% of the 100 billion key target. The [full-range client simulations](#replaying-the-full-id-range) and [100 billion key storage estimate](append-packing.md#sizing-100-billion-mixed-records) are separate. Physical power loss, steady-state turnover and independent remote clients remain outside this test.
 
+[A larger test with paired reads](sparse-scan.md) verified 9,437,184 keys after interrupting the writer. Both the native scanner and this Python reference path checked every value and expiry.
+
 ## Workload and capacity
 
 The [fixture](../ci/packed_capacity_trial.py) used the same native server binary, four owners, 256-byte keys, durable SETs, packed appends, no value cache and 95% cleaning threshold as the [6,553,600-key trial](append-packing.md). The [value mix](packed-capacity.md#population-and-workload) averages 236 bytes with a maximum of 8 KiB. All records were persistent. Keys occupied 2,214,592,512 bytes and values 2,041,577,472 bytes. We increased the record count by 32% and the total space from 4.31 GB to 6.16 GB. The larger capacity allowed the full minute to finish before the first cleaning turn.

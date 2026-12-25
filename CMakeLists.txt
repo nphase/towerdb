@@ -512,6 +512,10 @@ if(OpenSSL_FOUND)
         add_test(NAME native_tls COMMAND ${Python3_EXECUTABLE} -B
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_tls.py $<TARGET_FILE:towerd>)
         set_tests_properties(native_tls PROPERTIES TIMEOUT 60)
+        add_test(NAME sparse_verifier COMMAND ${Python3_EXECUTABLE} -B
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_tls.py $<TARGET_FILE:towerd>
+                 --sparse-verifier $<TARGET_FILE:live_verify>)
+        set_tests_properties(sparse_verifier PROPERTIES TIMEOUT 60)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_test(NAME tls_client_limit COMMAND ${Python3_EXECUTABLE} -B
                      ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_tls.py $<TARGET_FILE:towerd> --client-limit)
@@ -785,6 +789,8 @@ if(Python3_Interpreter_FOUND)
              $<TARGET_FILE:packed_footprint>)
     add_test(NAME page_reclaim COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/page_reclaim.py
              $<TARGET_FILE:packed_footprint> $<TARGET_FILE:towerd>)
+    add_test(NAME sparse_scan_archive COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/sparse_scan_archive.py
+             $<TARGET_FILE:packed_footprint>)
     set_tests_properties(mixed_records churn_client stream_client version_stream PROPERTIES TIMEOUT 40)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME watch_client COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/watch_client.py $<TARGET_FILE:towerd> $<TARGET_FILE:latency>)

@@ -100,7 +100,39 @@ def preload_stats(proc,log,client,window,keys):
     return cleanup_stats(info,window)
 
 
-def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0,window=None):
+def compare_scans(root,journal,client,device,result,large):
+    from continuous import audit
+    from native_scan import sparse
+    from resume_capacity import HOST, env
+    from functools import partial
+    result["verifier"] = digest(Path("live_verify"))
+    options = argparse.Namespace(host=HOST,port=6502,certs=root,native_verifier=Path("live_verify"))
+    # The writer and workload client are gone. Let verification use the
+    # same four available CPUs for both implementations on every pass.
+    os.sched_setaffinity(0,{9,10,11,12})
+    os.environ["TOWER_PASSWORD"] = env["TOWER_PASSWORD"]
+    result["startup_io"] = before = device()
+    result["scans"] = []
+    forward = (0,1,4) if result["plan"]["keys"]==65536 else (0,1,4,8,16,32,64)
+    for workers in ((4,0) if large else forward+forward[::-1]):
+        options.verify_workers = workers
+        stats = dict(workers=workers)
+        start = time.monotonic_ns()
+        summary = audit(journal,client,scratch=root,report=lambda row:None,stats=stats,
+                        native=partial(sparse,options) if workers else None)
+        stats["total_ns"] = time.monotonic_ns()-start
+        after = device()
+        check(after["bytes_written"]==[0]*4,"unexpected write during recovery")
+        check(summary==result.setdefault("verification",summary),"different recovery decisions")
+        for field in ("num_read_ops","bytes_read"):
+            stats[field] = [b-a for a,b in zip(before[field],after[field],strict=True)]
+        result["scans"].append(stats)
+        before = after
+        print("SCAN",workers,summary["checked"],stats["elapsed_ns"],sum(stats["bytes_read"]),flush=True)
+
+
+def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0,window=None,
+             comparison=False,large=False):
     from resume_capacity import HOST, certificates, env, four_controllers, kill, serve, target
     from sparse_epochs import Plan, audit, write
     pipeline = {"depth":depth} if depth else {}
@@ -108,6 +140,9 @@ def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0,win
         from continuous import arguments, audit, write
     p = Plan(65536,3,3) if pilot else Plan(1048576,3 if drain else 4,20 if policy else 90)
     pages = 4608 if pilot else 45056
+    if large:
+        p = Plan(9437184,4,20)
+        pages = 405504
     out.mkdir()
     result = dict(plan=asdict(p),pages=pages,binaries={k:digest(Path(k)) for k in ("latency","towerd")})
     images = {root/f"disk{i}":uuid.uuid4() for i in range(4)}
@@ -196,7 +231,10 @@ def exercise(root,out,pilot,continuous=False,drain=False,policy=None,depth=0,win
             result["ready_ns"] = time.monotonic_ns()-before
             result["recovered"] = snapshot(client.info())
             print("OPEN",result["ready_ns"],flush=True)
-            result["verification"] = audit(journal,client,scratch=root,report=lambda row:None)
+            if comparison:
+                compare_scans(root,journal,client,device,result,large)
+            else:
+                result["verification"] = audit(journal,client,scratch=root,report=lambda row:None)
             kill(proc)
         result["read"] = device()
     check(result["images"]==[digest(path) for path in images] and
@@ -216,15 +254,20 @@ if __name__=="__main__":
     cli.add_argument("--pipeline-depth",type=int,choices=range(1,17))
     cli.add_argument("--page-policy",choices=("separate","joined","shared"))
     cli.add_argument("--reclaim-window",choices=("four","reuse","pages"))
+    cli.add_argument("--compare-scans",action="store_true")
+    cli.add_argument("--large-scan",action="store_true")
     args = cli.parse_args()
     check(not args.drain or args.continuous,"drain requires one continuous schedule")
     check(not args.page_policy or args.continuous,"page comparison requires continuous arrivals")
     check(not args.pipeline_depth or args.continuous,"pipeline requires continuous arrivals")
     check(not args.reclaim_window or args.page_policy=="separate","cleanup comparison uses separate commits")
+    check(not args.compare_scans or args.continuous,"scan comparison needs continuous arrivals")
+    check(not args.large_scan or (args.compare_scans and not args.drain and not args.pilot and
+                                 args.reclaim_window=="pages"),"large scan needs page cleanup and interruption")
     active = [p.parent.name for p in Path("/sys/class/net").glob("*/flags") if int(p.read_text(),16)&1]
     check(Path("/.dockerenv").is_file() and active==["lo"],"requires isolated Linux container")
     os.environ["PATH"] = "/opt/spdk/scripts:"+os.environ["PATH"]
     os.sched_setaffinity(0,{9})
     with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
         exercise(Path(folder),args.out,args.pilot,args.continuous,args.drain,args.page_policy,args.pipeline_depth,
-                 args.reclaim_window)
+                 args.reclaim_window,args.compare_scans,args.large_scan)

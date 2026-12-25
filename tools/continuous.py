@@ -303,7 +303,7 @@ def write(root,plan,client,run,*,scratch=None,report=print,depth=0):
     return status
 
 
-def audit(root,client=None,*,scratch=None,report=print):
+def audit(root,client=None,*,scratch=None,report=print,native=None,stats=None):
     with (root/"ledger.jsonl").open(encoding="ascii") as journal,state(scratch) as db:
         header = json.loads(journal.readline())
         plan = Plan(**header["plan"])
@@ -328,5 +328,6 @@ def audit(root,client=None,*,scratch=None,report=print):
         with gzip.open(path,"rt",encoding="ascii") as stream:
             result = history.apply(stream,status,preparation)
         if client is not None:
-            result.update(verify_population(client,db,plan.keys,history.pending,attempts=history.attempts))
+            result.update(verify_population(client,db,plan.keys,history.pending,attempts=history.attempts,
+                                            native=native,owners=plan.owners,stats=stats))
         return result

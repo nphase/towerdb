@@ -77,6 +77,8 @@ python3 -B tools/sparse_epochs.py audit /witness/run01 --scratch /witness/scratc
 python3 -B tools/sparse_epochs.py verify /witness/run01 tower-test 6502 /private/client --scratch /witness/scratch
 ```
 
+For faster verification use [paired reads with a native worker](sparse-scan.md#run-against-a-recovered-store). Both paths check all keys, including keys with uncertain writes.
+
 This ledger relies on the surviving client finishing and saving each interval. It cannot recover evidence from an interrupted client or distinguish a network fault from actual power loss. Keep the [per-intent witness](operations.md#independent-acknowledgment-ledger) for independent power-cut drills. Neither test proves that 100 billion live values fit on one host.
 
 ## Replay the archive

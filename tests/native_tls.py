@@ -923,6 +923,87 @@ def group_witness(root, owners):
     print("verified group witness CLI after encrypted restart", owners, flush=True)
 
 
+def sparse_verifier(root, owners, binary):
+    from functools import partial
+    from network import Reopened
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
+    from native_scan import sparse
+    from sparse_epochs import payload, state, verify_population, version_width
+
+    class Client(Reopened):
+        def __init__(self, sock, stream):
+            self.socket, self.stream = sock, stream
+
+    def key(k):
+        return k.to_bytes(8, "little") + bytes(range(248))
+
+    def value(k, version):
+        return payload(k, version)[:version_width(k)]
+
+    with serve(root, owners, "--ring", "--word-index", prefix="scan") as (port, _), \
+         connect(context(root), port) as (sock, stream), state(root) as db, \
+         patch.dict(os.environ, TOWER_PASSWORD=PASSWORD):
+        authenticate(sock, stream)
+        client = Client(sock, stream)
+        args = SimpleNamespace(host=HOST, port=port, certs=root, native_verifier=Path(binary), verify_workers=4)
+        native = partial(sparse, args)
+        keys = 259
+        changed = {0: 1 << 43, 1: 42, 5: 95, keys-1: 1}
+        pending = {5: [305, 307], 6: [306]}
+        attempts = [[(5, 305), (6, 306), (5, 307)]]
+        with db:
+            db.executemany("INSERT INTO versions VALUES (?,?)", changed.items())
+        for k in range(keys):
+            assert client("SET", key(k), value(k, changed.get(k, 0))) == b"+OK"
+
+        def run(reader, failure=False):
+            stats = {}
+            try:
+                result = verify_population(client, db, keys, pending, attempts=attempts,
+                                           native=reader, owners=owners, stats=stats)
+            except ValueError:
+                if not failure:
+                    raise
+                return
+            assert not failure and stats["elapsed_ns"] > 0
+            if reader:
+                assert sum(stats["owners"]["skipped"]) == 2
+                assert sum(stats["owners"]["checked"]) == keys-2
+            return result
+
+        for count, (k, v) in enumerate([(5, 95), *attempts[0]]):
+            assert client("SET", key(k), value(k, v)) == b"+OK"
+            assert run(None) == run(native) and run(native)["pending_published"] == count
+        # The final version of 5 requires publication of the intervening 6.
+        assert client("SET", key(6), value(6, 0)) == b"+OK"
+        run(native, True)
+        assert client("SET", key(6), value(6, 306)) == b"+OK"
+        for k in (0, 1, 127, 5):
+            expected = value(k, 307 if k == 5 else changed.get(k, 0))
+            for bad in (expected[:-1] + bytes([expected[-1] ^ 1]), value(k, 19)):
+                assert client("SET", key(k), bad) == b"+OK"
+                run(native, True)
+            assert client("SET", key(k), expected, "PX", 60000) == b"+OK"
+            run(native, True)
+            assert client("SET", key(k), expected) == b"+OK"
+        assert client("SET", "outside", "value") == b"+OK"
+        run(native, True)
+        assert client("DEL", "outside") == b":1"
+        assert run(native)["checked"] == keys
+
+        # Fail closed on malformed sparse input even if the first records
+        # all match. The subprocess must never report partial coverage.
+        cmd = [binary, "--sparse", HOST, root/"server-ca.crt", root/"client.crt", root/"client.key"]
+        for tail in ("0 0 extra", "1 0 0", "1 0 0 0", "2 0 1 42 1 42", "2 0 1 42 0 5",
+                     "0 2 5 5", f"1 0 {keys} 1", f"1 0 0 {(1<<43)+1}"):
+            result = subprocess.run(cmd, input=f"{port} {keys} {owners} 2 {tail}".encode(),
+                                    capture_output=True, timeout=10)
+            assert result.returncode and not result.stdout and PASSWORD.encode() not in result.stderr
+    print("verified sparse scan failures and ordered pending writes", flush=True)
+
+
 def sparse_epochs(root, owners, latency, continuous=False, depth=0):
     tool = Path(__file__).resolve().parents[1] / "tools/sparse_epochs.py"
     prefix = f"continuous-{depth}" if continuous else "epochs"
@@ -945,6 +1026,16 @@ def sparse_epochs(root, owners, latency, continuous=False, depth=0):
     replay = run("audit")
     with serve(root, owners, "--ring", "--word-index", prefix=prefix) as (port, _):
         result = run("verify", HOST, str(port), root)
+        measured = run("verify", HOST, str(port), root, "--verify-stats")
+        stats = measured[-1].pop("scan")
+        assert measured == result and stats["elapsed_ns"] > 0 and not stats["workers"]
+        for workers in ("1","4"):
+            measured = run("verify", HOST, str(port), root, "--native-verifier",
+                           Path(latency).resolve().with_name("live_verify"), "--verify-workers", workers,
+                           "--verify-stats")
+            stats = measured[-1].pop("scan")
+            assert measured == result and stats["elapsed_ns"] > 0 and stats["workers"] == int(workers)
+            assert sum(stats["owners"]["checked"]) == 1024
     assert replay[:-1] == result[:-1]
     assert rows == (replay[-1:] if continuous else replay[:-1])
     assert replay[-1]["replies"] == rate*3 and replay[-1]["inherited_gets"] == 477
@@ -965,6 +1056,8 @@ with tempfile.TemporaryDirectory() as tmp:
         client_limit(root)
     elif sys.argv[2:] == ["--group-witness"]:
         group_witness(root, 2 if multiple else 1)
+    elif sys.argv[2:3] == ["--sparse-verifier"]:
+        sparse_verifier(root, 2 if multiple else 1, sys.argv[3])
     elif sys.argv[2:3] == ["--sparse-epochs"]:
         sparse_epochs(root, 2 if multiple else 1, sys.argv[3])
         sparse_epochs(root, 2 if multiple else 1, sys.argv[3], continuous=True)

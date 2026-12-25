@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <future>
 #include <iostream>
+#include <mutex>
 #include <set>
 #include <vector>
 
@@ -120,23 +121,161 @@ std::vector<Counts> scan(const Plan& plan, const Values& values, const bench::En
     }
     return total;
 }
+// Stream only changed IDs, in increasing order. Workers claim disjoint
+// blocks and carry at most one version per ID in the current block. Never
+// build a dense version vector for the entire population.
+struct SparsePlan {
+    uint64_t keys = number(1, bench::live::limit);
+    size_t owners = number(1, 64), workers = number(1, 64);
+    uint64_t changed = number(0, keys);
+    std::set<uint64_t> pending;
+
+    SparsePlan() {
+        const auto n = number(0, std::min<uint64_t>(keys, 64 * 16));
+        for (uint64_t i = 0; i < n; ++i)
+            if (!pending.insert(number(0, keys - 1)).second)
+                throw std::invalid_argument("duplicate pending ID");
+    }
+};
+
+class SparseStream {
+    const SparsePlan& plan;
+    std::mutex lock;
+    uint64_t next = 0, remaining, lower = 0;
+    std::optional<uint64_t> id;
+  public:
+    explicit SparseStream(const SparsePlan& p) : plan(p), remaining(p.changed) {}
+
+    bool take(uint64_t& first, std::vector<uint64_t>& versions) {
+        std::lock_guard guard(lock);
+        if (next == plan.keys)
+            return false;
+        first = next;
+        next = std::min(next + 4096, plan.keys);
+        versions.assign(next - first, 0);
+        while (remaining) {
+            if (!id)
+                id = number(lower, plan.keys - 1);
+            if (*id >= next)
+                break;
+            versions.at(*id - first) = number(1, 1ULL << 43);
+            lower = *id + 1;
+            id.reset();
+            --remaining;
+        }
+        if (next == plan.keys) {
+            std::string extra;
+            if (remaining || std::cin >> extra || !std::cin.eof())
+                throw std::invalid_argument("unexpected sparse scan data");
+        }
+        return true;
+    }
+};
+
+struct Coverage {
+    uint64_t checked = 0, changed = 0, skipped = 0, batches = 0, ids = 0, versions = 0;
+
+    void add(const Coverage& c) {
+        checked += c.checked;
+        changed += c.changed;
+        skipped += c.skipped;
+        batches += c.batches;
+        ids += c.ids;
+        versions += c.versions;
+    }
+};
+
+void scan_sparse(const SparsePlan& plan, const bench::Endpoint& endpoint) {
+    SparseStream stream(plan);
+    std::atomic<bool> stop{false};
+    std::vector<std::future<std::vector<Coverage>>> jobs;
+    for (size_t w = 0; w < plan.workers; ++w) {
+        jobs.push_back(std::async(std::launch::async, [&] {
+            try {
+                bench::Connection socket(endpoint);
+                std::vector<Coverage> counts(plan.owners);
+                std::vector<bench::ValueBatch> batches(plan.owners, bench::ValueBatch(true));
+                std::vector<uint64_t> versions;
+                std::string key(256, 0);
+                for (size_t i = 8; i < key.size(); ++i)
+                    key[i] = char(i - 8);
+                uint64_t first;
+                while (!stop.load() && stream.take(first, versions)) {
+                    for (size_t i = 0; i < versions.size() && !stop.load(); ++i) {
+                        const auto id = first + i;
+                        const auto version = versions[i];
+                        auto prefix = bench::live::little(id);
+                        key.replace(0, 8, prefix);
+                        const auto owner = tower::owner_for(key, plan.owners);
+                        auto& c = counts[owner];
+                        c.ids += id;
+                        c.versions += version;
+                        c.changed += version != 0;
+                        if (plan.pending.contains(id)) {
+                            ++c.skipped; // Python checks all candidates and socket ordering.
+                            continue;
+                        }
+                        const auto bucket = (id % 128) ^ ((id / 128) % 128);
+                        const size_t bytes = !bucket ? 8192 : bucket < 16 ? 512 : 128;
+                        prefix += bench::live::little(version);
+                        std::string value;
+                        value.reserve(bytes);
+                        for (size_t j = 0; j < bytes; j += 16)
+                            value += prefix;
+                        auto& batch = batches[owner];
+                        if (batch.add(id, key, bulk(value)))
+                            c.batches += batch.flush(socket);
+                        ++c.checked;
+                    }
+                }
+                for (size_t i = 0; i < batches.size() && !stop.load(); ++i)
+                    counts[i].batches += batches[i].flush(socket);
+                return counts;
+            } catch (...) {
+                stop.store(true);
+                throw;
+            }
+        }));
+    }
+    std::vector<Coverage> total(plan.owners);
+    for (auto& job : jobs) {
+        auto part = job.get();
+        for (size_t i = 0; i < part.size(); ++i)
+            total[i].add(part[i]);
+    }
+    for (size_t i = 0; i < total.size(); ++i) {
+        const auto& c = total[i];
+        std::cout << i << ' ' << c.checked << ' ' << c.changed << ' ' << c.skipped << ' ' << c.batches
+                  << ' ' << c.ids << ' ' << c.versions << '\n';
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) try {
     std::signal(SIGPIPE, SIG_IGN);
     const bool owner_lanes = argc == 6 && std::string_view(argv[1]) == "--owner-lanes";
-    if (owner_lanes) {
+    const bool sparse = argc == 6 && std::string_view(argv[1]) == "--sparse";
+    if (owner_lanes || sparse) {
         --argc;
         ++argv;
     }
     if (argc != 5)
-        throw std::invalid_argument("use --native-verifier with live_capacity.py or live_churn.py");
+        throw std::invalid_argument("use --native-verifier with live_capacity.py, live_churn.py or sparse_epochs.py");
+    std::ios::sync_with_stdio(false);
+    std::cin.tie(nullptr);
     const auto port = number(1, 65535);
-    Plan plan(owner_lanes);
-    std::string seed, extra;
-    if (!(std::cin >> seed) || std::cin >> extra)
-        throw std::invalid_argument("invalid scan input");
-    Values values(seed);
+    std::optional<Plan> plan;
+    std::optional<SparsePlan> sparse_plan;
+    std::optional<Values> values;
+    if (sparse) {
+        sparse_plan.emplace();
+    } else {
+        plan.emplace(owner_lanes);
+        std::string seed, extra;
+        if (!(std::cin >> seed) || std::cin >> extra)
+            throw std::invalid_argument("invalid scan input");
+        values.emplace(seed);
+    }
     auto password = std::getenv("TOWER_PASSWORD");
     if (!password || !*password)
         throw std::invalid_argument("set TOWER_PASSWORD");
@@ -149,10 +288,14 @@ int main(int argc, char** argv) try {
             control.request("*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n" + bulk(key),
                             "*2\r\n" + bulk(key) + bulk(value));
         };
-        config("tower-shards", std::to_string(plan.owners));
+        config("tower-shards", std::to_string(sparse ? sparse_plan->owners : plan->owners));
         config("tower-durability", "durable");
     }
-    auto total = scan(plan, values, endpoint);
+    if (sparse) {
+        scan_sparse(*sparse_plan, endpoint);
+        return 0;
+    }
+    auto total = scan(*plan, *values, endpoint);
     for (size_t i = 0; i < total.size(); ++i) {
         const auto& c = total[i];
         std::cout << i << ' ' << c.keys << ' ' << c.sets << ' ' << c.changed << ' ' << c.expired

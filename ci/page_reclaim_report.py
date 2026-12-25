@@ -61,6 +61,10 @@ def validate(name,row,shape,prep,v):
     check(name in ORDER and row["policy"]=="separate" and row["cleanup_window"]==mode and
           v.get("pipeline_depth",0)==(16 if cut else 0),"wrong cleanup or pipeline")
     validate_schedule(row,shape,prep,v,p,63 if cut else 0)
+    return validate_io(row,shape,p,v,mode,cut)
+
+
+def validate_io(row,shape,p,v,mode,cut):
     device = row["initial_device"]
     check(set(device)==set(row["written"]) and device["bytes_written"]==[3*4096]*4 and
           all(len(vals)==4 and all(type(n) is int and n>0 for n in vals) for vals in device.values()),
