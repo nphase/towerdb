@@ -12,6 +12,7 @@ sys.path.insert(0, str(repo / "ci"))
 from dispatch_report import report, split, validate
 from watch_report import match
 from clock_control import report as control_report
+import paired_clocks
 
 
 def reject(fn, *args):
@@ -119,3 +120,21 @@ with redirect_stdout(StringIO()) as table:
         bad = deepcopy(rows)
         bad[0][key] = -1
         reject(control_report, bad)
+
+with redirect_stdout(StringIO()) as table:
+    host,guest = paired_clocks.report()
+assert table.getvalue().strip() in (repo/"docs/continuous.md").read_text()
+assert all(abs(row["drift_ns"])<=709000 and row["bracket_ns"]<=108000
+           for row in host["data"]+guest["data"])
+for label,mode,minute,count,second,band,other in paired_clocks.compare(host,guest):
+    if label=="host":
+        assert not count and max(float(band),float(other))<10
+    else:
+        assert 10<=float(second)<11 and float(band)>float(other)
+reject(paired_clocks.compare,guest,host)
+reject(paired_clocks.compare,host,dict(guest,start=host["start"]+1))
+reject(paired_clocks.compare,host,dict(guest,data=guest["data"][:-1]))
+for i in range(5):
+    bad = deepcopy(host)
+    bad["data"][0]["samples"][33][i] = -1
+    reject(paired_clocks.compare,bad,guest)

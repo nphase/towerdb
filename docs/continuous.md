@@ -50,6 +50,56 @@ In the full run those 11 seconds held 98,085 late GETs. The other 259 seconds st
 
 The burst timing shifted relative to the same key sequence and to the 90-second boundaries. This weakens an explanation tied to a particular request or reseed. [Other local experiments](target-watch.md) have also seen periodic stalls across multiple processes. The original [47 ms remote SSD run](remote-ssd.md#what-caused-the-47-ms-tail) showed the same amplification from earlier replies. Its first slow exchange is still unidentified. Recheck on separate hosts with a common clock for the client, server and storage queue before changing runtime or transport.
 
+### A control without TowerDB
+
+**The once-a-minute stalls also occurred without TowerDB or SPDK.** All nine Linux processes had their largest gap in wall-clock second 10 in both minutes. Their peaks ranged from 23.559 to 50.901 ms. The macOS process never went 10 ms between checks. This places a periodic source of delay outside the database in this setup.
+
+For two minutes the [control](../ci/paired_clocks.py) ran one process on the macOS host and nine on the same Linux VM used for the storage trials. No database, storage target or traffic generator was running in the fixture. The host process and guest CPUs 0 and 9 requested 2 ms sleeps. Seven other guest processes polled their monotonic clocks continuously. The host process could move between cores.
+
+Before the control we identified the second around which the largest observer gaps clustered in the interrupted run. The comparison uses wall-clock seconds 9 through 11 inclusive. For each process we kept its largest gap in each one-second sample, the time that gap began and the number of gaps of at least 10 ms. The table groups those maxima by the wall-clock second of the start of the gap. “Minute” counts 60-second intervals from the shared start.
+
+| Process | Mode | Minute | Gaps ≥10 ms | Peak second | 9–12 s peak ms | Other peak ms |
+|---|---:|---:|---:|---:|---:|---:|
+| host | sleep | 1 | 0 | 9.999 | 9.504 | 7.468 |
+| host | sleep | 2 | 0 | 14.320 | 5.620 | 7.745 |
+| guest 0 | sleep | 1 | 7 | 10.376 | 31.653 | 7.824 |
+| guest 0 | sleep | 2 | 6 | 10.104 | 50.660 | 12.249 |
+| guest 1 | poll | 1 | 2 | 10.377 | 29.479 | 7.308 |
+| guest 1 | poll | 2 | 3 | 10.110 | 28.274 | 4.358 |
+| guest 2 | poll | 1 | 2 | 10.377 | 26.228 | 7.874 |
+| guest 2 | poll | 2 | 2 | 10.110 | 27.383 | 1.851 |
+| guest 4 | poll | 1 | 2 | 10.377 | 25.942 | 2.934 |
+| guest 4 | poll | 2 | 3 | 10.105 | 33.243 | 12.347 |
+| guest 6 | poll | 1 | 2 | 10.378 | 24.577 | 1.487 |
+| guest 6 | poll | 2 | 2 | 10.114 | 23.559 | 6.447 |
+| guest 8 | poll | 1 | 2 | 10.377 | 25.994 | 7.041 |
+| guest 8 | poll | 2 | 2 | 10.105 | 33.856 | 3.387 |
+| guest 10 | poll | 1 | 3 | 10.376 | 30.161 | 2.972 |
+| guest 10 | poll | 2 | 3 | 10.108 | 29.371 | 3.025 |
+| guest 11 | poll | 1 | 2 | 10.377 | 26.129 | 7.451 |
+| guest 11 | poll | 2 | 3 | 10.108 | 30.451 | 5.994 |
+| guest 9 | sleep | 1 | 6 | 10.364 | 47.453 | 8.619 |
+| guest 9 | sleep | 2 | 6 | 10.104 | 50.901 | 12.198 |
+
+The processes used a common UTC start label and measured durations on their own monotonic clocks. Each sampled the difference between wall and monotonic time before and after the run. That difference changed by at most 0.709 ms. No timing bracket exceeded 0.108 ms. This is a coarse comparison across machines. The host probe could run on a core unaffected by a stall of the VM's threads. An [earlier control](client-pacing.md#timing-without-towerdb) found the strongest gaps around second 13. The clock position can shift across experiments.
+
+This control cannot separate the hypervisor, guest scheduling and other shared host activity. It cannot determine how much of the database latency each contributed. In particular, similar durations alone cannot explain the 47 ms result from the remote SSD trial.
+
+Reproduce with the same offline Linux image and at least twelve guest CPUs. The start argument is a Unix timestamp in seconds. The probes write results only after timing ends. Use the checked-in [clock samples](results/continuous/clocks) to reproduce the table.
+
+```sh
+out=$(mktemp -d)
+start=$(($(date +%s)+15))
+docker run --rm --init --network none --memory=700m --memory-swap=700m \
+    -v "$PWD:/src:ro" -v "$out:/out" towerdb-allocator \
+    python3 -B /src/ci/paired_clocks.py guest "$start" /out/guest.json &
+trial=$!
+python3 -B ci/paired_clocks.py host "$start" "$out/host.json"
+wait "$trial"
+python3 -B ci/paired_clocks.py report --folder "$out"
+python3 -B ci/paired_clocks.py report
+```
+
 ## Recovery and log reuse
 
 The [fixture](../ci/sparse_epoch_trial.py) ran native TowerDB with four owners and four SPDK NVMe/TCP controllers in one ARM64 Linux VM. One target thread served four RAM-backed files. No cache was configured for values. Each 256-byte key maps to a 128-byte, 512-byte or 8 KiB value in the [same proportions as before](sparse-epochs.md#what-ran). The server used the word index, packed appends and packed cleanup. The two larger trials used 45,056 pages per owner including 512 descriptor pages and two guard pages. The pilot used 4,608 pages per owner and 65,536 keys. Development and other tests shared the machine, especially during the interrupted repeat.
