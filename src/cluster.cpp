@@ -3,6 +3,7 @@
 // Redis Cluster -MOVED routing, online cross-group slot rebalancing, AUTH, and native TLS 1.3 mTLS.
 #include "cluster_topology.hpp"
 #include "consensus.h"
+#include "namespace_config.hpp"
 #include "resp.hpp"
 #ifdef TOWER_SERVER_TLS
 #include "native_tls.hpp"
@@ -50,6 +51,24 @@ bool constant_time_equal(View a, View b) {
     for (size_t i = 0; i < a.size(); ++i)
         diff |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i]);
     return diff == 0;
+}
+
+SlotScheme parse_slot_scheme(View raw) {
+    auto s = upper(raw);
+    if (s == "HASH65536" || s == "65536")
+        return SlotScheme::hash65536;
+    if (s == "CRC16" || s == "CRC16_16384" || s == "16384")
+        return SlotScheme::crc16_16384;
+    throw std::invalid_argument("--slot-scheme must be hash65536 or crc16");
+}
+
+bool is_cluster_read_only(View op) {
+    return is_read_only_command(op) || op == "GETMETA";
+}
+
+bool is_cluster_keyed(View op) {
+    return is_keyed_command(op) || op == "GETMETA" || op == "INCRLIMIT" || op == "TOUCHTTL" ||
+           op == "CAS" || op == "GETDEL" || op == "PERSIST" || op == "INCRBY" || op == "DECRBY";
 }
 
 struct Shard {
@@ -117,7 +136,7 @@ struct GroupState {
         }
     }
 
-    static uint16_t partition(View key) { return slot_of(key); }
+    uint16_t partition(View key) const;
     size_t shard_owner(View key) const { return static_cast<unsigned char>(owners.at(partition(key))); }
 
     size_t live_keys() const {
@@ -127,23 +146,7 @@ struct GroupState {
         return total;
     }
 
-    std::string read_local(const Args& a, uint64_t now) const {
-        auto op = upper(a[0]);
-        if (a.size() < 2)
-            return "-ERR expected key\r\n";
-        if (op == "TOWER.SLOT")
-            return integer(int64_t(partition(a[1])));
-        if (op == "TOWER.GROUP")
-            return integer(int64_t(group_id));
-        size_t src = shard_owner(a[1]);
-        if (op == "TOWER.OWNER")
-            return integer(int64_t(src));
-        if (auto stride = multi_key_stride(op))
-            for (size_t i = 1; i < a.size(); i += stride)
-                if (shard_owner(a[i]) != src)
-                    return "-CROSSSLOT shard boundary\r\n";
-        return execute(*shards[src].db, a, now, false);
-    }
+    std::string read_local(const Args& a, uint64_t now) const;
 
     std::string apply(const Args& a, uint64_t now);
 
@@ -181,6 +184,7 @@ struct ClusterNode {
     size_t cache_mib = 0;
     uint64_t lease_ms = 0;
     ClusterTopology topology;
+    NamespaceTable namespaces;
     std::vector<std::unique_ptr<GroupRuntime>> groups;
 #ifdef TOWER_SPDK
     std::shared_ptr<NvmeAdmin> nvme_admin;
@@ -190,9 +194,10 @@ struct ClusterNode {
 #endif
 
     ClusterNode(int id, int base, size_t group_count, uint64_t lease_duration_ms,
-                std::array<std::string, voters_per_group> hosts, bool force_moved)
+                std::array<std::string, voters_per_group> hosts, bool force_moved,
+                SlotScheme slot_scheme = SlotScheme::hash65536)
         : node_id(id), base_port(base), emit_moved(force_moved || group_count > 1),
-          lease_ms(lease_duration_ms), topology(group_count, base, std::move(hosts)) {}
+          lease_ms(lease_duration_ms), topology(group_count, base, std::move(hosts), slot_scheme) {}
 
     std::vector<int> leader_ids() const {
         std::vector<int> ids;
@@ -214,6 +219,28 @@ struct ClusterNode {
         return topology.moved_reply(slot, lid);
     }
 };
+
+uint16_t GroupState::partition(View key) const {
+    return slot_of(key, node->topology.scheme);
+}
+
+std::string GroupState::read_local(const Args& a, uint64_t now) const {
+    auto op = upper(a[0]);
+    if (a.size() < 2)
+        return "-ERR expected key\r\n";
+    if (op == "TOWER.SLOT")
+        return integer(int64_t(partition(a[1])));
+    if (op == "TOWER.GROUP")
+        return integer(int64_t(group_id));
+    size_t src = shard_owner(a[1]);
+    if (op == "TOWER.OWNER")
+        return integer(int64_t(src));
+    if (auto stride = multi_key_stride(op))
+        for (size_t i = 1; i < a.size(); i += stride)
+            if (shard_owner(a[i]) != src)
+                return "-CROSSSLOT shard boundary\r\n";
+    return execute(*shards[src].db, a, now, false, &node->namespaces);
+}
 
 std::string GroupState::apply(const Args& a, uint64_t now) {
     ++replicated_ops;
@@ -243,6 +270,7 @@ std::string GroupState::apply(const Args& a, uint64_t now) {
         tx.src_group = static_cast<uint8_t>(group_id);
         tx.dst_group = dst_group;
         tx.new_epoch = new_epoch;
+        tx.scheme = node->topology.scheme;
         for (auto& s : shards)
             for (const auto& r : s.db->records())
                 if (partition(r.key) == slot && (!r.expires || r.expires > now))
@@ -253,7 +281,7 @@ std::string GroupState::apply(const Args& a, uint64_t now) {
     if (op == "TOWER.IMPORT" && a.size() == 2) {
         SlotTransfer tx;
         try {
-            tx = SlotTransfer::decode(a[1]);
+            tx = SlotTransfer::decode(a[1], node->topology.scheme);
         } catch (const std::exception& e) {
             return std::string("-ERR ") + e.what() + "\r\n";
         }
@@ -310,7 +338,7 @@ std::string GroupState::apply(const Args& a, uint64_t now) {
         return integer(int64_t(node->topology.group_of_slot(slot)));
     if (node->topology.group_of_slot(slot) != group_id)
         return node->redirect_reply(slot, node->topology.group_of_slot(slot));
-    if (!is_read_only_command(op) && fenced_slots.contains(slot))
+    if (!is_cluster_read_only(op) && fenced_slots.contains(slot))
         return "-TRYAGAIN slot migrating\r\n";
 
     size_t src = shard_owner(a[1]);
@@ -352,7 +380,7 @@ std::string GroupState::apply(const Args& a, uint64_t now) {
             if (shard_owner(a[i]) != src)
                 return "-CROSSSLOT shard boundary\r\n";
         }
-    return execute(db, a, now, false);
+    return execute(db, a, now, false, &node->namespaces);
 }
 
 std::string GroupState::snapshot() const {
@@ -392,7 +420,8 @@ void GroupState::restore(View image) {
     image.remove_prefix(8 + total_slots);
     fenced_slots.clear();
     if (v2) {
-        ClusterTopology snap_topo(node->topology.group_count, node->base_port, node->topology.hosts);
+        ClusterTopology snap_topo(node->topology.group_count, node->base_port, node->topology.hosts,
+                                  node->topology.scheme);
         snap_topo.restore_map(image);
         if (snap_topo.epoch > node->topology.epoch) {
             node->topology.slot_group = std::move(snap_topo.slot_group);
@@ -547,6 +576,7 @@ std::string format_info(const ClusterNode& node, bool tls_enabled) {
     field("groups", node.groups.size());
     field("shards_per_group", node.shards_per_group);
     body += std::string("storage_backend:") + (using_nvme ? "nvme" : "file") + "\r\n";
+    body += std::string("slot_scheme:") + slot_scheme_name(node.topology.scheme) + "\r\n";
     field("leader_groups", leader_groups);
     field("topology_epoch", node.topology.epoch);
     field("lease_ms", node.lease_ms);
@@ -572,6 +602,7 @@ std::string format_info(const ClusterNode& node, bool tls_enabled) {
     field("peer_tls_enabled", 0);
 #endif
     field("keys", total_keys);
+    body += node.namespaces.info_summary();
     for (const auto& g : node.groups) {
         std::string p = "group_" + std::to_string(g->id) + "_";
         body += p + "role:" + (consensus_is_leader(g->raft) ? "leader" : "follower") + "\r\n";
@@ -738,7 +769,7 @@ void handle(std::shared_ptr<Peer> c, ClusterNode& node, const std::string& passw
     if (op == "TOWER.IMPORT" && args.size() == 2) {
         SlotTransfer tx;
         try {
-            tx = SlotTransfer::decode(args[1]);
+            tx = SlotTransfer::decode(args[1], node.topology.scheme);
         } catch (const std::exception& e) {
             c->out = std::string("-ERR ") + e.what() + "\r\n";
             return;
@@ -808,8 +839,9 @@ void handle(std::shared_ptr<Peer> c, ClusterNode& node, const std::string& passw
     // Route keyed commands to their owning consensus group.
     size_t gid = 0;
     uint16_t slot = 0;
-    if (args.size() >= 2 && is_keyed_command(op)) {
-        slot = slot_of(args[1]);
+    const bool keyed = args.size() >= 2 && is_cluster_keyed(op);
+    if (keyed) {
+        slot = slot_of(args[1], node.topology.scheme);
         gid = node.topology.group_of_slot(slot);
         if (auto stride = multi_key_stride(op))
             for (size_t i = 1; i < args.size(); i += stride)
@@ -822,14 +854,13 @@ void handle(std::shared_ptr<Peer> c, ClusterNode& node, const std::string& passw
     auto& grp = *node.groups[gid];
     if (!consensus_is_leader(grp.raft)) {
         grp.lease.revoke();
-        c->out = args.size() >= 2 && is_keyed_command(op)
-                     ? node.redirect_reply(slot, gid)
-                     : "-TRYAGAIN contact elected leader\r\n";
+        c->out = keyed ? node.redirect_reply(slot, gid)
+                       : "-TRYAGAIN contact elected leader\r\n";
         return;
     }
 
     // Fast path: leader-lease or ReadIndex (raft_barrier) read without Raft log append.
-    if (node.lease_ms > 0 && is_read_only_command(op) && args.size() >= 2) {
+    if (node.lease_ms > 0 && is_cluster_read_only(op) && args.size() >= 2) {
         const auto now = time_ms();
         const auto term = consensus_term(grp.raft);
         if (grp.lease.active(term, true, now)) {
@@ -850,11 +881,14 @@ void handle(std::shared_ptr<Peer> c, ClusterNode& node, const std::string& passw
     submit_to_group(c, grp, frame);
 }
 
-void verify_identity(int dir, int id, int base, size_t groups, const char* const hosts[]) {
+void verify_identity(int dir, int id, int base, size_t groups, SlotScheme scheme,
+                     const char* const hosts[]) {
     std::string expected = (groups == 1 ? "tower-raft-1 " : "tower-raft-2 ") +
                            std::to_string(id) + " " + std::to_string(base);
     if (groups > 1)
         expected += " g=" + std::to_string(groups);
+    if (scheme != SlotScheme::hash65536)
+        expected += std::string(" s=") + slot_scheme_name(scheme);
     for (int i = 0; i < 3; ++i)
         expected += " " + std::string(hosts[i]);
     expected += "\n";
@@ -1045,7 +1079,8 @@ int main(int argc, char** argv) try {
     bool direct = env_size("TOWER_CLUSTER_DIRECT", 0, 0, 1) != 0;
     bool word_index = env_size("TOWER_CLUSTER_WORD_INDEX", 0, 0, 1) != 0;
     std::string bind_ip = "127.0.0.1";
-    std::string nvme_pcie, nvme_tcp, nvme_set;
+    std::string nvme_pcie, nvme_tcp, nvme_set, config_path;
+    SlotScheme slot_scheme = SlotScheme::hash65536;
     bool force_moved = false;
     std::vector<const char*> pos;
     for (int i = 1; i < argc; ++i) {
@@ -1054,6 +1089,10 @@ int main(int argc, char** argv) try {
             group_count = std::stoull(argv[++i]);
         } else if (arg == "--shards-per-group" && i + 1 < argc) {
             shards_per_group_opt = std::stoull(argv[++i]);
+        } else if (arg == "--slot-scheme" && i + 1 < argc) {
+            slot_scheme = parse_slot_scheme(argv[++i]);
+        } else if (arg == "--config" && i + 1 < argc) {
+            config_path = argv[++i];
         } else if (arg == "--lease-ms" && i + 1 < argc) {
             lease_ms = std::stoull(argv[++i]);
         } else if (arg == "--cache-mib" && i + 1 < argc) {
@@ -1084,9 +1123,10 @@ int main(int argc, char** argv) try {
         throw std::invalid_argument("--shards-per-group must be 1 or 2");
     if (pos.size() != 3 && pos.size() != 6)
         throw std::runtime_error(
-            "tower_cluster [--groups N] [--shards-per-group 1|2] [--lease-ms MS] [--cache-mib N] "
-            "[--direct] [--word-index] [--nvme-pcie TR | --nvme-tcp TR | --nvme-set MAP] "
-            "[--bind IP] [--moved] ID BASE_PORT RAFT_DIRECTORY [IP1 IP2 IP3]");
+            "tower_cluster [--groups N] [--shards-per-group 1|2] [--slot-scheme hash65536|crc16] "
+            "[--config PATH] [--lease-ms MS] [--cache-mib N] [--direct] [--word-index] "
+            "[--nvme-pcie TR | --nvme-tcp TR | --nvme-set MAP] [--bind IP] [--moved] "
+            "ID BASE_PORT RAFT_DIRECTORY [IP1 IP2 IP3]");
     int id = std::stoi(pos[0]), base = std::stoi(pos[1]);
     if (!group_count || group_count > max_groups)
         throw std::invalid_argument("groups must be 1..64");
@@ -1117,13 +1157,16 @@ int main(int argc, char** argv) try {
         }
     }
 
-    verify_identity(lock, id, base, group_count, hosts);
+    verify_identity(lock, id, base, group_count, slot_scheme, hosts);
 
     const size_t pages = env_size("TOWER_CLUSTER_PAGES", group_count > 1 ? 32768 : 131072, 1024, 1ULL << 26);
     const size_t max_keys = env_size("TOWER_CLUSTER_KEYS", 8192, 64, 1ULL << 24);
     const auto idx_layout = word_index ? Engine::RingIndex::word : Engine::RingIndex::standard;
 
-    ClusterNode node(id, base, group_count, lease_ms, {hosts[0], hosts[1], hosts[2]}, force_moved);
+    ClusterNode node(id, base, group_count, lease_ms, {hosts[0], hosts[1], hosts[2]}, force_moved,
+                     slot_scheme);
+    if (!config_path.empty())
+        node.namespaces = NamespaceTable::load_file(config_path);
     node.direct = direct;
     node.word_index = word_index;
     node.shards_per_group = shards_per_group;
@@ -1168,9 +1211,12 @@ int main(int argc, char** argv) try {
         }
         grp->state = std::make_unique<GroupState>(g, &node, gdir, shards_per_group, pages, max_keys,
                                                   cache_mib, direct, idx_layout, std::move(slice_vec));
-        std::array<std::string, 3> pub_strs, tls_strs;
+        std::array<std::string, 3> pub_strs;
         const char* pub_ptrs[3];
+#ifdef TOWER_SERVER_TLS
+        std::array<std::string, 3> tls_strs;
         const char* tls_ptrs[3];
+#endif
         for (int v = 1; v <= 3; ++v) {
             pub_strs[v - 1] = std::string(hosts[v - 1]) + ":" +
                               std::to_string(raft_port(base, g, v));
