@@ -242,9 +242,21 @@ struct PartitionMetaFile {
         append_u64(buf, durable_lsn);
         uint32_t crc = crc32c::compute(buf);
         append_u32(buf, crc);
-        (void)pwrite(fd, buf.data(), buf.size(), 0);
-        if (sync_file)
-            (void)fsync(fd);
+        size_t written = 0;
+        while (written < buf.size()) {
+            ssize_t n = pwrite(fd, buf.data() + written, buf.size() - written,
+                               static_cast<off_t>(written));
+            if (n < 0) {
+                if (errno == EINTR)
+                    continue;
+                throw std::system_error(errno, std::generic_category(), "pwrite partition meta");
+            }
+            if (n == 0)
+                throw std::runtime_error("short pwrite partition meta");
+            written += static_cast<size_t>(n);
+        }
+        if (sync_file && fsync(fd) != 0)
+            throw std::system_error(errno, std::generic_category(), "fsync partition meta");
     }
 };
 
@@ -389,7 +401,8 @@ struct PbNode {
 
     NamespaceTable namespaces;
     Group0State g0;
-    std::string g0_reply;
+    std::array<std::string, 1024> g0_replies;
+    size_t g0_reply_cursor = 0;
     ConsensusGroup* g0_raft = nullptr;
     bool internal_g0_pending = false;
     std::deque<std::vector<std::string>> g0_internal_queue;
@@ -588,8 +601,10 @@ PartitionRuntime& PbNode::ensure_partition(uint32_t pid, uint64_t initial_epoch)
     }
     if (cache_mib) {
         const size_t total_pages = cache_mib * (1048576 / page);
-        const size_t per_part = std::max<size_t>(16, total_pages / std::max<uint32_t>(1, configured_partitions));
-        rt->io->configure_cache(per_part);
+        const size_t per_part =
+            (total_pages / std::max<uint32_t>(1, configured_partitions)) & ~size_t{7};
+        if (per_part >= 8)
+            rt->io->configure_cache(per_part);
     }
     rt->db = std::make_unique<Engine>(*rt->io, max_keys_per_part, create_fresh,
                                       Engine::Format::ring, std::nullopt, idx_layout);
@@ -813,6 +828,7 @@ void PbNode::handle_peer_message(int from_id, PeerMsgType type, View body, uint6
             if (decoded->partition_id >= g0.partitions.size())
                 return;
             auto& rt = ensure_partition(decoded->partition_id, decoded->epoch);
+            const uint64_t prev_epoch = rt.replica->current_epoch();
             rt.compact(now);
             auto res = rt.replica->apply_backup(body, now);
             if (res.ok() && res.ack) {
@@ -832,15 +848,24 @@ void PbNode::handle_peer_message(int from_id, PeerMsgType type, View body, uint6
                 int target = from_id > 0 ? from_id : g0.partitions[decoded->partition_id].primary_node;
                 send_to_peer(target, MSG_REPL_ACK, ack_body);
             } else if (res.status == ApplyStatus::out_of_order_lsn) {
-                // Request delta catchup (or live stream if diverged/truncated) from primary.
+                // Ignore already-applied duplicate frames at the same epoch (e.g. concurrent
+                // live broadcast overlapping a delta catchup slice).
+                if (decoded->epoch == prev_epoch && decoded->lsn <= rt.replica->last_lsn())
+                    return;
+                // Avoid catchup storms while a live import is already in flight or recently requested.
+                if (rt.live_in.active || (rt.last_catchup_req_ms && now < rt.last_catchup_req_ms + 50))
+                    return;
+                // Request delta catchup (or live stream on post-epoch-advance LSN divergence).
                 int target = from_id > 0 ? from_id : g0.partitions[decoded->partition_id].primary_node;
                 std::string req;
                 append_u32(req, decoded->partition_id);
                 append_u64(req, rt.replica->current_epoch());
                 append_u64(req, rt.replica->last_lsn());
-                const bool diverged = decoded->lsn <= rt.replica->last_lsn();
+                const bool diverged =
+                    (decoded->epoch > prev_epoch) && (decoded->lsn <= rt.replica->last_lsn());
                 req.push_back(diverged ? 1 : 0);
-                send_to_peer(target, MSG_CATCHUP_REQ, req);
+                if (send_to_peer(target, MSG_CATCHUP_REQ, req))
+                    rt.last_catchup_req_ms = now;
             }
             return;
         }
@@ -1231,9 +1256,10 @@ int g0_apply_cb(void* ctx, const char* bytes, size_t n, void** result) {
     Args args;
     if (!parse(data, args))
         return 1;
-    node.g0_reply = node.g0.apply(args, now);
+    std::string& slot = node.g0_replies[node.g0_reply_cursor++ % node.g0_replies.size()];
+    slot = node.g0.apply(args, now);
     node.reconcile_partitions(time_ms());
-    *result = &node.g0_reply;
+    *result = &slot;
     return 0;
 }
 
