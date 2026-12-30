@@ -36,10 +36,7 @@ struct ReactorClock {
     auto now() const { return std::chrono::steady_clock::now(); }
     bool trace_reclaim_cpu = false;
     ReclaimTrace::Point point() const { return {now(), trace_reclaim_cpu ? thread_cpu_ns() : 0}; }
-    uint64_t wall_ms() const {
-        using namespace std::chrono;
-        return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
-    }
+    uint64_t wall_ms() const { return monotonic_wall_ms(); }
 };
 
 // Both probe modes extend queued. Independent and maintenance instead
@@ -54,6 +51,26 @@ struct SetGroup {
     bool coalesce, coalesce_mset;
     constexpr SetGroup(size_t n = 1, bool combine = false, bool multi = false)
         : limit(n), coalesce(combine), coalesce_mset(multi) {}
+};
+
+// Named configuration bundle for BasicReactor to replace the 19-argument
+// positional constructor at new call sites.
+struct ReactorOptions {
+    View mode = "durable";
+    size_t flush_ms = 10;
+    size_t depth = 1;
+    bool overlap = false;
+    bool async_writes = false;
+    bool yield = false;
+    SetGroup group{};
+    bool budgets = false;
+    bool async_checkpoint = false;
+    bool probes = false;
+    bool appends = false;
+    bool async_reclaim = false;
+    bool coalesce = false;
+    bool pace = false;
+    bool async_expiry = false;
 };
 
 // Test clocks can advance maintenance deadlines independently of absolute
@@ -1677,6 +1694,13 @@ template <class Clock> class BasicReactor {
             return {db.prior_keys, db.prior_logical};
         return {db.size(), db.logical_bytes};
     }
+    BasicReactor(Device& io, Engine& engine, ReadProfile* timing, const ReactorOptions& opt,
+                 Clock source = {})
+        : BasicReactor(io, engine, timing, opt.mode, opt.flush_ms, opt.depth, opt.overlap,
+                       opt.async_writes, source, opt.yield, opt.group, opt.budgets,
+                       opt.async_checkpoint, opt.probes, opt.appends, opt.async_reclaim,
+                       opt.coalesce, opt.pace, opt.async_expiry) {}
+
     BasicReactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
                  size_t depth, bool overlap = false, bool async_writes = false, Clock source = {},
                  bool yield = false, SetGroup group = {}, bool budgets = false,
