@@ -57,6 +57,18 @@ Rough engineering effort, subject to overlap, hardware access and changing scope
 | M7 | Fault injection, fuzzing, endurance, upgrades and operational tooling | 8–12 weeks |
 | M8 | Partition migration, replication, quorum, failover and split-brain tests | 6–12 additional months |
 
+### Consolidation and hardware qualification milestones (M9–M13)
+
+Following the initial M0–M8 alpha exploration, the next engineering milestones focus on tightening core integrity, paying down experimental sprawl, and moving qualification onto dedicated bare-metal hardware.
+
+| Stage | Exit criteria | Dependency |
+|---|---|---|
+| M9 | Enforce live-index record integrity (reject tombstones, changed expiry flags and changed size classes across GET, MGET, checkpoint copy and ring cleanup before publication) and close intermittent expiry/timeout anomalies | Local |
+| M10 | Modularize `src/server.cpp` and `src/reactor.hpp`; prune no-win experimental CLI flags and one-off `TOWER_*` compile-time probe macros; converge on one forward storage format | M9 |
+| M11 | Separate live tests from static archive-replay tests in CMake; move `docs/results/` raw dumps out of the main Git tree; condense `README.md` | Local |
+| M12 | Dedicated-host physical NVMe qualification: repeatable <250 µs scheduled GET p99, physical power-loss verification against an independent ledger, and 72-hour NAND wear measurements | Dedicated hardware |
+| M13 | Multi-controller live capacity scaling toward 100B keys and partitioned production replication replacing the single-group Raft prototype | M12 |
+
 A first benchmarkable alpha in roughly three months and a single-node production candidate in 9–12 months assume 2–3 experienced engineers and parallel work. Distributed production readiness could take 12–24 months or longer. These estimates are planning ranges.
 
 ## Code organization

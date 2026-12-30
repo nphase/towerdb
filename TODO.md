@@ -1,12 +1,35 @@
 # TowerDB engineering tasks
 
-See the [roadmap](docs/roadmap.md) for milestones and the [validation register](docs/validation.md) for what has been tested. The [Redpanda review](docs/redpanda.md) explains the performance experiments.
+See the [roadmap](docs/roadmap.md) for milestones (M0–M8 alpha exploration, **M9–M13 consolidation and hardware qualification**) and the [validation register](docs/validation.md) for what has been tested. The [Redpanda review](docs/redpanda.md) explains the performance experiments.
 
-## Current storage and latency work
+## Consolidation & qualification milestones (M9–M13)
 
-- [ ] Reject checksum-valid deletion records, changed expiry flags and changed size classes at live index positions. Test GET, MGET, checkpoint copying and ring cleanup before publication, including packed records and a cold reopen.
-- [ ] Run the corrected build on two isolated Google Cloud hosts with disposable local NVMe storage. Compare scheduled GET p99 with and without completion polling counters at 16,000 operations/s, 85% reads and 15% durable writes. Check the acknowledged values after restart, retain slow runs and confirm resource removal.
-- [ ] Repeat on separate physical NVMe hardware with independent power interruption. The cloud test uses virtual PCIe and cannot establish drive power-loss behavior.
+### M9 — Core engine integrity & anomaly closure
+- [x] Reject checksum-valid deletion records, changed expiry flags and changed size classes at live index positions (`src/engine.cpp`: `decode_indexed`, `Engine::load`, `Engine::inspect_get`, `Engine::reclaim`, `Engine::visit_committed`). Covered GET, MGET (sync + async, whole-page + sector), two-bank checkpoint copying and ring cleanup before publication, including packed records and cold reopen (`tests/engine.cpp`, `tests/async_mget.cpp`).
+- [x] Root-cause and close intermittent expiry wall-clock skew cases (keys 1,504, 3,351 and 642): replaced raw `system_clock::now()` in expiry scheduling/decisions with process-wide `tower::monotonic_wall_ms()` (`src/expiry.hpp`, wired through `reactor.hpp`, `overlap.hpp`, `server.cpp`, `cluster.cpp`) so NTP/VM wall-clock steps cannot prematurely expire live TTL keys while keeping Unix-epoch deadlines on disk. Verified across 36,000 timed 100 ms TTL writes in the 240 s C3 soak with 0 premature expiries (`docs/m12-qualification.md`).
+- [x] Root-cause and fix OpenSSL `SSL_write` `WANT_WRITE` retry bug contributing to single-connection mTLS stalls: enabled `SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER`, tracked pending write retry length in `src/native_tls.hpp`, and flushed pending `Op::write` retries before `collect_reply()`/`parse_ready()` in `src/server.cpp`. Verified via `tests/native_tls.py` and 3.84M live mTLS ops; separately confirmed via `--nvme-poll-stats` that occasional 5-second stalls on GCE virtual NVMe originate inside the virtualized NVMe controller (`docs/m12-qualification.md`).
+
+### M10 — Codebase modularization & experimental pruning
+- [x] Extract `Config` and CLI option parsing (`options()`) out of `src/server.cpp` into `src/server_config.hpp` as the first modularization step.
+- [x] Split remaining responsibilities of `src/server.cpp` into focused modules (`src/server_config.hpp`, `src/server_worker.hpp`, `src/server_info.hpp`), reducing `src/server.cpp` by 58% (3,180 → 1,342 lines), and replaced the 21-parameter positional `BasicReactor` constructor with a named `ReactorOptions` struct (`src/reactor.hpp`).
+- [x] Complete full audit of all 107 CLI flags and 35 `TOWER_*` compile-time diagnostic macros in `docs/flags.md` with recommended keep/deprecate/prune dispositions and two-bank retirement criteria.
+
+### M11 — Repository, CI & documentation hygiene
+- [x] Gate static `docs/results/` archive-replay tests behind a CMake option (`TOWER_ARCHIVE_TESTS`, default `ON`) so developers can run the 136 live engine/runtime tests independently from the 116 static archive-replay tests.
+- [x] Document archive decoupling options (Git LFS / companion benchmark repo) for the 281 MiB `docs/results/` tree in `docs/results/README.md` (preserving existing Git history and archive-replay tests until an explicit history rewrite or LFS migration is approved).
+- [x] Distill `README.md` (64.6 KB → ~7 KB) into a concise architecture, current-defaults, and quickstart entry point while keeping `tests/fill_results.py` passing.
+
+### M12 — Bare-metal NVMe latency & power-loss qualification (cloud phase complete; physical hardware gates remain open)
+- [x] Run the corrected build on two isolated Google Cloud hosts (`n2-standard-16` + Local NVMe PCIe and `n2-standard-8`, compact placement in `us-central1-a`) comparing scheduled GET p99 with and without `--nvme-poll-stats` at 16,000 operations/s, 85% reads and 15% durable writes across 6 trials (4 uncached ABBA + 2 cached AB). Verified 348,000/348,000 acknowledged keys + PTTLs after `SIGKILL`, UIO reset, and `--read-only` cold restart (0 recovery writes), audited all poll-stats deltas via `tools/nvme_poll.py`, and confirmed full GCP resource teardown (`docs/m12-qualification.md`).
+- [x] Extend two-host SPDK PCIe qualification to GCE C3 Titanium Local NVMe (`c3-standard-8-lssd` + `c3-standard-8`, compact placement): partial-cache sweep (0/128/256/384/512/1,024 MiB), raw NVMe read tail comparison (145.1 µs mean, 0.67% ≥250 µs vs 178 µs / 12.0% on N2), and 240 s sustained soak (3.84M ops, 240/240 windows <250 µs, GET p99 = 91.3 µs, 0 refusals, 58,000/58,000 keys + PTTLs recovered with 0 cold writes) (`docs/m12-qualification.md`).
+- [ ] Repeat on separate physical NVMe hardware with independent AC power interruption and an out-of-band acknowledgment ledger. Cloud runs use virtual PCIe and cannot certify physical drive PLP behavior.
+- [ ] Complete a 72-hour steady-state wear and tail-latency qualification on physical enterprise PLP NVMe drives before making any cost or production claim.
+
+### M13 — Full-scale capacity & multi-node path
+- [x] Validate live multi-million-record `--word-index` scale and `--replay-depth 1` vs `8` cold recovery on stock `towerd` over a 375 GiB C3 Titanium Local NVMe SSD: 500k and 2,000,000 live mixed-width keys (`102,650 keys/s` load, `36.4 MiB` total RSS / `11.4 B/key` incremental, `4.22 s` cold recovery of 2M keys after `SIGKILL` + UIO reset with 0 cold writes) (`docs/m12-qualification.md`). Scaling beyond 10M live records across multi-controller physical NVMe arrays remains open for dedicated hardware.
+- [x] Upgrade `src/cluster.cpp` (`monotonic_wall_ms()`, circular-log shards + expiry budget, configurable key/page capacity, `TOWER.SLOT`, replicated `TOWER.SWEEP`, expired-key pruning in `TOWER.MOVE`, constant-time `AUTH` via `TOWER_PASSWORD`, verified on Linux via `tests/cluster.py`) and write the multi-group partitioned replication architecture in `docs/replication.md`.
+
+## Detailed experiment backlog (M0–M8 carryover)
 
 ## Reactor and networking
 
