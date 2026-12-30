@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstring>
@@ -69,6 +70,18 @@ bool is_cluster_read_only(View op) {
 bool is_cluster_keyed(View op) {
     return is_keyed_command(op) || op == "GETMETA" || op == "INCRLIMIT" || op == "TOUCHTTL" ||
            op == "CAS" || op == "GETDEL" || op == "PERSIST" || op == "INCRBY" || op == "DECRBY";
+}
+
+bool parse_valid_slot(View raw, size_t num_slots, uint16_t& out) {
+    if (raw.empty())
+        return false;
+    uint32_t v = 0;
+    auto end = raw.data() + raw.size();
+    auto r = std::from_chars(raw.data(), end, v);
+    if (r.ec != std::errc{} || r.ptr != end || v >= num_slots)
+        return false;
+    out = static_cast<uint16_t>(v);
+    return true;
 }
 
 struct Shard {
@@ -257,7 +270,9 @@ std::string GroupState::apply(const Args& a, uint64_t now) {
     }
     // Phase 1 of online cross-group rebalancing: fence slot & export live records.
     if (op == "TOWER.FENCE" && a.size() == 4) {
-        uint16_t slot = static_cast<uint16_t>(std::stoul(a[1]));
+        uint16_t slot = 0;
+        if (!parse_valid_slot(a[1], node->topology.num_slots(), slot))
+            return "-ERR invalid slot\r\n";
         uint8_t dst_group = static_cast<uint8_t>(std::stoul(a[2]));
         uint64_t new_epoch = std::stoull(a[3]);
         if (dst_group >= node->topology.group_count || dst_group == group_id)
@@ -304,7 +319,9 @@ std::string GroupState::apply(const Args& a, uint64_t now) {
     }
     // Phase 3 of online cross-group rebalancing: cut over slot & tombstone source records.
     if (op == "TOWER.COMMIT_MOVE" && a.size() == 5) {
-        uint16_t slot = static_cast<uint16_t>(std::stoul(a[1]));
+        uint16_t slot = 0;
+        if (!parse_valid_slot(a[1], node->topology.num_slots(), slot))
+            return "-ERR invalid slot\r\n";
         uint8_t src_group = static_cast<uint8_t>(std::stoul(a[2]));
         uint8_t dst_group = static_cast<uint8_t>(std::stoul(a[3]));
         uint64_t new_epoch = std::stoull(a[4]);
@@ -323,7 +340,9 @@ std::string GroupState::apply(const Args& a, uint64_t now) {
         return integer(1);
     }
     if (op == "TOWER.TOPOLOGY_SYNC" && a.size() == 4) {
-        uint16_t slot = static_cast<uint16_t>(std::stoul(a[1]));
+        uint16_t slot = 0;
+        if (!parse_valid_slot(a[1], node->topology.num_slots(), slot))
+            return "-ERR invalid slot\r\n";
         uint8_t dst_group = static_cast<uint8_t>(std::stoul(a[2]));
         uint64_t new_epoch = std::stoull(a[3]);
         node->sync_slot_assignment(slot, dst_group, new_epoch);
@@ -756,7 +775,11 @@ void handle(std::shared_ptr<Peer> c, ClusterNode& node, const std::string& passw
 
     // Cross-group rebalancing commands target an explicit group by slot or payload.
     if (op == "TOWER.FENCE" && args.size() == 4) {
-        uint16_t slot = static_cast<uint16_t>(std::stoul(args[1]));
+        uint16_t slot = 0;
+        if (!parse_valid_slot(args[1], node.topology.num_slots(), slot)) {
+            c->out = "-ERR invalid slot\r\n";
+            return;
+        }
         size_t gid = node.topology.group_of_slot(slot);
         auto& grp = *node.groups[gid];
         if (!consensus_is_leader(grp.raft)) {
@@ -787,7 +810,11 @@ void handle(std::shared_ptr<Peer> c, ClusterNode& node, const std::string& passw
         return;
     }
     if (op == "TOWER.COMMIT_MOVE" && args.size() == 5) {
-        uint16_t slot = static_cast<uint16_t>(std::stoul(args[1]));
+        uint16_t slot = 0;
+        if (!parse_valid_slot(args[1], node.topology.num_slots(), slot)) {
+            c->out = "-ERR invalid slot\r\n";
+            return;
+        }
         size_t gid = std::stoull(args[2]);
         if (gid >= node.groups.size()) {
             c->out = "-ERR invalid source group\r\n";
@@ -802,6 +829,11 @@ void handle(std::shared_ptr<Peer> c, ClusterNode& node, const std::string& passw
         return;
     }
     if (op == "TOWER.TOPOLOGY_SYNC" && args.size() == 5) {
+        uint16_t slot = 0;
+        if (!parse_valid_slot(args[1], node.topology.num_slots(), slot)) {
+            c->out = "-ERR invalid slot\r\n";
+            return;
+        }
         size_t gid = std::stoull(args[4]);
         if (gid >= node.groups.size()) {
             c->out = "-ERR invalid group\r\n";

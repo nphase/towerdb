@@ -350,6 +350,7 @@ struct PartitionRuntime {
     PartitionMetaFile meta;
     uint64_t last_g0_lease_until = 0;
     uint64_t last_lease_req_ms = 0;
+    uint64_t pending_lease_req_ms = 0;
     uint64_t last_flush_ms = 0;
     uint64_t pending_flush_interval_ms = 0;
     uint64_t last_catchup_req_ms = 0;
@@ -487,7 +488,7 @@ struct PbNode {
 
     PartitionRuntime& ensure_partition(uint32_t pid, uint64_t initial_epoch);
     void reconcile_partitions(uint64_t now);
-    void send_to_peer(int peer_id, PeerMsgType type, View body);
+    bool send_to_peer(int peer_id, PeerMsgType type, View body);
     void broadcast_batch(const PartitionPlacement& pl, View encoded_batch);
     void complete_pending_writes(uint32_t pid);
     void fail_pending_writes_for_partition(uint32_t pid, View err);
@@ -614,6 +615,8 @@ PartitionRuntime& PbNode::ensure_partition(uint32_t pid, uint64_t initial_epoch)
     return ref;
 }
 
+void start_outbound_connect(PbNode& node, int peer_id);
+
 void PbNode::reconcile_partitions(uint64_t now) {
     for (const auto& p : g0.partitions) {
         auto& rt = ensure_partition(p.partition_id, p.epoch);
@@ -626,14 +629,18 @@ void PbNode::reconcile_partitions(uint64_t now) {
                 fail_pending_writes_for_partition(p.partition_id, "-TRYAGAIN epoch changed\r\n");
                 rep.promote_primary(p.epoch, now);
                 rt.quorum->set_isr(node_id, p.isr);
+                rt.last_g0_lease_until = 0;
                 rt.last_lease_req_ms = 0;
+                rt.pending_lease_req_ms = 0;
                 rt.catchup_needed = false;
             } else {
                 if (rt.quorum->isr() != p.isr)
                     rt.quorum->set_isr(node_id, p.isr);
                 if (p.lease_until_ms > rt.last_g0_lease_until) {
                     rt.last_g0_lease_until = p.lease_until_ms;
-                    rep.renew_lease(now);
+                    const uint64_t anchor_ms = rt.pending_lease_req_ms ? rt.pending_lease_req_ms : now;
+                    rt.pending_lease_req_ms = 0;
+                    rep.renew_lease(anchor_ms);
                 }
             }
         } else {
@@ -643,6 +650,8 @@ void PbNode::reconcile_partitions(uint64_t now) {
                 if (was_primary)
                     fail_pending_writes_for_partition(p.partition_id,
                                                       "-TRYAGAIN stepped down\r\n");
+                rt.last_g0_lease_until = 0;
+                rt.pending_lease_req_ms = 0;
                 rt.catchup_needed = true;
                 rt.last_catchup_req_ms = 0;
             }
@@ -650,16 +659,21 @@ void PbNode::reconcile_partitions(uint64_t now) {
     }
 }
 
-void PbNode::send_to_peer(int peer_id, PeerMsgType type, View body) {
+bool PbNode::send_to_peer(int peer_id, PeerMsgType type, View body) {
     if (peer_id == node_id || peer_id < 1 || peer_id > 3)
-        return;
+        return false;
     auto it = outbound.find(peer_id);
-    if (it == outbound.end() || !it->second || it->second->fd < 0)
-        return;
+    if (it == outbound.end() || !it->second || it->second->fd < 0) {
+        start_outbound_connect(*this, peer_id);
+        it = outbound.find(peer_id);
+        if (it == outbound.end() || !it->second || it->second->fd < 0)
+            return false;
+    }
     auto& link = *it->second;
     if (link.out.size() + body.size() + 8 > kMaxPeerBufferBytes)
-        return;
+        return false;
     link.out += encode_peer_frame(type, body);
+    return true;
 }
 
 void PbNode::broadcast_batch(const PartitionPlacement& pl, View encoded_batch) {
@@ -725,7 +739,6 @@ void PbNode::start_live_sync_to(uint32_t pid, int target_node, uint64_t request_
     rt.compact(now);
     auto stream = rt.replica->export_live_partition(now, 1024);
     rt.meta.write_watermark(stream.epoch, stream.base_lsn, false);
-    ++live_exports;
 
     // MSG_LIVE_BEGIN: [4B pid][8B epoch][8B base_lsn][8B total_records][4B chunk_count]
     std::string begin_body;
@@ -734,24 +747,41 @@ void PbNode::start_live_sync_to(uint32_t pid, int target_node, uint64_t request_
     append_u64(begin_body, stream.base_lsn);
     append_u64(begin_body, stream.total_records);
     append_u32(begin_body, static_cast<uint32_t>(stream.encoded_chunks.size()));
-    send_to_peer(target_node, MSG_LIVE_BEGIN, begin_body);
+    bool queued = send_to_peer(target_node, MSG_LIVE_BEGIN, begin_body);
 
     for (const auto& chunk : stream.encoded_chunks) {
+        if (!queued)
+            break;
         std::string cbody;
         cbody.reserve(4 + chunk.size());
         append_u32(cbody, stream.partition_id);
         cbody.append(chunk.data(), chunk.size());
-        send_to_peer(target_node, MSG_LIVE_CHUNK, cbody);
+        queued = send_to_peer(target_node, MSG_LIVE_CHUNK, cbody);
     }
 
     // MSG_LIVE_END: [4B pid][8B epoch][8B base_lsn][8B request_id][4B notify_node]
-    std::string end_body;
-    append_u32(end_body, stream.partition_id);
-    append_u64(end_body, stream.epoch);
-    append_u64(end_body, stream.base_lsn);
-    append_u64(end_body, request_id);
-    append_u32(end_body, static_cast<uint32_t>(notify_node));
-    send_to_peer(target_node, MSG_LIVE_END, end_body);
+    if (queued) {
+        std::string end_body;
+        append_u32(end_body, stream.partition_id);
+        append_u64(end_body, stream.epoch);
+        append_u64(end_body, stream.base_lsn);
+        append_u64(end_body, request_id);
+        append_u32(end_body, static_cast<uint32_t>(notify_node));
+        queued = send_to_peer(target_node, MSG_LIVE_END, end_body);
+    }
+
+    if (queued) {
+        ++live_exports;
+    } else if (request_id != 0) {
+        if (notify_node == node_id) {
+            on_rebal_sync_done(request_id, false);
+        } else {
+            std::string body;
+            append_u64(body, request_id);
+            body.push_back(0);
+            (void)send_to_peer(notify_node, MSG_REBAL_SYNC_DONE, body);
+        }
+    }
 }
 
 void PbNode::on_rebal_sync_done(uint64_t request_id, bool ok) {
@@ -888,9 +918,14 @@ void PbNode::handle_peer_message(int from_id, PeerMsgType type, View body, uint6
                     }
                 }
                 if (epoch_ok) {
-                    for (const auto& frame : slice.frames)
-                        send_to_peer(from_id, MSG_REPL_BATCH, frame);
-                    if (!slice.frames.empty())
+                    bool all_queued = true;
+                    for (const auto& frame : slice.frames) {
+                        if (!send_to_peer(from_id, MSG_REPL_BATCH, frame)) {
+                            all_queued = false;
+                            break;
+                        }
+                    }
+                    if (!slice.frames.empty() && all_queued)
                         ++delta_catchups;
                     return;
                 }
@@ -1090,33 +1125,35 @@ void PbNode::tick(uint64_t now) {
             ++owned_primaries;
             if (now >= rt.last_lease_req_ms + renew_interval) {
                 if (is_g0_leader()) {
-                    if (!internal_g0_pending) {
-                        rt.last_lease_req_ms = now;
-                        submit_internal_g0({"G0.RENEW_LEASE", std::to_string(pl.partition_id),
-                                            std::to_string(node_id), std::to_string(pl.epoch),
-                                            std::to_string(lease_ms)});
-                    }
-                } else if (int g0_lid = g0_leader_id(); g0_lid >= 1 && g0_lid <= 3) {
                     rt.last_lease_req_ms = now;
+                    rt.pending_lease_req_ms = now;
+                    submit_internal_g0({"G0.RENEW_LEASE", std::to_string(pl.partition_id),
+                                        std::to_string(node_id), std::to_string(pl.epoch),
+                                        std::to_string(lease_ms)});
+                } else if (int g0_lid = g0_leader_id(); g0_lid >= 1 && g0_lid <= 3) {
                     std::string req;
                     append_u32(req, pl.partition_id);
                     append_u32(req, static_cast<uint32_t>(node_id));
                     append_u64(req, pl.epoch);
-                    send_to_peer(g0_lid, MSG_LEASE_RENEW_REQ, req);
+                    if (send_to_peer(g0_lid, MSG_LEASE_RENEW_REQ, req)) {
+                        rt.last_lease_req_ms = now;
+                        rt.pending_lease_req_ms = now;
+                    }
                 }
             }
         } else if (pl.primary_node != node_id && rt.catchup_needed &&
                    now >= rt.last_catchup_req_ms + 250) {
             auto oit = outbound.find(pl.primary_node);
             if (oit != outbound.end() && oit->second && oit->second->ready) {
-                rt.last_catchup_req_ms = now;
-                rt.catchup_needed = false;
                 std::string req;
                 append_u32(req, pl.partition_id);
                 append_u64(req, rep.current_epoch());
                 append_u64(req, rep.last_lsn());
                 req.push_back(0);
-                send_to_peer(pl.primary_node, MSG_CATCHUP_REQ, req);
+                if (send_to_peer(pl.primary_node, MSG_CATCHUP_REQ, req)) {
+                    rt.last_catchup_req_ms = now;
+                    rt.catchup_needed = false;
+                }
             }
         }
 
