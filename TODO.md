@@ -2,6 +2,12 @@
 
 See the [roadmap](docs/roadmap.md) for milestones and the [validation register](docs/validation.md) for what has been tested. The [Redpanda review](docs/redpanda.md) explains the performance experiments.
 
+## Current storage and latency work
+
+- [ ] Reject checksum-valid deletion records, changed expiry flags and changed size classes at live index positions. Test GET, MGET, checkpoint copying and ring cleanup before publication, including packed records and a cold reopen.
+- [ ] Run the corrected build on two isolated Google Cloud hosts with disposable local NVMe storage. Compare scheduled GET p99 with and without completion polling counters at 16,000 operations/s, 85% reads and 15% durable writes. Check the acknowledged values after restart, retain slow runs and confirm resource removal.
+- [ ] Repeat on separate physical NVMe hardware with independent power interruption. The cloud test uses virtual PCIe and cannot establish drive power-loss behavior.
+
 ## Reactor and networking
 
 Keep [SPDK](https://spdk.io/doc/nvme.html) for NVMe and Linux TCP for Redis clients during the runtime comparison. SPDK already uses [DPDK for its default environment](https://spdk.io/doc/porting.html). Using DPDK for client networking is a separate decision.
