@@ -127,7 +127,14 @@ with tempfile.TemporaryDirectory() as root:
         final=leader(nodes)
         assert command(final,"GET","k")==b"new"
         assert command(final,"GET","counter")==b"145"
-        print("full restart passed",flush=True)
+        slot = command(final,"TOWER.SLOT","k")
+        assert slot.startswith(b":") and 0 <= int(slot[1:]) < 65536
+        assert command(final,"SET","ephemeral","gone","PX","50")==b"+OK"
+        time.sleep(.15)
+        swept = command(final,"TOWER.SWEEP","128")
+        assert swept.startswith(b":") and int(swept[1:]) >= 0
+        assert command(final,"GET","ephemeral") is None
+        print("full restart, slot inspection, and replicated expiry sweep passed",flush=True)
     finally:
         for i in list(nodes):
             kill(i)

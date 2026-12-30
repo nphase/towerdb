@@ -19,9 +19,23 @@
 using namespace tower;
 
 namespace {
-uint64_t time_ms() {
-    using namespace std::chrono;
-    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+uint64_t time_ms() { return monotonic_wall_ms(); }
+size_t env_size(const char* name, size_t fallback, size_t lo, size_t hi) {
+    auto* v = std::getenv(name);
+    if (!v || !*v)
+        return fallback;
+    size_t n = std::stoull(v);
+    if (n < lo || n > hi)
+        throw std::invalid_argument(std::string("out-of-range ") + name);
+    return n;
+}
+bool constant_time_equal(View a, View b) {
+    if (a.size() != b.size())
+        return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i)
+        diff |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i]);
+    return diff == 0;
 }
 void append64(std::string& data, uint64_t n) {
     for (int i = 0; i < 8; ++i)
@@ -39,6 +53,7 @@ uint64_t take(View& data) {
 struct Shard {
     std::unique_ptr<Device> io;
     std::unique_ptr<Engine> db;
+    size_t pages = 131072, max_keys = 8192;
     void reset() {
         // Rebuild local data from the consensus snapshot/log on each start.
         char dir[] = "/tmp/tower-raft-XXXXXX";
@@ -46,10 +61,11 @@ struct Shard {
             throw std::runtime_error("scratch directory");
         auto path = std::string(dir) + "/cache";
         db.reset();
-        io = open_file(path, 131072, false);
+        io = open_file(path, pages, false);
         unlink(path.c_str());
         rmdir(dir);
-        db = std::make_unique<Engine>(*io, 8192, true);
+        db = std::make_unique<Engine>(*io, max_keys, true, Engine::Format::ring);
+        db->enable_expiry_budget(8);
     }
 };
 struct State {
@@ -57,19 +73,36 @@ struct State {
     std::string owners = std::string(65536, 0);
     std::string reply;
     State() {
+        const size_t pages = env_size("TOWER_CLUSTER_PAGES", 131072, 1024, 1ULL << 26);
+        const size_t max_keys = env_size("TOWER_CLUSTER_KEYS", 8192, 64, 1ULL << 24);
         for (size_t i = 0; i < owners.size(); ++i)
             owners[i] = i % 2;
-        for (auto& shard : shards)
+        for (auto& shard : shards) {
+            shard.pages = pages;
+            shard.max_keys = max_keys;
             shard.reset();
+        }
     }
     static size_t partition(View key) { return hash_key(key) >> 48; }
     size_t owner(View key) const { return owners.at(partition(key)); }
     std::string apply(const Args& a, uint64_t now) {
         auto op = upper(a[0]);
+        if (op == "TOWER.SWEEP" && a.size() <= 2) {
+            size_t budget = a.size() == 2 ? std::min<size_t>(1024, std::stoull(a[1])) : 64;
+            uint64_t before = 0, after = 0;
+            for (auto& s : shards) {
+                before += s.db->expired;
+                s.db->maintain(now, budget);
+                after += s.db->expired;
+            }
+            return integer(int64_t(after - before));
+        }
         if (a.size() < 2)
             return "-ERR expected key\r\n";
         size_t src = owner(a[1]);
         auto& db = *shards[src].db;
+        if (op == "TOWER.SLOT")
+            return integer(int64_t(partition(a[1])));
         if (op == "TOWER.OWNER")
             return integer(src);
         if (op == "TOWER.MOVE" && a.size() == 3 && (a[2] == "0" || a[2] == "1")) {
@@ -81,13 +114,19 @@ struct State {
             std::vector<Record> move, remove;
             for (auto& r : db.records())
                 if (partition(r.key) == part) {
+                    if (r.expires && r.expires <= now) {
+                        remove.push_back({r.key, "", 0, true});
+                        continue;
+                    }
                     move.push_back(r);
                     remove.push_back({r.key, "", 0, true});
                 }
-            if (move.size() + dst.size() > 8192)
+            if (move.size() + dst.size() > shards[target].max_keys)
                 return "-OOM target full\r\n";
-            dst.batch(std::move(move));
-            db.batch(std::move(remove));
+            if (!move.empty())
+                dst.batch(std::move(move));
+            if (!remove.empty())
+                db.batch(std::move(remove));
             owners[part] = target;
             return integer(1);
         }
@@ -99,12 +138,12 @@ struct State {
                     return "-CROSSSLOT shard boundary\r\n";
         return execute(db, a, now, false);
     }
-    void compact() {
+    void compact(uint64_t now) {
         for (auto& s : shards)
-            if (s.db->pages() > s.db->bank_pages() / 2) {
+            if (s.db->needs_cleaning() || s.db->copying()) {
                 s.db->checkpoint();
                 while (s.db->copying())
-                    s.db->maintain(0, 1024);
+                    s.db->maintain(now, 64);
             }
     }
     std::string snapshot() {
@@ -152,7 +191,7 @@ int apply(void* ctx, const char* bytes, size_t n, void** result) {
     Args args;
     if (!parse(data, args))
         return 1;
-    state.compact();
+    state.compact(now);
     try {
         state.reply = state.apply(args, now);
     } catch (const Full&) {
@@ -178,7 +217,12 @@ int restore(void* ctx, const char* data, size_t n) {
 struct Peer {
     std::string in, out;
     bool pending = false;
+    bool auth = false;
 };
+std::string cluster_password() {
+    auto* p = std::getenv("TOWER_PASSWORD");
+    return p ? std::string(p) : std::string();
+}
 void applied(void* ctx, int status, const void* result) {
     std::unique_ptr<std::shared_ptr<Peer>> ptr(static_cast<std::shared_ptr<Peer>*>(ctx));
     auto peer = *ptr;
@@ -186,14 +230,29 @@ void applied(void* ctx, int status, const void* result) {
     peer->out = status || !result ? "-TRYAGAIN quorum unavailable\r\n"
                                   : *static_cast<const std::string*>(result);
 }
-void handle(std::shared_ptr<Peer> c) {
+void handle(std::shared_ptr<Peer> c, const std::string& password) {
     Args args;
     auto n = parse(c->in, args);
     if (!n)
         return;
     auto frame = c->in.substr(0, n);
     c->in.erase(0, n);
-    if (upper(args[0]) == "ROLE") {
+    const auto op = upper(args[0]);
+    if (!password.empty() && !c->auth) {
+        if (op == "AUTH" && args.size() == 2 && constant_time_equal(args[1], password)) {
+            c->auth = true;
+            c->out = "+OK\r\n";
+        } else {
+            c->out = op == "AUTH" ? "-WRONGPASS invalid password\r\n"
+                                  : "-NOAUTH Authentication required.\r\n";
+        }
+        return;
+    }
+    if (op == "AUTH") {
+        c->out = password.empty() ? "-ERR Client sent AUTH, but no password is set\r\n" : "+OK\r\n";
+        return;
+    }
+    if (op == "ROLE") {
         c->out = consensus_leader() ? "+leader\r\n" : "+follower\r\n";
         return;
     }
@@ -250,6 +309,7 @@ void serve(int port) {
     if (listen(fd, 64))
         throw std::system_error(errno, std::generic_category(),
                                 "listen on client port " + std::to_string(port));
+    const std::string password = cluster_password();
     std::map<int, std::shared_ptr<Peer>> peers;
     while (true) {
         consensus_poll();
@@ -289,7 +349,7 @@ void serve(int port) {
                 drop = true;
             if (!drop && !p->pending && p->out.empty() && !p->in.empty()) {
                 try {
-                    handle(p);
+                    handle(p, password);
                 } catch (const ProtocolError&) {
                     drop = true;
                 }
