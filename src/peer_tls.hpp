@@ -147,12 +147,12 @@ class PeerTlsBridge {
         if ((plain_ev & (POLLERR | POLLNVAL)) || (tls_ev & (POLLERR | POLLNVAL)))
             return false;
 
-        if (t.plain_connecting && (plain_ev & POLLOUT)) {
+        if (t.plain_connecting && (plain_ev & (POLLOUT | POLLHUP))) {
             if (!connect_succeeded(t.plain_fd))
                 return false;
             t.plain_connecting = false;
         }
-        if (t.tls_connecting && (tls_ev & POLLOUT)) {
+        if (t.tls_connecting && (tls_ev & (POLLOUT | POLLHUP))) {
             if (!connect_succeeded(t.tls_fd))
                 return false;
             t.tls_connecting = false;
@@ -292,6 +292,7 @@ class PeerTlsBridge {
                 pfds.push_back({t->tls_fd, tmask, 0});
             }
 
+            const size_t polled_tunnels = tunnels.size();
             poll(pfds.data(), pfds.size(), any_buffered ? 0 : 2);
 
             // Accept new connections on listeners.
@@ -337,15 +338,15 @@ class PeerTlsBridge {
                 }
             }
 
-            // Pump active tunnels.
+            // Pump only tunnels that were present in pfds (newly accepted ones wait for next poll).
             const size_t base = listeners.size();
-            for (size_t i = 0; i < tunnels.size();) {
-                short pev = pfds[base + i * 2].revents;
-                short tev = pfds[base + i * 2 + 1].revents;
-                if (!step_tunnel(*tunnels[i], pev, tev)) {
-                    tunnels.erase(tunnels.begin() + static_cast<ptrdiff_t>(i));
+            for (size_t pfd_i = 0, tun_i = 0; pfd_i < polled_tunnels; ++pfd_i) {
+                short pev = pfds[base + pfd_i * 2].revents;
+                short tev = pfds[base + pfd_i * 2 + 1].revents;
+                if (!step_tunnel(*tunnels[tun_i], pev, tev)) {
+                    tunnels.erase(tunnels.begin() + static_cast<ptrdiff_t>(tun_i));
                 } else {
-                    ++i;
+                    ++tun_i;
                 }
             }
         }

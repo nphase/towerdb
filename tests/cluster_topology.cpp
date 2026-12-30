@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "cluster_topology.hpp"
+#include "rebalance.hpp"
 #include <iostream>
 #include <stdexcept>
 
@@ -160,6 +161,46 @@ void check_command_classifiers() {
             "non-keyed commands");
 }
 
+void check_rebalance_parsers() {
+    auto ep = rebalance::parse_moved_redirect("MOVED 12345 10.79.0.12:17012");
+    require(ep.has_value() && ep->host == "10.79.0.12" && ep->port == 17012, "parse MOVED redirect");
+    require(!rebalance::parse_moved_redirect("TRYAGAIN contact leader").has_value(), "ignore TRYAGAIN");
+    require(!rebalance::parse_moved_redirect("MOVED 12345 bad").has_value(), "reject malformed MOVED");
+
+    ClusterTopology topo(4, 17000, {"10.0.0.1", "10.0.0.2", "10.0.0.3"});
+    auto sum = topo.summary({2, 3, 1, 2});
+    auto parsed = rebalance::parse_topology_summary(sum);
+    require(parsed.epoch == 1 && parsed.group_count == 4, "parsed topology header");
+    require(parsed.slot_group[0] == 0 && parsed.slot_group[16384] == 1 &&
+                parsed.slot_group[32768] == 2 && parsed.slot_group[65535] == 3,
+            "parsed slot ranges");
+
+    // Populate leaders from synthetic CLUSTER SLOTS RespValue array.
+    rebalance::RespValue slots;
+    slots.kind = rebalance::RespValue::Kind::array;
+    for (size_t g = 0; g < 4; ++g) {
+        rebalance::RespValue entry;
+        entry.kind = rebalance::RespValue::Kind::array;
+        rebalance::RespValue s, e, leader, h, p;
+        s.kind = e.kind = p.kind = rebalance::RespValue::Kind::integer;
+        s.number = static_cast<int64_t>(g * 16384);
+        e.number = static_cast<int64_t>((g + 1) * 16384 - 1);
+        h.kind = rebalance::RespValue::Kind::bulk;
+        h.text = "10.0.0." + std::to_string((g % 3) + 1);
+        p.number = 17011 + static_cast<int64_t>(g % 3);
+        leader.kind = rebalance::RespValue::Kind::array;
+        leader.items = {h, p};
+        entry.items = {s, e, leader};
+        slots.items.push_back(std::move(entry));
+    }
+    rebalance::populate_leaders_from_cluster_slots(slots, parsed);
+    require(parsed.group_leaders[0].host == "10.0.0.1" && parsed.group_leaders[0].port == 17011, "leader 0");
+    require(parsed.group_leaders[2].host == "10.0.0.3" && parsed.group_leaders[2].port == 17013, "leader 2");
+
+    auto wire = rebalance::encode_command({"PING", "hi"});
+    require(wire == "*2\r\n$4\r\nPING\r\n$2\r\nhi\r\n", "RESP command encoding");
+}
+
 } // namespace
 
 int main() {
@@ -168,6 +209,7 @@ int main() {
     check_leader_lease();
     check_slot_transfer_codec();
     check_command_classifiers();
+    check_rebalance_parsers();
     std::cout << "cluster_topology tests passed\n";
     return 0;
 }

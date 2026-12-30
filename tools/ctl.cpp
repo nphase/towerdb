@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "engine.hpp"
 #include "export.hpp"
+#include "rebalance.hpp"
 #include "replacement.hpp"
 #ifdef TOWER_CLIENT_TLS
 #include "live_inspection.hpp"
@@ -34,6 +35,48 @@ int main(int argc, char** argv) try {
                 View(argv[1]) == "--compact-index" ? Engine::RingIndex::compact : Engine::RingIndex::dense;
         --argc;
         ++argv;
+    }
+    if (argc > 1 && View(argv[1]) == "rebalance") {
+        rebalance::ClientTlsOptions tls;
+        std::string password;
+        if (auto* p = std::getenv("TOWER_PASSWORD"); p && *p)
+            password = p;
+        std::optional<uint16_t> slot;
+        std::vector<std::string> pos;
+        for (int i = 2; i < argc; ++i) {
+            View a(argv[i]);
+            if (a == "--tls" && i + 3 < argc) {
+                tls.ca_file = argv[++i];
+                tls.cert_file = argv[++i];
+                tls.key_file = argv[++i];
+            } else if (a == "--password" && i + 1 < argc) {
+                password = argv[++i];
+            } else if (a == "--key" && i + 1 < argc) {
+                slot = cluster::slot_of(argv[++i]);
+            } else if (a == "--slot" && i + 1 < argc) {
+                auto s = std::stoul(argv[++i]);
+                if (s >= cluster::total_slots)
+                    throw std::invalid_argument("slot out of range 0..65535");
+                slot = static_cast<uint16_t>(s);
+            } else {
+                pos.emplace_back(argv[i]);
+            }
+        }
+        if (pos.size() != 3 || !slot)
+            throw std::invalid_argument(
+                "towerctl rebalance [--tls CA CERT KEY] [--password PASS] "
+                "(--key KEY | --slot SLOT) HOST PORT DST_GROUP");
+        rebalance::Endpoint seed{pos[0], std::stoi(pos[1])};
+        auto dst_group = static_cast<uint8_t>(std::stoul(pos[2]));
+        auto res = rebalance::run_rebalance(seed, *slot, dst_group, tls, password);
+        std::cout << (res.moved ? "rebalanced" : "unchanged")
+                  << " slot=" << res.slot
+                  << " records=" << res.records
+                  << " src=" << int(res.src_group)
+                  << " dst=" << int(res.dst_group)
+                  << " epoch=" << res.new_epoch
+                  << " elapsed_ms=" << res.elapsed_ms << '\n';
+        return 0;
     }
     if (argc > 1 && View(argv[1]) == "verify-live") {
 #ifdef TOWER_CLIENT_TLS

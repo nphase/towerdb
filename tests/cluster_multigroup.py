@@ -16,6 +16,7 @@ import time
 from network import Client, encode, reply
 
 BINARY = sys.argv[1]
+CTL_BINARY = sys.argv[2] if len(sys.argv) > 2 else None
 
 
 def pick_port_base(groups=4, peer_tls=False):
@@ -265,6 +266,20 @@ def test_multigroup_plain():
             assert got == f"val-{int(mig_key.split(':')[-1]):04d}".encode(), got
             assert routed_cmd(base, 1, "SET", mig_key, "post-migrate")[0] == b"+OK"
 
+            # Also verify towerctl rebalance end-to-end if towerctl path was supplied!
+            if CTL_BINARY:
+                mig_key2 = by_group[1][0]
+                res_ctl = subprocess.run(
+                    [CTL_BINARY, "rebalance", "--key", mig_key2, "127.0.0.1", str(base + 11), "2"],
+                    check=True, capture_output=True, text=True, timeout=30,
+                )
+                assert "rebalanced " in res_ctl.stdout and "src=1 dst=2" in res_ctl.stdout, res_ctl.stdout
+                g_ctl, _ = routed_cmd(base, 1, "TOWER.GROUP", mig_key2)
+                assert int(g_ctl[1:]) == 2, g_ctl
+                got2, _ = routed_cmd(base, 1, "GET", mig_key2)
+                assert got2 == f"val-{int(mig_key2.split(':')[-1]):04d}".encode(), got2
+                print(f"towerctl rebalance (plain TCP) passed: {res_ctl.stdout.strip()}", flush=True)
+
             for nid in (1, 2, 3):
                 kill(nid)
             for nid in (1, 2, 3):
@@ -319,8 +334,8 @@ def test_multigroup_mtls():
                 d = root_p / str(nid)
                 d.mkdir()
                 nodes[nid] = subprocess.Popen(
-                    [BINARY, "--groups", str(groups), "--lease-ms", "400",
-                     "--word-index", "--cache-mib", "4",
+                    [BINARY, "--groups", str(groups), "--shards-per-group", "1",
+                     "--lease-ms", "400", "--word-index", "--cache-mib", "4",
                      "--bind", "127.0.0.1", str(nid), str(base), str(d)],
                     env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 )
@@ -352,11 +367,44 @@ def test_multigroup_mtls():
             assert inf.get("cache_mib") == "4", inf
             assert int(inf.get("peer_tls_inbound", "0")) + int(inf.get("peer_tls_outbound", "0")) >= 2, inf
             assert int(inf.get("peer_tls_rejected", "0")) >= 1, inf
-            # Confirm persistent shard files exist inside group directories
+            # Confirm persistent shard files exist inside group directories (1 shard/group)
             assert (root_p / "1" / "g0" / "shard_0.db").exists()
-            assert (root_p / "1" / "g1" / "shard_1.db").exists()
+            assert (root_p / "1" / "g1" / "shard_0.db").exists()
+            assert inf.get("shards_per_group") == "1", inf
+            assert inf.get("storage_backend") == "file", inf
+            # Verify towerctl rebalance over TLS 1.3 mTLS + AUTH!
+            if CTL_BINARY:
+                # Find a key currently in group 0 and rebalance it to group 1 via towerctl --tls
+                k_src0 = next(f"tls:k{i}" for i in range(40)
+                              if int(routed_cmd(base, 1, "TOWER.GROUP", f"tls:k{i}",
+                                                password=password, ssl_ctx=ctx)[0][1:]) == 0)
+                res_tls = subprocess.run(
+                    [CTL_BINARY, "rebalance", "--tls", str(root_p / "ca.crt"),
+                     str(root_p / "client.crt"), str(root_p / "client.key"),
+                     "--password", password, "--key", k_src0, "127.0.0.1", str(base + 11), "1"],
+                    check=True, capture_output=True, text=True, timeout=30,
+                )
+                assert "rebalanced " in res_tls.stdout and "src=0 dst=1" in res_tls.stdout, res_tls.stdout
+                g_after = int(routed_cmd(base, 2, "TOWER.GROUP", k_src0, password=password, ssl_ctx=ctx)[0][1:])
+                assert g_after == 1, g_after
+                idx_num = int(k_src0.split("tls:k")[1])
+                assert routed_cmd(base, 2, "GET", k_src0, password=password, ssl_ctx=ctx)[0] == f"secure-v{idx_num}".encode()
+                print(f"towerctl rebalance (TLS 1.3 mTLS + AUTH) passed: {res_tls.stdout.strip()}", flush=True)
+            # Verify live SIGKILL leader failover over inter-voter TLS 1.3 mTLS
+            leaders_tls = wait_all_groups_elected(base, nodes, groups, password=password, ssl_ctx=ctx)
+            kill_nid = leaders_tls[0]
+            p_dead = nodes.pop(kill_nid)
+            p_dead.kill()
+            p_dead.wait()
+            survivor = next(iter(nodes))
+            new_leaders_tls = wait_all_groups_elected(base, nodes, groups, password=password, ssl_ctx=ctx)
+            assert all(lid != kill_nid for lid in new_leaders_tls.values()), new_leaders_tls
+            assert routed_cmd(base, survivor, "SET", "tls:after-failover", "survived",
+                              password=password, ssl_ctx=ctx)[0] == b"+OK"
+            assert routed_cmd(base, survivor, "GET", "tls:after-failover",
+                              password=password, ssl_ctx=ctx)[0] == b"survived"
             print(
-                f"native client+peer TLS 1.3 mTLS + AUTH + word-index persistent storage passed "
+                f"native client+peer TLS 1.3 mTLS + AUTH + failover + word-index persistent storage passed "
                 f"(in={inf['peer_tls_inbound']}, out={inf['peer_tls_outbound']}, rej={inf['peer_tls_rejected']})",
                 flush=True,
             )

@@ -58,16 +58,19 @@ struct Shard {
     std::unique_ptr<Engine> db;
     size_t pages = 131072, max_keys = 8192, cache_mib = 0;
     bool direct = false;
+    bool external_device = false;
     Engine::RingIndex index_layout = Engine::RingIndex::standard;
 
     void reset() {
-        // Persist circular-log data inside the group's data directory;
-        // reset cleanly when bootstrapping or restoring a Raft snapshot.
+        // Persist circular-log data inside the group's data directory (or re-initialize
+        // the group's dedicated SPDK NVMe slice) when bootstrapping or restoring a snapshot.
         db.reset();
-        io.reset();
-        if (!path.empty())
-            unlink(path.c_str());
-        io = open_file(path, pages, direct);
+        if (!external_device) {
+            io.reset();
+            if (!path.empty())
+                unlink(path.c_str());
+            io = open_file(path, pages, direct);
+        }
         if (cache_mib)
             io->configure_cache(cache_mib * (1048576 / page));
         db = std::make_unique<Engine>(*io, max_keys, true, Engine::Format::ring,
@@ -81,26 +84,35 @@ struct ClusterNode;
 struct GroupState {
     size_t group_id = 0;
     ClusterNode* node = nullptr;
-    std::array<Shard, 2> shards;
+    std::vector<Shard> shards;
     std::string owners = std::string(total_slots, 0);
     std::set<uint16_t> fenced_slots;
     std::string reply;
     uint64_t replicated_ops = 0;
 
     GroupState(size_t gid, ClusterNode* owner_node, const std::string& gdir,
-               size_t pages, size_t max_keys, size_t cache_mib, bool direct,
-               Engine::RingIndex index_layout)
-        : group_id(gid), node(owner_node) {
+               size_t shard_count, size_t pages, size_t max_keys, size_t cache_mib, bool direct,
+               Engine::RingIndex index_layout, std::vector<std::unique_ptr<Device>> nvme_slices = {})
+        : group_id(gid), node(owner_node), shards(shard_count) {
+        if (!shard_count || shard_count > 2)
+            throw std::invalid_argument("shards-per-group must be 1 or 2");
+        if (!nvme_slices.empty() && nvme_slices.size() != shard_count)
+            throw std::invalid_argument("NVMe slice count mismatch");
         for (size_t i = 0; i < owners.size(); ++i)
-            owners[i] = static_cast<char>(i % 2);
+            owners[i] = static_cast<char>(i % shard_count);
         for (size_t i = 0; i < shards.size(); ++i) {
             auto& shard = shards[i];
-            shard.path = gdir + "/shard_" + std::to_string(i) + ".db";
             shard.pages = pages;
             shard.max_keys = max_keys;
             shard.cache_mib = cache_mib;
             shard.direct = direct;
             shard.index_layout = index_layout;
+            if (!nvme_slices.empty()) {
+                shard.io = std::move(nvme_slices[i]);
+                shard.external_device = true;
+            } else {
+                shard.path = gdir + "/shard_" + std::to_string(i) + ".db";
+            }
             shard.reset();
         }
     }
@@ -165,10 +177,14 @@ struct ClusterNode {
     bool emit_moved = false;
     bool direct = false;
     bool word_index = false;
+    size_t shards_per_group = 2;
     size_t cache_mib = 0;
     uint64_t lease_ms = 0;
     ClusterTopology topology;
     std::vector<std::unique_ptr<GroupRuntime>> groups;
+#ifdef TOWER_SPDK
+    std::shared_ptr<NvmeAdmin> nvme_admin;
+#endif
 #ifdef TOWER_SERVER_TLS
     std::unique_ptr<PeerTlsBridge> peer_tls;
 #endif
@@ -243,15 +259,15 @@ std::string GroupState::apply(const Args& a, uint64_t now) {
         }
         if (tx.dst_group != group_id)
             return "-ERR wrong destination group\r\n";
-        std::array<std::vector<Record>, 2> batches;
+        std::vector<std::vector<Record>> batches(shards.size());
         for (auto& r : tx.records) {
             if (!r.expires || r.expires > now)
                 batches[shard_owner(r.key)].push_back(std::move(r));
         }
-        for (size_t i = 0; i < 2; ++i)
+        for (size_t i = 0; i < shards.size(); ++i)
             if (batches[i].size() + shards[i].db->size() > shards[i].max_keys)
                 return "-OOM target shard full\r\n";
-        for (size_t i = 0; i < 2; ++i)
+        for (size_t i = 0; i < shards.size(); ++i)
             if (!batches[i].empty())
                 shards[i].db->batch(std::move(batches[i]));
         fenced_slots.erase(tx.slot);
@@ -303,6 +319,8 @@ std::string GroupState::apply(const Args& a, uint64_t now) {
         return integer(int64_t(src));
     if (op == "TOWER.MOVE" && a.size() == 3 && (a[2] == "0" || a[2] == "1")) {
         size_t target = static_cast<size_t>(a[2][0] - '0');
+        if (target >= shards.size())
+            return "-ERR invalid target shard\r\n";
         if (src == target)
             return integer(0);
         auto& dst = *shards[target].db;
@@ -365,9 +383,12 @@ void GroupState::restore(View image) {
     if (take_u64(end) != hash_key(image))
         throw std::runtime_error("cluster checksum");
     owners = std::string(image.substr(8, total_slots));
-    for (unsigned char c : owners)
-        if (c > 1)
+    for (char& c : owners) {
+        if (static_cast<unsigned char>(c) > 1)
             throw std::runtime_error("invalid owner");
+        if (shards.size() == 1)
+            c = 0;
+    }
     image.remove_prefix(8 + total_slots);
     fenced_slots.clear();
     if (v2) {
@@ -504,6 +525,8 @@ std::string format_info(const ClusterNode& node, bool tls_enabled) {
     };
     size_t leader_groups = 0, total_keys = 0;
     uint64_t lease_reads = 0, barrier_reads = 0, replicated = 0;
+    uint64_t storage_reads = 0, storage_writes = 0, cache_hits = 0, cache_misses = 0;
+    bool using_nvme = false;
     for (const auto& g : node.groups) {
         if (consensus_is_leader(g->raft))
             ++leader_groups;
@@ -511,16 +534,29 @@ std::string format_info(const ClusterNode& node, bool tls_enabled) {
         lease_reads += g->lease_reads;
         barrier_reads += g->barrier_reads;
         replicated += g->state->replicated_ops;
+        for (const auto& s : g->state->shards) {
+            using_nvme |= s.external_device;
+            storage_reads += s.io->reads;
+            storage_writes += s.io->writes;
+            cache_hits += s.io->cache_hits;
+            cache_misses += s.io->cache_misses;
+        }
     }
     body += "# Cluster\r\n";
     field("node_id", node.node_id);
     field("groups", node.groups.size());
+    field("shards_per_group", node.shards_per_group);
+    body += std::string("storage_backend:") + (using_nvme ? "nvme" : "file") + "\r\n";
     field("leader_groups", leader_groups);
     field("topology_epoch", node.topology.epoch);
     field("lease_ms", node.lease_ms);
     field("lease_reads", lease_reads);
     field("barrier_reads", barrier_reads);
     field("replicated_ops", replicated);
+    field("storage_pages_read", storage_reads);
+    field("storage_pages_written", storage_writes);
+    field("cache_page_hits", cache_hits);
+    field("cache_page_misses", cache_misses);
     field("tls_enabled", tls_enabled ? 1 : 0);
     field("storage_direct", node.direct ? 1 : 0);
     field("word_index", node.word_index ? 1 : 0);
@@ -874,6 +910,10 @@ void serve(ClusterNode& node, const std::string& bind_ip, int port) {
     std::map<int, std::shared_ptr<Peer>> peers;
     while (true) {
         consensus_poll();
+#ifdef TOWER_SPDK
+        if (node.nvme_admin)
+            node.nvme_admin->service();
+#endif
         bool buffered = false;
         std::vector<pollfd> pollset{{fd, POLLIN, 0}};
         std::vector<int> fds;
@@ -1001,15 +1041,19 @@ int main(int argc, char** argv) try {
     size_t group_count = env_size("TOWER_CLUSTER_GROUPS", 1, 1, max_groups);
     uint64_t lease_ms = env_size("TOWER_CLUSTER_LEASE_MS", 0, 0, 5000);
     size_t cache_mib = env_size("TOWER_CLUSTER_CACHE_MIB", 0, 0, 65536);
+    std::optional<size_t> shards_per_group_opt;
     bool direct = env_size("TOWER_CLUSTER_DIRECT", 0, 0, 1) != 0;
     bool word_index = env_size("TOWER_CLUSTER_WORD_INDEX", 0, 0, 1) != 0;
     std::string bind_ip = "127.0.0.1";
+    std::string nvme_pcie, nvme_tcp, nvme_set;
     bool force_moved = false;
     std::vector<const char*> pos;
     for (int i = 1; i < argc; ++i) {
         View arg(argv[i]);
         if (arg == "--groups" && i + 1 < argc) {
             group_count = std::stoull(argv[++i]);
+        } else if (arg == "--shards-per-group" && i + 1 < argc) {
+            shards_per_group_opt = std::stoull(argv[++i]);
         } else if (arg == "--lease-ms" && i + 1 < argc) {
             lease_ms = std::stoull(argv[++i]);
         } else if (arg == "--cache-mib" && i + 1 < argc) {
@@ -1020,15 +1064,28 @@ int main(int argc, char** argv) try {
             word_index = true;
         } else if (arg == "--bind" && i + 1 < argc) {
             bind_ip = argv[++i];
+        } else if (arg == "--nvme-pcie" && i + 1 < argc) {
+            nvme_pcie = argv[++i];
+        } else if (arg == "--nvme-tcp" && i + 1 < argc) {
+            nvme_tcp = argv[++i];
+        } else if (arg == "--nvme-set" && i + 1 < argc) {
+            nvme_set = argv[++i];
         } else if (arg == "--moved") {
             force_moved = true;
         } else {
             pos.push_back(argv[i]);
         }
     }
+    const int nvme_targets = (!nvme_pcie.empty()) + (!nvme_tcp.empty()) + (!nvme_set.empty());
+    if (nvme_targets > 1)
+        throw std::invalid_argument("specify at most one of --nvme-pcie, --nvme-tcp, --nvme-set");
+    const size_t shards_per_group = shards_per_group_opt.value_or(nvme_targets ? 1 : 2);
+    if (!shards_per_group || shards_per_group > 2)
+        throw std::invalid_argument("--shards-per-group must be 1 or 2");
     if (pos.size() != 3 && pos.size() != 6)
         throw std::runtime_error(
-            "tower_cluster [--groups N] [--lease-ms MS] [--cache-mib N] [--direct] [--word-index] "
+            "tower_cluster [--groups N] [--shards-per-group 1|2] [--lease-ms MS] [--cache-mib N] "
+            "[--direct] [--word-index] [--nvme-pcie TR | --nvme-tcp TR | --nvme-set MAP] "
             "[--bind IP] [--moved] ID BASE_PORT RAFT_DIRECTORY [IP1 IP2 IP3]");
     int id = std::stoi(pos[0]), base = std::stoi(pos[1]);
     if (!group_count || group_count > max_groups)
@@ -1069,7 +1126,24 @@ int main(int argc, char** argv) try {
     ClusterNode node(id, base, group_count, lease_ms, {hosts[0], hosts[1], hosts[2]}, force_moved);
     node.direct = direct;
     node.word_index = word_index;
+    node.shards_per_group = shards_per_group;
     node.cache_mib = cache_mib;
+
+    std::vector<std::unique_ptr<Device>> nvme_owners;
+    if (nvme_targets) {
+#ifdef TOWER_SPDK
+        const size_t total_shards = group_count * shards_per_group;
+        NvmeSet nvme = !nvme_set.empty()
+                           ? open_nvme_layout(nvme_set, total_shards)
+                           : open_nvme_set(!nvme_tcp.empty() ? nvme_tcp : nvme_pcie, 1,
+                                           !nvme_tcp.empty(), total_shards);
+        node.nvme_admin = nvme.admin;
+        nvme_owners = std::move(nvme.owners);
+#else
+        throw std::invalid_argument("NVMe cluster backend requires a TOWER_SPDK build");
+#endif
+    }
+
 #ifdef TOWER_SERVER_TLS
     if (want_peer_tls) {
         auto* peer_pem = std::getenv("TOWER_PEER_PEM");
@@ -1086,8 +1160,14 @@ int main(int argc, char** argv) try {
         std::string gdir = group_count == 1 ? std::string(pos[2])
                                             : (std::string(pos[2]) + "/g" + std::to_string(g));
         std::filesystem::create_directories(gdir);
-        grp->state = std::make_unique<GroupState>(g, &node, gdir, pages, max_keys, cache_mib,
-                                                  direct, idx_layout);
+        std::vector<std::unique_ptr<Device>> slice_vec;
+        if (!nvme_owners.empty()) {
+            slice_vec.reserve(shards_per_group);
+            for (size_t s = 0; s < shards_per_group; ++s)
+                slice_vec.push_back(std::move(nvme_owners[g * shards_per_group + s]));
+        }
+        grp->state = std::make_unique<GroupState>(g, &node, gdir, shards_per_group, pages, max_keys,
+                                                  cache_mib, direct, idx_layout, std::move(slice_vec));
         std::array<std::string, 3> pub_strs, tls_strs;
         const char* pub_ptrs[3];
         const char* tls_ptrs[3];

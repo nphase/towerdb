@@ -1,6 +1,6 @@
-# M9–M13 Cloud NVMe Qualification & Scale Summary
+# M9–M14 Cloud NVMe Qualification & Scale Summary
 
-This note records the live two-host Google Cloud SPDK PCIe qualification runs completed across **N2 Local NVMe** (`n2-standard-16` + `n2-standard-8`, compact placement, `us-central1-a`) and **C3 Titanium Local NVMe** (`c3-standard-8-lssd` + `c3-standard-8`, compact placement, `us-central1-a`), alongside the M9–M13 core integrity, modularization, and Raft cluster verification runs.
+This note records the live two-host and three-host Google Cloud SPDK PCIe qualification runs completed across **N2 Local NVMe** (`n2-standard-16` + `n2-standard-8`, compact placement, `us-central1-a`) and **C3 Titanium Local NVMe** (`c3-standard-8-lssd`, `c3-standard-22-lssd`, and 3× `c3-standard-4-lssd` SPDK Raft voters, compact placement, `us-central1-a`), alongside the M9–M14 core integrity, modularization, and Raft cluster verification runs.
 
 > **Hardware boundary:** GCE Local SSDs expose virtualized PCIe NVMe namespaces. These runs validate TowerDB's guest SPDK data path, mutual TLS networking, monotonic TTL expiration, partial-cache scaling, crash recovery across forced `SIGKILL` + PCIe UIO resets, and multi-million-key `--word-index` startup replay. They do **not** certify physical AC power-loss protection (PLP) or 72-hour physical enterprise NAND endurance; those gates remain open for dedicated physical NVMe hardware.
 
@@ -72,10 +72,25 @@ Measured across **4 compact-collocated `n2-standard-4` GCE VMs** (`10.79.0.11..1
 | Live leader `SIGKILL` failover (`towerdb-ha-2` killed; 4 groups re-elected + write verified) | **893.9 ms** |
 | Inter-voter Peer TLS 1.3 mTLS enforcement | Active (`in=4`, `out=5`), plaintext probe to Raft port rejected (`peer_tls_rejected=4`) |
 
-## 5. Linux Raft Cluster & Security Verification
+## 5. M14 Three-Host SPDK Titanium NVMe Multi-Group Raft + `towerctl rebalance` Benchmark
+
+Measured across **4 compact-collocated GCE C3 VMs** (`10.80.0.11..13` voters as `c3-standard-4-lssd`, each with 1× 375 GiB Google Titanium Local NVMe SSD at `0000:00:04.0` bound to `uio_pci_generic` + `4 GiB` 2 MiB hugepages; `10.80.0.14` client as `c3-standard-4`, `us-central1-a`) running `tower_cluster --groups 2 --shards-per-group 1 --nvme-pcie "trtype:PCIe traddr:0000:00:04.0" --lease-ms 300 --word-index --cache-mib 64` with **both client TLS 1.3 mTLS + `AUTH` and inter-voter peer TLS 1.3 mTLS**:
+
+| Metric | Measured (3 Separate GCE C3 Hosts, SPDK Titanium NVMe + End-to-End TLS 1.3 mTLS) |
+|---|---|
+| Storage backend verified across all 3 voters | `storage_backend:nvme`, `shards_per_group:1`, `word_index:1`, **`76` 4 KiB pages written identically** to each Titanium NVMe SSD (`0` cache misses after warm load) |
+| Leader-lease `GET` latency (4,000 cross-host mTLS reads, 2 groups) | **p50 = 63.6 µs**, **p95 = 74.1 µs**, **p99 = 78.5 µs**, **p99.9 = 101.8 µs** (**15,195 ops/s** single-threaded) |
+| Replicated 3-host SPDK NVMe `SET` latency (1,000 writes, 128 B values) | **p50 = 2.26 ms**, **p95 = 3.32 ms**, **p99 = 15.80 ms** (`377.2 ops/s` single-threaded sync) |
+| Automated `towerctl rebalance` over TLS 1.3 mTLS + `AUTH` (slot `24047`, `g0 → g1`) | **213.9 ms** (`217.5 ms` process wall; all `1,000/1,000` keys verified intact post-rebalance) |
+| Live dual-group leader `SIGKILL` failover (`towerdb-m14-2` killed, leader of both `g0` & `g1`) | Both groups re-elected across survivors (`{0: 1, 1: 3}`) + post-failover replicated NVMe `SET`/`GET` on both groups + pre-crash rebalanced key verified intact (`130.1 ms` post-connect) |
+
+**Real-hardware bug caught & fixed during M14 live failover:** The initial live `SIGKILL` failover of `towerdb-m14-2` exposed a `pollfd` index-shift and out-of-bounds bug in `PeerTlsBridge::run()` (`src/peer_tls.hpp`) where erasing a dead peer's tunnel shifted subsequent healthy tunnels onto the dead peer's `POLLERR` `revents`, stalling Group 1's election. Separating the polled `pfds` cursor from the mutable `tunnels` cursor resolved the stall immediately, and a peer-mTLS `SIGKILL` failover regression test was added to `tests/cluster_multigroup.py`.
+
+## 6. Linux Raft Cluster & Security Verification
 
 Built and verified on Ubuntu 24.04 (`GCC 13.3`, `-DTOWER_SPDK=ON -DTOWER_RAFT=ON -DTOWER_ARCHIVE_TESTS=OFF`):
-- `engine_tests`, `async_mget_tests`, `read_path_tests`, `reactor_tests`, `crash_tests`, `ring_churn` — all passed.
+- `engine_tests`, `async_mget_tests`, `read_path_tests`, `reactor_tests`, `crash_tests`, `ring_churn`, `cluster_topology_tests` — all passed.
 - `tests/cluster.py ./build/tower_cluster` — passed (quorum commit, partition migration, leader replacement, snapshot catch-up, second failover, minority write refusal, full restart, `TOWER.SLOT`, and replicated `TOWER.SWEEP` expiry cleanup on circular-log shards).
+- `tests/cluster_multigroup.py ./build/tower_cluster ./build/towerctl` — passed (4-group plain TCP + `towerctl rebalance`, and 2-group `--shards-per-group 1` client + peer TLS 1.3 mTLS + `AUTH` + `towerctl rebalance --tls` + live peer-mTLS `SIGKILL` failover).
 - `TOWER_PASSWORD` constant-time `AUTH` on `tower_cluster` — verified (`-NOAUTH` before auth, `-WRONGPASS` on bad password, `+OK` + `ROLE` on valid password).
 - `tests/native_tls.py` (including `--sparse-verifier`) and `tests/ops.py` — all passed.
