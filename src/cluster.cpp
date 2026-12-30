@@ -6,6 +6,7 @@
 #include "resp.hpp"
 #ifdef TOWER_SERVER_TLS
 #include "native_tls.hpp"
+#include "peer_tls.hpp"
 #endif
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -21,6 +22,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <system_error>
 #include <vector>
@@ -51,20 +53,25 @@ bool constant_time_equal(View a, View b) {
 }
 
 struct Shard {
+    std::string path;
     std::unique_ptr<Device> io;
     std::unique_ptr<Engine> db;
-    size_t pages = 131072, max_keys = 8192;
+    size_t pages = 131072, max_keys = 8192, cache_mib = 0;
+    bool direct = false;
+    Engine::RingIndex index_layout = Engine::RingIndex::standard;
+
     void reset() {
-        // Rebuild local data from the consensus snapshot/log on each start.
-        char dir[] = "/tmp/tower-raft-XXXXXX";
-        if (!mkdtemp(dir))
-            throw std::runtime_error("scratch directory");
-        auto path = std::string(dir) + "/cache";
+        // Persist circular-log data inside the group's data directory;
+        // reset cleanly when bootstrapping or restoring a Raft snapshot.
         db.reset();
-        io = open_file(path, pages, false);
-        unlink(path.c_str());
-        rmdir(dir);
-        db = std::make_unique<Engine>(*io, max_keys, true, Engine::Format::ring);
+        io.reset();
+        if (!path.empty())
+            unlink(path.c_str());
+        io = open_file(path, pages, direct);
+        if (cache_mib)
+            io->configure_cache(cache_mib * (1048576 / page));
+        db = std::make_unique<Engine>(*io, max_keys, true, Engine::Format::ring,
+                                      std::nullopt, index_layout);
         db->enable_expiry_budget(8);
     }
 };
@@ -80,13 +87,20 @@ struct GroupState {
     std::string reply;
     uint64_t replicated_ops = 0;
 
-    GroupState(size_t gid, ClusterNode* owner_node, size_t pages, size_t max_keys)
+    GroupState(size_t gid, ClusterNode* owner_node, const std::string& gdir,
+               size_t pages, size_t max_keys, size_t cache_mib, bool direct,
+               Engine::RingIndex index_layout)
         : group_id(gid), node(owner_node) {
         for (size_t i = 0; i < owners.size(); ++i)
             owners[i] = static_cast<char>(i % 2);
-        for (auto& shard : shards) {
+        for (size_t i = 0; i < shards.size(); ++i) {
+            auto& shard = shards[i];
+            shard.path = gdir + "/shard_" + std::to_string(i) + ".db";
             shard.pages = pages;
             shard.max_keys = max_keys;
+            shard.cache_mib = cache_mib;
+            shard.direct = direct;
+            shard.index_layout = index_layout;
             shard.reset();
         }
     }
@@ -149,9 +163,15 @@ struct ClusterNode {
     int node_id = 1;
     int base_port = 17000;
     bool emit_moved = false;
+    bool direct = false;
+    bool word_index = false;
+    size_t cache_mib = 0;
     uint64_t lease_ms = 0;
     ClusterTopology topology;
     std::vector<std::unique_ptr<GroupRuntime>> groups;
+#ifdef TOWER_SERVER_TLS
+    std::unique_ptr<PeerTlsBridge> peer_tls;
+#endif
 
     ClusterNode(int id, int base, size_t group_count, uint64_t lease_duration_ms,
                 std::array<std::string, voters_per_group> hosts, bool force_moved)
@@ -502,6 +522,19 @@ std::string format_info(const ClusterNode& node, bool tls_enabled) {
     field("barrier_reads", barrier_reads);
     field("replicated_ops", replicated);
     field("tls_enabled", tls_enabled ? 1 : 0);
+    field("storage_direct", node.direct ? 1 : 0);
+    field("word_index", node.word_index ? 1 : 0);
+    field("cache_mib", node.cache_mib);
+#ifdef TOWER_SERVER_TLS
+    field("peer_tls_enabled", node.peer_tls ? 1 : 0);
+    if (node.peer_tls) {
+        field("peer_tls_inbound", node.peer_tls->inbound_ok.load());
+        field("peer_tls_outbound", node.peer_tls->outbound_ok.load());
+        field("peer_tls_rejected", node.peer_tls->rejected.load());
+    }
+#else
+    field("peer_tls_enabled", 0);
+#endif
     field("keys", total_keys);
     for (const auto& g : node.groups) {
         std::string p = "group_" + std::to_string(g->id) + "_";
@@ -967,6 +1000,9 @@ void serve(ClusterNode& node, const std::string& bind_ip, int port) {
 int main(int argc, char** argv) try {
     size_t group_count = env_size("TOWER_CLUSTER_GROUPS", 1, 1, max_groups);
     uint64_t lease_ms = env_size("TOWER_CLUSTER_LEASE_MS", 0, 0, 5000);
+    size_t cache_mib = env_size("TOWER_CLUSTER_CACHE_MIB", 0, 0, 65536);
+    bool direct = env_size("TOWER_CLUSTER_DIRECT", 0, 0, 1) != 0;
+    bool word_index = env_size("TOWER_CLUSTER_WORD_INDEX", 0, 0, 1) != 0;
     std::string bind_ip = "127.0.0.1";
     bool force_moved = false;
     std::vector<const char*> pos;
@@ -976,6 +1012,12 @@ int main(int argc, char** argv) try {
             group_count = std::stoull(argv[++i]);
         } else if (arg == "--lease-ms" && i + 1 < argc) {
             lease_ms = std::stoull(argv[++i]);
+        } else if (arg == "--cache-mib" && i + 1 < argc) {
+            cache_mib = std::stoull(argv[++i]);
+        } else if (arg == "--direct") {
+            direct = true;
+        } else if (arg == "--word-index") {
+            word_index = true;
         } else if (arg == "--bind" && i + 1 < argc) {
             bind_ip = argv[++i];
         } else if (arg == "--moved") {
@@ -986,12 +1028,16 @@ int main(int argc, char** argv) try {
     }
     if (pos.size() != 3 && pos.size() != 6)
         throw std::runtime_error(
-            "tower_cluster [--groups N] [--lease-ms MS] [--bind IP] [--moved] "
-            "ID BASE_PORT RAFT_DIRECTORY [IP1 IP2 IP3]");
+            "tower_cluster [--groups N] [--lease-ms MS] [--cache-mib N] [--direct] [--word-index] "
+            "[--bind IP] [--moved] ID BASE_PORT RAFT_DIRECTORY [IP1 IP2 IP3]");
     int id = std::stoi(pos[0]), base = std::stoi(pos[1]);
     if (!group_count || group_count > max_groups)
         throw std::invalid_argument("groups must be 1..64");
-    const int max_port = base + static_cast<int>(group_count) * 16 + 16;
+    const bool want_peer_tls =
+        std::getenv("TOWER_PEER_PEM") && *std::getenv("TOWER_PEER_PEM");
+    const int max_port = want_peer_tls
+                             ? (base + 1024 + 3 * 256)
+                             : (base + static_cast<int>(group_count) * 16 + 16);
     if (id < 1 || id > 3 || base < 1024 || max_port > 65535)
         throw std::runtime_error("id or port");
 
@@ -1018,17 +1064,51 @@ int main(int argc, char** argv) try {
 
     const size_t pages = env_size("TOWER_CLUSTER_PAGES", group_count > 1 ? 32768 : 131072, 1024, 1ULL << 26);
     const size_t max_keys = env_size("TOWER_CLUSTER_KEYS", 8192, 64, 1ULL << 24);
+    const auto idx_layout = word_index ? Engine::RingIndex::word : Engine::RingIndex::standard;
 
     ClusterNode node(id, base, group_count, lease_ms, {hosts[0], hosts[1], hosts[2]}, force_moved);
+    node.direct = direct;
+    node.word_index = word_index;
+    node.cache_mib = cache_mib;
+#ifdef TOWER_SERVER_TLS
+    if (want_peer_tls) {
+        auto* peer_pem = std::getenv("TOWER_PEER_PEM");
+        auto* peer_ca = std::getenv("TOWER_PEER_CA");
+        if (!peer_ca || !*peer_ca)
+            throw std::invalid_argument("peer mTLS requires both TOWER_PEER_PEM and TOWER_PEER_CA");
+        node.peer_tls = std::make_unique<PeerTlsBridge>(
+            peer_pem, peer_ca, id, base, group_count, node.topology.hosts);
+    }
+#endif
     node.groups.reserve(group_count);
     for (size_t g = 0; g < group_count; ++g) {
         auto grp = std::make_unique<GroupRuntime>(g, lease_ms);
-        grp->state = std::make_unique<GroupState>(g, &node, pages, max_keys);
         std::string gdir = group_count == 1 ? std::string(pos[2])
                                             : (std::string(pos[2]) + "/g" + std::to_string(g));
         std::filesystem::create_directories(gdir);
-        int raft_base = base + static_cast<int>(g) * 16;
-        grp->raft = consensus_open(id, raft_base, hosts, gdir.c_str(), grp->state.get(),
+        grp->state = std::make_unique<GroupState>(g, &node, gdir, pages, max_keys, cache_mib,
+                                                  direct, idx_layout);
+        std::array<std::string, 3> pub_strs, tls_strs;
+        const char* pub_ptrs[3];
+        const char* tls_ptrs[3];
+        for (int v = 1; v <= 3; ++v) {
+            pub_strs[v - 1] = std::string(hosts[v - 1]) + ":" +
+                              std::to_string(raft_port(base, g, v));
+            pub_ptrs[v - 1] = pub_strs[v - 1].c_str();
+#ifdef TOWER_SERVER_TLS
+            if (node.peer_tls) {
+                tls_strs[v - 1] = "127.0.0.1:" +
+                                  std::to_string(peer_tls_internal_port(base, id, g, v));
+                tls_ptrs[v - 1] = tls_strs[v - 1].c_str();
+            }
+#endif
+        }
+        const char* const* override_ptrs = nullptr;
+#ifdef TOWER_SERVER_TLS
+        if (node.peer_tls)
+            override_ptrs = tls_ptrs;
+#endif
+        grp->raft = consensus_open(id, pub_ptrs, override_ptrs, gdir.c_str(), grp->state.get(),
                                    fsm_apply_cb, fsm_snapshot_cb, fsm_restore_cb);
         node.groups.push_back(std::move(grp));
     }

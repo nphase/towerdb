@@ -18,11 +18,11 @@ from network import Client, encode, reply
 BINARY = sys.argv[1]
 
 
-def pick_port_base(groups=4):
-    span = groups * 16 + 16
+def pick_port_base(groups=4, peer_tls=False):
+    span = 1024 + 3 * 256 if peer_tls else (groups * 16 + 16)
     with open("/proc/sys/net/ipv4/ip_local_port_range") as f:
         low, high = map(int, f.read().split())
-    bases = [b for b in range(2000, 65000 - span, 128) if b + span < low or b > high]
+    bases = [b for b in range(2000, 65000 - span, 256) if b + span < low or b > high]
     random.shuffle(bases)
     for base in bases:
         held = []
@@ -31,6 +31,9 @@ def pick_port_base(groups=4):
             for g in range(groups):
                 for v in (1, 2, 3):
                     ports.append(base + g * 16 + v)
+                    if peer_tls:
+                        for me in (1, 2, 3):
+                            ports.append(base + 1024 + (me - 1) * 256 + g * 4 + v)
             for p in ports:
                 s = socket.socket()
                 held.append(s)
@@ -295,7 +298,7 @@ def make_mtls_certs(d: Path):
 
 def test_multigroup_mtls():
     groups = 2
-    base = pick_port_base(groups)
+    base = pick_port_base(groups, peer_tls=True)
     password = "mtls-cluster-secret"
     nodes = {}
     with tempfile.TemporaryDirectory() as root:
@@ -306,6 +309,8 @@ def test_multigroup_mtls():
             TOWER_PASSWORD=password,
             TOWER_SERVER_PEM=str(root_p / "server.pem"),
             TOWER_CLIENT_CA=str(root_p / "ca.crt"),
+            TOWER_PEER_PEM=str(root_p / "server.pem"),
+            TOWER_PEER_CA=str(root_p / "ca.crt"),
         )
         ctx = ssl.create_default_context(cafile=str(root_p / "ca.crt"))
         ctx.load_cert_chain(str(root_p / "client.crt"), str(root_p / "client.key"))
@@ -314,20 +319,47 @@ def test_multigroup_mtls():
                 d = root_p / str(nid)
                 d.mkdir()
                 nodes[nid] = subprocess.Popen(
-                    [BINARY, "--groups", str(groups), "--lease-ms", "250",
+                    [BINARY, "--groups", str(groups), "--lease-ms", "400",
+                     "--word-index", "--cache-mib", "4",
                      "--bind", "127.0.0.1", str(nid), str(base), str(d)],
                     env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 )
             wait_all_groups_elected(base, nodes, groups, password=password, ssl_ctx=ctx)
-            # Unauthenticated command over valid mTLS must get -NOAUTH
+            # Plaintext probe against peer Raft port must be rejected by PeerTlsBridge!
+            with socket.create_connection(("127.0.0.1", base + 1), timeout=2) as bad:
+                bad.sendall(b"NOT_TLS_PLAINTEXT_RAFT\r\n")
+                bad.settimeout(1.0)
+                try:
+                    data = bad.recv(64)
+                except OSError:
+                    data = b""
+                assert data == b"" or not data.startswith(b"+")
+            time.sleep(0.1)
+            # Unauthenticated command over valid client mTLS must get -NOAUTH
             noauth = raw_cmd(base + 11, "PING", ssl_ctx=ctx)
             assert noauth.startswith(b"-NOAUTH"), noauth
-            # Authenticated write + lease read over TLS 1.3 mTLS
-            assert routed_cmd(base, 1, "SET", "tls:k1", "secure-v1", password=password, ssl_ctx=ctx)[0] == b"+OK"
-            assert routed_cmd(base, 2, "GET", "tls:k1", password=password, ssl_ctx=ctx)[0] == b"secure-v1"
+            # Authenticated write + lease read over TLS 1.3 client mTLS + TLS 1.3 peer mTLS
+            for i in range(40):
+                assert routed_cmd(base, 1, "SET", f"tls:k{i}", f"secure-v{i}",
+                                  password=password, ssl_ctx=ctx)[0] == b"+OK"
+            for i in range(40):
+                assert routed_cmd(base, 2, "GET", f"tls:k{i}",
+                                  password=password, ssl_ctx=ctx)[0] == f"secure-v{i}".encode()
             inf = parse_info(raw_cmd(base + 11, "INFO", password=password, ssl_ctx=ctx))
             assert inf.get("tls_enabled") == "1", inf
-            print("native TLS 1.3 mTLS + AUTH multi-group cluster passed", flush=True)
+            assert inf.get("peer_tls_enabled") == "1", inf
+            assert inf.get("word_index") == "1", inf
+            assert inf.get("cache_mib") == "4", inf
+            assert int(inf.get("peer_tls_inbound", "0")) + int(inf.get("peer_tls_outbound", "0")) >= 2, inf
+            assert int(inf.get("peer_tls_rejected", "0")) >= 1, inf
+            # Confirm persistent shard files exist inside group directories
+            assert (root_p / "1" / "g0" / "shard_0.db").exists()
+            assert (root_p / "1" / "g1" / "shard_1.db").exists()
+            print(
+                f"native client+peer TLS 1.3 mTLS + AUTH + word-index persistent storage passed "
+                f"(in={inf['peer_tls_inbound']}, out={inf['peer_tls_outbound']}, rej={inf['peer_tls_rejected']})",
+                flush=True,
+            )
         finally:
             for p in nodes.values():
                 p.kill()

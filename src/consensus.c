@@ -13,11 +13,35 @@ struct ConsensusGroup {
     struct raft_uv_transport transport;
     struct raft_io io;
     struct raft_fsm machine;
+    int (*orig_init)(struct raft_uv_transport*, raft_id, const char*);
+    int (*orig_connect)(struct raft_uv_transport*, struct raft_uv_connect*, raft_id, const char*,
+                        raft_uv_connect_cb);
+    char transport_addrs[3][64];
+    int use_transport_override;
     void* context;
     apply_fn apply_cb;
     save_fn save_cb;
     load_fn load_cb;
 };
+
+static struct ConsensusGroup* group_from_transport(struct raft_uv_transport* t) {
+    return (struct ConsensusGroup*)((char*)t - offsetof(struct ConsensusGroup, transport));
+}
+
+static int tls_wrap_init(struct raft_uv_transport* t, raft_id id, const char* address) {
+    struct ConsensusGroup* g = group_from_transport(t);
+    if (g->use_transport_override && id >= 1 && id <= 3)
+        address = g->transport_addrs[id - 1];
+    return g->orig_init(t, id, address);
+}
+
+static int tls_wrap_connect(struct raft_uv_transport* t, struct raft_uv_connect* req,
+                            raft_id id, const char* address, raft_uv_connect_cb cb) {
+    struct ConsensusGroup* g = group_from_transport(t);
+    if (g->use_transport_override && id >= 1 && id <= 3)
+        address = g->transport_addrs[id - 1];
+    return g->orig_connect(t, req, id, address, cb);
+}
 
 void* consensus_alloc(size_t len) {
     return raft_malloc(len);
@@ -57,7 +81,8 @@ static void checked_group(struct ConsensusGroup* g, int rc, const char* operatio
     }
 }
 
-ConsensusGroup* consensus_open(int id, int raft_base_port, const char* const hosts[],
+ConsensusGroup* consensus_open(int id, const char* const addrs[3],
+                               const char* const transport_addrs[3],
                                const char* dir, void* context,
                                apply_fn apply_cb, save_fn save_cb, load_fn load_cb) {
     struct ConsensusGroup* g = calloc(1, sizeof *g);
@@ -79,17 +104,23 @@ ConsensusGroup* consensus_open(int id, int raft_base_port, const char* const hos
 
     uv_loop_t* loop = uv_default_loop();
     check_group(g, raft_uv_tcp_init(&g->transport, loop));
+    if (transport_addrs) {
+        g->use_transport_override = 1;
+        for (int i = 0; i < 3; ++i)
+            snprintf(g->transport_addrs[i], sizeof g->transport_addrs[i], "%s", transport_addrs[i]);
+        g->orig_init = g->transport.init;
+        g->orig_connect = g->transport.connect;
+        g->transport.init = tls_wrap_init;
+        g->transport.connect = tls_wrap_connect;
+    }
     check_group(g, raft_uv_init(&g->io, loop, dir, &g->transport));
 
-    char address[64];
-    snprintf(address, sizeof address, "%s:%d", hosts[id - 1], raft_base_port + id);
-    check_group(g, raft_init(&g->node, &g->io, &g->machine, id, address));
+    check_group(g, raft_init(&g->node, &g->io, &g->machine, id, addrs[id - 1]));
 
     struct raft_configuration conf;
     raft_configuration_init(&conf);
     for (int i = 1; i <= 3; ++i) {
-        snprintf(address, sizeof address, "%s:%d", hosts[i - 1], raft_base_port + i);
-        check_group(g, raft_configuration_add(&conf, i, address, RAFT_VOTER));
+        check_group(g, raft_configuration_add(&conf, i, addrs[i - 1], RAFT_VOTER));
     }
     int rc = raft_bootstrap(&g->node, &conf);
     if (rc != RAFT_CANTBOOTSTRAP)

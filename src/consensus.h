@@ -13,7 +13,8 @@ typedef int (*save_fn)(void*, void**, size_t*);
 typedef int (*load_fn)(void*, const char*, size_t);
 
 void* consensus_alloc(size_t len);
-ConsensusGroup* consensus_open(int id, int raft_base_port, const char* const hosts[],
+ConsensusGroup* consensus_open(int id, const char* const addrs[3],
+                               const char* const transport_addrs[3],
                                const char* dir, void* context,
                                apply_fn apply, save_fn save, load_fn load);
 int consensus_is_leader(const ConsensusGroup* g);
