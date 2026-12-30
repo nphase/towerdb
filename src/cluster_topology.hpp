@@ -6,17 +6,73 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tower::cluster {
 
+enum class SlotScheme : uint8_t {
+    hash65536 = 0,
+    crc16_16384 = 1,
+};
+
 inline constexpr size_t total_slots = 65536;
+inline constexpr size_t redis_cluster_slots = 16384;
 inline constexpr size_t max_groups = 64;
 inline constexpr size_t voters_per_group = 3;
 
-inline uint16_t slot_of(View key) {
+inline constexpr size_t slot_count(SlotScheme scheme) noexcept {
+    return scheme == SlotScheme::crc16_16384 ? redis_cluster_slots : total_slots;
+}
+
+inline constexpr const char* slot_scheme_name(SlotScheme scheme) noexcept {
+    return scheme == SlotScheme::crc16_16384 ? "crc16_16384" : "hash65536";
+}
+
+// Standard Redis Cluster CRC16-CCITT (XMODEM: poly 0x1021, init 0x0000, no reflection/xorout).
+inline constexpr std::array<uint16_t, 256> make_crc16_xmodem_table() noexcept {
+    std::array<uint16_t, 256> table{};
+    for (uint32_t i = 0; i < 256; ++i) {
+        uint16_t crc = static_cast<uint16_t>(i << 8);
+        for (int bit = 0; bit < 8; ++bit) {
+            if (crc & 0x8000u)
+                crc = static_cast<uint16_t>((crc << 1) ^ 0x1021u);
+            else
+                crc = static_cast<uint16_t>(crc << 1);
+        }
+        table[i] = crc;
+    }
+    return table;
+}
+
+inline constexpr std::array<uint16_t, 256> crc16_xmodem_table = make_crc16_xmodem_table();
+
+inline constexpr uint16_t crc16_xmodem(View data) noexcept {
+    uint16_t crc = 0x0000u;
+    for (char ch : data) {
+        auto b = static_cast<uint8_t>(static_cast<unsigned char>(ch));
+        crc = static_cast<uint16_t>((crc << 8) ^ crc16_xmodem_table[((crc >> 8) ^ b) & 0xffu]);
+    }
+    return crc;
+}
+
+// Redis Cluster hash-tag extraction: first '{' and first '}' after it with non-empty interior.
+inline constexpr View hash_tag(View key) noexcept {
+    auto open = key.find('{');
+    if (open == View::npos)
+        return key;
+    auto close = key.find('}', open + 1);
+    if (close == View::npos || close == open + 1)
+        return key;
+    return key.substr(open + 1, close - open - 1);
+}
+
+inline uint16_t slot_of(View key, SlotScheme scheme = SlotScheme::hash65536) {
+    if (scheme == SlotScheme::crc16_16384)
+        return static_cast<uint16_t>(crc16_xmodem(hash_tag(key)) & (redis_cluster_slots - 1));
     return static_cast<uint16_t>(hash_key(key) >> 48);
 }
 
@@ -35,6 +91,11 @@ inline void append_u16(std::string& out, uint16_t v) {
     out.push_back(static_cast<char>((v >> 8) & 0xff));
 }
 
+inline void append_u32(std::string& out, uint32_t v) {
+    for (int i = 0; i < 4; ++i)
+        out.push_back(static_cast<char>((v >> (i * 8)) & 0xff));
+}
+
 inline void append_u64(std::string& out, uint64_t v) {
     for (int i = 0; i < 8; ++i)
         out.push_back(static_cast<char>((v >> (i * 8)) & 0xff));
@@ -46,6 +107,16 @@ inline uint16_t take_u16(View& data) {
     uint16_t v = static_cast<uint16_t>(static_cast<unsigned char>(data[0])) |
                  (static_cast<uint16_t>(static_cast<unsigned char>(data[1])) << 8);
     data.remove_prefix(2);
+    return v;
+}
+
+inline uint32_t take_u32(View& data) {
+    if (data.size() < 4)
+        throw std::runtime_error("short u32");
+    uint32_t v = 0;
+    for (int i = 0; i < 4; ++i)
+        v |= static_cast<uint32_t>(static_cast<unsigned char>(data[i])) << (i * 8);
+    data.remove_prefix(4);
     return v;
 }
 
@@ -82,23 +153,36 @@ struct ClusterTopology {
     uint64_t epoch = 1;
     int base_port = 17000;
     std::array<std::string, voters_per_group> hosts{"127.0.0.1", "127.0.0.1", "127.0.0.1"};
+    SlotScheme scheme = SlotScheme::hash65536;
     std::vector<uint8_t> slot_group;
 
     explicit ClusterTopology(size_t groups = 1, int base = 17000,
                              std::array<std::string, voters_per_group> peer_hosts = {
-                                 "127.0.0.1", "127.0.0.1", "127.0.0.1"})
+                                 "127.0.0.1", "127.0.0.1", "127.0.0.1"},
+                             SlotScheme slot_scheme = SlotScheme::hash65536)
         : group_count(groups), epoch(1), base_port(base), hosts(std::move(peer_hosts)),
-          slot_group(total_slots, 0) {
+          scheme(slot_scheme), slot_group(slot_count(slot_scheme), 0) {
         if (!groups || groups > max_groups)
             throw std::invalid_argument("invalid cluster group count");
-        for (size_t s = 0; s < total_slots; ++s)
-            slot_group[s] = static_cast<uint8_t>((s * group_count) / total_slots);
+        const size_t nslots = slot_group.size();
+        for (size_t s = 0; s < nslots; ++s)
+            slot_group[s] = static_cast<uint8_t>((s * group_count) / nslots);
     }
 
-    uint8_t group_of_slot(uint16_t slot) const { return slot_group[slot]; }
-    uint8_t group_of_key(View key) const { return slot_group[slot_of(key)]; }
+    size_t num_slots() const { return slot_group.size(); }
+    uint16_t slot_for_key(View key) const { return slot_of(key, scheme); }
+
+    uint8_t group_of_slot(uint16_t slot) const {
+        if (slot >= slot_group.size())
+            throw std::out_of_range("slot out of range for topology scheme");
+        return slot_group[slot];
+    }
+
+    uint8_t group_of_key(View key) const { return slot_group[slot_of(key, scheme)]; }
 
     bool reassign_slot(uint16_t slot, uint8_t dst_group, uint64_t new_epoch) {
+        if (slot >= slot_group.size())
+            throw std::out_of_range("invalid slot for topology scheme");
         if (dst_group >= group_count)
             throw std::invalid_argument("invalid target group");
         if (new_epoch <= epoch)
@@ -109,25 +193,34 @@ struct ClusterTopology {
     }
 
     std::string moved_reply(uint16_t slot, int leader_id) const {
+        if (slot >= slot_group.size())
+            throw std::out_of_range("slot out of range for topology scheme");
         if (leader_id < 1 || leader_id > static_cast<int>(voters_per_group))
             return "-TRYAGAIN contact elected leader\r\n";
         return "-MOVED " + std::to_string(slot) + " " + hosts[leader_id - 1] + ":" +
                std::to_string(client_port(base_port, leader_id)) + "\r\n";
     }
 
+    std::string moved_error(uint16_t slot, int leader_id) const {
+        return moved_reply(slot, leader_id);
+    }
+
     std::vector<SlotRange> ranges() const {
         std::vector<SlotRange> out;
+        const size_t nslots = slot_group.size();
         size_t s = 0;
-        while (s < total_slots) {
+        while (s < nslots) {
             uint8_t g = slot_group[s];
             size_t e = s;
-            while (e + 1 < total_slots && slot_group[e + 1] == g)
+            while (e + 1 < nslots && slot_group[e + 1] == g)
                 ++e;
             out.push_back({static_cast<uint16_t>(s), static_cast<uint16_t>(e), g});
             s = e + 1;
         }
         return out;
     }
+
+    std::vector<SlotRange> slot_ranges() const { return ranges(); }
 
     // Format standard Redis CLUSTER SLOTS RESP2 array using per-group leader IDs (1..3, or 0 if unknown).
     std::string cluster_slots_resp(const std::vector<int>& group_leaders) const {
@@ -158,7 +251,9 @@ struct ClusterTopology {
 
     std::string summary(const std::vector<int>& group_leaders) const {
         std::string text = "epoch=" + std::to_string(epoch) +
-                           " groups=" + std::to_string(group_count) + "\n";
+                           " groups=" + std::to_string(group_count) +
+                           " scheme=" + slot_scheme_name(scheme) +
+                           " slots=" + std::to_string(slot_group.size()) + "\n";
         for (const auto& seg : ranges()) {
             int leader = seg.group < group_leaders.size() ? group_leaders[seg.group] : 0;
             text += "slot=" + std::to_string(seg.start) + "-" + std::to_string(seg.end) +
@@ -169,26 +264,29 @@ struct ClusterTopology {
     }
 
     std::string serialize_map() const {
+        const size_t nslots = slot_group.size();
         std::string out;
-        out.reserve(16 + total_slots);
+        out.reserve(16 + nslots);
         append_u64(out, epoch);
         append_u64(out, group_count);
-        out.append(reinterpret_cast<const char*>(slot_group.data()), total_slots);
+        out.append(reinterpret_cast<const char*>(slot_group.data()), nslots);
         return out;
     }
 
     void restore_map(View& data) {
         auto saved_epoch = take_u64(data);
         auto saved_groups = take_u64(data);
-        if (saved_groups != group_count || data.size() < total_slots)
+        const size_t nslots = slot_count(scheme);
+        if (saved_groups != group_count || data.size() < nslots)
             throw std::runtime_error("cluster topology mismatch");
-        for (size_t i = 0; i < total_slots; ++i) {
+        slot_group.resize(nslots);
+        for (size_t i = 0; i < nslots; ++i) {
             auto g = static_cast<unsigned char>(data[i]);
             if (g >= group_count)
                 throw std::runtime_error("invalid slot group in snapshot");
             slot_group[i] = g;
         }
-        data.remove_prefix(total_slots);
+        data.remove_prefix(nslots);
         epoch = saved_epoch;
     }
 };
@@ -230,10 +328,13 @@ struct SlotTransfer {
     uint8_t src_group = 0;
     uint8_t dst_group = 0;
     uint64_t new_epoch = 0;
+    SlotScheme scheme = SlotScheme::hash65536;
     std::vector<Record> records;
 
     std::string encode() const {
-        std::string out = "TWRXFER1";
+        std::string out = (scheme == SlotScheme::hash65536) ? "TWRXFER1" : "TWRXFER2";
+        if (scheme != SlotScheme::hash65536)
+            out.push_back(static_cast<char>(static_cast<uint8_t>(scheme)));
         append_u16(out, slot);
         out.push_back(static_cast<char>(src_group));
         out.push_back(static_cast<char>(dst_group));
@@ -250,8 +351,11 @@ struct SlotTransfer {
         return out;
     }
 
-    static SlotTransfer decode(View data) {
-        if (!data.starts_with("TWRXFER1") || data.size() < 8 + 2 + 2 + 8 + 8 + 8)
+    static SlotTransfer decode(View data, std::optional<SlotScheme> expected_scheme = std::nullopt) {
+        const bool v1 = data.starts_with("TWRXFER1");
+        const bool v2 = data.starts_with("TWRXFER2");
+        const size_t min_size = 8 + (v2 ? 1 : 0) + 2 + 2 + 8 + 8 + 8;
+        if ((!v1 && !v2) || data.size() < min_size)
             throw std::runtime_error("invalid slot transfer header");
         auto trailer = data.substr(data.size() - 8);
         data.remove_suffix(8);
@@ -259,7 +363,20 @@ struct SlotTransfer {
             throw std::runtime_error("slot transfer checksum mismatch");
         data.remove_prefix(8);
         SlotTransfer out;
+        if (v2) {
+            auto raw_scheme = static_cast<uint8_t>(static_cast<unsigned char>(data[0]));
+            data.remove_prefix(1);
+            if (raw_scheme > static_cast<uint8_t>(SlotScheme::crc16_16384))
+                throw std::runtime_error("invalid slot scheme in slot transfer");
+            out.scheme = static_cast<SlotScheme>(raw_scheme);
+        } else {
+            out.scheme = SlotScheme::hash65536;
+        }
+        if (expected_scheme.has_value() && out.scheme != *expected_scheme)
+            throw std::runtime_error("slot transfer scheme mismatch");
         out.slot = take_u16(data);
+        if (out.slot >= slot_count(out.scheme))
+            throw std::runtime_error("slot transfer slot out of range for scheme");
         out.src_group = static_cast<uint8_t>(static_cast<unsigned char>(data[0]));
         out.dst_group = static_cast<uint8_t>(static_cast<unsigned char>(data[1]));
         data.remove_prefix(2);
@@ -275,7 +392,7 @@ struct SlotTransfer {
             auto k = data.substr(0, klen);
             auto v = data.substr(klen, vlen);
             data.remove_prefix(klen + vlen);
-            if (slot_of(k) != out.slot)
+            if (slot_of(k, out.scheme) != out.slot)
                 throw std::runtime_error("slot transfer key belongs to wrong slot");
             out.records.push_back({std::string(k), std::string(v), exp, false});
         }
