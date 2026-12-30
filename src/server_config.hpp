@@ -27,7 +27,6 @@ struct Config {
 #endif
     std::string file, mode = "durable", tcp, pci, nvme_set, mtls_bind;
     int owner_watch_fd = 0, request_watch_fd = 0;
-    std::optional<size_t> request_first_round;
     size_t mtls_pending = 0;
     bool profile_handshakes = false;
     int handshake_cpu = -1;
@@ -55,8 +54,7 @@ struct Config {
     bool async_probes = false, async_checkpoint = false, defer_mirrors = false, skip_empty = false;
     Engine::Format format = Engine::Format::banks;
     Engine::RingIndex ring_index = Engine::RingIndex::standard;
-    size_t reclaim_idle_ms = 0, reclaim_read_duty_pct = 0;
-    size_t ring_start_pct = 0, expiry_budget = 0, reclaim_pause_us = 0, reclaim_duty_pct = 0;
+    size_t ring_start_pct = 0, expiry_budget = 0;
 #ifdef TOWER_TRIGGER_TRIAL
     // Only the disposable four-controller comparison uses a nonuniform threshold.
     std::optional<size_t> trial_owner;
@@ -68,10 +66,10 @@ struct Config {
     bool trace_reclaim_cpu = false, pack_reclaim = false, pack_appends = false, ring_cache = false;
     bool pack_reclaim_records = false, pack_reclaim_set = false, pack_reclaim_window = false;
     bool protect_cache = false;
-    bool coalesce_reclaim_reads = false, pace_reclaim = false, wide_reclaim = false;
+    bool wide_reclaim = false;
     bool reclaim_by_page = false;
-    bool reclaim_feedback = false, reclaim_headroom = false, trim_prefix = false;
-    bool yield_reclaim = false, reuse_reclaim_reads = false;
+    bool reclaim_headroom = false, trim_prefix = false;
+    bool yield_reclaim = false;
     bool allow_shard_checkpoints = false;
     bool coalesce_reclaim = false, pace_groups = false, scale_reclaim = false;
     bool coalesce_sets = false, coalesce_mset = false;
@@ -163,24 +161,8 @@ inline Config options(int argc, char** argv) {
             c.reclaim_by_page = true;
             continue;
         }
-        if (k == "--reclaim-feedback") {
-            c.reclaim_feedback = true;
-            continue;
-        }
-        if (k == "--pace-reclaim") {
-            c.pace_reclaim = true;
-            continue;
-        }
         if (k == "--pace-groups") {
             c.pace_groups = true;
-            continue;
-        }
-        if (k == "--reuse-reclaim-reads") {
-            c.reuse_reclaim_reads = true;
-            continue;
-        }
-        if (k == "--coalesce-reclaim-reads") {
-            c.coalesce_reclaim_reads = true;
             continue;
         }
         if (k == "--coalesce-mset") {
@@ -299,11 +281,7 @@ inline Config options(int argc, char** argv) {
             c.rotate_accept = true;
             continue;
         }
-#ifdef TOWER_FUA_LOOPBACK
-        if (k == "--test-descriptor-fua") {
-#else
         if (k == "--descriptor-fua") {
-#endif
             c.descriptor_fua = true;
             continue;
         }
@@ -413,11 +391,6 @@ inline Config options(int argc, char** argv) {
             c.owner_watch_fd = number(v, 0x7fffffff);
         else if (k == "--request-watch-fd")
             c.request_watch_fd = number(v, 0x7fffffff);
-        else if (k == "--request-watch-first-round") {
-            if (c.request_first_round)
-                throw std::invalid_argument("duplicate request window");
-            c.request_first_round = v == "0" ? 0 : number(v, 604800ULL * 10000000 / 20);
-        }
 #endif
         else if (k == "--port")
             c.port = number(v, 65535);
@@ -459,18 +432,10 @@ inline Config options(int argc, char** argv) {
             c.trial_owner = number(v, 4) - 1;
         }
 #endif
-        else if (k == "--reclaim-idle-ms")
-            c.reclaim_idle_ms = number(v, 1000);
-        else if (k == "--reclaim-read-duty-pct")
-            c.reclaim_read_duty_pct = number(v, 99);
-        else if (k == "--reclaim-duty-pct")
-            c.reclaim_duty_pct = number(v, 99);
 #ifdef TOWER_CLEANER_SLOTS
         else if (k == "--scratch-cleaner-delay-us")
             c.cleaner_group = std::make_shared<testing::CleanerGroup>(microseconds(number(v, 10000)));
 #endif
-        else if (k == "--reclaim-pause-us")
-            c.reclaim_pause_us = number(v, 10000);
         else if (k == "--checkpoint-step-pct")
             c.checkpoint_step_pct = number(v, 50);
         else if (k == "--group-sets")
@@ -551,26 +516,10 @@ inline Config options(int argc, char** argv) {
         throw std::invalid_argument("--reclaim-headroom requires --ring");
     if (c.trim_prefix && (c.format != Engine::Format::ring || c.mode != "durable"))
         throw std::invalid_argument("--trim-prefix requires a durable circular log");
-    if (c.reclaim_duty_pct && (!c.async_reclaim || c.pace_reclaim || c.reclaim_pause_us))
-        throw std::invalid_argument("--reclaim-duty-pct requires --async-reclaim without --pace-reclaim or --reclaim-pause-us");
-    if (c.reclaim_read_duty_pct && !c.reclaim_idle_ms)
-        throw std::invalid_argument("--reclaim-read-duty-pct requires --reclaim-idle-ms");
-    if (c.reclaim_feedback && !c.pace_reclaim)
-        throw std::invalid_argument("--reclaim-feedback requires --pace-reclaim");
-    if (c.reclaim_idle_ms && !c.pace_reclaim)
-        throw std::invalid_argument("--reclaim-idle-ms requires --pace-reclaim");
-    if (c.pace_reclaim && (!c.async_reclaim || c.reclaim_pause_us))
-        throw std::invalid_argument("--pace-reclaim requires --async-reclaim without --reclaim-pause-us");
-    if (c.reclaim_pause_us && !c.async_reclaim)
-        throw std::invalid_argument("--reclaim-pause-us requires --async-reclaim");
     if (c.scale_reclaim && (!c.async_reclaim || (c.group_sets > 1 && !c.pace_groups)))
         throw std::invalid_argument("--scale-reclaim requires --async-reclaim and --pace-groups for grouped SETs");
     if (c.pace_groups && (!c.async_reclaim || c.group_sets < 2))
         throw std::invalid_argument("--pace-groups requires --async-reclaim and --group-sets above 1");
-    if (c.reuse_reclaim_reads && !c.async_reclaim)
-        throw std::invalid_argument("--reuse-reclaim-reads requires --async-reclaim");
-    if (c.coalesce_reclaim_reads && !c.async_reclaim)
-        throw std::invalid_argument("--coalesce-reclaim-reads requires --async-reclaim");
     if (c.yield_reclaim && (!c.async_reclaim || !c.work_budgets || (c.group_sets > 1 && !c.pace_groups)))
         throw std::invalid_argument("--yield-reclaim requires --async-reclaim, --work-budgets and --pace-groups for grouped SETs");
     if (c.wide_reclaim && !c.coalesce_reclaim)
@@ -632,10 +581,8 @@ inline Config options(int argc, char** argv) {
     if (c.descriptor_fua && (!c.async_writes || !c.reactor || c.mode != "durable" ||
                              c.format != Engine::Format::ring || !c.file.empty()))
         throw std::invalid_argument("descriptor FUA requires --ring and durable SPDK --async-writes");
-#ifndef TOWER_FUA_LOOPBACK
     if (c.descriptor_fua && !c.tcp.empty())
         throw std::invalid_argument("descriptor FUA requires direct PCIe");
-#endif
     if (c.async_writes && (!c.overlap || !c.file.empty()))
         throw std::invalid_argument("--async-writes requires SPDK and --overlap-reads");
     if (c.overlap &&
@@ -673,12 +620,6 @@ inline Config options(int argc, char** argv) {
         throw std::invalid_argument("--trace-owners requires multiple reactors");
     if (c.owner_watch_fd && (!c.reactor || c.trace_progress))
         throw std::invalid_argument("--owner-watch-fd requires a native reactor without --trace-progress");
-#if defined(TOWER_SCRATCH) || defined(TOWER_ADMISSION_CLOCK) || defined(TOWER_PUBLICATION_CUT)
-    if (c.request_first_round)
-        throw std::invalid_argument("this test server requires a complete request recording");
-#endif
-    if (c.request_first_round && !c.request_watch_fd)
-        throw std::invalid_argument("request window requires --request-watch-fd");
     if (c.request_watch_fd && (!c.trace_owners || c.request_watch_fd == c.owner_watch_fd ||
                                c.trace_work || c.trace_cpu || c.trace_reclaim_cpu || c.trace_capacity))
         throw std::invalid_argument("request recording requires --trace-owners and a separate descriptor");
@@ -704,7 +645,7 @@ inline Config options(int argc, char** argv) {
         c.mode != "durable" || c.format != Engine::Format::ring)
         throw std::invalid_argument("scratch requires four durable ring reactors on one NVMe controller");
 #ifdef TOWER_CLEANER_SLOTS
-    if (c.cleaner_group && (!c.async_reclaim || c.pace_reclaim || c.reclaim_duty_pct || c.reclaim_pause_us))
+    if (c.cleaner_group && !c.async_reclaim)
         throw std::invalid_argument("cleaner slots require unpaced async reclamation");
 #endif
 #endif
@@ -716,7 +657,7 @@ inline Config options(int argc, char** argv) {
 #endif
 #ifdef TOWER_WRITE_CLOCK
     if (c.shards != 4 || c.nvme_set.empty() || !c.initialize || !c.async_writes || !c.nvme_stats ||
-        !c.request_watch_fd || c.request_first_round || c.mtls_bind != "127.0.0.1")
+        !c.request_watch_fd || c.mtls_bind != "127.0.0.1")
         throw std::invalid_argument("write recording requires the four-owner test fixture");
 #endif
     return c;

@@ -129,19 +129,6 @@
                 inbox->cleaner_urgent = reactor->cleaner_slot.urgent;
             }
 #endif
-            if (cfg.pace_reclaim || cfg.reclaim_duty_pct) {
-                inbox->reclaim_growth = reactor->reclaim_growth_slices;
-                inbox->reclaim_timer = reactor->reclaim_timer_slices;
-                inbox->reclaim_pressure = reactor->reclaim_pressure_slices;
-            }
-            if (cfg.reclaim_feedback) {
-                inbox->reclaim_extended = reactor->feedback->extended;
-                inbox->reclaim_shortened = reactor->feedback->shortened;
-            }
-            if (cfg.reclaim_read_duty_pct) {
-                inbox->reclaim_read_pauses = reactor->reclaim_read_pauses;
-                inbox->reclaim_read_pause_ns = reactor->reclaim_read_pause_ns;
-            }
             inbox->reclaim_writes = reactor->reclaim_writes;
             inbox->completed_during_reclaim = reactor->completed_during_reclaim;
             inbox->inline_gets = reactor->reclaim_inline_gets;
@@ -452,19 +439,6 @@
                         field(prefix + "cleaner_urgent", peer.cleaner_urgent);
                     }
 #endif
-                    if (cfg.pace_reclaim || cfg.reclaim_duty_pct) {
-                        field(prefix + "ring_reclaim_growth", peer.reclaim_growth);
-                        field(prefix + "ring_reclaim_timer", peer.reclaim_timer);
-                        field(prefix + "ring_reclaim_pressure", peer.reclaim_pressure);
-                    }
-                    if (cfg.reclaim_feedback) {
-                        field(prefix + "ring_reclaim_extended", peer.reclaim_extended);
-                        field(prefix + "ring_reclaim_shortened", peer.reclaim_shortened);
-                    }
-                    if (cfg.reclaim_read_duty_pct) {
-                        field(prefix + "ring_reclaim_read_pauses", peer.reclaim_read_pauses);
-                        field(prefix + "ring_reclaim_read_pause_ns", peer.reclaim_read_pause_ns);
-                    }
                     field(prefix + "ring_gets_completed", peer.completed_during_reclaim);
                     field(prefix + "ring_inline_gets", peer.inline_gets);
                     if (resume_during_probe(cfg.resume_gets)) {
@@ -725,7 +699,6 @@
         field("async_appends", cfg.async_appends);
         field("async_reclaim", cfg.async_reclaim);
         field("coalesce_reclaim", cfg.coalesce_reclaim);
-        field("coalesce_reclaim_reads", cfg.coalesce_reclaim_reads);
         field("resume_gets", cfg.resume_gets != ResumeGets::off);
         field("commit_gets", cfg.resume_gets >= ResumeGets::commit);
         field("queued_commit_gets", cfg.resume_gets >= ResumeGets::queued);
@@ -756,17 +729,11 @@
         if (!group && cfg.resume_gets != ResumeGets::off)
             field("ring_resumed_gets", reactor->resumed_gets);
         field("scale_reclaim", cfg.scale_reclaim);
-        field("reclaim_pause_us", cfg.reclaim_pause_us);
-        field("reclaim_idle_ms", cfg.reclaim_idle_ms);
-        field("reclaim_read_duty_pct", cfg.reclaim_read_duty_pct);
-        field("reclaim_duty_pct", cfg.reclaim_duty_pct);
 #ifdef TOWER_CLEANER_SLOTS
         if (cfg.cleaner_group)
             field("scratch_cleaner_delay_us", cfg.cleaner_group->delay.count());
 #endif
         field("allow_shard_checkpoints", cfg.allow_shard_checkpoints);
-        field("pace_reclaim", cfg.pace_reclaim);
-        field("reclaim_feedback", cfg.reclaim_feedback);
         field("reclaim_headroom", cfg.reclaim_headroom);
         if (cfg.trim_prefix) {
             field("trim_prefix", 1);
@@ -783,7 +750,6 @@
         }
         field("wide_reclaim", cfg.wide_reclaim);
         field("reclaim_by_page", cfg.reclaim_by_page);
-        field("reuse_reclaim_reads", cfg.reuse_reclaim_reads);
         field("yield_reclaim", cfg.yield_reclaim);
         field("pack_reclaim", cfg.pack_reclaim);
         field("pack_reclaim_records", cfg.pack_reclaim_records);
@@ -905,19 +871,6 @@
                 field("ring_reclaim_reused_pages", reactor->reclaim_reused_pages);
                 field("ring_async_reads_saved", reactor->reclaim_reads_saved);
                 field("ring_async_writes", reactor->reclaim_writes);
-                if (cfg.pace_reclaim || cfg.reclaim_duty_pct) {
-                    field("ring_reclaim_growth", reactor->reclaim_growth_slices);
-                    field("ring_reclaim_timer", reactor->reclaim_timer_slices);
-                    field("ring_reclaim_pressure", reactor->reclaim_pressure_slices);
-                }
-                if (cfg.reclaim_feedback) {
-                    field("ring_reclaim_extended", reactor->feedback->extended);
-                    field("ring_reclaim_shortened", reactor->feedback->shortened);
-                }
-                if (cfg.reclaim_read_duty_pct) {
-                    field("ring_reclaim_read_pauses", reactor->reclaim_read_pauses);
-                    field("ring_reclaim_read_pause_ns", reactor->reclaim_read_pause_ns);
-                }
                 field("ring_extra_slices", reactor->reclaim_extra_slices);
                 field("ring_early_limit", Reactor::early_limit);
                 field("ring_early_slices", reactor->reclaim_early_slices);

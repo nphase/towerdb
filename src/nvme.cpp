@@ -802,12 +802,7 @@ NvmeSet connect_drives(const std::vector<std::string>& routes, unsigned nsid, bo
         io->base += scratch::region.base();
 #endif
         io->blocks = io->slice ? io->slice->length() : pages;
-#ifdef TOWER_FUA_LOOPBACK
-        // Only the disposable AIO fixture translates the wire bit to RWF_DSYNC.
-        io->fua_capable = tcp && std::string_view(addresses[member].traddr) == "127.0.0.1";
-#else
         io->fua_capable = !tcp;
-#endif
         io->ns = members[member].ns;
         io->factor = members[member].factor;
         io->queue = spdk_nvme_ctrlr_alloc_io_qpair(admin->attached[member], nullptr, 0);

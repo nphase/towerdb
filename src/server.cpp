@@ -723,7 +723,7 @@ struct Server {
         if (cfg.trace_requests || cfg.trace_owners)
             requests = std::make_shared<RequestLog>(cfg.shards, cfg.trace_cpu, cfg.trace_work,
                                                     cfg.trace_capacity, cfg.async_reclaim && !cfg.request_watch_fd,
-                                                    recording.samples(), cfg.request_first_round);
+                                                    recording.samples());
         if (cfg.profile_get)
             profile = std::make_unique<ReadProfile>();
         int wake[2] = {-1, -1};
@@ -993,10 +993,6 @@ struct Server {
             reactor->enable_group_probes(cfg.defer_follower_probes);
         if (cfg.ttl_probes || cfg.ttl_reclaim)
             reactor->enable_async_ttl_sets(cfg.ttl_probes, cfg.ttl_reclaim);
-        if (cfg.reuse_reclaim_reads)
-            reactor->enable_reclaim_reuse();
-        if (cfg.coalesce_reclaim_reads)
-            reactor->enable_coalesced_reclaim_reads();
         if (cfg.wide_reclaim)
             reactor->enable_wide_reclaim();
         if (cfg.reclaim_by_page)
@@ -1005,16 +1001,10 @@ struct Server {
             reactor->enable_yield_reclaim();
         if (cfg.scale_reclaim)
             reactor->enable_scaled_reclaim();
-        if (cfg.pace_reclaim)
-            reactor->enable_page_pacing(cfg.reclaim_idle_ms, cfg.reclaim_read_duty_pct, cfg.reclaim_feedback);
-        if (cfg.reclaim_duty_pct)
-            reactor->set_reclaim_duty(cfg.reclaim_duty_pct);
 #ifdef TOWER_CLEANER_SLOTS
         if (cfg.cleaner_group)
             reactor->cleaner_slot.enable(cfg.cleaner_group);
 #endif
-        if (cfg.reclaim_pause_us)
-            reactor->set_reclaim_pause(cfg.reclaim_pause_us);
         if (cfg.resume_gets != ResumeGets::off)
             reactor->enable_resume_gets(cfg.resume_gets);
         if (requests)
