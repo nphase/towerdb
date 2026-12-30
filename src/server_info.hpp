@@ -916,6 +916,7 @@
             field("checkpoint_min_free_pages", stats.min_free_pages);
         }
         field("logical_bytes", l);
+        s += cfg.namespaces.info_summary();
         if (profile) {
             profile->report(field);
             if (reactor)

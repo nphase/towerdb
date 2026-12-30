@@ -252,6 +252,8 @@ struct Server {
                      {"databases", "1"},
                      {"maxclients", std::to_string(ReactorGroup::max_clients)},
                      {"tower-durability", cfg.mode},
+                     {"tower-config", cfg.config_file},
+                     {"tower-namespaces", std::to_string(cfg.namespaces.size())},
                      {"tower-recovery-id", cfg.recovery_id},
                      {"tower-cache-mib", std::to_string(cfg.cache_mib)},
                      {"tower-flush-ms", std::to_string(cfg.flush_ms)},
@@ -304,7 +306,7 @@ struct Server {
         }
         // Check before routing so no worker, local or forwarded reactor can
         // execute a mutation. New storage commands require explicit review.
-        if (cfg.read_only() && op != "GET" && op != "MGET" && op != mget_pttl &&
+        if (cfg.read_only() && op != "GET" && op != "GETMETA" && op != "MGET" && op != mget_pttl &&
             op != "EXISTS" && op != "TTL" && op != "PTTL" && op != "PING" && op != "SELECT") {
             ++rejected;
             if (inbox)
@@ -335,6 +337,16 @@ struct Server {
                     out += "-CROSSSLOT keys in different shards\r\n";
                     return;
                 }
+        }
+        // Expand plain 3-arg SET on reactor paths when a namespace default_ttl
+        // applies so grouped/probed simple_set fast paths cannot drop the TTL.
+        if (cfg.reactor && op == "SET" && a.size() == 3 && a[1].size() <= 256 &&
+            !cfg.namespaces.empty()) {
+            if (const auto* policy = cfg.namespaces.match(a[1]);
+                policy && policy->default_ttl_ms) {
+                a.emplace_back("PX");
+                a.emplace_back(std::to_string(policy->default_ttl_ms));
+            }
         }
         bool get = op == "GET" && a.size() == 2 && a[1].size() <= 256;
         if (client.lane && (get || op == "SET")) {
@@ -674,6 +686,15 @@ struct Server {
     testing::GapCpu* gap_cpu = nullptr;
 #endif
     void run() {
+        struct ScopedNamespaces {
+            const NamespaceTable* prev;
+            explicit ScopedNamespaces(const NamespaceTable* next) noexcept
+                : prev(default_namespaces()) {
+                set_default_namespaces(next);
+            }
+            ~ScopedNamespaces() { set_default_namespaces(prev); }
+        };
+        ScopedNamespaces ns_guard(cfg.namespaces.empty() ? nullptr : &cfg.namespaces);
 #ifdef TOWER_GAP_CLOCK
         scratch::SocketTrace<testing::PollGaps, 4> gaps("TOWER_GAP_FD");
         scratch::SocketTrace<testing::GapCpu, 4> resources("TOWER_GAP_CPU_FD");

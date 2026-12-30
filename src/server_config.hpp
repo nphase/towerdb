@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include "engine.hpp"
+#include "namespace_config.hpp"
 #include "reactor.hpp"
 #include "reply_pass.hpp"
 #ifdef TOWER_PUBLICATION_CUT
@@ -25,7 +26,8 @@ struct Config {
 #ifdef TOWER_CLEANER_SLOTS
     std::shared_ptr<testing::CleanerGroup> cleaner_group;
 #endif
-    std::string file, mode = "durable", tcp, pci, nvme_set, mtls_bind;
+    std::string file, mode = "durable", tcp, pci, nvme_set, mtls_bind, config_file;
+    NamespaceTable namespaces;
     int owner_watch_fd = 0, request_watch_fd = 0;
     size_t mtls_pending = 0;
     bool profile_handshakes = false;
@@ -368,6 +370,11 @@ inline Config options(int argc, char** argv) {
             c.trace_pass = reply_pass(v);
         } else if (k == "--file")
             c.file = v;
+        else if (k == "--config") {
+            if (v.empty() || !c.config_file.empty())
+                throw std::invalid_argument("specify one --config path");
+            c.config_file = std::string(v);
+        }
 #ifdef TOWER_SERVER_TLS
 #ifdef __linux__
         else if (k == "--handshake-cpu") {
@@ -660,6 +667,8 @@ inline Config options(int argc, char** argv) {
         !c.request_watch_fd || c.mtls_bind != "127.0.0.1")
         throw std::invalid_argument("write recording requires the four-owner test fixture");
 #endif
+    if (!c.config_file.empty())
+        c.namespaces = NamespaceTable::load_file(c.config_file);
     return c;
 }
 } // namespace tower

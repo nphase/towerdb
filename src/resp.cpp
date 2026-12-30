@@ -1,15 +1,27 @@
 // SPDX-License-Identifier: BUSL-1.1
 #include "resp.hpp"
+#include <algorithm>
+#include <atomic>
+#include <bit>
 #include <charconv>
 #include <limits>
 #include <optional>
 namespace tower {
 namespace {
 constexpr char range[] = "-ERR value is not an integer or out of range\r\n";
+std::atomic<const NamespaceTable*> g_default_namespaces{nullptr};
+
 template <class T> bool number(View s, T& value) {
     auto end = s.data() + s.size();
     auto r = std::from_chars(s.data(), end, value);
     return r.ec == std::errc{} && r.ptr == end;
+}
+bool parse_version(View s, uint64_t& value) {
+    if (s.empty() || s.front() < '0' || s.front() > '9')
+        return false;
+    if (s.size() > 1 && s.front() == '0')
+        return false;
+    return number(s, value);
 }
 // Invalid input is distinct from a valid immediate deletion. Check the
 // signed seconds conversion even for negative values before deleting a key.
@@ -26,7 +38,95 @@ std::optional<uint64_t> expiry(View input, uint64_t now, bool seconds) {
         return std::nullopt;
     return now + uint64_t(value) * uint64_t(scale);
 }
+std::optional<uint64_t> namespace_default_deadline(const NamespaceTable* ns, View key, uint64_t now,
+                                                   bool& overflowed) {
+    overflowed = false;
+    if (!ns)
+        return std::nullopt;
+    const auto* policy = ns->match(key);
+    if (!policy || !policy->default_ttl_ms)
+        return std::nullopt;
+    if (now > static_cast<uint64_t>(INT64_MAX) ||
+        policy->default_ttl_ms > static_cast<uint64_t>(INT64_MAX) - now) {
+        overflowed = true;
+        return std::nullopt;
+    }
+    return now + policy->default_ttl_ms;
+}
+uint64_t load_le64(const char* p) noexcept {
+    uint64_t w = 0;
+    for (unsigned i = 0; i < 8; ++i)
+        w |= uint64_t(static_cast<unsigned char>(p[i])) << (8 * i);
+    return w;
+}
 } // namespace
+
+uint64_t record_version(View value, uint64_t expires) noexcept {
+    // SipHash-2-4 with fixed domain-separated 128-bit key over
+    // (expires, value.size(), value bytes). Depends solely on record content
+    // and deadline, so it survives circular-log relocation and cold reopen.
+    constexpr uint64_t k0 = 0x546f77657244422dULL; // "TowerDB-"
+    constexpr uint64_t k1 = 0x5265635665723031ULL; // "RecVer01"
+    uint64_t v0 = 0x736f6d6570736575ULL ^ k0;
+    uint64_t v1 = 0x646f72616e646f6dULL ^ k1;
+    uint64_t v2 = 0x6c7967656e657261ULL ^ k0;
+    uint64_t v3 = 0x7465646279746573ULL ^ k1;
+
+    auto sipround = [&] {
+        v0 += v1;
+        v1 = std::rotl(v1, 13);
+        v1 ^= v0;
+        v0 = std::rotl(v0, 32);
+        v2 += v3;
+        v3 = std::rotl(v3, 16);
+        v3 ^= v2;
+        v0 += v3;
+        v3 = std::rotl(v3, 21);
+        v3 ^= v0;
+        v2 += v1;
+        v1 = std::rotl(v1, 17);
+        v1 ^= v2;
+        v2 = std::rotl(v2, 32);
+    };
+    auto absorb = [&](uint64_t m) {
+        v3 ^= m;
+        sipround();
+        sipround();
+        v0 ^= m;
+    };
+
+    absorb(expires);
+    absorb(static_cast<uint64_t>(value.size()));
+
+    const size_t full_blocks = value.size() / 8;
+    for (size_t i = 0; i < full_blocks; ++i)
+        absorb(load_le64(value.data() + i * 8));
+
+    const uint64_t total_len = 16ULL + value.size();
+    uint64_t tail = (total_len & 0xffULL) << 56;
+    const size_t rem = value.size() % 8;
+    const char* tail_ptr = value.data() + full_blocks * 8;
+    for (size_t i = 0; i < rem; ++i)
+        tail |= uint64_t(static_cast<unsigned char>(tail_ptr[i])) << (8 * i);
+    absorb(tail);
+
+    v2 ^= 0xffULL;
+    sipround();
+    sipround();
+    sipround();
+    sipround();
+
+    const uint64_t h = v0 ^ v1 ^ v2 ^ v3;
+    return h ? h : 1ULL;
+}
+
+void set_default_namespaces(const NamespaceTable* namespaces) noexcept {
+    g_default_namespaces.store(namespaces, std::memory_order_release);
+}
+
+const NamespaceTable* default_namespaces() noexcept {
+    return g_default_namespaces.load(std::memory_order_acquire);
+}
 
 std::optional<uint64_t> timed_set_deadline(const Args& a, uint64_t now) {
     if (a.size() != 5 || a[0].size() != 3 || a[1].size() > 256 || a[2].size() > 8192 ||
@@ -119,7 +219,9 @@ std::string lifetime(uint64_t expires, uint64_t now, bool seconds) {
     return ms <= INT64_MAX ? integer(int64_t(ms)) : range;
 }
 
-std::string execute(Engine& db, const Args& a, uint64_t now, bool resp3) {
+std::string execute(Engine& db, const Args& a, uint64_t now, bool resp3,
+                    const NamespaceTable* namespaces) {
+    const NamespaceTable* ns = namespaces ? namespaces : default_namespaces();
     const auto op = upper(a.at(0));
     const auto n = a.size();
     const std::string nil = resp3 ? "_\r\n" : "$-1\r\n";
@@ -199,7 +301,7 @@ std::string execute(Engine& db, const Args& a, uint64_t now, bool resp3) {
         return integer(count);
     }
     if (op == "SET" && n >= 3) {
-        bool nx = false, xx = false;
+        bool nx = false, xx = false, keepttl = false;
         uint64_t ttl = 0;
         for (size_t i = 3; i < n; ++i) {
             auto f = upper(a[i]);
@@ -207,7 +309,9 @@ std::string execute(Engine& db, const Args& a, uint64_t now, bool resp3) {
                 nx = true;
             else if (f == "XX" && !nx)
                 xx = true;
-            else if ((f == "EX" || f == "PX") && !ttl && i + 1 < n) {
+            else if (f == "KEEPTTL" && !ttl && !keepttl)
+                keepttl = true;
+            else if ((f == "EX" || f == "PX") && !ttl && !keepttl && i + 1 < n) {
                 auto deadline = expiry(a[++i], now, f == "EX");
                 if (!deadline || !*deadline)
                     return "-ERR invalid expire time in set\r\n";
@@ -215,12 +319,141 @@ std::string execute(Engine& db, const Args& a, uint64_t now, bool resp3) {
             } else
                 return syntax;
         }
-        if ((nx || xx) && bool(db.get(key, now)) == nx)
+        std::optional<Record> existing;
+        if (nx || xx || keepttl)
+            existing = db.get(key, now);
+        if ((nx || xx) && bool(existing) == nx)
             return nil;
+        if (keepttl) {
+            ttl = existing ? existing->expires : 0;
+        } else if (!ttl) {
+            bool overflowed = false;
+            if (auto def = namespace_default_deadline(ns, key, now, overflowed))
+                ttl = *def;
+            else if (overflowed)
+                return "-ERR invalid expire time in set\r\n";
+        }
         db.put({key, a[2], ttl});
         return "+OK\r\n";
     }
+    if (op == "INCRLIMIT") {
+        if (n != 4 && n != 6)
+            return syntax;
+        int64_t delta = 0, limit = 0;
+        if (!number(a[2], delta) || !number(a[3], limit))
+            return range;
+        if (delta <= 0 || limit <= 0)
+            return "-ERR delta and limit must be positive integers\r\n";
+        std::optional<uint64_t> explicit_deadline;
+        if (n == 6) {
+            auto unit = upper(a[4]);
+            if (unit != "EX" && unit != "PX")
+                return syntax;
+            auto deadline = expiry(a[5], now, unit == "EX");
+            if (!deadline || !*deadline)
+                return "-ERR invalid expire time in incrlimit\r\n";
+            explicit_deadline = *deadline;
+        }
+        auto r = db.get(key, now);
+        int64_t cur = 0;
+        if (r && (!number(r->value, cur) || std::to_string(cur) != r->value))
+            return range;
+        int64_t next = 0;
+        if (__builtin_add_overflow(cur, delta, &next))
+            return "-ERR increment or decrement would overflow\r\n";
+        if (next <= limit) {
+            uint64_t ttl = 0;
+            if (explicit_deadline) {
+                ttl = *explicit_deadline;
+            } else if (r) {
+                ttl = r->expires;
+            } else {
+                bool overflowed = false;
+                if (auto def = namespace_default_deadline(ns, key, now, overflowed))
+                    ttl = *def;
+                else if (overflowed)
+                    return "-ERR invalid expire time in incrlimit\r\n";
+            }
+            int64_t remaining = 0;
+            if (__builtin_sub_overflow(limit, next, &remaining))
+                return "-ERR increment or decrement would overflow\r\n";
+            db.put({key, std::to_string(next), ttl});
+            return "*3\r\n" + integer(1) + integer(next) + integer(remaining);
+        }
+        int64_t remaining = 0;
+        if (cur < limit && __builtin_sub_overflow(limit, cur, &remaining))
+            return "-ERR increment or decrement would overflow\r\n";
+        return "*3\r\n" + integer(0) + integer(cur) + integer(remaining);
+    }
+    if (op == "TOUCHTTL") {
+        if (n != 4)
+            return syntax;
+        auto unit = upper(a[2]);
+        if (unit != "EX" && unit != "PX")
+            return syntax;
+        auto deadline = expiry(a[3], now, unit == "EX");
+        if (!deadline || !*deadline)
+            return "-ERR invalid expire time in touchttl\r\n";
+        auto r = db.get(key, now);
+        if (!r)
+            return integer(0);
+        r->expires = *deadline;
+        db.put(*r);
+        return integer(1);
+    }
+    if (op == "CAS") {
+        if (n != 4 && n != 6)
+            return syntax;
+        uint64_t expected = 0;
+        if (!parse_version(a[2], expected))
+            return range;
+        if (a[3].size() > 8192)
+            return "-ERR value exceeds 8192 bytes\r\n";
+        std::optional<uint64_t> explicit_deadline;
+        if (n == 6) {
+            auto unit = upper(a[4]);
+            if (unit != "EX" && unit != "PX")
+                return syntax;
+            auto deadline = expiry(a[5], now, unit == "EX");
+            if (!deadline || !*deadline)
+                return "-ERR invalid expire time in cas\r\n";
+            explicit_deadline = *deadline;
+        }
+        auto r = db.get(key, now);
+        const uint64_t cur_ver = r ? record_version(r->value, r->expires) : 0;
+        if (cur_ver != expected)
+            return "*2\r\n" + integer(0) + bulk(std::to_string(cur_ver));
+        uint64_t ttl = 0;
+        if (explicit_deadline) {
+            ttl = *explicit_deadline;
+        } else if (r) {
+            ttl = r->expires;
+        } else {
+            bool overflowed = false;
+            if (auto def = namespace_default_deadline(ns, key, now, overflowed))
+                ttl = *def;
+            else if (overflowed)
+                return "-ERR invalid expire time in cas\r\n";
+        }
+        db.put({key, a[3], ttl});
+        const uint64_t new_ver = record_version(a[3], ttl);
+        return "*2\r\n" + integer(1) + bulk(std::to_string(new_ver));
+    }
     auto r = db.get(key, now);
+    if (op == "GETMETA" && n == 2) {
+        if (!r)
+            return nil;
+        int64_t pttl_ms = -1;
+        if (r->expires) {
+            const uint64_t rem = r->expires - now;
+            if (rem > static_cast<uint64_t>(INT64_MAX))
+                return range;
+            pttl_ms = static_cast<int64_t>(rem);
+        }
+        const uint64_t ver = record_version(r->value, r->expires);
+        return "*4\r\n" + bulk(r->value) + integer(pttl_ms) + bulk(std::to_string(ver)) +
+               integer(static_cast<int64_t>(r->value.size()));
+    }
     if ((op == "GET" || op == "GETDEL") && n == 2) {
         if (!r)
             return nil;
