@@ -4,97 +4,141 @@
 #include <uv.h>
 #include <raft.h>
 #include <raft/uv.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static struct raft node;
-static struct raft_uv_transport transport;
-static struct raft_io io;
-static struct raft_fsm machine;
-static apply_fn apply_state;
-static save_fn save_state;
-static load_fn load_state;
+struct ConsensusGroup {
+    struct raft node;
+    struct raft_uv_transport transport;
+    struct raft_io io;
+    struct raft_fsm machine;
+    void* context;
+    apply_fn apply_cb;
+    save_fn save_cb;
+    load_fn load_cb;
+};
 
 void* consensus_alloc(size_t len) {
     return raft_malloc(len);
 }
-static int apply(struct raft_fsm* f, const struct raft_buffer* b, void** result) {
-    return apply_state(f->data, b->base, b->len, result) ? RAFT_MALFORMED : 0;
+
+static int fsm_apply(struct raft_fsm* f, const struct raft_buffer* b, void** result) {
+    struct ConsensusGroup* g = f->data;
+    return g->apply_cb(g->context, b->base, b->len, result) ? RAFT_MALFORMED : 0;
 }
-static int snapshot(struct raft_fsm* f, struct raft_buffer** out, unsigned* n) {
+
+static int fsm_snapshot(struct raft_fsm* f, struct raft_buffer** out, unsigned* n) {
+    struct ConsensusGroup* g = f->data;
     *out = raft_malloc(sizeof(struct raft_buffer));
     if (!*out)
         return RAFT_NOMEM;
-    if (save_state(f->data, &(*out)->base, &(*out)->len)) {
+    if (g->save_cb(g->context, &(*out)->base, &(*out)->len)) {
         raft_free(*out);
         return RAFT_NOMEM;
     }
     *n = 1;
     return 0;
 }
-static int restore(struct raft_fsm* f, struct raft_buffer* b) {
-    if (load_state(f->data, b->base, b->len))
+
+static int fsm_restore(struct raft_fsm* f, struct raft_buffer* b) {
+    struct ConsensusGroup* g = f->data;
+    if (g->load_cb(g->context, b->base, b->len))
         return RAFT_MALFORMED;
     raft_free(b->base);
     return 0;
 }
-#define check(op) checked((op), #op)
-static void checked(int rc, const char* operation) {
+
+#define check_group(g, op) checked_group((g), (op), #op)
+static void checked_group(struct ConsensusGroup* g, int rc, const char* operation) {
     if (rc) {
-        fprintf(stderr, "Raft %s: %s (%s)\n", operation, raft_strerror(rc), io.errmsg);
+        fprintf(stderr, "Raft %s: %s (%s)\n", operation, raft_strerror(rc), g->io.errmsg);
         exit(2);
     }
 }
-void consensus_init(int id, int base, const char* const hosts[], const char* dir, void* context,
-                    apply_fn apply_cb, save_fn save, load_fn load) {
-    apply_state = apply_cb;
-    save_state = save;
-    load_state = load;
-    transport.version = 1;
-    io.version = 1;
-    machine.version = 1;
-    machine.data = context;
-    machine.apply = apply;
-    machine.snapshot = snapshot;
-    machine.restore = restore;
+
+ConsensusGroup* consensus_open(int id, int raft_base_port, const char* const hosts[],
+                               const char* dir, void* context,
+                               apply_fn apply_cb, save_fn save_cb, load_fn load_cb) {
+    struct ConsensusGroup* g = calloc(1, sizeof *g);
+    if (!g) {
+        fprintf(stderr, "Raft alloc failed\n");
+        exit(2);
+    }
+    g->context = context;
+    g->apply_cb = apply_cb;
+    g->save_cb = save_cb;
+    g->load_cb = load_cb;
+    g->transport.version = 1;
+    g->io.version = 1;
+    g->machine.version = 1;
+    g->machine.data = g;
+    g->machine.apply = fsm_apply;
+    g->machine.snapshot = fsm_snapshot;
+    g->machine.restore = fsm_restore;
+
     uv_loop_t* loop = uv_default_loop();
-    check(raft_uv_tcp_init(&transport, loop));
-    check(raft_uv_init(&io, loop, dir, &transport));
+    check_group(g, raft_uv_tcp_init(&g->transport, loop));
+    check_group(g, raft_uv_init(&g->io, loop, dir, &g->transport));
+
     char address[64];
-    snprintf(address, sizeof address, "%s:%d", hosts[id - 1], base + id);
-    check(raft_init(&node, &io, &machine, id, address));
+    snprintf(address, sizeof address, "%s:%d", hosts[id - 1], raft_base_port + id);
+    check_group(g, raft_init(&g->node, &g->io, &g->machine, id, address));
+
     struct raft_configuration conf;
     raft_configuration_init(&conf);
     for (int i = 1; i <= 3; ++i) {
-        snprintf(address, sizeof address, "%s:%d", hosts[i - 1], base + i);
-        check(raft_configuration_add(&conf, i, address, RAFT_VOTER));
+        snprintf(address, sizeof address, "%s:%d", hosts[i - 1], raft_base_port + i);
+        check_group(g, raft_configuration_add(&conf, i, address, RAFT_VOTER));
     }
-    int rc = raft_bootstrap(&node, &conf);
+    int rc = raft_bootstrap(&g->node, &conf);
     if (rc != RAFT_CANTBOOTSTRAP)
-        check(rc);
+        check_group(g, rc);
     raft_configuration_close(&conf);
-    raft_set_pre_vote(&node, true);
-    raft_set_snapshot_threshold(&node, 64);
-    raft_set_snapshot_trailing(&node, 16);
-    check(raft_start(&node));
+
+    raft_set_pre_vote(&g->node, true);
+    raft_set_snapshot_threshold(&g->node, 64);
+    raft_set_snapshot_trailing(&g->node, 16);
+    check_group(g, raft_start(&g->node));
+    return g;
 }
-int consensus_leader(void) {
-    return raft_state(&node) == RAFT_LEADER;
+
+int consensus_is_leader(const ConsensusGroup* g) {
+    return raft_state((struct raft*)&g->node) == RAFT_LEADER;
 }
+
+int consensus_leader_id(const ConsensusGroup* g) {
+    raft_id id = 0;
+    const char* addr = NULL;
+    raft_leader((struct raft*)&g->node, &id, &addr);
+    return (int)id;
+}
+
+uint64_t consensus_term(const ConsensusGroup* g) {
+    return (uint64_t)g->node.current_term;
+}
+
+uint64_t consensus_last_applied(const ConsensusGroup* g) {
+    return (uint64_t)g->node.last_applied;
+}
+
 void consensus_poll(void) {
     uv_run(uv_default_loop(), UV_RUN_NOWAIT);
 }
+
 struct proposal {
     struct raft_apply request;
     void* client;
     done_fn done;
 };
-static void applied(struct raft_apply* req, int status, void* result) {
+
+static void on_applied(struct raft_apply* req, int status, void* result) {
     struct proposal* p = req->data;
     p->done(p->client, status, result);
     free(p);
 }
-int consensus_submit(const char* data, size_t n, void* client, done_fn done) {
+
+int consensus_submit(ConsensusGroup* g, const char* data, size_t n, void* client, done_fn done) {
     struct proposal* p = calloc(1, sizeof *p);
     if (!p)
         return RAFT_NOMEM;
@@ -107,10 +151,114 @@ int consensus_submit(const char* data, size_t n, void* client, done_fn done) {
     p->request.data = p;
     p->client = client;
     p->done = done;
-    int rc = raft_apply(&node, &p->request, &buf, 1, applied);
+    int rc = raft_apply(&g->node, &p->request, &buf, 1, on_applied);
     if (rc) {
         raft_free(buf.base);
         free(p);
     }
     return rc;
+}
+
+struct barrier_req {
+    struct raft_barrier request;
+    void* client;
+    barrier_fn done;
+};
+
+static void on_barrier(struct raft_barrier* req, int status) {
+    struct barrier_req* b = req->data;
+    b->done(b->client, status);
+    free(b);
+}
+
+int consensus_barrier(ConsensusGroup* g, void* client, barrier_fn done) {
+    struct barrier_req* b = calloc(1, sizeof *b);
+    if (!b)
+        return RAFT_NOMEM;
+    b->request.data = b;
+    b->client = client;
+    b->done = done;
+    int rc = raft_barrier(&g->node, &b->request, on_barrier);
+    if (rc)
+        free(b);
+    return rc;
+}
+
+struct change_req {
+    struct raft_change request;
+    ConsensusGroup* group;
+    int voter_id;
+    int promote;
+    void* client;
+    barrier_fn done;
+};
+
+static void on_change_done(struct raft_change* req, int status) {
+    struct change_req* c = req->data;
+    if (!status && c->promote) {
+        c->promote = 0;
+        int rc = raft_assign(&c->group->node, &c->request, (raft_id)c->voter_id,
+                             RAFT_VOTER, on_change_done);
+        if (!rc)
+            return;
+        status = rc;
+    }
+    c->done(c->client, status);
+    free(c);
+}
+
+int consensus_add_voter(ConsensusGroup* g, int id, const char* addr, void* client, barrier_fn done) {
+    struct change_req* c = calloc(1, sizeof *c);
+    if (!c)
+        return RAFT_NOMEM;
+    c->request.data = c;
+    c->group = g;
+    c->voter_id = id;
+    c->promote = 1;
+    c->client = client;
+    c->done = done;
+    int rc = raft_add(&g->node, &c->request, (raft_id)id, addr, on_change_done);
+    if (rc)
+        free(c);
+    return rc;
+}
+
+int consensus_remove_voter(ConsensusGroup* g, int id, void* client, barrier_fn done) {
+    struct change_req* c = calloc(1, sizeof *c);
+    if (!c)
+        return RAFT_NOMEM;
+    c->request.data = c;
+    c->group = g;
+    c->voter_id = id;
+    c->promote = 0;
+    c->client = client;
+    c->done = done;
+    int rc = raft_remove(&g->node, &c->request, (raft_id)id, on_change_done);
+    if (rc)
+        free(c);
+    return rc;
+}
+
+size_t consensus_voters(const ConsensusGroup* g, char* out, size_t cap) {
+    size_t pos = 0;
+    const struct raft_configuration* conf = &g->node.configuration;
+    for (unsigned i = 0; i < conf->n; ++i) {
+        const struct raft_server* s = &conf->servers[i];
+        const char* role = s->role == RAFT_VOTER ? "voter"
+                         : s->role == RAFT_STANDBY ? "standby" : "spare";
+        int wrote = snprintf(out + pos, pos < cap ? cap - pos : 0,
+                             "%s%llu:%s:%s", i ? "," : "",
+                             (unsigned long long)s->id,
+                             s->address ? s->address : "", role);
+        if (wrote < 0)
+            break;
+        pos += (size_t)wrote;
+        if (pos >= cap) {
+            pos = cap ? cap - 1 : 0;
+            break;
+        }
+    }
+    if (cap)
+        out[pos] = '\0';
+    return pos;
 }

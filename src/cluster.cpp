@@ -1,25 +1,36 @@
 // SPDX-License-Identifier: BUSL-1.1
-// Experimental three-voter cluster with loopback clients. The Raft log is authoritative.
-#include "resp.hpp"
+// Multi-group partitioned Raft cluster node with leader-lease / ReadIndex reads,
+// Redis Cluster -MOVED routing, online cross-group slot rebalancing, AUTH, and native TLS 1.3 mTLS.
+#include "cluster_topology.hpp"
 #include "consensus.h"
+#include "resp.hpp"
+#ifdef TOWER_SERVER_TLS
+#include "native_tls.hpp"
+#endif
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/file.h>
 #include <unistd.h>
+#include <array>
 #include <cerrno>
 #include <chrono>
-#include <system_error>
+#include <csignal>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <map>
-#include <array>
-#include <csignal>
+#include <memory>
+#include <set>
+#include <system_error>
+#include <vector>
+
 using namespace tower;
+using namespace tower::cluster;
 
 namespace {
 uint64_t time_ms() { return monotonic_wall_ms(); }
+
 size_t env_size(const char* name, size_t fallback, size_t lo, size_t hi) {
     auto* v = std::getenv(name);
     if (!v || !*v)
@@ -29,6 +40,7 @@ size_t env_size(const char* name, size_t fallback, size_t lo, size_t hi) {
         throw std::invalid_argument(std::string("out-of-range ") + name);
     return n;
 }
+
 bool constant_time_equal(View a, View b) {
     if (a.size() != b.size())
         return false;
@@ -37,19 +49,7 @@ bool constant_time_equal(View a, View b) {
         diff |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i]);
     return diff == 0;
 }
-void append64(std::string& data, uint64_t n) {
-    for (int i = 0; i < 8; ++i)
-        data.push_back(char(n >> (i * 8)));
-}
-uint64_t take(View& data) {
-    if (data.size() < 8)
-        throw std::runtime_error("short u64");
-    uint64_t n = 0;
-    for (int i = 0; i < 8; ++i)
-        n |= uint64_t((unsigned char)data[i]) << (8 * i);
-    data.remove_prefix(8);
-    return n;
-}
+
 struct Shard {
     std::unique_ptr<Device> io;
     std::unique_ptr<Engine> db;
@@ -68,76 +68,59 @@ struct Shard {
         db->enable_expiry_budget(8);
     }
 };
-struct State {
+
+struct ClusterNode;
+
+struct GroupState {
+    size_t group_id = 0;
+    ClusterNode* node = nullptr;
     std::array<Shard, 2> shards;
-    std::string owners = std::string(65536, 0);
+    std::string owners = std::string(total_slots, 0);
+    std::set<uint16_t> fenced_slots;
     std::string reply;
-    State() {
-        const size_t pages = env_size("TOWER_CLUSTER_PAGES", 131072, 1024, 1ULL << 26);
-        const size_t max_keys = env_size("TOWER_CLUSTER_KEYS", 8192, 64, 1ULL << 24);
+    uint64_t replicated_ops = 0;
+
+    GroupState(size_t gid, ClusterNode* owner_node, size_t pages, size_t max_keys)
+        : group_id(gid), node(owner_node) {
         for (size_t i = 0; i < owners.size(); ++i)
-            owners[i] = i % 2;
+            owners[i] = static_cast<char>(i % 2);
         for (auto& shard : shards) {
             shard.pages = pages;
             shard.max_keys = max_keys;
             shard.reset();
         }
     }
-    static size_t partition(View key) { return hash_key(key) >> 48; }
-    size_t owner(View key) const { return owners.at(partition(key)); }
-    std::string apply(const Args& a, uint64_t now) {
+
+    static uint16_t partition(View key) { return slot_of(key); }
+    size_t shard_owner(View key) const { return static_cast<unsigned char>(owners.at(partition(key))); }
+
+    size_t live_keys() const {
+        size_t total = 0;
+        for (const auto& s : shards)
+            total += s.db->size();
+        return total;
+    }
+
+    std::string read_local(const Args& a, uint64_t now) const {
         auto op = upper(a[0]);
-        if (op == "TOWER.SWEEP" && a.size() <= 2) {
-            size_t budget = a.size() == 2 ? std::min<size_t>(1024, std::stoull(a[1])) : 64;
-            uint64_t before = 0, after = 0;
-            for (auto& s : shards) {
-                before += s.db->expired;
-                s.db->maintain(now, budget);
-                after += s.db->expired;
-            }
-            return integer(int64_t(after - before));
-        }
         if (a.size() < 2)
             return "-ERR expected key\r\n";
-        size_t src = owner(a[1]);
-        auto& db = *shards[src].db;
         if (op == "TOWER.SLOT")
             return integer(int64_t(partition(a[1])));
+        if (op == "TOWER.GROUP")
+            return integer(int64_t(group_id));
+        size_t src = shard_owner(a[1]);
         if (op == "TOWER.OWNER")
-            return integer(src);
-        if (op == "TOWER.MOVE" && a.size() == 3 && (a[2] == "0" || a[2] == "1")) {
-            size_t target = a[2][0] - '0';
-            auto part = partition(a[1]);
-            if (src == target)
-                return integer(0);
-            auto& dst = *shards[target].db;
-            std::vector<Record> move, remove;
-            for (auto& r : db.records())
-                if (partition(r.key) == part) {
-                    if (r.expires && r.expires <= now) {
-                        remove.push_back({r.key, "", 0, true});
-                        continue;
-                    }
-                    move.push_back(r);
-                    remove.push_back({r.key, "", 0, true});
-                }
-            if (move.size() + dst.size() > shards[target].max_keys)
-                return "-OOM target full\r\n";
-            if (!move.empty())
-                dst.batch(std::move(move));
-            if (!remove.empty())
-                db.batch(std::move(remove));
-            owners[part] = target;
-            return integer(1);
-        }
-        if (op.starts_with("TOWER.") || op == "INFO" || op == "DBSIZE")
-            return "-ERR unsupported\r\n";
+            return integer(int64_t(src));
         if (auto stride = multi_key_stride(op))
             for (size_t i = 1; i < a.size(); i += stride)
-                if (owner(a[i]) != src)
+                if (shard_owner(a[i]) != src)
                     return "-CROSSSLOT shard boundary\r\n";
-        return execute(db, a, now, false);
+        return execute(*shards[src].db, a, now, false);
     }
+
+    std::string apply(const Args& a, uint64_t now);
+
     void compact(uint64_t now) {
         for (auto& s : shards)
             if (s.db->needs_cleaning() || s.db->copying()) {
@@ -146,48 +129,255 @@ struct State {
                     s.db->maintain(now, 64);
             }
     }
-    std::string snapshot() {
-        std::string image = "TWRRAFT1" + owners;
-        for (auto& shard : shards)
-            for (auto& r : shard.db->records()) {
-                append64(image, r.expires);
-                append64(image, r.key.size());
-                append64(image, r.value.size());
-                image += r.key;
-                image += r.value;
-            }
-        append64(image, hash_key(image));
-        return image;
+
+    std::string snapshot() const;
+    void restore(View image);
+};
+
+struct GroupRuntime {
+    size_t id = 0;
+    std::unique_ptr<GroupState> state;
+    ConsensusGroup* raft = nullptr;
+    LeaderLease lease;
+    uint64_t lease_reads = 0;
+    uint64_t barrier_reads = 0;
+
+    explicit GroupRuntime(size_t gid, uint64_t lease_ms) : id(gid), lease(lease_ms) {}
+};
+
+struct ClusterNode {
+    int node_id = 1;
+    int base_port = 17000;
+    bool emit_moved = false;
+    uint64_t lease_ms = 0;
+    ClusterTopology topology;
+    std::vector<std::unique_ptr<GroupRuntime>> groups;
+
+    ClusterNode(int id, int base, size_t group_count, uint64_t lease_duration_ms,
+                std::array<std::string, voters_per_group> hosts, bool force_moved)
+        : node_id(id), base_port(base), emit_moved(force_moved || group_count > 1),
+          lease_ms(lease_duration_ms), topology(group_count, base, std::move(hosts)) {}
+
+    std::vector<int> leader_ids() const {
+        std::vector<int> ids;
+        ids.reserve(groups.size());
+        for (const auto& g : groups)
+            ids.push_back(consensus_leader_id(g->raft));
+        return ids;
     }
-    void restore(View image) {
-        if (!image.starts_with("TWRRAFT1") || image.size() < 65552)
-            throw std::runtime_error("invalid cluster snapshot");
-        auto end = image.substr(image.size() - 8);
-        image.remove_suffix(8);
-        if (take(end) != hash_key(image))
-            throw std::runtime_error("cluster checksum");
-        owners = image.substr(8, 65536);
-        for (unsigned char c : owners)
-            if (c > 1)
-                throw std::runtime_error("invalid owner");
-        image.remove_prefix(65544);
-        for (auto& s : shards)
-            s.reset();
-        while (!image.empty()) {
-            auto expires = take(image), k = take(image), v = take(image);
-            if (k > 256 || v > 8192 || k + v > image.size())
-                throw std::runtime_error("bad record");
-            auto key = image.substr(0, k);
-            shards[owner(key)].db->put(
-                {std::string(key), std::string(image.substr(k, v)), expires});
-            image.remove_prefix(k + v);
-        }
+
+    void sync_slot_assignment(uint16_t slot, uint8_t dst_group, uint64_t new_epoch) {
+        if (dst_group < topology.group_count)
+            topology.reassign_slot(slot, dst_group, new_epoch);
+    }
+
+    std::string redirect_reply(uint16_t slot, size_t gid) const {
+        if (!emit_moved)
+            return "-TRYAGAIN contact elected leader\r\n";
+        int lid = consensus_leader_id(groups[gid]->raft);
+        return topology.moved_reply(slot, lid);
     }
 };
-int apply(void* ctx, const char* bytes, size_t n, void** result) {
-    auto& state = *static_cast<State*>(ctx);
+
+std::string GroupState::apply(const Args& a, uint64_t now) {
+    ++replicated_ops;
+    auto op = upper(a[0]);
+    if (op == "TOWER.SWEEP" && a.size() <= 2) {
+        size_t budget = a.size() == 2 ? std::min<size_t>(1024, std::stoull(a[1])) : 64;
+        uint64_t before = 0, after = 0;
+        for (auto& s : shards) {
+            before += s.db->expired;
+            s.db->maintain(now, budget);
+            after += s.db->expired;
+        }
+        return integer(int64_t(after - before));
+    }
+    // Phase 1 of online cross-group rebalancing: fence slot & export live records.
+    if (op == "TOWER.FENCE" && a.size() == 4) {
+        uint16_t slot = static_cast<uint16_t>(std::stoul(a[1]));
+        uint8_t dst_group = static_cast<uint8_t>(std::stoul(a[2]));
+        uint64_t new_epoch = std::stoull(a[3]);
+        if (dst_group >= node->topology.group_count || dst_group == group_id)
+            return "-ERR invalid destination group\r\n";
+        if (new_epoch <= node->topology.epoch)
+            return "-ERR stale topology epoch\r\n";
+        fenced_slots.insert(slot);
+        SlotTransfer tx;
+        tx.slot = slot;
+        tx.src_group = static_cast<uint8_t>(group_id);
+        tx.dst_group = dst_group;
+        tx.new_epoch = new_epoch;
+        for (auto& s : shards)
+            for (const auto& r : s.db->records())
+                if (partition(r.key) == slot && (!r.expires || r.expires > now))
+                    tx.records.push_back(r);
+        return bulk(tx.encode());
+    }
+    // Phase 2 of online cross-group rebalancing: import checksummed records & bump epoch.
+    if (op == "TOWER.IMPORT" && a.size() == 2) {
+        SlotTransfer tx;
+        try {
+            tx = SlotTransfer::decode(a[1]);
+        } catch (const std::exception& e) {
+            return std::string("-ERR ") + e.what() + "\r\n";
+        }
+        if (tx.dst_group != group_id)
+            return "-ERR wrong destination group\r\n";
+        std::array<std::vector<Record>, 2> batches;
+        for (auto& r : tx.records) {
+            if (!r.expires || r.expires > now)
+                batches[shard_owner(r.key)].push_back(std::move(r));
+        }
+        for (size_t i = 0; i < 2; ++i)
+            if (batches[i].size() + shards[i].db->size() > shards[i].max_keys)
+                return "-OOM target shard full\r\n";
+        for (size_t i = 0; i < 2; ++i)
+            if (!batches[i].empty())
+                shards[i].db->batch(std::move(batches[i]));
+        fenced_slots.erase(tx.slot);
+        node->sync_slot_assignment(tx.slot, tx.dst_group, tx.new_epoch);
+        return integer(int64_t(tx.records.size()));
+    }
+    // Phase 3 of online cross-group rebalancing: cut over slot & tombstone source records.
+    if (op == "TOWER.COMMIT_MOVE" && a.size() == 5) {
+        uint16_t slot = static_cast<uint16_t>(std::stoul(a[1]));
+        uint8_t src_group = static_cast<uint8_t>(std::stoul(a[2]));
+        uint8_t dst_group = static_cast<uint8_t>(std::stoul(a[3]));
+        uint64_t new_epoch = std::stoull(a[4]);
+        if (src_group != group_id || dst_group >= node->topology.group_count || dst_group == src_group)
+            return "-ERR invalid source or destination group\r\n";
+        for (auto& s : shards) {
+            std::vector<Record> remove;
+            for (const auto& r : s.db->records())
+                if (partition(r.key) == slot)
+                    remove.push_back({r.key, "", 0, true});
+            if (!remove.empty())
+                s.db->batch(std::move(remove));
+        }
+        fenced_slots.erase(slot);
+        node->sync_slot_assignment(slot, dst_group, new_epoch);
+        return integer(1);
+    }
+    if (op == "TOWER.TOPOLOGY_SYNC" && a.size() == 4) {
+        uint16_t slot = static_cast<uint16_t>(std::stoul(a[1]));
+        uint8_t dst_group = static_cast<uint8_t>(std::stoul(a[2]));
+        uint64_t new_epoch = std::stoull(a[3]);
+        node->sync_slot_assignment(slot, dst_group, new_epoch);
+        return "+OK\r\n";
+    }
+    if (a.size() < 2)
+        return "-ERR expected key\r\n";
+    uint16_t slot = partition(a[1]);
+    if (op == "TOWER.SLOT")
+        return integer(int64_t(slot));
+    if (op == "TOWER.GROUP")
+        return integer(int64_t(node->topology.group_of_slot(slot)));
+    if (node->topology.group_of_slot(slot) != group_id)
+        return node->redirect_reply(slot, node->topology.group_of_slot(slot));
+    if (!is_read_only_command(op) && fenced_slots.contains(slot))
+        return "-TRYAGAIN slot migrating\r\n";
+
+    size_t src = shard_owner(a[1]);
+    auto& db = *shards[src].db;
+    if (op == "TOWER.OWNER")
+        return integer(int64_t(src));
+    if (op == "TOWER.MOVE" && a.size() == 3 && (a[2] == "0" || a[2] == "1")) {
+        size_t target = static_cast<size_t>(a[2][0] - '0');
+        if (src == target)
+            return integer(0);
+        auto& dst = *shards[target].db;
+        std::vector<Record> move, remove;
+        for (auto& r : db.records())
+            if (partition(r.key) == slot) {
+                if (r.expires && r.expires <= now) {
+                    remove.push_back({r.key, "", 0, true});
+                    continue;
+                }
+                move.push_back(r);
+                remove.push_back({r.key, "", 0, true});
+            }
+        if (move.size() + dst.size() > shards[target].max_keys)
+            return "-OOM target full\r\n";
+        if (!move.empty())
+            dst.batch(std::move(move));
+        if (!remove.empty())
+            db.batch(std::move(remove));
+        owners[slot] = static_cast<char>(target);
+        return integer(1);
+    }
+    if (op.starts_with("TOWER.") || op == "INFO" || op == "DBSIZE")
+        return "-ERR unsupported\r\n";
+    if (auto stride = multi_key_stride(op))
+        for (size_t i = 1; i < a.size(); i += stride) {
+            if (node->topology.group_of_key(a[i]) != group_id)
+                return "-CROSSSLOT group boundary\r\n";
+            if (shard_owner(a[i]) != src)
+                return "-CROSSSLOT shard boundary\r\n";
+        }
+    return execute(db, a, now, false);
+}
+
+std::string GroupState::snapshot() const {
+    // TWRRAFT2 includes topology map and fenced slots for multi-group durability.
+    std::string image = "TWRRAFT2" + owners;
+    image += node->topology.serialize_map();
+    append_u64(image, fenced_slots.size());
+    for (uint16_t s : fenced_slots)
+        append_u16(image, s);
+    for (const auto& shard : shards)
+        for (const auto& r : shard.db->records()) {
+            append_u64(image, r.expires);
+            append_u64(image, r.key.size());
+            append_u64(image, r.value.size());
+            image += r.key;
+            image += r.value;
+        }
+    append_u64(image, hash_key(image));
+    return image;
+}
+
+void GroupState::restore(View image) {
+    const bool v2 = image.starts_with("TWRRAFT2");
+    if ((!v2 && !image.starts_with("TWRRAFT1")) || image.size() < 65552)
+        throw std::runtime_error("invalid cluster snapshot");
+    auto end = image.substr(image.size() - 8);
+    image.remove_suffix(8);
+    if (take_u64(end) != hash_key(image))
+        throw std::runtime_error("cluster checksum");
+    owners = std::string(image.substr(8, total_slots));
+    for (unsigned char c : owners)
+        if (c > 1)
+            throw std::runtime_error("invalid owner");
+    image.remove_prefix(8 + total_slots);
+    fenced_slots.clear();
+    if (v2) {
+        ClusterTopology snap_topo(node->topology.group_count, node->base_port, node->topology.hosts);
+        snap_topo.restore_map(image);
+        if (snap_topo.epoch > node->topology.epoch) {
+            node->topology.slot_group = std::move(snap_topo.slot_group);
+            node->topology.epoch = snap_topo.epoch;
+        }
+        auto fenced_n = take_u64(image);
+        for (uint64_t i = 0; i < fenced_n; ++i)
+            fenced_slots.insert(take_u16(image));
+    }
+    for (auto& s : shards)
+        s.reset();
+    while (!image.empty()) {
+        auto expires = take_u64(image), k = take_u64(image), v = take_u64(image);
+        if (k > 256 || v > 8192 || k + v > image.size())
+            throw std::runtime_error("bad record");
+        auto key = image.substr(0, k);
+        shards[shard_owner(key)].db->put(
+            {std::string(key), std::string(image.substr(k, v)), expires});
+        image.remove_prefix(k + v);
+    }
+}
+
+int fsm_apply_cb(void* ctx, const char* bytes, size_t n, void** result) {
+    auto& state = *static_cast<GroupState*>(ctx);
     View data(bytes, n);
-    auto now = take(data);
+    auto now = take_u64(data);
     Args args;
     if (!parse(data, args))
         return 1;
@@ -200,8 +390,9 @@ int apply(void* ctx, const char* bytes, size_t n, void** result) {
     *result = &state.reply;
     return 0;
 }
-int snapshot(void* ctx, void** out, size_t* n) {
-    auto image = static_cast<State*>(ctx)->snapshot();
+
+int fsm_snapshot_cb(void* ctx, void** out, size_t* n) {
+    auto image = static_cast<GroupState*>(ctx)->snapshot();
     *out = consensus_alloc(image.size());
     if (!*out)
         return 1;
@@ -209,8 +400,9 @@ int snapshot(void* ctx, void** out, size_t* n) {
     *n = image.size();
     return 0;
 }
-int restore(void* ctx, const char* data, size_t n) {
-    static_cast<State*>(ctx)->restore({data, n});
+
+int fsm_restore_cb(void* ctx, const char* data, size_t n) {
+    static_cast<GroupState*>(ctx)->restore({data, n});
     return 0;
 }
 
@@ -218,19 +410,125 @@ struct Peer {
     std::string in, out;
     bool pending = false;
     bool auth = false;
+#ifdef TOWER_SERVER_TLS
+    std::unique_ptr<NativeTls> tls;
+#endif
 };
+
+struct SubmitCtx {
+    std::shared_ptr<Peer> peer;
+    GroupRuntime* group = nullptr;
+    uint64_t term = 0;
+};
+
+struct BarrierReadCtx {
+    std::shared_ptr<Peer> peer;
+    GroupRuntime* group = nullptr;
+    Args args;
+    uint64_t term = 0;
+    uint64_t started_ms = 0;
+};
+
+struct AdminChangeCtx {
+    std::shared_ptr<Peer> peer;
+};
+
+void on_submit_done(void* ctx, int status, const void* result) {
+    std::unique_ptr<SubmitCtx> ptr(static_cast<SubmitCtx*>(ctx));
+    ptr->peer->pending = false;
+    if (status || !result) {
+        if (ptr->group)
+            ptr->group->lease.revoke();
+        ptr->peer->out = "-TRYAGAIN quorum unavailable\r\n";
+    } else {
+        if (ptr->group && consensus_is_leader(ptr->group->raft))
+            ptr->group->lease.renew(consensus_term(ptr->group->raft), time_ms());
+        ptr->peer->out = *static_cast<const std::string*>(result);
+    }
+}
+
+void on_barrier_read_done(void* ctx, int status) {
+    std::unique_ptr<BarrierReadCtx> ptr(static_cast<BarrierReadCtx*>(ctx));
+    ptr->peer->pending = false;
+    auto* g = ptr->group;
+    if (status || !consensus_is_leader(g->raft) || consensus_term(g->raft) != ptr->term) {
+        g->lease.revoke();
+        ptr->peer->out = "-TRYAGAIN quorum unavailable\r\n";
+        return;
+    }
+    const auto now = time_ms();
+    g->lease.renew(ptr->term, now);
+    ++g->barrier_reads;
+    try {
+        ptr->peer->out = g->state->read_local(ptr->args, now);
+    } catch (const std::exception& e) {
+        ptr->peer->out = std::string("-ERR ") + e.what() + "\r\n";
+    }
+}
+
+void on_admin_change_done(void* ctx, int status) {
+    std::unique_ptr<AdminChangeCtx> ptr(static_cast<AdminChangeCtx*>(ctx));
+    ptr->peer->pending = false;
+    ptr->peer->out = status ? "-TRYAGAIN configuration change failed\r\n" : "+OK\r\n";
+}
+
 std::string cluster_password() {
     auto* p = std::getenv("TOWER_PASSWORD");
     return p ? std::string(p) : std::string();
 }
-void applied(void* ctx, int status, const void* result) {
-    std::unique_ptr<std::shared_ptr<Peer>> ptr(static_cast<std::shared_ptr<Peer>*>(ctx));
-    auto peer = *ptr;
-    peer->pending = false;
-    peer->out = status || !result ? "-TRYAGAIN quorum unavailable\r\n"
-                                  : *static_cast<const std::string*>(result);
+
+std::string format_info(const ClusterNode& node, bool tls_enabled) {
+    std::string body;
+    auto field = [&](const std::string& k, auto v) {
+        body += k + ":" + std::to_string(v) + "\r\n";
+    };
+    size_t leader_groups = 0, total_keys = 0;
+    uint64_t lease_reads = 0, barrier_reads = 0, replicated = 0;
+    for (const auto& g : node.groups) {
+        if (consensus_is_leader(g->raft))
+            ++leader_groups;
+        total_keys += g->state->live_keys();
+        lease_reads += g->lease_reads;
+        barrier_reads += g->barrier_reads;
+        replicated += g->state->replicated_ops;
+    }
+    body += "# Cluster\r\n";
+    field("node_id", node.node_id);
+    field("groups", node.groups.size());
+    field("leader_groups", leader_groups);
+    field("topology_epoch", node.topology.epoch);
+    field("lease_ms", node.lease_ms);
+    field("lease_reads", lease_reads);
+    field("barrier_reads", barrier_reads);
+    field("replicated_ops", replicated);
+    field("tls_enabled", tls_enabled ? 1 : 0);
+    field("keys", total_keys);
+    for (const auto& g : node.groups) {
+        std::string p = "group_" + std::to_string(g->id) + "_";
+        body += p + "role:" + (consensus_is_leader(g->raft) ? "leader" : "follower") + "\r\n";
+        field(p + "leader", consensus_leader_id(g->raft));
+        field(p + "term", consensus_term(g->raft));
+        field(p + "last_applied", consensus_last_applied(g->raft));
+        field(p + "keys", g->state->live_keys());
+        field(p + "lease_reads", g->lease_reads);
+        field(p + "barrier_reads", g->barrier_reads);
+    }
+    return bulk(body);
 }
-void handle(std::shared_ptr<Peer> c, const std::string& password) {
+
+void submit_to_group(std::shared_ptr<Peer> c, GroupRuntime& grp, View frame) {
+    auto payload = encode_raft_payload(time_ms(), frame);
+    auto* ctx = new SubmitCtx{c, &grp, consensus_term(grp.raft)};
+    c->pending = true;
+    int rc = consensus_submit(grp.raft, payload.data(), payload.size(), ctx, on_submit_done);
+    if (rc) {
+        c->pending = false;
+        c->out = "-TRYAGAIN command rejected\r\n";
+        delete ctx;
+    }
+}
+
+void handle(std::shared_ptr<Peer> c, ClusterNode& node, const std::string& password, bool tls_enabled) {
     Args args;
     auto n = parse(c->in, args);
     if (!n)
@@ -238,9 +536,14 @@ void handle(std::shared_ptr<Peer> c, const std::string& password) {
     auto frame = c->in.substr(0, n);
     c->in.erase(0, n);
     const auto op = upper(args[0]);
+
     if (!password.empty() && !c->auth) {
         if (op == "AUTH" && args.size() == 2 && constant_time_equal(args[1], password)) {
             c->auth = true;
+#ifdef TOWER_SERVER_TLS
+            if (c->tls)
+                c->tls->authenticated();
+#endif
             c->out = "+OK\r\n";
         } else {
             c->out = op == "AUTH" ? "-WRONGPASS invalid password\r\n"
@@ -252,29 +555,237 @@ void handle(std::shared_ptr<Peer> c, const std::string& password) {
         c->out = password.empty() ? "-ERR Client sent AUTH, but no password is set\r\n" : "+OK\r\n";
         return;
     }
+    if (op == "PING") {
+        c->out = args.size() == 2 ? bulk(args[1]) : "+PONG\r\n";
+        return;
+    }
+    if (op == "INFO") {
+        c->out = format_info(node, tls_enabled);
+        return;
+    }
+    if (op == "CLUSTER" && args.size() >= 2 && upper(args[1]) == "SLOTS") {
+        c->out = node.topology.cluster_slots_resp(node.leader_ids());
+        return;
+    }
+    if (op == "TOWER.TOPOLOGY") {
+        c->out = bulk(node.topology.summary(node.leader_ids()));
+        return;
+    }
+    if (op == "TOWER.ROLES") {
+        std::string text;
+        for (const auto& g : node.groups) {
+            text += "g" + std::to_string(g->id) + ":" +
+                    (consensus_is_leader(g->raft) ? "leader" : "follower") +
+                    ":term=" + std::to_string(consensus_term(g->raft)) +
+                    ":applied=" + std::to_string(consensus_last_applied(g->raft)) +
+                    ":leader_id=" + std::to_string(consensus_leader_id(g->raft)) + "\n";
+        }
+        c->out = bulk(text);
+        return;
+    }
     if (op == "ROLE") {
-        c->out = consensus_leader() ? "+leader\r\n" : "+follower\r\n";
+        size_t gid = 0;
+        if (args.size() == 2) {
+            gid = std::stoull(args[1]);
+            if (gid >= node.groups.size()) {
+                c->out = "-ERR invalid group\r\n";
+                return;
+            }
+        }
+        c->out = consensus_is_leader(node.groups[gid]->raft) ? "+leader\r\n" : "+follower\r\n";
         return;
     }
-    if (!consensus_leader()) {
-        c->out = "-TRYAGAIN contact elected leader\r\n";
+    if (op == "TOWER.CLUSTER" && args.size() >= 2) {
+        auto sub = upper(args[1]);
+        if (sub == "VOTERS") {
+            size_t gid = args.size() >= 3 ? std::stoull(args[2]) : 0;
+            if (gid >= node.groups.size()) {
+                c->out = "-ERR invalid group\r\n";
+                return;
+            }
+            char buf[1024];
+            auto len = consensus_voters(node.groups[gid]->raft, buf, sizeof(buf));
+            c->out = bulk(View(buf, len));
+            return;
+        }
+        if (sub == "ADD-VOTER" && args.size() == 5) {
+            size_t gid = std::stoull(args[2]);
+            int vid = std::stoi(args[3]);
+            if (gid >= node.groups.size() || vid < 1) {
+                c->out = "-ERR invalid group or voter id\r\n";
+                return;
+            }
+            auto& grp = *node.groups[gid];
+            if (!consensus_is_leader(grp.raft)) {
+                c->out = "-TRYAGAIN contact elected leader\r\n";
+                return;
+            }
+            auto* ctx = new AdminChangeCtx{c};
+            c->pending = true;
+            if (consensus_add_voter(grp.raft, vid, args[4].c_str(), ctx, on_admin_change_done)) {
+                c->pending = false;
+                c->out = "-TRYAGAIN add-voter rejected\r\n";
+                delete ctx;
+            }
+            return;
+        }
+        if (sub == "REMOVE-VOTER" && args.size() == 4) {
+            size_t gid = std::stoull(args[2]);
+            int vid = std::stoi(args[3]);
+            if (gid >= node.groups.size() || vid < 1) {
+                c->out = "-ERR invalid group or voter id\r\n";
+                return;
+            }
+            auto& grp = *node.groups[gid];
+            if (!consensus_is_leader(grp.raft)) {
+                c->out = "-TRYAGAIN contact elected leader\r\n";
+                return;
+            }
+            auto* ctx = new AdminChangeCtx{c};
+            c->pending = true;
+            if (consensus_remove_voter(grp.raft, vid, ctx, on_admin_change_done)) {
+                c->pending = false;
+                c->out = "-TRYAGAIN remove-voter rejected\r\n";
+                delete ctx;
+            }
+            return;
+        }
+        c->out = "-ERR unknown TOWER.CLUSTER subcommand\r\n";
         return;
     }
-    std::string payload;
-    append64(payload, time_ms());
-    payload += frame;
-    payload.resize((payload.size() + 7) / 8 * 8, 0);
-    auto p = new std::shared_ptr<Peer>(c);
-    c->pending = true;
-    int rc = consensus_submit(payload.data(), payload.size(), p, applied);
-    if (rc) {
-        c->pending = false;
-        c->out = "-TRYAGAIN command rejected\r\n";
-        delete p;
+
+    // Cross-group rebalancing commands target an explicit group by slot or payload.
+    if (op == "TOWER.FENCE" && args.size() == 4) {
+        uint16_t slot = static_cast<uint16_t>(std::stoul(args[1]));
+        size_t gid = node.topology.group_of_slot(slot);
+        auto& grp = *node.groups[gid];
+        if (!consensus_is_leader(grp.raft)) {
+            c->out = node.redirect_reply(slot, gid);
+            return;
+        }
+        submit_to_group(c, grp, frame);
+        return;
     }
+    if (op == "TOWER.IMPORT" && args.size() == 2) {
+        SlotTransfer tx;
+        try {
+            tx = SlotTransfer::decode(args[1]);
+        } catch (const std::exception& e) {
+            c->out = std::string("-ERR ") + e.what() + "\r\n";
+            return;
+        }
+        if (tx.dst_group >= node.groups.size()) {
+            c->out = "-ERR invalid destination group\r\n";
+            return;
+        }
+        auto& grp = *node.groups[tx.dst_group];
+        if (!consensus_is_leader(grp.raft)) {
+            c->out = node.redirect_reply(tx.slot, tx.dst_group);
+            return;
+        }
+        submit_to_group(c, grp, frame);
+        return;
+    }
+    if (op == "TOWER.COMMIT_MOVE" && args.size() == 5) {
+        uint16_t slot = static_cast<uint16_t>(std::stoul(args[1]));
+        size_t gid = std::stoull(args[2]);
+        if (gid >= node.groups.size()) {
+            c->out = "-ERR invalid source group\r\n";
+            return;
+        }
+        auto& grp = *node.groups[gid];
+        if (!consensus_is_leader(grp.raft)) {
+            c->out = node.redirect_reply(slot, gid);
+            return;
+        }
+        submit_to_group(c, grp, frame);
+        return;
+    }
+    if (op == "TOWER.TOPOLOGY_SYNC" && args.size() == 5) {
+        size_t gid = std::stoull(args[4]);
+        if (gid >= node.groups.size()) {
+            c->out = "-ERR invalid group\r\n";
+            return;
+        }
+        auto& grp = *node.groups[gid];
+        if (!consensus_is_leader(grp.raft)) {
+            c->out = "-TRYAGAIN contact elected leader\r\n";
+            return;
+        }
+        // Replicate 4-arg TOWER.TOPOLOGY_SYNC <slot> <dst_group> <epoch> into group gid.
+        std::string sync_frame = "*4\r\n" + bulk("TOWER.TOPOLOGY_SYNC") + bulk(args[1]) +
+                                 bulk(args[2]) + bulk(args[3]);
+        submit_to_group(c, grp, sync_frame);
+        return;
+    }
+    if (op == "TOWER.SWEEP" && args.size() <= 3) {
+        size_t gid = args.size() == 3 ? std::stoull(args[2]) : 0;
+        if (gid >= node.groups.size()) {
+            c->out = "-ERR invalid group\r\n";
+            return;
+        }
+        auto& grp = *node.groups[gid];
+        if (!consensus_is_leader(grp.raft)) {
+            c->out = "-TRYAGAIN contact elected leader\r\n";
+            return;
+        }
+        std::string sweep_frame = args.size() >= 2
+                                      ? "*2\r\n" + bulk("TOWER.SWEEP") + bulk(args[1])
+                                      : "*1\r\n" + bulk("TOWER.SWEEP");
+        submit_to_group(c, grp, sweep_frame);
+        return;
+    }
+
+    // Route keyed commands to their owning consensus group.
+    size_t gid = 0;
+    uint16_t slot = 0;
+    if (args.size() >= 2 && is_keyed_command(op)) {
+        slot = slot_of(args[1]);
+        gid = node.topology.group_of_slot(slot);
+        if (auto stride = multi_key_stride(op))
+            for (size_t i = 1; i < args.size(); i += stride)
+                if (node.topology.group_of_key(args[i]) != gid) {
+                    c->out = "-CROSSSLOT group boundary\r\n";
+                    return;
+                }
+    }
+
+    auto& grp = *node.groups[gid];
+    if (!consensus_is_leader(grp.raft)) {
+        grp.lease.revoke();
+        c->out = args.size() >= 2 && is_keyed_command(op)
+                     ? node.redirect_reply(slot, gid)
+                     : "-TRYAGAIN contact elected leader\r\n";
+        return;
+    }
+
+    // Fast path: leader-lease or ReadIndex (raft_barrier) read without Raft log append.
+    if (node.lease_ms > 0 && is_read_only_command(op) && args.size() >= 2) {
+        const auto now = time_ms();
+        const auto term = consensus_term(grp.raft);
+        if (grp.lease.active(term, true, now)) {
+            ++grp.lease_reads;
+            c->out = grp.state->read_local(args, now);
+            return;
+        }
+        auto* ctx = new BarrierReadCtx{c, &grp, std::move(args), term, now};
+        c->pending = true;
+        if (consensus_barrier(grp.raft, ctx, on_barrier_read_done)) {
+            c->pending = false;
+            c->out = "-TRYAGAIN barrier rejected\r\n";
+            delete ctx;
+        }
+        return;
+    }
+
+    submit_to_group(c, grp, frame);
 }
-void verify_identity(int dir, int id, int base, const char* const hosts[]) {
-    std::string expected = "tower-raft-1 " + std::to_string(id) + " " + std::to_string(base);
+
+void verify_identity(int dir, int id, int base, size_t groups, const char* const hosts[]) {
+    std::string expected = (groups == 1 ? "tower-raft-1 " : "tower-raft-2 ") +
+                           std::to_string(id) + " " + std::to_string(base);
+    if (groups > 1)
+        expected += " g=" + std::to_string(groups);
     for (int i = 0; i < 3; ++i)
         expected += " " + std::string(hosts[i]);
     expected += "\n";
@@ -295,13 +806,30 @@ void verify_identity(int dir, int id, int base, const char* const hosts[]) {
     close(fd);
 }
 
-void serve(int port) {
+void serve(ClusterNode& node, const std::string& bind_ip, int port) {
+    const std::string password = cluster_password();
+    in_addr bind_addr{};
+    bind_addr.s_addr = htonl(INADDR_LOOPBACK);
+    bool tls_enabled = false;
+#ifdef TOWER_SERVER_TLS
+    NativeTls::Context tls_ctx;
+    TlsAdmission admission(64, false);
+    if (auto* pem = std::getenv("TOWER_SERVER_PEM"); pem && *pem) {
+        tls_ctx = NativeTls::configure(bind_ip, bind_addr, !password.empty());
+        tls_enabled = true;
+    } else
+#endif
+    {
+        if (inet_pton(AF_INET, bind_ip.c_str(), &bind_addr) != 1)
+            throw std::invalid_argument("invalid --bind IPv4 address");
+    }
+
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0), one = 1;
     if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)))
         throw std::system_error(errno, std::generic_category(), "create client listener");
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_addr = bind_addr;
     addr.sin_port = htons(port);
     if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)))
         throw std::system_error(errno, std::generic_category(),
@@ -309,49 +837,122 @@ void serve(int port) {
     if (listen(fd, 64))
         throw std::system_error(errno, std::generic_category(),
                                 "listen on client port " + std::to_string(port));
-    const std::string password = cluster_password();
+
     std::map<int, std::shared_ptr<Peer>> peers;
     while (true) {
         consensus_poll();
+        bool buffered = false;
         std::vector<pollfd> pollset{{fd, POLLIN, 0}};
-        for (auto& [sock, p] : peers)
-            pollset.push_back({sock, short(p->pending ? 0 : p->out.empty() ? POLLIN : POLLOUT), 0});
-        poll(pollset.data(), pollset.size(), 1);
+        std::vector<int> fds;
+        fds.reserve(peers.size());
+        for (auto& [sock, p] : peers) {
+            short mask = static_cast<short>(p->pending ? 0 : p->out.empty() ? POLLIN : POLLOUT);
+#ifdef TOWER_SERVER_TLS
+            if (p->tls)
+                mask = p->tls->events(mask, buffered);
+#endif
+            pollset.push_back({sock, mask, 0});
+            fds.push_back(sock);
+        }
+        poll(pollset.data(), pollset.size(), buffered ? 0 : 1);
         if (pollset[0].revents & POLLIN) {
             int client = accept4(fd, nullptr, nullptr, SOCK_NONBLOCK);
             if (client >= 0) {
-                if (peers.size() < 128)
-                    peers.emplace(client, std::make_shared<Peer>());
-                else
+                if (peers.size() < 128) {
+                    auto p = std::make_shared<Peer>();
+#ifdef TOWER_SERVER_TLS
+                    if (tls_enabled) {
+                        p->tls = NativeTls::open(tls_ctx.get(), client, admission);
+                        if (!p->tls) {
+                            close(client);
+                            continue;
+                        }
+                    }
+#endif
+                    peers.emplace(client, std::move(p));
+                } else {
                     close(client);
+                }
             }
         }
-        for (size_t i = 1; i < pollset.size(); ++i) {
-            auto [sock, mask, events] = pollset[i];
+        for (size_t i = 0; i < fds.size(); ++i) {
+            int sock = fds[i];
+            short events = pollset[i + 1].revents;
             auto p = peers.at(sock);
-            bool drop = events & (POLLHUP | POLLERR | POLLNVAL);
-            if (events & POLLIN) {
+            bool drop = (events & (POLLERR | POLLNVAL)) != 0;
+#ifdef TOWER_SERVER_TLS
+            if (!drop && p->tls) {
+                auto step = p->tls->advance(events, p->auth);
+                if (step == NativeTls::Step::close)
+                    drop = true;
+                else if (step == NativeTls::Step::yield)
+                    continue;
+                if (!drop && p->tls->retrying_write() && !p->out.empty()) {
+                    if (!p->tls->send(p->out))
+                        drop = true;
+                    continue;
+                }
+            }
+#endif
+            if (!drop && (events & POLLHUP) && !(events & POLLIN))
+                drop = true;
+            if (!drop && (events & POLLIN)) {
                 char data[16384];
-                auto n = recv(sock, data, sizeof(data), 0);
-                if (n <= 0)
-                    drop = true;
-                else
-                    p->in.append(data, n);
+#ifdef TOWER_SERVER_TLS
+                if (p->tls) {
+                    ssize_t n = 0;
+                    auto step = p->tls->receive(data, sizeof(data), n);
+                    if (step == NativeTls::Step::close || n == 0)
+                        drop = true;
+                    else if (step == NativeTls::Step::proceed && n > 0)
+                        p->in.append(data, static_cast<size_t>(n));
+                } else
+#endif
+                {
+                    auto n = recv(sock, data, sizeof(data), 0);
+                    if (n <= 0)
+                        drop = true;
+                    else
+                        p->in.append(data, static_cast<size_t>(n));
+                }
             }
-            if (events & POLLOUT) {
-                auto n = send(sock, p->out.data(), p->out.size(), MSG_NOSIGNAL);
-                if (n <= 0)
-                    drop = true;
-                else
-                    p->out.erase(0, n);
+            if (!drop && !p->out.empty() && ((events & POLLOUT) || tls_enabled)) {
+#ifdef TOWER_SERVER_TLS
+                if (p->tls) {
+                    if (p->tls->can_start_write() && !p->tls->send(p->out))
+                        drop = true;
+                } else
+#endif
+                {
+                    auto n = send(sock, p->out.data(), p->out.size(), MSG_NOSIGNAL);
+                    if (n <= 0)
+                        drop = true;
+                    else
+                        p->out.erase(0, static_cast<size_t>(n));
+                }
             }
-            if (p->in.size() > 65536)
+            if (p->in.size() > 262144)
                 drop = true;
             if (!drop && !p->pending && p->out.empty() && !p->in.empty()) {
                 try {
-                    handle(p, password);
+                    handle(p, node, password, tls_enabled);
                 } catch (const ProtocolError&) {
                     drop = true;
+                }
+                if (!drop && !p->out.empty()) {
+#ifdef TOWER_SERVER_TLS
+                    if (p->tls) {
+                        if (p->tls->can_start_write() && !p->tls->send(p->out))
+                            drop = true;
+                    } else
+#endif
+                    {
+                        auto n = send(sock, p->out.data(), p->out.size(), MSG_NOSIGNAL);
+                        if (n > 0)
+                            p->out.erase(0, static_cast<size_t>(n));
+                        else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+                            drop = true;
+                    }
                 }
             }
             if (drop) {
@@ -362,32 +963,77 @@ void serve(int port) {
     }
 }
 } // namespace
+
 int main(int argc, char** argv) try {
-    if (argc != 4 && argc != 7)
-        throw std::runtime_error("tower_cluster ID BASE_PORT RAFT_DIRECTORY [IP1 IP2 IP3]");
-    int id = std::stoi(argv[1]), base = std::stoi(argv[2]);
-    if (id < 1 || id > 3 || base < 1024 || base > 65520)
+    size_t group_count = env_size("TOWER_CLUSTER_GROUPS", 1, 1, max_groups);
+    uint64_t lease_ms = env_size("TOWER_CLUSTER_LEASE_MS", 0, 0, 5000);
+    std::string bind_ip = "127.0.0.1";
+    bool force_moved = false;
+    std::vector<const char*> pos;
+    for (int i = 1; i < argc; ++i) {
+        View arg(argv[i]);
+        if (arg == "--groups" && i + 1 < argc) {
+            group_count = std::stoull(argv[++i]);
+        } else if (arg == "--lease-ms" && i + 1 < argc) {
+            lease_ms = std::stoull(argv[++i]);
+        } else if (arg == "--bind" && i + 1 < argc) {
+            bind_ip = argv[++i];
+        } else if (arg == "--moved") {
+            force_moved = true;
+        } else {
+            pos.push_back(argv[i]);
+        }
+    }
+    if (pos.size() != 3 && pos.size() != 6)
+        throw std::runtime_error(
+            "tower_cluster [--groups N] [--lease-ms MS] [--bind IP] [--moved] "
+            "ID BASE_PORT RAFT_DIRECTORY [IP1 IP2 IP3]");
+    int id = std::stoi(pos[0]), base = std::stoi(pos[1]);
+    if (!group_count || group_count > max_groups)
+        throw std::invalid_argument("groups must be 1..64");
+    const int max_port = base + static_cast<int>(group_count) * 16 + 16;
+    if (id < 1 || id > 3 || base < 1024 || max_port > 65535)
         throw std::runtime_error("id or port");
-    std::filesystem::create_directories(argv[3]);
-    int lock = open(argv[3], O_DIRECTORY | O_RDONLY);
+
+    std::filesystem::create_directories(pos[2]);
+    int lock = open(pos[2], O_DIRECTORY | O_RDONLY);
     if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB))
         throw std::runtime_error("directory lock");
     signal(SIGPIPE, SIG_IGN);
-    State state;
+
     const char* hosts[] = {"127.0.0.1", "127.0.0.1", "127.0.0.1"};
-    if (argc == 7)
+    if (pos.size() == 6) {
         for (unsigned i = 0; i < 3; ++i) {
             in_addr ip{};
-            if (inet_pton(AF_INET, argv[i + 4], &ip) != 1)
+            if (inet_pton(AF_INET, pos[i + 3], &ip) != 1)
                 throw std::invalid_argument("IPv4 peer address");
             auto a = ntohl(ip.s_addr);
             if ((a >> 24) != 10 && (a >> 20) != 0xac1 && (a >> 16) != 0xc0a8 && (a >> 24) != 127)
                 throw std::invalid_argument("use an isolated private network");
-            hosts[i] = argv[i + 4];
+            hosts[i] = pos[i + 3];
         }
-    verify_identity(lock, id, base, hosts);
-    consensus_init(id, base, hosts, argv[3], &state, apply, snapshot, restore);
-    serve(base + 10 + id);
+    }
+
+    verify_identity(lock, id, base, group_count, hosts);
+
+    const size_t pages = env_size("TOWER_CLUSTER_PAGES", group_count > 1 ? 32768 : 131072, 1024, 1ULL << 26);
+    const size_t max_keys = env_size("TOWER_CLUSTER_KEYS", 8192, 64, 1ULL << 24);
+
+    ClusterNode node(id, base, group_count, lease_ms, {hosts[0], hosts[1], hosts[2]}, force_moved);
+    node.groups.reserve(group_count);
+    for (size_t g = 0; g < group_count; ++g) {
+        auto grp = std::make_unique<GroupRuntime>(g, lease_ms);
+        grp->state = std::make_unique<GroupState>(g, &node, pages, max_keys);
+        std::string gdir = group_count == 1 ? std::string(pos[2])
+                                            : (std::string(pos[2]) + "/g" + std::to_string(g));
+        std::filesystem::create_directories(gdir);
+        int raft_base = base + static_cast<int>(g) * 16;
+        grp->raft = consensus_open(id, raft_base, hosts, gdir.c_str(), grp->state.get(),
+                                   fsm_apply_cb, fsm_snapshot_cb, fsm_restore_cb);
+        node.groups.push_back(std::move(grp));
+    }
+
+    serve(node, bind_ip, client_port(base, id));
 } catch (const std::exception& e) {
     std::cerr << e.what() << std::endl;
     return 1;

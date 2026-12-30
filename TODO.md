@@ -12,7 +12,7 @@ See the [roadmap](docs/roadmap.md) for milestones (M0–M8 alpha exploration, **
 ### M10 — Codebase modularization & experimental pruning
 - [x] Extract `Config` and CLI option parsing (`options()`) out of `src/server.cpp` into `src/server_config.hpp` as the first modularization step.
 - [x] Split remaining responsibilities of `src/server.cpp` into focused modules (`src/server_config.hpp`, `src/server_worker.hpp`, `src/server_info.hpp`), reducing `src/server.cpp` by 58% (3,180 → 1,342 lines), and replaced the 21-parameter positional `BasicReactor` constructor with a named `ReactorOptions` struct (`src/reactor.hpp`).
-- [x] Complete full audit of all 107 CLI flags and 35 `TOWER_*` compile-time diagnostic macros in `docs/flags.md` with recommended keep/deprecate/prune dispositions and two-bank retirement criteria.
+- [x] Complete full audit of all 107 CLI flags and 35 `TOWER_*` compile-time diagnostic macros in `docs/flags.md` and execute Wave 1 pruning (removed 10 unreferenced CLI flags + dead `TOWER_FUA_LOOPBACK` macro, bringing the CLI to 97 flags and 34 macros).
 
 ### M11 — Repository, CI & documentation hygiene
 - [x] Gate static `docs/results/` archive-replay tests behind a CMake option (`TOWER_ARCHIVE_TESTS`, default `ON`) so developers can run the 136 live engine/runtime tests independently from the 116 static archive-replay tests.
@@ -27,7 +27,7 @@ See the [roadmap](docs/roadmap.md) for milestones (M0–M8 alpha exploration, **
 
 ### M13 — Full-scale capacity & multi-node path
 - [x] Validate live multi-million-record `--word-index` scale and `--replay-depth 1` vs `8` cold recovery on stock `towerd` over a 375 GiB C3 Titanium Local NVMe SSD: 500k and 2,000,000 live mixed-width keys (`102,650 keys/s` load, `36.4 MiB` total RSS / `11.4 B/key` incremental, `4.22 s` cold recovery of 2M keys after `SIGKILL` + UIO reset with 0 cold writes) (`docs/m12-qualification.md`). Scaling beyond 10M live records across multi-controller physical NVMe arrays remains open for dedicated hardware.
-- [x] Upgrade `src/cluster.cpp` (`monotonic_wall_ms()`, circular-log shards + expiry budget, configurable key/page capacity, `TOWER.SLOT`, replicated `TOWER.SWEEP`, expired-key pruning in `TOWER.MOVE`, constant-time `AUTH` via `TOWER_PASSWORD`, verified on Linux via `tests/cluster.py`) and write the multi-group partitioned replication architecture in `docs/replication.md`.
+- [x] Implement multi-group partitioned Raft replication in `src/cluster_topology.hpp`, `src/consensus.h` / `src/consensus.c`, and `src/cluster.cpp`: up to 64 independent 3-voter `libraft` groups per node, Redis Cluster `-MOVED` redirects and `CLUSTER SLOTS`, monotonic leader-lease + `raft_barrier` (`ReadIndex`) zero-log-growth reads, 3-phase online cross-group slot rebalancing (`TOWER.FENCE` / `TOWER.IMPORT` / `TOWER.COMMIT_MOVE`), `TOWER.CLUSTER VOTERS` / `ADD-VOTER` / `REMOVE-VOTER`, and native TLS 1.3 mTLS + `AUTH`. Verified on Linux (Release + ASan/UBSan) via `tests/cluster_topology.cpp`, `tests/cluster.py`, and `tests/cluster_multigroup.py` (`docs/replication.md`).
 
 ## Detailed experiment backlog (M0–M8 carryover)
 
