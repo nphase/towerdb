@@ -52,14 +52,27 @@ Host pair: `c3-standard-8-lssd` (Sapphire Rapids, 2× 375 GiB Titanium Local NVM
 
 Measured on stock `towerd --reactor --ring --word-index` over a full 375 GiB C3 Titanium Local NVMe SSD (`0000:00:04.0`, 2 shards, mixed `96 B` / `512 B` / `4 KiB` values, 16-key same-shard `MSET` load + `50,000` live overwrites + abrupt `SIGKILL` + UIO controller reset + `--read-only --word-index` cold recovery):
 
-| Live Keys | Load Throughput | Live `pages_written` | Process `VmRSS` | `--replay-depth 1` Ready | `--replay-depth 8` Ready | Cold Pages Read | Cold Writes | Verified Sample |
-|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| **500,000** | 112,989 keys/s (4.43 s) | 92,569 (~379 MiB) | **20.1 MiB** | 3.351 s | **3.292 s** | 113,215 | **0** | 28,000/28,000 |
-| **2,000,000** | 102,650 keys/s (19.48 s) | 316,175 (~1.29 GiB) | **36.4 MiB** | 4.316 s | **4.221 s** | 248,131 | **0** | 28,000/28,000 |
+| Live Keys | Machine / Shards | Load Throughput | Process `VmRSS` (Total B/key) | `--replay-depth 1` Ready | `--replay-depth 8` Ready | Cold Pages Read | Cold Writes | Verified Sample |
+|---:|---|---:|---:|---:|---:|---:|---:|---|
+| **500,000** | `c3-standard-8-lssd` (2) | 112,989 keys/s (4.43 s) | **20.1 MiB** (42.2 B/key) | 3.351 s | **3.292 s** | 113,215 | **0** | 28,000/28,000 |
+| **2,000,000** | `c3-standard-8-lssd` (2) | 102,650 keys/s (19.48 s) | **36.4 MiB** (19.1 B/key) | 4.316 s | **4.221 s** | 248,131 | **0** | 28,000/28,000 |
+| **12,000,000** | `c3-standard-22-lssd` (2) | 97,053 keys/s (123.64 s) | **143.8 MiB (12.57 B/key)** | 9.246 s | **8.595 s** | 985,379 (~4.04 GB) | **0** | 40,000/40,000 |
 
-Scaling from 500,000 to 2,000,000 live keys added only **16.3 MiB of total RSS** (**11.4 bytes/key** incremental memory including 25% hash-table headroom), confirming the 8-byte `--word-index` scaling path on live NVMe.
+At **12,000,000 live keys**, total process `VmRSS` (including `towerd`, SPDK, OpenSSL, and 25% hash-table headroom) sits at **12.57 bytes/key** — comfortably under the ≤16 B/key memory budget — and `--replay-depth 8` recovers all 12M keys (~4.04 GB) from cold Titanium NVMe in **8.595 s** (~470 MB/s) with **0 cold writes**. (Note: `c3-standard-22-lssd` also exposes `queue_count = 3` — 1 admin + 2 I/O queues — on each of its four Titanium Local NVMe controllers.)
 
-## 4. Linux Raft Cluster & Security Verification
+## 4. Three-Host Multi-Group Raft + Client & Peer TLS 1.3 mTLS Benchmark
+
+Measured across **4 compact-collocated `n2-standard-4` GCE VMs** (`10.79.0.11..13` voters + `10.79.0.14` client, `us-central1-a`) running `tower_cluster --groups 4 --lease-ms 300 --word-index --cache-mib 16` with **both client TLS 1.3 mTLS (`TOWER_SERVER_PEM` / `TOWER_CLIENT_CA`) and inter-voter peer TLS 1.3 mTLS (`TOWER_PEER_PEM` / `TOWER_PEER_CA`)** plus persistent `<group_dir>/shard_*.db` storage:
+
+| Metric | Measured (3 Separate GCE Hosts, End-to-End TLS 1.3 mTLS) |
+|---|---|
+| Leader-lease `GET` latency (4,000 cross-host reads, 4 groups) | **p50 = 53.7 µs**, **p99 = 70.4 µs**, **p99.9 = 92.3 µs** (`4,933` lease hits) |
+| Replicated 3-voter fsync'd `SET` latency (1,000 writes, `pd-balanced`) | **p50 = 2.36 ms**, **p99 = 18.12 ms** (`1,000` `-MOVED` redirects followed) |
+| Online 3-phase cross-group slot rebalance (`FENCE` → `IMPORT` → `COMMIT_MOVE`) | **280.0 ms** across 3 live hosts |
+| Live leader `SIGKILL` failover (`towerdb-ha-2` killed; 4 groups re-elected + write verified) | **893.9 ms** |
+| Inter-voter Peer TLS 1.3 mTLS enforcement | Active (`in=4`, `out=5`), plaintext probe to Raft port rejected (`peer_tls_rejected=4`) |
+
+## 5. Linux Raft Cluster & Security Verification
 
 Built and verified on Ubuntu 24.04 (`GCC 13.3`, `-DTOWER_SPDK=ON -DTOWER_RAFT=ON -DTOWER_ARCHIVE_TESTS=OFF`):
 - `engine_tests`, `async_mget_tests`, `read_path_tests`, `reactor_tests`, `crash_tests`, `ring_churn` — all passed.

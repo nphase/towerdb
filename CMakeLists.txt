@@ -800,6 +800,7 @@ if(Python3_Interpreter_FOUND)
              $<TARGET_FILE:towerd> $<TARGET_FILE:latency>)
     set_tests_properties(continuous PROPERTIES TIMEOUT 90)
     add_test(NAME nvme_poll_stats COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/nvme_poll_stats.py)
+    add_test(NAME baremetal_qual COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/baremetal_qual_test.py)
     add_test(NAME drain_timeout COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/drain_timeout.py
              $<TARGET_FILE:packed_footprint>)
     if(TOWER_ARCHIVE_TESTS)
