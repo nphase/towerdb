@@ -4,27 +4,27 @@ TowerDB aims to compete with Aerospike for adtech profile lookups, audience memb
 
 See the [engineering task list](../TODO.md) for the Seastar runtime comparison and the criteria for evaluating DPDK networking.
 
-## Proposed Redis interface
+## Redis interface
 
-The [single-node server](server.md) implements a binary-safe subset of [RESP2/RESP3](https://redis.io/docs/latest/develop/reference/protocol-spec/) over nonblocking Linux TCP. Support pipelining, connection-level command dependencies and ordered replies. Use RSS affinity, SO_REUSEPORT, bounded input and output buffers, batched socket operations and incremental parsing. Validate lengths before allocation and test fragmented frames, slow consumers and disconnects. Include authentication, authorization and transport protection before external deployment.
+The [single-node server](server.md) implements a binary-safe subset of [RESP2/RESP3](https://redis.io/docs/latest/develop/reference/protocol-spec/) over nonblocking Linux TCP (and native OpenSSL TLS 1.3 mTLS). Support pipelining, connection-level command dependencies and ordered replies. Use RSS affinity, SO_REUSEPORT, bounded input and output buffers, batched socket operations and incremental parsing. Validate lengths before allocation and test fragmented frames, slow consumers and disconnects. Include authentication, authorization and transport protection before external deployment.
 
-| Scope | Candidate commands |
+| Scope | Implemented commands |
 |---|---|
 | Connection | HELLO, AUTH, PING, QUIT, SELECT |
-| Read | GET, MGET, EXISTS |
-| Write | SET with NX, XX, EX and PX, [owner-local MSETNX](server.md#atomic-conditional-inserts), GETDEL, DEL, UNLINK |
-| Expiry | EXPIRE, PEXPIRE, TTL, PTTL, PERSIST |
-| Counter | INCR, INCRBY, DECR, DECRBY |
-| Operations | INFO, DBSIZE, CONFIG GET |
-| Coordinated operations | MSET and cross-owner multi-key commands after atomicity tests |
+| Read | GET, GETMETA, MGET, TOWER.MGETPTTL, EXISTS |
+| Write | SET with NX, XX, EX, PX and KEEPTTL, CAS, [owner-local MSETNX](server.md#atomic-conditional-inserts), MSET, GETDEL, DEL, UNLINK |
+| Expiry | EXPIRE, PEXPIRE, TOUCHTTL, TTL, PTTL, PERSIST |
+| Counter | INCR, INCRBY, DECR, DECRBY, INCRLIMIT |
+| Operations | INFO, DBSIZE, CONFIG GET, TOWER.COMMIT, TOWER.CHECKPOINT |
+| Cluster / Group 0 | `CLUSTER SLOTS`, `-MOVED`, `TOWER.SLOT`/`GROUP`/`TOPOLOGY`/`ROLES`, `TOWER.FENCE`/`IMPORT`/`COMMIT_MOVE`, `G0.*` ([replication.md](replication.md)) |
 
 Test actual client libraries and differential command behavior against Redis. Document errors, TTL transitions, conditional outcomes and integer overflow. Preserve atomicity for commands that promise it. Reject unsupported operations explicitly. Defer collections, streams, Lua, general transactions and range scans.
 
-Potential extensions include versioned CAS, GETMETA, TOUCHTTL and an atomic INCRLIMIT with expiry for frequency caps. Define retries and idempotence before using counters for billing. Measure TCP first. Consider DPDK with a userspace TCP stack or RDMA for specialized native clients only if measurements justify the operational cost.
+The four adtech workload extensions—versioned `CAS`, `GETMETA`, `TOUCHTTL`, and atomic `INCRLIMIT` with expiry (plus `SET KEEPTTL`)—are now implemented in [src/resp.cpp](../src/resp.cpp) and documented in [server.md](server.md#adtech-workload-primitives-set-keepttl-incrlimit-getmeta-touchttl-cas). Define retries and idempotence before using counters for billing. Measure TCP first. Consider DPDK with a userspace TCP stack or RDMA for specialized native clients only if measurements justify the operational cost.
 
-### Illustrative future configuration
+### Namespace configuration (implemented in M16)
 
-This is a proposal. There is no configuration parser today.
+`towerd`, `tower_cluster`, and `tower_pb` accept `--config PATH` via the zero-dependency strict TOML parser in [src/namespace_config.hpp](../src/namespace_config.hpp) (`NamespaceTable`, matching `<name>:` key prefixes and reporting loaded policies in `INFO`; see [server.md](server.md#namespace-configuration---config)):
 
 ```toml
 [namespace.profiles]
@@ -57,9 +57,9 @@ Rough engineering effort, subject to overlap, hardware access and changing scope
 | M7 | Fault injection, fuzzing, endurance, upgrades and operational tooling | 8–12 weeks |
 | M8 | Partition migration, replication, quorum, failover and split-brain tests | 6–12 additional months |
 
-### Consolidation and hardware qualification milestones (M9–M14)
+### Consolidation, hardware qualification & clustering milestones (M9–M16)
 
-Following the initial M0–M8 alpha exploration, the next engineering milestones focus on tightening core integrity, paying down experimental sprawl, and moving qualification onto dedicated bare-metal hardware.
+Following the initial M0–M8 alpha exploration, the next engineering milestones focus on tightening core integrity, paying down experimental sprawl, moving qualification onto dedicated bare-metal hardware, and separating the replication control and data planes.
 
 | Stage | Exit criteria | Dependency |
 |---|---|---|
@@ -69,6 +69,8 @@ Following the initial M0–M8 alpha exploration, the next engineering milestones
 | M12 | Dedicated-host physical NVMe qualification: repeatable <250 µs scheduled GET p99, physical power-loss verification against an independent ledger, and 72-hour NAND wear measurements | Dedicated hardware |
 | M13 | Multi-controller live capacity scaling toward 100B keys and partitioned production replication (evolving the multi-group `libraft` prototype to **Raft Group 0 control plane + unified SPDK circular-log Primary-Backup data plane**; see [replication.md](replication.md#production-clustering-architecture-recommendation)) | M12 |
 | M14 | Unify SPDK NVMe backend (`--nvme-pcie` / `--nvme-tcp` / `--nvme-set`, `--shards-per-group 1|2`) directly into multi-group `tower_cluster` and ship automated 4-phase online slot rebalancing via `towerctl rebalance` (plain TCP + TLS 1.3 mTLS + `AUTH`), validated on a live 3-host GCE C3 Titanium NVMe cluster | M13 |
+| M15 | Implement selectable **16,384 CRC16 Redis Cluster slots** (`{hash_tag}` in `src/cluster_topology.hpp`), **Raft Group 0** metadata control plane (`src/group0.hpp`, `G0.*`, `TWRG0_1` snapshots, declustered core-affine placement), **Unified Circular-Log Primary-Backup** engine (`src/primary_backup.hpp`, `TWRPB01`, 1× write amp, `durable`/`periodic`/`async` tiers, `ReplTailLog` delta catchup, `TWRLIVE1` live-record streaming), and runnable `tower_pb` service (`src/pb_node.cpp`, `tests/pb_cluster.py`) | M14 |
+| M16 | Implement strict zero-dependency **TOML namespace configuration** (`--config PATH`, `src/namespace_config.hpp`, `<ns>:` prefix policies, `INFO`/`CONFIG GET` reporting) and binary-safe **adtech primitives** (`INCRLIMIT`, `GETMETA`, `TOUCHTTL`, relocation/reopen-stable versioned `CAS`, and `SET KEEPTTL`) across `towerd`, `tower_cluster`, and `tower_pb` | Local |
 
 A first benchmarkable alpha in roughly three months and a single-node production candidate in 9–12 months assume 2–3 experienced engineers and parallel work. Distributed production readiness could take 12–24 months or longer. These estimates are planning ranges.
 

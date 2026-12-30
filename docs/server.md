@@ -1,6 +1,6 @@
 # Single-node server
 
-For an existing image, [read-only recovery](operations.md#read-only-recovery-over-redis) accepts `--read-only` with durable mode on the worker and reactor paths. It refuses initialization and prefilling, disables automatic cleaning and checkpoints, and expires keys in memory. `GET`, `MGET`, `TOWER.MGETPTTL`, `EXISTS`, `TTL`, `PTTL`, connection commands and inspection remain available. Storage commands outside this list return `-READONLY` before routing. This includes conditional writes, counters, deletes, expiry changes and explicit maintenance. `INFO` adds `read_only:1` and `recovery_id`. The same public ID is available through `CONFIG GET tower-recovery-id`. These fields are absent on a writable server.
+For an existing image, [read-only recovery](operations.md#read-only-recovery-over-redis) accepts `--read-only` with durable mode on the worker and reactor paths. It refuses initialization and prefilling, disables automatic cleaning and checkpoints, and expires keys in memory. `GET`, `GETMETA`, `MGET`, `TOWER.MGETPTTL`, `EXISTS`, `TTL`, `PTTL`, connection commands and inspection remain available. Storage commands outside this list return `-READONLY` before routing. This includes conditional writes, counters, deletes, expiry changes and explicit maintenance. `INFO` adds `read_only:1` and `recovery_id`. The same public ID is available through `CONFIG GET tower-recovery-id`. These fields are absent on a writable server.
 
 Run from the root after a release build. Use a new private data directory. Each shard creates a file named PREFIX.SHARD_COUNT.SHARD_ID. Keep the same prefix, page count, shard count and hash implementation on restart. A different shard count selects a different set of files. This is experimental storage. Keep an independent copy of valuable data.
 
@@ -32,6 +32,7 @@ The [native signal test](../tests/native_signals.py) alternates SIGINT and SIGTE
 
 ## Options and semantics
 
+- `--config PATH` loads a TOML [namespace configuration file](#namespace-configuration---config) ([src/namespace_config.hpp](../src/namespace_config.hpp)) defining per-prefix durability tiers, flush intervals, and automatic `default_ttl` policies. `INFO` reports `namespaces:<N>` plus one `namespace_<name>` line per configured namespace, and `CONFIG GET` exposes `tower-config` and `tower-namespaces`.
 - `--mtls-bind IPv4` replaces the plaintext listener with [native mutual TLS](native-tls.md) at the selected `--port`. Use an explicit private or loopback address, a dedicated client CA, a server PEM and a nonempty password. INFO reports `native_mtls:1` when active.
 - Linux `--handshake-cpu N` assigns TLS handshakes to a [dedicated CPU](native-tls.md#dedicated-handshake-cpu). Supply one additional allowed CPU, `--reactor` and `--mtls-bind`. The accepting owner handles AUTH and commands.
 - `--mtls-pending N` bounds concurrent handshakes and connections awaiting AUTH across owners. `--profile-handshakes` adds opt-in CPU and elapsed time counters. Both require `--mtls-bind`. See [pending connections](native-tls.md#pending-connections).
@@ -418,7 +419,99 @@ The load generator prints GET_SUM and SET_SUM in nanoseconds. For each operation
 
 ## Supported subset
 
-PING, HELLO 2/3, AUTH, SELECT 0, QUIT, INFO, DBSIZE, CONFIG GET, GET, GETDEL, SET with EX/PX and NX/XX, MGET, MSET, MSETNX, EXISTS, DEL, UNLINK, TTL, PTTL, EXPIRE, PEXPIRE, PERSIST, INCR, INCRBY, DECR and DECRBY. HELLO switches reply encoding. This is a partial Redis interface. There is no transaction, scripting, data structure, RESP3 push or Redis Cluster support. Multi-key operations require one owner or return CROSSSLOT. Conservative space reservation can reject a batch near capacity. UNLINK uses the same logical tombstone as DEL. The absolute expiry clock is Unix milliseconds.
+PING, HELLO 2/3, AUTH, SELECT 0, QUIT, INFO, DBSIZE, CONFIG GET, GET, GETMETA, GETDEL, SET with EX/PX/KEEPTTL and NX/XX, CAS, MGET, MSET, MSETNX, EXISTS, DEL, UNLINK, TTL, PTTL, EXPIRE, PEXPIRE, TOUCHTTL, PERSIST, INCR, INCRBY, DECR, DECRBY and INCRLIMIT. HELLO switches reply encoding. This is a partial Redis interface. There is no transaction, scripting, data structure or RESP3 push support; Redis Cluster routing (`-MOVED` / `CLUSTER SLOTS` with selectable CRC16-16384 slots) lives in `tower_cluster` and `tower_pb` ([replication.md](replication.md)). Multi-key operations require one owner or return CROSSSLOT. Conservative space reservation can reject a batch near capacity. UNLINK uses the same logical tombstone as DEL. The absolute expiry clock is Unix milliseconds.
+
+### Namespace configuration (`--config`)
+
+Pass `--config PATH` to `towerd` (and `tower_cluster` / `tower_pb`) to load a zero-dependency strict TOML namespace policy file ([src/namespace_config.hpp](../src/namespace_config.hpp)):
+
+```toml
+[namespace.profiles]
+durability = "periodic"
+flush_interval_ms = 10
+default_ttl = "30d"
+
+[namespace.frequency_caps]
+durability = "durable"
+default_ttl = "24h"
+
+[namespace.audiences]
+durability = "async"
+default_ttl = "7d"
+```
+
+- **Section format:** `[namespace.<name>]`, where `<name>` is 1–64 characters starting with `[A-Za-z0-9_]` followed by `[A-Za-z0-9_-]`. Full-line and inline `#` comments, double-quoted strings, and single-quoted strings are supported.
+- **Keys:**
+  - `durability`: quoted string in `{"durable", "periodic", "async"}` (default `"durable"`).
+  - `flush_interval_ms`: positive 64-bit integer without leading zeros (default `0`).
+  - `default_ttl`: quoted positive duration ending with `ms`, `s`, `m`, `h`, or `d` (default `0`, no expiry).
+- **Strict validation:** Unknown keys, malformed or non-`namespace.` section headers, duplicate namespaces or keys, unquoted strings, leading-zero/non-positive integers, and duration overflows fail startup with `std::invalid_argument` including the 1-based line number.
+- **Key prefix matching:** Keys match `<name>:` (the substring strictly before the first `:`, e.g., `frequency_caps:user42` matches `frequency_caps`; `profiles` without `:` or `:profiles` with an empty prefix do not match).
+- **Automatic `default_ttl` application:** When a matched namespace defines `default_ttl`, `SET` applies it automatically whenever no explicit `EX`, `PX`, or `KEEPTTL` is provided (on `--reactor` paths, plain 3-argument `SET` expands to `PX <default_ttl_ms>` before routing so grouped/probed `simple_set` fast paths preserve the TTL). `INCRLIMIT` and `CAS` (with `expected_version = 0`) also apply `default_ttl` on key creation when no explicit `EX`/`PX` is given.
+- **Telemetry:** `INFO` always includes `namespaces:<N>` followed by one line per configured namespace:
+  ```text
+  namespaces:3
+  namespace_audiences:durability=async,flush_interval_ms=0,default_ttl_ms=604800000
+  namespace_frequency_caps:durability=durable,flush_interval_ms=0,default_ttl_ms=86400000
+  namespace_profiles:durability=periodic,flush_interval_ms=10,default_ttl_ms=2592000000
+  ```
+  `CONFIG GET` exposes `tower-config` (the file path) and `tower-namespaces` (the configured namespace count).
+
+### Adtech workload primitives (`SET KEEPTTL`, `INCRLIMIT`, `GETMETA`, `TOUCHTTL`, `CAS`)
+
+Implemented in [src/resp.cpp](../src/resp.cpp) and verified in [tests/adtech_primitives.cpp](../tests/adtech_primitives.cpp) (`adtech_primitives`):
+
+- **`SET key value [NX | XX] [EX seconds | PX milliseconds | KEEPTTL]`**
+  - `KEEPTTL` preserves the existing live key's expiry deadline (if the key is absent or expired, writes with no expiry and does not apply a namespace `default_ttl`). Combining `KEEPTTL` with `EX` or `PX` returns `-ERR syntax error`.
+
+- **`INCRLIMIT key delta limit [EX seconds | PX milliseconds]`**
+  - Atomic bounded counter for frequency caps and rate limits. Both `delta` and `limit` must be positive signed 64-bit integers (`> 0`).
+  - Reads the current signed 64-bit integer value (`0` if missing/expired; returns `-ERR value is not an integer or out of range` for non-integer values and `-ERR increment or decrement would overflow` on signed 64-bit overflow).
+  - If `cur + delta <= limit`: stores `cur + delta` and returns a 3-element integer array `*3`: `[1, new_value, limit - new_value]`. TTL precedence: explicit `EX`/`PX` if supplied, else existing TTL if updating a live key, else matched namespace `default_ttl` on create, else no expiry.
+  - If `cur + delta > limit`: leaves the key untouched (does not create a missing key) and returns `*3`: `[0, cur, remaining]`, where `remaining = max(0, limit - cur)`.
+  ```sh
+  redis-cli -p 6380 INCRLIMIT frequency_caps:user42 1 5 EX 86400
+  # 1) (integer) 1   (allowed)
+  # 2) (integer) 1   (new value)
+  # 3) (integer) 4   (remaining headroom)
+  ```
+
+- **`GETMETA key`**
+  - Single-lookup value + metadata fetch (also allowed in `--read-only` mode).
+  - Returns null (`$-1` in RESP2, `_` in RESP3) if the key is missing or expired.
+  - For a live key, returns a 4-element RESP array `*4`: `[<bulk value>, :<pttl_ms>, <bulk version>, :<value_bytes>]`:
+    - `pttl_ms`: `-1` if persistent, or remaining milliseconds `>= 0`.
+    - `version`: unsigned 64-bit decimal bulk string computed via keyed SipHash-2-4 (`record_version(value, expires)`) over record content and expiry deadline. Guaranteed non-zero for every live record (`"0"` is reserved for absent/expired keys) and stable across circular-log relocation and cold `Engine` reopens.
+    - `value_bytes`: exact byte length of `value`.
+  ```sh
+  redis-cli -p 6380 GETMETA profiles:42
+  # 1) "active"
+  # 2) (integer) 59812
+  # 3) "11498765432109876543"
+  # 4) (integer) 6
+  ```
+
+- **`TOUCHTTL key (EX seconds | PX milliseconds)`**
+  - Atomically refreshes the TTL on an existing live key relative to `monotonic_wall_ms()` while preserving its exact binary payload.
+  - Rejects non-positive or invalid durations with `-ERR invalid expire time in touchttl` even when the key does not exist.
+  - Returns `:1` if the live key was updated, or `:0` if missing/expired.
+  ```sh
+  redis-cli -p 6380 TOUCHTTL profiles:42 EX 2592000
+  # (integer) 1
+  ```
+
+- **`CAS key expected_version new_value [EX seconds | PX milliseconds]`**
+  - Optimistic compare-and-swap against the 64-bit version returned by `GETMETA` or a prior `CAS`. `expected_version` must be an unsigned 64-bit decimal integer without leading zeros (except `"0"`, which means **create-if-absent**). `new_value` is limited to 8,192 bytes.
+  - If the current live version (`"0"` if absent/expired) equals `expected_version`: writes `new_value` (using explicit `EX`/`PX` if supplied, else preserving the existing TTL on update, else applying matched namespace `default_ttl` on create, else no expiry) and returns `*2`: `[:1, <bulk new_version>]`.
+  - On version mismatch: leaves the key untouched and returns `*2`: `[:0, <bulk current_version>]`.
+  ```sh
+  redis-cli -p 6380 CAS profiles:42 0 '{"tier":"gold"}' EX 3600
+  # 1) (integer) 1
+  # 2) "9876543210123456789"
+  redis-cli -p 6380 CAS profiles:42 9876543210123456789 '{"tier":"platinum"}'
+  # 1) (integer) 1
+  # 2) "1234567890987654321"
+  ```
 
 ### Reading a value and its remaining lifetime
 
@@ -513,4 +606,4 @@ Use [mixed records](independent.md) on an empty test server with `./build/latenc
 
 Scheduled latency starts at the intended arrival, including waiting behind earlier calls. Dispatch lag measures time until send. RTT measures send through receipt. Percentiles cannot be subtracted to decompose a request. Timing includes client overhead. The test stops on reply mismatch or timeout. Python tools/load.py offers a configurable payload and reports errors. Do not compare these short closed-connection tests to production SLOs without controlled hardware and sustained load.
 
-CONFIG GET accepts an exact name or * for port, databases, maxclients, tower-durability, tower-flush-ms, tower-cache-mib and tower-shards. No password is returned. A missing file in an otherwise present shard set prevents startup. A new file receives a commit page, while an existing file with two blank commit pages is rejected. A completely new prefix still creates an empty database.
+CONFIG GET accepts an exact name or * for port, databases, maxclients, tower-durability, tower-config, tower-namespaces, tower-recovery-id, tower-flush-ms, tower-cache-mib and tower-shards. No password is returned. A missing file in an otherwise present shard set prevents startup. A new file receives a commit page, while an existing file with two blank commit pages is rejected. A completely new prefix still creates an empty database.
