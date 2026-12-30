@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -102,4 +103,17 @@ class ExpiryBounds {
         return result == size() ? seek(0, 0, now) : result;
     }
 };
+
+// Anchor Unix epoch milliseconds to monotonic steady_clock once at process
+// start so in-process TTL deadlines (EX/PX/EXPIRE/PTTL/expiry sweeps) are
+// immune to NTP or VM wall-clock steps while on-disk deadlines stay Unix ms.
+inline uint64_t monotonic_wall_ms() {
+    using namespace std::chrono;
+    static const auto origin_steady = steady_clock::now();
+    static const int64_t origin_wall =
+        duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+    const auto elapsed = duration_cast<milliseconds>(steady_clock::now() - origin_steady).count();
+    const auto now = origin_wall + elapsed;
+    return now > 0 ? uint64_t(now) : 0;
+}
 } // namespace tower

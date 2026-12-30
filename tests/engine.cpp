@@ -749,7 +749,132 @@ static void trim_tests() {
     }
 }
 
+static std::string encode_wire(const Record& r) {
+    auto add = [](std::string& s, uint64_t v, int n) {
+        for (int i = 0; i < n; ++i)
+            s.push_back(char(v >> (8 * i)));
+    };
+    std::string out("TDR1");
+    add(out, r.key.size(), 2);
+    add(out, r.deleted ? 65535 : r.value.size(), 2);
+    add(out, r.expires, 8);
+    out += r.key;
+    if (!r.deleted)
+        out += r.value;
+    add(out, crc32c::compute(out), 4);
+    return out;
+}
+
+static void expect_extent_mismatch(auto fn) {
+    bool failed = false;
+    try {
+        fn();
+    } catch (const std::runtime_error& e) {
+        CHECK(View(e.what()) == "record extent mismatch");
+        failed = true;
+    }
+    CHECK(failed);
+}
+
+static void indexed_record_validation() {
+    struct Case {
+        Engine::Format format;
+        Engine::RingIndex index;
+    };
+    const std::vector<Case> cases{
+        {Engine::Format::banks, Engine::RingIndex::standard},
+        {Engine::Format::ring, Engine::RingIndex::standard},
+        {Engine::Format::ring, Engine::RingIndex::word},
+    };
+    for (auto [format, index] : cases) {
+        for (bool packed : {false, true}) {
+            for (int kind = 0; kind < 4; ++kind) {
+                Disk disk;
+                Engine db(disk, 32, true, format, {}, index);
+                const uint64_t orig_exp = kind == 2 ? 500u : 0u;
+                const std::string orig_val(64, 'v');
+                if (packed)
+                    db.put({"lead", "lead-val", 0});
+                db.put({"target", orig_val, orig_exp});
+                db.commit();
+                const Disk clean = disk;
+                auto plan = db.plan_get("target");
+                CHECK(plan && plan->pages == 1);
+                const size_t off = position(plan->address) % page;
+                CHECK(packed ? off > 0 : off == 0);
+
+                Record corrupt{"target", orig_val, orig_exp, false};
+                if (kind == 0) {
+                    corrupt.value.clear();
+                    corrupt.expires = 0;
+                    corrupt.deleted = true;
+                } else if (kind == 1) {
+                    corrupt.expires = 500;
+                } else if (kind == 2) {
+                    corrupt.expires = 0;
+                } else {
+                    corrupt.value.assign(700, 'w');
+                }
+                const auto wire = encode_wire(corrupt);
+                CHECK(off + wire.size() <= page);
+                auto page_at = plan->block * page;
+                std::memset(disk.cache.data() + page_at + off, 0, page - off);
+                std::memcpy(disk.cache.data() + page_at + off, wire.data(), wire.size());
+                disk.stable = disk.cache;
+
+                expect_extent_mismatch([&] { (void)db.get("target", 10); });
+                PageViews views{};
+                views[0] = View(disk.cache).substr(page_at, page);
+                expect_extent_mismatch([&] { (void)db.inspect_get(*plan, "target", 10, views); });
+                expect_extent_mismatch([&] {
+                    (void)db.inspect_record(*plan, "target", 10, views[0].substr(off));
+                });
+                expect_extent_mismatch([&] {
+                    (void)db.multi_get(packed ? std::vector<View>{"lead", "target"}
+                                              : std::vector<View>{"target"},
+                                       10);
+                });
+                expect_extent_mismatch([&] { db.visit_committed([](const Record&) {}); });
+
+                const auto epoch = db.epoch();
+                const auto barriers = disk.barriers;
+                const auto desc0 = disk.read(0), desc1 = disk.read(1);
+                db.checkpoint();
+                expect_extent_mismatch([&] {
+                    while (db.copying())
+                        db.maintain(10, 4);
+                });
+                // Failure must fence before publishing a new descriptor.
+                CHECK(db.epoch() == epoch && disk.barriers == barriers);
+                CHECK(disk.read(0) == desc0 && disk.read(1) == desc1);
+
+                // Restoring the damaged page leaves uncommitted tail bytes
+                // ignored on cold reopen.
+                Disk restored = disk;
+                std::memcpy(restored.cache.data() + page_at, clean.cache.data() + page_at, page);
+                restored.stable = restored.cache;
+                Engine reopened(restored, 32, false, format, {}, index);
+                CHECK(reopened.epoch() == epoch);
+                auto recovered = reopened.get("target", 10);
+                CHECK(recovered && recovered->value == orig_val && recovered->expires == orig_exp);
+                if (packed)
+                    CHECK(reopened.get("lead", 10)->value == "lead-val");
+
+                // Cold reopen of the mutated log reflects the valid on-disk record.
+                Engine mutated(disk, 32, false, format, {}, index);
+                CHECK(mutated.epoch() == epoch);
+                auto after = mutated.get("target", 10);
+                if (kind == 0)
+                    CHECK(!after);
+                else
+                    CHECK(after && after->value == corrupt.value && after->expires == corrupt.expires);
+            }
+        }
+    }
+}
+
 int main(int argc, char**) {
+    indexed_record_validation();
     trim_tests();
     trim_churn(false);
     trim_churn(true);

@@ -119,9 +119,7 @@ class OverlapPublisher final : public CommitPublisher {
             queue.jobs.pop_front();
             queue.waiting.store(!queue.jobs.empty(), std::memory_order_relaxed);
             lock.unlock();
-            using namespace std::chrono;
-            auto now = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
-            auto reply = job.run(db, now);
+            auto reply = job.run(db, monotonic_wall_ms());
             lock.lock();
             if (failure)
                 std::rethrow_exception(failure);

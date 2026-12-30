@@ -51,6 +51,15 @@ Record decode(View s) {
     return {std::string(s.substr(16, k)), std::string(s.substr(16 + k, n - header - k)),
             number(s, 8, 8), number(s, 6, 2) == 65535};
 }
+Record decode_indexed(View s, uint64_t addr) {
+    const auto n = verified_length(s);
+    const auto expires = number(s, 8, 8);
+    if (number(s, 6, 2) == 65535 || location(position(addr), n, expires) != addr)
+        throw std::runtime_error("record extent mismatch");
+    const auto k = number(s, 4, 2);
+    return {std::string(s.substr(16, k)), std::string(s.substr(16 + k, n - header - k)),
+            expires, false};
+}
 const char* magic(const Device& io, bool ring) {
     if (!io.set_identity.empty())
         return ring ? "TOWERRM1" : "TOWERMB1";
@@ -242,7 +251,7 @@ bool Engine::contains(const Bank& b, size_t block, size_t count) const {
 Record Engine::load(const Bank& b, size_t addr, View first) {
     size_t pos = position(addr), block = pos / page, off = pos % page;
     if (block == b.used)
-        return decode(View(b.pending).substr(off));
+        return decode_indexed(View(b.pending).substr(off), addr);
     const auto count = extent(addr);
     if (!contains(b, block, count))
         throw std::runtime_error("record past committed extent");
@@ -256,7 +265,7 @@ Record Engine::load(const Bank& b, size_t addr, View first) {
     auto record = first.substr(off);
     if ((off + length(record) + page - 1) / page != count)
         throw std::runtime_error("record extent mismatch");
-    return decode(record);
+    return decode_indexed(record, addr);
 }
 
 Index::Probe Engine::probe(const Bank& b, View key, Record* out) {
@@ -377,12 +386,15 @@ void Engine::visit_committed(const std::function<void(const Record&)>& visitor) 
     walk_committed([&](const Record& r, uint64_t address) {
         // A tag match alone cannot distinguish an old copy, a deletion
         // followed by reinsertion, or a different key in the same chain.
-        if (!r.deleted && active.index.lookup(hash_key(r.key), [address](uint64_t candidate) {
-                return candidate == address;
-            }).found) {
-            visitor(r);
-            ++visited;
-        }
+        const auto pos = position(address);
+        auto p = active.index.lookup(hash_key(r.key),
+                                     [pos](uint64_t candidate) { return position(candidate) == pos; });
+        if (!p.found)
+            return;
+        if (r.deleted || active.index.address(p) != address)
+            throw std::runtime_error("record extent mismatch");
+        visitor(r);
+        ++visited;
     });
     if (visited != active.count)
         throw std::runtime_error("offline scan missed an indexed record");
@@ -820,6 +832,9 @@ Engine::Candidate Engine::inspect_get(const ReadPlan& plan, View key, uint64_t n
     for (size_t i = 0; i < 4; ++i, ++end)
         if (uint8_t(pages[end / page][end % page]) != uint8_t(crc >> (8 * i)))
             throw std::runtime_error("record CRC32C");
+    const auto expires = number(first, 8, 8);
+    if (number(first, 6, 2) == 65535 || location(position(plan.address), n, expires) != plan.address)
+        throw std::runtime_error("record extent mismatch");
     size_t k = number(first, 4, 2);
     bool match = key.size() == k;
     if (match)
@@ -829,7 +844,6 @@ Engine::Candidate Engine::inspect_get(const ReadPlan& plan, View key, uint64_t n
         });
     if (!match)
         return {Candidate::collision};
-    auto expires = number(first, 8, 8);
     if (expires && expires <= now)
         return {Candidate::expired};
     Candidate result{Candidate::hit};
@@ -1262,13 +1276,15 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
         auto pages = walk_extent(io, offset(active) + head, limit,
                                  [&](const Record& r, size_t pos, View bytes) {
             ++visited;
-            if (r.deleted)
-                return;
-            auto address = location(head * page + pos, bytes.size(), r.expires);
-            auto p = active.index.find(hash_key(r.key), [&](uint64_t a) { return a == address; });
+            const auto offset_bytes = head * page + pos;
+            const auto address = location(offset_bytes, bytes.size(), r.expires);
+            auto p = active.index.lookup(hash_key(r.key),
+                                         [&](uint64_t a) { return position(a) == offset_bytes; });
             // A newer put, delete or expiry supersedes this exact location.
             if (!p.found)
                 return;
+            if (r.deleted || active.index.address(p) != address)
+                throw std::runtime_error("record extent mismatch");
             if (r.expires && r.expires <= now) {
                 erase_active(p);
                 --active.count;

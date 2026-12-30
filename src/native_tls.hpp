@@ -62,6 +62,7 @@ class NativeTls {
     short wait = POLLIN;
     Clock::time_point deadline = accepted + std::chrono::seconds(5);
     Clock::time_point auth_deadline = deadline;
+    size_t retry_write = 0;
     bool pending = false;
 
     static uint64_t thread_time() {
@@ -98,6 +99,7 @@ class NativeTls {
             SSL_CTX_set_num_tickets(ctx.get(), 0) != 1)
             throw std::runtime_error("mTLS context setup failed");
         SSL_CTX_set_session_cache_mode(ctx.get(), SSL_SESS_CACHE_OFF);
+        SSL_CTX_set_mode(ctx.get(), SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
         SSL_CTX_set_verify(ctx.get(), SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
         SSL_CTX_set_default_passwd_cb(ctx.get(), [](char*, int, int, void*) { return 0; });
         if (SSL_CTX_use_certificate_chain_file(ctx.get(), pem) != 1 ||
@@ -146,6 +148,7 @@ class NativeTls {
     }
     // A pre-poll send must never take the place of an SSL retry.
     bool can_start_write() const { return op == Op::ready; }
+    bool retrying_write() const { return op == Op::write; }
 
     short events(short mask, bool& buffered) const {
         if (op != Op::ready)
@@ -223,10 +226,16 @@ class NativeTls {
 
     bool send(std::string& output) {
         ERR_clear_error();
-        int rc = SSL_write(ssl.get(), output.data(), static_cast<int>(output.size()));
-        if (rc <= 0)
-            return retry(Op::write, SSL_get_error(ssl.get(), rc));
+        const size_t n = retry_write ? std::min(retry_write, output.size()) : output.size();
+        int rc = SSL_write(ssl.get(), output.data(), static_cast<int>(n));
+        if (rc <= 0) {
+            if (!retry(Op::write, SSL_get_error(ssl.get(), rc)))
+                return false;
+            retry_write = n;
+            return true;
+        }
         op = Op::ready;
+        retry_write = 0;
         output.erase(0, rc);
         return true;
     }

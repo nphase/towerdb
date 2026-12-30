@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
+#include "crc32c.hpp"
 #include "reactor_media.hpp"
 #include <random>
 
@@ -367,9 +368,137 @@ void validation() {
     }
     require(rejected);
 }
+std::string wire_record(const Record& r) {
+    auto add = [](std::string& s, uint64_t v, int n) {
+        for (int i = 0; i < n; ++i)
+            s.push_back(char(v >> (8 * i)));
+    };
+    std::string out("TDR1");
+    add(out, r.key.size(), 2);
+    add(out, r.deleted ? 65535 : r.value.size(), 2);
+    add(out, r.expires, 8);
+    out += r.key;
+    if (!r.deleted)
+        out += r.value;
+    add(out, crc32c::compute(out), 4);
+    return out;
+}
+
+void corrupted_indexed_record() {
+    auto expect_error = [](auto fn, View expected) {
+        bool threw = false;
+        try {
+            fn();
+        } catch (const std::runtime_error& e) {
+            require(View(e.what()) == expected);
+            threw = true;
+        }
+        require(threw);
+    };
+    for (bool ring : {false, true}) {
+        const auto format = ring ? Engine::Format::ring : Engine::Format::banks;
+        for (bool packed : {false, true}) {
+            for (int kind = 0; kind < 5; ++kind) {
+                const uint64_t orig_exp = kind == 2 ? 500u : 0u;
+                const std::string orig_val(kind == 4 ? 700 : 64, 'v');
+                auto setup = [&](Media& io, std::unique_ptr<Engine>& db, std::string& clean_page,
+                                 uint64_t& target_block) {
+                    db = std::make_unique<Engine>(io, 32, true, format);
+                    if (packed)
+                        db->put({"lead", "lead-val", 0});
+                    db->put({"target", orig_val, orig_exp});
+                    db->commit();
+                    auto plan = db->plan_get("target");
+                    require(plan && plan->pages == 1);
+                    target_block = plan->block;
+                    const size_t off = position(plan->address) % page;
+                    require(packed ? off > 0 : off == 0);
+                    clean_page = io.read(plan->block);
+                    Record corrupt{"target", orig_val, orig_exp, false};
+                    if (kind == 0) {
+                        corrupt.value.clear();
+                        corrupt.expires = 0;
+                        corrupt.deleted = true;
+                    } else if (kind == 1) {
+                        corrupt.expires = 500;
+                    } else if (kind == 2) {
+                        corrupt.expires = 0;
+                    } else if (kind == 3) {
+                        corrupt.value.assign(700, 'w');
+                    } else {
+                        corrupt.value.assign(64, 'w');
+                    }
+                    auto wire = wire_record(corrupt);
+                    std::string damaged = clean_page;
+                    std::memset(damaged.data() + off, 0, page - off);
+                    std::memcpy(damaged.data() + off, wire.data(), wire.size());
+                    std::memcpy(io.bytes.data() + plan->block * page, damaged.data(), page);
+                };
+
+                // Async GET and async MGET (whole-page and sector-trimmed)
+                for (bool sectors : {false, true}) {
+                    for (int op = 0; op < 3; ++op) {
+                        Media io;
+                        std::unique_ptr<Engine> db;
+                        std::string clean_page;
+                        uint64_t block = 0;
+                        setup(io, db, clean_page, block);
+                        Reactor r(io, *db, nullptr, "durable", 10, 4, true, true, {}, true);
+                        r.enable_async_mget();
+                        if (sectors) {
+                            io.sector = 512;
+                            r.enable_sector_gets();
+                        }
+                        ReplyTarget t;
+                        Args cmd = op == 0 ? Args{"GET", "target"}
+                                 : op == 1 ? Args{"MGET", "lead", "target"}
+                                           : Args{"TOWER.MGETPTTL", "lead", "target"};
+                        // A sector-trimmed read for bin 0 fetches only 512 bytes,
+                        // so a record enlarged into bin 1 fails length/CRC bounds.
+                        const View expected = (sectors && kind == 3) ? "record CRC32C"
+                                                                     : "record extent mismatch";
+                        expect_error([&] {
+                            send(r, t, std::move(cmd));
+                            while (t.awaiting_reply)
+                                r.advance();
+                        }, expected);
+                        require(r.commits == 0);
+                    }
+                }
+
+                // Async checkpoint copy (banks) or async ring cleanup (ring) before publication
+                Media io;
+                std::unique_ptr<Engine> db;
+                std::string clean_page;
+                uint64_t block = 0;
+                setup(io, db, clean_page, block);
+                const auto epoch = db->epoch();
+                const auto barriers = io.barriers;
+                Reactor r(io, *db, nullptr, "durable", 10, 4, true, true, {}, true, 1, false,
+                          !ring, false, false, ring, false, false, false);
+                db->checkpoint();
+                expect_error([&] {
+                    for (int i = 0; i < 64 && db->copying(); ++i)
+                        r.advance();
+                }, "record extent mismatch");
+                require(r.commits == 0 && db->epoch() == epoch && io.barriers == barriers);
+
+                // Restoring the clean page and reopening cold preserves original data.
+                std::memcpy(io.bytes.data() + block * page, clean_page.data(), page);
+                Engine reopened(io, 32, false, format);
+                require(reopened.epoch() == epoch);
+                auto rec = reopened.get("target", 10);
+                require(rec && rec->value == orig_val && rec->expires == orig_exp);
+                if (packed)
+                    require(reopened.get("lead", 10)->value == "lead-val");
+            }
+        }
+    }
+}
 } // namespace
 
 int main() {
+    corrupted_indexed_record();
     validation();
     expiry_limits();
     for (size_t depth : {2, 3, 4, 5, 8, 16})
