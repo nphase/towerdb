@@ -1869,6 +1869,10 @@ template <class Clock> class BasicReactor {
              repl_state_->replica.role() == repl::ReplicaRole::backup)) {
             fail_repl_replies("-TRYAGAIN epoch changed\r\n");
         }
+        if (repl_state_ && res.status == repl::ApplyStatus::ok &&
+            res.ack && !res.ack->durable && flush == Time::max()) {
+            flush = clock.now() + interval;
+        }
         return res;
     }
     // Zero-hop ack ingestion on the owning reactor thread.
@@ -2533,12 +2537,17 @@ template <class Clock> class BasicReactor {
                     followers[i] = nullptr;
                 }
                 members = 0;
-                const bool async_pub = writer && db.begin_publication(*writer, packing, !pending);
-                if (!async_pub)
+                const bool need_sync_commit = (tier == repl::ReplTier::durable) || db.pending_keys;
+                const bool async_pub =
+                    need_sync_commit && writer && db.begin_publication(*writer, packing, !pending);
+                if (need_sync_commit && !async_pub)
                     db.commit();
+                if (!need_sync_commit && flush == Time::max())
+                    flush = clock.now() + interval;
+                const bool local_durable = need_sync_commit && !async_pub;
                 auto [batch, encoded] = repl_state_->replica.record_staged_batch(
-                    std::move(repl_mutations), tier, repl_wall, !async_pub);
-                repl_state_->quorum.record_primary(batch.epoch, batch.lsn, batch.tier, !async_pub);
+                    std::move(repl_mutations), tier, repl_wall, local_durable);
+                repl_state_->quorum.record_primary(batch.epoch, batch.lsn, batch.tier, local_durable);
                 if (async_pub) {
                     writing.emplace(nullptr, std::string{});
                     writing->multi_set = multi;
@@ -2691,7 +2700,21 @@ template <class Clock> class BasicReactor {
 #endif
         if (now >= flush) {
             drain();
-            db.periodic();
+            if (durable)
+                db.commit();
+            else
+                db.periodic();
+            if (repl_state_) {
+                const uint64_t lsn = repl_state_->replica.last_lsn();
+                const uint64_t epoch = repl_state_->replica.current_epoch();
+                if (lsn > repl_state_->replica.durable_lsn()) {
+                    repl_state_->replica.note_local_durable(epoch, lsn);
+                    if (repl_state_->replica.role() == repl::ReplicaRole::primary)
+                        repl_state_->quorum.record_primary(epoch, lsn, repl::ReplTier::periodic,
+                                                           true);
+                    flush_repl_replies();
+                }
+            }
             flush = clock.now() + interval;
         }
         // The shared writer gates mutation, publication and maintenance.
