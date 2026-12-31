@@ -50,7 +50,7 @@ struct Config {
 #ifdef TOWER_CLEANER_SLOTS
     std::shared_ptr<testing::CleanerGroup> cleaner_group;
 #endif
-    std::string file, mode = "durable", tcp, pci, nvme_set, mtls_bind, config_file;
+    std::string file, mode = "durable", tcp, pci, nvme_set, mtls_bind, bind_addr, config_file;
     NamespaceTable namespaces;
     int owner_watch_fd = 0, request_watch_fd = 0;
     size_t mtls_pending = 0;
@@ -463,7 +463,11 @@ inline Config options(int argc, char** argv) {
         else if (k == "--request-watch-fd")
             c.request_watch_fd = number(v, 0x7fffffff);
 #endif
-        else if (k == "--port")
+        else if (k == "--bind") {
+            if (v.empty())
+                throw std::invalid_argument("--bind requires an IPv4 address");
+            c.bind_addr = v;
+        } else if (k == "--port")
             c.port = number(v, 65535);
         else if (k == "--shards")
             c.shards = number(v, 64);

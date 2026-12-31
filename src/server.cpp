@@ -1410,7 +1410,16 @@ struct Server {
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
         addr.sin_port = htons(cfg.port);
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        std::string listen_host = !cfg.bind_addr.empty()
+            ? cfg.bind_addr
+            : (cfg.cluster_mode && !cfg.repl_host.empty() ? cfg.repl_host : std::string("127.0.0.1"));
+        if (listen_host == "0.0.0.0") {
+            addr.sin_addr.s_addr = htonl(INADDR_ANY);
+        } else if (listen_host == "127.0.0.1") {
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        } else if (inet_pton(AF_INET, listen_host.c_str(), &addr.sin_addr) != 1) {
+            throw std::invalid_argument("invalid IPv4 bind address: " + listen_host);
+        }
 #ifdef TOWER_SERVER_TLS
         if (!cfg.mtls_bind.empty()) {
             tls_context = NativeTls::configure(cfg.mtls_bind, addr.sin_addr, !password.empty());
@@ -1423,7 +1432,7 @@ struct Server {
         }
 #endif
         if (bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)))
-            throw std::runtime_error(cfg.mtls_bind.empty() ? "bind loopback failed" : "bind mTLS failed");
+            throw std::runtime_error(cfg.mtls_bind.empty() ? ("bind " + listen_host + " failed") : "bind mTLS failed");
         if (!cfg.file.empty()) {
             size_t existing = 0;
             for (size_t i = 0; i < cfg.shards; ++i)
@@ -1829,8 +1838,11 @@ struct Server {
                 throw std::runtime_error("listen failed");
             if (cluster_coord)
                 cluster_coord->start();
+            const std::string ready_host = !cfg.bind_addr.empty()
+                ? cfg.bind_addr
+                : (cfg.cluster_mode && !cfg.repl_host.empty() ? cfg.repl_host : std::string("127.0.0.1"));
             std::cout << "TowerDB ready "
-                      << (cfg.mtls_bind.empty() ? "127.0.0.1" : "mtls://" + cfg.mtls_bind)
+                      << (cfg.mtls_bind.empty() ? ready_host : "mtls://" + cfg.mtls_bind)
                       << ":" << cfg.port << " shards=" << cfg.shards
                       << std::endl;
         }
