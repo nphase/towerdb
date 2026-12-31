@@ -2271,7 +2271,7 @@ template <class Clock> class BasicReactor {
         if (!get && target.request)
             turns.leave(target.request->wait, target.request->issued);
 #endif
-        if (reader && get) {
+        if (reader && get && !(repl_state_ && !repl_state_->pending_replies.empty())) {
             if (repl_state_ && (repl_state_->replica.role() != repl::ReplicaRole::primary ||
                                 !repl_state_->replica.lease_active(clock.wall_ms()))) {
                 ++repl_state_->lease_read_rejects;
@@ -2626,6 +2626,18 @@ template <class Clock> class BasicReactor {
         }
         if (profile && !get)
             timing.command.add(clock.now() - started);
+        // Fence reads and no-op writes (e.g. GET, GETMETA, CAS :0, INCRLIMIT :0)
+        // behind any in-flight uncommitted replicated write so clients never observe
+        // dirty state that could vanish if this primary steps down or crashes.
+        if (repl_state_ && !repl_state_->pending_replies.empty() &&
+            (get || (!args.empty() && !repl::is_repl_bypass_command(upper(args[0]))))) {
+            const auto& barrier = repl_state_->pending_replies.back();
+            target.awaiting_reply = true;
+            repl_state_->pending_replies.push_back(
+                {&target, barrier.epoch, barrier.lsn, barrier.tier, std::move(reply)});
+            flush_repl_replies();
+            return;
+        }
         target.append(std::move(reply));
         if (target.request)
             target.request->ready = clock.now();

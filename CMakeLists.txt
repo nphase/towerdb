@@ -832,6 +832,8 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(towerd_repl PROPERTIES TIMEOUT 60)
     add_test(NAME towerd_cluster COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/towerd_cluster.py $<TARGET_FILE:towerd>)
     set_tests_properties(towerd_cluster PROPERTIES TIMEOUT 90)
+    add_test(NAME chaos_linearizability COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/chaos_linearizability.py $<TARGET_FILE:towerd>)
+    set_tests_properties(chaos_linearizability PROPERTIES TIMEOUT 120)
     add_test(NAME drain_timeout COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/drain_timeout.py
              $<TARGET_FILE:packed_footprint>)
     if(TOWER_ARCHIVE_TESTS)

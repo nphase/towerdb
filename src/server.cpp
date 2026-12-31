@@ -139,6 +139,7 @@ struct Server {
     uint64_t last_reconcile_ms = 0;
     uint64_t last_catchup_req_ms = 0;
     bool repl_catchup_needed = false;
+    bool repl_force_live_catchup = false;
     int wake_write_fd = -1;
     std::set<int> readonly_clients;
     std::map<uint32_t, int> repl_primary_of_part; // backup tracking for catchup requests
@@ -331,12 +332,17 @@ struct Server {
         auto* rep = reactor->repl_replica();
         if (!rep)
             return;
+        // Ignore stale Group 0 snapshots if a higher-epoch peer batch already
+        // fenced/stepped down this replica (e.g. during an asymmetric partition).
+        if (p.epoch < rep->current_epoch())
+            return;
         if (p.primary_node == cfg.repl_node_id) {
             if (rep->role() != repl::ReplicaRole::primary || rep->current_epoch() < p.epoch) {
                 reactor->promote_repl_primary(p.epoch, p.isr);
                 last_reconciled_isr = p.isr;
                 last_g0_lease_until = p.lease_until_ms;
                 repl_catchup_needed = false;
+                repl_force_live_catchup = false;
                 maybe_persist_watermark();
             } else {
                 if (p.isr != last_reconciled_isr) {
@@ -350,10 +356,13 @@ struct Server {
             }
         } else {
             if (rep->role() == repl::ReplicaRole::primary || rep->current_epoch() < p.epoch) {
+                const bool was_primary = (rep->role() == repl::ReplicaRole::primary);
                 reactor->step_down_repl(p.epoch);
                 last_g0_lease_until = 0;
                 last_reconciled_isr.clear();
                 repl_catchup_needed = true;
+                if (was_primary)
+                    repl_force_live_catchup = true;
                 last_catchup_req_ms = 0;
                 maybe_persist_watermark();
             }
@@ -366,8 +375,9 @@ struct Server {
                 p.primary_node != cfg.repl_node_id && repl_transport) {
                 if (last_catchup_req_ms == 0 || now >= last_catchup_req_ms + 200) {
                     last_catchup_req_ms = now;
+                    const uint64_t after_lsn = repl_force_live_catchup ? 0 : rep->last_lsn();
                     repl_transport->send_catchup_req(p.primary_node, static_cast<uint32_t>(owner),
-                                                     rep->current_epoch(), rep->last_lsn());
+                                                     rep->current_epoch(), after_lsn);
                 }
             }
         }
@@ -382,17 +392,28 @@ struct Server {
         for (const auto& ev : repl_drain_buf) {
             switch (ev.type) {
             case repl::ReplWireType::batch: {
+                const bool was_primary =
+                    reactor->repl_replica() &&
+                    reactor->repl_replica()->role() == repl::ReplicaRole::primary;
                 auto res = reactor->apply_repl_batch(ev.payload);
                 if (res.ok() && res.ack && ev.from_node > 0) {
                     applied_batch = true;
                     maybe_persist_watermark();
                     repl_primary_of_part[ev.partition_id] = ev.from_node;
                     repl_transport->send_ack(ev.from_node, *res.ack);
-                } else if (res.status == repl::ApplyStatus::out_of_order_lsn && ev.from_node > 0) {
-                    const auto* rep = reactor->repl_replica();
-                    if (rep) {
-                        repl_transport->send_catchup_req(ev.from_node, ev.partition_id,
-                                                         rep->current_epoch(), rep->last_lsn());
+                } else {
+                    if (was_primary) {
+                        repl_catchup_needed = true;
+                        repl_force_live_catchup = true;
+                    }
+                    if (res.status == repl::ApplyStatus::out_of_order_lsn && ev.from_node > 0) {
+                        const auto* rep = reactor->repl_replica();
+                        if (rep) {
+                            const uint64_t after_lsn =
+                                repl_force_live_catchup ? 0 : rep->last_lsn();
+                            repl_transport->send_catchup_req(ev.from_node, ev.partition_id,
+                                                             rep->current_epoch(), after_lsn);
+                        }
                     }
                 }
                 break;
@@ -495,6 +516,7 @@ struct Server {
                         if (res.ok() && res.ack) {
                             maybe_persist_watermark();
                             repl_catchup_needed = false;
+                            repl_force_live_catchup = false;
                             if (ev.from_node > 0)
                                 repl_transport->send_ack(ev.from_node, *res.ack);
                             if (cluster_coord)

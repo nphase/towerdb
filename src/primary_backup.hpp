@@ -480,7 +480,7 @@ class ReplTailLog {
         uint64_t expected_lsn = after_lsn + 1;
         for (size_t i = start_offset; i < count_; ++i) {
             const auto& entry = ring_[(head_ + i) % max_entries_];
-            if (entry.lsn != expected_lsn)
+            if (entry.lsn != expected_lsn || (epoch != 0 && entry.epoch < epoch))
                 return {TailStatus::truncated, first, latest_lsn_, {}};
             result.frames.push_back(entry.encoded);
             ++expected_lsn;
