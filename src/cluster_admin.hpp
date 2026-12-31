@@ -1,0 +1,501 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Operational CLI helpers for `towerctl cluster <subcommand>` over plain TCP or TLS 1.3 mTLS.
+#pragma once
+#include "expiry.hpp"
+#include "rebalance.hpp"
+#include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <cstdint>
+#include <iostream>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace tower::cluster_admin {
+
+struct G0NodeEntry {
+    int node_id = 0;
+    std::string host;
+    int client_port = 0;
+    int repl_port = 0;
+    uint32_t owner_cores = 1;
+    bool alive = false;
+    uint64_t heartbeat_ms = 0;
+};
+
+struct G0NamespaceEntry {
+    std::string name;
+    std::string durability;
+    uint64_t flush_ms = 0;
+    uint64_t default_ttl_ms = 0;
+};
+
+struct G0PartitionEntry {
+    uint32_t partition_id = 0;
+    uint16_t slot_start = 0;
+    uint16_t slot_end = 0;
+    uint64_t epoch = 0;
+    int primary_node = 0;
+    uint32_t owner_core = 0;
+    std::vector<int> replicas;
+    std::vector<int> isr;
+    uint64_t lease_until_ms = 0;
+};
+
+struct G0Topology {
+    uint64_t topology_epoch = 0;
+    std::string scheme;
+    uint32_t slots = 0;
+    uint32_t partition_count = 0;
+    uint32_t rf = 0;
+    std::map<int, G0NodeEntry> nodes;
+    std::vector<G0NamespaceEntry> namespaces;
+    std::vector<G0PartitionEntry> partitions;
+};
+
+namespace detail {
+
+template <typename T>
+inline bool parse_num(View s, T& out) {
+    if (s.empty())
+        return false;
+    T val{};
+    auto r = std::from_chars(s.data(), s.data() + s.size(), val);
+    if (r.ec != std::errc{} || r.ptr != s.data() + s.size())
+        return false;
+    out = val;
+    return true;
+}
+
+inline std::vector<int> parse_int_csv(const std::string& csv) {
+    std::vector<int> out;
+    if (csv.empty())
+        return out;
+    size_t pos = 0;
+    while (pos <= csv.size()) {
+        auto comma = csv.find(',', pos);
+        auto tok = comma == std::string::npos ? csv.substr(pos) : csv.substr(pos, comma - pos);
+        if (!tok.empty()) {
+            int v = 0;
+            if (!parse_num(tok, v))
+                throw std::runtime_error("invalid integer in topology list: " + tok);
+            out.push_back(v);
+        }
+        if (comma == std::string::npos)
+            break;
+        pos = comma + 1;
+    }
+    return out;
+}
+
+inline std::string join_ids(const std::vector<int>& ids) {
+    std::string out;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (i)
+            out += ',';
+        out += std::to_string(ids[i]);
+    }
+    return out;
+}
+
+inline std::map<std::string, std::string> parse_kv_tokens(const std::string& line) {
+    std::map<std::string, std::string> kv;
+    std::istringstream ls(line);
+    std::string tok;
+    while (ls >> tok) {
+        auto eq = tok.find('=');
+        if (eq != std::string::npos)
+            kv[tok.substr(0, eq)] = tok.substr(eq + 1);
+    }
+    return kv;
+}
+
+inline bool is_all_digits(View s) {
+    if (s.empty())
+        return false;
+    for (char c : s) {
+        if (c < '0' || c > '9')
+            return false;
+    }
+    return true;
+}
+
+} // namespace detail
+
+inline G0Topology parse_g0_topology(View text) {
+    G0Topology topo;
+    std::istringstream iss{std::string(text)};
+    std::string line;
+    bool saw_header = false;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.empty())
+            continue;
+        auto kv = detail::parse_kv_tokens(line);
+        if (line.starts_with("topology_epoch=")) {
+            saw_header = true;
+            if (auto it = kv.find("topology_epoch"); it != kv.end())
+                (void)detail::parse_num(it->second, topo.topology_epoch);
+            if (auto it = kv.find("scheme"); it != kv.end())
+                topo.scheme = it->second;
+            if (auto it = kv.find("slots"); it != kv.end())
+                (void)detail::parse_num(it->second, topo.slots);
+            if (auto it = kv.find("partitions"); it != kv.end())
+                (void)detail::parse_num(it->second, topo.partition_count);
+            if (auto it = kv.find("rf"); it != kv.end())
+                (void)detail::parse_num(it->second, topo.rf);
+        } else if (line.starts_with("node=")) {
+            G0NodeEntry n;
+            if (auto it = kv.find("node"); it != kv.end())
+                (void)detail::parse_num(it->second, n.node_id);
+            if (auto it = kv.find("host"); it != kv.end())
+                n.host = it->second;
+            if (auto it = kv.find("client_port"); it != kv.end())
+                (void)detail::parse_num(it->second, n.client_port);
+            if (auto it = kv.find("repl_port"); it != kv.end())
+                (void)detail::parse_num(it->second, n.repl_port);
+            if (auto it = kv.find("cores"); it != kv.end())
+                (void)detail::parse_num(it->second, n.owner_cores);
+            if (auto it = kv.find("alive"); it != kv.end())
+                n.alive = (it->second == "1");
+            if (auto it = kv.find("heartbeat_ms"); it != kv.end())
+                (void)detail::parse_num(it->second, n.heartbeat_ms);
+            topo.nodes[n.node_id] = std::move(n);
+        } else if (line.starts_with("ns=")) {
+            G0NamespaceEntry ns;
+            if (auto it = kv.find("ns"); it != kv.end())
+                ns.name = it->second;
+            if (auto it = kv.find("durability"); it != kv.end())
+                ns.durability = it->second;
+            if (auto it = kv.find("flush_ms"); it != kv.end())
+                (void)detail::parse_num(it->second, ns.flush_ms);
+            if (auto it = kv.find("default_ttl_ms"); it != kv.end())
+                (void)detail::parse_num(it->second, ns.default_ttl_ms);
+            topo.namespaces.push_back(std::move(ns));
+        } else if (line.starts_with("part=")) {
+            G0PartitionEntry p;
+            if (auto it = kv.find("part"); it != kv.end())
+                (void)detail::parse_num(it->second, p.partition_id);
+            if (auto it = kv.find("slots"); it != kv.end()) {
+                auto dash = it->second.find('-');
+                if (dash != std::string::npos) {
+                    (void)detail::parse_num(it->second.substr(0, dash), p.slot_start);
+                    (void)detail::parse_num(it->second.substr(dash + 1), p.slot_end);
+                }
+            }
+            if (auto it = kv.find("epoch"); it != kv.end())
+                (void)detail::parse_num(it->second, p.epoch);
+            if (auto it = kv.find("primary"); it != kv.end()) {
+                auto colon = it->second.find(':');
+                if (colon != std::string::npos) {
+                    (void)detail::parse_num(it->second.substr(0, colon), p.primary_node);
+                    (void)detail::parse_num(it->second.substr(colon + 1), p.owner_core);
+                } else {
+                    (void)detail::parse_num(it->second, p.primary_node);
+                }
+            }
+            if (auto it = kv.find("replicas"); it != kv.end())
+                p.replicas = detail::parse_int_csv(it->second);
+            if (auto it = kv.find("isr"); it != kv.end())
+                p.isr = detail::parse_int_csv(it->second);
+            if (auto it = kv.find("lease_until"); it != kv.end())
+                (void)detail::parse_num(it->second, p.lease_until_ms);
+            topo.partitions.push_back(std::move(p));
+        }
+    }
+    if (!saw_header)
+        throw std::runtime_error("invalid G0.TOPOLOGY response");
+    return topo;
+}
+
+inline rebalance::RespValue call_g0(const rebalance::Endpoint& ep,
+                                    const rebalance::ClientTlsOptions& tls,
+                                    const std::string& password,
+                                    const std::vector<std::string>& args) {
+    rebalance::RespValue last;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        rebalance::ClusterConn conn(ep.host, ep.port, tls, password);
+        last = conn.call(args);
+        if (last.kind == rebalance::RespValue::Kind::error &&
+            last.text.starts_with("TRYAGAIN")) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
+        }
+        return last;
+    }
+    return last;
+}
+
+inline std::string format_resp_reply(const rebalance::RespValue& r) {
+    using K = rebalance::RespValue::Kind;
+    switch (r.kind) {
+    case K::simple:
+    case K::bulk:
+        return r.text;
+    case K::integer:
+        return std::to_string(r.number);
+    case K::nil:
+        return "(nil)";
+    case K::error:
+        return "ERR " + r.text;
+    case K::array: {
+        std::string out = "[";
+        for (size_t i = 0; i < r.items.size(); ++i) {
+            if (i)
+                out += ", ";
+            out += format_resp_reply(r.items[i]);
+        }
+        out += "]";
+        return out;
+    }
+    }
+    return "";
+}
+
+inline void print_status(const G0Topology& topo, std::ostream& os) {
+    size_t alive_nodes = 0;
+    for (const auto& [_, n] : topo.nodes) {
+        if (n.alive)
+            ++alive_nodes;
+    }
+    os << "Cluster Status:\n"
+       << "  topology_epoch: " << topo.topology_epoch << '\n'
+       << "  slot_scheme:    " << topo.scheme << " (" << topo.slots << " slots)\n"
+       << "  partitions:     " << topo.partitions.size() << " (rf=" << topo.rf << ")\n"
+       << "  nodes:          " << alive_nodes << "/" << topo.nodes.size() << " alive\n";
+    os << "Nodes:\n";
+    for (const auto& [id, n] : topo.nodes) {
+        os << "  node " << id << "  " << n.host << ':' << n.client_port
+           << " (repl=" << n.repl_port << ", cores=" << n.owner_cores << ")  "
+           << (n.alive ? "alive" : "dead") << '\n';
+    }
+    if (!topo.namespaces.empty()) {
+        os << "Namespaces:\n";
+        for (const auto& ns : topo.namespaces) {
+            os << "  " << ns.name << "  durability=" << ns.durability
+               << "  flush_ms=" << ns.flush_ms << "  default_ttl_ms=" << ns.default_ttl_ms
+               << '\n';
+        }
+    }
+    os << "Partitions:\n";
+    for (const auto& p : topo.partitions) {
+        os << "  part " << p.partition_id << "  slots=" << p.slot_start << '-' << p.slot_end
+           << "  primary=" << p.primary_node << ':' << p.owner_core << "  epoch=" << p.epoch
+           << "  isr=[" << detail::join_ids(p.isr) << "]"
+           << "  replicas=[" << detail::join_ids(p.replicas) << "]\n";
+    }
+}
+
+inline int pick_drain_target(const G0Topology& topo, const G0PartitionEntry& part, int drain_node) {
+    int best = 0;
+    for (int cand : part.isr) {
+        if (cand == drain_node)
+            continue;
+        auto it = topo.nodes.find(cand);
+        if (it != topo.nodes.end() && it->second.alive) {
+            if (best == 0 || cand < best)
+                best = cand;
+        }
+    }
+    return best;
+}
+
+inline void usage_error() {
+    throw std::invalid_argument(
+        "usage: towerctl cluster <status|add-replica|remove-replica|rebalance|failover|drain> "
+        "[--tls CA CERT KEY] [--password PASS] HOST PORT [args...]");
+}
+
+inline int run_cli(int argc, char** argv) {
+    if (argc < 3)
+        usage_error();
+
+    const std::string sub = argv[2];
+    rebalance::ClientTlsOptions tls;
+    std::string password;
+    if (auto* p = std::getenv("TOWER_PASSWORD"); p && *p)
+        password = p;
+
+    std::vector<std::string> pos;
+    for (int i = 3; i < argc; ++i) {
+        View a(argv[i]);
+        if (a == "--tls") {
+            if (i + 3 >= argc)
+                throw std::invalid_argument("--tls requires CA CERT KEY");
+            tls.ca_file = argv[++i];
+            tls.cert_file = argv[++i];
+            tls.key_file = argv[++i];
+        } else if (a == "--password") {
+            if (i + 1 >= argc)
+                throw std::invalid_argument("--password requires an argument");
+            password = argv[++i];
+        } else {
+            pos.emplace_back(argv[i]);
+        }
+    }
+
+    if (pos.size() < 2)
+        usage_error();
+
+    int port = 0;
+    if (!detail::parse_num(pos[1], port) || port <= 0 || port > 65535)
+        throw std::invalid_argument("invalid port: " + pos[1]);
+    const rebalance::Endpoint ep{pos[0], port};
+
+    auto require_ok = [](const std::string& cmd, const rebalance::RespValue& r) {
+        if (r.kind == rebalance::RespValue::Kind::error)
+            throw std::runtime_error(cmd + " failed: " + r.text);
+    };
+
+    if (sub == "status") {
+        if (pos.size() != 2)
+            throw std::invalid_argument("usage: towerctl cluster status [--tls CA CERT KEY] [--password PASS] HOST PORT");
+        auto r = call_g0(ep, tls, password, {"G0.TOPOLOGY"});
+        require_ok("G0.TOPOLOGY", r);
+        if (r.kind != rebalance::RespValue::Kind::bulk)
+            throw std::runtime_error("unexpected G0.TOPOLOGY reply type");
+        auto topo = parse_g0_topology(r.text);
+        print_status(topo, std::cout);
+        return 0;
+    }
+
+    if (sub == "add-replica") {
+        if (pos.size() != 4)
+            throw std::invalid_argument("usage: towerctl cluster add-replica HOST PORT PID NODE_ID");
+        uint32_t pid = 0;
+        int nid = 0;
+        if (!detail::parse_num(pos[2], pid))
+            throw std::invalid_argument("invalid PID: " + pos[2]);
+        if (!detail::parse_num(pos[3], nid) || nid <= 0)
+            throw std::invalid_argument("invalid NODE_ID: " + pos[3]);
+        auto r = call_g0(ep, tls, password, {"G0.ADD_REPLICA", std::to_string(pid), std::to_string(nid)});
+        require_ok("G0.ADD_REPLICA", r);
+        std::cout << "add-replica part=" << pid << " node=" << nid << " reply=" << format_resp_reply(r) << '\n';
+        return 0;
+    }
+
+    if (sub == "remove-replica") {
+        if (pos.size() != 4)
+            throw std::invalid_argument("usage: towerctl cluster remove-replica HOST PORT PID NODE_ID");
+        uint32_t pid = 0;
+        int nid = 0;
+        if (!detail::parse_num(pos[2], pid))
+            throw std::invalid_argument("invalid PID: " + pos[2]);
+        if (!detail::parse_num(pos[3], nid) || nid <= 0)
+            throw std::invalid_argument("invalid NODE_ID: " + pos[3]);
+        auto r = call_g0(ep, tls, password, {"G0.REMOVE_REPLICA", std::to_string(pid), std::to_string(nid)});
+        require_ok("G0.REMOVE_REPLICA", r);
+        std::cout << "remove-replica part=" << pid << " node=" << nid << " reply=" << format_resp_reply(r) << '\n';
+        return 0;
+    }
+
+    if (sub == "rebalance") {
+        if (pos.size() < 4 || pos.size() > 6)
+            throw std::invalid_argument(
+                "usage: towerctl cluster rebalance HOST PORT PID NEW_PRIMARY [OWNER_CORE] [FORCE]");
+        uint32_t pid = 0;
+        int new_primary = 0;
+        uint32_t owner_core = 0;
+        bool forced = false;
+        if (!detail::parse_num(pos[2], pid))
+            throw std::invalid_argument("invalid PID: " + pos[2]);
+        if (!detail::parse_num(pos[3], new_primary) || new_primary <= 0)
+            throw std::invalid_argument("invalid NEW_PRIMARY: " + pos[3]);
+        for (size_t i = 4; i < pos.size(); ++i) {
+            if (upper(pos[i]) == "FORCE") {
+                forced = true;
+            } else if (!detail::parse_num(pos[i], owner_core)) {
+                throw std::invalid_argument("invalid rebalance argument: " + pos[i]);
+            }
+        }
+        std::vector<std::string> cmd = {
+            "G0.REBALANCE", std::to_string(pid), std::to_string(new_primary), std::to_string(owner_core)};
+        if (forced)
+            cmd.push_back("FORCE");
+        auto r = call_g0(ep, tls, password, cmd);
+        require_ok("G0.REBALANCE", r);
+        std::cout << "rebalance part=" << pid << " primary=" << new_primary << ':' << owner_core
+                  << " epoch=" << format_resp_reply(r) << '\n';
+        return 0;
+    }
+
+    if (sub == "failover") {
+        if (pos.size() < 4 || pos.size() > 5)
+            throw std::invalid_argument(
+                "usage: towerctl cluster failover HOST PORT PID NEW_PRIMARY [NOW_MS|FORCE]");
+        uint32_t pid = 0;
+        int new_primary = 0;
+        if (!detail::parse_num(pos[2], pid))
+            throw std::invalid_argument("invalid PID: " + pos[2]);
+        if (!detail::parse_num(pos[3], new_primary) || new_primary <= 0)
+            throw std::invalid_argument("invalid NEW_PRIMARY: " + pos[3]);
+        std::vector<std::string> cmd = {"G0.FAILOVER", std::to_string(pid), std::to_string(new_primary)};
+        if (pos.size() == 5) {
+            if (upper(pos[4]) == "FORCE") {
+                cmd.push_back("FORCE");
+            } else if (detail::is_all_digits(pos[4])) {
+                cmd.push_back(pos[4]);
+            } else {
+                throw std::invalid_argument("invalid failover option: " + pos[4]);
+            }
+        } else {
+            cmd.push_back(std::to_string(monotonic_wall_ms()));
+        }
+        auto r = call_g0(ep, tls, password, cmd);
+        require_ok("G0.FAILOVER", r);
+        std::cout << "failover part=" << pid << " primary=" << new_primary
+                  << " epoch=" << format_resp_reply(r) << '\n';
+        return 0;
+    }
+
+    if (sub == "drain") {
+        if (pos.size() != 3)
+            throw std::invalid_argument("usage: towerctl cluster drain HOST PORT NODE_ID");
+        int drain_node = 0;
+        if (!detail::parse_num(pos[2], drain_node) || drain_node <= 0)
+            throw std::invalid_argument("invalid NODE_ID: " + pos[2]);
+        auto tr = call_g0(ep, tls, password, {"G0.TOPOLOGY"});
+        require_ok("G0.TOPOLOGY", tr);
+        if (tr.kind != rebalance::RespValue::Kind::bulk)
+            throw std::runtime_error("unexpected G0.TOPOLOGY reply type");
+        auto topo = parse_g0_topology(tr.text);
+
+        struct Plan {
+            uint32_t pid;
+            int target_node;
+        };
+        std::vector<Plan> plans;
+        for (const auto& p : topo.partitions) {
+            if (p.primary_node != drain_node)
+                continue;
+            int target = pick_drain_target(topo, p, drain_node);
+            if (target == 0) {
+                throw std::runtime_error("drain aborted: partition " + std::to_string(p.partition_id) +
+                                         " has no eligible alive ISR backup (primary=" +
+                                         std::to_string(drain_node) + ")");
+            }
+            plans.push_back({p.partition_id, target});
+        }
+        if (plans.empty()) {
+            std::cout << "drain node=" << drain_node << " moved=0\n";
+            return 0;
+        }
+        for (const auto& pl : plans) {
+            auto r = call_g0(ep, tls, password,
+                             {"G0.REBALANCE", std::to_string(pl.pid), std::to_string(pl.target_node), "0"});
+            require_ok("G0.REBALANCE", r);
+            std::cout << "drained part=" << pl.pid << " from=" << drain_node
+                      << " to=" << pl.target_node << " epoch=" << format_resp_reply(r) << '\n';
+        }
+        return 0;
+    }
+
+    throw std::invalid_argument("unknown cluster subcommand: " + sub);
+}
+
+} // namespace tower::cluster_admin

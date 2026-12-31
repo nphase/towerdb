@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
+#include "cluster_admin.hpp"
 #include "engine.hpp"
 #include "export.hpp"
 #include "rebalance.hpp"
@@ -36,6 +37,8 @@ int main(int argc, char** argv) try {
         --argc;
         ++argv;
     }
+    if (argc > 1 && View(argv[1]) == "cluster")
+        return cluster_admin::run_cli(argc, argv);
     if (argc > 1 && View(argv[1]) == "rebalance") {
         rebalance::ClientTlsOptions tls;
         std::string password;
