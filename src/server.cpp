@@ -2367,8 +2367,24 @@ struct Server {
             bool backup_ready = !pending_backups.empty() && poll_pending_backups();
             if (watch)
                 watch->mark('A');
-            const bool accepting = !cfg.rotate_accept ||
-                                   group->accept_turn.load(std::memory_order_acquire) == owner;
+            bool cluster_accept = true;
+            if (cfg.cluster_mode && cluster_coord && group && cfg.shards > 1) {
+                if (auto snap = cluster_coord->snapshot(); snap && !snap->partitions.empty()) {
+                    bool any_local_primary = false;
+                    bool self_is_primary = false;
+                    for (size_t i = 0; i < snap->partitions.size() && i < cfg.shards; ++i) {
+                        if (snap->partitions[i].primary_node == cfg.repl_node_id) {
+                            any_local_primary = true;
+                            if (i == owner)
+                                self_is_primary = true;
+                        }
+                    }
+                    cluster_accept = any_local_primary ? self_is_primary : (owner == 0);
+                }
+            }
+            const bool accepting = cluster_accept &&
+                                   (!cfg.rotate_accept ||
+                                    group->accept_turn.load(std::memory_order_acquire) == owner);
             fds.clear();
             fds.push_back({accepting ? listener : -1, POLLIN, 0});
             fds.push_back({wake[0], POLLIN, 0});
