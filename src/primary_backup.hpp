@@ -965,6 +965,45 @@ class PartitionReplica {
         return batch;
     }
 
+    // Records a batch already staged/applied directly in db_ by an owning reactor
+    // (1x storage write amplification: does not re-apply to db_ or force db_.commit()).
+    // Validates primary role, active lease (when configured), non-empty mutations,
+    // and wire encoding before advancing last_lsn_ and appending to tail_log_.
+    std::pair<ReplBatch, std::string> record_staged_batch(std::vector<ReplMutation> mutations,
+                                                          ReplTier tier, uint64_t now_ms,
+                                                          bool local_durable = false) {
+        if (role_ != ReplicaRole::primary)
+            throw std::logic_error("record_staged_batch requires primary role");
+        if (lease_.lease_ms > 0 && !lease_active(now_ms))
+            throw std::runtime_error("primary leader lease expired");
+        if (mutations.empty())
+            throw std::invalid_argument("cannot record empty replication batch");
+
+        ReplBatch batch;
+        batch.partition_id = partition_id_;
+        batch.epoch = current_epoch_;
+        batch.lsn = last_lsn_ + 1;
+        batch.tier = tier;
+        batch.mutations = std::move(mutations);
+
+        std::string encoded = batch.encode();
+        last_lsn_ = batch.lsn;
+        if (local_durable)
+            durable_lsn_ = std::max(durable_lsn_, batch.lsn);
+        tail_log_.append(batch.epoch, batch.lsn, encoded);
+        ++stats_.batches_proposed;
+        return {std::move(batch), std::move(encoded)};
+    }
+
+    // Advances primary's durable_lsn_ once an asynchronous local Engine publication completes.
+    void note_local_durable(uint64_t epoch, uint64_t lsn) noexcept {
+        if (epoch == current_epoch_ && lsn > durable_lsn_ && lsn <= last_lsn_)
+            durable_lsn_ = lsn;
+    }
+
+    void note_lease_read() noexcept { ++stats_.lease_reads; }
+    void note_lease_read_rejection() noexcept { ++stats_.lease_read_rejections; }
+
     Ack primary_ack(const ReplBatch& batch) const noexcept {
         return Ack{node_id_, batch.epoch, batch.lsn, batch.tier == ReplTier::durable, partition_id_};
     }

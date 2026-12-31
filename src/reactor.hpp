@@ -8,6 +8,7 @@
 #include "descriptor_pulse.hpp"
 #endif
 #include "progress_trace.hpp"
+#include "reactor_repl.hpp"
 #include "read_profile.hpp"
 #include "reclaim_feedback.hpp"
 #include "record_location.hpp"
@@ -71,6 +72,7 @@ struct ReactorOptions {
     bool coalesce = false;
     bool pace = false;
     bool async_expiry = false;
+    std::optional<repl::ReactorReplConfig> repl = std::nullopt;
 };
 
 // Test clocks can advance maintenance deadlines independently of absolute
@@ -112,6 +114,10 @@ template <class Clock> class BasicReactor {
         size_t extents = 0, mset_pages = 0;
         size_t extra_reads = 0;
         Search search{};
+        bool repl_tracked = false;
+        uint64_t repl_epoch = 0, repl_lsn = 0;
+        repl::ReplTier repl_tier = repl::ReplTier::durable;
+        size_t repl_members = 0;
     };
     using Query = std::function<std::string()>;
     struct Waiting {
@@ -325,7 +331,8 @@ template <class Clock> class BasicReactor {
         return fallback;
     }
 #endif
-    void join_waiting_sets(size_t checked) {
+    void join_waiting_sets(size_t checked,
+                           std::vector<repl::ReplMutation>* joined_mutations = nullptr) {
         while (members + 1 < group_limit && !queue.empty()) {
             auto& w = queue.front();
             if (w.query || w.get || !simple_set(w.args))
@@ -376,6 +383,8 @@ template <class Clock> class BasicReactor {
                 }
             }
             followers[members++] = w.target;
+            if (joined_mutations)
+                joined_mutations->push_back(repl::ReplMutation::make_set(w.args[1], w.args[2], 0));
             track(w, -1);
             queue.pop_front();
         }
@@ -464,6 +473,9 @@ template <class Clock> class BasicReactor {
         if (!join_reclaim_set || queue.empty() || !db.log.automatic || exhausted(false) ||
             copy->reclaim_limit != Engine::slice_extents || copy->count >= AsyncReader::copy_slots)
             return;
+        if (repl_state_ && (repl_state_->replica.role() != repl::ReplicaRole::primary ||
+                            !repl_state_->replica.lease_active(clock.wall_ms())))
+            return;
         auto& w = queue.front();
         const auto& a = w.args;
         constexpr auto coverage = Engine::slice_extents * (1 + early_limit);
@@ -504,6 +516,44 @@ template <class Clock> class BasicReactor {
         if (!cleanup_set.ready)
             return;
         auto& w = queue.front();
+        if (repl_state_) {
+            const uint64_t wall = clock.wall_ms();
+            if (repl_state_->replica.role() != repl::ReplicaRole::primary ||
+                !repl_state_->replica.lease_active(wall)) {
+                if (auto* target = w.target) {
+                    target->awaiting_reply = false;
+                    target->append("-TRYAGAIN leader lease expired\r\n");
+                }
+            } else {
+                const auto fallback = durable ? repl::ReplTier::durable : repl::ReplTier::periodic;
+                const auto tier = repl::resolve_repl_tier(w.args[1], repl_state_->namespaces, fallback);
+                std::vector<repl::ReplMutation> muts;
+                muts.push_back(repl::ReplMutation::make_set(w.args[1], w.args[2], 0));
+                auto [batch, encoded] =
+                    repl_state_->replica.record_staged_batch(std::move(muts), tier, wall, true);
+                repl_state_->quorum.record_primary(batch.epoch, batch.lsn, batch.tier, true);
+                if (batch.tier == repl::ReplTier::async ||
+                    repl_state_->quorum.is_committed(batch.epoch, batch.lsn, batch.tier)) {
+                    if (auto* target = w.target) {
+                        target->awaiting_reply = false;
+                        target->append("+OK\r\n");
+                    }
+                    send_repl_frame(batch.partition_id, encoded);
+                } else {
+                    if (auto* target = w.target)
+                        target->awaiting_reply = true;
+                    repl_state_->pending_replies.push_back(
+                        {w.target, batch.epoch, batch.lsn, batch.tier, "+OK\r\n"});
+                    send_repl_frame(batch.partition_id, encoded);
+                    flush_repl_replies();
+                }
+            }
+            track(w, -1);
+            queue.pop_front();
+            cleanup_set = {};
+            ++reclaim_sets;
+            return;
+        }
         if (auto* target = w.target) {
             target->awaiting_reply = false;
             target->append("+OK\r\n");
@@ -1193,16 +1243,22 @@ template <class Clock> class BasicReactor {
             appending = false;
         }
         if (writing && poll_write()) {
-            if (auto* target = writing->target) {
-                target->awaiting_reply = false;
-                target->append(std::move(writing->reply));
-            }
-            for (size_t i = 0; i < members; ++i) {
-                if (auto* follower = followers[i]) {
-                    follower->awaiting_reply = false;
-                    follower->append("+OK\r\n");
+            const bool repl_owned = writing->repl_tracked;
+            const uint64_t done_epoch = writing->repl_epoch;
+            const uint64_t done_lsn = writing->repl_lsn;
+            const size_t done_members = repl_owned ? writing->repl_members : members;
+            if (!repl_owned) {
+                if (auto* target = writing->target) {
+                    target->awaiting_reply = false;
+                    target->append(std::move(writing->reply));
                 }
-                followers[i] = nullptr;
+                for (size_t i = 0; i < members; ++i) {
+                    if (auto* follower = followers[i]) {
+                        follower->awaiting_reply = false;
+                        follower->append("+OK\r\n");
+                    }
+                    followers[i] = nullptr;
+                }
             }
             if (writing->multi_set) {
                 ++mset_commits;
@@ -1210,16 +1266,23 @@ template <class Clock> class BasicReactor {
                 mset_pages += writing->mset_pages;
                 mset_commands += writer->data_commands();
             }
-            if (members) {
+            if (done_members) {
                 ++shared_commits;
-                joined_sets += members;
+                joined_sets += done_members;
                 group_extents += writing->extents;
                 group_commands += writer->data_commands();
-                largest_group = std::max(largest_group, members + 1);
+                largest_group = std::max(largest_group, done_members + 1);
             }
             members = 0;
             writing.reset();
             ++commits;
+            if (repl_owned && repl_state_) {
+                repl_state_->replica.note_local_durable(done_epoch, done_lsn);
+                repl_state_->quorum.record_ack(
+                    repl::Ack{repl_state_->replica.node_id(), done_epoch, done_lsn, true,
+                              repl_state_->replica.partition_id()});
+                flush_repl_replies();
+            }
         }
         if (pending || copy_pending || (probing && !probing->ready) || (mget && mget->reading()))
             poll_reads();
@@ -1694,12 +1757,163 @@ template <class Clock> class BasicReactor {
             return {db.prior_keys, db.prior_logical};
         return {db.size(), db.logical_bytes};
     }
+    std::unique_ptr<repl::ReactorReplState> repl_state_;
+
+    bool repl_fence_ok(uint64_t wall_ms, bool is_read) {
+        if (repl_state_->replica.role() == repl::ReplicaRole::primary &&
+            repl_state_->replica.lease_active(wall_ms)) {
+            if (is_read)
+                repl_state_->replica.note_lease_read();
+            return true;
+        }
+        if (is_read) {
+            ++repl_state_->lease_read_rejects;
+            repl_state_->replica.note_lease_read_rejection();
+        }
+        return false;
+    }
+
+    void send_repl_frame(uint32_t partition_id, View encoded) {
+        if (repl_state_ && repl_state_->on_send) {
+            repl_state_->on_send(partition_id, encoded);
+            ++repl_state_->batches_sent;
+        }
+    }
+
+    void flush_repl_replies() {
+        if (!repl_state_ || repl_state_->pending_replies.empty())
+            return;
+        auto& q = repl_state_->pending_replies;
+        for (auto it = q.begin(); it != q.end();) {
+            if (repl_state_->quorum.is_committed(it->epoch, it->lsn, it->tier)) {
+                if (it->target) {
+                    it->target->awaiting_reply = false;
+                    it->target->append(std::move(it->reply));
+                    if (it->target->request)
+                        it->target->request->ready = clock.now();
+                }
+                it = q.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    void fail_repl_replies(View err) {
+        if (!repl_state_)
+            return;
+        while (!repl_state_->pending_replies.empty()) {
+            auto p = std::move(repl_state_->pending_replies.front());
+            repl_state_->pending_replies.pop_front();
+            if (p.target) {
+                p.target->awaiting_reply = false;
+                p.target->append(std::string(err));
+            }
+        }
+    }
+
+  public:
+    void enable_replication(const repl::ReactorReplConfig& cfg, repl::ReplSendFn send = {}) {
+        if (!cfg.enabled) {
+            fail_repl_replies("-TRYAGAIN replication disabled\r\n");
+            repl_state_.reset();
+            return;
+        }
+        if (!db.ring)
+            throw std::invalid_argument("reactor replication requires ring layout");
+        if (publishing() || pending || !queue.empty())
+            throw std::logic_error("cannot enable replication while reactor is busy");
+        repl_state_ =
+            std::make_unique<repl::ReactorReplState>(db, cfg, clock.wall_ms(), std::move(send));
+    }
+    void set_repl_send(repl::ReplSendFn send) {
+        if (!repl_state_)
+            throw std::logic_error("replication is not enabled");
+        repl_state_->on_send = std::move(send);
+    }
+    bool repl_enabled() const noexcept { return repl_state_ != nullptr; }
+    repl::PartitionReplica* repl_replica() noexcept {
+        return repl_state_ ? &repl_state_->replica : nullptr;
+    }
+    const repl::PartitionReplica* repl_replica() const noexcept {
+        return repl_state_ ? &repl_state_->replica : nullptr;
+    }
+    repl::ReactorReplStats repl_stats() const noexcept {
+        return repl_state_ ? repl_state_->stats() : repl::ReactorReplStats{};
+    }
+    // Zero-hop backup apply on the owning reactor thread.
+    repl::ApplyResult apply_repl_batch(View encoded_frame) {
+        if (!repl_state_)
+            return {repl::ApplyStatus::role_violation, std::nullopt, "replication not enabled"};
+        drain();
+        while (copy_pending)
+            progress();
+        const auto prev_role = repl_state_->replica.role();
+        const auto prev_epoch = repl_state_->replica.current_epoch();
+        auto res = repl_state_->replica.apply_backup(encoded_frame, clock.wall_ms());
+        if (res.ok())
+            ++repl_state_->batches_applied;
+        else if (res.status == repl::ApplyStatus::stale_epoch)
+            ++repl_state_->stale_epoch_rejects;
+        if (repl_state_->replica.current_epoch() != prev_epoch ||
+            (prev_role == repl::ReplicaRole::primary &&
+             repl_state_->replica.role() == repl::ReplicaRole::backup)) {
+            fail_repl_replies("-TRYAGAIN epoch changed\r\n");
+        }
+        return res;
+    }
+    // Zero-hop ack ingestion on the owning reactor thread.
+    bool on_repl_ack(const repl::Ack& ack) {
+        if (!repl_state_ || ack.partition_id != repl_state_->replica.partition_id())
+            return false;
+        const bool accepted = repl_state_->quorum.record_ack(ack);
+        if (accepted) {
+            ++repl_state_->acks_received;
+            flush_repl_replies();
+        } else if (ack.epoch != 0 && ack.epoch < repl_state_->replica.current_epoch()) {
+            ++repl_state_->stale_epoch_rejects;
+        }
+        return accepted;
+    }
+    void promote_repl_primary(uint64_t new_epoch, const std::vector<int>& isr) {
+        if (!repl_state_)
+            throw std::logic_error("replication is not enabled");
+        const uint64_t prev_epoch = repl_state_->replica.current_epoch();
+        repl_state_->replica.promote_primary(new_epoch, clock.wall_ms());
+        repl_state_->quorum.set_isr(repl_state_->replica.node_id(), isr);
+        if (new_epoch > prev_epoch)
+            fail_repl_replies("-TRYAGAIN epoch changed\r\n");
+    }
+    void step_down_repl(uint64_t new_epoch) {
+        if (!repl_state_)
+            throw std::logic_error("replication is not enabled");
+        repl_state_->replica.step_down(new_epoch);
+        fail_repl_replies("-TRYAGAIN stepped down\r\n");
+    }
+    void renew_repl_lease(uint64_t anchor_ms) {
+        if (!repl_state_)
+            throw std::logic_error("replication is not enabled");
+        repl_state_->replica.renew_lease(anchor_ms);
+    }
+    repl::ReplTailLog::Slice catchup_repl_tail(uint64_t after_lsn) {
+        if (!repl_state_)
+            return {repl::TailStatus::epoch_mismatch, 0, 0, {}};
+        auto slice = repl_state_->replica.tail_log().tail_since(
+            repl_state_->replica.current_epoch(), after_lsn);
+        if (slice.status == repl::TailStatus::ok)
+            ++repl_state_->delta_catchups;
+        return slice;
+    }
+
     BasicReactor(Device& io, Engine& engine, ReadProfile* timing, const ReactorOptions& opt,
                  Clock source = {})
         : BasicReactor(io, engine, timing, opt.mode, opt.flush_ms, opt.depth, opt.overlap,
                        opt.async_writes, source, opt.yield, opt.group, opt.budgets,
                        opt.async_checkpoint, opt.probes, opt.appends, opt.async_reclaim,
-                       opt.coalesce, opt.pace, opt.async_expiry) {}
+                       opt.coalesce, opt.pace, opt.async_expiry) {
+        if (opt.repl && opt.repl->enabled)
+            enable_replication(*opt.repl);
+    }
 
     BasicReactor(Device& io, Engine& engine, ReadProfile* timing, View mode, size_t flush_ms,
                  size_t depth, bool overlap = false, bool async_writes = false, Clock source = {},
@@ -1766,6 +1980,11 @@ template <class Clock> class BasicReactor {
     }
     void disconnect(ReplyTarget& target) {
         if (target.awaiting_reply) {
+            if (repl_state_) {
+                for (auto& p : repl_state_->pending_replies)
+                    if (p.target == &target)
+                        p.target = nullptr;
+            }
             if (mget_target == &target)
                 mget_target = nullptr;
             if (probing && probing->target == &target)
@@ -1786,6 +2005,23 @@ template <class Clock> class BasicReactor {
     }
     // A false return leaves the command unaccepted. The server sends BUSY.
     bool dispatch(ReplyTarget& target, Args& args, bool resp3, bool get, Query query = {}) {
+        if (repl_state_ && !query) {
+            if (get) {
+                if (!repl_fence_ok(clock.wall_ms(), true)) {
+                    target.append("-TRYAGAIN leader lease expired\r\n");
+                    return true;
+                }
+            } else if (!args.empty()) {
+                const std::string op = upper(args[0]);
+                if (!repl::is_repl_bypass_command(op)) {
+                    const bool is_read = repl::is_repl_read_command(op);
+                    if (!repl_fence_ok(clock.wall_ms(), is_read)) {
+                        target.append("-TRYAGAIN leader lease expired\r\n");
+                        return true;
+                    }
+                }
+            }
+        }
         std::optional<ReadTrace> trace;
         if (profile && get)
             trace.emplace(ReadTrace{clock.now()});
@@ -2026,6 +2262,13 @@ template <class Clock> class BasicReactor {
             turns.leave(target.request->wait, target.request->issued);
 #endif
         if (reader && get) {
+            if (repl_state_ && (repl_state_->replica.role() != repl::ReplicaRole::primary ||
+                                !repl_state_->replica.lease_active(clock.wall_ms()))) {
+                ++repl_state_->lease_read_rejects;
+                repl_state_->replica.note_lease_read_rejection();
+                target.append("-TRYAGAIN leader lease expired\r\n");
+                return;
+            }
             if (reclaiming())
                 ++gets_during_reclaim;
             if (trace)
@@ -2112,6 +2355,21 @@ template <class Clock> class BasicReactor {
                 maintain(clock.now());
             // While the array owns this gate, every candidate remains
             // sealed. Index misses cannot hide unpublished in-memory bytes.
+            if (repl_state_ && !args.empty()) {
+                const std::string op = upper(args[0]);
+                if (!repl::is_repl_bypass_command(op)) {
+                    const bool is_read = repl::is_repl_read_command(op);
+                    if (repl_state_->replica.role() != repl::ReplicaRole::primary ||
+                        !repl_state_->replica.lease_active(clock.wall_ms())) {
+                        if (is_read) {
+                            ++repl_state_->lease_read_rejects;
+                            repl_state_->replica.note_lease_read_rejection();
+                        }
+                        target.append("-TRYAGAIN leader lease expired\r\n");
+                        return;
+                    }
+                }
+            }
             if (async_mget && AsyncMget::valid(args) && !db.dirty && db.active.pending.empty() &&
                 db.staged.empty()) {
                 mget.emplace(std::move(args), clock.wall_ms(), resp3, slots.size(), sector_size);
@@ -2144,6 +2402,40 @@ template <class Clock> class BasicReactor {
     void execute_ready(ReplyTarget& target, Args& args, bool resp3, bool get,
                        std::optional<ReadTrace> trace, std::optional<uint64_t> verified,
                        size_t checked = 0) {
+        uint64_t repl_wall = 0;
+        bool repl_command_active = false;
+        if (repl_state_) {
+            repl_wall = clock.wall_ms();
+            if (get) {
+                if (repl_state_->replica.role() != repl::ReplicaRole::primary ||
+                    !repl_state_->replica.lease_active(repl_wall)) {
+                    ++repl_state_->lease_read_rejects;
+                    repl_state_->replica.note_lease_read_rejection();
+                    target.append("-TRYAGAIN leader lease expired\r\n");
+                    if (target.request)
+                        target.request->ready = clock.now();
+                    reply_ready(trace);
+                    return;
+                }
+            } else if (!args.empty()) {
+                const std::string op_check = upper(args[0]);
+                if (!repl::is_repl_bypass_command(op_check)) {
+                    repl_command_active = !repl::is_repl_read_command(op_check);
+                    if (repl_state_->replica.role() != repl::ReplicaRole::primary ||
+                        !repl_state_->replica.lease_active(repl_wall)) {
+                        if (!repl_command_active) {
+                            ++repl_state_->lease_read_rejects;
+                            repl_state_->replica.note_lease_read_rejection();
+                        }
+                        target.append("-TRYAGAIN leader lease expired\r\n");
+                        if (target.request)
+                            target.request->ready = clock.now();
+                        reply_ready(trace);
+                        return;
+                    }
+                }
+            }
+        }
         if (trace && !reader)
             trace->started = clock.now();
         Time started;
@@ -2166,7 +2458,8 @@ template <class Clock> class BasicReactor {
                     db.put_checked({args[1], args[2], *deadline}, verified);
                     reply = "+OK\r\n";
                 } else
-                    reply = execute(db, args, now, resp3);
+                    reply = execute(db, args, now, resp3,
+                                    repl_state_ ? repl_state_->namespaces : nullptr);
 #ifdef TOWER_EXPIRY_WATCH
                 if (target.request) {
                     auto& d = target.request->expiry;
@@ -2196,8 +2489,12 @@ template <class Clock> class BasicReactor {
         if (trace)
             trace->storage_ns = db.read_ns() - before;
         if (durable && !get) {
+            std::vector<repl::ReplMutation> repl_mutations;
+            if (repl_command_active)
+                repl_mutations = repl::mutations_from_command(args, reply, repl_wall, db,
+                                                              repl_state_->namespaces);
             if (group_limit > 1 && !queue.empty() && reply == "+OK\r\n" && simple_set(args))
-                join_waiting_sets(checked);
+                join_waiting_sets(checked, repl_command_active ? &repl_mutations : nullptr);
             // Each MSET is already a single atomic command. Preserve
             // that boundary even if another writer is waiting behind it.
             static_assert((max_arguments - 1) / 2 == AsyncCommit::multi_extents);
@@ -2209,6 +2506,85 @@ template <class Clock> class BasicReactor {
                 packing = AsyncCommit::Packing::multi_set;
             else if (combine && members)
                 packing = AsyncCommit::Packing::sets;
+            if (repl_command_active && !repl_mutations.empty()) {
+                const auto fallback = durable ? repl::ReplTier::durable : repl::ReplTier::periodic;
+                const auto tier =
+                    repl::strongest_repl_tier(repl_mutations, repl_state_->namespaces, fallback);
+                const size_t group_members = members;
+                std::array<ReplyTarget*, max_sets - 1> group_followers{};
+                for (size_t i = 0; i < group_members; ++i) {
+                    group_followers[i] = followers[i];
+                    followers[i] = nullptr;
+                }
+                members = 0;
+                const bool async_pub = writer && db.begin_publication(*writer, packing, !pending);
+                if (!async_pub)
+                    db.commit();
+                auto [batch, encoded] = repl_state_->replica.record_staged_batch(
+                    std::move(repl_mutations), tier, repl_wall, !async_pub);
+                repl_state_->quorum.record_primary(batch.epoch, batch.lsn, batch.tier, !async_pub);
+                if (async_pub) {
+                    writing.emplace(nullptr, std::string{});
+                    writing->multi_set = multi;
+                    writing->extents = db.staged.size();
+                    writing->repl_tracked = true;
+                    writing->repl_epoch = batch.epoch;
+                    writing->repl_lsn = batch.lsn;
+                    writing->repl_tier = batch.tier;
+                    writing->repl_members = group_members;
+                    if (multi)
+                        for (const auto& extent : db.staged)
+                            writing->mset_pages += extent.data.size() / page;
+                    if (target.request) {
+                        target.request->submitted = clock.now();
+                        if (!writer->writing_data())
+                            target.request->data_done = target.request->submitted;
+                    }
+                    for (size_t i = 0; i < group_members; ++i) {
+                        if (auto* f = group_followers[i]; f && f->request) {
+                            f->request->submitted = clock.now();
+                            if (!writer->writing_data())
+                                f->request->data_done = f->request->submitted;
+                        }
+                    }
+                    data_writes += db.staged.size();
+                    for (const auto& extent : db.staged)
+                        data_pages += extent.data.size() / page;
+                }
+                if (profile)
+                    timing.command.add(clock.now() - started);
+                if (batch.tier == repl::ReplTier::async ||
+                    (!async_pub &&
+                     repl_state_->quorum.is_committed(batch.epoch, batch.lsn, batch.tier))) {
+                    target.awaiting_reply = false;
+                    target.append(std::move(reply));
+                    if (target.request)
+                        target.request->ready = clock.now();
+                    for (size_t i = 0; i < group_members; ++i) {
+                        if (auto* f = group_followers[i]) {
+                            f->awaiting_reply = false;
+                            f->append("+OK\r\n");
+                            if (f->request)
+                                f->request->ready = clock.now();
+                        }
+                    }
+                    send_repl_frame(batch.partition_id, encoded);
+                } else {
+                    target.awaiting_reply = true;
+                    repl_state_->pending_replies.push_back(
+                        {&target, batch.epoch, batch.lsn, batch.tier, std::move(reply)});
+                    for (size_t i = 0; i < group_members; ++i) {
+                        if (auto* f = group_followers[i]) {
+                            f->awaiting_reply = true;
+                            repl_state_->pending_replies.push_back(
+                                {f, batch.epoch, batch.lsn, batch.tier, "+OK\r\n"});
+                        }
+                    }
+                    send_repl_frame(batch.partition_id, encoded);
+                    flush_repl_replies();
+                }
+                return;
+            }
             if (writer && db.begin_publication(*writer, packing, !pending)) {
                 target.awaiting_reply = true;
                 writing.emplace(&target, std::move(reply));
@@ -2362,6 +2738,7 @@ template <class Clock> class BasicReactor {
         while (copy_pending)
             progress();
         db.commit();
+        fail_repl_replies("-TRYAGAIN shutting down\r\n");
     }
 };
 using Reactor = BasicReactor<ReactorClock>;
