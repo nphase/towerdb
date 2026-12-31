@@ -76,6 +76,11 @@ struct ReactorReplState {
     std::vector<ReplMutation> turn_durable_mutations;
     std::vector<TurnDurableWaiter> turn_durable_waiters;
     uint64_t turn_durable_wall_ms = 0;
+    std::vector<ReplMutation> turn_periodic_mutations;
+    std::vector<TurnDurableWaiter> turn_periodic_waiters;
+    uint64_t turn_periodic_wall_ms = 0;
+    std::vector<ReplMutation> turn_async_mutations;
+    uint64_t turn_async_wall_ms = 0;
 
     void track_pending_keys(const std::vector<std::string>& keys) {
         for (const auto& k : keys)

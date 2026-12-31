@@ -1820,6 +1820,15 @@ template <class Clock> class BasicReactor {
             }
         }
         repl_state_->turn_durable_waiters.clear();
+        repl_state_->turn_periodic_mutations.clear();
+        for (auto& w : repl_state_->turn_periodic_waiters) {
+            if (w.target) {
+                w.target->awaiting_reply = false;
+                w.target->append(std::string(err));
+            }
+        }
+        repl_state_->turn_periodic_waiters.clear();
+        repl_state_->turn_async_mutations.clear();
         while (!repl_state_->pending_replies.empty()) {
             auto p = std::move(repl_state_->pending_replies.front());
             repl_state_->pending_replies.pop_front();
@@ -1862,7 +1871,52 @@ template <class Clock> class BasicReactor {
     void enable_turn_durable_batch(bool on) noexcept { batch_turn_durable_ = on; }
 
     void flush_turn_durable() {
-        if (!repl_state_ || repl_state_->turn_durable_mutations.empty())
+        if (!repl_state_)
+            return;
+        if (!repl_state_->turn_async_mutations.empty()) {
+            auto muts = std::move(repl_state_->turn_async_mutations);
+            repl_state_->turn_async_mutations.clear();
+            const uint64_t wall = repl_state_->turn_async_wall_ms
+                                      ? repl_state_->turn_async_wall_ms
+                                      : clock.wall_ms();
+            auto [batch, encoded] = repl_state_->replica.record_staged_batch(
+                std::move(muts), repl::ReplTier::async, wall, false);
+            repl_state_->quorum.record_primary(batch.epoch, batch.lsn, batch.tier, false);
+            send_repl_frame(batch.partition_id, encoded);
+        }
+        if (!repl_state_->turn_periodic_mutations.empty()) {
+            auto muts = std::move(repl_state_->turn_periodic_mutations);
+            repl_state_->turn_periodic_mutations.clear();
+            auto waiters = std::move(repl_state_->turn_periodic_waiters);
+            repl_state_->turn_periodic_waiters.clear();
+            const uint64_t wall = repl_state_->turn_periodic_wall_ms
+                                      ? repl_state_->turn_periodic_wall_ms
+                                      : clock.wall_ms();
+            auto [batch, encoded] = repl_state_->replica.record_staged_batch(
+                std::move(muts), repl::ReplTier::periodic, wall, false);
+            repl_state_->quorum.record_primary(batch.epoch, batch.lsn, batch.tier, false);
+            if (repl_state_->quorum.is_committed(batch.epoch, batch.lsn, batch.tier)) {
+                for (auto& w : waiters) {
+                    repl_state_->untrack_pending_keys(w.keys);
+                    if (w.target) {
+                        w.target->awaiting_reply = false;
+                        w.target->append(std::move(w.reply));
+                        if (w.target->request)
+                            w.target->request->ready = clock.now();
+                    }
+                }
+                send_repl_frame(batch.partition_id, encoded);
+            } else {
+                for (auto& w : waiters) {
+                    repl_state_->pending_replies.push_back(
+                        {w.target, batch.epoch, batch.lsn, batch.tier, std::move(w.reply),
+                         std::move(w.keys)});
+                }
+                send_repl_frame(batch.partition_id, encoded);
+                flush_repl_replies();
+            }
+        }
+        if (repl_state_->turn_durable_mutations.empty())
             return;
         db.commit();
         auto muts = std::move(repl_state_->turn_durable_mutations);
@@ -2055,6 +2109,9 @@ template <class Clock> class BasicReactor {
                     if (p.target == &target)
                         p.target = nullptr;
                 for (auto& w : repl_state_->turn_durable_waiters)
+                    if (w.target == &target)
+                        w.target = nullptr;
+                for (auto& w : repl_state_->turn_periodic_waiters)
                     if (w.target == &target)
                         w.target = nullptr;
             }
@@ -2592,32 +2649,82 @@ template <class Clock> class BasicReactor {
                 }
                 members = 0;
                 const bool need_sync_commit = (tier == repl::ReplTier::durable) || db.pending_keys;
-                if (batch_turn_durable_ && tier == repl::ReplTier::durable && !db.pending_keys &&
-                    !writer) {
-                    std::vector<std::string> mut_keys;
-                    mut_keys.reserve(repl_mutations.size());
-                    for (const auto& m : repl_mutations) {
-                        mut_keys.push_back(m.key);
-                        repl_state_->turn_durable_mutations.push_back(m);
+                if (batch_turn_durable_ && !db.pending_keys && !writer) {
+                    if (tier == repl::ReplTier::durable) {
+                        std::vector<std::string> mut_keys;
+                        mut_keys.reserve(repl_mutations.size());
+                        for (const auto& m : repl_mutations) {
+                            mut_keys.push_back(m.key);
+                            repl_state_->turn_durable_mutations.push_back(m);
+                        }
+                        repl_state_->track_pending_keys(mut_keys);
+                        repl_state_->turn_durable_wall_ms = repl_wall;
+                        target.awaiting_reply = true;
+                        repl_state_->turn_durable_waiters.push_back(
+                            {&target, std::move(reply), std::move(mut_keys)});
+                        for (size_t i = 0; i < group_members; ++i) {
+                            if (auto* f = group_followers[i]) {
+                                f->awaiting_reply = true;
+                                repl_state_->turn_durable_waiters.push_back({f, "+OK\r\n", {}});
+                            }
+                        }
+                        if (profile)
+                            timing.command.add(clock.now() - started);
+                        if (repl_state_->turn_durable_waiters.size() >= 64)
+                            flush_turn_durable();
+                        return;
                     }
-                    repl_state_->track_pending_keys(mut_keys);
-                    repl_state_->turn_durable_wall_ms = repl_wall;
-                    target.awaiting_reply = true;
-                    repl_state_->turn_durable_waiters.push_back(
-                        {&target, std::move(reply), std::move(mut_keys)});
+                    if (flush == Time::max())
+                        flush = clock.now() + interval;
+                    if (tier == repl::ReplTier::periodic) {
+                        std::vector<std::string> mut_keys;
+                        mut_keys.reserve(repl_mutations.size());
+                        for (const auto& m : repl_mutations) {
+                            mut_keys.push_back(m.key);
+                            repl_state_->turn_periodic_mutations.push_back(m);
+                        }
+                        repl_state_->track_pending_keys(mut_keys);
+                        repl_state_->turn_periodic_wall_ms = repl_wall;
+                        target.awaiting_reply = true;
+                        repl_state_->turn_periodic_waiters.push_back(
+                            {&target, std::move(reply), std::move(mut_keys)});
+                        for (size_t i = 0; i < group_members; ++i) {
+                            if (auto* f = group_followers[i]) {
+                                f->awaiting_reply = true;
+                                repl_state_->turn_periodic_waiters.push_back({f, "+OK\r\n", {}});
+                            }
+                        }
+                        if (profile)
+                            timing.command.add(clock.now() - started);
+                        if (repl_state_->turn_periodic_waiters.size() >= 64)
+                            flush_turn_durable();
+                        return;
+                    }
+                    // ReplTier::async: reply immediately, coalesce outbound TWRPB01 frame per turn.
+                    for (const auto& m : repl_mutations)
+                        repl_state_->turn_async_mutations.push_back(m);
+                    repl_state_->turn_async_wall_ms = repl_wall;
+                    target.awaiting_reply = false;
+                    target.append(std::move(reply));
+                    if (target.request)
+                        target.request->ready = clock.now();
                     for (size_t i = 0; i < group_members; ++i) {
                         if (auto* f = group_followers[i]) {
-                            f->awaiting_reply = true;
-                            repl_state_->turn_durable_waiters.push_back({f, "+OK\r\n", {}});
+                            f->awaiting_reply = false;
+                            f->append("+OK\r\n");
+                            if (f->request)
+                                f->request->ready = clock.now();
                         }
                     }
                     if (profile)
                         timing.command.add(clock.now() - started);
-                    if (repl_state_->turn_durable_waiters.size() >= 32)
+                    if (repl_state_->turn_async_mutations.size() >= 64)
                         flush_turn_durable();
                     return;
                 }
-                if (!repl_state_->turn_durable_mutations.empty())
+                if (!repl_state_->turn_durable_mutations.empty() ||
+                    !repl_state_->turn_periodic_mutations.empty() ||
+                    !repl_state_->turn_async_mutations.empty())
                     flush_turn_durable();
                 const bool async_pub =
                     need_sync_commit && writer && db.begin_publication(*writer, packing, !pending);
@@ -2734,7 +2841,8 @@ template <class Clock> class BasicReactor {
         if (repl_state_ && !repl_state_->inflight_key_refs.empty() && !args.empty()) {
             const std::string op = upper(args[0]);
             if (get || !repl::is_repl_bypass_command(op)) {
-                if (!repl_state_->turn_durable_mutations.empty())
+                if (!repl_state_->turn_durable_mutations.empty() ||
+                    !repl_state_->turn_periodic_mutations.empty())
                     flush_turn_durable();
                 if (const auto* barrier = repl_state_->find_key_barrier(args, op)) {
                     target.awaiting_reply = true;

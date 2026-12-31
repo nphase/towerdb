@@ -413,7 +413,7 @@ struct Server {
         if (!repl_transport || !reactor || !reactor->repl_enabled())
             return;
         repl_drain_buf.clear();
-        if (!repl_transport->queue(owner).drain(repl_drain_buf, 64))
+        if (!repl_transport->queue(owner).drain(repl_drain_buf, 128))
             return;
         bool applied_batch = false;
         int deferred_durable_from = 0;
@@ -1926,7 +1926,7 @@ struct Server {
 #ifdef __linux__
             cpu_set_t allowed;
             if (sched_getaffinity(0, sizeof(allowed), &allowed) ||
-                size_t(CPU_COUNT(&allowed)) < cfg.shards)
+                (!cfg.cluster_mode && size_t(CPU_COUNT(&allowed)) < cfg.shards))
                 throw std::runtime_error("one allowed CPU required per reactor");
 #endif
             ReactorGroup peers(cfg.shards, cfg.adaptive_wake);
@@ -2384,7 +2384,7 @@ struct Server {
                 snapshot();
                 if (trace_pass)
                     initial_depth = inbox->depth.load(std::memory_order_relaxed);
-                receive(16);
+                receive(64);
                 if (trace_pass) {
                     auto& turn = measurement.emplace();
                     auto begin = steady_clock::now();
