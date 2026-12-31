@@ -86,7 +86,23 @@ Measured across **4 compact-collocated GCE C3 VMs** (`10.80.0.11..13` voters as 
 
 **Real-hardware bug caught & fixed during M14 live failover:** The initial live `SIGKILL` failover of `towerdb-m14-2` exposed a `pollfd` index-shift and out-of-bounds bug in `PeerTlsBridge::run()` (`src/peer_tls.hpp`) where erasing a dead peer's tunnel shifted subsequent healthy tunnels onto the dead peer's `POLLERR` `revents`, stalling Group 1's election. Separating the polled `pfds` cursor from the mutable `tunnels` cursor resolved the stall immediately, and a peer-mTLS `SIGKILL` failover regression test was added to `tests/cluster_multigroup.py`.
 
-## 6. Linux Raft Cluster & Security Verification
+## 6. M15 Three-Host SPDK Titanium NVMe `tower_pb` Benchmark (Group 0 + Unified Primary-Backup vs M14 Multi-Raft)
+
+Measured on the exact same 4-VM collocated GCE C3 Titanium NVMe topology (3× `c3-standard-4-lssd` with 375 GiB Titanium Local NVMe SSDs at `0000:00:04.0` bound to `uio_pci_generic` + `4 GiB` hugepages; 1× `c3-standard-4` client, `us-central1-a`) running `tower_pb --partitions 2 --slot-scheme crc16 --nvme-pcie "trtype:PCIe traddr:0000:00:04.0" --lease-ms 300 --word-index --cache-mib 64 --config namespaces.toml` with **end-to-end client + peer TLS 1.3 mTLS + `AUTH`**:
+
+| Metric | M14 `tower_cluster` (Multi-Raft) | M15 `tower_pb` (Group 0 + Primary-Backup) | Gain |
+|---|---:|---:|---|
+| `durable` `SET` p50 / p99 (`1,000 × 128 B`, `frequency_caps`) | 2,259.2 µs / 15,802.3 µs | **371.2 µs / 431.6 µs** | **6.1× faster p50, 36.6× tighter p99** |
+| `durable` `SET` throughput (single-threaded sync) | 377.2 ops/s | **2,492.6 ops/s** | **6.6× higher** |
+| `periodic` `SET` p50 / p99 (`profiles`, replica-RAM ack) | N/A | **119.3 µs / 264.9 µs** (**8,010.5 ops/s**) | **84 pages / 14–16 barriers** |
+| `async` `SET` p50 / p99 (`audiences`, 0-wait ack) | N/A | **71.5 µs / 153.1 µs** (**13,179.5 ops/s**) | **85–88 pages / 10–12 barriers** |
+| Leader-lease `GET` p50 / p99 / p99.9 (`4,000` mTLS reads) | 63.6 µs / 78.5 µs / 101.8 µs | **69.9 µs / 82.1 µs / 89.6 µs** | Comparable (`14,311 ops/s`) |
+| Online rebalance (live streaming + `-MOVED` + integrity) | 213.9 ms (1 key) | **17.9 ms** (**500 keys**) | **11.9× faster** (`live_exports=1`, `live_imports=1`) |
+| `SIGKILL` failover + post-failover NVMe write | 130.1 ms post-connect | **289.0 ms** (incl. lease expiry + `G0.FAILOVER`) | Both partitions + M16 ops verified |
+
+Exact 1× circular-log write amplification on real Titanium NVMe was confirmed via `INFO`: `frequency_caps` produced **exactly `2,000` 4 KiB pages and `2,000` sync barriers identically on all 3 SSDs** (1 data + 1 descriptor page per durable commit, zero separate Raft WAL), while `profiles` (`84` pages / `14–16` barriers) and `audiences` (`85–88` pages / `10–12` barriers) batched ~12× fewer pages and >125× fewer flushes. M16 primitives (`INCRLIMIT`, `GETMETA`, `CAS`, `TOUCHTTL`) were verified live on the same 3-host cluster.
+
+## 7. Linux Raft Cluster & Security Verification
 
 Built and verified on Ubuntu 24.04 (`GCC 13.3`, `-DTOWER_SPDK=ON -DTOWER_RAFT=ON -DTOWER_ARCHIVE_TESTS=OFF`):
 - `engine_tests`, `async_mget_tests`, `read_path_tests`, `reactor_tests`, `crash_tests`, `ring_churn`, `cluster_topology_tests` — all passed.

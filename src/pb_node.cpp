@@ -366,6 +366,7 @@ struct PartitionRuntime {
     uint64_t last_flush_ms = 0;
     uint64_t pending_flush_interval_ms = 0;
     uint64_t last_catchup_req_ms = 0;
+    std::unordered_map<int, uint64_t> last_live_export_ms;
     bool catchup_needed = false;
     LiveImportBuffer live_in;
 
@@ -927,6 +928,8 @@ void PbNode::handle_peer_message(int from_id, PeerMsgType type, View body, uint6
                 return;
 
             if (!force_live) {
+                if (after_lsn == rt.replica->last_lsn())
+                    return;
                 auto slice = rt.replica->tail_log().tail_since(rt.replica->current_epoch(), after_lsn);
                 bool epoch_ok = (slice.status == TailStatus::ok);
                 if (epoch_ok) {
@@ -955,7 +958,18 @@ void PbNode::handle_peer_message(int from_id, PeerMsgType type, View body, uint6
                     return;
                 }
             }
-            // Fall back to snapshot-free live-record partition streaming!
+            // Fall back to snapshot-free live-record partition streaming (skip empty no-op).
+            if (rt.replica->last_lsn() == 0 && after_lsn == 0)
+                return;
+            // Avoid re-streaming the same (epoch, lsn) repeatedly while backup is applying it.
+            if (backup_epoch == rt.replica->current_epoch() && after_lsn > rt.replica->last_lsn())
+                return;
+            // Suppress redundant non-rebalance live exports triggered by duplicate catchup requests.
+            if (auto lit = rt.last_live_export_ms.find(from_id);
+                lit != rt.last_live_export_ms.end() && now < lit->second + 250) {
+                return;
+            }
+            rt.last_live_export_ms[from_id] = now;
             start_live_sync_to(pid, from_id, /*request_id=*/0, /*notify_node=*/0, now);
             return;
         }
@@ -1024,7 +1038,9 @@ void PbNode::handle_peer_message(int from_id, PeerMsgType type, View body, uint6
                         append_u64(creq, epoch);
                         append_u64(creq, base_lsn);
                         creq.push_back(0);
-                        send_to_peer(primary, MSG_CATCHUP_REQ, creq);
+                        if (send_to_peer(primary, MSG_CATCHUP_REQ, creq))
+                            rt.last_catchup_req_ms = now;
+                        rt.catchup_needed = false;
                     }
                 }
             }
@@ -1166,7 +1182,7 @@ void PbNode::tick(uint64_t now) {
                     }
                 }
             }
-        } else if (pl.primary_node != node_id && rt.catchup_needed &&
+        } else if (pl.primary_node != node_id && rt.catchup_needed && !rt.live_in.active &&
                    now >= rt.last_catchup_req_ms + 250) {
             auto oit = outbound.find(pl.primary_node);
             if (oit != outbound.end() && oit->second && oit->second->ready) {
