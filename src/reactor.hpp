@@ -2841,15 +2841,32 @@ template <class Clock> class BasicReactor {
         if (repl_state_ && !repl_state_->inflight_key_refs.empty() && !args.empty()) {
             const std::string op = upper(args[0]);
             if (get || !repl::is_repl_bypass_command(op)) {
-                if (!repl_state_->turn_durable_mutations.empty() ||
-                    !repl_state_->turn_periodic_mutations.empty())
-                    flush_turn_durable();
-                if (const auto* barrier = repl_state_->find_key_barrier(args, op)) {
-                    target.awaiting_reply = true;
-                    repl_state_->pending_replies.push_back(
-                        {&target, barrier->epoch, barrier->lsn, barrier->tier, std::move(reply), {}});
-                    flush_repl_replies();
-                    return;
+                bool key_conflict = false;
+                if (args.size() >= 2) {
+                    const size_t stride = multi_key_stride(op);
+                    if (stride > 0) {
+                        for (size_t i = 1; i < args.size(); i += stride) {
+                            if (repl_state_->has_inflight_key(args[i])) {
+                                key_conflict = true;
+                                break;
+                            }
+                        }
+                    } else {
+                        key_conflict = repl_state_->has_inflight_key(args[1]);
+                    }
+                }
+                if (key_conflict) {
+                    if (!repl_state_->turn_durable_mutations.empty() ||
+                        !repl_state_->turn_periodic_mutations.empty())
+                        flush_turn_durable();
+                    if (const auto* barrier = repl_state_->find_key_barrier(args, op)) {
+                        target.awaiting_reply = true;
+                        repl_state_->pending_replies.push_back(
+                            {&target, barrier->epoch, barrier->lsn, barrier->tier, std::move(reply),
+                             {}});
+                        flush_repl_replies();
+                        return;
+                    }
                 }
             }
         }
